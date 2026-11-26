@@ -139,8 +139,9 @@ ran (world commands, `sim.input`, `sim.fire`, `sim.release`, `message.show`, `si
 with the tick it took effect at and the state hash after it (`docs/design/journal.md`). `play
 --journal` writes one, and so does the command `journal.save` over the protocol or MCP.
 `replay` starts the embedded world, sends every command again at its tick and compares the
-hashes. It prints `{tick, hash, entries, entries_run, hashes_checked, final, matches,
-divergence}`; `divergence` names the entry and the first tick where the hash differs. With
+hashes. It prints `{tick, hash, entries, entries_run, hashes_checked, final, matches, caveat,
+divergence}`; `caveat` says "ticks only, no state hashes checked" when the journal has no hash to
+compare (`matches` then speaks of the ticks alone); `divergence` names the entry and the first tick where the hash differs. With
 `--check` a difference exits 1 with that sentence on stderr. `--to-tick N` stops when the
 simulation reaches tick N, before the commands recorded at it, and prints `sim.state` there
 (with a `replay` key): halve N until the tick where things go wrong is found.

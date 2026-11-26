@@ -39,12 +39,15 @@ static part): a journal edited by hand diverges at the edited entry itself, so t
 named is the tick of the change, not the end of the next step. The cost is one hash per command,
 which is small next to a step.
 
-A host that steps every frame and never replays (the window) turns the hashes off with
-`Session::set_journal_hashes(false)`: its entries then carry no `hash` and the journal no `final`,
-so a replay checks the ticks only. The hash visits every entity that has health, which in a world
-of hundreds of thousands of entities costs more than the frame. The file format is unchanged
-(`hash` and `final` were already optional on reading); sessions that do not opt out record as
-before.
+A host that steps every frame and never replays (the window) turns the per-entry hashes off with
+`Session::set_journal_hashes(false)`. The hash visits every entity that has health, which in a
+world of hundreds of thousands of entities costs more than the frame. Such a journal still checks
+state: the first entry that ends past each multiple of `CHECKPOINT_TICKS` (600) carries a hash,
+and `final` is hashed when the journal is read (`journal.get`), saved (`journal.save`) or the
+simulation stops (`Session::journal_end`), so a replay compares state every ten seconds and at the
+end, not only ticks. A journal with no hash at all (hand-made, or older) can only be checked by
+its ticks: `gamecraft-cli replay` says so in `caveat`. The file format is unchanged; sessions
+that do not opt out record as before.
 
 ### The file
 

@@ -883,7 +883,7 @@ impl Host {
                 target.display()
             ));
         }
-        let text = journal.to_json()?;
+        let text = journal.to_json_with_end(self.session.journal_end().as_ref())?;
         write_whole(&target, text.as_bytes())?;
         Ok(json!({
             "path": target.display().to_string(),

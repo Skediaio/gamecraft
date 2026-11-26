@@ -166,3 +166,71 @@ fn a_journal_without_hashes_records_ticks_and_still_replays() {
     assert!(journal.entries.iter().all(|e| e.hash.is_some()));
     assert!(journal.end.is_some());
 }
+
+/// A window-style session (no per-entry hashes) that walks for `ticks` ticks in one step.
+fn window_run(ticks: u64) -> Session {
+    let mut s = window(30);
+    run(
+        &mut s,
+        "sim.input",
+        json!({"entity": "first", "forward": 1.0}),
+    );
+    run(&mut s, "sim.step", json!({"ticks": ticks, "hash": false}));
+    s
+}
+
+#[test]
+fn a_window_journal_still_checks_state_at_checkpoints_and_at_its_end() {
+    use gamecraft_engine::journal::CHECKPOINT_TICKS;
+    let mut s = Session::new(world_with(30));
+    s.set_journal_hashes(false);
+    run(&mut s, "sim.start", json!({}));
+    run(
+        &mut s,
+        "sim.input",
+        json!({"entity": "first", "forward": 1.0}),
+    );
+    // One tick per command, as the window steps: one hash per CHECKPOINT_TICKS ticks.
+    let ticks = CHECKPOINT_TICKS * 2 + 5;
+    for _ in 0..ticks {
+        run(&mut s, "sim.step", json!({"ticks": 1, "hash": false}));
+    }
+    let hashed = s
+        .journal()
+        .unwrap()
+        .entries
+        .iter()
+        .filter(|e| e.hash.is_some())
+        .count();
+    assert_eq!(hashed, 2);
+    // Read, the journal ends with one hash, while playing and after the stop.
+    let live = s.journal_end().unwrap();
+    assert_eq!(live.tick, ticks);
+    let got = run(&mut s, "journal.get", json!({"limit": 1}));
+    assert_eq!(got["final"]["hash"], json!(live.hash));
+    run(&mut s, "sim.stop", json!({}));
+    assert_eq!(s.journal_end().unwrap(), live);
+}
+
+#[test]
+fn a_window_journal_that_diverges_in_state_but_not_in_ticks_is_reported() {
+    let s = window_run(700);
+    let mut journal = s.journal().unwrap().clone();
+    journal.end = s.journal_end();
+    let honest = journal.replay(None).unwrap();
+    assert!(honest.divergence.is_none(), "{:?}", honest.divergence);
+    assert!(honest.hashes_checked >= 2, "{}", honest.hashes_checked);
+    // Same ticks, other walking: the state differs.
+    let entry = journal
+        .entries
+        .iter_mut()
+        .find(|e| e.command == "sim.input")
+        .unwrap();
+    entry.params["forward"] = json!(0.25);
+    let replay = journal.replay(None).unwrap();
+    assert!(
+        replay.divergence.is_some(),
+        "the state differs, the ticks do not"
+    );
+    assert_eq!(replay.tick, 700);
+}

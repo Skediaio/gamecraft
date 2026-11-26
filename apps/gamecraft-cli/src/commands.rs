@@ -532,7 +532,7 @@ pub fn play(raw: &[String]) -> Res {
             .session()
             .journal()
             .ok_or_else(|| CliError::Failed("the run kept no journal (a bug)".into()))?
-            .to_json()
+            .to_json_with_end(host.session().journal_end().as_ref())
             .map_err(CliError::Failed)?;
         std::fs::write(path, text).map_err(|e| {
             CliError::Failed(format!(
@@ -568,6 +568,9 @@ fn read_journal(given: &str) -> Result<Journal, CliError> {
     Journal::from_json(&text).map_err(failed)
 }
 
+/// What `replay` says when it compared no state hash.
+const TICKS_ONLY: &str = "ticks only, no state hashes checked: the journal has none to compare";
+
 /// `replay`: runs a journal again and compares its hashes.
 pub fn replay(raw: &[String]) -> Res {
     let a = Args::parse(raw, &["--to-tick"], &["--check"])?;
@@ -591,6 +594,8 @@ pub fn replay(raw: &[String]) -> Res {
         .divergence
         .as_ref()
         .map(|d| json!({"entry": d.entry, "tick": d.tick, "message": d.message}));
+    // A journal with no hash at all (an old or hand-made one) can only be checked by its ticks.
+    let caveat = (replay.hashes_checked == 0).then_some(TICKS_ONLY);
     let summary = json!({
         "tick": replay.tick,
         "hash": replay.hash,
@@ -599,6 +604,7 @@ pub fn replay(raw: &[String]) -> Res {
         "hashes_checked": replay.hashes_checked,
         "final": journal.end.as_ref().map(|e| json!({"tick": e.tick, "hash": e.hash})),
         "matches": replay.divergence.is_none(),
+        "caveat": caveat,
         "divergence": divergence.clone(),
     });
     let out = match to_tick {
@@ -615,6 +621,7 @@ pub fn replay(raw: &[String]) -> Res {
                         "tick": replay.tick,
                         "entries_run": replay.entries_run,
                         "hashes_checked": replay.hashes_checked,
+                        "caveat": caveat,
                         "divergence": divergence,
                     }),
                 );

@@ -9,7 +9,9 @@
 //! three kinds (by [`Scope`]), and a session has two states, editing and playing.
 
 use crate::error::{CommandError, failed};
-use crate::journal::{Journal, JournalEnd, JournalEntry, MAX_JOURNAL_ENTRIES, hash_text};
+use crate::journal::{
+    CHECKPOINT_TICKS, Journal, JournalEnd, JournalEntry, MAX_JOURNAL_ENTRIES, hash_text,
+};
 use crate::params::Params;
 use crate::spec::{CommandSpec, Scope, nearest};
 use crate::triggers::PlayLog;
@@ -215,8 +217,9 @@ pub struct Session {
     /// The journal of the current simulation, or of the last one until the next `sim.start`.
     journal: Option<Journal>,
     /// Whether the journal records the state hash after each entry (default). Off, an entry
-    /// has no `hash` and the journal has no `final`, so a replay checks ticks only: the hash
-    /// walks every entity that has health, which a window stepping every frame cannot afford.
+    /// has a `hash` only once in `CHECKPOINT_TICKS` ticks, and the journal's `final` is worked
+    /// out when it is read or saved: the hash walks every entity that has health, which a
+    /// window stepping every frame cannot afford.
     journal_hashes: bool,
     /// The journal a `sim.start` inside the running transaction replaced, to put back when
     /// the transaction fails.
@@ -323,9 +326,10 @@ impl Session {
     }
 
     /// Chooses whether the journal hashes the state after every entry (the default). A host
-    /// that steps once per frame and never replays (the window) turns it off: entries then carry
-    /// no hash and the journal no final state, so a replay compares ticks only. Applies to
-    /// entries recorded from now on.
+    /// that steps once per frame and never replays (the window) turns it off: an entry then
+    /// carries a hash only when it ends past a multiple of [`CHECKPOINT_TICKS`] ticks, and the
+    /// final state is hashed when the journal is read ([`Session::journal_end`]) or the
+    /// simulation stops. Applies to entries recorded from now on.
     pub fn set_journal_hashes(&mut self, on: bool) {
         self.journal_hashes = on;
     }
@@ -351,7 +355,9 @@ impl Session {
             return;
         }
         let after = sim.tick();
-        let hash = self.journal_hashes.then(|| hash_text(sim.state_hash()));
+        // Without per-entry hashes, one entry in CHECKPOINT_TICKS ticks carries one.
+        let checkpoint = tick / CHECKPOINT_TICKS != after / CHECKPOINT_TICKS;
+        let hash = (self.journal_hashes || checkpoint).then(|| hash_text(sim.state_hash()));
         journal.entries.push(JournalEntry {
             tick,
             command: command.to_string(),
@@ -359,7 +365,25 @@ impl Session {
             end_tick: (command == "sim.step").then_some(after),
             hash: hash.clone(),
         });
-        journal.end = hash.map(|hash| JournalEnd { tick: after, hash });
+        journal.end = self
+            .journal_hashes
+            .then(|| hash.map(|hash| JournalEnd { tick: after, hash }))
+            .flatten();
+    }
+
+    /// Where the journal ends: the tick and state hash after its last entry. With per-entry
+    /// hashes that is recorded; without them ([`Session::set_journal_hashes`]) it is worked
+    /// out here, from the running simulation (one hash), or was kept when the simulation
+    /// stopped. `None` before the first `sim.start` or for a journal that was cut short.
+    pub fn journal_end(&self) -> Option<JournalEnd> {
+        let journal = self.journal.as_ref()?;
+        match &self.live {
+            Some(sim) if !self.journal_hashes && !journal.truncated => Some(JournalEnd {
+                tick: sim.tick(),
+                hash: hash_text(sim.state_hash()),
+            }),
+            _ => journal.end.clone(),
+        }
     }
 
     fn journal_mark(&self) -> JournalMark {
@@ -588,9 +612,15 @@ impl Session {
 
     /// Stops playing and hands back the simulation; the play log is cleared.
     pub(crate) fn take_live(&mut self) -> Option<Sim> {
+        let end = self.journal_end();
         let sim = self.live.take();
         if sim.is_some() {
             self.view_revision += 1;
+            if !self.journal_hashes
+                && let Some(journal) = &mut self.journal
+            {
+                journal.end = end;
+            }
         }
         self.play = PlayLog::default();
         sim

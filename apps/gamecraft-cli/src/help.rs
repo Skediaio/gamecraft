@@ -121,8 +121,9 @@ Usage: gamecraft-cli replay JOURNAL [--to-tick N] [--check]
 Runs a journal (written by `play --journal` or the command journal.save) again from the world it
 embeds: sim.start, then every recorded command at its tick, comparing the state hash after each
 with the recorded one. Prints one line of JSON: {tick, hash, entries, entries_run, hashes_checked,
-final (the journal's), matches, divergence: null | {entry, tick, message}}. The first divergence
-names the tick where the hash first differs.
+final (the journal's), matches, caveat: null | \"ticks only, no state hashes checked...\" (when
+the journal has no hash), divergence: null | {entry, tick, message}}. The first divergence names
+the tick where the hash first differs.
 
 Options:
   --to-tick N   Stop when the simulation reaches tick N, before the commands recorded at it (a
