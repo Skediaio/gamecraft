@@ -438,3 +438,61 @@ fn a_project_in_cells_on_disk_opens_in_part_and_switches_layout() {
     assert_eq!(again["entities"], 3);
     assert_eq!(again["cell_size_m"], Value::Null);
 }
+
+#[test]
+fn project_open_answers_the_milliseconds_of_each_phase() {
+    let dir = TempDir::new("timings");
+    let mut h = game(&dir);
+    // A project without a heightmap or a terrain, and a host without an indexer: those
+    // phases are null, the others are numbers of milliseconds.
+    let opened = ok(&mut h, "project.open", json!({"path": "game"}));
+    let timings = opened["timings_ms"].as_object().expect("timings_ms");
+    let mut phases: Vec<&str> = timings.keys().map(String::as_str).collect();
+    phases.sort_unstable();
+    assert_eq!(
+        phases,
+        [
+            "assets",
+            "cells",
+            "document",
+            "heightmap",
+            "index",
+            "packs",
+            "terrain",
+            "total"
+        ]
+    );
+    let number = |phase: &str| {
+        timings
+            .get(phase)
+            .and_then(Value::as_f64)
+            .unwrap_or_else(|| panic!("{phase} is not a number: {}", timings[phase]))
+    };
+    let mut sum = 0.0;
+    for phase in ["packs", "cells", "assets", "document"] {
+        let ms = number(phase);
+        assert!(ms >= 0.0, "{phase}: {ms}");
+        sum += ms;
+    }
+    assert_eq!(timings["heightmap"], Value::Null, "no heightmap");
+    assert_eq!(
+        timings["terrain"],
+        Value::Null,
+        "no terrain, so no tile cache"
+    );
+    assert_eq!(timings["index"], Value::Null, "no indexer in this host");
+    let total = number("total");
+    assert!(
+        total + 0.2 >= sum,
+        "the whole open ({total} ms) is at least the sum of its phases ({sum} ms)"
+    );
+    // A new project answers them too.
+    let made = ok(
+        &mut h,
+        "project.new",
+        json!({"path": "again", "id": "again", "name": "Again"}),
+    );
+    assert!(made["timings_ms"]["cells"].is_null(), "nothing to resolve");
+    assert!(made["timings_ms"]["assets"].is_number());
+    assert!(made["timings_ms"]["total"].is_number());
+}

@@ -1176,7 +1176,34 @@ impl World {
                 });
             }
         }
-        let file: WorldFile = serde_json::from_str(text)?;
+        World::from_file(serde_json::from_str(text)?)
+    }
+
+    /// [`World::from_json`] of a document that is already parsed as JSON (`serde_json::Value`):
+    /// the same checks and the same errors, without a line and column. For a host that
+    /// assembles a document from many files (a project's cells) and need not write it as text
+    /// to read it: a large world costs one conversion less.
+    pub fn from_value(value: serde_json::Value) -> Result<World, WorldError> {
+        let version = value.get("gamecraft").and_then(serde_json::Value::as_u64);
+        if version != Some(u64::from(FORMAT_VERSION)) {
+            return Err(WorldError::Version {
+                found: value.get("gamecraft").map_or_else(
+                    || "missing".to_string(),
+                    |v| {
+                        v.to_string()
+                            .chars()
+                            .take(MAX_VERSION_EXCERPT_CHARS)
+                            .collect()
+                    },
+                ),
+            });
+        }
+        World::from_file(serde_json::from_value(value)?)
+    }
+
+    /// The world of a parsed document: its entities placed (the children of a prefab's
+    /// instances derived), checked against its prefabs and validated.
+    fn from_file(file: WorldFile) -> Result<World, WorldError> {
         if file.entities.len() > MAX_ENTITIES {
             return Err(WorldError::TooManyEntities {
                 count: file.entities.len(),

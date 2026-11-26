@@ -183,7 +183,8 @@ pub(crate) fn project_specs() -> Vec<CommandSpec> {
             "{path, root, world, worlds, packs: [ids in load order], entities, cell_size_m, \
              cells: null | [[cx, cz]], warnings, index, terrain: null | {tiles, from_cache, \
              built, written, cache, problem, ms, heightmap: null | {tiles, content, from, \
-             written, error}}}",
+             written, error}}, timings_ms: {packs, cells, assets, heightmap, terrain, document, \
+             index, total}}",
             json!({"path": "skirmish-night-mod"}),
         ),
         host_spec(
@@ -784,6 +785,36 @@ fn write_plan(dir: &Path, saving: &Saving) -> Result<(Vec<String>, Vec<String>),
     Ok((written, removed))
 }
 
+/// Milliseconds since `clock` started, as JSON; the clock starts again, so consecutive laps
+/// time consecutive phases.
+fn lap(clock: &mut crate::commands::Stopwatch) -> Value {
+    let ms = clock.ms();
+    *clock = crate::commands::Stopwatch::start();
+    ms
+}
+
+/// The phases of an open, `total` included; a phase the open did not have (no heightmap, no
+/// terrain, no indexer) is null.
+fn timings_after(timings: &serde_json::Map<String, Value>, total: Value) -> Value {
+    let mut out = serde_json::Map::new();
+    for phase in [
+        "packs",
+        "cells",
+        "assets",
+        "heightmap",
+        "terrain",
+        "document",
+        "index",
+    ] {
+        out.insert(
+            phase.into(),
+            timings.get(phase).cloned().unwrap_or(Value::Null),
+        );
+    }
+    out.insert("total".into(), total);
+    Value::Object(out)
+}
+
 impl Host {
     /// Opens an index for the project in `dir` (on disk when the folder is writable) and
     /// builds it; `null` without an indexer.
@@ -823,19 +854,25 @@ impl Host {
     }
 
     /// Makes `project` (from `dir`) and `world` the open project and the document; the
-    /// terrain is built with the tile cache. Returns the index's report and the terrain's.
+    /// terrain is built with the tile cache. Returns the index's report and the terrain's, and
+    /// adds to `timings` the milliseconds of each phase since the one before (`assets`: the
+    /// models read and measured; `heightmap`; `terrain`: the tile cache; `document`; `index`),
+    /// timed with `clock`.
     fn take_project(
         &mut self,
         project: Project,
         dir: PathBuf,
         world: gamecraft_world::World,
         from_session: bool,
+        clock: &mut crate::commands::Stopwatch,
+        timings: &mut serde_json::Map<String, Value>,
     ) -> (Value, Value) {
         let assets = crate::assets::catalog(&project);
         let mut world = world;
         world.set_model_bounds(crate::assets::bounds(&assets));
         world.set_model_parts(crate::assets::parts(&assets));
         world.set_model_sockets(crate::assets::sockets(&assets));
+        timings.insert("assets".into(), lap(clock));
         // The heightmap's samples: the session's when they are the ones this world names (a
         // project made from the session), else the folder's.
         let heightmap = crate::heightmap::load(
@@ -846,7 +883,13 @@ impl Host {
             writable(&self.access, &dir),
             from_session,
         );
+        // A phase the project does not have is null (no heightmap), and still moves the clock.
+        let elapsed = lap(clock);
+        if heightmap != Value::Null {
+            timings.insert("heightmap".into(), elapsed);
+        }
         let mut terrain_keys = crate::terrain_cache::Keys::new();
+        let world_has_terrain = world.terrain.is_some();
         // Without the heightmap's samples the derived cache is not used either: the next
         // change would rebuild from nothing.
         let samples_missing = heightmap.get("error").is_some_and(|e| !e.is_null());
@@ -862,6 +905,9 @@ impl Host {
                 )
             })
         };
+        // The tile cache and the document are timed apart: the document is replaced between
+        // the two marks.
+        let document_clock = crate::commands::Stopwatch::start();
         let mut terrain = if samples_missing {
             self.session.replace_document(world);
             json!({ "error": heightmap.get("error").cloned().unwrap_or(Value::Null) })
@@ -883,6 +929,12 @@ impl Host {
                 }
             }
         };
+        let document = document_clock.ms();
+        let elapsed = lap(clock);
+        if world_has_terrain {
+            timings.insert("terrain".into(), elapsed);
+        }
+        timings.insert("document".into(), document);
         let terrain = if heightmap == Value::Null {
             terrain
         } else if let Some(map) = terrain.as_object_mut() {
@@ -909,6 +961,10 @@ impl Host {
         } else {
             problem
         };
+        timings.insert(
+            "index".into(),
+            index.get("ms").cloned().unwrap_or(Value::Null),
+        );
         (index, terrain)
     }
 
@@ -983,7 +1039,16 @@ impl Host {
         )?;
         let (project, world) =
             Project::load(id, &packs, Some(world_name)).map_err(|e| e.to_string())?;
-        let (index, terrain) = self.take_project(project, dir.clone(), world, true);
+        let mut timings = serde_json::Map::new();
+        let whole = crate::commands::Stopwatch::start();
+        let (index, terrain) = self.take_project(
+            project,
+            dir.clone(),
+            world,
+            true,
+            &mut crate::commands::Stopwatch::start(),
+            &mut timings,
+        );
         Ok(json!({
             "path": dir.display().to_string(),
             "id": id,
@@ -991,6 +1056,7 @@ impl Host {
             "files": written,
             "index": index,
             "terrain": terrain,
+            "timings_ms": timings_after(&timings, whole.ms()),
         }))
     }
 
@@ -999,9 +1065,17 @@ impl Host {
         let world = p.str("world").map_err(strip_owner)?;
         let dir = resolve_dir(&self.access, given, Direction::Read, true)?;
         let cells = cells_param(p)?;
+        // Each phase is timed: reading the files, resolving the cells into one world, then
+        // what `take_project` times (the models, the heightmap, the tile cache, the document,
+        // the index).
+        let whole = crate::commands::Stopwatch::start();
+        let mut clock = crate::commands::Stopwatch::start();
+        let mut timings = serde_json::Map::new();
         let (root, packs) = read_packs(&self.access, &dir, true)?;
+        timings.insert("packs".into(), lap(&mut clock));
         let (project, loaded) =
             Project::load_cells(&root, &packs, world, cells.as_ref()).map_err(|e| e.to_string())?;
+        timings.insert("cells".into(), lap(&mut clock));
         let result = json!({
             "cell_size_m": project.cell_size(),
             "cells": cells.map(|c| c.iter().map(|c| [c.x, c.z]).collect::<Vec<_>>()),
@@ -1013,11 +1087,13 @@ impl Host {
             "entities": loaded.entity_count(),
             "warnings": project.warnings(),
         });
-        let (index, terrain) = self.take_project(project, dir, loaded, false);
+        let (index, terrain) =
+            self.take_project(project, dir, loaded, false, &mut clock, &mut timings);
         let mut result = result;
         if let Some(map) = result.as_object_mut() {
             map.insert("index".into(), index);
             map.insert("terrain".into(), terrain);
+            map.insert("timings_ms".into(), timings_after(&timings, whole.ms()));
         }
         Ok(result)
     }
@@ -1193,7 +1269,14 @@ impl Host {
             .map(|p| p.manifest.id.clone())
             .collect();
         let entities = loaded.entity_count();
-        let _ = self.take_project(project, dir, loaded, false);
+        let _ = self.take_project(
+            project,
+            dir,
+            loaded,
+            false,
+            &mut crate::commands::Stopwatch::start(),
+            &mut serde_json::Map::new(),
+        );
         Ok(json!({"id": id, "path": path, "packs": packs, "entities": entities}))
     }
 

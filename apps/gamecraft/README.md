@@ -63,7 +63,14 @@ and the right stick adds to the mouse's look.
 New scenario messages and objective changes are printed to stderr, and the newest message is
 in the window's title. A project folder (`gamecraft PROJECT`) is opened as `project.open` opens
 it, with all its cells, before the window appears; the line about whom it follows is printed
-first, so a long open is not mistaken for a window that shows the wrong view.
+first, so a long open is not mistaken for a window that shows the wrong view. Then one line
+says how long the open took, phase by phase (the same phases as `project.open`'s `timings_ms`),
+and after the first frame one line says how long that took, in its parts:
+
+```text
+GameCraft opened the world `Centre` (300301 entities) in 7157 ms (the files read 61, the cells resolved into a world 7051, the models measured 0, the heightmap none, the terrain cache 44, the document 0, the index none) and started its simulation in 2163 ms (the document validated and hashed, the solids and the spatial index of 250300 members built)
+GameCraft: the first frame 11800 ms after the window started to open: model files 100 ms, the scene 7527 ms (built and uploaded), drawn in 59 ms
+```
 
 ### An agent drives the window: `--stdin`
 

@@ -4,12 +4,15 @@
 use crate::game::Game;
 use crate::rig::ViewMode;
 use gamecraft_render::{Quality, RenderError, WorldRenderer};
+use web_time::Instant;
 
 /// The renderer of a game's frames on one device.
 pub struct GameView {
     renderer: WorldRenderer,
     /// The problems of the last sync, so new ones are told once.
     problems: Vec<String>,
+    /// The last frame's scene (checked or built, and uploaded) and its draw, milliseconds.
+    timings: (f64, f64),
 }
 
 impl GameView {
@@ -27,7 +30,15 @@ impl GameView {
         GameView {
             renderer,
             problems: Vec::new(),
+            timings: (0.0, 0.0),
         }
+    }
+
+    /// The last frame's scene sync (the scene checked against the world, built when something
+    /// drawn changed, models read and uploaded) and its draw, milliseconds: what a frame cost,
+    /// in two parts.
+    pub fn last_timings(&self) -> (f64, f64) {
+        self.timings
     }
 
     /// Hands asset files to the renderer ([`Game::take_assets`]).
@@ -52,9 +63,12 @@ impl GameView {
         encoder: &mut wgpu::CommandEncoder,
     ) -> Result<Vec<String>, RenderError> {
         let world = game.display_world();
+        let clock = Instant::now();
         self.renderer.set_hidden_character(game.hidden_character());
         self.renderer.set_followed_character(game.player());
         let problems = self.renderer.sync(&world, game.heights());
+        let scene_ms = clock.elapsed().as_secs_f64() * 1000.0;
+        let clock = Instant::now();
         let fresh: Vec<String> = problems
             .iter()
             .filter(|p| !self.problems.contains(p))
@@ -68,6 +82,7 @@ impl GameView {
         let camera = game.camera(f64::from(width) / f64::from(height));
         self.renderer
             .draw(&camera, game.time_s(), target, encoder)?;
+        self.timings = (scene_ms, clock.elapsed().as_secs_f64() * 1000.0);
         Ok(fresh)
     }
 

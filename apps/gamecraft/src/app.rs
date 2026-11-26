@@ -142,16 +142,17 @@ impl Gpu {
         self.view.resize(width, height);
     }
 
-    /// Draws a frame of `game` into the surface and presents it.
-    fn draw(&mut self, game: &Game) {
+    /// Draws a frame of `game` into the surface and presents it; false when the surface had
+    /// to be configured again and nothing was drawn.
+    fn draw(&mut self, game: &Game) -> bool {
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t)
             | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
                 self.surface.configure(&self.device, &self.config);
-                return;
+                return false;
             }
-            _ => return,
+            _ => return false,
         };
         let target = frame
             .texture
@@ -167,6 +168,7 @@ impl Gpu {
         }
         self.queue.submit([encoder.finish()]);
         self.queue.present(frame);
+        true
     }
 }
 
@@ -193,6 +195,11 @@ struct App {
     /// What was last told about whom the camera follows, so it is told once and again only
     /// when it changes.
     follows: Option<Follows>,
+    /// When the window's start began ([`run_native`]): the first frame's line says how long
+    /// that took.
+    started: Option<Instant>,
+    /// Whether the first frame's line was printed.
+    first_frame_told: bool,
     /// Why the window could not start (natively: the exit's reason).
     failure: Option<String>,
     /// Lines read from stdin by the reader thread (`--stdin`), or why a line was refused.
@@ -216,6 +223,8 @@ impl App {
             last_frame: None,
             title: String::new(),
             follows: None,
+            started: None,
+            first_frame_told: false,
             failure: None,
             #[cfg(not(target_arch = "wasm32"))]
             stdin: None,
@@ -290,10 +299,26 @@ impl App {
             crate::web::set_title(&title);
             self.title = title;
         }
+        // The first frame is the dearest (the model files read, the scene built and
+        // uploaded): how long it took is said once, in its parts.
+        let clock = Instant::now();
         let files = game.take_assets();
+        let files_ms = clock.elapsed().as_secs_f64() * 1000.0;
         if let Some(gpu) = &mut self.gpu {
             gpu.view.provide_assets(files);
-            gpu.draw(game);
+            let drew = gpu.draw(game);
+            if drew && !self.first_frame_told {
+                self.first_frame_told = true;
+                let (scene_ms, draw_ms) = gpu.view.last_timings();
+                let since = self
+                    .started
+                    .map_or(0.0, |t| t.elapsed().as_secs_f64() * 1000.0);
+                tell(&format!(
+                    "GameCraft: the first frame {since:.0} ms after the window started to open: \
+                     model files {files_ms:.0} ms, the scene {scene_ms:.0} ms (built and \
+                     uploaded), drawn in {draw_ms:.0} ms"
+                ));
+            }
         }
     }
 
@@ -489,6 +514,9 @@ pub fn run_native(game: Game, args: &crate::args::Args) -> Result<(), String> {
         },
     );
     app.follows = Some(follows);
+    app.started = Some(Instant::now());
+    // How long the open took, phase by phase: said before the window opens.
+    tell(&game_open_line(&app));
     if args.stdin {
         app.stdin = Some(read_stdin());
     }
@@ -499,6 +527,14 @@ pub fn run_native(game: Game, args: &crate::args::Args) -> Result<(), String> {
         Some(why) => Err(why),
         None => Ok(()),
     }
+}
+
+/// The line about the game's open, from the game the app holds.
+#[cfg(not(target_arch = "wasm32"))]
+fn game_open_line(app: &App) -> String {
+    app.game
+        .as_ref()
+        .map_or_else(|| "GameCraft: no game".to_string(), |g| g.open_line())
 }
 
 /// Reads stdin's lines on a thread until it ends.

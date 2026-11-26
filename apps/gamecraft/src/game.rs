@@ -20,6 +20,61 @@ use gamecraft_sim::DT;
 use gamecraft_world::{Character, Entity, EntityId, HeightField, World};
 use serde_json::{Value, json};
 use std::fmt;
+use web_time::Instant;
+
+/// How long the start of a game took, in milliseconds ([`Game::start_timings`],
+/// [`Game::open_line`]): what `project.open` reports of its own phases, the whole open, and the
+/// start of the simulation (the document validated, hashed once, its solids and the spatial
+/// index built, a body per character).
+#[derive(Clone, Debug, PartialEq)]
+pub struct StartTimings {
+    /// `project.open`'s (or `project.new`'s) `timings_ms`: `{packs, cells, assets, heightmap,
+    /// terrain, document, index, total}`, a phase the project does not have being null;
+    /// `None` for a world that was not opened from a project.
+    pub project: Option<Value>,
+    /// The whole of `project.open` or `file.open`: 0 for a world given as it is.
+    pub open_ms: f64,
+    /// `sim.start` at the game's start (0 until it ran).
+    pub sim_start_ms: f64,
+}
+
+impl StartTimings {
+    /// One line: the world, its entities, the phases of the open and the start of the
+    /// simulation. A clock runs only here, in the window (never in the simulation).
+    pub fn line(&self, world_name: &str, entities: usize, index_members: usize) -> String {
+        let mut line = format!("GameCraft opened the world `{world_name}` ({entities} entities)");
+        match &self.project {
+            Some(Value::Object(timings)) => {
+                let phase = |name: &str| {
+                    timings
+                        .get(name)
+                        .and_then(Value::as_f64)
+                        .map_or_else(|| "none".to_string(), |ms| format!("{ms:.0}"))
+                };
+                line.push_str(&format!(
+                    " in {:.0} ms (the files read {}, the cells resolved into a world {}, the \
+                     models measured {}, the heightmap {}, the terrain cache {}, the document \
+                     {}, the index {})",
+                    self.open_ms,
+                    phase("packs"),
+                    phase("cells"),
+                    phase("assets"),
+                    phase("heightmap"),
+                    phase("terrain"),
+                    phase("document"),
+                    phase("index"),
+                ));
+            }
+            _ => line.push_str(&format!(" in {:.0} ms", self.open_ms)),
+        }
+        line.push_str(&format!(
+            " and started its simulation in {:.0} ms (the document validated and hashed, the \
+             solids and the spatial index of {index_members} members built)",
+            self.sim_start_ms
+        ));
+        line
+    }
+}
 
 /// Whom the window's camera follows, or why it shows the whole world from above
 /// ([`Game::follows`]). Printed as one line when the window starts and whenever it changes.
@@ -130,6 +185,8 @@ pub struct Game {
     player_stamp: (EntityId, usize),
     /// How many times the world was searched for its first character (`seek_player`).
     searches: u64,
+    /// How long the start took, for [`Game::open_line`].
+    start: StartTimings,
 }
 
 impl Game {
@@ -137,7 +194,7 @@ impl Game {
     /// character in id order is the player. Automation may not read or write files
     /// (`Access::default()`).
     pub fn new(world: World) -> Game {
-        Game::with_host(Host::new(world, Access::default()))
+        Game::with_host(Host::new(world, Access::default()), None, 0.0)
     }
 
     /// A game of the project in the folder `dir` (natively): its packs are read with
@@ -160,8 +217,13 @@ impl Game {
                 cache_beside_files: false,
             },
         );
-        host.execute("project.open", &json!({"path": dir.display().to_string()}))?;
-        Ok(Game::with_host(host))
+        let clock = Instant::now();
+        let opened = host.execute("project.open", &json!({"path": dir.display().to_string()}))?;
+        Ok(Game::with_host(
+            host,
+            opened.get("timings_ms").cloned(),
+            clock.elapsed().as_secs_f64() * 1000.0,
+        ))
     }
 
     /// A game of the world file `path` (natively), opened as `file.open` opens it: its models
@@ -216,13 +278,19 @@ impl Game {
         if let (Some(dir), Some(_)) = (&pack_dir, pack) {
             host = host.with_pack(dir.clone());
         }
+        let clock = Instant::now();
         host.execute("file.open", &json!({"path": path.display().to_string()}))
             .map_err(|e| format!("the world {}: {e}", path.display()))?;
-        Ok(Game::with_host(host))
+        Ok(Game::with_host(
+            host,
+            None,
+            clock.elapsed().as_secs_f64() * 1000.0,
+        ))
     }
 
-    /// A game on `host`'s document, the simulation started.
-    fn with_host(host: Host) -> Game {
+    /// A game on `host`'s document, the simulation started; `project` is what the open
+    /// answered in `timings_ms`, `open_ms` how long the open took.
+    fn with_host(host: Host, project: Option<Value>, open_ms: f64) -> Game {
         let mut game = Game {
             host,
             controls: Controls::default(),
@@ -242,9 +310,30 @@ impl Game {
             player_stale: true,
             player_stamp: (EntityId(0), 0),
             searches: 0,
+            start: StartTimings {
+                project,
+                open_ms,
+                sim_start_ms: 0.0,
+            },
         };
         game.start();
         game
+    }
+
+    /// How long the start of this game took.
+    pub fn start_timings(&self) -> &StartTimings {
+        &self.start
+    }
+
+    /// One stderr line for the window: how long the open and the start of the simulation took,
+    /// phase by phase ([`StartTimings::line`]).
+    pub fn open_line(&self) -> String {
+        let session = self.session();
+        self.start.line(
+            &session.current_world().name,
+            session.current_world().entity_count(),
+            session.live().map_or(0, |sim| sim.index().len()),
+        )
     }
 
     /// Hands over asset files for the view (the browser fetched them), by their paths inside
@@ -658,9 +747,11 @@ impl Game {
 
     /// Starts the simulation and puts the controls, the step and the poses at its start.
     fn start(&mut self) {
+        let clock = Instant::now();
         if let Err(e) = self.session_mut().run("sim.start", &json!({})) {
             self.error(e.to_string());
         }
+        self.start.sim_start_ms = clock.elapsed().as_secs_f64() * 1000.0;
         self.seek_player();
         let yaw = self
             .player()

@@ -97,7 +97,12 @@ command names (`entity.add {layer}`), or to the world's default layer.
 
 - `project.open {path}` loads a pack and its dependencies from a search path (the project's own
   `packs/` directory, then the engine's built-in packs), resolves the layering into one `World`,
-  and remembers where each entity, prefab and world field came from.
+  and remembers where each entity, prefab and world field came from. Its answer times each phase
+  in `timings_ms` (2026-11-26): `packs` (the files read), `cells` (the cells resolved into one
+  world), `assets` (the models read and measured), `heightmap` (the sample tiles),
+  `terrain` (the tile cache read or built), `document`, `index` and `total`; a phase a project
+  does not have is null. The window prints the same phases in one line when it opens a project,
+  then the parts of its first frame.
 - `project.save` writes only what changed, each change to the file it belongs to, in the
   owning pack; changes to things that came from a dependency go into the project's own pack as
   overrides (so editing a game you depend on produces a mod, never edits the game).

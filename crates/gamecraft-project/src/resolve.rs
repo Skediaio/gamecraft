@@ -254,8 +254,9 @@ pub(crate) fn build_world(r: &Resolved, world_name: &str) -> Result<World, Proje
     doc.insert("prefabs".into(), json!(prefabs));
     doc.insert("next_entity_id".into(), json!(r.slots.len() as u64 + 1));
     doc.insert("entities".into(), Value::Array(entities));
-    let text = Value::Object(doc).to_string();
-    World::from_json(&text).map_err(|e| {
+    // The document is read from the value it was assembled into, not written as text and
+    // parsed again: for a world of hundreds of thousands of entities that was seconds.
+    World::from_value(Value::Object(doc)).map_err(|e| {
         let packs: Vec<&str> = r.field_packs.values().map(String::as_str).collect();
         let edits_file = r
             .edits

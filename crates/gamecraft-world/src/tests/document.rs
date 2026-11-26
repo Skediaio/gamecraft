@@ -309,3 +309,35 @@ fn to_json_refuses_an_invalid_world() {
     let e = w.to_json().unwrap_err().to_string();
     assert!(e.contains("entity 1") && e.contains("position[0]"), "{e}");
 }
+
+#[test]
+fn a_document_already_parsed_as_json_reads_as_its_text_does() {
+    let w = full_world();
+    let text = w.to_json().unwrap();
+    let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        World::from_value(value).unwrap(),
+        World::from_json(&text).unwrap()
+    );
+    assert_eq!(
+        World::from_value(serde_json::from_str(EXAMPLE_COMPACT).unwrap()).unwrap(),
+        example_world()
+    );
+    // The same refusals, without a line and column.
+    let err = |value: serde_json::Value| match World::from_value(value) {
+        Ok(_) => panic!("accepted"),
+        Err(e) => e.to_string(),
+    };
+    let mut bad = serde_json::json!({"gamecraft": 2});
+    assert!(err(bad.clone()).contains("is 2"), "{}", err(bad.clone()));
+    bad["gamecraft"] = serde_json::json!("1");
+    assert!(err(bad.clone()).contains("is \"1\""));
+    bad.as_object_mut().unwrap().remove("gamecraft");
+    assert!(err(bad.clone()).contains("missing"));
+    let e = err(serde_json::json!({"gamecraft": 1, "colour": 3}));
+    assert!(e.contains("colour") && !e.contains("line"), "{e}");
+    let e = err(serde_json::json!({"gamecraft": 1, "entities": [{"id": 4}, {"id": 4}]}));
+    assert!(e.contains("more than one"), "{e}");
+    let e = err(serde_json::json!({"gamecraft": 1, "entities": [{"id": 1, "scale": 0}]}));
+    assert!(e.contains("entity 1") && e.contains("scale"), "{e}");
+}

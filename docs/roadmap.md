@@ -305,11 +305,22 @@ from the engine, as mechanisms with no game in them, in the order they are sched
     sea, or the largest outlined area); a river with several areas, lakes and canals in one view
     draw only one of them and name the rest in `problems`. Draw every area in view, each with its
     own level, outline and waves (inland or sea).
-16. **The time to open a large project, measured per phase:** on a weak integrated GPU (Iris Xe)
-    the first open of a 300 000-entity town took well over a minute (about 10 s on a fast
-    machine). Time each phase of the open (reading cells, the terrain cache, the spatial index,
-    model reads and uploads, the first frame) and report it (`project.open`'s answer, the window's
-    log), so the cost can be put on the engine's or the content's side and cut.
+16. ~~**The time to open a large project, measured per phase:**~~ done 2026-11-26.
+    `project.open` answers `timings_ms` (`packs`: the files read, `cells`: the cells resolved
+    into one world, `assets`: the models measured, `heightmap`, `terrain`: the tile cache,
+    `document`, `index`, `total`; a phase a project does not have is null) and the window prints
+    the phases in one line, then its simulation's start (the validation, the hash, the solids
+    and the spatial index) and, after the first frame, that frame's parts (the model files
+    read, the scene built and uploaded, the draw). On a generated project of 300 301 entities in
+    cells (release, the build server): the open 7.1 s, of which the cells 7.0 s, the files 0.06 s
+    and the terrain cache 0.04 s; the simulation's start 2.2 s; the first frame 10.9 s, of which
+    the scene 7.5 s. The largest cost that could be cut safely was cut: the resolved world was
+    written as 84 MB of JSON and parsed again (2.8 s); it is now read from the value it is
+    assembled into (`World::from_value`), 8.1 to 8.6 s before, 7.1 s after, the same world. Open,
+    in order: the cells phase still parses each line twice and builds a JSON value per entity
+    (about 5 s more to gain by a typed assembly); the first scene build (7.5 s here, 19.5 s on
+    the play test's project of 525 000 entities); the simulation's start (the state hash
+    serialises the whole world once).
 17. ~~**The window follows the player of a project, and says whom**~~: done 2026-11-26 (a play
     test saw the framing view of a project that was believed to hold one character). The window
     frames the whole world only when the world it opened has no character, or the player's
