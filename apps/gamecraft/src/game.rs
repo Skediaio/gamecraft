@@ -17,8 +17,80 @@ use gamecraft_engine::Session;
 use gamecraft_render::effects::IMPACT_LIFE_S;
 use gamecraft_render::{Camera, Effects, Impact, Tracer};
 use gamecraft_sim::DT;
-use gamecraft_world::{EntityId, HeightField, World};
+use gamecraft_world::{Character, Entity, EntityId, HeightField, World};
 use serde_json::{Value, json};
+use std::fmt;
+
+/// Whom the window's camera follows, or why it shows the whole world from above
+/// ([`Game::follows`]). Printed as one line when the window starts and whenever it changes.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Follows {
+    /// The character `id`, named `name`: from its eyes or from behind it (`view`).
+    Character {
+        /// The character followed.
+        id: EntityId,
+        /// Its name.
+        name: String,
+        /// From its eyes, or from behind it.
+        view: ViewMode,
+    },
+    /// The world named `world` has no character to follow.
+    NoCharacter {
+        /// The world's name.
+        world: String,
+    },
+    /// The camera of the character `id`, named `name`, is not valid: `why`.
+    InvalidCamera {
+        /// The character that was to be followed.
+        id: EntityId,
+        /// Its name.
+        name: String,
+        /// What is wrong with its camera.
+        why: String,
+    },
+}
+
+/// What the camera does this frame: follows the player from `camera`, or frames the whole
+/// world, for a reason.
+enum Sight {
+    /// The player's camera.
+    Follow {
+        /// The character followed.
+        id: EntityId,
+        /// Its camera.
+        camera: Camera,
+    },
+    /// The whole world framed, because `why`.
+    Frame(Follows),
+}
+
+impl fmt::Display for Follows {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Follows::Character { id, name, view } => write!(
+                f,
+                "The window follows `{name}` (entity {}), {}.",
+                id.0,
+                match view {
+                    ViewMode::FirstPerson => "first person",
+                    ViewMode::ThirdPerson => "third person",
+                }
+            ),
+            Follows::NoCharacter { world } => write!(
+                f,
+                "The window shows the whole world from above: the world `{world}` has no \
+                 character to follow. Add one (entity.add with a `character` component) and \
+                 the window follows it."
+            ),
+            Follows::InvalidCamera { id, name, why } => write!(
+                f,
+                "The window shows the whole world from above: the camera of `{name}` (entity \
+                 {}) is not valid: {why}",
+                id.0
+            ),
+        }
+    }
+}
 
 /// How much of its flight a tracer shows behind its head, seconds: at 800 m/s about 32 m.
 pub const TRACER_STREAK_S: f64 = 0.04;
@@ -45,6 +117,19 @@ pub struct Game {
     hits: Vec<([f64; 3], [f64; 3], f64)>,
     /// Asset files waiting for the view ([`Game::take_assets`]): what the browser fetched.
     assets: Vec<(String, Vec<u8>)>,
+    /// The player as the last search found it (`seek_player`): the first character in id order
+    /// of the world shown. Kept, so that a frame does not walk every entity of a large world
+    /// to find it again; [`Game::player`] only checks that it is still a character.
+    player: Option<EntityId>,
+    /// Whether a command ran since the last search that may have made another entity the
+    /// player (a component set on an entity of a lower id, a prefab changed).
+    player_stale: bool,
+    /// The world's id counter and entity count at the last search: either moving means an
+    /// entity was added or removed, whatever ran the command (a key, a control line, a
+    /// trigger between two ticks, the session's own user).
+    player_stamp: (EntityId, usize),
+    /// How many times the world was searched for its first character (`seek_player`).
+    searches: u64,
 }
 
 impl Game {
@@ -153,6 +238,10 @@ impl Game {
             last_error: None,
             hits: Vec::new(),
             assets: Vec::new(),
+            player: None,
+            player_stale: true,
+            player_stamp: (EntityId(0), 0),
+            searches: 0,
         };
         game.start();
         game
@@ -188,13 +277,54 @@ impl Game {
         self.host.session_mut()
     }
 
-    /// The player: the first character in id order of the world shown.
+    /// The player: the first character in id order of the world shown, as the last search
+    /// found it (`refresh_player`); `None` when that entity is gone or is no longer a
+    /// character, or the world has none. One lookup: it never walks the world.
     pub fn player(&self) -> Option<EntityId> {
-        self.session()
-            .current_world()
+        self.player
+            .filter(|&id| Self::is_character(self.session().current_world(), id))
+    }
+
+    /// How many times the world shown was walked to find the player since the game started:
+    /// at the start, and then only when an entity was added or removed, a command ran or the
+    /// player stopped being a character. A frame costs no search.
+    pub fn player_searches(&self) -> u64 {
+        self.searches
+    }
+
+    /// Whether `world`'s entity `id` exists and has a character component.
+    fn is_character(world: &World, id: EntityId) -> bool {
+        world.entity(id).is_some_and(|e| e.character().is_some())
+    }
+
+    /// Searches the world shown for its first character in id order and remembers it, when
+    /// something since the last search may have changed who that is: a command ran
+    /// ([`Game::control`], a key), an entity was added or removed, or the one remembered is
+    /// gone or no longer a character. Otherwise it keeps what it remembered, without looking
+    /// at every entity.
+    fn refresh_player(&mut self) {
+        let settled = if self.player_stale {
+            false
+        } else {
+            let world = self.host.session().current_world();
+            (world.next_entity_id(), world.entity_count()) == self.player_stamp
+                && self.player.is_none_or(|id| Self::is_character(world, id))
+        };
+        if !settled {
+            self.seek_player();
+        }
+    }
+
+    /// Searches the world shown for its first character in id order and remembers it.
+    fn seek_player(&mut self) {
+        let world = self.host.session().current_world();
+        self.player = world
             .entities()
             .find(|e| e.character().is_some())
-            .map(|e| e.id)
+            .map(|e| e.id);
+        self.player_stamp = (world.next_entity_id(), world.entity_count());
+        self.player_stale = false;
+        self.searches = self.searches.saturating_add(1);
     }
 
     /// The camera that follows the player.
@@ -264,6 +394,7 @@ impl Game {
     pub fn frame(&mut self, frame_s: f64) -> u32 {
         if !self.session().is_playing() || self.paused {
             self.step.reset();
+            self.refresh_player();
             let world = self.host.session().current_world();
             self.poses.observe(world);
             return 0;
@@ -273,7 +404,17 @@ impl Game {
         let mut ran = 0;
         for _ in 0..ticks {
             match self.session_mut().run("sim.step", &json!({"ticks": 1})) {
-                Ok(answer) => self.note_hits(&answer),
+                Ok(answer) => {
+                    self.note_hits(&answer);
+                    // A trigger's action is a command: it may have changed who the player is.
+                    if answer
+                        .get("fired")
+                        .and_then(Value::as_array)
+                        .is_some_and(|f| !f.is_empty())
+                    {
+                        self.player_stale = true;
+                    }
+                }
                 Err(e) => {
                     self.error(e.to_string());
                     break;
@@ -292,13 +433,22 @@ impl Game {
         if ran > 0 || !self.noticed {
             self.read_notices();
         }
+        self.refresh_player();
         ran
     }
 
     /// Runs one line of the control protocol (`gamecraft-cli serve`'s JSON lines) on the
     /// session and returns the reply line; `None` for a blank line. Never panics.
     pub fn control(&mut self, line: &str) -> Option<String> {
-        rpc::handle_line(&mut self.host, line)
+        // The view's revision moves with every command that changes the world shown, and with
+        // no query: so only a line that changed something searches for the player again.
+        let before = self.host.session().view_revision();
+        let reply = rpc::handle_line(&mut self.host, line);
+        if self.host.session().view_revision() != before {
+            self.player_stale = true;
+            self.refresh_player();
+        }
+        reply
     }
 
     /// Stops the simulation if it runs and starts it again from the document (F5).
@@ -313,34 +463,81 @@ impl Game {
     }
 
     /// The camera of the view, for a picture of width / height `aspect`: the player's eyes or
-    /// boom at its interpolated pose; without a player, a view of the whole world.
+    /// boom at its interpolated pose; without a player (or with a camera that is not valid), a
+    /// view of the whole world. [`Game::follows`] says which of the two, and why.
     pub fn camera(&self, aspect: f64) -> Camera {
+        match self.sight() {
+            Sight::Follow { camera, .. } => camera,
+            Sight::Frame(_) => Camera::framing(
+                self.session().current_world(),
+                self.session().current_heights(),
+                aspect,
+            ),
+        }
+    }
+
+    /// Whom the camera follows, or why the window shows the whole world from above.
+    pub fn follows(&self) -> Follows {
+        match self.sight() {
+            Sight::Follow { id, .. } => Follows::Character {
+                id,
+                name: self
+                    .session()
+                    .current_world()
+                    .entity(id)
+                    .map_or_default(|e| e.name.clone()),
+                view: self.view,
+            },
+            Sight::Frame(why) => why,
+        }
+    }
+
+    /// The player's camera at its interpolated pose, or why there is none.
+    fn sight(&self) -> Sight {
         let session = self.session();
         let world = session.current_world();
         let heights = session.current_heights();
-        let alpha = self.step.alpha();
-        let player = self
+        let Some((entity, character)) = self
             .player()
-            .and_then(|id| world.entity(id).map(|e| (id, e)))
-            .and_then(|(id, e)| e.character().map(|c| (id, e, c)));
-        let Some((id, entity, character)) = player else {
-            return Camera::framing(world, heights, aspect);
+            .and_then(|id| world.entity(id))
+            .and_then(|e| e.character().map(|c| (e, c)))
+        else {
+            return Sight::Frame(Follows::NoCharacter {
+                world: world.name.clone(),
+            });
         };
-        let pose = self.poses.at(id, alpha).unwrap_or(Pose {
+        let camera = self.rig_for(entity, character, heights);
+        match camera.validate() {
+            Ok(()) => Sight::Follow {
+                id: entity.id,
+                camera,
+            },
+            Err(why) => Sight::Frame(Follows::InvalidCamera {
+                id: entity.id,
+                name: entity.name.clone(),
+                why: why.to_string(),
+            }),
+        }
+    }
+
+    /// The camera that follows the character `entity` at its interpolated pose: its eyes or
+    /// its boom, by the view.
+    fn rig_for(
+        &self,
+        entity: &Entity,
+        character: &Character,
+        heights: Option<&HeightField>,
+    ) -> Camera {
+        let pose = self.poses.at(entity.id, self.step.alpha()).unwrap_or(Pose {
             position: entity.position,
             yaw_deg: entity.rotation_y_deg,
         });
         let (yaw, pitch) = (self.controls.yaw_deg(), self.controls.pitch_deg());
-        let camera = match self.view {
+        match self.view {
             ViewMode::FirstPerson => rig::first_person(&pose, character.eye_height_m, yaw, pitch),
             ViewMode::ThirdPerson => {
                 rig::third_person(&pose, character.eye_height_m, yaw, pitch, heights)
             }
-        };
-        if camera.validate().is_ok() {
-            camera
-        } else {
-            Camera::framing(world, heights, aspect)
         }
     }
 
@@ -466,6 +663,7 @@ impl Game {
         if let Err(e) = self.session_mut().run("sim.start", &json!({})) {
             self.error(e.to_string());
         }
+        self.seek_player();
         let yaw = self
             .player()
             .and_then(|id| self.session().current_world().entity(id))

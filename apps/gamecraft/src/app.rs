@@ -7,7 +7,7 @@
 //! drives the window a person is watching). Everything else the window says goes to stderr,
 //! so stdout carries only replies.
 
-use crate::game::Game;
+use crate::game::{Follows, Game};
 use crate::gamepads::Pads;
 use crate::input::{Action, Key};
 use crate::pad::PadConfig;
@@ -190,6 +190,9 @@ struct App {
     settling: u8,
     last_frame: Option<Instant>,
     title: String,
+    /// What was last told about whom the camera follows, so it is told once and again only
+    /// when it changes.
+    follows: Option<Follows>,
     /// Why the window could not start (natively: the exit's reason).
     failure: Option<String>,
     /// Lines read from stdin by the reader thread (`--stdin`), or why a line was refused.
@@ -212,6 +215,7 @@ impl App {
             settling: 0,
             last_frame: None,
             title: String::new(),
+            follows: None,
             failure: None,
             #[cfg(not(target_arch = "wasm32"))]
             stdin: None,
@@ -268,6 +272,13 @@ impl App {
         }
         for line in game.take_notices() {
             tell(&line);
+        }
+        // Whom the camera follows, or why the whole world is framed: told at the first frame
+        // and whenever it changes (F1, a character added or removed, F5).
+        let follows = game.follows();
+        if self.follows.as_ref() != Some(&follows) {
+            tell(&follows.to_string());
+            self.follows = Some(follows);
         }
         let title = game.title();
         if title != self.title {
@@ -464,6 +475,11 @@ impl ApplicationHandler for App {
 pub fn run_native(game: Game, args: &crate::args::Args) -> Result<(), String> {
     let event_loop = EventLoop::new()
         .map_err(|e| format!("no window can be opened here ({e}); GameCraft needs a display"))?;
+    // Said before the first frame, which a large world takes minutes to draw: a person then
+    // knows whom the window will follow, or why it frames the whole world. Remembered, so
+    // the first frame does not say it twice.
+    let follows = game.follows();
+    tell(&follows.to_string());
     let mut app = App::new(
         args.quality,
         Some(game),
@@ -472,6 +488,7 @@ pub fn run_native(game: Game, args: &crate::args::Args) -> Result<(), String> {
             ..PadConfig::default()
         },
     );
+    app.follows = Some(follows);
     if args.stdin {
         app.stdin = Some(read_stdin());
     }

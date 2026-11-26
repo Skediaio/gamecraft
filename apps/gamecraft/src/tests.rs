@@ -3,14 +3,14 @@
 
 use crate::args::{self, Args};
 use crate::clock::{FixedStep, MAX_TICKS_PER_FRAME};
-use crate::game::Game;
+use crate::game::{Follows, Game};
 use crate::input::{Action, Controls, Key};
 use crate::notices::Notices;
 use crate::pose::{self, Pose, Poses};
 use crate::rig::{self, ViewMode};
 use gamecraft_engine::example_world;
 use gamecraft_math::{DVec3, yaw_forward};
-use gamecraft_render::Quality;
+use gamecraft_render::{Camera, Quality};
 use gamecraft_sim::DT;
 use gamecraft_world::{
     Character, Component, EntityDraft, EntityId, Objective, ObjectiveStatus, Terrain,
@@ -832,4 +832,314 @@ fn a_project_folder_opens_with_its_models_handed_to_the_view_once() {
         .err()
         .unwrap();
     assert!(e.contains("cannot be opened"), "{e}");
+}
+
+// ---- the window follows the player of a project ----
+
+/// A project folder whose world is split into cells of 256 m: flat ground, a block of boxes in
+/// cell (1, 0), and (with `character`) one character on the street in cell (0, 0), written as
+/// the files of a project are (`pack.json`, `world.json`, a layer folder of cells).
+fn cell_project(tag: &str, character: bool) -> std::path::PathBuf {
+    let tmp = std::env::temp_dir().join(format!("gamecraft-window-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let project = tmp.join("town");
+    let layers = project.join("worlds/main/layers/main");
+    std::fs::create_dir_all(&layers).unwrap();
+    std::fs::write(
+        project.join("pack.json"),
+        r#"{"gamecraft_pack": 1, "id": "town", "name": "Town", "version": "0.1.0", "worlds": ["main"]}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("worlds/main/world.json"),
+        r#"{"gamecraft_world": 1, "name": "Centre", "seed": 5, "default_layer": "main",
+            "layers": ["main"], "cell_size_m": 256.0,
+            "terrain": {"size_m": 1024.0, "cell_m": 2.0, "source": {"kind": "flat", "height_m": 0.0}}}"#,
+    )
+    .unwrap();
+    let mut street = String::from("{\"gamecraft_layer\": 1, \"entities\": [\n");
+    if character {
+        street.push_str(
+            r#"    {"id":"resident","name":"Resident","position":[10.0,0.0,20.0],"rotation_y_deg":90.0,"scale":1.0,"components":[{"type":"character"}]},
+"#,
+        );
+    }
+    street.push_str("    {\"id\":\"lamp\",\"name\":\"Lamp\",\"position\":[12.0,0.0,22.0],\"scale\":1.0,\"components\":[{\"type\":\"shape\",\"kind\":\"box\",\"size\":[0.2,5.0,0.2],\"color\":[0.1,0.1,0.1]}]}\n]}\n");
+    std::fs::write(layers.join("0_0.json"), street).unwrap();
+    let mut block = String::from("{\"gamecraft_layer\": 1, \"entities\": [\n");
+    for i in 0..40 {
+        block.push_str(&format!(
+            r#"    {{"id":"house-{i}","name":"House {i}","position":[{},0.0,{}],"rotation_y_deg":0.0,"scale":1.0,"components":[{{"type":"shape","kind":"box","size":[10.0,6.0,10.0],"color":[0.8,0.7,0.6]}}]}}"#,
+            300.0 + (i % 8) as f64 * 14.0,
+            (i / 8) as f64 * 14.0
+        ));
+        block.push_str(if i == 39 { "\n" } else { ",\n" });
+    }
+    block.push_str("]}\n");
+    std::fs::write(layers.join("1_0.json"), block).unwrap();
+    project
+}
+
+/// The eyes of `entity`, a character.
+fn eyes(entity: &gamecraft_world::Entity) -> DVec3 {
+    DVec3::from_array(entity.position) + DVec3::Y * entity.character().unwrap().eye_height_m
+}
+
+fn distance(a: [f64; 3], b: DVec3) -> f64 {
+    (DVec3::from_array(a) - b).length()
+}
+
+#[test]
+fn a_project_folder_with_one_character_opens_with_the_camera_at_that_character() {
+    let dir = cell_project("one-character", true);
+    let mut game = Game::from_project(&dir).unwrap();
+    assert!(game.session().is_playing(), "the simulation starts");
+    let player = game
+        .player()
+        .expect("the project's one character is the player");
+    let entity = game
+        .session()
+        .current_world()
+        .entity(player)
+        .unwrap()
+        .clone();
+    assert_eq!(entity.name, "Resident");
+    // Third person (the window's first view): the camera looks at the character's eyes from
+    // behind and above it, a boom's length away.
+    let behind = game.camera(16.0 / 9.0);
+    assert!(behind.validate().is_ok(), "{behind:?}");
+    assert!(distance(behind.target, eyes(&entity)) < 1e-9, "{behind:?}");
+    let boom = distance(behind.position, eyes(&entity));
+    assert!(
+        (rig::BOOM_MIN_M..=rig::BOOM_M).contains(&boom),
+        "a boom's length: {boom}"
+    );
+    assert!(
+        behind.position[1] > eyes(&entity).y,
+        "from above: {behind:?}"
+    );
+    // The camera is behind the character: it faces 90 degrees (west, -X), so the boom is
+    // east of it, on its line of sight.
+    let back = DVec3::from_array(behind.position) - eyes(&entity);
+    assert!(back.x > 0.0 && back.z.abs() < 1e-9, "{back:?}");
+    // After a few frames on the ground the camera is still the character's.
+    frames(&mut game, 30);
+    let entity = game
+        .session()
+        .current_world()
+        .entity(player)
+        .unwrap()
+        .clone();
+    assert!(
+        entity.position[1].abs() < 1e-3,
+        "grounded: {:?}",
+        entity.position
+    );
+    let again = game.camera(16.0 / 9.0);
+    assert!(distance(again.target, eyes(&entity)) < 1e-9, "{again:?}");
+    // First person (F1): the camera is at the character's eyes, looking the way it faces.
+    game.key(Key::ToggleView, true);
+    let at_eyes = game.camera(1.5);
+    assert!(
+        distance(at_eyes.position, eyes(&entity)) < 1e-9,
+        "{at_eyes:?}"
+    );
+    let forward = (DVec3::from_array(at_eyes.target) - eyes(&entity)).normalize();
+    let facing = yaw_forward(entity.rotation_y_deg);
+    assert!(
+        (forward - facing).length() < 1e-9,
+        "{forward:?} against {facing:?}"
+    );
+    assert!(facing.x < 0.0, "90 degrees faces west: {facing:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_project_folder_with_no_character_still_frames_the_whole_world() {
+    let dir = cell_project("no-character", false);
+    let game = Game::from_project(&dir).unwrap();
+    assert_eq!(game.player(), None);
+    let expected = Camera::framing(
+        game.session().current_world(),
+        game.session().current_heights(),
+        16.0 / 9.0,
+    );
+    assert_eq!(game.camera(16.0 / 9.0), expected);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_character_added_to_a_celled_project_through_the_commands_is_followed_at_the_next_open() {
+    // As a builder adds one: entity.add in the default layer, then project.save.
+    let dir = cell_project("added", false);
+    let host = gamecraft_automation::Host::new(
+        World::new("Untitled", 0),
+        gamecraft_automation::Access {
+            read_root: Some(dir.clone()),
+            write_root: Some(dir.clone()),
+            max_world_bytes: None,
+            cache_beside_files: false,
+        },
+    );
+    let mut host = host;
+    let opened = host
+        .execute("project.open", &json!({"path": dir.display().to_string()}))
+        .unwrap();
+    assert_eq!(opened["entities"], json!(41));
+    let added = host
+        .execute(
+            "entity.add",
+            &json!({"name": "Resident", "position": [10.0, 0.0, 20.0], "rotation_y_deg": 90.0,
+                     "components": [{"type": "character"}]}),
+        )
+        .unwrap();
+    assert!(added["id"].is_u64(), "{added}");
+    let saved = host.execute("project.save", &json!({})).unwrap();
+    let written = saved["written"].as_array().unwrap().clone();
+    assert_eq!(written.len(), 1, "{saved}");
+    drop(host);
+    let mut game = Game::from_project(&dir).unwrap();
+    let player = game
+        .player()
+        .expect("the saved character is the player at the next open");
+    assert_eq!(
+        game.session().current_world().entity(player).unwrap().name,
+        "Resident"
+    );
+    assert!(game.follows().to_string().contains("`Resident`"));
+    frames(&mut game, 10);
+    let entity = game
+        .session()
+        .current_world()
+        .entity(player)
+        .unwrap()
+        .clone();
+    let behind = game.camera(16.0 / 9.0);
+    assert!(distance(behind.target, eyes(&entity)) < 1e-9, "{behind:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_window_says_whom_it_follows_and_why_it_frames() {
+    let dir = cell_project("followed", true);
+    let mut game = Game::from_project(&dir).unwrap();
+    let player = game.player().unwrap();
+    let line = game.follows().to_string();
+    assert_eq!(
+        line,
+        format!(
+            "The window follows `Resident` (entity {}), third person.",
+            player.0
+        )
+    );
+    game.key(Key::ToggleView, true);
+    assert_eq!(
+        game.follows().to_string(),
+        format!(
+            "The window follows `Resident` (entity {}), first person.",
+            player.0
+        )
+    );
+    // A camera that is not valid is said with its reason.
+    let told = Follows::InvalidCamera {
+        id: player,
+        name: "Resident".into(),
+        why: "camera.position[1] is NaN".into(),
+    }
+    .to_string();
+    assert_eq!(
+        told,
+        format!(
+            "The window shows the whole world from above: the camera of `Resident` (entity {}) \
+             is not valid: camera.position[1] is NaN",
+            player.0
+        )
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    // Without a character: the world is named, and so is the way out.
+    let dir = cell_project("unfollowed", false);
+    let game = Game::from_project(&dir).unwrap();
+    assert_eq!(
+        game.follows().to_string(),
+        "The window shows the whole world from above: the world `Centre` has no character to \
+         follow. Add one (entity.add with a `character` component) and the window follows it."
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    // The example valley: its first character by id.
+    let game = Game::new(example_world());
+    let line = game.follows().to_string();
+    assert!(
+        line.starts_with("The window follows `Scout` (entity "),
+        "{line}"
+    );
+    assert!(line.ends_with("third person."), "{line}");
+}
+
+#[test]
+fn the_player_is_searched_for_again_only_when_it_could_have_changed() {
+    let dir = cell_project("searches", true);
+    let mut game = Game::from_project(&dir).unwrap();
+    let resident = game.player().unwrap();
+    let searches = game.player_searches();
+    assert!(searches >= 1, "found at the start");
+    // Frames, with ticks: no search.
+    assert!(frames(&mut game, 120) > 0);
+    assert_eq!(game.player_searches(), searches, "a frame costs no search");
+    // A control line that changes nothing: no search.
+    game.control(r#"{"id": 1, "method": "engine.execute", "params": {"command": "sim.state"}}"#);
+    game.control(r#"{"id": 2, "method": "engine.execute", "params": {"command": "entity.get", "params": {"entity": "Lamp"}}}"#);
+    assert_eq!(game.player_searches(), searches, "a query costs no search");
+    // A character added while playing (the game master's hand): the world changed, and the
+    // player of a lower id stays the player.
+    let added = game
+        .control(r#"{"id": 3, "method": "engine.execute", "params": {"command": "entity.add", "params": {"name": "Visitor", "position": [14.0, 0.0, 20.0], "components": [{"type": "character"}]}}}"#)
+        .unwrap();
+    assert!(added.contains("\"ok\":true"), "{added}");
+    assert_eq!(game.player(), Some(resident));
+    assert_eq!(game.player_searches(), searches + 1);
+    // The player removed: the next character is the player, at once.
+    let removed = game
+        .control(r#"{"id": 4, "method": "engine.execute", "params": {"command": "entity.remove", "params": {"id": "Resident"}}}"#)
+        .unwrap();
+    assert!(removed.contains("\"ok\":true"), "{removed}");
+    let visitor = game.player().expect("the visitor is the player now");
+    assert_ne!(visitor, resident);
+    let world = game.session().current_world();
+    assert_eq!(world.entity(visitor).unwrap().name, "Visitor");
+    assert!(game.follows().to_string().contains("`Visitor`"));
+    // The last character removed through the session itself (no control line): the game
+    // sees it at its next frame, and frames the whole world.
+    game.session_mut()
+        .run("entity.remove", &json!({"id": visitor}))
+        .unwrap();
+    assert_eq!(game.player(), None, "no longer a character: one lookup");
+    game.frame(DT);
+    assert_eq!(game.player(), None);
+    assert!(matches!(game.follows(), Follows::NoCharacter { .. }));
+    let before = game.player_searches();
+    // Added back through the session: seen at the next frame.
+    game.session_mut()
+        .run(
+            "entity.add",
+            &json!({"name": "Back", "position": [10.0, 0.0, 20.0], "components": [{"type": "character"}]}),
+        )
+        .unwrap();
+    game.frame(DT);
+    assert_eq!(game.player_searches(), before + 1);
+    assert_eq!(
+        game.session()
+            .current_world()
+            .entity(game.player().unwrap())
+            .unwrap()
+            .name,
+        "Back"
+    );
+    // A restart searches again: the document's player.
+    game.key(Key::Restart, true);
+    let player = game.player().unwrap();
+    assert_eq!(
+        game.session().current_world().entity(player).unwrap().name,
+        "Resident"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }

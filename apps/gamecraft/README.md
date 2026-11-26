@@ -15,7 +15,18 @@ cargo run -p gamecraft --release -- --quality low     # low, medium (default) or
 cargo run -p gamecraft --release -- --invert-look     # a gamepad's right stick up looks down
 ```
 
-The first character in id order is the player. Keys:
+The first character in id order of the world shown is the player. The window says on stderr
+whom it follows, before the first frame (which a large world takes minutes to draw) and again
+whenever it changes:
+
+```text
+The window follows `Resident` (entity 524789), third person.
+The window shows the whole world from above: the world `Centre` has no character to follow. Add one (entity.add with a `character` component) and the window follows it.
+```
+
+A world without a character is shown from above, whole; a character added while it runs (a
+control line on `--stdin`, a trigger) is followed from the next frame. The player is looked
+up, not searched for, every frame: a world of half a million entities costs one lookup. Keys:
 
 | Key | Does |
 |---|---|
@@ -50,7 +61,9 @@ and the right stick adds to the mouse's look.
 | select | first or third person |
 
 New scenario messages and objective changes are printed to stderr, and the newest message is
-in the window's title.
+in the window's title. A project folder (`gamecraft PROJECT`) is opened as `project.open` opens
+it, with all its cells, before the window appears; the line about whom it follows is printed
+first, so a long open is not mistaken for a window that shows the wrong view.
 
 ### An agent drives the window: `--stdin`
 

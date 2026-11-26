@@ -310,6 +310,15 @@ from the engine, as mechanisms with no game in them, in the order they are sched
     machine). Time each phase of the open (reading cells, the terrain cache, the spatial index,
     model reads and uploads, the first frame) and report it (`project.open`'s answer, the window's
     log), so the cost can be put on the engine's or the content's side and cut.
+17. ~~**The window follows the player of a project, and says whom**~~: done 2026-11-26 (a play
+    test saw the framing view of a project that was believed to hold one character). The window
+    frames the whole world only when the world it opened has no character, or the player's
+    camera is not valid; it now prints which character it follows (name, id, first or third
+    person) before its first frame and whenever that changes, or why it frames. The player (the
+    first character in id order) is looked up, not searched for, every frame: one lookup
+    against a world of half a million entities. Checked: a project folder with one character,
+    one added through the commands and saved, a character added or removed while playing, F5.
+    Open: `--follow NAME` to choose a character in a world with several.
 
 ## M4: Physics
 
