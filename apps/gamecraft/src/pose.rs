@@ -18,10 +18,14 @@ pub struct Pose {
     pub yaw_deg: f64,
 }
 
-/// The pose of every character of `world`, by id.
-pub fn characters(world: &World) -> BTreeMap<EntityId, Pose> {
-    world
-        .entities()
+/// The pose of each of `ids` that is a character of `world`, by id. One lookup per id: the
+/// caller names the characters (the simulation's bodies), so no entity is searched for.
+pub fn characters(
+    world: &World,
+    ids: impl IntoIterator<Item = EntityId>,
+) -> BTreeMap<EntityId, Pose> {
+    ids.into_iter()
+        .filter_map(|id| world.entity(id))
         .filter(|e| e.character().is_some())
         .map(|e| {
             (
@@ -68,24 +72,26 @@ pub struct Poses {
 }
 
 impl Poses {
-    /// Both ticks as `world` stands now.
-    pub fn new(world: &World) -> Poses {
-        let now = characters(world);
+    /// Both ticks as `world` stands now, for the characters `ids`.
+    pub fn new(world: &World, ids: impl IntoIterator<Item = EntityId>) -> Poses {
+        let now = characters(world, ids);
         Poses {
             before: now.clone(),
             last: now,
         }
     }
 
-    /// A tick ran: the last becomes the one before, `world` the last.
-    pub fn ticked(&mut self, world: &World) {
-        self.before = std::mem::replace(&mut self.last, characters(world));
+    /// A tick ran: the last becomes the one before, `world` the last, for the characters
+    /// `ids`.
+    pub fn ticked(&mut self, world: &World, ids: impl IntoIterator<Item = EntityId>) {
+        self.before = std::mem::replace(&mut self.last, characters(world, ids));
     }
 
     /// No tick ran, but `world` may have changed by a command: a character that is not where
-    /// the last tick left it is shown where it is now, without sliding.
-    pub fn observe(&mut self, world: &World) {
-        let now = characters(world);
+    /// the last tick left it is shown where it is now, without sliding. `ids` are the
+    /// characters of `world`.
+    pub fn observe(&mut self, world: &World, ids: impl IntoIterator<Item = EntityId>) {
+        let now = characters(world, ids);
         if now != self.last {
             *self = Poses {
                 before: now.clone(),

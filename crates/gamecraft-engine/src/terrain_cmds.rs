@@ -467,7 +467,7 @@ fn layers(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
     }
     let terrain = terrain_of(edit)?;
     let previous = terrain.clone();
-    terrain.layers = list;
+    terrain.layers = list.into();
     terrain.validate().map_err(|e| bad(e.to_string()))?;
     let shown = serde_json::to_value(&terrain.layers).map_err(failed)?;
     let mut result = rebuild(edit, &previous)?;

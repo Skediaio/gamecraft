@@ -42,7 +42,7 @@ fn layer(name: &str, color: [f64; 3]) -> TerrainLayer {
 }
 
 fn with(mut t: Terrain, edits: Vec<TerrainEdit>) -> Terrain {
-    t.edits = edits;
+    t.edits = edits.into();
     t
 }
 
@@ -239,12 +239,14 @@ fn painted() -> Terrain {
         layer("grass", [0.1, 0.2, 0.05]),
         layer("rock", [0.3, 0.3, 0.3]),
         layer("road", [0.2, 0.15, 0.1]),
-    ];
+    ]
+    .into();
     t.paint_rules = vec![PaintRule {
         layer: "rock".into(),
         slope_min_deg: Some(35.0),
         ..PaintRule::default()
-    }];
+    }]
+    .into();
     t.edits = vec![
         raise([-30.0, -30.0], 6.0, 12.0),
         TerrainEdit::Paint {
@@ -254,7 +256,8 @@ fn painted() -> Terrain {
             strength: 1.0,
             falloff: 0.5,
         },
-    ];
+    ]
+    .into();
     t
 }
 
@@ -518,12 +521,13 @@ fn the_tile_cache_round_trips_bit_exactly_and_stale_tiles_are_rebuilt() {
 fn a_four_kilometre_terrain_builds() {
     // 4 km at 2 m: 2049 x 2049 samples, 16 x 16 tiles.
     let mut t = hills(4096.0, 2.0);
-    t.layers = vec![layer("grass", [0.1; 3]), layer("rock", [0.3; 3])];
+    t.layers = vec![layer("grass", [0.1; 3]), layer("rock", [0.3; 3])].into();
     t.paint_rules = vec![PaintRule {
         layer: "rock".into(),
         slope_min_deg: Some(35.0),
         ..PaintRule::default()
-    }];
+    }]
+    .into();
     t.edits = vec![
         raise([100.0, 100.0], 200.0, 30.0),
         TerrainEdit::Ramp {
@@ -535,7 +539,8 @@ fn a_four_kilometre_terrain_builds() {
             strength: 1.0,
             falloff: 0.5,
         },
-    ];
+    ]
+    .into();
     let clock = std::time::Instant::now();
     let field = t.build().unwrap();
     let built = clock.elapsed();
@@ -580,4 +585,30 @@ fn a_four_kilometre_terrain_builds() {
         rebuilt.tiles.len(),
         files.len()
     );
+}
+
+#[test]
+fn a_copy_of_the_world_shares_the_terrains_edits_until_one_changes_them() {
+    let mut world = World::new("shared", 1);
+    let mut terrain = flat(64.0, 1.0);
+    terrain.edits = vec![raise([0.0, 0.0], 5.0, 2.0), raise([9.0, 9.0], 5.0, 2.0)].into();
+    world.terrain = Some(terrain);
+    let mut copy = world.clone();
+    let edits = |w: &World| w.terrain.as_ref().unwrap().edits.as_ptr();
+    assert_eq!(
+        edits(&world),
+        edits(&copy),
+        "a copy takes no copy of the list"
+    );
+    copy.terrain
+        .as_mut()
+        .unwrap()
+        .edits
+        .push(raise([1.0, 1.0], 1.0, 1.0));
+    assert_ne!(edits(&world), edits(&copy), "a change copies it first");
+    assert_eq!(world.terrain.as_ref().unwrap().edits.len(), 2);
+    assert_eq!(copy.terrain.as_ref().unwrap().edits.len(), 3);
+    // The file text is the list's, as before.
+    let text = world.to_json().unwrap();
+    assert_eq!(World::from_json(&text).unwrap(), world);
 }

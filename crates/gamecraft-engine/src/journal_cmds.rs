@@ -77,5 +77,10 @@ fn get(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
         }));
     };
     let (entries, total) = journal.select(from, to, usize::try_from(limit).unwrap_or(0));
-    Ok(journal.summary(session.is_playing(), entries, total))
+    Ok(journal.summary(
+        session.is_playing(),
+        session.journal_end().as_ref(),
+        entries,
+        total,
+    ))
 }

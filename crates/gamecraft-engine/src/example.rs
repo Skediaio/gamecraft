@@ -51,19 +51,22 @@ fn build() -> Result<World, WorldError> {
                 color: [0.2, 0.15, 0.095],
                 roughness: 0.9,
             },
-        ],
+        ]
+        .into(),
         paint_rules: vec![PaintRule {
             layer: "rock".into(),
             slope_min_deg: Some(35.0),
             ..PaintRule::default()
-        }],
+        }]
+        .into(),
         edits: vec![TerrainEdit::Paint {
             layer: "dirt".into(),
             center: [-40.0, 40.0],
             radius_m: 4.0,
             strength: 1.0,
             falloff: 0.5,
-        }],
+        }]
+        .into(),
     };
     let field = terrain.build()?;
     world.terrain = Some(terrain);

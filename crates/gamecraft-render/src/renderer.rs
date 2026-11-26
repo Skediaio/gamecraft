@@ -625,11 +625,38 @@ impl GeometryKey {
         }
     }
 
+    /// Whether the terrain, the height field and the assets are those the key was made from.
+    fn same_inputs(&self, world: &World, heights: Option<&HeightField>, assets: u64) -> bool {
+        self.terrain == world.terrain
+            && self.heights == heights.map(FieldShape::of)
+            && self.assets == assets
+    }
+
+    /// Whether `world` draws what the key says, looking at `changed` only: the entities of
+    /// `world` that differ from a world every other entity of which the key already matched
+    /// (`World::changed_entities_since`). Work in proportion to `changed`, not to the world.
+    fn matches_changed(
+        &self,
+        world: &World,
+        heights: Option<&HeightField>,
+        assets: u64,
+        changed: &[EntityId],
+    ) -> bool {
+        self.same_inputs(world, heights, assets)
+            && changed.iter().all(|&id| {
+                let kept = self.entities.binary_search_by_key(&id, |k| k.id).ok();
+                match (kept.and_then(|i| self.entities.get(i)), world.entity(id)) {
+                    (Some(k), Some(e)) => draws(e) && k.is(e),
+                    (None, Some(e)) => !draws(e),
+                    (Some(_), None) => false,
+                    (None, None) => true,
+                }
+            })
+    }
+
+    /// Whether `world` draws what the key says, looking at every entity.
     fn matches(&self, world: &World, heights: Option<&HeightField>, assets: u64) -> bool {
-        if self.terrain != world.terrain
-            || self.heights != heights.map(FieldShape::of)
-            || self.assets != assets
-        {
+        if !self.same_inputs(world, heights, assets) {
             return false;
         }
         let mut drawn = world.entities().filter(|e| draws(e));
@@ -638,6 +665,55 @@ impl GeometryKey {
             .all(|k| drawn.next().is_some_and(|e| k.is(e)))
             && drawn.next().is_none()
     }
+}
+
+/// Brings the lights kept per entity up to date with `world`: for the `changed` entities only,
+/// or from every entity when there is no change list or no map yet. Whether the lights differ.
+fn update_spots(
+    map: &mut Option<BTreeMap<EntityId, light::Spot>>,
+    world: &World,
+    changed: Option<&[EntityId]>,
+) -> bool {
+    match (map.as_mut(), changed) {
+        (Some(map), Some(changed)) => {
+            let mut any = false;
+            for &id in changed {
+                match world.entity(id).and_then(light::spot_of) {
+                    Some(spot) => any |= map.insert(id, spot.clone()).as_ref() != Some(&spot),
+                    None => any |= map.remove(&id).is_some(),
+                }
+            }
+            any
+        }
+        _ => {
+            *map = Some(
+                world
+                    .entities()
+                    .filter_map(|e| Some((e.id, light::spot_of(e)?)))
+                    .collect(),
+            );
+            true
+        }
+    }
+}
+
+/// Whether the water surface must be planned again: the environment is not the one it was
+/// planned under, or a `changed` entity has (or had, in `before`) a water component; without
+/// a change list, always.
+fn water_dirty(
+    planned_under: Option<&Environment>,
+    world: &World,
+    before: Option<&World>,
+    changed: Option<&[EntityId]>,
+) -> bool {
+    planned_under != Some(&world.environment)
+        || match (changed, before) {
+            (Some(changed), Some(before)) => changed.iter().any(|&id| {
+                let has_water = |w: &World| w.entity(id).is_some_and(|e| e.water().is_some());
+                has_water(world) || has_water(before)
+            }),
+            _ => true,
+        }
 }
 
 /// A species' uploaded textures.
@@ -681,7 +757,7 @@ pub struct WorldRenderer {
     /// How many water areas the world held at the last sync, drawn or not.
     water_areas: usize,
     /// The painted layers handed to the renderer (empty: the built-in grass, earth and rock).
-    layers: Vec<TerrainLayer>,
+    layers: gamecraft_world::Shared<TerrainLayer>,
     built: Built,
     /// The item of impact puffs and its material (kept for the renderer's life), when the
     /// sphere mesh could be uploaded.
@@ -693,6 +769,15 @@ pub struct WorldRenderer {
     /// Whether the live frames carry a crosshair.
     crosshair: bool,
     synced: Option<GeometryKey>,
+    /// The world of the last sync (a copy shares its entities): the next sync looks only at
+    /// the entities that differ from it. `None` before the first sync.
+    last_world: Option<World>,
+    /// The lights of the world by entity, kept between syncs and updated for the entities
+    /// that changed; `None` until a sync walked the world once.
+    light_spots: Option<BTreeMap<EntityId, light::Spot>>,
+    /// The environment the water surface was last planned under: with the water entities
+    /// unchanged and this environment unchanged, the plan stands.
+    water_env: Option<Environment>,
     problems: Vec<String>,
     /// Problems of setting the renderer up, repeated with every sync.
     setup_problems: Vec<String>,
@@ -894,13 +979,16 @@ impl WorldRenderer {
             pond_material,
             sea_of: None,
             water_areas: 0,
-            layers: Vec::new(),
+            layers: Vec::new().into(),
             built: Built::default(),
             puffs,
             puff_instances: Vec::new(),
             tracer_lines: Vec::new(),
             crosshair: false,
             synced: None,
+            last_world: None,
+            light_spots: None,
+            water_env: None,
             problems: setup_problems.clone(),
             setup_problems,
             asset_files: BTreeMap::new(),
@@ -929,7 +1017,34 @@ impl WorldRenderer {
     /// what an entity draws changed, and everything the previous build added is freed first;
     /// a character that only walks or turns moves its instance, cheap enough for every frame.
     pub fn sync(&mut self, world: &World, heights: Option<&HeightField>) -> Vec<String> {
-        let spots = light::spots(world);
+        // What differs from the last synced world, listed without visiting the entities the two
+        // share: in a normal frame the characters that moved. `None` when every entity has to
+        // be looked at (the first sync, an entity removed, another world).
+        let before = self.last_world.take();
+        let changed = before
+            .as_ref()
+            .and_then(|before| world.changed_entities_since(before));
+        let problems = self.sync_with(world, heights, before.as_ref(), changed.as_deref());
+        self.last_world = Some(world.clone());
+        problems
+    }
+
+    /// [`WorldRenderer::sync`], given what changed since `before` (`None`: look at everything).
+    fn sync_with(
+        &mut self,
+        world: &World,
+        heights: Option<&HeightField>,
+        before: Option<&World>,
+        changed: Option<&[EntityId]>,
+    ) -> Vec<String> {
+        let mut spot_map = self.light_spots.take();
+        let spots_changed = update_spots(&mut spot_map, world, changed);
+        let spots: Vec<light::Spot> = if spots_changed {
+            spot_map.iter().flat_map(|m| m.values().cloned()).collect()
+        } else {
+            self.spots.clone()
+        };
+        self.light_spots = spot_map;
         if spots != self.spots {
             let lights: Vec<vc::Light> = spots.iter().map(vc_light).collect();
             let dropped = self.renderer.set_lights(&lights);
@@ -950,17 +1065,22 @@ impl WorldRenderer {
             self.apply_environment(&world.environment, lamps);
         }
         // The sea and its waves follow the world's water and the environment; the renderer
-        // keeps a surface that did not change. The ponds are items of the scene, built again
-        // when a `water` component changes ([`Scene::ponds`]).
-        let water = crate::water::plan(world, &world.environment);
-        self.renderer.set_sea(water.sea);
-        self.sea_of = water.sea_of;
-        self.water_areas = water.areas;
-        self.water_problems = water.problems;
-        let unchanged = self
-            .synced
-            .as_ref()
-            .is_some_and(|key| key.matches(world, heights, self.assets_revision));
+        // keeps a surface that did not change, and plans it again only when the water or the
+        // environment changed. The ponds are items of the scene, built again when a `water`
+        // component changes ([`Scene::ponds`]).
+        let water_changed = water_dirty(self.water_env.as_ref(), world, before, changed);
+        if water_changed {
+            let water = crate::water::plan(world, &world.environment);
+            self.renderer.set_sea(water.sea);
+            self.sea_of = water.sea_of;
+            self.water_areas = water.areas;
+            self.water_problems = water.problems;
+            self.water_env = Some(world.environment.clone());
+        }
+        let unchanged = self.synced.as_ref().is_some_and(|key| match changed {
+            Some(changed) => key.matches_changed(world, heights, self.assets_revision, changed),
+            None => key.matches(world, heights, self.assets_revision),
+        });
         if unchanged {
             self.move_characters(world);
         } else {
@@ -970,6 +1090,16 @@ impl WorldRenderer {
             self.move_characters(world);
         }
         self.problems()
+    }
+
+    /// Lets go of the world the last sync kept (a copy that shares its entities, so it keeps
+    /// them alive) and of what was worked out from it: call it when the world is closed. The
+    /// next [`WorldRenderer::sync`] looks at everything again and rebuilds the scene.
+    pub fn release_world(&mut self) {
+        self.last_world = None;
+        self.light_spots = None;
+        self.water_env = None;
+        self.synced = None;
     }
 
     /// The problems of the last sync, the lights' included.
@@ -2990,6 +3120,166 @@ mod tests {
             .unwrap()
             .set_component(crate_model(2.5));
         assert!(!key.matches(&world, None, 0), "a new model scale rebuilds");
+    }
+
+    /// A world of `n` static boxes and one character, for the change-list tests.
+    fn town(n: usize) -> (World, EntityId) {
+        let mut world = World::new("town", 1);
+        for i in 0..n {
+            world
+                .add_entity(EntityDraft {
+                    position: [i as f64, 0.0, 0.0],
+                    components: vec![Component::Shape(Shape::default())],
+                    ..EntityDraft::default()
+                })
+                .unwrap();
+        }
+        let walker = world
+            .add_entity(EntityDraft {
+                name: "Walker".into(),
+                components: vec![Component::Character(Character::default())],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+        (world, walker)
+    }
+
+    /// Whether the key, asked through the change list from `before` to `world`, answers as the
+    /// walk over every entity does.
+    fn agrees(key: &GeometryKey, before: &World, world: &World) -> bool {
+        let full = key.matches(world, None, 0);
+        let listed = world
+            .changed_entities_since(before)
+            .map(|changed| key.matches_changed(world, None, 0, &changed));
+        // `None`: the change list cannot be had (an entity went), the walk decides.
+        listed.is_none_or(|listed| listed == full)
+    }
+
+    #[test]
+    fn lights_and_water_follow_the_change_list_without_walking_the_world() {
+        use gamecraft_world::{Light, Water, entity_walks};
+        let (mut world, walker) = town(200);
+        world
+            .entity_mut(walker)
+            .unwrap()
+            .set_component(Component::Light(Light::default()));
+        let pond = world
+            .add_entity(EntityDraft {
+                components: vec![Component::Water(Water::default())],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+        let mut map = None;
+        assert!(update_spots(&mut map, &world, None), "the first time: all");
+        assert_eq!(map.as_ref().unwrap().len(), 1);
+        let planned = world.environment.clone();
+        assert!(water_dirty(None, &world, None, None));
+        assert!(!water_dirty(
+            Some(&planned),
+            &world,
+            Some(&world),
+            Some(&[])
+        ));
+        // The lantern walks: its light moves, no walk, the water stands.
+        let mut next = world.clone();
+        next.entity_mut(walker).unwrap().position = [3.0, 0.0, 4.0];
+        let changed = next.changed_entities_since(&world).unwrap();
+        assert_eq!(changed, vec![walker]);
+        let walks = entity_walks();
+        assert!(update_spots(&mut map, &next, Some(&changed)));
+        assert!(!water_dirty(
+            Some(&planned),
+            &next,
+            Some(&world),
+            Some(&changed)
+        ));
+        assert_eq!(
+            entity_walks(),
+            walks,
+            "the change list is looked at, not the world"
+        );
+        // A box moved: no light changes, no water changes.
+        let mut box_moved = next.clone();
+        let first = box_moved.entities().next().unwrap().id;
+        box_moved.entity_mut(first).unwrap().position[0] += 1.0;
+        let changed = box_moved.changed_entities_since(&next).unwrap();
+        assert!(!update_spots(&mut map, &box_moved, Some(&changed)));
+        assert!(!water_dirty(
+            Some(&planned),
+            &box_moved,
+            Some(&next),
+            Some(&changed)
+        ));
+        // The lantern goes out: its light is dropped. The pond moves: the water is planned again.
+        let mut dark = box_moved.clone();
+        dark.entity_mut(walker)
+            .unwrap()
+            .set_component(Component::Light(Light {
+                on: false,
+                ..Light::default()
+            }));
+        dark.entity_mut(pond).unwrap().position[0] = 9.0;
+        let changed = dark.changed_entities_since(&box_moved).unwrap();
+        assert!(update_spots(&mut map, &dark, Some(&changed)));
+        assert!(map.as_ref().unwrap().is_empty());
+        assert!(water_dirty(
+            Some(&planned),
+            &dark,
+            Some(&box_moved),
+            Some(&changed)
+        ));
+        // A pond removed has no change list; so does a new environment.
+        let mut gone = dark.clone();
+        gone.remove_entity(pond).unwrap();
+        assert!(gone.changed_entities_since(&dark).is_none());
+        let mut windy = dark.clone();
+        windy.environment.time_of_day_h = 3.0;
+        assert!(water_dirty(Some(&planned), &windy, Some(&dark), Some(&[])));
+    }
+
+    #[test]
+    fn the_change_list_decides_as_the_walk_does() {
+        let (world, walker) = town(40);
+        let key = GeometryKey::of(&world, None, 0);
+        // A walking character: still the same geometry, and the walk agrees.
+        let mut moved = world.clone();
+        moved.entity_mut(walker).unwrap().position = [5.0, 0.0, 5.0];
+        assert!(agrees(&key, &world, &moved));
+        assert!(key.matches_changed(&moved, None, 0, &[walker]));
+        // A box recoloured, moved or hidden is other geometry.
+        let ids: Vec<EntityId> = world.entities().map(|e| e.id).take(3).collect();
+        for (id, edit) in ids.iter().zip([0, 1, 2]) {
+            let mut other = world.clone();
+            let e = other.entity_mut(*id).unwrap();
+            match edit {
+                0 => e.position = [9.0, 1.0, 0.0],
+                1 => e.set_component(Component::Shape(Shape {
+                    color: [1.0, 0.0, 0.0],
+                    ..Shape::default()
+                })),
+                _ => e.set_component(Component::Shape(Shape {
+                    visible: false,
+                    ..Shape::default()
+                })),
+            }
+            assert!(agrees(&key, &world, &other), "edit {edit}");
+            assert!(!key.matches_changed(&other, None, 0, &[*id]), "edit {edit}");
+        }
+        // An entity that draws nothing (a bare one) changes no geometry; a new box does.
+        let mut more = world.clone();
+        let bare = more.add_entity(EntityDraft::default()).unwrap();
+        assert!(key.matches_changed(&more, None, 0, &[bare]));
+        assert!(agrees(&key, &world, &more));
+        let boxed = more
+            .add_entity(EntityDraft {
+                components: vec![Component::Shape(Shape::default())],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+        assert!(!key.matches_changed(&more, None, 0, &[boxed]));
+        assert!(agrees(&key, &world, &more));
+        // Other terrain or other assets are other geometry whatever changed.
+        assert!(!key.matches_changed(&world, None, 1, &[]));
     }
 
     #[test]

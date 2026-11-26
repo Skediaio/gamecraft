@@ -8,7 +8,7 @@
 //! VisionCraft's studio does it ([`lamp_ev`]).
 
 use gamecraft_math::{DVec3, yaw_forward};
-use gamecraft_world::{Entity, Environment, World};
+use gamecraft_world::{Entity, Environment};
 
 /// Cloud cover above which the layer is a closed grey overcast.
 pub(crate) const OVERCAST_COVER: f64 = 0.85;
@@ -151,23 +151,25 @@ pub(crate) struct Spot {
 /// Every `light` component of `world` that is on, in entity order, as a point light: a lantern
 /// at hand height beside a character (it moves with it), over the top of a shape, else a metre
 /// over the entity's base. Lights with a non-finite position are left out.
-pub(crate) fn spots(world: &World) -> Vec<Spot> {
-    world
-        .entities()
-        .filter_map(|e| {
-            let light = e.light()?;
-            if !light.on {
-                return None;
-            }
-            let position = light_position(e);
-            position.is_finite().then(|| Spot {
-                position: position.to_array(),
-                color: light.color,
-                lumens: light.intensity_cd.max(0.0) * 4.0 * std::f64::consts::PI,
-                range_m: light.range_m,
-            })
-        })
-        .collect()
+#[cfg(test)]
+pub(crate) fn spots(world: &gamecraft_world::World) -> Vec<Spot> {
+    world.entities().filter_map(spot_of).collect()
+}
+
+/// The point light of one entity: `None` without a `light` component, when it is off or its
+/// position is not finite (see [`spots`]).
+pub(crate) fn spot_of(e: &Entity) -> Option<Spot> {
+    let light = e.light()?;
+    if !light.on {
+        return None;
+    }
+    let position = light_position(e);
+    position.is_finite().then(|| Spot {
+        position: position.to_array(),
+        color: light.color,
+        lumens: light.intensity_cd.max(0.0) * 4.0 * std::f64::consts::PI,
+        range_m: light.range_m,
+    })
 }
 
 /// Where an entity's light shines from (see [`spots`]).

@@ -947,6 +947,7 @@ impl Host {
         self.saved_revision = self.session.revision();
         self.assets = assets;
         self.provided.clear();
+        self.handed = None;
         self.pack = Some(dir.clone());
         let (index, problem) = self.index_project(&dir);
         self.project = Some(OpenProject {

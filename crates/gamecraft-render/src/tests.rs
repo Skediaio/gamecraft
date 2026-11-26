@@ -1014,7 +1014,8 @@ fn painted_layers_reach_the_chunks_and_the_apron() {
         radius_m: 20.0,
         strength: 1.0,
         falloff: 0.2,
-    }];
+    }]
+    .into();
     let h = t.build().unwrap();
     // Every vertex carries its sample's weights from the height field.
     for chunk in mesh::terrain_chunks(&h) {

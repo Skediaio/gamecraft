@@ -427,7 +427,8 @@ impl World {
         self.next_entity_id
     }
 
-    /// All entities, in id order.
+    /// All entities, in id order. Every call counts as one walk of the world
+    /// ([`crate::entity_walks`]).
     pub fn entities(&self) -> impl Iterator<Item = &Entity> {
         self.entities.values()
     }

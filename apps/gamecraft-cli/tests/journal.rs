@@ -112,3 +112,24 @@ fn replay_names_what_is_wrong() {
     assert_eq!(ran.code, 2);
     assert!(ran.err.contains("--to-tick"), "{}", ran.err);
 }
+
+#[test]
+fn a_journal_without_hashes_says_the_replay_checked_ticks_only() {
+    let temp = Temp::new("journal-no-hashes");
+    let (_, journal) = play_with_journal(&temp, "lantern", "10");
+    let mut doc: Value = serde_json::from_str(&std::fs::read_to_string(&journal).unwrap()).unwrap();
+    for entry in doc["entries"].as_array_mut().unwrap() {
+        entry.as_object_mut().unwrap().remove("hash");
+    }
+    doc["final"] = Value::Null;
+    let path = temp.write("bare.journal.json", &doc.to_string());
+    let ran = run(&["replay", &text(&path), "--check"]);
+    assert_eq!(ran.code, 0, "{}{}", ran.out, ran.err);
+    let replay = one_json(&ran);
+    assert_eq!(replay["hashes_checked"], 0);
+    let caveat = replay["caveat"].as_str().unwrap();
+    assert!(caveat.contains("ticks only"), "{caveat}");
+    // A journal with hashes carries no caveat.
+    let ran = run(&["replay", &text(&journal), "--check"]);
+    assert_eq!(one_json(&ran)["caveat"], Value::Null);
+}

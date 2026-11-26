@@ -22,7 +22,7 @@ fn ground(s: &Session, x: f64, z: f64) -> f64 {
 }
 
 fn edits(s: &Session) -> Vec<TerrainEdit> {
-    s.current_world().terrain.as_ref().unwrap().edits.clone()
+    s.current_world().terrain.as_ref().unwrap().edits.to_vec()
 }
 
 #[test]

@@ -412,7 +412,23 @@ impl Host {
     /// that cannot be read is left out: the renderer then draws its stand-in and says why.
     /// Nothing without an open project or a world file's pack.
     pub fn hand_over_assets(&mut self, give: &mut dyn FnMut(&str, Vec<u8>)) {
-        let wanted: Vec<String> = used(self.session.current_world()).into_keys().collect();
+        let world = self.session.current_world();
+        // Only what changed since the last hand-over can name a model not handed over yet: a
+        // frame in which one character walked looks at that character, not at every entity.
+        let wanted: Vec<String> = match self
+            .handed
+            .as_ref()
+            .and_then(|before| world.changed_entities_since(before))
+        {
+            Some(changed) => changed
+                .into_iter()
+                .filter_map(|id| world.entity(id)?.model().map(|m| m.asset.clone()))
+                .collect::<std::collections::BTreeSet<String>>()
+                .into_iter()
+                .collect(),
+            None => used(world).into_keys().collect(),
+        };
+        self.handed = Some(world.clone());
         for path in wanted {
             if self.provided.contains(&path) {
                 continue;
@@ -832,6 +848,7 @@ impl Host {
             },
         );
         self.provided.remove(to);
+        self.handed = None;
         let all = bounds(&self.assets);
         self.session.set_model_bounds(all);
         self.session

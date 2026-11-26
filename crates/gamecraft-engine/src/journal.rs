@@ -28,6 +28,11 @@ pub const JOURNAL_FORMAT: u32 = 1;
 /// truncated (it can no longer replay to the end).
 pub const MAX_JOURNAL_ENTRIES: usize = 1_000_000;
 
+/// With the per-entry hashes off ([`crate::Session::set_journal_hashes`]), the journal still
+/// records a state hash on the first entry that ends past a multiple of this many ticks, and
+/// one for the end when it is read, saved or stopped: a replay then still compares state.
+pub const CHECKPOINT_TICKS: u64 = 600;
+
 /// The play commands a journal records, besides every world command.
 pub const RECORDED_PLAY_COMMANDS: [&str; 5] = [
     "sim.input",
@@ -144,6 +149,12 @@ impl Journal {
     /// The journal as JSON: `{gamecraft_journal: 1, world: {...}, entries: [...], final:
     /// {tick, hash}, truncated?}`, with the world and every entry on a line of their own.
     pub fn to_json(&self) -> Result<String, String> {
+        self.to_json_with_end(self.end.as_ref())
+    }
+
+    /// [`Journal::to_json`] with `end` as the `final` state (a session without per-entry
+    /// hashes works it out when the journal is written: [`Session::journal_end`]).
+    pub fn to_json_with_end(&self, end: Option<&JournalEnd>) -> Result<String, String> {
         let world = self
             .world
             .to_json()
@@ -161,7 +172,7 @@ impl Journal {
             out.push_str(&line(&v)?);
         }
         out.push_str("\n],\n");
-        let end = serde_json::to_value(&self.end).map_err(|e| e.to_string())?;
+        let end = serde_json::to_value(end).map_err(|e| e.to_string())?;
         out.push_str(&format!("\"final\": {}", line(&end)?));
         if self.truncated {
             out.push_str(",\n\"truncated\": true");
@@ -366,7 +377,13 @@ impl Journal {
     }
 
     /// The journal as the answer of `journal.get`: a page of entries and the summary.
-    pub(crate) fn summary(&self, recording: bool, entries: Vec<Value>, total: usize) -> Value {
+    pub(crate) fn summary(
+        &self,
+        recording: bool,
+        end: Option<&JournalEnd>,
+        entries: Vec<Value>,
+        total: usize,
+    ) -> Value {
         let mut out = Map::new();
         out.insert("recording".into(), json!(recording));
         out.insert("world".into(), json!(self.world.name));
@@ -375,7 +392,7 @@ impl Journal {
         out.insert("entries".into(), Value::Array(entries));
         out.insert(
             "final".into(),
-            serde_json::to_value(&self.end).unwrap_or(Value::Null),
+            serde_json::to_value(end).unwrap_or(Value::Null),
         );
         out.insert("truncated".into(), json!(self.truncated));
         Value::Object(out)

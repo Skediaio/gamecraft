@@ -60,10 +60,15 @@ impl Recipient {
         }
     }
 
-    /// The characters it reaches now, in id order.
-    pub(crate) fn characters(&self, world: &World) -> Vec<u64> {
-        world
-            .entities()
+    /// The characters it reaches now, in id order. `candidates` are the ids of the world's
+    /// characters, in id order (the simulation's bodies), so no entity is searched for.
+    pub(crate) fn characters(
+        &self,
+        world: &World,
+        candidates: impl Iterator<Item = EntityId>,
+    ) -> Vec<u64> {
+        candidates
+            .filter_map(|id| world.entity(id))
             .filter(|e| e.character().is_some() && self.includes(world, e.id))
             .map(|e| e.id.0)
             .collect()
@@ -85,7 +90,12 @@ pub(crate) struct Message {
 impl Message {
     /// `{text, to, recipients, shown_at_s, until_s}`: `to` is an id, `"tag:<tag>"` or null
     /// (everyone); `recipients` the characters of `world` it reaches, null for everyone.
-    pub(crate) fn to_json(&self, world: &World) -> Value {
+    /// `characters` are the ids of the world's characters, in id order.
+    pub(crate) fn to_json(
+        &self,
+        world: &World,
+        characters: impl Iterator<Item = EntityId>,
+    ) -> Value {
         let (to, recipients) = match &self.to {
             None => (Value::Null, Value::Null),
             Some(r) => (
@@ -93,7 +103,7 @@ impl Message {
                     Recipient::Entity(id) => json!(id.0),
                     Recipient::Tag(tag) => json!(format!("tag:{tag}")),
                 },
-                json!(r.characters(world)),
+                json!(r.characters(world, characters)),
             ),
         };
         json!({
