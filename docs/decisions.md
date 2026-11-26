@@ -20,9 +20,10 @@ ticks). Decisions:
   cached or incremental hash (a second source of truth for the oracle of determinism, to keep in
   step with every command that changes health).
 - **The journal hashes only when the session says so.** `Session::set_journal_hashes(false)` (the
-  window sets it) records entries without `hash` and a journal without `final`; both were already
-  optional in the file format, so the format and what a replay checks (ticks, then hashes where
-  there are any) do not change. Sessions that do not opt out record as before.
+  window sets it) records a hash only every 600 ticks and hashes `final` when the journal is read, saved
+  or the simulation stops, so a replay still compares state; the file format is unchanged, and
+  `replay` says "ticks only" when a journal has no hash to compare. Sessions that do not opt out
+  record as before.
 - **Characters come from the simulation's bodies**, one per character in id order, for the answers
   of `sim.step` and `sim.state`, the window's poses and its player. While nothing plays, the
   window lists characters once per revision of the view.
@@ -36,6 +37,11 @@ ticks). Decisions:
 - **The spatial index keeps the members found everywhere as a set.** Every query adds them, and
   it used to find them by visiting every member: one walk of the world per solid test, about a
   millisecond a tick at 300 000 entities.
+- **The terrain's lists are shared between copies of a world** (`Shared<T>`, copy on write for
+  `layers`, `paint_rules` and `edits`): the window copies the world every frame, and each copy
+  cloned every edit's strings.
+- **`entity_walks` counts every walk over the entity store** (`World::entities`, validation,
+  serialisation), not only `World::entities`.
 - **Messages name their recipients from the bodies** too (`sim.state` lists them every frame).
 - **Tests count walks, not milliseconds.** `gamecraft_world::entity_walks()` counts calls of
   `World::entities` on the thread; a test asserts a window tick, a game frame and a renderer sync

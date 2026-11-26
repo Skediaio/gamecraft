@@ -130,4 +130,9 @@ fn what_changes_is_still_noticed() {
     let _ = r.sync(&world, None);
     world.remove_entity(walker).unwrap();
     let _ = r.sync(&world, None);
+    // Closing the world lets go of it; the next sync starts afresh and builds the scene.
+    let built = r.rebuild_count();
+    r.release_world();
+    let _ = r.sync(&world, None);
+    assert_eq!(r.rebuild_count(), built + 1);
 }
