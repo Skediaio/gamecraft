@@ -88,4 +88,4 @@ pub use sculpt::{PaintRule, TerrainEdit, TerrainLayer, is_terrain_layer_name};
 pub use terrain::{HeightField, Rebuilt, Terrain, TerrainSource};
 pub use tiles::CachedBuild;
 pub use water::{Water, WaterArea, depth_at, inside_outline, surface_at, water_areas};
-pub use world::{FORMAT_VERSION, World};
+pub use world::{FORMAT_VERSION, World, entity_walks};

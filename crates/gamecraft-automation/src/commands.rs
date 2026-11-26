@@ -768,6 +768,7 @@ impl Host {
         self.project = None;
         self.assets.clear();
         self.provided.clear();
+        self.handed = None;
         self.pack = None;
         self.saved_revision = self.session.revision();
         Ok(json!({"name": name, "seed": seed}))
@@ -861,6 +862,7 @@ impl Host {
         self.project = None;
         self.assets = assets;
         self.provided.clear();
+        self.handed = None;
         self.pack = pack_dir;
         self.saved_revision = self.session.revision();
         Ok(result)

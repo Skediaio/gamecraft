@@ -130,6 +130,9 @@ pub struct Game {
     player_stamp: (EntityId, usize),
     /// How many times the world was searched for its first character (`seek_player`).
     searches: u64,
+    /// The characters of the world shown while nothing plays, and the view revision they were
+    /// listed at: while playing they are the simulation's bodies and nothing is cached.
+    stopped_characters: (Option<u64>, Vec<EntityId>),
 }
 
 impl Game {
@@ -242,7 +245,11 @@ impl Game {
             player_stale: true,
             player_stamp: (EntityId(0), 0),
             searches: 0,
+            stopped_characters: (None, Vec::new()),
         };
+        // The window steps every frame and replays nothing: the journal's hash after each tick
+        // would walk every entity of the world, so it records ticks only.
+        game.session_mut().set_journal_hashes(false);
         game.start();
         game
     }
@@ -317,14 +324,40 @@ impl Game {
 
     /// Searches the world shown for its first character in id order and remembers it.
     fn seek_player(&mut self) {
-        let world = self.host.session().current_world();
-        self.player = world
-            .entities()
-            .find(|e| e.character().is_some())
-            .map(|e| e.id);
+        let session = self.host.session();
+        let world = session.current_world();
+        // While playing, the simulation's bodies are exactly the characters, in id order.
+        self.player = match session.live() {
+            Some(sim) => sim.bodies().map(|(id, _)| id).next(),
+            None => world
+                .entities()
+                .find(|e| e.character().is_some())
+                .map(|e| e.id),
+        };
         self.player_stamp = (world.next_entity_id(), world.entity_count());
         self.player_stale = false;
         self.searches = self.searches.saturating_add(1);
+    }
+
+    /// The characters of the world shown, in id order: the simulation's bodies while playing
+    /// (work in proportion to the characters); while stopped, the world is walked once per
+    /// revision of the view and the list kept.
+    fn character_ids(&mut self) -> Vec<EntityId> {
+        let session = self.host.session();
+        if let Some(sim) = session.live() {
+            return sim.bodies().map(|(id, _)| id).collect();
+        }
+        let revision = session.view_revision();
+        if self.stopped_characters.0 != Some(revision) {
+            let ids = session
+                .current_world()
+                .entities()
+                .filter(|e| e.character().is_some())
+                .map(|e| e.id)
+                .collect();
+            self.stopped_characters = (Some(revision), ids);
+        }
+        self.stopped_characters.1.clone()
     }
 
     /// The camera that follows the player.
@@ -395,15 +428,21 @@ impl Game {
         if !self.session().is_playing() || self.paused {
             self.step.reset();
             self.refresh_player();
+            let ids = self.character_ids();
             let world = self.host.session().current_world();
-            self.poses.observe(world);
+            self.poses.observe(world, ids);
             return 0;
         }
         self.send_input();
         let ticks = self.step.advance(frame_s);
         let mut ran = 0;
         for _ in 0..ticks {
-            match self.session_mut().run("sim.step", &json!({"ticks": 1})) {
+            // `hash: false`: the answer's hash would walk every entity that has health, and
+            // the window never reads it.
+            match self
+                .session_mut()
+                .run("sim.step", &json!({"ticks": 1, "hash": false}))
+            {
                 Ok(answer) => {
                     self.note_hits(&answer);
                     // A trigger's action is a command: it may have changed who the player is.
@@ -421,14 +460,16 @@ impl Game {
                 }
             }
             ran += 1;
+            let ids = self.character_ids();
             let world = self.host.session().current_world();
-            self.poses.ticked(world);
+            self.poses.ticked(world, ids);
             self.controls.ticked();
             self.send_input();
         }
         if ran == 0 {
+            let ids = self.character_ids();
             let world = self.host.session().current_world();
-            self.poses.observe(world);
+            self.poses.observe(world, ids);
         }
         if ran > 0 || !self.noticed {
             self.read_notices();
@@ -671,7 +712,8 @@ impl Game {
         self.controls.release_all();
         self.controls.face(yaw);
         self.step.reset();
-        self.poses = Poses::new(self.host.session().current_world());
+        let ids = self.character_ids();
+        self.poses = Poses::new(self.host.session().current_world(), ids);
         self.paused = false;
         self.notices.clear();
         self.noticed = false;
@@ -699,7 +741,7 @@ impl Game {
 
     /// Reads `sim.state` and the objectives for new things to tell.
     fn read_notices(&mut self) {
-        let state = match self.session_mut().run("sim.state", &json!({})) {
+        let state = match self.session_mut().run("sim.state", &json!({"hash": false})) {
             Ok(state) => state,
             Err(e) => {
                 self.error(e.to_string());

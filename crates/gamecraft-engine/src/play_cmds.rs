@@ -52,14 +52,13 @@ fn hash(sim: &Sim) -> String {
     format!("{:016x}", sim.state_hash())
 }
 
-/// Every character of the running world, in id order.
+/// Every character of the running world, in id order. They come from the simulation's bodies,
+/// one per character, so the work follows the number of characters, not of entities.
 fn characters(sim: &Sim) -> Vec<Value> {
-    sim.world()
-        .entities()
-        .filter(|e| e.character().is_some())
-        .map(|e| {
-            let body = sim.body(e.id).copied().unwrap_or_default();
-            json!({
+    sim.bodies()
+        .filter_map(|(id, body)| {
+            let e = sim.world().entity(id).filter(|e| e.character().is_some())?;
+            Some(json!({
                 "id": e.id.0,
                 "name": e.name,
                 "position": e.position,
@@ -70,9 +69,33 @@ fn characters(sim: &Sim) -> Vec<Value> {
                 "health": health_json(e),
                 "behaviour": behaviour_json(sim, e.id),
                 "magazine": magazine_json(sim, e.id),
-            })
+            }))
         })
         .collect()
+}
+
+/// The `hash` parameter shared by `sim.step` and `sim.state`.
+fn hash_param() -> crate::spec::ParamSpec {
+    param(
+        "hash",
+        T::Boolean,
+        "Whether the answer carries the state hash (default true). The hash walks every entity \
+         that has health, so a host that steps often and does not read it (a window) sends \
+         false and the answer has no `hash`.",
+    )
+    .default(json!(true))
+}
+
+/// Puts the state hash in `result` unless the caller asked for none (`hash: false`).
+fn put_hash(
+    result: &mut Map<String, Value>,
+    sim: &Sim,
+    p: &Params<'_>,
+) -> Result<(), CommandError> {
+    if p.bool("hash")?.unwrap_or(true) {
+        result.insert("hash".into(), json!(hash(sim)));
+    }
+    Ok(())
 }
 
 fn not_playing() -> CommandError {
@@ -188,9 +211,10 @@ fn step_spec() -> CommandSpec {
         vec![
             param("ticks", T::Integer, "Ticks to advance, 0 to 36000.").default(json!(1)),
             param("seconds", T::Number, "Simulated time to advance, 0 to 600.").unit("s"),
+            hash_param(),
         ],
         &format!(
-            "{{tick, time_s, hash, characters: {CHARACTERS_DOC}, projectiles: [{PROJECTILE_DOC}], \
+            "{{tick, time_s, hash?, characters: {CHARACTERS_DOC}, projectiles: [{PROJECTILE_DOC}], \
              events: [{{tick, event, who?, zone?, target?, at_s?, name?, projectile?, shooter?, \
              point?, normal?, speed_mps?, energy_j?}}], fired: [{{trigger, tick, event, ok, \
              error?}}]}}"
@@ -249,7 +273,7 @@ fn step(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     let mut result = Map::new();
     result.insert("tick".into(), json!(sim.tick()));
     result.insert("time_s".into(), json!(sim.time_s()));
-    result.insert("hash".into(), json!(hash(sim)));
+    put_hash(&mut result, sim, &p)?;
     result.insert("characters".into(), json!(characters(sim)));
     result.insert("projectiles".into(), json!(projectiles_json(sim)));
     report.into_answer(&mut result);
@@ -464,13 +488,17 @@ fn state_spec() -> CommandSpec {
          behaviour and magazine), projectiles in flight, stored inputs, objectives, the \
          messages showing and the last 20 trigger errors. With `for`, the messages are those \
          that character sees: the ones for everyone, for it, or for a tag it has.",
-        vec![param(
-            "for",
-            T::Entity,
-            "A character (its id or name): list only the messages it sees, as its player would.",
-        )],
+        vec![
+            param(
+                "for",
+                T::Entity,
+                "A character (its id or name): list only the messages it sees, as its player \
+                 would.",
+            ),
+            hash_param(),
+        ],
         &format!(
-            "{{playing: false}} or {{playing: true, tick, time_s, hash, characters: \
+            "{{playing: false}} or {{playing: true, tick, time_s, hash?, characters: \
              {CHARACTERS_DOC}, projectiles: [{PROJECTILE_DOC}], inputs: [{INPUT_DOC}], \
              objectives: [{{id, title, status, hidden}}], messages: [{{text, to, recipients, \
              shown_at_s, until_s}}], trigger_errors: [{{trigger, tick, error}}]}}"
@@ -499,16 +527,19 @@ fn state(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         .bodies()
         .filter_map(|(id, _)| sim.input(id).map(|i| input_json(id.0, i)))
         .collect();
-    Ok(json!({
+    let mut answer = json!({
         "playing": true,
         "tick": sim.tick(),
         "time_s": sim.time_s(),
-        "hash": hash(sim),
         "characters": characters(sim),
         "projectiles": projectiles_json(sim),
         "inputs": inputs,
         "objectives": serde_json::to_value(&sim.world().objectives).map_err(failed)?,
         "messages": crate::scenario_cmds::messages_json(session, only),
         "trigger_errors": session.play().errors.iter().cloned().collect::<Vec<_>>(),
-    }))
+    });
+    if let (Some(map), Some(sim)) = (answer.as_object_mut(), session.live()) {
+        put_hash(map, sim, &p)?;
+    }
+    Ok(answer)
 }

@@ -270,6 +270,19 @@ struct Moved {
     to: Pose,
 }
 
+thread_local! {
+    /// Calls of [`World::entities`] on this thread.
+    static ENTITY_WALKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times [`World::entities`] was called on this thread since it started: a measure of
+/// whole-world walks, for tests that assert a frame or a tick costs work in proportion to what
+/// changed or moved and not to the number of entities (AGENTS.md rule 18). It never affects a
+/// world and is not part of any state.
+pub fn entity_walks() -> u64 {
+    ENTITY_WALKS.with(std::cell::Cell::get)
+}
+
 impl World {
     /// An empty world: no terrain, the default environment, no entities, next id 1.
     pub fn new(name: &str, seed: u64) -> World {
@@ -427,8 +440,10 @@ impl World {
         self.next_entity_id
     }
 
-    /// All entities, in id order.
+    /// All entities, in id order. Every call counts as one walk of the world
+    /// ([`entity_walks`]).
     pub fn entities(&self) -> impl Iterator<Item = &Entity> {
+        ENTITY_WALKS.with(|walks| walks.set(walks.get().saturating_add(1)));
         self.entities.values()
     }
 

@@ -249,18 +249,18 @@ fn one_walker(at: [f64; 3]) -> (World, EntityId) {
 #[test]
 fn poses_follow_ticks_and_snap_to_other_changes() {
     let (mut world, id) = one_walker([0.0, 0.0, 0.0]);
-    let mut poses = Poses::new(&world);
+    let mut poses = Poses::new(&world, [id]);
     world.entity_mut(id).unwrap().position = [0.0, 0.0, -0.1];
-    poses.ticked(&world);
+    poses.ticked(&world, [id]);
     let mid = poses.at(id, 0.5).unwrap();
     assert!(close(mid.position[2], -0.05, 1e-12), "{mid:?}");
     // Between ticks, a change that is no tick (a command) is shown at once.
     world.entity_mut(id).unwrap().position = [0.0, 0.0, -0.2];
-    poses.observe(&world);
+    poses.observe(&world, [id]);
     assert!(close(poses.at(id, 0.0).unwrap().position[2], -0.2, 1e-12));
     // The display world carries the interpolated poses.
     world.entity_mut(id).unwrap().position = [0.0, 0.0, -0.3];
-    poses.ticked(&world);
+    poses.ticked(&world, [id]);
     let mut shown = world.clone();
     poses.apply(&mut shown, 0.5);
     assert!(close(shown.entity(id).unwrap().position[2], -0.25, 1e-12));
@@ -626,7 +626,10 @@ fn a_player_far_from_the_terrain_still_gets_a_camera() {
     let (world, _) = one_walker([1e6, 50.0, -1e6]);
     let game = Game::new(world);
     assert!(game.camera(1.5).validate_ok());
-    let _ = pose::characters(game.session().current_world());
+    let _ = pose::characters(
+        game.session().current_world(),
+        [gamecraft_world::EntityId(1)],
+    );
 }
 
 // ---- combat effects ----
@@ -1142,4 +1145,76 @@ fn the_player_is_searched_for_again_only_when_it_could_have_changed() {
         "Resident"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---- the frame costs work in proportion to the characters ----
+
+/// `statics` boxes, then two characters.
+fn town(statics: usize) -> World {
+    let mut world = World::new("town", 1);
+    for i in 0..statics {
+        world
+            .add_entity(EntityDraft {
+                position: [(i % 100) as f64 * 2.0 + 10.0, 0.0, (i / 100) as f64 * 2.0],
+                components: vec![Component::Shape(gamecraft_world::Shape::default())],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+    }
+    for at in [[0.0, 0.0, 0.0], [3.0, 0.0, 0.0]] {
+        world
+            .add_entity(EntityDraft {
+                position: at,
+                components: vec![Component::Character(Character::default())],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+    }
+    world
+}
+
+#[test]
+fn a_window_frame_walks_no_entity_however_big_the_world() {
+    for statics in [40, 4_000] {
+        let mut game = Game::new(town(statics));
+        game.key(Key::Forward, true);
+        // The first frames settle: the hand-over of assets takes its baseline once.
+        frames(&mut game, 3);
+        let _ = game.take_assets();
+        for frame in 0..10 {
+            let before = gamecraft_world::entity_walks();
+            game.frame(DT);
+            let _ = game.take_assets();
+            let _ = game.display_world();
+            let _ = game.camera(1.5);
+            let _ = game.follows();
+            assert_eq!(
+                gamecraft_world::entity_walks() - before,
+                0,
+                "{statics} statics, frame {frame}: the frame walked the world"
+            );
+        }
+        assert_eq!(game.player_searches(), 1, "the player was looked for once");
+    }
+}
+
+#[test]
+fn the_window_follows_the_first_character_and_keeps_no_hashes() {
+    let mut game = Game::new(town(30));
+    let first = game.player().unwrap();
+    let lowest = game
+        .session()
+        .current_world()
+        .entities()
+        .find(|e| e.character().is_some())
+        .map(|e| e.id);
+    assert_eq!(Some(first), lowest);
+    frames(&mut game, 5);
+    assert_eq!(game.player(), Some(first));
+    let journal = game.session().journal().unwrap();
+    assert!(!journal.entries.is_empty());
+    assert!(journal.entries.iter().all(|e| e.hash.is_none()));
+    // The automation's answer still carries the hash by default.
+    let state = game.session_mut().run("sim.state", &json!({})).unwrap();
+    assert!(state["hash"].is_string());
 }

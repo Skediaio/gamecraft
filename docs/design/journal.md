@@ -39,6 +39,13 @@ static part): a journal edited by hand diverges at the edited entry itself, so t
 named is the tick of the change, not the end of the next step. The cost is one hash per command,
 which is small next to a step.
 
+A host that steps every frame and never replays (the window) turns the hashes off with
+`Session::set_journal_hashes(false)`: its entries then carry no `hash` and the journal no `final`,
+so a replay checks the ticks only. The hash visits every entity that has health, which in a world
+of hundreds of thousands of entities costs more than the frame. The file format is unchanged
+(`hash` and `final` were already optional on reading); sessions that do not opt out record as
+before.
+
 ### The file
 
 One JSON document, version 1, written with the world and each entry on a line of their own so a

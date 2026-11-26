@@ -171,6 +171,11 @@ pub struct Host {
     /// The model assets whose files the renderer was given since the assets were set.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) provided: std::collections::BTreeSet<String>,
+    /// The world shown when the models' files were last handed over: the next hand-over looks
+    /// only at the entities that differ from it (`None`: at every entity). Reset wherever
+    /// `provided` is, since a changed catalog may now provide what was missing.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) handed: Option<gamecraft_world::World>,
     /// The folder of the pack whose assets are open: the open project's root pack, or the
     /// pack of the open world file.
     #[cfg(not(target_arch = "wasm32"))]
@@ -200,6 +205,8 @@ impl Host {
             assets: std::collections::BTreeMap::new(),
             #[cfg(not(target_arch = "wasm32"))]
             provided: std::collections::BTreeSet::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            handed: None,
             #[cfg(not(target_arch = "wasm32"))]
             pack: None,
             #[cfg(not(target_arch = "wasm32"))]

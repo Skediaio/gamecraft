@@ -19,7 +19,7 @@
 
 use gamecraft_math::{Portable, deg_to_rad};
 use gamecraft_world::{Entity, EntityId, World};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The side of a cell, metres. Small enough that a kilometre of ray and a character's
 /// surroundings look at a few hundred entities in a district, large enough that a 8 km world
@@ -156,7 +156,6 @@ enum Place {
 #[derive(Clone, Debug)]
 struct Member {
     id: EntityId,
-    place: Place,
     /// The cells it is in (`Place::Cells`).
     cells: Vec<[i64; 2]>,
 }
@@ -170,6 +169,9 @@ pub struct SpatialIndex {
     by_entity: BTreeMap<EntityId, u32>,
     /// Slots of members that left, taken first by the next one.
     free: Vec<u32>,
+    /// The members found everywhere (`Place::Everywhere`), kept so that a query adds them
+    /// without visiting every member.
+    everywhere: BTreeSet<EntityId>,
 }
 
 impl SpatialIndex {
@@ -252,12 +254,11 @@ impl SpatialIndex {
             self.cells.entry(cell).or_default().push(slot);
         }
         if let Some(member) = self.members.get_mut(slot as usize) {
-            *member = Some(Member {
-                id: e.id,
-                place,
-                cells,
-            });
+            *member = Some(Member { id: e.id, cells });
             self.by_entity.insert(e.id, slot);
+            if place == Place::Everywhere {
+                self.everywhere.insert(e.id);
+            }
         }
     }
 
@@ -309,6 +310,7 @@ impl SpatialIndex {
         let Some(slot) = self.by_entity.remove(&id) else {
             return;
         };
+        self.everywhere.remove(&id);
         if let Some(member) = self.members.get_mut(slot as usize).and_then(Option::take) {
             for cell in member.cells {
                 if let Some(list) = self.cells.get_mut(&cell) {
@@ -441,11 +443,7 @@ impl SpatialIndex {
 
     /// The members found everywhere (too large for the grid, or characters).
     fn everywhere(&self) -> impl Iterator<Item = EntityId> + '_ {
-        self.members
-            .iter()
-            .flatten()
-            .filter(|m| m.place != Place::Cells)
-            .map(|m| m.id)
+        self.everywhere.iter().copied()
     }
 
     /// The entities a character at `p` (x, z) with `reach` metres around it could meet in a

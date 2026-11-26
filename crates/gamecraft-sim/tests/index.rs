@@ -520,3 +520,33 @@ fn what_is_around_a_place_holds_every_solid_that_could_meet_it() {
     }
     let _ = field;
 }
+
+#[test]
+fn what_is_found_everywhere_follows_the_world_as_it_changes() {
+    let (before, _field, [_, _, huge]) = roads_world();
+    let mut index = SpatialIndex::build(&before);
+    let found = index.found_everywhere();
+    assert!(found >= 1 && index.near([0.0, 3900.0], 2.0).contains(&huge));
+    // The road found everywhere goes: no query offers it any more, and the count follows.
+    let mut after = before.clone();
+    after.remove_entity(huge).unwrap();
+    index.update(&before, &after);
+    assert_eq!(index.found_everywhere(), found - 1);
+    assert!(!index.near([0.0, 3900.0], 2.0).contains(&huge));
+    assert_eq!(index.len(), 2);
+    // It comes back as a new entity of the same kind: found everywhere again.
+    let mut again = after.clone();
+    let road = before.entity(huge).unwrap().clone();
+    let id = again
+        .add_entity(EntityDraft {
+            name: "Road".into(),
+            components: road.components.clone(),
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    index.update(&after, &again);
+    assert_eq!(index.found_everywhere(), found);
+    assert!(index.near([0.0, 3900.0], 2.0).contains(&id));
+    // A rebuild from scratch agrees.
+    assert_eq!(SpatialIndex::build(&again).found_everywhere(), found);
+}

@@ -8,6 +8,39 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-11-26: A window frame does work in proportion to what moves, not to the entities
+
+A play test of a world with about 525 000 entities and one character ran at 1.5 frames per second:
+91 % of the main thread went to about 28 walks of every entity per frame (a slow frame runs four
+ticks). Decisions:
+
+- **The state hash is a choice of the caller.** `sim.step` and `sim.state` take `hash` (default
+  true) and leave it out of the answer when false; the hash visits every entity that has health, so
+  a window that never reads it does not pay. The default keeps every pinned answer. Chosen over a
+  cached or incremental hash (a second source of truth for the oracle of determinism, to keep in
+  step with every command that changes health).
+- **The journal hashes only when the session says so.** `Session::set_journal_hashes(false)` (the
+  window sets it) records entries without `hash` and a journal without `final`; both were already
+  optional in the file format, so the format and what a replay checks (ticks, then hashes where
+  there are any) do not change. Sessions that do not opt out record as before.
+- **Characters come from the simulation's bodies**, one per character in id order, for the answers
+  of `sim.step` and `sim.state`, the window's poses and its player. While nothing plays, the
+  window lists characters once per revision of the view.
+- **The renderer syncs from a change list.** `WorldRenderer::sync` keeps the world of its last sync
+  (a copy is one reference count) and asks `World::changed_entities_since` which entities differ;
+  the geometry key, the lights and the water plan look at those only. An unchanged world costs
+  O(1); a moved character O(characters); a removal (the one case the change list cannot give) falls
+  back to one full pass. Lights are kept per entity so a lantern that walks costs one update.
+- **The asset hand-over does the same** against the world it last looked at, and forgets that world
+  wherever the host's catalog of assets changes.
+- **The spatial index keeps the members found everywhere as a set.** Every query adds them, and
+  it used to find them by visiting every member: one walk of the world per solid test, about a
+  millisecond a tick at 300 000 entities.
+- **Messages name their recipients from the bodies** too (`sim.state` lists them every frame).
+- **Tests count walks, not milliseconds.** `gamecraft_world::entity_walks()` counts calls of
+  `World::entities` on the thread; a test asserts a window tick, a game frame and a renderer sync
+  make none, in a small and a large world.
+
 ### 2026-11-26: Attachments are a tree on the model component, placed through sockets the host measures
 
 Roadmap item 14 asked for attachments as separate models on nested sockets, with the full rotation

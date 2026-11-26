@@ -214,6 +214,10 @@ pub struct Session {
     play: PlayLog,
     /// The journal of the current simulation, or of the last one until the next `sim.start`.
     journal: Option<Journal>,
+    /// Whether the journal records the state hash after each entry (default). Off, an entry
+    /// has no `hash` and the journal has no `final`, so a replay checks ticks only: the hash
+    /// walks every entity that has health, which a window stepping every frame cannot afford.
+    journal_hashes: bool,
     /// The journal a `sim.start` inside the running transaction replaced, to put back when
     /// the transaction fails.
     journal_stash: Option<Option<Journal>>,
@@ -267,6 +271,7 @@ impl Session {
             cleared_in_transaction: false,
             play: PlayLog::default(),
             journal: None,
+            journal_hashes: true,
             journal_stash: None,
             depth: 0,
             validated: None,
@@ -317,6 +322,19 @@ impl Session {
         self.journal.as_ref()
     }
 
+    /// Chooses whether the journal hashes the state after every entry (the default). A host
+    /// that steps once per frame and never replays (the window) turns it off: entries then carry
+    /// no hash and the journal no final state, so a replay compares ticks only. Applies to
+    /// entries recorded from now on.
+    pub fn set_journal_hashes(&mut self, on: bool) {
+        self.journal_hashes = on;
+    }
+
+    /// Whether the journal hashes the state after every entry ([`Session::set_journal_hashes`]).
+    pub fn journal_hashes(&self) -> bool {
+        self.journal_hashes
+    }
+
     /// Records a command that succeeded while playing, at `tick` (the tick before it ran).
     fn record(&mut self, command: &str, params: &Value, tick: u64) {
         let Some(sim) = &self.live else {
@@ -333,15 +351,15 @@ impl Session {
             return;
         }
         let after = sim.tick();
-        let hash = hash_text(sim.state_hash());
+        let hash = self.journal_hashes.then(|| hash_text(sim.state_hash()));
         journal.entries.push(JournalEntry {
             tick,
             command: command.to_string(),
             params: params.clone(),
             end_tick: (command == "sim.step").then_some(after),
-            hash: Some(hash.clone()),
+            hash: hash.clone(),
         });
-        journal.end = Some(JournalEnd { tick: after, hash });
+        journal.end = hash.map(|hash| JournalEnd { tick: after, hash });
     }
 
     fn journal_mark(&self) -> JournalMark {
@@ -561,7 +579,7 @@ impl Session {
     /// and its triggers).
     pub(crate) fn mark_journal_start(&mut self) {
         if let (Some(sim), Some(journal)) = (&self.live, &mut self.journal) {
-            journal.end = Some(JournalEnd {
+            journal.end = self.journal_hashes.then(|| JournalEnd {
                 tick: sim.tick(),
                 hash: hash_text(sim.state_hash()),
             });
