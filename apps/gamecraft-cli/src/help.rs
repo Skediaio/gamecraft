@@ -91,7 +91,8 @@ Options:
   --size WxH       Pixels, 16 to 3840 wide and 16 to 2160 tall (default 960x540)
   --camera JSON    '{\"position\": [x, y, z], \"target\": [x, y, z], \"fov_y_deg\": 60}', metres
   --follow ENTITY  Through the eyes of an entity (id or name) or behind it
-  --view V         With --follow: first (the character's eyes) or third (the default)
+  --view V         With --follow: first (the character's eyes; its own body is left out of the
+                   picture) or third (the default)
   --distance M     With --follow and the third person: metres behind the entity (default 6)";
 
 pub const PLAY: &str = "\

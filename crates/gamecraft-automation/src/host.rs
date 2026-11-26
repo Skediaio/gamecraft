@@ -74,6 +74,15 @@ pub enum CameraRequest {
     },
 }
 
+/// The character whose body a picture leaves out: the one the camera is in the eyes of, since
+/// its own body would fill the view from inside; none from behind a character, or from anywhere
+/// else. One rule for every picture ([`CameraRequest::hidden_character`], which the host puts
+/// in [`RenderRequest::hidden`]) and for the window, so they cannot drift apart. What the
+/// character holds stays drawn, as the renderer decides.
+pub fn hidden_body(followed: Option<EntityId>, first_person: bool) -> Option<EntityId> {
+    followed.filter(|_| first_person)
+}
+
 /// What `view.render` asks a renderer for.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RenderRequest {
@@ -86,6 +95,10 @@ pub struct RenderRequest {
     /// The animation clock, seconds: wind and water move with it. The simulation's time while
     /// playing unless the request gives one, else 0.
     pub time_s: f64,
+    /// The character whose body the picture leaves out: the one the camera follows in first
+    /// person ([`hidden_body`]), `None` otherwise. A renderer applies it as
+    /// `gamecraft_render::WorldRenderer::set_hidden_character` before it syncs its scene.
+    pub hidden: Option<EntityId>,
 }
 
 /// A picture: PNG bytes and what the renderer says about it.
@@ -116,6 +129,24 @@ pub trait Pictures {
     /// world shows that it has not handed over yet. The default keeps nothing.
     fn provide_asset(&mut self, path: &str, bytes: Vec<u8>) {
         let _ = (path, bytes);
+    }
+}
+
+impl CameraRequest {
+    /// The character the camera follows, and whether it is in that character's eyes;
+    /// `None` for a camera that follows nobody.
+    pub fn followed(&self) -> Option<(EntityId, bool)> {
+        match self {
+            CameraRequest::FirstPerson { entity } => Some((*entity, true)),
+            CameraRequest::ThirdPerson { entity, .. } => Some((*entity, false)),
+            CameraRequest::Framing | CameraRequest::LookAt { .. } => None,
+        }
+    }
+
+    /// The character whose body a picture from here leaves out ([`hidden_body`]).
+    pub fn hidden_character(&self) -> Option<EntityId> {
+        self.followed()
+            .and_then(|(entity, first_person)| hidden_body(Some(entity), first_person))
     }
 }
 

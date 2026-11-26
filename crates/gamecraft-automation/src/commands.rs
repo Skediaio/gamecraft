@@ -538,11 +538,13 @@ impl Host {
             Some(path) => Some(self.picture_path(path)?),
             None => None,
         };
+        let hidden = camera.hidden_character();
         let request = RenderRequest {
             width,
             height,
             camera,
             time_s,
+            hidden,
         };
         #[cfg(not(target_arch = "wasm32"))]
         self.provide_assets();

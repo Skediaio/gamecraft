@@ -108,7 +108,8 @@ gamecraft-cli render valley.gamecraft --out top.png --camera '{"position": [0, 1
 Draws the world to a PNG on the GPU and prints what the renderer says: the camera it used, what it
 drew (`stats`) and `problems`, for example an unknown plant species. Without a camera the whole
 world is framed. `--follow` takes an entity's id or name: `--view third` (the default) looks at it
-from behind, `--view first` through a character's eyes. Without a GPU it fails with code 1 and says
+from behind, `--view first` through a character's eyes (its own body is left out of the picture,
+as in the window; what it holds stays drawn). Without a GPU it fails with code 1 and says
 so; everything else works without one. A world file's models come from the nearest `pack.json`
 above it, or from `--pack DIR`; without a pack they are magenta boxes and `problems` says, in one
 sentence, which models are missing and what to do.

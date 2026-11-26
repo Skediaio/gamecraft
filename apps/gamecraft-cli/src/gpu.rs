@@ -22,6 +22,8 @@ struct Gpu {
     synced: Option<u64>,
     /// The character the last picture's camera followed.
     followed: Option<EntityId>,
+    /// The character the last picture left out (followed in first person).
+    hidden: Option<EntityId>,
 }
 
 fn open_gpu() -> Result<Gpu, String> {
@@ -30,6 +32,7 @@ fn open_gpu() -> Result<Gpu, String> {
             renderer: WorldRenderer::new(device, queue),
             synced: None,
             followed: None,
+            hidden: None,
         }),
         Err(RenderError::NoGpu(why)) => Err(format!(
             "no GPU was found ({why}); pictures need a GPU adapter or a software Vulkan \
@@ -64,16 +67,18 @@ impl Pictures for GpuPictures {
         let aspect = f64::from(request.width) / f64::from(request.height);
         let camera = camera_for(world, heights, &request.camera, aspect)?;
         // A camera that follows a character: its model is never culled by distance, which
-        // is a change of the scene, not of the world.
-        let followed = match &request.camera {
-            CameraRequest::FirstPerson { entity } => Some(*entity),
-            CameraRequest::ThirdPerson { entity, .. } => Some(*entity),
-            CameraRequest::Framing | CameraRequest::LookAt { .. } => None,
-        };
+        // is a change of the scene, not of the world. In its eyes, its own body is left out
+        // (the host says which character, by the rule the window follows too).
+        let followed = request.camera.followed().map(|(entity, _)| entity);
         let refollowed = gpu.followed != followed;
         gpu.followed = followed;
         gpu.renderer.set_followed_character(followed);
-        if gpu.synced != Some(view_revision) || refollowed {
+        let rehidden = gpu.hidden != request.hidden;
+        gpu.hidden = request.hidden;
+        if rehidden {
+            gpu.renderer.set_hidden_character(request.hidden);
+        }
+        if gpu.synced != Some(view_revision) || refollowed || rehidden {
             gpu.renderer.sync(world, heights);
             gpu.synced = Some(view_revision);
         }

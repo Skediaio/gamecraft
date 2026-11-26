@@ -592,12 +592,10 @@ impl Game {
         world
     }
 
-    /// The character not to draw: the player in first person (the camera is inside it).
+    /// The character not to draw: the player in first person (the camera is inside it), by
+    /// the rule every picture follows ([`gamecraft_automation::hidden_body`]).
     pub fn hidden_character(&self) -> Option<EntityId> {
-        match self.view {
-            ViewMode::FirstPerson => self.player(),
-            ViewMode::ThirdPerson => None,
-        }
+        gamecraft_automation::hidden_body(self.player(), self.view == ViewMode::FirstPerson)
     }
 
     /// The height field of the world shown.

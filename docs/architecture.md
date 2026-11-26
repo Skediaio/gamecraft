@@ -104,7 +104,9 @@ and the steps with their ticks and hashes, so a directed session replays to the 
 simulation, or else the document. The adapter turns the height field into terrain chunks, each
 plant into meshes and textures from VisionCraft's generator, each shape into a mesh, and the
 environment into sun, sky, clouds, mist and wind, each attachment at its socket's full
-rotation, then reads the frame back and encodes a PNG.
+rotation, then reads the frame back and encodes a PNG. A picture taken in a character's eyes
+leaves that character's own body out, by the rule the window follows too
+(`gamecraft_automation::hidden_body`): the camera is inside it.
 
 ## Determinism
 

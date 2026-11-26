@@ -82,6 +82,8 @@ fn the_camera_variants() {
             distance_m: 6.0
         }
     );
+    // From behind, the character's body is drawn: nobody is left out.
+    assert_eq!(seen.borrow().last().unwrap().request.hidden, None);
     ok(
         &mut h,
         "view.render",
@@ -93,6 +95,21 @@ fn the_camera_variants() {
             entity: EntityId(3)
         }
     );
+    // In its eyes, its own body would fill the view from inside: it is left out, as the
+    // window leaves it out.
+    assert_eq!(
+        seen.borrow().last().unwrap().request.hidden,
+        Some(EntityId(3))
+    );
+    assert_eq!(
+        gamecraft_automation::hidden_body(Some(EntityId(3)), true),
+        Some(EntityId(3))
+    );
+    assert_eq!(
+        gamecraft_automation::hidden_body(Some(EntityId(3)), false),
+        None
+    );
+    assert_eq!(gamecraft_automation::hidden_body(None, true), None);
     ok(
         &mut h,
         "view.render",
@@ -107,6 +124,10 @@ fn the_camera_variants() {
         }
     );
     assert_eq!(last.time_s, 4.0);
+    assert_eq!(last.hidden, None);
+    // A picture that follows nobody leaves nobody out, whatever came before.
+    ok(&mut h, "view.render", json!({}));
+    assert_eq!(seen.borrow().last().unwrap().request.hidden, None);
 }
 
 #[test]

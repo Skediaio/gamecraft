@@ -157,6 +157,126 @@ fn view_render_over_serve_follows_an_entity() {
     assert!(s.finish());
 }
 
+/// Decodes a PNG into RGBA8 pixels (width, height, rgba).
+fn decode_rgba(bytes: &[u8]) -> (u32, u32, Vec<u8>) {
+    let mut reader = png::Decoder::new(std::io::Cursor::new(bytes))
+        .read_info()
+        .unwrap();
+    let mut buf = vec![0; reader.output_buffer_size()];
+    let info = reader.next_frame(&mut buf).unwrap();
+    let data = &buf[..info.buffer_size()];
+    let step = info.color_type.samples();
+    let rgba: Vec<u8> = data
+        .chunks_exact(step)
+        .flat_map(|p| {
+            let mut px = vec![p[0], p[1], p[2], 255];
+            if step == 4 {
+                px[3] = p[3];
+            }
+            px
+        })
+        .collect();
+    (info.width, info.height, rgba)
+}
+
+/// Pixels of the character's safety orange in the rows `from` to `to` thirds of the picture.
+fn orange(rgba: &[u8], width: u32, height: u32, from: usize, to: usize) -> usize {
+    let (w, h) = (width as usize, height as usize);
+    let mut n = 0;
+    for y in from * h / 3..to * h / 3 {
+        for x in 0..w {
+            let i = (y * w + x) * 4;
+            let (r, g, b) = (
+                i32::from(rgba[i]),
+                i32::from(rgba[i + 1]),
+                i32::from(rgba[i + 2]),
+            );
+            if r > 120 && r > g + 40 && g > b {
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
+#[test]
+fn a_first_person_picture_hides_the_followed_character_s_own_body() {
+    // As the window does: in a character's eyes its own capsule would fill the view; from
+    // behind it, the body is drawn.
+    let dir = Temp::new("first-person");
+    let made = run_in(
+        &dir.0,
+        &[
+            "run",
+            "--cmd",
+            "terrain.set",
+            "--params",
+            r#"{"kind":"flat","size_m":64,"cell_m":2}"#,
+            "--cmd",
+            "entity.add",
+            "--params",
+            r#"{"name":"Scout","at":[0,0],"components":[{"type":"character"}]}"#,
+            "--out",
+            "w.gamecraft",
+        ],
+    );
+    assert_eq!(made.code, 0, "{}", made.err);
+    let render = |out: &str, view: &str| {
+        let r = run_in(
+            &dir.0,
+            &[
+                "render",
+                "w.gamecraft",
+                "--follow",
+                "Scout",
+                "--view",
+                view,
+                "--out",
+                out,
+                "--size",
+                "240x135",
+            ],
+        );
+        if r.code != 0 && !has_gpu(&r.err) {
+            return None;
+        }
+        assert_eq!(r.code, 0, "{}", r.err);
+        Some(decode_rgba(&std::fs::read(dir.path(out)).unwrap()))
+    };
+    let Some((w, h, third)) = render("third.png", "third") else {
+        return;
+    };
+    let body = orange(&third, w, h, 0, 3);
+    println!("third person: {body} orange pixels");
+    assert!(body > 30, "the followed character is drawn from behind");
+    let (w, h, first) = render("first.png", "first").expect("the adapter was there");
+    let lower = orange(&first, w, h, 2, 3);
+    let anywhere = orange(&first, w, h, 0, 3);
+    println!("first person: {lower} orange pixels in the lower third, {anywhere} anywhere");
+    assert!(lower < 20, "the character's own body is not in its view");
+    assert!(anywhere < 50, "the character's own body is not in its view");
+    // Without --follow the body is drawn too: the framing view is nobody's eyes.
+    let (w, h, framed) = render("framed.png", "third").unwrap();
+    assert_eq!((w, h), (240, 135));
+    assert!(orange(&framed, w, h, 0, 3) > 0);
+    // Over one server: the same renderer goes from the eyes to behind and back while the
+    // world stands still, and each picture is right.
+    let root = dir.0.display().to_string();
+    let mut s = Server::start("serve", &["--automation-read-root", &root], &dir.0);
+    s.ok("file.open", json!({"path": "w.gamecraft"}));
+    for view in ["first_person", "third_person", "first_person"] {
+        let reply = s.reply(
+            "view.render",
+            json!({"width": 120, "height": 68, "follow": {"entity": "Scout", "view": view}}),
+        );
+        if reply["ok"] != true && !has_gpu(reply["error"].as_str().unwrap_or("")) {
+            return;
+        }
+        assert_eq!(reply["ok"], true, "{view}: {reply}");
+    }
+    assert!(s.finish());
+}
+
 #[test]
 fn the_m0_scenario_ends_with_a_picture() {
     let out: PathBuf = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../out");
