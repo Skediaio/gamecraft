@@ -154,8 +154,7 @@ What GameCraft needs and VisionCraft's renderer does not have is built in Vision
 gaps today: skeletal animation, camera-relative rendering for very large worlds, streaming of
 terrain chunks by distance, and statistics per level of detail (the renderer counts a frame's
 instances and triangles only; the adapter counts what each model drew per level again by the
-renderer's rule, `gamecraft-render/src/culling.rs`), several water surfaces in one scene
-(VisionCraft draws one `Sea`: GameCraft draws the sea or the largest area and names the others).
+renderer's rule, `gamecraft-render/src/culling.rs`).
 If the shared part grows, the renderer and the plant generator move
 to a repository of their own that both projects depend on (`decisions.md`).
 

@@ -394,8 +394,28 @@ fn command_docs_matches_the_listing() {
     let names: Vec<&str> = render.params.iter().map(|p| p.name.as_str()).collect();
     assert_eq!(
         names,
-        ["path", "width", "height", "camera", "follow", "time_s"]
+        [
+            "path",
+            "width",
+            "height",
+            "camera",
+            "follow",
+            "time_s",
+            "shadow_filter",
+            "shadow_radius_m"
+        ]
     );
+    let filter = render
+        .params
+        .iter()
+        .find(|p| p.name == "shadow_filter")
+        .unwrap();
+    assert_eq!(
+        filter.allowed,
+        ["hard", "pcf4", "pcf9", "pcf16", "pcss"],
+        "the listing says what a filter may be"
+    );
+    assert!(!filter.required);
 }
 
 fn add(name: &str, x: f64) -> Value {

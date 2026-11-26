@@ -524,6 +524,7 @@ fn request() -> PictureRequest {
             fov_y_deg: 60.0,
         },
         time_s: 0.0,
+        shadow_filter: None,
     }
 }
 
@@ -1041,4 +1042,181 @@ fn painted_layers_reach_the_chunks_and_the_apron() {
     for w in &apron.weights {
         assert_eq!(w.iter().map(|v| u32::from(*v)).sum::<u32>(), 255);
     }
+}
+
+// ---- the sun's shadow filter ----
+
+#[test]
+fn shadow_filters_are_named_parsed_and_given_a_radius() {
+    use crate::{ShadowFilter, ShadowFilterKind};
+    use visioncraft_render as vc;
+    for (name, kind) in [
+        ("hard", ShadowFilterKind::Hard),
+        ("pcf4", ShadowFilterKind::Pcf4),
+        ("pcf9", ShadowFilterKind::Pcf9),
+        ("pcf16", ShadowFilterKind::Pcf16),
+        ("pcss", ShadowFilterKind::Pcss),
+    ] {
+        let filter = ShadowFilter::parse(name, None).unwrap();
+        assert_eq!((filter.kind, filter.name()), (kind, name));
+    }
+    // The 16-tap filters spread over a radius: VisionCraft's default when none is given.
+    assert_eq!(
+        ShadowFilter::parse("pcf16", None).unwrap().radius_m,
+        Some(0.03)
+    );
+    assert_eq!(
+        ShadowFilter::parse("pcss", None).unwrap().radius_m,
+        Some(0.15)
+    );
+    assert_eq!(ShadowFilter::parse("pcf4", None).unwrap().radius_m, None);
+    assert_eq!(ShadowFilter::parse("hard", None).unwrap().radius_m, None);
+    assert_eq!(
+        ShadowFilter::parse("pcss", Some(0.2)).unwrap().radius_m,
+        Some(0.2)
+    );
+    // Refusals that name the parameter and the way out.
+    let e = ShadowFilter::parse("soft", None).unwrap_err();
+    assert!(e.contains("shadow_filter") && e.contains("pcss"), "{e}");
+    let e = ShadowFilter::parse("pcf9", Some(0.2)).unwrap_err();
+    assert!(
+        e.contains("shadow_radius_m") && e.contains("pcf16") && e.contains("pcss"),
+        "{e}"
+    );
+    for bad in [-0.1, 1.5, f64::NAN] {
+        let e = ShadowFilter::parse("pcf16", Some(bad)).unwrap_err();
+        assert!(
+            e.contains("shadow_radius_m") && e.contains("0 to 1"),
+            "{bad}: {e}"
+        );
+    }
+    // The presets: what they were (4 taps at low and medium), and high with 16 taps over
+    // 3 cm; an override replaces the preset's filter. Never fast shading (holes on Intel's Mesa).
+    let taps = |q: &vc::Quality| match q.shadow_filter {
+        vc::ShadowFilter::Hard => 1,
+        vc::ShadowFilter::Pcf { taps, .. } => taps,
+        vc::ShadowFilter::Pcss { .. } => 100,
+        // The enum is not exhaustive: a filter to come is none of these.
+        _ => u32::MAX,
+    };
+    for quality in [Quality::Low, Quality::Medium] {
+        let live = crate::renderer::live_quality(quality, None);
+        assert_eq!(taps(&live), 4, "{quality:?}");
+        assert!(!live.fast_shading);
+    }
+    let high = crate::renderer::live_quality(Quality::High, None);
+    assert_eq!(
+        high.shadow_filter,
+        vc::ShadowFilter::Pcf {
+            taps: 16,
+            radius_m: 0.03
+        }
+    );
+    assert!(!high.fast_shading);
+    let pcss = ShadowFilter::parse("pcss", Some(0.2)).unwrap();
+    let live = crate::renderer::live_quality(Quality::Low, Some(pcss));
+    assert_eq!(
+        live.shadow_filter,
+        vc::ShadowFilter::Pcss { max_radius_m: 0.2 }
+    );
+    assert_eq!(
+        live.lod_distance_percent,
+        vc::Quality::LOW.lod_distance_percent
+    );
+    assert!(!live.fast_shading, "the full shaders compile PCSS");
+    // A picture with a filter of its own is drawn at the highest quality with that filter.
+    let still = crate::renderer::still_quality(ShadowFilter::parse("pcf9", None).unwrap());
+    assert_eq!(taps(&still), 9);
+    assert_eq!(still.render_scale, vc::Quality::HIGH.render_scale);
+}
+
+// ---- water surfaces as meshes ----
+
+/// The area of a flat mesh and whether every triangle faces up.
+fn flat(mesh: &MeshData) -> (f64, bool) {
+    let mut area = 0.0;
+    let mut up = true;
+    for t in mesh.triangles() {
+        let p: Vec<[f64; 3]> = t
+            .iter()
+            .map(|&i| {
+                mesh.positions
+                    .get(i as usize)
+                    .copied()
+                    .unwrap_or_default()
+                    .map(f64::from)
+            })
+            .collect();
+        let (a, b, c) = (p[0], p[1], p[2]);
+        let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+        let n = [
+            u[1] * v[2] - u[2] * v[1],
+            u[2] * v[0] - u[0] * v[2],
+            u[0] * v[1] - u[1] * v[0],
+        ];
+        up &= n[1] > 0.0;
+        area += 0.5 * (n[1] * n[1] + n[0] * n[0] + n[2] * n[2]).sqrt();
+    }
+    (area, up)
+}
+
+#[test]
+fn a_water_outline_becomes_a_flat_mesh_facing_up() {
+    let square = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
+    let mesh = mesh::water_polygon(&square, 2.5).unwrap();
+    assert_eq!(mesh.triangle_count(), 2, "a square is two triangles");
+    assert_eq!(flat(&mesh), (4.0, true));
+    assert!(
+        mesh.positions.iter().all(|p| p[1] == 2.5),
+        "flat at its level"
+    );
+    // The same square wound the other way, with its first point repeated at the end and a
+    // point doubled: the same mesh.
+    let mut cw = square;
+    cw.reverse();
+    let mut ragged: Vec<[f64; 2]> = cw.to_vec();
+    ragged.extend([cw[0], cw[0]]);
+    let again = mesh::water_polygon(&ragged, 2.5).unwrap();
+    assert_eq!(flat(&again), (4.0, true));
+    assert_eq!(again.triangle_count(), 2);
+    // A concave L: its area, to a square millimetre, every triangle facing up.
+    let ell = [
+        [0.0, 0.0],
+        [4.0, 0.0],
+        [4.0, 1.0],
+        [1.0, 1.0],
+        [1.0, 3.0],
+        [0.0, 3.0],
+    ];
+    let mesh = mesh::water_polygon(&ell, 0.0).unwrap();
+    assert_eq!(mesh.triangle_count(), 4);
+    let (area, up) = flat(&mesh);
+    assert!((area - 6.0).abs() < 1e-6 && up, "{area} {up}");
+    // A many-sided outline (the 64 points allowed): a regular 64-gon's area is close to the
+    // circle's.
+    let circle: Vec<[f64; 2]> = (0..64)
+        .map(|k| {
+            let a = 2.0 * std::f64::consts::PI * f64::from(k) / 64.0;
+            [10.0 * a.cos(), 10.0 * a.sin()]
+        })
+        .collect();
+    let mesh = mesh::water_polygon(&circle, 1.0).unwrap();
+    assert_eq!(mesh.triangle_count(), 62);
+    let (area, up) = flat(&mesh);
+    // (A 64-gon's area is a little under the circle's 314.159.)
+    assert!((area - 313.65).abs() < 0.05 && up, "{area} {up}");
+    // A bow tie is cut into its two lobes: what the simulation's even-odd rule covers too.
+    let bow = [[0.0, 0.0], [2.0, 2.0], [2.0, 0.0], [0.0, 2.0]];
+    let mesh = mesh::water_polygon(&bow, 0.0).unwrap();
+    assert_eq!(mesh.triangle_count(), 2);
+    assert_eq!(flat(&mesh), (4.0, true));
+    // What has no surface (every point on one line) is refused with a sentence.
+    let e = mesh::water_polygon(&[[0.0, 0.0], [1.0, 1.0]], 0.0).unwrap_err();
+    assert!(e.contains("three distinct points"), "{e}");
+    let e = mesh::water_polygon(&[[0.0, 0.0], [1.0, 0.0], [f64::NAN, 1.0]], 0.0).unwrap_err();
+    assert!(e.contains("finite"), "{e}");
+    let e =
+        mesh::water_polygon(&[[0.0, 0.0], [1.0, 0.0], [2.0, 0.0], [3.0, 0.0]], 0.0).unwrap_err();
+    assert!(e.contains("simple polygon") || e.contains("three"), "{e}");
 }

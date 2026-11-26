@@ -70,6 +70,7 @@ pub mod model;
 mod plants;
 mod renderer;
 pub mod roads;
+mod shadows;
 mod water;
 
 #[cfg(test)]
@@ -84,6 +85,7 @@ pub use light::wind_towards;
 pub use renderer::WorldRenderer;
 #[cfg(not(target_arch = "wasm32"))]
 pub use renderer::headless_gpu;
+pub use shadows::{DEFAULT_PCSS_MAX_RADIUS_M, DEFAULT_RADIUS_M, ShadowFilter, ShadowFilterKind};
 
 /// Smallest picture side, pixels.
 pub const PICTURE_MIN_SIDE: u32 = 16;
@@ -94,15 +96,17 @@ pub const PICTURE_MAX_HEIGHT: u32 = 2160;
 
 /// The effects of live frames ([`WorldRenderer::set_quality`]): the renderer's presets of
 /// shadows, ambient occlusion, anti-aliasing and render scale. Pictures are always drawn at the
-/// highest.
+/// highest, with a shadow filter of their own when the request names one
+/// ([`PictureRequest::shadow_filter`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Quality {
-    /// For slow or integrated GPUs: fewer effects, a lower render scale.
+    /// For slow or integrated GPUs: fewer effects, a lower render scale, 4-tap sun shadows.
     Low,
-    /// The default: ambient occlusion, bloom, three quarters of the size upscaled.
+    /// The default: ambient occlusion, bloom, three quarters of the size upscaled, 4-tap sun
+    /// shadows.
     #[default]
     Medium,
-    /// Full size, 4x MSAA, soft and contact shadows.
+    /// Full size, 4x MSAA, contact shadows and a 16-tap sun shadow over 3 cm.
     High,
 }
 
@@ -128,7 +132,7 @@ impl Quality {
     }
 }
 
-/// What to draw: the size, the camera and the animation clock.
+/// What to draw: the size, the camera, the animation clock and the sun's shadow filter.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PictureRequest {
     /// Width in pixels, 16 to 3840.
@@ -139,6 +143,10 @@ pub struct PictureRequest {
     pub camera: Camera,
     /// Animation clock in seconds (the wind's sway); any finite value.
     pub time_s: f64,
+    /// How the sun's shadows are filtered, over the highest quality's 9 taps; `None` as the
+    /// preset does. A picture with a filter of its own is a photo of one sample through a
+    /// pinhole, so its plants keep their finest levels twice as far.
+    pub shadow_filter: Option<ShadowFilter>,
 }
 
 impl PictureRequest {
@@ -199,6 +207,26 @@ pub struct PictureStats {
     pub models: Vec<ModelStats>,
     /// What the far levels of cells drew.
     pub hlod: HlodStats,
+    /// The water surfaces that were in view and how each was reflected ([`WaterStats`]), the
+    /// sea first when it shows; empty without water in view.
+    pub water: Vec<WaterStats>,
+    /// How many water areas the world holds, in view or not.
+    pub water_areas: usize,
+}
+
+/// A water surface of a picture or a frame and how it was reflected.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WaterStats {
+    /// The entity with the `water` component.
+    pub entity: gamecraft_world::EntityId,
+    /// Its name.
+    pub name: String,
+    /// The height of the surface, metres.
+    pub level_m: f64,
+    /// How it was reflected: `planar` (a mirrored pass about its plane; the best
+    /// `Quality::water_planes` surfaces of the view get one), `screen_space` (the opaque scene
+    /// of the frame) or `environment` (the sky's cube); the sea without a pass takes the sky.
+    pub tier: String,
 }
 
 /// What the far levels of detail ([`hlod`]) drew in the view of a picture: the cells with a

@@ -431,6 +431,180 @@ pub fn layer_weights(normal_y: f64) -> [u8; 8] {
     weights
 }
 
+/// A flat water surface: the polygon `outline` (`[x, z]`, world axes, a closed line whose last
+/// point joins its first) at the height `level`, facing up, one vertex per point and three
+/// indices per triangle, by ear clipping: a pond is drawn as a mesh item with a water material
+/// (`water.rs`). An outline that is not a simple polygon (fewer than three distinct points, or
+/// no ear to cut: self-intersecting or degenerate) is an error that says so; the caller draws
+/// it as a fan and names it.
+pub fn water_polygon(outline: &[[f64; 2]], level: f64) -> Result<MeshData, String> {
+    // Distinct points only: consecutive points closer than a millimetre are one.
+    let mut points: Vec<[f64; 2]> = Vec::with_capacity(outline.len());
+    for &p in outline {
+        if p.iter().any(|v| !v.is_finite()) {
+            return Err("an outline holds a number that is not finite".into());
+        }
+        if points.last().is_none_or(|q| dist2(p, *q) > 1e-6) {
+            points.push(p);
+        }
+    }
+    if let (Some(first), Some(last)) = (points.first(), points.last())
+        && points.len() > 1
+        && dist2(*first, *last) <= 1e-6
+    {
+        points.pop();
+    }
+    if points.len() < 3 {
+        return Err(format!(
+            "an outline needs at least three distinct points; this one has {}",
+            points.len()
+        ));
+    }
+    // Counter-clockwise in the (x, z) plane as the algebra counts it: the clipping's
+    // convention. (Such a triangle faces down; the triangles are written reversed.)
+    let area: f64 = (0..points.len())
+        .map(|i| {
+            let a = points.get(i).copied().unwrap_or_default();
+            let b = points
+                .get((i + 1) % points.len())
+                .copied()
+                .unwrap_or_default();
+            a[0] * b[1] - b[0] * a[1]
+        })
+        .sum();
+    if area < 0.0 {
+        points.reverse();
+    }
+    let mut rest: Vec<usize> = (0..points.len()).collect();
+    let mut triangles: Vec<[usize; 3]> = Vec::with_capacity(points.len().saturating_sub(2));
+    // Ear clipping: a convex corner whose triangle holds none of the other points.
+    while rest.len() > 3 {
+        let n = rest.len();
+        let ear = (0..n).find(|&k| {
+            let tri = corner(&rest, &points, k);
+            cross(tri[0], tri[1], tri[2]) > 1e-12
+                && (0..n).all(|j| {
+                    (j == k || j == (k + 1) % n || j == (k + n - 1) % n)
+                        || !inside(
+                            points
+                                .get(rest.get(j).copied().unwrap_or(0))
+                                .copied()
+                                .unwrap_or_default(),
+                            tri,
+                        )
+                })
+        });
+        match ear {
+            Some(k) => {
+                triangles.push([
+                    rest.get((k + n - 1) % n).copied().unwrap_or(0),
+                    rest.get(k).copied().unwrap_or(0),
+                    rest.get((k + 1) % n).copied().unwrap_or(0),
+                ]);
+                rest.remove(k);
+            }
+            None => {
+                return Err(
+                    "an outline that is not a simple polygon (it crosses itself or runs back \
+                     on itself) cannot be cut into triangles"
+                        .into(),
+                );
+            }
+        }
+    }
+    if let [a, b, c] = rest.get(0..3).unwrap_or(&[0, 0, 0]) {
+        triangles.push([*a, *b, *c]);
+    }
+    let mut mesh = MeshData::default();
+    let up = [0.0, 1.0, 0.0];
+    let index: Vec<u32> = points
+        .iter()
+        .map(|&[x, z]| mesh.vertex([x, level, z], up))
+        .collect();
+    for [a, b, c] in triangles {
+        let (Some(&i), Some(&j), Some(&k)) = (index.get(a), index.get(b), index.get(c)) else {
+            continue;
+        };
+        let tri = [
+            points.get(a).copied().unwrap_or_default(),
+            points.get(b).copied().unwrap_or_default(),
+            points.get(c).copied().unwrap_or_default(),
+        ];
+        // Reversed: counter-clockwise in (x, z) is clockwise seen from above. A lobe of a
+        // self-intersecting outline (a bow tie) is wound the other way, and faces up as well.
+        if cross(tri[0], tri[1], tri[2]) > 0.0 {
+            mesh.triangle(i, k, j);
+        } else {
+            mesh.triangle(i, j, k);
+        }
+    }
+    Ok(mesh)
+}
+
+/// A flat surface over `outline` at `level` as a fan from its first point: what an outline
+/// that cannot be cut into triangles ([`water_polygon`]'s error) is drawn as.
+pub fn water_fan(outline: &[[f64; 2]], level: f64) -> MeshData {
+    let mut mesh = MeshData::default();
+    let up = [0.0, 1.0, 0.0];
+    let points: Vec<[f64; 2]> = outline
+        .iter()
+        .copied()
+        .filter(|p| p.iter().all(|v| v.is_finite()))
+        .collect();
+    let index: Vec<u32> = points
+        .iter()
+        .map(|&[x, z]| mesh.vertex([x, level, z], up))
+        .collect();
+    for k in 1..points.len().saturating_sub(1) {
+        let (Some(&p0), Some(&pk), Some(&pn)) = (points.first(), points.get(k), points.get(k + 1))
+        else {
+            continue;
+        };
+        let (Some(a), Some(b), Some(c)) = (
+            index.first().copied(),
+            index.get(k).copied(),
+            index.get(k + 1).copied(),
+        ) else {
+            continue;
+        };
+        if cross(p0, pk, pn) > 0.0 {
+            mesh.triangle(a, c, b);
+        } else {
+            mesh.triangle(a, b, c);
+        }
+    }
+    mesh
+}
+
+fn dist2(a: [f64; 2], b: [f64; 2]) -> f64 {
+    (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)
+}
+
+/// The three points of corner `k` of the polygon `rest` (the point before, itself, the one
+/// after).
+fn corner(rest: &[usize], points: &[[f64; 2]], k: usize) -> [[f64; 2]; 3] {
+    let n = rest.len();
+    let at = |i: usize| {
+        points
+            .get(rest.get(i % n).copied().unwrap_or(0))
+            .copied()
+            .unwrap_or_default()
+    };
+    [at(k + n - 1), at(k), at(k + 1)]
+}
+
+/// Twice the signed area of the triangle (a, b, c) in the (x, z) plane as the algebra counts
+/// it: positive when c lies to the left of a -> b (a convex corner of a counter-clockwise
+/// polygon).
+fn cross(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> f64 {
+    (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+}
+
+/// Whether `p` lies inside or on the edge of a counter-clockwise triangle (a, b, c).
+fn inside(p: [f64; 2], [a, b, c]: [[f64; 2]; 3]) -> bool {
+    cross(a, b, p) >= -1e-12 && cross(b, c, p) >= -1e-12 && cross(c, a, p) >= -1e-12
+}
+
 /// A box 1 m on each side standing on the origin: x and z from -0.5 to 0.5, y from 0 to 1.
 /// Flat normals: four vertices per face.
 pub fn unit_box() -> MeshData {

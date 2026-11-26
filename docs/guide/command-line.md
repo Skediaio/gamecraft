@@ -103,13 +103,20 @@ gamecraft-cli render valley.gamecraft --out valley.png --size 1280x720
 gamecraft-cli render valley.gamecraft --out scout.png --follow Scout --view third --distance 8
 gamecraft-cli render valley.gamecraft --out eyes.png --follow Scout --view first
 gamecraft-cli render valley.gamecraft --out top.png --camera '{"position": [0, 120, 40], "target": [0, 0, 0], "fov_y_deg": 50}'
+gamecraft-cli render valley.gamecraft --out soft.png --shadow-filter pcss
+gamecraft-cli render valley.gamecraft --out wide.png --shadow-filter pcf16 --shadow-radius 0.3
 ```
 
 Draws the world to a PNG on the GPU and prints what the renderer says: the camera it used, what it
 drew (`stats`) and `problems`, for example an unknown plant species. Without a camera the whole
 world is framed. `--follow` takes an entity's id or name: `--view third` (the default) looks at it
 from behind, `--view first` through a character's eyes (its own body is left out of the picture,
-as in the window; what it holds stays drawn). Without a GPU it fails with code 1 and says
+as in the window; what it holds stays drawn). `--shadow-filter` filters the sun's shadows of the
+picture over the preset's: `hard` (one tap, the sharpest edge), `pcf4`, `pcf9` (fixed grids a few
+shadow texels wide), `pcf16` (16 taps over `--shadow-radius` metres in the world, 0.03 by
+default) or `pcss` (soft shadows: a penumbra that grows with the distance to the occluder, at
+most `--shadow-radius` metres, 0.15 by default); the answer's `shadow` says what was used.
+Without a GPU it fails with code 1 and says
 so; everything else works without one. A world file's models come from the nearest `pack.json`
 above it, or from `--pack DIR`; without a pack they are magenta boxes and `problems` says, in one
 sentence, which models are missing and what to do.

@@ -678,6 +678,53 @@ fn invert_look_is_a_flag() {
 }
 
 #[test]
+fn the_shadow_filter_is_a_flag_with_an_optional_radius() {
+    use gamecraft_render::{ShadowFilter, ShadowFilterKind};
+    // None: the quality's own filter; PCSS with its default penumbra; the disk over a radius.
+    assert_eq!(parse(&[]).unwrap().shadow_filter, None);
+    let args = parse(&["--shadow-filter", "pcss"]).unwrap();
+    assert_eq!(
+        args.shadow_filter,
+        Some(ShadowFilter {
+            kind: ShadowFilterKind::Pcss,
+            radius_m: Some(0.15)
+        })
+    );
+    let args = parse(&[
+        "--quality",
+        "high",
+        "--shadow-filter",
+        "pcf16",
+        "--shadow-radius",
+        "0.2",
+    ])
+    .unwrap();
+    assert_eq!(args.quality, Quality::High);
+    assert_eq!(
+        args.shadow_filter.map(|f| (f.kind, f.radius_m)),
+        Some((ShadowFilterKind::Pcf16, Some(0.2)))
+    );
+    // Refusals that name the flag and the way out.
+    let e = parse(&["--shadow-radius", "0.2"]).unwrap_err();
+    assert!(e.contains("--shadow-filter") && e.contains("pcf16"), "{e}");
+    let e = parse(&["--shadow-filter", "pcf9", "--shadow-radius", "0.2"]).unwrap_err();
+    assert!(
+        e.contains("--shadow-radius") && e.contains("pcf16") && e.contains("pcss"),
+        "{e}"
+    );
+    let e = parse(&["--shadow-filter", "soft"]).unwrap_err();
+    assert!(e.contains("--shadow-filter") && e.contains("pcss"), "{e}");
+    let e = parse(&["--shadow-filter"]).unwrap_err();
+    assert!(e.contains("--shadow-filter needs a value"), "{e}");
+    let e = parse(&["--shadow-filter", "pcss", "--shadow-radius", "wide"]).unwrap_err();
+    assert!(e.contains("--shadow-radius wide"), "{e}");
+    let e = parse(&["--shadow-filter", "pcss", "--shadow-radius", "2"]).unwrap_err();
+    assert!(e.contains("--shadow-radius") && e.contains("0 to 1"), "{e}");
+    let e = parse(&["--shadow-filtr", "pcss"]).unwrap_err();
+    assert!(e.contains("did you mean --shadow-filter?"), "{e}");
+}
+
+#[test]
 fn the_left_stick_walks_the_player_north_and_start_pauses() {
     use crate::pad::PadState;
     let mut game = Game::new(example_world());

@@ -139,6 +139,7 @@ fn a_walk_through_the_example_valley_in_both_views() {
         device.clone(),
         queue.clone(),
         Quality::Medium,
+        None,
         (WIDTH, HEIGHT),
     );
     let mut game = Game::new(example_world());
@@ -253,6 +254,7 @@ fn a_lantern_carried_at_night_lights_the_way() {
         device.clone(),
         queue.clone(),
         Quality::Medium,
+        None,
         (WIDTH, HEIGHT),
     );
     let mut game = Game::new(world);
@@ -317,6 +319,7 @@ fn firing_in_first_person_shows_a_crosshair_and_tracers() {
         device.clone(),
         queue.clone(),
         Quality::Medium,
+        None,
         (WIDTH, HEIGHT),
     );
     let mut game = Game::from_project(&path).unwrap();

@@ -382,6 +382,8 @@ pub fn render(raw: &[String]) -> Res {
             "--view",
             "--distance",
             "--pack",
+            "--shadow-filter",
+            "--shadow-radius",
         ],
         &[],
     )?;
@@ -447,6 +449,18 @@ pub fn render(raw: &[String]) -> Res {
                 ));
             }
         }
+    }
+    // The sun's shadow filter of this picture, over the preset's (the host checks the pair).
+    if let Some(filter) = a.value("--shadow-filter")? {
+        params.insert("shadow_filter".into(), json!(filter));
+    }
+    if let Some(radius) = a.value("--shadow-radius")? {
+        let radius: f64 = radius.parse().map_err(|_| {
+            CliError::Usage(format!(
+                "`--shadow-radius {radius}` must be a number of metres from 0 to 1"
+            ))
+        })?;
+        params.insert("shadow_radius_m".into(), json!(radius));
     }
     let mut host = opened(file, Some(folder(&out)), pack)?;
     let result = exec(&mut host, "view.render", &Value::Object(params))?;

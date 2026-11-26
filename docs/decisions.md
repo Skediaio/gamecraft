@@ -8,6 +8,61 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-11-26: Every area of water is drawn: the sea, and a pond item per outlined area
+
+VisionCraft's integration branch (rev `41e92ca`) draws several water surfaces in one frame: the
+sea (`Sea`, one per scene) and ponds, mesh items with a water material, ranked against each other
+for the planar reflections (`Quality::water_planes`: low 0, medium 1, high 2 passes a frame; the
+rest reflect the screen or the sky; the sea is preferred by 1.3 and takes the sky without a pass).
+
+- **GameCraft maps its `water` entities onto them one to one**: the first area of water
+  everywhere in id order is the sea (a second is not drawn, and said in one line); every outlined
+  area is one item, a flat mesh at its level, matched with VisionCraft's statistics by the item's
+  index. Chosen over merging areas at one level into one item: an entity's area is found again in
+  the statistics, in a rebuild and in a pack's edits; the ranking merges what lies at one level
+  anyway (its planes are by height).
+- **The outline is cut into triangles by ear clipping** (`gamecraft_render::mesh::water_polygon`),
+  with no new dependency: a simple polygon's interior is what the simulation's even-odd rule
+  covers, a bow tie becomes its two lobes (the same area), and an outline with no surface (every
+  point on one line) is drawn as a fan, which is nothing, and said.
+- **The tiers are reported per area**: `view.render`'s `stats.water` and
+  `WorldRenderer::water_stats` (live frames) give `{entity, name, level_m, tier}` for every
+  surface in view, the sea first, and `stats.water_areas` how many the world holds. A pond that
+  is not in view has no row: that is not a problem, so the old "not drawn" line names only what
+  the renderer cannot draw at all.
+- **The inland waves and freezing of the old sea-outline path are gone**: VisionCraft's pond
+  material ripples by the wind itself; the freezing of still inland water in a cold winter is open
+  again (it was drawn by the sea's `freezes`).
+
+### 2026-11-26: The sun's shadows are filtered per preset, PCSS on request
+
+The roadmap promised "filtered shadows (PCF, soft edges) instead of stair-stepped shadow edges".
+VisionCraft's renderer (pinned rev `41e92ca`, the integration branch) filters the sun's cascaded shadow maps by
+`Quality::shadow_filter`: one hard tap, PCF with 4, 9 or 16 taps (the 16-tap disk over a radius in
+the world), or percentage-closer soft shadows (a penumbra that grows with the distance between a
+receiver and its occluder, at most a radius in the world).
+
+- **The presets keep their pictures where they were, and high gets the soft edge.** Low and medium
+  filter with 4 taps (what their `soft_shadows: false` was); high filters with 16 taps over 3 cm
+  with the full shaders (it filtered softly with 9 taps before, under `soft_shadows: true`). The
+  presets' `fast_shading` shaders compile the 9- and 16-tap filters as 4 taps, and they left holes
+  in surfaces on Intel's Mesa driver, so live frames never use them: the soft edges are real.
+- **PCSS is an opt-in over the quality**, for live frames (`--shadow-filter pcss
+  --shadow-radius M` in the window) and for a picture (`view.render`'s `shadow_filter` and
+  `shadow_radius_m`, `gamecraft-cli render --shadow-filter --shadow-radius`), with the 16-tap disk
+  and the harder filters. Chosen over a fourth quality: a filter is one setting, not a preset of
+  twelve, and an agent asks for it per picture.
+- **A picture with a filter of its own is a photo of one sample through a pinhole** (VisionCraft's
+  `photo_begin` with `Lens::SHARP`): the only still it draws with a quality of its own. Its plants
+  keep their finest levels twice as far. A picture without one is drawn by `render_still` at the
+  highest quality, as before. The answer's `shadow` says what was used.
+- **A radius needs a 16-tap filter** (`pcf16`, `pcss`): the 4- and 9-tap grids are texel-sized and
+  ignore it, so `shadow_radius_m` with any other filter is an error that names both, and the range
+  is 0 to 1 metres (VisionCraft sanitises it so).
+- No pinned state hash moved: the filter is render-side. No picture hash is pinned in the tests
+  (pictures are checked by their pixels); the pictures of the example valley were rendered before
+  and after and looked at (`docs/roadmap.md`, item 9).
+
 ### 2026-11-26: Attachments are a tree on the model component, placed through sockets the host measures
 
 Roadmap item 14 asked for attachments as separate models on nested sockets, with the full rotation

@@ -123,6 +123,7 @@ fn request(width: u32, height: u32, camera: Camera) -> PictureRequest {
         height,
         camera,
         time_s: 1.0,
+        shadow_filter: None,
     }
 }
 

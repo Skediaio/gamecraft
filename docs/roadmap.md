@@ -266,7 +266,17 @@ from the engine, as mechanisms with no game in them, in the order they are sched
    to 225, where found everywhere they took it to 515. Open: the per-tick walks that find
    characters, zones and interactables; `sim.start` on that world takes 1.4 s (validation,
    the state hash and the solids, all once).
-9. **Filtered shadows** (PCF, soft edges) instead of stair-stepped shadow edges at eye level.
+9. ~~**Filtered shadows** (PCF, soft edges) instead of stair-stepped shadow edges at eye level.~~
+   Done 2026-11-26: VisionCraft's shadow filter (`Quality::shadow_filter`, pinned rev
+   `41e92ca`): low and medium filter with 4 taps as before, high with 16 taps over 3 cm in the
+   full shaders (live frames and the window's `--quality high`); pictures are drawn at the
+   highest quality and take a filter of their own: `view.render`'s `shadow_filter`
+   (`hard`, `pcf4`, `pcf9`, `pcf16`, `pcss`) and `shadow_radius_m`, `gamecraft-cli render
+   --shadow-filter --shadow-radius`, and in the window `--shadow-filter pcss --shadow-radius M`
+   (the browser: `?shadow_filter=pcss&shadow_radius=0.1`); the answer's `shadow` says what was
+   used (`decisions.md`). No pinned state hash moved; no picture hash is pinned in the tests;
+   the example valley's pictures before and after were looked at (`step9-report.md`): the
+   same scene, the shadow edges a little softer with PCSS.
 10. ~~**Water as a surface kind in the simulation**~~: done 2026-11-26: a `water` component (an
     outline and a level, or the sea everywhere), `water.add`/`water.set`, `query.ground` and
     `sim.state` saying where it is water and how deep, a character wading by depth and refused
@@ -301,10 +311,15 @@ from the engine, as mechanisms with no game in them, in the order they are sched
     attachment holds any, or `cascade`) and `.list` (`design/attachments.md`). The simulation
     treats an attachment as part of its root entity. Open: a collider and a mass of its own, what
     an attachment changes (a suppressor's sound range), attachments in the far levels of a cell.
-15. **Several water surfaces drawn in one picture:** the renderer draws one water surface (the
-    sea, or the largest outlined area); a river with several areas, lakes and canals in one view
-    draw only one of them and name the rest in `problems`. Draw every area in view, each with its
-    own level, outline and waves (inland or sea).
+15. ~~**Several water surfaces drawn in one picture:**~~ done 2026-11-26 on VisionCraft's
+    integration rev (`41e92ca`, with item 9): water everywhere is the sea (one per scene), every
+    outlined area a pond, a flat mesh item at its level with a water material; VisionCraft ranks
+    the surfaces for the planar reflections (`Quality::water_planes`: low 0, medium 1, high 2)
+    and `view.render`'s `stats.water` says of every surface in view how it was reflected
+    (`planar`, `screen_space`, `environment`), by entity and level. An outline is cut into
+    triangles by ear clipping (a bow tie into its two lobes, as the simulation's even-odd rule
+    covers it). Open: a coastline for the sea, the ground dropping under the water, rivers with
+    a flow.
 16. ~~**The time to open a large project, measured per phase:**~~ done 2026-11-26.
     `project.open` answers `timings_ms` (`packs`: the files read, `cells`: the cells resolved
     into one world, `assets`: the models measured, `heightmap`, `terrain`: the tile cache,

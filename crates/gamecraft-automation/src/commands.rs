@@ -8,7 +8,7 @@
 
 use crate::docs::{CommandDoc, from_spec};
 use crate::fields::{Fields, describe, shorten};
-use crate::host::{CameraRequest, Host, RenderRequest};
+use crate::host::{CameraRequest, Host, PictureShadowFilter, RenderRequest};
 use crate::{MAX_BATCH_STEPS, base64};
 use gamecraft_engine::spec::nearest;
 use gamecraft_engine::{CommandError, CommandSpec, ParamType as T, Session, param, spec};
@@ -144,8 +144,31 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
                      playing, else 0.",
                 )
                 .unit("s"),
+                param(
+                    "shadow_filter",
+                    T::String,
+                    "How the sun's shadows are filtered in this picture, over the highest \
+                     quality's 9 taps: hard is one comparison tap (the sharpest edge); pcf4 and \
+                     pcf9 are fixed 2x2 and 3x3 grids a few shadow texels wide; pcf16 spreads 16 \
+                     taps (a disk, never narrower than 1.5 shadow texels) over `shadow_radius_m` \
+                     metres in the world (0.03 unless given), the same penumbra in every cascade; \
+                     pcss (percentage-closer soft shadows) spreads the same 16 taps over a \
+                     penumbra that grows with the distance between a receiver and its occluder, \
+                     sharp where a caster meets its shadow, at most `shadow_radius_m` metres \
+                     (0.15 unless given). A picture with a filter of its own keeps the finest \
+                     levels of plants twice as far.",
+                )
+                .allowed(&["hard", "pcf4", "pcf9", "pcf16", "pcss"]),
+                param(
+                    "shadow_radius_m",
+                    T::Number,
+                    "The penumbra's radius in the world for this picture, 0 to 1 metres: only \
+                     pcf16 and pcss spread over one, so it needs one of those in `shadow_filter`.",
+                )
+                .unit("m"),
             ],
-            "{mime: \"image/png\", base64, width, height, ...the renderer's info}, or with path \
+            "{mime: \"image/png\", base64, width, height, shadow: {filter, radius_m} | null, \
+             ...the renderer's info}, or with path \
              {path, bytes, width, height, ...the renderer's info}",
             json!({"width": 320, "height": 180, "follow": {"entity": "Scout", "view": "third_person", "distance_m": 8}}),
         ),
@@ -539,12 +562,34 @@ impl Host {
             None => None,
         };
         let hidden = camera.hidden_character();
+        // The sun's shadow filter of this picture; a radius only spreads a 16-tap filter.
+        let shadow_filter = match p.str("shadow_filter").map_err(strip_owner)? {
+            Some(name) => Some(PictureShadowFilter::parse(name).map_err(strip_owner)?),
+            None => None,
+        };
+        let shadow_radius_m = p.number("shadow_radius_m").map_err(strip_owner)?;
+        if let Some(radius) = shadow_radius_m {
+            if !(0.0..=1.0).contains(&radius) {
+                return Err(format!(
+                    "`shadow_radius_m` {radius} is outside 0 to 1 metres; use for example 0.1"
+                ));
+            }
+            if !shadow_filter.is_some_and(PictureShadowFilter::takes_radius) {
+                return Err(
+                    "`shadow_radius_m` goes with a 16-tap filter: `shadow_filter` pcf16 or \
+                     pcss; name one of those, or leave the radius out"
+                        .into(),
+                );
+            }
+        }
         let request = RenderRequest {
             width,
             height,
             camera,
             time_s,
             hidden,
+            shadow_filter,
+            shadow_radius_m,
         };
         #[cfg(not(target_arch = "wasm32"))]
         self.provide_assets();

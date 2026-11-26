@@ -278,6 +278,96 @@ fn a_first_person_picture_hides_the_followed_character_s_own_body() {
 }
 
 #[test]
+fn a_picture_takes_a_shadow_filter_of_its_own() {
+    // A wall's shadow on sloped ground: where the filter shows, at the edge.
+    let dir = Temp::new("shadow");
+    let made = run_in(
+        &dir.0,
+        &[
+            "run",
+            "--cmd",
+            "terrain.set",
+            "--params",
+            r#"{"kind":"flat","size_m":64,"cell_m":1}"#,
+            "--cmd",
+            "entity.add",
+            "--params",
+            r#"{"name":"Wall","position":[0,0,0],"components":[{"type":"shape","kind":"box","size":[6,4,0.5],"color":[0.8,0.8,0.8]}]}"#,
+            "--out",
+            "w.gamecraft",
+        ],
+    );
+    assert_eq!(made.code, 0, "{}", made.err);
+    let render = |out: &str, extra: &[&str]| {
+        let mut args: Vec<&str> = vec!["render", "w.gamecraft", "--out", out, "--size", "320x180"];
+        args.extend_from_slice(extra);
+        run_in(&dir.0, &args)
+    };
+    let plain = render("plain.png", &[]);
+    if plain.code != 0 && !has_gpu(&plain.err) {
+        return;
+    }
+    assert_eq!(plain.code, 0, "{}", plain.err);
+    assert_eq!(plain.json_lines()[0]["shadow"], Value::Null, "the preset's");
+    let plain_png = std::fs::read(dir.path("plain.png")).unwrap();
+    for (filter, radius, said) in [
+        (
+            "pcss",
+            None::<&str>,
+            json!({"filter": "pcss", "radius_m": 0.15}),
+        ),
+        (
+            "pcf16",
+            Some("0.3"),
+            json!({"filter": "pcf16", "radius_m": 0.3}),
+        ),
+        (
+            "hard",
+            None::<&str>,
+            json!({"filter": "hard", "radius_m": null}),
+        ),
+    ] {
+        let extra: Vec<&str> = match radius {
+            Some(r) => vec!["--shadow-filter", filter, "--shadow-radius", r],
+            None => vec!["--shadow-filter", filter],
+        };
+        let r = render(&format!("{}.png", filter), &extra);
+        assert_eq!(r.code, 0, "{filter}: {}", r.err);
+        let info = &r.json_lines()[0];
+        assert_eq!(info["shadow"], said, "{filter}: {info}");
+        assert_eq!(info["renderer"], "gpu");
+        let png = std::fs::read(dir.path(&format!("{}.png", filter))).unwrap();
+        assert_eq!(decode(&png).0, 320, "{filter}: the asked size");
+        assert_ne!(
+            png, plain_png,
+            "{filter}: the shadows differ from the preset's"
+        );
+    }
+    // Refusals that say what is wrong; nothing is written.
+    let r = render(
+        "bad.png",
+        &["--shadow-filter", "pcf9", "--shadow-radius", "0.2"],
+    );
+    assert_eq!(r.code, 1);
+    assert!(
+        r.err.contains("pcf16") && r.err.contains("shadow_radius_m"),
+        "{}",
+        r.err
+    );
+    let r = render("bad.png", &["--shadow-filter", "soft"]);
+    assert_eq!(r.code, 1);
+    assert!(r.err.contains("pcss"), "{}", r.err);
+    let r = render("bad.png", &["--shadow-radius", "0.2"]);
+    assert_eq!(r.code, 1);
+    assert!(
+        r.err.contains("--shadow-filter") || r.err.contains("shadow_filter"),
+        "{}",
+        r.err
+    );
+    assert!(!dir.path("bad.png").exists());
+}
+
+#[test]
 fn the_m0_scenario_ends_with_a_picture() {
     let out: PathBuf = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../out");
     std::fs::create_dir_all(&out).unwrap();

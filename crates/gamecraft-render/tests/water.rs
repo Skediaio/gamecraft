@@ -1,7 +1,8 @@
-//! Water on a real GPU: a pond is drawn as water (blue where the grass was) with the second
-//! area of the world named as not drawn; the picture is written to `out/render-water*.png`.
-//! The GPU tests skip without an adapter (and fail with `GAMECRAFT_REQUIRE_GPU=1`). The wave
-//! rules and the choice of the surface are tested without a GPU in `src/water.rs`.
+//! Water on a real GPU: two ponds at different levels both draw as water (blue where the
+//! grass was), each in the picture's statistics with its tier; the pictures are written to
+//! `out/render-water*.png`. The GPU tests skip without an adapter (and fail with
+//! `GAMECRAFT_REQUIRE_GPU=1`). The plan (the sea, the ponds, what is not drawn) and the
+//! triangulation are tested without a GPU in `src/water.rs` and `src/mesh.rs`.
 
 #![allow(
     clippy::unwrap_used,
@@ -64,17 +65,26 @@ fn picture(r: &mut WorldRenderer, camera: Camera) -> Picture {
         height: 240,
         camera,
         time_s: 0.0,
+        shadow_filter: None,
     })
     .unwrap()
 }
 
-/// Mean (r, g, b) of a square of `half` pixels around the picture's centre.
-fn centre(p: &Picture, half: usize) -> [f64; 3] {
+/// The pixel (x, y) of a world point in a picture of `aspect`, if it is in front.
+fn pixel(camera: &Camera, point: [f64; 3], p: &Picture) -> Option<(usize, usize)> {
+    let [nx, ny] = camera.project(point, f64::from(p.width) / f64::from(p.height))?;
+    let x = ((nx + 1.0) * 0.5 * f64::from(p.width)) as usize;
+    let y = ((1.0 - ny) * 0.5 * f64::from(p.height)) as usize;
+    Some((x.min(p.width as usize - 1), y.min(p.height as usize - 1)))
+}
+
+/// Mean (r, g, b) of a square of `half` pixels around (x, y).
+fn around(p: &Picture, at: (usize, usize), half: usize) -> [f64; 3] {
     let (w, h) = (p.width as usize, p.height as usize);
     let mut sum = [0.0; 3];
     let mut n = 0.0;
-    for y in h / 2 - half..h / 2 + half {
-        for x in w / 2 - half..w / 2 + half {
+    for y in at.1.saturating_sub(half)..(at.1 + half).min(h) {
+        for x in at.0.saturating_sub(half)..(at.0 + half).min(w) {
             let i = (y * w + x) * 4;
             for (k, s) in sum.iter_mut().enumerate() {
                 *s += f64::from(p.rgba[i + k]);
@@ -86,11 +96,13 @@ fn centre(p: &Picture, half: usize) -> [f64; 3] {
 }
 
 #[test]
-fn a_pond_is_drawn_as_water_and_the_other_areas_are_named() {
+fn two_ponds_at_different_levels_both_draw_and_say_how_they_were_reflected() {
     let Some((_gpu, mut r)) = renderer() else {
         return;
     };
     let (mut world, hf) = flat();
+    // Medium: one planar pass and screen-space reflections, so the ponds' tiers differ.
+    r.set_quality(gamecraft_render::Quality::Medium);
     let camera = Camera {
         position: [0.0, 14.0, 18.0],
         target: [0.0, 0.0, 0.0],
@@ -98,22 +110,18 @@ fn a_pond_is_drawn_as_water_and_the_other_areas_are_named() {
     };
     assert_eq!(r.sync(&world, Some(&hf)), Vec::<String>::new());
     let dry = picture(&mut r, camera);
-    // A pond 0.6 m deep over the middle, and a small one the renderer cannot draw as well.
-    world
+    assert!(dry.stats.water.is_empty() && dry.stats.water_areas == 0);
+    // A pond 0.6 m deep over the middle, and a tarn 1 m up to its right: both draw.
+    let big = world
         .add_entity(pond("Pond", [0.0, 0.6, 0.0], 6.0))
         .unwrap();
-    world
-        .add_entity(pond("Tarn", [22.0, 1.0, 0.0], 1.5))
+    let tarn = world
+        .add_entity(pond("Tarn", [10.0, 1.0, -2.0], 2.0))
         .unwrap();
     let problems = r.sync(&world, Some(&hf));
-    let said: Vec<&String> = problems
-        .iter()
-        .filter(|p| p.contains("is not drawn"))
-        .collect();
-    assert_eq!(said.len(), 1, "{problems:?}");
     assert!(
-        said[0].contains("\"Tarn\"") && said[0].contains("\"Pond\""),
-        "{said:?}"
+        !problems.iter().any(|p| p.contains("not drawn")),
+        "every area is drawn: {problems:?}"
     );
     let wet = picture(&mut r, camera);
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../out");
@@ -128,23 +136,52 @@ fn a_pond_is_drawn_as_water_and_the_other_areas_are_named() {
         encode_png(&wet.rgba, wet.width, wet.height).unwrap(),
     )
     .unwrap();
-    let dry_c = centre(&dry, 8);
-    let wet_c = centre(&wet, 8);
-    println!("dry {:?} wet {:?}", dry_c, wet_c);
-    // Grass is green; the pond over it is water: shallow, so turquoise (the sky reflected
-    // and the bed through it), far bluer and less red than the grass.
+    // Both are in the picture's statistics, by entity, with their levels and a tier; a
+    // picture is drawn at the highest quality, where both get a planar pass.
+    assert_eq!(wet.stats.water_areas, 2);
+    let rows: Vec<(u64, f64, String)> = wet
+        .stats
+        .water
+        .iter()
+        .map(|w| (w.entity.0, w.level_m, w.tier.clone()))
+        .collect();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    for (entity, level) in [(big.0, 0.6), (tarn.0, 1.0)] {
+        let row = rows
+            .iter()
+            .find(|r| r.0 == entity)
+            .unwrap_or_else(|| panic!("{entity} not in {rows:?}"));
+        assert!((row.1 - level).abs() < 1e-3, "{row:?}");
+        assert_eq!(row.2, "planar", "{row:?}");
+    }
+    // Grass is green; the pond over it is water (VisionCraft's pond material: dark, the sky
+    // and the bed through it): bluer and darker than the grass.
+    let mid = (wet.width as usize / 2, wet.height as usize / 2);
+    let dry_c = around(&dry, mid, 8);
+    let wet_c = around(&wet, mid, 8);
+    println!("dry {dry_c:?} wet {wet_c:?}");
     assert!(dry_c[1] > dry_c[2], "grass: {dry_c:?}");
     assert!(
-        wet_c[2] > wet_c[0] + 30.0 && wet_c[0] < dry_c[0] - 30.0 && wet_c[2] > dry_c[2] + 30.0,
+        wet_c[2] > wet_c[0] + 15.0 && wet_c[0] < dry_c[0] - 30.0 && wet_c[1] < dry_c[1] - 20.0,
         "water: {wet_c:?} over grass {dry_c:?}"
     );
-    // Without water again, the surface goes and the picture is the meadow's.
+    // The tarn: water where the meadow was.
+    let at = pixel(&camera, [10.0, 1.0, -2.0], &wet).expect("the tarn is in view");
+    let tarn_dry = around(&dry, at, 3);
+    let tarn_wet = around(&wet, at, 3);
+    println!("tarn dry {tarn_dry:?} wet {tarn_wet:?}");
+    assert!(
+        tarn_wet[2] > tarn_wet[0] + 15.0 && tarn_wet[0] < tarn_dry[0] - 30.0,
+        "the tarn is water: {tarn_wet:?} over grass {tarn_dry:?}"
+    );
+    // Without water again, the surfaces go and the picture is the meadow's.
     let ids: Vec<_> = world.entities().map(|e| e.id).collect();
     world.remove_entities(&ids);
     assert_eq!(r.sync(&world, Some(&hf)), Vec::<String>::new());
     let again = picture(&mut r, camera);
-    let again_c = centre(&again, 8);
+    let again_c = around(&again, mid, 8);
     for (a, b) in again_c.iter().zip(dry_c) {
         assert!((a - b).abs() < 0.5, "{again_c:?} vs {dry_c:?}");
     }
+    assert!(again.stats.water.is_empty());
 }

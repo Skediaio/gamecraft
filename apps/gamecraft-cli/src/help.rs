@@ -77,6 +77,7 @@ above the file).";
 pub const RENDER: &str = "\
 Usage: gamecraft-cli render FILE --out PNG [--size WxH] [--camera JSON]
                             [--follow ENTITY [--view first|third] [--distance M]] [--pack DIR]
+                            [--shadow-filter hard|pcf4|pcf9|pcf16|pcss [--shadow-radius M]]
 
 Draws the world to a PNG on the GPU and prints what the renderer says (the camera it used, what
 it drew, problems) as one line of JSON. Without a camera the whole world is framed. Without a GPU
@@ -93,7 +94,13 @@ Options:
   --follow ENTITY  Through the eyes of an entity (id or name) or behind it
   --view V         With --follow: first (the character's eyes; its own body is left out of the
                    picture) or third (the default)
-  --distance M     With --follow and the third person: metres behind the entity (default 6)";
+  --distance M     With --follow and the third person: metres behind the entity (default 6)
+  --shadow-filter F  How the sun's shadows are filtered, over the preset's: hard, pcf4, pcf9,
+                   pcf16 (16 taps over --shadow-radius metres, 0.03 by default) or pcss (soft
+                   shadows: a penumbra that grows with the distance to the occluder, at most
+                   --shadow-radius metres, 0.15 by default)
+  --shadow-radius M  With --shadow-filter pcf16 or pcss: the penumbra's radius in the world,
+                   metres from 0 to 1";
 
 pub const PLAY: &str = "\
 Usage: gamecraft-cli play FILE [--script FILE] [--seconds S | --ticks N]

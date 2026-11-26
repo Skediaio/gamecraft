@@ -74,6 +74,61 @@ pub enum CameraRequest {
     },
 }
 
+/// `view.render`'s `shadow_filter`: how the sun's shadows of one picture are filtered, over
+/// the preset's own (the highest quality's 9 taps). The renderer's filters by name
+/// (`gamecraft_render::ShadowFilter`): a picture with one of its own is drawn at the highest
+/// quality with that filter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PictureShadowFilter {
+    /// One comparison tap: the sharpest edge.
+    Hard,
+    /// A fixed 2x2 grid of comparison taps, a few shadow texels wide.
+    Pcf4,
+    /// A fixed 3x3 grid of comparison taps, a few shadow texels wide.
+    Pcf9,
+    /// 16 taps in a disk over a radius in the world ([`RenderRequest::shadow_radius_m`]).
+    Pcf16,
+    /// Percentage-closer soft shadows: a penumbra that grows with the distance to the
+    /// occluder, at most a radius in the world ([`RenderRequest::shadow_radius_m`]).
+    Pcss,
+}
+
+impl PictureShadowFilter {
+    /// Its name, as the command surface takes it.
+    pub fn name(self) -> &'static str {
+        match self {
+            PictureShadowFilter::Hard => "hard",
+            PictureShadowFilter::Pcf4 => "pcf4",
+            PictureShadowFilter::Pcf9 => "pcf9",
+            PictureShadowFilter::Pcf16 => "pcf16",
+            PictureShadowFilter::Pcss => "pcss",
+        }
+    }
+
+    /// The filter of a name; the error names the choices.
+    pub fn parse(name: &str) -> Result<Self, String> {
+        [
+            Self::Hard,
+            Self::Pcf4,
+            Self::Pcf9,
+            Self::Pcf16,
+            Self::Pcss,
+        ]
+        .into_iter()
+        .find(|f| f.name() == name)
+        .ok_or_else(|| {
+            format!(
+                "`shadow_filter` `{name}` is not known; use one of hard, pcf4, pcf9, pcf16, pcss"
+            )
+        })
+    }
+
+    /// Whether the filter spreads over a radius (`pcf16`, `pcss`).
+    pub fn takes_radius(self) -> bool {
+        matches!(self, PictureShadowFilter::Pcf16 | PictureShadowFilter::Pcss)
+    }
+}
+
 /// The character whose body a picture leaves out: the one the camera is in the eyes of, since
 /// its own body would fill the view from inside; none from behind a character, or from anywhere
 /// else. One rule for every picture ([`CameraRequest::hidden_character`], which the host puts
@@ -99,6 +154,12 @@ pub struct RenderRequest {
     /// person ([`hidden_body`]), `None` otherwise. A renderer applies it as
     /// `gamecraft_render::WorldRenderer::set_hidden_character` before it syncs its scene.
     pub hidden: Option<EntityId>,
+    /// `view.render`'s `shadow_filter`: the sun's shadow filter of this picture, over the
+    /// preset's own; `None` as the preset does.
+    pub shadow_filter: Option<PictureShadowFilter>,
+    /// `view.render`'s `shadow_radius_m`: the penumbra's radius in the world, metres, 0 to 1;
+    /// given only with a filter that spreads over one.
+    pub shadow_radius_m: Option<f64>,
 }
 
 /// A picture: PNG bytes and what the renderer says about it.

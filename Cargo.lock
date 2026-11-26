@@ -3895,12 +3895,12 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 [[package]]
 name = "visioncraft-flora"
 version = "0.0.0"
-source = "git+https://github.com/Skediaio/visioncraft?rev=cc88bbc8649d0deecd212d09f7eca4f32b62d179#cc88bbc8649d0deecd212d09f7eca4f32b62d179"
+source = "git+https://github.com/Skediaio/visioncraft?rev=41e92caef72f9381db36c15a17f807b6e0e1bf98#41e92caef72f9381db36c15a17f807b6e0e1bf98"
 
 [[package]]
 name = "visioncraft-render"
 version = "0.0.0"
-source = "git+https://github.com/Skediaio/visioncraft?rev=cc88bbc8649d0deecd212d09f7eca4f32b62d179#cc88bbc8649d0deecd212d09f7eca4f32b62d179"
+source = "git+https://github.com/Skediaio/visioncraft?rev=41e92caef72f9381db36c15a17f807b6e0e1bf98#41e92caef72f9381db36c15a17f807b6e0e1bf98"
 dependencies = [
  "glam",
  "wgpu",

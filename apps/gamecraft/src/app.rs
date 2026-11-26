@@ -12,7 +12,7 @@ use crate::gamepads::Pads;
 use crate::input::{Action, Key};
 use crate::pad::PadConfig;
 use crate::view::GameView;
-use gamecraft_render::Quality;
+use gamecraft_render::{Quality, ShadowFilter};
 use std::sync::Arc;
 use web_time::Instant;
 use winit::application::ApplicationHandler;
@@ -68,7 +68,11 @@ struct Gpu {
 
 impl Gpu {
     /// A device for `window`'s surface, the surface configured, the renderer made.
-    async fn new(window: Arc<Window>, quality: Quality) -> Result<Gpu, String> {
+    async fn new(
+        window: Arc<Window>,
+        quality: Quality,
+        shadow_filter: Option<ShadowFilter>,
+    ) -> Result<Gpu, String> {
         let size = window.inner_size();
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let surface = instance
@@ -121,6 +125,7 @@ impl Gpu {
             device.clone(),
             queue.clone(),
             quality,
+            shadow_filter,
             (config.width, config.height),
         );
         Ok(Gpu {
@@ -179,6 +184,8 @@ type Pending = std::rc::Rc<std::cell::RefCell<Option<Result<(Game, Gpu), String>
 /// The window application.
 struct App {
     quality: Quality,
+    /// The live frames' sun shadow filter, over the quality's own.
+    shadow_filter: Option<ShadowFilter>,
     game: Option<Game>,
     /// The gamepads; opened with the window.
     pads: Option<Pads>,
@@ -210,9 +217,15 @@ struct App {
 }
 
 impl App {
-    fn new(quality: Quality, game: Option<Game>, pad_config: PadConfig) -> App {
+    fn new(
+        quality: Quality,
+        shadow_filter: Option<ShadowFilter>,
+        game: Option<Game>,
+        pad_config: PadConfig,
+    ) -> App {
         App {
             quality,
+            shadow_filter,
             game,
             pads: None,
             pad_config,
@@ -400,7 +413,7 @@ impl ApplicationHandler for App {
         };
         self.window = Some(window.clone());
         #[cfg(not(target_arch = "wasm32"))]
-        match pollster::block_on(Gpu::new(window.clone(), self.quality)) {
+        match pollster::block_on(Gpu::new(window.clone(), self.quality, self.shadow_filter)) {
             Ok(gpu) => self.gpu = Some(gpu),
             Err(why) => {
                 self.failure = Some(why);
@@ -412,13 +425,14 @@ impl ApplicationHandler for App {
         {
             let pending = self.pending.clone();
             let quality = self.quality;
+            let shadow_filter = self.shadow_filter;
             let window = window.clone();
             wasm_bindgen_futures::spawn_local(async move {
                 let started = async {
                     crate::web::wait_for_webgpu().await?;
                     let mut world = crate::web::load_world().await?;
                     let files = crate::web::load_assets(&mut world).await;
-                    let gpu = Gpu::new(window.clone(), quality).await?;
+                    let gpu = Gpu::new(window.clone(), quality, shadow_filter).await?;
                     let mut game = Game::new(world);
                     game.provide_assets(files);
                     Ok((game, gpu))
@@ -507,6 +521,7 @@ pub fn run_native(game: Game, args: &crate::args::Args) -> Result<(), String> {
     tell(&follows.to_string());
     let mut app = App::new(
         args.quality,
+        args.shadow_filter,
         Some(game),
         PadConfig {
             invert_look: args.invert_look,
@@ -584,9 +599,20 @@ pub fn run_web() {
         }),
         None => Quality::default(),
     };
+    // `?shadow_filter=pcss&shadow_radius=0.1`: the sun's shadow filter, over the quality's.
+    let shadow_filter = crate::web::query("shadow_filter")
+        .map(|name| {
+            let radius = crate::web::query("shadow_radius").and_then(|r| r.parse::<f64>().ok());
+            ShadowFilter::parse(&name, radius).unwrap_or_else(|e| {
+                tell(&e);
+                None
+            })
+        })
+        .flatten();
     match EventLoop::new() {
         Ok(event_loop) => event_loop.spawn_app(App::new(
             quality,
+            shadow_filter,
             None,
             PadConfig {
                 invert_look: crate::web::query("invert_look").is_some_and(|v| v != "0"),

@@ -12,6 +12,7 @@ second, at most four ticks per frame; the picture is interpolated between the la
 cargo run -p gamecraft --release                      # the engine's example valley
 cargo run -p gamecraft --release -- my.gamecraft      # a world file
 cargo run -p gamecraft --release -- --quality low     # low, medium (default) or high
+cargo run -p gamecraft --release -- --shadow-filter pcss --shadow-radius 0.1   # soft sun shadows
 cargo run -p gamecraft --release -- --invert-look     # a gamepad's right stick up looks down
 ```
 
@@ -59,6 +60,11 @@ and the right stick adds to the mouse's look.
 | right trigger | fire |
 | start | pause |
 | select | first or third person |
+
+The sun's shadows are filtered by the quality (4 taps at low and medium, 16 over 3 cm at high);
+`--shadow-filter hard|pcf4|pcf9|pcf16|pcss` filters them otherwise, with `--shadow-radius M`
+(the penumbra in the world, for the 16-tap filters); in the browser
+`?shadow_filter=pcss&shadow_radius=0.1`.
 
 New scenario messages and objective changes are printed to stderr, and the newest message is
 in the window's title. A project folder (`gamecraft PROJECT`) is opened as `project.open` opens

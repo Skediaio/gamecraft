@@ -3,7 +3,7 @@
 
 use crate::game::Game;
 use crate::rig::ViewMode;
-use gamecraft_render::{Quality, RenderError, WorldRenderer};
+use gamecraft_render::{Quality, RenderError, ShadowFilter, WorldRenderer};
 use web_time::Instant;
 
 /// The renderer of a game's frames on one device.
@@ -16,16 +16,19 @@ pub struct GameView {
 }
 
 impl GameView {
-    /// A view on `device` with live frames of `quality`, `width` x `height` pixels. Compiles
-    /// the renderer's pipelines, so this takes a moment.
+    /// A view on `device` with live frames of `quality` and, over the quality's own, the sun's
+    /// shadow filter `shadow_filter` (`None`: the quality's), `width` x `height` pixels.
+    /// Compiles the renderer's pipelines, so this takes a moment.
     pub fn new(
         device: wgpu::Device,
         queue: wgpu::Queue,
         quality: Quality,
+        shadow_filter: Option<ShadowFilter>,
         (width, height): (u32, u32),
     ) -> GameView {
         let mut renderer = WorldRenderer::new(device, queue);
         renderer.set_quality(quality);
+        renderer.set_shadow_filter(shadow_filter);
         renderer.resize(width, height);
         GameView {
             renderer,

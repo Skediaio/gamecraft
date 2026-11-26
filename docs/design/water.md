@@ -65,17 +65,28 @@ before, to the bit: the wading code does nothing when the running world has no w
 
 ## The picture
 
-VisionCraft's renderer draws one water surface per scene (`Sea`: a level and an outline of up to
-64 points, Gerstner waves, a planar reflection). The adapter draws (`gamecraft-render/src/water.rs`):
+Every area of water is drawn (2026-11-26, VisionCraft rev `41e92ca`), each reflecting as well as
+the quality's budget allows (`gamecraft-render/src/water.rs`):
 
-- water everywhere when there is any (the first such in id order), else the **largest area** by
-  its outline (the first of equal size in id order); the other areas are not drawn and every
-  picture's `problems` names them. The simulation and the queries know them all the same;
-- waves from the wind, as a fully developed sea's (Pierson-Moskowitz: a significant wave height of
-  0.21 U²/g for a wind of U m/s), at most 5 m (WMO sea state 6), with a peak wavelength of 39
-  times the height (at least 3 m); an outlined area is inland water, with little fetch: at most
-  1 m and 14 times the height long (at least 1.5 m), as in VisionCraft's own model, and still
-  water (waves under 0.1 m) freezes when the air is at 0 degrees or below;
+- **water everywhere is the sea** (the first such area in id order): VisionCraft's one `Sea`, a
+  level with Gerstner waves, out to the horizon; a second area of water everywhere is not drawn
+  and said in one line;
+- **every outlined area is a pond**: a flat mesh at its level with a water material, one item per
+  area, its outline cut into triangles by ear clipping (`gamecraft_render::mesh::water_polygon`);
+  a bow tie is cut into its two lobes, as the simulation's even-odd rule covers it; an outline
+  with no surface (every point on one line) is drawn as a fan from its first point, which is
+  nothing, and said.
+- **the reflections are ranked by VisionCraft** (`Quality::water_planes`: low 0, medium 1, high
+  2 planar passes a frame): the surfaces with the best score on screen (the share of the view,
+  the nearness, the sea preferred by 1.3) get a mirrored pass each (`planar`), the rest reflect
+  the opaque scene of the frame (`screen_space`) or the sky's cube (`environment`); the sea
+  without a pass takes the sky. What each surface in view got is in `view.render`'s `stats.water`
+  (`{entity, name, level_m, tier}`, the sea first when it shows) and in
+  `WorldRenderer::water_stats` for a live frame; `stats.water_areas` is how many the world holds;
+- the sea's waves follow the wind, as a fully developed sea's (Pierson-Moskowitz: a significant
+  wave height of 0.21 U²/g for a wind of U m/s), at most 5 m (WMO sea state 6), with a peak
+  wavelength of 39 times the height (at least 3 m); a pond's ripples are the renderer's own (the
+  wind's tilt);
 - the waves travel with the wind; the colour is open coastal water's deep blue, foam as for the
   sea state.
 
@@ -83,8 +94,8 @@ VisionCraft's renderer draws one water surface per scene (`Sea`: a level and an 
 
 - Swimming (M4, M6): a character in deep water floats and moves at a swimming speed; boats.
 - Projectiles slow down and lose their way in water; sight under water.
-- Several water surfaces in one picture (a sea and lakes, a river through a town): a renderer
-  feature, to build in VisionCraft.
+- A coastline for the sea (VisionCraft's `Sea` has one), and the ground dropping under the
+  water; a sea between ponds at other levels (the sea's level is the water's, a pond's its own).
 - Rivers with a flow along a line (VisionCraft's `Sea` has a flow), a coastline for the endless
   ground, ice as ground to walk on, the sound of water.
 - Numbers of a pack: a tall or a loaded character wades less deep; per-character wading depths

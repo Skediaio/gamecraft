@@ -1,12 +1,13 @@
-//! The native command line: `gamecraft [world.gamecraft] [--stdin] [--quality low|medium|high]`.
+//! The native command line:
+//! `gamecraft [world.gamecraft] [--stdin] [--quality low|medium|high] [--shadow-filter F]`.
 
-use gamecraft_render::Quality;
+use gamecraft_render::{Quality, ShadowFilter};
 use std::path::PathBuf;
 
 /// The usage, as `--help` prints it.
 pub const USAGE: &str = "\
 Usage: gamecraft [world.gamecraft | PROJECT] [--stdin] [--quality low|medium|high] [--invert-look]
-                  [--pack DIR]
+                  [--pack DIR] [--shadow-filter hard|pcf4|pcf9|pcf16|pcss [--shadow-radius M]]
 
 Opens a window in which you walk the world's first character (by id). A folder is a project:
 its packs are layered and its models drawn from their assets. A world file's models come from
@@ -18,6 +19,11 @@ valley opens.
   --pack DIR         with a world file: the pack whose assets/ holds its models (a folder with
                      a pack.json), instead of the nearest pack.json above the file
   --quality <q>      live frames' effects: low, medium (default) or high
+  --shadow-filter F  how the sun's shadows are filtered, over the quality's own: hard, pcf4,
+                     pcf9, pcf16 (16 taps over --shadow-radius metres, 0.03 by default) or pcss
+                     (soft shadows: a penumbra that grows with the distance to the occluder, at
+                     most --shadow-radius metres, 0.15 by default)
+  --shadow-radius M  with --shadow-filter pcf16 or pcss: the penumbra's radius in the world, 0 to 1
   --invert-look      a gamepad's right stick pushed up looks down
   --help             print this
 
@@ -27,10 +33,18 @@ Gamepad: left stick walks, right stick looks, stick click or left trigger runs, 
 jumps, west interacts, right trigger fires, start pauses, select switches the view.";
 
 /// The flags it knows, for the nearest name in an error.
-const FLAGS: [&str; 5] = ["--stdin", "--quality", "--invert-look", "--pack", "--help"];
+const FLAGS: [&str; 7] = [
+    "--stdin",
+    "--quality",
+    "--invert-look",
+    "--pack",
+    "--shadow-filter",
+    "--shadow-radius",
+    "--help",
+];
 
 /// What the command line asks for.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Args {
     /// The world file or project folder; `None` opens the example world.
     pub world: Option<PathBuf>,
@@ -41,6 +55,9 @@ pub struct Args {
     pub stdin: bool,
     /// The live frames' quality.
     pub quality: Quality,
+    /// How the sun's shadows are filtered in live frames, over the quality's own; `None` as
+    /// the quality does.
+    pub shadow_filter: Option<ShadowFilter>,
     /// A gamepad's right stick pushed up looks down.
     pub invert_look: bool,
     /// Print the usage and stop.
@@ -51,6 +68,7 @@ pub struct Args {
 /// allowed.
 pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
     let mut out = Args::default();
+    let (mut shadow_filter, mut shadow_radius) = (None, None);
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -68,6 +86,21 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
                     .next()
                     .ok_or_else(|| "--quality needs a value: low, medium or high".to_string())?;
                 out.quality = Quality::parse(&value)?;
+            }
+            "--shadow-filter" => {
+                let value = args.next().ok_or_else(|| {
+                    "--shadow-filter needs a value: hard, pcf4, pcf9, pcf16 or pcss".to_string()
+                })?;
+                shadow_filter = Some(value);
+            }
+            "--shadow-radius" => {
+                let value = args.next().ok_or_else(|| {
+                    "--shadow-radius needs a value: metres from 0 to 1".to_string()
+                })?;
+                let radius: f64 = value.parse().map_err(|_| {
+                    format!("--shadow-radius {value} must be a number of metres from 0 to 1")
+                })?;
+                shadow_radius = Some(radius);
             }
             flag if flag.starts_with('-') => {
                 let nearest = FLAGS
@@ -87,6 +120,18 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
                 out.world = Some(PathBuf::from(path));
             }
         }
+    }
+    if shadow_filter.is_none() && shadow_radius.is_some() {
+        return Err(
+            "--shadow-radius goes with --shadow-filter pcf16 or pcss; name one of those".into(),
+        );
+    }
+    if let Some(name) = shadow_filter {
+        // The filter's errors name the protocol's parameters; here they are flags.
+        out.shadow_filter = Some(ShadowFilter::parse(&name, shadow_radius).map_err(|e| {
+            e.replace("`shadow_radius_m`", "--shadow-radius")
+                .replace("`shadow_filter`", "--shadow-filter")
+        })?);
     }
     Ok(out)
 }

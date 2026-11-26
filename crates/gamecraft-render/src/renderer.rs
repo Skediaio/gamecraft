@@ -10,7 +10,10 @@ use crate::light;
 use crate::mesh::{self, MeshData};
 use crate::model::{self, Alpha, ModelMaterial, TexRef};
 use crate::plants::{self, PartKind, PlantImage};
-use crate::{Camera, FrameStats, HlodStats, LevelCount, ModelStats, Quality, RenderError};
+use crate::shadows::ShadowFilter;
+use crate::{
+    Camera, FrameStats, HlodStats, LevelCount, ModelStats, Quality, RenderError, WaterStats,
+};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::{Picture, PictureRequest, PictureStats};
 use gamecraft_math::{DQuat, DVec3, deg_to_rad};
@@ -18,7 +21,7 @@ use gamecraft_project::lod::{Levels, LodDistances, LodOverride, follows_scale};
 use gamecraft_project::model::resolve_uri;
 use gamecraft_world::{
     Character, Entity, EntityId, Environment, HeightField, Model, Plant, Road, Scale, Shape,
-    ShapeKind, Terrain, TerrainLayer, World,
+    ShapeKind, Terrain, TerrainLayer, Water, World,
 };
 use glam::{Mat4, Vec3};
 use std::borrow::Cow;
@@ -114,6 +117,9 @@ struct Built {
     meshes: Vec<vc::MeshId>,
     materials: Vec<vc::MaterialId>,
     textures: Vec<vc::TextureId>,
+    /// The ponds, one item each ([`crate::water`]): matched with the renderer's statistics by
+    /// the item's index.
+    ponds: Vec<PondItem>,
     /// The character items, whose instances follow the characters without a rebuild.
     characters: Vec<CharacterGroup>,
     /// The model items, for the count of what a frame drew ([`WorldRenderer::render`]).
@@ -122,6 +128,13 @@ struct Built {
     /// next while a cell's content, assets and take-over distance are the same, and freed
     /// by hand (not by [`free`]) when they change.
     hlod: BTreeMap<Cell, HlodBuilt>,
+}
+
+/// A pond on the GPU: its item, and what to say of it in the statistics.
+struct PondItem {
+    entity: EntityId,
+    name: String,
+    item: vc::ItemId,
 }
 
 /// A cell's merged meshes on the GPU: one item per material, and everything of its own to
@@ -519,6 +532,7 @@ struct DrawnEntity {
     character: Option<Character>,
     model: Option<Model>,
     road: Option<Road>,
+    water: Option<Water>,
 }
 
 /// Whether an entity draws anything (a zone, a light or tags alone draw nothing; a shape with
@@ -529,6 +543,7 @@ fn draws(e: &Entity) -> bool {
         || e.character().is_some()
         || e.model().is_some()
         || e.road().is_some()
+        || e.water().is_some()
 }
 
 impl DrawnEntity {
@@ -548,6 +563,7 @@ impl DrawnEntity {
             character: character.cloned(),
             model: e.model().cloned(),
             road: e.road().cloned(),
+            water: e.water().cloned(),
         })
     }
 
@@ -561,6 +577,7 @@ impl DrawnEntity {
             && self.character.as_ref() == e.character()
             && self.model.as_ref() == e.model()
             && self.road.as_ref() == e.road()
+            && self.water.as_ref() == e.water()
             && (walks || self.pose == Some((e.position, e.rotation_y_deg)))
     }
 }
@@ -657,6 +674,12 @@ pub struct WorldRenderer {
     units: Option<UnitMeshes>,
     /// Terrain chunks are shaded by the layers; the renderer still wants a material per item.
     terrain_material: vc::MaterialId,
+    /// The material of every pond ([`crate::water::pond_material`]), kept for the renderer's life.
+    pond_material: vc::MaterialId,
+    /// The sea's entity and name at the last sync, for the statistics; `None` without a sea.
+    sea_of: Option<(EntityId, String)>,
+    /// How many water areas the world held at the last sync, drawn or not.
+    water_areas: usize,
     /// The painted layers handed to the renderer (empty: the built-in grass, earth and rock).
     layers: Vec<TerrainLayer>,
     built: Built,
@@ -685,6 +708,10 @@ pub struct WorldRenderer {
     /// The character the camera follows (a third-person or first-person view): its model is
     /// never culled by distance.
     followed: Option<EntityId>,
+    /// The live frames' quality, to apply a shadow filter over it again.
+    quality: Quality,
+    /// The live frames' shadow filter over the preset's; `None` the preset's own.
+    shadow_filter: Option<ShadowFilter>,
     /// The counts of the last live frame, kept here: the renderer's own statistics are also
     /// written by a picture, which is drawn through the same frame path.
     live_stats: Option<FrameStats>,
@@ -833,6 +860,7 @@ impl WorldRenderer {
             }
         };
         let terrain_material = renderer.add_material(&vc::Material::default());
+        let pond_material = renderer.add_material(&crate::water::pond_material());
         let puffs = units.map(|u| {
             let material = renderer.add_material(&vc::Material {
                 base_color: [0.9, 0.4, 0.1, 1.0],
@@ -859,8 +887,13 @@ impl WorldRenderer {
             light_problem: None,
             hidden: None,
             rebuilds: 0,
+            quality: Quality::Low,
+            shadow_filter: None,
             units,
             terrain_material,
+            pond_material,
+            sea_of: None,
+            water_areas: 0,
             layers: Vec::new(),
             built: Built::default(),
             puffs,
@@ -916,10 +949,13 @@ impl WorldRenderer {
         if environment_changed {
             self.apply_environment(&world.environment, lamps);
         }
-        // The water surface and its waves follow the world's water and the environment; the
-        // renderer keeps a surface that did not change.
+        // The sea and its waves follow the world's water and the environment; the renderer
+        // keeps a surface that did not change. The ponds are items of the scene, built again
+        // when a `water` component changes ([`Scene::ponds`]).
         let water = crate::water::plan(world, &world.environment);
         self.renderer.set_sea(water.sea);
+        self.sea_of = water.sea_of;
+        self.water_areas = water.areas;
         self.water_problems = water.problems;
         let unchanged = self
             .synced
@@ -1059,21 +1095,25 @@ impl WorldRenderer {
         self.size
     }
 
-    /// The effects of live frames ([`Quality`]); pictures are always drawn at the highest.
+    /// The effects of live frames ([`Quality`]); pictures are always drawn at the highest. A
+    /// shadow filter set with [`WorldRenderer::set_shadow_filter`] stays over the preset's.
     pub fn set_quality(&mut self, quality: Quality) {
-        let preset = match quality {
-            Quality::Low => vc::Quality::LOW,
-            Quality::Medium => vc::Quality::MEDIUM,
-            Quality::High => vc::Quality::HIGH,
-        };
-        // The presets' fast-shading shaders leave holes in surfaces on Intel's Mesa Vulkan
-        // driver (seen 2026-11-18 on Iris Xe, Mesa 26.2: the sky shows through a box), so live
-        // frames use the full shaders at every quality until VisionCraft fixes that.
-        self.renderer.set_quality(vc::Quality {
-            fast_shading: false,
-            ..preset
-        });
-        self.lod_scale = quality_lod_scale(&preset);
+        self.quality = quality;
+        self.apply_quality();
+    }
+
+    /// How the sun's shadows are filtered in live frames, over the preset's own filter
+    /// ([`Quality`]); `None` is the preset's again. Takes effect at once.
+    pub fn set_shadow_filter(&mut self, filter: Option<ShadowFilter>) {
+        self.shadow_filter = filter;
+        self.apply_quality();
+    }
+
+    /// Hands the renderer its live quality: the preset with the shadow filter over it.
+    fn apply_quality(&mut self) {
+        let quality = live_quality(self.quality, self.shadow_filter);
+        self.lod_scale = quality_lod_scale(&quality);
+        self.renderer.set_quality(quality);
     }
 
     /// Records a live frame of the synced scene from `camera` into `target`, stretched to its
@@ -1169,11 +1209,31 @@ impl WorldRenderer {
         let (width, height) = (request.width, request.height);
         let aspect = f64::from(width) / f64::from(height);
         let (view, proj, eye) = self.aim(&request.camera, aspect, request.time_s);
-        let rgba = self
-            .renderer
-            .render_still(width, height, view, proj, eye)
-            .and_then(vc::Still::wait)
-            .map_err(RenderError::Failed)?;
+        let rgba = match request.shadow_filter {
+            // The preset's picture: VisionCraft draws a still at its highest quality.
+            None => self
+                .renderer
+                .render_still(width, height, view, proj, eye)
+                .and_then(vc::Still::wait)
+                .map_err(RenderError::Failed)?,
+            // A filter of its own: the only still VisionCraft draws with a quality of its own
+            // is a photo's, so one sample through a pinhole at an instant (no depth of field,
+            // no motion blur). It keeps the finest levels of plants twice as far.
+            Some(filter) => {
+                let quality = still_quality(filter);
+                let mut photo = self
+                    .renderer
+                    .photo_begin(width, height, quality, (view, proj, eye), vc::Lens::SHARP)
+                    .map_err(RenderError::Failed)?;
+                self.renderer
+                    .photo_sample(&mut photo)
+                    .map_err(RenderError::Failed)?;
+                self.renderer
+                    .photo_finish(photo)
+                    .and_then(vc::Still::wait)
+                    .map_err(RenderError::Failed)?
+            }
+        };
         let expected = (width as usize) * (height as usize) * 4;
         if rgba.len() != expected {
             return Err(RenderError::Failed(format!(
@@ -1186,6 +1246,7 @@ impl WorldRenderer {
         let forward_triangles = forward_triangles(&stats);
         let models = self.account(proj * view, eye, 1.0);
         let hlod = self.account_hlod(proj * view, eye, 1.0);
+        let water = self.water_stats_of(&stats);
         Ok(Picture {
             width,
             height,
@@ -1197,9 +1258,46 @@ impl WorldRenderer {
                 forward_triangles,
                 models,
                 hlod,
+                water,
+                water_areas: self.water_areas,
             },
             problems: self.problems(),
         })
+    }
+
+    /// The water surfaces of the last live frame that were in view and how each was reflected
+    /// ([`WaterStats`]): the ponds by their items, the sea as the row without one. Empty before
+    /// the first frame and without water in view.
+    pub fn water_stats(&self) -> Vec<WaterStats> {
+        self.water_stats_of(&self.renderer.stats())
+    }
+
+    /// The renderer's water rows as statistics: by plane, so areas at one level follow each
+    /// other. A row whose item is none of ours (a pond removed since the frame) is left out.
+    fn water_stats_of(&self, stats: &vc::RenderStats) -> Vec<WaterStats> {
+        stats
+            .water
+            .iter()
+            .filter_map(|row| {
+                let (entity, name) = match row.item {
+                    Some(item) => {
+                        let pond = self
+                            .built
+                            .ponds
+                            .iter()
+                            .find(|p| p.item.index() == item.item)?;
+                        (pond.entity, pond.name.clone())
+                    }
+                    None => self.sea_of.clone()?,
+                };
+                Some(WaterStats {
+                    entity,
+                    name,
+                    level_m: f64::from(row.level_m),
+                    tier: row.tier.name().to_string(),
+                })
+            })
+            .collect()
     }
 
     /// What the models of the synced scene draw from `camera` in a view of width / height
@@ -1308,9 +1406,13 @@ impl WorldRenderer {
         ));
         r.set_sky_scale(1.0);
         // The renderer takes the clouds' share of the sun itself (`Clouds::sun_share`).
+        // The rest of the clouds (their altitude, the wind's drift, the sun gap, lightning)
+        // are the renderer's defaults: the cover and whether the layer is closed are the
+        // world's.
         r.set_clouds(&vc::Clouds {
             cover: env.cloud_cover.clamp(0.0, 1.0) as f32,
-            overcast: light::overcast(env.cloud_cover),
+            overcast: f32::from(u8::from(light::overcast(env.cloud_cover))),
+            ..vc::Clouds::default()
         });
         r.set_mist(env.mist as f32);
         r.set_wet(env.rain as f32, env.rain as f32);
@@ -1412,6 +1514,7 @@ impl WorldRenderer {
             scene.shapes(world, units, &plan);
         }
         scene.models(world, &self.models, self.units, self.followed, &plan);
+        scene.ponds(world, self.pond_material);
         scene.characters(world);
         scene.plants(world);
         scene.hlod(
@@ -1513,6 +1616,41 @@ fn forward_triangles(stats: &vc::RenderStats) -> u64 {
 
 /// What the renderer divides the distances of the levels by at a quality: its
 /// `lod_distance_percent` over 100 (40 low, 50 medium, 100 high, 200 ultra), as its own
+/// The renderer's quality for live frames of `quality` with `filter` over the preset's shadow
+/// filter. The presets' fast-shading shaders leave holes in surfaces on Intel's Mesa Vulkan
+/// driver (seen 2026-11-18 on Iris Xe, Mesa 26.2: the sky shows through a box), and compile the
+/// 9- and 16-tap filters as 4 taps, so live frames use the full shaders at every quality. High
+/// filters with 16 taps over 3 cm (where it filtered softly with 9 before); low and medium with
+/// 4, as they did.
+pub(crate) fn live_quality(quality: Quality, filter: Option<ShadowFilter>) -> vc::Quality {
+    let preset = match quality {
+        Quality::Low => vc::Quality::LOW,
+        Quality::Medium => vc::Quality::MEDIUM,
+        Quality::High => vc::Quality {
+            shadow_filter: vc::ShadowFilter::Pcf {
+                taps: 16,
+                radius_m: crate::shadows::DEFAULT_RADIUS_M as f32,
+            },
+            ..vc::Quality::HIGH
+        },
+    };
+    vc::Quality {
+        fast_shading: false,
+        shadow_filter: filter.map_or(preset.shadow_filter, ShadowFilter::vc),
+        ..preset
+    }
+}
+
+/// The renderer's quality for a picture with `filter` of its own: the highest quality's, with
+/// the full shaders (the 9- and 16-tap filters and PCSS are compiled only there).
+pub(crate) fn still_quality(filter: ShadowFilter) -> vc::Quality {
+    vc::Quality {
+        fast_shading: false,
+        shadow_filter: filter.vc(),
+        ..vc::Quality::HIGH
+    }
+}
+
 /// `lod_scale` figures it, for a view distance GameCraft never changes from 1.
 fn quality_lod_scale(quality: &vc::Quality) -> f32 {
     quality.lod_distance_percent.max(1) as f32 / 100.0
@@ -1533,6 +1671,7 @@ fn vc_light(s: &light::Spot) -> vc::Light {
 
 /// Removes everything a build added.
 fn free(r: &mut vc::Renderer, built: &mut Built) {
+    built.ponds.clear();
     built.characters.clear();
     built.models.clear();
     for id in built.items.drain(..) {
@@ -2542,6 +2681,41 @@ impl Scene<'_> {
 
     /// Characters without a model: one body and visor mesh per distinct size, an instance per
     /// character. A character with a model is drawn by [`Scene::models`].
+    /// Every outlined area of water as a pond: a flat mesh at its level with the water
+    /// material, one item each ([`crate::water`]). An outline that is not a simple polygon is
+    /// drawn as a fan from its first point and said.
+    fn ponds(&mut self, world: &World, material: vc::MaterialId) {
+        for pond in crate::water::plan(world, &world.environment).ponds {
+            let named = crate::water::named(world, pond.entity);
+            let mesh = match mesh::water_polygon(&pond.outline, pond.level) {
+                Ok(mesh) => mesh,
+                Err(e) => {
+                    self.problems.push(format!(
+                        "Water {named} at {} m is drawn as a fan from its first point: {e}.",
+                        pond.level
+                    ));
+                    mesh::water_fan(&pond.outline, pond.level)
+                }
+            };
+            if mesh.triangle_count() == 0 {
+                self.problems.push(format!(
+                    "Water {named} is not drawn: its outline holds no surface."
+                ));
+                continue;
+            }
+            let Some(mesh) = self.add_mesh(&mesh, &format!("water {named}")) else {
+                continue;
+            };
+            let item = self.r.add_item(mesh, material, &[Mat4::IDENTITY]);
+            self.built.items.push(item);
+            self.built.ponds.push(PondItem {
+                entity: pond.entity,
+                name: pond.name,
+                item,
+            });
+        }
+    }
+
     fn characters(&mut self, world: &World) {
         // Per size: the body, the characters and their instances.
         type Group = (Character, Vec<EntityId>, Vec<Mat4>);

@@ -3,7 +3,7 @@
 
 use gamecraft_automation::{CameraRequest, Pictures, RenderRequest, Rendered};
 use gamecraft_render::{
-    Camera, PictureRequest, RenderError, WorldRenderer, encode_png, headless_gpu,
+    Camera, PictureRequest, RenderError, ShadowFilter, WorldRenderer, encode_png, headless_gpu,
 };
 use gamecraft_world::{EntityId, HeightField, World};
 use serde_json::{Value, json};
@@ -82,6 +82,12 @@ impl Pictures for GpuPictures {
             gpu.renderer.sync(world, heights);
             gpu.synced = Some(view_revision);
         }
+        // The picture's own sun shadow filter, over the highest quality's.
+        let shadow_filter = request
+            .shadow_filter
+            .map(|filter| ShadowFilter::parse(filter.name(), request.shadow_radius_m))
+            .transpose()
+            .map_err(|e| format!("view.render: {e}"))?;
         let picture = gpu
             .renderer
             .render(&PictureRequest {
@@ -89,6 +95,7 @@ impl Pictures for GpuPictures {
                 height: request.height,
                 camera,
                 time_s: request.time_s,
+                shadow_filter,
             })
             .map_err(|e| e.to_string())?;
         let png =
@@ -112,6 +119,15 @@ impl Pictures for GpuPictures {
                         "drawn": picture.stats.hlod.drawn,
                         "triangles": picture.stats.hlod.triangles,
                     },
+                    "water": picture.stats.water.iter().map(|w| {
+                        json!({
+                            "entity": w.entity.0,
+                            "name": w.name,
+                            "level_m": w.level_m,
+                            "tier": w.tier,
+                        })
+                    }).collect::<Vec<_>>(),
+                    "water_areas": picture.stats.water_areas,
                     "models": picture.stats.models.iter().map(|m| {
                         json!({
                             "asset": m.asset,
@@ -125,6 +141,13 @@ impl Pictures for GpuPictures {
                             }).collect::<Vec<_>>(),
                         })
                     }).collect::<Vec<_>>(),
+                },
+                "shadow": match shadow_filter {
+                    Some(filter) => json!({
+                        "filter": filter.name(),
+                        "radius_m": filter.radius_m,
+                    }),
+                    None => Value::Null,
                 },
                 "problems": Value::from(picture.problems),
             }),

@@ -250,3 +250,59 @@ fn a_failing_renderer_is_an_error() {
     let error = err(&mut h, "view.render", json!({}));
     assert_eq!(error, "view.render: the adapter was lost");
 }
+
+#[test]
+fn a_picture_takes_a_shadow_filter_of_its_own() {
+    use gamecraft_automation::PictureShadowFilter;
+    let (mut h, seen) = host_with_pictures(host());
+    // None: the preset's picture.
+    ok(&mut h, "view.render", json!({}));
+    let last = seen.borrow().last().unwrap().request.clone();
+    assert_eq!((last.shadow_filter, last.shadow_radius_m), (None, None));
+    // PCSS, with its default penumbra; and the 16-tap disk over a radius given.
+    ok(&mut h, "view.render", json!({"shadow_filter": "pcss"}));
+    let last = seen.borrow().last().unwrap().request.clone();
+    assert_eq!(last.shadow_filter, Some(PictureShadowFilter::Pcss));
+    assert_eq!(last.shadow_radius_m, None);
+    ok(
+        &mut h,
+        "view.render",
+        json!({"shadow_filter": "pcf16", "shadow_radius_m": 0.2}),
+    );
+    let last = seen.borrow().last().unwrap().request.clone();
+    assert_eq!(last.shadow_filter, Some(PictureShadowFilter::Pcf16));
+    assert_eq!(last.shadow_radius_m, Some(0.2));
+    ok(&mut h, "view.render", json!({"shadow_filter": "hard"}));
+    assert_eq!(
+        seen.borrow().last().unwrap().request.shadow_filter,
+        Some(PictureShadowFilter::Hard)
+    );
+    // Refusals that name the parameter and the way out; nothing is drawn.
+    let drawn = seen.borrow().len();
+    for (params, says) in [
+        (json!({"shadow_filter": "soft"}), "pcf"),
+        (json!({"shadow_filter": "PCSS"}), "pcss"),
+        (json!({"shadow_radius_m": 0.2}), "pcf16"),
+        (
+            json!({"shadow_filter": "pcf9", "shadow_radius_m": 0.2}),
+            "pcss",
+        ),
+        (
+            json!({"shadow_filter": "pcss", "shadow_radius_m": 1.5}),
+            "0 to 1",
+        ),
+        (
+            json!({"shadow_filter": "pcss", "shadow_radius_m": -1.0}),
+            "0 to 1",
+        ),
+        (json!({"shadow_filter": 4}), "shadow_filter"),
+    ] {
+        let e = err(&mut h, "view.render", params.clone());
+        assert!(e.contains(says), "{params}: {e}");
+    }
+    assert_eq!(
+        seen.borrow().len(),
+        drawn,
+        "a refused request draws nothing"
+    );
+}

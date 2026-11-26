@@ -1,5 +1,5 @@
 //! `gamecraft [world.gamecraft | PROJECT] [--stdin] [--quality low|medium|high]
-//! [--invert-look]`: the window natively; the same binary built for `wasm32-unknown-unknown` is
+//! [--invert-look] [--shadow-filter F]`: the window natively; the same binary built for `wasm32-unknown-unknown` is
 //! the page Trunk serves.
 
 #[cfg(not(target_arch = "wasm32"))]
