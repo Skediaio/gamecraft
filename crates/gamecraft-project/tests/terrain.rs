@@ -53,13 +53,15 @@ fn sculpted() -> World {
             color: [0.3, 0.3, 0.3],
             roughness: 0.8,
         },
-    ];
+    ]
+    .into();
     t.paint_rules = vec![PaintRule {
         layer: "rock".into(),
         slope_min_deg: Some(35.0),
         ..PaintRule::default()
-    }];
-    t.edits = vec![raise(0.0, 2.0), raise(20.0, 1.0)];
+    }]
+    .into();
+    t.edits = vec![raise(0.0, 2.0), raise(20.0, 1.0)].into();
     w.terrain = Some(t);
     w
 }

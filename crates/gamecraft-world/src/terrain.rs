@@ -20,6 +20,80 @@ use serde::{Deserialize, Serialize};
 /// Frequency ratio between successive noise octaves.
 const NOISE_LACUNARITY: f64 = 2.0;
 
+/// A list that copies are cheap to take of: a copy of the world shares the list with the
+/// original until one of them changes it (then that one copies it: copy on write). The
+/// window copies the world every frame, and the terrain's edits and rules are lists of
+/// strings and numbers that nothing changes meanwhile. It reads and writes like a `Vec`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shared<T: Clone>(std::sync::Arc<Vec<T>>);
+
+impl<T: Clone + Serialize> Serialize for Shared<T> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.as_slice().serialize(serializer)
+    }
+}
+
+impl<'de, T: Clone + Deserialize<'de>> Deserialize<'de> for Shared<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Vec::<T>::deserialize(deserializer).map(Shared::from)
+    }
+}
+
+impl<T: Clone> Shared<T> {
+    /// Whether the list holds nothing.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl<T: Clone> Default for Shared<T> {
+    fn default() -> Self {
+        Shared(std::sync::Arc::new(Vec::new()))
+    }
+}
+
+impl<T: Clone> From<Vec<T>> for Shared<T> {
+    fn from(list: Vec<T>) -> Self {
+        Shared(std::sync::Arc::new(list))
+    }
+}
+
+impl<T: Clone> std::ops::Deref for Shared<T> {
+    type Target = Vec<T>;
+    fn deref(&self) -> &Vec<T> {
+        &self.0
+    }
+}
+
+impl<T: Clone> std::ops::DerefMut for Shared<T> {
+    fn deref_mut(&mut self) -> &mut Vec<T> {
+        std::sync::Arc::make_mut(&mut self.0)
+    }
+}
+
+impl<T: Clone> PartialEq<Vec<T>> for Shared<T>
+where
+    T: PartialEq,
+{
+    fn eq(&self, other: &Vec<T>) -> bool {
+        *self.0 == *other
+    }
+}
+
+impl<'a, T: Clone> IntoIterator for &'a Shared<T> {
+    type Item = &'a T;
+    type IntoIter = std::slice::Iter<'a, T>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
+impl<T: Clone> FromIterator<T> for Shared<T> {
+    fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> Self {
+        Shared(std::sync::Arc::new(iter.into_iter().collect()))
+    }
+}
+
 /// The terrain recipe: a square of side `size_m` centred on the origin (x and z from
 /// `-size_m / 2` to `+size_m / 2`), sampled every `cell_m`, its heights from `source` changed
 /// by `edits` in order, and its painted `layers` (see [`crate::sculpt`]).
@@ -34,14 +108,14 @@ pub struct Terrain {
     pub source: TerrainSource,
     /// The painted materials, at most 8; the first covers what nothing else paints. None: the
     /// renderer shades by slope.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub layers: Vec<TerrainLayer>,
+    #[serde(default, skip_serializing_if = "Shared::is_empty")]
+    pub layers: Shared<TerrainLayer>,
     /// Automatic paint rules, applied in order before the paint edits.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub paint_rules: Vec<PaintRule>,
+    #[serde(default, skip_serializing_if = "Shared::is_empty")]
+    pub paint_rules: Shared<PaintRule>,
     /// Sculpt and paint edits, applied in order over the source.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub edits: Vec<TerrainEdit>,
+    #[serde(default, skip_serializing_if = "Shared::is_empty")]
+    pub edits: Shared<TerrainEdit>,
 }
 
 fn default_relief_m() -> f64 {
@@ -152,9 +226,9 @@ impl Terrain {
             size_m,
             cell_m,
             source,
-            layers: Vec::new(),
-            paint_rules: Vec::new(),
-            edits: Vec::new(),
+            layers: Vec::new().into(),
+            paint_rules: Vec::new().into(),
+            edits: Vec::new().into(),
         }
     }
 

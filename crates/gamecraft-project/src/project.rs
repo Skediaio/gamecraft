@@ -728,7 +728,7 @@ impl Project {
         let edits = world
             .terrain
             .as_ref()
-            .map(|t| t.edits.clone())
+            .map(|t| t.edits.to_vec())
             .unwrap_or_default();
         let given = own.edits.as_ref().unwrap_or(&self.base.edits);
         if edits != *given {
@@ -994,7 +994,7 @@ fn base_of(deps: &[&Pack], world: &str) -> Result<Base, ProjectError> {
     base.edits = built
         .terrain
         .as_ref()
-        .map(|t| t.edits.clone())
+        .map(|t| t.edits.to_vec())
         .unwrap_or_default();
     let keys: BTreeMap<EntityId, &str> = resolved
         .slots

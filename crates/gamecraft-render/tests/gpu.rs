@@ -1047,14 +1047,16 @@ fn painted_layers_are_drawn_in_their_colours() {
             color: [0.6, 0.05, 0.05],
             roughness: 0.9,
         },
-    ];
+    ]
+    .into();
     terrain.edits = vec![gamecraft_world::TerrainEdit::Paint {
         layer: "paint".into(),
         center: [0.0, 0.0],
         radius_m: 8.0,
         strength: 1.0,
         falloff: 0.2,
-    }];
+    }]
+    .into();
     let hf = world.terrain.as_ref().unwrap().build().unwrap();
     assert!(r.sync(&world, Some(&hf)).is_empty());
     let camera = Camera {

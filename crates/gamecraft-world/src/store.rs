@@ -25,6 +25,20 @@ const MASK: u64 = (1 << BITS) - 1;
 /// Most branch levels above the leaves: 13 levels of 5 bits cover all 64 bits of an id.
 const MAX_BRANCH_LEVELS: u32 = 12;
 
+thread_local! {
+    /// Walks over a store's entries on this thread.
+    static ENTITY_WALKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times the entities of a world were walked on this thread since it started
+/// (`World::entities`, validation, serialisation: every visit of all
+/// entries counts once): a measure for tests that assert a frame or a tick costs work in
+/// proportion to what changed or moved and not to the number of entities (AGENTS.md rule 18).
+/// It never affects a world and is not part of any state.
+pub fn entity_walks() -> u64 {
+    ENTITY_WALKS.with(std::cell::Cell::get)
+}
+
 #[derive(Clone)]
 enum Node {
     /// Level 1 and up: the nodes one level down.
@@ -144,6 +158,7 @@ impl EntityMap {
 
     /// Every entry, in key order.
     pub(crate) fn iter(&self) -> Iter<'_> {
+        ENTITY_WALKS.with(|walks| walks.set(walks.get().saturating_add(1)));
         let mut stack = Vec::new();
         if let Some(root) = self.root.as_deref() {
             stack.push((root, 0, 0, self.levels));
