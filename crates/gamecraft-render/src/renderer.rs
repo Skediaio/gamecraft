@@ -1642,7 +1642,9 @@ pub(crate) fn live_quality(quality: Quality, filter: Option<ShadowFilter>) -> vc
 }
 
 /// The renderer's quality for a picture with `filter` of its own: the highest quality's, with
-/// the full shaders (the 9- and 16-tap filters and PCSS are compiled only there).
+/// the full shaders (the 9- and 16-tap filters and PCSS are compiled only there). Unused in
+/// the browser, where no picture is drawn; kept there so it is checked.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(crate) fn still_quality(filter: ShadowFilter) -> vc::Quality {
     vc::Quality {
         fast_shading: false,
