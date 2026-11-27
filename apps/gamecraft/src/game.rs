@@ -2,6 +2,11 @@
 //! interpolated poses, the cameras and what the scenario tells. The window feeds it keys,
 //! mouse movements, control lines and frame times, and draws what it shows.
 //!
+//! How the world is seen is the world's rule ([`gamecraft_world::View`]: the view a window
+//! starts in, whether the third person may be chosen, the crosshair), which the game honours
+//! and a [`Start`] can tighten: `--view` names the starting view and `--follow` the character
+//! the camera follows.
+//!
 //! The session is the source of truth (AGENTS.md rule 1): the game starts the simulation with
 //! `sim.start`, stores the player's input with `sim.input` whenever it changes and advances it
 //! with `sim.step`, one tick per call so the picture can be interpolated between the last two.
@@ -94,6 +99,14 @@ pub enum Follows {
         /// The world's name.
         world: String,
     },
+    /// The character `name` that was named (`--follow`) is not in the world `world`: it was
+    /// removed, or is a character no longer.
+    Gone {
+        /// The world's name.
+        world: String,
+        /// The name that was given.
+        name: String,
+    },
     /// The camera of the character `id`, named `name`, is not valid: `why`.
     InvalidCamera {
         /// The character that was to be followed.
@@ -122,20 +135,20 @@ enum Sight {
 impl fmt::Display for Follows {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Follows::Character { id, name, view } => write!(
-                f,
-                "The window follows `{name}` (entity {}), {}.",
-                id.0,
-                match view {
-                    ViewMode::FirstPerson => "first person",
-                    ViewMode::ThirdPerson => "third person",
-                }
-            ),
+            Follows::Character { id, name, view } => {
+                write!(f, "The window follows `{name}` (entity {}), {view}.", id.0)
+            }
             Follows::NoCharacter { world } => write!(
                 f,
                 "The window shows the whole world from above: the world `{world}` has no \
                  character to follow. Add one (entity.add with a `character` component) and \
                  the window follows it."
+            ),
+            Follows::Gone { world, name } => write!(
+                f,
+                "The window shows the whole world from above: the character `{name}` to follow \
+                 (--follow) is gone from the world `{world}`. Add a character named `{name}` \
+                 (entity.add with a `character` component) and the window follows it."
             ),
             Follows::InvalidCamera { id, name, why } => write!(
                 f,
@@ -145,6 +158,117 @@ impl fmt::Display for Follows {
             ),
         }
     }
+}
+
+/// How a window asks a game to start: the view to open in and the character to follow, as
+/// `gamecraft --view first|third --follow NAME` gives them. What is left out is the world's
+/// own: its starting view ([`gamecraft_world::View`]) and its first character in id order.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Start {
+    /// The view to start in, whatever view the world says it starts in.
+    pub view: Option<ViewMode>,
+    /// The name of the character the camera follows, matched as the engine matches names
+    /// (without regard to case and spaces around); of several, the first by id.
+    pub follow: Option<String>,
+}
+
+/// Most characters a refused `--follow` names.
+const MAX_LISTED_CHARACTERS: usize = 10;
+
+/// Whom the camera follows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Follow {
+    /// The first character in id order of the world shown.
+    First,
+    /// The first character in id order whose name is `name` (`--follow`).
+    Named(String),
+}
+
+/// Whether `name` is the name asked for: as the engine matches names everywhere, without
+/// regard to case and to spaces around.
+fn same_name(name: &str, wanted: &str) -> bool {
+    name.trim().to_lowercase() == wanted.trim().to_lowercase()
+}
+
+/// The character the camera follows in `world` by `follow`: the first character in id order,
+/// or the first one of that name. One walk; `None` when there is none.
+fn first_character(world: &World, follow: &Follow) -> Option<EntityId> {
+    world
+        .entities()
+        .filter(|e| e.character().is_some())
+        .find(|e| match follow {
+            Follow::First => true,
+            Follow::Named(name) => same_name(&e.name, name),
+        })
+        .map(|e| e.id)
+}
+
+/// `A`, `B` and `C`: a list of names, the last after `and`, or the count of those not listed.
+fn join_names(items: &[String], unlisted: Option<&str>) -> String {
+    let mut head: Vec<String> = items.to_vec();
+    let last = unlisted.map(String::from).or_else(|| head.pop());
+    match (head.is_empty(), last) {
+        (true, None) => String::new(),
+        (true, Some(one)) => one,
+        (false, Some(last)) => format!("{} and {last}", head.join(", ")),
+        (false, None) => head.join(", "),
+    }
+}
+
+/// Why `world` has no character named `name`: the end of the sentence that refuses
+/// `--follow name`, listing the characters there are (at most [`MAX_LISTED_CHARACTERS`], then
+/// how many more).
+fn no_character_named(world: &World, name: &str) -> String {
+    let mut names: Vec<String> = Vec::new();
+    let mut total = 0usize;
+    for entity in world.entities().filter(|e| e.character().is_some()) {
+        total = total.saturating_add(1);
+        if names.len() < MAX_LISTED_CHARACTERS {
+            names.push(format!("`{}`", entity.name));
+        }
+    }
+    if names.is_empty() {
+        return format!(
+            "the world `{}` has no character to follow; add one (entity.add with a `character` \
+             component)",
+            world.name
+        );
+    }
+    let more = total.saturating_sub(names.len());
+    let unlisted = (more > 0).then(|| format!("and {more} more"));
+    format!(
+        "the world `{}` has no character named `{name}`; its characters are {}",
+        world.name,
+        join_names(&names, unlisted.as_deref())
+    )
+}
+
+/// What `start` asks of `world`: whom the camera follows and the view it starts in. A name no
+/// character has, or a view the world forbids, is an error naming the flag and the way out.
+fn resolve(start: &Start, world: &World) -> Result<(Follow, Option<ViewMode>), String> {
+    let follow = match &start.follow {
+        None => Follow::First,
+        Some(name) => {
+            if first_character(world, &Follow::Named(name.clone())).is_none() {
+                return Err(format!(
+                    "`--follow {name}`: {}",
+                    no_character_named(world, name)
+                ));
+            }
+            Follow::Named(name.clone())
+        }
+    };
+    if let Some(view) = start.view
+        && !world.view.allows(view)
+    {
+        return Err(format!(
+            "`--view {}`: the world `{}` does not allow the third person (`view.third_person` is \
+             false); open it without `--view`, or with `--view first`",
+            view.short_name(),
+            world.name
+        ));
+    }
+    Ok((follow, start.view))
 }
 
 /// How much of its flight a tracer shows behind its head, seconds: at 800 m/s about 32 m.
@@ -158,6 +282,11 @@ pub struct Game {
     step: FixedStep,
     poses: Poses,
     view: ViewMode,
+    /// The view every start begins with: the one asked for (`--view`), else the world's own
+    /// starting view, read from the document at each start.
+    asked_view: Option<ViewMode>,
+    /// Whom the camera follows: the first character, or the one `--follow` named.
+    follow: Follow,
     paused: bool,
     /// The input record last stored for the player: a record is sent only when it changes.
     sent: Option<(EntityId, InputRecord)>,
@@ -193,19 +322,39 @@ pub struct Game {
 }
 
 impl Game {
-    /// A game of `world`: the simulation is started at once (`sim.start`), and the first
-    /// character in id order is the player. Automation may not read or write files
-    /// (`Access::default()`).
+    /// A game of `world`, as its document says it is seen: the simulation is started at once
+    /// (`sim.start`), the window starts in the world's view and the first character in id order
+    /// is the player. Automation may not read or write files (`Access::default()`).
     pub fn new(world: World) -> Game {
-        Game::with_host(Host::new(world, Access::default()), None, 0.0)
+        Game::with_host(
+            Host::new(world, Access::default()),
+            None,
+            0.0,
+            Follow::First,
+            None,
+        )
     }
 
-    /// A game of the project in the folder `dir` (natively): its packs are read with
-    /// `project.open`, its models' files go to the view ([`Game::take_assets`]), and the
-    /// simulation starts. Automation may read the folder that holds the project (where a
-    /// dependency beside it lies) and write nothing.
+    /// A game of `world` as a window asks to start it ([`Start`]): `--follow` names the
+    /// character the camera follows and `--view` the view to start in, whatever the world
+    /// says. A name no character has, or a view the world forbids, is an error naming the flag.
+    pub fn open(world: World, start: &Start) -> Result<Game, String> {
+        let (follow, asked) = resolve(start, &world)?;
+        Ok(Game::with_host(
+            Host::new(world, Access::default()),
+            None,
+            0.0,
+            follow,
+            asked,
+        ))
+    }
+
+    /// A game of the project in the folder `dir` (natively), as a window asks to start it
+    /// ([`Start`]): its packs are read with `project.open`, its models' files go to the view
+    /// ([`Game::take_assets`]), and the simulation starts. Automation may read the folder that
+    /// holds the project (where a dependency beside it lies) and write nothing.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn from_project(dir: &std::path::Path) -> Result<Game, String> {
+    pub fn from_project(dir: &std::path::Path, start: &Start) -> Result<Game, String> {
         let dir = std::fs::canonicalize(dir)
             .map_err(|e| format!("the project {} cannot be opened: {e}", dir.display()))?;
         let read_root = dir
@@ -222,10 +371,13 @@ impl Game {
         );
         let clock = Instant::now();
         let opened = host.execute("project.open", &json!({"path": dir.display().to_string()}))?;
+        let (follow, asked) = resolve(start, host.session().current_world())?;
         Ok(Game::with_host(
             host,
             opened.get("timings_ms").cloned(),
             clock.elapsed().as_secs_f64() * 1000.0,
+            follow,
+            asked,
         ))
     }
 
@@ -238,6 +390,7 @@ impl Game {
     pub fn from_world_file(
         path: &std::path::Path,
         pack: Option<&std::path::Path>,
+        start: &Start,
     ) -> Result<Game, String> {
         let path = std::fs::canonicalize(path)
             .map_err(|e| format!("the world {} cannot be opened: {e}", path.display()))?;
@@ -284,16 +437,26 @@ impl Game {
         let clock = Instant::now();
         host.execute("file.open", &json!({"path": path.display().to_string()}))
             .map_err(|e| format!("the world {}: {e}", path.display()))?;
+        let (follow, asked) = resolve(start, host.session().current_world())?;
         Ok(Game::with_host(
             host,
             None,
             clock.elapsed().as_secs_f64() * 1000.0,
+            follow,
+            asked,
         ))
     }
 
-    /// A game on `host`'s document, the simulation started; `project` is what the open
-    /// answered in `timings_ms`, `open_ms` how long the open took.
-    fn with_host(host: Host, project: Option<Value>, open_ms: f64) -> Game {
+    /// A game on `host`'s document, the simulation started: the camera follows `follow` and
+    /// every start begins in the view `asked` names, else in the document's. `project` is what
+    /// the open answered in `timings_ms`, `open_ms` how long the open took.
+    fn with_host(
+        host: Host,
+        project: Option<Value>,
+        open_ms: f64,
+        follow: Follow,
+        asked: Option<ViewMode>,
+    ) -> Game {
         let mut game = Game {
             host,
             controls: Controls::default(),
@@ -301,6 +464,8 @@ impl Game {
             step: FixedStep::new(DT),
             poses: Poses::default(),
             view: ViewMode::default(),
+            asked_view: asked,
+            follow,
             paused: false,
             sent: None,
             notices: Notices::default(),
@@ -373,9 +538,10 @@ impl Game {
         self.host.session_mut()
     }
 
-    /// The player: the first character in id order of the world shown, as the last search
-    /// found it (`refresh_player`); `None` when that entity is gone or is no longer a
-    /// character, or the world has none. One lookup: it never walks the world.
+    /// The player: the character the camera follows, the first character in id order of the
+    /// world shown or the one `--follow` named, as the last search found it
+    /// (`refresh_player`); `None` when that entity is gone or is no longer a character, or the
+    /// world has none. One lookup: it never walks the world.
     pub fn player(&self) -> Option<EntityId> {
         self.player
             .filter(|&id| Self::is_character(self.session().current_world(), id))
@@ -411,17 +577,16 @@ impl Game {
         }
     }
 
-    /// Searches the world shown for its first character in id order and remembers it.
+    /// Searches the world shown for the character to follow ([`Follow`]) and remembers it.
     fn seek_player(&mut self) {
         let session = self.host.session();
         let world = session.current_world();
-        // While playing, the simulation's bodies are exactly the characters, in id order.
-        self.player = match session.live() {
-            Some(sim) => sim.bodies().map(|(id, _)| id).next(),
-            None => world
-                .entities()
-                .find(|e| e.character().is_some())
-                .map(|e| e.id),
+        // While playing, the simulation's bodies are exactly the characters, in id order, so
+        // the first character is found without a walk of the world; a character named by
+        // `--follow` is looked for in the world shown.
+        self.player = match (&self.follow, session.live()) {
+            (Follow::First, Some(sim)) => sim.bodies().map(|(id, _)| id).next(),
+            _ => first_character(world, &self.follow),
         };
         self.player_stamp = (world.next_entity_id(), world.entity_count());
         self.player_stale = false;
@@ -454,6 +619,12 @@ impl Game {
         self.view
     }
 
+    /// Whether the first person draws a crosshair: the rule of the world shown, read as it
+    /// stands now (a `view.set` over a control line applies at once).
+    pub fn crosshair(&self) -> bool {
+        self.session().current_world().view.crosshair
+    }
+
     /// Whether the simulation is paused (P).
     pub fn is_paused(&self) -> bool {
         self.paused
@@ -483,7 +654,7 @@ impl Game {
     /// Does what a window action asks of the game itself.
     fn act(&mut self, action: Option<Action>) {
         match action {
-            Some(Action::ToggleView) => self.view = self.view.toggled(),
+            Some(Action::ToggleView) => self.toggle_view(),
             Some(Action::Restart) => self.restart(),
             Some(Action::Pause) => {
                 self.paused = !self.paused;
@@ -492,6 +663,40 @@ impl Game {
                     .push(if self.paused { "Paused" } else { "Resumed" }.to_string());
             }
             Some(Action::Release) | None => {}
+        }
+    }
+
+    /// F1, or the pad's select: the other view, where the world allows it. A world that
+    /// forbids the third person stays in the first, and says why.
+    fn toggle_view(&mut self) {
+        let other = self.view.toggled();
+        if other == ViewMode::ThirdPerson && !self.third_person_allowed() {
+            self.told.push(
+                "The view stays in the first person: this world does not allow the third (its \
+                 `view` setting has `third_person: false`)."
+                    .to_string(),
+            );
+            return;
+        }
+        self.view = other;
+    }
+
+    /// Whether the world shown allows the third person, as its rule stands now.
+    fn third_person_allowed(&self) -> bool {
+        self.session().current_world().view.third_person
+    }
+
+    /// A world that stops allowing the third person while it is shown in it (a `view.set` over
+    /// a control line) is honoured before a frame is drawn: the view is the first person from
+    /// then on, and it is said.
+    fn honour_the_view_rule(&mut self) {
+        if self.view == ViewMode::ThirdPerson && !self.third_person_allowed() {
+            self.view = ViewMode::FirstPerson;
+            self.told.push(
+                "The view is the first person now: this world no longer allows the third (its \
+                 `view` setting has `third_person: false`)."
+                    .to_string(),
+            );
         }
     }
 
@@ -510,10 +715,11 @@ impl Game {
         self.controls.release_all();
     }
 
-    /// A frame of `frame_s` seconds passed: stores a changed input, runs the ticks that are
-    /// due (none while paused or stopped) and reads what the scenario tells. Returns the ticks
-    /// run.
+    /// A frame of `frame_s` seconds passed: honours the world's view rule as it stands now,
+    /// stores a changed input, runs the ticks that are due (none while paused or stopped) and
+    /// reads what the scenario tells. Returns the ticks run.
     pub fn frame(&mut self, frame_s: f64) -> u32 {
+        self.honour_the_view_rule();
         if !self.session().is_playing() || self.paused {
             self.step.reset();
             self.refresh_player();
@@ -633,9 +839,7 @@ impl Game {
             .and_then(|id| world.entity(id))
             .and_then(|e| e.character().map(|c| (e, c)))
         else {
-            return Sight::Frame(Follows::NoCharacter {
-                world: world.name.clone(),
-            });
+            return Sight::Frame(self.why_nobody());
         };
         let camera = self.rig_for(entity, character, heights);
         match camera.validate() {
@@ -648,6 +852,19 @@ impl Game {
                 name: entity.name.clone(),
                 why: why.to_string(),
             }),
+        }
+    }
+
+    /// Why there is nobody to follow: the world has no character, or the one `--follow` named
+    /// is gone.
+    fn why_nobody(&self) -> Follows {
+        let world = self.session().current_world().name.clone();
+        match &self.follow {
+            Follow::First => Follows::NoCharacter { world },
+            Follow::Named(name) => Follows::Gone {
+                world,
+                name: name.clone(),
+            },
         }
     }
 
@@ -795,6 +1012,10 @@ impl Game {
             self.error(e.to_string());
         }
         self.start.sim_start_ms = clock.elapsed().as_secs_f64() * 1000.0;
+        // Every start begins in the starting view: the one asked for, else the document's.
+        self.view = self
+            .asked_view
+            .unwrap_or(self.host.session().current_world().view.start);
         self.seek_player();
         let yaw = self
             .player()

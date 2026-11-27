@@ -1,6 +1,6 @@
 //! `gamecraft [world.gamecraft | PROJECT] [--stdin] [--quality low|medium|high]
-//! [--invert-look] [--shadow-filter F]`: the window natively; the same binary built for `wasm32-unknown-unknown` is
-//! the page Trunk serves.
+//! [--invert-look] [--shadow-filter F] [--view first|third] [--follow NAME]`: the window
+//! natively; the same binary built for `wasm32-unknown-unknown` is the page Trunk serves.
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> std::process::ExitCode {
@@ -27,10 +27,15 @@ fn main() -> std::process::ExitCode {
         );
         return ExitCode::from(2);
     }
+    // How the window is asked to start; the world's own view and first character otherwise.
+    let start = gamecraft::game::Start {
+        view: args.view,
+        follow: args.follow.clone(),
+    };
     let game = match &args.world {
-        Some(path) if path.is_dir() => gamecraft::game::Game::from_project(path),
-        Some(path) => gamecraft::game::Game::from_world_file(path, args.pack.as_deref()),
-        None => Ok(gamecraft::game::Game::new(gamecraft_engine::example_world())),
+        Some(path) if path.is_dir() => gamecraft::game::Game::from_project(path, &start),
+        Some(path) => gamecraft::game::Game::from_world_file(path, args.pack.as_deref(), &start),
+        None => gamecraft::game::Game::open(gamecraft_engine::example_world(), &start),
     };
     let game = match game {
         Ok(game) => game,

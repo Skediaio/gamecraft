@@ -110,6 +110,7 @@ degrees, times seconds; an entity is its id or its name.
 | Command | Params | Result |
 |---|---|---|
 | `world.set` | `{name?, seed?}` | `null`; renames the world or changes its seed |
+| `view.set` | `{start?, third_person?, crosshair?}` | `{view: {start, third_person, crosshair}}`; how the world is seen when it is played in a window: `start` is the view it starts in (`"first_person"` or `"third_person"`, the default), `third_person` whether a player may choose the third person (F1, the window's `--view third`; default true; a world that forbids it starts in the first person), `crosshair` whether the first person draws one (default true); only the fields given change; the window honours it as it stands, a picture (`view.render`) is taken from anywhere |
 | `terrain.set` | `{kind? = "noise", size_m? = 256, cell_m? = 2, height_m? = 0, seed?, relief_m? = 40, feature_m? = 200, octaves? = 5, roughness? = 0.5, cols?, rows?, heights?, content?}` | `{cols, rows, min_height_m, max_height_m}`; a square centred on the origin, `flat` (`height_m`), seeded `noise` (the other keys), real ground as a control `grid` (`cols`, `rows` and `heights`, at most 513 per side, row-major from the north-west corner, interpolated bilinearly) or real ground at full resolution as a `heightmap` (`cols`, `rows` and `content`, the hash of its samples; `{cols, rows, samples}`): its samples are too many for a command, the host hands them over (`terrain.import`, which names and feeds it in one go) and until then there is no ground; keys of the other kinds are refused (`cols` and `rows` are shared by `grid` and `heightmap`); entities are not moved |
 | `terrain.clear` | `{}` | `null`; no ground (the layers, paint rules and edits go with it) |
 | `terrain.sculpt` | `{op, center?, radius_m?, strength_m?, strength?, falloff? = 0.5, height_m?, iterations? = 1, from?, to?, width_m?, from_height_m?, to_height_m?, feature_m? = 8, seed?}` | `{index, edit, edits, tiles_rebuilt, tiles_total, tiles, min_height_m, max_height_m}`; appends one edit: `raise`/`lower` (`center`, `radius_m`, `strength_m`), `flatten` (`height_m`, else the ground's at the centre), `smooth` (`strength`, `iterations`), `ramp` (`from`, `to`, `width_m`, end heights else the ground's), `noise` (`strength_m`, `feature_m`, `seed`); an op's foreign keys are refused; the ground is rebuilt in the tiles it touches; works on a running world |
@@ -232,8 +233,8 @@ false`, `trigger_errors`) and changes nothing. Triggers fired by triggers nest a
 `world.inspect` (MCP: `doc_inspect`, and the resource `gamecraft://world`) describes the current
 world, the running world while playing: `{name, seed, revision, playing, tick (null when not
 playing), terrain: null | {size_m, cell_m, source, cols, rows, min_height_m, max_height_m},
-environment, sun: {azimuth_deg, elevation_deg, direction, above_horizon}, entity_count, vars,
-objectives, trigger_count, prefabs: [{id, name, components, children, instances,
+environment, sun: {azimuth_deg, elevation_deg, direction, above_horizon}, view: {start,
+third_person, crosshair}, entity_count, vars, objectives, trigger_count, prefabs: [{id, name, components, children, instances,
 instance_count}], entities: [{id, name, position, rotation_y_deg, scale, prefab?, parent?,
 components}], truncated, history: {can_undo, can_redo}}`. An entity placed from a prefab shows
 `prefab` and its effective components (the prefab's with its overrides); a prefab's child shows

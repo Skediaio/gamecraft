@@ -20,6 +20,7 @@ mod store;
 mod sun;
 mod terrain;
 mod validation;
+mod view;
 mod water;
 
 use crate::{

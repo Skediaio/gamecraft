@@ -375,7 +375,11 @@ from the engine, as mechanisms with no game in them, in the order they are sched
     first character in id order) is looked up, not searched for, every frame: one lookup
     against a world of half a million entities. Checked: a project folder with one character,
     one added through the commands and saved, a character added or removed while playing, F5.
-    Open: `--follow NAME` to choose a character in a world with several.
+    Done 2026-11-27, from the play test's next remarks: the world says how it is seen (`view` in
+    the document: the starting view, whether the third person may be chosen, the crosshair;
+    `view.set`; `decisions.md`), the window honours it (F1 does nothing where the third person is
+    forbidden, `gamecraft --view first|third` is refused then), and `--follow NAME` picks the
+    character in a world with several (an unknown name is refused, listing the characters).
 18. ~~**The exposure of the picture: a compensation in stops on top of the automatic one**~~ done
     2026-11-27. A dark albedo (2 to 5 %) in direct sun rendered mid-grey to beige, so what is
     black read khaki in the sun. VisionCraft (pinned rev `41e92ca`, and its main) has a manual

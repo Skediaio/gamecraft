@@ -8,6 +8,34 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-11-27: How a world is seen when it is played is a rule of the document
+
+A play test (2026-11-26) found the window always in the third person, with F1 the only switch. A
+realism-first game wants to start in the first person, to forbid the third, and to hide the
+crosshair. Decisions:
+
+- **It is the world's rule**, `view {start, third_person, crosshair}` of the document: a field of
+  `world.json` (merged key by key like its other fields, so a mod changes one key) and of a
+  `.gamecraft` file, changed by the command `view.set` and shown by `world.inspect`. Chosen over a
+  setting of the pack manifest (a pack has several worlds, and nothing merges a manifest) and over
+  a preference of the window (a game rule is the game's to set, and an agent that builds a world
+  sets it with a command as everything else).
+- **The defaults are yesterday's behaviour**, written only where a file differs from them: a world
+  that says nothing about it keeps its text and its hash.
+- **A world that forbids the third person starts in the first person.** The document is refused
+  otherwise, so no file says two things.
+- **The rule binds the window, not a picture.** F1 and the pad's select do nothing where the third
+  person is forbidden (the window says why), and `gamecraft --view third` is refused; `view.render`
+  and `gamecraft-cli render` take a picture from anywhere, because a developer or an agent looking
+  at a world is not playing it.
+- **`--view` and `--follow` hold for one run of the window.** The flag's view is the start of every
+  start, F5 included; the followed character is looked up by name again whenever the world changes,
+  so it is followed again when it is back, and while it is gone the whole world is shown and said
+  why. Of several characters with one name, the first by id is followed.
+- **A change while playing applies at once**: a `view.set` over a control line that forbids the
+  third person puts the window in the first person at its next frame, and the crosshair follows the
+  rule as it stands.
+
 ### 2026-11-27: The exposure is a compensation in stops on top of the automatic one; the tone map stays AgX
 
 Found while building a game (reported 2026-11-27): a dark albedo of 2-5 % in direct sun renders
