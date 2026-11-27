@@ -1117,6 +1117,16 @@ impl World {
     /// The world is validated first, so only a valid document is ever written.
     pub fn to_json(&self) -> Result<String, WorldError> {
         self.validate()?;
+        self.to_json_unchecked()
+    }
+
+    /// [`World::to_json`] without validating first: the same text. For a caller that
+    /// validated this world just before, or a copy of it that differs in nothing a
+    /// validation looks at (a simulation zeroes the positions of the characters of a world
+    /// it validated, to hash it): a validation of a large world costs as much as writing
+    /// it. An invalid world gives whatever its fields serialise to, or an error of the
+    /// prefabs; a host writes a file with [`World::to_json`], never with this.
+    pub fn to_json_unchecked(&self) -> Result<String, WorldError> {
         let lookup = Lookup::new(&self.prefabs)?;
         let written = Written::plan(&lookup, &self.entities);
         let mut entities =

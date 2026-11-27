@@ -51,20 +51,18 @@ pub(crate) struct Solids {
 }
 
 impl Solids {
-    /// The solids of `world`.
-    pub(crate) fn of(world: &World) -> Solids {
-        let mut solids = Solids::default();
-        for e in world.entities() {
-            if let Some(solid) = Solid::from_entity(e) {
-                solids.solids.push(solid);
-                solids.owners.push(e.id);
-            }
-            for solid in Solid::from_model(world, e) {
-                solids.solids.push(solid);
-                solids.owners.push(e.id);
-            }
+    /// Adds the solids of `e`: its solid shape, then its model's boxes. Called for the
+    /// entities of a world in id order, where the rest is derived from them
+    /// ([`Sim::replace_world`]).
+    pub(crate) fn add(&mut self, world: &World, e: &Entity) {
+        if let Some(solid) = Solid::from_entity(e) {
+            self.solids.push(solid);
+            self.owners.push(e.id);
         }
-        solids
+        for solid in Solid::from_model(world, e) {
+            self.solids.push(solid);
+            self.owners.push(e.id);
+        }
     }
 
     /// Every solid, in their order.

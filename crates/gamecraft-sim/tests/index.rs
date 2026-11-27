@@ -15,8 +15,8 @@ use gamecraft_math::{Portable, Rng};
 use gamecraft_sim::index::SpatialIndex;
 use gamecraft_sim::ray;
 use gamecraft_world::{
-    Component, EntityDraft, Model, ModelBounds, ModelCollider, Prefab, PrefabChild, Road, Scale,
-    Shape, ShapeKind, Spawn, Terrain, TerrainSource, World,
+    Character, Component, EntityDraft, Model, ModelBounds, ModelCollider, Prefab, PrefabChild,
+    Road, Scale, Shape, ShapeKind, Spawn, Terrain, TerrainSource, World,
 };
 use std::collections::BTreeMap;
 
@@ -549,4 +549,89 @@ fn what_is_found_everywhere_follows_the_world_as_it_changes() {
     assert!(index.near([0.0, 3900.0], 2.0).contains(&id));
     // A rebuild from scratch agrees.
     assert_eq!(SpatialIndex::build(&again).found_everywhere(), found);
+}
+
+/// The work oracle of a lookup: what is around a place looks at the members of the cells the
+/// square touches and at those found everywhere, never at every member of the index. (An
+/// index that told the members found everywhere from all the members on every lookup looked
+/// at 404 here, and walked the whole index with every tick of every character.)
+#[test]
+fn what_is_around_a_place_looks_at_few_members() {
+    let mut world = World::new("looked", 3);
+    let box_ = Component::Shape(Shape {
+        visible: true,
+        kind: ShapeKind::Box,
+        size: [2.0; 3],
+        ..Shape::default()
+    });
+    // Four hundred small boxes, 20 m apart: four to a cell of 32 m.
+    for i in 0..400u32 {
+        let position = [
+            -200.0 + 20.0 * f64::from(i % 20),
+            0.0,
+            -200.0 + 20.0 * f64::from(i / 20),
+        ];
+        world
+            .add_entity(EntityDraft {
+                position,
+                components: vec![box_.clone()],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+    }
+    // Two characters with a shape: a footprint, and they move every tick, so both are found
+    // everywhere.
+    let character = |position: [f64; 3]| EntityDraft {
+        name: "Walker".into(),
+        position,
+        components: vec![Component::Character(Character::default()), box_.clone()],
+        ..EntityDraft::default()
+    };
+    let first = world.add_entity(character([0.0, 0.0, 0.0])).unwrap();
+    let second = world.add_entity(character([240.0, 0.0, 240.0])).unwrap();
+    let mut index = SpatialIndex::build(&world);
+    assert_eq!(index.len(), 402);
+    let everywhere = index.found_everywhere();
+    assert_eq!(everywhere, 2);
+    let mut rng = Rng::new(21);
+    let mut most = 0;
+    for i in 0..200 {
+        let p = [rng.range(-220.0, 220.0), rng.range(-220.0, 220.0)];
+        let reach = [0.0, 0.5, 2.0, 33.0][i % 4];
+        let (near, looked) = index.near_counted(p, reach);
+        assert_eq!(near.len(), index.near(p, reach).len(), "{p:?} {reach}");
+        most = most.max(looked);
+        // The cells' members (the boxes of the grid in the sixteen cells of the widest
+        // square at most, some in two cells) and the two found everywhere: well under half
+        // of the 402. A lookup that told the latter from all the members looked at 404.
+        assert!(
+            looked <= everywhere + 150,
+            "{p:?} {reach}: {looked} members looked at"
+        );
+    }
+    // Beyond the grid: only those found everywhere, looked at once each.
+    let (near, looked) = index.near_counted([260.0, 260.0], 0.5);
+    assert_eq!(
+        (near.clone(), looked),
+        (vec![first, second], everywhere),
+        "{near:?}"
+    );
+    println!("{most} members looked at at most, 2 found everywhere");
+    // The list of those found everywhere follows an update in place: the character that is
+    // no longer one keeps its shape and takes its cell's place instead.
+    let before = world.clone();
+    world
+        .entity_mut(first)
+        .unwrap()
+        .remove_component("character")
+        .expect("its component");
+    index.update(&before, &world);
+    assert_eq!(index.found_everywhere(), 1);
+    assert_eq!(index.near([260.0, 260.0], 0.5), vec![second]);
+    assert!(index.near([0.0, 0.0], 1.0).contains(&first));
+    let fresh = SpatialIndex::build(&world);
+    assert_eq!(
+        index.near([10.0, -40.0], 20.0),
+        fresh.near([10.0, -40.0], 20.0)
+    );
 }

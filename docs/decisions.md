@@ -8,6 +8,47 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-11-27: Nothing that runs per tick or per answer searches the world; a start validates once and walks four times
+
+Step P (2026-11-26) took the walks out of a window frame. Counted with its `entity_walks()` on a
+town of 300 336 entities with eight runners and sixteen zones (`gamecraft-engine`'s
+`tick_walks.rs`, release, the build server), what still searched the world: the state hash, for the
+entities with health (twice per `sim.step` command, its answer and its journal entry; once per
+`sim.state`), and `gm.overview`, for its characters (its hash, the teams, the list and who each
+of the eight runners sees: eleven walks). A `sim.step` command took 27.5 ms and a `sim.state`
+14.4 ms with nothing moving but eight runners; `sim.start` validated the world twice and walked
+it sixteen times, 1.59 s.
+
+- **The entities with health are a list of the simulation** (`Sim::healths`), and the state hash
+  reads it: the same entities in the same id order as the search gave. The hash is still computed
+  from the world on every call: no cached or incremental hash, for step P's reason (a second source
+  of truth for the oracle of determinism). Only the search for what to read is gone, so no pinned
+  hash moves.
+- **The take-over is one pass over the world**: the characters with their bodies and inputs, the
+  entities with health, the zones, the interactables, the solids, the magazines and the brains are
+  gathered together (`Solids::add`, `Watch::times_of_triggers`); the water, the spatial index and
+  the text of the static hash are the other three walks.
+- **The static hash is taken of a world validated once.** `World::to_json` validates first, so the
+  hash of a validated world paid the validation again (0.25 s here). `World::to_json_unchecked` is
+  the same text without the check, for a caller that validated the world just before, or a copy of
+  it that differs in nothing a validation looks at; a host writes a file with `to_json`, never with
+  it. The four walks of the hash are one.
+- **The game master's overview takes the characters from the bodies**, as step P's answers, messages
+  and window do, and who each of them sees likewise: one private helper, no second list beside
+  `Sim::bodies`. `gm.sight`'s characters too; its "things" still walk the world once per call, and
+  while editing it still builds a simulation for one answer.
+- **The work is counted with step P's counter**: `a_tick_does_not_walk_the_world` and
+  `gm_overview_does_not_walk_the_world` assert no walk for a hashed tick, a `sim.state` and an
+  overview; `SpatialIndex::near_counted` says how many members a lookup looked at, and
+  `what_is_around_a_place_looks_at_few_members` keeps step P's `everywhere` set honest.
+
+Before and after in one sitting (the same machine, load 2 to 8): `sim.step` 27.5 to 0.06 ms,
+`sim.state` 14.4 to 0.07 ms, `state_hash` 13.6 ms to 0.002 ms, `sim.start` 1.59 to 0.97 s (the
+validation 0.25 s, the text of the static hash 0.41 s, the spatial index 0.33 s). Timings on that
+machine swing by half with its load: the same "before" gave 76 ms a tick and a 2.9 s start at
+load 28. A World command on a running world still takes it over again whole, 0.7 to 1.3 s a
+command on that town: the next step.
+
 ### 2026-11-27: A far cell is one item, and a colour one material for the whole world
 
 A profile of the play test's city view (about 525 000 entities, on the desktop, after the step

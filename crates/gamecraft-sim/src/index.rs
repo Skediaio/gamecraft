@@ -16,6 +16,10 @@
 //! updated for the entities a change touched ([`SpatialIndex::update`]), from the world's own
 //! list of changed entities. Deterministic: a `BTreeMap` of cells, candidates sorted by id
 //! where order matters, no hash map in anything that reaches a result.
+//!
+//! What is found everywhere is kept apart (`everywhere`): every lookup ends with those, and
+//! they are few, so a lookup never looks at every member of the index
+//! ([`SpatialIndex::near_counted`] says how many it looked at).
 
 use gamecraft_math::{Portable, deg_to_rad};
 use gamecraft_world::{Entity, EntityId, World};
@@ -225,7 +229,7 @@ impl SpatialIndex {
     /// How many members are found everywhere: the characters, and what is too large for the
     /// grid. A large world should have few: every ray and every step looks at each of them.
     pub fn found_everywhere(&self) -> usize {
-        self.everywhere().count()
+        self.everywhere.len()
     }
 
     /// Puts `e` in (replacing what it had).
@@ -325,22 +329,25 @@ impl SpatialIndex {
     }
 
     /// The members in the cells the box `(lo, hi)` touches, as they come (an entity in two
-    /// of its cells twice; [`SpatialIndex::near`] sorts and deduplicates). `None` when the
-    /// box touches more cells than there are members to look at, four times over.
-    fn members_in_box(&self, lo: [f64; 2], hi: [f64; 2]) -> Option<Vec<EntityId>> {
+    /// of its cells twice; [`SpatialIndex::near`] sorts and deduplicates), and how many it
+    /// looked at to find them. `None` when the box touches more cells than there are
+    /// members to look at, four times over.
+    fn members_in_box(&self, lo: [f64; 2], hi: [f64; 2]) -> Option<(Vec<EntityId>, usize)> {
         let (from, to) = cells_of((lo, hi))?;
         if cell_count(from, to) > self.len().saturating_mul(4).max(64) {
             return None;
         }
         let mut out = Vec::new();
+        let mut looked = 0usize;
         for cx in from[0]..=to[0] {
             for cz in from[1]..=to[1] {
                 if let Some(list) = self.cells.get(&[cx, cz]) {
+                    looked = looked.saturating_add(list.len());
                     out.extend(list.iter().map(|&s| self.entity_of(s)));
                 }
             }
         }
-        Some(out)
+        Some((out, looked))
     }
 
     /// The entity of a member.
@@ -450,13 +457,27 @@ impl SpatialIndex {
     /// tick: the members of the cells the square touches, and those found everywhere. Sorted
     /// by id, each once (the order in which solids are applied changes a push).
     pub fn near(&self, p: [f64; 2], reach: f64) -> Vec<EntityId> {
-        let mut out = self
-            .members_in_box([p[0] - reach, p[1] - reach], [p[0] + reach, p[1] + reach])
-            .unwrap_or_else(|| self.members.iter().flatten().map(|m| m.id).collect());
+        self.near_counted(p, reach).0
+    }
+
+    /// [`SpatialIndex::near`] and how many members it looked at: the work, counted (AGENTS.md
+    /// rule 18). The members of the cells the square touches, each once for each cell, and
+    /// those found everywhere: never every member of a large index, whatever the place.
+    pub fn near_counted(&self, p: [f64; 2], reach: f64) -> (Vec<EntityId>, usize) {
+        let (mut out, looked) =
+            match self.members_in_box([p[0] - reach, p[1] - reach], [p[0] + reach, p[1] + reach]) {
+                Some(found) => found,
+                None => {
+                    // More cells than members: every member, looked at once each.
+                    let all: Vec<EntityId> = self.members.iter().flatten().map(|m| m.id).collect();
+                    let looked = all.len();
+                    (all, looked)
+                }
+            };
         out.extend(self.everywhere());
         out.sort_unstable();
         out.dedup();
-        out
+        (out, looked.saturating_add(self.everywhere.len()))
     }
 }
 

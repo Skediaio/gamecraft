@@ -81,8 +81,12 @@ nearest name), runs the handler on the world, validates the result and pushes th
 world on the undo stack. A failed command leaves the world as it was.
 
 **Play.** `sim.start` builds a `Sim` from a copy of the document: derived data first (the height
-field), then one body per character. `sim.input` stores an input record for an entity; it stays
-until replaced. `sim.step` advances whole ticks of 1/60 s: for each character in id order, the
+field), then, in one pass over the entities, the lists the simulation keeps while the world runs
+(the characters, with a body each, the entities with health, the zones, the interactables, the
+solids) and the spatial index. The world is validated once and hashed once, as its text with the
+characters' positions set to zero. Nothing that runs per tick or answers a command searches the
+world after that: the state hash, the answers and the window read those lists. `sim.input` stores
+an input record for an entity; it stays until replaced. `sim.step` advances whole ticks of 1/60 s: for each character in id order, the
 input gives a wanted velocity, gravity and the ground give the vertical motion, the solid shapes
 around it (found through the spatial index) push the body out, and in water it wades: slower by
 the depth at its feet, and it does not step into water deeper than 1.5 m. A solid model is one
@@ -94,8 +98,10 @@ simulation, or with `keep` makes the running world the document, as one undo ste
 `environment.set`, `terrain.set`, …) is the same command with the same checks, run on a copy of
 the running world. When it succeeds the simulation takes the new world over between two ticks:
 bodies are matched to the characters that exist now (a new character gets a body at rest, a
-removed one loses it, the others keep their motion) and derived data is rebuilt if the terrain
-changed. There is no undo on a running world. The session's journal records these commands, the inputs
+removed one loses it, the others keep their motion), the lists and the solids are made again in
+one pass, the index is updated for the entities the change touched, and the static hash is taken
+again (the world's text: the cost of a command on a large world). There is no undo on a running
+world. The session's journal records these commands, the inputs
 and the steps with their ticks and hashes, so a directed session replays to the same hash
 (`docs/design/journal.md`).
 
