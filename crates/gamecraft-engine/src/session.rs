@@ -229,7 +229,8 @@ pub struct Session {
     depth: u32,
     /// The last world a World command left behind, which passed validation: a command on
     /// this very world checks only what it changed (`World::validate_change`). Shares its
-    /// entities with the world it copies.
+    /// entities with the world it copies. While playing it is not what the check starts from:
+    /// the running world is, which is valid of itself.
     validated: Option<World>,
     /// How many entities the last World command checked.
     checked_entities: usize,
@@ -312,9 +313,10 @@ impl Session {
     }
 
     /// How many entities the validation of the last World command looked at: those it
-    /// changed, or all of them when the change could affect others (a prefab changed, an
-    /// entity was removed or got another parent) or the world was not one the session had
-    /// checked before. A measure of the work a command costs (AGENTS.md rule 18).
+    /// changed, with the entities a removal left referring to a gone one, or all of them when
+    /// the change could affect others (a prefab changed, an entity got another parent) or the
+    /// world was not one the session knows to be valid. A measure of the work a command costs
+    /// (AGENTS.md rule 18).
     pub fn checked_entities(&self) -> usize {
         self.checked_entities
     }
@@ -497,9 +499,14 @@ impl Session {
         let result = f(&mut edit, params)?;
         let Edit { world, built, .. } = edit;
         let base = self.current_world();
-        let checked = match &self.validated {
-            Some(valid) if valid == base => world.validate_change(base),
-            _ => world.validate().map(|()| world.entity_count()),
+        let checked = match (&self.live, &self.validated) {
+            // While playing the running world is valid (the simulation starts from a world
+            // that passed and the steps keep it so), so a command on it is checked as a
+            // change of it: after ticks it differs from the world the last command left in
+            // what the ticks wrote, which is nothing a validation looks at again.
+            (Some(_), _) => world.validate_change(base),
+            (None, Some(valid)) if valid == base => world.validate_change(base),
+            (None, _) => world.validate().map(|()| world.entity_count()),
         }
         .map_err(failed)?;
         self.checked_entities = checked;

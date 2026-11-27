@@ -1,13 +1,15 @@
 //! The start of a simulation and the tick of the window's loop on a town of about 300 000
 //! entities: what each costs, and where the time goes.
 //!
-//! [`a_tick_does_not_walk_the_world`] is the work oracle (AGENTS.md rule 18), on a small town:
-//! it runs with every test, with [`gm_overview_does_not_walk_the_world`]. The work is counted
-//! with `gamecraft_world::entity_walks()`: a walk of the world per tick is what cost 27 ms of
-//! each tick on the big town. [`timings_on_three_hundred_thousand_entities`] prints what the big
-//! town costs, part by part; the numbers are for the report and asserted nowhere (a shared
-//! build server's clock is not stable), so it is ignored, and they mean something in a release
-//! build:
+//! [`a_tick_does_not_walk_the_world`], [`gm_overview_does_not_walk_the_world`] and
+//! [`a_world_command_on_a_running_world_costs_what_it_changed`] are the work oracles (AGENTS.md
+//! rule 18), on a small town: they run with every test. The first two count walks of the world
+//! with `gamecraft_world::entity_walks()` (a walk per tick cost 27 ms of each tick on the big
+//! town); the third counts the entities a take-over and a check look at, and the pieces of the
+//! static hash's text written again. [`timings_on_three_hundred_thousand_entities`] prints what
+//! the big town costs, part by part; the numbers are for the report and asserted nowhere (a
+//! shared build server's clock is not stable), so it is ignored, and they mean something in a
+//! release build:
 //!
 //! ```sh
 //! cargo test --release -p gamecraft-engine --test tick_walks -- --ignored --nocapture
@@ -348,6 +350,76 @@ fn gm_overview_does_not_walk_the_world() {
     assert_eq!(characters[WALKERS]["sees"], json!([]), "{overview}");
 }
 
+/// The work oracle for the game master: a World command on a running world is taken over for
+/// the entities it touched (and the characters the ticks moved before it), not for the town.
+/// The simulation validates, hashes and gathers for those; the session checks those.
+#[test]
+fn a_world_command_on_a_running_world_costs_what_it_changed() {
+    let (world, walkers) = town(3_000, 1_000, 50);
+    let entities = world.entity_count();
+    let mut s = Session::new(world);
+    s.run("sim.start", &json!({})).unwrap();
+    run(&mut s, &walkers);
+    for _ in 0..30 {
+        s.run("sim.step", &json!({"ticks": 1})).unwrap();
+    }
+    // The ticks moved the runners: they are the entities a change touches besides itself.
+    let moved = walkers.len();
+    let block = s
+        .current_world()
+        .entities()
+        .find(|e| e.name == "Block")
+        .map(|e| e.id)
+        .expect("a box of the town");
+    s.run(
+        "entity.set",
+        &json!({"id": block.0, "position": [-3000.0, 0.0, -600.0]}),
+    )
+    .unwrap();
+    assert_eq!(s.checked_entities(), 1, "entity.set: checked");
+    assert!(
+        s.live().unwrap().takeover_reads() <= 1 + moved,
+        "entity.set: the simulation looked at {} entities of {entities}",
+        s.live().unwrap().takeover_reads()
+    );
+    assert!(
+        s.live().unwrap().takeover_pieces() <= 1 + moved,
+        "entity.set: {} pieces of the text written",
+        s.live().unwrap().takeover_pieces()
+    );
+    // After ticks the check still starts from the running world, which is valid of itself.
+    let before = s.live().unwrap().state_hash();
+    let added = s
+        .run(
+            "entity.add",
+            &json!({"name": "Bench", "position": [-3100.0, 0.0, -700.0]}),
+        )
+        .unwrap();
+    assert_eq!(s.checked_entities(), 1, "entity.add: checked");
+    assert!(
+        s.live().unwrap().takeover_reads() <= 1 + moved,
+        "entity.add: the simulation looked at {} entities",
+        s.live().unwrap().takeover_reads()
+    );
+    // A removal checks what referred to the entity (nothing): not the town.
+    s.run(
+        "entity.remove",
+        &json!({"id": added["id"].as_u64().unwrap()}),
+    )
+    .unwrap();
+    assert_eq!(s.checked_entities(), 0, "entity.remove: checked");
+    assert!(
+        s.live().unwrap().takeover_reads() <= moved,
+        "entity.remove: the simulation looked at {} entities",
+        s.live().unwrap().takeover_reads()
+    );
+    assert_ne!(s.live().unwrap().state_hash(), before);
+    // The town still stands where it did: the same runner positions and zone memberships.
+    assert_eq!(s.live().unwrap().inside().count(), WALKERS);
+    s.run("sim.step", &json!({"ticks": 1})).unwrap();
+    assert_eq!(s.run("sim.state", &json!({})).unwrap()["tick"], json!(31));
+}
+
 /// What the start of a simulation and a tick cost on the big town, part by part, for the
 /// report.
 #[test]
@@ -418,8 +490,8 @@ fn timings_on_three_hundred_thousand_entities() {
         ms(t.elapsed()) / ticks as f64
     );
 
-    // A World command of the game master on the running world: the simulation takes the
-    // world over again (validated, hashed, its solids and lists made again).
+    // A World command of the game master on the running world: the simulation takes it over
+    // (validated as a change, hashed, its lists, solids and index brought up to date).
     let block = s
         .current_world()
         .entities()
@@ -437,12 +509,52 @@ fn timings_on_three_hundred_thousand_entities() {
     }
     println!(
         "a World command on the running world (entity.set): {:.0} ms per command; the \
-         session's validation looked at {} entities for the last",
+         session's validation looked at {} entities for the last; the simulation looked at \
+         {} and wrote {} pieces of the hash's text",
         ms(t.elapsed()) / f64::from(commands),
-        s.checked_entities()
+        s.checked_entities(),
+        s.live().unwrap().takeover_reads(),
+        s.live().unwrap().takeover_pieces()
+    );
+    // The parts of that command on their own: the bytes of the static hash's text, hashed as
+    // the simulation hashes them (FNV-1a, one byte after the other: what stays of the whole
+    // world's work in a take-over), and written again from the world (above).
+    let text = s.current_world().to_json_unchecked().unwrap();
+    let t = Instant::now();
+    let hashed = text.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+    });
+    println!(
+        "  FNV-1a over the static hash's text: {:.0} ms for {:.1} MB ({hashed:016x})",
+        ms(t.elapsed()),
+        text.len() as f64 / 1e6
+    );
+    drop(text);
+    // The text in pieces, as the simulation keeps it: written whole once, then brought up to
+    // date for one entity (the rest of a World command is small work).
+    let before = s.current_world().clone();
+    let mut moved = before.clone();
+    moved.entity_mut(block).unwrap().position[0] += 1.0;
+    let t = Instant::now();
+    let mut pieces = gamecraft_world::Text::of(&before, &gamecraft_world::text::as_is).unwrap();
+    println!(
+        "  Text::of (the text written whole, in pieces): {:.0} ms, {} pieces",
+        ms(t.elapsed()),
+        pieces.pieces()
+    );
+    let changes = moved.changes_since(&before).unwrap();
+    let t = Instant::now();
+    pieces
+        .update(&before, &moved, &changes, &gamecraft_world::text::as_is)
+        .unwrap();
+    println!(
+        "  Text::update for one entity: {:.0} ms, {} pieces written of {}",
+        ms(t.elapsed()),
+        pieces.written(),
+        pieces.pieces()
     );
     // An entity more, then fewer again: the same take-over with a new entity and with one
-    // gone.
+    // gone (its removal is the one change the session checks the whole world for).
     let mut added = Vec::new();
     let t = Instant::now();
     for i in 0..commands {
@@ -456,9 +568,12 @@ fn timings_on_three_hundred_thousand_entities() {
     }
     println!(
         "a World command on the running world (entity.add): {:.0} ms per command; the \
-         session's validation looked at {} entities for the last",
+         session's validation looked at {} entities for the last; the simulation looked at \
+         {} and wrote {} pieces of the hash's text",
         ms(t.elapsed()) / f64::from(commands),
-        s.checked_entities()
+        s.checked_entities(),
+        s.live().unwrap().takeover_reads(),
+        s.live().unwrap().takeover_pieces()
     );
     let t = Instant::now();
     for id in &added {
@@ -466,9 +581,12 @@ fn timings_on_three_hundred_thousand_entities() {
     }
     println!(
         "a World command on the running world (entity.remove): {:.0} ms per command; the \
-         session's validation looked at {} entities for the last",
+         session's validation looked at {} entities for the last; the simulation looked at \
+         {} and wrote {} pieces of the hash's text",
         ms(t.elapsed()) / f64::from(commands),
-        s.checked_entities()
+        s.checked_entities(),
+        s.live().unwrap().takeover_reads(),
+        s.live().unwrap().takeover_pieces()
     );
 
     // The simulation on its own: the same ticks, and the hash on its own.

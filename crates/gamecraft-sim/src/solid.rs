@@ -65,6 +65,41 @@ impl Solids {
         }
     }
 
+    /// Brings the solids from the entities they were made for to those of `world` for the
+    /// entities `ids` (in id order): the solids each had go out and the ones it has now come
+    /// in where they belong. The same as adding every entity of `world` in id order, and one
+    /// pass over the solids whatever the number of `ids`.
+    pub(crate) fn renew(&mut self, world: &World, ids: &[EntityId]) {
+        let mut solids = Vec::with_capacity(self.solids.len());
+        let mut owners = Vec::with_capacity(self.owners.len());
+        let mut i = 0;
+        for &id in ids {
+            while self.owners.get(i).is_some_and(|&owner| owner < id) {
+                if let (Some(solid), Some(owner)) = (self.solids.get(i), self.owners.get(i)) {
+                    solids.push(*solid);
+                    owners.push(*owner);
+                }
+                i += 1;
+            }
+            while self.owners.get(i) == Some(&id) {
+                i += 1;
+            }
+            if let Some(entity) = world.entity(id) {
+                let mut now = Solids::default();
+                now.add(world, entity);
+                solids.extend(now.solids);
+                owners.extend(now.owners);
+            }
+        }
+        while let (Some(solid), Some(owner)) = (self.solids.get(i), self.owners.get(i)) {
+            solids.push(*solid);
+            owners.push(*owner);
+            i += 1;
+        }
+        self.solids = solids;
+        self.owners = owners;
+    }
+
     /// Every solid, in their order.
     pub(crate) fn all(&self) -> &[Solid] {
         &self.solids

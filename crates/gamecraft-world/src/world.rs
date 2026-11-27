@@ -12,7 +12,33 @@ use crate::{
     Objective, Prefab, Scale, Spawn, Spawned, Terrain, Trigger, VarValue, WorldError,
 };
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
+
+/// How the writer of the document's text reads an entity: the world's own, or the same seen
+/// another way (`World::write`).
+pub(crate) type View<'r, 'w> = &'r (dyn Fn(EntityId) -> Option<Cow<'w, Entity>> + 'r);
+
+/// What differs between a world and an earlier copy of it, when their entities can be
+/// compared one by one ([`World::changes_since`]): what is derived from the entities and kept
+/// up to date in place is brought up to date for these and nothing else.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Changes {
+    /// The entities that are new or not the very ones of the earlier world, in id order.
+    pub changed: Vec<EntityId>,
+    /// The entities of the earlier world that are gone, in id order.
+    pub removed: Vec<EntityId>,
+}
+
+impl Changes {
+    /// Every entity the change touched: the changed and the removed, in id order, each once.
+    /// What was derived from them is out of date for these, whether they are still there or
+    /// not.
+    pub fn touched(&self) -> Vec<EntityId> {
+        merged(self.changed.clone(), self.removed.clone())
+    }
+}
 
 /// The version of the `.gamecraft` file format this crate reads and writes.
 pub const FORMAT_VERSION: u32 = 1;
@@ -110,7 +136,7 @@ fn default_scale() -> Scale {
 /// instead of its components.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct EntityFile {
+pub(crate) struct EntityFile {
     id: EntityId,
     #[serde(default)]
     name: String,
@@ -312,6 +338,11 @@ impl World {
     /// collider; `None` when the host gave none.
     pub fn model_parts(&self, asset: &str) -> Option<&[ModelBox]> {
         self.model_parts.get(asset).map(Vec::as_slice)
+    }
+
+    /// Every asset's collision parts the host gave, by path.
+    pub fn all_model_parts(&self) -> &BTreeMap<String, Vec<ModelBox>> {
+        &self.model_parts
     }
 
     /// Replaces the derived collision parts of the model assets (by asset path). Derived data:
@@ -914,11 +945,13 @@ impl World {
 
     /// [`World::validate`] of a world changed from `before`, which must be valid: the same
     /// result and the same first error, found with less work. The entities are checked only
-    /// where they are not the very ones of `before` (in id order), and the terrain only when
-    /// it differs. Every entity is checked as by `validate` when the change could make an
-    /// entity it did not touch invalid: a prefab changed, an entity was removed or got
-    /// another parent, `next_entity_id` went down. Returns how many entities it checked, a
-    /// measure of the work (AGENTS.md rule 18).
+    /// where they are not the very ones of `before` (in id order), the terrain only when it
+    /// differs, and, when entities were removed, the entities that refer to one of them (the
+    /// chain of parents above them passes through it), found with a walk over the entities per
+    /// level of the deepest chain. Every entity is checked as by `validate` when the change
+    /// could make an entity it did not touch invalid in any other way: a prefab changed, an
+    /// entity got another parent, `next_entity_id` went down. Returns how many entities it
+    /// checked, a measure of the work (AGENTS.md rule 18).
     ///
     /// When `before` is not valid, an error of `validate` may go unreported; the session
     /// calls this only with a world that passed.
@@ -926,32 +959,46 @@ impl World {
         self.check(Some(before))
     }
 
-    /// The entities of this world that are not the very ones of `before`: new or changed, in
-    /// id order, when they can be listed; `None` when every entity must be looked at (one of
-    /// `before` is gone, the prefabs differ, an entity got another parent). For what is
-    /// derived from the entities and kept up to date in place, as a simulation's spatial
-    /// index is.
-    pub fn changed_entities_since(&self, before: &World) -> Option<Vec<EntityId>> {
+    /// What differs between this world and `before`, when their entities can be compared one
+    /// by one: [`Changes::changed`] and [`Changes::removed`], in id order. `None` when every
+    /// entity must be looked at (the prefabs differ, an entity got another parent,
+    /// `next_entity_id` went down, or the two maps cannot be matched node by node). For what
+    /// is derived from the entities and kept up to date in place, as a simulation's lists,
+    /// solids and spatial index are.
+    pub fn changes_since(&self, before: &World) -> Option<Changes> {
         self.changed_entities(before)
+    }
+
+    /// The entities of this world that are not the very ones of `before`: new or changed, in
+    /// id order ([`Changes::changed`]), when they can be listed and nothing of `before` is
+    /// gone; `None` when every entity must be looked at (one of `before` is gone, the
+    /// prefabs differ, an entity got another parent). For what is derived from the entities
+    /// and made again when it cannot be brought up to date in place, as a renderer's scene
+    /// is; what is updated in place for the removed entities too takes
+    /// [`World::changes_since`], which lists them.
+    pub fn changed_entities_since(&self, before: &World) -> Option<Vec<EntityId>> {
+        let changes = self.changes_since(before)?;
+        if changes.removed.is_empty() {
+            Some(changes.changed)
+        } else {
+            None
+        }
     }
 
     /// The keys of the entities that differ from `before`'s, when they are all that needs
     /// checking (see [`World::validate_change`]); `None` when every entity must be.
-    fn changed_entities(&self, before: &World) -> Option<Vec<EntityId>> {
+    fn changed_entities(&self, before: &World) -> Option<Changes> {
         if self.prefabs != before.prefabs || self.next_entity_id < before.next_entity_id {
             return None;
         }
         let changes = self.entities.changes(&before.entities)?;
-        if changes.removed {
-            return None;
-        }
         let reparented = changes.changed.iter().any(|&key| {
             match (self.entities.get(key), before.entities.get(key)) {
                 (Some(now), Some(then)) => now.parent != then.parent,
                 _ => false,
             }
         });
-        (!reparented).then_some(changes.changed)
+        (!reparented).then_some(changes)
     }
 
     /// Checks the document (see [`World::validate`]), or the change from a valid `before`
@@ -999,7 +1046,11 @@ impl World {
         }
         Lookup::new(&self.prefabs)?;
         let checked = match before.and_then(|b| self.changed_entities(b)) {
-            Some(keys) => {
+            Some(changes) => {
+                let mut keys = changes.changed;
+                if !changes.removed.is_empty() {
+                    keys = merged(keys, self.referring_to(&changes.removed));
+                }
                 for &key in &keys {
                     if let Some(entity) = self.entities.get(key) {
                         self.check_entity(key, entity, &prefabs)?;
@@ -1016,6 +1067,31 @@ impl World {
         };
         crate::scenario::validate(&self.vars, &self.objectives, &self.triggers)?;
         Ok(checked)
+    }
+
+    /// The entities still in the world whose chain of parents passes through one of `gone`
+    /// (in id order): the only entities a removal can leave invalid, checked as by
+    /// [`World::validate_change`]. A walk over the entities per level: the children of a
+    /// `gone` entity, then theirs, at most [`MAX_HIERARCHY_DEPTH`] levels; nothing more once a
+    /// level finds none. In id order.
+    fn referring_to(&self, gone: &[EntityId]) -> Vec<EntityId> {
+        let mut hit: Vec<EntityId> = gone.to_vec();
+        let mut found: BTreeSet<EntityId> = BTreeSet::new();
+        for _ in 0..=MAX_HIERARCHY_DEPTH {
+            let next: Vec<EntityId> = self
+                .entities
+                .values()
+                .filter(|e| e.parent.is_some_and(|p| hit.binary_search(&p).is_ok()))
+                .map(|e| e.id)
+                .filter(|c| !found.contains(c))
+                .collect();
+            if next.is_empty() {
+                break;
+            }
+            found.extend(next.iter().copied());
+            hit = next;
+        }
+        found.into_iter().collect()
     }
 
     /// The checks of one entity stored under `key`: its id, its own fields and components,
@@ -1127,20 +1203,45 @@ impl World {
     /// it. An invalid world gives whatever its fields serialise to, or an error of the
     /// prefabs; a host writes a file with [`World::to_json`], never with this.
     pub fn to_json_unchecked(&self) -> Result<String, WorldError> {
-        let lookup = Lookup::new(&self.prefabs)?;
-        let written = Written::plan(&lookup, &self.entities);
+        let (lookup, plan) = self.instances()?;
+        self.write(
+            &|id| self.entities.get(id).map(Cow::Borrowed),
+            &lookup,
+            &plan,
+        )
+    }
+
+    /// The document's text with every entity written on its own, by the one writer of the
+    /// format (what [`World::to_json_unchecked`] gives). `view` is how an entity is read:
+    /// the world's own, or the same seen another way (a simulation hashes its characters at
+    /// rest, wherever they stand); `lookup` and `plan` are from [`World::instances`].
+    pub(crate) fn write(
+        &self,
+        view: View<'_, '_>,
+        lookup: &Lookup<'_>,
+        plan: &Written,
+    ) -> Result<String, WorldError> {
         let mut entities =
-            Vec::with_capacity(self.entities.len().saturating_sub(written.absorbed.len()));
+            Vec::with_capacity(self.entities.len().saturating_sub(plan.absorbed.len()));
         for e in self.entities.values() {
-            if written.absorbed.contains(&e.id) {
+            if plan.absorbed.contains(&e.id) {
                 continue;
             }
-            let mut file = EntityFile::of(e, lookup.of(e));
-            let (children, child_edits) = written.of_instance(&lookup, &self.entities, e, 1);
-            file.children = children;
-            file.child_edits = child_edits;
-            entities.push(file);
+            let seen = view(e.id).unwrap_or(Cow::Borrowed(e));
+            entities.push(self.entity_file(lookup, plan, view, &seen));
         }
+        self.to_text(entities, plan.derived)
+    }
+
+    /// The document's text around its entities, with none of them: the head up to the `[`
+    /// of the `entities` array and the tail from its `]` ([`Text`](crate::Text)). `derived`:
+    /// whether any instance has children from its prefab (the file then says so).
+    pub(crate) fn frame(&self, derived: bool) -> Result<String, WorldError> {
+        self.to_text(Vec::new(), derived)
+    }
+
+    /// The document as `entities` are written, in the `.gamecraft` format.
+    fn to_text(&self, entities: Vec<EntityFile>, derived: bool) -> Result<String, WorldError> {
         let file = WorldFile {
             gamecraft: FORMAT_VERSION,
             name: self.name.clone(),
@@ -1149,7 +1250,7 @@ impl World {
             environment: self.environment.clone(),
             prefabs: self.prefabs.clone(),
             next_entity_id: Some(self.next_entity_id),
-            derived_children: written.derived,
+            derived_children: derived,
             entities,
             vars: self.vars.clone(),
             objectives: self.objectives.clone(),
@@ -1158,6 +1259,30 @@ impl World {
         serde_json::to_string_pretty(&file).map_err(|e| WorldError::Serialize {
             message: e.to_string(),
         })
+    }
+
+    /// `e` (as `view` sees it) as the file holds it, with what differs in the children of
+    /// its instance written on it (`instance.rs`).
+    pub(crate) fn entity_file(
+        &self,
+        lookup: &Lookup<'_>,
+        written: &Written,
+        view: View<'_, '_>,
+        e: &Entity,
+    ) -> EntityFile {
+        let mut file = EntityFile::of(e, lookup.of(e));
+        let (children, child_edits) = written.of_instance(lookup, view, e, 1);
+        file.children = children;
+        file.child_edits = child_edits;
+        file
+    }
+
+    /// The plan of the document's instances: which entities are written inside their
+    /// instance and what each instance says of its children (`instance.rs`).
+    pub(crate) fn instances(&self) -> Result<(Lookup<'_>, Written), WorldError> {
+        let lookup = Lookup::new(&self.prefabs)?;
+        let written = Written::plan(&lookup, &self.entities);
+        Ok((lookup, written))
     }
 
     /// Reads a `.gamecraft` document: parses it, checks the format version, rejects unknown
@@ -1286,4 +1411,41 @@ impl World {
 /// An entity as a candidate in an error: `id "name"`.
 fn describe(e: &Entity) -> String {
     format!("{} \"{}\"", e.id, e.name)
+}
+
+/// Two lists of ids in id order, each without a double, as one list in id order without
+/// doubles.
+fn merged(mut a: Vec<EntityId>, mut b: Vec<EntityId>) -> Vec<EntityId> {
+    if a.is_empty() {
+        return std::mem::take(&mut b);
+    }
+    if b.is_empty() {
+        return std::mem::take(&mut a);
+    }
+    let mut out = Vec::with_capacity(a.len().saturating_add(b.len()));
+    let (mut i, mut j) = (0, 0);
+    while i < a.len() && j < b.len() {
+        let (x, y) = match (a.get(i), b.get(j)) {
+            (Some(x), Some(y)) => (*x, *y),
+            _ => break,
+        };
+        match x.cmp(&y) {
+            Ordering::Less => {
+                out.push(x);
+                i += 1;
+            }
+            Ordering::Greater => {
+                out.push(y);
+                j += 1;
+            }
+            Ordering::Equal => {
+                out.push(x);
+                i += 1;
+                j += 1;
+            }
+        }
+    }
+    out.extend(a.get(i..).into_iter().flatten());
+    out.extend(b.get(j..).into_iter().flatten());
+    out
 }

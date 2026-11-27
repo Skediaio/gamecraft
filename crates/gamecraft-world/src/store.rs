@@ -13,7 +13,7 @@
 //! The map holds no empty nodes (a removal prunes them), so two maps with the same entries
 //! have the same shape up to their height, which only grows.
 
-use crate::{Entity, EntityId};
+use crate::{Changes, Entity, EntityId};
 use std::sync::Arc;
 
 /// Bits of the id per level.
@@ -175,8 +175,8 @@ impl EntityMap {
     }
 
     /// Where this map differs from `before`: the keys whose entity is new or not the very
-    /// same as in `before` (a shared entity is the same; an equal copy counts as changed), in
-    /// key order, and whether a key of `before` is gone. `None` when the two cannot be
+    /// same as in `before` (a shared entity is the same; an equal copy counts as changed) and
+    /// the keys of `before` that are gone, both in key order. `None` when the two cannot be
     /// compared node by node (`before` is the taller, which a map made from it by these
     /// functions never is); the caller then looks at every entry.
     pub(crate) fn changes(&self, before: &EntityMap) -> Option<Changes> {
@@ -215,13 +215,14 @@ impl EntityMap {
     }
 }
 
-/// What [`EntityMap::changes`] found.
-#[derive(Default)]
-pub(crate) struct Changes {
-    /// Keys whose entity is new or changed, in key order.
-    pub(crate) changed: Vec<EntityId>,
-    /// A key of the earlier map is gone.
-    pub(crate) removed: bool,
+/// Every key below `node` (a node at `level` whose lowest key is `base`), in key order.
+fn keys(node: &Arc<Node>, level: u32, base: u64) -> Vec<EntityId> {
+    Iter {
+        stack: vec![(&**node, 0, base, level)],
+        remaining: None,
+    }
+    .map(|(k, _)| k)
+    .collect()
 }
 
 fn get_mut_in(node: &mut Arc<Node>, key: u64, level: u32) -> Option<&mut Entity> {
@@ -299,7 +300,9 @@ fn lift(
         return false;
     };
     let Some(node) = now else {
-        out.removed |= before.is_some_and(|b| !b.is_empty());
+        if let Some(b) = before {
+            out.removed.extend(keys(b, before_level, 0));
+        }
         return true;
     };
     let Node::Branch(children) = &**node else {
@@ -317,11 +320,8 @@ fn lift(
     }
     for (i, child) in children.iter().enumerate().skip(1) {
         if let Some(child) = child {
-            let added = Iter {
-                stack: vec![(&**child, 0, key_of(0, i, now_level), below)],
-                remaining: None,
-            };
-            out.changed.extend(added.map(|(k, _)| k));
+            out.changed
+                .extend(keys(child, below, key_of(0, i, now_level)));
         }
     }
     true
@@ -340,15 +340,11 @@ fn diff(
         (None, None) => true,
         (Some(a), Some(b)) if Arc::ptr_eq(a, b) => true,
         (None, Some(b)) => {
-            out.removed |= !b.is_empty();
+            out.removed.extend(keys(b, level, base));
             true
         }
         (Some(a), None) => {
-            let added = Iter {
-                stack: vec![(&**a, 0, base, level)],
-                remaining: None,
-            };
-            out.changed.extend(added.map(|(k, _)| k));
+            out.changed.extend(keys(a, level, base));
             true
         }
         (Some(a), Some(b)) => match (&**a, &**b) {
@@ -365,7 +361,7 @@ fn diff(
                     match (c, d) {
                         (Some(e), Some(f)) if Arc::ptr_eq(e, f) => {}
                         (Some(_), _) => out.changed.push(EntityId(key_of(base, i, 0))),
-                        (None, Some(_)) => out.removed = true,
+                        (None, Some(_)) => out.removed.push(EntityId(key_of(base, i, 0))),
                         (None, None) => {}
                     }
                 }

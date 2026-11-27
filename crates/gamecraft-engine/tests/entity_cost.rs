@@ -100,9 +100,14 @@ fn one_add_checks_one_entity_however_large_the_world() {
     )
     .unwrap();
     assert_eq!(s.checked_entities(), 1);
-    // A removal could orphan a child elsewhere, so it checks every entity.
+    // A removal is checked by what refers to it: the entities whose chain of parents passes
+    // through the one that is gone (found with a walk over the entities), none here.
     s.run("entity.remove", &json!({"id": 8})).unwrap();
-    assert_eq!(s.checked_entities(), n as usize);
+    assert_eq!(
+        s.checked_entities(),
+        0,
+        "a removal checks what referred to it"
+    );
     // Each command is one undo step: back over the removal, the move and 96 adds.
     for _ in 0..UNDO_LIMIT - 2 {
         s.undo().unwrap();
@@ -130,6 +135,15 @@ fn adds_to_a_running_world_check_one_entity() {
     s.run("entity.add", &add_box(200)).unwrap();
     s.run("entity.add", &add_box(201)).unwrap();
     assert_eq!(s.checked_entities(), 1);
+    // After ticks the running world is no longer the world the last command left, and is
+    // still what the check starts from: it is valid of itself.
+    s.run("sim.step", &json!({"ticks": 5})).unwrap();
+    s.run(
+        "entity.set",
+        &json!({"id": 1, "position": [1.0, 45.0, 1.0]}),
+    )
+    .unwrap();
+    assert_eq!(s.checked_entities(), 1, "after ticks");
     assert_eq!(s.current_world().entity_count(), 202);
     assert_eq!(s.document().entity_count(), 200);
 }

@@ -28,9 +28,13 @@ Tests that need a GPU skip themselves, with a line that says so, when no adapter
 What things cost on a world of 300 000 entities is counted by tests that run with the rest:
 `gamecraft-sim`'s `at_scale` (rays, lines of sight, a tick with eight walkers),
 `gamecraft-engine`'s `window_cost.rs` (a window tick, by walks of the world) and `tick_walks.rs`
-(a hashed tick, a `sim.state` and the game master's overview, by walks). They assert the counts,
-never the times. What the start of a simulation and a World command on a running world cost, part
-by part, is a release bench that is ignored otherwise:
+(a hashed tick, a `sim.state`, the game master's overview and a World command on a running
+world: by walks, by entities looked at and by pieces of text written again),
+`gamecraft-sim`'s `a_change_costs_its_entities_not_the_world` and `gamecraft-world`'s
+`an_update_writes_the_pieces_of_what_changed_however_large_the_world` (the take-over of a
+change and the text it writes again). They assert the counts, never the times. What the start
+of a simulation, a tick and a World command on a running world cost, part by part, is a
+release bench that is ignored otherwise:
 
 ```sh
 cargo test --release -p gamecraft-engine --test tick_walks -- --ignored --nocapture
