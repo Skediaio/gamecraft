@@ -138,7 +138,7 @@ impl Terrain {
             },
             layers: self.layers.clone(),
             paint_rules: self.paint_rules.clone(),
-            edits,
+            edits: edits.into(),
         };
         terrain.validate()?;
         let baked = terrain.build()?;

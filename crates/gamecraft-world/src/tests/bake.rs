@@ -20,12 +20,13 @@ fn noise_terrain() -> Terrain {
             octaves: 4,
             roughness: 0.6,
         },
-        layers: vec![layer("grass"), layer("dirt")],
+        layers: vec![layer("grass"), layer("dirt")].into(),
         paint_rules: vec![PaintRule {
             layer: "dirt".into(),
             slope_min_deg: Some(25.0),
             ..PaintRule::default()
-        }],
+        }]
+        .into(),
         edits: vec![
             TerrainEdit::Raise {
                 center: [20.0, -30.0],
@@ -47,7 +48,8 @@ fn noise_terrain() -> Terrain {
                 strength: 1.0,
                 falloff: 0.5,
             },
-        ],
+        ]
+        .into(),
     }
 }
 
@@ -123,7 +125,8 @@ fn a_bake_of_a_heightmap_changes_the_touched_tiles_only() {
             radius_m: 12.0,
             strength_m: 3.0,
             falloff: 0.5,
-        }],
+        }]
+        .into(),
         ..Terrain::default()
     };
     assert_eq!(map.tiles().len(), 4);
