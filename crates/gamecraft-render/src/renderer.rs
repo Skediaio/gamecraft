@@ -3,6 +3,7 @@
 
 use crate::attachments;
 use crate::blit::Blit;
+use crate::cables;
 use crate::culling;
 use crate::effects::{self, Effects, Segment};
 use crate::hlod::{self, Cell, CellPlan, Content, FAR_M, HORIZON_M, Merged, NEAR_MIN_M};
@@ -20,7 +21,7 @@ use gamecraft_math::{DQuat, DVec3, deg_to_rad};
 use gamecraft_project::lod::{Levels, LodDistances, LodOverride, follows_scale};
 use gamecraft_project::model::resolve_uri;
 use gamecraft_world::{
-    Character, Entity, EntityId, Environment, HeightField, Model, Plant, Road, Scale, Shape,
+    Cable, Character, Entity, EntityId, Environment, HeightField, Model, Plant, Road, Scale, Shape,
     ShapeKind, Terrain, TerrainLayer, Water, World,
 };
 use glam::{Mat4, Vec3};
@@ -100,12 +101,14 @@ pub fn headless_gpu() -> Result<(wgpu::Device, wgpu::Queue), RenderError> {
     pollster::block_on(vc::headless_device()).map_err(RenderError::NoGpu)
 }
 
-/// The unit meshes every shape is drawn with.
+/// The unit meshes every shape and cable is drawn with.
 #[derive(Clone, Copy)]
 struct UnitMeshes {
     cube: vc::MeshId,
     sphere: vc::MeshId,
     cylinder: vc::MeshId,
+    /// The tube of a cable's segments ([`mesh::unit_tube`]).
+    tube: vc::MeshId,
 }
 
 impl UnitMeshes {
@@ -130,6 +133,9 @@ struct Built {
     ponds: Vec<PondItem>,
     /// The character items, whose instances follow the characters without a rebuild.
     characters: Vec<CharacterGroup>,
+    /// The cable items, whose instances follow the entities the cables hang between without a
+    /// rebuild ([`crate::cables`]).
+    cables: Vec<CableItem>,
     /// The model items, for the count of what a frame drew ([`WorldRenderer::render`]).
     models: Vec<ModelItem>,
     /// The merged meshes of the far levels of detail, by cell: kept from one build to the
@@ -732,6 +738,14 @@ struct CharacterGroup {
     model: Option<usize>,
 }
 
+/// One cable item: the cables it draws, in instance order ([`crate::cables::SEGMENTS`] each),
+/// and where it drew them.
+struct CableItem {
+    item: vc::ItemId,
+    cables: Vec<cables::CableDrawn>,
+    instances: Vec<Mat4>,
+}
+
 /// One model item: what is needed to count again what the renderer draws of it.
 struct ModelItem {
     asset: String,
@@ -921,6 +935,7 @@ struct DrawnEntity {
     model: Option<Model>,
     road: Option<Road>,
     water: Option<Water>,
+    cable: Option<Cable>,
 }
 
 /// Whether an entity draws anything (a zone, a light or tags alone draw nothing; a shape with
@@ -932,19 +947,30 @@ fn draws(e: &Entity) -> bool {
         || e.model().is_some()
         || e.road().is_some()
         || e.water().is_some()
+        || e.cable().is_some()
 }
 
 impl DrawnEntity {
     /// What of `e` is drawn; `None` when it draws nothing (a zone, a light, tags).
     fn of(e: &Entity) -> Option<DrawnEntity> {
-        let (shape, plant, character) = (e.visible_shape(), e.plant(), e.character());
+        let (shape, plant, character, cable) =
+            (e.visible_shape(), e.plant(), e.character(), e.cable());
         if !draws(e) {
             return None;
         }
+        // What moves its instances between rebuilds: a character without a shape or a plant
+        // (its body or its model), and an entity that is only a cable (its tube follows the
+        // entities it hangs between).
         let walks = character.is_some() && shape.is_none() && plant.is_none();
+        let cable_only = cable.is_some()
+            && shape.is_none()
+            && plant.is_none()
+            && character.is_none()
+            && e.model().is_none()
+            && e.road().is_none();
         Some(DrawnEntity {
             id: e.id,
-            pose: (!walks).then_some((e.position, e.rotation_y_deg)),
+            pose: (!walks && !cable_only).then_some((e.position, e.rotation_y_deg)),
             scale: e.scale,
             shape: shape.cloned(),
             plant: plant.cloned(),
@@ -952,6 +978,7 @@ impl DrawnEntity {
             model: e.model().cloned(),
             road: e.road().cloned(),
             water: e.water().cloned(),
+            cable: cable.cloned(),
         })
     }
 
@@ -966,6 +993,7 @@ impl DrawnEntity {
             && self.model.as_ref() == e.model()
             && self.road.as_ref() == e.road()
             && self.water.as_ref() == e.water()
+            && self.cable.as_ref() == e.cable()
             && (walks || self.pose == Some((e.position, e.rotation_y_deg)))
     }
 }
@@ -1205,6 +1233,9 @@ pub struct WorldRenderer {
     /// The water areas of the last sync that are not drawn, as sentences, repeated with every
     /// sync while they last.
     water_problems: Vec<String>,
+    /// The cables of the last sync that are not drawn, as sentences, repeated with every sync
+    /// while they last.
+    cable_problems: Vec<String>,
 }
 
 /// A model that could not be read or uploaded: why, and the asset files it was being read
@@ -1298,16 +1329,19 @@ impl WorldRenderer {
             unit(mesh::unit_box()),
             unit(mesh::unit_sphere()),
             unit(mesh::unit_cylinder()),
+            unit(mesh::unit_tube()),
         ) {
-            (Ok(cube), Ok(sphere), Ok(cylinder)) => Some(UnitMeshes {
+            (Ok(cube), Ok(sphere), Ok(cylinder), Ok(tube)) => Some(UnitMeshes {
                 cube,
                 sphere,
                 cylinder,
+                tube,
             }),
-            (a, b, c) => {
-                let why: Vec<String> = [a, b, c].into_iter().filter_map(Result::err).collect();
+            (a, b, c, d) => {
+                let why: Vec<String> = [a, b, c, d].into_iter().filter_map(Result::err).collect();
                 setup_problems.push(format!(
-                    "The shape meshes could not be uploaded, so shapes are not drawn: {}.",
+                    "The shape meshes could not be uploaded, so shapes and cables are not \
+                     drawn: {}.",
                     why.join("; ")
                 ));
                 None
@@ -1371,6 +1405,7 @@ impl WorldRenderer {
             hlod_notes: Vec::new(),
             lod_scale: quality_lod_scale(&vc::Quality::LOW),
             water_problems: Vec::new(),
+            cable_problems: Vec::new(),
         };
         world_renderer.apply_environment(&Environment::default(), false);
         world_renderer
@@ -1384,7 +1419,8 @@ impl WorldRenderer {
     /// recipe is built here. The environment and the lights (every `light` component that is
     /// on) follow the world on every call. The geometry is rebuilt only when the terrain or
     /// what an entity draws changed, and everything the previous build added is freed first;
-    /// a character that only walks or turns moves its instance, cheap enough for every frame.
+    /// a character that only walks or turns moves its instance, cheap enough for every frame,
+    /// and a cable follows the entities its ends hang on the same way.
     pub fn sync(&mut self, world: &World, heights: Option<&HeightField>) -> Vec<String> {
         // What differs from the last synced world, listed without visiting the entities the two
         // share: in a normal frame the characters that moved. `None` when every entity has to
@@ -1452,11 +1488,13 @@ impl WorldRenderer {
         });
         if unchanged {
             self.move_characters(world);
+            self.move_cables(world);
         } else {
             self.rebuild(world, heights);
             self.rebuilds += 1;
             self.synced = Some(GeometryKey::of(world, heights, self.assets_revision));
             self.move_characters(world);
+            self.move_cables(world);
         }
         self.problems()
     }
@@ -1476,6 +1514,7 @@ impl WorldRenderer {
         let mut problems = self.problems.clone();
         problems.extend(self.light_problem.iter().cloned());
         problems.extend(self.water_problems.iter().cloned());
+        problems.extend(self.cable_problems.iter().cloned());
         problems
     }
 
@@ -1760,6 +1799,33 @@ impl WorldRenderer {
                 }
                 group.instances = instances;
             }
+        }
+    }
+
+    /// Moves every cable's tube to where its ends are now ([`cables::now`]), and says which
+    /// cables are not drawn. Only the cables of the last build are looked at, not every
+    /// entity: a world without cables costs a sync nothing. The build's groups hold every
+    /// cable there is, by the sync's key ([`DrawnEntity`]), and an end's entity that moved,
+    /// turned or scaled is not in that key: that is what this follows. A cable of the build
+    /// whose entity is gone cannot be (the key holds it); should it be all the same, the
+    /// scene is built again at the next sync.
+    fn move_cables(&mut self, world: &World) {
+        let mut undrawn = Vec::new();
+        let Built { cables, .. } = &mut self.built;
+        for item in cables {
+            let now = cables::now(&item.cables, world);
+            if now.instances != item.instances {
+                self.renderer.set_instances(item.item, &now.instances);
+                item.instances = now.instances;
+            }
+            undrawn.extend(now.undrawn);
+        }
+        self.cable_problems = cables::sentences(&undrawn, world);
+        if undrawn
+            .iter()
+            .any(|(_, missing)| *missing == cables::Missing::Gone)
+        {
+            self.synced = None;
         }
     }
 
@@ -2127,6 +2193,7 @@ impl WorldRenderer {
         }
         if let Some(units) = self.units {
             scene.shapes(world, units, &plan);
+            scene.cables(world, units.tube);
         }
         scene.models(world, &self.models, self.units, self.followed, &plan);
         scene.ponds(world, self.pond_material);
@@ -2464,6 +2531,7 @@ fn vc_light(s: &light::Spot) -> vc::Light {
 fn free(r: &mut vc::Renderer, built: &mut Built) {
     built.ponds.clear();
     built.characters.clear();
+    built.cables.clear();
     built.models.clear();
     for id in built.items.drain(..) {
         r.remove_item(id);
@@ -3013,6 +3081,23 @@ impl Scene<'_> {
             } else {
                 self.add_item(&[(units.of(kind), material)], &instances);
             }
+        }
+    }
+
+    /// Cables: one item per colour, an instance per segment of every cable of that colour
+    /// ([`crate::cables::plan`]). The item never ends by distance, so the far levels of the
+    /// cells never take over from it; its instances follow the entities the cables hang
+    /// between, without a rebuild ([`WorldRenderer::move_cables`]).
+    fn cables(&mut self, world: &World, tube: vc::MeshId) {
+        let plan = crate::cables::plan(world);
+        for group in plan.groups {
+            let material = self.color(group.color);
+            let item = self.add_item(&[(tube, material)], &group.instances);
+            self.built.cables.push(CableItem {
+                item,
+                cables: group.cables,
+                instances: group.instances,
+            });
         }
     }
 

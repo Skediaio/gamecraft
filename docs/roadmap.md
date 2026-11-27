@@ -205,7 +205,9 @@ the project's `ENGINE-WISHLIST.md`):
 - ~~**Model collision finer than the bounding box**~~: done 2026-11-26: a model with the collider
   `mesh` collides with its own geometry (a box per `*_collider` or `*-collider` node of its
   file, else per mesh), so recessed doorways are walked through and balconies stood on.
-- **Wires and cables as splines** instead of fixed-length models.
+- ~~**Wires and cables as splines**~~: done 2026-11-27 as a `cable` component: two ends, each an
+  entity's position plus an offset in its frame, and a sag; drawn as a tube hanging in a
+  parabola that follows the entities it hangs from (`design/cables.md`).
 - **Emissive windows** and a cheap interior suggestion for dusk.
 - ~~**Export that carries assets**~~: done 2026-11-26 as far as one file can: `project.export`
   says which pack has the world's models and which files it needs, and the exported file draws

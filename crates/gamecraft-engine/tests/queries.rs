@@ -730,7 +730,8 @@ fn component_list_describes_every_component_and_its_examples_parse() {
             "model",
             "road",
             "water",
-            "camera"
+            "camera",
+            "cable"
         ]
     );
     for c in list {

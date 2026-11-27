@@ -679,22 +679,39 @@ pub fn unit_sphere() -> MeshData {
 /// An upright cylinder 1 m across and 1 m tall standing on the origin: a smooth side and flat
 /// caps.
 pub fn unit_cylinder() -> MeshData {
+    round_cylinder(ROUND_SEGMENTS)
+}
+
+/// Sides of the tube a cable's segments are drawn with ([`unit_tube`]): a cable is a few
+/// pixels wide, so eight are enough where a shape's cylinder has 32.
+pub const TUBE_SIDES: usize = 8;
+
+/// An upright tube 1 m across and 1 m tall standing on the origin: the same shape as
+/// [`unit_cylinder`] with [`TUBE_SIDES`] sides, a smooth side and flat caps. One instance per
+/// segment of a cable, scaled to the segment's length and the cable's thickness.
+pub fn unit_tube() -> MeshData {
+    round_cylinder(TUBE_SIDES)
+}
+
+/// An upright cylinder 1 m across and 1 m tall standing on the origin with `sides` sides: a
+/// smooth side (the normals point outwards) and flat caps.
+fn round_cylinder(sides: usize) -> MeshData {
     let mut mesh = MeshData::default();
     let r = 0.5;
-    let segments = u32::try_from(ROUND_SEGMENTS).unwrap_or(u32::MAX);
+    let segments = u32::try_from(sides).unwrap_or(u32::MAX);
     let next = |s: u32| (s + 1) % segments;
     let around = |s: usize| {
-        let phi = std::f64::consts::TAU * s as f64 / ROUND_SEGMENTS as f64;
+        let phi = std::f64::consts::TAU * s as f64 / sides as f64;
         (phi.cos(), phi.sin())
     };
     // Side: a bottom and a top ring with outward normals.
     let side_bottom = u32::try_from(mesh.positions.len()).unwrap_or(u32::MAX);
-    for s in 0..ROUND_SEGMENTS {
+    for s in 0..sides {
         let (c, sn) = around(s);
         mesh.vertex([r * c, 0.0, r * sn], [c, 0.0, sn]);
     }
     let side_top = u32::try_from(mesh.positions.len()).unwrap_or(u32::MAX);
-    for s in 0..ROUND_SEGMENTS {
+    for s in 0..sides {
         let (c, sn) = around(s);
         mesh.vertex([r * c, 1.0, r * sn], [c, 0.0, sn]);
     }
@@ -708,7 +725,7 @@ pub fn unit_cylinder() -> MeshData {
     for (y, ny) in [(0.0, -1.0), (1.0, 1.0)] {
         let centre = mesh.vertex([0.0, y, 0.0], [0.0, ny, 0.0]);
         let ring = u32::try_from(mesh.positions.len()).unwrap_or(u32::MAX);
-        for s in 0..ROUND_SEGMENTS {
+        for s in 0..sides {
             let (c, sn) = around(s);
             mesh.vertex([r * c, y, r * sn], [0.0, ny, 0.0]);
         }

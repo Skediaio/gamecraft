@@ -2,6 +2,7 @@
 
 mod attachments;
 mod bake;
+mod cable;
 mod camera;
 mod combat;
 mod cooked;

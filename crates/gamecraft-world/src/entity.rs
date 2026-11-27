@@ -3,8 +3,8 @@
 use crate::error::Ctx;
 use crate::limits::MAX_COORDINATE_M;
 use crate::{
-    Behaviour, Camera, Character, Component, Health, Interactable, Launcher, Light, Model, Plant,
-    Road, Scale, Shape, Water, WorldError, Zone,
+    Behaviour, Cable, Camera, Character, Component, Health, Interactable, Launcher, Light, Model,
+    Plant, Road, Scale, Shape, Water, WorldError, Zone,
 };
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -290,6 +290,22 @@ impl Entity {
     pub fn camera(&self) -> Option<&Camera> {
         self.components.iter().find_map(|c| match c {
             Component::Camera(c) => Some(c),
+            _ => None,
+        })
+    }
+
+    /// The cable component, if any.
+    pub fn cable(&self) -> Option<&Cable> {
+        self.components.iter().find_map(|c| match c {
+            Component::Cable(c) => Some(c),
+            _ => None,
+        })
+    }
+
+    /// The cable component, if any, to change.
+    pub fn cable_mut(&mut self) -> Option<&mut Cable> {
+        self.components.iter_mut().find_map(|c| match c {
+            Component::Cable(c) => Some(c),
             _ => None,
         })
     }

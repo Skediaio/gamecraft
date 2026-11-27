@@ -62,8 +62,10 @@ measures and the world carries as derived data, so the simulation can collide wi
 file), terrain edits (sculpting and painting as an ordered list of recipes over the source),
 water (`water` components: an outline and a level, derived into where it is water and how deep;
 `design/water.md`), attachments (models mounted on a model's named sockets: a tree on the
-`model` component, placed through sockets the host measures; `design/attachments.md`) and
-projects of packs layered by id are in (`design/projects.md`). Planned: full orientation,
+`model` component, placed through sockets the host measures; `design/attachments.md`), cables
+(`cable` components: two ends in their entities' frames and a sag, bent into a curve by the
+renderer; `design/cables.md`) and projects of packs layered by id are in
+(`design/projects.md`). Planned: full orientation,
 layers, generators (forests, roads, rivers) (M3); rigid bodies and colliders (M4); scripts (M5).
 
 ### Axes and units

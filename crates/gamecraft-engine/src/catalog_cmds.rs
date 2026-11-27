@@ -444,6 +444,56 @@ const WATER_FIELDS: &[Field] = &[
     ),
 ];
 
+const CABLE_FIELDS: &[Field] = &[
+    field(
+        "from_entity",
+        "integer",
+        None,
+        "The entity the cable starts from, by id: its position plus from. Left out: the \
+         cable's own entity.",
+    ),
+    field(
+        "from",
+        "[x, y, z]",
+        Some("m"),
+        "Where the cable starts: an offset from that entity's position in its frame (turned by \
+         its rotation_y_deg, times its scale), each within ±1000000.",
+    ),
+    field(
+        "to_entity",
+        "integer",
+        None,
+        "The entity the cable ends at, by id: its position plus to. Left out: the cable's own \
+         entity.",
+    ),
+    field(
+        "to",
+        "[x, y, z]",
+        Some("m"),
+        "Where the cable ends: an offset in that entity's frame, as from. The two ends must \
+         not be one entity and one offset.",
+    ),
+    field(
+        "sag_m",
+        "number",
+        Some("m"),
+        "How far the cable hangs below the middle of the line between its ends, 0 to 1000 \
+         (times the cable entity's scale); 0 is taut.",
+    ),
+    field(
+        "radius_m",
+        "number",
+        Some("m"),
+        "Radius of its tube, 0.001 to 10 (times the cable entity's scale).",
+    ),
+    field(
+        "color",
+        "[r, g, b]",
+        None,
+        "Linear RGB, each channel 0 to 1.",
+    ),
+];
+
 const LAUNCHER_FIELDS: &[Field] = &[
     field(
         "muzzle_velocity_mps",
@@ -724,6 +774,14 @@ const KINDS: &[Kind] = &[
         fields: CAMERA_FIELDS,
         minimal: || json!({"type": "camera"}),
         example: || json!({"type": "camera", "fov_y_deg": 55, "pitch_deg": -12, "exposure": -0.5}),
+        kind: "cable",
+        summary: "A thin tube hanging between two points (a wire between poles, a service \
+                  drop, a rope). Each end is an entity's position plus an offset, so the cable \
+                  follows an end's entity that moves. It hangs by sag_m below the line between \
+                  its ends, is drawn as a tube, collides with nothing, and no ray hits it.",
+        fields: CABLE_FIELDS,
+        minimal: || json!({"type": "cable"}),
+        example: || json!({"type": "cable", "from_entity": 3, "from": [0, 7, 0], "to_entity": 5, "to": [0, 7, 0], "sag_m": 1.5, "radius_m": 0.02, "color": [0.05, 0.05, 0.05]}),
     },
 ];
 
