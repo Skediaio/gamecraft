@@ -211,8 +211,13 @@ the project's `ENGINE-WISHLIST.md`):
   files into `assets/` beside the exported file (same paths, licence records, a
   `.gamecraft-export` marker), and `render`, `run`, the window and `file.open` find that folder
   on their own. A bundle in one file is M11.
-- **Cameras as world data**, **prefab children that can be overridden per instance**,
-  `entity.scatter` with a layer parameter and a rotation bias, and plants for dry regions
+- **Cameras as world data**, ~~**prefab children that can be overridden per instance**~~:
+  done 2026-11-23 (`decisions.md`, *A prefab instance's children are derived data in the
+  file*): the entity commands on a child entity (`entity.set`, `entity.set_component`,
+  `entity.remove`) change or remove it in that instance only, the file keeps only the
+  difference and `prefab.set` keeps it (checked through the commands 2026-11-27,
+  `gamecraft-engine/tests/prefab_children.rs`).
+- `entity.scatter` with a layer parameter and a rotation bias, and plants for dry regions
   (a true date palm, dry scrub).
 
 ### Open: found by building a large real-place map (2026-11-25)
