@@ -9,6 +9,7 @@
 //!   and the simulation know nothing of it, and nothing may stand on it or be placed by it.
 //! - [`unit_box`], [`unit_sphere`], [`unit_cylinder`]: the shapes, one metre across and tall,
 //!   standing on the origin (base at y = 0), to be scaled per entity.
+//! - [`decal_quad`]: the quad every decal is drawn with, a metre square facing +Z.
 //! - [`character`]: a character's body and the visor that shows where it faces.
 //!
 //! Triangles are counter-clockwise seen from outside (from above, for the terrain); normals
@@ -632,6 +633,23 @@ pub fn unit_box() -> MeshData {
         mesh.triangle(a, b, c);
         mesh.triangle(a, c, d);
     }
+    mesh
+}
+
+/// The quad a decal is drawn with ([`crate::decals`]): a metre wide and high, centred on the
+/// origin in the plane z = 0, facing +Z, with texture coordinates: the image's top-left at
+/// the top-left corner, v running downwards.
+pub fn decal_quad() -> MeshData {
+    let mut mesh = MeshData::default();
+    let n = [0.0, 0.0, 1.0];
+    // Bottom-left, bottom-right, top-right, top-left.
+    let a = mesh.vertex([-0.5, -0.5, 0.0], n);
+    let b = mesh.vertex([0.5, -0.5, 0.0], n);
+    let c = mesh.vertex([0.5, 0.5, 0.0], n);
+    let d = mesh.vertex([-0.5, 0.5, 0.0], n);
+    mesh.triangle(a, b, c);
+    mesh.triangle(a, c, d);
+    mesh.uvs = Some(vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]]);
     mesh
 }
 

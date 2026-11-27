@@ -189,7 +189,14 @@ One 100 × 100 m courtyard-house block was built with the current engine and no 
 What it still lacks, in the order it hurts the picture (details, commands and proposals:
 the project's `ENGINE-WISHLIST.md`):
 
-- **Decals** for dirt, stains, bullet pocks, posters: walls read freshly built without them.
+- ~~**Decals** for dirt, stains, bullet pocks, posters: walls read freshly built without
+  them.~~ Done 2026-11-27, first version: a `decal` component is a flat quad showing an image
+  of the pack, lit like the surface it lies on, lifted off it by what the depth buffer resolves
+  at the distance it is seen from and drawn until 200 m (`decisions.md`, *Decals are a
+  component*). Open:
+  projected decals that wrap round edges and curved surfaces (a box projection, which needs a
+  pass in VisionCraft), decals at range beyond 200 m (a depth bias per material or a reversed-Z
+  buffer in VisionCraft), and tiling stains along a wall base.
 - **Road and terrain surface detail:** a road's `material` is done (2026-11-27): images of the
   pack (a colour image, a normal map) in tiles of metres with a tint, and `wear` in its wheel
   tracks (`road.add`, `road.set`, `asset.import` of an image; `decisions.md`, *A road's material

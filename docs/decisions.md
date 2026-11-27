@@ -8,6 +8,57 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-11-27: Decals are a component, a flat quad lifted off its surface by what the depth buffer resolves
+
+Wish list item 2: dirt along wall bases, oil stains, posters, bullet pocks, the layer that makes
+a facade read lived-in. Before, the only tools were `terrain.paint` (soft colour on the terrain
+only) and stains baked into a model's textures (then every copy of the model shares them).
+
+- **A component, decoration only.** A decal is an entity's `decal` component: an image of the
+  pack, a size, where its centre lies (`offset`, in the entity's frame) and the side it faces
+  (`normal`; +Y on the ground), a turn about that normal, a tint, an opacity and `alpha` or
+  `cutout`. It gets ids, names, layers, undo, prefabs and `entity.find` for free, and it follows
+  its entity as a shape does (a walking character's without a rebuild). It takes no part in the
+  simulation: no collider, no ray, no line of sight, no projectile and no ground sees it, so a
+  world's hash and its simulation are the same with decals as without. Chosen over a list on the
+  surface's own component (a `stains` field on a model), which could not be placed by id, undone
+  or found.
+- **A flat quad in the scene, not a projected decal.** The first version draws a quad on a flat
+  surface: one mesh, one item per image, blend, tint and opacity, an instance per decal, with
+  VisionCraft's own blended or cut-out materials, so it is lit, shadowed and hazed like the
+  surface under it. A box projection that wraps round edges and curved surfaces needs a pass
+  VisionCraft does not have; it stays open (`roadmap.md`).
+- **The lift is computed, per decal, per frame.** VisionCraft has no depth bias or polygon
+  offset per material or item, and its depth buffer is `Depth32Float`, not reversed: two faces
+  are told apart from about `2^-24 x d^2 / near` metres, in practice three times that when their
+  vertices differ (measured on this machine's GPU, 2026-11-27: 1 mm between two faces fights at
+  14 m from above, 3 mm does not). Each quad is lifted
+  along its normal by four of those quanta at the distance the camera is from it, for the
+  smallest near plane the cameras have (5 cm), so it is enough for every camera; and by four
+  `f32` units of its largest coordinate, since the corners reach the GPU as `f32`; rounded up to
+  steps of `sqrt(2)` so that a moving camera re-uploads a decal item only when a decal crosses
+  a step. So a decal 2 m away lies 25 micrometres off its surface, one 50 m away 12.5 mm and one
+  200 m away 20 cm (about a pixel there, in a 60-degree picture of 1080 lines); beyond 200 m it
+  is not drawn, since the lift it would need could be seen. Roads keep their fixed 3 cm: they are drawn until far away, and a
+  per-frame lift for 55 000 of them is not worth it yet.
+- **The image is an asset of the pack.** `image` names a `.png`, `.jpg` or `.jpeg` under
+  `assets/`, of its own, with its licence record: `asset.import` writes it, `asset.list` lists
+  it (`kind` `image`) with how many entities show it, `asset.credits` credits it when it is
+  CC BY, and a pack that opens refuses it without a record. Not one of the texture store
+  (`textures/`), whose files are the models' shared images and are counted by the models that
+  refer to them. Chosen so that what a decal shows is always recorded and credited, and so the
+  hand-over of files to the renderer is one list (`assets.rs`: the models and the decal images
+  the world shows).
+
+Measured on the Intel Iris Xe (`gamecraft-render/tests/decals.rs`): a poster on a wall, face-on
+from 2 m and 50 m and 60 degrees off from 12 m and 60 m, and a stain on the ground from 2 m and
+50 m, change as many pixels as the same decals floated 5 cm off their surface (96 068 against
+101 101 at 2 m, where the floated one is 5 % nearer; 152 against 153 at 50 m): nothing of them
+is lost to the surface. With no lift at all the face-on poster happens to hold as well (where
+their vertices agree, the depth buffer rounds both to one value, and the blend pass lets an
+equal depth through), but the stain on the ground throws dark stripes at 50 m, where its depth
+in the shadow map fights the ground's.
+
 ### 2026-11-27: A road's material is images of the pack in tiles, its wear baked into them
 
 The wish list of the showcase block asked for asphalt with grain, patches, cracks and faded edge

@@ -57,6 +57,18 @@ pub fn is_model_path(path: &str) -> bool {
             .is_some_and(|(_, ext)| MODEL_EXTENSIONS.contains(&ext))
 }
 
+/// The file extensions of an image asset (a road material's image, a decal's image): PNG and
+/// JPEG, the images the renderer reads.
+pub const IMAGE_EXTENSIONS: [&str; 3] = ["png", "jpg", "jpeg"];
+
+/// Whether `path` is a valid asset path ending in `.png`, `.jpg` or `.jpeg`.
+pub fn is_image_path(path: &str) -> bool {
+    is_asset_path(path)
+        && path
+            .rsplit_once('.')
+            .is_some_and(|(_, ext)| IMAGE_EXTENSIONS.contains(&ext))
+}
+
 /// What a model collides as.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

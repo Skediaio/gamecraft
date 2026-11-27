@@ -36,6 +36,11 @@
 //! - **Water**: the `water` component as VisionCraft's water surface (`water`): the sea
 //!   everywhere or the largest area, with waves from the wind; the other areas are named in
 //!   the problems.
+//! - **Decals** ([`decals`]): the `decal` component as a flat quad showing an image of the
+//!   pack, lit and shadowed like the surface it lies on, one item per image, blend, tint and
+//!   opacity with an instance per decal, following its entity. Each quad is lifted off its
+//!   surface by what the depth buffer resolves at the distance the camera is from it, so it
+//!   never fights the surface, up to 200 m away; it takes no part in the far levels of cells.
 //! - **Attachments** ([`gamecraft_world::attachments`]): a model mounted on a named socket of
 //!   another model (a sight on a rail, an optic on a riser on the rail) is drawn as its own
 //!   item, with its own levels of detail, at the socket's full rotation, and follows its
@@ -69,6 +74,7 @@ mod blit;
 pub mod cables;
 mod camera;
 mod culling;
+pub mod decals;
 pub mod effects;
 pub mod hlod;
 mod image;

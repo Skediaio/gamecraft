@@ -887,6 +887,12 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn the_store_s_folder_is_the_one_the_world_knows() {
+        // A decal's image may not lie in the store: the world crate names the folder itself.
+        assert_eq!(TEXTURES_DIR, gamecraft_world::TEXTURE_STORE_DIR);
+    }
+
+    #[test]
     fn store_names_come_from_the_hash_and_back() {
         let hash = content_hash(b"not an image");
         let name = texture_name(hash, "png");

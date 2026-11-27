@@ -643,17 +643,15 @@ impl Host {
                 map
             }
         };
-        // The renderer says of each model it could not draw; the host says in one sentence
-        // which models no pack provides and what to do. A renderer that lists its problems
-        // keeps the list, empty or not.
+        // The renderer says of each model and decal image it could not draw; the host says
+        // which of them no pack provides and what to do, in a sentence each. A renderer that
+        // lists its problems keeps the list, empty or not.
         let listed = matches!(out.get("problems"), Some(Value::Array(_)));
         let mut problems = match out.remove("problems") {
             Some(Value::Array(list)) => list,
             _ => Vec::new(),
         };
-        if let Some(line) = self.missing_pack_line() {
-            problems.push(Value::String(line));
-        }
+        problems.extend(self.missing_pack_lines().into_iter().map(Value::String));
         if listed || !problems.is_empty() {
             out.insert("problems".into(), Value::Array(problems));
         }

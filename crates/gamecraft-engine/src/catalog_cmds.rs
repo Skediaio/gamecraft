@@ -466,6 +466,65 @@ const ROAD_FIELDS: &[Field] = &[
     ),
 ];
 
+const DECAL_FIELDS: &[Field] = &[
+    field(
+        "image",
+        "string",
+        None,
+        "Required. The image: a path inside the pack's assets/ folder ending in .png, .jpg or \
+         .jpeg (decals/dirt.png), an asset of its own with its licence record (asset.import \
+         writes it; asset.list, asset.credits), not under textures/, the models' store.",
+    ),
+    field(
+        "size_m",
+        "[w, h]",
+        Some("m"),
+        "Required. The quad's width and height in metres, 0.01 to 1000 each, before the \
+         entity's scale.",
+    ),
+    field(
+        "offset",
+        "[x, y, z]",
+        Some("m"),
+        "The quad's centre from the entity's position, in its frame (times its scale, turned by \
+         its rotation_y_deg). Default [0, 0, 0].",
+    ),
+    field(
+        "normal",
+        "[x, y, z]",
+        None,
+        "The side the decal faces, in the entity's frame, normalised when drawn: [0, 1, 0] lies \
+         on the ground facing up, [0, 0, 1] hangs on a wall facing +Z. Any length above \
+         1e-6. Default [0, 1, 0].",
+    ),
+    field(
+        "rotation_deg",
+        "number",
+        Some("deg"),
+        "A turn of the image about its normal, right-handed (counter-clockwise seen from the \
+         side the decal faces; on the ground the same way as a positive yaw). Default 0.",
+    ),
+    field(
+        "tint",
+        "[r, g, b]",
+        None,
+        "Linear RGB the image is multiplied with, each channel 0 to 1. Default [1, 1, 1].",
+    ),
+    field(
+        "opacity",
+        "number",
+        None,
+        "How opaque the decal is, 0 to 1, on top of the image's own alpha. Default 1.",
+    ),
+    field(
+        "blend",
+        "\"alpha\" | \"cutout\"",
+        None,
+        "alpha: blended over what is behind it, soft edges (stains); cutout: cut below 0.5 \
+         alpha, hard edges (a poster, a bullet pock). Default alpha.",
+    ),
+];
+
 const WATER_FIELDS: &[Field] = &[
     field(
         "level_m",
@@ -819,6 +878,17 @@ const KINDS: &[Kind] = &[
         fields: CABLE_FIELDS,
         minimal: || json!({"type": "cable"}),
         example: || json!({"type": "cable", "from_entity": 3, "from": [0, 7, 0], "to_entity": 5, "to": [0, 7, 0], "sag_m": 1.5, "radius_m": 0.02, "color": [0.05, 0.05, 0.05]}),
+        kind: "decal",
+        summary: "A flat image lying on a surface: a stain, a poster, a bullet pock. An image \
+                  of the pack, size_m [w, h], centred on the entity's position and facing \
+                  `normal` (+Y: on the ground; a wall: facing out of it), following its entity. \
+                  Drawn lifted off its surface by what the depth buffer resolves at its \
+                  distance, up to 200 m away, one draw item per image. It collides with \
+                  nothing: no ray, line of sight or projectile hits it, and nothing stands on \
+                  it.",
+        fields: DECAL_FIELDS,
+        minimal: || json!({"type": "decal", "image": "decals/dirt.png", "size_m": [2, 1]}),
+        example: || json!({"type": "decal", "image": "decals/poster.png", "size_m": [0.6, 0.9], "offset": [0, 1.6, 0.51], "normal": [0, 0, 1], "rotation_deg": 90, "tint": [0.5, 0.25, 1], "opacity": 0.8, "blend": "cutout"}),
     },
 ];
 

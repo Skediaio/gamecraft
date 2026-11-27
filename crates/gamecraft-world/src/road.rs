@@ -53,8 +53,9 @@ use crate::limits::{
     ROAD_TILE_MAX_M, ROAD_TILE_MIN_M, ROAD_WEAR_SCALE_MAX_M, ROAD_WEAR_SCALE_MIN_M,
     ROAD_WEAR_STRENGTH_MAX, ROAD_WIDTH_MAX_M, ROAD_WIDTH_MIN_M,
 };
-use crate::model::is_asset_path;
-use crate::{Entity, EntityId, HeightField, MAX_ASSET_PATH_CHARS, World, WorldError};
+use crate::{
+    Entity, EntityId, HeightField, MAX_ASSET_PATH_CHARS, World, WorldError, is_image_path,
+};
 use gamecraft_math::{Portable, deg_to_rad};
 use serde::{Deserialize, Serialize};
 
@@ -110,21 +111,6 @@ fn white() -> [f32; 3] {
 
 fn is_white(tint: &[f32; 3]) -> bool {
     *tint == [1.0; 3]
-}
-
-/// The file extensions of a road material's images: PNG and JPEG, the images the renderer
-/// reads.
-pub const IMAGE_EXTENSIONS: [&str; 3] = ["png", "jpg", "jpeg"];
-
-/// Whether `path` is a valid asset path ending in `.png`, `.jpg` or `.jpeg` (in any case): an
-/// image a road's `material` may name, a file inside a pack's `assets/` folder.
-pub fn is_image_path(path: &str) -> bool {
-    is_asset_path(path)
-        && path.rsplit_once('.').is_some_and(|(_, ext)| {
-            IMAGE_EXTENSIONS
-                .iter()
-                .any(|known| ext.eq_ignore_ascii_case(known))
-        })
 }
 
 /// How a road's surface is textured: images of the pack's assets, tiles of a size, and a tint.

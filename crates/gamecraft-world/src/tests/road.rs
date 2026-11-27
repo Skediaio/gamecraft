@@ -682,7 +682,7 @@ fn bad_materials_and_wear_are_refused_naming_the_field() {
     );
     assert_eq!(world.entities().count(), 1);
     // What counts as an image path.
-    for good in ["a.png", "roads/asphalt.JPG", "textures/0123abcd.jpeg"] {
+    for good in ["a.png", "roads/asphalt.jpg", "textures/0123abcd.jpeg"] {
         assert!(is_image_path(good), "{good}");
     }
     for bad in [

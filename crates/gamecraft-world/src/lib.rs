@@ -32,6 +32,9 @@
 //! offset ([`cable`]); where the ends are follows from those entities, so a cable follows an
 //! end that moves.
 //!
+//! A `decal` component is a flat image lying on a surface: decoration that takes no part in the
+//! simulation ([`decal`]).
+//!
 //! No GPU, no files, no clock: everything here is deterministic. Conventions: metres, Y up,
 //! the ground plane is x and z, north is -Z and east is +X; an entity's position is its base.
 
@@ -42,6 +45,7 @@ pub mod camera;
 mod combat;
 mod component;
 pub mod cooked;
+pub mod decal;
 mod entity;
 mod environment;
 mod error;
@@ -77,6 +81,7 @@ pub use combat::{Behaviour, BehaviourMode, Health, Launcher};
 pub use component::{
     Character, Component, Interactable, Light, Plant, Shape, ShapeKind, Tags, Zone, ZoneShape,
 };
+pub use decal::{Decal, DecalBlend, TEXTURE_STORE_DIR};
 pub use entity::{Entity, EntityDraft, EntityId, MAX_LAYER_CHARS, is_layer_name};
 pub use environment::{Environment, STANDARD_TEMPERATURE_C, SunPosition};
 pub use error::WorldError;
@@ -85,13 +90,14 @@ pub use heightmap::{
     Heightmap, TILE_CELLS as HEIGHTMAP_TILE_CELLS, TILE_SAMPLES as HEIGHTMAP_TILE_SAMPLES,
 };
 pub use model::{
-    EMISSIVE_STRENGTH_MAX, Emissive, MAX_ASSET_PATH_CHARS, MAX_MODEL_LOD_LEVELS, MODEL_EXTENSIONS,
-    Model, ModelBounds, ModelBox, ModelCollider, is_asset_path, is_model_path,
+    EMISSIVE_STRENGTH_MAX, Emissive, IMAGE_EXTENSIONS, MAX_ASSET_PATH_CHARS, MAX_MODEL_LOD_LEVELS,
+    MODEL_EXTENSIONS, Model, ModelBounds, ModelBox, ModelCollider, is_asset_path, is_image_path,
+    is_model_path,
 };
 pub use prefab::{GroundBox, Prefab, PrefabChild, Spawn, Spawned, components_box, prefab_box};
 pub use road::{
-    DrapeStats, DrapedPolygon, IMAGE_EXTENSIONS, Retiered, Road, RoadEnds, RoadMaterial, RoadMesh,
-    RoadUv, RoadWear, free_road_tier, is_image_path, raycast_roads, retier_roads,
+    DrapeStats, DrapedPolygon, Retiered, Road, RoadEnds, RoadMaterial, RoadMesh, RoadUv, RoadWear,
+    free_road_tier, raycast_roads, retier_roads,
 };
 pub use scale::Scale;
 pub use scenario::{

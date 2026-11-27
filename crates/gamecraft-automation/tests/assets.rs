@@ -1350,7 +1350,8 @@ fn a_road_s_images_are_assets_like_a_model_s_textures() {
         .iter()
         .find(|a| a["path"] == "roads/asphalt.png")
         .unwrap_or_else(|| panic!("{list}"));
-    assert_eq!(asset["kind"], "file");
+    // An image is an asset of its own kind, a road's as a decal's.
+    assert_eq!(asset["kind"], "image");
     assert_eq!(asset["license"], "CC-BY-4.0");
     assert_eq!(asset["author"], "Ada");
     assert_eq!(asset["title"], "Asphalt");
