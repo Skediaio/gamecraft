@@ -1,7 +1,8 @@
 //! Attachments through the commands: a mount tree is added, listed with where each attachment
 //! lands (a two-deep chain to a millimetre and a hundredth of a degree, through a socket rolled
 //! 90 degrees), swapped at depth 2 while depth 1 stays, removed leaf first or with `cascade`;
-//! an unknown socket is an error listing the sockets, an occupied socket is refused; the file
+//! an unknown socket is an error listing the sockets, an occupied socket is refused; a socket
+//! is named by itself or by its glTF node (`socket_rail_top`); the file
 //! says the tree and nothing for a world without one; while playing the game master mounts and
 //! the tree is placed on the running world; hostile parameters change nothing.
 
@@ -747,4 +748,54 @@ fn the_rotation_reported_is_the_turns_under_a_scale_per_axis() {
     assert!(tilt["world_scale"].is_null(), "{tilt}");
     let tree = tree_of(&s.run("attachment.list", &json!({})).unwrap(), "Tilt");
     assert!(tree["attachments"][0]["world_scale"].is_null(), "{tree}");
+}
+
+#[test]
+fn a_socket_is_named_by_itself_or_by_its_node() {
+    let mut s = with_base();
+    // The node's name in the file (`socket_rail_top`) is taken for the socket's (`rail_top`);
+    // the document keeps the socket's own name.
+    let added = s
+        .run(
+            "attachment.add",
+            &json!({"entity": "Base", "socket": "socket_rail_top", "asset": "models/adapter.glb"}),
+        )
+        .unwrap();
+    assert_eq!(added["socket"], "rail_top", "{added}");
+    assert_eq!(added["path"], json!(["rail_top"]));
+    let e = s.run("entity.get", &json!({"id": "Base"})).unwrap();
+    assert_eq!(e["components"][0]["attachments"][0]["socket"], "rail_top");
+    // In a path too, at every depth: the optic on the adapter's node `socket_top`.
+    let added = s
+        .run(
+            "attachment.add",
+            &json!({"entity": "Base", "path": ["socket_rail_top"], "socket": "socket_top",
+                    "asset": "models/optic.glb"}),
+        )
+        .unwrap();
+    assert_eq!(added["path"], json!(["rail_top", "top"]), "{added}");
+    let tree = tree_of(&s.run("attachment.list", &json!({})).unwrap(), "Base");
+    assert_eq!(tree["attachments"][0]["attachments"][0]["socket"], "top");
+    let swapped = s
+        .run(
+            "attachment.set",
+            &json!({"entity": "Base", "path": ["socket_rail_top", "socket_top"],
+                    "asset": "models/relay.glb"}),
+        )
+        .unwrap();
+    assert_eq!(swapped["path"], json!(["rail_top", "top"]), "{swapped}");
+    let removed = s
+        .run(
+            "attachment.remove",
+            &json!({"entity": "Base", "path": ["socket_rail_top"], "cascade": true}),
+        )
+        .unwrap();
+    assert_eq!(removed["removed"], 2);
+    // A socket that is not there is still an error, naming the socket and the ones there are.
+    refuse(
+        &mut s,
+        "attachment.add",
+        json!({"entity": "Base", "socket": "socket_rail_bottom", "asset": "models/adapter.glb"}),
+        &["has no socket `rail_bottom`", "rail_left, rail_top"],
+    );
 }

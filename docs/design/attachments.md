@@ -57,8 +57,10 @@ mass yet. The state hash covers the document, so a world with attachments hashes
   what is mounted on those.
 - `attachment.add {entity, path?, socket, asset, scale?}`: mounts a model on `socket` of the
   attachment at `path` (the entity's own model when empty). The socket must be one the parent's
-  model has (the error lists them) and free; an asset whose sockets were not measured (a world
-  opened alone, without its pack) is an error saying so.
+  model has (the error lists them) and free. A socket is named by the part after `socket_`
+  (`rail_top`) or by its node's own name (`socket_rail_top`), in `socket` and in every name of a
+  `path` of this command and the next two; the document keeps the short name. An asset whose
+  sockets were not measured (a world opened alone, without its pack) is an error saying so.
 - `attachment.set {entity, path, asset, scale?}`: swaps the model, and sets the scale when one is
   given; what it holds stays on its sockets, so the new model must have them. A model without
   them is refused by name (with the sockets it has); a model whose sockets were not measured

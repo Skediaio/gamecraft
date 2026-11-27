@@ -19,7 +19,7 @@ use crate::session::{Edit, Handler, Registration, Session};
 use crate::spec::{CommandSpec, ParamType as T, kind_of, param, spec};
 use gamecraft_world::attachments::{
     self, Attachment, MAX_ATTACHMENT_DEPTH, MAX_ATTACHMENTS, MAX_SOCKET_NAME_CHARS, Placed,
-    is_socket_name, list_sockets, place, walk,
+    SOCKET_PREFIX, is_socket_name, list_sockets, place, walk,
 };
 use gamecraft_world::{Component, EntityId, Model, Socket, is_model_path};
 use serde_json::{Value, json};
@@ -46,9 +46,13 @@ pub(crate) const SPECS: &[Registration] = &[
 
 const ENTITY_DOC: &str = "The entity whose model carries the attachments: its id as a number, \
      or its name as a string (any case). It needs a `model` component.";
+const SOCKET_DOC: &str = "The mount's name on the parent's model: the part after `socket_` in \
+     its glTF node's name, such as \"rail_top\"; given with that prefix, as the file names the \
+     node (`socket_rail_top`), it is taken for the same socket.";
 const PATH_DOC: &str = "The attachment to act on: the chain of socket names from the entity's \
      own model down, [socket, socket, ...]: the first is a socket of the entity's model, the \
-     next a socket of the attachment on it, and so on.";
+     next a socket of the attachment on it, and so on. Each is a socket's name as `socket` \
+     takes it (`rail_top`, or `socket_rail_top` as the file names the node).";
 const ASSET_DOC: &str = "The attachment's model: a path inside a pack's assets/ folder ending \
      in .glb or .gltf (models/sight.glb). Its origin meets the socket and its axes are the \
      socket's: its +Y is the outward normal, its +Z runs along the parent's length.";
@@ -117,13 +121,7 @@ fn add_spec() -> CommandSpec {
         vec![
             entity_param(),
             path_param(false),
-            param(
-                "socket",
-                T::String,
-                "The mount's name on the parent's model: the part after `socket_` in its glTF \
-                 node's name, such as \"rail_top\".",
-            )
-            .required(),
+            param("socket", T::String, SOCKET_DOC).required(),
             asset_param(),
             scale_param(),
         ],
@@ -197,8 +195,16 @@ fn list_spec() -> CommandSpec {
     .query()
 }
 
-/// `path` as the docs give it: an array of socket names, each a plain name, at most as many as
-/// a mount is deep.
+/// The socket `name` names: the part after its node's `socket_` prefix when the name carries
+/// it (`socket_rail_top`, as the glTF file names the node: `rail_top`), else the name itself.
+fn bare_socket(name: &str) -> &str {
+    name.strip_prefix(SOCKET_PREFIX)
+        .filter(|bare| is_socket_name(bare))
+        .unwrap_or(name)
+}
+
+/// `path` as the docs give it: an array of socket names, each a plain name (or its node's,
+/// with `socket_`: taken as the plain one), at most as many as a mount is deep.
 fn path_of(p: Params<'_>) -> Result<Vec<String>, CommandError> {
     let Some(v) = p.value("path") else {
         return Ok(Vec::new());
@@ -232,7 +238,7 @@ fn path_of(p: Params<'_>) -> Result<Vec<String>, CommandError> {
                      letters, digits, `-` and `_`"
                 )));
             }
-            Ok(name.to_string())
+            Ok(bare_socket(name).to_string())
         })
         .collect()
 }
@@ -333,6 +339,8 @@ fn add(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
     let id = p.required_entity("entity", &edit.world)?;
     let path = path_of(p)?;
     let socket = p.str("socket")?.ok_or_else(|| bad("missing `socket`"))?;
+    // The node's name in the file (`socket_rail_top`) is taken for the socket's (`rail_top`).
+    let socket = bare_socket(socket);
     if !is_socket_name(socket) {
         return Err(bad(format!(
             "`socket` is not a socket name: 1 to {MAX_SOCKET_NAME_CHARS} ASCII letters, \
