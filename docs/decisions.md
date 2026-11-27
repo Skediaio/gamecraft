@@ -57,6 +57,14 @@ suffix, Unity's colliders per mesh) and otherwise take each mesh as a box or a c
   in the bounds): one box per node. **Both spellings of the suffix are read, `_collider` and
   `-collider`** (the orchestrator's decision: packs already use both, and refusing one would
   make a pack's collision helpers drawn and its colliders the whole box without a word).
+- **Collider nodes count in the scene** (the default scene, else the first), where both readers
+  of a model walk: one so named outside it is not read, and the bounding box stays the collider,
+  as it was (2026-11-27, after a play test found a pack whose colliders all stood outside the
+  scene and nothing said so). Chosen over reading them where they stand in the file (outside the
+  scene a node has no place in the model) and over a box per mesh behind the file's back (the
+  file says it has colliders, and other parts would move the hash of a world that uses the
+  model): the file is fixed, not guessed around. `asset.list` says it, naming the nodes and the
+  fix (`collider.note`, and the model's `warnings`).
 - **Else a box per mesh of the finest level that draws**, axis-aligned in the entity's frame: the
   simplest deterministic thing (the same `f64` products as the bounds, on every platform), cheap
   for the spatial index (boxes are what it holds) and enough for a building made of wall, floor

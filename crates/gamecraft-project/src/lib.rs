@@ -73,8 +73,8 @@ pub use lod::{
 };
 pub use manifest::{Dependency, MAX_PACKS, Manifest, PACK_FORMAT, dependency_order};
 pub use model::{
-    COLLIDER_SUFFIXES, Collider, ColliderSource, MAX_MODEL_PARTS, ModelSummary, inspect,
-    is_collider_name,
+    COLLIDER_SUFFIXES, Collider, ColliderSource, MAX_MODEL_PARTS, MAX_NAMED_COLLIDERS,
+    ModelSummary, inspect, is_collider_name,
 };
 pub use pack::{MAX_LAYERS, PackSource};
 pub use paths::{

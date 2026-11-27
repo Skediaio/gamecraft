@@ -11,6 +11,11 @@
 //! vertices where its node places them). More parts than [`MAX_MODEL_PARTS`] fall back to the
 //! bounding box, with a sentence.
 //!
+//! **A collider node outside the scene** (the default scene, else the first) is reached by no
+//! reader of a model, so it is not a part: the file has collider nodes, so no box per mesh
+//! either, and the bounding box is the collider. That is said ([`Collider::note`], among
+//! [`ModelSummary::warnings`]), naming the nodes and how to put them in the scene.
+//!
 //! Read with the `gltf` crate's parser (no import feature: the bytes are given). The bounding box
 //! is computed in `f64` with plain multiplications and additions over the node transforms the
 //! file gives, so it is the same bits on every platform: the simulation's state hash depends on
@@ -26,6 +31,8 @@ pub const MAX_NODE_DEPTH: usize = 64;
 /// Most collision parts a model has before its bounding box is its collider instead: a
 /// character or a ray tests them all.
 pub const MAX_MODEL_PARTS: usize = 256;
+/// Most collider nodes outside the scene a sentence names by name; the rest it counts.
+pub const MAX_NAMED_COLLIDERS: usize = 10;
 /// Most node visits while walking a scene (a node used by many parents counts each time).
 pub const MAX_NODE_VISITS: usize = 100_000;
 /// Most vertex positions read from one model.
@@ -91,7 +98,9 @@ pub struct Collider {
     /// turned in the file gets the smallest box around it there). One part for a model with
     /// one mesh: its bounding box, the collider every model had before.
     pub parts: Vec<ModelBox>,
-    /// Why the parts are the bounding box (too many meshes), as a sentence; `None` otherwise.
+    /// What is not as the file meant it, as sentences; `None` when nothing is: why the parts
+    /// are the bounding box (too many collision meshes, or no collider node in the scene), and
+    /// which collider nodes of the file the scene does not reach, so are not read.
     pub note: Option<String>,
 }
 
@@ -129,6 +138,19 @@ impl ModelSummary {
     /// The size the screen-size rule follows: the extent of the bounds across, metres.
     pub fn size_m(&self) -> f64 {
         crate::lod::size_across(self.bounds.min, self.bounds.max)
+    }
+
+    /// Everything that is wrong with the model's file, as sentences an agent can act on: what
+    /// is broken in its levels ([`Self::lod`], `asset.list`'s `lod_warnings`) and what is not
+    /// as its collision geometry was meant (the note of [`Self::collider`]). The model is drawn
+    /// and collides all the same.
+    pub fn warnings(&self) -> Vec<String> {
+        self.lod
+            .warnings
+            .iter()
+            .chain(self.collider.note.iter())
+            .cloned()
+            .collect()
     }
 }
 
@@ -385,18 +407,24 @@ pub fn inspect(
         })
         .map(|(lo, hi)| box_of(*lo, *hi))
         .collect();
+    // A collider node outside the scene is not read quietly: said, with how to fix the file.
+    let outside = outside_scene_note(doc, &plan);
     let collider = if parts.len() > MAX_MODEL_PARTS {
         Collider::the_box(
             &bounds,
-            Some(format!(
-                "the model has {} collision meshes, more than {MAX_MODEL_PARTS}; its bounding box \
+            sentences(vec![
+                Some(format!(
+                    "the model has {} collision meshes, more than {MAX_MODEL_PARTS}; its bounding box \
                  is its collider",
-                parts.len()
-            )),
+                    parts.len()
+                )),
+                outside,
+            ]),
         )
     } else if parts.is_empty() {
-        // No mesh with a position: the box is the collider, as for every model before.
-        Collider::the_box(&bounds, None)
+        // No mesh with a position, or no collider node in the scene: the box is the collider,
+        // as for every model before.
+        Collider::the_box(&bounds, outside)
     } else {
         Collider {
             source: if from_colliders {
@@ -405,7 +433,7 @@ pub fn inspect(
                 ColliderSource::Meshes
             },
             parts,
-            note: None,
+            note: outside,
         }
     };
     Ok(ModelSummary {
@@ -419,6 +447,82 @@ pub fn inspect(
         lod,
         lod_source: plan.source,
     })
+}
+
+/// The sentence about the collider nodes the default scene does not reach
+/// ([`crate::lod::Plan::colliders_outside_scene`]), or `None` when it reaches them all: which
+/// nodes (the first [`MAX_NAMED_COLLIDERS`] by name, the rest counted), that they are not read,
+/// that the bounding box is the collider when they were all there was (else the nodes in the
+/// scene are the parts), and how to put them in the scene.
+fn outside_scene_note(document: &gltf::Document, plan: &crate::lod::Plan) -> Option<String> {
+    let count = plan.colliders_outside_scene.len();
+    if count == 0 {
+        return None;
+    }
+    let nodes: Vec<gltf::Node<'_>> = document.nodes().collect();
+    let mut names: Vec<String> = plan
+        .colliders_outside_scene
+        .iter()
+        .filter_map(|index| nodes.get(*index).cloned())
+        .map(collider_name)
+        .collect();
+    let more = names.split_off(names.len().min(MAX_NAMED_COLLIDERS));
+    let one = count == 1;
+    let more = (!more.is_empty()).then(|| format!(" and {} more", more.len()));
+    let fix = format!(
+        "put {} in the scene (among the `nodes` of the model's default scene, under its root \
+         for example): a collider node is never drawn, wherever it stands",
+        if one { "it" } else { "them" }
+    );
+    let said = if count == plan.colliders.len() {
+        format!(
+            "the collider node{} {}{} not in the model's scene, so {} read and the model's \
+             bounding box is its collider; {fix}",
+            if one { "" } else { "s" },
+            named_list(&names),
+            more.unwrap_or_default(),
+            if one { "it is not" } else { "none of them is" },
+        )
+    } else {
+        format!(
+            "the collider node{} {}{} not in the model's scene and {} not read; {fix}",
+            if one { "" } else { "s" },
+            named_list(&names),
+            more.unwrap_or_default(),
+            if one { "is" } else { "are" },
+        )
+    };
+    Some(said)
+}
+
+/// How a sentence names a collider node: its name, else the name of its mesh (a file that
+/// names a mesh need not name its node), else its index in the file.
+fn collider_name(node: gltf::Node<'_>) -> String {
+    if let Some(name) = node.name().filter(|name| !name.is_empty()) {
+        return name.to_string();
+    }
+    if let Some(name) = node.mesh().and_then(|mesh| mesh.name()) {
+        return name.to_string();
+    }
+    format!("node {}", node.index())
+}
+
+/// The names as a sentence lists them, each in backticks: `a` alone; `a` and `b`; `a`, `b`
+/// and `c`. Nothing for no name.
+fn named_list(names: &[String]) -> String {
+    let quoted: Vec<String> = names.iter().map(|name| format!("`{name}`")).collect();
+    match quoted.split_last() {
+        Some((last, [])) => last.clone(),
+        Some((last, head)) => format!("{} and {}", head.join(", "), last),
+        None => String::new(),
+    }
+}
+
+/// The sentences that are there, joined by a semicolon and a space (they start in lower case,
+/// as the notes of a model do); `None` when there is none.
+fn sentences(sentences: Vec<Option<String>>) -> Option<String> {
+    let there: Vec<String> = sentences.into_iter().flatten().collect();
+    (!there.is_empty()).then(|| there.join("; "))
 }
 
 /// The URI a model in the folder `folder` of a pack's `assets/` writes for the file `path`
@@ -736,5 +840,23 @@ mod tests {
         s[0] = 3.0; // scale x by 3
         // Scale first, then translate.
         assert_eq!(apply(&mul(&t, &s), [1.0, 0.0, 0.0]), [5.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn names_are_listed_and_sentences_joined() {
+        assert_eq!(named_list(&[]), "");
+        assert_eq!(named_list(&["a".into()]), "`a`");
+        assert_eq!(named_list(&["a".into(), "b".into()]), "`a` and `b`");
+        assert_eq!(
+            named_list(&["a".into(), "b".into(), "c".into()]),
+            "`a`, `b` and `c`"
+        );
+        assert_eq!(sentences(vec![None, None]), None);
+        assert_eq!(sentences(Vec::new()), None);
+        assert_eq!(sentences(vec![None, Some("x".into())]), Some("x".into()));
+        assert_eq!(
+            sentences(vec![Some("x".into()), Some("y".into())]),
+            Some("x; y".into())
+        );
     }
 }

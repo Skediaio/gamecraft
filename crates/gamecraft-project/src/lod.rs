@@ -438,6 +438,9 @@ pub struct Plan {
     /// The nodes named `*_collider` or `*-collider` (or whose mesh is): collision geometry,
     /// never drawn. [`colliders`] walks them for [`crate::inspect`].
     pub colliders: BTreeSet<usize>,
+    /// Those of [`Self::colliders`] the default scene does not reach: neither reader of a
+    /// model meets them, so they are no parts; [`crate::inspect`] says so, naming them.
+    pub colliders_outside_scene: BTreeSet<usize>,
     /// `asset.extras.gamecraft`: what of it could be read.
     pub settings: LodOverride,
     /// What is broken in the file, as sentences.
@@ -452,6 +455,7 @@ impl Default for Plan {
             member: BTreeMap::new(),
             left_out: BTreeSet::new(),
             colliders: BTreeSet::new(),
+            colliders_outside_scene: BTreeSet::new(),
             source: None,
             coverage: None,
             settings: LodOverride::default(),
@@ -955,6 +959,9 @@ pub fn plan(document: &Document, json: &[u8]) -> Plan {
                 .is_some_and(|m| is_collider_name(m.name().unwrap_or("")));
         if collider {
             plan.colliders.insert(node.index());
+            if !reachable.contains(&node.index()) {
+                plan.colliders_outside_scene.insert(node.index());
+            }
         }
     }
     plan.levels = plan

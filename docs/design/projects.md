@@ -337,11 +337,16 @@ models of a pack share stored once (`gamecraft-project/src/textures.rs`;
   in the file (both spellings, the letters in any case, the name on the node or its mesh; never
   drawn, counted or measured in the bounds), else one box per mesh of the finest level that
   draws, in the entity's frame;
-  more than 256 fall back to the bounding box with a sentence. The parts are derived data like
+  more than 256 fall back to the bounding box with a sentence. A collider node the scene does
+  not reach (the default scene, else the first) is not read: the file has collider nodes, so
+  no box per mesh either, and the bounding box is the collider, as before; a sentence names the
+  nodes and says how to put them in the scene. The parts are derived data like
   the bounds ([`World::set_model_parts`]), placed by the entity's yaw and scale as its box is,
   held by the spatial index with the entity's footprint, and used by rays, lines of sight,
   projectiles and character collision. Until the host hands them over (or for a model opened
-  alone) the model collides as its bounding box. `asset.list` says what each model's are.
+  alone) the model collides as its bounding box. `asset.list` says what each model's are
+  (`collider`, with a `note` when they are not as the file meant them) and `warnings` gathers
+  all it says of a model's file.
 - **Bounds are derived data of the world.** The simulation needs each asset's local bounding
   box and must not read files or glTF. So `World` carries `model_bounds` (asset path to
   `ModelBounds {min, max}`), never written to a file and not part of the document's text:

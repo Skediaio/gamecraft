@@ -265,9 +265,11 @@ pub(crate) fn asset_specs() -> Vec<CommandSpec> {
              author, source, size, and for a model its triangle count, bounding box (metres, \
              the asset's own axes) and levels of detail (triangles per level, where each ends \
              and how far it is drawn as its file says, else from its size), what it collides as \
-             with the `mesh` collider (`collider`: a box per `*_collider` or `*-collider` node or \
-             per mesh, and \
-             where they come from), or the problem that kept it from being read; how many \
+             with the `mesh` collider (`collider`: a box per `*_collider` or `*-collider` node \
+             of its scene or per mesh, and \
+             where they come from; a collider node outside its scene is not read and is named), \
+             `warnings` (all that is wrong with its file, as sentences: its `lod_warnings` and \
+             the `note` of its `collider`), or the problem that kept it from being read; how many \
              entities of the world shown use it (an entity's attachments' models are the entity's \
              use too). The \
              textures of the packs' store (`textures`) are listed apart, each once, with the \
@@ -278,7 +280,8 @@ pub(crate) fn asset_specs() -> Vec<CommandSpec> {
              files, triangles, bounds: {min, max} | null, collider: {source: \"colliders\" | \
              \"meshes\" | \"box\", parts, boxes: [{center, half}], note}, sockets: [names], lods: \
              [{level, \
-             triangles, until_m}], draw_distance_m, lod_source, lod_warnings, problem, \
+             triangles, until_m}], draw_distance_m, lod_source, lod_warnings, warnings: \
+             [sentences], problem, \
              used_by}], textures: [{path, \
              pack, bytes, license, author, source_url, title, changes, used_by: [models]}], \
              missing: [{asset, entities}]}",
@@ -507,6 +510,12 @@ impl Host {
                 Some(Ok(s)) => collider_json(s),
                 _ => Value::Null,
             };
+            // All that is wrong with the model's file, in one list: what is broken in its
+            // levels and the note of its collider.
+            let warnings = match &a.summary {
+                Some(Ok(s)) => Value::from(s.warnings()),
+                _ => Value::Null,
+            };
             assets.push(json!({
                 "path": path,
                 "pack": a.pack,
@@ -529,6 +538,7 @@ impl Host {
                 "draw_distance_m": draw_distance_m,
                 "lod_source": lod_source,
                 "lod_warnings": lod_warnings,
+                "warnings": warnings,
                 "problem": problem,
                 "used_by": uses.get(path).map_or(0, Vec::len),
             }));
