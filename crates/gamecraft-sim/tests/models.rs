@@ -44,6 +44,7 @@ fn with_model(
                 scale: 2.0,
                 solid,
                 collider,
+                visible: true,
                 lod_distances_m: None,
                 draw_distance_m: None,
                 attachments: Vec::new(),

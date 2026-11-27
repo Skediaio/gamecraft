@@ -138,12 +138,14 @@ fn default_shape_color() -> [f32; 3] {
     [0.8, 0.8, 0.8]
 }
 
-fn default_true() -> bool {
+/// The default of a flag that is on ([`Shape::visible`], [`Model::visible`]).
+pub(crate) fn default_true() -> bool {
     true
 }
 
-/// Bit equality: only the exact default (`true`) is left out, so `false` reads back the same.
-fn is_true(v: &bool) -> bool {
+/// Bit equality: only the exact default (`true`) is left out, so `false` reads back the same
+/// and a world that never turns the flag off keeps its text.
+pub(crate) fn is_true(v: &bool) -> bool {
     *v
 }
 

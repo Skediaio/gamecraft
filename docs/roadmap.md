@@ -276,7 +276,9 @@ from the engine, as mechanisms with no game in them, in the order they are sched
     box per node named `*_collider` or `*-collider` in the glTF (not drawn), else a box per mesh
     of the finest level; the host measures them as the bounds, the spatial index holds them, and rays, lines
     of sight, projectiles and character collision use them (`decisions.md`). With it, a shape
-    with `visible: false`: a collision helper drawn nowhere. Open: convex parts (a turned mesh
+    with `visible: false`: a collision helper drawn nowhere; and (2026-11-26, after a game found
+    it refused) a model with `visible: false`, by `entity.set {visible}` on an entity whose only
+    component is a model, on a running world too. Open: convex parts (a turned mesh
     gets the box around it), trimesh colliders, a default collider in the file.
 12. ~~**A world finds its pack's assets**~~: done 2026-11-26: a world file finds the nearest
     `pack.json` above it (as engines find the project a scene belongs to), `--pack DIR` /

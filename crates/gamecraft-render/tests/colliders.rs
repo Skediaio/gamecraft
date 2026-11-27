@@ -1,7 +1,7 @@
 //! Collision helpers are not drawn, on a real GPU: a glTF node named `*_collider` or
-//! `*-collider` adds no
-//! item and no pixels (the picture equals the one of the model without it), and a shape with
-//! `visible: false` adds no item, no pixels and no merged far level, where it still collides.
+//! `*-collider` adds no item and no pixels (the picture equals the one of the model without
+//! it), and a shape or a model with `visible: false` adds no item, no pixels and no merged far
+//! level, where it still collides; shown again, the model is the same picture as before.
 //! The GPU tests skip without an adapter (and fail with `GAMECRAFT_REQUIRE_GPU=1`). The models
 //! are built in the test: unit cubes, scaled and moved by their nodes.
 
@@ -14,7 +14,9 @@
 )]
 
 use gamecraft_render::{Camera, Picture, PictureRequest, WorldRenderer, encode_png, headless_gpu};
-use gamecraft_world::{Component, EntityDraft, Model, Shape, Terrain, TerrainSource, World};
+use gamecraft_world::{
+    Character, Component, EntityDraft, Model, Shape, Terrain, TerrainSource, World,
+};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 static SERIAL: Mutex<()> = Mutex::new(());
@@ -119,6 +121,28 @@ fn red_pixels(p: &Picture) -> usize {
 
 fn close(a: [f64; 3], b: [f64; 3], tolerance: f64) -> bool {
     a.iter().zip(b).all(|(x, y)| (x - y).abs() <= tolerance)
+}
+
+/// The largest difference, on any channel of any pixel, between two pictures.
+fn worst_difference(a: &Picture, b: &Picture) -> u8 {
+    assert_eq!(a.rgba.len(), b.rgba.len());
+    a.rgba
+        .iter()
+        .zip(&b.rgba)
+        .map(|(x, y)| x.abs_diff(*y))
+        .max()
+        .unwrap_or(0)
+}
+
+/// Writes a picture under `out/` of the workspace, to look at.
+fn keep(name: &str, p: &Picture) {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../out");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join(name),
+        encode_png(&p.rgba, p.width, p.height).unwrap(),
+    )
+    .unwrap();
 }
 
 const CAMERA: Camera = Camera {
@@ -251,6 +275,109 @@ fn a_hidden_shape_adds_no_item_no_pixels_and_no_far_level() {
     );
     assert_eq!(far.stats.hlod.cells, 1, "{:?}", far.stats.hlod);
     world.entity_mut(id).unwrap().components[0] = shape(false);
+    r.sync(&world, Some(&hf));
+    let far = picture(
+        &mut r,
+        Camera {
+            position: [400.0, 60.0, 470.0],
+            target: [400.0, 0.0, 400.0],
+            fov_y_deg: 50.0,
+        },
+    );
+    assert_eq!(far.stats.hlod.cells, 0, "{:?}", far.stats.hlod);
+}
+
+#[test]
+fn a_hidden_model_adds_no_item_no_pixels_and_no_far_level() {
+    let Some((_gpu, mut r)) = renderer() else {
+        return;
+    };
+    let (mut world, hf) = flat();
+    assert_eq!(r.sync(&world, Some(&hf)), Vec::<String>::new());
+    let alone = r.item_count();
+    let empty = picture(&mut r, CAMERA);
+    // A cube of 3 m in front of the camera, shown: one item more, and it covers the centre.
+    let id = world
+        .add_entity(EntityDraft {
+            name: "Thing".into(),
+            components: vec![Component::Model(Model::of("models/thing.glb"))],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    r.provide_asset("models/thing.glb", glb(&[("Cube", [0.0; 3], [3.0; 3])]));
+    assert_eq!(r.sync(&world, Some(&hf)), Vec::<String>::new());
+    assert!(r.item_count() > alone);
+    let shown = picture(&mut r, CAMERA);
+    assert!(
+        !close(
+            patch(&shown, 150, 110, 170, 130),
+            patch(&empty, 150, 110, 170, 130),
+            20.0
+        ),
+        "the cube is not in the picture"
+    );
+    keep("render-model-shown.png", &shown);
+    let shown_items = r.item_count();
+    // Hidden: as if it were not there, to the pixel, its shadow included.
+    world.entity_mut(id).unwrap().model_mut().unwrap().visible = false;
+    r.sync(&world, Some(&hf));
+    assert_eq!(r.item_count(), alone, "a hidden model adds no item");
+    let hidden = picture(&mut r, CAMERA);
+    keep("render-model-hidden.png", &hidden);
+    assert!(
+        worst_difference(&hidden, &empty) <= 2,
+        "a hidden model differs from the empty meadow by {}",
+        worst_difference(&hidden, &empty)
+    );
+    // Shown again: the picture from before, to the pixel.
+    world.entity_mut(id).unwrap().model_mut().unwrap().visible = true;
+    r.sync(&world, Some(&hf));
+    assert_eq!(r.item_count(), shown_items, "the model is drawn again");
+    let again = picture(&mut r, CAMERA);
+    assert!(
+        worst_difference(&again, &shown) <= 2,
+        "a model shown again differs from before by {}",
+        worst_difference(&again, &shown)
+    );
+    // A character's model is hidden the same way, and no capsule takes its place.
+    let walker = world
+        .add_entity(EntityDraft {
+            name: "Walker".into(),
+            position: [-3.0, 0.0, 2.0],
+            components: vec![
+                Component::Character(Character::default()),
+                Component::Model(Model::of("models/thing.glb")),
+            ],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    r.sync(&world, Some(&hf));
+    assert_eq!(r.item_count(), shown_items + 1, "the character's model");
+    world
+        .entity_mut(walker)
+        .unwrap()
+        .model_mut()
+        .unwrap()
+        .visible = false;
+    r.sync(&world, Some(&hf));
+    assert_eq!(r.item_count(), shown_items, "no capsule for a hidden model");
+    let no_body = picture(&mut r, CAMERA);
+    assert!(
+        worst_difference(&no_body, &shown) <= 2,
+        "a hidden character model differs from the picture without the character by {}",
+        worst_difference(&no_body, &shown)
+    );
+    // Inside a far cell: a shown model has a merged far level, a hidden one none.
+    world.entity_mut(id).unwrap().position = [400.0, 0.0, 400.0];
+    r.sync(&world, Some(&hf));
+    let far = Camera {
+        position: [400.0, 60.0, 470.0],
+        target: [400.0, 0.0, 400.0],
+        fov_y_deg: 50.0,
+    };
+    let far = picture(&mut r, far);
+    assert_eq!(far.stats.hlod.cells, 1, "{:?}", far.stats.hlod);
+    world.entity_mut(id).unwrap().model_mut().unwrap().visible = false;
     r.sync(&world, Some(&hf));
     let far = picture(
         &mut r,

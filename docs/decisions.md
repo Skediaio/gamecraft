@@ -8,6 +8,25 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-11-26: A model has `visible` as a shape has; `entity.set {visible}` goes to the model first
+
+A game builder found that `entity.set {visible: false}` was refused on an entity whose only
+component is a model ("has no shape to show or hide"), although a shape's `visible: false` was made
+for collision helpers inside exactly such entities (below). Decisions:
+
+- **`visible` is a field of the `model` component** under the rule of the shape's: default true,
+  written only when false (a world that never hides a model keeps its text and its state hash; the
+  hash of a test world is pinned), drawn nowhere when false (no item, no stand-in for a missing
+  asset, no attachments, no far level of a cell), and colliding and hit by rays as before. Hiding
+  is a world command like any other, on a running world too: the state hash follows it, as it
+  follows a hidden shape, so a replay or another player's copy that missed it is told.
+- **The command goes to the model when the entity has one, else to the shape.** A shape beside a
+  model is its collision helper: showing the model must not draw the helper, hiding the model must
+  not touch it. Chosen over setting both (showing a truck would draw the box about it) and over a
+  flag of the entity (a second notion of hidden where the shape already has one, and another field
+  in every file). A character, a plant or a light alone is still an error, as before; a character
+  whose model is hidden draws nothing, no capsule in its place.
+
 ### 2026-11-26: Attachments are a tree on the model component, placed through sockets the host measures
 
 Roadmap item 14 asked for attachments as separate models on nested sockets, with the full rotation

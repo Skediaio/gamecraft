@@ -11,6 +11,7 @@
 //! bounding box until its parts are handed over.
 
 use crate::attachments::Attachment;
+use crate::component::{default_true, is_true};
 use crate::error::Ctx;
 use crate::limits::{SCALE_MAX, SCALE_MIN};
 use crate::{Entity, WorldError};
@@ -109,6 +110,11 @@ pub struct Model {
     /// `*_collider` node or per mesh of the file) or `none`. Default `box`.
     #[serde(default)]
     pub collider: ModelCollider,
+    /// Whether it is drawn, with its attachments. `false`: drawn nowhere (not by the
+    /// renderer, not in the far levels of a cell), while it still collides and still counts
+    /// for rays, lines of sight and projectiles. Default true; written only when it is false.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub visible: bool,
     /// Where the asset's levels of detail give way to the next one, metres from the camera:
     /// the first ends level 0 (the finest), the second level 1, and so on, each farther than
     /// the one before. At most one fewer than the asset has levels; the ones left out follow
@@ -130,14 +136,15 @@ pub struct Model {
 
 impl Model {
     /// The component that shows `asset` (a path inside a pack's `assets/` folder) as it comes:
-    /// scale 1, not solid, its bounding box as the collider, the asset's own distances, no
-    /// attachments.
+    /// scale 1, not solid, its bounding box as the collider, drawn, the asset's own distances,
+    /// no attachments.
     pub fn of(asset: impl Into<String>) -> Model {
         Model {
             asset: asset.into(),
             scale: 1.0,
             solid: false,
             collider: ModelCollider::Box,
+            visible: true,
             lod_distances_m: None,
             draw_distance_m: None,
             attachments: Vec::new(),

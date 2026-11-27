@@ -152,7 +152,6 @@ impl EntityDraft {
 }
 
 impl Entity {
-    /// The shape component, if any.
     /// The shape component if it is drawn (`visible`), as the renderer and the far levels of
     /// a cell take it; the simulation and the rays take [`Entity::shape`], hidden or not.
     pub fn visible_shape(&self) -> Option<&Shape> {
@@ -167,6 +166,7 @@ impl Entity {
         })
     }
 
+    /// The shape component, if any.
     pub fn shape(&self) -> Option<&Shape> {
         self.components.iter().find_map(|c| match c {
             Component::Shape(s) => Some(s),
@@ -249,6 +249,21 @@ impl Entity {
     /// The model component, if any.
     pub fn model(&self) -> Option<&Model> {
         self.components.iter().find_map(|c| match c {
+            Component::Model(m) => Some(m),
+            _ => None,
+        })
+    }
+
+    /// The model component if it is drawn (`visible`), attachments included, as the renderer
+    /// and the far levels of a cell take it; the simulation and the rays take [`Entity::model`],
+    /// hidden or not.
+    pub fn visible_model(&self) -> Option<&Model> {
+        self.model().filter(|m| m.visible)
+    }
+
+    /// The model component, if any, to change.
+    pub fn model_mut(&mut self) -> Option<&mut Model> {
+        self.components.iter_mut().find_map(|c| match c {
             Component::Model(m) => Some(m),
             _ => None,
         })

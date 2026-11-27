@@ -144,7 +144,8 @@ struct HlodBuilt {
 }
 
 /// What the far levels of detail need before anything is built: every static entity's own
-/// end (the distance its item is culled at) and, per cell, its plan.
+/// end (the distance its item is culled at) and, per cell, its plan. A hidden shape or model
+/// (`visible: false`) takes no part.
 struct HlodPlan {
     /// Per entity, the end of its own item: a model's as resolved for it, a shape's
     /// [`NEAR_MIN_M`] when its cell has a merged mesh and infinite when it has none.
@@ -191,7 +192,7 @@ impl HlodPlan {
             let content = contents
                 .entry(cell)
                 .or_insert_with(|| Content::new(cell, assets_revision));
-            let (end, count) = if let Some(m) = e.model() {
+            let (end, count) = if let Some(m) = e.visible_model() {
                 let Some(Ok(model)) = resident.get(&m.asset) else {
                     continue;
                 };
@@ -521,13 +522,15 @@ struct DrawnEntity {
     road: Option<Road>,
 }
 
-/// Whether an entity draws anything (a zone, a light or tags alone draw nothing; a shape with
-/// `visible: false` neither, in anything: items, far levels).
+/// Whether an entity draws anything (a zone, a light or tags alone draw nothing; a shape or a
+/// model with `visible: false` neither, in anything: items, far levels). A character draws its
+/// model, or its capsule when it has no model: with a hidden model it draws nothing, and no
+/// capsule takes the model's place.
 fn draws(e: &Entity) -> bool {
     e.visible_shape().is_some()
         || e.plant().is_some()
-        || e.character().is_some()
-        || e.model().is_some()
+        || e.visible_model().is_some()
+        || (e.character().is_some() && e.model().is_none())
         || e.road().is_some()
 }
 
@@ -1460,7 +1463,8 @@ fn until_of(near: f64) -> f64 {
 }
 
 /// Uploads every model the world shows that is not resident yet (one upload per asset, and
-/// again after its files change).
+/// again after its files change). A model with `visible: false` is not shown: its asset is
+/// uploaded by the rebuild that shows it.
 fn upload_missing(
     r: &mut vc::Renderer,
     world: &World,
@@ -1470,7 +1474,7 @@ fn upload_missing(
 ) {
     let mut wanted: BTreeSet<String> = BTreeSet::new();
     for e in world.entities() {
-        if let Some(m) = e.model() {
+        if let Some(m) = e.visible_model() {
             wanted.insert(m.asset.clone());
             for shown in gamecraft_world::attachments::shown(m) {
                 wanted.insert(shown.asset.clone());
@@ -2250,7 +2254,8 @@ impl Scene<'_> {
     /// own per set, whose instances follow them without a rebuild; the character the camera
     /// follows has an item of its own that is never culled by distance. A model that cannot
     /// be drawn is a small magenta box at each entity, with a problem line that names the
-    /// asset, why and the entities.
+    /// asset, why and the entities. A model with `visible: false` is drawn nowhere, its
+    /// attachments and its stand-in included.
     fn models(
         &mut self,
         world: &World,
@@ -2262,7 +2267,7 @@ impl Scene<'_> {
         // Every model shown, by asset: the entities' own models and their attachments.
         let mut by_asset: BTreeMap<String, Vec<Source<'_>>> = BTreeMap::new();
         for e in world.entities() {
-            let Some(m) = e.model() else { continue };
+            let Some(m) = e.visible_model() else { continue };
             by_asset.entry(m.asset.clone()).or_default().push(Source {
                 entity: e,
                 path: Vec::new(),
@@ -2767,6 +2772,7 @@ mod tests {
             scale,
             solid: false,
             collider: ModelCollider::Box,
+            visible: true,
             lod_distances_m: None,
             draw_distance_m: None,
             attachments: Vec::new(),
@@ -2825,6 +2831,54 @@ mod tests {
             !still_matches_while_walking(&mut world, id),
             "a model without a character is static geometry"
         );
+    }
+
+    #[test]
+    fn a_hidden_model_draws_nothing_and_hiding_or_showing_it_is_other_geometry() {
+        // A model alone, hidden: nothing is built from the entity.
+        let (mut world, id) = world_with(vec![crate_model(1.0)]);
+        let shown = GeometryKey::of(&world, None, 0);
+        world.entity_mut(id).unwrap().model_mut().unwrap().visible = false;
+        let e = world.entity(id).unwrap();
+        assert!(!draws(e), "a hidden model draws nothing");
+        assert!(DrawnEntity::of(e).is_none());
+        assert!(e.model().is_some(), "the simulation still has it");
+        assert!(
+            !shown.matches(&world, None, 0),
+            "hiding a model is other geometry"
+        );
+        let hidden = GeometryKey::of(&world, None, 0);
+        world.entity_mut(id).unwrap().model_mut().unwrap().visible = true;
+        assert!(
+            !hidden.matches(&world, None, 0),
+            "showing a model is other geometry"
+        );
+        assert!(shown.matches(&world, None, 0));
+        // A character whose model is hidden draws nothing either: no capsule takes its place.
+        let (mut world, id) = world_with(vec![
+            Component::Character(Character::default()),
+            crate_model(1.0),
+        ]);
+        let shown = GeometryKey::of(&world, None, 0);
+        assert!(draws(world.entity(id).unwrap()));
+        world.entity_mut(id).unwrap().model_mut().unwrap().visible = false;
+        assert!(!draws(world.entity(id).unwrap()));
+        assert!(DrawnEntity::of(world.entity(id).unwrap()).is_none());
+        assert!(!shown.matches(&world, None, 0));
+        // A hidden model beside a shown shape: the shape draws on.
+        let (mut world, id) = world_with(vec![
+            crate_model(1.0),
+            Component::Shape(Shape {
+                kind: ShapeKind::Box,
+                size: [1.0, 1.0, 1.0],
+                color: [0.5, 0.5, 0.5],
+                solid: true,
+                visible: true,
+            }),
+        ]);
+        world.entity_mut(id).unwrap().model_mut().unwrap().visible = false;
+        let drawn = DrawnEntity::of(world.entity(id).unwrap()).unwrap();
+        assert!(drawn.shape.is_some());
     }
 
     #[test]
