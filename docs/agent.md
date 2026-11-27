@@ -290,14 +290,15 @@ drops the earlier layer of its name).
   `SELECT e.name FROM entities e JOIN entity_tags t ON t.entity_id = e.id WHERE t.tag = 'enemy'
   AND (e.x - 4) * (e.x - 4) + (e.z + 54) * (e.z + 54) <= 10000`. The index is rebuilt from the
   world when it changed; it cannot be written to, and change the world with commands instead.
-- `attachment.list` shows the mount trees of a world (`{entity, path, socket, asset, position,
-  rotation, sockets, attachments}`; `hidden` of each model the nodes not drawn on it, `hides` of
-  each mount what it hides on its model: a socket declares them in its glTF node's
-  `extras.gamecraft.hides`, and `asset.list` shows a model's `nodes` and what its sockets
-  declare), `attachment.add {entity, socket, asset, path?, scale?}` mounts
-  a model on a socket at any depth (its answer says what the mount hides), `attachment.set` swaps
-  one and `attachment.remove {entity, path, cascade?}` takes one off, which shows the nodes again
-  (`docs/design/attachments.md`).
+- `attachment.list` shows the mount trees of a world (`{entity, path, socket, asset, scale,
+  draw_distance, position, rotation, sockets, attachments}`; `hidden` of each model the nodes not
+  drawn on it, `hides` of each mount what it hides on its model: a socket declares them in its
+  glTF node's `extras.gamecraft.hides`, and `asset.list` shows a model's `nodes` and what its
+  sockets declare), `attachment.add {entity, socket, asset, path?, scale?, draw_distance?}` mounts
+  a model on a socket at any depth (its answer says what the mount hides), drawn as far as its own
+  draw distance or, with `draw_distance: "root"` (a vehicle's weapon mount), as far as the
+  entity's model; `attachment.set` swaps one and `attachment.remove {entity, path, cascade?}`
+  takes one off, which shows the nodes again (`docs/design/attachments.md`).
 - `project.export {path}` writes the resolved world as one `.gamecraft` file, the format for
   tests and exchange; its answer names the pack that has the world's models (`pack`), the files
   it needs of one (`needs`) and the models none has (`missing`). The file draws its models when it

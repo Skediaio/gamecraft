@@ -1,7 +1,9 @@
 //! Attachments through the commands: a mount tree is added, listed with where each attachment
 //! lands (a two-deep chain to a millimetre and a hundredth of a degree, through a socket rolled
 //! 90 degrees), swapped at depth 2 while depth 1 stays, removed leaf first or with `cascade`;
-//! an unknown socket is an error listing the sockets, an occupied socket is refused; the file
+//! an unknown socket is an error listing the sockets, an occupied socket is refused; a socket
+//! is named by itself or by its glTF node (`socket_rail_top`); a model the host did not
+//! measure is refused by add and by set, and nothing mounts on it; the file
 //! says the tree and nothing for a world without one; while playing the game master mounts and
 //! the tree is placed on the running world; hostile parameters change nothing.
 
@@ -58,6 +60,10 @@ fn sockets() -> BTreeMap<String, BTreeMap<String, Socket>> {
                 .collect(),
         ),
         ("models/optic.glb".to_string(), BTreeMap::new()),
+        // Models the host measured that have no sockets.
+        ("models/torch.glb".to_string(), BTreeMap::new()),
+        ("models/red_dot.glb".to_string(), BTreeMap::new()),
+        ("models/other.glb".to_string(), BTreeMap::new()),
         // A link with one socket, for a deep chain; a relay with the adapter's socket.
         (
             "models/link.glb".to_string(),
@@ -343,41 +349,43 @@ fn the_sockets_are_checked_and_listed() {
         &json!({"entity": "Base", "socket": "rail_top", "asset": "models/adapter.glb"}),
     )
     .unwrap();
-    // A model whose sockets were not measured can be mounted (its socket is the adapter's);
-    // nothing can be mounted on it.
+    // Nothing can be mounted on a model whose sockets were not measured. attachment.add
+    // refuses to mount such a model
+    // (a_model_the_host_did_not_measure_is_refused_by_add_and_set), so it is mounted as data.
+    {
+        let mut w = s.document().clone();
+        let id = w.entities().find(|e| e.name == "Base").unwrap().id;
+        let mut model = w.entity(id).unwrap().model().unwrap().clone();
+        model.attachments[0].asset = "models/unmeasured.glb".to_string();
+        w.entity_mut(id)
+            .unwrap()
+            .set_component(Component::Model(model));
+        s.replace_document(w);
+    }
     let e = s
         .run(
             "attachment.add",
-            &json!({"entity": "Base", "path": ["rail_top"], "socket": "top", "asset": "models/unmeasured.glb"}),
-        )
-        .unwrap();
-    assert!(
-        !e["position"].is_null(),
-        "placed on the adapter's socket: {e}"
-    );
-    let e = s
-        .run(
-            "attachment.add",
-            &json!({"entity": "Base", "path": ["rail_top", "top"], "socket": "anything", "asset": "models/x.glb"}),
+            &json!({"entity": "Base", "path": ["rail_top"], "socket": "top", "asset": "models/x.glb"}),
         )
         .unwrap_err()
         .to_string();
     assert!(
-        e.contains("`models/unmeasured.glb`") && e.contains("not known"),
+        e.contains("`models/unmeasured.glb`")
+            && e.contains("not known")
+            && e.contains("nothing can be mounted"),
         "{e}"
     );
-    s.run(
-        "attachment.remove",
-        &json!({"entity": "Base", "path": ["rail_top", "top"]}),
-    )
-    .unwrap();
-    let e = s
-        .run(
-            "attachment.add",
-            &json!({"entity": "Base", "path": ["rail_top"], "socket": "top", "asset": "models/unmeasured.glb"}),
-        )
-        .unwrap();
-    assert!(!e["position"].is_null(), "{e}");
+    // The measured adapter back on the socket.
+    {
+        let mut w = s.document().clone();
+        let id = w.entities().find(|e| e.name == "Base").unwrap().id;
+        let mut model = w.entity(id).unwrap().model().unwrap().clone();
+        model.attachments[0].asset = "models/adapter.glb".to_string();
+        w.entity_mut(id)
+            .unwrap()
+            .set_component(Component::Model(model));
+        s.replace_document(w);
+    }
     // An occupied socket is refused, and so is the same name twice in a file.
     let before = snapshot(&s);
     let e = s
@@ -548,6 +556,116 @@ fn a_world_without_attachments_keeps_its_text_and_prefab_children_carry_them() {
         instance["attachments"][0]["position"],
         json!([0.0, 1.0, 0.0])
     );
+}
+
+/// The model component of `Base` as the file writes it, compact.
+fn base_model(s: &Session) -> String {
+    let w = s.document();
+    let id = w.entities().find(|e| e.name == "Base").unwrap().id;
+    let model = w.entity(id).unwrap().model().unwrap();
+    serde_json::to_string(&Component::Model(model.clone())).unwrap()
+}
+
+#[test]
+fn an_attachment_is_drawn_as_far_as_its_root_when_it_says_so() {
+    let mut s = with_base();
+    let plain = s.document().to_json().unwrap();
+    assert!(!plain.contains("draw_distance"), "{plain}");
+    // Mounted with `draw_distance: "root"`: said back where it landed, and written.
+    let a = s
+        .run(
+            "attachment.add",
+            &json!({"entity": "Base", "socket": "rail_top", "asset": "models/adapter.glb",
+                    "draw_distance": "root"}),
+        )
+        .unwrap();
+    assert_eq!(a["draw_distance"], json!("root"), "{a}");
+    let model = base_model(&s);
+    assert!(
+        model.contains(r#""asset":"models/adapter.glb","draw_distance":"root""#),
+        "{model}"
+    );
+    // One mounted without it keeps its own draw distance: said as "own", and not written (the
+    // one `draw_distance` the component holds is the adapter's).
+    let b = s
+        .run(
+            "attachment.add",
+            &json!({"entity": "Base", "socket": "rail_left", "asset": "models/torch.glb"}),
+        )
+        .unwrap();
+    assert_eq!(b["draw_distance"], json!("own"), "{b}");
+    let model = base_model(&s);
+    assert_eq!(model.matches("draw_distance").count(), 1, "{model}");
+    // The list says it of each.
+    let list = s
+        .run("attachment.list", &json!({"entity": "Base"}))
+        .unwrap();
+    let trees = list["entities"].as_array().unwrap();
+    assert_eq!(trees.len(), 1, "{list}");
+    for (socket, want) in [("rail_top", "root"), ("rail_left", "own")] {
+        let at = trees[0]["attachments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["socket"] == socket)
+            .unwrap();
+        assert_eq!(at["draw_distance"], json!(want), "{socket}: {at}");
+    }
+    // A swap sets it when given, and leaves it when left out.
+    let a = s
+        .run(
+            "attachment.set",
+            &json!({"entity": "Base", "path": ["rail_top"], "asset": "models/relay.glb",
+                    "draw_distance": "own"}),
+        )
+        .unwrap();
+    assert_eq!(a["draw_distance"], json!("own"), "{a}");
+    let model = base_model(&s);
+    assert!(!model.contains("draw_distance"), "{model}");
+    let a = s
+        .run(
+            "attachment.set",
+            &json!({"entity": "Base", "path": ["rail_top"], "asset": "models/adapter.glb"}),
+        )
+        .unwrap();
+    assert_eq!(
+        a["draw_distance"],
+        json!("own"),
+        "unchanged when left out: {a}"
+    );
+    let a = s
+        .run(
+            "attachment.set",
+            &json!({"entity": "Base", "path": ["rail_top"], "asset": "models/adapter.glb",
+                    "draw_distance": "root"}),
+        )
+        .unwrap();
+    assert_eq!(a["draw_distance"], json!("root"), "{a}");
+    // Anything else is refused, naming the field, and nothing changes.
+    refuse(
+        &mut s,
+        "attachment.add",
+        json!({"entity": "Base", "socket": "rail_top", "asset": "models/other.glb",
+                "draw_distance": "far"}),
+        &["`draw_distance` must be one of \"own\", \"root\", got \"far\""],
+    );
+    refuse(
+        &mut s,
+        "attachment.set",
+        json!({"entity": "Base", "path": ["rail_top"], "asset": "models/other.glb",
+                "draw_distance": 120}),
+        &["`draw_distance` must be string, got the number 120"],
+    );
+    // A world that does not use it keeps its text and its hash: both off again, and the
+    // document is the one this started from.
+    for path in [json!(["rail_top"]), json!(["rail_left"])] {
+        s.run(
+            "attachment.remove",
+            &json!({"entity": "Base", "path": path}),
+        )
+        .unwrap();
+    }
+    assert_eq!(s.document().to_json().unwrap(), plain);
 }
 
 /// A chain eight levels deep, the most a mount may be: the base, a link on its `rail_top`,
@@ -956,4 +1074,114 @@ fn while_playing_the_game_master_s_mount_hides_nodes_on_the_running_world() {
         before,
         "the document is untouched"
     );
+}
+
+#[test]
+fn a_socket_is_named_by_itself_or_by_its_node() {
+    let mut s = with_base();
+    // The node's name in the file (`socket_rail_top`) is taken for the socket's (`rail_top`);
+    // the document keeps the socket's own name.
+    let added = s
+        .run(
+            "attachment.add",
+            &json!({"entity": "Base", "socket": "socket_rail_top", "asset": "models/adapter.glb"}),
+        )
+        .unwrap();
+    assert_eq!(added["socket"], "rail_top", "{added}");
+    assert_eq!(added["path"], json!(["rail_top"]));
+    let e = s.run("entity.get", &json!({"id": "Base"})).unwrap();
+    assert_eq!(e["components"][0]["attachments"][0]["socket"], "rail_top");
+    // In a path too, at every depth: the optic on the adapter's node `socket_top`.
+    let added = s
+        .run(
+            "attachment.add",
+            &json!({"entity": "Base", "path": ["socket_rail_top"], "socket": "socket_top",
+                    "asset": "models/optic.glb"}),
+        )
+        .unwrap();
+    assert_eq!(added["path"], json!(["rail_top", "top"]), "{added}");
+    let tree = tree_of(&s.run("attachment.list", &json!({})).unwrap(), "Base");
+    assert_eq!(tree["attachments"][0]["attachments"][0]["socket"], "top");
+    let swapped = s
+        .run(
+            "attachment.set",
+            &json!({"entity": "Base", "path": ["socket_rail_top", "socket_top"],
+                    "asset": "models/relay.glb"}),
+        )
+        .unwrap();
+    assert_eq!(swapped["path"], json!(["rail_top", "top"]), "{swapped}");
+    let removed = s
+        .run(
+            "attachment.remove",
+            &json!({"entity": "Base", "path": ["socket_rail_top"], "cascade": true}),
+        )
+        .unwrap();
+    assert_eq!(removed["removed"], 2);
+    // A socket that is not there is still an error, naming the socket and the ones there are.
+    refuse(
+        &mut s,
+        "attachment.add",
+        json!({"entity": "Base", "socket": "socket_rail_bottom", "asset": "models/adapter.glb"}),
+        &["has no socket `rail_bottom`", "rail_left, rail_top"],
+    );
+}
+
+#[test]
+fn a_model_the_host_did_not_measure_is_refused_by_add_and_set() {
+    let mut s = with_chain();
+    let before = snapshot(&s);
+    // attachment.add: the same sentence as attachment.set.
+    refuse(
+        &mut s,
+        "attachment.add",
+        json!({"entity": "Base", "socket": "rail_left", "asset": "models/nope.glb"}),
+        &[
+            "`models/nope.glb`",
+            "not known",
+            "project.open",
+            "cannot be mounted",
+        ],
+    );
+    assert_eq!(snapshot(&s), before);
+    // attachment.set: on a leaf and on one that holds an attachment.
+    for path in [json!(["rail_top", "top"]), json!(["rail_top"])] {
+        refuse(
+            &mut s,
+            "attachment.set",
+            json!({"entity": "Base", "path": path, "asset": "models/nope.glb"}),
+            &[
+                "`models/nope.glb`",
+                "not known",
+                "project.open",
+                "cannot take the place",
+            ],
+        );
+        assert_eq!(snapshot(&s), before);
+    }
+    // A model the host measured, without sockets, mounts as before.
+    let added = s
+        .run(
+            "attachment.add",
+            &json!({"entity": "Base", "socket": "rail_left", "asset": "models/optic.glb"}),
+        )
+        .unwrap();
+    assert_eq!(added["path"], json!(["rail_left"]));
+}
+
+#[test]
+fn one_entity_s_tree_is_listed_even_with_nothing_mounted() {
+    let mut s = with_base();
+    // With `entity`: that entity's tree, empty when nothing is mounted.
+    let one = s
+        .run("attachment.list", &json!({"entity": "Base"}))
+        .unwrap();
+    let trees = one["entities"].as_array().unwrap();
+    assert_eq!(trees.len(), 1, "{one}");
+    assert_eq!(trees[0]["name"], "Base");
+    assert_eq!(trees[0]["asset"], "models/base.glb");
+    assert_eq!(trees[0]["sockets"], json!(["rail_left", "rail_top"]));
+    assert_eq!(trees[0]["attachments"], json!([]));
+    // Without `entity`: an entity with nothing mounted is still left out.
+    let all = s.run("attachment.list", &json!({})).unwrap();
+    assert_eq!(all["entities"], json!([]), "{all}");
 }

@@ -21,7 +21,7 @@ use crate::{Picture, PictureRequest, PictureStats};
 use gamecraft_math::{DQuat, DVec3, deg_to_rad};
 use gamecraft_project::lod::{Levels, LodDistances, LodOverride, follows_scale};
 use gamecraft_project::model::resolve_uri;
-use gamecraft_world::attachments::{Sockets, hidden_nodes, shown};
+use gamecraft_world::attachments::{DrawDistance, Sockets, hidden_nodes, shown};
 use gamecraft_world::{
     Cable, Character, Entity, EntityId, Environment, HeightField, Model, Plant, Road, Scale, Shape,
     ShapeKind, Terrain, TerrainLayer, Water, World,
@@ -882,14 +882,15 @@ fn static_pose(world: &World, e: &Entity, model: &Model, path: &[String]) -> Mat
     }
 }
 
-/// Where the model of `e` stops drawing on its own: its component's `draw_distance_m`, else
-/// what the file or the rule says for the size it has in the world (as the plan of the far
-/// levels works it out). `None` when its asset is not resident.
-fn model_end(
+/// The distances of the levels of the model of `e` as its own item takes them: what its
+/// component says, else its file's, else the rule's for the size it has in the world (as the
+/// plan of the far levels works it out). The levels of its attachments change with the switch
+/// distances, and none is drawn beyond the last. `None` when its asset is not resident.
+fn root_distances(
     resident: &BTreeMap<String, Result<ResidentModel, FailedModel>>,
     e: &Entity,
     model: &Model,
-) -> Option<f64> {
+) -> Option<LodDistances> {
     let Some(Ok(m)) = resident.get(&model.asset) else {
         return None;
     };
@@ -905,8 +906,7 @@ fn model_end(
             m.read.file.as_ref(),
             Some(&component),
         )
-        .0
-        .draw_m,
+        .0,
     )
 }
 
@@ -3588,9 +3588,6 @@ impl Scene<'_> {
                 let e = s.entity;
                 let Some(model) = e.model() else { continue };
                 let scale = s.scale(model);
-                // An attachment has no distances of its own in the data: the file's, else
-                // the rule from its size. And it is never drawn beyond where its root
-                // entity's model stops drawing (that model's own distance, else its rule).
                 let component = if s.path.is_empty() {
                     LodOverride {
                         switch_m: model.lod_distances_m.clone(),
@@ -3598,20 +3595,46 @@ impl Scene<'_> {
                         coverage: None,
                     }
                 } else {
-                    match model_end(resident, e, model) {
+                    // An attachment has no distances of its own in the data. It changes level
+                    // where its root entity's model does: the root's switch distances (what its
+                    // component says, else its file, else the rule from its size in the world)
+                    // are its own, as many as it has changes of level, so a small model mounted
+                    // on a large one does not coarsen metres from the eye while its root stays
+                    // fine. Its draw distance is its own (its file's, else the rule from its
+                    // size), and never beyond its root's; an attachment that says
+                    // `draw_distance: "root"` (a vehicle's weapon mount) is drawn as far as its
+                    // root is. Without a resident root, the distances are those of its own
+                    // extent.
+                    match root_distances(resident, e, model) {
                         None => LodOverride::default(),
                         Some(root) => {
-                            let own = LodDistances::resolve(
-                                m.read.levels,
-                                m.size_m * scale_bucket(scale),
-                                m.read.file.as_ref(),
-                                Some(&LodOverride::default()),
-                            )
-                            .0
-                            .draw_m;
+                            let as_root = model
+                                .attachment(&s.path)
+                                .is_some_and(|a| a.draw_distance == DrawDistance::Root);
+                            let own = || {
+                                LodDistances::resolve(
+                                    m.read.levels,
+                                    m.size_m * scale_bucket(scale),
+                                    m.read.file.as_ref(),
+                                    Some(&LodOverride::default()),
+                                )
+                                .0
+                                .draw_m
+                            };
                             LodOverride {
-                                draw_m: Some(own.min(root)),
-                                ..LodOverride::default()
+                                switch_m: Some(
+                                    root.switch_m
+                                        .iter()
+                                        .copied()
+                                        .take(m.read.levels.saturating_sub(1))
+                                        .collect(),
+                                ),
+                                draw_m: Some(if as_root {
+                                    root.draw_m
+                                } else {
+                                    own().min(root.draw_m)
+                                }),
+                                coverage: None,
                             }
                         }
                     }

@@ -42,6 +42,10 @@ An attachment is a model of its own, on the `model` component of an entity:
   letters, digits, `-` and `_`. A socket holds one attachment.
 - `asset`: the attachment's model.
 - `scale`: on top of the entity's and of every attachment of the chain; written only when not 1.
+- `draw_distance`: how far it is drawn from the camera: `"root"` as far as the entity's own model
+  (a vehicle's weapon mount stays drawn while the vehicle does, whatever its size), written only
+  then. Left out, its own draw distance: its file's, else the rule from its size, never beyond
+  its root's.
 - `attachments`: what is mounted on this attachment's own sockets, written only when there is
   one: the tree reads as it mounts.
 
@@ -69,36 +73,55 @@ mass yet. The state hash covers the document, so a world with attachments hashes
 
 ## Asking and changing
 
-- `attachment.list {entity?}`: the mount trees, each attachment with its `path` (the chain of
-  socket names from the entity's model), where it landed, the sockets its own model has and
-  what is mounted on those; `hides` of each attachment is what it hides on the model it is
-  mounted on (its socket's declaration), `hidden` of the entity's model and of each
-  attachment's own model the nodes hidden on it now.
-- `attachment.add {entity, path?, socket, asset, scale?}`: mounts a model on `socket` of the
-  attachment at `path` (the entity's own model when empty). The socket must be one the parent's
-  model has (the error lists them) and free; an asset whose sockets were not measured (a world
-  opened alone, without its pack) is an error saying so. The answer says where the attachment
-  landed and what it hides (`hides`), as `attachment.set` does for the mount it swaps.
-- `attachment.set {entity, path, asset, scale?}`: swaps the model, and sets the scale when one is
-  given; what it holds stays on its sockets, so the new model must have them. A model without
-  them is refused by name (with the sockets it has); a model whose sockets were not measured
-  is refused too. A path has at most 8 names and addresses the deepest attachment; nothing
-  mounts on it.
+- `attachment.list {entity?}`: the mount trees, of one entity (answered even when nothing is
+  mounted on it, with an empty tree) or of every entity that has attachments; each attachment
+  with its `path` (the chain of socket names from the entity's model), where it landed, how far
+  it is drawn (`draw_distance`), the sockets its own model has and what is mounted on those;
+  `hides` of each attachment is what it hides on the model it is mounted on (its socket's
+  declaration), `hidden` of the entity's model and of each attachment's own model the nodes
+  hidden on it now.
+- `attachment.add {entity, path?, socket, asset, scale?, draw_distance?}`: mounts a model on
+  `socket` of the attachment at `path` (the entity's own model when empty). The socket must be
+  one the parent's model has (the error lists them) and free. A socket is named by the part
+  after `socket_` (`rail_top`) or by its node's own name (`socket_rail_top`), in `socket` and in
+  every name of a `path` of this command and the next two; the document keeps the short name.
+  An asset whose sockets were not measured (a world opened alone, without its pack, or a model
+  no open pack provides) is an error saying so: the sentence attachment.set gives when it
+  refuses such a model, which it does whether or not the swapped attachment holds anything.
+  The answer says where the attachment landed and what it hides (`hides`), as
+  `attachment.set` does for the mount it swaps.
+  `draw_distance` is `own` (the default) or `root`; anything else is refused, naming the
+  parameter.
+- `attachment.set {entity, path, asset, scale?, draw_distance?}`: swaps the model, and sets the
+  scale and the draw distance when one is given; what it holds stays on its sockets, so the new
+  model must have them. A model without them is refused by name (with the sockets it has); a
+  model whose sockets were not measured is refused too. A path has at most 8 names and
+  addresses the deepest attachment; nothing mounts on it.
 - `attachment.remove {entity, path, cascade?}`: refused while the attachment holds attachments
   of its own, or takes them along with `cascade: true`.
 
 ## The picture
 
 An attachment is drawn as its own item at the socket's full rotation (the entity itself only
-turns about +Y until full orientation, M3), with the levels of detail the rule gives its size
-(it has no distances of its own in the data), and never beyond where its root entity's model
-stops drawing: that model's own draw distance, else the rule's for it. On a character it
+turns about +Y until full orientation, M3), with the levels of detail of its root entity's
+model: it changes level where that model does, at the root's switch distances (what the root's
+component says, else its file, else the rule from the root's size), never at those of its own
+extent (a gun mounted on a vehicle used to go to its coarse level at 6 m while the vehicle kept
+its finest). It has no distances of its own in the data: its draw distance is its file's, else
+the rule's for its size, and never beyond its root's, unless the attachment says
+`draw_distance: "root"`: then it is its root's, whatever the attachment's size (2026-11-27,
+Salvo: a vehicle's weapon mount is drawn while the vehicle is). A level the root has no
+distance for (an attachment with more levels than its root) keeps its own. On a character it
 follows the character between ticks as the character's own model does, on the frame that model
 is drawn in, and lies with it when it is down. A model that cannot be drawn (missing or
 broken) is a small magenta stand-in: at the entity for its own model, on the attachment's
-socket for an attachment, as the engine places it. The far levels of a cell (HLOD) merge the
-entity's model, not its attachments: where the merged mesh takes over, the attachment is not
-drawn either.
+socket for an attachment, as the engine places it. The host hands a renderer the files of the
+attachments' models as it does the entities' own models (`view.render`, the window), names the
+ones no pack provides in the same sentence, and `asset.list` counts an entity as using what is
+mounted on it. The far levels of a cell (HLOD) merge the entity's model, not its attachments:
+where the merged mesh takes over, the attachment is not drawn either, and it is not drawn on
+towards that take-over: it ends where its own distances say (a root's item whose distances are
+the rule's is drawn on until there).
 
 A node a mount hides is not drawn at any level of detail, nor in the merged far level of its
 cell. The same asset with other nodes hidden is another item: its file is read again without

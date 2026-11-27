@@ -1,7 +1,8 @@
 //! Collision parts through the host: a pack's models are measured for their parts as for their
 //! bounds, `asset.list` says what each model's collider is, and a solid model with the `mesh`
 //! collider collides with its own geometry from a project, from a world file inside its pack
-//! and after an import. The building is built in the test: a facade of three boxes around a
+//! and after an import. A model whose collider nodes are not in its scene is listed with a
+//! warning that names them. The building is built in the test: a facade of three boxes around a
 //! doorway, with three `*_collider` and `*-collider` nodes beside it.
 
 #![allow(
@@ -71,8 +72,10 @@ fn cube_corners() -> Vec<[f32; 3]> {
 
 /// The GLB of a facade 8 m wide, 4 m high, 0.3 m thick with a doorway 2 m wide and 2.5 m
 /// high: three meshes (unit cubes placed by their nodes), and the same three boxes again as
-/// `*_collider` nodes (a facade with a hole in one mesh is more than a test needs to build).
-fn facade() -> Vec<u8> {
+/// `*_collider` nodes (a facade with a hole in one mesh is more than a test needs to build). The
+/// scene's roots are `nodes`: `[0, 1, 2, 3, 4, 5]` shows the colliders too, `[0, 1, 2]` leaves
+/// them outside the scene.
+fn facade(nodes: &[usize]) -> Vec<u8> {
     let cube = |name: &str, t: [f64; 3], s: [f64; 3]| json!({"name": name, "mesh": 0, "translation": t, "scale": s});
     let mut bin: Vec<u8> = Vec::new();
     for p in cube_corners() {
@@ -84,7 +87,7 @@ fn facade() -> Vec<u8> {
     let doc = json!({
         "asset": {"version": "2.0"},
         "scene": 0,
-        "scenes": [{"nodes": [0, 1, 2, 3, 4, 5]}],
+        "scenes": [{"nodes": nodes}],
         "nodes": [
             cube("Left", [-4.0, 0.0, -0.15], [3.0, 4.0, 0.3]),
             cube("Right", [1.0, 0.0, -0.15], [3.0, 4.0, 0.3]),
@@ -102,25 +105,41 @@ fn facade() -> Vec<u8> {
     glb(&serde_json::to_vec(&doc).unwrap(), &bin)
 }
 
-/// The demo pack with the facade imported as `models/house.glb`, opened.
-fn with_house(tag: &str) -> (TempDir, Host) {
+/// The demo pack with `bytes` imported as `models/<name>.glb`, opened.
+fn with_model(tag: &str, name: &str, bytes: &[u8]) -> (TempDir, Host) {
     let dir = TempDir::new(tag);
     copy(&examples().join("assets-demo"), &dir.join("demo"));
     fs::create_dir_all(dir.join("downloads")).unwrap();
-    fs::write(dir.join("downloads/house.glb"), facade()).unwrap();
+    fs::write(dir.join("downloads").join(format!("{name}.glb")), bytes).unwrap();
     let mut h = host_in(&dir);
     ok(&mut h, "project.open", json!({"path": "demo"}));
     let imported = ok(
         &mut h,
         "asset.import",
-        json!({"file": "downloads/house.glb", "to": "models/house.glb", "license": "CC0-1.0",
-               "author": "The GameCraft project", "source_url": "https://example.org/house"}),
+        json!({"file": format!("downloads/{name}.glb"), "to": format!("models/{name}.glb"),
+               "license": "CC0-1.0", "author": "The GameCraft project",
+               "source_url": "https://example.org/house"}),
     );
     assert_eq!(
         imported["triangles"], 36,
         "the three visual meshes: the colliders are not counted"
     );
     (dir, h)
+}
+
+/// The demo pack with the facade imported as `models/house.glb`, opened.
+fn with_house(tag: &str) -> (TempDir, Host) {
+    with_model(tag, "house", &facade(&[0, 1, 2, 3, 4, 5]))
+}
+
+/// One asset of an `asset.list` reply, by path.
+fn asset<'a>(list: &'a Value, path: &str) -> &'a Value {
+    list["assets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["path"] == path)
+        .unwrap_or_else(|| panic!("no asset {path}: {list}"))
 }
 
 /// Where the house stands: away from the demo pack's own crates and characters, which sit
@@ -210,6 +229,32 @@ fn a_pack_s_models_are_measured_for_their_parts_and_listed() {
         (wall - (AT[2] + 0.45)).abs() < 1e-6,
         "stopped at the wall: z {wall}"
     );
+}
+
+#[test]
+fn a_model_whose_collider_nodes_are_not_in_its_scene_is_listed_with_a_warning() {
+    // The same facade, exported without its colliders in the scene.
+    let (_dir, mut h) = with_model("colliders-outside", "shed", &facade(&[0, 1, 2]));
+    let list = ok(&mut h, "asset.list", json!({}));
+    let shed = asset(&list, "models/shed.glb");
+    let collider = &shed["collider"];
+    // The bounding box is its collider, as before, but it is said: which nodes, and the fix.
+    assert_eq!(collider["source"], "box", "{shed}");
+    assert_eq!(collider["parts"], 1, "{shed}");
+    let note = collider["note"].as_str().unwrap_or_default();
+    for name in ["left_collider", "right-collider", "Lintel_COLLIDER"] {
+        assert!(note.contains(&format!("`{name}`")), "{note}");
+    }
+    assert!(note.contains("put them in the scene"), "{note}");
+    // The sentence is the model's warning, with all the other sentences about its file.
+    assert_eq!(shed["lod_warnings"], json!([]), "{shed}");
+    assert_eq!(shed["warnings"], json!([note]), "{shed}");
+    // The house with its colliders in the scene has nothing to say.
+    let (_dir, mut h) = with_house("colliders-inside");
+    let list = ok(&mut h, "asset.list", json!({}));
+    let house_asset = asset(&list, "models/house.glb");
+    assert!(house_asset["collider"]["note"].is_null(), "{house_asset}");
+    assert_eq!(house_asset["warnings"], json!([]), "{house_asset}");
 }
 
 #[test]

@@ -3,9 +3,9 @@
 //! the tree, the file format with and without attachments, and what gives no place.
 
 use crate::attachments::{
-    Attachment, Attachment as A, MAX_ATTACHMENT_DEPTH, MAX_ATTACHMENTS, MAX_HIDDEN_NODES,
-    MAX_NODE_NAME_CHARS, SOCKET_PREFIX, Socket, Sockets, hidden_nodes, is_node_name,
-    is_socket_name, list_sockets, place, socket_name_of, walk,
+    Attachment, Attachment as A, DrawDistance, MAX_ATTACHMENT_DEPTH, MAX_ATTACHMENTS,
+    MAX_HIDDEN_NODES, MAX_NODE_NAME_CHARS, SOCKET_PREFIX, Socket, Sockets, hidden_nodes,
+    is_node_name, is_socket_name, list_sockets, place, socket_name_of, visit_assets, walk,
 };
 use crate::{Component, EntityDraft, Model, World};
 use gamecraft_math::{DMat4, DQuat, DVec3, Portable, deg_to_rad};
@@ -61,11 +61,13 @@ fn chain() -> Model {
             socket: "rail_top".to_string(),
             asset: "models/adapter.glb".to_string(),
             scale: 2.0,
+            draw_distance: DrawDistance::Own,
             attachments: vec![Attachment {
                 socket: "top".to_string(),
                 asset: "models/optic.glb".to_string(),
                 scale: 0.5,
                 attachments: Vec::new(),
+                draw_distance: DrawDistance::Own,
             }],
         }],
         ..Model::of("models/base.glb")
@@ -89,6 +91,34 @@ fn rifle(world: &mut World) -> crate::Entity {
         .unwrap();
     world.set_model_sockets(sockets());
     world.entity(crate::EntityId(1)).unwrap().clone()
+}
+
+/// The assets of every attachment of `model`, depth first, as `visit_assets` visits them.
+fn assets(model: &Model) -> Vec<String> {
+    let mut out = Vec::new();
+    visit_assets(model, &mut |a| out.push(a.to_string()));
+    out
+}
+
+#[test]
+fn every_attachment_s_asset_is_visited_in_the_order_of_the_file() {
+    // The chain of the tests: the adapter on `rail_top`, the optic on its `top`; the model's
+    // own asset is not among them.
+    let mut model = chain();
+    assert_eq!(assets(&model), ["models/adapter.glb", "models/optic.glb"]);
+    // A second on the base, after the first branch; an asset mounted twice is visited twice.
+    model
+        .attachments
+        .push(Attachment::new("rail_left", "models/adapter.glb"));
+    assert_eq!(
+        assets(&model),
+        [
+            "models/adapter.glb",
+            "models/optic.glb",
+            "models/adapter.glb"
+        ]
+    );
+    assert_eq!(assets(&Model::of("models/base.glb")), Vec::<String>::new());
 }
 
 fn close(a: f64, b: f64, tolerance: f64) -> bool {
@@ -299,6 +329,35 @@ fn the_tree_round_trips_and_an_empty_one_writes_nothing() {
         .unwrap();
     let before = world.to_json().unwrap();
     assert!(!before.contains("attachments"), "{before}");
+}
+
+#[test]
+fn an_attachment_says_how_far_it_is_drawn_and_only_root_is_written() {
+    // The chain of the tests, its optic drawn as far as the rifle: `draw_distance` is written
+    // then, and only then.
+    let root = r#"{"type":"model","asset":"models/base.glb","scale":1.0,"solid":false,"collider":"box","attachments":[{"socket":"rail_top","asset":"models/adapter.glb","scale":2.0,"attachments":[{"socket":"top","asset":"models/optic.glb","scale":0.5,"draw_distance":"root"}]}]}"#;
+    let drawn: Component = serde_json::from_str(root).unwrap();
+    assert_eq!(serde_json::to_string(&drawn).unwrap(), root);
+    // The default spelled out is the default: the same attachment as without the field, and
+    // written again without it.
+    let own = root.replace(r#""draw_distance":"root""#, r#""draw_distance":"own""#);
+    let spelled: Component = serde_json::from_str(&own).unwrap();
+    assert_eq!(spelled, Component::Model(chain()));
+    assert_eq!(
+        serde_json::to_string(&spelled).unwrap(),
+        serde_json::to_string(&Component::Model(chain())).unwrap()
+    );
+    // Anything else is refused, naming the field.
+    for wrong in [
+        r#""draw_distance":"far""#,
+        r#""draw_distance":"Root""#,
+        r#""draw_distance":120"#,
+        r#""draw_distance":true"#,
+    ] {
+        let text = root.replace(r#""draw_distance":"root""#, wrong);
+        let e = serde_json::from_str::<Component>(&text).unwrap_err();
+        assert!(e.to_string().contains("draw_distance"), "{wrong}: {e}");
+    }
 }
 
 #[test]

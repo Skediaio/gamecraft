@@ -444,6 +444,23 @@ of a socket applied on the render side only. Decisions:
   entity between ticks as the entity's own model does; on a downed character it lies with the
   character's model. A hidden character (a first-person view's own body) keeps its attachments: they
   are what the player holds.
+- **An attachment changes level where its root entity's model does** (2026-11-27, from a play
+  test: a mounted gun went to its coarse level at 5.8 m while its vehicle kept its finest). Its
+  switch distances are the root's (the root component's `lod_distances_m`, else the root file's,
+  else the rule from the root's size), as many of them as it has changes of level; its draw
+  distance stays its own (its file's, else the rule's for its size), never beyond the root's.
+  Chosen over the distances of the attachment's own extent (what is mounted is seen at the size
+  of what carries it, never larger) and over drawing it as far as its root whatever its size (a
+  small part without levels would then be drawn for kilometres: it keeps the rule's four pixels).
+  A pack that wants it anyway says so per attachment, `draw_distance: "root"` (2026-11-27, Salvo:
+  a vehicle's weapon mount is drawn while the vehicle is): the attachment's draw distance is then
+  its root's. Written only when it is `root`, so a world that does not use it keeps its text and
+  its hash.
+  A level the root has no distance for (an attachment with more levels than its root) keeps its
+  own. With all its ends given in metres, an attachment's item is kept where it is nearer where
+  a cell's merged mesh takes over, as one without levels always was; before, an attachment with
+  levels was stretched to that take-over whatever its root did, and could outdraw a root that
+  stops nearer.
 
 ### 2026-11-26: Collision from a model's own geometry by `*_collider` nodes or a box per mesh, and hidden shapes
 
@@ -461,6 +478,14 @@ suffix, Unity's colliders per mesh) and otherwise take each mesh as a box or a c
   in the bounds): one box per node. **Both spellings of the suffix are read, `_collider` and
   `-collider`** (the orchestrator's decision: packs already use both, and refusing one would
   make a pack's collision helpers drawn and its colliders the whole box without a word).
+- **Collider nodes count in the scene** (the default scene, else the first), where both readers
+  of a model walk: one so named outside it is not read, and the bounding box stays the collider,
+  as it was (2026-11-27, after a play test found a pack whose colliders all stood outside the
+  scene and nothing said so). Chosen over reading them where they stand in the file (outside the
+  scene a node has no place in the model) and over a box per mesh behind the file's back (the
+  file says it has colliders, and other parts would move the hash of a world that uses the
+  model): the file is fixed, not guessed around. `asset.list` says it, naming the nodes and the
+  fix (`collider.note`, and the model's `warnings`).
 - **Else a box per mesh of the finest level that draws**, axis-aligned in the entity's frame: the
   simplest deterministic thing (the same `f64` products as the bounds, on every platform), cheap
   for the spatial index (boxes are what it holds) and enough for a building made of wall, floor

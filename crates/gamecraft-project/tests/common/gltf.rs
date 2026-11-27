@@ -96,6 +96,9 @@ pub struct Model {
     /// The glTF mode of each mesh (4: triangles, the default; 5: a strip; 6: a fan); shorter
     /// than the meshes: the rest are triangles.
     pub modes: Vec<u16>,
+    /// The name of each mesh, when a test gives them (an exporter names a mesh, and its node
+    /// after it); shorter than the meshes: the rest have no name.
+    pub mesh_names: Vec<String>,
 }
 
 impl Model {
@@ -107,6 +110,7 @@ impl Model {
             roots: roots.to_vec(),
             asset_extras: Value::Null,
             modes: Vec::new(),
+            mesh_names: Vec::new(),
         }
     }
 

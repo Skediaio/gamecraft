@@ -1,8 +1,10 @@
 //! Collision geometry of a model (`gamecraft_project::model::Collider`): nodes named
 //! `*_collider` are the colliders and are not drawn (not counted, not in the bounds); without
 //! them every mesh of the finest level that draws is a box, in the entity's frame; too many fall
-//! back to the bounding box with a sentence. The models are built in the test
-//! (`common/gltf.rs`): meshes of unit cubes, scaled and moved by their nodes.
+//! back to the bounding box with a sentence. Collider nodes outside the scene are not read: the
+//! bounding box is the collider, and a sentence names them and says how to fix the file. The
+//! models are built in the test (`common/gltf.rs`): meshes of unit cubes, scaled and moved by
+//! their nodes.
 
 #![allow(
     clippy::unwrap_used,
@@ -93,6 +95,14 @@ fn facade_with_colliders() -> Model {
     m
 }
 
+/// The same facade, with its collider nodes where `roots` puts them: `[0]` leaves all three
+/// outside the scene, as an export does that does not link the colliders into it.
+fn facade_with_colliders_at(roots: &[usize]) -> Model {
+    let mut m = facade_with_colliders();
+    m.roots = roots.to_vec();
+    m
+}
+
 #[test]
 fn collider_nodes_are_the_colliders_and_are_not_drawn() {
     let m = facade_with_colliders();
@@ -120,6 +130,94 @@ fn collider_nodes_are_the_colliders_and_are_not_drawn() {
         [102.5, 2.0, 0.0],
         [0.5, 2.0, 0.15]
     ));
+}
+
+#[test]
+fn collider_nodes_outside_the_scene_are_the_bounding_box_with_a_sentence() {
+    let s = facade_with_colliders_at(&[0]).inspect().unwrap();
+    // Drawn as before (the facade alone), and colliding as its bounding box, as before: no
+    // collider node is read, and no box per mesh either. But it is said.
+    assert_eq!(s.triangles, 12, "{s:?}");
+    assert_eq!(s.collider.source, ColliderSource::Box, "{:?}", s.collider);
+    assert_eq!(s.collider.parts.len(), 1, "{:?}", s.collider.parts);
+    let p = &s.collider.parts[0];
+    for k in 0..3 {
+        assert!(
+            close(p.center[k] - p.half[k], s.bounds.min[k])
+                && close(p.center[k] + p.half[k], s.bounds.max[k]),
+            "{p:?} vs {:?}..{:?}",
+            s.bounds.min,
+            s.bounds.max
+        );
+    }
+    // Which nodes (both spellings of the suffix, in any case), what it means, and the fix.
+    let note = s.collider.note.clone().unwrap_or_default();
+    for name in ["left_collider", "right-collider", "Lintel_COLLIDER"] {
+        assert!(note.contains(&format!("`{name}`")), "{note}");
+    }
+    assert!(note.contains("not in the model's scene"), "{note}");
+    assert!(note.contains("bounding box is its collider"), "{note}");
+    assert!(note.contains("put them in the scene"), "{note}");
+    // A one-level model has nothing else to say.
+    assert!(s.lod.warnings.is_empty(), "{:?}", s.lod.warnings);
+}
+
+#[test]
+fn collider_nodes_partly_outside_the_scene_are_read_partly_with_a_sentence() {
+    // The lintel's collider is outside the scene: the other two are the parts.
+    let s = facade_with_colliders_at(&[0, 1, 2]).inspect().unwrap();
+    assert_eq!(s.collider.source, ColliderSource::Colliders);
+    assert_eq!(s.collider.parts.len(), 2, "{:?}", s.collider.parts);
+    assert!(close_box(
+        &s.collider.parts[0],
+        [100.5, 2.0, 0.0],
+        [0.5, 2.0, 0.15]
+    ));
+    let note = s.collider.note.clone().unwrap_or_default();
+    assert!(note.contains("`Lintel_COLLIDER`"), "{note}");
+    assert!(!note.contains("left_collider"), "{note}");
+    assert!(note.contains("not in the model's scene"), "{note}");
+    assert!(
+        !note.contains("bounding box"),
+        "the colliders in the scene are the parts: {note}"
+    );
+}
+
+#[test]
+fn a_collider_named_by_its_mesh_is_named_by_it_and_many_are_counted() {
+    // A node without a name whose mesh is the collider (exporters name the mesh): the sentence
+    // names the mesh.
+    let mut m = facade_with_colliders_at(&[0]);
+    m.meshes.push(Mesh(1));
+    m.mesh_names = vec!["Facade".into(), "roof-collider".into()];
+    m.nodes.truncate(1);
+    m.nodes.push(
+        Node::new("", Some(1))
+            .at(0.0, 4.0, -0.15)
+            .scaled3([8.0, 0.5, 0.3]),
+    );
+    let s = m.inspect().unwrap();
+    let note = s.collider.note.clone().unwrap_or_default();
+    assert!(note.contains("`roof-collider`"), "{note}");
+    // Past the tenth node the sentence counts instead of naming.
+    let mut m = facade_with_colliders_at(&[0]);
+    m.nodes.truncate(1);
+    for i in 0..12 {
+        m.nodes.push(wall(
+            &format!("part{i}_collider"),
+            [100.0 + i as f64, 0.0, 0.0],
+            [101.0 + i as f64, 1.0, 1.0],
+        ));
+    }
+    let s = m.inspect().unwrap();
+    assert_eq!(s.collider.source, ColliderSource::Box);
+    let note = s.collider.note.clone().unwrap_or_default();
+    assert!(
+        note.contains("`part0_collider`") && note.contains("`part9_collider`"),
+        "{note}"
+    );
+    assert!(!note.contains("part10_collider"), "{note}");
+    assert!(note.contains("and 2 more"), "{note}");
 }
 
 #[test]

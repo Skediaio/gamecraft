@@ -11,7 +11,8 @@
 //! Where an attachment lands is derived: the entity's placement, the sockets the host measured
 //! from the assets and the attachments' scales. A socket that the asset does not have is an
 //! error listing the sockets it has; an asset whose sockets were not measured (a world opened
-//! alone, without its pack) is an error saying so.
+//! alone, without its pack) is an error saying so. An attachment is drawn as far as its own
+//! draw distance, or with `draw_distance: "root"` as far as the entity's own model.
 //!
 //! A socket declares the nodes of its model that a mount on it hides (`Socket::hides`, read by
 //! the host off the socket node's `extras.gamecraft.hides`): every answer about a mount says
@@ -24,8 +25,8 @@ use crate::params::Params;
 use crate::session::{Edit, Handler, Registration, Session};
 use crate::spec::{CommandSpec, ParamType as T, kind_of, param, spec};
 use gamecraft_world::attachments::{
-    self, Attachment, MAX_ATTACHMENT_DEPTH, MAX_ATTACHMENTS, MAX_SOCKET_NAME_CHARS, Placed,
-    hidden_nodes, is_socket_name, list_sockets, place, walk,
+    self, Attachment, DrawDistance, MAX_ATTACHMENT_DEPTH, MAX_ATTACHMENTS, MAX_SOCKET_NAME_CHARS,
+    Placed, SOCKET_PREFIX, hidden_nodes, is_socket_name, list_sockets, place, walk,
 };
 use gamecraft_world::{Component, EntityId, Model, Socket, is_model_path};
 use serde_json::{Value, json};
@@ -52,12 +53,17 @@ pub(crate) const SPECS: &[Registration] = &[
 
 const ENTITY_DOC: &str = "The entity whose model carries the attachments: its id as a number, \
      or its name as a string (any case). It needs a `model` component.";
+const SOCKET_DOC: &str = "The mount's name on the parent's model: the part after `socket_` in \
+     its glTF node's name, such as \"rail_top\"; given with that prefix, as the file names the \
+     node (`socket_rail_top`), it is taken for the same socket.";
 const PATH_DOC: &str = "The attachment to act on: the chain of socket names from the entity's \
      own model down, [socket, socket, ...]: the first is a socket of the entity's model, the \
-     next a socket of the attachment on it, and so on.";
+     next a socket of the attachment on it, and so on. Each is a socket's name as `socket` \
+     takes it (`rail_top`, or `socket_rail_top` as the file names the node).";
 const ASSET_DOC: &str = "The attachment's model: a path inside a pack's assets/ folder ending \
-     in .glb or .gltf (models/sight.glb). Its origin meets the socket and its axes are the \
-     socket's: its +Y is the outward normal, its +Z runs along the parent's length.";
+     in .glb or .gltf (models/sight.glb), a model of the open project's packs (asset.list says \
+     which it has): one no pack provides is refused. Its origin meets the socket and its axes \
+     are the socket's: its +Y is the outward normal, its +Z runs along the parent's length.";
 
 fn entity_param() -> crate::spec::ParamSpec {
     param("entity", T::Entity, ENTITY_DOC).required()
@@ -74,6 +80,20 @@ const SCALE_SET_DOC: &str = "Its new scale, on top of the entity's and of every 
 
 fn scale_param() -> crate::spec::ParamSpec {
     param("scale", T::Number, SCALE_DOC).default(json!(1))
+}
+
+const DRAW_DISTANCE_DOC: &str = "How far the attachment is drawn from the camera: \"root\" as \
+     far as the entity's own model (a vehicle's weapon mount stays drawn while the vehicle \
+     does, whatever its size), or \"own\" its own draw distance (its file's, else the rule from \
+     its size), never beyond its root's. Left out: own. It changes level where the entity's \
+     own model does either way.";
+const DRAW_DISTANCE_SET_DOC: &str = "Its new draw distance, as attachment.add takes it. \
+     Unchanged when left out.";
+
+fn draw_distance_param(doc: &'static str, default: bool) -> crate::spec::ParamSpec {
+    let p = param("draw_distance", T::String, doc).allowed(&["own", "root"]);
+    // attachment.add mounts with `own` when it is left out; attachment.set leaves it as it is.
+    if default { p.default(json!("own")) } else { p }
 }
 
 fn path_param(required: bool) -> crate::spec::ParamSpec {
@@ -98,6 +118,7 @@ fn placed_json(
         "socket": attachment.socket,
         "asset": attachment.asset,
         "scale": attachment.scale,
+        "draw_distance": attachment.draw_distance.name(),
         "position": placed.position,
         "rotation": placed.rotation,
         "world_scale": placed.scale,
@@ -105,12 +126,12 @@ fn placed_json(
     })
 }
 
-const PLACED: &str = "{entity, path: [socket, ...], socket, asset, scale, position, rotation \
-     ([x, y, z, w]), world_scale: [x, y, z] | null, hides: [names]}: where the attachment landed \
-     (world_scale is null when the entity is scaled per axis and a socket of the chain turns by \
-     another angle than a right angle: the frame is skewed then, and has no single scale along \
-     its own axes) and the nodes of the model it is mounted on that it hides, as its socket \
-     declares (asset.list shows what each socket declares)";
+const PLACED: &str = "{entity, path: [socket, ...], socket, asset, scale, draw_distance: \"own\" \
+     | \"root\", position, rotation ([x, y, z, w]), world_scale: [x, y, z] | null, hides: [names]}: \
+     where the attachment landed (world_scale is null when the entity is scaled per axis and a \
+     socket of the chain turns by another angle than a right angle: the frame is skewed then, \
+     and has no single scale along its own axes) and the nodes of the model it is mounted on \
+     that it hides, as its socket declares (asset.list shows what each socket declares)";
 
 /// The nodes a mount on the socket `socket` of the asset `asset` hides, as the host measured
 /// the socket off its declaration: sorted, each once; none when the asset's sockets are not
@@ -140,23 +161,20 @@ fn add_spec() -> CommandSpec {
         "Mounts a model on a socket of an entity's model, or of one of its attachments: the \
          socket `socket` of the attachment at `path` (the entity's own model when `path` is \
          empty). The socket must be one the parent's model has (a glTF node `socket_<name>`; \
-         the error lists them) and free: swap a mounted one with attachment.set. A mount is a \
+         the error lists them) and free: swap a mounted one with attachment.set. The model must \
+         be one of the open project's packs: one whose sockets the host did not measure is \
+         refused, as attachment.set refuses it. A mount is a \
          tree at most 8 levels deep and an entity carries at most 64 attachments. Drawn as its \
-         own item at the socket's full rotation; the simulation counts it as part of its root \
-         entity. The nodes the socket declares are not drawn from then on (`hides`), and are \
-         drawn again once the attachment comes off.",
+         own item at the socket's full rotation, as far as draw_distance says; the simulation \
+         counts it as part of its root entity. The nodes the socket declares are not drawn from \
+         then on (`hides`), and are drawn again once the attachment comes off.",
         vec![
             entity_param(),
             path_param(false),
-            param(
-                "socket",
-                T::String,
-                "The mount's name on the parent's model: the part after `socket_` in its glTF \
-                 node's name, such as \"rail_top\".",
-            )
-            .required(),
+            param("socket", T::String, SOCKET_DOC).required(),
             asset_param(),
             scale_param(),
+            draw_distance_param(DRAW_DISTANCE_DOC, true),
         ],
         PLACED,
         json!({"entity": "Rifle", "socket": "rail_left", "asset": "models/torch.glb"}),
@@ -167,10 +185,11 @@ fn set_spec() -> CommandSpec {
     spec(
         "attachment.set",
         "Swap Attachment",
-        "Swaps the model of the attachment at `path`, and sets its `scale` when one is given. \
-         What it holds on its own sockets stays, on the new model's sockets: refused when that \
-         model lacks one of them (the error names it), or when its sockets are not known. The \
-         nodes the mount hides stay hidden, as its socket declares.",
+        "Swaps the model of the attachment at `path`, and sets its `scale` or its draw distance \
+         (`draw_distance`) when one is given. What it holds on its own sockets stays, on the new \
+         model's sockets: refused when that model lacks one of them (the error names it), or \
+         when its sockets are not known. The nodes the mount hides stay hidden, as its socket \
+         declares.",
         vec![
             entity_param(),
             path_param(true),
@@ -181,6 +200,7 @@ fn set_spec() -> CommandSpec {
             )
             .required(),
             param("scale", T::Number, SCALE_SET_DOC),
+            draw_distance_param(DRAW_DISTANCE_SET_DOC, false),
         ],
         PLACED,
         json!({"entity": "Rifle", "path": ["rail_top", "top"], "asset": "models/suppressor.glb"}),
@@ -213,28 +233,38 @@ fn list_spec() -> CommandSpec {
     spec(
         "attachment.list",
         "List Attachments",
-        "The mount trees of the world shown: of one entity, or of every entity with a model \
-         and attachments. Each attachment with its path (the chain of socket names from the \
-         entity's model), its model, its scale, where it landed (position, rotation as [x, y, \
-         z, w], world scale), the nodes of the model it is mounted on that it hides (`hides`, as \
-         its socket declares), the nodes of its own model hidden by what is mounted on it \
+        "The mount trees of the world shown: of one entity (an empty tree when nothing is \
+         mounted on it), or of every entity with a model and attachments. Each attachment with \
+         its path (the chain of socket names from the entity's model), its model, its scale, how \
+         far it is drawn (draw_distance), where it landed (position, rotation as [x, y, z, w], \
+         world scale), the nodes of the model it is mounted on that it hides (`hides`, as its \
+         socket declares), the nodes of its own model hidden by what is mounted on it \
          (`hidden`), the sockets its own model has, and what is mounted on those. The entity's \
          entry says the same of its own model (`hidden`, `sockets`).",
         vec![param(
             "entity",
             T::Entity,
-            "Only this entity's tree (it needs a `model`).",
+            "Only this entity's tree (it needs a `model`); with nothing mounted, the tree is \
+             empty.",
         )],
         "{entities: [{entity, name, asset, sockets: [names], hidden: [names], attachments: \
-         [{path, socket, asset, scale, position, rotation, world_scale, sockets, hidden: [names], \
-         hides: [names], attachments: [...]}]}]}",
+         [{path, socket, asset, scale, draw_distance, position, rotation, world_scale, sockets, \
+         hidden: [names], hides: [names], attachments: [...]}]}]}",
         json!({}),
     )
     .query()
 }
 
-/// `path` as the docs give it: an array of socket names, each a plain name, at most as many as
-/// a mount is deep.
+/// The socket `name` names: the part after its node's `socket_` prefix when the name carries
+/// it (`socket_rail_top`, as the glTF file names the node: `rail_top`), else the name itself.
+fn bare_socket(name: &str) -> &str {
+    name.strip_prefix(SOCKET_PREFIX)
+        .filter(|bare| is_socket_name(bare))
+        .unwrap_or(name)
+}
+
+/// `path` as the docs give it: an array of socket names, each a plain name (or its node's,
+/// with `socket_`: taken as the plain one), at most as many as a mount is deep.
 fn path_of(p: Params<'_>) -> Result<Vec<String>, CommandError> {
     let Some(v) = p.value("path") else {
         return Ok(Vec::new());
@@ -268,7 +298,7 @@ fn path_of(p: Params<'_>) -> Result<Vec<String>, CommandError> {
                      letters, digits, `-` and `_`"
                 )));
             }
-            Ok(name.to_string())
+            Ok(bare_socket(name).to_string())
         })
         .collect()
 }
@@ -286,6 +316,19 @@ fn scale_of(p: Params<'_>) -> Result<Option<f64>, CommandError> {
         )));
     }
     Ok(scale)
+}
+
+/// `draw_distance` as the commands take it ([`DrawDistance`]): left out is nothing to change.
+fn draw_distance_of(p: Params<'_>) -> Result<Option<DrawDistance>, CommandError> {
+    let Some(name) = p.str("draw_distance")? else {
+        return Ok(None);
+    };
+    // The spec refuses any other value before this runs.
+    DrawDistance::of(name).map(Some).ok_or_else(|| {
+        bad(format!(
+            "`draw_distance` must be \"own\" or \"root\", got {name:?}"
+        ))
+    })
 }
 
 /// The path as text for an error: `rail_top > top`.
@@ -331,6 +374,17 @@ fn chain<'a>(
     Ok((model, chain))
 }
 
+/// The start of the error for a model whose sockets the host did not measure: the commands
+/// end it with what cannot be done with such a model, which may be no model of the project.
+fn unmeasured(asset: &str) -> String {
+    format!(
+        "the sockets of the model `{asset}` are not known: the host measures them when it \
+         opens the world's pack (project.open, file.open with `pack`); a world opened alone \
+         has none, and a model no open pack provides has none either (asset.list says which \
+         the project has)"
+    )
+}
+
 /// The socket `socket` of the asset `asset`, as the host measured it; the error lists the
 /// sockets the asset has, or says they are unknown.
 fn socket_of<'a>(
@@ -340,9 +394,8 @@ fn socket_of<'a>(
 ) -> Result<&'a Socket, CommandError> {
     let sockets = edit.world.model_sockets(asset).ok_or_else(|| {
         failed(format!(
-            "the sockets of the model `{asset}` are not known: the host measures them when it \
-             opens the world's pack (project.open, file.open with `pack`); a world opened alone \
-             has none"
+            "{}; so nothing can be mounted on it",
+            unmeasured(asset)
         ))
     })?;
     sockets.get(socket).ok_or_else(|| {
@@ -369,6 +422,8 @@ fn add(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
     let id = p.required_entity("entity", &edit.world)?;
     let path = path_of(p)?;
     let socket = p.str("socket")?.ok_or_else(|| bad("missing `socket`"))?;
+    // The node's name in the file (`socket_rail_top`) is taken for the socket's (`rail_top`).
+    let socket = bare_socket(socket);
     if !is_socket_name(socket) {
         return Err(bad(format!(
             "`socket` is not a socket name: 1 to {MAX_SOCKET_NAME_CHARS} ASCII letters, \
@@ -383,6 +438,7 @@ fn add(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
         )));
     }
     let scale = scale_of(p)?.unwrap_or(1.0);
+    let draw_distance = draw_distance_of(p)?.unwrap_or_default();
     let (model, chain) = chain(edit, id, &path)?;
     if path.len() >= MAX_ATTACHMENT_DEPTH {
         return Err(failed(format!(
@@ -403,6 +459,14 @@ fn add(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
         .last()
         .map_or(model.asset.as_str(), |a| a.asset.as_str());
     socket_of(edit, parent_asset, socket)?;
+    // The model must be one the host measured, as attachment.set demands: a model no pack
+    // provides, or one that could not be read, is refused here too.
+    if edit.world.model_sockets(asset).is_none() {
+        return Err(failed(format!(
+            "{}; so it cannot be mounted",
+            unmeasured(asset)
+        )));
+    }
     // The socket must be free.
     let taken = match chain.last() {
         None => model.attachments.iter().any(|a| a.socket == socket),
@@ -424,6 +488,7 @@ fn add(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
         asset: asset.to_string(),
         scale,
         attachments: Vec::new(),
+        draw_distance,
     };
     let mut edited = model_of(edit, id)?;
     // The list of what is mounted on the attachment at `path`, or the model's own list.
@@ -497,6 +562,7 @@ fn set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
             )
         })?;
     let scale = scale_of(p)?;
+    let draw_distance = draw_distance_of(p)?;
     let (_, chain) = chain(edit, id, &path)?;
     let socket = chain
         .last()
@@ -504,7 +570,8 @@ fn set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
         .ok_or_else(|| failed("the path names no attachment"))?;
     let mut edited = model_of(edit, id)?;
     // What it holds stays on its sockets: the new model must have them. A model whose sockets
-    // were not measured cannot be checked, so it cannot take the place.
+    // were not measured cannot take the place, as attachment.add cannot mount it: it may be no
+    // model of the project at all.
     let held: Vec<String> = edited
         .attachment(&path)
         .map(|t| {
@@ -514,16 +581,18 @@ fn set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
+    let sockets = edit.world.model_sockets(&asset).ok_or_else(|| {
+        let mut e = format!(
+            "{}; so it cannot take the place of the attachment at `{}`",
+            unmeasured(&asset),
+            shown_path(&path)
+        );
+        if !held.is_empty() {
+            e.push_str(&format!(", which holds {} attachments", held.len()));
+        }
+        failed(e)
+    })?;
     if !held.is_empty() {
-        let sockets = edit.world.model_sockets(&asset).ok_or_else(|| {
-            failed(format!(
-                "the sockets of the model `{asset}` are not known: the host measures them when \
-                 it opens the world's pack (project.open, file.open with `pack`); so it cannot \
-                 take the place of the attachment at `{}`, which holds {} attachments",
-                shown_path(&path),
-                held.len()
-            ))
-        })?;
         let lacks: Vec<String> = held
             .iter()
             .filter(|s| !sockets.contains_key(*s))
@@ -553,6 +622,9 @@ fn set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
     target.asset = asset;
     if let Some(scale) = scale {
         target.scale = scale;
+    }
+    if let Some(draw_distance) = draw_distance {
+        target.draw_distance = draw_distance;
     }
     let entity = edit
         .world
@@ -625,6 +697,7 @@ fn tree(
                 "socket": a.socket,
                 "asset": a.asset,
                 "scale": a.scale,
+                "draw_distance": a.draw_distance.name(),
                 "position": placed.map(|p| p.position),
                 "rotation": placed.map(|p| p.rotation),
                 "world_scale": placed.map(|p| p.scale),
@@ -655,7 +728,9 @@ fn list(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
         if only.is_some_and(|id| id != e.id) {
             continue;
         }
-        if model.attachments.is_empty() {
+        // An entity with nothing mounted is left out, unless it is the one asked for: it is
+        // then answered with an empty tree.
+        if model.attachments.is_empty() && only.is_none() {
             continue;
         }
         entities.push(json!({
