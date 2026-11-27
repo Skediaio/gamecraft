@@ -51,6 +51,7 @@ gamecraft-cli run --new '{"name": "Green valley", "seed": 7}' \
     --cmd world.inspect --params '{"entities": false}' \
     --out valley.gamecraft
 gamecraft-cli run valley.gamecraft --cmd environment.set --params '{"time_of_day_h": 17.5}' --out valley.gamecraft
+gamecraft-cli run valley.gamecraft --cmd view.set --params '{"start": "first_person", "third_person": false}' --out valley.gamecraft
 ```
 
 `run` opens a file (or starts a world with `--new`, the parameters of `file.new`; with neither, an
@@ -58,6 +59,11 @@ empty world), runs the steps in the order given, prints one line of JSON per res
 document with `--out`. It stops at the first step that fails, saves nothing and exits with code 1.
 With `--keep-going` it carries on, prints `{"failed": id, "step": n, "error": text}` for a failed
 step (`n` counts from 0), saves what was built and still exits with code 1.
+
+The last line is how a game says it is played through its characters' eyes only: `view.set`
+writes the world's `view` (the view the window `gamecraft` starts in, whether the third person may
+be chosen, the crosshair), which the window honours at its next start. It changes no picture:
+`render` takes one from anywhere.
 
 Play commands work inside one run: `sim.start`, `sim.input`, `sim.step`, `sim.state`, then
 `sim.stop`. `--out` saves the document, never the running world.

@@ -13,7 +13,7 @@ skirmish/                      a pack (a game is a pack too)
   pack.json                    the manifest
   worlds/
     village/
-      world.json               terrain recipe, environment, scenario (vars, objectives, triggers)
+      world.json               terrain recipe, environment, view, scenario (vars, objectives, triggers)
       layers/
         terrain-features.json  one layer: a list of entities
         village.json
@@ -149,11 +149,21 @@ What the files are, where it differs from the method above or adds to it:
   across its layers). A new entity gets an id from its name when saved (`Oak 3` -> `oak-3`,
   `-2`, `-3`, ... when taken).
 - **`world.json`** is `{"gamecraft_world": 1, ...}` with the world's fields (`name`, `seed`,
-  `terrain`, `environment`, `vars`, `objectives`, `triggers`; the name defaults to the folder)
+  `terrain`, `environment`, `view`, `vars`, `objectives`, `triggers`; the name defaults to the
+  folder)
   and two of the project: `default_layer` (default `main`) and `layers`, the order the layers
   load in (those not listed follow by name). Packs merge it as a JSON merge patch (RFC 7386);
   a save writes the root pack's `world.json` as the patch from what the dependencies give to the
   current world, so a mod's file holds only what it changes.
+- **The view** (2026-11-27; `decisions.md`, *How a world is seen when it is played is a rule of
+  the document*): `"view": {"start": "first_person" | "third_person", "third_person": bool,
+  "crosshair": bool}` in `world.json` or a `.gamecraft` file, each key written only where it is
+  not the default (the third person, allowed, a crosshair), so a world that says nothing about it
+  keeps its files and its hash. It is checked when the file is read, so a wrong key, a wrong
+  value or a world that forbids the third person yet starts in it is refused naming the file; a
+  mod changes one key of it as any other field of `world.json` (merged key by key), and a save
+  writes the root pack's keys back, with `null` for those of a pack below that it undoes.
+  `view.set` changes it by command and `world.inspect` shows it.
 - **Prefab files** are named after the prefab's id (`prefabs/<id>.json`, the id ASCII letters,
   digits, `-_.`); `{"id", "removed": true}` removes the prefab of an earlier pack.
 - **`pack.json`** takes `{"gamecraft_pack": 1, "id", "name", "version", "depends": [{"id",

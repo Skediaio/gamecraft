@@ -11,7 +11,7 @@ use serde_json::{Map, Value};
 pub const WORLD_FORMAT: u32 = 1;
 
 /// The keys a `world.json` may hold, in the order they are written.
-pub(crate) const WORLD_KEYS: [&str; 11] = [
+pub(crate) const WORLD_KEYS: [&str; 12] = [
     "gamecraft_world",
     "name",
     "seed",
@@ -20,6 +20,7 @@ pub(crate) const WORLD_KEYS: [&str; 11] = [
     "cell_size_m",
     "terrain",
     "environment",
+    "view",
     "vars",
     "objectives",
     "triggers",
@@ -95,6 +96,15 @@ pub(crate) fn parse_world(text: &str, file: &str) -> Result<Map<String, Value>, 
             ));
         }
     }
+    // How the world is seen when it is played: its shape is checked here, so the file is
+    // named. The rule (a world that forbids the third person starts in the first) is checked
+    // on the world the packs give together, since one pack may set one key and another the
+    // other. `null` removes what a pack below set: no view to check.
+    if let Some(view) = map.get("view").filter(|v| !v.is_null()) {
+        gamecraft_world::View::read(view).map_err(|e| {
+            ProjectError::in_file(file, format!("`view` is not a view setting: {e}"))
+        })?;
+    }
     Ok(map)
 }
 
@@ -166,6 +176,11 @@ pub(crate) fn world_fields(world: &World) -> Result<Map<String, Value>, ProjectE
         "environment".into(),
         to(serde_json::to_value(&world.environment))?,
     );
+    // The view is written only where it is not the default, so a world that says nothing
+    // about it keeps its file.
+    if !world.view.is_default() {
+        map.insert("view".into(), to(serde_json::to_value(world.view))?);
+    }
     map.insert("vars".into(), to(serde_json::to_value(&world.vars))?);
     map.insert(
         "objectives".into(),

@@ -1,10 +1,12 @@
 //! The cameras that follow the player: from its eyes, or behind and above it on a boom that is
-//! pulled in when the terrain is in the way.
+//! pulled in when the terrain is in the way. Which of the two is [`ViewMode`], the world's own
+//! name for it ([`gamecraft_world::View`] says which one a window starts in).
 
 use crate::pose::Pose;
 use gamecraft_math::{DVec3, deg_to_rad, yaw_forward};
 use gamecraft_render::Camera;
 use gamecraft_world::HeightField;
+pub use gamecraft_world::ViewMode;
 
 /// Vertical field of view of both views, degrees.
 pub const FOV_DEG: f64 = 70.0;
@@ -23,26 +25,6 @@ const BOOM_ELEVATION_MAX_DEG: f64 = 80.0;
 const CLEARANCE_M: f64 = 0.3;
 /// The steps the boom is tested in, metres.
 const BOOM_STEP_M: f64 = 0.1;
-
-/// Which camera follows the player.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ViewMode {
-    /// From the character's eyes.
-    FirstPerson,
-    /// Behind and above the character.
-    #[default]
-    ThirdPerson,
-}
-
-impl ViewMode {
-    /// The other view.
-    pub fn toggled(self) -> ViewMode {
-        match self {
-            ViewMode::FirstPerson => ViewMode::ThirdPerson,
-            ViewMode::ThirdPerson => ViewMode::FirstPerson,
-        }
-    }
-}
 
 /// The unit direction of a view turned `yaw_deg` and tilted `pitch_deg` up.
 fn direction(yaw_deg: f64, pitch_deg: f64) -> DVec3 {

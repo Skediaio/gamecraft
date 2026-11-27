@@ -383,7 +383,7 @@ fn tools() -> Vec<Value> {
         }),
         json!({
             "name": "command_run",
-            "description": "Runs one command by id and returns its JSON result (its wall-clock milliseconds in the tool result's _meta.ms). A failed command returns isError with a message that starts with the command's id and names the parameter. World: world.set, terrain.set, environment.set, entity.*, prefab.*; play: sim.start, sim.input, sim.step, sim.state, sim.stop, journal.get; look: world.inspect, view.render (an image block); files: file.new, file.open, file.save, journal.save; history: edit.undo, edit.redo.",
+            "description": "Runs one command by id and returns its JSON result (its wall-clock milliseconds in the tool result's _meta.ms). A failed command returns isError with a message that starts with the command's id and names the parameter. World: world.set, terrain.set, environment.set, view.set, entity.*, prefab.*; play: sim.start, sim.input, sim.step, sim.state, sim.stop, journal.get; look: world.inspect, view.render (an image block); files: file.new, file.open, file.save, journal.save; history: edit.undo, edit.redo.",
             "inputSchema": {"type": "object", "properties": {
                 "id": {"type": "string", "description": "A command id from command_list, e.g. \"entity.add\"."},
                 "command": {"type": "string", "description": "The same as id (the name the JSON-lines protocol uses); give one of the two."},
@@ -409,7 +409,7 @@ fn tools() -> Vec<Value> {
         }),
         json!({
             "name": "doc_inspect",
-            "description": "Returns the current world as JSON (world.inspect; the running world while playing): name, seed, revision, whether it plays and its tick, the terrain with its height range, the environment and the sun, the entities in id order with their components (a page at a time), and the history.",
+            "description": "Returns the current world as JSON (world.inspect; the running world while playing): name, seed, revision, whether it plays and its tick, the terrain with its height range, the environment and the sun, the view it is played in, the entities in id order with their components (a page at a time), and the history.",
             "inputSchema": {"type": "object", "properties": {
                 "entities": {"type": "boolean", "description": "List the entities. Default true."},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 1000, "description": "Most entities listed. Default 200."},

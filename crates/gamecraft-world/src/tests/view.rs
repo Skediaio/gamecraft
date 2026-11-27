@@ -1,0 +1,195 @@
+//! How a world is seen when it is played (`view`): the file format, the defaults and the rule.
+
+use super::{EXAMPLE_PRETTY, example_world, full_world};
+use crate::{View, ViewMode, World};
+
+/// The example document with a `view` field (a `"view": {...}` line) where the format writes
+/// it: after the environment.
+fn with_view(view: &str) -> String {
+    let at = "  \"next_entity_id\": 3,";
+    assert!(EXAMPLE_PRETTY.contains(at));
+    let view = view.trim();
+    assert!(
+        view.starts_with("\"view\"") && !view.ends_with(','),
+        "{view}"
+    );
+    EXAMPLE_PRETTY.replacen(at, &format!("  {view},\n{at}"), 1)
+}
+
+#[test]
+fn a_world_saying_nothing_about_the_view_keeps_its_text() {
+    let world = example_world();
+    assert_eq!(world.view, View::default());
+    assert_eq!(world.view.start, ViewMode::ThirdPerson);
+    assert!(world.view.third_person && world.view.crosshair);
+    let text = world.to_json().unwrap();
+    assert_eq!(text, EXAMPLE_PRETTY, "the text is the one it always was");
+    assert!(
+        !text.contains("view"),
+        "nothing is written for the defaults"
+    );
+    // The state hash is a hash of this text (with the characters stilled): the same text,
+    // the same hash.
+    assert_eq!(World::from_json(&text).unwrap(), world);
+}
+
+#[test]
+fn the_view_is_written_only_where_it_is_not_the_default_and_reads_back() {
+    let mut world = full_world();
+    world.view.start = ViewMode::FirstPerson;
+    let text = world.to_json().unwrap();
+    assert!(
+        text.contains("\"view\": {\n    \"start\": \"first_person\"\n  },"),
+        "only what differs from the default is written: {text}"
+    );
+    assert!(!text.contains("\"third_person\"") && !text.contains("\"crosshair\""));
+    let back = World::from_json(&text).unwrap();
+    assert_eq!(back, world);
+    assert_eq!(back.view, View::starting(ViewMode::FirstPerson));
+
+    let strict = View {
+        start: ViewMode::FirstPerson,
+        third_person: false,
+        crosshair: false,
+    };
+    world.view = strict;
+    let text = world.to_json().unwrap();
+    assert!(
+        text.contains(
+            "\"view\": {\n    \"start\": \"first_person\",\n    \"third_person\": false,\n    \
+             \"crosshair\": false\n  },"
+        ),
+        "{text}"
+    );
+    let back = World::from_json(&text).unwrap();
+    assert_eq!(back.view, strict);
+
+    // Back to the default by a file: nothing is written again.
+    let back = World::from_json(&with_view("  \"view\": {\"third_person\": true}")).unwrap();
+    assert_eq!(back.view, View::default());
+    assert_eq!(back.to_json().unwrap(), EXAMPLE_PRETTY);
+}
+
+#[test]
+fn a_view_in_a_file_takes_the_defaults_for_what_it_leaves_out() {
+    let world = World::from_json(&with_view("  \"view\": {\"crosshair\": false}")).unwrap();
+    assert_eq!(
+        world.view,
+        View {
+            crosshair: false,
+            ..View::default()
+        }
+    );
+    assert_eq!(world.view.start, ViewMode::ThirdPerson);
+}
+
+#[test]
+fn a_bad_view_is_refused_naming_the_field_and_what_is_allowed() {
+    let read = |view: &str| World::from_json(&with_view(view)).unwrap_err().to_string();
+    let e = read("  \"view\": {\"start\": \"second\"}");
+    assert!(
+        e.contains("view.start must be `first_person` or `third_person`, got \"second\""),
+        "{e}"
+    );
+    let e = read("  \"view\": {\"start\": 1}");
+    assert!(e.contains("view.start must be a string"), "{e}");
+    let e = read("  \"view\": {\"thrird_person\": false}");
+    assert!(
+        e.contains("unknown field `thrird_person`") && e.contains("`third_person`"),
+        "{e}"
+    );
+    let e = read("  \"view\": \"first_person\"");
+    assert!(e.contains("it must be an object"), "{e}");
+    let e = read("  \"view\": {\"crosshair\": \"no\"}");
+    assert!(
+        e.contains("view.crosshair must be `true` or `false`"),
+        "{e}"
+    );
+    // A `.gamecraft` file also says where.
+    let text = with_view("  \"view\": {\"start\": \"second\"}");
+    let line = text.lines().position(|l| l.contains("\"view\"")).unwrap() + 1;
+    let e = World::from_json(&text).unwrap_err().to_string();
+    assert!(e.contains(&format!("line {line}")), "{e}");
+    // The rule, checked by the world: a world that forbids the third person does not start
+    // in it. The error names the field and the way out.
+    let e = read("  \"view\": {\"start\": \"third_person\", \"third_person\": false}");
+    assert!(
+        e.contains(
+            "view.start is third person; it must be `first_person` while \
+                    `view.third_person` is false"
+        ),
+        "{e}"
+    );
+    // The same world built through the API, and one whose start is allowed.
+    let mut world = full_world();
+    world.view.third_person = false;
+    let e = world.validate().unwrap_err().to_string();
+    assert!(e.contains("view.start is third person"), "{e}");
+    assert!(
+        world.to_json().is_err(),
+        "an invalid world is never written"
+    );
+    world.view.start = ViewMode::FirstPerson;
+    assert!(world.validate().is_ok());
+    assert!(world.to_json().is_ok());
+    world.view.crosshair = false;
+    assert!(world.validate().is_ok());
+    // The reader itself does not check the rule (the world does), and takes a plain object.
+    let strict =
+        View::read(&serde_json::json!({"start": "first_person", "third_person": false})).unwrap();
+    assert_eq!(
+        strict,
+        View {
+            start: ViewMode::FirstPerson,
+            third_person: false,
+            ..View::default()
+        }
+    );
+    assert_eq!(View::read(&serde_json::json!({})).unwrap(), View::default());
+    assert!(
+        View::read(&serde_json::json!({"start": "third_person", "third_person": false})).is_ok()
+    );
+    // A null is how a merge patch removes a key a pack below set: the default again.
+    assert_eq!(
+        View::read(&serde_json::json!({"start": null, "crosshair": false})).unwrap(),
+        View {
+            crosshair: false,
+            ..View::default()
+        }
+    );
+}
+
+#[test]
+fn a_view_shows_the_first_person_always_and_the_third_only_when_allowed() {
+    let free = View::default();
+    assert!(free.allows(ViewMode::FirstPerson) && free.allows(ViewMode::ThirdPerson));
+    let strict = View::starting(ViewMode::FirstPerson);
+    assert!(strict.allows(ViewMode::FirstPerson) && strict.allows(ViewMode::ThirdPerson));
+    let mut strict = strict;
+    strict.third_person = false;
+    assert!(strict.allows(ViewMode::FirstPerson));
+    assert!(!strict.allows(ViewMode::ThirdPerson));
+    assert!(View::default().is_default());
+    assert!(!strict.is_default());
+}
+
+#[test]
+fn a_view_is_read_as_a_command_line_spells_it_and_named_in_a_sentence() {
+    for (text, mode) in [
+        ("first", ViewMode::FirstPerson),
+        ("first_person", ViewMode::FirstPerson),
+        (" third ", ViewMode::ThirdPerson),
+        ("third_person", ViewMode::ThirdPerson),
+    ] {
+        assert_eq!(ViewMode::parse(text), Some(mode), "{text}");
+    }
+    for bad in ["", "second", "FIRST", "first-person", "3rd"] {
+        assert_eq!(ViewMode::parse(bad), None, "{bad}");
+    }
+    assert_eq!(ViewMode::FirstPerson.short_name(), "first");
+    assert_eq!(ViewMode::ThirdPerson.short_name(), "third");
+    assert_eq!(ViewMode::FirstPerson.to_string(), "first person");
+    assert_eq!(ViewMode::ThirdPerson.to_string(), "third person");
+    assert_eq!(ViewMode::FirstPerson.toggled(), ViewMode::ThirdPerson);
+    assert_eq!(ViewMode::ThirdPerson.toggled(), ViewMode::FirstPerson);
+}

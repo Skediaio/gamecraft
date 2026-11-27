@@ -126,6 +126,7 @@ pub struct Registration {
 /// Every command module's list. A new module of commands is one more line here.
 const MODULES: &[&[Registration]] = &[
     crate::world_cmds::SPECS,
+    crate::view_cmds::SPECS,
     crate::entity_cmds::SPECS,
     crate::play_cmds::SPECS,
     crate::combat_cmds::SPECS,

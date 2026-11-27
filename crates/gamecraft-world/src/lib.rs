@@ -1,8 +1,9 @@
 //! The GameCraft world document (layer L1).
 //!
 //! A [`World`] is the source of truth of a game world: its terrain recipe, its environment
-//! (time, sun, weather), its prefabs, its entities with their components, and its scenario: variables,
-//! objectives and triggers whose actions are commands. It is pure data with serde:
+//! (time, sun, weather), how it is seen when it is played ([`View`]: the starting view, whether
+//! the third person is allowed, the crosshair), its prefabs, its entities with their components,
+//! and its scenario: variables, objectives and triggers whose actions are commands. It is pure data with serde:
 //! [`World::to_json`] and [`World::from_json`] read and write the `.gamecraft` file format,
 //! version [`FORMAT_VERSION`], with a stable field and entity order so documents diff and merge.
 //! [`World::validate`] checks every invariant and names the field, the value and the allowed
@@ -49,6 +50,7 @@ pub mod sculpt;
 mod store;
 mod terrain;
 pub mod tiles;
+mod view;
 pub mod water;
 mod world;
 
@@ -87,5 +89,6 @@ pub use scenario::{
 pub use sculpt::{PaintRule, TerrainEdit, TerrainLayer, is_terrain_layer_name};
 pub use terrain::{HeightField, Rebuilt, Terrain, TerrainSource};
 pub use tiles::CachedBuild;
+pub use view::{View, ViewMode};
 pub use water::{Water, WaterArea, depth_at, inside_outline, surface_at, water_areas};
 pub use world::{FORMAT_VERSION, World};
