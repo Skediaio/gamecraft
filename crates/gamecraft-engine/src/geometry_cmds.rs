@@ -4,9 +4,11 @@
 //! A ray hits the terrain (the triangle surface of [`gamecraft_world::HeightField`]) and the
 //! `shape` component of every entity, solid or not: a box turned by the entity's
 //! `rotation_y_deg`, a sphere or a capped cylinder, sized by `size * scale` and standing on the
-//! entity's position. Plants and characters are not hit yet. A ray that starts inside a shape
-//! hits it at distance 0. The ray maths is [`gamecraft_sim::ray`], the very code the simulation
-//! uses for projectiles and perception.
+//! entity's position. With `plants: true` a plant is hit too, as an upright cylinder
+//! ([`plant_cylinder`]): its trunk where its species has one, else the cylinder around the whole
+//! plant. Characters are not hit yet. A ray that starts inside a shape hits it at distance 0.
+//! The ray maths is [`gamecraft_sim::ray`], the very code the simulation uses for projectiles
+//! and perception (which never hit plants).
 //!
 //! `query.ground` is `query.ground_height` for many points at once, for the generator of a
 //! large map that needs the ground under a thousand piers: one call, however many points.
@@ -18,8 +20,8 @@ use crate::params::Params;
 use crate::session::{Handler, Registration, Session};
 use crate::spec::{CommandSpec, ParamType as T, param, spec};
 use gamecraft_math::{Portable, rad_to_deg};
-use gamecraft_sim::ray::{self, Found, along, normalize};
-use gamecraft_world::{WaterArea, depth_at, surface_at, water_areas};
+use gamecraft_sim::ray::{self, Found, PlantCylinder, along, normalize};
+use gamecraft_world::{Entity, WaterArea, depth_at, surface_at, water_areas};
 use serde_json::{Map, Value, json};
 
 /// The commands of this module.
@@ -53,7 +55,9 @@ pub const MAX_GROUND_POINTS: usize = 65_536;
 /// Largest absolute value of a coordinate of a point of `query.ground`, metres.
 const MAX_POINT_COORDINATE_M: f64 = 1e6;
 
-const NOT_HIT: &str = "Plants and characters are not hit yet.";
+const NOT_HIT: &str = "Characters are not hit yet.";
+/// What the answer says of a plant hit as the cylinder around its whole size.
+const BOUNDING_CYLINDER: &str = "bounding cylinder";
 
 fn ground_height_spec() -> CommandSpec {
     spec(
@@ -178,19 +182,52 @@ fn ground(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
     Ok(json!({ "points": points }))
 }
 
+/// The upright cylinder a plant entity is hit as with `plants: true`: its trunk where its
+/// species has one ([`crate::plants::trunk`]), else the cylinder around the whole plant (as
+/// wide as its mature width and as tall as its mature height); the plant's growth and the
+/// entity's scale applied as the renderer sizes it. `None` for an entity without a plant, or
+/// for a species the library does not know: not hit.
+fn plant_cylinder(e: &Entity) -> Option<PlantCylinder> {
+    let plant = e.plant()?;
+    let size = plant.growth * e.scale.middle();
+    let (radius, height) = match crate::plants::trunk(&plant.species) {
+        Some(trunk) => (trunk.radius_m, trunk.height_m),
+        None => {
+            let species = crate::plants::species_info(&plant.species)?;
+            (species.mature_width_m / 2.0, species.mature_height_m)
+        }
+    };
+    let (radius, height) = (radius * size, height * size);
+    (radius.is_finite() && height.is_finite() && radius > 0.0 && height > 0.0)
+        .then_some((radius, height))
+}
+
 /// The nearest hit within `max_m` of a ray with a unit `dir` in the current world, through
 /// its spatial index: only the entities the ray's ground projection crosses are looked at.
-fn cast(session: &Session, origin: [f64; 3], dir: [f64; 3], max_m: f64) -> Option<Found> {
+/// With `plants`, a plant is hit as [`plant_cylinder`] says.
+fn cast(
+    session: &Session,
+    origin: [f64; 3],
+    dir: [f64; 3],
+    max_m: f64,
+    plants: bool,
+) -> Option<Found> {
     session.with_index(|index| {
-        ray::cast_in(
-            session.current_world(),
-            session.current_heights(),
-            Some(index),
-            origin,
-            dir,
-            max_m,
-            |_| false,
-        )
+        let (world, heights) = (session.current_world(), session.current_heights());
+        if plants {
+            ray::cast_counted_with_plants(
+                world,
+                heights,
+                Some(index),
+                origin,
+                dir,
+                max_m,
+                &plant_cylinder,
+            )
+            .0
+        } else {
+            ray::cast_in(world, heights, Some(index), origin, dir, max_m, |_| false)
+        }
     })
 }
 
@@ -204,13 +241,25 @@ fn describe(
     let mut v = Map::new();
     match found.entity {
         Some(id) => {
-            let name = session
-                .current_world()
-                .entity(id)
-                .map_or("", |e| e.name.as_str());
+            let entity = session.current_world().entity(id);
+            let name = entity.map_or("", |e| e.name.as_str());
             v.insert("kind".into(), json!("entity"));
             v.insert("entity".into(), json!(id.0));
             v.insert("name".into(), json!(name));
+            // A plant hit says its species and the cylinder it was hit as.
+            if let Some(plant) = entity.and_then(Entity::plant) {
+                v.insert(
+                    "plant".into(),
+                    json!({
+                        "species": plant.species,
+                        "cylinder": if crate::plants::trunk(&plant.species).is_some() {
+                            "trunk"
+                        } else {
+                            BOUNDING_CYLINDER
+                        },
+                    }),
+                );
+            }
         }
         None => {
             v.insert("kind".into(), json!("terrain"));
@@ -232,8 +281,12 @@ fn raycast_spec() -> CommandSpec {
         &format!(
             "Casts a ray in the current world and reports the nearest hit: the terrain or the \
              shape of an entity (solid or not; a box turned by the entity's rotation, a sphere \
-             or a capped cylinder, sized by size times scale). A ray that starts inside a \
-             shape hits it at distance 0. {NOT_HIT}"
+             or a capped cylinder, sized by size times scale). With plants: true a plant is hit \
+             too, as an upright cylinder standing on its position: its trunk where the species \
+             has one (a tree's or a conifer's stem up to its crown base, a palm's up to its \
+             crown), else the cylinder around the whole plant; both sized by the plant's growth \
+             and the entity's scale, and the answer's plant says which it was. A ray that \
+             starts inside a shape hits it at distance 0. {NOT_HIT}"
         ),
         vec![
             param("origin", T::Point3, "Where the ray starts.")
@@ -248,9 +301,18 @@ fn raycast_spec() -> CommandSpec {
             param("max_m", T::Number, "How far it reaches, 0.01 to 100000.")
                 .unit("m")
                 .default(json!(1000)),
+            param(
+                "plants",
+                T::Boolean,
+                "Hit plants too: as their trunk where the species has one, else as the \
+                 cylinder around the whole plant (cover and lines of sight want it; a ray that \
+                 must pass through leaves leaves it out).",
+            )
+            .default(json!(false)),
         ],
         "{hit: false} or {hit: true, kind: \"terrain\" | \"entity\", entity (id, for an \
-         entity), name (for an entity), point: [x, y, z], normal: [x, y, z], distance_m}",
+         entity), name (for an entity), plant (for a plant): {species, cylinder: \"trunk\" | \
+         \"bounding cylinder\"}, point: [x, y, z], normal: [x, y, z], distance_m}",
         json!({"origin": [0, 30, 0], "direction": [0, -1, 0.2]}),
     )
     .query()
@@ -278,7 +340,8 @@ fn raycast(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
             "`max_m` is {max_m}; it must be from {RAY_MIN_M} to {RAY_MAX_M} metres"
         )));
     }
-    let Some(found) = cast(session, origin, dir, max_m) else {
+    let plants = p.bool("plants")?.unwrap_or(false);
+    let Some(found) = cast(session, origin, dir, max_m, plants) else {
         return Ok(json!({"hit": false}));
     };
     let mut v = Map::new();
@@ -293,7 +356,8 @@ fn line_of_sight_spec() -> CommandSpec {
         "Line of Sight",
         &format!(
             "Whether the straight line between two points is clear: a ray from `from` to `to` \
-             with the hit rules of query.raycast (the terrain and every shape, solid or not). \
+             with the hit rules of query.raycast (the terrain and every shape, solid or not; \
+             with plants: true the plants too, as query.raycast hits them). \
              A hit within 1 mm of `to` does not block, so a point on the ground or on a shape \
              can be seen. A `from` inside a shape is blocked at distance 0. {NOT_HIT}"
         ),
@@ -304,9 +368,15 @@ fn line_of_sight_spec() -> CommandSpec {
             param("to", T::Point3, "Where it ends (the target).")
                 .required()
                 .unit("m"),
+            param(
+                "plants",
+                T::Boolean,
+                "Blocked by plants too, as query.raycast hits them with plants: true.",
+            )
+            .default(json!(false)),
         ],
         "{clear: bool, distance_m (from `from` to `to`), blocked_by (when not clear): {kind, \
-         entity, name (for an entity), point, distance_m}}",
+         entity, name (for an entity), plant (for a plant), point, distance_m}}",
         json!({"from": [0, 3, 0], "to": [8, 3, -10]}),
     )
     .query()
@@ -315,16 +385,23 @@ fn line_of_sight_spec() -> CommandSpec {
 fn line_of_sight(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
     let from = p.point3("from")?.ok_or_else(|| bad("missing `from`"))?;
     let to = p.point3("to")?.ok_or_else(|| bad("missing `to`"))?;
+    let plants = p.bool("plants")?.unwrap_or(false);
     let sight = session
         .with_index(|index| {
-            ray::line_of_sight_in(
-                session.current_world(),
-                session.current_heights(),
-                Some(index),
-                from,
-                to,
-                |_| false,
-            )
+            let (world, heights) = (session.current_world(), session.current_heights());
+            if plants {
+                ray::line_of_sight_counted_with_plants(
+                    world,
+                    heights,
+                    Some(index),
+                    from,
+                    to,
+                    &plant_cylinder,
+                )
+                .0
+            } else {
+                ray::line_of_sight_in(world, heights, Some(index), from, to, |_| false)
+            }
         })
         .ok_or_else(|| {
             bad(format!(

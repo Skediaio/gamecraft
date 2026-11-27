@@ -231,6 +231,10 @@ pub struct Session {
     /// for is kept beside it: a copy shares its entities). `None` until then. While playing
     /// the simulation's own index is used.
     document_index: RefCell<Option<(World, SpatialIndex)>>,
+    /// The mature size of every species of the plant library: what the document's index is
+    /// built with, so the queries that hit plants (`plants: true`) find them. The engine
+    /// knows the library; the world does not.
+    plant_sizes: Arc<BTreeMap<String, [f64; 2]>>,
 }
 
 /// What a transaction remembers of the journal: its length, end and truncation.
@@ -272,7 +276,14 @@ impl Session {
             validated: None,
             checked_entities: 0,
             document_index: RefCell::new(None),
+            plant_sizes: Arc::new(crate::plants::mature_sizes()),
         }
+    }
+
+    /// The mature size of every species of the plant library, for the index of a simulation
+    /// the session starts ([`gamecraft_sim::Sim::set_plant_sizes`]).
+    pub(crate) fn plant_sizes(&self) -> Arc<BTreeMap<String, [f64; 2]>> {
+        Arc::clone(&self.plant_sizes)
     }
 
     /// Runs `f` with the spatial index of the current world: the simulation's while playing,
@@ -292,7 +303,10 @@ impl Session {
                     index.update(&base, &self.document);
                     index
                 }
-                None => SpatialIndex::build(&self.document),
+                None => SpatialIndex::build_with_plant_sizes(
+                    &self.document,
+                    Arc::clone(&self.plant_sizes),
+                ),
             };
             *slot = Some((self.document.clone(), index));
         }

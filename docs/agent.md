@@ -222,6 +222,10 @@ tier, length_m}`:
 - `query.raycast` straight down answers with the road's id where there is a road (`kind:
   "entity"`), else `kind: "terrain"`: the way to ask "is this point on asphalt?". Lines of sight
   and projectiles hit the surface too.
+- `query.raycast` and `query.line_of_sight` take `plants: true` to hit plants, for cover and
+  lines of sight: a tree's, a conifer's or a palm's trunk (up to its crown), any other plant as
+  the cylinder around it, and the answer's `plant` says which. Without the flag rays pass
+  through plants.
 - `road.set {id, points?, width_m?, widths_m?, color?, lift_m?, tier?}` changes only what it is
   given; `widths_m` gives a width per point (a road that widens at a junction). Remove a road
   with `entity.remove`. Roads work on a running world like every world command.

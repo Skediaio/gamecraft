@@ -280,6 +280,9 @@ pub struct Sim {
     /// what a ray or a character can meet ([`Sim::index`]).
     solids: solid::Solids,
     index: SpatialIndex,
+    /// The mature size of the plant species the engine handed over for the index
+    /// ([`Sim::set_plant_sizes`]); empty for a simulation on its own.
+    plant_sizes: Arc<BTreeMap<String, [f64; 2]>>,
     /// The water areas of `world`, derived by [`Sim::replace_world`] ([`water`]).
     water: water::Waters,
     /// The characters of the running world, in id order: they move every tick.
@@ -332,6 +335,7 @@ impl Sim {
             inputs: BTreeMap::new(),
             solids: solid::Solids::default(),
             index: SpatialIndex::new(),
+            plant_sizes: Arc::default(),
             water: water::Waters::default(),
             characters: Vec::new(),
             solid_tests: 0,
@@ -569,6 +573,17 @@ impl Sim {
     /// ([`index`]): what [`ray::cast_in`] and the simulation's own rays and collisions use.
     pub fn index(&self) -> &SpatialIndex {
         &self.index
+    }
+
+    /// Hands over the mature size of the plant library's species (by id, `[width, height]`
+    /// in metres), so that the index also holds the plants and a query with `plants: true`
+    /// finds them while playing ([`SpatialIndex::build_with_plant_sizes`]). The index is
+    /// built again; the simulation's own rays never hit plants, so no tick and no hash
+    /// changes.
+    pub fn set_plant_sizes(&mut self, plant_sizes: Arc<BTreeMap<String, [f64; 2]>>) {
+        self.plant_sizes = plant_sizes;
+        self.index =
+            SpatialIndex::build_with_plant_sizes(&self.world, Arc::clone(&self.plant_sizes));
     }
 
     /// How many solids the steps have tested so far: a count of the work of character
