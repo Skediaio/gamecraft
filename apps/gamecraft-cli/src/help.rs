@@ -183,6 +183,7 @@ Usage: gamecraft-cli project new DIR --id ID [--name NAME] [--world W] [--from F
        gamecraft-cli project query DIR \"SELECT ...\" [--limit N]
        gamecraft-cli project bake SCRIPT --into DIR [--cell-size-m M] [--id ID --name NAME]
                                                            [--world W]
+       gamecraft-cli project bake-terrain DIR [--world W]
 
 A project is a folder of text files: pack.json, prefabs/<id>.json and
 worlds/<world>/{world.json, layers/<layer>.json}, layered over the packs it depends on
@@ -205,4 +206,9 @@ Actions:
            succeeded; in an existing one the bake replaces only what the script owns (the layers
            its steps add entities to and the terrain edits it added, recorded in
            worlds/<world>/bake.json), so hand edits in other layers survive. The same script
-           gives the same files; a failing step names its line and writes nothing.";
+           gives the same files; a failing step names its line and writes nothing.
+  bake-terrain  Bake the project's terrain edits into its heightmap and save, in one step
+                (terrain.bake, then project.save): the ground as it is becomes the world's
+                heightmap, one sample per node of the height field, and the sculpt edits go;
+                paint stays; the ground is the same at every sample, and only the tiles an edit
+                touched are rewritten. Prints what both answer.";

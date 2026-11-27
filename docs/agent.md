@@ -260,6 +260,11 @@ drops the earlier layer of its name).
   in `worlds/<world>/terrain/heightmap/`, and sculpt edits and paint lie over it. Without its
   samples (a missing or bad tile is named by `project.open`) there is no ground, and a command
   that needs it says so.
+- **`terrain.bake {}`** makes the ground as it is (the source with every sculpt edit) the
+  terrain's heightmap and takes the height edits away; paint stays, and the ground is the same
+  at every sample. In a project, `project.save` then writes the tiles that changed;
+  `gamecraft-cli project bake-terrain DIR` does both. One `edit.undo` step; on a running world
+  it cannot be undone.
 - **`project.query {sql}`** asks the project's index with one `SELECT`: `entities` (`id, key,
   name, layer, pack, prefab, parent, x, y, z, rotation_y_deg, scale, tags, components`),
   `entity_tags (entity_id, tag)`, `entity_components (entity_id, type, data)`, `prefabs (id,

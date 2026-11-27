@@ -233,7 +233,8 @@ from the engine, as mechanisms with no game in them, in the order they are sched
    is a terrain source named in `world.json` by its shape and content hash, its samples files of
    the project (`worlds/<world>/terrain/heightmap/`), read by `terrain.import` from a PGM, text or
    raw 16/32-bit file, with sculpting, paint and rules over it as over any terrain
-   (`decisions.md`). Open: baking a world's edits into its heightmap, a GeoTIFF decoder.
+   (`decisions.md`). Baking a world's edits into its heightmap: done 2026-11-27
+   (`terrain.bake`, the CLI's `project bake-terrain`; `decisions.md`). Open: a GeoTIFF decoder.
 4. **A navigation mesh per cell**, built from solids and terrain, rebuilt for the cells an edit
    touches and queried by the simulation (walls, gates, bridges, rooftops); part of M7, after
    cells are streamed near the player.
