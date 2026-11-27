@@ -3,7 +3,7 @@
 //! This is the only module that uses `visioncraft-flora` (AGENTS.md rule 13): no VisionCraft
 //! type leaves it.
 
-use visioncraft_flora::{Category, Species, species};
+use visioncraft_flora::{Category, Form, Species, species};
 
 /// One species of the plant library.
 #[derive(Clone, Debug, PartialEq)]
@@ -23,6 +23,52 @@ pub struct SpeciesInfo {
     pub mature_width_m: f64,
     /// Whether it keeps its leaves in winter.
     pub evergreen: bool,
+}
+
+/// The trunk of a species as a ray hits it ([`trunk`]): an upright cylinder of `radius_m`
+/// about the plant's position, from the ground to `height_m`, for a mature plant (the plant's
+/// growth and the entity's scale are applied by the caller).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Trunk {
+    /// Radius at the base, metres.
+    pub radius_m: f64,
+    /// Height of the trunk, metres.
+    pub height_m: f64,
+}
+
+/// The trunk of the species `id`, from the species' own parameters where it has one: a
+/// single-stemmed tree's stem, as wide at the base as its trunk radius ratio says and up to
+/// its crown base (where the lowest limbs leave it, at most 0.6 of the height); a conifer's,
+/// the same up to its lowest whorl; a palm's, `trunk_radius_m` wide and up to its crown (as
+/// its generator places it: the height minus the reach of the upright fronds, at least 0.3 of
+/// the height). `None` for a plant without a trunk of its own: a shrub of several stems,
+/// grass, a hedge, a climber, a perennial. A ray then hits the cylinder around the whole
+/// plant instead ([`crate::geometry_cmds::plant_cylinder`]).
+pub fn trunk(id: &str) -> Option<Trunk> {
+    let s = Species::by_id(id)?;
+    let h = f64::from(s.mature_height_m);
+    let valid = |t: Trunk| {
+        (t.radius_m.is_finite() && t.height_m.is_finite() && t.radius_m > 0.0 && t.height_m > 0.0)
+            .then_some(t)
+    };
+    match &s.params.form {
+        Form::Branching(b) if b.stems == 1 => valid(Trunk {
+            radius_m: h * f64::from(b.trunk_radius_ratio),
+            height_m: (h * f64::from(b.crown_base)).min(0.6 * h),
+        }),
+        Form::Conifer(k) => valid(Trunk {
+            radius_m: h * f64::from(k.trunk_radius_ratio),
+            height_m: h * f64::from(k.crown_base),
+        }),
+        Form::Palm(p) => {
+            let crown_reach = 0.75 * f64::from(p.blade_m + p.petiole_m);
+            valid(Trunk {
+                radius_m: f64::from(p.trunk_radius_m),
+                height_m: (h - crown_reach).max(0.3 * h),
+            })
+        }
+        _ => None,
+    }
 }
 
 fn category_name(c: Category) -> &'static str {
@@ -55,6 +101,26 @@ fn info(s: &Species) -> SpeciesInfo {
 /// Every species of the library, in the library's order.
 pub fn species_list() -> Vec<SpeciesInfo> {
     species().iter().map(info).collect()
+}
+
+/// The species `id` (exact match); `None` when the library does not know it.
+pub fn species_info(id: &str) -> Option<SpeciesInfo> {
+    Species::by_id(id).map(info)
+}
+
+/// The mature size of every species, by id: `[width, height]` in metres. What the engine hands
+/// a world as derived data ([`gamecraft_world::World::set_plant_sizes`]) for a ray that hits
+/// plants and for the spatial index.
+pub fn mature_sizes() -> std::collections::BTreeMap<String, [f64; 2]> {
+    species()
+        .iter()
+        .map(|s| {
+            (
+                s.id.to_string(),
+                [f64::from(s.mature_width_m), f64::from(s.mature_height_m)],
+            )
+        })
+        .collect()
 }
 
 /// Whether `id` is a species of the library (exact match).

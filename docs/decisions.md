@@ -835,6 +835,16 @@ by the engine into one mesh draped on the terrain (`gamecraft-world/src/road.rs`
   the triangles) once per distinct offset, and the hit counts where it lies in a footprint: no
   mesh, cache or index is kept, and the sim, `query.raycast`, lines of sight and projectiles all
   see roads through `gamecraft_sim::ray::cast`.
+- **A ray hits a plant as a trunk, and only when asked** (2026-11-27). `query.raycast` and
+  `query.line_of_sight` take `plants: true`; a plant is then an upright cylinder standing on
+  its position: the trunk the species' own parameters give (a single-stemmed tree's or a
+  conifer's stem, as wide as its trunk radius ratio and up to its crown base; a palm's, up to
+  its crown as its generator places it), else the cylinder around the whole plant. Sized by
+  the plant's growth and the entity's scale, as the renderer sizes the plant. Off by default
+  so that the rays that must pass through leaves (the sun on a facade, a shot through a
+  canopy) keep doing so, and the simulation's own rays (projectiles, perception) never hit
+  plants: the hashes stay. The crown is not hit: leaves are see-through to a ray, and a
+  bounding cylinder around a tree would be a wall.
 - **Drawn per terrain chunk and colour,** so thousands of roads are a few dozen items the renderer
   culls by chunk; roughness 0.85, puddles when wet. Roads cast and receive shadows like the
   ground: a 3 cm lift shades a strip a few centimetres wide beside the road's sunny edge.

@@ -2,7 +2,9 @@
 //! `query.line_of_sight`) and the simulation (projectile hits, perception): a ray against a box
 //! turned about Y, a sphere, an upright capped cylinder and a capsule, and [`cast`] and
 //! [`line_of_sight`] against the terrain, every entity's `shape`, every model's collider boxes
-//! and the surface of every `road` ([`gamecraft_world::raycast_roads`]). Pure `f64` functions,
+//! and the surface of every `road` ([`gamecraft_world::raycast_roads`]); a plant only where the
+//! caller says what to hit ([`PlantCylinder`], the engine's queries with `plants: true`). Pure
+//! `f64` functions,
 //! deterministic (sines through [`gamecraft_math::Portable`]), never panicking: every division
 //! and square root is guarded and a non-finite result is a miss.
 //!
@@ -310,6 +312,30 @@ pub fn ray_shape(origin: [f64; 3], dir: [f64; 3], e: &Entity, shape: &Shape) -> 
     }
 }
 
+/// The upright cylinder a plant is hit as, where a ray hits plants: its radius and height in
+/// metres, standing on the entity's position (world size: the species' own, sized by the
+/// plant's growth and the entity's scale). The engine's queries give a trunk where the species
+/// has one and the cylinder around the whole plant otherwise; the simulation's own rays give
+/// none, so projectiles and perception pass through plants.
+pub type PlantCylinder = (f64, f64);
+
+/// Whom a ray meets beyond what it is cast against: the entities `skip` names it passes
+/// through, and what a plant is hit as (`plants`; `None` passes it through).
+struct Rules<'a> {
+    skip: &'a dyn Fn(EntityId) -> bool,
+    plants: &'a dyn Fn(&Entity) -> Option<PlantCylinder>,
+}
+
+/// No plant is hit: what the simulation's own rays pass.
+fn no_plants(_: &Entity) -> Option<PlantCylinder> {
+    None
+}
+
+/// No entity is skipped.
+fn nobody(_: EntityId) -> bool {
+    false
+}
+
 /// What a [`cast`] hit.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Found {
@@ -321,11 +347,12 @@ pub struct Found {
 
 /// The nearest hit within `max_m` of a ray with a unit `dir`, among the terrain (the
 /// triangles of `heights`) and `entities`: the surface of every `road` on it (the ground
-/// lifted by the road's offset over its footprint, exactly as drawn), and the `shape` and the
-/// model's collider boxes ([`World::model_boxes`]) of every entity, solid or not, except those
-/// `skip` names; on a tie the terrain, then the lowest id (an entity's shape before its
-/// model). A hit whose point is not finite is no hit. With how many entities were looked
-/// at: the work, counted.
+/// lifted by the road's offset over its footprint, exactly as drawn), and the `shape`, the
+/// plant ([`PlantCylinder`], for a plant `plants` gives one) and the model's collider boxes
+/// ([`World::model_boxes`]) of every entity, solid or not, except those `skip` names; on a tie
+/// the terrain, then the lowest id (an entity's shape before its plant before its model). A hit
+/// whose point is not finite is no hit. With how many entities were looked at: the work,
+/// counted.
 fn cast_among<'w>(
     world: &'w World,
     heights: Option<&HeightField>,
@@ -333,7 +360,7 @@ fn cast_among<'w>(
     origin: [f64; 3],
     dir: [f64; 3],
     max_m: f64,
-    skip: &impl Fn(EntityId) -> bool,
+    rules: &Rules<'_>,
 ) -> (Option<Found>, usize) {
     let (mut best, mut tested): (Option<Found>, usize) = (None, 0);
     if let Some(field) = heights
@@ -352,14 +379,18 @@ fn cast_among<'w>(
     // Roads are gathered in the one pass over the entities and cast against together after.
     let mut roads: Vec<(&Entity, &Road)> = Vec::new();
     for e in entities {
-        if skip(e.id) {
+        if (rules.skip)(e.id) {
             continue;
         }
         tested += 1;
         if let Some(road) = e.road() {
             roads.push((e, road));
         }
-        if e.shape().is_none() && e.model().is_none() {
+        let plant = e
+            .plant()
+            .and_then(|_| (rules.plants)(e))
+            .and_then(|(radius, height)| ray_cylinder(origin, dir, e.position, radius, height));
+        if e.shape().is_none() && plant.is_none() && e.model().is_none() {
             continue;
         }
         let consider = |hit: Option<RayHit>, best: &mut Option<Found>| {
@@ -384,6 +415,7 @@ fn cast_among<'w>(
             e.shape().and_then(|shape| ray_shape(origin, dir, e, shape)),
             &mut best,
         );
+        consider(plant, &mut best);
         // The model's collider: its bounding box, or each part of its own geometry.
         world.model_boxes(e, &mut |b| {
             consider(ray_box(origin, dir, b.center, b.half, b.yaw_deg), &mut best)
@@ -423,9 +455,9 @@ fn cast_all(
     origin: [f64; 3],
     dir: [f64; 3],
     max_m: f64,
-    skip: &impl Fn(EntityId) -> bool,
+    rules: &Rules<'_>,
 ) -> (Option<Found>, usize) {
-    cast_among(world, heights, world.entities(), origin, dir, max_m, skip)
+    cast_among(world, heights, world.entities(), origin, dir, max_m, rules)
 }
 
 /// The nearest hit within `max_m` of a ray with a unit `dir, over every entity of the world
@@ -439,7 +471,18 @@ pub fn cast(
     max_m: f64,
     skip: impl Fn(EntityId) -> bool,
 ) -> Option<Found> {
-    cast_all(world, heights, origin, dir, max_m, &skip).0
+    cast_all(
+        world,
+        heights,
+        origin,
+        dir,
+        max_m,
+        &Rules {
+            skip: &skip,
+            plants: &no_plants,
+        },
+    )
+    .0
 }
 
 /// [`cast`] through a [`SpatialIndex`]: only the entities whose footprint the ray's ground
@@ -467,6 +510,31 @@ pub fn cast_counted(
     max_m: f64,
     skip: impl Fn(EntityId) -> bool,
 ) -> (Option<Found>, usize) {
+    cast_among_indexed(
+        world,
+        heights,
+        index,
+        origin,
+        dir,
+        max_m,
+        &Rules {
+            skip: &skip,
+            plants: &no_plants,
+        },
+    )
+}
+
+/// [`cast_counted`] with the entities `rules` names skipped and the plants `rules` says hit,
+/// through a [`SpatialIndex`] when that is cheaper than every entity.
+fn cast_among_indexed(
+    world: &World,
+    heights: Option<&HeightField>,
+    index: Option<&SpatialIndex>,
+    origin: [f64; 3],
+    dir: [f64; 3],
+    max_m: f64,
+    rules: &Rules<'_>,
+) -> (Option<Found>, usize) {
     match index.and_then(|i| i.ray_candidates(origin, dir, max_m)) {
         Some(ids) => cast_among(
             world,
@@ -475,10 +543,35 @@ pub fn cast_counted(
             origin,
             dir,
             max_m,
-            &skip,
+            rules,
         ),
-        None => cast_all(world, heights, origin, dir, max_m, &skip),
+        None => cast_all(world, heights, origin, dir, max_m, rules),
     }
+}
+
+/// [`cast_counted`] with plants hit too and nobody skipped: for a plant entity, `plants` gives
+/// the cylinder it is hit as ([`PlantCylinder`]); `None` passes it through.
+pub fn cast_counted_with_plants(
+    world: &World,
+    heights: Option<&HeightField>,
+    index: Option<&SpatialIndex>,
+    origin: [f64; 3],
+    dir: [f64; 3],
+    max_m: f64,
+    plants: &impl Fn(&Entity) -> Option<PlantCylinder>,
+) -> (Option<Found>, usize) {
+    cast_among_indexed(
+        world,
+        heights,
+        index,
+        origin,
+        dir,
+        max_m,
+        &Rules {
+            skip: &nobody,
+            plants,
+        },
+    )
 }
 
 /// A hit this close to the far end of a line of sight does not block it (the ground or the
@@ -530,6 +623,52 @@ pub fn line_of_sight_counted(
     to: [f64; 3],
     skip: impl Fn(EntityId) -> bool,
 ) -> (Option<Sight>, usize) {
+    line_of_sight_in_rule(
+        world,
+        heights,
+        index,
+        from,
+        to,
+        &Rules {
+            skip: &skip,
+            plants: &no_plants,
+        },
+    )
+}
+
+/// [`line_of_sight_counted`] with plants hit too and nobody skipped, as
+/// [`cast_counted_with_plants`] is [`cast_counted`].
+pub fn line_of_sight_counted_with_plants(
+    world: &World,
+    heights: Option<&HeightField>,
+    index: Option<&SpatialIndex>,
+    from: [f64; 3],
+    to: [f64; 3],
+    plants: &impl Fn(&Entity) -> Option<PlantCylinder>,
+) -> (Option<Sight>, usize) {
+    line_of_sight_in_rule(
+        world,
+        heights,
+        index,
+        from,
+        to,
+        &Rules {
+            skip: &nobody,
+            plants,
+        },
+    )
+}
+
+/// [`line_of_sight_counted`] with the entities `rules` names skipped and the plants `rules`
+/// says hit.
+fn line_of_sight_in_rule(
+    world: &World,
+    heights: Option<&HeightField>,
+    index: Option<&SpatialIndex>,
+    from: [f64; 3],
+    to: [f64; 3],
+    rules: &Rules<'_>,
+) -> (Option<Sight>, usize) {
     let delta = sub(to, from);
     if delta.iter().any(|c| !c.is_finite()) {
         return (None, 0);
@@ -551,17 +690,17 @@ pub fn line_of_sight_counted(
     }
     let reach = distance - LINE_OF_SIGHT_END_TOLERANCE_M;
     let (blocked_by, tested) = if reach > 0.0 {
-        cast_counted(world, heights, index, from, dir, reach, skip)
+        cast_among_indexed(world, heights, index, from, dir, reach, rules)
     } else {
         // Shorter than the tolerance: only a start inside a shape blocks.
-        let (found, tested) = cast_counted(
+        let (found, tested) = cast_among_indexed(
             world,
             heights,
             index,
             from,
             dir,
             LINE_OF_SIGHT_END_TOLERANCE_M,
-            skip,
+            rules,
         );
         (
             found.filter(|f| f.hit.distance_m == 0.0 && f.entity.is_some()),

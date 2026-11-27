@@ -205,6 +205,10 @@ the project's `ENGINE-WISHLIST.md`):
 - ~~**Model collision finer than the bounding box**~~: done 2026-11-26: a model with the collider
   `mesh` collides with its own geometry (a box per `*_collider` or `*-collider` node of its
   file, else per mesh), so recessed doorways are walked through and balconies stood on.
+- ~~**A raycast can hit plants**~~: done 2026-11-27: `query.raycast` and
+  `query.line_of_sight` take `plants: true`; a tree's, a conifer's or a palm's trunk (up to
+  its crown, from the species' parameters), any other plant as the cylinder around it, sized by
+  growth and scale (`decisions.md`). Off by default; characters are not hit yet.
 - ~~**Wires and cables as splines**~~: done 2026-11-27 as a `cable` component: two ends, each an
   entity's position plus an offset in its frame, and a sag; drawn as a tube hanging in a
   parabola that follows the entities it hangs from (`design/cables.md`).
