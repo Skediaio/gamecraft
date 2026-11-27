@@ -6,7 +6,8 @@
 //! platform; [`Sim::state_hash`] is the oracle for that (AGENTS.md, rule 3).
 //!
 //! A running world can be changed between two ticks with [`Sim::replace_world`]: that is the
-//! game master's hand (AGENTS.md, rule 6).
+//! game master's hand (AGENTS.md, rule 6). The take-over costs what the change touched, and
+//! gives the same state as one of the whole world ([`Sim::replace_world_whole`]).
 //!
 //! # Scenario events
 //!
@@ -127,6 +128,7 @@ mod motion;
 pub mod perception;
 pub mod ray;
 mod solid;
+mod still;
 pub mod water;
 
 pub use behaviour::{Brain, BrainState};
@@ -167,10 +169,6 @@ const HASH_MARK_COMBAT: u64 = 0xC0BA_7C0B_A7C0_BA7C;
 const HASH_MARK_INSIDE: u64 = 0x5A0E_5A0E_5A0E_5A0E;
 /// Marks the held interactions in the state hash.
 const HASH_MARK_HELD: u64 = 0x1A7E_1A7E_1A7E_1A7E;
-/// Marks the bounds of the model assets in the static hash.
-const HASH_MARK_MODELS: u64 = 0x30DE_130D_E130_DE13;
-/// Marks the collision parts of the model assets that collide as their own geometry.
-const HASH_MARK_PARTS: u64 = 0x9A47_09A4_709A_4709;
 /// Marks the held facings in the state hash.
 const HASH_MARK_FACE: u64 = 0xFACE_FACE_FACE_FACE;
 
@@ -293,8 +291,12 @@ pub struct Sim {
     solid_tests: u64,
     /// How many entities the state hashes have read so far: the work ([`Sim::hash_reads`]).
     hash_reads: Cell<u64>,
-    /// The hash of `world` without its characters' positions and rotations.
-    static_hash: u64,
+    /// How many entities the last take-over looked at: the work ([`Sim::takeover_reads`]).
+    takeover_reads: usize,
+    /// What the static hash is taken of, kept from one take-over to the next (`still`):
+    /// the running world's text in pieces and the assets that collide. Shared while the
+    /// simulation is only copied.
+    still: Option<Arc<still::Still>>,
     /// The zones, interactables and trigger times of `world`, derived by
     /// [`Sim::replace_world`].
     watch: events::Watch,
@@ -344,7 +346,8 @@ impl Sim {
             healths: Vec::new(),
             solid_tests: 0,
             hash_reads: Cell::new(0),
-            static_hash: 0,
+            takeover_reads: 0,
+            still: None,
             watch: events::Watch::default(),
             inside: BTreeSet::new(),
             held: BTreeSet::new(),
@@ -363,7 +366,7 @@ impl Sim {
             sim.world.terrain = Some(terrain.clone());
             sim.heights = Some(field);
         }
-        sim.replace_world(world)?;
+        sim.take_over(world, None)?;
         Ok(sim)
     }
 
@@ -596,6 +599,22 @@ impl Sim {
     /// Counts an entity the state hash read.
     fn read(&self) {
         self.hash_reads.set(self.hash_reads.get().saturating_add(1));
+    }
+
+    /// How many entities the last take-over ([`Sim::replace_world`]) looked at one by one:
+    /// what it checked, hashed and gathered its lists and solids from. A whole take-over
+    /// reads them all; one for the entities a change touched reads those, and the entities a
+    /// removal left referring to a gone entity (AGENTS.md rule 18).
+    pub fn takeover_reads(&self) -> usize {
+        self.takeover_reads
+    }
+
+    /// How many pieces of the static hash's text the last take-over
+    /// ([`Sim::replace_world`]) wrote: one per entity written on its own that differs from
+    /// the world the text was as (the change's entities and those the ticks moved or hurt
+    /// since), the instance it belongs to included. A whole take-over writes them all.
+    pub fn takeover_pieces(&self) -> usize {
+        self.still.as_ref().map_or(0, |s| s.written())
     }
 
     /// The depth of the water the character `id` stands in, metres: `None` for a character on
@@ -963,109 +982,219 @@ impl Sim {
     /// and a behaviour that exist in both keep their state, new ones start fresh (a full
     /// magazine; the base state, with the entity's place as its post); a behaviour whose route
     /// changed walks to the new route's first point next. On an error nothing changes.
+    ///
+    /// What it costs is what changed. The world is validated as a change of the running world
+    /// (which is valid: it started from a world that passed and the steps keep it so), the
+    /// lists, the solids, the water, the spatial index and the text of the static hash are
+    /// brought up to date for the entities the change touched or drove out
+    /// ([`World::changes_since`]), and their pieces of that text are the ones written again:
+    /// [`Sim::takeover_reads`] says how many entities that was. What cannot be listed that way
+    /// is a whole take-over ([`Sim::replace_world_whole`]): a prefab changed, an entity got
+    /// another parent, the terrain or the bounds or the parts of the assets changed (they are
+    /// in every entity's ground, solids and footprint). Both give the same state.
     pub fn replace_world(&mut self, world: World) -> Result<(), SimError> {
-        world
-            .validate()
-            .map_err(|e| SimError::World(e.to_string()))?;
-        let static_hash = static_hash(&world)?;
-        // `None`: keep the current height field (the terrain did not change). A sculpted
-        // terrain is rebuilt in the tiles its change touches only.
-        let to_sim = |e: gamecraft_world::WorldError| SimError::World(e.to_string());
-        let rebuilt = match (&world.terrain, &self.world.terrain, &self.heights) {
-            (Some(terrain), Some(old), _) if old == terrain => None,
-            // A heightmap the host has not handed the samples of yet: no ground until then.
-            (Some(terrain), _, _) if terrain.needs_samples() => Some(None),
-            (Some(terrain), Some(old), Some(field)) => Some(Some(Arc::new(
-                terrain.rebuild(old, field).map_err(to_sim)?.field,
-            ))),
-            (Some(terrain), _, _) => Some(Some(Arc::new(terrain.build().map_err(to_sim)?))),
-            (None, _, _) => Some(None),
-        };
-        // One pass over the world (in id order) gathers everything derived from its
-        // entities: the characters and their bodies and inputs, the magazines, the brains,
-        // the entities with health, the zones, the interactables and the solids.
-        let mut bodies = BTreeMap::new();
-        let mut inputs = BTreeMap::new();
-        let mut magazines = BTreeMap::new();
-        let mut brains = BTreeMap::new();
-        let mut characters = Vec::new();
-        let mut healths = Vec::new();
-        let mut watch = events::Watch::default();
-        let mut solids = solid::Solids::default();
-        for entity in world.entities() {
-            if entity.character().is_some() {
-                characters.push(entity.id);
-                let body = self.bodies.get(&entity.id).copied().unwrap_or_default();
-                bodies.insert(entity.id, body);
-                if let Some(input) = self.inputs.get(&entity.id) {
-                    inputs.insert(entity.id, *input);
-                }
-            }
-            if entity.health().is_some() {
-                healths.push(entity.id);
-            }
-            if entity.zone().is_some() {
-                watch.zones.push(entity.id);
-            }
-            if entity.interactable().is_some() {
-                watch.interactables.push(entity.id);
-            }
-            solids.add(&world, entity);
-            if let Some(launcher) = entity.launcher() {
-                let mut magazine = self
-                    .magazines
-                    .get(&entity.id)
-                    .copied()
-                    .unwrap_or_else(|| Magazine::full(launcher));
-                magazine.left = magazine.left.min(launcher.magazine);
-                magazines.insert(entity.id, magazine);
-            }
-            if let (Some(behaviour), Some(_)) = (entity.behaviour(), entity.character()) {
-                let mut brain = self
-                    .brains
-                    .get(&entity.id)
-                    .copied()
-                    .unwrap_or_else(|| Brain::new(entity, behaviour));
-                let old_route = self
-                    .world
-                    .entity(entity.id)
-                    .and_then(Entity::behaviour)
-                    .map(|b| b.route.as_slice());
-                if old_route.is_some_and(|r| r != behaviour.route.as_slice()) {
-                    // A new route starts at its first point.
-                    brain.waypoint = 0;
-                }
-                brain.adapt(behaviour);
-                brains.insert(entity.id, brain);
-            }
+        match self.listed(&world) {
+            Some(changes) => self.take_over(world, Some(changes)),
+            None => self.replace_world_whole(world),
         }
-        self.taken_over.retain(|id| brains.contains_key(id));
-        self.sounds.retain(|(id, _)| brains.contains_key(id));
-        self.magazines = magazines;
-        self.brains = brains;
-        watch.times = events::Watch::times_of_triggers(&world);
-        self.watch = watch;
+    }
+
+    /// [`Sim::replace_world`] keeping nothing of the take-over before: every entity is looked
+    /// at, the text of the static hash is written again, and the height field and the spatial
+    /// index are rebuilt as the terrain and the assets demand. What [`Sim::replace_world`]
+    /// falls back to, and what a test compares it with: for the same world both leave the
+    /// simulation in the same state, to the bit.
+    pub fn replace_world_whole(&mut self, world: World) -> Result<(), SimError> {
+        self.take_over(world, None)
+    }
+
+    /// The change from the running world to `world`, when the take-over can be kept to what
+    /// it touched: the entities it changed or drove out can be listed
+    /// ([`World::changes_since`]) and the terrain, the bounds and the parts of the assets are
+    /// the same.
+    fn listed(&self, world: &World) -> Option<gamecraft_world::Changes> {
+        let changes = world.changes_since(&self.world)?;
+        let same_assets = world.all_model_bounds() == self.world.all_model_bounds()
+            && world.all_model_parts() == self.world.all_model_parts();
+        (world.terrain == self.world.terrain && same_assets).then_some(changes)
+    }
+
+    /// The take-over (see [`Sim::replace_world`]): of the change `changes` from the running
+    /// world, or of everything when it is `None`.
+    fn take_over(
+        &mut self,
+        world: World,
+        changes: Option<gamecraft_world::Changes>,
+    ) -> Result<(), SimError> {
+        let to_sim = |e: gamecraft_world::WorldError| SimError::World(e.to_string());
+        let checked = match &changes {
+            // The running world is valid, so what it validated before needs no look again.
+            Some(_) => world.validate_change(&self.world).map_err(to_sim)?,
+            None => world
+                .validate()
+                .map_err(to_sim)
+                .map(|()| world.entity_count())?,
+        };
+        // `None`: keep the current height field (the terrain did not change, which a listed
+        // change says). A sculpted terrain is rebuilt in the tiles its change touches only.
+        let rebuilt = if changes.is_some() {
+            None
+        } else {
+            match (&world.terrain, &self.world.terrain, &self.heights) {
+                (Some(terrain), Some(old), _) if old == terrain => None,
+                // A heightmap the host has not handed the samples of yet: no ground until then.
+                (Some(terrain), _, _) if terrain.needs_samples() => Some(None),
+                (Some(terrain), Some(old), Some(field)) => Some(Some(Arc::new(
+                    terrain.rebuild(old, field).map_err(to_sim)?.field,
+                ))),
+                (Some(terrain), _, _) => Some(Some(Arc::new(terrain.build().map_err(to_sim)?))),
+                (None, _, _) => Some(None),
+            }
+        };
+        // The world the simulation derived everything last, at the take-over before (what
+        // the static hash's text is as): what the ticks changed since is brought along too.
+        let as_of = self.still.as_ref().map(|still| still.as_of().clone());
+        // The static hash: of the running world's text in pieces and of the assets that
+        // collide, brought up to date from the world they are as where the change lets it
+        // be (a character the ticks moved or hurt is among what it writes again).
+        match &changes {
+            Some(_) => {
+                let kept = match &mut self.still {
+                    Some(still) => {
+                        Arc::make_mut(still).update(&world)?;
+                        true
+                    }
+                    None => false,
+                };
+                if !kept {
+                    self.still = Some(Arc::new(still::Still::of(&world)?));
+                }
+            }
+            None => self.still = Some(Arc::new(still::Still::of(&world)?)),
+        }
+        let read = match &changes {
+            // Everything: the entities in id order, each with what was kept of it.
+            None => {
+                let (mut old_bodies, mut old_inputs) = (
+                    std::mem::take(&mut self.bodies),
+                    std::mem::take(&mut self.inputs),
+                );
+                let (mut old_magazines, mut old_brains) = (
+                    std::mem::take(&mut self.magazines),
+                    std::mem::take(&mut self.brains),
+                );
+                self.characters.clear();
+                self.healths.clear();
+                self.watch = events::Watch::default();
+                self.solids = solid::Solids::default();
+                let mut ids = Vec::with_capacity(world.entity_count());
+                for entity in world.entities() {
+                    ids.push(entity.id);
+                    let kept = (
+                        old_bodies.remove(&entity.id),
+                        old_inputs.remove(&entity.id),
+                        old_magazines.remove(&entity.id),
+                        old_brains.remove(&entity.id),
+                    );
+                    gather(
+                        &mut self.bodies,
+                        &mut self.inputs,
+                        &mut self.magazines,
+                        &mut self.brains,
+                        &mut self.characters,
+                        &mut self.healths,
+                        &mut self.watch,
+                        &self.world,
+                        entity,
+                        kept,
+                    );
+                }
+                self.solids.renew(&world, &ids);
+                self.water = water::Waters::of(&world);
+                ids.len()
+            }
+            // The entities the change touched or drove out, in id order: what was kept of
+            // each comes out and goes back in as what it is now.
+            Some(changes) => {
+                let touched = changes.touched();
+                // What else differs from the world the solids, the water and the index are
+                // as (the take-over before): the ticks move and hurt characters, and water
+                // on a character moves with it, as after a whole take-over.
+                let derived: Vec<EntityId> = as_of
+                    .as_ref()
+                    .and_then(|as_of| world.changes_since(as_of))
+                    .map(|since| {
+                        touched
+                            .iter()
+                            .copied()
+                            .chain(since.changed)
+                            .collect::<BTreeSet<EntityId>>()
+                            .into_iter()
+                            .collect()
+                    })
+                    .unwrap_or(touched.clone());
+                for &id in &touched {
+                    let kept = (
+                        self.bodies.remove(&id),
+                        self.inputs.remove(&id),
+                        self.magazines.remove(&id),
+                        self.brains.remove(&id),
+                    );
+                    for list in [
+                        &mut self.characters,
+                        &mut self.healths,
+                        &mut self.watch.zones,
+                        &mut self.watch.interactables,
+                    ] {
+                        let at = list.partition_point(|&there| there < id);
+                        if list.get(at) == Some(&id) {
+                            list.remove(at);
+                        }
+                    }
+                    if let Some(entity) = world.entity(id) {
+                        gather(
+                            &mut self.bodies,
+                            &mut self.inputs,
+                            &mut self.magazines,
+                            &mut self.brains,
+                            &mut self.characters,
+                            &mut self.healths,
+                            &mut self.watch,
+                            &self.world,
+                            entity,
+                            kept,
+                        );
+                    }
+                }
+                self.solids.renew(&world, &derived);
+                self.water.renew(&world, &derived);
+                touched.len().max(checked)
+            }
+        };
+        // The index starts from the world it is as too (the simulation's while nothing was
+        // derived since).
+        let running = self.world.clone();
+        let index_from: &World = match &changes {
+            Some(_) => as_of.as_ref().unwrap_or(&running),
+            None => &running,
+        };
+        self.taken_over.retain(|id| self.brains.contains_key(id));
+        self.sounds.retain(|(id, _)| self.brains.contains_key(id));
+        self.watch.times = events::Watch::times_of_triggers(&world);
         let zone_ids: BTreeSet<EntityId> = self.watch.zones.iter().copied().collect();
         self.inside
-            .retain(|(who, zone)| bodies.contains_key(who) && zone_ids.contains(zone));
-        self.held.retain(|who| bodies.contains_key(who));
-        // Nothing fails from here on: what is derived comes from the old and the new world.
-        // The index changes only for the entities the change touched.
+            .retain(|(who, zone)| self.bodies.contains_key(who) && zone_ids.contains(zone));
+        self.held.retain(|who| self.bodies.contains_key(who));
+        // The index changes only for the entities the change touched, and is built again
+        // when nothing can be kept.
         let mut index = std::mem::take(&mut self.index);
-        index.update(&self.world, &world);
-        let water = water::Waters::of(&world);
+        index.update(index_from, &world);
         self.world = world;
         if let Some(heights) = rebuilt {
             self.heights = heights;
         }
-        self.bodies = bodies;
-        self.inputs = inputs;
-        self.static_hash = static_hash;
         self.index = index;
-        self.solids = solids;
-        self.water = water;
-        self.characters = characters;
-        self.healths = healths;
+        self.takeover_reads = read;
         Ok(())
     }
 
@@ -1080,7 +1209,7 @@ impl Sim {
     pub fn state_hash(&self) -> u64 {
         let mut hasher = StateHasher::new();
         hasher.write_u64(self.tick);
-        hasher.write_u64(self.static_hash);
+        hasher.write_u64(self.still.as_ref().map_or(0, |s| s.hash()));
         for (id, body) in &self.bodies {
             hasher.write_u64(id.0);
             if let Some(entity) = self.world.entity(*id) {
@@ -1274,94 +1403,65 @@ impl Sim {
     }
 }
 
-/// The hash of a world's static content: its JSON text with every character's position and
-/// rotation set to zero, since those move and are hashed per tick by [`Sim::state_hash`], and
-/// the derived bounds of the model assets that collide. What only changes a picture is left
-/// out: the distances at which a model changes level of detail and stops being drawn.
-/// Called with a world that passed [`World::validate`].
-fn static_hash(world: &World) -> Result<u64, SimError> {
-    let mut still = world.clone();
-    // One pass over the world names the characters and the models drawn at distances of
-    // their own, and the assets that collide by their bounds and those that collide as
-    // their parts.
-    let mut characters: Vec<EntityId> = Vec::new();
-    let mut drawn_far: Vec<EntityId> = Vec::new();
-    let mut used: BTreeSet<&str> = BTreeSet::new();
-    let mut meshed: Vec<(&str, &[gamecraft_world::ModelBox])> = Vec::new();
-    for e in world.entities() {
-        if e.character().is_some() {
-            characters.push(e.id);
-        }
-        let Some(m) = e.model() else {
-            continue;
-        };
-        if m.lod_distances_m.is_some() || m.draw_distance_m.is_some() {
-            drawn_far.push(e.id);
-        }
-        if m.collider.collides() {
-            used.insert(m.asset.as_str());
-        }
-        // One entry per entity whose model has the `mesh` collider, as before: several
-        // entities on one asset are several entries.
-        if m.collider == gamecraft_world::ModelCollider::Mesh
-            && let Some(parts) = world.model_parts(&m.asset)
-        {
-            meshed.push((m.asset.as_str(), parts));
+/// Gathers what the simulation keeps of `entity` of `world`, the world taken over, from what
+/// it kept of the entity before (`kept`: its body, input, magazine and brain; the entity as it
+/// was is in `old`): the lists in id order, a character's body and input, a launcher's
+/// magazine and a behaviour's brain. Called for the entities of `world` in id order, or for
+/// the entities a change touched in id order; the lists come out the same.
+#[allow(clippy::too_many_arguments)]
+fn gather(
+    bodies: &mut BTreeMap<EntityId, Body>,
+    inputs: &mut BTreeMap<EntityId, Input>,
+    magazines: &mut BTreeMap<EntityId, Magazine>,
+    brains: &mut BTreeMap<EntityId, Brain>,
+    characters: &mut Vec<EntityId>,
+    healths: &mut Vec<EntityId>,
+    watch: &mut events::Watch,
+    old: &World,
+    entity: &Entity,
+    kept: (Option<Body>, Option<Input>, Option<Magazine>, Option<Brain>),
+) {
+    let (body, input, magazine, brain) = kept;
+    if entity.character().is_some() {
+        insert_sorted(characters, entity.id);
+        bodies.insert(entity.id, body.unwrap_or_default());
+        if let Some(input) = input {
+            inputs.insert(entity.id, input);
         }
     }
-    for id in characters {
-        if let Some(entity) = still.entity_mut(id) {
-            entity.position = [0.0; 3];
-            entity.rotation_y_deg = 0.0;
-        }
+    if entity.health().is_some() {
+        insert_sorted(healths, entity.id);
     }
-    for id in drawn_far {
-        if let Some(entity) = still.entity_mut(id)
-            && let Some(model) = entity.model().cloned()
-        {
-            entity.set_component(gamecraft_world::Component::Model(gamecraft_world::Model {
-                lod_distances_m: None,
-                draw_distance_m: None,
-                ..model
-            }));
-        }
+    if entity.zone().is_some() {
+        insert_sorted(&mut watch.zones, entity.id);
     }
-    // The caller validated `world`, and `still` differs from it in positions, rotations and
-    // draw distances set to zero or none, none of which a world can fail on: its text is
-    // written without validating a large world a second time.
-    let text = still
-        .to_json_unchecked()
-        .map_err(|e| SimError::World(e.to_string()))?;
-    let mut hasher = StateHasher::new();
-    hasher.write_str(&text);
-    // The derived bounds of the assets that collide (written only when there are any, so a
-    // world without models hashes as before): another asset under the same path is another
-    // world.
-    let bounded: Vec<(&str, &gamecraft_world::ModelBounds)> = used
-        .into_iter()
-        .filter_map(|a| world.model_bounds(a).map(|b| (a, b)))
-        .collect();
-    if !bounded.is_empty() {
-        hasher.write_u64(HASH_MARK_MODELS);
-        for (asset, b) in bounded {
-            hasher.write_str(asset);
-            for v in b.min.iter().chain(&b.max) {
-                hasher.write_f64(*v);
-            }
-        }
+    if entity.interactable().is_some() {
+        insert_sorted(&mut watch.interactables, entity.id);
     }
-    // The parts of the assets that collide as their own geometry (written only when there are
-    // any, so every world made before hashes as it did).
-    if !meshed.is_empty() {
-        hasher.write_u64(HASH_MARK_PARTS);
-        for (asset, parts) in meshed {
-            hasher.write_str(asset);
-            for b in parts {
-                for v in b.center.iter().chain(&b.half) {
-                    hasher.write_f64(*v);
-                }
-            }
-        }
+    if let Some(launcher) = entity.launcher() {
+        let mut magazine = magazine.unwrap_or_else(|| Magazine::full(launcher));
+        magazine.left = magazine.left.min(launcher.magazine);
+        magazines.insert(entity.id, magazine);
     }
-    Ok(hasher.finish())
+    if let (Some(behaviour), Some(_)) = (entity.behaviour(), entity.character()) {
+        let mut brain = brain.unwrap_or_else(|| Brain::new(entity, behaviour));
+        let old_route = old
+            .entity(entity.id)
+            .and_then(Entity::behaviour)
+            .map(|b| b.route.as_slice());
+        if old_route.is_some_and(|r| r != behaviour.route.as_slice()) {
+            // A new route starts at its first point.
+            brain.waypoint = 0;
+        }
+        brain.adapt(behaviour);
+        brains.insert(entity.id, brain);
+    }
+}
+
+/// Puts `id` in the list of ids in id order, once.
+fn insert_sorted(list: &mut Vec<EntityId>, id: EntityId) {
+    let at = list.partition_point(|&there| there < id);
+    if list.get(at) != Some(&id) {
+        list.insert(at, id);
+    }
 }

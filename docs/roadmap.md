@@ -275,10 +275,14 @@ from the engine, as mechanisms with no game in them, in the order they are sched
    0.07 ms, `sim.state` 37.9 to 0.07 ms, the simulation's own tick 27.7 to 0.013 ms, a
    kilometre of ray 0.14 ms (0.6 the day before); `sim.start` 1.55 to 1.1 s, of which the
    validation 0.26 s, the text the static hash is taken of 0.43 s and the spatial index 0.3
-   to 0.5 s (it was validated twice and walked sixteen times: now once and four times). Open:
-   a World command on a running world of that size takes it over again the same way (0.8 s
-   a command of the game master, measured in the same bench), `gm.sight` while editing
-   starts a simulation of the document for one answer, and the index's own build.
+   to 0.5 s (it was validated twice and walked sixteen times: now once and four times).
+   **A World command on a running world costs what it changed** (done 2026-11-27,
+   `decisions.md`): the take-over is for the entities the change touched (validated, hashed
+   and gathered for those), and the same state to the bit as a whole take-over. On that town:
+   `entity.set` 0.80 to 0.10 s, `entity.add` 0.72 to 0.09 s, `entity.remove` 1.48 to
+   0.13 s. Open: the static hash still reads the whole text (55 ms of 43.9 MB there: FNV-1a
+   over it; an incremental hash moves every pinned hash), `gm.sight` while editing starts a
+   simulation of the document for one answer, and the index's own build.
 9. **Filtered shadows** (PCF, soft edges) instead of stair-stepped shadow edges at eye level.
 10. ~~**Water as a surface kind in the simulation**~~: done 2026-11-26: a `water` component (an
     outline and a level, or the sea everywhere), `water.add`/`water.set`, `query.ground` and

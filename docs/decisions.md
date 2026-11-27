@@ -8,6 +8,48 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-11-27: A World command on a running world costs what it changed
+
+After the lists (the decision below), a World command of the game master on a running world
+still took the world over whole: validated again, its text written again for the static hash,
+its lists and solids made again. On the town of `tick_walks.rs` (300 336 entities; release,
+the build server) an `entity.set` took 0.80 s, an `entity.add` 0.72 s and an `entity.remove`
+1.48 s (the session checked the whole world for a removal, and the spatial index was built
+again).
+
+- **The change is listed** (`World::changes_since`: the entities it changed and those it
+  drove out, in id order; `None` when that cannot be, as before) and the simulation is
+  brought up to date for them: validated as a change of the running world
+  (`World::validate_change`), which is valid of itself (it starts from a world that passed
+  and the steps keep it so), so after ticks the check still starts from it; the lists, the
+  solids, the water, the spatial index and the assets that collide for those entities; and
+  the text of the static hash in pieces, one per entity written on its own
+  (`gamecraft_world::Text`), of which only the pieces of the entities that differ from the
+  world the text is as are written again: the change's and those the ticks moved or hurt
+  since, the instance they belong to included. A removal is checked by what referred to it: the
+  entities whose chain of parents passes through the one that is gone, found with a walk over
+  the entities (the one walk a removal still makes, in the session and in the simulation),
+  and the index takes the removed ones out instead of being built again.
+- **What cannot be listed is a whole take-over** (`Sim::replace_world_whole`): a prefab
+  changed, an entity got another parent, the terrain or the bounds or the parts of the assets
+  changed. The two give the same state to the bit: `gamecraft-sim`'s and `gamecraft-engine`'s
+  `take_over.rs` run the same worlds and the same commands both ways and compare the state
+  hash, the index (`SpatialIndex::holds`) and the lists after each one and after the ticks
+  between them.
+- **The hash of the text stays the hash of the whole text.** FNV-1a is taken of the bytes one
+  after the other and starts with the text's length, so one changed piece moves everything
+  after it: it cannot be updated for one entity without changing what it hashes, which moves
+  every pinned hash. That is what remains of the whole world's work in a command: 55 ms for
+  43.9 MB on that town. An incremental hash (a sum or a tree over per-entity hashes) is a new
+  hash: the developer's decision.
+- The same town after: `entity.set` 0.10 s, `entity.add` 0.09 s, `entity.remove` 0.13 s; the
+  simulation looked at one entity for each. The text is kept: 44 MB of it on that town,
+  beside the plan of which entities are written inside their instance.
+- **The work is counted** (`Sim::takeover_reads`, `Sim::takeover_pieces`), and
+  `a_world_command_on_a_running_world_costs_what_it_changed` (the engine),
+  `a_change_costs_its_entities_not_the_world` (the simulation) and
+  `an_update_writes_the_pieces_of_what_changed_however_large_the_world` (the world) assert it.
+
 ### 2026-11-27: What runs every tick reads lists; nothing searches the world per tick
 
 The spatial index (2026-11-26) took the walks out of the rays and the collisions, and left

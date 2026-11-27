@@ -25,11 +25,15 @@ While iterating, run less: `cargo test -p <crate>`, `cargo test -p <crate> --tes
 Tests that need a GPU skip themselves, with a line that says so, when no adapter is found. Set
 `GAMECRAFT_REQUIRE_GPU=1` to turn a missing adapter into a failure, as CI does.
 
-What things cost on a world of 300 000 entities is counted and timed by two tests that run with
-the rest: `gamecraft-sim`'s `at_scale` (rays, lines of sight, a tick with eight walkers) and
-`gamecraft-engine`'s `a_tick_does_not_walk_the_world` (the tick of the window's loop). They
-assert the counts, never the times. What the start of a simulation costs, part by part, is a
-release bench that is ignored otherwise:
+What things cost on a world of 300 000 entities is counted and timed by tests that run with
+the rest: `gamecraft-sim`'s `at_scale` (rays, lines of sight, a tick with eight walkers),
+`gamecraft-engine`'s `a_tick_does_not_walk_the_world` (the tick of the window's loop) and
+`a_world_command_on_a_running_world_costs_what_it_changed` (a World command of the game
+master), `gamecraft-sim`'s `a_change_costs_its_entities_not_the_world` and
+`gamecraft-world`'s `an_update_writes_the_pieces_of_what_changed_however_large_the_world`
+(the take-over of a change and the text it writes again). They assert the counts, never the
+times. What the start of a simulation, a tick and a World command on a running world cost,
+part by part, is a release bench that is ignored otherwise:
 
 ```sh
 cargo test --release -p gamecraft-engine --test tick_walks -- --ignored --nocapture

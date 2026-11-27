@@ -26,6 +26,10 @@
 //! A `water` component is an area covered by a flat surface at one level; where it is water and
 //! how deep follows from its outline, its level and the ground ([`water`]).
 //!
+//! The document's text can be had in pieces, one per entity, and kept up to date for the
+//! entities a change touched ([`Text`]); [`World::changes_since`] says which entities those
+//! are.
+//!
 //! No GPU, no files, no clock: everything here is deterministic. Conventions: metres, Y up,
 //! the ground plane is x and z, north is -Z and east is +X; an entity's position is its base.
 
@@ -48,6 +52,7 @@ mod scenario;
 pub mod sculpt;
 mod store;
 mod terrain;
+pub mod text;
 pub mod tiles;
 pub mod water;
 mod world;
@@ -86,6 +91,7 @@ pub use scenario::{
 };
 pub use sculpt::{PaintRule, TerrainEdit, TerrainLayer, is_terrain_layer_name};
 pub use terrain::{HeightField, Rebuilt, Terrain, TerrainSource};
+pub use text::{Still, Text};
 pub use tiles::CachedBuild;
-pub use water::{Water, WaterArea, depth_at, inside_outline, surface_at, water_areas};
-pub use world::{FORMAT_VERSION, World};
+pub use water::{Water, WaterArea, depth_at, inside_outline, surface_at, water_area, water_areas};
+pub use world::{Changes, FORMAT_VERSION, World};

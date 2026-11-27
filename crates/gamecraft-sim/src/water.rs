@@ -13,7 +13,7 @@
 //! id order; where several cover a point the highest surface counts. Nothing here has a
 //! state of its own: the depth follows from the character's position.
 
-use gamecraft_world::{WaterArea, World, depth_at};
+use gamecraft_world::{EntityId, WaterArea, World, depth_at};
 
 /// Up to this depth of water, metres, a character walks as fast as on dry land (knee-deep).
 pub const WADE_FREE_DEPTH_M: f64 = 0.5;
@@ -34,6 +34,22 @@ impl Waters {
     pub(crate) fn of(world: &World) -> Waters {
         Waters {
             areas: gamecraft_world::water_areas(world),
+        }
+    }
+
+    /// Brings the areas from the entities they were made for to those of `world` for the
+    /// entities `ids` (in id order): the same as [`Waters::of`].
+    pub(crate) fn renew(&mut self, world: &World, ids: &[EntityId]) {
+        self.areas
+            .retain(|area| ids.binary_search(&area.entity).is_err());
+        for &id in ids {
+            let Some(area) = world.entity(id).and_then(gamecraft_world::water_area) else {
+                continue;
+            };
+            let at = self
+                .areas
+                .partition_point(|other| other.entity < area.entity);
+            self.areas.insert(at, area);
         }
     }
 

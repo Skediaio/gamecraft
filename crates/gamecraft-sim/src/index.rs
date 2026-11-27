@@ -145,6 +145,15 @@ enum Placed {
     Cells(Vec<[i64; 2]>),
 }
 
+/// Where the index finds an entity ([`SpatialIndex::holds`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Found {
+    /// In the cells its footprint touches, sorted, each once.
+    Cells(Vec<[i64; 2]>),
+    /// A candidate for every query.
+    Everywhere,
+}
+
 /// Where a member is found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Place {
@@ -196,13 +205,20 @@ impl SpatialIndex {
     }
 
     /// Brings the index from `before` (the world it was built or last updated for) to `world`:
-    /// the entities that are not the very ones of `before` are taken out and put back. When
-    /// the two cannot be compared entity by entity (something was removed, the prefabs
-    /// changed) it is built again.
+    /// the entities the change touched or drove out ([`World::changes_since`]) are taken out
+    /// and, those still there, put back. When the two cannot be compared entity by entity
+    /// (the prefabs changed, an entity got another parent), or the bounds or the parts of the
+    /// assets changed (they are in every model's footprint), it is built again.
     pub fn update(&mut self, before: &World, world: &World) {
-        match world.changed_entities_since(before) {
-            Some(changed) => {
-                for id in changed {
+        if world.all_model_bounds() != before.all_model_bounds()
+            || world.all_model_parts() != before.all_model_parts()
+        {
+            *self = SpatialIndex::build(world);
+            return;
+        }
+        match world.changes_since(before) {
+            Some(changes) => {
+                for id in changes.touched() {
                     self.remove(id);
                     if let Some(e) = world.entity(id) {
                         self.insert(world, e);
@@ -211,6 +227,28 @@ impl SpatialIndex {
             }
             None => *self = SpatialIndex::build(world),
         }
+    }
+
+    /// What the index holds, entity by entity: each entity and where it is found, in id
+    /// order. The same however the index was made or brought up to date, so two of them are
+    /// compared on it.
+    pub fn holds(&self) -> Vec<(EntityId, Found)> {
+        let mut out: Vec<(EntityId, Found)> = self
+            .members
+            .iter()
+            .flatten()
+            .map(|m| {
+                (
+                    m.id,
+                    match m.place {
+                        Place::Cells => Found::Cells(m.cells.clone()),
+                        Place::Everywhere => Found::Everywhere,
+                    },
+                )
+            })
+            .collect();
+        out.sort_by_key(|(id, _)| *id);
+        out
     }
 
     /// How many entities the index holds.

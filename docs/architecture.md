@@ -173,9 +173,9 @@ to a repository of their own that both projects depend on (`decisions.md`).
   changed before worlds grow (M3).
 - Positions reach the renderer as `f32` relative to the world origin. Beyond a few kilometres
   they need to be relative to the camera (M3).
-- A running world that a command changed is taken over whole by the simulation. With many
-  entities that needs to become a change set (M2); the solids and the spatial index are
-  already updated for the entities the change touched (`World::changed_entities_since`).
-- A tick still walks every entity to find the characters, the zones and the interactables
-  (`Sim::step`, `events`), and a shot's `heard` and a behaviour's `enemy` walk the list of
-  characters: few, but a list that is kept by a walk per tick.
+- The static hash is taken of the running world's whole text (FNV-1a over its bytes), so a
+  World command on a running world still reads all of it (55 ms on 300 000 entities) however
+  little it changed; everything else of the take-over costs what changed
+  (`World::changes_since`, `decisions.md` 2026-11-27). An incremental hash is a new hash.
+- A removal walks the entities once to find what referred to the removed one (the session and
+  the simulation each).

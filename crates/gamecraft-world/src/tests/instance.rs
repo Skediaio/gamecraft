@@ -15,7 +15,7 @@ fn boxed(size: [f64; 3]) -> Vec<Component> {
     })]
 }
 
-fn child(name: &str, offset: [f64; 3], size: [f64; 3]) -> PrefabChild {
+pub(crate) fn child(name: &str, offset: [f64; 3], size: [f64; 3]) -> PrefabChild {
     PrefabChild {
         name: name.into(),
         offset,
@@ -26,7 +26,7 @@ fn child(name: &str, offset: [f64; 3], size: [f64; 3]) -> PrefabChild {
 }
 
 /// A courtyard lot: a house, four walls and a gate (6 children).
-fn lot() -> Prefab {
+pub(crate) fn lot() -> Prefab {
     Prefab {
         id: "lot".into(),
         name: "Lot".into(),
@@ -227,7 +227,7 @@ fn ids_of_children_survive_removals_of_others_and_new_spawns() {
     assert_eq!(back.next_entity_id(), EntityId(29));
 }
 
-fn house() -> Prefab {
+pub(crate) fn house() -> Prefab {
     Prefab {
         id: "house".into(),
         name: "House".into(),
@@ -236,7 +236,7 @@ fn house() -> Prefab {
     }
 }
 
-fn compound() -> Prefab {
+pub(crate) fn compound() -> Prefab {
     let mut p = lot();
     p.id = "compound".into();
     p.children.truncate(3);

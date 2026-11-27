@@ -199,20 +199,20 @@ impl WaterArea {
 }
 
 /// Every water area of `world`, in id order of their entities, each with its outline in world
-/// axes. Entities whose surface is not a usable height are left out.
+/// axes ([`water_area`] per entity).
 pub fn water_areas(world: &World) -> Vec<WaterArea> {
-    world
-        .entities()
-        .filter_map(|e| {
-            let water = e.water()?;
-            let level = water.surface_y(e)?;
-            Some(WaterArea {
-                entity: e.id,
-                level,
-                outline: water.outline_in_world(e),
-            })
-        })
-        .collect()
+    world.entities().filter_map(water_area).collect()
+}
+
+/// The water area of the entity `e` has a `water` component for, with its outline in world
+/// axes; `None` without one, or when its surface is not a usable height.
+pub fn water_area(e: &Entity) -> Option<WaterArea> {
+    let water = e.water()?;
+    Some(WaterArea {
+        entity: e.id,
+        level: water.surface_y(e)?,
+        outline: water.outline_in_world(e),
+    })
 }
 
 /// Of `areas`, the one whose surface counts at (`x`, `z`): the highest level among those that

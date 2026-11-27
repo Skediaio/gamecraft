@@ -153,10 +153,12 @@ fn checking_a_change_looks_only_at_what_changed() {
         assert_eq!(after.validate_change(&before), Ok(1), "{n} entities");
         after.entity_mut(EntityId(3)).unwrap().name = "moved".into();
         assert_eq!(after.validate_change(&before), Ok(2), "{n} entities");
-        // A removal can leave a child without its parent: everything is checked.
+        // A removal is checked by what refers to it: the entities whose chain of parents
+        // passes through the one that is gone (a walk over the entities that finds none
+        // here), and nothing else however many entities there are.
         let mut removed = before.clone();
         removed.remove_entity(EntityId(5));
-        assert_eq!(removed.validate_change(&before), Ok(n as usize - 1));
+        assert_eq!(removed.validate_change(&before), Ok(0), "{n} entities");
     }
 }
 
@@ -263,9 +265,9 @@ fn changes_are_found_when_the_map_grew_a_level() {
         changes.changed,
         vec![EntityId(3), EntityId(32), EntityId(5000)]
     );
-    assert!(!changes.removed);
+    assert!(changes.removed.is_empty());
     after.remove(EntityId(4));
-    assert!(after.changes(&before).unwrap().removed);
+    assert_eq!(after.changes(&before).unwrap().removed, vec![EntityId(4)]);
     // The other way round the shapes cannot be matched: the caller checks everything.
     assert!(before.changes(&after).is_none());
     // Adding the 32nd entity grows the map, and is still one entity to check.
