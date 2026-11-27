@@ -39,7 +39,9 @@ JSON lines (`gamecraft-cli serve`). The protocol, every command and its paramete
   `cylinder` with a `size` `[x, y, z]`, a `color` `[r, g, b]` and `solid`), `plant` (a `species`
   of the plant library, a `seed`, a `growth` 0 to 1) and `character` (a body that input moves:
   `height_m`, `radius_m`, `walk_speed_mps` 1.6, `run_speed_mps` 5, `jump_speed_mps`,
-  `max_slope_deg`). Fields left out take their defaults.
+  `max_slope_deg`). Fields left out take their defaults. Later pages add `model`, `road`, `water`,
+  `cable` (a wire hanging between two entities: `design/cables.md`) and the components of play
+  below.
 - **Errors** are sentences that start with the command id and name the parameter, the value and
   what is allowed; an unknown key or command names the nearest one. Read them and correct the
   call; a failed command changes nothing.
@@ -117,6 +119,11 @@ built, saved and changed with commands like everything else.
   `interact` turns true, within `reach_m` of its eye and facing it within 45 degrees, gives an
   `interact` event for the nearest one), `light` (a point light a trigger can switch with
   `entity.set_component`) and `tags` (labels such as `player` or `beacon`).
+- **Wires, ropes and chains** are a `cable` component: `{"type": "cable", "from_entity": id,
+  "from": [0, 7, 0], "to_entity": id, "to": [0, 7, 0], "sag_m": 1.5}` hangs a tube `sag_m`
+  below the line between the two ends (each an entity's position plus an offset in its frame;
+  an entity left out is the cable's own) and follows an end's entity that moves. It collides
+  with nothing and no ray hits it.
 - **Variables, objectives, messages.** `var.set {name, value | add}` keeps numbers, booleans and
   strings; `objective.add {id, title}` and `objective.set {id, status}` (`open`, `done`,
   `failed`) keep what the players are to achieve; `message.show {text, to?, seconds?}` puts a

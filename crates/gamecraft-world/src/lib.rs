@@ -26,10 +26,15 @@
 //! A `water` component is an area covered by a flat surface at one level; where it is water and
 //! how deep follows from its outline, its level and the ground ([`water`]).
 //!
+//! A `cable` component is a tube hanging between two points, each an entity's position plus an
+//! offset ([`cable`]); where the ends are follows from those entities, so a cable follows an
+//! end that moves.
+//!
 //! No GPU, no files, no clock: everything here is deterministic. Conventions: metres, Y up,
 //! the ground plane is x and z, north is -Z and east is +X; an entity's position is its base.
 
 pub mod attachments;
+pub mod cable;
 mod combat;
 mod component;
 pub mod cooked;
@@ -59,6 +64,7 @@ pub use attachments::{
     Attachment, MAX_ATTACHMENT_DEPTH, MAX_ATTACHMENTS, MAX_SOCKET_NAME_CHARS, SOCKET_PREFIX,
     Socket, Sockets, is_socket_name, list_sockets, place, socket_name_of, walk,
 };
+pub use cable::{Cable, PlacedCable};
 pub use combat::{Behaviour, BehaviourMode, Health, Launcher};
 pub use component::{
     Character, Component, Interactable, Light, Plant, Shape, ShapeKind, Tags, Zone, ZoneShape,

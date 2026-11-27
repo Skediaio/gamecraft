@@ -1,6 +1,7 @@
 //! Unit tests of the crate, one file per area.
 
 mod attachments;
+mod cable;
 mod combat;
 mod cooked;
 mod document;

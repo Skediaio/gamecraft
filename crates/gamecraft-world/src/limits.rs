@@ -194,3 +194,11 @@ pub const WATER_POINTS_MAX: usize = 64;
 /// Shortest distance between two consecutive points of a `water` outline (the last and the
 /// first included), metres: a repeated point has no edge.
 pub const WATER_POINT_GAP_MIN_M: f64 = 0.01;
+
+/// Largest sag of a `cable`: how far it hangs below the middle of the line between its ends
+/// (before its entity's scale), metres.
+pub const CABLE_SAG_MAX_M: f64 = 1000.0;
+/// Thinnest `cable` (the radius of its tube, before its entity's scale), metres.
+pub const CABLE_RADIUS_MIN_M: f64 = 0.001;
+/// Thickest `cable` (the radius of its tube, before its entity's scale), metres.
+pub const CABLE_RADIUS_MAX_M: f64 = 10.0;

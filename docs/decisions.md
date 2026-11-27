@@ -8,6 +8,42 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-11-27: A cable is two ends and a sag, drawn as a parabola tube that follows its ends
+
+The wish list asked for wires that sag pole to pole, service drops and laundry lines. What
+existed: fixed-length models of wire bundles, so a diagonal drop or a corner needed a new
+model. The smallest thing that makes all of them (`design/cables.md`):
+
+- **A `cable` component with two ends and a sag.** An end is an entity's position plus an
+  offset in that entity's frame (`from_entity` + `from`, `to_entity` + `to`); an entity left out
+  is the cable's own. Chosen over points in world metres on the cable entity alone (a road's
+  model): a wire hangs *from* something, and what it hangs from moves. So a cable follows an
+  end's entity, as an attachment follows its model, and a game master who moves a pole takes
+  its lines along. Chosen over a spline with handles (Bezier, Catmull-Rom): a hanging wire has
+  one shape parameter, its sag, and nothing to bend by hand; a rope bridge with a walkable deck
+  is a road.
+- **A parabola, not a catenary.** A uniform cable hung by its own weight is a catenary, whose
+  parameter is the horizontal tension, not the sag: fitting one to a given sag is an
+  iteration. The parabola is its approximation for shallow hangs (and the exact shape of a
+  span uniformly loaded along the horizontal, as an iced line is), it is closed-form, and its
+  middle sits exactly `sag_m` below the middle of the chord, which is what a person sets. The
+  two differ by about a hundredth of the sag when the sag is a tenth of the span, and matter
+  from about a third.
+- **24 straight pieces of an 8-sided tube, instanced.** A cable is a few pixels wide, so
+  nothing finer is seen: 768 triangles a cable, where the shapes' 32-sided cylinder would cost
+  3072. One item per colour, without an end distance, so the far levels of the cells never
+  take over from it. The polyline follows its ends between rebuilds, as a character's body
+  follows the character.
+- **The world places the ends, the renderer bends the curve.** `Cable::placed` is `f64` with
+  one portable sine and cosine; the curve and its matrices are render-side and never a
+  simulation result. The simulation does not read a cable: it collides with nothing and no ray
+  hits it, as a `light` blocks nothing. A world without cables keeps its text and its hash.
+- **A missing end is kept, not refused.** A pole removed while its line stays, a cable in one
+  layer naming a pole in a cell a partial open did not read: the document keeps the cable, it
+  is not drawn, and the renderer names it in its problems. Chosen over refusing it as a
+  `parent` is checked (a child cannot exist without its parent): a cable outlives its pole, and
+  the files of a project are read one by one.
+
 ### 2026-11-26: Attachments are a tree on the model component, placed through sockets the host measures
 
 Roadmap item 14 asked for attachments as separate models on nested sockets, with the full rotation

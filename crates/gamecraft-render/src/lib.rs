@@ -28,6 +28,9 @@
 //! - **Roads**: every `road` draped on the terrain's triangles a few centimetres above them
 //!   ([`roads`]), one item per terrain chunk and colour, rough and lit like the ground under
 //!   it; where roads overlap the higher tier lies on top, so no two surfaces are coplanar.
+//! - **Cables**: every `cable` as a thin tube hanging in a parabola between its two ends
+//!   ([`cables`]), one item per colour with an instance per segment, following the entities its
+//!   ends hang on between rebuilds; a cable collides with nothing and no ray hits it.
 //! - **Water**: the `water` component as VisionCraft's water surface (`water`): the sea
 //!   everywhere or the largest area, with waves from the wind; the other areas are named in
 //!   the problems.
@@ -59,6 +62,7 @@
 
 mod attachments;
 mod blit;
+pub mod cables;
 mod camera;
 mod culling;
 pub mod effects;

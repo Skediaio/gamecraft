@@ -216,8 +216,9 @@ fn add_spec() -> CommandSpec {
                  \"shape\", \"kind\": \"box\"|\"sphere\"|\"cylinder\", \"size\", \"color\", \
                  \"solid\", \"visible\"}, {\"type\": \"plant\", \"species\", \"seed\", \"growth\"}, \
                  {\"type\": \"character\", \"height_m\", ...}, {\"type\": \"water\", \
-                 \"level_m\", \"outline\"} (water.add takes world points); fields left out \
-                 take their defaults.",
+                 \"level_m\", \"outline\"} (water.add takes world points), {\"type\": \"cable\", \
+                 \"from_entity\", \"from\", \"to_entity\", \"to\", \"sag_m\", \"radius_m\", \
+                 \"color\"}; fields left out take their defaults.",
             )
             .default(json!([])),
         ],
