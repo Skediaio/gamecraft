@@ -76,8 +76,9 @@ impl GameView {
             .collect();
         self.problems = problems;
         self.renderer.set_effects(&game.effects());
-        self.renderer
-            .set_crosshair(game.view() == ViewMode::FirstPerson && game.player().is_some());
+        self.renderer.set_crosshair(
+            game.view() == ViewMode::FirstPerson && game.player().is_some() && game.crosshair(),
+        );
         let (width, height) = self.renderer.size();
         let camera = game.camera(f64::from(width) / f64::from(height));
         self.renderer

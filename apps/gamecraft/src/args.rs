@@ -1,17 +1,20 @@
-//! The native command line: `gamecraft [world.gamecraft] [--stdin] [--quality low|medium|high]`.
+//! The native command line: `gamecraft [world.gamecraft] [--stdin] [--quality low|medium|high]
+//! [--view first|third] [--follow NAME]`.
 
 use gamecraft_render::Quality;
+use gamecraft_world::ViewMode;
 use std::path::PathBuf;
 
 /// The usage, as `--help` prints it.
 pub const USAGE: &str = "\
 Usage: gamecraft [world.gamecraft | PROJECT] [--stdin] [--quality low|medium|high] [--invert-look]
-                  [--pack DIR]
+                  [--view first|third] [--follow NAME] [--pack DIR]
 
-Opens a window in which you walk the world's first character (by id). A folder is a project:
-its packs are layered and its models drawn from their assets. A world file's models come from
-the nearest pack.json above it, or from --pack DIR. Without a world, the engine's example
-valley opens.
+Opens a window in which you walk a character of the world: the first character (by id), or the
+one --follow names. The window starts in the view the world names (its `view` setting), or in
+the one --view names. A folder is a project: its packs are layered and its models drawn from
+their assets. A world file's models come from the nearest pack.json above it, or from --pack
+DIR. Without a world, the engine's example valley opens.
 
   --stdin            read JSON-lines requests on stdin (the protocol of `gamecraft-cli serve`),
                      run them between frames and answer on stdout
@@ -19,15 +22,28 @@ valley opens.
                      a pack.json), instead of the nearest pack.json above the file
   --quality <q>      live frames' effects: low, medium (default) or high
   --invert-look      a gamepad's right stick pushed up looks down
+  --view <v>         first or third person, whatever view the world starts in; a world that
+                     forbids the third person (its `view` setting) refuses --view third
+  --follow NAME      the character the camera follows, by its name (default: the first
+                     character by id); a name no character has is refused
   --help             print this
 
 Keys: W/S forward and back, A/D strafe, Shift run, Space jump, E interact, mouse look (click
-the window to lock the pointer, Esc releases it), F1 first or third person, F5 restart, P pause.
+the window to lock the pointer, Esc releases it), F1 first or third person (where the world
+allows the third), F5 restart (in the starting view again), P pause.
 Gamepad: left stick walks, right stick looks, stick click or left trigger runs, south button
 jumps, west interacts, right trigger fires, start pauses, select switches the view.";
 
 /// The flags it knows, for the nearest name in an error.
-const FLAGS: [&str; 5] = ["--stdin", "--quality", "--invert-look", "--pack", "--help"];
+const FLAGS: [&str; 7] = [
+    "--stdin",
+    "--quality",
+    "--invert-look",
+    "--view",
+    "--follow",
+    "--pack",
+    "--help",
+];
 
 /// What the command line asks for.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -43,6 +59,10 @@ pub struct Args {
     pub quality: Quality,
     /// A gamepad's right stick pushed up looks down.
     pub invert_look: bool,
+    /// The view to start in (`--view`); `None` is the view the world says it starts in.
+    pub view: Option<ViewMode>,
+    /// The character to follow by name (`--follow`); `None` is the first character by id.
+    pub follow: Option<String>,
     /// Print the usage and stop.
     pub help: bool,
 }
@@ -56,6 +76,21 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
         match arg.as_str() {
             "--stdin" => out.stdin = true,
             "--invert-look" => out.invert_look = true,
+            "--view" => {
+                let value = args
+                    .next()
+                    .ok_or_else(|| "--view needs a value: first or third".to_string())?;
+                out.view = Some(
+                    ViewMode::parse(&value)
+                        .ok_or_else(|| format!("`--view {value}` must be first or third"))?,
+                );
+            }
+            "--follow" => {
+                let value = args.next().ok_or_else(|| {
+                    "--follow needs a value: the name of a character of the world".to_string()
+                })?;
+                out.follow = Some(value);
+            }
             "--pack" => {
                 let value = args
                     .next()
@@ -113,4 +148,16 @@ fn distance(a: &str, b: &str) -> usize {
         }
     }
     row.last().copied().unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FLAGS, USAGE};
+
+    #[test]
+    fn the_usage_names_every_flag() {
+        for flag in FLAGS {
+            assert!(USAGE.contains(flag), "the usage does not name {flag}");
+        }
+    }
 }

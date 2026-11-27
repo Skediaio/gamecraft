@@ -13,20 +13,33 @@ cargo run -p gamecraft --release                      # the engine's example val
 cargo run -p gamecraft --release -- my.gamecraft      # a world file
 cargo run -p gamecraft --release -- --quality low     # low, medium (default) or high
 cargo run -p gamecraft --release -- --invert-look     # a gamepad's right stick up looks down
+cargo run -p gamecraft --release -- --view first PROJECT  # start in the first person
+cargo run -p gamecraft --release -- --follow Scout my.gamecraft   # whom the camera follows
 ```
 
-The first character in id order of the world shown is the player. The window says on stderr
-whom it follows, before the first frame (which a large world takes minutes to draw) and again
-whenever it changes:
+The first character in id order of the world shown is the player, or the character `--follow`
+names (matched without regard to case and spaces around; a name no character has is refused, and
+the sentence lists the characters). The window says on stderr whom it follows, before the first
+frame (which a large world takes minutes to draw) and again whenever it changes:
 
 ```text
 The window follows `Resident` (entity 524789), third person.
 The window shows the whole world from above: the world `Centre` has no character to follow. Add one (entity.add with a `character` component) and the window follows it.
 ```
 
-A world without a character is shown from above, whole; a character added while it runs (a
-control line on `--stdin`, a trigger) is followed from the next frame. The player is looked
-up, not searched for, every frame: a world of half a million entities costs one lookup. Keys:
+A world without a character is shown from above, whole (with `--follow`, a world whose
+followed character is gone: the line then names it); a character added while it runs (a control
+line on `--stdin`, a trigger) is followed from the next frame. The player is looked up, not
+searched for, every frame: a world of half a million entities costs one lookup.
+
+**How the world is seen** is the world's rule (`view` in the document, `view.set`,
+`world.inspect`): the view it starts in (`third_person`, the default, or `first_person`), whether
+a player may choose the third person (`third_person`, default true) and whether the first person
+draws a crosshair (`crosshair`, default true). The window starts in that view, F1 and the pad's
+select do nothing where the third person is forbidden (one line says why), and a `view.set` over
+`--stdin` while it plays applies at once. `--view first|third` starts in that view instead, at
+every start (F5 too), and is refused with a sentence where the world forbids it. A picture
+(`view.render`, `gamecraft-cli render`) is taken from anywhere: the rule binds the window. Keys:
 
 | Key | Does |
 |---|---|
@@ -38,8 +51,8 @@ up, not searched for, every frame: a world of half a million entities costs one 
 | mouse | turn (the input's `yaw_deg`) and look up and down (the camera, and the input's `pitch_deg` for a launcher); click the window to lock the pointer |
 | left button | fire the character's launcher (`fire`) once the pointer is locked; tracers, impact puffs and, in first person, a crosshair are drawn |
 | Esc | release the pointer |
-| F1 | first or third person |
-| F5 | restart the simulation from the document |
+| F1 | first or third person (nothing where the world forbids the third person) |
+| F5 | restart the simulation from the document, in the starting view again |
 | P | pause |
 
 ### Gamepad
@@ -58,7 +71,7 @@ and the right stick adds to the mouse's look.
 | west button (X, square) | interact |
 | right trigger | fire |
 | start | pause |
-| select | first or third person |
+| select | first or third person (as F1) |
 
 New scenario messages and objective changes are printed to stderr, and the newest message is
 in the window's title. A project folder (`gamecraft PROJECT`) is opened as `project.open` opens

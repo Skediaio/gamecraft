@@ -3,18 +3,18 @@
 
 use crate::args::{self, Args};
 use crate::clock::{FixedStep, MAX_TICKS_PER_FRAME};
-use crate::game::{Follows, Game};
+use crate::game::{Follows, Game, Start};
 use crate::input::{Action, Controls, Key};
 use crate::notices::Notices;
 use crate::pose::{self, Pose, Poses};
-use crate::rig::{self, ViewMode};
+use crate::rig;
 use gamecraft_engine::example_world;
 use gamecraft_math::{DVec3, yaw_forward};
 use gamecraft_render::{Camera, Quality};
 use gamecraft_sim::DT;
 use gamecraft_world::{
     Character, Component, EntityDraft, EntityId, Objective, ObjectiveStatus, Terrain,
-    TerrainSource, World,
+    TerrainSource, View, ViewMode, World,
 };
 use serde_json::json;
 
@@ -441,6 +441,44 @@ fn the_arguments_name_a_world_the_control_channel_and_a_quality() {
     assert!(e.contains("--pac") && e.contains("--pack"), "{e}");
 }
 
+#[test]
+fn the_arguments_name_the_view_and_the_character_to_follow() {
+    let none = parse(&[]).unwrap();
+    assert_eq!((none.view, none.follow.clone()), (None, None));
+    let both = parse(&["--view", "first", "--follow", "Sentry"]).unwrap();
+    assert_eq!(
+        (both.view, both.follow.as_deref()),
+        (Some(ViewMode::FirstPerson), Some("Sentry"))
+    );
+    for (text, view) in [
+        ("third", ViewMode::ThirdPerson),
+        ("first_person", ViewMode::FirstPerson),
+        ("third_person", ViewMode::ThirdPerson),
+    ] {
+        assert_eq!(parse(&["--view", text]).unwrap().view, Some(view), "{text}");
+    }
+    let e = parse(&["--view", "second"]).unwrap_err();
+    assert!(
+        e.contains("`--view second`") && e.contains("first") && e.contains("third"),
+        "{e}"
+    );
+    let e = parse(&["--view"]).unwrap_err();
+    assert!(
+        e.contains("--view") && e.contains("first") && e.contains("third"),
+        "{e}"
+    );
+    let e = parse(&["--viwe", "first"]).unwrap_err();
+    assert!(e.contains("--viwe") && e.contains("--view"), "{e}");
+    let e = parse(&["--follow"]).unwrap_err();
+    assert!(e.contains("--follow") && e.contains("character"), "{e}");
+    let e = parse(&["--folow", "Sentry"]).unwrap_err();
+    assert!(e.contains("--folow") && e.contains("--follow"), "{e}");
+    // The usage says both.
+    for flag in ["--view", "--follow"] {
+        assert!(args::USAGE.contains(flag), "the usage lacks {flag}");
+    }
+}
+
 // ---- the game loop, without a window ----
 
 fn frames(game: &mut Game, n: u32) -> u32 {
@@ -774,7 +812,8 @@ fn pack_with_a_world_file(tag: &str) -> std::path::PathBuf {
 fn a_world_file_opens_with_the_pack_above_it_or_the_one_given() {
     let tmp = pack_with_a_world_file("world-file");
     // Inside the pack: its models' files go to the view and their bounds to the simulation.
-    let mut game = Game::from_world_file(&tmp.join("demo/loose.gamecraft"), None).unwrap();
+    let mut game =
+        Game::from_world_file(&tmp.join("demo/loose.gamecraft"), None, &Start::default()).unwrap();
     assert!(game.session().is_playing());
     assert!(
         game.session()
@@ -786,8 +825,12 @@ fn a_world_file_opens_with_the_pack_above_it_or_the_one_given() {
     assert_eq!(paths, ["models/crate.glb"]);
     assert!(game.take_assets().is_empty(), "handed over once");
     // Outside every pack, with the pack given: the same.
-    let mut game =
-        Game::from_world_file(&tmp.join("loose.gamecraft"), Some(&tmp.join("demo"))).unwrap();
+    let mut game = Game::from_world_file(
+        &tmp.join("loose.gamecraft"),
+        Some(&tmp.join("demo")),
+        &Start::default(),
+    )
+    .unwrap();
     assert!(
         game.session()
             .current_world()
@@ -796,7 +839,8 @@ fn a_world_file_opens_with_the_pack_above_it_or_the_one_given() {
     );
     assert_eq!(game.take_assets().len(), 1);
     // Without a pack: the world opens, with no models to draw or collide with.
-    let mut game = Game::from_world_file(&tmp.join("loose.gamecraft"), None).unwrap();
+    let mut game =
+        Game::from_world_file(&tmp.join("loose.gamecraft"), None, &Start::default()).unwrap();
     assert!(
         game.session()
             .current_world()
@@ -805,9 +849,13 @@ fn a_world_file_opens_with_the_pack_above_it_or_the_one_given() {
     );
     assert!(game.take_assets().is_empty());
     // A pack that is not one is an error naming it.
-    let e = Game::from_world_file(&tmp.join("loose.gamecraft"), Some(&tmp.join("nowhere")))
-        .err()
-        .unwrap();
+    let e = Game::from_world_file(
+        &tmp.join("loose.gamecraft"),
+        Some(&tmp.join("nowhere")),
+        &Start::default(),
+    )
+    .err()
+    .unwrap();
     assert!(e.contains("nowhere"), "{e}");
     let _ = std::fs::remove_dir_all(&tmp);
 }
@@ -815,7 +863,7 @@ fn a_world_file_opens_with_the_pack_above_it_or_the_one_given() {
 #[test]
 fn a_project_folder_opens_with_its_models_handed_to_the_view_once() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/assets-demo");
-    let mut game = Game::from_project(&dir).unwrap();
+    let mut game = Game::from_project(&dir, &Start::default()).unwrap();
     assert!(game.session().is_playing());
     let mut paths: Vec<String> = game.take_assets().into_iter().map(|(p, _)| p).collect();
     paths.sort();
@@ -828,7 +876,7 @@ fn a_project_folder_opens_with_its_models_handed_to_the_view_once() {
             .model_bounds("models/crate.glb")
             .is_some()
     );
-    let e = Game::from_project(&dir.join("no-such-project"))
+    let e = Game::from_project(&dir.join("no-such-project"), &Start::default())
         .err()
         .unwrap();
     assert!(e.contains("cannot be opened"), "{e}");
@@ -892,7 +940,7 @@ fn distance(a: [f64; 3], b: DVec3) -> f64 {
 #[test]
 fn a_project_folder_with_one_character_opens_with_the_camera_at_that_character() {
     let dir = cell_project("one-character", true);
-    let mut game = Game::from_project(&dir).unwrap();
+    let mut game = Game::from_project(&dir, &Start::default()).unwrap();
     assert!(game.session().is_playing(), "the simulation starts");
     let player = game
         .player()
@@ -957,7 +1005,7 @@ fn a_project_folder_with_one_character_opens_with_the_camera_at_that_character()
 #[test]
 fn a_project_folder_with_no_character_still_frames_the_whole_world() {
     let dir = cell_project("no-character", false);
-    let game = Game::from_project(&dir).unwrap();
+    let game = Game::from_project(&dir, &Start::default()).unwrap();
     assert_eq!(game.player(), None);
     let expected = Camera::framing(
         game.session().current_world(),
@@ -998,7 +1046,7 @@ fn a_character_added_to_a_celled_project_through_the_commands_is_followed_at_the
     let written = saved["written"].as_array().unwrap().clone();
     assert_eq!(written.len(), 1, "{saved}");
     drop(host);
-    let mut game = Game::from_project(&dir).unwrap();
+    let mut game = Game::from_project(&dir, &Start::default()).unwrap();
     let player = game
         .player()
         .expect("the saved character is the player at the next open");
@@ -1022,7 +1070,7 @@ fn a_character_added_to_a_celled_project_through_the_commands_is_followed_at_the
 #[test]
 fn the_window_says_whom_it_follows_and_why_it_frames() {
     let dir = cell_project("followed", true);
-    let mut game = Game::from_project(&dir).unwrap();
+    let mut game = Game::from_project(&dir, &Start::default()).unwrap();
     let player = game.player().unwrap();
     let line = game.follows().to_string();
     assert_eq!(
@@ -1058,7 +1106,7 @@ fn the_window_says_whom_it_follows_and_why_it_frames() {
     let _ = std::fs::remove_dir_all(&dir);
     // Without a character: the world is named, and so is the way out.
     let dir = cell_project("unfollowed", false);
-    let game = Game::from_project(&dir).unwrap();
+    let game = Game::from_project(&dir, &Start::default()).unwrap();
     assert_eq!(
         game.follows().to_string(),
         "The window shows the whole world from above: the world `Centre` has no character to \
@@ -1078,7 +1126,7 @@ fn the_window_says_whom_it_follows_and_why_it_frames() {
 #[test]
 fn the_player_is_searched_for_again_only_when_it_could_have_changed() {
     let dir = cell_project("searches", true);
-    let mut game = Game::from_project(&dir).unwrap();
+    let mut game = Game::from_project(&dir, &Start::default()).unwrap();
     let resident = game.player().unwrap();
     let searches = game.player_searches();
     assert!(searches >= 1, "found at the start");
@@ -1141,5 +1189,371 @@ fn the_player_is_searched_for_again_only_when_it_could_have_changed() {
         game.session().current_world().entity(player).unwrap().name,
         "Resident"
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---- the view a world starts in, and whom the window follows ----
+
+/// A world of two characters on flat ground and a lamp between them, seen as `view` says.
+fn patrol(view: View) -> World {
+    let mut world = World::new("Patrol", 3);
+    world.terrain = Some(Terrain {
+        size_m: 64.0,
+        cell_m: 1.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        ..Default::default()
+    });
+    world.view = view;
+    for (name, x) in [("Scout", 0.0), ("Sentry", 5.0)] {
+        world
+            .add_entity(EntityDraft {
+                name: name.into(),
+                position: [x, 0.0, 0.0],
+                components: vec![Component::Character(Character::default())],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+    }
+    world
+        .add_entity(EntityDraft {
+            name: "Lamp".into(),
+            position: [2.5, 0.0, 1.0],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    world
+}
+
+/// A realism-first game's rule: through the character's eyes only, no crosshair.
+fn strict() -> View {
+    View {
+        start: ViewMode::FirstPerson,
+        third_person: false,
+        crosshair: false,
+    }
+}
+
+/// The name of the character the window follows.
+fn followed(game: &Game) -> String {
+    game.session()
+        .current_world()
+        .entity(game.player().expect("a character is followed"))
+        .unwrap()
+        .name
+        .clone()
+}
+
+#[test]
+fn the_window_starts_in_the_view_the_world_names() {
+    // A world that says nothing: the third person, as every window started before.
+    let game = Game::new(patrol(View::default()));
+    assert_eq!(game.view(), ViewMode::ThirdPerson);
+    assert!(game.crosshair());
+    assert_eq!(
+        game.follows().to_string(),
+        "The window follows `Scout` (entity 1), third person."
+    );
+    let game = Game::new(patrol(View::starting(ViewMode::FirstPerson)));
+    assert_eq!(game.view(), ViewMode::FirstPerson);
+    assert!(game.crosshair(), "the crosshair is the world's to hide");
+    assert_eq!(
+        game.follows().to_string(),
+        "The window follows `Scout` (entity 1), first person."
+    );
+    // F1 still switches where the world allows it.
+    let mut game = Game::new(patrol(View::starting(ViewMode::FirstPerson)));
+    game.key(Key::ToggleView, true);
+    assert_eq!(game.view(), ViewMode::ThirdPerson);
+}
+
+#[test]
+fn a_world_that_forbids_the_third_person_keeps_the_view_in_the_first() {
+    let mut game = Game::new(patrol(strict()));
+    assert_eq!(game.view(), ViewMode::FirstPerson);
+    assert!(!game.crosshair(), "the world hides it");
+    game.key(Key::ToggleView, true);
+    game.key(Key::ToggleView, false);
+    assert_eq!(game.view(), ViewMode::FirstPerson, "F1 does nothing");
+    let told = game.take_notices();
+    assert!(
+        told.iter().any(|l| l.contains("does not allow the third")),
+        "{told:?}"
+    );
+    // The pad's select button is the same key.
+    game.pad(
+        &crate::pad::PadState {
+            select: true,
+            ..Default::default()
+        },
+        DT,
+    );
+    assert_eq!(game.view(), ViewMode::FirstPerson);
+}
+
+#[test]
+fn a_forbidden_view_is_refused_with_a_sentence_and_the_way_out() {
+    let world = patrol(strict());
+    let ask = Start {
+        view: Some(ViewMode::ThirdPerson),
+        follow: None,
+    };
+    let e = Game::open(world, &ask).err().unwrap();
+    assert!(
+        e.contains("`--view third`")
+            && e.contains("`Patrol`")
+            && e.contains("does not allow the third person")
+            && e.contains("`--view first`"),
+        "{e}"
+    );
+    // The first person is fine, and so is no flag: the world's own start.
+    let game = Game::open(
+        patrol(strict()),
+        &Start {
+            view: Some(ViewMode::FirstPerson),
+            follow: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(game.view(), ViewMode::FirstPerson);
+    // On a world that allows the third person, `--view` picks either.
+    let game = Game::open(
+        patrol(View::default()),
+        &Start {
+            view: Some(ViewMode::FirstPerson),
+            follow: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(game.view(), ViewMode::FirstPerson);
+}
+
+#[test]
+fn a_restart_goes_back_to_the_starting_view() {
+    let mut game = Game::new(patrol(View::default()));
+    game.key(Key::ToggleView, true);
+    assert_eq!(game.view(), ViewMode::FirstPerson);
+    game.key(Key::Restart, true);
+    assert_eq!(game.view(), ViewMode::ThirdPerson, "the world's start");
+    // The view asked for is the start of every start.
+    let mut game = Game::open(
+        patrol(View::default()),
+        &Start {
+            view: Some(ViewMode::FirstPerson),
+            follow: None,
+        },
+    )
+    .unwrap();
+    game.key(Key::ToggleView, true);
+    assert_eq!(game.view(), ViewMode::ThirdPerson);
+    game.key(Key::Restart, true);
+    assert_eq!(game.view(), ViewMode::FirstPerson, "the flag's view");
+}
+
+#[test]
+fn the_view_rule_of_the_running_world_is_honoured_at_once() {
+    let mut game = Game::new(patrol(View::default()));
+    assert!(game.crosshair());
+    // A game master (or an agent on --stdin) forbids the third person while it is shown. The
+    // world then starts in the first person, as the rule asks.
+    let reply = game
+        .control(
+            r#"{"id": 1, "method": "engine.execute", "params": {"command": "view.set", "params": {"start": "first_person", "third_person": false, "crosshair": false}}}"#,
+        )
+        .unwrap();
+    assert!(reply.contains("\"ok\":true"), "{reply}");
+    assert!(
+        !game.crosshair(),
+        "read as it stands, not at the next frame"
+    );
+    assert_eq!(game.view(), ViewMode::ThirdPerson, "until the next frame");
+    frames(&mut game, 1);
+    assert_eq!(game.view(), ViewMode::FirstPerson);
+    let told = game.take_notices();
+    assert!(
+        told.iter()
+            .any(|l| l.contains("no longer allows the third")),
+        "{told:?}"
+    );
+    game.key(Key::ToggleView, true);
+    assert_eq!(game.view(), ViewMode::FirstPerson, "and it stays there");
+    // The document is untouched until the result is kept: a restart is the world it was.
+    game.key(Key::Restart, true);
+    assert_eq!(game.view(), ViewMode::ThirdPerson);
+    assert!(game.crosshair());
+}
+
+#[test]
+fn follow_names_the_character_the_window_follows() {
+    let ask = |name: &str| Start {
+        view: None,
+        follow: Some(name.into()),
+    };
+    let mut game = Game::open(patrol(View::default()), &ask("Sentry")).unwrap();
+    assert_eq!(followed(&game), "Sentry");
+    assert_eq!(
+        game.follows().to_string(),
+        "The window follows `Sentry` (entity 2), third person."
+    );
+    frames(&mut game, 5);
+    assert_eq!(followed(&game), "Sentry");
+    // Case and spaces around a name do not matter, as nowhere in the engine.
+    let game = Game::open(patrol(View::default()), &ask(" sentry ")).unwrap();
+    assert_eq!(followed(&game), "Sentry");
+    // The example valley's character.
+    let game = Game::open(example_world(), &ask("Scout")).unwrap();
+    assert_eq!(followed(&game), "Scout");
+    // An unknown name is refused, and the sentence lists the characters.
+    let e = Game::open(patrol(View::default()), &ask("Visitor"))
+        .err()
+        .unwrap();
+    assert!(
+        e.contains("`--follow Visitor`")
+            && e.contains("`Patrol`")
+            && e.contains("`Scout`")
+            && e.contains("`Sentry`"),
+        "{e}"
+    );
+    // A name that is no character's is refused the same way.
+    let e = Game::open(patrol(View::default()), &ask("Lamp"))
+        .err()
+        .unwrap();
+    assert!(
+        e.contains("`--follow Lamp`") && e.contains("`Scout`"),
+        "{e}"
+    );
+    // A world without a character says so, and the way out.
+    let e = Game::open(World::new("Empty", 1), &ask("Anyone"))
+        .err()
+        .unwrap();
+    assert!(
+        e.contains("`--follow Anyone`")
+            && e.contains("`Empty`")
+            && e.contains("has no character to follow")
+            && e.contains("entity.add"),
+        "{e}"
+    );
+}
+
+#[test]
+fn more_than_ten_characters_are_listed_up_to_ten() {
+    let mut world = World::new("Crowd", 1);
+    for i in 0..12 {
+        world
+            .add_entity(EntityDraft {
+                name: format!("Walker {i}"),
+                components: vec![Component::Character(Character::default())],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+    }
+    let e = Game::open(
+        world,
+        &Start {
+            view: None,
+            follow: Some("Nobody".into()),
+        },
+    )
+    .err()
+    .unwrap();
+    assert!(
+        e.contains("`Walker 0`")
+            && e.contains("`Walker 9`")
+            && !e.contains("`Walker 10`")
+            && e.contains("and 2 more"),
+        "{e}"
+    );
+}
+
+#[test]
+fn a_followed_character_that_is_gone_is_told_and_followed_again_when_it_is_back() {
+    let mut game = Game::open(
+        patrol(View::default()),
+        &Start {
+            view: None,
+            follow: Some("Sentry".into()),
+        },
+    )
+    .unwrap();
+    assert_eq!(followed(&game), "Sentry");
+    // Removed while playing (another character is still there): the world is framed, and said.
+    let removed = game
+        .control(r#"{"id": 1, "method": "engine.execute", "params": {"command": "entity.remove", "params": {"id": "Sentry"}}}"#)
+        .unwrap();
+    assert!(removed.contains("\"ok\":true"), "{removed}");
+    assert_eq!(game.player(), None, "not the first character instead");
+    let line = game.follows().to_string();
+    assert!(
+        line.starts_with("The window shows the whole world from above: the character `Sentry`")
+            && line.contains("`Patrol`")
+            && line.contains("entity.add"),
+        "{line}"
+    );
+    // Added back by name: followed again, at the next frame.
+    game.session_mut()
+        .run(
+            "entity.add",
+            &json!({"name": "Sentry", "position": [5.0, 0.0, 0.0], "components": [{"type": "character"}]}),
+        )
+        .unwrap();
+    game.frame(DT);
+    assert_eq!(followed(&game), "Sentry");
+    // A restart follows the document's character of that name.
+    game.key(Key::Restart, true);
+    assert_eq!(followed(&game), "Sentry");
+}
+
+/// The cell project with `view` in its `world.json`, as a builder writes it.
+fn project_with_view(tag: &str, view: &str) -> std::path::PathBuf {
+    let dir = cell_project(tag, true);
+    let path = dir.join("worlds/main/world.json");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let with_view = text.replace(
+        "\"cell_size_m\": 256.0,",
+        &format!("\"cell_size_m\": 256.0, \"view\": {view},"),
+    );
+    assert_ne!(with_view, text);
+    std::fs::write(&path, with_view).unwrap();
+    dir
+}
+
+#[test]
+fn a_project_says_how_it_is_seen() {
+    let dir = project_with_view(
+        "view",
+        "{\"start\": \"first_person\", \"third_person\": false, \"crosshair\": false}",
+    );
+    let mut game = Game::from_project(&dir, &Start::default()).unwrap();
+    assert_eq!(game.view(), ViewMode::FirstPerson);
+    assert!(!game.crosshair());
+    game.key(Key::ToggleView, true);
+    assert_eq!(game.view(), ViewMode::FirstPerson);
+    let e = Game::from_project(
+        &dir,
+        &Start {
+            view: Some(ViewMode::ThirdPerson),
+            follow: None,
+        },
+    )
+    .err()
+    .unwrap();
+    assert!(
+        e.contains("`--view third`") && e.contains("`Centre`"),
+        "{e}"
+    );
+    let game = Game::from_project(
+        &dir,
+        &Start {
+            view: None,
+            follow: Some("resident".into()),
+        },
+    )
+    .unwrap();
+    assert_eq!(followed(&game), "Resident");
+    let _ = std::fs::remove_dir_all(&dir);
+    // A project that says nothing about it opens as before: the third person, a crosshair.
+    let dir = cell_project("no-view", true);
+    let game = Game::from_project(&dir, &Start::default()).unwrap();
+    assert_eq!(game.view(), ViewMode::ThirdPerson);
+    assert!(game.crosshair());
     let _ = std::fs::remove_dir_all(&dir);
 }

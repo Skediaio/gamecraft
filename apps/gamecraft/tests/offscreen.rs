@@ -319,7 +319,7 @@ fn firing_in_first_person_shows_a_crosshair_and_tracers() {
         Quality::Medium,
         (WIDTH, HEIGHT),
     );
-    let mut game = Game::from_project(&path).unwrap();
+    let mut game = Game::from_project(&path, &gamecraft::game::Start::default()).unwrap();
     game.key(Key::ToggleView, true);
     game.key(Key::ToggleView, false);
     assert_eq!(game.view(), ViewMode::FirstPerson);
