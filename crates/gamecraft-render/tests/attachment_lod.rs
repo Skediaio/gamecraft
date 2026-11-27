@@ -422,3 +422,130 @@ fn an_attachment_changes_level_where_its_root_s_model_does() {
         }
     }
 }
+
+#[test]
+fn an_attachment_that_draws_as_far_as_its_root_is_drawn_where_its_own_distance_ended_it() {
+    // What the rule says of the cap on its own, from its extent: it changes level at 0.85 m
+    // and vanishes within sixty.
+    let cap_rule: LodDistances = rule(size_across(CAP_BOX.0, CAP_BOX.1), 2);
+    assert!(cap_rule.draw_m < 60.0, "{cap_rule:?}");
+    let Some((_gpu, mut r)) = renderer() else {
+        return;
+    };
+    r.provide_asset(
+        RIG,
+        glb(
+            &[node("Rig_LOD0", 3, [1.0; 3]), node("Rig_LOD1", 1, [1.0; 3])],
+            Some(TOP),
+        ),
+    );
+    r.provide_asset(
+        CAP,
+        glb(
+            &[
+                node("Cap_LOD0", 2, [0.1; 3]),
+                node("Cap_LOD1", 1, [0.08; 3]),
+            ],
+            None,
+        ),
+    );
+    // The rig of the other test, its distances given (30 m and 120 m), and the cap with
+    // `draw_distance: "root"`: a vehicle's weapon, drawn as long as the vehicle.
+    let rig: Component = serde_json::from_value(json!({
+        "type": "model",
+        "asset": RIG,
+        "lod_distances_m": [30.0],
+        "draw_distance_m": 120.0,
+        "attachments": [{"socket": "top", "asset": CAP, "draw_distance": "root"}],
+    }))
+    .unwrap();
+    let mut w = World::new("attachment-root-draw", 1);
+    w.set_model_sockets(
+        [(
+            RIG.to_string(),
+            [(
+                "top".to_string(),
+                Socket {
+                    position: TOP,
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                },
+            )]
+            .into_iter()
+            .collect(),
+        )]
+        .into_iter()
+        .collect(),
+    );
+    w.add_entity(EntityDraft {
+        name: "Rig".into(),
+        position: [0.0; 3],
+        components: vec![rig],
+        ..EntityDraft::default()
+    })
+    .unwrap();
+    // From how far the camera looks, the level the rig draws at and the cap's (none: not
+    // drawn). The cap goes where the rig does: at 100 m, where its own 57 m ended it before,
+    // it is still drawn; at 130 m, past the rig's 120 m, neither is.
+    let mut views = Vec::new();
+    for (z, rig_level, cap_level) in [
+        (10.0, Some(0), Some(0)),
+        (50.0, Some(1), Some(1)),
+        (100.0, Some(1), Some(1)),
+        (130.0, None, None),
+    ] {
+        let sky = baseline(&mut r, looking_from(z));
+        views.push((z, rig_level, cap_level, sky));
+    }
+    assert_eq!(r.sync(&w, None), Vec::<String>::new());
+    for (z, rig_level, cap_level, sky) in views {
+        let p = picture(&mut r, looking_from(z));
+        let (rig, cap) = (row(&p, RIG), row(&p, CAP));
+        assert_eq!(
+            (rig.drawn, cap.drawn),
+            (
+                usize::from(rig_level.is_some()),
+                usize::from(cap_level.is_some())
+            ),
+            "from {z} m: {rig:?} {cap:?}"
+        );
+        let rig_rows: Vec<LevelCount> = (0..2)
+            .map(|k| match rig_level {
+                Some(at) if at == k => lc(k, 1, RIG_TRIANGLES[k]),
+                _ => lc(k, 0, 0),
+            })
+            .collect();
+        assert_eq!(rig.levels, rig_rows, "from {z} m: the rig");
+        assert_eq!(
+            cap.levels,
+            cap_rows(cap_level),
+            "from {z} m: the cap changes level where the rig does"
+        );
+        // Its distances are the rig's: it changes level at 30 m and is drawn to 120 m.
+        assert!(
+            near(&cap.own_until_m, &[30.0, 120.0]),
+            "from {z} m: the cap's ends are {:?}, the rig's expected",
+            cap.own_until_m
+        );
+        assert!(
+            near(&rig.own_until_m, &[30.0, 120.0]),
+            "from {z} m: {rig:?}"
+        );
+        assert_eq!(cap.until_m, cap.own_until_m, "from {z} m: {cap:?}");
+        assert!(
+            cap.until_m.last().copied() <= rig.until_m.last().copied(),
+            "from {z} m: never beyond its root: {:?} {:?}",
+            cap.until_m,
+            rig.until_m
+        );
+        // What the renderer submitted in the view: the levels that drew, no more.
+        let submitted =
+            rig_level.map_or(0, |k| RIG_TRIANGLES[k]) + cap_level.map_or(0, |k| CAP_TRIANGLES[k]);
+        assert_eq!(
+            p.stats.forward_triangles,
+            sky + submitted + p.stats.hlod.triangles,
+            "from {z} m: {:?}",
+            p.stats
+        );
+        assert!(p.problems.is_empty(), "from {z} m: {:?}", p.problems);
+    }
+}

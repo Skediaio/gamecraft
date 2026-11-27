@@ -520,6 +520,116 @@ fn a_world_without_attachments_keeps_its_text_and_prefab_children_carry_them() {
     );
 }
 
+/// The model component of `Base` as the file writes it, compact.
+fn base_model(s: &Session) -> String {
+    let w = s.document();
+    let id = w.entities().find(|e| e.name == "Base").unwrap().id;
+    let model = w.entity(id).unwrap().model().unwrap();
+    serde_json::to_string(&Component::Model(model.clone())).unwrap()
+}
+
+#[test]
+fn an_attachment_is_drawn_as_far_as_its_root_when_it_says_so() {
+    let mut s = with_base();
+    let plain = s.document().to_json().unwrap();
+    assert!(!plain.contains("draw_distance"), "{plain}");
+    // Mounted with `draw_distance: "root"`: said back where it landed, and written.
+    let a = s
+        .run(
+            "attachment.add",
+            &json!({"entity": "Base", "socket": "rail_top", "asset": "models/adapter.glb",
+                    "draw_distance": "root"}),
+        )
+        .unwrap();
+    assert_eq!(a["draw_distance"], json!("root"), "{a}");
+    let model = base_model(&s);
+    assert!(
+        model.contains(r#""asset":"models/adapter.glb","draw_distance":"root""#),
+        "{model}"
+    );
+    // One mounted without it keeps its own draw distance: said as "own", and not written (the
+    // one `draw_distance` the component holds is the adapter's).
+    let b = s
+        .run(
+            "attachment.add",
+            &json!({"entity": "Base", "socket": "rail_left", "asset": "models/torch.glb"}),
+        )
+        .unwrap();
+    assert_eq!(b["draw_distance"], json!("own"), "{b}");
+    let model = base_model(&s);
+    assert_eq!(model.matches("draw_distance").count(), 1, "{model}");
+    // The list says it of each.
+    let list = s
+        .run("attachment.list", &json!({"entity": "Base"}))
+        .unwrap();
+    let trees = list["entities"].as_array().unwrap();
+    assert_eq!(trees.len(), 1, "{list}");
+    for (socket, want) in [("rail_top", "root"), ("rail_left", "own")] {
+        let at = trees[0]["attachments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["socket"] == socket)
+            .unwrap();
+        assert_eq!(at["draw_distance"], json!(want), "{socket}: {at}");
+    }
+    // A swap sets it when given, and leaves it when left out.
+    let a = s
+        .run(
+            "attachment.set",
+            &json!({"entity": "Base", "path": ["rail_top"], "asset": "models/relay.glb",
+                    "draw_distance": "own"}),
+        )
+        .unwrap();
+    assert_eq!(a["draw_distance"], json!("own"), "{a}");
+    let model = base_model(&s);
+    assert!(!model.contains("draw_distance"), "{model}");
+    let a = s
+        .run(
+            "attachment.set",
+            &json!({"entity": "Base", "path": ["rail_top"], "asset": "models/adapter.glb"}),
+        )
+        .unwrap();
+    assert_eq!(
+        a["draw_distance"],
+        json!("own"),
+        "unchanged when left out: {a}"
+    );
+    let a = s
+        .run(
+            "attachment.set",
+            &json!({"entity": "Base", "path": ["rail_top"], "asset": "models/adapter.glb",
+                    "draw_distance": "root"}),
+        )
+        .unwrap();
+    assert_eq!(a["draw_distance"], json!("root"), "{a}");
+    // Anything else is refused, naming the field, and nothing changes.
+    refuse(
+        &mut s,
+        "attachment.add",
+        json!({"entity": "Base", "socket": "rail_top", "asset": "models/other.glb",
+                "draw_distance": "far"}),
+        &["`draw_distance` must be one of \"own\", \"root\", got \"far\""],
+    );
+    refuse(
+        &mut s,
+        "attachment.set",
+        json!({"entity": "Base", "path": ["rail_top"], "asset": "models/other.glb",
+                "draw_distance": 120}),
+        &["`draw_distance` must be string, got the number 120"],
+    );
+    // A world that does not use it keeps its text and its hash: both off again, and the
+    // document is the one this started from.
+    for path in [json!(["rail_top"]), json!(["rail_left"])] {
+        s.run(
+            "attachment.remove",
+            &json!({"entity": "Base", "path": path}),
+        )
+        .unwrap();
+    }
+    assert_eq!(s.document().to_json().unwrap(), plain);
+}
+
 /// A chain eight levels deep, the most a mount may be: the base, a link on its `rail_top`,
 /// and a link on each link's `next`.
 fn with_deep_chain() -> Session {

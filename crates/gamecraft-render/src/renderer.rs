@@ -16,6 +16,7 @@ use crate::{Picture, PictureRequest, PictureStats};
 use gamecraft_math::{DQuat, DVec3, deg_to_rad};
 use gamecraft_project::lod::{Levels, LodDistances, LodOverride, follows_scale};
 use gamecraft_project::model::resolve_uri;
+use gamecraft_world::attachments::DrawDistance;
 use gamecraft_world::{
     Character, Entity, EntityId, Environment, HeightField, Model, Plant, Road, Scale, Shape,
     ShapeKind, Terrain, TerrainLayer, World,
@@ -2349,19 +2350,26 @@ impl Scene<'_> {
                     // are its own, as many as it has changes of level, so a small model mounted
                     // on a large one does not coarsen metres from the eye while its root stays
                     // fine. Its draw distance is its own (its file's, else the rule from its
-                    // size), and never beyond its root's. Without a resident root, the distances
-                    // are those of its own extent.
+                    // size), and never beyond its root's; an attachment that says
+                    // `draw_distance: "root"` (a vehicle's weapon mount) is drawn as far as its
+                    // root is. Without a resident root, the distances are those of its own
+                    // extent.
                     match root_distances(resident, e, model) {
                         None => LodOverride::default(),
                         Some(root) => {
-                            let own = LodDistances::resolve(
-                                m.read.levels,
-                                m.size_m * scale_bucket(scale),
-                                m.read.file.as_ref(),
-                                Some(&LodOverride::default()),
-                            )
-                            .0
-                            .draw_m;
+                            let as_root = model
+                                .attachment(&s.path)
+                                .is_some_and(|a| a.draw_distance == DrawDistance::Root);
+                            let own = || {
+                                LodDistances::resolve(
+                                    m.read.levels,
+                                    m.size_m * scale_bucket(scale),
+                                    m.read.file.as_ref(),
+                                    Some(&LodOverride::default()),
+                                )
+                                .0
+                                .draw_m
+                            };
                             LodOverride {
                                 switch_m: Some(
                                     root.switch_m
@@ -2370,7 +2378,11 @@ impl Scene<'_> {
                                         .take(m.read.levels.saturating_sub(1))
                                         .collect(),
                                 ),
-                                draw_m: Some(own.min(root.draw_m)),
+                                draw_m: Some(if as_root {
+                                    root.draw_m
+                                } else {
+                                    own().min(root.draw_m)
+                                }),
                                 coverage: None,
                             }
                         }

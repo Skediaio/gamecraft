@@ -25,6 +25,10 @@ An attachment is a model of its own, on the `model` component of an entity:
   letters, digits, `-` and `_`. A socket holds one attachment.
 - `asset`: the attachment's model.
 - `scale`: on top of the entity's and of every attachment of the chain; written only when not 1.
+- `draw_distance`: how far it is drawn from the camera: `"root"` as far as the entity's own model
+  (a vehicle's weapon mount stays drawn while the vehicle does, whatever its size), written only
+  then. Left out, its own draw distance: its file's, else the rule from its size, never beyond
+  its root's.
 - `attachments`: what is mounted on this attachment's own sockets, written only when there is
   one: the tree reads as it mounts.
 
@@ -54,21 +58,23 @@ mass yet. The state hash covers the document, so a world with attachments hashes
 
 - `attachment.list {entity?}`: the mount trees, of one entity (answered even when nothing is
   mounted on it, with an empty tree) or of every entity that has attachments; each attachment
-  with its `path` (the chain of socket names from the entity's model), where it landed, the
-  sockets its own model has and what is mounted on those.
-- `attachment.add {entity, path?, socket, asset, scale?}`: mounts a model on `socket` of the
-  attachment at `path` (the entity's own model when empty). The socket must be one the parent's
-  model has (the error lists them) and free. A socket is named by the part after `socket_`
-  (`rail_top`) or by its node's own name (`socket_rail_top`), in `socket` and in every name of a
-  `path` of this command and the next two; the document keeps the short name. An asset whose
-  sockets were not measured (a world opened alone, without its pack, or a model no open pack
-  provides) is an error saying so: the sentence attachment.set gives when it refuses such a
-  model, which it does whether or not the swapped attachment holds anything.
-- `attachment.set {entity, path, asset, scale?}`: swaps the model, and sets the scale when one is
-  given; what it holds stays on its sockets, so the new model must have them. A model without
-  them is refused by name (with the sockets it has); a model whose sockets were not measured
-  is refused too. A path has at most 8 names and addresses the deepest attachment; nothing
-  mounts on it.
+  with its `path` (the chain of socket names from the entity's model), where it landed, how far
+  it is drawn (`draw_distance`), the sockets its own model has and what is mounted on those.
+- `attachment.add {entity, path?, socket, asset, scale?, draw_distance?}`: mounts a model on
+  `socket` of the attachment at `path` (the entity's own model when empty). The socket must be
+  one the parent's model has (the error lists them) and free. A socket is named by the part
+  after `socket_` (`rail_top`) or by its node's own name (`socket_rail_top`), in `socket` and in
+  every name of a `path` of this command and the next two; the document keeps the short name.
+  An asset whose sockets were not measured (a world opened alone, without its pack, or a model
+  no open pack provides) is an error saying so: the sentence attachment.set gives when it
+  refuses such a model, which it does whether or not the swapped attachment holds anything.
+  `draw_distance` is `own` (the default) or `root`; anything else is refused, naming the
+  parameter.
+- `attachment.set {entity, path, asset, scale?, draw_distance?}`: swaps the model, and sets the
+  scale and the draw distance when one is given; what it holds stays on its sockets, so the new
+  model must have them. A model without them is refused by name (with the sockets it has); a
+  model whose sockets were not measured is refused too. A path has at most 8 names and
+  addresses the deepest attachment; nothing mounts on it.
 - `attachment.remove {entity, path, cascade?}`: refused while the attachment holds attachments
   of its own, or takes them along with `cascade: true`.
 
@@ -80,8 +86,10 @@ model: it changes level where that model does, at the root's switch distances (w
 component says, else its file, else the rule from the root's size), never at those of its own
 extent (a gun mounted on a vehicle used to go to its coarse level at 6 m while the vehicle kept
 its finest). It has no distances of its own in the data: its draw distance is its file's, else
-the rule's for its size, and never beyond its root's; a level the root has no distance for (an
-attachment with more levels than its root) keeps its own. On a character it
+the rule's for its size, and never beyond its root's, unless the attachment says
+`draw_distance: "root"`: then it is its root's, whatever the attachment's size (2026-11-27,
+Salvo: a vehicle's weapon mount is drawn while the vehicle is). A level the root has no
+distance for (an attachment with more levels than its root) keeps its own. On a character it
 follows the character between ticks as the character's own model does, on the frame that model
 is drawn in, and lies with it when it is down. A model that cannot be drawn (missing or
 broken) is a small magenta stand-in: at the entity for its own model, on the attachment's

@@ -11,15 +11,16 @@
 //! Where an attachment lands is derived: the entity's placement, the sockets the host measured
 //! from the assets and the attachments' scales. A socket that the asset does not have is an
 //! error listing the sockets it has; an asset whose sockets were not measured (a world opened
-//! alone, without its pack) is an error saying so.
+//! alone, without its pack) is an error saying so. An attachment is drawn as far as its own
+//! draw distance, or with `draw_distance: "root"` as far as the entity's own model.
 
 use crate::error::{CommandError, bad, failed};
 use crate::params::Params;
 use crate::session::{Edit, Handler, Registration, Session};
 use crate::spec::{CommandSpec, ParamType as T, kind_of, param, spec};
 use gamecraft_world::attachments::{
-    self, Attachment, MAX_ATTACHMENT_DEPTH, MAX_ATTACHMENTS, MAX_SOCKET_NAME_CHARS, Placed,
-    SOCKET_PREFIX, is_socket_name, list_sockets, place, walk,
+    self, Attachment, DrawDistance, MAX_ATTACHMENT_DEPTH, MAX_ATTACHMENTS, MAX_SOCKET_NAME_CHARS,
+    Placed, SOCKET_PREFIX, is_socket_name, list_sockets, place, walk,
 };
 use gamecraft_world::{Component, EntityId, Model, Socket, is_model_path};
 use serde_json::{Value, json};
@@ -75,6 +76,20 @@ fn scale_param() -> crate::spec::ParamSpec {
     param("scale", T::Number, SCALE_DOC).default(json!(1))
 }
 
+const DRAW_DISTANCE_DOC: &str = "How far the attachment is drawn from the camera: \"root\" as \
+     far as the entity's own model (a vehicle's weapon mount stays drawn while the vehicle \
+     does, whatever its size), or \"own\" its own draw distance (its file's, else the rule from \
+     its size), never beyond its root's. Left out: own. It changes level where the entity's \
+     own model does either way.";
+const DRAW_DISTANCE_SET_DOC: &str = "Its new draw distance, as attachment.add takes it. \
+     Unchanged when left out.";
+
+fn draw_distance_param(doc: &'static str, default: bool) -> crate::spec::ParamSpec {
+    let p = param("draw_distance", T::String, doc).allowed(&["own", "root"]);
+    // attachment.add mounts with `own` when it is left out; attachment.set leaves it as it is.
+    if default { p.default(json!("own")) } else { p }
+}
+
 fn path_param(required: bool) -> crate::spec::ParamSpec {
     let p = param("path", T::Array, PATH_DOC);
     if required {
@@ -96,17 +111,18 @@ fn placed_json(
         "socket": attachment.socket,
         "asset": attachment.asset,
         "scale": attachment.scale,
+        "draw_distance": attachment.draw_distance.name(),
         "position": placed.position,
         "rotation": placed.rotation,
         "world_scale": placed.scale,
     })
 }
 
-const PLACED: &str = "{entity, path: [socket, ...], socket, asset, scale, position, rotation \
-     ([x, y, z, w]), world_scale: [x, y, z] | null}: where the attachment landed (world_scale is \
-     null when the entity is scaled per axis and a socket of the chain turns by another angle \
-     than a right angle: the frame is skewed then, and has no single scale along its own \
-     axes)";
+const PLACED: &str = "{entity, path: [socket, ...], socket, asset, scale, draw_distance: \"own\" \
+     | \"root\", position, rotation ([x, y, z, w]), world_scale: [x, y, z] | null}: where the \
+     attachment landed (world_scale is null when the entity is scaled per axis and a socket of \
+     the chain turns by another angle than a right angle: the frame is skewed then, and has no \
+     single scale along its own axes)";
 
 fn add_spec() -> CommandSpec {
     spec(
@@ -119,14 +135,15 @@ fn add_spec() -> CommandSpec {
          be one of the open project's packs: one whose sockets the host did not measure is \
          refused, as attachment.set refuses it. A mount is a \
          tree at most 8 levels deep and an entity carries at most 64 attachments. Drawn as its \
-         own item at the socket's full rotation; the simulation counts it as part of its root \
-         entity.",
+         own item at the socket's full rotation, as far as draw_distance says; the simulation \
+         counts it as part of its root entity.",
         vec![
             entity_param(),
             path_param(false),
             param("socket", T::String, SOCKET_DOC).required(),
             asset_param(),
             scale_param(),
+            draw_distance_param(DRAW_DISTANCE_DOC, true),
         ],
         PLACED,
         json!({"entity": "Rifle", "socket": "rail_left", "asset": "models/torch.glb"}),
@@ -137,9 +154,10 @@ fn set_spec() -> CommandSpec {
     spec(
         "attachment.set",
         "Swap Attachment",
-        "Swaps the model of the attachment at `path`, and sets its `scale` when one is given. \
-         What it holds on its own sockets stays, on the new model's sockets: refused when that \
-         model lacks one of them (the error names it), or when its sockets are not known.",
+        "Swaps the model of the attachment at `path`, and sets its `scale` or its draw distance \
+         (`draw_distance`) when one is given. What it holds on its own sockets stays, on the new \
+         model's sockets: refused when that model lacks one of them (the error names it), or \
+         when its sockets are not known.",
         vec![
             entity_param(),
             path_param(true),
@@ -150,6 +168,7 @@ fn set_spec() -> CommandSpec {
             )
             .required(),
             param("scale", T::Number, SCALE_SET_DOC),
+            draw_distance_param(DRAW_DISTANCE_SET_DOC, false),
         ],
         PLACED,
         json!({"entity": "Rifle", "path": ["rail_top", "top"], "asset": "models/suppressor.glb"}),
@@ -185,8 +204,9 @@ fn list_spec() -> CommandSpec {
         "The mount trees of the world shown: of one entity (an empty tree when nothing is \
          mounted on it), or of every entity with a model and attachments. Each attachment with \
          its path (the chain of socket names from the \
-         entity's model), its model, its scale, where it landed (position, rotation as [x, y, \
-         z, w], world scale), the sockets its own model has, and what is mounted on those.",
+         entity's model), its model, its scale, how far it is drawn (draw_distance), where it \
+         landed (position, rotation as [x, y, z, w], world scale), the sockets its own model \
+         has, and what is mounted on those.",
         vec![param(
             "entity",
             T::Entity,
@@ -194,7 +214,8 @@ fn list_spec() -> CommandSpec {
              empty.",
         )],
         "{entities: [{entity, name, asset, sockets: [names], attachments: [{path, socket, \
-         asset, scale, position, rotation, world_scale, sockets, attachments: [...]}]}]}",
+         asset, scale, draw_distance, position, rotation, world_scale, sockets, attachments: \
+         [...]}]}]}",
         json!({}),
     )
     .query()
@@ -261,6 +282,19 @@ fn scale_of(p: Params<'_>) -> Result<Option<f64>, CommandError> {
         )));
     }
     Ok(scale)
+}
+
+/// `draw_distance` as the commands take it ([`DrawDistance`]): left out is nothing to change.
+fn draw_distance_of(p: Params<'_>) -> Result<Option<DrawDistance>, CommandError> {
+    let Some(name) = p.str("draw_distance")? else {
+        return Ok(None);
+    };
+    // The spec refuses any other value before this runs.
+    DrawDistance::of(name).map(Some).ok_or_else(|| {
+        bad(format!(
+            "`draw_distance` must be \"own\" or \"root\", got {name:?}"
+        ))
+    })
 }
 
 /// The path as text for an error: `rail_top > top`.
@@ -370,6 +404,7 @@ fn add(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
         )));
     }
     let scale = scale_of(p)?.unwrap_or(1.0);
+    let draw_distance = draw_distance_of(p)?.unwrap_or_default();
     let (model, chain) = chain(edit, id, &path)?;
     if path.len() >= MAX_ATTACHMENT_DEPTH {
         return Err(failed(format!(
@@ -419,6 +454,7 @@ fn add(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
         asset: asset.to_string(),
         scale,
         attachments: Vec::new(),
+        draw_distance,
     };
     let mut edited = model_of(edit, id)?;
     // The list of what is mounted on the attachment at `path`, or the model's own list.
@@ -489,6 +525,7 @@ fn set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
             )
         })?;
     let scale = scale_of(p)?;
+    let draw_distance = draw_distance_of(p)?;
     let (_, chain) = chain(edit, id, &path)?;
     let socket = chain
         .last()
@@ -548,6 +585,9 @@ fn set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
     target.asset = asset;
     if let Some(scale) = scale {
         target.scale = scale;
+    }
+    if let Some(draw_distance) = draw_distance {
+        target.draw_distance = draw_distance;
     }
     let entity = edit
         .world
@@ -617,6 +657,7 @@ fn tree(
                 "socket": a.socket,
                 "asset": a.asset,
                 "scale": a.scale,
+                "draw_distance": a.draw_distance.name(),
                 "position": placed.map(|p| p.position),
                 "rotation": placed.map(|p| p.rotation),
                 "world_scale": placed.map(|p| p.scale),

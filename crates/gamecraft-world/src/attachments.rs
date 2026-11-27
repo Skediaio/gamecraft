@@ -1,8 +1,9 @@
 //! Attachments: models mounted on the named sockets of other models
 //! (`docs/design/attachments.md`).
 //!
-//! An **attachment** is a model of its own ([`Attachment`]: a socket, an asset, a scale, and
-//! attachments of its own) on the `model` component of an entity. A model names its mount
+//! An **attachment** is a model of its own ([`Attachment`]: a socket, an asset, a scale, how
+//! far it is drawn, and attachments of its own) on the `model` component of an entity. A model
+//! names its mount
 //! points as glTF nodes `socket_<name>`; the node's position and full rotation are the
 //! mount's frame ([`Socket`]), derived data that the host measures as the bounds
 //! ([`World::set_model_sockets`]). An attachment's origin meets the socket and its axes are
@@ -54,6 +55,63 @@ pub struct Attachment {
     /// written only when there is one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<Attachment>,
+    /// How far it is drawn from the camera ([`DrawDistance`]): `"root"` as far as the entity's
+    /// own model, else (the default, never written) its own draw distance, never beyond its
+    /// root's.
+    #[serde(
+        default,
+        deserialize_with = "draw_distance_of",
+        skip_serializing_if = "DrawDistance::is_own"
+    )]
+    pub draw_distance: DrawDistance,
+}
+
+/// How far an attachment is drawn from the camera: the value of [`Attachment::draw_distance`],
+/// `own` or `root` in the file and in the commands.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DrawDistance {
+    /// Its own draw distance (its file's, else the rule's for its size), never beyond its
+    /// root's. The default.
+    #[default]
+    Own,
+    /// As far as its root entity's model is drawn: a vehicle's weapon mount stays drawn while
+    /// the vehicle does, whatever its size.
+    Root,
+}
+
+impl DrawDistance {
+    /// Its name in the file and in the commands: `own`, `root`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Own => "own",
+            Self::Root => "root",
+        }
+    }
+
+    /// The one `name` names, `None` for anything else.
+    pub fn of(name: &str) -> Option<DrawDistance> {
+        match name {
+            "own" => Some(Self::Own),
+            "root" => Some(Self::Root),
+            _ => None,
+        }
+    }
+
+    fn is_own(&self) -> bool {
+        *self == Self::Own
+    }
+}
+
+/// [`Attachment::draw_distance`] as the file gives it: `own` or `root`. Anything else is
+/// refused, naming the field.
+fn draw_distance_of<'de, D: serde::Deserializer<'de>>(d: D) -> Result<DrawDistance, D::Error> {
+    let v = serde_json::Value::deserialize(d)?;
+    v.as_str().and_then(DrawDistance::of).ok_or_else(|| {
+        serde::de::Error::custom(format!(
+            "`draw_distance` must be \"own\" or \"root\", got {v}"
+        ))
+    })
 }
 
 fn default_scale() -> f64 {
@@ -66,13 +124,14 @@ fn is_one(v: &f64) -> bool {
 
 impl Attachment {
     /// The attachment `asset` on the socket `socket`, at scale 1, with nothing on its own
-    /// sockets.
+    /// sockets, drawn as far as its own draw distance.
     pub fn new(socket: impl Into<String>, asset: impl Into<String>) -> Attachment {
         Attachment {
             socket: socket.into(),
             asset: asset.into(),
             scale: 1.0,
             attachments: Vec::new(),
+            draw_distance: DrawDistance::Own,
         }
     }
 
