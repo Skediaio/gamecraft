@@ -94,6 +94,7 @@ fn picture(r: &mut WorldRenderer, camera: Camera) -> Picture {
         height: 240,
         camera,
         time_s: 0.0,
+        exposure: None,
         shadow_filter: None,
     })
     .unwrap()
@@ -417,6 +418,7 @@ fn a_small_town_from_three_cameras() {
                 height: 360,
                 camera,
                 time_s: 36000.0,
+                exposure: None,
                 shadow_filter: None,
             })
             .unwrap();

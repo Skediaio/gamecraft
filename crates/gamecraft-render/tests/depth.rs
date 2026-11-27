@@ -120,6 +120,8 @@ fn picture(r: &mut WorldRenderer, camera: Camera, size: (u32, u32)) -> Picture {
         height: size.1,
         camera,
         time_s: 1.0,
+        exposure: None,
+        shadow_filter: None,
     })
     .unwrap()
 }

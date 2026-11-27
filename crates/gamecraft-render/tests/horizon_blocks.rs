@@ -91,6 +91,7 @@ fn picture(r: &mut WorldRenderer, camera: Camera) -> gamecraft_render::Picture {
         height: 240,
         camera,
         time_s: 0.0,
+        exposure: None,
         shadow_filter: None,
     })
     .unwrap()

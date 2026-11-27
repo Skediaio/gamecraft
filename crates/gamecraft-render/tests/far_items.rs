@@ -142,6 +142,7 @@ fn a_cell_of_models_and_shapes_has_one_part_per_colour_then_per_material() {
                 fov_y_deg: 60.0,
             },
             time_s: 0.0,
+            exposure: None,
             shadow_filter: None,
         })
         .unwrap();

@@ -165,6 +165,7 @@ fn a_town_of_300k_shapes_seen_from_a_corner() {
             height: 180,
             camera: CAMERA,
             time_s: 36000.0,
+            exposure: None,
             shadow_filter: None,
         })
         .unwrap();
