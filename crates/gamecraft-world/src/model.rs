@@ -8,7 +8,9 @@
 //! computes from the asset's bytes and hands to the world with [`crate::World::set_model_bounds`]
 //! and [`crate::World::set_model_parts`]. It is not written to the file; a model whose asset has
 //! no bounds is not solid and is not hit by rays; one with the `mesh` collider collides as its
-//! bounding box until its parts are handed over.
+//! bounding box until its parts are handed over. An entity's `emissive` makes every material of
+//! that one instance glow ([`Emissive`]), where the asset's own materials say nothing of the
+//! kind.
 
 use crate::attachments::Attachment;
 use crate::component::{default_true, is_true};
@@ -30,6 +32,8 @@ pub const MAX_MODEL_LOD_LEVELS: usize = 8;
 /// Most collision parts an asset has (the host hands over no more; beyond, the asset's
 /// bounding box is its collider).
 pub const MAX_MODEL_PARTS: usize = 256;
+/// Most an emissive override's strength may be ([`Emissive::strength`]).
+pub const EMISSIVE_STRENGTH_MAX: f64 = 1000.0;
 
 /// Whether `path` is a valid asset path: 1 to [`MAX_ASSET_PATH_CHARS`] ASCII letters, digits,
 /// `-`, `_`, `.` and `/`, parts separated by single `/` (none empty, none `.` or `..`, no `/`
@@ -91,6 +95,22 @@ fn default_model_scale() -> f64 {
     1.0
 }
 
+/// What a model entity glows with: an emissive colour and strength for every material of that
+/// one instance, in place of what the asset's materials say (the glTF `emissiveFactor` and
+/// `KHR_materials_emissive_strength` of each). A window lit warm behind the shutters, a lamp,
+/// a lit shopfront: no variant asset needed. Not light for the scene around it: that is a
+/// `light` component.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Emissive {
+    /// The emissive colour, linear RGB, 0 to 1 on every axis.
+    pub color: [f32; 3],
+    /// How strongly it glows: the strength of every material of this instance, 0 to
+    /// [`EMISSIVE_STRENGTH_MAX`]. As in the file, a colour of 1 at 1 is a surface of
+    /// 1000 cd/m2: a window a few units, a lamp tens.
+    pub strength: f64,
+}
+
 /// A glTF model of a pack (`assets/<asset>`), drawn with its materials and textures, standing
 /// on the entity's position (the asset's origin is the entity's base), turned by its yaw and
 /// sized by `scale` times the entity's scale.
@@ -132,6 +152,12 @@ pub struct Model {
     /// so a world without attachments keeps its text and its hash.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<Attachment>,
+    /// What this one entity glows with, in place of the emissive colour and strength of its
+    /// asset's materials ([`Emissive`]); its attachments keep their own. Left out: the asset's
+    /// own. Not written when left out, so a world that does not use it keeps its text and its
+    /// hash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emissive: Option<Emissive>,
 }
 
 impl Model {
@@ -148,6 +174,7 @@ impl Model {
             lod_distances_m: None,
             draw_distance_m: None,
             attachments: Vec::new(),
+            emissive: None,
         }
     }
 
@@ -199,7 +226,32 @@ impl Model {
         }
         ctx.range("model.scale", self.scale, SCALE_MIN, SCALE_MAX, "")?;
         self.validate_lod(ctx)?;
+        self.validate_emissive(ctx)?;
         self.validate_attachments(ctx)
+    }
+
+    /// The emissive override: every channel from 0 to 1, the strength from 0 to
+    /// [`EMISSIVE_STRENGTH_MAX`].
+    fn validate_emissive(&self, ctx: Ctx) -> Result<(), WorldError> {
+        let Some(emissive) = &self.emissive else {
+            return Ok(());
+        };
+        for (channel, &c) in emissive.color.iter().enumerate() {
+            ctx.range(
+                format!("model.emissive.color[{channel}]"),
+                f64::from(c),
+                0.0,
+                1.0,
+                " (linear RGB)",
+            )?;
+        }
+        ctx.range(
+            "model.emissive.strength",
+            emissive.strength,
+            0.0,
+            EMISSIVE_STRENGTH_MAX,
+            "",
+        )
     }
 
     /// The attachments: at most [`MAX_ATTACHMENTS`] on one entity, every socket of one list of

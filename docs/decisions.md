@@ -1271,6 +1271,27 @@ be added afterwards.
 
 The repository is `github.com/Skediaio/gamecraft`, public, MIT, as VisionCraft.
 
+### 2026-11-27: A model entity glows with an override that replaces, not multiplies
+
+The wish list wanted a way to light one placed model (a window behind the shutters, a lit
+shopfront) without a variant asset. The `model` component got `emissive: {color, strength}`,
+which takes the place of the emissive colour and strength of every material of that one entity
+(`docs/design/projects.md`, *Emissive*).
+
+- **It replaces the file's emissive rather than multiplying it.** Most materials have no
+  emissive of their own (a factor of 0), and a product with 0 is 0: a multiplicative override
+  could tint and boost a model that already glows, never light one that does not, which is the
+  case the wish list named. A pack that wants a model's own glow kept beside the override
+  lights it in the asset.
+- **One item per distinct override.** An item's materials are one set, so an entity that glows
+  has an item of its own, with a variant of each of the asset's materials made per build;
+  entities that glow alike share it. Chosen over per-instance material data, which the pinned
+  VisionCraft has no slot for.
+- **Not in the far levels yet.** A cell's merged mesh has the asset's materials: where it takes
+  over, the glow goes out. Closing it is a part per (material, override) in the merged meshes
+  with a variant material each; it waits until the far-cell code is free to change.
+- **It lights nothing around it.** Light on what stands beside it is a `light` component.
+
 ## Open
 
 ### Physics: own or an existing library (blocks M4)

@@ -8,6 +8,8 @@
     clippy::indexing_slicing
 )]
 
+mod common;
+
 use gamecraft_engine::Session;
 use gamecraft_world::{ModelBounds, World};
 use serde_json::{Value, json};
@@ -91,4 +93,74 @@ fn the_component_list_documents_the_model() {
         .cloned()
         .unwrap_or(Value::Null);
     assert_eq!(model["example"]["asset"], "models/crate.glb");
+}
+
+#[test]
+fn a_model_s_emissive_override_is_added_set_and_got_and_written_only_when_given() {
+    let mut s = Session::new(World::new("m", 1));
+    let plain = s.document().to_json().unwrap();
+    assert!(!plain.contains("emissive"), "{plain}");
+    // Added with it: got back as given, the rest of the component as ever.
+    s.run(
+        "entity.add",
+        &json!({"name": "Lamp", "position": [0, 0, 0],
+                "components": [{"type": "model", "asset": "models/crate.glb",
+                                "emissive": {"color": [1.0, 0.5, 0.25], "strength": 40}}]}),
+    )
+    .unwrap();
+    let got = s.run("entity.get", &json!({"id": "Lamp"})).unwrap();
+    assert_eq!(
+        got["components"][0]["emissive"],
+        json!({"color": [1.0, 0.5, 0.25], "strength": 40.0}),
+        "{got}"
+    );
+    assert_eq!(got["components"][0]["asset"], "models/crate.glb");
+    // Set to another, then to none.
+    s.run(
+        "entity.set_component",
+        &json!({"id": "Lamp",
+                "component": {"type": "model", "asset": "models/crate.glb",
+                              "emissive": {"color": [0.25, 0.5, 1.0], "strength": 5}}}),
+    )
+    .unwrap();
+    let got = s.run("entity.get", &json!({"id": "Lamp"})).unwrap();
+    assert_eq!(
+        got["components"][0]["emissive"],
+        json!({"color": [0.25, 0.5, 1.0], "strength": 5.0}),
+        "{got}"
+    );
+    s.run(
+        "entity.set_component",
+        &json!({"id": "Lamp", "component": {"type": "model", "asset": "models/crate.glb"}}),
+    )
+    .unwrap();
+    let got = s.run("entity.get", &json!({"id": "Lamp"})).unwrap();
+    assert!(got["components"][0].get("emissive").is_none(), "{got}");
+    // A world that does not use it keeps its text and its hash: nothing of it is written.
+    s.run("entity.remove", &json!({"id": "Lamp"})).unwrap();
+    let text = s.document().to_json().unwrap();
+    assert!(!text.contains("emissive"), "{text}");
+    // Wrong values are refused, naming the field, and change nothing.
+    s.run(
+        "entity.add",
+        &json!({"name": "Crate", "position": [0, 0, -3],
+                "components": [{"type": "model", "asset": "models/crate.glb"}]}),
+    )
+    .unwrap();
+    common::refuse(
+        &mut s,
+        "entity.add",
+        json!({"position": [0, 0, 0],
+               "components": [{"type": "model", "asset": "models/crate.glb",
+                               "emissive": {"color": [1.0, 0.5, 2.0], "strength": 1}}]}),
+        &["model.emissive.color[2]"],
+    );
+    common::refuse(
+        &mut s,
+        "entity.set_component",
+        json!({"id": "Crate",
+               "component": {"type": "model", "asset": "models/crate.glb",
+                             "emissive": {"color": [1.0, 0.5, 0.25], "strength": -3}}}),
+        &["model.emissive.strength"],
+    );
 }

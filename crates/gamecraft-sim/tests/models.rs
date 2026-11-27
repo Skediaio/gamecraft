@@ -48,6 +48,7 @@ fn with_model(
                 lod_distances_m: None,
                 draw_distance_m: None,
                 attachments: Vec::new(),
+                emissive: None,
             })],
             layer: None,
         })

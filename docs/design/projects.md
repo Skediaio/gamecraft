@@ -356,7 +356,8 @@ models of a pack share stored once (`gamecraft-project/src/textures.rs`;
 
 - **The component.** `{"type": "model", "asset": "models/crate.glb", "scale"?: 1, "solid"?:
   false, "collider"?: "box" | "none", "lod_distances_m"?: [number, ...], "draw_distance_m"?:
-  number}` (the last two are written only when set; *Levels of detail* below): `asset` is a path
+  number, "emissive"?: {"color": [r, g, b], "strength": number}}` (the last three are written
+  only when set; *Levels of detail* and *Emissive* below): `asset` is a path
   inside a pack's `assets/` folder (1 to
   200 ASCII letters, digits, `-_./`, no `.` or `..` parts) ending in `.glb` or `.gltf`; the
   asset's origin stands on the entity's position, turned by its yaw and sized by `scale` times
@@ -529,8 +530,25 @@ models of a pack share stored once (`gamecraft-project/src/textures.rs`;
   bounding box are those of the finest level that draws, the box the simulation collides
   with. A character the camera follows has an item that is never culled by distance. Not
   read: material-level `MSFT_lod`; no mesh is simplified.
+- **Emissive** (2026-11-27). A glTF material glows by `emissiveFactor` (a linear colour) times
+  `KHR_materials_emissive_strength` (1 when absent); glTF gives no unit, and the renderer takes
+  a colour of 1 at strength 1 as 1000 cd/m2 (a lit window a few units, a lamp tens). Emissive
+  textures are not read. So a pack lights a model in the asset itself. To light one placed
+  model without a variant asset, the `model` component has `emissive: {color, strength}`:
+  every material of that one entity then glows with that colour and strength in place of the
+  file's (glass included), so a window, a lamp or a shopfront is lit where it stands and the
+  same asset on the entity beside it stays dark. The entity has an item of its own for it (a
+  variant of each of the asset's materials, made per build): a hundred entities that glow
+  alike share one item, a hundred that glow each their way are a hundred. Its attachments keep
+  their own materials. It lights nothing around it: that is a `light` component. Where the
+  merged mesh of a cell takes over (the far levels, beyond the entity's own draw distances) the
+  glow is not drawn yet: the merged mesh has the asset's materials (*Open*).
 
 ## Open
+
+- The glow of a `model`'s `emissive` in the far levels: a cell's merged mesh holds the asset's
+  materials, so a lit window goes dark where the merged mesh takes over. The merged meshes
+  would need a part per (material, override) with a variant material each.
 
 - Asset kinds beyond models (textures for terrain layers, sounds); assets in the project index.
 - Version ranges and conflicts between two mods that change the same thing (last one wins, with a
