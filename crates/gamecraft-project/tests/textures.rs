@@ -218,7 +218,7 @@ fn two_models_with_the_same_image_store_one_texture_and_read_as_before() {
     assert_eq!(a.textures[0].path, path);
     assert_eq!(a.textures[0].bytes, wood);
     // The stored models refer to it, relatively, and have nothing else beside them.
-    for i in [&a, &b] {
+    for (model_name, i) in [("a", &a), ("b", &b)] {
         assert_eq!(uris_of(&i.model), [format!("../textures/{name}")]);
         assert_eq!(
             resolve_uri("models/", &format!("../textures/{name}")).unwrap(),
@@ -232,8 +232,9 @@ fn two_models_with_the_same_image_store_one_texture_and_read_as_before() {
             !bin.unwrap().windows(PNG.len()).any(|w| w == PNG),
             "the image is gone"
         );
-        // It reads back as the original: checked by the import, and here again.
-        assert_eq!(i.summary, inspect(&glb(&wood, "x"), &none).unwrap());
+        // It reads back as the original of the same name (its nodes are named): checked by
+        // the import, and here again.
+        assert_eq!(i.summary, inspect(&glb(&wood, model_name), &none).unwrap());
         assert_eq!(read_back(i, "models/", &none).unwrap(), i.summary);
     }
     // A model deeper in the pack climbs one more folder; one at the top does not climb.

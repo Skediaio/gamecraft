@@ -1015,3 +1015,85 @@ fn a_model_with_levels_of_detail_lists_them_with_their_distances() {
             .contains("level 2 has no geometry and is left out: nothing of the model is drawn")
     }));
 }
+
+#[test]
+fn asset_list_names_a_model_s_nodes_and_what_each_of_its_sockets_hides() {
+    let dir = TempDir::new("assets-nodes");
+    copy(&examples().join("assets-demo"), &dir.join("demo"));
+    let models = dir.join("demo/assets/models");
+    write_levels(
+        &models,
+        "Thing",
+        &[3, 2, 1],
+        &[0, 1, 2],
+        json!({"gamecraft": {"draw_distance_m": 900}}),
+    );
+    // A second model of the same levels, with a socket beside them that hides the thing.
+    let mut doc: Value =
+        serde_json::from_slice(&fs::read(models.join("thing.gltf")).unwrap()).unwrap();
+    doc["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"name": "socket_side", "extras": {"gamecraft": {"hides": ["Thing"]}}}));
+    doc["scenes"][0]["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!(3));
+    doc["buffers"][0]["uri"] = json!("threaded.bin");
+    fs::write(
+        models.join("threaded.gltf"),
+        serde_json::to_vec(&doc).unwrap(),
+    )
+    .unwrap();
+    fs::copy(models.join("thing.bin"), models.join("threaded.bin")).unwrap();
+    fs::write(
+        models.join("threaded.gltf.license.json"),
+        r#"{"license": "CC0-1.0", "author": "a", "source_url": "u"}"#,
+    )
+    .unwrap();
+    let mut h = host_in(&dir);
+    ok(&mut h, "project.open", json!({"path": "demo"}));
+    let list = ok(&mut h, "asset.list", json!({}));
+    let asset = |path: &str| {
+        list["assets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["path"] == path)
+            .cloned()
+            .unwrap_or_else(|| panic!("no asset {path}: {list}"))
+    };
+    let threaded = asset("models/threaded.gltf");
+    assert_eq!(
+        threaded["nodes"],
+        json!(["Thing_LOD0", "Thing_LOD1", "Thing_LOD2", "socket_side"]),
+        "{threaded}"
+    );
+    assert_eq!(threaded["sockets"], json!(["side"]), "{threaded}");
+    assert_eq!(threaded["hides"], json!({"side": ["Thing"]}), "{threaded}");
+    assert_eq!(threaded["lod_warnings"], json!([]), "{threaded}");
+    assert_eq!(
+        threaded["triangles"], 36,
+        "the declaration hides nothing by itself"
+    );
+    let thing = asset("models/thing.gltf");
+    assert_eq!(
+        thing["nodes"],
+        json!(["Thing_LOD0", "Thing_LOD1", "Thing_LOD2"]),
+        "{thing}"
+    );
+    assert_eq!(thing["sockets"], json!([]), "{thing}");
+    assert_eq!(
+        thing["hides"],
+        json!({}),
+        "no socket declares anything: {thing}"
+    );
+    // The host hands the declaration over with the sockets it measured.
+    let sockets = h
+        .session()
+        .current_world()
+        .model_sockets("models/threaded.gltf")
+        .cloned()
+        .expect("the sockets are measured");
+    assert_eq!(sockets["side"].hides, vec!["Thing".to_string()]);
+}

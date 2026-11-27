@@ -88,6 +88,8 @@ impl Node {
 /// A model: its meshes, its nodes and the nodes its scene shows.
 pub struct Model {
     pub meshes: Vec<Mesh>,
+    /// The name of each mesh, where it has one (shorter than `meshes`: the rest are unnamed).
+    pub mesh_names: Vec<String>,
     pub nodes: Vec<Node>,
     pub roots: Vec<usize>,
     pub asset_extras: Value,
@@ -100,6 +102,7 @@ impl Model {
     pub fn new(meshes: &[Mesh], nodes: Vec<Node>, roots: &[usize]) -> Model {
         Model {
             meshes: meshes.to_vec(),
+            mesh_names: Vec::new(),
             nodes,
             roots: roots.to_vec(),
             asset_extras: Value::Null,
@@ -174,7 +177,11 @@ impl Model {
             if let Some(&mode) = self.modes.get(m) {
                 primitive["mode"] = json!(mode);
             }
-            meshes.push(json!({"primitives": [primitive]}));
+            let mut mesh = json!({"primitives": [primitive]});
+            if let Some(name) = self.mesh_names.get(m) {
+                mesh["name"] = json!(name);
+            }
+            meshes.push(mesh);
         }
         let nodes: Vec<Value> = self
             .nodes

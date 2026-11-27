@@ -8,6 +8,35 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-11-27: A socket declares the nodes a mount on it hides; they are left out at every level of detail
+
+A game's builder asked for it: a suppressor on `muzzle_thread` must make the weapon's muzzle
+compensator disappear, at every distance, and come back when it is taken off.
+Decisions:
+
+- **The declaration is the socket node's**, in the glTF: `extras.gamecraft.hides` on the node
+  `socket_<name>` is the list of the names a mount on it hides. Chosen over a field of the
+  attachment in the world document (the model knows which of its own parts a mount replaces; the
+  same suppressor on another weapon hides other parts, and whoever mounts should not repeat what
+  the asset knows) and over `entity.set` on the visibility of a node (a second notion of hidden,
+  per entity, to repeat on every copy, to keep in the state hash and to undo when the mount comes
+  off). Like the socket's frame it is derived data: the host measures it with `inspect`, it is in
+  no file of the world, and a world without it keeps its text and its state hash.
+- **A name hides its object at every level**: the node so named (or named on its mesh),
+  `<name>_LOD<n>` and everything below them. So a hidden part stays hidden when the level
+  switches, and a parent node hides a whole group, by names or by `MSFT_lod`. A socket hides at
+  most 32 names; a broken declaration is a warning of the model and hides nothing, as a broken
+  set of levels is.
+- **The renderer draws a model with nodes hidden as another item of the same asset**: its file
+  is read again without them and the parts that are left are uploaded with the model's own
+  materials and textures, once per asset and set of names (two launchers of one asset, one with
+  a suppressor, each draw their own parts). Chosen over separate uploads per set (the textures
+  again for each) and over a draw per node (a draw call per part of every model, for a feature a
+  weapon uses). The merged far level of a cell follows.
+- **What the engine knows is asked for**: `asset.list` names a model's nodes (`nodes`) and what
+  each socket declares (`hides`); the answer of `attachment.add` and `.set` says what the mount
+  hides (`hides`); `attachment.list` says of each model what is hidden on it now (`hidden`).
+
 ### 2026-11-26: A model has `visible` as a shape has; `entity.set {visible}` goes to the model first
 
 A game builder found that `entity.set {visible: false}` was refused on an entity whose only

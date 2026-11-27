@@ -56,8 +56,9 @@ mod world;
 mod tests;
 
 pub use attachments::{
-    Attachment, MAX_ATTACHMENT_DEPTH, MAX_ATTACHMENTS, MAX_SOCKET_NAME_CHARS, SOCKET_PREFIX,
-    Socket, Sockets, is_socket_name, list_sockets, place, socket_name_of, walk,
+    Attachment, MAX_ATTACHMENT_DEPTH, MAX_ATTACHMENTS, MAX_HIDDEN_NODES, MAX_NODE_NAME_CHARS,
+    MAX_SOCKET_NAME_CHARS, SOCKET_PREFIX, Socket, Sockets, hidden_nodes, is_node_name,
+    is_socket_name, list_sockets, place, socket_name_of, walk,
 };
 pub use combat::{Behaviour, BehaviourMode, Health, Launcher};
 pub use component::{

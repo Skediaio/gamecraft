@@ -196,6 +196,18 @@ pub fn parse(
     bytes: &[u8],
     resource: &dyn Fn(&str) -> Option<Vec<u8>>,
 ) -> Result<ModelData, String> {
+    parse_hidden(bytes, resource, &[])
+}
+
+/// [`parse`] with the nodes `hidden` left out
+/// ([`gamecraft_world::attachments::hidden_nodes`]): a node whose name, else whose mesh's
+/// name, is one of them or one of them with a `_LOD<n>` suffix is not read at any level of
+/// detail, and nothing below it is either. The materials and images are the model's own.
+pub fn parse_hidden(
+    bytes: &[u8],
+    resource: &dyn Fn(&str) -> Option<Vec<u8>>,
+    hidden: &[String],
+) -> Result<ModelData, String> {
     let (doc, blob) = open(bytes)?;
     let mut buffers: Vec<Option<Vec<u8>>> = Vec::new();
     for b in doc.buffers() {
@@ -269,7 +281,8 @@ pub fn parse(
 
     // The levels of detail: which node stands for the levels of its object and which
     // primitive is drawn at which level.
-    let plan = lod::plan(&doc, gamecraft_project::model::split_glb(bytes)?.0);
+    let mut plan = lod::plan(&doc, gamecraft_project::model::split_glb(bytes)?.0);
+    plan.hide(&doc, hidden);
     let mut vertices = 0usize;
     let mut level_lo = vec![[f64::INFINITY; 3]; plan.levels];
     let mut level_hi = vec![[f64::NEG_INFINITY; 3]; plan.levels];
@@ -388,7 +401,7 @@ pub fn parse(
         }
         dst.indices.extend(indices.iter().map(|i| i + base));
     }
-    if out.prims.is_empty() {
+    if out.prims.is_empty() && hidden.is_empty() {
         return Err("the file has no triangles".into());
     }
     let mut triangles = vec![0u64; plan.levels];
@@ -405,7 +418,22 @@ pub fn parse(
         .first()
         .and_then(|&k| Some((level_lo.get(k)?, level_hi.get(k)?)));
     let Some((min, max)) = box_of_finest else {
-        return Err("the file has no triangles".into());
+        return match (out.prims.is_empty(), hidden.is_empty()) {
+            // With nodes hidden, a file of which nothing is left draws nothing: no level of
+            // it has geometry then. Its levels are read all the same, as an item's distances
+            // follow the model's own.
+            (true, false) => {
+                out.lods = ModelLods {
+                    read,
+                    drawn_at,
+                    size_m: 0.0,
+                    source: plan.source,
+                };
+                Ok(out)
+            }
+            // A file without triangles, as it is.
+            _ => Err("the file has no triangles".into()),
+        };
     };
     let size_m = lod::size_across(*min, *max);
     out.lods = ModelLods {

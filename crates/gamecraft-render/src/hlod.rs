@@ -162,6 +162,16 @@ impl Content {
         self.hasher.write_str(&m.asset);
     }
 
+    /// The nodes of a model's asset that the attachments mounted on it hide
+    /// ([`gamecraft_world::attachments::hidden_nodes`]): another set is another content,
+    /// though no file says them. Call it right after [`Content::model`].
+    pub fn hidden(&mut self, names: &[String]) {
+        self.hasher.write_u64(names.len() as u64);
+        for name in names {
+            self.hasher.write_str(name);
+        }
+    }
+
     /// The hash.
     pub fn finish(self) -> u64 {
         self.hasher.finish()

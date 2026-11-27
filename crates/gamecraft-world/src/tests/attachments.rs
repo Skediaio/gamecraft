@@ -3,8 +3,9 @@
 //! the tree, the file format with and without attachments, and what gives no place.
 
 use crate::attachments::{
-    Attachment, Attachment as A, MAX_ATTACHMENT_DEPTH, MAX_ATTACHMENTS, SOCKET_PREFIX, Socket,
-    Sockets, is_socket_name, list_sockets, place, socket_name_of, walk,
+    Attachment, Attachment as A, MAX_ATTACHMENT_DEPTH, MAX_ATTACHMENTS, MAX_HIDDEN_NODES,
+    MAX_NODE_NAME_CHARS, SOCKET_PREFIX, Socket, Sockets, hidden_nodes, is_node_name,
+    is_socket_name, list_sockets, place, socket_name_of, walk,
 };
 use crate::{Component, EntityDraft, Model, World};
 use gamecraft_math::{DMat4, DQuat, DVec3, Portable, deg_to_rad};
@@ -12,7 +13,11 @@ use std::collections::BTreeMap;
 
 /// A socket at `position`, turned by the unit quaternion `rotation` (`[x, y, z, w]`).
 fn socket(position: [f64; 3], rotation: [f64; 4]) -> Socket {
-    Socket { position, rotation }
+    Socket {
+        position,
+        rotation,
+        hides: Vec::new(),
+    }
 }
 
 /// A turn of 90 degrees about +Z (the length axis of a mount).
@@ -399,6 +404,109 @@ fn sockets_handed_over_are_kept_and_the_odd_ones_dropped() {
         "the attachment is in the file: {text}"
     );
     world.set_model_sockets(sockets());
+    assert_eq!(world.to_json().unwrap(), text);
+}
+
+/// A socket at `position`, turned by `rotation`, that hides the nodes `names` of its model while
+/// something is mounted on it.
+fn hiding(position: [f64; 3], rotation: [f64; 4], names: &[&str]) -> Socket {
+    Socket {
+        position,
+        rotation,
+        hides: names.iter().map(|n| n.to_string()).collect(),
+    }
+}
+
+#[test]
+fn node_names_are_short_and_printable() {
+    assert!(is_node_name("Compensator_LOD0") && is_node_name("with space.dots:"));
+    assert!(!is_node_name(""));
+    assert!(!is_node_name(&"x".repeat(MAX_NODE_NAME_CHARS + 1)));
+    assert!(is_node_name(&"x".repeat(MAX_NODE_NAME_CHARS)));
+    for control in ["a\nb", "a\u{7f}", "\u{0}"] {
+        assert!(!is_node_name(control), "{control:?}");
+    }
+    assert_eq!(MAX_HIDDEN_NODES, 32);
+}
+
+#[test]
+fn a_mount_hides_what_its_socket_declares_of_its_model_and_taking_it_off_hides_nothing() {
+    let mut world = World::new("w", 1);
+    let _ = rifle(&mut world);
+    let mut measured = sockets();
+    // As the host measured it: the base's `rail_top` hides its iron sights and its flash
+    // hider; `rail_left` hides nothing; the adapter's `top` hides the adapter's own cap.
+    measured.get_mut("models/base.glb").unwrap().insert(
+        "muzzle_thread".to_string(),
+        hiding([0.0, 0.05, -0.4], IDENTITY, &["FlashHider", "Sights"]),
+    );
+    measured
+        .get_mut("models/base.glb")
+        .unwrap()
+        .get_mut("rail_top")
+        .unwrap()
+        .hides = vec!["Sights".to_string()];
+    measured
+        .get_mut("models/adapter.glb")
+        .unwrap()
+        .get_mut("top")
+        .unwrap()
+        .hides = vec!["Cap".to_string()];
+    world.set_model_sockets(measured);
+    let entity = world.entity(crate::EntityId(1)).unwrap();
+    let model = entity.model().unwrap();
+    let all = world.all_model_sockets();
+    // The base: what is mounted on it hides, sorted, each name once. The adapter: what the
+    // optic on it hides. The optic's model carries nothing.
+    assert_eq!(
+        hidden_nodes(model, all, &[]),
+        ["Sights"],
+        "the adapter on rail_top"
+    );
+    assert_eq!(hidden_nodes(model, all, &["rail_top".to_string()]), ["Cap"]);
+    assert!(hidden_nodes(model, all, &["rail_top".to_string(), "top".to_string()]).is_empty());
+    // A path that names no attachment, and a mount whose socket was not measured: nothing.
+    assert!(hidden_nodes(model, all, &["rail_left".to_string()]).is_empty());
+    assert!(hidden_nodes(model, all, &["nowhere".to_string()]).is_empty());
+    assert!(hidden_nodes(model, &Sockets::new(), &[]).is_empty());
+    // Another mount, on the muzzle thread: two sockets name the sights, said once.
+    let mut with_mount = model.clone();
+    with_mount
+        .attachments
+        .push(Attachment::new("muzzle_thread", "models/suppressor.glb"));
+    assert_eq!(
+        hidden_nodes(&with_mount, all, &[]),
+        ["FlashHider", "Sights"]
+    );
+    // Taken off, a mount hides nothing: without the adapter only the muzzle mount's names
+    // stay; with nothing mounted the base hides nothing, though its sockets still declare.
+    let mut bare = with_mount.clone();
+    bare.attachments.remove(0);
+    assert_eq!(hidden_nodes(&bare, all, &[]), ["FlashHider", "Sights"]);
+    let mut bare = with_mount;
+    bare.attachments.clear();
+    assert!(hidden_nodes(&bare, all, &[]).is_empty());
+    // A mount on a socket that was not measured hides nothing.
+    let mut unmeasured = bare.clone();
+    unmeasured
+        .attachments
+        .push(Attachment::new("unmeasured", "models/suppressor.glb"));
+    unmeasured
+        .attachments
+        .push(Attachment::new("rail_top", "models/adapter.glb"));
+    assert_eq!(hidden_nodes(&unmeasured, all, &[]), ["Sights"]);
+    // Derived data: what the sockets declare is in no file, so the text is the same.
+    let text = world.to_json().unwrap();
+    assert!(
+        !text.contains("Sights") && !text.contains("hides"),
+        "{text}"
+    );
+    let mut plain = sockets();
+    plain
+        .get_mut("models/base.glb")
+        .unwrap()
+        .remove("muzzle_thread");
+    world.set_model_sockets(plain);
     assert_eq!(world.to_json().unwrap(), text);
 }
 

@@ -8,7 +8,9 @@
 //! ([`World::set_model_sockets`]). An attachment's origin meets the socket and its axes are
 //! the socket's: its +Y is the outward normal, its +Z runs along the parent's length. So a
 //! mount is a tree, at most [`MAX_ATTACHMENT_DEPTH`] deep: a base, an adapter on it, an
-//! attachment on the adapter.
+//! attachment on the adapter. A socket declares the nodes of its model that a mount on it
+//! hides ([`Socket::hides`]; [`hidden_nodes`] says which are hidden on a model now): the
+//! renderer leaves them out while the mount is there, at every level of detail.
 //!
 //! **Where an attachment lands** ([`place`]) is composed in `f64` through glam's `libm`
 //! maths, the same bits on every platform: the entity's frame (its position, yaw and scale,
@@ -24,7 +26,7 @@ use crate::model::{Model, is_model_path};
 use crate::{Entity, WorldError};
 use gamecraft_math::{DMat4, DQuat, DVec3, deg_to_rad};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The start of the name of a socket node in a glTF file: `socket_rail_top`.
 pub const SOCKET_PREFIX: &str = "socket_";
@@ -35,6 +37,10 @@ pub const MAX_ATTACHMENT_DEPTH: usize = 8;
 pub const MAX_ATTACHMENTS: usize = 64;
 /// Most characters in a socket's name.
 pub const MAX_SOCKET_NAME_CHARS: usize = 64;
+/// Most nodes a socket hides while something is mounted on it.
+pub const MAX_HIDDEN_NODES: usize = 32;
+/// Most bytes in the name of a node a socket hides.
+pub const MAX_NODE_NAME_CHARS: usize = 128;
 
 /// An attachment: a model mounted on a named socket of its parent entity's model, or of
 /// another attachment's.
@@ -145,13 +151,19 @@ impl Attachment {
 
 /// The frame of a mount point of a model asset, in the asset's own axes: where a glTF node
 /// `socket_<name>` stands and how it is turned (the full rotation, as a unit quaternion
-/// `[x, y, z, w]`). Derived data, measured by the host; never written to a file.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// `[x, y, z, w]`), and the nodes a mount on it hides. Derived data, measured by the host;
+/// never written to a file.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Socket {
     /// The node's position, metres.
     pub position: [f64; 3],
     /// The node's rotation: `[x, y, z, w]`.
     pub rotation: [f64; 4],
+    /// The names of the nodes of the model that are not drawn while something is mounted on
+    /// the socket, as its glTF node declares (`extras.gamecraft.hides`). A name hides the
+    /// node so named, the levels of detail of its object (`<name>_LOD<n>`) and everything
+    /// below them ([`hidden_nodes`]). Empty when the socket declares none.
+    pub hides: Vec<String>,
 }
 
 /// Every socket of every model asset the host measured: by asset path, then by name.
@@ -173,6 +185,12 @@ pub fn is_socket_name(name: &str) -> bool {
         && name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// Whether `name` can name a node to hide: 1 to [`MAX_NODE_NAME_CHARS`] bytes and no
+/// control character, as the glTF file spells the node's name.
+pub fn is_node_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= MAX_NODE_NAME_CHARS && !name.chars().any(char::is_control)
 }
 
 /// `socket` must be a plain socket name ([`is_socket_name`]); the error names `field`.
@@ -335,6 +353,32 @@ pub struct Shown {
     pub asset: String,
     /// Its own scale.
     pub scale: f64,
+}
+
+/// The names of the nodes of the model at `path` that the attachments mounted on it hide,
+/// sorted, each once: what each mount's socket declares of the model it is mounted on
+/// ([`Socket::hides`]). The entity's own model for an empty `path`, else the attachment at
+/// `path`. Nothing for a path that names no attachment, and for a mount whose socket was not
+/// measured: the nodes are drawn then. Taken off, a mount hides nothing.
+pub fn hidden_nodes(model: &Model, sockets: &Sockets, path: &[String]) -> Vec<String> {
+    // The model at `path`: the entity's own for an empty path, else the attachment there.
+    let (asset, mounts) = match path.split_last() {
+        None => (model.asset.as_str(), &model.attachments),
+        Some(_) => match walk(model, path).and_then(|chain| chain.last().copied()) {
+            Some(attachment) => (attachment.asset.as_str(), &attachment.attachments),
+            None => return Vec::new(),
+        },
+    };
+    let mut names = BTreeSet::new();
+    for mount in mounts {
+        if let Some(declared) = sockets
+            .get(asset)
+            .and_then(|measured| measured.get(&mount.socket))
+        {
+            names.extend(declared.hides.iter().cloned());
+        }
+    }
+    names.into_iter().collect()
 }
 
 /// Every attachment of `model`, depth first, in the order the file lists them: what the

@@ -16,6 +16,7 @@ use crate::{Picture, PictureRequest, PictureStats};
 use gamecraft_math::{DQuat, DVec3, deg_to_rad};
 use gamecraft_project::lod::{Levels, LodDistances, LodOverride, follows_scale};
 use gamecraft_project::model::resolve_uri;
+use gamecraft_world::attachments::{Sockets, hidden_nodes, shown};
 use gamecraft_world::{
     Character, Entity, EntityId, Environment, HeightField, Model, Plant, Road, Scale, Shape,
     ShapeKind, Terrain, TerrainLayer, World,
@@ -179,6 +180,7 @@ impl HlodPlan {
         // A model entity's own end: resolved once per asset, set of distances and scale.
         let mut resolved: BTreeMap<(String, u64, Vec<u64>, Option<u64>), f64> = BTreeMap::new();
         let mut ends: BTreeMap<EntityId, f64> = BTreeMap::new();
+        let sockets = world.all_model_sockets();
         let mut contents: BTreeMap<Cell, Content> = BTreeMap::new();
         let mut vertices: BTreeMap<Cell, usize> = BTreeMap::new();
         let mut members: BTreeMap<Cell, Vec<EntityId>> = BTreeMap::new();
@@ -224,7 +226,11 @@ impl HlodPlan {
                     .draw_m
                 });
                 content.model(e, m);
-                (end, model.coarsest.iter().map(|p| p.positions.len()).sum())
+                // What the mounts on it hide is part of what the cell shows.
+                let hidden = hidden_nodes(m, sockets, &[]);
+                content.hidden(&hidden);
+                let (_, coarsest) = model.shown(&hidden);
+                (end, coarsest.iter().map(|p| p.positions.len()).sum())
             } else if let Some(shape) = e.visible_shape() {
                 content.shape(e, shape);
                 // A shape alone never gave way: the cell's plan says where it stops.
@@ -370,6 +376,10 @@ struct ModelKey {
     /// of infinity when no merged mesh takes over.
     cell_near: u64,
 }
+
+/// What makes one model item of an asset: what decides its levels ([`ModelKey`]) and the
+/// nodes the mounts on it hide (none: the model as it is).
+type SetKey = (ModelKey, Vec<String>);
 
 impl ModelKey {
     /// The switch distances the component gives.
@@ -718,6 +728,8 @@ struct FailedModel {
 
 /// A model on the GPU: its levels of detail, and everything to free with it.
 struct ResidentModel {
+    /// The asset, by its path inside a pack's `assets/` folder.
+    asset: String,
     /// One entry per level of detail, finest first. A model without any has one.
     levels: Vec<ResidentLevel>,
     /// The box of every level's vertices, the model's own axes (the box the renderer
@@ -738,6 +750,21 @@ struct ResidentModel {
     files: Vec<String>,
     /// Textures that could not be decoded, as a sentence; the model is drawn without them.
     note: Option<String>,
+    /// The renderer's material of each prim of the file, by the glTF material and the set of
+    /// levels that draw it: what the model draws with when some of its nodes are hidden.
+    prim_materials: BTreeMap<(usize, u8), vc::MaterialId>,
+    /// How the model is drawn with the nodes hidden by the mounts on it
+    /// ([`ResidentModel::shown`]), by the names: built the first time a sync needs it, kept
+    /// with the model; or why they could not be hidden.
+    variants: BTreeMap<Vec<String>, Result<Variant, String>>,
+}
+
+/// A model with some of its nodes hidden ([`hidden_nodes`]): the same levels of detail, drawn
+/// with the model's own materials by meshes that leave those nodes out; and its coarsest
+/// level on the CPU, for the far levels of cells.
+struct Variant {
+    levels: Vec<ResidentLevel>,
+    coarsest: Vec<CpuPart>,
 }
 
 /// One level of detail of a model on the GPU: the meshes it draws (one per material and set
@@ -745,6 +772,18 @@ struct ResidentModel {
 struct ResidentLevel {
     parts: Vec<(vc::MeshId, vc::MaterialId)>,
     triangles: u64,
+}
+
+impl ResidentModel {
+    /// How the model is drawn with the nodes `hidden` left out: its levels and its coarsest
+    /// geometry. For no names the model's own; for names whose variant could not be built the
+    /// model's own too (the nodes are drawn, and the sync that tried said why).
+    fn shown(&self, hidden: &[String]) -> (&[ResidentLevel], &[CpuPart]) {
+        match self.variants.get(hidden) {
+            Some(Ok(variant)) if !hidden.is_empty() => (&variant.levels, &variant.coarsest),
+            _ => (&self.levels, &self.coarsest),
+        }
+    }
 }
 
 /// The vertex arrays of one uploaded mesh, kept on the CPU for the far levels of cells.
@@ -1341,7 +1380,7 @@ impl WorldRenderer {
     fn rebuild(&mut self, world: &World, heights: Option<&HeightField>) {
         // The models are uploaded before the far levels are planned: a cell's plan needs each
         // model's levels and coarsest geometry.
-        upload_missing(
+        let hidden_problems = upload_missing(
             &mut self.renderer,
             world,
             &mut self.models,
@@ -1358,6 +1397,7 @@ impl WorldRenderer {
         };
         free(&mut self.renderer, &mut self.built);
         let mut problems = self.setup_problems.clone();
+        problems.extend(hidden_problems);
         problems.append(&mut self.hlod_notes.clone());
         let field: Option<Cow<'_, HeightField>> = match (heights, &world.terrain) {
             (Some(h), _) => Some(Cow::Borrowed(h)),
@@ -1462,35 +1502,74 @@ fn until_of(near: f64) -> f64 {
     near + hlod::CELL_M * 2f64.sqrt()
 }
 
+/// Every model an entity's `model` shows, with the nodes the mounts on it hide: the entity's
+/// own model (an empty path), then each attachment ([`shown`]), as its asset, its path and
+/// the names hidden on it ([`hidden_nodes`]).
+fn shown_with_hidden(model: &Model, sockets: &Sockets) -> Vec<(String, Vec<String>, Vec<String>)> {
+    std::iter::once((
+        model.asset.clone(),
+        Vec::new(),
+        hidden_nodes(model, sockets, &[]),
+    ))
+    .chain(shown(model).into_iter().map(|s| {
+        let hidden = hidden_nodes(model, sockets, &s.path);
+        (s.asset, s.path, hidden)
+    }))
+    .collect()
+}
+
 /// Uploads every model the world shows that is not resident yet (one upload per asset, and
-/// again after its files change). A model with `visible: false` is not shown: its asset is
-/// uploaded by the rebuild that shows it.
+/// again after its files change), and builds how each is drawn with the nodes hidden by the
+/// mounts on it ([`ResidentModel::shown`]), once per set of names. A model with `visible:
+/// false` is not shown: its asset is uploaded by the rebuild that shows it. Returns a sentence
+/// for each set of nodes that could not be hidden (they are drawn then).
 fn upload_missing(
     r: &mut vc::Renderer,
     world: &World,
     resident: &mut BTreeMap<String, Result<ResidentModel, FailedModel>>,
     files: &BTreeMap<String, Vec<u8>>,
     uploads: &mut u64,
-) {
-    let mut wanted: BTreeSet<String> = BTreeSet::new();
+) -> Vec<String> {
+    // Per asset, the sets of nodes to leave out: the empty set is the model as it is.
+    let mut wanted: BTreeMap<String, BTreeSet<Vec<String>>> = BTreeMap::new();
+    let sockets = world.all_model_sockets();
     for e in world.entities() {
-        if let Some(m) = e.visible_model() {
-            wanted.insert(m.asset.clone());
-            for shown in gamecraft_world::attachments::shown(m) {
-                wanted.insert(shown.asset.clone());
-            }
-        }
-    }
-    for asset in wanted {
-        if resident.contains_key(&asset) {
+        let Some(m) = e.visible_model() else {
             continue;
+        };
+        for (asset, _, hidden) in shown_with_hidden(m, sockets) {
+            wanted.entry(asset).or_default().insert(hidden);
         }
-        let made = upload_model(r, &asset, files);
-        if made.is_ok() {
-            *uploads += 1;
-        }
-        resident.insert(asset, made);
     }
+    let mut problems = Vec::new();
+    for (asset, sets) in wanted {
+        if !resident.contains_key(&asset) {
+            let made = upload_model(r, &asset, files);
+            if made.is_ok() {
+                *uploads += 1;
+            }
+            resident.insert(asset.clone(), made);
+        }
+        let Some(Ok(model)) = resident.get_mut(&asset) else {
+            continue;
+        };
+        for hidden in sets {
+            if hidden.is_empty() || model.variants.contains_key(&hidden) {
+                continue;
+            }
+            let made = build_variant(model, r, &asset, files, &hidden);
+            if let Err(why) = &made {
+                let names: Vec<String> = hidden.iter().map(|h| format!("`{h}`")).collect();
+                problems.push(format!(
+                    "Model `{asset}`: its nodes {} could not be left out ({why}); they are \
+                     drawn",
+                    names.join(", ")
+                ));
+            }
+            model.variants.insert(hidden, made);
+        }
+    }
+    problems
 }
 
 /// Removes a cell's merged meshes, items and its own materials.
@@ -1580,15 +1659,15 @@ enum Role {
     Occlusion,
 }
 
-/// Reads the model `path` from the handed-over `files` and uploads it: one mesh and one
-/// material per glTF material and set of levels that share them, each image decoded and
-/// uploaded once per role; its levels of detail as the file says them. Errors say why it
-/// cannot be drawn; a texture that cannot be decoded is left out with a note.
-fn upload_model(
-    r: &mut vc::Renderer,
+/// Reads the model `path` from the handed-over `files`, with the nodes `hidden` left out
+/// ([`model::parse_hidden`]): what to upload, and the files it was read from (a new version of
+/// one reads it again). The error says why it cannot be drawn, and from which files it was
+/// being read.
+fn read_model(
     path: &str,
     files: &BTreeMap<String, Vec<u8>>,
-) -> Result<ResidentModel, FailedModel> {
+    hidden: &[String],
+) -> Result<(model::ModelData, Vec<String>), FailedModel> {
     let not_handed = |why: String, files: Vec<String>| Err(FailedModel { why, files });
     let bytes = match files.get(path) {
         Some(bytes) => bytes,
@@ -1605,33 +1684,103 @@ fn upload_model(
     let used = std::cell::RefCell::new(vec![path.to_string()]);
     // Why a file the model refers to could not be had, for the error (the first reason wins).
     let missing = std::cell::RefCell::new(None::<String>);
-    let data = model::parse(bytes, &|f: &str| {
-        // A URI is against the model's folder; a texture of the store is `../textures/...`.
-        let key = match resolve_uri(folder, f) {
-            Ok(inside) => inside,
-            Err(why) => {
-                *missing.borrow_mut() = Some(why);
-                format!("{folder}{f}")
-            }
-        };
-        used.borrow_mut().push(key.clone());
-        let found = files.get(&key).cloned();
-        if found.is_none() && missing.borrow().is_none() {
-            *missing.borrow_mut() = Some(format!(
-                "its file `{key}` was not handed to the renderer (the host reads the files a \
+    let data = model::parse_hidden(
+        bytes,
+        &|f: &str| {
+            // A URI is against the model's folder; a texture of the store is `../textures/...`.
+            let key = match resolve_uri(folder, f) {
+                Ok(inside) => inside,
+                Err(why) => {
+                    *missing.borrow_mut() = Some(why);
+                    format!("{folder}{f}")
+                }
+            };
+            used.borrow_mut().push(key.clone());
+            let found = files.get(&key).cloned();
+            if found.is_none() && missing.borrow().is_none() {
+                *missing.borrow_mut() = Some(format!(
+                    "its file `{key}` was not handed to the renderer (the host reads the files a \
                  model refers to from the pack the world belongs to; asset.list shows what it \
                  holds)"
-            ));
-        }
-        found
-    });
+                ));
+            }
+            found
+        },
+        hidden,
+    );
     let data = match data {
         Ok(data) => data,
-        Err(e) => {
-            return not_handed(missing.into_inner().unwrap_or(e), used.into_inner());
-        }
+        Err(e) => return not_handed(missing.into_inner().unwrap_or(e), used.into_inner()),
     };
+    Ok((data, used.into_inner()))
+}
+
+/// The levels of detail of a model that was read and uploaded: per level of the file that
+/// draws, the uploaded parts that draw there (a mesh and its material) and their triangles;
+/// and the coarsest level's parts on the CPU, for the far levels of cells. `uploaded` and
+/// `cpu` are per prim of the data, in its order; `meshes` are the ids uploaded for it, in the
+/// order of the `cpu` entries that are `Some`.
+fn levels_of(
+    data: &model::ModelData,
+    uploaded: &[Option<(vc::MeshId, vc::MaterialId, u64)>],
+    cpu: &[Option<CpuMesh>],
+    meshes: &[vc::MeshId],
+) -> (Vec<ResidentLevel>, Vec<CpuPart>) {
+    let levels: Vec<ResidentLevel> = data
+        .lods
+        .read
+        .drawn
+        .iter()
+        .map(|&level| {
+            let mut parts = Vec::new();
+            let mut triangles = 0u64;
+            for (part, &mask) in uploaded.iter().zip(&data.lods.drawn_at) {
+                if let Some((mesh, material, count)) = part
+                    && mask >> level & 1 == 1
+                {
+                    parts.push((*mesh, *material));
+                    triangles += count;
+                }
+            }
+            ResidentLevel { parts, triangles }
+        })
+        .collect();
+    // The coarsest level's geometry stays on the CPU for the far levels of cells.
+    let coarsest = levels
+        .last()
+        .map(|level| {
+            level
+                .parts
+                .iter()
+                .filter_map(|&(mesh, material)| {
+                    let at = meshes.iter().position(|&m| m == mesh)?;
+                    let (positions, normals, uvs, indices) = cpu.get(at).cloned().flatten()?;
+                    Some(CpuPart {
+                        positions,
+                        normals,
+                        uvs,
+                        indices,
+                        material,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    (levels, coarsest)
+}
+
+/// Reads the model `path` from the handed-over `files` and uploads it: one mesh and one
+/// material per glTF material and set of levels that share them, each image decoded and
+/// uploaded once per role; its levels of detail as the file says them. Errors say why it
+/// cannot be drawn; a texture that cannot be decoded is left out with a note.
+fn upload_model(
+    r: &mut vc::Renderer,
+    path: &str,
+    files: &BTreeMap<String, Vec<u8>>,
+) -> Result<ResidentModel, FailedModel> {
+    let (data, used) = read_model(path, files, &[])?;
     let mut out = ResidentModel {
+        asset: path.to_string(),
         levels: Vec::new(),
         bounds: (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
         size_m: data.lods.size_m,
@@ -1640,8 +1789,10 @@ fn upload_model(
         meshes: Vec::new(),
         materials: Vec::new(),
         textures: Vec::new(),
-        files: used.into_inner(),
+        files: used,
         note: None,
+        prim_materials: BTreeMap::new(),
+        variants: BTreeMap::new(),
     };
     let mut textures: BTreeMap<(usize, bool, Role), Option<vc::TextureId>> = BTreeMap::new();
     let mut notes: Vec<String> = Vec::new();
@@ -1695,7 +1846,7 @@ fn upload_model(
     let mut uploaded: Vec<Option<(vc::MeshId, vc::MaterialId, u64)>> = Vec::new();
     let mut cpu: Vec<Option<CpuMesh>> = Vec::new();
     let mut fail = None;
-    for prim in &data.prims {
+    for (i, prim) in data.prims.iter().enumerate() {
         let Some(m) = data.materials.get(prim.material) else {
             uploaded.push(None);
             cpu.push(None);
@@ -1720,6 +1871,9 @@ fn upload_model(
         };
         let material = r.add_material(&model_material(m, maps));
         out.materials.push(material);
+        // What this prim draws with when some of the model's nodes are hidden.
+        let mask = data.lods.drawn_at.get(i).copied().unwrap_or(0);
+        out.prim_materials.insert((prim.material, mask), material);
         let mesh = r.add_mesh(&vc::Mesh {
             positions: &prim.positions,
             normals: &prim.normals,
@@ -1756,47 +1910,9 @@ fn upload_model(
         out.free(r);
         return Err(FailedModel { why, files });
     }
-    out.levels = data
-        .lods
-        .read
-        .drawn
-        .iter()
-        .map(|&level| {
-            let mut parts = Vec::new();
-            let mut triangles = 0u64;
-            for (part, &mask) in uploaded.iter().zip(&data.lods.drawn_at) {
-                if let Some((mesh, material, count)) = part
-                    && mask >> level & 1 == 1
-                {
-                    parts.push((*mesh, *material));
-                    triangles += count;
-                }
-            }
-            ResidentLevel { parts, triangles }
-        })
-        .collect();
-    // The coarsest level's geometry stays on the CPU for the far levels of cells.
-    out.coarsest = out
-        .levels
-        .last()
-        .map(|level| {
-            level
-                .parts
-                .iter()
-                .filter_map(|&(mesh, material)| {
-                    let at = out.meshes.iter().position(|&m| m == mesh)?;
-                    let (positions, normals, uvs, indices) = cpu.get(at).cloned().flatten()?;
-                    Some(CpuPart {
-                        positions: positions.clone(),
-                        normals: normals.clone(),
-                        uvs: uvs.clone(),
-                        indices: indices.clone(),
-                        material,
-                    })
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let (levels, coarsest) = levels_of(&data, &uploaded, &cpu, &out.meshes);
+    out.levels = levels;
+    out.coarsest = coarsest;
     if !notes.is_empty() {
         out.note = Some(format!(
             "some textures could not be read and are left out ({})",
@@ -1804,6 +1920,65 @@ fn upload_model(
         ));
     }
     Ok(out)
+}
+
+/// Builds how `model` is drawn with the nodes `hidden` left out: the file is read again
+/// without them, and each part that is left is uploaded with the material the model already
+/// has for it. The meshes are the model's, to free with it. `Err` says why they could not be
+/// left out.
+fn build_variant(
+    model: &mut ResidentModel,
+    r: &mut vc::Renderer,
+    path: &str,
+    files: &BTreeMap<String, Vec<u8>>,
+    hidden: &[String],
+) -> Result<Variant, String> {
+    let (data, _) = read_model(path, files, hidden).map_err(|failed| failed.why)?;
+    let mut uploaded: Vec<Option<(vc::MeshId, vc::MaterialId, u64)>> = Vec::new();
+    let mut cpu: Vec<Option<CpuMesh>> = Vec::new();
+    let mut meshes: Vec<vc::MeshId> = Vec::new();
+    let mut fail = None;
+    for (i, prim) in data.prims.iter().enumerate() {
+        let mask = data.lods.drawn_at.get(i).copied().unwrap_or(0);
+        let Some(&material) = model.prim_materials.get(&(prim.material, mask)) else {
+            uploaded.push(None);
+            cpu.push(None);
+            continue;
+        };
+        let mesh = r.add_mesh(&vc::Mesh {
+            positions: &prim.positions,
+            normals: &prim.normals,
+            indices: &prim.indices,
+            face_ids: None,
+            uvs: Some(&prim.uvs),
+            wind: None,
+        });
+        match mesh {
+            Ok(mesh) => {
+                meshes.push(mesh);
+                cpu.push(Some((
+                    prim.positions.clone(),
+                    prim.normals.clone(),
+                    prim.uvs.clone(),
+                    prim.indices.clone(),
+                )));
+                uploaded.push(Some((mesh, material, (prim.indices.len() / 3) as u64)));
+            }
+            Err(e) => {
+                fail = Some(format!("a mesh could not be uploaded: {e}"));
+                break;
+            }
+        }
+    }
+    if let Some(why) = fail {
+        for id in meshes {
+            r.remove_mesh(id);
+        }
+        return Err(why);
+    }
+    model.meshes.extend(meshes.iter().copied());
+    let (levels, coarsest) = levels_of(&data, &uploaded, &cpu, &meshes);
+    Ok(Variant { levels, coarsest })
 }
 
 /// The uploaded textures of a model's material.
@@ -2154,8 +2329,10 @@ impl Scene<'_> {
                 } else if let Some(m) = e.model()
                     && let Some(Ok(model)) = resident.get(&m.asset)
                 {
+                    let hidden = hidden_nodes(m, world.all_model_sockets(), &[]);
+                    let (_, coarsest) = model.shown(&hidden);
                     let placed = placement(e.position, e.rotation_y_deg, model_size(e, m));
-                    for part in &model.coarsest {
+                    for part in coarsest {
                         let at = match materials.iter().position(|(id, _)| *id == part.material) {
                             Some(at) => at,
                             None => {
@@ -2336,7 +2513,9 @@ impl Scene<'_> {
             }
             // By what decides the levels, in a map: a thousand scattered copies, each its
             // own size, are a handful of items, found without a search per entity.
-            let mut sets: BTreeMap<ModelKey, Vec<Source<'_>>> = BTreeMap::new();
+            // What the mounts on a model hide makes it another item too, whoever shows it.
+            let sockets = world.all_model_sockets();
+            let mut sets: BTreeMap<SetKey, Vec<Source<'_>>> = BTreeMap::new();
             for s in &entities {
                 let e = s.entity;
                 let Some(model) = e.model() else { continue };
@@ -2382,14 +2561,16 @@ impl Scene<'_> {
                     followed: Some(e.id) == followed && e.character().is_some(),
                     cell_near: plan.end_of(e.id).unwrap_or(f64::INFINITY).to_bits(),
                 };
-                sets.entry(key).or_default().push(s.clone());
+                sets.entry((key, hidden_nodes(model, sockets, &s.path)))
+                    .or_default()
+                    .push(s.clone());
             }
             // In the order of the first entity that shows the set, as the entities come.
-            let mut sets: Vec<(ModelKey, Vec<Source<'_>>)> = sets.into_iter().collect();
+            let mut sets: Vec<(SetKey, Vec<Source<'_>>)> = sets.into_iter().collect();
             sets.sort_by_key(|(_, entities)| entities.first().map(|s| s.entity.id));
             // What the distances say of this asset is said once, whatever the number of sets.
             let mut said: BTreeSet<String> = BTreeSet::new();
-            for (key, entities) in sets {
+            for ((key, hidden), entities) in sets {
                 // The component's distances, else the file's, else the rule from the size the
                 // model has in the world (its bucket's upper scale where they follow it).
                 let component = key.distances();
@@ -2439,8 +2620,13 @@ impl Scene<'_> {
                 {
                     *last = f64::INFINITY;
                 }
-                let parts: Vec<(vc::MeshId, vc::MaterialId, f32)> = m
-                    .levels
+                // With the nodes the mounts hide left out ([`ResidentModel::shown`]); a model
+                // of which nothing is left draws nothing.
+                let (levels, _) = m.shown(&hidden);
+                if levels.iter().all(|l| l.parts.is_empty()) {
+                    continue;
+                }
+                let parts: Vec<(vc::MeshId, vc::MaterialId, f32)> = levels
                     .iter()
                     .zip(&until_m)
                     .flat_map(|(level, &end)| {
@@ -2460,10 +2646,10 @@ impl Scene<'_> {
                         .filter_map(|s| Some(static_pose(world, s.entity, s.model()?, &s.path)))
                         .collect();
                     self.add_model_item(
-                        &asset,
                         &parts,
                         instances,
                         m,
+                        levels,
                         until_m.clone(),
                         own_until_m.clone(),
                     );
@@ -2475,10 +2661,10 @@ impl Scene<'_> {
                         .map(|s| source_pose(world, s, body))
                         .collect();
                     let item = self.add_model_item(
-                        &asset,
                         &parts,
                         instances.clone(),
                         m,
+                        levels,
                         until_m,
                         own_until_m,
                     );
@@ -2520,13 +2706,14 @@ impl Scene<'_> {
     }
 
     /// Adds the item of a model with its levels (`parts`: a mesh, its material and where its
-    /// level ends), and remembers what is needed to count what it draws.
+    /// level ends; `levels` the ones drawn, with the nodes a mount hides left out), and
+    /// remembers what is needed to count what it draws.
     fn add_model_item(
         &mut self,
-        asset: &str,
         parts: &[(vc::MeshId, vc::MaterialId, f32)],
         instances: Vec<Mat4>,
         m: &ResidentModel,
+        levels: &[ResidentLevel],
         until_m: Vec<f64>,
         own_until_m: Vec<f64>,
     ) -> vc::ItemId {
@@ -2534,10 +2721,10 @@ impl Scene<'_> {
         self.r.set_item_cull_fade(item, MODEL_CULL_FADE);
         self.built.items.push(item);
         self.built.models.push(ModelItem {
-            asset: asset.to_string(),
+            asset: m.asset.clone(),
             own_until_m,
             instances,
-            triangles: m.levels.iter().map(|l| l.triangles).collect(),
+            triangles: levels.iter().map(|l| l.triangles).collect(),
             drawn: m.read.drawn.clone(),
             bounds: m.bounds,
             until_m,

@@ -57,6 +57,10 @@ pub struct ModelSummary {
     /// The sockets of the model (its glTF nodes `socket_<name>`) with their frames in the
     /// asset's own axes, by name: where attachments mount ([`gamecraft_world::attachments`]).
     pub sockets: BTreeMap<String, gamecraft_world::Socket>,
+    /// The names of the model's nodes, each once, in the order of the file: what a socket's
+    /// `hides` can name. A node without a name goes by its mesh's name; a node with neither
+    /// is left out.
+    pub nodes: Vec<String>,
 }
 
 /// Where a model's collision parts come from.
@@ -240,8 +244,18 @@ pub fn inspect(
 ) -> Result<ModelSummary, String> {
     let (document, blob) = open(bytes)?;
     let doc = &document;
-    let plan = crate::lod::plan(doc, split_glb(bytes)?.0);
-    let sockets = crate::lod::sockets(doc)?;
+    // The JSON chunk is read once, for the levels and for the sockets.
+    let json = split_glb(bytes)?.0;
+    let (plan, sockets) = match serde_json::from_slice::<serde_json::Value>(json) {
+        Ok(root) => {
+            let mut warnings = Vec::new();
+            let sockets = crate::lod::sockets(doc, &root, &mut warnings)?;
+            let mut plan = crate::lod::Plan::of_json(doc, &root);
+            plan.warnings.extend(warnings);
+            (plan, sockets)
+        }
+        Err(e) => (crate::lod::Plan::unreadable(&e), BTreeMap::new()),
+    };
     let mut buffers: Vec<Option<Vec<u8>>> = Vec::new();
     for buffer in doc.buffers() {
         let data =
@@ -418,6 +432,7 @@ pub fn inspect(
         images: doc.images().len(),
         lod,
         lod_source: plan.source,
+        nodes: crate::lod::node_names(doc),
     })
 }
 
