@@ -42,6 +42,9 @@ pub fn world() -> World {
             "models/sight.glb".to_string(),
             BTreeMap::from([("top".to_string(), socket([0.0, 0.06, 0.05]))]),
         ),
+        // The models the examples mount on it, measured, without sockets.
+        ("models/torch.glb".to_string(), BTreeMap::new()),
+        ("models/suppressor.glb".to_string(), BTreeMap::new()),
     ]
     .into_iter()
     .collect();

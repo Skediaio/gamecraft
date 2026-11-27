@@ -54,8 +54,9 @@ const PATH_DOC: &str = "The attachment to act on: the chain of socket names from
      next a socket of the attachment on it, and so on. Each is a socket's name as `socket` \
      takes it (`rail_top`, or `socket_rail_top` as the file names the node).";
 const ASSET_DOC: &str = "The attachment's model: a path inside a pack's assets/ folder ending \
-     in .glb or .gltf (models/sight.glb). Its origin meets the socket and its axes are the \
-     socket's: its +Y is the outward normal, its +Z runs along the parent's length.";
+     in .glb or .gltf (models/sight.glb), a model of the open project's packs (asset.list says \
+     which it has): one no pack provides is refused. Its origin meets the socket and its axes \
+     are the socket's: its +Y is the outward normal, its +Z runs along the parent's length.";
 
 fn entity_param() -> crate::spec::ParamSpec {
     param("entity", T::Entity, ENTITY_DOC).required()
@@ -114,7 +115,9 @@ fn add_spec() -> CommandSpec {
         "Mounts a model on a socket of an entity's model, or of one of its attachments: the \
          socket `socket` of the attachment at `path` (the entity's own model when `path` is \
          empty). The socket must be one the parent's model has (a glTF node `socket_<name>`; \
-         the error lists them) and free: swap a mounted one with attachment.set. A mount is a \
+         the error lists them) and free: swap a mounted one with attachment.set. The model must \
+         be one of the open project's packs: one whose sockets the host did not measure is \
+         refused, as attachment.set refuses it. A mount is a \
          tree at most 8 levels deep and an entity carries at most 64 attachments. Drawn as its \
          own item at the socket's full rotation; the simulation counts it as part of its root \
          entity.",
@@ -301,6 +304,17 @@ fn chain<'a>(
     Ok((model, chain))
 }
 
+/// The start of the error for a model whose sockets the host did not measure: the commands
+/// end it with what cannot be done with such a model, which may be no model of the project.
+fn unmeasured(asset: &str) -> String {
+    format!(
+        "the sockets of the model `{asset}` are not known: the host measures them when it \
+         opens the world's pack (project.open, file.open with `pack`); a world opened alone \
+         has none, and a model no open pack provides has none either (asset.list says which \
+         the project has)"
+    )
+}
+
 /// The socket `socket` of the asset `asset`, as the host measured it; the error lists the
 /// sockets the asset has, or says they are unknown.
 fn socket_of<'a>(
@@ -310,9 +324,8 @@ fn socket_of<'a>(
 ) -> Result<&'a Socket, CommandError> {
     let sockets = edit.world.model_sockets(asset).ok_or_else(|| {
         failed(format!(
-            "the sockets of the model `{asset}` are not known: the host measures them when it \
-             opens the world's pack (project.open, file.open with `pack`); a world opened alone \
-             has none"
+            "{}; so nothing can be mounted on it",
+            unmeasured(asset)
         ))
     })?;
     sockets.get(socket).ok_or_else(|| {
@@ -375,6 +388,14 @@ fn add(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
         .last()
         .map_or(model.asset.as_str(), |a| a.asset.as_str());
     socket_of(edit, parent_asset, socket)?;
+    // The model must be one the host measured, as attachment.set demands: a model no pack
+    // provides, or one that could not be read, is refused here too.
+    if edit.world.model_sockets(asset).is_none() {
+        return Err(failed(format!(
+            "{}; so it cannot be mounted",
+            unmeasured(asset)
+        )));
+    }
     // The socket must be free.
     let taken = match chain.last() {
         None => model.attachments.iter().any(|a| a.socket == socket),
@@ -473,7 +494,8 @@ fn set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
         .ok_or_else(|| failed("the path names no attachment"))?;
     let mut edited = model_of(edit, id)?;
     // What it holds stays on its sockets: the new model must have them. A model whose sockets
-    // were not measured cannot be checked, so it cannot take the place.
+    // were not measured cannot take the place, as attachment.add cannot mount it: it may be no
+    // model of the project at all.
     let held: Vec<String> = edited
         .attachment(&path)
         .map(|t| {
@@ -483,16 +505,18 @@ fn set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
+    let sockets = edit.world.model_sockets(&asset).ok_or_else(|| {
+        let mut e = format!(
+            "{}; so it cannot take the place of the attachment at `{}`",
+            unmeasured(&asset),
+            shown_path(&path)
+        );
+        if !held.is_empty() {
+            e.push_str(&format!(", which holds {} attachments", held.len()));
+        }
+        failed(e)
+    })?;
     if !held.is_empty() {
-        let sockets = edit.world.model_sockets(&asset).ok_or_else(|| {
-            failed(format!(
-                "the sockets of the model `{asset}` are not known: the host measures them when \
-                 it opens the world's pack (project.open, file.open with `pack`); so it cannot \
-                 take the place of the attachment at `{}`, which holds {} attachments",
-                shown_path(&path),
-                held.len()
-            ))
-        })?;
         let lacks: Vec<String> = held
             .iter()
             .filter(|s| !sockets.contains_key(*s))
