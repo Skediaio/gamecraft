@@ -8,6 +8,33 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-11-27: A re-bake owns the prefabs its script makes
+
+`project bake` into a project that already holds prefabs was refused (`prefab.add: a prefab with
+the id ... exists`), so a generated world with prefabs could only be baked into a clean project,
+and that lost the hand layers: against *A bake replaces what the script owns* the day before.
+The record `bake.json` now lists the prefabs the script makes (format 2; 1 had none):
+
+- **A prefab the last bake made is made again by replacing it.** The step runs as `prefab.set`
+  with what it says: the same content leaves everything as it is, changed content replaces the
+  prefab, and what was placed from it follows, also in a hand layer (the rule of `prefab.set`,
+  overrides kept). Chosen over removing the prefab before the script runs (refused while a hand
+  layer places it) and over making `prefab.add` replace by itself (its id must be new: that is
+  what keeps a hand prefab from being overwritten by a command of a script).
+- **A prefab the script no longer makes is removed when nothing places it**: no entity is placed
+  from it and no prefab has it as a child. One a hand layer still places stays, and is no
+  longer the bake's: a later bake that makes it again is refused, since a bake never replaces
+  what the last one did not write. So a script makes every prefab it places.
+- **A prefab made by hand is never replaced**, also not when the script makes one of the same
+  id: the step fails as it always did, naming the script's line.
+- **A record of the first format makes every prefab the script makes again the bake's.** The
+  records written before this day do not list prefabs, and a bake into a project holding a
+  prefab of an id it makes was refused; so every prefab there with such an id is the last
+  bake's, unless one was made by hand since with that id, which nothing can tell. Chosen over
+  refusing (the projects baked before this day could not be baked into again: the case that
+  was reported) and over removing them by hand first (`prefab.remove` is refused while a hand
+  layer places the prefab).
+
 ### 2026-11-26: Attachments are a tree on the model component, placed through sockets the host measures
 
 Roadmap item 14 asked for attachments as separate models on nested sockets, with the full rotation

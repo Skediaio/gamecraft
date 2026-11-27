@@ -37,23 +37,37 @@ nothing else, so hand edits survive:
 - **the layers the script writes**: every layer a step names (`"layer": "roads"`), the project's
   default layer (where steps that name no layer add their entities) and the layers the previous
   bake owned. Every entity of those layers is removed first, then the script runs. An entity
-  added by hand in another layer, a prefab, an asset, a world field the script does not set: all
-  stay.
+  added by hand in another layer, a prefab made by hand, an asset, a world field the script does
+  not set: all stay.
+- **the prefabs the script makes**: every prefab a `prefab.add` step makes, and the ones the
+  previous bake made. A prefab the previous bake made is made again without an error: with the
+  same content it is kept, with changed content it is replaced, and every entity placed from it
+  follows it, also in a layer edited by hand. One the script no longer makes is removed when
+  nothing places it (no entity is placed from it and no prefab has it as a child); one a hand
+  layer still places stays, and is no longer the bake's. A prefab made by hand that the script
+  makes too is refused (`prefab.add: a prefab with the id ... exists`): give the script's prefab
+  another id. So a script makes every prefab it places. A record of the first format
+  (`gamecraft_bake: 1`, written before prefabs were tracked) does not say which prefabs the
+  last bake made: every prefab in the project that the script makes again is taken as the last
+  bake's, since a bake could not run into a project holding a prefab of an id it makes (one
+  made by hand since with such an id cannot be told apart); after that bake the record lists
+  them.
 - **the terrain edits the script added**: the bake records where in the list of edits its own
   edits begin and end (`worlds/<world>/bake.json`) and removes them before it runs again. When
   something was sculpted by hand after the last bake, it refuses and says so (a re-run would
   stack its edits on top); remove those edits with `terrain.remove_edit`, or bake into another
   folder.
 
-The record `worlds/<world>/bake.json` lists the owned layers; it is a file of the project like
-any other and is committed with it.
+The record `worlds/<world>/bake.json` lists the owned layers and prefabs; it is a file of the
+project like any other and is committed with it.
 
 ## Regenerating
 
 The same script gives byte for byte the same files: ids, order and text are stable and nothing
 holds a clock reading. So `git diff` after a re-run shows only what the script changed: a moved
 entity changes the one or two cells it left and entered, nothing else. Edit the project by hand
-in other layers, never in the layers a script owns (the next bake would remove the edit).
+in other layers, never in the layers a script owns (the next bake would remove the edit) nor in
+the prefabs it makes (the next bake would make them anew).
 
 The ids of a celled project follow the order of its cells (x, then z), so a script that adds
 entities in another order gives other runtime ids, and another state hash, than the same script
