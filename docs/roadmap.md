@@ -9,7 +9,21 @@ The order follows the three promises of `AGENTS.md`: first a world an agent can 
 
 ## Current focus
 
-**Prototype P1 (Lantern)**: scenarios are being built. Then M1, so a person can walk in it too.
+Both prototypes are built, each won by a scripted player at a pinned hash. The focus, in order:
+
+- **M3, worlds of real size:** what a showcase block and a large real-place map, both built with
+  the engine, still need (the two *Open* lists below, each in its own order). From the block:
+  decals, road and terrain surface detail, ambient occlusion, wires and cables as splines, emissive
+  windows, cameras as world data, prefab children overridden per instance, `entity.scatter` with
+  a layer and a rotation bias, plants for dry regions. From the map: a navigation mesh per cell
+  (M7, once cells are streamed near the player), a geodata importer (optional), and keyframed
+  weapon animation without a skeleton.
+- **Performance on large worlds:** the cells phase of an open, the first scene build of a project of
+  half a million entities and the simulation's start (the map's item 16, in that order); far levels
+  of detail (HLOD) in memory only; and cells not streamed near the player yet.
+- **M1, walk:** the socket control channel and `--bridge`, so that an agent changes the world over
+  MCP while the developer walks in it, and a real native window tried by a person.
+- **M2, direct:** the window shows each player only its own messages.
 
 ## M0: Foundation (done 2026-11-18)
 
