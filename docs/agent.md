@@ -255,11 +255,13 @@ drops the earlier layer of its name).
   pack as an override (or a removal), so editing the game under a mod makes the mod, never
   changes the game. Saving nothing changed writes nothing.
 - **`terrain.import {path, scale_m?, offset_m?, size_m?}`** makes an elevation file (a PGM, rows
-  of text, raw 16-bit or 32-bit samples, inside the read root) the terrain's heightmap at full
-  resolution: `world.json` names it by its shape and a hash of its content, its samples are tiles
-  in `worlds/<world>/terrain/heightmap/`, and sculpt edits and paint lie over it. Without its
-  samples (a missing or bad tile is named by `project.open`) there is no ground, and a command
-  that needs it says so.
+  of text, raw 16-bit or 32-bit samples, or a GeoTIFF of one band of heights, inside the read
+  root) the terrain's heightmap at full resolution: `world.json` names it by its shape and a
+  hash of its content, its samples are tiles in `worlds/<world>/terrain/heightmap/`, and sculpt
+  edits and paint lie over it. Without its samples (a missing or bad tile is named by
+  `project.open`) there is no ground, and a command that needs it says so. A GeoTIFF (`.tif`)
+  that states its sample spacing comes at its true scale and needs no `size_m`; one in degrees
+  (a geographic CRS) or with no-data samples is refused, saying why.
 - **`project.query {sql}`** asks the project's index with one `SELECT`: `entities` (`id, key,
   name, layer, pack, prefab, parent, x, y, z, rotation_y_deg, scale, tags, components`),
   `entity_tags (entity_id, tag)`, `entity_components (entity_id, type, data)`, `prefabs (id,

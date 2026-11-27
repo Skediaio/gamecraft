@@ -295,8 +295,23 @@ with the sculpt edits, the paint and the rules on top as before.
   GIS tool exports), rows of text, raw 16-bit integers and raw 32-bit floats (little-endian);
   `scale_m` and `offset_m` turn raw numbers into metres (height = number x scale + offset). The
   square is centred on the origin as every terrain is, of side `size_m`. A georeference (origin,
-  projection) is the importer's business, not the engine's; GeoTIFF needs a decoder the engine
-  does not have (open, roadmap item 5).
+  projection) is the importer's business, not the engine's; of a GeoTIFF the engine reads what
+  sets the scale and what would make a height wrong (the next decision), nothing else.
+- **GeoTIFF is read by a small decoder of our own, not by the `tiff` crate** (2026-11-27). The
+  crate builds for `wasm32-unknown-unknown`, but it is a new dependency the engine's rule does
+  not allow, and most of it (other compressions, bit depths, colour spaces, BigTIFF) is of no
+  use to a height raster. `gamecraft-project::geotiff` reads exactly what elevation rasters
+  come in: a classic TIFF in either byte order, one band of 16-bit unsigned, 16-bit signed or
+  32-bit float samples, uncompressed, LZW or Deflate, in strips or tiles, with horizontal
+  differencing (Predictor 2). Everything else is refused by a sentence that says how to save
+  the raster again. From the georeference the decoder keeps three things. The sample spacing
+  (ModelPixelScale) sets the terrain's scale: the raster's width, (cols - 1) x the spacing, with
+  one cell a sample, and a `size_m` or `cell_m` that differs is refused naming both values, so
+  real ground is never imported at a wrong scale by accident (a raster wider than a terrain is
+  cropped or resampled first). The no-data value (GDAL_NODATA) is refused where a sample holds
+  it: the raw importer has no rule for gaps either. A geographic CRS is refused with a sentence
+  saying to reproject, because its spacing is in degrees; a projected one in feet is refused
+  too, and a raster without georeference is read as the raw formats are.
 - **Until the samples arrive there is no ground**, and whatever needs it says so (`terrain.set`
   with kind `heightmap` names one; `terrain.import` names it and hands the samples over in one
   step). A running world takes the samples between ticks as any change. `sim.start` and
