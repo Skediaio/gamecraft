@@ -1,6 +1,6 @@
 //! The window: winit around a [`Game`] and its [`GameView`], natively and in the browser
 //! (WebGPU only). Keys and the mouse go to the game, frames to the surface, the scenario's
-//! messages to the console and the newest one into the title.
+//! messages to its player to the console and the newest one into the title.
 //!
 //! Natively, `--stdin` reads the control protocol's JSON lines on stdin, runs each through the
 //! same session between two frames and answers on stdout (AGENTS.md rules 1 and 5: an agent

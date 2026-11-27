@@ -1,7 +1,11 @@
 //! What the scenario tells the player: new messages and objective changes, as lines for the
 //! console, and the current message for the window's title. A real heads-up display is M10.
+//!
+//! The window is the screen of the player it follows: it tells only the messages addressed to
+//! that player ([`shown_to`]): to it, to a tag it has, or to everyone. The messages for others
+//! stay in the journal and in `gm.overview`.
 
-use gamecraft_world::{Objective, ObjectiveStatus};
+use gamecraft_world::{EntityId, Objective, ObjectiveStatus};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -12,17 +16,39 @@ pub struct Notices {
     objectives: BTreeMap<String, ObjectiveStatus>,
 }
 
+/// Whether the player `viewer` sees the message `m` of a `sim.state` answer: one for everyone
+/// (its `to` is null), or one whose `recipients` (the characters it reaches now, as the
+/// engine lists them) count `viewer`: it was sent to that character, or to a tag it has now.
+/// Without a player (a world without a character) only the messages for everyone are shown.
+pub fn shown_to(m: &Value, viewer: Option<EntityId>) -> bool {
+    if m.get("to") == Some(&Value::Null) {
+        return true;
+    }
+    viewer.is_some_and(|id| {
+        m.get("recipients")
+            .and_then(Value::as_array)
+            .is_some_and(|reached| reached.iter().any(|v| v.as_u64() == Some(id.0)))
+    })
+}
+
 impl Notices {
     /// Compares the answer of `sim.state` (its `messages`) and the running world's objectives
     /// with what was told before; returns a line for each new message and each objective that
-    /// appeared or changed status. Hidden objectives are not told.
-    pub fn update(&mut self, state: &Value, objectives: &[Objective]) -> Vec<String> {
+    /// appeared or changed status. Hidden objectives are not told, and of the messages only
+    /// those the player `viewer` sees are ([`shown_to`]).
+    pub fn update(
+        &mut self,
+        state: &Value,
+        objectives: &[Objective],
+        viewer: Option<EntityId>,
+    ) -> Vec<String> {
         let mut lines = Vec::new();
         let showing: Vec<String> = state
             .get("messages")
             .and_then(Value::as_array)
             .map(|list| {
                 list.iter()
+                    .filter(|m| shown_to(m, viewer))
                     .filter_map(|m| m.get("text").and_then(Value::as_str))
                     .map(str::to_string)
                     .collect()
@@ -48,7 +74,7 @@ impl Notices {
         lines
     }
 
-    /// The newest message showing.
+    /// The newest message showing, of those for the player.
     pub fn message(&self) -> Option<&str> {
         self.messages.last().map(String::as_str)
     }
