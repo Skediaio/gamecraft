@@ -984,9 +984,9 @@ fn a_live_view_counts_at_its_quality_s_distances_and_a_picture_at_the_written_on
     r.draw(&camera, 0.0, &target, &mut encoder).unwrap();
     queue.submit([encoder.finish()]);
     let live = r.frame_stats();
-    // The crate near the camera, the merged meshes of the two cells beyond it, and the near
-    // cell's empty level.
-    assert_eq!(live.instances, 4, "the live view: {live:?}");
+    // The crate near the camera and the merged meshes of the two cells beyond it: the near
+    // cell's far level has no instance, so it draws nothing.
+    assert_eq!(live.instances, 3, "the live view: {live:?}");
     assert_eq!(live.forward_triangles, live_base + 36, "{live:?}");
     // ...and a picture from the same camera is still drawn at the highest quality.
     let p = picture(&mut r, camera);
@@ -996,8 +996,9 @@ fn a_live_view_counts_at_its_quality_s_distances_and_a_picture_at_the_written_on
         "{:?}",
         p.stats
     );
-    // The two crates and the three cells' merged meshes (the near cell's at its empty level).
-    assert_eq!(p.stats.instances, 5, "{:?}", p.stats);
+    // The two crates and the far cell's merged mesh: the two nearer cells are not far enough
+    // to take over (the crate draws to 364 m), so their far levels have no instance.
+    assert_eq!(p.stats.instances, 3, "{:?}", p.stats);
     assert_eq!(p.stats.hlod.cells, 3, "{:?}", p.stats);
     // The picture went through the renderer's frame path too; the live counts are their own.
     assert_eq!(
@@ -1273,7 +1274,7 @@ fn a_kilometre_of_boxes_seen_from_far_draws_its_cells_not_its_boxes() {
     // Nothing else: the boxes' own items are culled (every cluster is more than 481 m away).
     assert_eq!(p.stats.forward_triangles, base + 1024 * 12, "{:?}", p.stats);
     // A few items: one for the boxes' colour, one per cell, and the puff.
-    assert!(r.item_count() <= 1 + 64, "{}", r.item_count());
+    assert!(r.item_count() <= 1 + 64 + 4, "{}", r.item_count());
     // Walking the camera does not build anything. From nearby the cells around the
     // camera are near (their own boxes draw) and only the far ones their merged meshes.
     let p2 = picture(&mut r, view([16.0, 40.0, 16.0], [500.0, 0.0, 500.0]));

@@ -8,6 +8,48 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-11-27: A far cell is one item, and a colour one material for the whole world
+
+A profile of the play test's city view (about 525 000 entities, on the desktop, after the step
+that made a frame work in proportion to what moves) showed the frame bound by draw calls, each with
+its own buffer binds: the far levels were about 9 600 items (one per cell and colour), and every
+near cell drew an empty first level per colour in every pass. Decisions:
+
+- **A far cell is one item with a part per colour (or per material of a model)**, its merged meshes
+  drawn until 20 km as before. A colour has one material for the whole world, shared by the shapes
+  near and far, a character's body and the stand-in of a model that cannot be drawn; a colour
+  nothing shows any more is let go of at the end of a build.
+- **The empty first level is gone.** A cell's item has its instance only where the cell is far
+  enough for its merged meshes to take over, by the renderer's own rule for a level (the cell's box
+  farther than its take-over distance and within 20 km, at the quality's share), which GameCraft
+  decides before every frame: settled for a picture, with the renderer's metre of hysteresis in a
+  live frame. Without an instance the renderer draws nothing of the cell, in any pass. Chosen over
+  keeping the empty level until VisionCraft skips parts without triangles (its stage 1): the draw
+  call is the cost, and this needs no change in VisionCraft. Two things change with it: the merged
+  meshes appear at the take-over at once, not dissolved over sixteen frames (they appear inside the
+  cell's own items, which draw on for a cell's diagonal past it); and a far cell casts its merged
+  meshes' shadows into every cascade that contains it, where before only a cascade taller than the
+  take-over distance drew them.
+- **A second level stands over the cells for the horizon: blocks of 4 by 4 cells (512 m)**,
+  merged the same way into one item with a part per colour. Where a block is farther than 2 km
+  its merged meshes draw and none of its cells'; a cell's draw from their own take-over while
+  their block is nearer. Chosen because the pinned VisionCraft draws every part of an item by
+  itself, with its own binds: one item per cell cut the items seven times over but left the
+  draw calls as they were (8 575 a pass for 1 225 cells of seven colours), and a block's seven
+  parts replace sixteen cells' (8 575 to 1 932 a pass in the view measured). The geometry is the same, so the picture is; a block's parts are submitted
+  whenever any of its 512 m is in view, so the GPU gets more triangles at the horizon. The
+  take-over is decided by the distance to the block's box, so that no far corner of a block
+  loses its cells before the block shows. A block too dense for merged meshes (sixteen times a
+  cell's cap) has no level, and its cells draw to the far plane.
+- **Far cells stay out of the near shadow cascades through VisionCraft's
+  `set_item_shadow_cascades`** when its stage 1 is pinned: the item gets it where it is made, with
+  the first cascade whose far end lies beyond the cell's take-over distance.
+- **The window's device asks for `INDIRECT_FIRST_INSTANCE`** when the adapter has it, beside BC
+  compression: VisionCraft's batched draws will point the first instance of an indirect draw into
+  their instance pool. An adapter without it still gives a device.
+
+No pinned state hash moved: both changes are render-side.
+
 ### 2026-11-26: Every area of water is drawn: the sea, and a pond item per outlined area
 
 VisionCraft's integration branch (rev `41e92ca`) draws several water surfaces in one frame: the

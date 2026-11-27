@@ -46,6 +46,58 @@ fn transform_bounds(m: Mat4, b: (Vec3, Vec3)) -> (Vec3, Vec3) {
     corners.fold(first, |out, p| union(out, (p, p)))
 }
 
+/// The renderer's hysteresis: a cell whose box lies within this distance (metres at the
+/// highest quality) of an end of the level it drew at the frame before keeps that level.
+pub(crate) const HYSTERESIS_M: f32 = 1.0;
+
+/// The level a cell draws at from `eye` by the box of its meshes: the distance from the eye
+/// to the nearest point of the box, divided by `lod_scale`, against the end of each level
+/// ([`select`]); `until.len()` beyond the last, as the renderer says "culled" (and for a list
+/// without ends). Given the level of the frame before (`current`; `None` the first time, and
+/// for a settled picture), a cell within [`HYSTERESIS_M`] of the ends of that level keeps it,
+/// as the renderer keeps a level. The level a cell was left at is the one to hand back.
+pub(crate) fn level_from(
+    eye: Vec3,
+    bounds: (Vec3, Vec3),
+    until: &[f32],
+    lod_scale: f32,
+    current: Option<usize>,
+) -> usize {
+    let culled = until.len();
+    let Some(&last) = until.last() else {
+        return culled;
+    };
+    // The nearest point of the box to the eye (never a panic on a box that is not one).
+    let nearest = eye.max(bounds.0).min(bounds.1);
+    let lod_scale = if lod_scale.is_finite() && lod_scale > 0.0 {
+        lod_scale
+    } else {
+        1.0
+    };
+    let d = nearest.distance(eye) / lod_scale;
+    let raw = select(d, until).unwrap_or(culled);
+    let Some(c) = current.filter(|&c| c <= culled) else {
+        return raw;
+    };
+    let low = match c {
+        0 => f32::NEG_INFINITY,
+        k if k < until.len() => match until.get(k - 1) {
+            Some(&end) => end,
+            None => f32::NEG_INFINITY,
+        },
+        _ => last,
+    };
+    let high = match until.get(c) {
+        Some(&end) => end,
+        None => f32::INFINITY,
+    };
+    if d >= low - HYSTERESIS_M && d <= high + HYSTERESIS_M {
+        c
+    } else {
+        raw
+    }
+}
+
 /// Whether the box `lo..hi` lies entirely beyond one clip plane of the view-projection
 /// `view_proj` (the near and far planes included): true when nothing of it is in the view.
 /// The test of a box by its centre and its extents (the p-vertex test: for each plane, the
@@ -253,6 +305,47 @@ mod tests {
             f32::NAN,
         );
         assert_eq!(c.drawn, 1, "a scale that is not a number counts as 1");
+    }
+
+    /// A cell on the ground, 3 m high: its box from the origin over 128 m.
+    fn cell_box() -> (Vec3, Vec3) {
+        (Vec3::ZERO, Vec3::new(128.0, 3.0, 128.0))
+    }
+
+    #[test]
+    fn a_cell_keeps_the_side_of_a_threshold_it_came_from_for_a_metre() {
+        let bounds = cell_box();
+        // The eye over the middle of the cell, `height` up: the box's top is 3 m below.
+        let over = |height: f32| Vec3::new(64.0, height, 64.0);
+        let until = [300.0_f32, 20_000.0];
+        // Settled (a picture): by the distance alone. At the take-over distance itself a cell
+        // is still at the level of its own items (the renderer's rule: up to and including).
+        assert_eq!(level_from(over(303.0), bounds, &until, 1.0, None), 0);
+        assert_eq!(level_from(over(303.5), bounds, &until, 1.0, None), 1);
+        assert_eq!(level_from(over(302.5), bounds, &until, 1.0, None), 0);
+        // Shown the frame before: kept up to a metre inside the take-over.
+        assert_eq!(level_from(over(302.5), bounds, &until, 1.0, Some(1)), 1);
+        assert_eq!(level_from(over(301.5), bounds, &until, 1.0, Some(1)), 0);
+        // Hidden the frame before: kept up to a metre beyond it.
+        assert_eq!(level_from(over(302.5), bounds, &until, 1.0, Some(0)), 0);
+        assert_eq!(level_from(over(304.5), bounds, &until, 1.0, Some(0)), 1);
+        // Beyond the last distance a cell is culled (`until.len()`), and stays so from a metre
+        // inside it; shown the frame before, it stays shown up to a metre beyond it.
+        let far = 20_000.0_f32;
+        assert_eq!(level_from(over(far + 4.0), bounds, &until, 1.0, None), 2);
+        assert_eq!(level_from(over(far + 2.5), bounds, &until, 1.0, Some(2)), 2);
+        assert_eq!(level_from(over(far + 1.5), bounds, &until, 1.0, Some(1)), 1);
+        // A live frame at low quality: 40 percent of the distances, so the take-over is at
+        // 120 m and the hysteresis at 0.4 m.
+        assert_eq!(level_from(over(122.5), bounds, &until, 0.4, None), 0);
+        assert_eq!(level_from(over(123.5), bounds, &until, 0.4, None), 1);
+        assert_eq!(level_from(over(121.5), bounds, &until, 0.4, Some(1)), 0);
+        assert_eq!(level_from(over(123.0), bounds, &until, 0.4, Some(1)), 1);
+        // A level from beyond the list is no level: the distance alone decides (here, at the
+        // take-over distance itself, the cell's own items).
+        assert_eq!(level_from(over(303.0), bounds, &until, 1.0, Some(7)), 0);
+        // A list without ends: nothing draws.
+        assert_eq!(level_from(over(303.0), bounds, &[], 1.0, None), 0);
     }
 
     #[test]

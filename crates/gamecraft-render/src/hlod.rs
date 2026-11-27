@@ -1,16 +1,22 @@
 //! Far levels of detail for groups: the static shapes and models of a cell of the ground
-//! merged into one mesh per material, drawn where the cell is far and its own items are
-//! culled. Per-model levels (step 2) still draw every instance; a district of a hundred
-//! thousand draws per pass needs a level per *group*.
+//! merged into one item per cell, a mesh per colour or material, drawn where the cell is far
+//! and its own items are culled. Per-model levels (step 2) still draw every instance; a
+//! district of a hundred thousand draws per pass needs a level per *group*.
 //!
-//! The ground is cut in cells of [`CELL_M`] metres. A cell's merged mesh holds every static
-//! shape under its entity's transform and every static model at its coarsest level, sorted by
-//! material; it takes over where the cell is farther than the largest draw distance of its own
+//! The ground is cut in cells of [`CELL_M`] metres. A cell's merged meshes hold every static
+//! shape under its entity's transform and every static model at its coarsest level; they take
+//! over where the cell is farther than the largest draw distance of its own
 //! items (at least [`NEAR_MIN_M`]) and is drawn until [`FAR_M`]. The real items of the cell
 //! draw until a cell's diagonal past that, so that a cluster at the cell's far corner never
 //! disappears before the merged mesh shows; in that band both draw, and every merged entity is
 //! pulled towards its own origin ([`SHRINK`], capped at [`INSET_M`] a side), so its copy stays
 //! inside the real one.
+//!
+//! A second, coarser level stands over the cells: blocks of [`BLOCK_CELLS`] by
+//! [`BLOCK_CELLS`] cells, each merged the same way into one item, drawn where the block is
+//! farther than [`HORIZON_M`] (then none of its cells' merged meshes draw). The renderer draws
+//! every part of an item by itself, so a block's parts replace its cells' beyond the horizon:
+//! seven draws instead of a hundred and twelve for a block of seven colours.
 //!
 //! A cell's content is hashed; a rebuild draws a cell's merged mesh again only when its hash,
 //! its assets or its take-over distance changed, and keeps the rest as they were uploaded.
@@ -30,6 +36,16 @@ pub const NEAR_MIN_M: f64 = 300.0;
 pub const FAR_M: f64 = 20_000.0;
 /// Most vertices in the merged meshes of one cell: past it the cell keeps its own items only.
 pub const MAX_CELL_VERTICES: usize = 4_000_000;
+/// How many cells a block of the horizon level has on a side.
+pub const BLOCK_CELLS: i64 = 4;
+/// The side of a block of the horizon level, metres.
+pub const BLOCK_M: f64 = CELL_M * BLOCK_CELLS as f64;
+/// Beyond this a block's merged meshes take over from its cells' merged meshes (which took
+/// over from the cells' own items), metres from the block.
+pub const HORIZON_M: f64 = 2_000.0;
+/// Most vertices in the merged meshes of one block: past it the block has no horizon level and
+/// its cells draw their merged meshes until [`FAR_M`].
+pub const MAX_BLOCK_VERTICES: usize = MAX_CELL_VERTICES * (BLOCK_CELLS * BLOCK_CELLS) as usize;
 /// The most an axis of a merged entity is inset, as a share of its length: `1 - SHRINK` over
 /// both sides, so 0.25 % a side. Where the real items and their merged copy draw together,
 /// the copy is inside the real one.
@@ -66,6 +82,15 @@ impl Cell {
         }
     }
 
+    /// The block of the horizon level the cell lies in: its coordinates on the grid of
+    /// [`BLOCK_M`] metres.
+    pub fn block(&self) -> Cell {
+        Cell {
+            x: self.x.div_euclid(BLOCK_CELLS),
+            z: self.z.div_euclid(BLOCK_CELLS),
+        }
+    }
+
     /// The centre of the cell on the ground.
     #[cfg(test)]
     pub fn centre(&self) -> Vec3 {
@@ -97,8 +122,11 @@ pub struct CellPlan {
     /// Over its static entities (id, pose, shape or model) and the assets revision.
     pub hash: u64,
     /// Where its merged mesh takes over: the largest draw distance of its own items, at least
-    /// [`NEAR_MIN_M`].
+    /// [`NEAR_MIN_M`]; a block's is [`HORIZON_M`].
     pub near_m: f64,
+    /// How many cells of [`CELL_M`] it covers, for the statistics: one, or the cells with a
+    /// far level in a block.
+    pub cells: usize,
 }
 
 impl CellPlan {
@@ -128,6 +156,13 @@ impl Content {
         hasher.write_i64(cell.z);
         hasher.write_u64(assets_revision);
         Content { hasher }
+    }
+
+    /// A cell of a block: its place and the hash of its content.
+    pub fn cell(&mut self, cell: Cell, hash: u64) {
+        self.hasher.write_i64(cell.x);
+        self.hasher.write_i64(cell.z);
+        self.hasher.write_u64(hash);
     }
 
     fn pose(&mut self, e: &Entity) {
@@ -306,6 +341,7 @@ mod tests {
             cell: Cell::of(0.0, 0.0),
             hash: 7,
             near_m: 400.0,
+            cells: 1,
         };
         assert!(plan.until_m() > 580.0 && plan.until_m() < 582.0);
         assert_eq!(plan.key(), (plan.cell, 7, 400.0f64.to_bits()));
