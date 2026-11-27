@@ -201,7 +201,6 @@ type FailedImage = String;
 /// A far cell on the GPU: its merged meshes as one item, a part per colour (or per material
 /// of a model), and the meshes to free with it. The materials are not its own: a colour's is
 /// the world's ([`WorldRenderer::colour_materials`]), a model's the model's.
-
 struct HlodBuilt {
     /// What it was built from: the cell, its content's hash and its take-over distance.
     key: (Cell, u64, u64),
@@ -2059,7 +2058,6 @@ impl WorldRenderer {
     /// Draws the synced scene and waits for the pixels (native only). A picture with an
     /// exposure of its own is drawn with it in place of the world's; the world's is back on
     /// the renderer after the picture, drawn or not.
-
     #[cfg(not(target_arch = "wasm32"))]
     pub fn render(&mut self, request: &PictureRequest) -> Result<Picture, RenderError> {
         request.validate()?;
