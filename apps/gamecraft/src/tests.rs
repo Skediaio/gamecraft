@@ -1,5 +1,6 @@
 //! GPU-free tests: input to input records, the fixed step, interpolation, the camera rig, the
-//! notices, the arguments and the game loop on the example world.
+//! notices, the arguments and the game loop on the example world. One needs an adapter (it
+//! skips without one): the device the window asks for.
 
 use crate::args::{self, Args};
 use crate::clock::{FixedStep, MAX_TICKS_PER_FRAME};
@@ -1264,4 +1265,53 @@ fn the_window_follows_the_first_character_and_keeps_no_hashes() {
     // The automation's answer still carries the hash by default.
     let state = game.session_mut().run("sim.state", &json!({})).unwrap();
     assert!(state["hash"].is_string());
+}
+
+// ---- the device ----
+
+/// The window asks an adapter only for what it has, so an adapter without the indirect
+/// feature still gives a device; with the feature it is on.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn an_adapter_without_the_indirect_feature_still_gives_a_device() {
+    use crate::app::{device_of, wanted_features};
+    use wgpu::Features;
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+        println!("skipping: no graphics adapter");
+        return;
+    };
+    let has = adapter.features();
+    let both = Features::TEXTURE_COMPRESSION_BC | Features::INDIRECT_FIRST_INSTANCE;
+    // Only what the adapter has is asked for, never more.
+    assert_eq!(wanted_features(has), has & both);
+    assert_eq!(wanted_features(both), both);
+    assert_eq!(
+        wanted_features(wgpu::Features::empty()),
+        wgpu::Features::empty()
+    );
+    // An adapter without the indirect feature (as a browser or an old driver may be) is
+    // asked for nothing it lacks, and gives a device.
+    let without = wanted_features(has - Features::INDIRECT_FIRST_INSTANCE);
+    assert!(!without.contains(Features::INDIRECT_FIRST_INSTANCE));
+    assert_eq!(without, has & Features::TEXTURE_COMPRESSION_BC);
+    let (device, _queue) = pollster::block_on(device_of(&adapter, without)).unwrap();
+    assert!(
+        !device
+            .features()
+            .contains(Features::INDIRECT_FIRST_INSTANCE)
+    );
+    drop(device);
+    // With all it has: a device too, the feature on when the adapter has it.
+    let (device, _queue) = pollster::block_on(device_of(&adapter, wanted_features(has))).unwrap();
+    assert_eq!(
+        device
+            .features()
+            .contains(Features::INDIRECT_FIRST_INSTANCE),
+        has.contains(Features::INDIRECT_FIRST_INSTANCE)
+    );
+    assert_eq!(
+        device.features().contains(Features::TEXTURE_COMPRESSION_BC),
+        has.contains(Features::TEXTURE_COMPRESSION_BC)
+    );
 }

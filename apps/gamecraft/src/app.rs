@@ -57,6 +57,29 @@ pub fn tell(line: &str) {
     }
 }
 
+/// What the window asks of an adapter beyond its defaults: BC texture compression, and
+/// `INDIRECT_FIRST_INSTANCE` (the first instance of an indirect draw, which VisionCraft's
+/// batched draws will point into their instance pool), each only when the adapter has it. An
+/// adapter without either is asked for nothing it lacks, so it still gives a device.
+pub(crate) fn wanted_features(has: wgpu::Features) -> wgpu::Features {
+    has & (wgpu::Features::TEXTURE_COMPRESSION_BC | wgpu::Features::INDIRECT_FIRST_INSTANCE)
+}
+
+/// The adapter's device and queue, asked for `required` and nothing more.
+pub(crate) async fn device_of(
+    adapter: &wgpu::Adapter,
+    required: wgpu::Features,
+) -> Result<(wgpu::Device, wgpu::Queue), String> {
+    adapter
+        .request_device(&wgpu::DeviceDescriptor {
+            label: Some("gamecraft"),
+            required_features: required,
+            ..Default::default()
+        })
+        .await
+        .map_err(|e| format!("the graphics adapter gave no device: {e}"))
+}
+
 /// The device, the window's surface and the game's view.
 struct Gpu {
     surface: wgpu::Surface<'static>,
@@ -86,15 +109,7 @@ impl Gpu {
             })
             .await
             .map_err(|e| format!("no graphics adapter can draw into the window: {e}"))?;
-        let required_features = adapter.features() & wgpu::Features::TEXTURE_COMPRESSION_BC;
-        let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor {
-                label: Some("gamecraft"),
-                required_features,
-                ..Default::default()
-            })
-            .await
-            .map_err(|e| format!("the graphics adapter gave no device: {e}"))?;
+        let (device, queue) = device_of(&adapter, wanted_features(adapter.features())).await?;
         // A GPU error is told, never a crash (wgpu's default handler panics).
         device.on_uncaptured_error(Arc::new(|e| tell(&format!("GPU error: {e}"))));
         let caps = surface.get_capabilities(&adapter);
