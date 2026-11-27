@@ -60,6 +60,13 @@ pub enum CameraRequest {
         /// Vertical field of view, degrees, 1 to 179.
         fov_y_deg: f64,
     },
+    /// The camera component of an entity ([`gamecraft_world::Camera`]): a camera that is world
+    /// data, at the entity's position, looking where it faces, with its own field of view.
+    /// The entity exists and carries the component (checked by the host).
+    Stored {
+        /// The entity that carries the camera.
+        entity: EntityId,
+    },
     /// Through the eyes of an entity (a character's `eye_height_m`), looking where it faces.
     FirstPerson {
         /// The entity followed.
@@ -139,7 +146,9 @@ impl CameraRequest {
         match self {
             CameraRequest::FirstPerson { entity } => Some((*entity, true)),
             CameraRequest::ThirdPerson { entity, .. } => Some((*entity, false)),
-            CameraRequest::Framing | CameraRequest::LookAt { .. } => None,
+            CameraRequest::Framing
+            | CameraRequest::LookAt { .. }
+            | CameraRequest::Stored { .. } => None,
         }
     }
 

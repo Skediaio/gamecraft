@@ -172,5 +172,105 @@ fn camera_for(
             entity: id,
             distance_m,
         } => Ok(Camera::third_person(entity(*id)?, *distance_m)),
+        CameraRequest::Stored { entity: id } => {
+            let e = entity(*id)?;
+            Camera::of_entity(e).ok_or_else(|| {
+                format!(
+                    "entity `{}` (id {}) has no camera component to take a picture from; add \
+                     one with entity.set_component, or give the camera as position and target",
+                    e.name, e.id.0
+                )
+            })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::camera_for;
+    use gamecraft_automation::CameraRequest;
+    use gamecraft_world::Camera as CameraComponent;
+    use gamecraft_world::{Component, EntityDraft, World};
+
+    /// A stored camera gives the same view as the same camera given as `position`, `target`
+    /// and `fov_y_deg`: number for number, so the picture is the same.
+    #[test]
+    fn a_stored_camera_renders_as_the_same_camera_given_by_numbers() {
+        let mut world = World::new("cams", 0);
+        let mut given = Vec::new();
+        for (position, yaw, camera) in [
+            ([3.0, 2.0, -7.0], 0.0, CameraComponent::default()),
+            (
+                [-40.5, 12.25, 300.0],
+                212.0,
+                CameraComponent {
+                    fov_y_deg: 45.0,
+                    pitch_deg: -20.0,
+                    exposure: Some(0.5),
+                },
+            ),
+            (
+                [0.0, 1.65, 0.0],
+                90.0,
+                CameraComponent {
+                    fov_y_deg: 110.0,
+                    pitch_deg: 35.0,
+                    exposure: None,
+                },
+            ),
+        ] {
+            let id = world
+                .add_entity(EntityDraft {
+                    name: "Cam".into(),
+                    position,
+                    rotation_y_deg: yaw,
+                    components: vec![Component::Camera(camera.clone())],
+                    ..EntityDraft::default()
+                })
+                .unwrap();
+            // What a caller sends to get this view by numbers: read back from the world.
+            let stored = camera_for(
+                &world,
+                None,
+                &CameraRequest::Stored { entity: id },
+                16.0 / 9.0,
+            )
+            .unwrap();
+            given.push((stored, id));
+        }
+        for (stored, id) in given {
+            let by_numbers = CameraRequest::LookAt {
+                position: stored.position,
+                target: stored.target,
+                fov_y_deg: stored.fov_y_deg,
+            };
+            let same = camera_for(&world, None, &by_numbers, 16.0 / 9.0).unwrap();
+            assert_eq!(stored, same, "entity {}", id.0);
+            stored.validate().unwrap();
+            same.validate().unwrap();
+        }
+    }
+
+    #[test]
+    fn a_stored_camera_needs_its_component_and_its_entity() {
+        let mut world = World::new("cams", 0);
+        let bare = world.add_entity(EntityDraft::default()).unwrap();
+        let e = camera_for(&world, None, &CameraRequest::Stored { entity: bare }, 1.0).unwrap_err();
+        assert!(e.contains("no camera component"), "{e}");
+        world
+            .entity_mut(bare)
+            .unwrap()
+            .set_component(Component::Camera(CameraComponent::default()));
+        camera_for(&world, None, &CameraRequest::Stored { entity: bare }, 1.0).unwrap();
+        let e = camera_for(
+            &world,
+            None,
+            &CameraRequest::Stored {
+                entity: gamecraft_world::EntityId(99),
+            },
+            1.0,
+        )
+        .unwrap_err();
+        assert!(e.contains("99"), "{e}");
     }
 }

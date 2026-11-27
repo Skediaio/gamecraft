@@ -1,6 +1,7 @@
 //! Components: the typed pieces of data an entity carries.
 
 use crate::WorldError;
+use crate::camera::Camera;
 use crate::combat::{Behaviour, Health, Launcher};
 use crate::error::Ctx;
 use crate::limits::{
@@ -46,11 +47,13 @@ pub enum Component {
     Road(Road),
     /// An area covered by water at one level.
     Water(Water),
+    /// A fixed camera at the entity's position, looking where it faces.
+    Camera(Camera),
 }
 
 impl Component {
     /// Every component type name, in the order the engine lists them.
-    pub const KINDS: [&'static str; 13] = [
+    pub const KINDS: [&'static str; 14] = [
         "shape",
         "plant",
         "character",
@@ -64,11 +67,12 @@ impl Component {
         "model",
         "road",
         "water",
+        "camera",
     ];
 
     /// The type name of this component (`shape`, `plant`, `character`, `zone`,
-    /// `interactable`, `light`, `tags`, `launcher`, `health`, `behaviour`, `model`, `road` or
-    /// `water`), as in JSON.
+    /// `interactable`, `light`, `tags`, `launcher`, `health`, `behaviour`, `model`, `road`,
+    /// `water` or `camera`), as in JSON.
     pub fn kind(&self) -> &'static str {
         match self {
             Component::Shape(_) => "shape",
@@ -84,6 +88,7 @@ impl Component {
             Component::Model(_) => "model",
             Component::Road(_) => "road",
             Component::Water(_) => "water",
+            Component::Camera(_) => "camera",
         }
     }
 
@@ -103,6 +108,7 @@ impl Component {
             Component::Model(m) => m.validate(ctx),
             Component::Road(r) => r.validate(ctx),
             Component::Water(w) => w.validate(ctx),
+            Component::Camera(c) => c.validate(ctx),
         }
     }
 }

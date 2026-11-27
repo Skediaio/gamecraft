@@ -39,7 +39,11 @@ JSON lines (`gamecraft-cli serve`). The protocol, every command and its paramete
   `cylinder` with a `size` `[x, y, z]`, a `color` `[r, g, b]` and `solid`), `plant` (a `species`
   of the plant library, a `seed`, a `growth` 0 to 1) and `character` (a body that input moves:
   `height_m`, `radius_m`, `walk_speed_mps` 1.6, `run_speed_mps` 5, `jump_speed_mps`,
-  `max_slope_deg`). Fields left out take their defaults.
+  `max_slope_deg`). Fields left out take their defaults. A camera is world data too: `entity.add
+  {name: "Gate cam", position: [x, y, z], rotation_y_deg: 30, components: [{type: "camera",
+  fov_y_deg: 50, pitch_deg: -15}]}` keeps a fixed camera in the world, `view.render {camera:
+  {entity: "Gate cam"}}` draws from it, and "the gate cam, 2 m higher" is `entity.set {id,
+  position}`; `entity.find {component: "camera"}` lists them, `component.list` their fields.
 - **Errors** are sentences that start with the command id and name the parameter, the value and
   what is allowed; an unknown key or command names the nearest one. Read them and correct the
   call; a failed command changes nothing.
@@ -59,8 +63,8 @@ JSON lines (`gamecraft-cli serve`). The protocol, every command and its paramete
 4. **Inspect.** `doc_inspect` (the command `world.inspect`) gives the whole world as JSON: the
    terrain with its height range, the environment and the sun, every entity with its
    components, and whether a simulation runs. Compare it with the plan.
-5. **Look.** `doc_render_preview` draws the world (the whole of it, from a `camera`, or
-   following an entity) and returns the picture. Look at it: what only a picture shows (a tree
+5. **Look.** `doc_render_preview` draws the world (the whole of it, from a `camera` given by
+   numbers or a camera of the world, or following an entity) and returns the picture. Look at it: what only a picture shows (a tree
    inside a rock, a character under the ground) is checked there.
 6. **Undo, save.** `edit.undo` and `edit.redo` step through the history; `file.save {"path":
    "valley.gamecraft"}` writes the document when the server was given a write root.

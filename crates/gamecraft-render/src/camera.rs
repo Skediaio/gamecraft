@@ -164,6 +164,22 @@ impl Camera {
         }
     }
 
+    /// From the camera component of `entity` ([`gamecraft_world::Camera`]): at the entity's
+    /// position, looking where the entity faces (`yaw_forward` of its `rotation_y_deg`),
+    /// tilted up or down by the camera's `pitch_deg`, with the camera's vertical field of
+    /// view. `None` when the entity has no camera component. The camera's `exposure` is left
+    /// to the host.
+    pub fn of_entity(entity: &Entity) -> Option<Camera> {
+        let camera = entity.camera()?;
+        let pitch = deg_to_rad(camera.pitch_deg);
+        let forward = yaw_forward(entity.rotation_y_deg) * pitch.cos() + DVec3::Y * pitch.sin();
+        Some(Camera {
+            position: entity.position,
+            target: (DVec3::from_array(entity.position) + forward * LOOK_AHEAD_M).to_array(),
+            fov_y_deg: camera.fov_y_deg,
+        })
+    }
+
     /// Checks that every number is finite, the field of view is within 5 to 150 degrees and
     /// the position is not the target. The error names the field and the value.
     pub fn validate(&self) -> Result<(), RenderError> {

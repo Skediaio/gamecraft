@@ -299,6 +299,30 @@ const LIGHT_FIELDS: &[Field] = &[
     field("on", "boolean", None, "Whether it shines."),
 ];
 
+const CAMERA_FIELDS: &[Field] = &[
+    field(
+        "fov_y_deg",
+        "number",
+        Some("deg"),
+        "Vertical field of view, 5 to 150. Default 60.",
+    ),
+    field(
+        "pitch_deg",
+        "number",
+        Some("deg"),
+        "How far the view tilts up from level, -85 to 85 (negative looks down), on top of \
+         the entity's rotation_y_deg. Default 0; written only when it is not 0.",
+    ),
+    field(
+        "exposure",
+        "number",
+        Some("stops"),
+        "Exposure compensation in stops on top of the automatic exposure (+1 is one stop \
+         brighter), -8 to 8. Kept and listed; no picture uses it yet. Default none; written \
+         only when it is set.",
+    ),
+];
+
 const TAGS_FIELDS: &[Field] = &[field(
     "tags",
     "[string]",
@@ -690,6 +714,16 @@ const KINDS: &[Kind] = &[
         fields: WATER_FIELDS,
         minimal: || json!({"type": "water"}),
         example: || json!({"type": "water", "level_m": 0.25, "outline": [[-5, -5], [5, -5], [5, 5], [-5, 5]]}),
+    },
+    Kind {
+        kind: "camera",
+        summary: "A fixed camera on the entity's position, looking where the entity faces \
+                  (rotation_y_deg), tilted by pitch_deg: view.render takes a picture from it \
+                  with {\"camera\": {\"entity\": id or name}}. It is world data, moved and \
+                  changed with the entity commands. It changes nothing in the simulation.",
+        fields: CAMERA_FIELDS,
+        minimal: || json!({"type": "camera"}),
+        example: || json!({"type": "camera", "fov_y_deg": 55, "pitch_deg": -12, "exposure": -0.5}),
     },
 ];
 

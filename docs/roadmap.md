@@ -209,7 +209,10 @@ the project's `ENGINE-WISHLIST.md`):
   says which pack has the world's models and which files it needs, and the exported file draws
   its models from inside that pack or with `--pack DIR`. A bundle that carries its assets is
   M11.
-- **Cameras as world data**, **prefab children that can be overridden per instance**,
+- ~~**Cameras as world data**~~: done 2026-11-27 as a `camera` component on an entity (at its
+  position, looking where it faces, with a pitch and a field of view); `view.render` takes a
+  picture from it with `camera: {entity}`, and it is moved and changed with the entity commands.
+- **Prefab children that can be overridden per instance**,
   `entity.scatter` with a layer parameter and a rotation bias, and plants for dry regions
   (a true date palm, dry scrub).
 

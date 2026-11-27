@@ -8,6 +8,39 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-11-27: A camera is world data: a component on an entity, and a picture can be taken from it
+
+The wishlist asked for "cameras as world data": the fixed cameras of a place registered in the
+world, reviewable and movable by command, so a review can ask for "gate cam, 2 m higher" without
+touching files. What existed: `view.render` took a camera as parameters only (`position`,
+`target`, `fov_y_deg`), and nothing was kept; a game kept its cameras in a file of its own, by
+convention. So the smallest addition that uses what an entity already is:
+
+- **A `camera` component on an entity.** The entity's transform is the camera's: it stands at
+  the entity's position and looks where the entity faces (`rotation_y_deg`); the component adds
+  `pitch_deg` (-85 to 85, on top of the facing; a fixed camera on a pole looks slightly down),
+  `fov_y_deg` (5 to 150, the renderer's range, default 60) and an `exposure` in stops (optional,
+  -8 to 8). Chosen over a `world.cameras` list and over a `target` point in the component: an
+  entity gets an id, a name, layers, undo, prefabs and the project index for free, "2 m higher"
+  is a plain `entity.set` of the position, and finding them is `entity.find {component:
+  "camera"}`, as for any other component. A second, unrelated need (a camera that tracks
+  something) adds an optional target or a followed entity later; nothing here is in its way.
+- **`view.render` with `camera: {entity: id or name}`**, one spelling for both, over a separate
+  `camera_id` parameter: it reads the same as `follow: {entity}`, and the error of an entity
+  without the component says how to add one. The parameter form (`position`, `target`,
+  `fov_y_deg`) stays as it was, and resolves to the same view, number for number (the CLI's
+  `camera_for` makes both the same `gamecraft_render::Camera`, tested).
+- **`exposure` is a placeholder**: kept by the document, checked and listed, used by no picture
+  until a picture takes an exposure; it is in stops, the unit `view.render`'s exposure uses.
+- **Nothing is hidden for a stored camera.** The renderer leaves out only a character the camera
+  is inside (first person); a camera entity that carries something drawn (a model prop) has it in
+  front of its lens. The rule for now: a camera entity carries the component alone. A picture
+  that leaves out the entity it is taken from is a follow-up if props with cameras are wanted.
+- **Nothing else changes**: the component is data the simulation never reads, so the state hash
+  needs nothing new; a world without cameras keeps its file text, byte for byte, and its hashes
+  (the example document's source hash is pinned in the tests, computed from the text as it was
+  before the change). The new variant is the last of `Component`, so nothing before it moves.
+
 ### 2026-11-26: Attachments are a tree on the model component, placed through sockets the host measures
 
 Roadmap item 14 asked for attachments as separate models on nested sockets, with the full rotation
