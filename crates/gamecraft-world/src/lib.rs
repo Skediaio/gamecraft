@@ -30,6 +30,7 @@
 //! the ground plane is x and z, north is -Z and east is +X; an entity's position is its base.
 
 pub mod attachments;
+mod bake;
 mod combat;
 mod component;
 pub mod cooked;
@@ -59,6 +60,7 @@ pub use attachments::{
     Attachment, MAX_ATTACHMENT_DEPTH, MAX_ATTACHMENTS, MAX_SOCKET_NAME_CHARS, SOCKET_PREFIX,
     Socket, Sockets, is_socket_name, list_sockets, place, socket_name_of, walk,
 };
+pub use bake::Baked;
 pub use combat::{Behaviour, BehaviourMode, Health, Launcher};
 pub use component::{
     Character, Component, Interactable, Light, Plant, Shape, ShapeKind, Tags, Zone, ZoneShape,

@@ -1,4 +1,5 @@
-//! `project new|open|info|export|query|bake`: projects on disk from the command line.
+//! `project new|open|info|export|query|bake|bake-terrain`: projects on disk from the
+//! command line.
 
 use crate::args::Args;
 use crate::commands::{absolute, exec, folder, host, opened, print, print_json};
@@ -27,8 +28,10 @@ pub fn project(raw: &[String]) -> Res {
         "export" => export(rest),
         "query" => query(rest),
         "bake" => bake(rest),
+        "bake-terrain" => bake_terrain(rest),
         other => Err(CliError::Usage(format!(
-            "unknown action `{other}`; the actions are: new, open, info, export, query, bake"
+            "unknown action `{other}`; the actions are: new, open, info, export, query, bake, \
+             bake-terrain"
         ))),
     }
 }
@@ -123,6 +126,40 @@ fn export(raw: &[String]) -> Res {
         map.retain(|_, v| !matches!(v, Value::Bool(false)));
     }
     print_json(&exec(&mut host, "project.export", &params)?)
+}
+
+/// `project bake-terrain DIR [--world W]`.
+///
+/// Bakes the project's terrain edits into its heightmap and saves, in one step: `terrain.bake`
+/// (the ground as it is becomes the world's heightmap, one sample per node of the height field,
+/// and the sculpt edits go; paint stays), then `project.save`, which writes the tiles that
+/// changed. Prints what both answer.
+fn bake_terrain(raw: &[String]) -> Res {
+    let a = Args::parse(raw, &["--world"], &[])?;
+    if a.help() {
+        return print(help::PROJECT);
+    }
+    let (dir, parent) = project_dir(&a, "the project folder DIR whose terrain is baked")?;
+    let mut host = host(Some(parent.clone()), Some(parent));
+    let mut params = json!({"path": absolute(&dir)?.display().to_string()});
+    if let (Some(world), Some(map)) = (a.value("--world")?, params.as_object_mut()) {
+        map.insert("world".into(), json!(world));
+    }
+    let path = params.get("path").cloned().unwrap_or(Value::Null);
+    let opened = exec(&mut host, "project.open", &params)?;
+    let world = text_of(&opened, "world", "project.open")?;
+    let bake = exec(&mut host, "terrain.bake", &json!({}))?;
+    let saved = exec(&mut host, "project.save", &json!({}))?;
+    let said = |key: &str| saved.get(key).cloned().unwrap_or(Value::Null);
+    print_json(&json!({
+        "path": path,
+        "world": world,
+        "bake": bake,
+        "written": said("written"),
+        "removed": said("removed"),
+        "unchanged": said("unchanged"),
+        "heightmap_tiles_written": said("heightmap_tiles_written"),
+    }))
 }
 
 /// `project query DIR SQL [--limit N]`.

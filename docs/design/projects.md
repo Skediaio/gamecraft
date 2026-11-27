@@ -304,7 +304,9 @@ renderer.
   reads them; a missing, cut-short or foreign tile is named in `terrain.heightmap.error` and the
   world opens without ground. `terrain.import` writes them for the open project when its folder is
   in the write root, `project.new` for a session that holds samples, `project.save` the samples
-  the document holds and the folder lacks.
+  the document holds and the folder lacks. `terrain.bake` makes the heightmap from the ground
+  itself (the source with its height edits); the save after it rewrites only the tiles that
+  changed (`gamecraft-cli project bake-terrain` does both).
 - **The tile cache** is binary and derived: `worlds/<world>/terrain/cache/tile_<x>_<z>.bin` in
   the root pack's folder with a `.gitignore` of `*`. A file is the 8 bytes `GCTILE1\n`, a key
   (u64), the tile's x and z, its columns and rows and the number of layers `n` (u32 each), then

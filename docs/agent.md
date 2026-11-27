@@ -262,6 +262,11 @@ drops the earlier layer of its name).
   `project.open`) there is no ground, and a command that needs it says so. A GeoTIFF (`.tif`)
   that states its sample spacing comes at its true scale and needs no `size_m`; one in degrees
   (a geographic CRS) or with no-data samples is refused, saying why.
+- **`terrain.bake {}`** makes the ground as it is (the source with every sculpt edit) the
+  terrain's heightmap and takes the height edits away; paint stays, and the ground is the same
+  at every sample. In a project, `project.save` then writes the tiles that changed;
+  `gamecraft-cli project bake-terrain DIR` does both. One `edit.undo` step; on a running world
+  it cannot be undone.
 - **`project.query {sql}`** asks the project's index with one `SELECT`: `entities` (`id, key,
   name, layer, pack, prefab, parent, x, y, z, rotation_y_deg, scale, tags, components`),
   `entity_tags (entity_id, tag)`, `entity_components (entity_id, type, data)`, `prefabs (id,

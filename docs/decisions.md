@@ -8,6 +8,56 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-11-27: A world's height edits are baked into a heightmap, which is the ground itself
+
+Roadmap item 3 left one thing open: a heightmap is a source, sculpting is edits over it, and
+the 1 024 edits are for a game master, not for what a survey or a generator already holds.
+`terrain.bake {}` closes it: the ground as it stands becomes the terrain's source and the height
+edits go. Decisions:
+
+- **What is baked is the height field, sample for sample.** The field is the ground: the
+  simulation, the queries and the renderer answer for the triangles through its `f32` samples.
+  The bake takes them as they are, one heightmap sample per node, `cell_m` apart, so the ground
+  after the bake is the ground before **to the bit**, and everything derived from it with it (the
+  normals, the rays, the layer weights, where a character stands). The command builds the terrain
+  after and counts what differs: `samples_differing` and `max_difference_m`, 0 as a rule. They
+  are not always 0, and here is why: a node's position is worked out in `f64`
+  (`(x + size_m / 2) / size_m * cells`), and with a cell size that is not a binary fraction
+  (0.3 m, or 0.25 m over 100 m) it lands a few ulps off its sample, so the bilinear lookup mixes a
+  hair of the neighbours in: at most about 2e-12 of the drop to a neighbour (the engine measures
+  2.8e-11 m over 100 m at 0.25 m cells, where samples of 0 m alternate with samples of 1000 m).
+  Snapping the lookup to the node was
+  considered and left: it would change what heightmap and grid worlds build today, and a world
+  that does not use a feature keeps its hash.
+- **Not the edits worked again at a finer heightmap's own samples.** A heightmap may be finer
+  than the field (samples 4 m apart on a field of 8 m cells). Baking at the heightmap's
+  resolution would keep detail the field does not hold, but nothing reads that detail except
+  through the field, and a `smooth` reads its neighbours on the grid it runs on, so the same edit
+  on a finer grid is another edit and the ground would move. The bake is at the field's resolution
+  and says so (`cols`, `rows`, `cell_m`); to keep such detail, lower `cell_m` to the heightmap's
+  spacing first (`terrain.set`), which always fits the 2 049 samples a side.
+- **A procedural terrain gets a heightmap; it is not refused.** The field is the ground there
+  too, so nothing is lost, and a heightmap source is what frees the edit list. A refusal would
+  only send the user through `terrain.import` of a file made from the same numbers.
+- **Paint stays.** Paint edits, layers and rules are over the heights, not in them: a rule reads
+  the final heights, which do not change, and a paint edit reads a place. They stay as they are,
+  in their order, and the weights are the same to the bit.
+- **One undo step while editing, none on a running world.** The samples ride in the terrain
+  (behind their `Arc`, as after an import), so the snapshot before the bake names the old content
+  with the old samples, and `edit.undo` gives the recipe back whole. A running world has no
+  history: there the answer says `undo: "none"`, as it does when nothing changed (a heightmap
+  without height edits, baked again).
+- **The command writes no file.** The document on disk names its own content until it is saved;
+  tiles of another content would open without ground. `project.save` writes the document and
+  with it the samples it holds, comparing bytes, so only the tiles an edit touched are rewritten
+  (a stroke over a tile border: both tiles). `gamecraft-cli project bake-terrain DIR` does the
+  bake and the save in one step. The derived tile cache goes stale with every tile (the source is
+  in its key) and is built once at the next open.
+- **Open after this**: a `project bake SCRIPT` into the same folder refuses after a
+  `terrain.bake`, as after hand edits. Its record names a range of edits that no longer exists,
+  and a re-run would stack the script's terrain edits on ground that holds them already; bake
+  into another folder until the record knows a bake.
+
 ### 2026-11-27: A far cell is one item, and a colour one material for the whole world
 
 A profile of the play test's city view (about 525 000 entities, on the desktop, after the step

@@ -18,6 +18,8 @@ pub const TILE_CELLS: usize = 128;
 pub const HEIGHTMAP_SIDE_MAX: u32 = 2049;
 /// Fewest samples per side.
 pub const HEIGHTMAP_SIDE_MIN: u32 = 2;
+/// Highest a sample may be, in metres (and the lowest, negated).
+pub const HEIGHTMAP_HEIGHT_MAX: f32 = 1_000_000.0;
 /// The bytes of one tile: `f32` little-endian, row-major from the north-west corner.
 pub const TILE_SAMPLES: usize = (TILE_CELLS + 1) * (TILE_CELLS + 1);
 
@@ -98,7 +100,7 @@ impl Heightmap {
                         );
                         // Past the last sample a tile repeats the edge: never read.
                         let h = sample(sc.min(cols - 1), sr.min(rows - 1));
-                        if !h.is_finite() || h.abs() > 1_000_000.0 {
+                        if !h.is_finite() || h.abs() > f64::from(HEIGHTMAP_HEIGHT_MAX) {
                             return Err(format!(
                                 "the height at ({sc}, {sr}) is {h}; every height must be a finite \
                                  number of metres within plus or minus 1 000 000"

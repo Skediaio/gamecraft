@@ -38,6 +38,8 @@ pub struct Edit<'a> {
     /// A height field the handler built for the new terrain, so the session need not build
     /// it again.
     pub(crate) built: Option<HeightField>,
+    /// Whether the world is a running one, which has no history.
+    playing: bool,
 }
 
 impl Edit<'_> {
@@ -85,6 +87,12 @@ impl Edit<'_> {
     /// The height field of the world before the command (`None` without terrain).
     pub fn heights(&self) -> Option<&HeightField> {
         self.heights
+    }
+
+    /// Whether the command edits a running world: its changes cannot be undone, since a
+    /// running world has no history; otherwise the document is the one being edited.
+    pub fn is_playing(&self) -> bool {
+        self.playing
     }
 }
 
@@ -145,6 +153,7 @@ const MODULES: &[&[Registration]] = &[
     crate::road_cmds::SPECS,
     crate::water_cmds::SPECS,
     crate::attachment_cmds::SPECS,
+    crate::terrain_bake_cmds::SPECS,
 ];
 
 /// The spec and scope of the built-in command `name`, without a session (for checking the
@@ -493,6 +502,7 @@ impl Session {
             world: self.current_world().clone(),
             heights: self.current_heights(),
             built: None,
+            playing: self.live.is_some(),
         };
         let result = f(&mut edit, params)?;
         let Edit { world, built, .. } = edit;
