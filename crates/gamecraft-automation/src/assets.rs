@@ -11,8 +11,8 @@
 //! bounding boxes and the parts to the session as derived data
 //! ([`gamecraft_engine::Session::set_model_bounds`], [`gamecraft_engine::Session::set_model_parts`]):
 //! the simulation never reads a file. Before a picture, the host hands the renderer the files of the models
-//! the world shows ([`crate::Pictures::provide_asset`]) and says, in one sentence, which models
-//! no pack provides.
+//! and of the images of the decals the world shows ([`crate::Pictures::provide_asset`]) and
+//! says, in a sentence each, which of them no pack provides.
 
 use crate::commands::{host_spec, strip_owner};
 use crate::fields::Fields;
@@ -26,13 +26,17 @@ use gamecraft_project::{
     ASSETS_DIR, AssetRecord, License, ModelSummary, PackAsset, Project, credits, inspect,
     record_path,
 };
-use gamecraft_world::{EntityId, ModelBounds, ModelBox, Socket, World, is_model_path};
+use gamecraft_world::{
+    EntityId, IMAGE_EXTENSIONS, ModelBounds, ModelBox, Socket, World, is_image_path, is_model_path,
+};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// An asset of the world shown that no open pack provides, with how many entities show it.
+type Unprovided = Vec<(String, usize)>;
 /// Most files one imported model may bring along.
 const MAX_IMPORT_FILES: usize = 256;
 /// The fields of `asset.import`'s `textures` object.
@@ -162,12 +166,16 @@ fn collider_json(s: &ModelSummary) -> Value {
     })
 }
 
-/// The model assets `world` refers to, each with the entities that use it, in id order.
+/// The assets `world` refers to, each with the entities that use it, in id order: its
+/// models, and the images of its decals.
 fn used(world: &World) -> BTreeMap<String, Vec<EntityId>> {
     let mut out: BTreeMap<String, Vec<EntityId>> = BTreeMap::new();
     for e in world.entities() {
         if let Some(m) = e.model() {
             out.entry(m.asset.clone()).or_default().push(e.id);
+        }
+        if let Some(d) = e.decal() {
+            out.entry(d.image.clone()).or_default().push(e.id);
         }
     }
     out
@@ -180,11 +188,13 @@ pub(crate) fn asset_specs() -> Vec<CommandSpec> {
             "asset.import",
             "Import Asset",
             "Imports a glTF model (`file`: a .glb, or a .gltf with the buffers and images it \
-             refers to beside it) from the read root into the open project's root pack as \
+             refers to beside it), or a PNG or JPEG image (a decal's image: `to` ends in .png, \
+             .jpg or .jpeg; then `textures` is not read and the answer has no `triangles`, \
+             `bounds` or `textures`) from the read root into the open project's root pack as \
              assets/<to> and writes its licence record assets/<to>.license.json. Only CC0-1.0 \
              and CC-BY-4.0 are allowed, with the author and where it came from. The model is \
              read first: a broken file is refused and nothing is written; so is a `to` that \
-             exists. Its images go into the pack's texture store, \
+             exists. A model's images go into the pack's texture store, \
              assets/textures/<content-hash>.<png | jpg>: an image the pack has already is \
              reused (nothing is stored again, its record stays), a new one is written with \
              `textures` as its record (else the model's), and the stored model refers to them, \
@@ -194,14 +204,16 @@ pub(crate) fn asset_specs() -> Vec<CommandSpec> {
                 param(
                     "file",
                     T::String,
-                    "The .glb or .gltf file, inside the read root.",
+                    "The .glb or .gltf file, or the .png, .jpg or .jpeg image, inside the read \
+                     root.",
                 )
                 .required(),
                 param(
                     "to",
                     T::String,
                     "Its path inside the pack's assets/ folder, with the same extension \
-                     (`models/crate.glb`); not under textures/, the store of shared images.",
+                     (`models/crate.glb`, `decals/dirt.png`); not under textures/, the store of \
+                     shared images.",
                 )
                 .required(),
                 param("license", T::String, "Its licence.")
@@ -248,10 +260,11 @@ pub(crate) fn asset_specs() -> Vec<CommandSpec> {
              with the `mesh` collider (`collider`: a box per `*_collider` or `*-collider` node or \
              per mesh, and \
              where they come from), or the problem that kept it from being read; how many \
-             entities of the world shown use it. The \
+             entities of the world shown use it (a model's, or a decal image's). An image a \
+             decal shows is an asset of its own: `kind` `image`. The \
              textures of the packs' store (`textures`) are listed apart, each once, with the \
-             models that refer to it. And the model assets the world refers to that no pack \
-             has.",
+             models that refer to it. And the assets the world refers to (its models and its \
+             decal images) that no pack has.",
             vec![],
             "{assets: [{path, pack, kind, license, author, source_url, title, changes, bytes, \
              files, triangles, bounds: {min, max} | null, collider: {source: \"colliders\" | \
@@ -359,34 +372,28 @@ impl Host {
         Ok(&self.assets)
     }
 
-    /// The models of the world shown that no open pack provides, each with how many
-    /// entities show it, in path order.
-    fn missing_models(&self) -> Vec<(String, usize)> {
-        used(self.session.current_world())
-            .into_iter()
-            .filter(|(path, _)| !self.assets.contains_key(path))
-            .map(|(path, ids)| (path, ids.len()))
-            .collect()
+    /// The models of the world shown that no open pack provides, and its decal images that
+    /// no open pack provides, each with how many entities show it, in path order.
+    fn missing_assets(&self) -> (Unprovided, Unprovided) {
+        let missing = |of: fn(&str) -> bool| -> Unprovided {
+            used(self.session.current_world())
+                .into_iter()
+                .filter(|(path, _)| !self.assets.contains_key(path) && of(path))
+                .map(|(path, ids)| (path, ids.len()))
+                .collect()
+        };
+        (
+            missing(is_model_path),
+            missing(|p| is_image_path(p) && !is_texture(p)),
+        )
     }
 
-    /// One sentence for `view.render` when models are drawn as magenta boxes because no pack
-    /// provides their files: which models, why, and what to do. `None` when every model of the
-    /// world shown has its files.
-    pub(crate) fn missing_pack_line(&self) -> Option<String> {
-        let missing = self.missing_models();
-        if missing.is_empty() {
-            return None;
-        }
-        let one = missing.len() == 1;
-        let names: Vec<String> = missing
-            .iter()
-            .map(|(path, n)| format!("`{path}` ({n} entit{})", if *n == 1 { "y" } else { "ies" }))
-            .collect();
-        let list = match names.split_last() {
-            Some((last, [])) => last.clone(),
-            Some((last, head)) => format!("{} and {}", head.join(", "), last),
-            None => String::new(),
-        };
+    /// For `view.render` when no pack provides what the world's models or decals show, why,
+    /// and what to do: one sentence for the models (drawn as small magenta boxes) and one for
+    /// the decal images (their decals are not drawn). Empty when every model and every decal
+    /// image of the world shown has its files.
+    pub(crate) fn missing_pack_lines(&self) -> Vec<String> {
+        let (models, images) = self.missing_assets();
         let why = match (&self.pack, &self.path) {
             (Some(dir), _) => format!("the pack `{}` has no such file", dir.display()),
             (None, Some(path)) => format!(
@@ -395,14 +402,43 @@ impl Host {
             ),
             (None, None) => "the world has no file, and no pack was given".to_string(),
         };
-        let it = if one { "it" } else { "they" };
-        let is = if one { "is" } else { "are" };
-        Some(format!(
-            "{} {list}: no pack provides {it} ({why}), so {it} {is} drawn as small magenta \
-             boxes; open the world with --pack DIR (file.open `pack`), a folder with a \
-             pack.json whose assets/ holds {it}, or import {it} with asset.import.",
-            if one { "Model" } else { "Models" }
-        ))
+        let list = |missing: &[(String, usize)]| -> String {
+            let names: Vec<String> = missing
+                .iter()
+                .map(|(path, n)| {
+                    format!("`{path}` ({n} entit{})", if *n == 1 { "y" } else { "ies" })
+                })
+                .collect();
+            match names.split_last() {
+                Some((last, [])) => last.clone(),
+                Some((last, head)) => format!("{} and {}", head.join(", "), last),
+                None => String::new(),
+            }
+        };
+        let mut lines = Vec::new();
+        if !models.is_empty() {
+            let one = models.len() == 1;
+            let (it, is) = if one { ("it", "is") } else { ("they", "are") };
+            lines.push(format!(
+                "{} {}: no pack provides {it} ({why}), so {it} {is} drawn as small magenta \
+                 boxes; open the world with --pack DIR (file.open `pack`), a folder with a \
+                 pack.json whose assets/ holds {it}, or import {it} with asset.import.",
+                if one { "Model" } else { "Models" },
+                list(&models)
+            ));
+        }
+        if !images.is_empty() {
+            let one = images.len() == 1;
+            let (it, is) = if one { ("it", "is") } else { ("they", "are") };
+            lines.push(format!(
+                "Decal image{} {}: no pack provides {it} ({why}), so the decals that show {it} \
+                 {is} not drawn; open the world with --pack DIR (file.open `pack`), a folder \
+                 with a pack.json whose assets/ holds {it}.",
+                if one { "" } else { "s" },
+                list(&images)
+            ));
+        }
+        lines
     }
 
     /// Hands `give` the files of every model of the world shown that it was not handed yet
@@ -588,11 +624,15 @@ impl Host {
             changes: t.str("changes").map_err(strip_owner)?.map(str::to_string),
         };
         texture_record.validate()?;
+        // An image (a decal's image) has a path of its own: no model to read.
+        if is_image_path(to) {
+            return self.import_image(file, to, record);
+        }
         if !is_model_path(to) {
             return Err(format!(
-                "`to` {to:?} is not a model path inside assets/: ASCII letters, digits, `-`, \
-                 `_`, `.` and `/`, without `..`, ending in .glb or .gltf, such as \
-                 \"models/crate.glb\""
+                "`to` {to:?} is not a model or image path inside assets/: ASCII letters, digits, `-`, \
+                 `_`, `.` and `/`, without `..`, ending in .glb, .gltf, .png, .jpg or .jpeg, \
+                 such as \"models/crate.glb\" or \"decals/dirt.png\""
             ));
         }
         if is_texture(to) {
@@ -624,18 +664,7 @@ impl Host {
             ));
         }
         let source = resolve(&self.access, file, Direction::Read, extension)?;
-        let read = |path: &Path| -> Result<Vec<u8>, String> {
-            let meta =
-                fs::metadata(path).map_err(|e| format!("cannot read `{}`: {e}", path.display()))?;
-            if !meta.is_file() || meta.len() > MAX_ASSET_BYTES {
-                return Err(format!(
-                    "`{}` is not a file of at most {} MB",
-                    path.display(),
-                    MAX_ASSET_BYTES / (1024 * 1024)
-                ));
-            }
-            fs::read(path).map_err(|e| format!("cannot read `{}`: {e}", path.display()))
-        };
+        let read = |path: &Path| read_small(path);
         let bytes = read(&source)?;
         // The files the model refers to (a .gltf's buffers and images, a .glb's images beside
         // it) are read from beside it, inside the read root.
@@ -763,27 +792,9 @@ impl Host {
                 "`{record_file}` exists already in the pack; choose another `to`"
             ));
         }
-        let mut written = Vec::new();
-        for (relative, data) in targets
-            .iter()
-            .chain([(record_file.clone(), record.to_text().into_bytes())].iter())
-        {
-            let target = dir.join(relative);
-            if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent)
-                    .map_err(|e| format!("cannot create the folder `{}`: {e}", parent.display()))?;
-                let real = fs::canonicalize(parent)
-                    .map_err(|e| format!("cannot use the folder `{}`: {e}", parent.display()))?;
-                if !real.starts_with(&dir) {
-                    return Err(format!(
-                        "`{}` is a link that leads out of the project; nothing more is written",
-                        parent.display()
-                    ));
-                }
-            }
-            write_whole(&target, data)?;
-            written.push(relative.clone());
-        }
+        let mut all = targets.clone();
+        all.push((record_file.clone(), record.to_text().into_bytes()));
+        let written = write_new(&dir, &all)?;
         let pack = self
             .project
             .as_ref()
@@ -840,4 +851,129 @@ impl Host {
             .set_model_sockets(crate::assets::sockets(&self.assets));
         Ok(answer)
     }
+
+    /// `asset.import` of an image, a decal's image: `file` from the read root is stored as
+    /// `assets/<to>` in the open project's root pack, with its licence record. Its first bytes
+    /// must be a PNG's or a JPEG's; whether it can be read as one, the renderer says.
+    fn import_image(&mut self, file: &str, to: &str, record: AssetRecord) -> Result<Value, String> {
+        if is_texture(to) {
+            return Err(format!(
+                "`to` {to:?} lies in the pack's texture store (textures/), which holds the \
+                 images models share; import a decal's image under a path of its own, such as \
+                 \"decals/dirt.png\""
+            ));
+        }
+        let extension = file.rsplit_once('.').map_or("", |(_, e)| e);
+        if !IMAGE_EXTENSIONS.contains(&extension) || !to.ends_with(&format!(".{extension}")) {
+            return Err(format!(
+                "`file` {file:?} must be a .png, .jpg or .jpeg image and `to` {to:?} must end \
+                 in the same extension, such as \"decals/dirt.png\""
+            ));
+        }
+        let open = self.project.as_ref().ok_or_else(|| {
+            "no project is open; open one with project.open, then import into its pack".to_string()
+        })?;
+        let dir = open.dir.clone();
+        if !crate::projects::writable(&self.access, &dir) {
+            return Err(format!(
+                "the project folder `{}` is not inside the write root, so nothing can be \
+                 imported into it",
+                dir.display()
+            ));
+        }
+        let source = resolve(&self.access, file, Direction::Read, extension)?;
+        let bytes = read_small(&source)?;
+        if !(bytes.starts_with(b"\x89PNG\r\n\x1a\n") || bytes.starts_with(&[0xFF, 0xD8, 0xFF])) {
+            return Err(format!(
+                "`{file}` is not a PNG or a JPEG image (its first bytes are neither's); a \
+                 decal's image is one of the two"
+            ));
+        }
+        let relative = format!("{ASSETS_DIR}/{to}");
+        let record_file = record_path(to);
+        if dir.join(&relative).exists() {
+            return Err(format!(
+                "`{relative}` exists already in the pack; choose another `to`"
+            ));
+        }
+        if dir.join(&record_file).exists() {
+            return Err(format!(
+                "`{record_file}` exists already in the pack; choose another `to`"
+            ));
+        }
+        let written = write_new(
+            &dir,
+            &[
+                (relative, bytes.clone()),
+                (record_file.clone(), record.to_text().into_bytes()),
+            ],
+        )?;
+        let pack = self
+            .project
+            .as_ref()
+            .map(|o| o.project.root().to_string())
+            .unwrap_or_default();
+        let answer = json!({
+            "asset": to,
+            "pack": pack,
+            "files": written,
+            "record": record_file,
+            "license": record.license.id(),
+            "bytes": bytes.len(),
+        });
+        self.assets.insert(
+            to.to_string(),
+            HostAsset {
+                pack,
+                dir,
+                asset: PackAsset {
+                    path: to.to_string(),
+                    record,
+                    files: vec![format!("{ASSETS_DIR}/{to}")],
+                    bytes: bytes.len() as u64,
+                },
+                summary: None,
+            },
+        );
+        self.provided.remove(to);
+        Ok(answer)
+    }
+}
+
+/// A file of at most [`MAX_ASSET_BYTES`] read whole; the error names it.
+fn read_small(path: &Path) -> Result<Vec<u8>, String> {
+    let meta = fs::metadata(path).map_err(|e| format!("cannot read `{}`: {e}", path.display()))?;
+    if !meta.is_file() || meta.len() > MAX_ASSET_BYTES {
+        return Err(format!(
+            "`{}` is not a file of at most {} MB",
+            path.display(),
+            MAX_ASSET_BYTES / (1024 * 1024)
+        ));
+    }
+    fs::read(path).map_err(|e| format!("cannot read `{}`: {e}", path.display()))
+}
+
+/// Writes files that do not exist yet into the pack in `dir`, their folders made, each whole;
+/// the pack-relative paths written, in order. A folder that is a link out of the project stops
+/// it.
+fn write_new(dir: &Path, targets: &[(String, Vec<u8>)]) -> Result<Vec<String>, String> {
+    let mut written = Vec::new();
+    for (relative, data) in targets {
+        let target = dir.join(relative);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("cannot create the folder `{}`: {e}", parent.display()))?;
+            let real = fs::canonicalize(parent)
+                .map_err(|e| format!("cannot use the folder `{}`: {e}", parent.display()))?;
+            if !real.starts_with(dir) {
+                return Err(format!(
+                    "`{}` is a link that leads out of the project; nothing more is written",
+                    parent.display()
+                ));
+            }
+        }
+        write_whole(&target, data)?;
+        written.push(relative.clone());
+    }
+    Ok(written)
 }

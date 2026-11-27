@@ -194,3 +194,12 @@ pub const WATER_POINTS_MAX: usize = 64;
 /// Shortest distance between two consecutive points of a `water` outline (the last and the
 /// first included), metres: a repeated point has no edge.
 pub const WATER_POINT_GAP_MIN_M: f64 = 0.01;
+
+/// Shortest side of a `decal` (width or height), metres, before the entity's scale: a bullet
+/// pock.
+pub const DECAL_SIZE_MIN_M: f64 = 0.01;
+/// Longest side of a `decal` (width or height), metres, before the entity's scale.
+pub const DECAL_SIZE_MAX_M: f64 = 1000.0;
+/// Shortest length of a `decal`'s `normal`: it is normalised when drawn, so only its direction
+/// counts.
+pub const DECAL_NORMAL_MIN: f64 = 1e-6;

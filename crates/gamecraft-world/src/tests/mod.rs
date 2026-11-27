@@ -3,6 +3,7 @@
 mod attachments;
 mod combat;
 mod cooked;
+mod decals;
 mod document;
 mod fuzz;
 mod instance;

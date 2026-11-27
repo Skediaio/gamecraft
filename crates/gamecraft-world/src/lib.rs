@@ -26,6 +26,9 @@
 //! A `water` component is an area covered by a flat surface at one level; where it is water and
 //! how deep follows from its outline, its level and the ground ([`water`]).
 //!
+//! A `decal` component is a flat image lying on a surface: decoration that takes no part in the
+//! simulation ([`decal`]).
+//!
 //! No GPU, no files, no clock: everything here is deterministic. Conventions: metres, Y up,
 //! the ground plane is x and z, north is -Z and east is +X; an entity's position is its base.
 
@@ -33,6 +36,7 @@ pub mod attachments;
 mod combat;
 mod component;
 pub mod cooked;
+pub mod decal;
 mod entity;
 mod environment;
 mod error;
@@ -63,6 +67,7 @@ pub use combat::{Behaviour, BehaviourMode, Health, Launcher};
 pub use component::{
     Character, Component, Interactable, Light, Plant, Shape, ShapeKind, Tags, Zone, ZoneShape,
 };
+pub use decal::{Decal, DecalBlend, IMAGE_EXTENSIONS, TEXTURE_STORE_DIR, is_image_path};
 pub use entity::{Entity, EntityDraft, EntityId, MAX_LAYER_CHARS, is_layer_name};
 pub use environment::{Environment, STANDARD_TEMPERATURE_C, SunPosition};
 pub use error::WorldError;

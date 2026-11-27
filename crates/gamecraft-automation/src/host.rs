@@ -151,11 +151,12 @@ impl CameraRequest {
 }
 
 impl Host {
-    /// The sentence for models no pack provides ([`crate::assets`]): none in the browser,
-    /// where the models of a world are fetched with it and the renderer says which were not.
+    /// The sentences for models and decal images no pack provides ([`crate::assets`]): none
+    /// in the browser, where the assets of a world are fetched with it and the renderer says
+    /// which were not.
     #[cfg(target_arch = "wasm32")]
-    pub(crate) fn missing_pack_line(&self) -> Option<String> {
-        None
+    pub(crate) fn missing_pack_lines(&self) -> Vec<String> {
+        Vec::new()
     }
 }
 

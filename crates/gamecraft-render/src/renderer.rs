@@ -4,6 +4,7 @@
 use crate::attachments;
 use crate::blit::Blit;
 use crate::culling;
+use crate::decals::{self, DecalKey, Placed};
 use crate::effects::{self, Effects, Segment};
 use crate::hlod::{self, Cell, CellPlan, Content, FAR_M, Merged, NEAR_MIN_M};
 use crate::light;
@@ -17,8 +18,8 @@ use gamecraft_math::{DQuat, DVec3, deg_to_rad};
 use gamecraft_project::lod::{Levels, LodDistances, LodOverride, follows_scale};
 use gamecraft_project::model::resolve_uri;
 use gamecraft_world::{
-    Character, Entity, EntityId, Environment, HeightField, Model, Plant, Road, Scale, Shape,
-    ShapeKind, Terrain, TerrainLayer, World,
+    Character, Decal, DecalBlend, Entity, EntityId, Environment, HeightField, Model, Plant, Road,
+    Scale, Shape, ShapeKind, Terrain, TerrainLayer, World,
 };
 use glam::{Mat4, Vec3};
 use std::borrow::Cow;
@@ -122,7 +123,44 @@ struct Built {
     /// next while a cell's content, assets and take-over distance are the same, and freed
     /// by hand (not by [`free`]) when they change.
     hlod: BTreeMap<Cell, HlodBuilt>,
+    /// The decal items, whose instances are placed again for every view: they carry the
+    /// lift, which depends on where the camera is ([`WorldRenderer::place_decals`]).
+    decals: Vec<DecalItem>,
 }
+
+/// One decal item: every decal that shares an image, a blend, a tint and an opacity
+/// ([`DecalKey`]), with what is needed to place its instances for a view.
+struct DecalItem {
+    item: vc::ItemId,
+    /// The decals, in instance order.
+    placed: Vec<PlacedDecal>,
+    /// The instances as last handed to the renderer (lifted); an unchanged view uploads nothing.
+    instances: Vec<Mat4>,
+}
+
+/// One decal of an item: its quad before the lift, placed again at every sync while its
+/// entity walks.
+struct PlacedDecal {
+    id: EntityId,
+    placed: Placed,
+    /// The entity is a character that walks (no shape or plant with it): it moves without a
+    /// rebuild, and so does its decal.
+    walks: bool,
+}
+
+/// Whether `e` moves without a rebuild: a character without a shape or a plant, whose items
+/// follow it between syncs ([`WorldRenderer::move_characters`]).
+fn walks(e: &Entity) -> bool {
+    e.character().is_some() && e.visible_shape().is_none() && e.plant().is_none()
+}
+
+/// An image uploaded for decals, kept from one rebuild to the next.
+struct ResidentImage {
+    texture: vc::TextureId,
+}
+
+/// Why a decal image could not be read or uploaded (it depends on its one file alone).
+type FailedImage = String;
 
 /// A cell's merged meshes on the GPU: one item per material, and everything of its own to
 /// free with it (a model's materials belong to the model).
@@ -519,6 +557,7 @@ struct DrawnEntity {
     character: Option<Character>,
     model: Option<Model>,
     road: Option<Road>,
+    decal: Option<Decal>,
 }
 
 /// Whether an entity draws anything (a zone, a light or tags alone draw nothing; a shape with
@@ -529,6 +568,7 @@ fn draws(e: &Entity) -> bool {
         || e.character().is_some()
         || e.model().is_some()
         || e.road().is_some()
+        || e.decal().is_some()
 }
 
 impl DrawnEntity {
@@ -538,16 +578,17 @@ impl DrawnEntity {
         if !draws(e) {
             return None;
         }
-        let walks = character.is_some() && shape.is_none() && plant.is_none();
+        let it_walks = walks(e);
         Some(DrawnEntity {
             id: e.id,
-            pose: (!walks).then_some((e.position, e.rotation_y_deg)),
+            pose: (!it_walks).then_some((e.position, e.rotation_y_deg)),
             scale: e.scale,
             shape: shape.cloned(),
             plant: plant.cloned(),
             character: character.cloned(),
             model: e.model().cloned(),
             road: e.road().cloned(),
+            decal: e.decal().cloned(),
         })
     }
 
@@ -561,6 +602,7 @@ impl DrawnEntity {
             && self.character.as_ref() == e.character()
             && self.model.as_ref() == e.model()
             && self.road.as_ref() == e.road()
+            && self.decal.as_ref() == e.decal()
             && (walks || self.pose == Some((e.position, e.rotation_y_deg)))
     }
 }
@@ -704,6 +746,9 @@ pub struct WorldRenderer {
     /// The water areas of the last sync that are not drawn, as sentences, repeated with every
     /// sync while they last.
     water_problems: Vec<String>,
+    /// The decal images uploaded, by path inside a pack's `assets/` folder, kept from one
+    /// rebuild to the next; or why one cannot be drawn ([`FailedImage`]).
+    decal_images: BTreeMap<String, Result<ResidentImage, FailedImage>>,
 }
 
 /// A model that could not be read or uploaded: why, and the asset files it was being read
@@ -881,6 +926,7 @@ impl WorldRenderer {
             hlod_notes: Vec::new(),
             lod_scale: quality_lod_scale(&vc::Quality::LOW),
             water_problems: Vec::new(),
+            decal_images: BTreeMap::new(),
         };
         world_renderer.apply_environment(&Environment::default(), false);
         world_renderer
@@ -933,6 +979,7 @@ impl WorldRenderer {
             self.synced = Some(GeometryKey::of(world, heights, self.assets_revision));
             self.move_characters(world);
         }
+        self.move_decals(world);
         self.problems()
     }
 
@@ -1033,6 +1080,10 @@ impl WorldRenderer {
                 m.free(&mut self.renderer);
             }
         }
+        // An image decals show is read again from its own file alone.
+        if let Some(Ok(image)) = self.decal_images.remove(path) {
+            self.renderer.remove_texture(image.texture);
+        }
     }
 
     /// How many models were read and uploaded so far: one per asset, however many entities
@@ -1127,6 +1178,7 @@ impl WorldRenderer {
 
     /// Shadows and the clock for a view from `camera`; its matrices and eye.
     fn aim(&mut self, camera: &Camera, aspect: f64, time_s: f64) -> (Mat4, Mat4, Vec3) {
+        self.place_decals(DVec3::from_array(camera.position));
         let reach =
             (DVec3::from_array(camera.target) - DVec3::from_array(camera.position)).length();
         self.renderer
@@ -1160,6 +1212,56 @@ impl WorldRenderer {
                 group.instances = instances;
             }
         }
+    }
+
+    /// Places again the decals of the entities that walk (their quad follows the entity
+    /// without a rebuild); called by every sync.
+    fn move_decals(&mut self, world: &World) {
+        for group in &mut self.built.decals {
+            for p in &mut group.placed {
+                if !p.walks {
+                    continue;
+                }
+                if let Some((e, decal)) = world.entity(p.id).and_then(|e| Some((e, e.decal()?)))
+                    && let Some(placed) = decals::place(e, decal)
+                {
+                    p.placed = placed;
+                }
+            }
+        }
+    }
+
+    /// Moves every decal's quad off its surface by what the depth buffer resolves at the
+    /// camera's distance from it ([`decals::lift_m`]), and leaves out those too far to draw
+    /// ([`decals::DRAW_M`]). Before every frame and picture: it depends on the camera. A
+    /// view whose decals are all placed as before uploads nothing.
+    fn place_decals(&mut self, eye: DVec3) {
+        for group in &mut self.built.decals {
+            let mut instances = Vec::with_capacity(group.placed.len());
+            for p in &group.placed {
+                let distance = (p.placed.centre - eye).length();
+                if let Some(lift) =
+                    decals::lift_m(distance, decals::largest_coordinate(p.placed.centre))
+                {
+                    instances.push(decals::matrix(&p.placed, lift));
+                }
+            }
+            if instances != group.instances {
+                self.renderer.set_instances(group.item, &instances);
+                group.instances = instances;
+            }
+        }
+    }
+
+    /// How many decal items the last build made (one per image, blend, tint and opacity): a
+    /// count for tests.
+    pub fn decal_items(&self) -> usize {
+        self.built.decals.len()
+    }
+
+    /// How many decals the last build placed, over all its items: a count for tests.
+    pub fn decal_instances(&self) -> usize {
+        self.built.decals.iter().map(|g| g.placed.len()).sum()
     }
 
     /// Draws the synced scene and waits for the pixels (native only).
@@ -1353,6 +1455,12 @@ impl WorldRenderer {
         } else {
             HlodPlan::none()
         };
+        upload_decals(
+            &mut self.renderer,
+            world,
+            &mut self.decal_images,
+            &self.asset_files,
+        );
         free(&mut self.renderer, &mut self.built);
         let mut problems = self.setup_problems.clone();
         problems.append(&mut self.hlod_notes.clone());
@@ -1414,6 +1522,7 @@ impl WorldRenderer {
         scene.models(world, &self.models, self.units, self.followed, &plan);
         scene.characters(world);
         scene.plants(world);
+        scene.decals(world, &self.decal_images);
         scene.hlod(
             &plan,
             world,
@@ -1489,6 +1598,78 @@ fn upload_missing(
     }
 }
 
+/// Uploads every image the world's decals show that is not resident yet (one upload per
+/// image, and again after its file changes).
+fn upload_decals(
+    r: &mut vc::Renderer,
+    world: &World,
+    images: &mut BTreeMap<String, Result<ResidentImage, FailedImage>>,
+    files: &BTreeMap<String, Vec<u8>>,
+) {
+    let mut wanted: BTreeSet<&str> = BTreeSet::new();
+    for e in world.entities() {
+        if let Some(d) = e.decal() {
+            wanted.insert(d.image.as_str());
+        }
+    }
+    for image in wanted {
+        if images.contains_key(image) {
+            continue;
+        }
+        images.insert(image.to_string(), upload_image(r, image, files));
+    }
+}
+
+/// Reads the image `path` from the handed-over `files` and uploads it as an sRGB texture
+/// that does not repeat. Errors say why it cannot be drawn.
+fn upload_image(
+    r: &mut vc::Renderer,
+    path: &str,
+    files: &BTreeMap<String, Vec<u8>>,
+) -> Result<ResidentImage, FailedImage> {
+    let Some(bytes) = files.get(path) else {
+        return Err(
+            "its file was not handed to the renderer (the host reads it from the open \
+             project's packs; asset.list shows what they hold)"
+                .to_string(),
+        );
+    };
+    let image = model::decode_image(bytes).map_err(|e| format!("the image cannot be read: {e}"))?;
+    let texture = r
+        .add_texture(&vc::TextureDesc {
+            width: image.width,
+            height: image.height,
+            rgba8: &image.pixels,
+            color_space: vc::ColorSpace::Srgb,
+            repeat: false,
+        })
+        .map_err(|e| format!("the image could not be uploaded: {e}"))?;
+    Ok(ResidentImage { texture })
+}
+
+/// The renderer material of a decal item: the image times the tint, the opacity as alpha,
+/// blended or cut out, matte, one side.
+fn decal_material(key: &DecalKey, texture: vc::TextureId) -> vc::Material {
+    let [r, g, b] = key.tint.map(f32::from_bits);
+    vc::Material {
+        base_color: [r, g, b, f64::from_bits(key.opacity) as f32],
+        base_color_map: Some(texture),
+        metallic: 0.0,
+        roughness: decals::DECAL_ROUGHNESS,
+        projection: vc::Projection::Uv,
+        alpha_mode: if key.blend == DecalBlend::Cutout {
+            vc::AlphaMode::Cutout {
+                threshold: decals::CUTOUT_ALPHA,
+            }
+        } else {
+            vc::AlphaMode::Blend
+        },
+        double_sided: false,
+        puddles: false,
+        ..Default::default()
+    }
+}
+
 /// Removes a cell's merged meshes, items and its own materials.
 fn free_hlod(r: &mut vc::Renderer, built: HlodBuilt) {
     for id in built.items {
@@ -1535,6 +1716,7 @@ fn vc_light(s: &light::Spot) -> vc::Light {
 fn free(r: &mut vc::Renderer, built: &mut Built) {
     built.characters.clear();
     built.models.clear();
+    built.decals.clear();
     for id in built.items.drain(..) {
         r.remove_item(id);
     }
@@ -2723,6 +2905,92 @@ impl Scene<'_> {
                 ));
                 None
             }
+        }
+    }
+}
+
+impl Scene<'_> {
+    /// Decals: one item per image, blend, tint and opacity ([`DecalKey`]), an instance per
+    /// decal, drawn until [`decals::DRAW_M`] (with the renderer's dissolve where a cell
+    /// crosses it). The instances are not set here: they carry the lift, which depends on
+    /// where the camera is ([`WorldRenderer::place_decals`]). A decal that cannot be placed is
+    /// a problem line; an image that cannot be drawn is one line per image that names it,
+    /// how many decals show it and why.
+    fn decals(
+        &mut self,
+        world: &World,
+        images: &BTreeMap<String, Result<ResidentImage, FailedImage>>,
+    ) {
+        let mut groups: BTreeMap<DecalKey, Vec<PlacedDecal>> = BTreeMap::new();
+        let mut shown_by: BTreeMap<&str, usize> = BTreeMap::new();
+        for e in world.entities() {
+            let Some(d) = e.decal() else { continue };
+            match decals::place(e, d) {
+                Some(placed) => {
+                    *shown_by.entry(d.image.as_str()).or_default() += 1;
+                    groups
+                        .entry(DecalKey::of(d))
+                        .or_default()
+                        .push(PlacedDecal {
+                            id: e.id,
+                            placed,
+                            walks: walks(e),
+                        });
+                }
+                None => self.problems.push(format!(
+                    "Entity {} \"{}\" has a decal that cannot be placed (a number of it is not \
+                     finite), so it is not drawn.",
+                    e.id, e.name
+                )),
+            }
+        }
+        if groups.is_empty() {
+            return;
+        }
+        let Some(quad) = self.add_mesh(&mesh::decal_quad(), "the decals") else {
+            return;
+        };
+        let mut said: BTreeSet<String> = BTreeSet::new();
+        for (key, placed) in groups {
+            let texture =
+                match images.get(&key.image) {
+                    Some(Ok(image)) => image.texture,
+                    Some(Err(why)) => {
+                        if said.insert(key.image.clone()) {
+                            self.problems.push(format!(
+                            "Decal image `{}` cannot be drawn, so the {} decal{} that show it are \
+                             not drawn: {}",
+                            key.image,
+                            shown_by.get(key.image.as_str()).copied().unwrap_or(0),
+                            if shown_by.get(key.image.as_str()) == Some(&1) { "" } else { "s" },
+                            why
+                        ));
+                        }
+                        continue;
+                    }
+                    None => {
+                        if said.insert(key.image.clone()) {
+                            self.problems.push(format!(
+                            "Decal image `{}` was not handed to the renderer, so the decals that \
+                             show it are not drawn; the host reads it from the open project's \
+                             packs (asset.list shows what they hold)",
+                            key.image
+                        ));
+                        }
+                        continue;
+                    }
+                };
+            let material = self.add_material(&decal_material(&key, texture));
+            let item = self
+                .r
+                .add_lod_item(&[(quad, material, decals::DRAW_M as f32)], &[]);
+            self.r.set_item_cull_fade(item, MODEL_CULL_FADE);
+            self.built.items.push(item);
+            self.built.decals.push(DecalItem {
+                item,
+                placed,
+                instances: Vec::new(),
+            });
         }
     }
 }

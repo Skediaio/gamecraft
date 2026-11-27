@@ -61,7 +61,8 @@ Since then: scenario data (zones, objectives, triggers; `design/scenarios.md`), 
 measures and the world carries as derived data, so the simulation can collide without reading a
 file), terrain edits (sculpting and painting as an ordered list of recipes over the source),
 water (`water` components: an outline and a level, derived into where it is water and how deep;
-`design/water.md`), attachments (models mounted on a model's named sockets: a tree on the
+`design/water.md`), decals (`decal` components: a flat image of the pack on a surface, decoration
+the simulation never sees), attachments (models mounted on a model's named sockets: a tree on the
 `model` component, placed through sockets the host measures; `design/attachments.md`) and
 projects of packs layered by id are in (`design/projects.md`). Planned: full orientation,
 layers, generators (forests, roads, rivers) (M3); rigid bodies and colliders (M4); scripts (M5).
@@ -155,7 +156,9 @@ gaps today: skeletal animation, camera-relative rendering for very large worlds,
 terrain chunks by distance, and statistics per level of detail (the renderer counts a frame's
 instances and triangles only; the adapter counts what each model drew per level again by the
 renderer's rule, `gamecraft-render/src/culling.rs`), several water surfaces in one scene
-(VisionCraft draws one `Sea`: GameCraft draws the sea or the largest area and names the others).
+(VisionCraft draws one `Sea`: GameCraft draws the sea or the largest area and names the others),
+and a depth bias per material or a reversed-Z depth buffer (GameCraft lifts roads and decals off
+their surfaces instead, which limits both at range: `decisions.md`).
 If the shared part grows, the renderer and the plant generator move
 to a repository of their own that both projects depend on (`decisions.md`).
 

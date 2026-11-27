@@ -2,6 +2,7 @@
 
 use crate::WorldError;
 use crate::combat::{Behaviour, Health, Launcher};
+use crate::decal::Decal;
 use crate::error::Ctx;
 use crate::limits::{
     INTERACT_REACH_MAX_M, LIGHT_INTENSITY_MAX_CD, LIGHT_RANGE_MAX_M, MAX_NAME_CHARS,
@@ -46,11 +47,13 @@ pub enum Component {
     Road(Road),
     /// An area covered by water at one level.
     Water(Water),
+    /// A flat image lying on a surface: a stain, a poster. Decoration only.
+    Decal(Decal),
 }
 
 impl Component {
     /// Every component type name, in the order the engine lists them.
-    pub const KINDS: [&'static str; 13] = [
+    pub const KINDS: [&'static str; 14] = [
         "shape",
         "plant",
         "character",
@@ -64,11 +67,12 @@ impl Component {
         "model",
         "road",
         "water",
+        "decal",
     ];
 
     /// The type name of this component (`shape`, `plant`, `character`, `zone`,
-    /// `interactable`, `light`, `tags`, `launcher`, `health`, `behaviour`, `model`, `road` or
-    /// `water`), as in JSON.
+    /// `interactable`, `light`, `tags`, `launcher`, `health`, `behaviour`, `model`, `road`,
+    /// `water` or `decal`), as in JSON.
     pub fn kind(&self) -> &'static str {
         match self {
             Component::Shape(_) => "shape",
@@ -84,6 +88,7 @@ impl Component {
             Component::Model(_) => "model",
             Component::Road(_) => "road",
             Component::Water(_) => "water",
+            Component::Decal(_) => "decal",
         }
     }
 
@@ -103,6 +108,7 @@ impl Component {
             Component::Model(m) => m.validate(ctx),
             Component::Road(r) => r.validate(ctx),
             Component::Water(w) => w.validate(ctx),
+            Component::Decal(d) => d.validate(ctx),
         }
     }
 }

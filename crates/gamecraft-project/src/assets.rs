@@ -14,7 +14,7 @@ use crate::ProjectError;
 use crate::model::{folder_of, references, resolve_uri};
 use crate::pack::PackSource;
 use crate::textures::is_texture;
-use gamecraft_world::{is_asset_path, is_model_path};
+use gamecraft_world::{is_asset_path, is_image_path, is_model_path};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -200,12 +200,21 @@ impl PackAsset {
         is_model_path(&self.path)
     }
 
-    /// `model`, `texture` (a file of the pack's texture store) or `file`, as listings say it.
+    /// Whether it is an image a decal can show (`.png`, `.jpg` or `.jpeg` outside the
+    /// texture store).
+    pub fn is_image(&self) -> bool {
+        !self.is_model() && !is_texture(&self.path) && is_image_path(&self.path)
+    }
+
+    /// `model`, `image` (a decal's image), `texture` (a file of the pack's texture store) or
+    /// `file`, as listings say it.
     pub fn kind(&self) -> &'static str {
         if self.is_model() {
             "model"
         } else if is_texture(&self.path) {
             "texture"
+        } else if self.is_image() {
+            "image"
         } else {
             "file"
         }
