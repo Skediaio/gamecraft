@@ -432,7 +432,12 @@ models of a pack share stored once (`gamecraft-project/src/textures.rs`;
   otherwise panic on), its PNG and JPEG textures decoded with `image` (at most 8192 pixels a
   side; triangle lists, strips and fans are drawn, a strip or a fan as the triangles it stands
   for), one mesh and one material per glTF material, and drawn as one item per asset with an
-  instance per entity; it is uploaded again only when a file it was read from changes. glTF
+  instance per entity; it is uploaded again only when a file it was read from changes. An image
+  is one texture on the GPU however many models show it, whether it is a file of the store or
+  embedded in each of their files (a pack from before the store): the same encoded bytes used the
+  same way (a base colour, a normal map, a metallic-roughness or an occlusion map; repeating or
+  clamping) are uploaded once, taken in use by a model when it is uploaded and removed when no
+  model shows it (`decisions.md`, *An image is one GPU texture*). glTF
   PBR maps onto VisionCraft's material: base colour (sRGB), metallic-roughness as the packed
   occlusion-roughness-metallic map (red set to 1 unless the occlusion texture is the same
   image), a separate occlusion map, the normal map with its scale, emissive (a glTF emissive of

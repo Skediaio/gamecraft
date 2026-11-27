@@ -682,6 +682,9 @@ pub struct WorldRenderer {
     models: BTreeMap<String, Result<ResidentModel, FailedModel>>,
     /// Model uploads so far: one per asset (and again after its files change).
     model_uploads: u64,
+    /// The textures of the models on the GPU, shared by every model that shows the same
+    /// image ([`TextureCache`]).
+    model_textures: TextureCache,
     /// The character the camera follows (a third-person or first-person view): its model is
     /// never culled by distance.
     followed: Option<EntityId>,
@@ -730,6 +733,7 @@ struct ResidentModel {
     read: Levels,
     meshes: Vec<vc::MeshId>,
     materials: Vec<vc::MaterialId>,
+    /// The textures it took in use, each once, to release with it ([`TextureCache::release`]).
     textures: Vec<vc::TextureId>,
     /// The asset files it was read from (a new version of one uploads it again).
     files: Vec<String>,
@@ -763,7 +767,9 @@ struct CpuPart {
 }
 
 impl ResidentModel {
-    fn free(self, r: &mut vc::Renderer) {
+    /// Frees its meshes and materials, and gives its textures back: one no other model uses
+    /// is removed from the renderer.
+    fn free(self, r: &mut vc::Renderer, textures: &mut TextureCache) {
         for id in self.meshes {
             r.remove_mesh(id);
         }
@@ -771,7 +777,7 @@ impl ResidentModel {
             r.remove_material(id);
         }
         for id in self.textures {
-            r.remove_texture(id);
+            textures.release(r, id);
         }
     }
 }
@@ -874,6 +880,7 @@ impl WorldRenderer {
             assets_revision: 0,
             models: BTreeMap::new(),
             model_uploads: 0,
+            model_textures: TextureCache::default(),
             followed: None,
             live_stats: None,
             hlod_empty,
@@ -1030,7 +1037,7 @@ impl WorldRenderer {
             .collect();
         for asset in stale {
             if let Some(Ok(m)) = self.models.remove(&asset) {
-                m.free(&mut self.renderer);
+                m.free(&mut self.renderer, &mut self.model_textures);
             }
         }
     }
@@ -1039,6 +1046,22 @@ impl WorldRenderer {
     /// show it (a count of work for tests).
     pub fn model_uploads(&self) -> u64 {
         self.model_uploads
+    }
+
+    /// How many textures were uploaded for models so far: one per distinct image and use (the
+    /// same image as a base colour and as a normal map is two), however many models show it
+    /// (a count of work for tests).
+    pub fn texture_uploads(&self) -> u64 {
+        self.model_textures.uploads
+    }
+
+    /// GPU memory of the textures models use now, with their mip chains: a texture nobody
+    /// shows is freed (a count of work for tests and measurements).
+    pub fn texture_bytes(&self) -> u64 {
+        self.model_textures
+            .ids()
+            .map(|id| self.renderer.texture_bytes(id))
+            .sum()
     }
 
     /// Sets the live frames' size in pixels (each side 1 to 8192): call it when the window's
@@ -1344,6 +1367,7 @@ impl WorldRenderer {
             &mut self.models,
             &self.asset_files,
             &mut self.model_uploads,
+            &mut self.model_textures,
         );
         let plan = if self.hlod_empty.is_some() {
             let mut notes = Vec::new();
@@ -1467,6 +1491,7 @@ fn upload_missing(
     resident: &mut BTreeMap<String, Result<ResidentModel, FailedModel>>,
     files: &BTreeMap<String, Vec<u8>>,
     uploads: &mut u64,
+    textures: &mut TextureCache,
 ) {
     let mut wanted: BTreeSet<String> = BTreeSet::new();
     for e in world.entities() {
@@ -1481,7 +1506,7 @@ fn upload_missing(
         if resident.contains_key(&asset) {
             continue;
         }
-        let made = upload_model(r, &asset, files);
+        let made = upload_model(r, &asset, files, textures);
         if made.is_ok() {
             *uploads += 1;
         }
@@ -1576,14 +1601,117 @@ enum Role {
     Occlusion,
 }
 
+/// The textures of the models on the GPU, each uploaded once: the same encoded image, used
+/// the same way ([`Role`], repeat), is one texture however many models show it, whether the
+/// image is a file of the pack's texture store (which the store names by the same hash) or
+/// embedded in a `.glb` of its own. VisionCraft's renderer lets many materials use one
+/// texture; a model takes a texture in use when it is uploaded ([`TextureCache::take`]) and
+/// gives it back when it is freed ([`TextureCache::release`]), and a texture no model uses
+/// is removed from the renderer.
+#[derive(Default)]
+struct TextureCache {
+    /// The textures in use by the content hash of their encoded image
+    /// ([`gamecraft_project::textures::content_hash`]): another image whose hash collides is
+    /// another entry, told apart by its bytes.
+    by_hash: BTreeMap<u64, Vec<SharedTexture>>,
+    /// Uploads so far: one per distinct image and use.
+    uploads: u64,
+}
+
+/// A texture on the GPU that models share.
+struct SharedTexture {
+    /// The encoded image (PNG or JPEG).
+    bytes: Vec<u8>,
+    /// Repeat outside 0..1; otherwise clamp to the edge.
+    repeat: bool,
+    /// How it is used, which decides its colour space and what is done to it.
+    role: Role,
+    id: vc::TextureId,
+    /// The models that use it now.
+    users: usize,
+}
+
+impl TextureCache {
+    /// The texture for the image `bytes` used as `role`, repeating or clamping: taken in use
+    /// by one more model, and decoded and uploaded when no model uses it yet.
+    fn take(
+        &mut self,
+        r: &mut vc::Renderer,
+        bytes: &[u8],
+        repeat: bool,
+        role: Role,
+    ) -> Result<vc::TextureId, String> {
+        let hash = gamecraft_project::textures::content_hash(bytes);
+        let bucket = self.by_hash.entry(hash).or_default();
+        if let Some(t) = bucket
+            .iter_mut()
+            .find(|t| t.bytes == bytes && t.repeat == repeat && t.role == role)
+        {
+            t.users += 1;
+            return Ok(t.id);
+        }
+        let img = model::decode_image(bytes)?;
+        let img = if role == Role::Orm {
+            model::orm_from_metal_rough(img, false)
+        } else {
+            img
+        };
+        let id = r.add_texture(&vc::TextureDesc {
+            width: img.width,
+            height: img.height,
+            rgba8: &img.pixels,
+            color_space: if role == Role::Base {
+                vc::ColorSpace::Srgb
+            } else {
+                vc::ColorSpace::Linear
+            },
+            repeat,
+        })?;
+        bucket.push(SharedTexture {
+            bytes: bytes.to_vec(),
+            repeat,
+            role,
+            id,
+            users: 1,
+        });
+        self.uploads += 1;
+        Ok(id)
+    }
+
+    /// A model stops using `id`: the texture is removed from the renderer when no model uses
+    /// it. A texture the cache does not hold is left alone.
+    fn release(&mut self, r: &mut vc::Renderer, id: vc::TextureId) {
+        for bucket in self.by_hash.values_mut() {
+            let Some(at) = bucket.iter().position(|t| t.id == id) else {
+                continue;
+            };
+            if let Some(t) = bucket.get_mut(at) {
+                t.users = t.users.saturating_sub(1);
+                if t.users == 0 {
+                    r.remove_texture(id);
+                    bucket.remove(at);
+                }
+            }
+            return;
+        }
+    }
+
+    /// The textures in use.
+    fn ids(&self) -> impl Iterator<Item = vc::TextureId> + '_ {
+        self.by_hash.values().flatten().map(|t| t.id)
+    }
+}
+
 /// Reads the model `path` from the handed-over `files` and uploads it: one mesh and one
-/// material per glTF material and set of levels that share them, each image decoded and
-/// uploaded once per role; its levels of detail as the file says them. Errors say why it
-/// cannot be drawn; a texture that cannot be decoded is left out with a note.
+/// material per glTF material and set of levels that share them; its images are textures of
+/// `textures`, shared with every model that shows them, each taken in use once per role; its
+/// levels of detail as the file says them. Errors say why it cannot be drawn, and what it took
+/// is given back; a texture that cannot be decoded is left out with a note.
 fn upload_model(
     r: &mut vc::Renderer,
     path: &str,
     files: &BTreeMap<String, Vec<u8>>,
+    textures: &mut TextureCache,
 ) -> Result<ResidentModel, FailedModel> {
     let not_handed = |why: String, files: Vec<String>| Err(FailedModel { why, files });
     let bytes = match files.get(path) {
@@ -1639,7 +1767,7 @@ fn upload_model(
         files: used.into_inner(),
         note: None,
     };
-    let mut textures: BTreeMap<(usize, bool, Role), Option<vc::TextureId>> = BTreeMap::new();
+    let mut per_model: BTreeMap<(usize, bool, Role), Option<vc::TextureId>> = BTreeMap::new();
     let mut notes: Vec<String> = Vec::new();
     let mut texture = |r: &mut vc::Renderer,
                        out: &mut ResidentModel,
@@ -1648,31 +1776,14 @@ fn upload_model(
      -> Option<vc::TextureId> {
         let slot = slot?;
         let key = (slot.image, slot.repeat, role);
-        if let Some(id) = textures.get(&key) {
+        if let Some(id) = per_model.get(&key) {
             return *id;
         }
         let made = data
             .images
             .get(slot.image)
             .ok_or_else(|| format!("image {} does not exist", slot.image))
-            .and_then(|b| model::decode_image(b))
-            .map(|img| match role {
-                Role::Orm => model::orm_from_metal_rough(img, false),
-                _ => img,
-            })
-            .and_then(|img| {
-                r.add_texture(&vc::TextureDesc {
-                    width: img.width,
-                    height: img.height,
-                    rgba8: &img.pixels,
-                    color_space: if role == Role::Base {
-                        vc::ColorSpace::Srgb
-                    } else {
-                        vc::ColorSpace::Linear
-                    },
-                    repeat: slot.repeat,
-                })
-            });
+            .and_then(|b| textures.take(r, b, slot.repeat, role));
         let id = match made {
             Ok(id) => {
                 out.textures.push(id);
@@ -1683,7 +1794,7 @@ fn upload_model(
                 None
             }
         };
-        textures.insert(key, id);
+        per_model.insert(key, id);
         id
     };
     // One mesh and one material per prim (a glTF material and the levels that draw it), as
@@ -1749,7 +1860,7 @@ fn upload_model(
     }
     if let Some(why) = fail {
         let files = out.files.clone();
-        out.free(r);
+        out.free(r, textures);
         return Err(FailedModel { why, files });
     }
     out.levels = data

@@ -560,3 +560,117 @@ fn models_that_share_a_texture_draw_with_it_uploaded_once() {
     assert_eq!(r.sync(&world, Some(&hf)), Vec::<String>::new());
     assert_eq!(r.model_uploads(), 4);
 }
+
+/// The first byte where two pictures differ, with its value in each.
+fn first_difference(a: &Picture, b: &Picture) -> Option<(usize, u8, u8)> {
+    if (a.width, a.height) != (b.width, b.height) {
+        return Some((usize::MAX, 0, 0));
+    }
+    a.rgba
+        .iter()
+        .zip(&b.rgba)
+        .position(|(x, y)| x != y)
+        .map(|at| (at, a.rgba[at], b.rgba[at]))
+}
+
+/// Panics when two pictures are not the same, pixel for pixel.
+fn same_picture(what: &str, a: &Picture, b: &Picture) {
+    if let Some((at, x, y)) = first_difference(a, b) {
+        let differing = a.rgba.iter().zip(&b.rgba).filter(|(x, y)| x != y).count();
+        panic!(
+            "{what}: the pictures differ from byte {at} ({x} against {y}); {differing} of {} \
+             bytes differ",
+            a.rgba.len()
+        );
+    }
+}
+
+/// The crate at the origin, shown by `asset`, as a picture from the south: a fresh world each
+/// time, so nothing else is in it.
+fn crate_shot(r: &mut WorldRenderer, asset: &str) -> Picture {
+    let (mut world, hf) = flat();
+    add_model(&mut world, "Crate", asset, [0.0, 0.0, 0.0], 25.0, 3.0);
+    assert_eq!(r.sync(&world, Some(&hf)), Vec::<String>::new(), "{asset}");
+    picture(r, looking_at(0.0))
+}
+
+#[test]
+fn models_that_share_an_image_use_one_gpu_texture_and_draw_as_before() {
+    let Some((_gpu, mut r)) = renderer() else {
+        return;
+    };
+    // The same crate three ways, as a pack has it after some imports and some not: with its
+    // image embedded (imported before the store), and twice as the store keeps it (its image
+    // a file of textures/), under two folders.
+    let (stored, (texture_path, texture_bytes)) = stored_as("models/b.glb");
+    let (deep, (again, _)) = stored_as("models/houses/c.glb");
+    assert_eq!(again, texture_path);
+    r.provide_asset("models/crate.glb", CRATE.to_vec());
+    r.provide_asset("models/b.glb", stored);
+    r.provide_asset(&texture_path, texture_bytes.clone());
+    r.provide_asset("models/houses/c.glb", deep);
+    // The first picture of a renderer differs from every later one by one step of 8-bit colour
+    // in a few percent of its bytes (11795 of 307200 on llvmpipe, measured 2026-11-27); from
+    // the second on they are the same, pixel for pixel, across syncs, rebuilds and changed
+    // models. So the comparison starts after one.
+    drop(crate_shot(&mut r, "models/crate.glb"));
+    let embedded = crate_shot(&mut r, "models/crate.glb");
+    let stored_shot = crate_shot(&mut r, "models/b.glb");
+    let deep_shot = crate_shot(&mut r, "models/houses/c.glb");
+    // One upload per model, and one texture for the one image they share.
+    assert_eq!(r.model_uploads(), 3);
+    assert_eq!(r.texture_uploads(), 1, "one image, one texture on the GPU");
+    let one = r.texture_bytes();
+    assert!(one > 0, "a texture is on the GPU");
+    // Each draws as the embedded one did, pixel for pixel.
+    let [red, green, blue] = centre(&embedded, 6);
+    assert!(
+        red > 1.3 * blue && green > 0.6 * blue,
+        "wood, not magenta: {red} {green} {blue}"
+    );
+    same_picture("the stored crate", &stored_shot, &embedded);
+    same_picture("the crate deeper in the pack", &deep_shot, &embedded);
+    // The texture's file changes to another image: the two models that refer to it are read
+    // and uploaded again, and both use the new image, uploaded once; the embedded crate keeps
+    // the old one.
+    r.provide_asset(&texture_path, embedded_image(FENCE));
+    let a = crate_shot(&mut r, "models/b.glb");
+    let c = crate_shot(&mut r, "models/houses/c.glb");
+    assert_eq!(r.model_uploads(), 5);
+    assert_eq!(r.texture_uploads(), 2, "another image, another texture");
+    same_picture("both read the new image", &a, &c);
+    assert!(
+        first_difference(&a, &embedded).is_some(),
+        "the fence's image is not the crate's"
+    );
+    same_picture(
+        "the embedded crate keeps its image",
+        &embedded,
+        &crate_shot(&mut r, "models/crate.glb"),
+    );
+    let two = r.texture_bytes();
+    // The embedded crate is replaced by its stored form: nobody uses the old image any more,
+    // so it is freed, and the three models share the new one.
+    let (stored_crate, _) = stored_as("models/crate.glb");
+    r.provide_asset("models/crate.glb", stored_crate);
+    let last = [
+        crate_shot(&mut r, "models/crate.glb"),
+        crate_shot(&mut r, "models/b.glb"),
+        crate_shot(&mut r, "models/houses/c.glb"),
+    ];
+    assert_eq!(r.model_uploads(), 6);
+    assert_eq!(
+        r.texture_uploads(),
+        2,
+        "the new image was shared, not uploaded again"
+    );
+    same_picture("the crate, stored", &last[0], &a);
+    same_picture("b, still", &last[1], &a);
+    same_picture("c, still", &last[2], &a);
+    let three = r.texture_bytes();
+    assert!(
+        three > 0 && three < two,
+        "one texture left: {three} of {two}"
+    );
+    assert_eq!(two, one + three, "the old image's texture was freed");
+}
