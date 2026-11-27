@@ -4,7 +4,7 @@
 //! - [`game::Game`] is the game without a window: the engine's session (every change is a
 //!   command: `sim.start`, `sim.input`, `sim.step`), a fixed simulation step with at most a
 //!   few ticks per frame, the picture interpolated between the last two ticks, the cameras and
-//!   what the scenario tells (messages, objectives).
+//!   what the scenario tells its player (the messages addressed to it, the objectives).
 //! - [`view::GameView`] draws a game into a colour target with `gamecraft-render`: the
 //!   window's surface, or a texture in the offscreen test.
 //! - `app` is the winit window around them, natively and in the browser; natively it can read

@@ -560,10 +560,11 @@ impl Game {
             let world = self.host.session().current_world();
             self.poses.observe(world, ids);
         }
+        // The player first: what the scenario tells is told to whoever is followed now.
+        self.refresh_player();
         if ran > 0 || !self.noticed {
             self.read_notices();
         }
-        self.refresh_player();
         ran
     }
 
@@ -741,7 +742,7 @@ impl Game {
             .map_or(0.0, |sim| sim.time_s() + self.step.alpha() * DT)
     }
 
-    /// The window's title: the world's name, the state and the newest message.
+    /// The window's title: the world's name, the state and the newest message of its player.
     pub fn title(&self) -> String {
         let mut title = format!("GameCraft: {}", self.session().current_world().name);
         if !self.session().is_playing() {
@@ -756,7 +757,8 @@ impl Game {
         title
     }
 
-    /// The lines to print since the last call: messages, objective changes, errors.
+    /// The lines to print since the last call: the messages of its player, objective changes,
+    /// errors.
     pub fn take_notices(&mut self) -> Vec<String> {
         std::mem::take(&mut self.told)
     }
@@ -828,7 +830,9 @@ impl Game {
         }
     }
 
-    /// Reads `sim.state` and the objectives for new things to tell.
+    /// Reads `sim.state` and the objectives for new things to tell: only the messages addressed
+    /// to the player ([`crate::notices::shown_to`]) are told, the others stay in the journal and
+    /// in `gm.overview`.
     fn read_notices(&mut self) {
         let state = match self.session_mut().run("sim.state", &json!({"hash": false})) {
             Ok(state) => state,
@@ -838,7 +842,7 @@ impl Game {
             }
         };
         let objectives = self.session().current_world().objectives.clone();
-        let lines = self.notices.update(&state, &objectives);
+        let lines = self.notices.update(&state, &objectives, self.player());
         self.told.extend(lines);
         self.noticed = true;
     }

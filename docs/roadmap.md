@@ -113,7 +113,9 @@ triggers, characters that patrol and engage. Done 2026-11-19: the game master's 
 (`gm.overview`, `gm.sight`, `gm.order` for one character or a squad by tag, messages to a tag,
 the MCP prompt `direct_scenario` and `docs/guide/game-master.md` with ten moves that a test runs),
 and a scripted game master who directs the skirmish into a loss for the player, saved as a
-journal that replays to the same hash. Open: the window shows each player only its own messages.
+journal that replays to the same hash. Done 2026-11-27: the window tells the player it follows only
+the messages addressed to it (to it, to a tag it has, or to everyone); the journal and
+`gm.overview` keep them all.
 
 
 Scenarios, and the game master who steers them.

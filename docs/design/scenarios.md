@@ -34,7 +34,9 @@ name no theme (AGENTS.md rule 16):
     strings `$who` and `$target` stand for the entity that caused the event and the entity it
     was about.
 - **Messages**: `message.show {text, to?, seconds?}` puts a line on the players' screens and in
-  `sim.state`; it is how a scenario and a game master talk to players.
+  `sim.state`; it is how a scenario and a game master talk to players. A screen is one player's:
+  the window that follows a character shows only the messages addressed to it (to it, to a tag
+  it has, or to everyone), as `sim.state {for}` lists them.
 
 Because a trigger's actions are commands, there is one way to change a world: what a trigger
 can do, an agent can do, and the other way round (rules 1 and 6).

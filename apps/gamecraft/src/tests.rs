@@ -6,7 +6,7 @@ use crate::args::{self, Args};
 use crate::clock::{FixedStep, MAX_TICKS_PER_FRAME};
 use crate::game::{Follows, Game};
 use crate::input::{Action, Controls, Key};
-use crate::notices::Notices;
+use crate::notices::{Notices, shown_to};
 use crate::pose::{self, Pose, Poses};
 use crate::rig::{self, ViewMode};
 use gamecraft_engine::example_world;
@@ -14,10 +14,10 @@ use gamecraft_math::{DVec3, yaw_forward};
 use gamecraft_render::{Camera, Quality};
 use gamecraft_sim::DT;
 use gamecraft_world::{
-    Character, Component, EntityDraft, EntityId, Objective, ObjectiveStatus, Terrain,
+    Character, Component, EntityDraft, EntityId, Objective, ObjectiveStatus, Tags, Terrain,
     TerrainSource, World,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 
 fn close(a: f64, b: f64, tolerance: f64) -> bool {
     (a - b).abs() <= tolerance
@@ -375,17 +375,27 @@ fn new_messages_and_objective_changes_are_told_once() {
         hidden: false,
     }];
     let state = json!({"playing": true, "messages": []});
-    let lines = n.update(&state, &objectives);
+    let lines = n.update(&state, &objectives, Some(EntityId(1)));
     assert_eq!(lines, vec!["Objective: Find the oak".to_string()]);
-    assert!(n.update(&state, &objectives).is_empty(), "told once");
+    assert!(
+        n.update(&state, &objectives, Some(EntityId(1))).is_empty(),
+        "told once"
+    );
 
     let state = json!({"playing": true, "messages": [{"text": "The mist rises.", "to": null}]});
     assert_eq!(
-        n.update(&state, &objectives),
+        n.update(&state, &objectives, Some(EntityId(1))),
         vec!["Message: The mist rises.".to_string()]
     );
     assert_eq!(n.message(), Some("The mist rises."));
-    assert!(n.update(&state, &objectives).is_empty());
+    assert!(n.update(&state, &objectives, Some(EntityId(1))).is_empty());
+    // A message to someone else is not this player's: it is not told and not kept.
+    let state = json!({"playing": true, "messages": [
+        {"text": "The mist rises.", "to": null},
+        {"text": "For the guard.", "to": 2, "recipients": [2]}
+    ]});
+    assert!(n.update(&state, &objectives, Some(EntityId(1))).is_empty());
+    assert_eq!(n.message(), Some("The mist rises."));
 
     objectives[0].status = ObjectiveStatus::Done;
     objectives.push(Objective {
@@ -396,10 +406,38 @@ fn new_messages_and_objective_changes_are_told_once() {
     });
     let state = json!({"playing": true, "messages": []});
     assert_eq!(
-        n.update(&state, &objectives),
+        n.update(&state, &objectives, Some(EntityId(1))),
         vec!["Objective done: Find the oak".to_string()]
     );
     assert_eq!(n.message(), None);
+}
+
+#[test]
+fn a_message_is_shown_to_its_character_to_its_tags_and_to_everyone() {
+    let everyone = json!({"text": "All hear this.", "to": null, "recipients": null});
+    let to_scout = json!({"text": "For Scout.", "to": 7, "recipients": [7]});
+    let to_a = json!({"text": "For a.", "to": "tag:a", "recipients": [8, 9]});
+    for viewer in [EntityId(7), EntityId(8), EntityId(99)] {
+        assert!(
+            shown_to(&everyone, Some(viewer)),
+            "for everyone: {viewer:?}"
+        );
+    }
+    assert!(shown_to(&everyone, None));
+    assert!(shown_to(&to_scout, Some(EntityId(7))));
+    assert!(!shown_to(&to_scout, Some(EntityId(8))));
+    assert!(
+        !shown_to(&to_scout, None),
+        "without a player only what is for everyone"
+    );
+    assert!(!shown_to(&to_a, Some(EntityId(7))), "Scout has no tag");
+    assert!(shown_to(&to_a, Some(EntityId(8))));
+    assert!(shown_to(&to_a, Some(EntityId(9))));
+    assert!(!shown_to(&to_a, None));
+    // A message that reaches nobody now (its addressee is gone) is nobody's.
+    let gone = json!({"text": "Gone.", "to": 5, "recipients": []});
+    assert!(!shown_to(&gone, Some(EntityId(5))));
+    assert!(!shown_to(&gone, None));
 }
 
 // ---- arguments ----
@@ -609,6 +647,159 @@ fn the_objective_of_the_example_is_told_at_the_start() {
         "{told:?}"
     );
     assert!(game.take_notices().is_empty());
+}
+
+/// Runs a command on the game's session as an agent does, over the control channel, and
+/// returns its result.
+fn execute(game: &mut Game, command: &str, params: Value) -> Value {
+    let line = json!({"id": 1, "method": "engine.execute", "params": {"command": command, "params": params}});
+    let reply: Value = serde_json::from_str(&game.control(&line.to_string()).unwrap()).unwrap();
+    assert_eq!(reply["ok"], json!(true), "{reply}");
+    reply["result"].clone()
+}
+
+/// A world with two characters: Scout (the window's player, the first in id order, with
+/// `tags`) and a guard with the tag `a`.
+fn scout_and_guard(tags: Vec<String>) -> (World, EntityId) {
+    let mut world = World::new("patrol", 1);
+    let scout = world
+        .add_entity(EntityDraft {
+            name: "Scout".into(),
+            position: [0.0, 0.0, 0.0],
+            components: vec![
+                Component::Character(Character::default()),
+                Component::Tags(Tags { tags }),
+            ],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    world
+        .add_entity(EntityDraft {
+            name: "Guard".into(),
+            position: [5.0, 0.0, 0.0],
+            components: vec![
+                Component::Character(Character::default()),
+                Component::Tags(Tags {
+                    tags: vec!["a".into()],
+                }),
+            ],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    (world, scout)
+}
+
+#[test]
+fn the_window_shows_the_player_only_its_own_messages() {
+    // Scout has no tag; the guard has `a`.
+    let (world, scout) = scout_and_guard(Vec::new());
+    let mut game = Game::new(world);
+    frames(&mut game, 1);
+    assert!(game.take_notices().is_empty());
+    let gate = "Guard: the gate is clear.";
+    execute(
+        &mut game,
+        "message.show",
+        json!({"text": gate, "to": "tag:a"}),
+    );
+    execute(
+        &mut game,
+        "message.show",
+        json!({"text": "For Scout alone.", "to": scout.0}),
+    );
+    execute(&mut game, "message.show", json!({"text": "All hear this."}));
+    frames(&mut game, 1);
+    let told = game.take_notices();
+    assert_eq!(
+        told,
+        vec![
+            "Message: For Scout alone.".to_string(),
+            "Message: All hear this.".to_string()
+        ],
+        "a message to tag `a` is not Scout's: {told:?}"
+    );
+    let title = game.title();
+    assert!(title.ends_with(" | All hear this."), "{title}");
+    // The journal and the game master's overview keep every message.
+    let all = execute(&mut game, "sim.state", json!({}));
+    let texts: Vec<&str> = all["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(texts, vec![gate, "For Scout alone.", "All hear this."]);
+    let overview = execute(&mut game, "gm.overview", json!({}));
+    assert_eq!(overview["messages"].as_array().unwrap().len(), 3);
+    let journal = execute(&mut game, "journal.get", json!({}));
+    let recorded: Vec<&str> = journal["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["command"].as_str().unwrap())
+        .collect();
+    assert_eq!(recorded.iter().filter(|c| **c == "message.show").count(), 3);
+    assert!(
+        !recorded.contains(&"sim.state"),
+        "what the window reads is not recorded: {recorded:?}"
+    );
+    // A player with the tag sees the tag's message, from the moment it has the tag: the one
+    // showing is told as new, and a new one reaches the title.
+    execute(
+        &mut game,
+        "entity.set_component",
+        json!({"id": scout.0, "component": {"type": "tags", "tags": ["a"]}}),
+    );
+    execute(
+        &mut game,
+        "message.show",
+        json!({"text": "Squad a: regroup.", "to": "tag:a"}),
+    );
+    frames(&mut game, 1);
+    assert_eq!(
+        game.take_notices(),
+        vec![
+            format!("Message: {gate}"),
+            "Message: Squad a: regroup.".to_string()
+        ],
+        "a message to tag `a` is shown to a player with the tag, from the moment it has it"
+    );
+    // The title has the newest of the player's messages.
+    assert!(
+        game.title().ends_with(" | Squad a: regroup."),
+        "{}",
+        game.title()
+    );
+    // The journal replays to the hash the window's session is at.
+    let hash = execute(&mut game, "sim.state", json!({}))["hash"].clone();
+    let replay = game.session().journal().unwrap().replay(None).unwrap();
+    assert_eq!(replay.divergence, None);
+    assert_eq!(json!(replay.hash), hash);
+}
+
+#[test]
+fn without_a_player_the_window_shows_only_the_messages_for_everyone() {
+    let mut world = World::new("empty", 1);
+    let crate_id = world
+        .add_entity(EntityDraft {
+            position: [0.0, 0.0, 0.0],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let mut game = Game::new(world);
+    frames(&mut game, 1);
+    assert!(game.take_notices().is_empty());
+    execute(
+        &mut game,
+        "message.show",
+        json!({"text": "Only the crate.", "to": crate_id.0}),
+    );
+    execute(&mut game, "message.show", json!({"text": "All hear this."}));
+    frames(&mut game, 1);
+    assert_eq!(
+        game.take_notices(),
+        vec!["Message: All hear this.".to_string()]
+    );
 }
 
 /// `Camera::validate` as a boolean.
