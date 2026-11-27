@@ -82,6 +82,14 @@ const MODEL_CULL_FADE: f32 = 1.0;
 /// the item's distances follow the scale (a scattered field of copies, each its own size):
 /// about a tenth of the draw distance between one bucket and the next.
 const SCALE_STEP: f64 = 1.25;
+/// The vertices of merged meshes a live frame makes for the blocks of the horizon level that
+/// first take over in it: the first block however big, then more while their vertices stay
+/// under this; the rest follow in the frames after, their cells' merged meshes drawing
+/// meanwhile. A picture makes every one it needs. A block of sixteen full cells holds 98 304
+/// in the town of the far-cells bench (boxes 8 m apart), so there a live frame merges one
+/// block, in some 40 ms of its draw at the dev profile; a sparser world merges several
+/// smaller ones in a frame.
+const LAZY_VERTICES_PER_FRAME: usize = 65_536;
 
 /// A character that is down lies on its side; the base of its body is turned about this.
 const LYING_DEG: f64 = 90.0;
@@ -128,7 +136,9 @@ struct Built {
     /// next while a cell's content, assets and take-over distance are the same, and freed
     /// by hand (not by [`free`]) when they change.
     hlod: BTreeMap<Cell, HlodBuilt>,
-    /// The same by block of the horizon level ([`hlod::BLOCK_M`] metres).
+    /// The same by block of the horizon level ([`hlod::BLOCK_M`] metres). A block's meshes
+    /// are made the first frame it takes over, from what it keeps meanwhile
+    /// ([`HlodBuilt::pending`]).
     horizon: BTreeMap<Cell, HlodBuilt>,
 }
 
@@ -147,14 +157,17 @@ struct HlodBuilt {
     key: (Cell, u64, u64),
     /// Its one item, every merged mesh of the cell in it, drawn until [`FAR_M`] from wherever
     /// the cell is far enough for them to take over ([`WorldRenderer::place_far_cells`]);
-    /// `None` when none of the meshes could be uploaded.
+    /// `None` when none of the meshes could be uploaded. A block that waits for its meshes
+    /// ([`HlodBuilt::pending`]) has it without a part, so that it is one of the scene's items
+    /// from the sync on.
     item: Option<vc::ItemId>,
     meshes: Vec<vc::MeshId>,
     /// The colours of its shapes' parts: what asks for their materials at every build.
     colours: Vec<[u32; 3]>,
-    /// Triangles of its merged meshes, all materials together.
+    /// Triangles of its merged meshes, all materials together; a waiting block's are its
+    /// cells', the same geometry merged once more.
     triangles: u64,
-    /// The box of every merged mesh, in world coordinates.
+    /// The box of every merged mesh, in world coordinates; a waiting block's is its cells'.
     bounds: (Vec3, Vec3),
     /// Where it takes over from the cell's own items.
     near_m: f64,
@@ -166,8 +179,41 @@ struct HlodBuilt {
     /// `None` before the first frame.
     level: Option<usize>,
     /// Whether the item has its instance now: a cell's while its level is 1 and its block has
-    /// not taken over, a block's while its level is 1. It is made without one.
+    /// not taken over, a block's while its level is 1 and it is merged. It is made without one.
     shown: bool,
+    /// A block of the horizon level whose merged meshes are not made yet: what to make them
+    /// from. The first frame it takes over makes them ([`WorldRenderer::place_far_cells`]);
+    /// until then its item has no part, and its cells' merged meshes draw on. `None` for a
+    /// cell, for a block that is made, and for one that cannot be (a problem says why).
+    pending: Option<Pending>,
+}
+
+impl HlodBuilt {
+    /// A far level with nothing on the GPU yet.
+    fn empty(key: (Cell, u64, u64), near_m: f64, cells: usize) -> HlodBuilt {
+        HlodBuilt {
+            key,
+            item: None,
+            meshes: Vec::new(),
+            colours: Vec::new(),
+            triangles: 0,
+            bounds: (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
+            near_m,
+            cells,
+            level: None,
+            shown: false,
+            pending: None,
+        }
+    }
+}
+
+/// What a block of the horizon level keeps until the first frame it takes over.
+struct Pending {
+    /// Its entities, placed ([`Placed`]).
+    placed: Vec<Placed>,
+    /// The vertices their merged meshes hold: a live frame makes as many blocks as stay within
+    /// [`LAZY_VERTICES_PER_FRAME`], one at least.
+    vertices: usize,
 }
 
 /// A material of a plain colour and the build that last asked for it: a colour nothing shows
@@ -184,6 +230,20 @@ enum PartMaterial {
     Model(vc::MaterialId),
 }
 
+/// A static entity as a far level merges it: its shape or its model, placed where the
+/// entity's transform sends it. The same list merges a cell's meshes at the sync and a
+/// block's the first frame it takes over, so the two hold the same triangles.
+enum Placed {
+    /// A shape: the unit mesh it is drawn with, and the bits of its colour.
+    Shape {
+        at: Mat4,
+        kind: ShapeKind,
+        color: [u32; 3],
+    },
+    /// A model: its asset (resident on the GPU), every part of its coarsest level.
+    Model { at: Mat4, asset: String },
+}
+
 /// A far cell's merged meshes before anything is uploaded.
 struct CellMeshes {
     /// The shapes' triangles by the bits of their colour, in colour order.
@@ -195,12 +255,10 @@ struct CellMeshes {
     over: bool,
 }
 
-/// Merges the static shapes and models among `members` (the entities of one cell, models
-/// resident in `resident`) into the meshes of its far level: the shapes by colour, every
+/// Merges `placed` ([`placed`]) into the meshes of a far level: the shapes by colour, every
 /// model at its coarsest level by material. A part without triangles is no part.
-fn cell_meshes(
-    members: &[EntityId],
-    world: &World,
+fn merge(
+    placed: &[Placed],
     resident: &BTreeMap<String, Result<ResidentModel, FailedModel>>,
 ) -> CellMeshes {
     let mut out = CellMeshes {
@@ -208,54 +266,215 @@ fn cell_meshes(
         models: Vec::new(),
         over: false,
     };
-    for &id in members {
-        let Some(e) = world.entity(id) else { continue };
-        if let Some(shape) = e.visible_shape() {
-            let unit = match shape.kind {
-                ShapeKind::Box => mesh::unit_box(),
-                ShapeKind::Sphere => mesh::unit_sphere(),
-                ShapeKind::Cylinder => mesh::unit_cylinder(),
-            };
-            let scaled = placement(e.position, e.rotation_y_deg, shape_size(e, shape));
-            out.over |= !out
-                .colours
-                .entry(shape.color.map(f32::to_bits))
-                .or_default()
-                .push_mesh(&unit, scaled);
-        } else if let Some(m) = e.model()
-            && let Some(Ok(model)) = resident.get(&m.asset)
-        {
-            let placed = placement(e.position, e.rotation_y_deg, model_size(e, m));
-            for part in &model.coarsest {
-                // A part without triangles is no part (it drew as an empty level before).
-                if part.indices.is_empty() {
+    for source in placed {
+        match *source {
+            Placed::Shape { at, kind, color } => {
+                let unit = match kind {
+                    ShapeKind::Box => mesh::unit_box(),
+                    ShapeKind::Sphere => mesh::unit_sphere(),
+                    ShapeKind::Cylinder => mesh::unit_cylinder(),
+                };
+                out.over |= !out.colours.entry(color).or_default().push_mesh(&unit, at);
+            }
+            Placed::Model {
+                at: pose,
+                ref asset,
+            } => {
+                let Some(Ok(model)) = resident.get(asset) else {
                     continue;
-                }
-                let at = match out
-                    .models
-                    .iter()
-                    .position(|(material, _)| *material == part.material)
-                {
-                    Some(at) => at,
-                    None => {
-                        out.models.push((part.material, Merged::default()));
-                        out.models.len() - 1
+                };
+                for part in &model.coarsest {
+                    // A part without triangles is no part (it drew as an empty level before).
+                    if part.indices.is_empty() {
+                        continue;
                     }
-                };
-                let Some((_, merged)) = out.models.get_mut(at) else {
-                    continue;
-                };
-                out.over |= !merged.push(
-                    &part.positions,
-                    &part.normals,
-                    Some(&part.uvs),
-                    &part.indices,
-                    placed,
-                );
+                    let at = match out
+                        .models
+                        .iter()
+                        .position(|(material, _)| *material == part.material)
+                    {
+                        Some(at) => at,
+                        None => {
+                            out.models.push((part.material, Merged::default()));
+                            out.models.len() - 1
+                        }
+                    };
+                    let Some((_, merged)) = out.models.get_mut(at) else {
+                        continue;
+                    };
+                    out.over |= !merged.push(
+                        &part.positions,
+                        &part.normals,
+                        Some(&part.uvs),
+                        &part.indices,
+                        pose,
+                    );
+                }
             }
         }
     }
     out
+}
+
+/// The static shapes and models among `members` (the entities of a cell, or of a block of
+/// cells), placed; and how many vertices their unit meshes and coarsest levels hold, which
+/// is the work of merging them.
+fn placed(
+    members: &[EntityId],
+    world: &World,
+    resident: &BTreeMap<String, Result<ResidentModel, FailedModel>>,
+) -> (Vec<Placed>, usize) {
+    let (box_v, sphere_v, cylinder_v) = (
+        mesh::unit_box().positions.len(),
+        mesh::unit_sphere().positions.len(),
+        mesh::unit_cylinder().positions.len(),
+    );
+    let mut out = Vec::new();
+    let mut vertices = 0;
+    for &id in members {
+        let Some(e) = world.entity(id) else { continue };
+        if let Some(shape) = e.visible_shape() {
+            out.push(Placed::Shape {
+                at: placement(e.position, e.rotation_y_deg, shape_size(e, shape)),
+                kind: shape.kind,
+                color: shape.color.map(f32::to_bits),
+            });
+            vertices += match shape.kind {
+                ShapeKind::Box => box_v,
+                ShapeKind::Sphere => sphere_v,
+                ShapeKind::Cylinder => cylinder_v,
+            };
+        } else if let Some(m) = e.model()
+            && let Some(Ok(model)) = resident.get(&m.asset)
+        {
+            out.push(Placed::Model {
+                at: placement(e.position, e.rotation_y_deg, model_size(e, m)),
+                asset: m.asset.clone(),
+            });
+            vertices += model
+                .coarsest
+                .iter()
+                .map(|p| p.positions.len())
+                .sum::<usize>();
+        }
+    }
+    (out, vertices)
+}
+
+/// A cell's merged meshes before anything is uploaded: [`merge`] of its members [`placed`].
+fn cell_meshes(
+    members: &[EntityId],
+    world: &World,
+    resident: &BTreeMap<String, Result<ResidentModel, FailedModel>>,
+) -> CellMeshes {
+    let (sources, _) = placed(members, world, resident);
+    merge(&sources, resident)
+}
+
+/// A far level's merged meshes on the GPU.
+struct Uploaded {
+    /// The one item of the merged meshes, every mesh a part; `None` when none could be
+    /// uploaded.
+    item: Option<vc::ItemId>,
+    /// The meshes to free with it.
+    meshes: Vec<vc::MeshId>,
+    /// The colours of the shapes' parts: what asks for their materials at every build.
+    colours: Vec<[u32; 3]>,
+    /// Triangles, all materials together.
+    triangles: u64,
+    /// The box of every merged mesh, in world coordinates.
+    bounds: (Vec3, Vec3),
+}
+
+/// Uploads the merged meshes of the far level at `at` and makes its one item of them, a part
+/// per mesh with triangles: the shapes' by colour, then the models' by material. The item is
+/// made without an instance: a frame gives it one where the level takes over
+/// ([`WorldRenderer::place_far_cells`]). A mesh that cannot be uploaded is missing, with a
+/// problem line.
+fn upload_level(
+    r: &mut vc::Renderer,
+    colors: &mut BTreeMap<[u32; 3], ColourMaterial>,
+    build: u64,
+    problems: &mut Vec<String>,
+    at: Cell,
+    meshes: CellMeshes,
+) -> Uploaded {
+    let mut made = Uploaded {
+        item: None,
+        meshes: Vec::new(),
+        colours: Vec::new(),
+        triangles: 0,
+        bounds: (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
+    };
+    // One level, the merged meshes: every part ends at the same distance.
+    let mut parts: Vec<(vc::MeshId, vc::MaterialId, f32)> = Vec::new();
+    let meshes = meshes
+        .colours
+        .into_iter()
+        .map(|(color, mesh)| (PartMaterial::Colour(color), mesh))
+        .chain(
+            meshes
+                .models
+                .into_iter()
+                .map(|(material, mesh)| (PartMaterial::Model(material), mesh)),
+        );
+    for (what, mesh) in meshes {
+        if mesh.indices.is_empty() {
+            continue;
+        }
+        match upload_mesh(r, &mesh.mesh()) {
+            Ok(id) => {
+                if let Some(b) = mesh.bounds() {
+                    made.bounds = (made.bounds.0.min(b.0), made.bounds.1.max(b.1));
+                }
+                made.triangles += mesh.triangles();
+                made.meshes.push(id);
+                let material = match what {
+                    PartMaterial::Colour(color) => {
+                        made.colours.push(color);
+                        colour_material(r, colors, build, color.map(f32::from_bits))
+                    }
+                    PartMaterial::Model(material) => material,
+                };
+                parts.push((id, material, FAR_M as f32));
+            }
+            Err(e) => problems.push(format!(
+                "A merged mesh of the far level of ({}, {}) could not be uploaded and is \
+                 missing: {e}.",
+                at.x, at.z
+            )),
+        }
+    }
+    if !parts.is_empty() {
+        // Without an instance until a frame places it ([`WorldRenderer::place_far_cells`]).
+        made.item = Some(r.add_lod_item(&parts, &[]));
+    }
+    made
+}
+
+/// The material of a plain linear colour: the world's, made the first time a build asks for
+/// the colour, and asked for by build `build`, so it stays ([`WorldRenderer::rebuild`] lets
+/// go of the others).
+fn colour_material(
+    r: &mut vc::Renderer,
+    colors: &mut BTreeMap<[u32; 3], ColourMaterial>,
+    build: u64,
+    color: [f32; 3],
+) -> vc::MaterialId {
+    let key = color.map(f32::to_bits);
+    if let Some(material) = colors.get_mut(&key) {
+        material.build = build;
+        return material.id;
+    }
+    let [red, green, blue] = color;
+    // Not one of the build's own materials ([`Scene::add_material`]): it stays.
+    let id = r.add_material(&vc::Material {
+        base_color: [red, green, blue, 1.0],
+        roughness: SHAPE_ROUGHNESS,
+        ..Default::default()
+    });
+    colors.insert(key, ColourMaterial { id, build });
+    id
 }
 
 /// What the far levels of detail need before anything is built: every static entity's own
@@ -1465,32 +1684,50 @@ impl WorldRenderer {
     /// theirs until the far plane). Without its instance the renderer draws nothing of the
     /// item, in any pass, so what is near costs no draw. A live frame keeps an item at the side
     /// of its threshold it came from for a metre, as the renderer keeps a level; a settled
-    /// frame (`settled`: a picture) decides by the distance alone.
+    /// frame (`settled`: a picture) decides by the distance alone. A block that takes over
+    /// for the first time makes its merged meshes in that frame ([`to_merge`]): every one a
+    /// picture needs; in a live frame the first and then as many as one frame's budget of
+    /// vertices allows, the others in the frames after, their cells' merged meshes drawing
+    /// meanwhile (the same triangles).
     fn place_far_cells(&mut self, eye: Vec3, lod_scale: f32, settled: bool) {
+        {
+            let Self {
+                built: Built { hlod, horizon, .. },
+                ..
+            } = self;
+            for block in horizon.values_mut() {
+                place_far_level(
+                    block,
+                    &[block.near_m as f32, FAR_M as f32],
+                    eye,
+                    lod_scale,
+                    settled,
+                );
+            }
+            for cell in hlod.values_mut() {
+                place_far_level(
+                    cell,
+                    &[cell.near_m as f32, FAR_M as f32],
+                    eye,
+                    lod_scale,
+                    settled,
+                );
+            }
+        }
+        for cell in to_merge(&self.built.horizon, settled) {
+            self.merge_block(cell);
+        }
         let Self {
             renderer,
             built: Built { hlod, horizon, .. },
             ..
         } = self;
         for block in horizon.values_mut() {
-            place_far_level(
-                block,
-                &[block.near_m as f32, FAR_M as f32],
-                eye,
-                lod_scale,
-                settled,
-            );
-            let shown = block.level == Some(1);
+            // One that waits for its meshes yet shows nothing: its cells' draw on.
+            let shown = block.level == Some(1) && block.pending.is_none();
             set_far_shown(renderer, block, shown);
         }
         for cell in hlod.values_mut() {
-            place_far_level(
-                cell,
-                &[cell.near_m as f32, FAR_M as f32],
-                eye,
-                lod_scale,
-                settled,
-            );
             let taken_over = horizon
                 .get(&cell.key.0.block())
                 .is_some_and(|block| block.shown);
@@ -1654,9 +1891,14 @@ impl WorldRenderer {
             drawn: 0,
             triangles: 0,
         };
-        // The blocks beyond the horizon: their merged meshes draw for their cells.
+        // The blocks beyond the horizon: their merged meshes draw for their cells. One that
+        // waits for its meshes, or has none to draw, draws nothing: its cells are counted
+        // instead.
         let mut taken_over: BTreeSet<Cell> = BTreeSet::new();
         for block in self.built.horizon.values() {
+            if block.pending.is_some() || block.item.is_none() {
+                continue;
+            }
             let count = culling::count(
                 &[Mat4::IDENTITY],
                 &[0, block.triangles],
@@ -1891,9 +2133,48 @@ impl WorldRenderer {
         scene.characters(world);
         scene.plants(world);
         let mut built = 0_usize;
-        scene.far_levels(&plan.cells, &mut cells, world, &self.models, &mut built);
+        scene.far_levels(
+            &plan.cells,
+            &mut cells,
+            world,
+            &self.models,
+            &mut built,
+            false,
+        );
         self.hlod_builds += built as u64;
-        scene.far_levels(&plan.blocks, &mut blocks, world, &self.models, &mut built);
+        scene.far_levels(
+            &plan.blocks,
+            &mut blocks,
+            world,
+            &self.models,
+            &mut built,
+            true,
+        );
+        // A block that waits for its merged meshes is placed, and counted, by its cells': the
+        // same geometry merged once more. Its item, without a part, is there from the sync on,
+        // wherever a cell of the block has one; a block that waited through the build before
+        // keeps the one it has.
+        for block in blocks.values_mut().filter(|block| block.pending.is_some()) {
+            block.triangles = 0;
+            block.bounds = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
+        }
+        for cell in cells.values() {
+            if let Some(block) = blocks.get_mut(&cell.key.0.block())
+                && block.pending.is_some()
+            {
+                block.bounds = (
+                    block.bounds.0.min(cell.bounds.0),
+                    block.bounds.1.max(cell.bounds.1),
+                );
+                block.triangles += cell.triangles;
+            }
+        }
+        for block in blocks
+            .values_mut()
+            .filter(|block| block.pending.is_some() && block.triangles > 0 && block.item.is_none())
+        {
+            block.item = Some(self.renderer.add_lod_item(&[], &[]));
+        }
         self.built.hlod = cells;
         self.built.horizon = blocks;
         // A colour nothing shows any more, near or far: its material goes with this build.
@@ -1911,9 +2192,84 @@ impl WorldRenderer {
     }
 
     /// How many far levels were built since the renderer was made, one per cell: a cell's
-    /// again only when its content, assets or take-over distance changed.
+    /// again only when its content, assets or take-over distance changed. A block of the
+    /// horizon level is not counted here: its meshes are made when it first takes over
+    /// ([`WorldRenderer::horizon_merged`]).
     pub fn hlod_builds(&self) -> u64 {
         self.hlod_builds
+    }
+
+    /// How many blocks of the horizon level have their merged meshes, for tests and
+    /// measurements: none right after a sync (the sync makes the cells'; a block keeps its
+    /// entities placed), then one more each time a frame first looks from beyond the horizon
+    /// at a block.
+    pub fn horizon_merged(&self) -> usize {
+        self.built
+            .horizon
+            .values()
+            .filter(|block| block.pending.is_none() && block.item.is_some())
+            .count()
+    }
+
+    /// Makes the merged meshes of the block at `cell` from what its plan kept for it, and
+    /// gives its item its parts in their place: what a sync did for every block before, now
+    /// the first frame the block takes over ([`to_merge`]). One that cannot be merged (more
+    /// vertices of one colour or material than a mesh takes) has no level from then on: its
+    /// cells' merged meshes draw on, and a problem says so.
+    fn merge_block(&mut self, cell: Cell) {
+        let build = self.rebuilds;
+        let Self {
+            renderer,
+            built,
+            models,
+            colour_materials,
+            problems,
+            ..
+        } = self;
+        let Some(block) = built.horizon.get_mut(&cell) else {
+            return;
+        };
+        let Some(pending) = block.pending.take() else {
+            return;
+        };
+        let meshes = merge(&pending.placed, models);
+        let old = block.item.take();
+        if meshes.over {
+            problems.push(format!(
+                "Block ({}, {}) has no far level: its shapes and models hold more than {} \
+                 vertices of one colour or material together, so its cells' merged meshes draw \
+                 on instead",
+                cell.x,
+                cell.z,
+                hlod::MAX_CELL_VERTICES
+            ));
+            if let Some(old) = old {
+                renderer.remove_item(old);
+            }
+            // No level from now on, as for a block too dense at the sync: nothing of it is
+            // drawn or counted.
+            block.triangles = 0;
+            block.bounds = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
+            block.level = None;
+            return;
+        }
+        let Uploaded {
+            item,
+            meshes,
+            colours,
+            triangles,
+            bounds,
+        } = upload_level(renderer, colour_materials, build, problems, cell, meshes);
+        if let Some(old) = old {
+            renderer.remove_item(old);
+        }
+        // Its level stays: the block takes over in this frame. Its item has no instance yet
+        // and the block was never shown, so `shown` stays `false` until a frame places it.
+        block.item = item;
+        block.meshes = meshes;
+        block.colours = colours;
+        block.triangles = triangles;
+        block.bounds = bounds;
     }
 }
 
@@ -2000,6 +2356,31 @@ fn set_far_shown(r: &mut vc::Renderer, item: &mut HlodBuilt, shown: bool) {
         r.set_instances(id, instances);
         item.shown = shown;
     }
+}
+
+/// The blocks of the horizon level that first take over in this frame and so make their
+/// merged meshes in it, in block order: those beyond the horizon that wait for their meshes.
+/// A settled frame (a picture) takes every one; a live frame the first, however big, and more
+/// while their vertices stay within [`LAZY_VERTICES_PER_FRAME`]. The others follow in the
+/// frames after: their cells' merged meshes draw meanwhile, the same triangles.
+fn to_merge(horizon: &BTreeMap<Cell, HlodBuilt>, settled: bool) -> Vec<Cell> {
+    let mut out: Vec<Cell> = Vec::new();
+    let mut vertices = 0_usize;
+    for block in horizon.values() {
+        if block.level != Some(1) {
+            continue;
+        }
+        let Some(pending) = &block.pending else {
+            continue;
+        };
+        let all = vertices.saturating_add(pending.vertices);
+        if !settled && !out.is_empty() && all > LAZY_VERTICES_PER_FRAME {
+            break;
+        }
+        out.push(block.key.0);
+        vertices = all;
+    }
+    out
 }
 
 /// Removes a far cell's item and its merged meshes (a colour's material is the world's, a
@@ -2526,23 +2907,10 @@ impl Scene<'_> {
     }
 
     /// The material of a plain linear colour: the world's, made the first time a build asks
-    /// for the colour, and asked for by this build, so it stays.
+    /// for the colour, and asked for by this build, so it stays
+    /// ([`colour_material`]).
     fn color(&mut self, color: [f32; 3]) -> vc::MaterialId {
-        let key = color.map(f32::to_bits);
-        let build = self.build;
-        if let Some(material) = self.colors.get_mut(&key) {
-            material.build = build;
-            return material.id;
-        }
-        let [r, g, b] = color;
-        // Not one of the build's own materials ([`Scene::add_material`]): it stays.
-        let id = self.r.add_material(&vc::Material {
-            base_color: [r, g, b, 1.0],
-            roughness: SHAPE_ROUGHNESS,
-            ..Default::default()
-        });
-        self.colors.insert(key, ColourMaterial { id, build });
-        id
+        colour_material(self.r, self.colors, self.build, color)
     }
 
     /// The terrain chunks plus the apron that eases their edge down to the ground plane at
@@ -2653,7 +3021,9 @@ impl Scene<'_> {
     /// previous build in `kept` while its content, assets and take-over distance are the same.
     /// The item draws its meshes until [`FAR_M`], and has its instance only where it is far
     /// enough to take over ([`WorldRenderer::place_far_cells`]): what is near costs no draw, in
-    /// any pass. `built` counts the items made.
+    /// any pass. `built` counts the cells whose meshes were made. With `horizon` the plan is
+    /// the horizon level's blocks: their merged meshes are not made here but the first frame
+    /// each takes over, from what is kept for it meanwhile ([`Pending`]).
     fn far_levels(
         &mut self,
         planned: &BTreeMap<Cell, (CellPlan, Vec<EntityId>)>,
@@ -2661,6 +3031,7 @@ impl Scene<'_> {
         world: &World,
         resident: &BTreeMap<String, Result<ResidentModel, FailedModel>>,
         built: &mut usize,
+        horizon: bool,
     ) {
         // Those that went, or whose plan changed: freed.
         let stale: Vec<Cell> = kept
@@ -2686,79 +3057,63 @@ impl Scene<'_> {
                 }
                 continue;
             }
-            let CellMeshes {
-                colours,
-                models,
-                over,
-            } = cell_meshes(members, world, resident);
-            if over {
-                let (what, cap) = if cell_plan.cells == 1 {
-                    ("Cell", hlod::MAX_CELL_VERTICES)
-                } else {
-                    ("Block", hlod::MAX_BLOCK_VERTICES)
-                };
+            if horizon {
+                // A block's merged meshes are made the first frame it takes over
+                // ([`WorldRenderer::place_far_cells`]), not here: its item stays without a
+                // part until then.
+                let (sources, vertices) = placed(members, world, resident);
+                let mut waiting = HlodBuilt::empty(key, cell_plan.near_m, cell_plan.cells);
+                waiting.pending = Some(Pending {
+                    placed: sources,
+                    vertices,
+                });
+                kept.insert(*cell, waiting);
+                continue;
+            }
+            let meshes = cell_meshes(members, world, resident);
+            if meshes.over {
                 self.problems.push(format!(
-                    "{what} ({}, {}) has no far level: its shapes and models hold more than \
-                     {cap} vertices together, so its own items draw on instead",
-                    cell.x, cell.z
+                    "Cell ({}, {}) has no far level: its shapes and models hold more than {} \
+                     vertices together, so its own items draw on instead",
+                    cell.x,
+                    cell.z,
+                    hlod::MAX_CELL_VERTICES
                 ));
                 continue;
             }
-            let mut made = HlodBuilt {
-                key,
-                item: None,
-                meshes: Vec::new(),
-                colours: Vec::new(),
-                triangles: 0,
-                bounds: (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
-                near_m: cell_plan.near_m,
-                cells: cell_plan.cells,
-                level: None,
-                shown: false,
-            };
-            // One level, the merged meshes: every part ends at the same distance.
-            let mut parts: Vec<(vc::MeshId, vc::MaterialId, f32)> = Vec::new();
-            let meshes = colours
-                .into_iter()
-                .map(|(color, mesh)| (PartMaterial::Colour(color), mesh))
-                .chain(
-                    models
-                        .into_iter()
-                        .map(|(material, mesh)| (PartMaterial::Model(material), mesh)),
-                );
-            for (what, mesh) in meshes {
-                if mesh.indices.is_empty() {
-                    continue;
-                }
-                match upload_mesh(self.r, &mesh.mesh()) {
-                    Ok(id) => {
-                        if let Some(b) = mesh.bounds() {
-                            made.bounds = (made.bounds.0.min(b.0), made.bounds.1.max(b.1));
-                        }
-                        made.triangles += mesh.triangles();
-                        made.meshes.push(id);
-                        let material = match what {
-                            PartMaterial::Colour(color) => {
-                                made.colours.push(color);
-                                self.color(color.map(f32::from_bits))
-                            }
-                            PartMaterial::Model(material) => material,
-                        };
-                        parts.push((id, material, FAR_M as f32));
-                    }
-                    Err(e) => self.problems.push(format!(
-                        "A merged mesh of the far level of ({}, {}) could not be uploaded \
-                         and is missing: {e}.",
-                        cell.x, cell.z
-                    )),
-                }
-            }
-            if !parts.is_empty() {
-                // Without an instance until a frame places it ([`WorldRenderer::place_far_cells`]).
-                made.item = Some(self.r.add_lod_item(&parts, &[]));
+            let Uploaded {
+                item,
+                meshes,
+                colours,
+                triangles,
+                bounds,
+            } = upload_level(
+                self.r,
+                self.colors,
+                self.build,
+                self.problems,
+                *cell,
+                meshes,
+            );
+            if item.is_some() {
                 *built += 1;
             }
-            kept.insert(*cell, made);
+            kept.insert(
+                *cell,
+                HlodBuilt {
+                    key,
+                    item,
+                    meshes,
+                    colours,
+                    triangles,
+                    bounds,
+                    near_m: cell_plan.near_m,
+                    cells: cell_plan.cells,
+                    level: None,
+                    shown: false,
+                    pending: None,
+                },
+            );
         }
     }
 
@@ -3627,5 +3982,126 @@ mod tests {
         // The parts are in colour order (the colours' bits, so a stable order).
         let keys: Vec<[u32; 3]> = meshes.colours.keys().copied().collect();
         assert!(keys.windows(2).all(|k| k[0] < k[1]), "{keys:?}");
+    }
+
+    /// A block of the horizon level that waits for its meshes, `vertices` of them, at the
+    /// level the frame before left it.
+    fn waiting(cell: Cell, level: Option<usize>, vertices: usize) -> (Cell, HlodBuilt) {
+        let mut built = HlodBuilt::empty((cell, 7, HORIZON_M.to_bits()), HORIZON_M, 4);
+        built.level = level;
+        built.pending = Some(Pending {
+            placed: Vec::new(),
+            vertices,
+        });
+        (cell, built)
+    }
+
+    #[test]
+    fn a_live_frame_merges_a_frames_worth_of_blocks_and_a_picture_every_one() {
+        // In block order: one still within the horizon, then 20 000, 20 000 and 40 000
+        // vertices (60 000 together, 100 000 not).
+        let horizon: BTreeMap<Cell, HlodBuilt> = [
+            waiting(Cell { x: 0, z: 0 }, Some(0), 10_000),
+            waiting(Cell { x: 0, z: 1 }, Some(1), 20_000),
+            waiting(Cell { x: 1, z: 0 }, Some(1), 20_000),
+            waiting(Cell { x: 1, z: 1 }, Some(1), 40_000),
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(
+            to_merge(&horizon, false),
+            vec![Cell { x: 0, z: 1 }, Cell { x: 1, z: 0 }],
+            "a live frame: the blocks that take over, while their vertices stay within the budget"
+        );
+        assert_eq!(
+            to_merge(&horizon, true),
+            vec![
+                Cell { x: 0, z: 1 },
+                Cell { x: 1, z: 0 },
+                Cell { x: 1, z: 1 }
+            ],
+            "a picture: every block that takes over"
+        );
+        // The first block goes in however big it is; a block that is made is left alone.
+        let mut horizon: BTreeMap<Cell, HlodBuilt> = [
+            waiting(Cell { x: 0, z: 0 }, Some(1), 4_000_000),
+            waiting(Cell { x: 0, z: 1 }, Some(1), 1_000),
+            waiting(Cell { x: 1, z: 1 }, Some(1), 1_000),
+        ]
+        .into_iter()
+        .collect();
+        if let Some(made) = horizon.get_mut(&Cell { x: 1, z: 1 }) {
+            made.pending = None;
+        }
+        assert_eq!(to_merge(&horizon, false), vec![Cell { x: 0, z: 0 }]);
+        // None before the first frame (no level yet), or with nothing waiting.
+        let silent: BTreeMap<Cell, HlodBuilt> = [waiting(Cell { x: 0, z: 0 }, None, 10)]
+            .into_iter()
+            .collect();
+        assert_eq!(to_merge(&silent, true), Vec::<Cell>::new());
+    }
+
+    #[test]
+    fn a_block_merges_to_its_cells_merged_once_more() {
+        // Three cells of five boxes in two colours, all in one block.
+        let mut world = World::new("b", 1);
+        let colours = [[0.8_f32, 0.2, 0.2], [0.2, 0.2, 0.8]];
+        for cell in 0..3 {
+            for i in 0..5 {
+                world
+                    .add_entity(EntityDraft {
+                        position: [
+                            cell as f64 * 130.0 + i as f64 * 2.0,
+                            0.0,
+                            (i % 2) as f64 * 10.0,
+                        ],
+                        components: vec![Component::Shape(Shape {
+                            visible: true,
+                            kind: ShapeKind::Box,
+                            size: [4.0, 3.0, 4.0],
+                            color: colours[i % 2],
+                            solid: false,
+                        })],
+                        ..EntityDraft::default()
+                    })
+                    .unwrap();
+            }
+        }
+        let resident = BTreeMap::new();
+        let plan = HlodPlan::of(&world, &resident, 0, &mut Vec::new());
+        let block = Cell { x: 0, z: 0 };
+        assert_eq!(plan.blocks.len(), 1, "three cells in one block");
+        let Some((_, members)) = plan.blocks.get(&block) else {
+            panic!(
+                "the block is planned: {:?}",
+                plan.blocks.keys().collect::<Vec<_>>()
+            )
+        };
+        let (sources, vertices) = placed(members, &world, &resident);
+        assert_eq!((sources.len(), vertices), (15, 15 * 24));
+        let whole = merge(&sources, &resident);
+        // Its cells in the plan's order, merged one by one and put after each other.
+        let mut cells: BTreeMap<[u32; 3], Merged> = BTreeMap::new();
+        for (cell, (_, members)) in &plan.cells {
+            assert_eq!(cell.block(), block);
+            for (color, merged) in cell_meshes(members, &world, &resident).colours {
+                let mine = cells.entry(color).or_default();
+                let base = u32::try_from(mine.positions.len()).unwrap();
+                mine.positions.extend(merged.positions);
+                mine.normals.extend(merged.normals);
+                mine.uvs.extend(merged.uvs);
+                mine.indices
+                    .extend(merged.indices.iter().map(|&i| i + base));
+            }
+        }
+        assert_eq!(whole.colours.len(), 2);
+        for (color, merged) in &whole.colours {
+            let mine = cells.get(color).unwrap();
+            assert_eq!(mine.positions, merged.positions, "colour {color:?}");
+            assert_eq!(mine.normals, merged.normals, "colour {color:?}");
+            assert_eq!(mine.uvs, merged.uvs, "colour {color:?}");
+            assert_eq!(mine.indices, merged.indices, "colour {color:?}");
+            assert_eq!(mine.bounds(), merged.bounds(), "colour {color:?}");
+        }
     }
 }
