@@ -6,7 +6,7 @@ use crate::blit::Blit;
 use crate::cables;
 use crate::camera::{self, Planes};
 use crate::culling;
-use crate::decals::{self, DecalKey, Placed};
+use crate::decals::{self, DecalKey};
 use crate::effects::{self, Effects, Segment};
 use crate::hlod::{self, Cell, CellPlan, Content, FAR_M, HORIZON_M, Merged, NEAR_MIN_M};
 use crate::light;
@@ -178,7 +178,7 @@ struct DecalItem {
 /// entity walks.
 struct PlacedDecal {
     id: EntityId,
-    placed: Placed,
+    placed: decals::Placed,
     /// The entity is a character that walks (no shape or plant with it): it moves without a
     /// rebuild, and so does its decal.
     walks: bool,
