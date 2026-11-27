@@ -1,12 +1,13 @@
 //! `entity.scatter`: many copies of a template entity on the ground, placed deterministically.
 
+use crate::entity_cmds::{layer_of, layer_param};
 use crate::error::{CommandError, bad, failed};
 use crate::params::{Params, component};
 use crate::session::{Edit, Handler, Registration};
 use crate::spec::{CommandSpec, ParamType as T, param, spec};
 use gamecraft_math::{Portable, Rng, rad_to_deg};
 use gamecraft_world::limits::{MAX_NAME_CHARS, SCALE_MAX, SCALE_MIN};
-use gamecraft_world::{Component, Entity, EntityDraft, EntityId, Terrain};
+use gamecraft_world::{Component, Entity, EntityDraft, EntityId, Terrain, WorldError};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::f64::consts::TAU;
@@ -61,6 +62,7 @@ fn scatter_spec() -> CommandSpec {
                  nothing.",
             )
             .default(json!("")),
+            layer_param("The layer every copy belongs to."),
             param(
                 "center",
                 T::Point2,
@@ -295,6 +297,43 @@ fn clearings(p: Params<'_>) -> Result<Vec<Clearing>, CommandError> {
     Ok(out)
 }
 
+/// Whether `components` with `layer` make an entity the world accepts, as `entity.add` would
+/// place it: the world's own checks, with its sentences.
+fn checked(components: &[Component], layer: Option<&str>) -> Result<(), WorldError> {
+    Entity {
+        id: EntityId(0),
+        name: String::new(),
+        position: [0.0; 3],
+        rotation_y_deg: 0.0,
+        scale: gamecraft_world::Scale::ONE,
+        prefab: None,
+        parent: None,
+        layer: layer.map(str::to_string),
+        prefab_child: None,
+        components: components.to_vec(),
+    }
+    .validate()
+}
+
+/// The error of an entity that was only there to be checked: the same sentence, naming no
+/// entity, since nothing was placed.
+fn unplaced(e: WorldError) -> WorldError {
+    match e {
+        WorldError::Invalid {
+            entity: _,
+            field,
+            value,
+            expected,
+        } => WorldError::Invalid {
+            entity: None,
+            field,
+            value,
+            expected,
+        },
+        other => other,
+    }
+}
+
 fn area(p: Params<'_>, terrain: &Terrain) -> Result<Area, CommandError> {
     match (p.point2("center")?, p.f64("radius_m")?) {
         (Some(center), Some(radius)) => {
@@ -422,6 +461,13 @@ fn scatter(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
             MAX_NAME_CHARS.saturating_sub(suffix_chars)
         )));
     }
+    let layer = layer_of(p)?.flatten();
+    // Checked as `entity.add` checks the layer of the entity it places, before anything is
+    // placed: refused with the same sentence, also where no copy would have stood. Nothing is
+    // placed yet, so the sentence names no entity.
+    if let Err(e) = checked(&[], layer.as_deref()) {
+        return Err(bad(unplaced(e).to_string()));
+    }
     let min_distance = p.f64("min_distance_m")?.unwrap_or(0.0);
     if min_distance < 0.0 {
         return Err(bad(format!(
@@ -473,20 +519,7 @@ fn scatter(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
     let clear = clearings(p)?;
 
     // The template must be a valid entity on its own, even when nothing is placed.
-    let probe = Entity {
-        id: EntityId(0),
-        name: String::new(),
-        position: [0.0; 3],
-        rotation_y_deg: 0.0,
-        scale: gamecraft_world::Scale::ONE,
-        prefab: None,
-        parent: None,
-        layer: None,
-        prefab_child: None,
-        components: template.clone(),
-    };
-    probe
-        .validate()
+    checked(&template, None)
         .map_err(|e| bad(format!("the template in `components` is not valid: {e}")))?;
 
     let mut rng = Rng::new(seed);
@@ -539,7 +572,7 @@ fn scatter(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
             rotation_y_deg,
             scale: gamecraft_world::Scale::uniform(scale),
             components,
-            layer: None,
+            layer: layer.clone(),
         };
         let id = edit
             .world
