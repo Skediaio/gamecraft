@@ -52,9 +52,10 @@ mass yet. The state hash covers the document, so a world with attachments hashes
 
 ## Asking and changing
 
-- `attachment.list {entity?}`: the mount trees, each attachment with its `path` (the chain of
-  socket names from the entity's model), where it landed, the sockets its own model has and
-  what is mounted on those.
+- `attachment.list {entity?}`: the mount trees, of one entity (answered even when nothing is
+  mounted on it, with an empty tree) or of every entity that has attachments; each attachment
+  with its `path` (the chain of socket names from the entity's model), where it landed, the
+  sockets its own model has and what is mounted on those.
 - `attachment.add {entity, path?, socket, asset, scale?}`: mounts a model on `socket` of the
   attachment at `path` (the entity's own model when empty). The socket must be one the parent's
   model has (the error lists them) and free. A socket is named by the part after `socket_`

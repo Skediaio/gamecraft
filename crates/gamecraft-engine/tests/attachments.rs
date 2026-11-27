@@ -848,3 +848,21 @@ fn a_model_the_host_did_not_measure_is_refused_by_add_and_set() {
         .unwrap();
     assert_eq!(added["path"], json!(["rail_left"]));
 }
+
+#[test]
+fn one_entity_s_tree_is_listed_even_with_nothing_mounted() {
+    let mut s = with_base();
+    // With `entity`: that entity's tree, empty when nothing is mounted.
+    let one = s
+        .run("attachment.list", &json!({"entity": "Base"}))
+        .unwrap();
+    let trees = one["entities"].as_array().unwrap();
+    assert_eq!(trees.len(), 1, "{one}");
+    assert_eq!(trees[0]["name"], "Base");
+    assert_eq!(trees[0]["asset"], "models/base.glb");
+    assert_eq!(trees[0]["sockets"], json!(["rail_left", "rail_top"]));
+    assert_eq!(trees[0]["attachments"], json!([]));
+    // Without `entity`: an entity with nothing mounted is still left out.
+    let all = s.run("attachment.list", &json!({})).unwrap();
+    assert_eq!(all["entities"], json!([]), "{all}");
+}

@@ -182,14 +182,16 @@ fn list_spec() -> CommandSpec {
     spec(
         "attachment.list",
         "List Attachments",
-        "The mount trees of the world shown: of one entity, or of every entity with a model \
-         and attachments. Each attachment with its path (the chain of socket names from the \
+        "The mount trees of the world shown: of one entity (an empty tree when nothing is \
+         mounted on it), or of every entity with a model and attachments. Each attachment with \
+         its path (the chain of socket names from the \
          entity's model), its model, its scale, where it landed (position, rotation as [x, y, \
          z, w], world scale), the sockets its own model has, and what is mounted on those.",
         vec![param(
             "entity",
             T::Entity,
-            "Only this entity's tree (it needs a `model`).",
+            "Only this entity's tree (it needs a `model`); with nothing mounted, the tree is \
+             empty.",
         )],
         "{entities: [{entity, name, asset, sockets: [names], attachments: [{path, socket, \
          asset, scale, position, rotation, world_scale, sockets, attachments: [...]}]}]}",
@@ -643,7 +645,9 @@ fn list(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
         if only.is_some_and(|id| id != e.id) {
             continue;
         }
-        if model.attachments.is_empty() {
+        // An entity with nothing mounted is left out, unless it is the one asked for: it is
+        // then answered with an empty tree.
+        if model.attachments.is_empty() && only.is_none() {
             continue;
         }
         entities.push(json!({
