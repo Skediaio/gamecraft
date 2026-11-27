@@ -1760,6 +1760,13 @@ impl WorldRenderer {
         self.renderer.stats().pass_draws
     }
 
+    /// The calls issued per pass group of the last live frame, as [`Self::frame_pass_draws`]
+    /// counts draws: one per direct draw and one per indirect multi-draw, whose sub-draws the
+    /// draws count one each. For measurements.
+    pub fn frame_pass_calls(&self) -> Vec<(&'static str, u32)> {
+        self.renderer.stats().pass_calls
+    }
+
     /// How many materials of plain colours the scene holds, for tests: one per colour that
     /// a shape shows, near or far (or a character's body, or the stand-in of a model that
     /// cannot be drawn).
