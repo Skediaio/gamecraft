@@ -8,6 +8,38 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-11-27: The near and far planes come from what a camera is for, not from the distance to its target
+
+A box placed a few centimetres inside a wall showed through the wall's face (reported from
+about 14 m). The near plane was 0.2 % of the distance to the point looked at, clamped to 5 cm
+to 2 m: a first-person camera, whose target is 10 m ahead, carried 5 cm however far it saw, and
+an overview 2.7 km away carried 2 m. VisionCraft's depth buffer is `Depth32Float` in 0 to 1, and
+two surfaces are told apart only from about `2^-24 x distance^2 / near` on: 0.23 mm at 14 m,
+19 cm at 400 m and 21 cm at 2.7 km. On the engine's test GPU nothing shows through at 14 m from
+3 mm on (`crates/gamecraft-render/tests/depth.rs`); a box 12 cm inside a wall showed through
+from 400 m in first person and from 2.7 km in an overview, in stripes.
+
+- **Through a character's eyes** (the view that leaves its own body out,
+  `WorldRenderer::set_hidden_character`): near 10 cm. What the character holds starts lower and
+  further than that.
+- **Any other camera inside the scene's box**: 5 cm, as before. Anything may be right in front
+  of it: a third-person boom is pulled in to 0.4 m and clears the shoulder it looks at by 9 cm.
+- **Outside the scene**: half the way to the scene's box and to the endless ground or the sea,
+  whichever is nearer, never less than 5 cm. An overview from kilometres away so resolves
+  millimetres where the distance to its target gave centimetres.
+- **The far plane**: twice the distance to the box's farthest corner, at least 20 km, so the
+  ground runs to the horizon as before. The far plane of a float depth buffer hardly matters
+  for its resolution.
+- **The scene's box** is the terrain and the entities' extent (`camera.rs`), grown at each
+  rebuild by the box of every model whose file is resident: how tall a model is, is in its file.
+  What moved since is the margin the half way leaves.
+
+Pictures from cameras inside the scene change only in the splits of their shadow cascades,
+which start at the near plane. What remains is VisionCraft's: a reversed-Z depth buffer (depth
+cleared to 0, `Greater`/`GreaterEqual` in every pass, the projection's depth flipped), whose
+resolution grows with the distance instead of its square: `2^-24 x distance`, 0.06 mm at 1 km
+where 5 cm of near plane gives 1.2 m today. It would also let the roads' lift shrink (below).
+
 ### 2026-11-26: Attachments are a tree on the model component, placed through sockets the host measures
 
 Roadmap item 14 asked for attachments as separate models on nested sockets, with the full rotation
@@ -556,7 +588,8 @@ make the height field depend on entities; it belongs with the generators of M3, 
 rivers along splines that shape the terrain"); road markings and materials by id; a per-material
 depth bias or reversed-Z depth in VisionCraft, which would let the lift shrink (with a standard
 depth buffer and a near plane of 5 cm, 3 cm of lift separates road and ground to about 150 m;
-beyond that a distant road can flicker into the ground).
+beyond that a distant road can flicker into the ground; in first person the near plane is 10 cm
+since 2026-11-27, and twice that).
 
 ### 2026-11-23: A prefab instance's children are derived data in the file
 

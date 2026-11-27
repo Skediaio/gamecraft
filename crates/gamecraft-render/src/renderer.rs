@@ -3,6 +3,7 @@
 
 use crate::attachments;
 use crate::blit::Blit;
+use crate::camera::{self, Planes};
 use crate::culling;
 use crate::effects::{self, Effects, Segment};
 use crate::hlod::{self, Cell, CellPlan, Content, FAR_M, Merged, NEAR_MIN_M};
@@ -652,6 +653,13 @@ pub struct WorldRenderer {
     light_problem: Option<String>,
     /// The character left out of the picture (a first-person view's own body).
     hidden: Option<EntityId>,
+    /// The box of everything with a place that the last build draws, the models' own boxes
+    /// included; the near and far planes of a camera outside it come from it.
+    scene: Option<(DVec3, DVec3)>,
+    /// The height of the endless ground at the last build, when there is one.
+    ground: Option<f64>,
+    /// The height of the sea at the last sync, when there is one.
+    sea_level: Option<f64>,
     /// How many times the scene's geometry was built.
     rebuilds: u64,
     units: Option<UnitMeshes>,
@@ -858,6 +866,9 @@ impl WorldRenderer {
             spots: Vec::new(),
             light_problem: None,
             hidden: None,
+            scene: None,
+            ground: None,
+            sea_level: None,
             rebuilds: 0,
             units,
             terrain_material,
@@ -919,6 +930,7 @@ impl WorldRenderer {
         // The water surface and its waves follow the world's water and the environment; the
         // renderer keeps a surface that did not change.
         let water = crate::water::plan(world, &world.environment);
+        self.sea_level = water.sea.as_ref().map(|sea| f64::from(sea.level));
         self.renderer.set_sea(water.sea);
         self.water_problems = water.problems;
         let unchanged = self
@@ -1132,7 +1144,18 @@ impl WorldRenderer {
         self.renderer
             .set_shadow_distance((reach * SHADOW_SHARE).clamp(SHADOW_MIN_M, SHADOW_MAX_M) as f32);
         self.renderer.set_time(time_s);
-        camera.matrices(aspect)
+        camera.matrices(aspect, self.planes(camera))
+    }
+
+    /// The near and far planes of a view from `camera` ([`Camera::planes`]): a view that
+    /// leaves a character out is one through its eyes; the scene is the box of the last
+    /// build, the endless planes the ground and the sea.
+    fn planes(&self, camera: &Camera) -> Planes {
+        camera.planes(
+            self.scene,
+            [self.ground, self.sea_level].into_iter().flatten(),
+            self.hidden.is_some(),
+        )
     }
 
     /// Moves every character item's instances to where its characters are now.
@@ -1210,7 +1233,7 @@ impl WorldRenderer {
     /// threshold (1 m divided by the quality's share): the renderer keeps such a cell at the
     /// level of the frame before, by the side the camera came from.
     pub fn count_models(&self, camera: &Camera, aspect: f64) -> Vec<ModelStats> {
-        let (view, proj, eye) = camera.matrices(aspect);
+        let (view, proj, eye) = camera.matrices(aspect, self.planes(camera));
         self.account(proj * view, eye, self.lod_scale)
     }
 
@@ -1356,6 +1379,7 @@ impl WorldRenderer {
         free(&mut self.renderer, &mut self.built);
         let mut problems = self.setup_problems.clone();
         problems.append(&mut self.hlod_notes.clone());
+        self.scene = scene_box(world, heights, &self.models);
         let field: Option<Cow<'_, HeightField>> = match (heights, &world.terrain) {
             (Some(h), _) => Some(Cow::Borrowed(h)),
             (None, Some(terrain)) => match terrain.build() {
@@ -1405,8 +1429,12 @@ impl WorldRenderer {
                     color: ground_color,
                     ..Default::default()
                 }));
+                self.ground = Some(plane);
             }
-            None => scene.r.set_ground(None),
+            None => {
+                scene.r.set_ground(None);
+                self.ground = None;
+            }
         }
         if let Some(units) = self.units {
             scene.shapes(world, units, &plan);
@@ -1852,6 +1880,49 @@ fn model_material(m: &ModelMaterial, maps: MaterialMaps) -> vc::Material {
         Alpha::Blend => out.alpha_mode = vc::AlphaMode::Blend,
     }
     out
+}
+
+/// The box of everything with a place that a build of `world` draws: [`camera::world_bounds`]
+/// (the terrain and every entity from its base to its top) grown by the box of every model
+/// entity whose file is resident, since how tall a model is is in its file, not in the
+/// document. A model is turned about y only, so its reach across is its greater half-width
+/// on every side. A failed model draws a small box at its base: inside the document's box.
+/// Corners that overflow are left out; the camera treats a box that is not finite as no scene.
+fn scene_box(
+    world: &World,
+    heights: Option<&HeightField>,
+    models: &BTreeMap<String, Result<ResidentModel, FailedModel>>,
+) -> Option<(DVec3, DVec3)> {
+    let (mut lo, mut hi) = camera::world_bounds(world, heights);
+    if !lo.is_finite() || !hi.is_finite() {
+        return None;
+    }
+    for e in world.entities() {
+        let Some(m) = e.model() else {
+            continue;
+        };
+        let Some(Ok(model)) = models.get(&m.asset) else {
+            continue;
+        };
+        let (b0, b1) = model.bounds;
+        let across = b0.x.abs().max(b1.x.abs()).max(b0.z.abs()).max(b1.z.abs());
+        let (across, y0, y1) = (
+            f64::from(across) * e.scale.x.abs().max(e.scale.z.abs()),
+            f64::from(b0.y) * e.scale.y,
+            f64::from(b1.y) * e.scale.y,
+        );
+        let base = DVec3::from_array(e.position);
+        if !across.is_finite() || !y0.is_finite() || !y1.is_finite() {
+            continue;
+        }
+        let low = base + DVec3::new(-across, y0.min(y1).min(0.0), -across);
+        let high = base + DVec3::new(across, y0.max(y1).max(0.0), across);
+        if low.is_finite() && high.is_finite() {
+            lo = lo.min(low);
+            hi = hi.max(high);
+        }
+    }
+    Some((lo, hi))
 }
 
 /// The mean height of the height field's border samples: the endless ground's height, so the
