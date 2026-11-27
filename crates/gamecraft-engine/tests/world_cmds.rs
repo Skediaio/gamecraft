@@ -14,7 +14,7 @@ mod common;
 use common::{example, refuse};
 use gamecraft_engine::Session;
 use gamecraft_world::{TerrainSource, World};
-use serde_json::json;
+use serde_json::{Value, json};
 
 #[test]
 fn world_set_changes_only_the_fields_given() {
@@ -324,4 +324,109 @@ fn environment_set_refuses_out_of_range_values() {
         json!({"cloud": 0.5}),
         &["did you mean `cloud_cover`"],
     );
+}
+
+/// The document of a small world as it was written before `environment.exposure` existed.
+const BEFORE_EXPOSURE: &str = r#"{"gamecraft": 1, "name": "Before", "seed": 3,
+  "terrain": {"size_m": 128.0, "cell_m": 2.0, "source": {"kind": "flat", "height_m": 2.0}},
+  "environment": {"time_of_day_h": 9.5, "cloud_cover": 0.7},
+  "next_entity_id": 3, "entities": [
+    {"id": 1, "name": "Walker", "position": [0.0, 2.0, 0.0], "rotation_y_deg": 90.0, "scale": 1.0,
+     "components": [{"type": "character"}]},
+    {"id": 2, "name": "Crate", "position": [4.0, 2.0, -3.0], "rotation_y_deg": 0.0, "scale": 1.0,
+     "components": [{"type": "shape", "kind": "box", "size": [1.0, 1.0, 1.0], "color": [0.6, 0.5, 0.4], "solid": true}]}
+  ]}"#;
+
+/// A world written before the setting existed reads and hashes as it did: nothing of it is
+/// written back, so its text and its state hash are those of before. The hash is the one
+/// `sim.start` gave on the tree without this setting.
+#[test]
+fn a_world_from_before_the_exposure_keeps_its_text_and_hash() {
+    let mut s = Session::new(World::from_json(BEFORE_EXPOSURE).unwrap());
+    assert_eq!(s.document().environment.exposure, 0.0);
+    let text = s.document().to_json().unwrap();
+    assert!(!text.contains("exposure"), "{text}");
+    assert_eq!(text.len(), 1367);
+    let started = s.run("sim.start", &json!({})).unwrap();
+    assert_eq!(started["hash"], json!("3469116009742758"));
+    assert_eq!(
+        s.run("sim.state", &Value::Null).unwrap()["hash"],
+        json!("3469116009742758")
+    );
+}
+
+#[test]
+fn environment_set_exposure_round_trips() {
+    let mut s = example();
+    // Every field is shown, the automatic exposure included, and nothing is written.
+    let r = s.run("world.inspect", &json!({"entities": false})).unwrap();
+    assert_eq!(r["environment"]["exposure"], json!(0.0));
+    assert!(!s.document().to_json().unwrap().contains("exposure"));
+
+    let r = s
+        .run("environment.set", &json!({"exposure": -1.5}))
+        .unwrap();
+    assert_eq!(r["environment"]["exposure"], json!(-1.5));
+    assert_eq!(r["environment"]["time_of_day_h"], json!(14.0));
+    assert_eq!(s.document().environment.exposure, -1.5);
+    // The rest of the environment is untouched.
+    assert_eq!(s.document().environment.cloud_cover, 0.3);
+    // Not the default, so it is in the file.
+    assert!(
+        s.document()
+            .to_json()
+            .unwrap()
+            .contains(r#""exposure": -1.5"#)
+    );
+    let r = s.run("world.inspect", &json!({"entities": false})).unwrap();
+    assert_eq!(r["environment"]["exposure"], json!(-1.5));
+
+    // One undo step, and one back to the automatic exposure.
+    s.undo().unwrap();
+    assert_eq!(s.document().environment.exposure, 0.0);
+    s.redo().unwrap();
+    assert_eq!(s.document().environment.exposure, -1.5);
+    s.run("environment.set", &json!({"exposure": 0})).unwrap();
+    assert_eq!(s.document().environment.exposure, 0.0);
+    assert!(!s.document().to_json().unwrap().contains("exposure"));
+
+    // Out of range, or not a number: refused, the field named.
+    refuse(
+        &mut s,
+        "environment.set",
+        json!({"exposure": 8.5}),
+        &["environment.exposure", "-8 to 8 stops"],
+    );
+    refuse(
+        &mut s,
+        "environment.set",
+        json!({"exposure": -9}),
+        &["environment.exposure", "-8 to 8 stops"],
+    );
+    refuse(
+        &mut s,
+        "environment.set",
+        json!({"exposure": "brighter"}),
+        &["`exposure` must be number"],
+    );
+}
+
+/// While a simulation runs, the exposure changes the running world, as the time of day does:
+/// its state hash moves with the setting and returns when the setting is taken back.
+#[test]
+fn the_exposure_of_a_running_world_moves_the_hash_and_returns() {
+    let mut s = example();
+    s.run("sim.start", &json!({})).unwrap();
+    let before = s.run("sim.state", &Value::Null).unwrap()["hash"].clone();
+    s.run("environment.set", &json!({"exposure": -1.0}))
+        .unwrap();
+    assert_eq!(
+        s.document().environment.exposure,
+        0.0,
+        "the document waits for keep"
+    );
+    let darker = s.run("sim.state", &Value::Null).unwrap()["hash"].clone();
+    assert_ne!(darker, before);
+    s.run("environment.set", &json!({"exposure": 0.0})).unwrap();
+    assert_eq!(s.run("sim.state", &Value::Null).unwrap()["hash"], before);
 }

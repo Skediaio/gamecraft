@@ -38,7 +38,9 @@
 //! - **Characters**: a body (cylinder and head) with a small dark visor at eye height on the
 //!   side the character faces.
 //! - **Sky and light**: the physical sky, the sun from the environment, clouds, mist, rain, wind
-//!   and an exposure that follows the light, so day, dusk and night are all readable.
+//!   and an exposure that follows the light, so day, dusk and night are all readable, with the
+//!   environment's `exposure` in stops on top; a picture may carry an exposure of its own
+//!   ([`PictureRequest::exposure`]).
 //!
 //! - **Combat**: tracers (overlay streaks), impact puffs (small emissive spheres), downed
 //!   characters lying on their side and a first-person crosshair; the caller hands over plain
@@ -77,6 +79,8 @@ mod water;
 mod tests;
 
 use std::fmt;
+
+use gamecraft_world::limits::EXPOSURE_STOPS_MAX;
 
 pub use camera::{Camera, FOV_MAX_DEG, FOV_MIN_DEG};
 pub use effects::{Effects, Impact, Tracer};
@@ -132,7 +136,8 @@ impl Quality {
     }
 }
 
-/// What to draw: the size, the camera, the animation clock and the sun's shadow filter.
+/// What to draw: the size, the camera, the animation clock, the sun's shadow filter and an
+/// exposure of the picture's own.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PictureRequest {
     /// Width in pixels, 16 to 3840.
@@ -147,6 +152,10 @@ pub struct PictureRequest {
     /// preset does. A picture with a filter of its own is a photo of one sample through a
     /// pinhole, so its plants keep their finest levels twice as far.
     pub shadow_filter: Option<ShadowFilter>,
+    /// This picture's exposure compensation in stops on top of the automatic exposure (+1 one
+    /// stop brighter, -1 one stop darker), -8 to 8, in place of the world's
+    /// ([`gamecraft_world::Environment::exposure`]); `None`, the world's, as the window shows it.
+    pub exposure: Option<f64>,
 }
 
 impl PictureRequest {
@@ -168,6 +177,14 @@ impl PictureRequest {
             return Err(RenderError::BadRequest(format!(
                 "request.time_s {} is not a finite number of seconds; use for example 0",
                 self.time_s
+            )));
+        }
+        if let Some(stops) = self.exposure
+            && !(-EXPOSURE_STOPS_MAX..=EXPOSURE_STOPS_MAX).contains(&stops)
+        {
+            return Err(RenderError::BadRequest(format!(
+                "request.exposure {stops} is outside -{EXPOSURE_STOPS_MAX} to {EXPOSURE_STOPS_MAX} \
+                 stops; use for example -1"
             )));
         }
         self.camera.validate()

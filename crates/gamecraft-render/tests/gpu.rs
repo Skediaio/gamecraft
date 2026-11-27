@@ -124,6 +124,7 @@ fn request(width: u32, height: u32, camera: Camera) -> PictureRequest {
         camera,
         time_s: 1.0,
         shadow_filter: None,
+        exposure: None,
     }
 }
 
@@ -257,6 +258,74 @@ fn midnight_is_much_darker_than_noon() {
     println!("noon {}, midnight {}", means[0], means[1]);
     assert!(means[1] < 0.5 * means[0], "{means:?}");
     assert!(means[1] > 0.0 || means[0] > 0.0);
+}
+
+/// A dark box (an albedo of 3 %) in direct sun: one stop less exposure makes its lit face
+/// measurably darker, through a picture's own exposure and through the world's setting (the
+/// window's path), which agree; a picture with its own leaves the world's exposure for the
+/// next one. Writes `out/exposure-box-before.png` (the automatic exposure) and
+/// `out/exposure-box-after.png` (one stop less) for a person to look at.
+#[test]
+fn a_lower_exposure_darkens_a_dark_box_in_the_sun() {
+    let Some((_gpu, mut r)) = renderer() else {
+        return;
+    };
+    let (mut world, hf) = flat(64.0);
+    // A clear noon: the sun out of the south, on the face of the box the camera looks at.
+    world.environment.cloud_cover = 0.0;
+    add(
+        &mut world,
+        [0.0, 0.0, 0.0],
+        0.0,
+        shape(ShapeKind::Box, [2.0, 2.0, 2.0], [0.03, 0.03, 0.03]),
+    );
+    assert!(r.sync(&world, Some(&hf)).is_empty());
+    let camera = Camera {
+        position: [0.0, 3.0, 5.0],
+        target: [0.0, 1.0, 0.0],
+        fov_y_deg: 40.0,
+    };
+    let face = [0.0, 1.0, 1.0];
+    let plain = request(320, 180, camera);
+    let automatic = r.render(&plain).unwrap();
+    save("exposure-box-before.png", &automatic);
+    let mut own = request(320, 180, camera);
+    own.exposure = Some(-1.0);
+    let darker = r.render(&own).unwrap();
+    save("exposure-box-after.png", &darker);
+    // No sync in between: the world's exposure must be back on its own.
+    let restored = r.render(&plain).unwrap();
+    // The same stop through the world's setting.
+    world.environment.exposure = -1.0;
+    assert!(r.sync(&world, Some(&hf)).is_empty());
+    let by_world = r.render(&plain).unwrap();
+
+    let (a, b, c, d) = (
+        luminance_at(&automatic, &camera, face, 6),
+        luminance_at(&darker, &camera, face, 6),
+        luminance_at(&by_world, &camera, face, 6),
+        luminance_at(&restored, &camera, face, 6),
+    );
+    println!(
+        "the lit face of a 3 % box: automatic {a}, one stop less {b}, by the world {c}, after \
+         a picture of its own {d}"
+    );
+    assert!(
+        a > 15.0,
+        "the lit face of a dark box is dark grey, not black: {a}"
+    );
+    assert!(
+        b < a - 6.0,
+        "one stop less exposure is measurably darker: {a} -> {b}"
+    );
+    assert!(
+        (b - c).abs() < 1.0,
+        "the picture's own exposure and the world's agree: {b} / {c}"
+    );
+    assert!(
+        (a - d).abs() < 1.0,
+        "a picture with its own exposure leaves the world's for the next: {a} / {d}"
+    );
 }
 
 /// Bounding box (x0, y0, x1, y1) and count of the pixels whose channels differ by more than

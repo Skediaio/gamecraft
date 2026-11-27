@@ -12,7 +12,7 @@ use crate::host::{CameraRequest, Host, PictureShadowFilter, RenderRequest};
 use crate::{MAX_BATCH_STEPS, base64};
 use gamecraft_engine::spec::nearest;
 use gamecraft_engine::{CommandError, CommandSpec, ParamType as T, Session, param, spec};
-use gamecraft_world::{EntityId, World};
+use gamecraft_world::{EntityId, World, limits::EXPOSURE_STOPS_MAX};
 use serde_json::{Map, Value, json};
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
@@ -166,10 +166,19 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
                      pcf16 and pcss spread over one, so it needs one of those in `shadow_filter`.",
                 )
                 .unit("m"),
+                param(
+                    "exposure",
+                    T::Number,
+                    "This picture's exposure compensation in stops on top of the automatic \
+                     exposure (which follows the sun), -8 to 8: +1 is one stop brighter, -1 one \
+                     stop darker, so what is dark in the sun stays dark. It takes the place of \
+                     the world's (`environment.set`) for this picture only; left out, the world's.",
+                )
+                .unit("EV"),
             ],
             "{mime: \"image/png\", base64, width, height, shadow: {filter, radius_m} | null, \
-             ...the renderer's info}, or with path \
-             {path, bytes, width, height, ...the renderer's info}",
+             exposure: stops, ...the renderer's info}, or with path \
+             {path, bytes, width, height, shadow, exposure, ...the renderer's info}",
             json!({"width": 320, "height": 180, "follow": {"entity": "Scout", "view": "third_person", "distance_m": 8}}),
         ),
         host_spec(
@@ -582,6 +591,16 @@ impl Host {
                 );
             }
         }
+        // The picture's own exposure in stops (on top of the automatic one), else the world's.
+        let exposure = p.number("exposure").map_err(strip_owner)?;
+        if let Some(stops) = exposure
+            && !(-EXPOSURE_STOPS_MAX..=EXPOSURE_STOPS_MAX).contains(&stops)
+        {
+            return Err(format!(
+                "`exposure` {stops} is outside -{EXPOSURE_STOPS_MAX} to {EXPOSURE_STOPS_MAX} stops; \
+                 use for example -1"
+            ));
+        }
         let request = RenderRequest {
             width,
             height,
@@ -590,6 +609,7 @@ impl Host {
             hidden,
             shadow_filter,
             shadow_radius_m,
+            exposure,
         };
         #[cfg(not(target_arch = "wasm32"))]
         self.provide_assets();

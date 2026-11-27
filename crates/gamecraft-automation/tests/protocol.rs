@@ -402,7 +402,8 @@ fn command_docs_matches_the_listing() {
             "follow",
             "time_s",
             "shadow_filter",
-            "shadow_radius_m"
+            "shadow_radius_m",
+            "exposure"
         ]
     );
     let filter = render

@@ -317,8 +317,8 @@ fn environment_set_spec() -> CommandSpec {
     spec(
         "environment.set",
         "Set Environment",
-        "Sets the time, the place on Earth and the weather; only the fields given change. The \
-         date, time and latitude give the sun.",
+        "Sets the time, the place on Earth, the weather and the exposure of the picture; only \
+         the fields given change. The date, time and latitude give the sun.",
         vec![
             param(
                 "time_of_day_h",
@@ -360,27 +360,39 @@ fn environment_set_spec() -> CommandSpec {
                 "Height of world y = 0 above sea level, -500 to 11000.",
             )
             .unit("m"),
+            param(
+                "exposure",
+                T::Number,
+                "Exposure compensation of the window and of every picture, in stops on top of \
+                 the automatic exposure (which follows the sun: day, dusk and night stay \
+                 readable), -8 to 8: +1 is one stop brighter, -1 one stop darker, so what is \
+                 dark in the sun stays dark. 0: the automatic exposure alone. A picture may take \
+                 an exposure of its own (view.render).",
+            )
+            .unit("EV"),
         ],
         "{environment: {time_of_day_h, day_of_year, latitude_deg, wind_direction_deg, \
-         wind_speed_mps, cloud_cover, mist, rain, temperature_c, sea_level_m}, sun: \
+         wind_speed_mps, cloud_cover, mist, rain, temperature_c, sea_level_m, exposure}, sun: \
          {azimuth_deg, elevation_deg}}",
-        json!({"time_of_day_h": 18.5, "cloud_cover": 0.6, "rain": 0.2}),
+        json!({"time_of_day_h": 18.5, "cloud_cover": 0.6, "rain": 0.2, "exposure": 0.5}),
     )
 }
 
-/// The environment as JSON, every field shown (a file leaves out the air's defaults).
+/// The environment as JSON, every field shown (a file leaves out the defaults that are not
+/// written: the air's and the exposure's).
 pub(crate) fn environment_json(env: &Environment) -> Result<Value, CommandError> {
     let mut v = serde_json::to_value(env).map_err(failed)?;
     if let Value::Object(m) = &mut v {
         m.insert("temperature_c".into(), json!(env.temperature_c));
         m.insert("sea_level_m".into(), json!(env.sea_level_m));
+        m.insert("exposure".into(), json!(env.exposure));
     }
     Ok(v)
 }
 
 fn environment_set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
     let mut env: Environment = edit.world.environment.clone();
-    let fields: [(&str, &mut f64); 9] = [
+    let fields: [(&str, &mut f64); 10] = [
         ("time_of_day_h", &mut env.time_of_day_h),
         ("latitude_deg", &mut env.latitude_deg),
         ("wind_direction_deg", &mut env.wind_direction_deg),
@@ -390,6 +402,7 @@ fn environment_set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandE
         ("rain", &mut env.rain),
         ("temperature_c", &mut env.temperature_c),
         ("sea_level_m", &mut env.sea_level_m),
+        ("exposure", &mut env.exposure),
     ];
     for (name, slot) in fields {
         if let Some(v) = p.f64(name)? {

@@ -174,6 +174,16 @@ fn cases() -> Vec<(&'static str, Mutation, &'static [&'static str])> {
             &["environment.rain"],
         ),
         (
+            "exposure too many stops",
+            |w| w.environment.exposure = -9.0,
+            &["environment.exposure", "-8 to 8 stops"],
+        ),
+        (
+            "exposure not a number",
+            |w| w.environment.exposure = f64::NAN,
+            &["environment.exposure", "finite"],
+        ),
+        (
             "entity name",
             |w| entity(w, 1).name = "é".repeat(201),
             &["entity 1", "name"],
