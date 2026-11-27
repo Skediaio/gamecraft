@@ -16,6 +16,9 @@ workspace = true
 gamecraft-math = { workspace = true }
 gamecraft-world = { workspace = true }
 gamecraft-sim = { workspace = true }
+# Model assets of a world shown without a project: which files they need and how they are
+# measured (`assets.rs`, for the browser).
+gamecraft-project = { workspace = true }
 gamecraft-engine = { workspace = true }
 gamecraft-automation = { workspace = true }
 gamecraft-render = { workspace = true }
@@ -34,8 +37,6 @@ pollster = { workspace = true }
 gilrs = { workspace = true, optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-# Model assets in the browser: their bounding boxes for the simulation (`web.rs`).
-gamecraft-project = { workspace = true }
 gilrs = { workspace = true }
 wasm-bindgen = { workspace = true }
 wasm-bindgen-futures = { workspace = true }

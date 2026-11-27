@@ -253,6 +253,21 @@ pub fn folder_of(path: &str) -> &str {
     }
 }
 
+/// The files a model at `path` (inside a pack's `assets/`) refers to, as the licence gate
+/// checks them and a host hands them to a renderer: what its glTF document names
+/// ([`references`]), each URI resolved against the model's folder into a plain path inside
+/// `assets/` ([`resolve_uri`]), in the document's order, each once (`models/a.glb` referring
+/// to `../textures/0abc.png` gives `textures/0abc.png`). A model with embedded images needs
+/// none. An error for a document that is not glTF or a URI that is not a plain relative path
+/// or climbs out of `assets/`.
+pub fn referred(path: &str, gltf_json: &[u8]) -> Result<Vec<String>, String> {
+    let folder = folder_of(path);
+    references(gltf_json)?
+        .iter()
+        .map(|uri| resolve_uri(folder, uri))
+        .collect()
+}
+
 /// Reads a `.glb` or `.gltf` model: `resource(path)` gives the bytes of a file it refers to
 /// (a path relative to the model's folder, from [`references`]). Counts the triangles of each
 /// level of detail ([`crate::lod`]: one for a model without any) and measures the bounding
@@ -835,6 +850,51 @@ mod tests {
                 path
             );
         }
+    }
+
+    #[test]
+    fn the_files_a_model_refers_to_are_its_uris_resolved_inside_assets() {
+        // The demo crate: its buffer and its image are in the file; nothing beside it.
+        let crate_: &[u8] = include_bytes!("../../../examples/assets-demo/assets/models/crate.glb");
+        let (json, _) = split_glb(crate_).unwrap();
+        assert_eq!(
+            referred("models/crate.glb", json).unwrap(),
+            Vec::<String>::new()
+        );
+        // Stored for the texture store at models/b.glb: its image, by its path in the store.
+        let imported = crate::textures::import(crate_, &|_: &str| None, "models/b.glb").unwrap();
+        assert_eq!(
+            referred("models/b.glb", split_glb(&imported.model).unwrap().0).unwrap(),
+            vec![
+                imported
+                    .textures
+                    .first()
+                    .map(|t| t.path.clone())
+                    .unwrap_or_default()
+            ]
+        );
+        // A .gltf beside its buffer and an image of the store: both, as written, once.
+        let doc = serde_json::json!({
+            "asset": {"version": "2.0"},
+            "buffers": [{"uri": "house.bin", "byteLength": 44}],
+            "images": [{"uri": "../../textures/0abc.png"}, {"uri": "house.bin"}]
+        });
+        assert_eq!(
+            referred(
+                "models/houses/house.gltf",
+                &serde_json::to_vec(&doc).unwrap()
+            )
+            .unwrap(),
+            ["models/houses/house.bin", "textures/0abc.png"]
+        );
+        // Not a glTF document, or a URI that climbs out of assets/.
+        assert!(referred("models/a.glb", b"{}").is_err());
+        let doc = serde_json::json!({
+            "asset": {"version": "2.0"},
+            "images": [{"uri": "../../outside.png"}]
+        });
+        let e = referred("models/a.glb", &serde_json::to_vec(&doc).unwrap()).unwrap_err();
+        assert!(e.contains("../../outside.png"), "{e}");
     }
 
     #[test]

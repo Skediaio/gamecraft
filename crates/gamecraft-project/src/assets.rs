@@ -11,7 +11,7 @@
 //! a file that is missing, each with a sentence that names the file.
 
 use crate::ProjectError;
-use crate::model::{folder_of, references, resolve_uri};
+use crate::model::{folder_of, referred};
 use crate::pack::PackSource;
 use crate::textures::is_texture;
 use gamecraft_world::{is_asset_path, is_model_path};
@@ -246,7 +246,7 @@ pub fn check_assets(source: &PackSource) -> Result<Vec<PackAsset>, ProjectError>
     // `..` resolved) when they lie in the model's own folder; the textures of the store and
     // files anywhere else have records of their own.
     let mut parts: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let mut referred = BTreeSet::new();
+    let mut covered = BTreeSet::new();
     for asset in plain.keys().filter(|p| is_model_path(p)) {
         let path = format!("{prefix}{asset}");
         let text = source.files.get(&path).ok_or_else(|| {
@@ -257,12 +257,10 @@ pub fn check_assets(source: &PackSource) -> Result<Vec<PackAsset>, ProjectError>
             )
         })?;
         let refs =
-            references(text.as_bytes()).map_err(|e| ProjectError::in_file(&file(&path), e))?;
+            referred(asset, text.as_bytes()).map_err(|e| ProjectError::in_file(&file(&path), e))?;
         let folder = folder_of(asset);
         let mut list = Vec::new();
-        for r in refs {
-            let inside =
-                resolve_uri(folder, &r).map_err(|e| ProjectError::in_file(&file(&path), e))?;
+        for inside in refs {
             if !plain.contains_key(&inside) {
                 return Err(ProjectError::in_file(
                     &file(&path),
@@ -270,7 +268,7 @@ pub fn check_assets(source: &PackSource) -> Result<Vec<PackAsset>, ProjectError>
                 ));
             }
             if !is_texture(&inside) && inside.starts_with(folder) {
-                referred.insert(inside.clone());
+                covered.insert(inside.clone());
             }
             list.push(inside);
         }
@@ -291,7 +289,7 @@ pub fn check_assets(source: &PackSource) -> Result<Vec<PackAsset>, ProjectError>
     for (asset, size) in &plain {
         let record_file = record_path(asset);
         let Some(text) = source.files.get(&record_file) else {
-            if referred.contains(asset) && !is_model_path(asset) {
+            if covered.contains(asset) && !is_model_path(asset) {
                 continue;
             }
             let what = if is_texture(asset) {

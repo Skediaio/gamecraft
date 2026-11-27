@@ -10,9 +10,11 @@
 //! - `app` is the winit window around them, natively and in the browser; natively it can read
 //!   the JSON-lines control protocol on stdin (`--stdin`) so an agent drives the window a
 //!   person is watching.
+//! - [`assets`] loads the model assets of a world shown without a project (the browser's
+//!   `web` fetches them): the files each model needs, and its measurement for the simulation.
 //!
-//! The pure parts ([`input`], [`pad`], [`clock`], [`pose`], [`rig`], [`notices`], [`args`]) are tested
-//! without a GPU.
+//! The pure parts ([`input`], [`pad`], [`clock`], [`pose`], [`rig`], [`notices`], [`args`],
+//! [`assets`]) are tested without a GPU.
 
 // The window is outside the deterministic core (layers L0 to L3): its camera and interpolation
 // maths is for display only and never reaches a simulation result, so the platform's sines are
@@ -21,6 +23,7 @@
 
 pub mod app;
 pub mod args;
+pub mod assets;
 pub mod clock;
 pub mod game;
 pub mod gamepads;

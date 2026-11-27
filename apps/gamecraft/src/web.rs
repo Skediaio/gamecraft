@@ -155,10 +155,11 @@ fn assets_base() -> Option<String> {
 
 /// Fetches the files of every model `world` shows, its attachments included (a `.gltf` with the
 /// files it refers to, and the textures of the pack's store a `.glb` or a `.gltf` refers to by
-/// `../textures/...`) from [`assets_base`], measures each model and gives `world` their bounding
-/// boxes, collision parts and sockets, as a native host does from a project (so solid models
-/// collide in the browser too). A model that cannot be fetched or read is told on the console
-/// and left out: the renderer draws its stand-in.
+/// `../textures/...`, each once) from [`assets_base`], through [`crate::assets::load`], which
+/// also measures each model and gives `world` their bounding boxes, collision parts and
+/// sockets, as a native host does from a project (so solid models collide in the browser too).
+/// A model that cannot be fetched or read is told on the console and left out: the renderer
+/// draws its stand-in.
 pub async fn load_assets(world: &mut World) -> Vec<(String, Vec<u8>)> {
     let used: std::collections::BTreeSet<String> = world
         .entities()
@@ -174,47 +175,18 @@ pub async fn load_assets(world: &mut World) -> Vec<(String, Vec<u8>)> {
     let Some(base) = assets_base().filter(|_| !used.is_empty()) else {
         return Vec::new();
     };
-    let mut files = Vec::new();
-    let mut bounds = std::collections::BTreeMap::new();
-    let mut collider_parts = std::collections::BTreeMap::new();
-    let mut sockets = std::collections::BTreeMap::new();
-    for asset in used {
-        let fetched = async {
-            let bytes = fetch_bytes(&format!("{base}{asset}")).await?;
-            let folder = gamecraft_project::model::folder_of(&asset);
-            let mut parts = Vec::new();
-            // The glTF document: a .gltf as it is, a .glb's JSON chunk. Each file it refers
-            // to is fetched under its path inside assets/ (`..` resolved).
-            let json = gamecraft_project::model::split_glb(&bytes)?.0;
-            for r in gamecraft_project::model::references(json)? {
-                let inside = gamecraft_project::model::resolve_uri(&folder, &r)?;
-                let data = fetch_bytes(&format!("{base}{inside}")).await?;
-                parts.push((r, inside, data));
-            }
-            let summary = gamecraft_project::inspect(&bytes, &|r: &str| {
-                parts
-                    .iter()
-                    .find(|(name, _, _)| name == r)
-                    .map(|(_, _, d)| d.clone())
-            })?;
-            Ok::<_, String>((bytes, parts, summary))
-        }
-        .await;
-        match fetched {
-            Ok((bytes, fetched, summary)) => {
-                bounds.insert(asset.clone(), summary.bounds);
-                collider_parts.insert(asset.clone(), summary.collider.parts.clone());
-                sockets.insert(asset.clone(), summary.sockets.clone());
-                files.push((asset, bytes));
-                files.extend(fetched.into_iter().map(|(_, path, data)| (path, data)));
-            }
-            Err(e) => console(&format!("The model {asset} is not loaded: {e}")),
-        }
+    let base = base.as_str();
+    let loaded = crate::assets::load(used, |path: String| async move {
+        fetch_bytes(&format!("{base}{path}")).await
+    })
+    .await;
+    for (asset, why) in &loaded.failed {
+        console(&format!("The model {asset} is not loaded: {why}"));
     }
-    world.set_model_bounds(bounds);
-    world.set_model_parts(collider_parts);
-    world.set_model_sockets(sockets);
-    files
+    world.set_model_bounds(loaded.bounds);
+    world.set_model_parts(loaded.parts);
+    world.set_model_sockets(loaded.sockets);
+    loaded.files
 }
 
 /// The world of `?world=<url>`, else the example world.

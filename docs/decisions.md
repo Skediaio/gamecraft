@@ -8,6 +8,38 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-11-27: An image is one GPU texture, shared by every model that shows it
+
+The texture store (2026-11-24) keeps each image of a pack once on disk, but the renderer still
+uploaded a copy per model: three models with the same image held three textures with their mip
+chains, so a district of house variants saved disk and spent graphics memory instead. VisionCraft's
+renderer lets many materials use one texture, so `WorldRenderer` keeps the textures of its models
+in a cache (`gamecraft-render/src/renderer.rs`, `TextureCache`): a model takes a texture in use
+when it is uploaded and gives it back when it is freed (its file or a file it refers to changed,
+or it could not be uploaded whole), and a texture no model uses is removed.
+`WorldRenderer::texture_uploads` and `WorldRenderer::texture_bytes` count it for tests.
+
+Keyed by the content of the encoded image (the FNV-1a hash the store names its files by, and the
+bytes compared, so a collision is another texture, never a wrong one) and by how it is used (base
+colour, normal, metallic-roughness packed, occlusion; repeating or clamping). Not by the file's
+path in the store: a pack from before the store embeds the same JPEG in each of its `.glb`s, and
+those copies share one texture too. Not by the image's name: names collide and change. Chosen
+over deduplicating inside VisionCraft: which models share an image is GameCraft's knowledge, and
+the lifetime belongs to the models GameCraft frees. Measured on llvmpipe: three models with one
+image upload one texture where they uploaded three, and draw the same picture pixel for pixel. A
+texture that cannot be decoded is left out of the model as before.
+
+The browser loads the same way: `apps/gamecraft/src/assets.rs` fetches each file a model refers to
+once however many models use it (a `.gltf`'s buffers, the textures of the store) and measures each
+model as a native host does; only the fetching itself is the browser's (`web.rs`), so the loading
+is tested natively.
+
+Seen again on this pass: the store keeps FNV-1a, 64 bits, not a cryptographic hash (a new
+dependency, and every file of every existing store would be renamed), and a `.glb` stays a `.glb`
+with URIs to the store rather than becoming a `.gltf` with a `.bin` (two files per model and new
+paths for existing packs). A pack from before the store keeps its embedded images, and a project
+that does not import again keeps its files and its hashes.
+
 ### 2026-11-27: A socket declares the nodes a mount on it hides; they are left out at every level of detail
 
 A game's builder asked for it: a suppressor on `muzzle_thread` must make the weapon's muzzle
