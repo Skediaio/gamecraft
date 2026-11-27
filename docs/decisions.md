@@ -374,7 +374,9 @@ and thick, and its posts four times as tall.
   own axes as it is, since a box scaled across a skew turn is not a box. Full orientation is M3
   work and replaces this rule. `entity.set {scale}` rescales what is below the entity the same
   way: a derived child to the bit, an entity with a scale of its own by the ratio in its own
-  frame. A span stretches the length only now (`[1, 1, scale]` along its own z).
+  frame. A span stretches the length only now (`[1, 1, scale]` along its own z). Full
+  orientation also lets `entity.scatter {align: "slope"}` tilt a copy to the ground: the
+  parameter exists (2026-11-27) and is refused until then.
 - **What has one size takes the middle of the three** (`Scale::middle`): the width of a cylinder
   or a sphere (a cylinder's height is the y scale), a plant, a character's model body, a road's
   width (its points follow x and z), the height of a light's spot over a box and of a framed

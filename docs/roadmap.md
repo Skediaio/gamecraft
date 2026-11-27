@@ -217,8 +217,11 @@ the project's `ENGINE-WISHLIST.md`):
   `entity.remove`) change or remove it in that instance only, the file keeps only the
   difference and `prefab.set` keeps it (checked through the commands 2026-11-27,
   `gamecraft-engine/tests/prefab_children.rs`).
-- `entity.scatter` with a layer parameter and a rotation bias, and plants for dry regions
-  (a true date palm, dry scrub).
+- `entity.scatter` with a layer parameter, and plants for dry regions (a true date palm, dry
+  scrub). The scatter's rotation bias is done (2026-11-27): `rotation_range` draws each copy's
+  turn from a range of degrees. `align: "slope"` (a copy tilted to the normal of its ground)
+  is in the command's spec and refused until entities have full orientation (M3), because an
+  entity turns about the vertical axis only.
 
 ### Open: found by building a large real-place map (2026-11-25)
 

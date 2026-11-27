@@ -39,6 +39,11 @@ fn placed<'a>(s: &'a Session, r: &Value) -> Vec<&'a Entity> {
         .collect()
 }
 
+/// The turn about +Y of each entity, in order.
+fn turns(es: &[&Entity]) -> Vec<f64> {
+    es.iter().map(|e| e.rotation_y_deg).collect()
+}
+
 #[test]
 fn the_same_parameters_give_the_same_entities() {
     let params = json!({
@@ -294,6 +299,27 @@ fn bad_parameters_are_named() {
             &["`scale_range`"],
         );
     }
+    for range in [
+        json!([100, 40]),
+        json!([40]),
+        json!([40, "a"]),
+        json!([-361, 0]),
+        json!([0, 361]),
+        json!(40),
+    ] {
+        refuse(
+            &mut s,
+            "entity.scatter",
+            json!({"count": 3, "components": c, "rotation_range": range}),
+            &["`rotation_range`"],
+        );
+    }
+    refuse(
+        &mut s,
+        "entity.scatter",
+        json!({"count": 3, "components": c, "align": "normal"}),
+        &["`align`", "\"up\", \"slope\""],
+    );
     refuse(
         &mut s,
         "entity.scatter",
@@ -396,4 +422,114 @@ fn bad_exclusions_are_named() {
             &[needle],
         );
     }
+}
+
+#[test]
+fn rotation_range_is_honoured() {
+    // A fan: every copy turns inside it, on both sides of its middle.
+    let mut s = example();
+    let r = scatter(
+        &mut s,
+        json!({"count": 60, "components": oak_template(), "seed": 3, "rotation_range": [40, 100]}),
+    );
+    assert_eq!(r["placed"], json!(60), "{r}");
+    let ts = turns(&placed(&s, &r));
+    assert!(ts.iter().all(|t| (40.0..=100.0).contains(t)), "{ts:?}");
+    assert!(ts.iter().any(|t| *t < 70.0), "{ts:?}");
+    assert!(ts.iter().any(|t| *t > 70.0), "{ts:?}");
+
+    // One value: every copy faces that way, draw or no draw.
+    let mut s = example();
+    let r = scatter(
+        &mut s,
+        json!({"count": 20, "components": oak_template(), "rotation_range": [90, 90]}),
+    );
+    assert!(turns(&placed(&s, &r)).iter().all(|t| *t == 90.0));
+
+    // Around north: negative degrees are taken into [0, 360).
+    let mut s = example();
+    let r = scatter(
+        &mut s,
+        json!({"count": 60, "components": oak_template(), "seed": 3, "rotation_range": [-30, 30]}),
+    );
+    assert_eq!(r["placed"], json!(60), "{r}");
+    let ts = turns(&placed(&s, &r));
+    assert!(ts.iter().all(|t| *t >= 330.0 || *t <= 30.0), "{ts:?}");
+    assert!(ts.iter().any(|t| *t >= 330.0), "{ts:?}");
+    assert!(ts.iter().any(|t| *t <= 30.0), "{ts:?}");
+}
+
+#[test]
+fn a_range_needs_random_rotation() {
+    let mut s = example();
+    refuse(
+        &mut s,
+        "entity.scatter",
+        json!({"count": 3, "components": oak_template(), "random_rotation": false, "rotation_range": [0, 90]}),
+        &["`random_rotation`", "`rotation_range`"],
+    );
+}
+
+#[test]
+fn align_up_changes_nothing_and_slope_waits_for_full_orientation() {
+    let mut a = example();
+    let bare = scatter(
+        &mut a,
+        json!({"count": 20, "components": oak_template(), "seed": 3}),
+    );
+    let mut b = example();
+    let up = scatter(
+        &mut b,
+        json!({"count": 20, "components": oak_template(), "seed": 3, "align": "up"}),
+    );
+    assert_eq!(up, bare);
+    assert_eq!(b.document(), a.document());
+
+    // An entity turns about the vertical axis only until it has full orientation (M3), so a
+    // copy cannot be tilted to the ground yet: said, not silently ignored.
+    let mut s = example();
+    refuse(
+        &mut s,
+        "entity.scatter",
+        json!({"count": 3, "components": oak_template(), "align": "slope"}),
+        &["`align`", "slope", "full orientation"],
+    );
+}
+
+#[test]
+fn a_scatter_without_the_new_parameters_gives_what_it_gave() {
+    // Pinned on 2026-11-27 from the code of before `rotation_range` and `align` existed:
+    // every copy's turn, so the draw, the order and the file text.
+    let call = json!({"count": 12, "components": oak_template(), "name": "Oak", "seed": 3});
+    let mut s = example();
+    let r = scatter(&mut s, call.clone());
+    assert_eq!(
+        r,
+        json!({"placed": 12, "requested": 12, "first_id": 4, "last_id": 15})
+    );
+    assert_eq!(
+        turns(&placed(&s, &r)),
+        [
+            26.232025237842723,
+            176.78248382212035,
+            120.9602147543355,
+            62.28904262790792,
+            68.79741025006027,
+            230.8385861138439,
+            323.5701333693658,
+            136.21145414163774,
+            308.2726402743158,
+            196.16997389138825,
+            194.5751739537027,
+            215.07089523260322,
+        ]
+    );
+
+    // The two parameters at their default values are the same call.
+    let mut t = example();
+    let mut spelled_out = call;
+    spelled_out["rotation_range"] = json!([0, 360]);
+    spelled_out["align"] = json!("up");
+    assert_eq!(scatter(&mut t, spelled_out), r);
+    assert_eq!(t.document(), s.document());
 }

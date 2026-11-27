@@ -23,13 +23,18 @@ const MAX_SCATTER_COUNT: u64 = 5000;
 const TRIES_PER_COPY: u64 = 30;
 /// Most circles one `entity.scatter` keeps clear.
 const MAX_EXCLUDE: usize = 256;
+/// Degrees in a full turn: a copy's turn is taken into [0, this), and `rotation_range` lies
+/// within a full turn either way.
+const FULL_TURN_DEG: f64 = 360.0;
 
 fn scatter_spec() -> CommandSpec {
     spec(
         "entity.scatter",
         "Scatter Entities",
         "Places copies of a template entity on the ground of the terrain, at points drawn from \
-         a seeded generator: inside a circle, or anywhere on the terrain. Points steeper than \
+         a seeded generator: inside a circle, or anywhere on the terrain. Each copy is turned \
+         about +Y by an angle drawn from `rotation_range` (a full random turn by default), \
+         unless `random_rotation` is false. Points steeper than \
          `max_slope_deg`, inside a circle of `exclude`, or closer than `min_distance_m` to a \
          copy placed by the same call are skipped, with a bounded number of tries (30 per \
          copy), so `placed` can be lower than \
@@ -100,9 +105,28 @@ fn scatter_spec() -> CommandSpec {
             param(
                 "random_rotation",
                 T::Boolean,
-                "Turn each copy about +Y by a random angle; false faces them all north.",
+                "Turn each copy about +Y by an angle drawn from `rotation_range`; false faces \
+                 them all north (0 degrees).",
             )
             .default(json!(true)),
+            param(
+                "rotation_range",
+                T::Array,
+                "[min, max] of each copy's turn about +Y in degrees, drawn evenly and taken \
+                 into [0, 360): [40, 100] a fan, [90, 90] one facing for all, [-10, 10] around \
+                 north. Within a full turn either way, min <= max; only with \
+                 `random_rotation` true.",
+            )
+            .default(json!([0, 360])),
+            param(
+                "align",
+                T::String,
+                "\"up\": every copy stands upright. \"slope\": a copy is tilted to the \
+                 normal of the ground it stands on, which is refused until entities have full \
+                 orientation (M3).",
+            )
+            .allowed(&["up", "slope"])
+            .default(json!("up")),
             param(
                 "vary_seed",
                 T::Boolean,
@@ -147,6 +171,41 @@ fn scale_range(p: Params<'_>) -> Result<[f64; 2], CommandError> {
         return Err(wrong());
     }
     Ok([lo, hi])
+}
+
+/// `[min, max]` of the turn about +Y in degrees; `None` when `rotation_range` is left out.
+fn yaw_range(p: Params<'_>) -> Result<Option<[f64; 2]>, CommandError> {
+    let Some(v) = p.value("rotation_range") else {
+        return Ok(None);
+    };
+    let wrong = || {
+        bad(format!(
+            "`rotation_range` must be [min, max] in degrees with -{FULL_TURN_DEG} <= min <= max \
+             <= {FULL_TURN_DEG}, got {}",
+            crate::spec::excerpt(&v.to_string())
+        ))
+    };
+    let Some([lo, hi]) = v.as_array().and_then(|a| match a.as_slice() {
+        [lo, hi] => Some([lo.as_f64()?, hi.as_f64()?]),
+        _ => None,
+    }) else {
+        return Err(wrong());
+    };
+    if !(-FULL_TURN_DEG..=FULL_TURN_DEG).contains(&lo) || !(lo..=FULL_TURN_DEG).contains(&hi) {
+        return Err(wrong());
+    }
+    Ok(Some([lo, hi]))
+}
+
+/// A turn in degrees taken into [0, 360). A value already there stays to the bit, so the
+/// default range draws what it drew before the range existed; this is the old `% 360`, which
+/// took a rare exact 360 to 0, made to work for negative degrees too.
+fn into_turn(deg: f64) -> f64 {
+    if (0.0..FULL_TURN_DEG).contains(&deg) {
+        deg
+    } else {
+        ((deg % FULL_TURN_DEG) + FULL_TURN_DEG) % FULL_TURN_DEG
+    }
 }
 
 /// Where points are drawn.
@@ -377,6 +436,31 @@ fn scatter(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
     }
     let [scale_lo, scale_hi] = scale_range(p)?;
     let random_rotation = p.bool("random_rotation")?.unwrap_or(true);
+    let yaw_range = yaw_range(p)?;
+    if !random_rotation && yaw_range.is_some() {
+        return Err(bad(
+            "`random_rotation` is false, which faces every copy north (0 degrees), and \
+             `rotation_range` is given too: leave `rotation_range` out, or set \
+             `random_rotation` true to draw in the range",
+        ));
+    }
+    match p.str("align")? {
+        None | Some("up") => {}
+        Some("slope") => {
+            return Err(failed(
+                "`align` is \"slope\", which would tilt every copy to the normal of the ground \
+                 it stands on: an entity turns about the vertical axis only until it has full \
+                 orientation (M3), so no copy can be tilted yet. Leave `align` out for upright \
+                 copies, or turn them with `rotation_range`",
+            ));
+        }
+        Some(other) => {
+            return Err(bad(format!(
+                "`align` is {}; it must be \"up\" or \"slope\"",
+                crate::spec::excerpt(other)
+            )));
+        }
+    }
     let vary_seed = p.bool("vary_seed")?.unwrap_or(true);
     let seed = p.u64("seed")?.unwrap_or(edit.world.seed);
     let Some(terrain) = edit.world.terrain.clone() else {
@@ -408,6 +492,8 @@ fn scatter(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
     let mut rng = Rng::new(seed);
     let mut spacing = Spacing::new(min_distance);
     let tries = count.saturating_mul(TRIES_PER_COPY);
+    // The default range is [0, 360]: the draw of a full random turn, as before the range.
+    let [yaw_lo, yaw_hi] = yaw_range.unwrap_or([0.0, FULL_TURN_DEG]);
     let (mut placed, mut first, mut last) = (0u64, None, None);
     for _ in 0..tries {
         if placed >= count {
@@ -431,7 +517,7 @@ fn scatter(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
         placed += 1;
         let scale = rng.range(scale_lo, scale_hi).clamp(scale_lo, scale_hi);
         let rotation_y_deg = if random_rotation {
-            rng.range(0.0, 360.0) % 360.0
+            into_turn(rng.range(yaw_lo, yaw_hi))
         } else {
             0.0
         };
