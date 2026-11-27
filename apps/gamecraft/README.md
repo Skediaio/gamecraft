@@ -16,6 +16,10 @@ cargo run -p gamecraft --release -- --shadow-filter pcss --shadow-radius 0.1   #
 cargo run -p gamecraft --release -- --invert-look     # a gamepad's right stick up looks down
 ```
 
+A release (a tag `v*`, `.github/workflows/release.yml`) ships the window next to the CLI:
+`gamecraft-<tag>-x86_64-linux` with its `.sha256` (`sha256sum -c <file>.sha256`), built for
+Linux x86_64; it needs a Vulkan driver.
+
 The first character in id order of the world shown is the player. The window says on stderr
 whom it follows, before the first frame (which a large world takes minutes to draw) and again
 whenever it changes:

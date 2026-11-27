@@ -123,12 +123,13 @@ fn the_skirmish_project_resolves_to_the_committed_world() {
             .unwrap()
             .layer
             .clone()
-            .unwrap()
     };
-    assert_eq!(layer_of("Oak 1"), "terrain-features");
-    assert_eq!(layer_of("Wall 3"), "terrain-features");
-    assert_eq!(layer_of("House 2"), "village");
-    assert_eq!(layer_of("Patrol Alpha"), "enemies");
+    assert_eq!(layer_of("Oak 1").as_deref(), Some("terrain-features"));
+    assert_eq!(layer_of("Wall 3").as_deref(), Some("terrain-features"));
+    // `village` is the project's default layer (its world.json names it): an entity of its
+    // file is on the default layer, which the document shows as no layer at all.
+    assert_eq!(layer_of("House 2"), None);
+    assert_eq!(layer_of("Patrol Alpha").as_deref(), Some("enemies"));
 }
 
 #[test]
@@ -333,7 +334,9 @@ fn run_info_and_project_new_take_projects() {
         r#"{"id": "Barn"}"#,
     ]);
     assert_eq!(ran.code, 0, "{}", ran.err);
-    assert!(ran.out.contains("\"layer\":\"village\""), "{}", ran.out);
+    // `village` is the Skirmish's default layer (`project.info` names it), and the default
+    // layer is no layer in the document: the file an entity is saved to is `project.info`'s.
+    assert!(ran.out.contains("\"layer\":null"), "{}", ran.out);
     let made = json_of(&[
         "project",
         "new",
@@ -374,7 +377,15 @@ fn the_committed_layer_and_prefab_files_are_in_the_form_a_save_writes() {
         assets: BTreeMap::new(),
     };
     let packs = BTreeMap::from([("skirmish".to_string(), source.clone())]);
-    let (_, world) = gamecraft_project::Project::load("skirmish", &packs, None).unwrap();
+    let (project, mut world) = gamecraft_project::Project::load("skirmish", &packs, None).unwrap();
+    // A new project's default layer is `main` and the Skirmish's is `village`: an entity of
+    // that layer has no layer once loaded. Give the layer its name back, so the new project
+    // gets the Skirmish's three layer files and each can be compared with what is committed.
+    for (id, source) in &project.provenance().entities {
+        if source.layer == project.default_layer() {
+            world.entity_mut(*id).unwrap().layer = Some(source.layer.clone());
+        }
+    }
     let (_, saving) =
         gamecraft_project::Project::create("skirmish", "Skirmish", "village", &world).unwrap();
     let mut compared = 0;

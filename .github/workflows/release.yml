@@ -1,7 +1,9 @@
 name: release
 
-# A tag `v*` builds gamecraft-cli for Linux x86_64 in release mode and publishes it as a GitHub
-# release with its SHA-256 checksum. A tag with a hyphen (`v0.1.0-showcase.1`) is a pre-release.
+# A tag `v*` builds gamecraft-cli and the window gamecraft for Linux x86_64 in release mode and
+# publishes them together as one GitHub release, with a SHA-256 checksum each. A tag with a
+# hyphen (`v0.1.0-showcase.1`) is a pre-release. The release is created only once both are
+# built, so a tag never yields a release with a binary missing.
 on:
   push:
     tags: ["v*"]
@@ -13,22 +15,23 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  gamecraft-cli:
+  binaries:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Build
-        run: cargo build --locked --release -p gamecraft-cli
+        run: cargo build --locked --release -p gamecraft-cli -p gamecraft
       - name: Package
         run: |
-          name="gamecraft-cli-${GITHUB_REF_NAME}-x86_64-linux"
           mkdir -p dist
-          cp target/release/gamecraft-cli "dist/${name}"
-          cd dist
-          sha256sum "${name}" > "${name}.sha256"
-          cat "${name}.sha256"
+          for binary in gamecraft-cli gamecraft; do
+            name="${binary}-${GITHUB_REF_NAME}-x86_64-linux"
+            cp "target/release/${binary}" "dist/${name}"
+            (cd dist && sha256sum "${name}" > "${name}.sha256")
+          done
+          cat dist/*.sha256
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
@@ -36,5 +39,5 @@ jobs:
           flags=""
           case "${GITHUB_REF_NAME}" in *-*) flags="--prerelease" ;; esac
           gh release create "${GITHUB_REF_NAME}" dist/* ${flags} \
-            --title "gamecraft-cli ${GITHUB_REF_NAME}" \
-            --notes "gamecraft-cli built from ${GITHUB_SHA} for Linux x86_64. Verify with: sha256sum -c <file>.sha256"
+            --title "GameCraft ${GITHUB_REF_NAME}" \
+            --notes "gamecraft-cli and the gamecraft window, built from ${GITHUB_SHA} for Linux x86_64 (the window needs a Vulkan driver). Verify each with: sha256sum -c <file>.sha256"

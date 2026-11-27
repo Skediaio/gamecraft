@@ -192,8 +192,14 @@ pub(crate) fn resolve(packs: &[&Pack], world: &str) -> Result<Resolved, ProjectE
 }
 
 /// The world `r` describes: the slots get runtime ids 1, 2, ... in their order. Every rule of
-/// the world document is checked; an error names the entity's string id and file.
-pub(crate) fn build_world(r: &Resolved, world_name: &str) -> Result<World, ProjectError> {
+/// the world document is checked; an error names the entity's string id and file. An entity
+/// of the layer file `default_layer` is on the default layer: the document shows no layer for
+/// it, as for an entity a command adds without one (the project saves it to that file again).
+pub(crate) fn build_world(
+    r: &Resolved,
+    world_name: &str,
+    default_layer: &str,
+) -> Result<World, ProjectError> {
     if r.slots.len() > gamecraft_world::limits::MAX_ENTITIES {
         return Err(ProjectError::new(format!(
             "the world `{world_name}` has {} entities; a world holds at most {}",
@@ -222,7 +228,8 @@ pub(crate) fn build_world(r: &Resolved, world_name: &str) -> Result<World, Proje
                 )
             })?),
         };
-        entities.push(slot.entity.to_world_json(i as u64 + 1, parent, &slot.layer));
+        let layer = (slot.layer != default_layer).then_some(slot.layer.as_str());
+        entities.push(slot.entity.to_world_json(i as u64 + 1, parent, layer));
     }
     let mut doc = r.fields.clone();
     for key in PROJECT_KEYS {

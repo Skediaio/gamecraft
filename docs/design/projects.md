@@ -184,7 +184,13 @@ What the files are, where it differs from the method above or adds to it:
   of 1 to 64 ASCII letters, digits, `-` and `_` (it becomes a file name), `None` for the world's
   default layer. `entity.add`, `entity.set` (with the entity's children) and `prefab.spawn` take
   it, `entity.get` and `world.inspect` show it, and the `.gamecraft` format keeps it. A loaded
-  entity carries its layer's name.
+  entity carries the name of its layer file, except in the project's default layer: an entity
+  of that file is on the default layer and has no layer, whatever the file is called (`main`,
+  or the `default_layer` a project or a mod names), exactly as an entity a command adds without
+  one, and a save puts it back in that file. So `entity.get` answers `layer: null` on the
+  default layer in a project too (2026-11-27; it answered the file's name, and a script baked
+  without naming a layer hashed otherwise once opened than run directly). A command that names
+  the default layer itself (`layer: "main"`) is saved to the same file and loads as no layer.
 - **The index** has the tables `entities(id, key, name, layer, pack, prefab, parent, x, y, z,
   rotation_y_deg, scale, tags, components)` (`scale`: the largest of an entity's scales along its
   axes), `entity_tags(entity_id, tag)`,
