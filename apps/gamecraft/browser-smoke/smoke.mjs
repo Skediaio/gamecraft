@@ -1,15 +1,17 @@
 #!/usr/bin/env node
 // Browser smoke check of the GameCraft window: serves a Trunk build, opens it in headless
-// Chromium on WebGPU, waits for frames, holds W for two seconds, and fails on console errors,
-// WebGPU validation messages, panics, the page's error card, a uniform picture or a walk that
-// changes nothing. Node 22 or later (built-in WebSocket and fetch), no packages. Adapted from
-// VisionCraft's apps/visioncraft/browser-smoke/smoke.mjs (MIT).
+// Chromium on WebGPU, waits for frames, holds W, and fails on console errors, WebGPU validation
+// messages, panics, the page's error card, a canvas that is not the window's size (a uniform
+// picture), a walk that changes nothing. Node 22 or later (built-in WebSocket and fetch), no
+// packages. Adapted from VisionCraft's apps/visioncraft/browser-smoke/smoke.mjs (MIT).
 //
 //   node apps/gamecraft/browser-smoke/smoke.mjs --dist apps/gamecraft/dist \
-//     [--chrome /usr/bin/chromium-browser] [--out out] [--size 1280x720] [--query "quality=low"]
+//     [--chrome /usr/bin/chromium-browser] [--out out] [--size 1280x720] [--query "quality=low"] \
+//     [--software-gpu] [--frames 60] [--walk 2000] [--timeout 240]
 //
 // Writes <out>/window-browser.png (after the first frames) and <out>/window-browser-walked.png
-// (after the walk); exits 1 when a check failed.
+// (after the walk); exits 1 when a check failed. --software-gpu is for a machine without a GPU
+// (CI): Chromium then draws everything with SwiftShader, a frame every second or two.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -28,6 +30,10 @@ const QUERY = opt('query', '');
 const [W, H] = opt('size', '1280x720').split('x').map(Number);
 const LOAD_TIMEOUT_S = Number(opt('timeout', '240'));
 const FRAMES = Number(opt('frames', '60'));
+// With --software-gpu Chromium draws with SwiftShader on every path (a machine without a GPU).
+const SOFTWARE_GPU = args.includes('--software-gpu');
+// How long W is held, milliseconds; the walk must still present more than ten frames.
+const WALK_MS = Number(opt('walk', '2000'));
 fs.mkdirSync(OUT, { recursive: true });
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -54,21 +60,32 @@ const PAGE = `http://127.0.0.1:${server.address().port}/${QUERY ? `?${QUERY}` : 
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'gamecraft-smoke-'));
 const PORT = 9300 + Math.floor(Math.random() * 600);
 const chrome = spawn(CHROME, ['--headless=new', '--no-sandbox', `--user-data-dir=${profile}`, `--remote-debugging-port=${PORT}`,
-  '--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-angle=vulkan', '--ignore-gpu-blocklist',
+  '--enable-unsafe-webgpu', '--enable-features=Vulkan', `--use-angle=${SOFTWARE_GPU ? 'swiftshader' : 'vulkan'}`,
+  '--ignore-gpu-blocklist',
+  // --software-gpu: the GPU process composites on SwiftShader too. Without a GPU, Chrome offers
+  // WebGPU on SwiftShader only (never on lavapipe), and it shows a WebGPU canvas only when GL
+  // and compositing run on SwiftShader as well; on lavapipe the canvas stays blank.
+  ...(SOFTWARE_GPU ? ['--use-vulkan=swiftshader'] : []),
   // A headless page is never in front: keep its animation frames and timers running.
   '--disable-renderer-backgrounding', '--disable-background-timer-throttling', '--disable-backgrounding-occluded-windows',
   `--window-size=${W},${H}`, '--no-first-run', 'about:blank'], { stdio: 'ignore' });
-const finish = code => {
+let exited = false;
+chrome.on('exit', () => { exited = true; });
+const finish = async code => {
   chrome.kill();
+  // Chromium writes into its profile until it is gone: removing it earlier fails (ENOTEMPTY),
+  // and a run that passed every check would still end on that error.
+  for (let i = 0; i < 40 && !exited; i++) await sleep(250);
+  if (!exited) chrome.kill('SIGKILL');
   server.close();
-  fs.rmSync(profile, { recursive: true, force: true });
+  fs.rmSync(profile, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   process.exit(code);
 };
 let tabs;
 for (let i = 0; i < 80 && !tabs; i++) {
   try { tabs = await (await fetch(`http://127.0.0.1:${PORT}/json`)).json(); } catch { await sleep(250); }
 }
-if (!tabs) { log('FAIL Chromium did not start:', CHROME); finish(1); }
+if (!tabs) { log('FAIL Chromium did not start:', CHROME); await finish(1); }
 const ws = new WebSocket(tabs.find(t => t.type === 'page').webSocketDebuggerUrl);
 await new Promise(r => { ws.onopen = r; });
 let nextId = 0;
@@ -131,7 +148,9 @@ const frames = () => evaluate('window.__gcFrames');
 log('opening', PAGE);
 await cdp('Page.navigate', { url: PAGE });
 let state = { frames: 0, failed: false };
-for (let i = 0; i < LOAD_TIMEOUT_S * 4; i++) {
+// By the clock as well as by count: each answer from the page waits for a frame, 20 s on a software adapter.
+const deadline = Date.now() + LOAD_TIMEOUT_S * 1000;
+for (let i = 0; i < LOAD_TIMEOUT_S * 4 && Date.now() < deadline; i++) {
   await sleep(250);
   try {
     state = await evaluate('({ frames: window.__gcFrames, failed: !!window.__gcFailed })');
@@ -143,18 +162,28 @@ check('the page shows no error card', !state.failed,
 check(`at least ${FRAMES} frames were presented`, state.frames >= FRAMES, `${state.frames} frames`);
 const title = await evaluate('document.title');
 check('the title names the world', title.startsWith('GameCraft: '), JSON.stringify(title));
+// Which adapter drew: a fallback adapter (SwiftShader) where there is no GPU.
+const adapter = await evaluate("(async () => { const a = await navigator.gpu.requestAdapter(); " +
+  "return a ? `${a.info.vendor} / ${a.info.architecture}${a.info.isFallbackAdapter ? ' (fallback)' : ''}` : 'none'; })()").catch(() => 'none');
+log('adapter:', adapter);
+// A canvas of the window's size: in the browser a window can keep the 1x1 it configured before
+// its first resize event arrived, and then shows one stretched pixel.
+const [canvasW, canvasH] = await evaluate("(() => { const c = document.getElementById('gamecraft_canvas'); return c ? [c.width, c.height] : [0, 0]; })()");
+const canvasOk = canvasW >= W && canvasH >= H;
+check('the canvas has the window\'s size', canvasOk, canvasOk ? `${canvasW}x${canvasH}`
+  : `${canvasW}x${canvasH} for a ${W}x${H} window: the window missed a resize (apps/gamecraft/src/app.rs, Gpu::new and Resized)`);
 const first = await screenshot('window-browser.png');
 
-// Walk: hold W for two seconds. No click: the keys work without the pointer lock (the page
+// Walk: hold W for WALK_MS. No click: the keys work without the pointer lock (the page
 // focuses the canvas), and the walk is what is checked here, not the mouse look.
 const key = type => cdp('Input.dispatchKeyEvent', { type, key: 'w', code: 'KeyW', windowsVirtualKeyCode: 87, nativeVirtualKeyCode: 87 });
 const before = await frames();
 await key('keyDown');
-await sleep(2000);
+await sleep(WALK_MS);
 await key('keyUp');
 await sleep(500);
 const walkedFrames = (await frames()) - before;
-check('frames kept coming during the walk', walkedFrames > 10, `${walkedFrames} frames in 2.5 s`);
+check('frames kept coming during the walk', walkedFrames > 10, `${walkedFrames} frames in ${(WALK_MS + 500) / 1000} s`);
 const second = await screenshot('window-browser-walked.png');
 check('the walk changed the picture', first !== second);
 
@@ -163,4 +192,4 @@ check('no errors in the console', bad.length === 0, bad.map(l => `${l.level}: ${
 log('console:', consoleLines.map(l => `${l.level}: ${l.text}`).join('\n  '));
 const failed = checks.filter(c => !c.ok);
 log(failed.length ? `${failed.length} checks failed` : 'all checks passed');
-finish(failed.length ? 1 : 0);
+await finish(failed.length ? 1 : 0);

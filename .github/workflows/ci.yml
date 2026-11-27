@@ -59,6 +59,69 @@ jobs:
       - run: echo "$HOME/.wasm-bindgen/bin" >> "$GITHUB_PATH"
       - run: cargo xtask wasm-hash
 
+  # The window in a browser (docs/roadmap.md, M1): Trunk builds it for wasm32, the smoke test
+  # walks it in headless Chrome on WebGPU over SwiftShader, and its two pictures are kept.
+  browser-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      # Trunk's static musl release, checked against the sha256 published with it: the same
+      # artifact on every run, and nothing to compile. Bump the version and the hash together.
+      TRUNK_VERSION: 0.22.2
+      TRUNK_SHA256: 4a90216d93c553f3d8b7401fce0dee588e0fb1eb1c6a379ebac81fabe820f25b
+      # Chrome for Testing by version: the Chrome release the developer's Chromium is built from.
+      CHROME_VERSION: 157.0.8103.78
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Trunk
+        run: |
+          curl --fail --location --proto '=https' --tlsv1.2 --retry 3 --output "$RUNNER_TEMP/trunk.tar.gz" \
+            "https://github.com/trunk-rs/trunk/releases/download/v$TRUNK_VERSION/trunk-x86_64-unknown-linux-musl.tar.gz"
+          echo "$TRUNK_SHA256  $RUNNER_TEMP/trunk.tar.gz" | sha256sum --check --strict
+          mkdir -p "$HOME/.trunk/bin"
+          tar -xzf "$RUNNER_TEMP/trunk.tar.gz" --directory "$HOME/.trunk/bin"
+          echo "$HOME/.trunk/bin" >> "$GITHUB_PATH"
+      # Trunk fetches the wasm-bindgen CLI of Cargo.lock and wasm-opt itself.
+      - name: Build the window
+        working-directory: apps/gamecraft
+        run: trunk --version && trunk build --release
+      # Its libraries are on the image, which comes with Google Chrome; the binary's path is the
+      # step's output.
+      - uses: browser-actions/setup-chrome@v2
+        id: chrome
+        with:
+          chrome-version: ${{ env.CHROME_VERSION }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '26.13.1'
+      # Lavapipe gives Chrome's GPU process a Vulkan device to start with: without any, Chrome
+      # offers no WebGPU and the page shows its error card. WebGPU itself runs on Chrome's own
+      # SwiftShader (smoke.mjs --software-gpu): with only lavapipe, Chrome offers no other
+      # software adapter, and it shows a WebGPU canvas only when compositing and GL run on
+      # SwiftShader too.
+      - name: Software Vulkan adapter (Chrome)
+        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
+      # 640x360, low quality and few frames: SwiftShader draws a frame every two seconds or so,
+      # and the walk is held long enough for its ten frames.
+      - name: The smoke test
+        run: >
+          node apps/gamecraft/browser-smoke/smoke.mjs
+          --dist apps/gamecraft/dist --chrome "${{ steps.chrome.outputs.chrome-path }}"
+          --out browser-smoke-out --size 640x360 --query "quality=low" --software-gpu
+          --frames 20 --walk 60000 --timeout 900
+      # Also after a failed run: the pictures show what was drawn.
+      - name: The two pictures
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: browser-smoke
+          path: browser-smoke-out/*.png
+          if-no-files-found: warn
+
   deny:
     runs-on: ubuntu-latest
     steps:

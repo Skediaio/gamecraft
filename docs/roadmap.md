@@ -85,8 +85,10 @@ Done 2026-11-18: `apps/gamecraft`, the window on winit and wgpu, native and in t
 first- and third-person cameras, lights drawn, and `--stdin` so an agent drives the window a
 person watches; a headless Chromium smoke test walks in the browser. Gamepads since 2026-11-19 (in the browser always; natively behind the feature `native-gamepad`,
 which needs the system's libudev development files). The hash is proven equal natively and in wasm (`cargo xtask wasm-hash`, 6 scenarios, in CI)
-since 2026-11-19. Open: the socket control channel and `--bridge`, a real native window tried by
-a person.
+since 2026-11-19. The smoke test runs in CI since 2026-11-27 (the `browser-smoke` job: a Trunk build walked in headless Chrome on SwiftShader, its two pictures kept).
+Open: the socket control channel and `--bridge`, a real native window tried by a person, and the canvas that stays 1×1 after
+loading in the browser in about half the runs (the window drops its first resize while the GPU is being created,
+`apps/gamecraft/src/app.rs`), which fails that job until it is fixed.
 
 
 A person and an agent are in the same world, in a window and in the browser.
@@ -98,7 +100,7 @@ A person and an agent are in the same world, in a window and in the browser.
 - The control channel: an agent drives the window the developer is watching
   (`gamecraft-cli mcp --bridge`), and takes its screenshot.
 - The state hash proven equal natively and in wasm, in CI.
-- A browser smoke test in headless Chromium.
+- A browser smoke test in headless Chromium, in CI.
 
 **Done when:** the M0 valley is walked with the keyboard in Chromium, and an agent changes the
 world over MCP while the developer walks in it.
