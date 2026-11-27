@@ -57,7 +57,11 @@ in other layers, never in the layers a script owns (the next bake would remove t
 
 The ids of a celled project follow the order of its cells (x, then z), so a script that adds
 entities in another order gives other runtime ids, and another state hash, than the same script
-run directly; with one file per layer (`--cell-size-m 0`) the order is the script's.
+run directly; with one file per layer (`--cell-size-m 0`) the order is the script's, and so is
+the hash. Leave `layer` out where a step means the default layer: the opened project shows that
+layer as none, while a step that names the default layer itself (`"layer": "main"`) gives its
+entities that name as long as the script runs, so such a script hashes otherwise once baked and
+opened than run directly.
 
 ## Large worlds
 

@@ -78,7 +78,10 @@ fn load_gives_the_same_world_and_saving_it_unchanged_writes_nothing() {
     let (project, loaded) = load_one("game", &source);
     assert_eq!(canonical(&loaded), canonical(&original));
     let sign = loaded.entities().find(|e| e.name == "Sign").unwrap();
-    assert_eq!(sign.layer.as_deref(), Some("main"));
+    assert_eq!(
+        sign.layer, None,
+        "an entity of the default layer's file is on the default layer, which is no layer"
+    );
     let saving = project.plan_save(&loaded).unwrap();
     assert!(saving.plan.is_empty(), "{:?}", saving.plan);
     // And through a second load: still nothing.
@@ -109,6 +112,131 @@ fn a_hand_written_file_in_another_layout_is_not_rewritten_by_an_unchanged_save()
     assert_eq!(world.name, "w", "the world's name defaults to its folder");
     assert_eq!(world.seed, 4);
     assert!(project.plan_save(&world).unwrap().plan.is_empty());
+}
+
+/// The layer of the entity called `name`.
+fn layer_of(world: &World, name: &str) -> Option<String> {
+    world
+        .entity(world.find(name).unwrap())
+        .unwrap()
+        .layer
+        .clone()
+}
+
+#[test]
+fn an_entity_of_the_default_layer_file_is_on_the_default_layer_however_it_got_there() {
+    // The default layer is `map`: its file is `layers/map.json`, and `main` is a layer of its
+    // own here, like any other name.
+    let files = [
+        (
+            "pack.json",
+            r#"{"gamecraft_pack": 1, "id": "tiny", "worlds": ["w"]}"#,
+        ),
+        (
+            "worlds/w/world.json",
+            r#"{"gamecraft_world": 1, "default_layer": "map"}"#,
+        ),
+        (
+            "worlds/w/layers/map.json",
+            r#"{"gamecraft_layer": 1, "entities": [
+                {"id": "a", "name": "A", "position": [1, 2, 3]},
+                {"id": "b", "name": "B", "position": [4, 5, 6]} ]}"#,
+        ),
+        (
+            "worlds/w/layers/main.json",
+            r#"{"gamecraft_layer": 1, "entities": [
+                {"id": "c", "name": "C", "position": [7, 8, 9]} ]}"#,
+        ),
+    ];
+    let mut source = pack("tiny", &files);
+    let (mut project, mut world) = load_one("tiny", &source);
+    assert_eq!(layer_of(&world, "A"), None);
+    assert_eq!(layer_of(&world, "B"), None);
+    assert_eq!(layer_of(&world, "C").as_deref(), Some("main"));
+    // Naming the default layer and naming none are the same layer: both are saved to
+    // `layers/map.json`, so both load as the default layer.
+    world.entity_mut(world.find("B").unwrap()).unwrap().layer = Some("map".into());
+    let d = world
+        .add_entity(gamecraft_world::EntityDraft {
+            name: "D".into(),
+            layer: Some("map".into()),
+            ..gamecraft_world::EntityDraft::default()
+        })
+        .unwrap();
+    let e = world
+        .add_entity(gamecraft_world::EntityDraft {
+            name: "E".into(),
+            ..gamecraft_world::EntityDraft::default()
+        })
+        .unwrap();
+    assert_eq!(project.layer_of(world.entity(d).unwrap()), "map");
+    assert_eq!(project.layer_of(world.entity(e).unwrap()), "map");
+    let saving = project.plan_save(&world).unwrap();
+    let paths: Vec<&str> = saving.plan.writes.keys().map(String::as_str).collect();
+    assert_eq!(paths, vec!["worlds/w/layers/map.json"]);
+    apply(&mut source, &saving.plan);
+    project.finish_save(saving);
+    assert!(project.plan_save(&world).unwrap().plan.is_empty());
+    let (_, reloaded) = load_one("tiny", &source);
+    for name in ["A", "B", "D", "E"] {
+        assert_eq!(layer_of(&reloaded, name), None, "{name}");
+    }
+    assert_eq!(layer_of(&reloaded, "C").as_deref(), Some("main"));
+}
+
+#[test]
+fn the_default_layer_a_mod_names_is_the_one_for_every_pack_and_an_unchanged_save_writes_nothing() {
+    // The game's default layer is `main`; the mod makes `terrain` the default layer instead.
+    let (game, _, _) = game();
+    let night = pack(
+        "night",
+        &[
+            (
+                "pack.json",
+                r#"{"gamecraft_pack": 1, "id": "night", "depends": [{"id": "game"}]}"#,
+            ),
+            (
+                "worlds/village/world.json",
+                r#"{"gamecraft_world": 1, "default_layer": "terrain"}"#,
+            ),
+        ],
+    );
+    let mut all = packs(vec![("game", game), ("night", night)]);
+    let (mut project, mut world) = Project::load("night", &all, None).unwrap();
+    assert_eq!(project.default_layer(), "terrain");
+    for i in 0..3 {
+        let rock = world.find(&format!("Rock {i}")).unwrap();
+        assert_eq!(
+            world.entity(rock).unwrap().layer,
+            None,
+            "the rocks are in the default layer now, whoever's pack they come from"
+        );
+        assert_eq!(project.layer_of(world.entity(rock).unwrap()), "terrain");
+    }
+    assert_eq!(
+        layer_of(&world, "Sign").as_deref(),
+        Some("main"),
+        "`main` is a layer of its own under this mod"
+    );
+    assert!(project.plan_save(&world).unwrap().plan.is_empty());
+    // An entity added without a layer goes to the mod's default layer, in the mod's own pack.
+    world
+        .add_entity(gamecraft_world::EntityDraft {
+            name: "Tent".into(),
+            ..gamecraft_world::EntityDraft::default()
+        })
+        .unwrap();
+    let saving = project.plan_save(&world).unwrap();
+    let paths: Vec<&str> = saving.plan.writes.keys().map(String::as_str).collect();
+    assert_eq!(paths, vec!["worlds/village/layers/terrain.json"]);
+    apply(all.get_mut("night").unwrap(), &saving.plan);
+    project.finish_save(saving);
+    let (again, reloaded) = Project::load("night", &all, None).unwrap();
+    assert_eq!(layer_of(&reloaded, "Tent"), None);
+    assert_eq!(
+        again.provenance().entities[&reloaded.find("Tent").unwrap()].layer,
+        "terrain"
+    );
 }
 
 #[test]

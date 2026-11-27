@@ -286,12 +286,13 @@ impl Project {
         };
         let all: Vec<&Pack> = parsed.iter().collect();
         let resolved = resolve(&all, &chosen)?;
-        let world = build_world(&resolved, &chosen)?;
+        let default_layer = resolved.default_layer();
+        let world = build_world(&resolved, &chosen, &default_layer)?;
         let (deps, root_pack) = match all.split_last() {
             Some((last, deps)) => (deps, *last),
             None => return Err(ProjectError::new("the project has no packs")),
         };
-        let base = base_of(deps, &chosen)?;
+        let base = base_of(deps, &chosen, &default_layer)?;
         let mut project = Project {
             root: root.to_string(),
             world: chosen.clone(),
@@ -303,7 +304,7 @@ impl Project {
                 })
                 .collect(),
             worlds,
-            default_layer: resolved.default_layer(),
+            default_layer,
             layer_order: resolved.layer_order(),
             cell_size: resolved.cell_size(),
             partial: cells.cloned(),
@@ -979,7 +980,10 @@ impl Project {
 }
 
 /// What the dependencies alone resolve to for `world`, normalised through a world document.
-fn base_of(deps: &[&Pack], world: &str) -> Result<Base, ProjectError> {
+/// `default_layer` is the default layer of the whole project (`base_of` is given the
+/// dependencies without the root pack, whose `world.json` may name it): the entities of the
+/// dependencies are on the default layer exactly where a save puts them back.
+fn base_of(deps: &[&Pack], world: &str, default_layer: &str) -> Result<Base, ProjectError> {
     let resolved = resolve(deps, world)?;
     let mut base = Base {
         has_world: resolved.has_world,
@@ -989,7 +993,7 @@ fn base_of(deps: &[&Pack], world: &str) -> Result<Base, ProjectError> {
     if !resolved.has_world {
         return Ok(base);
     }
-    let built = build_world(&resolved, world)?;
+    let built = build_world(&resolved, world, default_layer)?;
     base.fields = world_fields(&built)?;
     base.edits = built
         .terrain

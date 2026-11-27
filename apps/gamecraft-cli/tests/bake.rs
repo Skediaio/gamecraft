@@ -19,8 +19,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-/// The steps of a script of `count` boxes with their layer named, over a kilometre, after a
-/// flat terrain.
+/// The steps of a script of `count` boxes in the default layer (a step names no layer, as
+/// `guide/generated-worlds.md` recommends), over a kilometre, after a flat terrain.
 fn steps(count: usize) -> Vec<Value> {
     let mut steps = vec![json!([
         "terrain.set",
@@ -33,7 +33,6 @@ fn steps(count: usize) -> Vec<Value> {
             "entity.add",
             {
                 "name": format!("Box {i}"),
-                "layer": "main",
                 "position": [x, 0.0, z],
                 "components": [{"type": "shape", "kind": "box", "size": [4, 3, 4],
                                 "color": [0.6, 0.5, 0.4], "solid": true}]
@@ -159,9 +158,11 @@ fn a_script_baked_into_a_new_project_is_celled_and_hashes_as_run() {
     );
     assert!(files.contains_key(Path::new("pack.json")));
     assert!(!files.contains_key(Path::new("worlds/main/layers/main.json")));
-    // The same entities as running the script directly. In cells the ids follow the cell
-    // order, so the state hash differs from a run that adds in another order; with one file
-    // per layer (a cell size of 0) the order, and so the hash, is the script's.
+    // The same entities as running the script directly, the default layer included: the
+    // project's default layer is no layer in the document, as for a step that names none. In
+    // cells the ids follow the cell order, so the state hash differs from a run that adds in
+    // another order; with one file per layer (a cell size of 0) the order, and so the hash,
+    // is the script's.
     let steps = steps(400);
     let direct = hash_of(&steps, None, &temp);
     let whole = bake(

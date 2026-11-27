@@ -107,9 +107,16 @@ fn project_new_writes_the_folder_and_the_project_is_open_and_clean() {
         on_disk,
         "an unchanged save writes nothing"
     );
-    // The document carries the layers it got from the files.
-    let sign = ok(&mut h, "entity.get", json!({"id": "Sign"}));
-    assert_eq!(sign["layer"], json!("main"));
+    // The document carries the layers it got from the files: a layer of its own by name, the
+    // default layer as none (the documented answer of `entity.get`).
+    for (name, layer) in [
+        ("Sign", Value::Null),
+        ("Hut", json!("village")),
+        ("Guard", json!("enemies")),
+    ] {
+        let got = ok(&mut h, "entity.get", json!({"id": name}));
+        assert_eq!(got["layer"], layer, "{name}");
+    }
     // An existing, non-empty folder is refused.
     let e = err(
         &mut h,

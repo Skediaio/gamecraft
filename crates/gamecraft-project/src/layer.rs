@@ -62,8 +62,9 @@ impl LayerEntity {
         }
     }
 
-    /// The entity in the `.gamecraft` format, under the runtime id `id`.
-    pub(crate) fn to_world_json(&self, id: u64, parent: Option<u64>, layer: &str) -> Value {
+    /// The entity in the `.gamecraft` format, under the runtime id `id` and in `layer` (`None`:
+    /// the world's default layer).
+    pub(crate) fn to_world_json(&self, id: u64, parent: Option<u64>, layer: Option<&str>) -> Value {
         let mut v = json!({
             "id": id,
             "name": self.name,
