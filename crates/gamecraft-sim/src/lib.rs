@@ -282,10 +282,17 @@ pub struct Sim {
     index: SpatialIndex,
     /// The water areas of `world`, derived by [`Sim::replace_world`] ([`water`]).
     water: water::Waters,
-    /// The characters of the running world, in id order: they move every tick.
+    /// The characters of the running world, in id order: they move every tick
+    /// ([`Sim::characters`]).
     characters: Vec<EntityId>,
+    /// The entities of the running world with a `health` component, in id order: what
+    /// [`Sim::state_hash`] reads of the world besides the characters, so it never walks
+    /// the world.
+    healths: Vec<EntityId>,
     /// How many solids the steps have tested so far: the work ([`Sim::solid_tests`]).
     solid_tests: u64,
+    /// How many entities the state hashes have read so far: the work ([`Sim::hash_reads`]).
+    hash_reads: Cell<u64>,
     /// The hash of `world` without its characters' positions and rotations.
     static_hash: u64,
     /// The zones, interactables and trigger times of `world`, derived by
@@ -334,7 +341,9 @@ impl Sim {
             index: SpatialIndex::new(),
             water: water::Waters::default(),
             characters: Vec::new(),
+            healths: Vec::new(),
             solid_tests: 0,
+            hash_reads: Cell::new(0),
             static_hash: 0,
             watch: events::Watch::default(),
             inside: BTreeSet::new(),
@@ -575,6 +584,18 @@ impl Sim {
     /// collision (AGENTS.md rule 18).
     pub fn solid_tests(&self) -> u64 {
         self.solid_tests
+    }
+
+    /// How many entities [`Sim::state_hash`] has read so far: a count of the work of the
+    /// hash (AGENTS.md rule 18). It grows with what the hash covers, the characters and
+    /// their health, launchers and behaviours, never with the size of the world.
+    pub fn hash_reads(&self) -> u64 {
+        self.hash_reads.get()
+    }
+
+    /// Counts an entity the state hash read.
+    fn read(&self) {
+        self.hash_reads.set(self.hash_reads.get().saturating_add(1));
     }
 
     /// The depth of the water the character `id` stands in, metres: `None` for a character on
@@ -820,6 +841,15 @@ impl Sim {
         self.bodies.iter().map(|(id, body)| (*id, body))
     }
 
+    /// Every entity of the running world with a `character` component, in id order: the
+    /// same entities as [`Sim::bodies`], as a list kept up to date by
+    /// [`Sim::replace_world`]. What whoever shows the running world iterates to find its
+    /// characters: the same as a search of the world for its `character` components,
+    /// without walking it (AGENTS.md rule 18).
+    pub fn characters(&self) -> &[EntityId] {
+        &self.characters
+    }
+
     /// Advances `ticks` fixed steps (at most [`MAX_STEP_TICKS`]). Never fails and never writes
     /// a non-finite number into the world.
     pub fn step(&mut self, ticks: u32) {
@@ -951,20 +981,36 @@ impl Sim {
             (Some(terrain), _, _) => Some(Some(Arc::new(terrain.build().map_err(to_sim)?))),
             (None, _, _) => Some(None),
         };
+        // One pass over the world (in id order) gathers everything derived from its
+        // entities: the characters and their bodies and inputs, the magazines, the brains,
+        // the entities with health, the zones, the interactables and the solids.
         let mut bodies = BTreeMap::new();
         let mut inputs = BTreeMap::new();
+        let mut magazines = BTreeMap::new();
+        let mut brains = BTreeMap::new();
+        let mut characters = Vec::new();
+        let mut healths = Vec::new();
+        let mut watch = events::Watch::default();
+        let mut solids = solid::Solids::default();
         for entity in world.entities() {
             if entity.character().is_some() {
+                characters.push(entity.id);
                 let body = self.bodies.get(&entity.id).copied().unwrap_or_default();
                 bodies.insert(entity.id, body);
                 if let Some(input) = self.inputs.get(&entity.id) {
                     inputs.insert(entity.id, *input);
                 }
             }
-        }
-        let mut magazines = BTreeMap::new();
-        let mut brains = BTreeMap::new();
-        for entity in world.entities() {
+            if entity.health().is_some() {
+                healths.push(entity.id);
+            }
+            if entity.zone().is_some() {
+                watch.zones.push(entity.id);
+            }
+            if entity.interactable().is_some() {
+                watch.interactables.push(entity.id);
+            }
+            solids.add(&world, entity);
             if let Some(launcher) = entity.launcher() {
                 let mut magazine = self
                     .magazines
@@ -997,7 +1043,8 @@ impl Sim {
         self.sounds.retain(|(id, _)| brains.contains_key(id));
         self.magazines = magazines;
         self.brains = brains;
-        self.watch = events::Watch::of(&world);
+        watch.times = events::Watch::times_of_triggers(&world);
+        self.watch = watch;
         let zone_ids: BTreeSet<EntityId> = self.watch.zones.iter().copied().collect();
         self.inside
             .retain(|(who, zone)| bodies.contains_key(who) && zone_ids.contains(zone));
@@ -1006,13 +1053,7 @@ impl Sim {
         // The index changes only for the entities the change touched.
         let mut index = std::mem::take(&mut self.index);
         index.update(&self.world, &world);
-        let solids = solid::Solids::of(&world);
         let water = water::Waters::of(&world);
-        let characters: Vec<EntityId> = world
-            .entities()
-            .filter(|e| e.character().is_some())
-            .map(|e| e.id)
-            .collect();
         self.world = world;
         if let Some(heights) = rebuilt {
             self.heights = heights;
@@ -1024,6 +1065,7 @@ impl Sim {
         self.solids = solids;
         self.water = water;
         self.characters = characters;
+        self.healths = healths;
         Ok(())
     }
 
@@ -1042,6 +1084,7 @@ impl Sim {
         for (id, body) in &self.bodies {
             hasher.write_u64(id.0);
             if let Some(entity) = self.world.entity(*id) {
+                self.read();
                 for v in entity.position {
                     hasher.write_f64(v);
                 }
@@ -1117,10 +1160,17 @@ impl Sim {
     /// The combat part of [`Sim::state_hash`], written only when there is any, so a world
     /// without it hashes as before.
     fn hash_combat(&self, hasher: &mut StateHasher) {
+        // The entities with health are listed when the world is taken over: the same
+        // entities in the same (id) order as a search of the world for its `health`
+        // components would give, without walking it.
         let healths: Vec<(EntityId, f64)> = self
-            .world
-            .entities()
-            .filter_map(|e| e.health().map(|h| (e.id, h.current)))
+            .healths
+            .iter()
+            .filter_map(|id| {
+                self.read();
+                let health = self.world.entity(*id)?.health()?;
+                Some((*id, health.current))
+            })
             .collect();
         let aims: Vec<(EntityId, &Input)> = self
             .inputs
@@ -1228,27 +1278,43 @@ impl Sim {
 /// rotation set to zero, since those move and are hashed per tick by [`Sim::state_hash`], and
 /// the derived bounds of the model assets that collide. What only changes a picture is left
 /// out: the distances at which a model changes level of detail and stops being drawn.
+/// Called with a world that passed [`World::validate`].
 fn static_hash(world: &World) -> Result<u64, SimError> {
     let mut still = world.clone();
-    let characters: Vec<EntityId> = world
-        .entities()
-        .filter(|e| e.character().is_some())
-        .map(|e| e.id)
-        .collect();
+    // One pass over the world names the characters and the models drawn at distances of
+    // their own, and the assets that collide by their bounds and those that collide as
+    // their parts.
+    let mut characters: Vec<EntityId> = Vec::new();
+    let mut drawn_far: Vec<EntityId> = Vec::new();
+    let mut used: BTreeSet<&str> = BTreeSet::new();
+    let mut meshed: Vec<(&str, &[gamecraft_world::ModelBox])> = Vec::new();
+    for e in world.entities() {
+        if e.character().is_some() {
+            characters.push(e.id);
+        }
+        let Some(m) = e.model() else {
+            continue;
+        };
+        if m.lod_distances_m.is_some() || m.draw_distance_m.is_some() {
+            drawn_far.push(e.id);
+        }
+        if m.collider.collides() {
+            used.insert(m.asset.as_str());
+        }
+        // One entry per entity whose model has the `mesh` collider, as before: several
+        // entities on one asset are several entries.
+        if m.collider == gamecraft_world::ModelCollider::Mesh
+            && let Some(parts) = world.model_parts(&m.asset)
+        {
+            meshed.push((m.asset.as_str(), parts));
+        }
+    }
     for id in characters {
         if let Some(entity) = still.entity_mut(id) {
             entity.position = [0.0; 3];
             entity.rotation_y_deg = 0.0;
         }
     }
-    let drawn_far: Vec<EntityId> = world
-        .entities()
-        .filter(|e| {
-            e.model()
-                .is_some_and(|m| m.lod_distances_m.is_some() || m.draw_distance_m.is_some())
-        })
-        .map(|e| e.id)
-        .collect();
     for id in drawn_far {
         if let Some(entity) = still.entity_mut(id)
             && let Some(model) = entity.model().cloned()
@@ -1260,20 +1326,17 @@ fn static_hash(world: &World) -> Result<u64, SimError> {
             }));
         }
     }
+    // The caller validated `world`, and `still` differs from it in positions, rotations and
+    // draw distances set to zero or none, none of which a world can fail on: its text is
+    // written without validating a large world a second time.
     let text = still
-        .to_json()
+        .to_json_unchecked()
         .map_err(|e| SimError::World(e.to_string()))?;
     let mut hasher = StateHasher::new();
     hasher.write_str(&text);
     // The derived bounds of the assets that collide (written only when there are any, so a
     // world without models hashes as before): another asset under the same path is another
     // world.
-    let used: BTreeSet<&str> = world
-        .entities()
-        .filter_map(|e| e.model())
-        .filter(|m| m.collider.collides())
-        .map(|m| m.asset.as_str())
-        .collect();
     let bounded: Vec<(&str, &gamecraft_world::ModelBounds)> = used
         .into_iter()
         .filter_map(|a| world.model_bounds(a).map(|b| (a, b)))
@@ -1289,12 +1352,6 @@ fn static_hash(world: &World) -> Result<u64, SimError> {
     }
     // The parts of the assets that collide as their own geometry (written only when there are
     // any, so every world made before hashes as it did).
-    let meshed: Vec<(&str, &[gamecraft_world::ModelBox])> = world
-        .entities()
-        .filter_map(|e| e.model())
-        .filter(|m| m.collider == gamecraft_world::ModelCollider::Mesh)
-        .filter_map(|m| world.model_parts(&m.asset).map(|p| (m.asset.as_str(), p)))
-        .collect();
     if !meshed.is_empty() {
         hasher.write_u64(HASH_MARK_PARTS);
         for (asset, parts) in meshed {

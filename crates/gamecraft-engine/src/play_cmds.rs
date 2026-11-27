@@ -52,11 +52,13 @@ fn hash(sim: &Sim) -> String {
     format!("{:016x}", sim.state_hash())
 }
 
-/// Every character of the running world, in id order.
+/// Every character of the running world, in id order: the simulation's own list
+/// ([`Sim::characters`]), each entity looked up. The same as a search of the world for its
+/// `character` components, without walking a large world on every tick.
 fn characters(sim: &Sim) -> Vec<Value> {
-    sim.world()
-        .entities()
-        .filter(|e| e.character().is_some())
+    sim.characters()
+        .iter()
+        .filter_map(|id| sim.world().entity(*id))
         .map(|e| {
             let body = sim.body(e.id).copied().unwrap_or_default();
             json!({

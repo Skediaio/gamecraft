@@ -150,12 +150,12 @@ fn area(p: &Params<'_>) -> Result<Option<([f64; 2], f64)>, CommandError> {
     Ok(Some((near, radius)))
 }
 
-/// The teams of the characters of `world`: name to (alive, down); the characters without a
-/// team as (alive, down).
-fn teams(world: &World) -> (BTreeMap<String, (u64, u64)>, (u64, u64)) {
+/// The teams of the characters of the world a session shows ([`Session::characters`]): name
+/// to (alive, down); the characters without a team as (alive, down).
+fn teams(session: &Session) -> (BTreeMap<String, (u64, u64)>, (u64, u64)) {
     let mut named: BTreeMap<String, (u64, u64)> = BTreeMap::new();
     let mut none = (0u64, 0u64);
-    for e in world.entities().filter(|e| e.character().is_some()) {
+    for e in session.characters() {
         let slot = match team_of(e) {
             Some(t) => named.entry(t.to_string()).or_insert((0, 0)),
             None => &mut none,
@@ -170,7 +170,7 @@ fn teams(world: &World) -> (BTreeMap<String, (u64, u64)>, (u64, u64)) {
 }
 
 /// One character of the overview.
-fn character_json(world: &World, sim: Option<&Sim>, e: &Entity) -> Value {
+fn character_json(session: &Session, sim: Option<&Sim>, e: &Entity) -> Value {
     let mut m = Map::new();
     m.insert("id".into(), json!(e.id.0));
     m.insert("name".into(), json!(e.name));
@@ -186,10 +186,11 @@ fn character_json(world: &World, sim: Option<&Sim>, e: &Entity) -> Value {
     {
         m.insert("target".into(), json!(target.0));
     }
+    // The other characters from the simulation's own list: no search of a large world.
     let sees = sim.map(|s| {
-        world
-            .entities()
-            .filter(|o| o.id != e.id && o.character().is_some() && s.sees(e.id, o.id))
+        session
+            .characters()
+            .filter(|o| o.id != e.id && s.sees(e.id, o.id))
             .map(|o| o.id.0)
             .collect::<Vec<_>>()
     });
@@ -212,7 +213,7 @@ fn overview(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
     let world = session.current_world();
     let sim = session.live();
     let area = area(&p)?;
-    let (named, none) = teams(world);
+    let (named, none) = teams(session);
     let team = p.str("team")?;
     if let Some(t) = team
         && !named.contains_key(t)
@@ -230,7 +231,7 @@ fn overview(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
     }
     let mut characters = Vec::new();
     let mut omitted = 0usize;
-    for e in world.entities().filter(|e| e.character().is_some()) {
+    for e in session.characters() {
         if let Some(([x, z], r)) = area
             && horizontal([x, 0.0, z], e.position) > r
         {
@@ -245,7 +246,7 @@ fn overview(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
             omitted += 1;
             continue;
         }
-        characters.push(character_json(world, sim, e));
+        characters.push(character_json(session, sim, e));
     }
     let mut team_list: Vec<Value> = named
         .iter()
@@ -404,9 +405,9 @@ fn sight(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
     let [x, y, z] = me.position;
     let eye = [x, y + body.eye_height_m, z];
     let mine = team_of(me);
-    let characters: Vec<Value> = world
-        .entities()
-        .filter(|o| o.id != id && o.character().is_some() && sim.sees(id, o.id))
+    let characters: Vec<Value> = session
+        .characters()
+        .filter(|o| o.id != id && sim.sees(id, o.id))
         .map(|o| {
             let theirs = team_of(o);
             json!({

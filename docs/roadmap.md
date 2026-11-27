@@ -263,9 +263,22 @@ from the engine, as mechanisms with no game in them, in the order they are sched
    (43 ms), a tick with eight walkers 7 ms (52 ms, 66 solids tested instead of millions);
    the same hits to the bit (`decisions.md`). Roads are entered by their segments (the review
    fix of the same day): 300 roads crossing that world take a ray from 215 entities looked at
-   to 225, where found everywhere they took it to 515. Open: the per-tick walks that find
-   characters, zones and interactables; `sim.start` on that world takes 1.4 s (validation,
-   the state hash and the solids, all once).
+   to 225, where found everywhere they took it to 515.
+   **No walk per tick** (done 2026-11-27, `decisions.md`): nothing that runs each tick
+   searches the world any more. The state hash reads the entities with health from a list
+   (it walked every entity, twice per `sim.step` and once per `sim.state`); `sim.step`,
+   `sim.state`, `gm.overview`, `gm.sight` and the window's poses take the characters from
+   the simulation's list; and a lookup in the spatial index no longer told the members
+   found everywhere from all the members, which made every character's step and every ray a
+   walk over the whole index. On the town of `tick_walks.rs` (300 336 entities, eight
+   runners, sixteen zones; release, the build server): the `sim.step` command 65.8 to
+   0.07 ms, `sim.state` 37.9 to 0.07 ms, the simulation's own tick 27.7 to 0.013 ms, a
+   kilometre of ray 0.14 ms (0.6 the day before); `sim.start` 1.55 to 1.1 s, of which the
+   validation 0.26 s, the text the static hash is taken of 0.43 s and the spatial index 0.3
+   to 0.5 s (it was validated twice and walked sixteen times: now once and four times). Open:
+   a World command on a running world of that size takes it over again the same way (0.8 s
+   a command of the game master, measured in the same bench), `gm.sight` while editing
+   starts a simulation of the document for one answer, and the index's own build.
 9. **Filtered shadows** (PCF, soft edges) instead of stair-stepped shadow edges at eye level.
 10. ~~**Water as a surface kind in the simulation**~~: done 2026-11-26: a `water` component (an
     outline and a level, or the sea everywhere), `water.add`/`water.set`, `query.ground` and

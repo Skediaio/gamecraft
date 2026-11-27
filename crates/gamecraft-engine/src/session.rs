@@ -16,7 +16,7 @@ use crate::triggers::PlayLog;
 use gamecraft_sim::Sim;
 use gamecraft_sim::SpatialIndex;
 use gamecraft_world::{
-    HeightField, Heightmap, ModelBounds, ModelBox, Socket, Terrain, World, WorldError,
+    Entity, HeightField, Heightmap, ModelBounds, ModelBox, Socket, Terrain, World, WorldError,
 };
 use serde_json::Value;
 use std::cell::RefCell;
@@ -370,6 +370,21 @@ impl Session {
         match &self.live {
             Some(sim) => sim.world(),
             None => &self.document,
+        }
+    }
+
+    /// Every character of [`Session::current_world`], in id order: the list the simulation
+    /// keeps of them while playing ([`Sim::characters`]), each entity looked up; a search of
+    /// the document while editing. The same entities a search of the world gives, without
+    /// walking a large world on every tick.
+    pub fn characters(&self) -> Box<dyn Iterator<Item = &Entity> + '_> {
+        match &self.live {
+            Some(sim) => Box::new(
+                sim.characters()
+                    .iter()
+                    .filter_map(|id| sim.world().entity(*id)),
+            ),
+            None => Box::new(self.document.entities().filter(|e| e.character().is_some())),
         }
     }
 

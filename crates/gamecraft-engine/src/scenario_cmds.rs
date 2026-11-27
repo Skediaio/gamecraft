@@ -692,7 +692,7 @@ fn message_show(session: &mut Session, p: Params<'_>) -> Result<Value, CommandEr
             "`seconds` is {seconds}; it must be above 0 and at most {MAX_MESSAGE_S}"
         )));
     }
-    let to = recipient(&p, sim.world())?;
+    let to = recipient(&p, session)?;
     let tick = sim.tick();
     let ticks = ((seconds * f64::from(TICK_HZ)).round() as u64).max(1);
     let shown_at_s = sim.time_s();
@@ -703,7 +703,7 @@ fn message_show(session: &mut Session, p: Params<'_>) -> Result<Value, CommandEr
         until_s: shown_at_s + seconds,
         until_tick: tick.saturating_add(ticks),
     };
-    let result = message.to_json(sim.world());
+    let result = message.to_json(session);
     let messages = &mut session.play_mut().messages;
     messages.push(message);
     while messages.len() > MAX_MESSAGES {
@@ -767,7 +767,8 @@ fn inspect(session: &Session, _p: Params<'_>) -> Result<Value, CommandError> {
 }
 
 /// The `to` of message.show: a character, or `tag:<tag>` that some character has now.
-fn recipient(p: &Params<'_>, world: &World) -> Result<Option<Recipient>, CommandError> {
+fn recipient(p: &Params<'_>, session: &Session) -> Result<Option<Recipient>, CommandError> {
+    let world = session.current_world();
     if let Some(tag) = p
         .value("to")
         .and_then(Value::as_str)
@@ -779,7 +780,7 @@ fn recipient(p: &Params<'_>, world: &World) -> Result<Option<Recipient>, Command
             ));
         }
         let r = Recipient::Tag(tag.to_string());
-        if r.characters(world).is_empty() {
+        if r.characters(session).is_empty() {
             return Err(failed(format!(
                 "`to`: no character has the tag \"{}\"; give a tag that a character has, or a \
                  character's id or name",
@@ -800,7 +801,7 @@ pub(crate) fn messages_json(session: &Session, only: Option<EntityId>) -> Value 
             .messages
             .iter()
             .filter(|m| only.is_none_or(|id| m.is_for(world, id)))
-            .map(|m| m.to_json(world))
+            .map(|m| m.to_json(session))
             .collect(),
     )
 }

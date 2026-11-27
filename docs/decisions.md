@@ -8,6 +8,48 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-11-27: What runs every tick reads lists; nothing searches the world per tick
+
+The spatial index (2026-11-26) took the walks out of the rays and the collisions, and left
+the others: on the play test's world of 525 000 entities, most of the window's main thread
+was in walks that ran each tick or each frame. Measured on a town of 300 336 entities with
+eight runners and sixteen zones (`gamecraft-engine`'s `tick_walks.rs`, release, the build
+server), a `sim.step` command took 65.8 ms and a `sim.state` 37.9 ms; the simulation's own
+tick 27.7 ms.
+
+- **What was found by searching is kept as a list**, made in one pass over the world when
+  the simulation takes it over (`Sim::replace_world`): the characters (with their bodies
+  and inputs), the entities with health, the zones, the interactables, the solids, the
+  magazines and the brains. The state hash reads the entities with health from its list: it
+  walked every entity of the world, twice per `sim.step` (its answer and its journal entry)
+  and once per `sim.state`. `Sim::characters` and `Session::characters` give the characters
+  to every caller that searched for them (`sim.step`, `sim.state`, the messages'
+  recipients, `gm.overview`, `gm.sight`, the window's poses). The same entities in the same
+  id order: every pinned hash and every answer are as they were.
+- **The index lists what it finds everywhere.** Every lookup ended by telling the members
+  found everywhere (a character with a footprint, a shape too large for the grid) from all
+  the members: a walk over 260 000 of them, twice per character per tick and once per ray.
+  They are a list of their own now, kept on insert and remove; the candidates are sorted by
+  id afterwards as before, so nothing else moved. This alone took the simulation's tick from
+  27.7 ms to 0.013 ms; a kilometre of ray, 0.6 ms the day before, takes 0.14 ms now.
+- **The window reads the poses after each tick from the simulation's list**, and while
+  editing only when what the world shows changed (`Session::view_revision`), not once per
+  frame: `Game::pose_searches` says how many searches it made.
+- **The start of a simulation walks the world four times, not sixteen**, and validates it
+  once: the pass above, the text of the static hash, the index and the water. The static
+  hash is taken of a copy of the validated world with the characters' positions set to zero,
+  so its text is written without validating again (`World::to_json_unchecked`; the copy
+  can differ in nothing a validation looks at). `sim.start` on that town: 1.55 s to 1.1 s.
+  What remains is the validation (0.26 s), writing that text (0.43 s) and building the
+  index (0.3 to 0.5 s on a loaded machine); a cheaper take-over (hashing and indexing for
+  the entities a change touched) is the next step, and matters more for the game master: a
+  World command on a running world of that size takes it over again the same way, 0.8 s a
+  command in the same bench.
+- **The work is counted** (`Sim::hash_reads`, `SpatialIndex::near_counted`,
+  `Game::pose_searches`), and `a_tick_does_not_walk_the_world` and
+  `what_is_around_a_place_looks_at_few_members` assert it; `tick_walks.rs` has the release
+  bench that prints what the start and a tick cost, part by part.
+
 ### 2026-11-26: Attachments are a tree on the model component, placed through sockets the host measures
 
 Roadmap item 14 asked for attachments as separate models on nested sockets, with the full rotation

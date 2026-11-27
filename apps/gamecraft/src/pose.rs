@@ -18,19 +18,22 @@ pub struct Pose {
     pub yaw_deg: f64,
 }
 
-/// The pose of every character of `world`, by id.
-pub fn characters(world: &World) -> BTreeMap<EntityId, Pose> {
-    world
-        .entities()
-        .filter(|e| e.character().is_some())
-        .map(|e| {
-            (
-                e.id,
+/// The poses of the characters `ids` names in `world`, by id; an id that is not an entity
+/// with a `character` component is left out. Who names them is whoever knows them without
+/// searching a large world: a session lists the characters of the world it shows
+/// ([`gamecraft_engine::Session::characters`]).
+pub fn poses(world: &World, ids: impl IntoIterator<Item = EntityId>) -> BTreeMap<EntityId, Pose> {
+    ids.into_iter()
+        .filter_map(|id| {
+            let e = world.entity(id)?;
+            e.character()?;
+            Some((
+                id,
                 Pose {
                     position: e.position,
                     yaw_deg: e.rotation_y_deg,
                 },
-            )
+            ))
         })
         .collect()
 }
@@ -68,24 +71,25 @@ pub struct Poses {
 }
 
 impl Poses {
-    /// Both ticks as `world` stands now.
-    pub fn new(world: &World) -> Poses {
-        let now = characters(world);
+    /// Both ticks as the characters `ids` names stand in `world` now.
+    pub fn new(world: &World, ids: impl IntoIterator<Item = EntityId>) -> Poses {
+        let now = poses(world, ids);
         Poses {
             before: now.clone(),
             last: now,
         }
     }
 
-    /// A tick ran: the last becomes the one before, `world` the last.
-    pub fn ticked(&mut self, world: &World) {
-        self.before = std::mem::replace(&mut self.last, characters(world));
+    /// A tick ran: the last becomes the one before, the characters `ids` names in `world`
+    /// the last.
+    pub fn ticked(&mut self, world: &World, ids: impl IntoIterator<Item = EntityId>) {
+        self.before = std::mem::replace(&mut self.last, poses(world, ids));
     }
 
     /// No tick ran, but `world` may have changed by a command: a character that is not where
     /// the last tick left it is shown where it is now, without sliding.
-    pub fn observe(&mut self, world: &World) {
-        let now = characters(world);
+    pub fn observe(&mut self, world: &World, ids: impl IntoIterator<Item = EntityId>) {
+        let now = poses(world, ids);
         if now != self.last {
             *self = Poses {
                 before: now.clone(),

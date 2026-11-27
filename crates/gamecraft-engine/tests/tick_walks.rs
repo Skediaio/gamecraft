@@ -1,0 +1,413 @@
+//! The start of a simulation and the tick of the window's loop on a town of about 300 000
+//! entities: what each costs, and where the time goes.
+//!
+//! [`a_tick_does_not_walk_the_world`] is the work oracle (AGENTS.md rule 18), on a small town:
+//! it runs with every test. [`timings_on_three_hundred_thousand_entities`] prints what the big
+//! town costs, part by part; the numbers are for the report and asserted nowhere (a shared
+//! build server's clock is not stable), so it is ignored, and they mean something in a release
+//! build:
+//!
+//! ```sh
+//! cargo test --release -p gamecraft-engine --test tick_walks -- --ignored --nocapture
+//! ```
+
+// Test code: clippy.toml allows these inside #[test] functions only, not in the helpers of an
+// integration test crate.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use gamecraft_engine::Session;
+use gamecraft_math::{Portable, Rng, deg_to_rad};
+use gamecraft_sim::{Sim, SpatialIndex};
+use gamecraft_world::{
+    Character, Component, EntityDraft, EntityId, Health, Interactable, Prefab, PrefabChild, Road,
+    Shape, ShapeKind, Spawn, Terrain, TerrainSource, World, Zone, ZoneShape,
+};
+use serde_json::json;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// The side of the town, metres.
+const SIZE_M: f64 = 8192.0;
+/// Characters that run east while the town is stepped.
+const WALKERS: usize = 8;
+/// Where the walkers start, in a row along x.
+const WALKERS_Z: f64 = 123.4;
+/// Zones away from the walkers' row.
+const LONE_ZONES: usize = 4;
+/// Things to interact with along the walkers' way.
+const INTERACTABLES: usize = 8;
+
+/// A town of `boxes` boxes, `lots` instances of a prefab with five children and `roads` roads
+/// over the square of [`SIZE_M`], on flat ground (as `gamecraft-sim`'s `at_scale` test builds
+/// it), with what a scenario has: [`WALKERS`] runners in a row (half of them with health), a
+/// round zone before each of them, [`LONE_ZONES`] box zones elsewhere and an interactable
+/// where each of them starts. The walkers' ids, in id order.
+pub fn town(boxes: usize, lots: usize, roads: usize) -> (World, Vec<EntityId>) {
+    let mut world = World::new("tick walks", 2026);
+    world.terrain = Some(Terrain {
+        size_m: SIZE_M,
+        cell_m: 8.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        ..Default::default()
+    });
+    world.prefabs = vec![Prefab {
+        id: "lot".into(),
+        name: "Lot".into(),
+        components: Vec::new(),
+        children: (0..5)
+            .map(|i| PrefabChild {
+                name: format!("House {i}"),
+                offset: [8.0 * (i as f64 - 2.0), 0.0, 0.0],
+                rotation_y_deg: 0.0,
+                prefab: None,
+                components: vec![Component::Shape(Shape {
+                    visible: true,
+                    kind: ShapeKind::Box,
+                    size: [6.0, 4.0 + i as f64, 6.0],
+                    color: [0.7, 0.6, 0.5],
+                    solid: true,
+                })],
+            })
+            .collect(),
+    }];
+    let mut rng = Rng::new(7);
+    let half = SIZE_M / 2.0;
+    // Nothing stands in the walkers' row, so that each of them runs its course whatever the
+    // seed: a box or a lot is placed elsewhere when its centre is within `KEEP_CLEAR_M` of
+    // the row (a lot's houses reach 19 m from its centre).
+    const KEEP_CLEAR_M: f64 = 40.0;
+    let at = |rng: &mut Rng| loop {
+        let p = [rng.range(-half, half), 0.0, rng.range(-half, half)];
+        let in_row = (-3040.0..1940.0).contains(&p[0]) && (p[2] - WALKERS_Z).abs() < KEEP_CLEAR_M;
+        if !in_row {
+            return p;
+        }
+    };
+    for _ in 0..boxes {
+        let size = rng.range(4.0, 24.0);
+        world
+            .add_entity(EntityDraft {
+                name: "Block".into(),
+                position: at(&mut rng),
+                rotation_y_deg: rng.range(0.0, 360.0),
+                components: vec![Component::Shape(Shape {
+                    visible: true,
+                    kind: ShapeKind::Box,
+                    size: [size, size / 2.0, size],
+                    color: [0.5, 0.5, 0.55],
+                    solid: true,
+                })],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+    }
+    for _ in 0..lots {
+        world
+            .spawn_prefab(
+                "lot",
+                Spawn {
+                    position: at(&mut rng),
+                    rotation_y_deg: rng.range(0.0, 360.0),
+                    ..Spawn::default()
+                },
+            )
+            .unwrap();
+    }
+    for i in 0..roads {
+        let mut x = rng.range(-half, half);
+        let mut z = if i.is_multiple_of(2) {
+            -half
+        } else {
+            rng.range(-half, half)
+        };
+        let mut heading = if i.is_multiple_of(2) {
+            rng.range(60.0, 120.0)
+        } else {
+            rng.range(-30.0, 30.0)
+        };
+        let mut points = Vec::with_capacity(40);
+        for _ in 0..40 {
+            points.push([x, z]);
+            let (s, c) = deg_to_rad(heading).psin_cos();
+            x += 220.0 * s;
+            z += 220.0 * c;
+            heading += rng.range(-12.0, 12.0);
+        }
+        world
+            .add_entity(EntityDraft {
+                name: "Road".into(),
+                components: vec![Component::Road(Road {
+                    width_m: rng.range(6.0, 14.0),
+                    ..Road::new(points)
+                })],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+    }
+    // The scenario's parts. Before and after each walker, so that it enters and leaves a zone
+    // and passes an interactable while it runs east.
+    let mut walkers = Vec::new();
+    for i in 0..WALKERS {
+        let x = -3000.0 + i as f64 * 700.0;
+        let mut components = vec![Component::Character(Character::default())];
+        if i.is_multiple_of(2) {
+            components.push(Component::Health(Health::default()));
+        }
+        walkers.push(
+            world
+                .add_entity(EntityDraft {
+                    name: format!("Runner {i}"),
+                    position: [x, 0.0, WALKERS_Z],
+                    components,
+                    ..EntityDraft::default()
+                })
+                .unwrap(),
+        );
+        for (dx, radius) in [(4.0, 3.0), (14.0, 2.0)] {
+            world
+                .add_entity(EntityDraft {
+                    name: format!("Gate {i} at {dx}"),
+                    position: [x + dx, 0.0, WALKERS_Z],
+                    components: vec![Component::Zone(Zone {
+                        radius_m: radius,
+                        ..Zone::default()
+                    })],
+                    ..EntityDraft::default()
+                })
+                .unwrap();
+        }
+        if i < INTERACTABLES {
+            world
+                .add_entity(EntityDraft {
+                    name: format!("Switch {i}"),
+                    position: [x + 0.5, 0.0, WALKERS_Z + 0.2],
+                    components: vec![Component::Interactable(Interactable::default())],
+                    ..EntityDraft::default()
+                })
+                .unwrap();
+        }
+    }
+    for i in 0..LONE_ZONES {
+        world
+            .add_entity(EntityDraft {
+                name: format!("Yard {i}"),
+                position: [-2000.0 + 1000.0 * i as f64, 0.0, -500.0],
+                rotation_y_deg: 30.0 * i as f64,
+                components: vec![Component::Zone(Zone {
+                    shape: ZoneShape::Box,
+                    size: [40.0, 30.0],
+                    ..Zone::default()
+                })],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+    }
+    (world, walkers)
+}
+
+/// The runners run east; the first of them also holds `interact`.
+fn run(session: &mut Session, walkers: &[EntityId]) {
+    for (i, id) in walkers.iter().enumerate() {
+        session
+            .run(
+                "sim.input",
+                &json!({
+                    "entity": id.0,
+                    "forward": 1,
+                    "yaw_deg": 270,
+                    "run": true,
+                    "interact": i == 0,
+                }),
+            )
+            .unwrap();
+    }
+}
+
+fn ms(elapsed: Duration) -> f64 {
+    elapsed.as_secs_f64() * 1000.0
+}
+
+/// The work oracle: the tick of the window's loop, a `sim.step` command with its answer and
+/// its journal entry, and a `sim.state`, read entities in proportion to what moves and to
+/// what the hash covers (the runners, their health), not to the town. The state hash of a
+/// world that walked every entity read them all, twice per `sim.step`.
+#[test]
+fn a_tick_does_not_walk_the_world() {
+    let (world, walkers) = town(3_000, 1_000, 50);
+    let entities = world.entity_count();
+    assert_eq!(
+        entities,
+        3_000 + 6 * 1_000 + 50 + WALKERS * 3 + INTERACTABLES + LONE_ZONES
+    );
+    let mut s = Session::new(world);
+    s.run("sim.start", &json!({})).unwrap();
+    run(&mut s, &walkers);
+    let before = s.live().unwrap().hash_reads();
+    let answers: Vec<_> = (0..60)
+        .map(|_| s.run("sim.step", &json!({"ticks": 1})).unwrap())
+        .collect();
+    let stepped = s.live().unwrap().hash_reads() - before;
+    let before = s.live().unwrap().hash_reads();
+    for _ in 0..60 {
+        s.run("sim.state", &json!({})).unwrap();
+    }
+    let stated = s.live().unwrap().hash_reads() - before;
+    // What each hash reads is a runner or a health: a handful. A hash that walked the world
+    // read all of them, twice per `sim.step` (its answer and its journal entry) and once per
+    // `sim.state`.
+    assert!(
+        stepped / 60 < 100,
+        "one sim.step command read {} entities of {entities} on average",
+        stepped / 60
+    );
+    assert!(
+        stated / 60 < 100,
+        "one sim.state read {} entities on average",
+        stated / 60
+    );
+    // The ticks ran and the scenario was detected on the way: every runner entered the
+    // first gate's zone (4 m ahead, 3 m wide), none left it again in a second, and the first
+    // runner, holding `interact`, used the switch it stands over, once.
+    let mut enters = 0;
+    let mut interacts = 0;
+    for answer in &answers {
+        for event in answer["events"].as_array().unwrap() {
+            match event["event"].as_str().unwrap() {
+                "enter" => enters += 1,
+                "interact" => interacts += 1,
+                _ => {}
+            }
+        }
+    }
+    assert_eq!(enters, WALKERS, "{answers:?}");
+    assert_eq!(interacts, 1, "{answers:?}");
+    assert_eq!(s.live().unwrap().inside().count(), WALKERS);
+    assert_eq!(s.run("sim.state", &json!({})).unwrap()["tick"], json!(60));
+}
+
+/// What the start of a simulation and a tick cost on the big town, part by part, for the
+/// report.
+#[test]
+#[ignore = "a release bench: prints where the start of a simulation and a tick go"]
+fn timings_on_three_hundred_thousand_entities() {
+    let t = Instant::now();
+    let (world, walkers) = town(60_000, 40_000, 300);
+    let entities = world.entity_count();
+    println!(
+        "world: {entities} entities, built in {:.2} s",
+        t.elapsed().as_secs_f64()
+    );
+
+    // The parts of the start, as the simulation makes them.
+    let t = Instant::now();
+    world.validate().unwrap();
+    println!("  validate: {:.0} ms", ms(t.elapsed()));
+    // The static hash is taken of a copy of the validated world with the characters'
+    // positions set to zero, written as text without validating again (the same cost).
+    let t = Instant::now();
+    let text = world.to_json_unchecked().unwrap();
+    println!(
+        "  the static hash's text (to_json_unchecked): {:.0} ms, {:.1} MB",
+        ms(t.elapsed()),
+        text.len() as f64 / 1e6
+    );
+    drop(text);
+    let t = Instant::now();
+    let index = SpatialIndex::build(&world);
+    println!(
+        "  index: {:.0} ms, {} members, {} cells",
+        ms(t.elapsed()),
+        index.len(),
+        index.cells()
+    );
+    drop(index);
+    let heights = world.terrain.clone().unwrap().build().unwrap();
+    let t = Instant::now();
+    let sim = Sim::with_heights(world.clone(), Some(Arc::new(heights.clone()))).unwrap();
+    println!("  Sim::new, all of it: {:.0} ms", ms(t.elapsed()));
+    drop(sim);
+
+    // The window's loop: the commands.
+    let t = Instant::now();
+    let mut s = Session::new(world.clone());
+    s.run("sim.start", &json!({})).unwrap();
+    println!("sim.start (the command): {:.0} ms", ms(t.elapsed()));
+    run(&mut s, &walkers);
+    let ticks = 60;
+    let t = Instant::now();
+    for _ in 0..ticks {
+        s.run("sim.step", &json!({"ticks": 1})).unwrap();
+    }
+    let reads = s.live().unwrap().hash_reads();
+    println!(
+        "sim.step (the command, 1 tick): {:.3} ms per tick; the hashes read {} entities",
+        ms(t.elapsed()) / ticks as f64,
+        reads
+    );
+    let t = Instant::now();
+    for _ in 0..ticks {
+        s.run("sim.state", &json!({})).unwrap();
+    }
+    println!(
+        "sim.state (the command): {:.3} ms per call",
+        ms(t.elapsed()) / ticks as f64
+    );
+
+    // A World command of the game master on the running world: the simulation takes the
+    // world over again (validated, hashed, its solids and lists made again).
+    let block = s
+        .current_world()
+        .entities()
+        .find(|e| e.name == "Block")
+        .map(|e| e.id)
+        .expect("a box of the town");
+    let commands = 5;
+    let t = Instant::now();
+    for i in 0..commands {
+        s.run(
+            "entity.set",
+            &json!({"id": block.0, "position": [-3000.0 + 10.0 * i as f64, 0.0, -600.0]}),
+        )
+        .unwrap();
+    }
+    println!(
+        "a World command on the running world (entity.set): {:.0} ms per command",
+        ms(t.elapsed()) / f64::from(commands)
+    );
+
+    // The simulation on its own: the same ticks, and the hash on its own.
+    let mut sim = Sim::with_heights(world, Some(Arc::new(heights))).unwrap();
+    for id in &walkers {
+        sim.set_input(
+            *id,
+            gamecraft_sim::Input {
+                forward: 1.0,
+                yaw_deg: 270.0,
+                run: true,
+                ..gamecraft_sim::Input::default()
+            },
+        )
+        .unwrap();
+    }
+    let t = Instant::now();
+    sim.step(ticks);
+    println!(
+        "Sim::step (the simulation alone): {:.3} ms per tick, {} solid tests per tick",
+        ms(t.elapsed()) / ticks as f64,
+        sim.solid_tests() / u64::from(ticks)
+    );
+    let hashes = 200;
+    let t = Instant::now();
+    for _ in 0..hashes {
+        std::hint::black_box(sim.state_hash());
+    }
+    println!(
+        "state_hash: {:.3} ms per call",
+        ms(t.elapsed()) / hashes as f64
+    );
+}

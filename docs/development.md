@@ -25,6 +25,16 @@ While iterating, run less: `cargo test -p <crate>`, `cargo test -p <crate> --tes
 Tests that need a GPU skip themselves, with a line that says so, when no adapter is found. Set
 `GAMECRAFT_REQUIRE_GPU=1` to turn a missing adapter into a failure, as CI does.
 
+What things cost on a world of 300 000 entities is counted and timed by two tests that run with
+the rest: `gamecraft-sim`'s `at_scale` (rays, lines of sight, a tick with eight walkers) and
+`gamecraft-engine`'s `a_tick_does_not_walk_the_world` (the tick of the window's loop). They
+assert the counts, never the times. What the start of a simulation costs, part by part, is a
+release bench that is ignored otherwise:
+
+```sh
+cargo test --release -p gamecraft-engine --test tick_walks -- --ignored --nocapture
+```
+
 ### Several builds at once
 
 Cargo locks its build directory, so two builds of the same checkout wait for each other. An

@@ -249,21 +249,77 @@ fn one_walker(at: [f64; 3]) -> (World, EntityId) {
 #[test]
 fn poses_follow_ticks_and_snap_to_other_changes() {
     let (mut world, id) = one_walker([0.0, 0.0, 0.0]);
-    let mut poses = Poses::new(&world);
+    // The characters are named by a list (what a session gives for the world it shows).
+    let mut poses = Poses::new(&world, [id]);
+    // An id twice, or one that is no character of the world: the same poses.
+    assert_eq!(poses, Poses::new(&world, [id, id]));
+    assert_eq!(poses, Poses::new(&world, [id, EntityId(99)]));
+    assert!(Poses::new(&world, []).at(id, 0.5).is_none());
     world.entity_mut(id).unwrap().position = [0.0, 0.0, -0.1];
-    poses.ticked(&world);
+    poses.ticked(&world, [id]);
     let mid = poses.at(id, 0.5).unwrap();
     assert!(close(mid.position[2], -0.05, 1e-12), "{mid:?}");
     // Between ticks, a change that is no tick (a command) is shown at once.
     world.entity_mut(id).unwrap().position = [0.0, 0.0, -0.2];
-    poses.observe(&world);
+    poses.observe(&world, [id]);
     assert!(close(poses.at(id, 0.0).unwrap().position[2], -0.2, 1e-12));
     // The display world carries the interpolated poses.
     world.entity_mut(id).unwrap().position = [0.0, 0.0, -0.3];
-    poses.ticked(&world);
+    poses.ticked(&world, [id]);
     let mut shown = world.clone();
     poses.apply(&mut shown, 0.5);
     assert!(close(shown.entity(id).unwrap().position[2], -0.25, 1e-12));
+}
+
+#[test]
+fn the_poses_follow_the_simulation_without_a_search() {
+    let dir = cell_project("poses", true);
+    let mut game = Game::from_project(&dir).unwrap();
+    let resident = game.player().unwrap();
+    let start = game.pose_searches();
+    assert!(start <= 1, "read at the start: {start}");
+    // Frames with ticks: the poses follow the characters, and nothing searches the world.
+    assert!(frames(&mut game, 120) > 0);
+    assert_eq!(game.pose_searches(), start, "a tick costs no search");
+    let running = game
+        .session()
+        .current_world()
+        .entity(resident)
+        .unwrap()
+        .position;
+    let shown = game.display_world().entity(resident).unwrap().position;
+    assert!(close(shown[0], running[0], 1e-9) && close(shown[1], running[1], 1e-9));
+    // Stopped: the document is searched once, when it becomes the world shown; a frame
+    // after that costs no search.
+    game.session_mut().run("sim.stop", &json!({})).unwrap();
+    game.frame(DT);
+    let stopped = game.pose_searches();
+    assert_eq!(stopped, start + 1, "once, for the document");
+    frames(&mut game, 30);
+    assert_eq!(
+        game.pose_searches(),
+        stopped,
+        "a frame while stopped costs no search"
+    );
+    // An edit of the document while stopped: one search, and the character is shown where
+    // it was put, without sliding.
+    game.session_mut()
+        .run(
+            "entity.set",
+            &json!({"id": "Resident", "position": [10.0, 0.0, 24.0]}),
+        )
+        .unwrap();
+    assert!(frames(&mut game, 3) == 0);
+    assert_eq!(game.pose_searches(), stopped + 1);
+    assert_eq!(
+        game.display_world().entity(resident).unwrap().position,
+        [10.0, 0.0, 24.0]
+    );
+    // Playing again from the session itself: the ticks follow from the simulation's list.
+    game.session_mut().run("sim.start", &json!({})).unwrap();
+    assert!(frames(&mut game, 60) > 0);
+    assert_eq!(game.pose_searches(), stopped + 1, "a tick costs no search");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 // ---- the camera rig ----
@@ -626,7 +682,11 @@ fn a_player_far_from_the_terrain_still_gets_a_camera() {
     let (world, _) = one_walker([1e6, 50.0, -1e6]);
     let game = Game::new(world);
     assert!(game.camera(1.5).validate_ok());
-    let _ = pose::characters(game.session().current_world());
+    let world = game.session().current_world();
+    assert_eq!(
+        pose::poses(world, game.session().characters().map(|e| e.id)).len(),
+        1
+    );
 }
 
 // ---- combat effects ----

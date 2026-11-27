@@ -185,6 +185,12 @@ pub struct Game {
     player_stamp: (EntityId, usize),
     /// How many times the world was searched for its first character (`seek_player`).
     searches: u64,
+    /// How many times the world shown was searched for its characters, to read their poses
+    /// ([`Game::pose_searches`]): never while playing, whose session lists them.
+    pose_searches: u64,
+    /// What the world shown was when the poses were last read ([`Session::view_revision`]):
+    /// nothing moved since, a frame has nothing to read again.
+    poses_seen: u64,
     /// How long the start took, for [`Game::open_line`].
     start: StartTimings,
 }
@@ -310,6 +316,8 @@ impl Game {
             player_stale: true,
             player_stamp: (EntityId(0), 0),
             searches: 0,
+            pose_searches: 0,
+            poses_seen: 0,
             start: StartTimings {
                 project,
                 open_ms,
@@ -379,6 +387,39 @@ impl Game {
     /// player stopped being a character. A frame costs no search.
     pub fn player_searches(&self) -> u64 {
         self.searches
+    }
+
+    /// How many times the world shown was searched for its characters, to read their poses,
+    /// since the game started. While playing the session lists its characters (the
+    /// simulation's own list), so a tick and a frame cost no search; while editing the
+    /// world is searched once per change of what it shows, not once per frame.
+    pub fn pose_searches(&self) -> u64 {
+        self.pose_searches
+    }
+
+    /// Reads the characters' poses after a tick ran.
+    fn poses_ticked(&mut self) {
+        let world = self.host.session().current_world();
+        self.poses
+            .ticked(world, self.host.session().characters().map(|e| e.id));
+        self.poses_seen = self.host.session().view_revision();
+    }
+
+    /// Reads the characters' poses when no tick ran, once per change of what the world shows
+    /// (a command moved a character): a character that is not where the last tick left it is
+    /// shown where it is now.
+    fn poses_observed(&mut self) {
+        let seen = self.host.session().view_revision();
+        if seen == self.poses_seen {
+            return;
+        }
+        if !self.host.session().is_playing() {
+            self.pose_searches = self.pose_searches.saturating_add(1);
+        }
+        let world = self.host.session().current_world();
+        self.poses
+            .observe(world, self.host.session().characters().map(|e| e.id));
+        self.poses_seen = seen;
     }
 
     /// Whether `world`'s entity `id` exists and has a character component.
@@ -484,8 +525,7 @@ impl Game {
         if !self.session().is_playing() || self.paused {
             self.step.reset();
             self.refresh_player();
-            let world = self.host.session().current_world();
-            self.poses.observe(world);
+            self.poses_observed();
             return 0;
         }
         self.send_input();
@@ -510,14 +550,12 @@ impl Game {
                 }
             }
             ran += 1;
-            let world = self.host.session().current_world();
-            self.poses.ticked(world);
+            self.poses_ticked();
             self.controls.ticked();
             self.send_input();
         }
         if ran == 0 {
-            let world = self.host.session().current_world();
-            self.poses.observe(world);
+            self.poses_observed();
         }
         if ran > 0 || !self.noticed {
             self.read_notices();
@@ -760,7 +798,10 @@ impl Game {
         self.controls.release_all();
         self.controls.face(yaw);
         self.step.reset();
-        self.poses = Poses::new(self.host.session().current_world());
+        let world = self.host.session().current_world();
+        let characters = self.host.session().characters().map(|e| e.id);
+        self.poses = Poses::new(world, characters);
+        self.poses_seen = self.host.session().view_revision();
         self.paused = false;
         self.notices.clear();
         self.noticed = false;
