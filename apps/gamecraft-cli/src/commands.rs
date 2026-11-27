@@ -120,7 +120,8 @@ fn pack_flag<'a>(a: &'a Args, file: Option<&str>) -> Result<Option<&'a str>, Cli
 /// it is opened with project.open, reading in the folder that holds it (so a dependency
 /// beside it, `../game`, is found). A world file finds the pack above it, or the pack
 /// `pack` names (`--pack DIR`, a folder with a pack.json whose assets/ holds the world's
-/// models); that folder is read too, from the folder that holds it.
+/// models); that folder is read too, from the folder that holds it. Last of all it finds the
+/// `assets/` folder an export wrote beside it, inside the file's own folder.
 pub fn opened(
     file: &str,
     write_folder: Option<PathBuf>,

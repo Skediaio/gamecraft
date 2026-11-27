@@ -13,8 +13,9 @@
 //!   `project.*`, `pack.*`, `asset.*`, `terrain.import`, `edit.*`, `view.render`), one
 //!   namespace and one listing
 //!   ([`Host::command_docs`]), and batches. A world file finds the pack its models come from
-//!   ([`find_pack_above`]: the nearest `pack.json` above it, the pack `file.open` names, or the
-//!   host's [`Host::with_pack`]).
+//!   ([`find_pack_above`]: the nearest `pack.json` above it, the pack `file.open` names, the
+//!   host's [`Host::with_pack`], or last the `assets/` folder an export wrote beside it with
+//!   `project.export {with_assets: true}`).
 //!
 //! Each server is a function from one input line to at most one reply line (`handle_line`),
 //! plus a loop over a reader and a writer (`serve`). No line, however malformed, makes a server

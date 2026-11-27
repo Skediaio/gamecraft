@@ -324,3 +324,98 @@ fn project_export_says_what_the_exported_world_needs() {
     let list = &r.json_lines()[0];
     assert_eq!(list["missing"], json!([]), "{list}");
 }
+
+#[test]
+fn project_export_with_assets_draws_from_the_folder_beside_the_file() {
+    let t = Temp::new("world-file-export-assets");
+    copy(&examples().join("assets-demo"), &t.path("demo"));
+    std::fs::create_dir_all(t.path("handover")).unwrap();
+    let out = t.path("handover/yard.gamecraft");
+    let r = run_in(
+        &t.0,
+        &[
+            "project",
+            "export",
+            &t.path("demo").display().to_string(),
+            "--out",
+            &out.display().to_string(),
+            "--with-assets",
+        ],
+    );
+    assert_eq!(r.code, 0, "{}", r.err);
+    let exported: Value = serde_json::from_str(r.out.trim()).unwrap();
+    assert_eq!(
+        exported["assets"]["files"].as_array().unwrap().len(),
+        4,
+        "{exported}"
+    );
+    assert!(out.is_file());
+    for file in [
+        "models/crate.glb",
+        "models/crate.glb.license.json",
+        "models/fence.glb",
+        "models/fence.glb.license.json",
+    ] {
+        assert!(
+            t.path("handover/assets").join(file).is_file(),
+            "assets/{file}"
+        );
+    }
+    // Without the flag there is no folder beside the file.
+    let r = run_in(
+        &t.0,
+        &[
+            "project",
+            "export",
+            &t.path("demo").display().to_string(),
+            "--out",
+            &t.path("handover/plain.gamecraft").display().to_string(),
+        ],
+    );
+    assert_eq!(r.code, 0, "{}", r.err);
+    assert_eq!(
+        std::fs::read(t.path("handover/plain.gamecraft")).unwrap(),
+        std::fs::read(&out).unwrap()
+    );
+    // run, render and info find the folder beside the file: the models are listed, not
+    // missing, and drawn.
+    let file = out.display().to_string();
+    let r = run_in(&t.0, &["run", &file, "--cmd", "asset.list"]);
+    assert_eq!(r.code, 0, "{}", r.err);
+    let list = &r.json_lines()[0];
+    assert_eq!(list["missing"], json!([]), "{list}");
+    assert_eq!(list["assets"][0]["path"], "models/crate.glb");
+    // The crates at the origin, seen from the south-east (the walker stands south of them).
+    let camera = r#"{"position": [3, 2.2, 4], "target": [0, 0.9, 0], "fov_y_deg": 50}"#;
+    let r = run_in(
+        &t.0,
+        &[
+            "render",
+            &file,
+            "--out",
+            "handover/yard.png",
+            "--size",
+            "320x240",
+            "--camera",
+            camera,
+        ],
+    );
+    if r.code != 0 && !has_gpu(&r.err) {
+        return;
+    }
+    assert_eq!(r.code, 0, "{}", r.err);
+    let info = &r.json_lines()[0];
+    assert!(no_pack(info).is_empty(), "{info}");
+    // The three crates are drawn (in two items: two stand together, one on top).
+    let models = info["stats"]["models"].as_array().unwrap();
+    let crates: u64 = models
+        .iter()
+        .filter(|m| m["asset"] == "models/crate.glb")
+        .map(|m| m["drawn"].as_u64().unwrap())
+        .sum();
+    assert_eq!(crates, 3, "{info}");
+    assert!(is_wood(centre(&t.path("handover/yard.png"), 6)));
+    let r = run_in(&t.0, &["info", &file]);
+    assert_eq!(r.code, 0, "{}", r.err);
+    assert_eq!(r.json_lines()[0]["name"], "Yard");
+}

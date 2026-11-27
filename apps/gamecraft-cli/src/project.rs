@@ -102,9 +102,9 @@ fn open(raw: &[String], info: bool) -> Res {
     print_json(&opened)
 }
 
-/// `project export DIR --out FILE`.
+/// `project export DIR --out FILE [--with-assets]`.
 fn export(raw: &[String]) -> Res {
-    let a = Args::parse(raw, &["--out"], &[])?;
+    let a = Args::parse(raw, &["--out"], &["--with-assets"])?;
     if a.help() {
         return print(help::PROJECT);
     }
@@ -114,11 +114,15 @@ fn export(raw: &[String]) -> Res {
             .ok_or_else(|| CliError::Usage("give the file to write with --out FILE".into()))?,
     )?;
     let mut host = opened(dir, Some(folder(&out)), None)?;
-    print_json(&exec(
-        &mut host,
-        "project.export",
-        &json!({"path": out.display().to_string(), "overwrite": true}),
-    )?)
+    let mut params = json!({
+        "path": out.display().to_string(),
+        "overwrite": true,
+        "with_assets": a.has("--with-assets"),
+    });
+    if let Some(map) = params.as_object_mut() {
+        map.retain(|_, v| !matches!(v, Value::Bool(false)));
+    }
+    print_json(&exec(&mut host, "project.export", &params)?)
 }
 
 /// `project query DIR SQL [--limit N]`.

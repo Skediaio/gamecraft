@@ -207,8 +207,10 @@ the project's `ENGINE-WISHLIST.md`):
 - **Emissive windows** and a cheap interior suggestion for dusk.
 - ~~**Export that carries assets**~~: done 2026-11-26 as far as one file can: `project.export`
   says which pack has the world's models and which files it needs, and the exported file draws
-  its models from inside that pack or with `--pack DIR`. A bundle that carries its assets is
-  M11.
+  its models from inside that pack or with `--pack DIR`. 2026-11-27: `with_assets` copies the
+  files into `assets/` beside the exported file (same paths, licence records, a
+  `.gamecraft-export` marker), and `render`, `run`, the window and `file.open` find that folder
+  on their own. A bundle in one file is M11.
 - **Cameras as world data**, **prefab children that can be overridden per instance**,
   `entity.scatter` with a layer parameter and a rotation bias, and plants for dry regions
   (a true date palm, dry scrub).
@@ -303,7 +305,8 @@ from the engine, as mechanisms with no game in them, in the order they are sched
     `file.open {pack}` names another and the window, `run`, `info`, `render`, `play`, `serve`
     and `mcp` take it; the pack's assets are measured and handed over like a project's, and a
     world without one is told in one sentence. `project.export` says which pack and files its
-    world needs (`decisions.md`). Open: an export that carries its assets in a bundle (M11).
+    world needs (`decisions.md`); with `with_assets` (2026-11-27) it copies them into `assets/`
+    beside the file, which every command then finds on its own. Open: a bundle in one file (M11).
 13. **Weapon animation without a skeleton:** a model's parts move on keyframes, with no skinning.
     The glTF node animations (translation, rotation, scale) are read and played. Clips are
     started by events: `fire` on a launcher's shot, `reload` on a reload, `dry` on an empty

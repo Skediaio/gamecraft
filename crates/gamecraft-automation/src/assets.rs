@@ -5,7 +5,8 @@
 //! record of its own.
 //!
 //! When a project opens, or a world file finds its pack (`file.open`: the nearest `pack.json`
-//! above the file, the pack the command names, or the host's own), the host reads every model
+//! above the file, the pack the command names, the host's own, or the `assets/` folder an export
+//! wrote beside the file), the host reads every model
 //! asset of its packs (each has passed the licence gate of `gamecraft-project`), measures it
 //! ([`gamecraft_project::inspect`]: triangles, bounding box and collision parts) and hands the
 //! bounding boxes and the parts to the session as derived data
@@ -29,7 +30,6 @@ use gamecraft_project::{
 use gamecraft_world::{EntityId, ModelBounds, ModelBox, Socket, World, is_model_path};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -55,7 +55,7 @@ pub(crate) type Catalog = BTreeMap<String, HostAsset>;
 
 /// The bytes of the pack-relative file `relative` of the pack in `dir`; a link out of the pack
 /// is refused.
-fn read_pack_file(dir: &Path, relative: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn read_pack_file(dir: &Path, relative: &str) -> Result<Vec<u8>, String> {
     let path = dir.join(relative);
     let shown = path.display().to_string();
     let real = fs::canonicalize(&path).map_err(|e| format!("cannot read `{shown}`: {e}"))?;
@@ -315,26 +315,36 @@ fn lods_json(s: &ModelSummary) -> (Value, Value, Value, Value) {
     )
 }
 
+/// The files a model asset reads, as the catalog lists them: its own, the files it refers to
+/// (`asset.files`), and the licence record of each, the textures of the store included.
+fn files_with_records(asset: &PackAsset) -> impl Iterator<Item = String> + '_ {
+    let mut files = asset.files.clone();
+    files.push(record_path(&asset.path));
+    for file in &asset.files {
+        if let Some(inside) = file.strip_prefix(&format!("{ASSETS_DIR}/"))
+            && is_texture(inside)
+        {
+            files.push(record_path(inside));
+        }
+    }
+    files.into_iter()
+}
+
 /// The files inside a pack's folder that the models of `world` need: each model's own files
 /// and the files they refer to, as the catalog lists them (`assets/models/crate.glb`, the
-/// textures of the store), with the licence record of each, sorted, each once; and the models
-/// no pack has.
-pub(crate) fn needed_files(world: &World, catalog: &Catalog) -> (Vec<String>, Vec<Value>) {
-    let mut files = BTreeSet::new();
+/// textures of the store), with the licence record of each, sorted, each once, and the pack
+/// folder each is read from; and the models no pack has.
+pub(crate) fn needed_sources(
+    world: &World,
+    catalog: &Catalog,
+) -> (BTreeMap<String, PathBuf>, Vec<Value>) {
+    let mut files: BTreeMap<String, PathBuf> = BTreeMap::new();
     let mut missing = Vec::new();
     for (path, ids) in used(world) {
         match catalog.get(&path) {
             Some(asset) => {
-                files.extend(asset.asset.files.iter().cloned());
-                // Each file's licence record travels with it: the model's own and those of
-                // the textures of the store it refers to.
-                files.insert(record_path(&asset.asset.path));
-                for file in &asset.asset.files {
-                    if let Some(inside) = file.strip_prefix(&format!("{ASSETS_DIR}/"))
-                        && is_texture(inside)
-                    {
-                        files.insert(record_path(inside));
-                    }
+                for file in files_with_records(&asset.asset) {
+                    files.entry(file).or_insert_with(|| asset.dir.clone());
                 }
             }
             None => missing.push(
@@ -342,7 +352,7 @@ pub(crate) fn needed_files(world: &World, catalog: &Catalog) -> (Vec<String>, Ve
             ),
         }
     }
-    (files.into_iter().collect(), missing)
+    (files, missing)
 }
 
 impl Host {

@@ -113,7 +113,14 @@ command names (`entity.add {layer}`), or to the world's default layer.
   inside a pack's `assets/` folder, and the answer says what it needs: `pack` (the pack that has
   them), `needs` (the files) and `missing` (the models no pack has). It draws its models when it
   lies inside that pack or is opened with `--pack DIR` (`file.open` `pack`): a world file finds
-  its pack as most engines find the project a scene belongs to (*As built*, *Assets*).
+  its pack as most engines find the project a scene belongs to (*As built*, *Assets*). With
+  `with_assets: true` the files of `needs` are also copied into `assets/` beside the exported
+  file, at the same paths and with their licence records, and a `.gamecraft-export` marker says
+  the folder is an export's: opened there, the file finds them last of all (after the pack given,
+  the host's and the one above), as the pack `export`, through the same licence gate. The
+  document is the same file with or without the flag. An export writes over files only in its
+  own folder (with `overwrite`); a different file in any other folder is an error and nothing
+  is written.
 
 ### The index
 

@@ -59,7 +59,8 @@ Options:
   --keep-going    Carry on after a failing step: its line is
                   {\"failed\": id, \"step\": n, \"error\": text}, --out still saves, exit code 1
   --pack DIR      With a world FILE: the pack whose assets/ holds its models (a folder with a
-                  pack.json), instead of the nearest pack.json above the file
+                  pack.json), instead of the nearest pack.json above the file or the assets/
+                  beside it
 
 Example:
   gamecraft-cli run --new '{\"name\": \"Valley\"}' \\
@@ -72,7 +73,7 @@ Usage: gamecraft-cli info FILE [--pack DIR]
 Prints the state of a .gamecraft file, or of a project folder (its world layered from its
 packs), as JSON, as the command world.inspect gives it (at most 1000 entities). --pack DIR,
 with a world file, is the pack whose assets/ holds its models (default: the nearest pack.json
-above the file).";
+above the file, else the assets/ beside it that `project export --with-assets` wrote).";
 
 pub const RENDER: &str = "\
 Usage: gamecraft-cli render FILE --out PNG [--size WxH] [--camera JSON]
@@ -82,13 +83,14 @@ Usage: gamecraft-cli render FILE --out PNG [--size WxH] [--camera JSON]
 Draws the world to a PNG on the GPU and prints what the renderer says (the camera it used, what
 it drew, problems) as one line of JSON. Without a camera the whole world is framed. Without a GPU
 it fails (exit 1) and says so; everything else works without one. A world file's models come from
-the nearest pack above it; without one they are magenta boxes and `problems` says, in one
-sentence, what is missing.
+the nearest pack above it, or from the assets/ beside it (`project export --with-assets` wrote
+it); without one they are magenta boxes and `problems` says, in one sentence, what is missing.
 
 Options:
   --out PNG        The picture to write (replaced if it exists)
   --pack DIR       With a world FILE: the pack whose assets/ holds its models (a folder with a
-                   pack.json), instead of the nearest pack.json above the file
+                   pack.json), instead of the nearest pack.json above the file or the assets/
+                   beside it
   --size WxH       Pixels, 16 to 3840 wide and 16 to 2160 tall (default 960x540)
   --camera JSON    '{\"position\": [x, y, z], \"target\": [x, y, z], \"fov_y_deg\": 60}', metres
   --follow ENTITY  Through the eyes of an entity (id or name) or behind it
@@ -121,7 +123,8 @@ Options:
   --journal FILE   Also write the journal of the run (every command with its tick and the state
                    hash after it; docs/design/journal.md), for `gamecraft-cli replay`
   --pack DIR       With a world FILE: the pack whose assets/ holds its models, so solid ones
-                   collide (default: the nearest pack.json above the file)";
+                   collide (default: the nearest pack.json above the file, else the assets/
+                   beside it)";
 
 pub const REPLAY: &str = "\
 Usage: gamecraft-cli replay JOURNAL [--to-tick N] [--check]
@@ -177,7 +180,8 @@ Options:
   --automation-read-root DIR   Where file.open may read
   --automation-write-root DIR  Where file.save and pictures may write
   --file FILE                  Start with this world open. A world file's models come from the
-                               nearest pack.json above it, or from --pack DIR
+                               nearest pack.json above it, from the assets/ beside it (project
+                               export --with-assets), or from --pack DIR
   --pack DIR                   With --file: the pack whose assets/ holds the world's models (a
                                folder with a pack.json), for the start and for every world file
                                opened later without `pack`";
@@ -187,7 +191,7 @@ Usage: gamecraft-cli project new DIR --id ID [--name NAME] [--world W] [--from F
                                    [--cell-size-m M]
        gamecraft-cli project open DIR [--world W]
        gamecraft-cli project info DIR [--world W]
-       gamecraft-cli project export DIR --out FILE
+       gamecraft-cli project export DIR --out FILE [--with-assets]
        gamecraft-cli project query DIR \"SELECT ...\" [--limit N]
        gamecraft-cli project bake SCRIPT --into DIR [--cell-size-m M] [--id ID --name NAME]
                                                            [--world W]
@@ -204,7 +208,11 @@ Actions:
   open     Open the project and its dependencies and print what was loaded (packs in load
            order, world, entities, the index)
   info     Print project.info: packs, worlds, layers with their entity counts, prefabs, warnings
-  export   Write the project's world as one .gamecraft file
+  export   Write the project's world as one .gamecraft file. With --with-assets, the files its
+           models need are copied into assets/ beside the file (same paths, licence records
+           included): render, run, info and the window then draw its models from there, with no
+           pack. The export only replaces files it wrote itself (assets/ holds a
+           .gamecraft-export marker); a different file in any other folder is an error
   query    Run one read-only SQL SELECT on the project's index (kept in DIR/.gamecraft-index):
            tables entities, entity_tags, entity_components, prefabs; at most 1000 rows
   bake     Run the script SCRIPT (the JSON list of steps run --script takes, read one step at a
