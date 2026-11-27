@@ -15,6 +15,7 @@ fn model(asset: &str) -> Model {
         lod_distances_m: None,
         draw_distance_m: None,
         attachments: Vec::new(),
+        emissive: None,
     }
 }
 
@@ -251,4 +252,80 @@ fn lod_distances_are_optional_increasing_and_never_past_the_draw_distance() {
     ok.lod_distances_m = Some((1..8).map(|k| 10.0 * f64::from(k)).collect());
     ok.draw_distance_m = Some(1000.0);
     world_with(ok, 0.0, 1.0).validate().unwrap();
+}
+
+#[test]
+fn an_emissive_override_round_trips_is_written_only_when_set_and_names_what_is_wrong() {
+    // Without it nothing is written: the text a model always had.
+    let plain: Component =
+        serde_json::from_str(r#"{"type": "model", "asset": "models/lamp.glb"}"#).unwrap();
+    assert_eq!(
+        serde_json::to_string(&plain).unwrap(),
+        r#"{"type":"model","asset":"models/lamp.glb","scale":1.0,"solid":false,"collider":"box"}"#
+    );
+    // With it: after the rest of the component, and the same when read again.
+    let text = r#"{"type":"model","asset":"models/lamp.glb","scale":1.0,"solid":false,"collider":"box","emissive":{"color":[1.0,0.5,0.25],"strength":40.0}}"#;
+    let lit: Component = serde_json::from_str(text).unwrap();
+    assert_eq!(serde_json::to_string(&lit).unwrap(), text);
+    let Component::Model(m) = &lit else {
+        panic!("a model")
+    };
+    assert_eq!(
+        m.emissive.map(|e| (e.color, e.strength)),
+        Some(([1.0, 0.5, 0.25], 40.0))
+    );
+    // A world that carries it is valid.
+    let mut w = World::new("m", 1);
+    w.add_entity(EntityDraft {
+        name: "Lamp".into(),
+        position: [0.0; 3],
+        components: vec![lit],
+        layer: None,
+        ..EntityDraft::default()
+    })
+    .unwrap();
+    // A wrong value names the field: a channel above 1, a strength below 0 or above the most.
+    for (emissive, field) in [
+        (
+            r#"{"color":[1.0,1.5,0.25],"strength":1.0}"#,
+            "model.emissive.color[1]",
+        ),
+        (
+            r#"{"color":[1.0,0.5,0.25],"strength":-1.0}"#,
+            "model.emissive.strength",
+        ),
+        (
+            r#"{"color":[1.0,0.5,0.25],"strength":100000.0}"#,
+            "model.emissive.strength",
+        ),
+    ] {
+        let c: Component = serde_json::from_str(&format!(
+            r#"{{"type":"model","asset":"models/lamp.glb","emissive":{emissive}}}"#
+        ))
+        .unwrap();
+        let e = w
+            .add_entity(EntityDraft {
+                name: "Bad".into(),
+                position: [0.0; 3],
+                components: vec![c],
+                layer: None,
+                ..EntityDraft::default()
+            })
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains(field), "{field}: {e}");
+    }
+    // A shape it does not have is refused too: a strength left out, a key that is not one.
+    assert!(
+        serde_json::from_str::<Component>(
+            r#"{"type":"model","asset":"models/lamp.glb","emissive":{"color":[1.0,0.5,0.25]}}"#
+        )
+        .is_err()
+    );
+    assert!(
+        serde_json::from_str::<Component>(
+            r#"{"type":"model","asset":"models/lamp.glb","emissive":{"color":[1.0,0.5,0.25],"strength":1.0,"pulse":2}}"#
+        )
+        .is_err()
+    );
 }

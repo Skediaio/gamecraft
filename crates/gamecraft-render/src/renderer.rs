@@ -16,6 +16,7 @@ use crate::{Picture, PictureRequest, PictureStats};
 use gamecraft_math::{DQuat, DVec3, deg_to_rad};
 use gamecraft_project::lod::{Levels, LodDistances, LodOverride, follows_scale};
 use gamecraft_project::model::resolve_uri;
+use gamecraft_world::Emissive;
 use gamecraft_world::{
     Character, Entity, EntityId, Environment, HeightField, Model, Plant, Road, Scale, Shape,
     ShapeKind, Terrain, TerrainLayer, World,
@@ -368,6 +369,11 @@ struct ModelKey {
     /// cell's near distance): the item's own instances end a cell's diagonal past it. The bits
     /// of infinity when no merged mesh takes over.
     cell_near: u64,
+    /// The emissive override of these entities' models, as its bits (the colour's three, then
+    /// the strength's): an item's materials are one set, so an entity that glows has an item
+    /// of its own. `None` without an override (attachments always: their root's override is not
+    /// theirs).
+    emissive: Option<([u32; 3], u64)>,
 }
 
 impl ModelKey {
@@ -730,6 +736,9 @@ struct ResidentModel {
     read: Levels,
     meshes: Vec<vc::MeshId>,
     materials: Vec<vc::MaterialId>,
+    /// The same materials as they were given to the renderer, in the same order: what an
+    /// entity's emissive override varies ([`Scene::glowing`]).
+    cpu_materials: Vec<vc::Material>,
     textures: Vec<vc::TextureId>,
     /// The asset files it was read from (a new version of one uploads it again).
     files: Vec<String>,
@@ -1635,6 +1644,7 @@ fn upload_model(
         read: data.lods.read.clone(),
         meshes: Vec::new(),
         materials: Vec::new(),
+        cpu_materials: Vec::new(),
         textures: Vec::new(),
         files: used.into_inner(),
         note: None,
@@ -1714,7 +1724,9 @@ fn upload_model(
                 texture(r, &mut out, m.occlusion_image, Role::Occlusion)
             },
         };
-        let material = r.add_material(&model_material(m, maps));
+        let made = model_material(m, maps);
+        out.cpu_materials.push(made);
+        let material = r.add_material(&made);
         out.materials.push(material);
         let mesh = r.add_mesh(&vc::Mesh {
             positions: &prim.positions,
@@ -2376,6 +2388,12 @@ impl Scene<'_> {
                         .then(|| scale_bucket(scale).to_bits()),
                     followed: Some(e.id) == followed && e.character().is_some(),
                     cell_near: plan.end_of(e.id).unwrap_or(f64::INFINITY).to_bits(),
+                    emissive: s
+                        .path
+                        .is_empty()
+                        .then_some(model.emissive)
+                        .flatten()
+                        .map(|glow| (glow.color.map(f32::to_bits), glow.strength.to_bits())),
                 };
                 sets.entry(key).or_default().push(s.clone());
             }
@@ -2445,6 +2463,22 @@ impl Scene<'_> {
                             .map(move |&(mesh, material)| (mesh, material, end as f32))
                     })
                     .collect();
+                // An emissive override: every material of these entities' model glows with it,
+                // a variant of the asset's material for each.
+                let glow = key.emissive.map(|(color, strength)| Emissive {
+                    color: color.map(f32::from_bits),
+                    strength: f64::from_bits(strength),
+                });
+                let mut variants = vec![None; m.materials.len()];
+                let parts: Vec<(vc::MeshId, vc::MaterialId, f32)> = match &glow {
+                    Some(glow) => parts
+                        .into_iter()
+                        .map(|(mesh, material, end)| {
+                            (mesh, self.glowing(m, material, glow, &mut variants), end)
+                        })
+                        .collect(),
+                    None => parts,
+                };
                 let (characters, statics): (Vec<Source<'_>>, Vec<Source<'_>>) = entities
                     .iter()
                     .cloned()
@@ -2512,6 +2546,36 @@ impl Scene<'_> {
                 model: None,
             });
         }
+    }
+
+    /// The asset's material `material` as it glows with the override `glow`: its emissive
+    /// colour and strength replaced by the override's, everything else as the file says. A
+    /// variant made for this build, one per material of the asset however many parts and
+    /// levels draw it (`variants` remembers them); the asset's own material stays for every
+    /// entity without the override. `material` as it is when it is not one of the asset's.
+    fn glowing(
+        &mut self,
+        m: &ResidentModel,
+        material: vc::MaterialId,
+        glow: &Emissive,
+        variants: &mut [Option<vc::MaterialId>],
+    ) -> vc::MaterialId {
+        let Some(at) = m.materials.iter().position(|&id| id == material) else {
+            return material;
+        };
+        if let Some(Some(id)) = variants.get(at).copied() {
+            return id;
+        }
+        let Some(mut lit) = m.cpu_materials.get(at).copied() else {
+            return material;
+        };
+        lit.emissive = glow.color;
+        lit.emissive_strength = glow.strength as f32 * GLTF_EMISSIVE_CD_M2;
+        let id = self.add_material(&lit);
+        if let Some(slot) = variants.get_mut(at) {
+            *slot = Some(id);
+        }
+        id
     }
 
     /// Adds the item of a model with its levels (`parts`: a mesh, its material and where its
@@ -2770,6 +2834,7 @@ mod tests {
             lod_distances_m: None,
             draw_distance_m: None,
             attachments: Vec::new(),
+            emissive: None,
         })
     }
 

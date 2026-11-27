@@ -204,7 +204,10 @@ the project's `ENGINE-WISHLIST.md`):
   `mesh` collides with its own geometry (a box per `*_collider` or `*-collider` node of its
   file, else per mesh), so recessed doorways are walked through and balconies stood on.
 - **Wires and cables as splines** instead of fixed-length models.
-- **Emissive windows** and a cheap interior suggestion for dusk.
+- **Emissive windows** and a cheap interior suggestion for dusk. Partly done 2026-11-27:
+  `emissive` on the `model` component makes one placed model glow with a colour and strength,
+  in place of its asset's (`docs/design/projects.md`, *Emissive*). Open: the glow in the far
+  levels, and a `glow` component (an emissive quad of its own).
 - ~~**Export that carries assets**~~: done 2026-11-26 as far as one file can: `project.export`
   says which pack has the world's models and which files it needs, and the exported file draws
   its models from inside that pack or with `--pack DIR`. A bundle that carries its assets is
