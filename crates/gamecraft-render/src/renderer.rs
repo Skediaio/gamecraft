@@ -10,7 +10,7 @@ use crate::light;
 use crate::mesh::{self, MeshData};
 use crate::model::{self, Alpha, ModelMaterial, TexRef};
 use crate::plants::{self, PartKind, PlantImage};
-use crate::shadows::ShadowFilter;
+use crate::shadows::{self, ShadowFilter};
 use crate::{
     Camera, FrameStats, HlodStats, LevelCount, ModelStats, Quality, RenderError, WaterStats,
 };
@@ -986,6 +986,10 @@ pub struct WorldRenderer {
     /// The water areas of the last sync that are not drawn, as sentences, repeated with every
     /// sync while they last.
     water_problems: Vec<String>,
+    /// The sun's shadow cascades of the last frame drawn or picture made, live frames and
+    /// pictures alike: a far level made since is told at once from which cascade it casts, and
+    /// when they change every far item is told again ([`WorldRenderer::aim`]).
+    cascades: Option<shadows::Cascades>,
 }
 
 /// A model that could not be read or uploaded: why, and the asset files it was being read
@@ -1152,6 +1156,7 @@ impl WorldRenderer {
             hlod_notes: Vec::new(),
             lod_scale: quality_lod_scale(&vc::Quality::LOW),
             water_problems: Vec::new(),
+            cascades: None,
         };
         world_renderer.apply_environment(&Environment::default(), false);
         world_renderer
@@ -1419,7 +1424,8 @@ impl WorldRenderer {
         }
         let format = Blit::check_target(&self.device, target)?;
         let aspect = f64::from(self.size.0) / f64::from(self.size.1);
-        let (view, proj, eye) = self.aim(camera, aspect, time_s);
+        let cascades = live_quality(self.quality, self.shadow_filter).cascades;
+        let (view, proj, eye) = self.aim(camera, aspect, time_s, self.lod_scale, cascades);
         self.place_far_cells(eye, self.lod_scale, false);
         self.renderer.set_camera(view, proj, eye);
         let sights: Vec<vc::LineVertex> = if self.crosshair {
@@ -1446,14 +1452,44 @@ impl WorldRenderer {
         Ok(())
     }
 
-    /// Shadows and the clock for a view from `camera`; its matrices and eye.
-    fn aim(&mut self, camera: &Camera, aspect: f64, time_s: f64) -> (Mat4, Mat4, Vec3) {
+    /// Shadows and the clock for a view from `camera`; its matrices and eye. Shadows reach
+    /// twice the distance to the point looked at, and the far levels are told again from which
+    /// cascade they cast when the splits move ([`shadows::Cascades`]): a frame divides the
+    /// far levels' distances by `lod_scale` and draws `cascades` of them. The renderer draws
+    /// every cascade again as the distance is set, so each frame shows the cascades as they
+    /// were last told.
+    fn aim(
+        &mut self,
+        camera: &Camera,
+        aspect: f64,
+        time_s: f64,
+        lod_scale: f32,
+        cascades: u32,
+    ) -> (Mat4, Mat4, Vec3) {
         let reach =
             (DVec3::from_array(camera.target) - DVec3::from_array(camera.position)).length();
-        self.renderer
-            .set_shadow_distance((reach * SHADOW_SHARE).clamp(SHADOW_MIN_M, SHADOW_MAX_M) as f32);
+        let distance = (reach * SHADOW_SHARE).clamp(SHADOW_MIN_M, SHADOW_MAX_M) as f32;
+        let (view, proj, eye) = camera.matrices(aspect);
+        let splits = shadows::Cascades::of(proj, distance, cascades, lod_scale);
+        if self.cascades != Some(splits) {
+            self.set_far_cascades(splits);
+            self.cascades = Some(splits);
+        }
+        self.renderer.set_shadow_distance(distance);
         self.renderer.set_time(time_s);
-        camera.matrices(aspect)
+        (view, proj, eye)
+    }
+
+    /// Tells every far item, of the cells and of the horizon's blocks, that it casts only into
+    /// the cascades from the first one beyond its take-over distance on.
+    fn set_far_cascades(&mut self, cascades: shadows::Cascades) {
+        let Built { hlod, horizon, .. } = &self.built;
+        for level in hlod.values().chain(horizon.values()) {
+            if let Some(item) = level.item {
+                self.renderer
+                    .set_item_shadow_cascades(item, cascades.first_for(level.near_m));
+            }
+        }
     }
 
     /// Gives every far item its instance, or takes it, for a frame from `eye`. An item has
@@ -1532,7 +1568,14 @@ impl WorldRenderer {
         request.validate()?;
         let (width, height) = (request.width, request.height);
         let aspect = f64::from(width) / f64::from(height);
-        let (view, proj, eye) = self.aim(&request.camera, aspect, request.time_s);
+        // A picture is drawn at the highest quality, with four cascades.
+        let (view, proj, eye) = self.aim(
+            &request.camera,
+            aspect,
+            request.time_s,
+            1.0,
+            vc::Quality::HIGH.cascades,
+        );
         // A picture is settled: every far cell by its distance alone, at the highest quality.
         self.place_far_cells(eye, 1.0, true);
         let rgba = match request.shadow_filter {
@@ -1876,6 +1919,7 @@ impl WorldRenderer {
             problems: &mut problems,
             colors: &mut self.colour_materials,
             build,
+            cascades: self.cascades,
         };
         scene.roads(world, field.as_deref());
         match field.as_deref() {
@@ -2495,6 +2539,9 @@ struct Scene<'a> {
     colors: &'a mut BTreeMap<[u32; 3], ColourMaterial>,
     /// This build's number, stamped on every colour it asks for.
     build: u64,
+    /// The sun's shadow cascades of the last frame, when a frame was drawn: a far item made
+    /// now is told at once from which cascade it casts, before its first frame.
+    cascades: Option<shadows::Cascades>,
 }
 
 impl Scene<'_> {
@@ -2660,7 +2707,10 @@ impl Scene<'_> {
     /// previous build in `kept` while its content, assets and take-over distance are the same.
     /// The item draws its meshes until [`FAR_M`], and has its instance only where it is far
     /// enough to take over ([`WorldRenderer::place_far_cells`]): what is near costs no draw, in
-    /// any pass. `built` counts the items made.
+    /// any pass. It casts shadows only into the cascades that end at or beyond where it takes
+    /// over (`set_item_shadow_cascades`), so a near cascade spends no draw on it; told again
+    /// for every far item when the splits move ([`WorldRenderer::set_far_cascades`]). `built`
+    /// counts the items made.
     fn far_levels(
         &mut self,
         planned: &BTreeMap<Cell, (CellPlan, Vec<EntityId>)>,
@@ -2762,7 +2812,15 @@ impl Scene<'_> {
             }
             if !parts.is_empty() {
                 // Without an instance until a frame places it ([`WorldRenderer::place_far_cells`]).
-                made.item = Some(self.r.add_lod_item(&parts, &[]));
+                let item = self.r.add_lod_item(&parts, &[]);
+                made.item = Some(item);
+                // Out of the cascades that end before the level takes over: before the item's
+                // first frame (VisionCraft keeps a cascade it has already drawn). Before any
+                // frame was drawn there are no splits yet; the next frame tells every far item.
+                if let Some(cascades) = self.cascades {
+                    self.r
+                        .set_item_shadow_cascades(item, cascades.first_for(cell_plan.near_m));
+                }
                 *built += 1;
             }
             kept.insert(*cell, made);

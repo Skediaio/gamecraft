@@ -6,6 +6,32 @@ implementation decision is taken by the orchestrator, written down here with its
 stands until the developer overrules it. A fork in the architecture or the product goes to the
 developer as a recommendation.
 
+### 2026-11-27: A far level casts into no cascade that ends before it takes over
+
+VisionCraft's stage 1 (pinned rev `cf8993a`) brings `Renderer::set_item_shadow_cascades(item,
+first)`: an item casts into the cascades from `first` on only. A far level (the merged meshes of
+a cell, or of a block beyond the horizon) is drawn only where its cell's own items have ended,
+and those own items still cast into every cascade, so the far level needs no shadow in a cascade
+that ends before the distance at which it can first be shown. Decisions:
+
+- **`first` is the first cascade whose far split lies at or beyond the level's take-over
+  distance less the renderer's metre of hysteresis, as the frame scales it**: 1 for a picture,
+  the live quality's share for a live frame (at low quality a far level shows from 40 percent
+  of its distance and casts there). The splits are VisionCraft's own (`shadow::split_distances`),
+  made for every frame from the projection's near plane and the shadow distance: a cell 300 m
+  away is in no cascade that ends under 299 m, a block's (2 km) in none of a shadow distance
+  under 2 km.
+- **Told before the item's first frame**, when the scene is built, and **again for every far
+  item when the splits move**: `aim` compares each frame's cascades with the last.
+- **The refresh.** VisionCraft keeps a cascade it has already drawn, and the call does not drop
+  the caches (its own refresh comes with a later pin). GameCraft's `aim` hands
+  `set_shadow_distance` every frame, which drops them unconditionally, so every frame draws its
+  cascades as they were last told. That same call is why no live frame reuses a cached cascade
+  though the camera stands still: an open saving.
+- Checked on the numbers, red first (`tests/far_shadows.rs`): a live frame of one far cell had
+  8 draws in the shadow pass and a picture 21; 7 and 20 after, the far level's cluster having
+  left the first cascade's map. BENCH_SENTENCE
+
 ## Taken
 
 ### 2026-11-27: A far cell is one item, and a colour one material for the whole world
