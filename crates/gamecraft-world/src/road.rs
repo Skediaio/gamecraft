@@ -24,6 +24,22 @@
 //! lies [`ROAD_TIER_STEP_M`] per tier higher: never coplanar, so no z-fighting, and the order is
 //! data an author can set.
 //!
+//! **Material and wear** ([`RoadMaterial`], [`RoadWear`]). Left out, the surface is the flat
+//! `color`. A `material` names images of the pack's assets, each an asset with its own licence
+//! record: a base colour image, a normal map, how many metres one tile of them covers
+//! (`repeat_m`: 4 m along and the road's own width across when left out, so the image's edge
+//! lines stay at the road's edges) and a tint. `wear` darkens and smooths two bands a quarter of
+//! the width from each edge (the wheel tracks), patchy, inside the image's tile. The renderer
+//! draws both; a road that has neither keeps its file text.
+//!
+//! **Texture coordinates** come with every polygon [`Road::drape`] gives: `u` the distance along
+//! the centre line in metres, `v` from 0 to 1 across, both taken at the foot of the
+//! perpendicular onto the centre line. So they run on from one segment to the next, over a
+//! bend's round join and at the round ends (where `u` is the node's distance and the image fans
+//! out). The one step is on the inside of a bend, where two segments' trapezoids overlap: at
+//! most the half width times the sine of the turn. [`Road::drape_textured`] gives the same in
+//! tiles of the image ([`Road::uv_scale`]).
+//!
 //! **Rays** ([`raycast_roads`]) meet the surface exactly as drawn: the ground lifted by a
 //! road's offset is cast against, and the hit counts when it lies in the road's footprint.
 //!
@@ -33,10 +49,12 @@
 use crate::error::Ctx;
 use crate::limits::{
     MAX_COORDINATE_M, ROAD_DRAPE_WORK_MAX, ROAD_LIFT_MAX_M, ROAD_LIFT_MIN_M, ROAD_POINT_GAP_MIN_M,
-    ROAD_POINTS_MAX, ROAD_POINTS_MIN, ROAD_TIER_MAX, ROAD_TIER_STEP_M, ROAD_WIDTH_MAX_M,
-    ROAD_WIDTH_MIN_M,
+    ROAD_POINTS_MAX, ROAD_POINTS_MIN, ROAD_TIER_MAX, ROAD_TIER_STEP_M, ROAD_TILE_ALONG_M,
+    ROAD_TILE_MAX_M, ROAD_TILE_MIN_M, ROAD_WEAR_SCALE_MAX_M, ROAD_WEAR_SCALE_MIN_M,
+    ROAD_WEAR_STRENGTH_MAX, ROAD_WIDTH_MAX_M, ROAD_WIDTH_MIN_M,
 };
-use crate::{Entity, EntityId, HeightField, World, WorldError};
+use crate::model::is_asset_path;
+use crate::{Entity, EntityId, HeightField, MAX_ASSET_PATH_CHARS, World, WorldError};
 use gamecraft_math::{Portable, deg_to_rad};
 use serde::{Deserialize, Serialize};
 
@@ -86,6 +104,114 @@ fn default_lift() -> f64 {
     0.03
 }
 
+fn white() -> [f32; 3] {
+    [1.0; 3]
+}
+
+fn is_white(tint: &[f32; 3]) -> bool {
+    *tint == [1.0; 3]
+}
+
+/// The file extensions of a road material's images: PNG and JPEG, the images the renderer
+/// reads.
+pub const IMAGE_EXTENSIONS: [&str; 3] = ["png", "jpg", "jpeg"];
+
+/// Whether `path` is a valid asset path ending in `.png`, `.jpg` or `.jpeg` (in any case): an
+/// image a road's `material` may name, a file inside a pack's `assets/` folder.
+pub fn is_image_path(path: &str) -> bool {
+    is_asset_path(path)
+        && path.rsplit_once('.').is_some_and(|(_, ext)| {
+            IMAGE_EXTENSIONS
+                .iter()
+                .any(|known| ext.eq_ignore_ascii_case(known))
+        })
+}
+
+/// How a road's surface is textured: images of the pack's assets, tiles of a size, and a tint.
+/// The renderer draws it; without it the surface is the flat `color`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoadMaterial {
+    /// The base colour image (sRGB), by its path inside the pack's `assets/` folder
+    /// (`roads/asphalt.png`). It covers the road in tiles of [`Self::repeat_m`]; the road's
+    /// `color` is not used then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+    /// A tangent-space normal map (OpenGL convention: green points up the image), by its path
+    /// inside `assets/`; the same tiles as the base image.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normal: Option<String>,
+    /// The metres one tile of the images covers, `[along, across]`, each 0.05 to 1000. Left
+    /// out: [`ROAD_TILE_ALONG_M`] along and the road's own width across, so one tile spans the
+    /// road and its edge lines lie at its edges.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat_m: Option<[f64; 2]>,
+    /// Linear RGB the surface colour is multiplied by, each 0 to 1: the image's colours, or the
+    /// road's `color` without a base image. Default white `[1, 1, 1]`: no tint; not written.
+    #[serde(default = "white", skip_serializing_if = "is_white")]
+    pub tint: [f32; 3],
+}
+
+impl Default for RoadMaterial {
+    /// No image, no repeat, no tint: refused by [`Road::validate`] until `base` or `normal`
+    /// names one.
+    fn default() -> Self {
+        RoadMaterial {
+            base: None,
+            normal: None,
+            repeat_m: None,
+            tint: white(),
+        }
+    }
+}
+
+impl RoadMaterial {
+    /// The paths of its images inside `assets/`, the base colour image first: the assets a
+    /// road with this material uses.
+    pub fn images(&self) -> impl Iterator<Item = &str> {
+        self.base.iter().chain(&self.normal).map(String::as_str)
+    }
+
+    /// The tile as [`Road::uv_scale`] uses it on a road `width_m` wide: `[along, across]` in
+    /// metres, `repeat_m` or the default for that width.
+    pub fn tile_m(&self, width_m: f64) -> [f64; 2] {
+        self.repeat_m.unwrap_or([ROAD_TILE_ALONG_M, width_m])
+    }
+}
+
+/// Wear along a road's wheel tracks, as the renderer draws it: a deterministic darkening and
+/// smoothing in two bands a quarter of the width from each edge, strongest in the bands and
+/// patchy (noise of features `scale_m` across), nothing at the edges. Inside the image's tile,
+/// so it repeats with it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoadWear {
+    /// How strongly the tracks are worn, 0 to 1: 1 darkens them fully. About 0.3 for a used
+    /// road.
+    pub strength: f64,
+    /// The size of its patches, metres, 0.05 to 1000.
+    pub scale_m: f64,
+}
+
+/// The size of a tile of a road's image: what [`Road::drape_textured`] divides the road's
+/// coordinates by ([`Road::uv_scale`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RoadUv {
+    /// Metres one tile covers along the centre line.
+    pub along_m: f64,
+    /// Metres one tile covers across; `None`: the road's own width there, so one tile spans the
+    /// road however wide it is.
+    pub across_m: Option<f64>,
+}
+
+impl RoadUv {
+    /// A tile of `along_m` metres along the centre line and `across_m` metres across (`None`:
+    /// the road's own width).
+    pub fn new(along_m: f64, across_m: Option<f64>) -> RoadUv {
+        RoadUv { along_m, across_m }
+    }
+}
+
 /// A road: a centre line with a width, lying on the terrain.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -114,6 +240,13 @@ pub struct Road {
     /// `round` (default) or `flat`.
     #[serde(default)]
     pub ends: RoadEnds,
+    /// Images of the pack's assets on the surface, in tiles, with a tint; left out, the flat
+    /// `color`. Not written when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material: Option<RoadMaterial>,
+    /// Wear along the wheel tracks; left out, none. Not written when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wear: Option<RoadWear>,
 }
 
 impl Road {
@@ -127,6 +260,8 @@ impl Road {
             lift_m: default_lift(),
             tier: 0,
             ends: RoadEnds::Round,
+            material: None,
+            wear: None,
         }
     }
 
@@ -213,7 +348,95 @@ impl Road {
                 format!("it must be a whole number from 0 to {ROAD_TIER_MAX}"),
             ));
         }
+        self.validate_material(ctx)?;
         Ok(())
+    }
+
+    /// The material's images, tile and tint, and the wear.
+    fn validate_material(&self, ctx: Ctx) -> Result<(), WorldError> {
+        if let Some(m) = &self.material {
+            if m.base.is_none() && m.normal.is_none() {
+                return Err(ctx.invalid(
+                    "road.material",
+                    "no image".to_string(),
+                    "it names `base` (a colour image) or `normal` (a normal map) by its path                      inside the pack's assets/ folder, or is left out for the flat color",
+                ));
+            }
+            for (name, image) in [("base", &m.base), ("normal", &m.normal)] {
+                let Some(path) = image else { continue };
+                if !is_image_path(path) {
+                    let shown: String = path.chars().take(MAX_ASSET_PATH_CHARS + 8).collect();
+                    return Err(ctx.invalid(
+                        format!("road.material.{name}"),
+                        format!("{shown:?}"),
+                        format!(
+                            "it must be a path inside the pack's assets/ folder ending in .png, \
+                             .jpg or .jpeg, 1 to {MAX_ASSET_PATH_CHARS} ASCII letters, digits, \
+                             `-`, `_`, `.` and `/`, without `..`, such as \"roads/asphalt.png\""
+                        ),
+                    ));
+                }
+            }
+            if let Some([along, across]) = m.repeat_m {
+                ctx.range(
+                    "road.material.repeat_m[0]",
+                    along,
+                    ROAD_TILE_MIN_M,
+                    ROAD_TILE_MAX_M,
+                    " metres",
+                )?;
+                ctx.range(
+                    "road.material.repeat_m[1]",
+                    across,
+                    ROAD_TILE_MIN_M,
+                    ROAD_TILE_MAX_M,
+                    " metres",
+                )?;
+            }
+            for (channel, &c) in m.tint.iter().enumerate() {
+                ctx.range(
+                    format!("road.material.tint[{channel}]"),
+                    f64::from(c),
+                    0.0,
+                    1.0,
+                    " (linear RGB)",
+                )?;
+            }
+        }
+        if let Some(w) = &self.wear {
+            ctx.range(
+                "road.wear.strength",
+                w.strength,
+                0.0,
+                ROAD_WEAR_STRENGTH_MAX,
+                "",
+            )?;
+            ctx.range(
+                "road.wear.scale_m",
+                w.scale_m,
+                ROAD_WEAR_SCALE_MIN_M,
+                ROAD_WEAR_SCALE_MAX_M,
+                " metres",
+            )?;
+        }
+        Ok(())
+    }
+
+    /// The tile its texture coordinates come in, for [`Self::drape_textured`]:
+    /// `material.repeat_m`, else [`ROAD_TILE_ALONG_M`] along and the road's own width across.
+    /// `None` for a road without a `material` and `wear`: nothing of it is textured.
+    pub fn uv_scale(&self) -> Option<RoadUv> {
+        if self.material.is_none() && self.wear.is_none() {
+            return None;
+        }
+        let (along, across) = match self.material.as_ref().and_then(|m| m.repeat_m) {
+            Some([along, across]) => (along, Some(across)),
+            None => (ROAD_TILE_ALONG_M, None),
+        };
+        Some(RoadUv {
+            along_m: along,
+            across_m: across,
+        })
     }
 
     /// How high the surface lies above the ground, metres: the lift plus
@@ -241,6 +464,7 @@ impl Road {
                 Node {
                     at: [px + lx * c + lz * s, pz - lx * s + lz * c],
                     half: self.width_at(i) * e.scale.middle() / 2.0,
+                    s: 0.0,
                 }
             })
             .collect()
@@ -299,43 +523,59 @@ impl Road {
     /// The road on `e` as convex pieces in world `[x, z]`: a trapezoid per segment, a sector
     /// on the outer side of every bend and, with round ends, a half disc at each end.
     pub fn footprint(&self, e: &Entity) -> Vec<Vec<[f64; 2]>> {
-        self.pieces(e)
+        self.layout(e)
+            .pieces
             .into_iter()
             .map(|p| match p {
-                Piece::Segment(quad) => quad.to_vec(),
-                Piece::Round(ring) => ring,
+                Piece::Segment(quad, _) => quad.to_vec(),
+                Piece::Round(ring, _) => ring,
             })
             .collect()
     }
 
-    /// [`Road::footprint`], segments kept apart from the round pieces.
-    fn pieces(&self, e: &Entity) -> Vec<Piece> {
+    /// The centre line on `e` and its pieces: [`Self::footprint`] with how each piece maps
+    /// to the road's coordinates, segments kept apart from the round pieces.
+    fn layout(&self, e: &Entity) -> Layout {
         let nodes = self.nodes(e);
         let segments: Vec<Segment> = nodes
             .windows(2)
-            .filter_map(|w| {
-                let &[a, b] = w else { return None };
-                Some(Segment {
-                    a,
-                    b,
-                    u: unit(sub(b.at, a.at))?,
-                })
+            .scan(0.0, |s, w| {
+                let &[a, b] = w else { return Some(None) };
+                let d = sub(b.at, a.at);
+                let seg = unit(d).map(|u| Segment {
+                    a: Node { s: *s, ..a },
+                    b: Node {
+                        s: *s + length(d),
+                        ..b
+                    },
+                    u,
+                    len: length(d),
+                });
+                if let Some(seg) = &seg {
+                    *s = seg.b.s;
+                }
+                Some(seg)
             })
+            .flatten()
             .collect();
         let mut pieces = Vec::with_capacity(segments.len() * 2 + 2);
-        for s in &segments {
+        for (k, s) in segments.iter().enumerate() {
             let n = perp(s.u);
-            pieces.push(Piece::Segment([
-                add(s.a.at, scale(n, s.a.half)),
-                add(s.b.at, scale(n, s.b.half)),
-                sub(s.b.at, scale(n, s.b.half)),
-                sub(s.a.at, scale(n, s.a.half)),
-            ]));
+            pieces.push(Piece::Segment(
+                [
+                    add(s.a.at, scale(n, s.a.half)),
+                    add(s.b.at, scale(n, s.b.half)),
+                    sub(s.b.at, scale(n, s.b.half)),
+                    sub(s.a.at, scale(n, s.a.half)),
+                ],
+                Map::Segment(k),
+            ));
         }
         for pair in segments.windows(2) {
             let [s0, s1] = pair else { continue };
             let (u0, u1) = (s0.u, s1.u);
             let turn = cross(u0, u1);
+            // The join lies on the outer side of the bend: the side the road does not turn to.
             let (from, to, through) = if turn > PARALLEL {
                 (neg(perp(u0)), neg(perp(u1)), None)
             } else if turn < -PARALLEL {
@@ -346,17 +586,48 @@ impl Road {
             } else {
                 continue;
             };
-            pieces.push(Piece::Round(sector(s1.a, from, to, through)));
+            let at = s1.a;
+            let map = match through {
+                None => Map::Join {
+                    at: at.at,
+                    s: at.s,
+                    half: at.half,
+                    sign: if turn > PARALLEL { -1.0 } else { 1.0 },
+                },
+                Some(_) => Map::Lateral {
+                    at: at.at,
+                    s: at.s,
+                    half: at.half,
+                    u: u0,
+                },
+            };
+            pieces.push(Piece::Round(sector(at, from, to, through), map));
         }
         if self.ends == RoadEnds::Round
             && let (Some(first), Some(last)) = (segments.first(), segments.last())
         {
             let n = perp(first.u);
-            pieces.push(Piece::Round(sector(first.a, n, neg(n), Some(neg(first.u)))));
+            pieces.push(Piece::Round(
+                sector(first.a, n, neg(n), Some(neg(first.u))),
+                Map::Lateral {
+                    at: first.a.at,
+                    s: first.a.s,
+                    half: first.a.half,
+                    u: first.u,
+                },
+            ));
             let n = perp(last.u);
-            pieces.push(Piece::Round(sector(last.b, n, neg(n), Some(last.u))));
+            pieces.push(Piece::Round(
+                sector(last.b, n, neg(n), Some(last.u)),
+                Map::Lateral {
+                    at: last.b.at,
+                    s: last.b.s,
+                    half: last.b.half,
+                    u: last.u,
+                },
+            ));
         }
-        pieces
+        Layout { segments, pieces }
     }
 
     /// Whether world `x`, `z` lies on the road on `e` (in one of its [`Road::footprint`]
@@ -396,13 +667,37 @@ impl Road {
 
     /// Builds the surface of the road on `e` over the terrain `field` and hands each polygon
     /// to `emit`, in a fixed order: convex, counter-clockwise seen from above, every vertex at
-    /// the ground plus [`Road::surface_offset_m`], with the terrain's interpolated normal.
-    /// Parts of the road beyond the terrain are left out. An error, before anything is
-    /// emitted, when the road would take more than [`ROAD_DRAPE_WORK_MAX`] clips.
+    /// the ground plus [`Road::surface_offset_m`], with the terrain's interpolated normal and
+    /// its texture coordinates: `u` the distance along the centre line in metres, `v` from 0
+    /// to 1 across. Parts of the road beyond the terrain are left out. An error, before
+    /// anything is emitted, when the road would take more than [`ROAD_DRAPE_WORK_MAX`] clips.
     pub fn drape(
         &self,
         e: &Entity,
         field: &HeightField,
+        emit: &mut dyn FnMut(&DrapedPolygon<'_>),
+    ) -> Result<DrapeStats, WorldError> {
+        self.drape_uv(e, field, None, emit)
+    }
+
+    /// [`Self::drape`] with the texture coordinates in tiles of the image: `u` the distance
+    /// along divided by [`RoadUv::along_m`], `v` the place across from 0 to 1 times the width
+    /// there over [`RoadUv::across_m`] (left out: 0 to 1, one tile across whatever the width).
+    pub fn drape_textured(
+        &self,
+        e: &Entity,
+        field: &HeightField,
+        uv: RoadUv,
+        emit: &mut dyn FnMut(&DrapedPolygon<'_>),
+    ) -> Result<DrapeStats, WorldError> {
+        self.drape_uv(e, field, Some(uv), emit)
+    }
+
+    fn drape_uv(
+        &self,
+        e: &Entity,
+        field: &HeightField,
+        uv: Option<RoadUv>,
         emit: &mut dyn FnMut(&DrapedPolygon<'_>),
     ) -> Result<DrapeStats, WorldError> {
         let cell = field.cell_m();
@@ -418,18 +713,35 @@ impl Road {
         if !(cell.is_finite() && cell > 0.0) || field.cols() < 2 || field.rows() < 2 {
             return Ok(DrapeStats::default());
         }
+        let Layout {
+            segments,
+            pieces: source,
+        } = self.layout(e);
+        let tile = uv.map(|t| {
+            let along = if t.along_m.is_finite() && t.along_m > 0.0 {
+                t.along_m
+            } else {
+                ROAD_TILE_ALONG_M
+            };
+            let across = t
+                .across_m
+                .filter(|a| a.is_finite() && *a > 0.0)
+                .unwrap_or(0.0);
+            [along, across]
+        });
         // The pieces, segments cut into slices about a cell long, so a slice's box holds few
         // cells. Slice corners are computed once per segment, so neighbours share them exactly.
-        let mut pieces: Vec<Vec<[f64; 2]>> = Vec::new();
+        let mut pieces: Vec<(Vec<[f64; 2]>, Map)> = Vec::new();
         let mut slices_total: f64 = 0.0;
-        for piece in self.pieces(e) {
-            let [l0, l1, r1, r0] = match piece {
-                Piece::Segment(quad) => quad,
-                Piece::Round(ring) => {
-                    pieces.push(ring);
+        for piece in source {
+            let (quad, map) = match piece {
+                Piece::Segment(quad, map) => (quad, map),
+                Piece::Round(ring, map) => {
+                    pieces.push((ring, map));
                     continue;
                 }
             };
+            let [l0, l1, r1, r0] = quad;
             let len = length(sub(l1, l0)).max(length(sub(r1, r0)));
             let slices = (len / cell).ceil().max(1.0);
             slices_total += slices;
@@ -447,12 +759,15 @@ impl Road {
                 }
             };
             for j in 0..k {
-                pieces.push(vec![
-                    at(l0, l1, j),
-                    at(l0, l1, j + 1),
-                    at(r0, r1, j + 1),
-                    at(r0, r1, j),
-                ]);
+                pieces.push((
+                    vec![
+                        at(l0, l1, j),
+                        at(l0, l1, j + 1),
+                        at(r0, r1, j + 1),
+                        at(r0, r1, j),
+                    ],
+                    map,
+                ));
             }
         }
 
@@ -462,7 +777,7 @@ impl Road {
         // The cells under each piece, in grid coordinates; the work is counted first.
         let mut spans = Vec::with_capacity(pieces.len());
         let mut work: u64 = 0;
-        for piece in &pieces {
+        for (piece, _) in &pieces {
             let grid: Vec<[f64; 2]> = piece
                 .iter()
                 .map(|&[x, z]| [(x - x0) / cell, (z - z0) / cell])
@@ -498,8 +813,9 @@ impl Road {
         let (mut a, mut b) = (Vec::new(), Vec::new());
         let mut positions = Vec::new();
         let mut normals = Vec::new();
-        for (grid, span) in spans {
-            let Some((c0, r0, c1, r1)) = span else {
+        let mut uvs = Vec::new();
+        for ((grid, span), (_, map)) in spans.iter().zip(&pieces) {
+            let Some((c0, r0, c1, r1)) = *span else {
                 continue;
             };
             for row in r0..=r1 {
@@ -531,18 +847,26 @@ impl Road {
                         }
                         positions.clear();
                         normals.clear();
+                        uvs.clear();
                         for &[u, v] in &a {
                             let (h, n) = corners.at(lower, u, v);
-                            positions.push([
-                                x0 + (fc + u) * cell,
-                                h + offset,
-                                z0 + (fr + v) * cell,
-                            ]);
+                            let x = x0 + (fc + u) * cell;
+                            let z = z0 + (fr + v) * cell;
+                            positions.push([x, h + offset, z]);
                             normals.push(n);
+                            let [s, across, width] = map.at(&segments, [x, z]);
+                            let [u, v] = match tile {
+                                None => [s, across],
+                                Some([along, across_m]) => {
+                                    [s / along, across * safe_width(width, across_m)]
+                                }
+                            };
+                            uvs.push([finite_or(u, 0.0), finite_or(v, 0.5)]);
                         }
                         if facing(&positions) < 0.0 {
                             positions.reverse();
                             normals.reverse();
+                            uvs.reverse();
                         }
                         stats.polygons += 1;
                         stats.triangles += positions.len() as u64 - 2;
@@ -551,6 +875,7 @@ impl Road {
                             row,
                             positions: &positions,
                             normals: &normals,
+                            uvs: &uvs,
                         });
                     }
                 }
@@ -559,14 +884,81 @@ impl Road {
         Ok(stats)
     }
 
-    /// The whole surface of the road on `e` as one indexed mesh ([`Road::drape`], each
-    /// polygon a fan).
+    /// The whole surface of the road on `e` as one indexed mesh ([`Self::drape`], each
+    /// polygon a fan), with its texture coordinates in metres along and 0 to 1 across.
     pub fn mesh(&self, e: &Entity, field: &HeightField) -> Result<RoadMesh, WorldError> {
+        self.mesh_uv(e, field, None)
+    }
+
+    /// [`Self::mesh`] with the texture coordinates in tiles of the image ([`Self::drape_textured`]).
+    pub fn mesh_textured(
+        &self,
+        e: &Entity,
+        field: &HeightField,
+        uv: RoadUv,
+    ) -> Result<RoadMesh, WorldError> {
+        self.mesh_uv(e, field, Some(uv))
+    }
+
+    fn mesh_uv(
+        &self,
+        e: &Entity,
+        field: &HeightField,
+        uv: Option<RoadUv>,
+    ) -> Result<RoadMesh, WorldError> {
         let mut mesh = RoadMesh::default();
-        let stats = self.drape(e, field, &mut |p| mesh.push(p))?;
+        let stats = self.drape_uv(e, field, uv, &mut |p| mesh.push(p))?;
         mesh.stats = stats;
         Ok(mesh)
     }
+}
+
+impl Map {
+    /// The road's coordinates of the ground point `p`: the distance along the centre line in
+    /// metres, the place across from 0 to 1 and the width there, at the foot of the
+    /// perpendicular onto the centre line.
+    fn at(&self, segments: &[Segment], p: [f64; 2]) -> [f64; 3] {
+        match self {
+            Map::Segment(k) => {
+                let zero = [0.0, 0.5, 2.0];
+                let Some(seg) = segments.get(*k) else {
+                    return zero;
+                };
+                let d = sub(p, seg.a.at);
+                let t = if seg.len > 0.0 {
+                    (dot(d, seg.u) / seg.len).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let a = dot(d, perp(seg.u));
+                let width = 2.0 * (seg.a.half + t * (seg.b.half - seg.a.half));
+                [seg.a.s + t * seg.len, 0.5 + a / width, width]
+            }
+            Map::Join { at, s, half, sign } => {
+                let r = length(sub(p, *at));
+                [*s, 0.5 + sign * r / (2.0 * half), 2.0 * half]
+            }
+            Map::Lateral { at, s, half, u } => {
+                let a = dot(sub(p, *at), perp(*u));
+                [*s, 0.5 + a / (2.0 * half), 2.0 * half]
+            }
+        }
+    }
+}
+
+/// The width a place across is measured against, for a tile `across_m` metres wide: the road's
+/// width there, as many times over as the tile fits in it (`across_m` 0: once, the road's own
+/// width).
+fn safe_width(width: f64, across_m: f64) -> f64 {
+    if across_m > 0.0 && width.is_finite() && width > 0.0 {
+        width / across_m
+    } else {
+        1.0
+    }
+}
+
+fn finite_or(v: f64, fallback: f64) -> f64 {
+    if v.is_finite() { v } else { fallback }
 }
 
 /// One polygon of a road's surface, inside one triangle of the terrain cell (`col`, `row`).
@@ -580,6 +972,9 @@ pub struct DrapedPolygon<'a> {
     pub positions: &'a [[f64; 3]],
     /// Unit upward normals, one per position.
     pub normals: &'a [[f64; 3]],
+    /// Texture coordinates, one per position: `u` the distance along the centre line in
+    /// metres, `v` the place across from 0 to 1 ([`Road::drape_textured`]: in tiles).
+    pub uvs: &'a [[f64; 2]],
 }
 
 /// What building a road's surface took and gave (AGENTS.md rule 18).
@@ -602,6 +997,8 @@ pub struct RoadMesh {
     pub positions: Vec<[f64; 3]>,
     /// Unit normals, one per position.
     pub normals: Vec<[f64; 3]>,
+    /// Texture coordinates, one per position ([`DrapedPolygon::uvs`]).
+    pub uvs: Vec<[f64; 2]>,
     /// Three indices per triangle, counter-clockwise seen from above.
     pub indices: Vec<u32>,
     /// What it took.
@@ -622,6 +1019,11 @@ impl RoadMesh {
         }
         self.positions.extend_from_slice(p.positions);
         self.normals.extend_from_slice(p.normals);
+        self.uvs.extend_from_slice(
+            p.uvs
+                .get(..p.positions.len().min(p.uvs.len()))
+                .unwrap_or(&[]),
+        );
         for i in 1..n.saturating_sub(1) {
             self.indices
                 .extend_from_slice(&[base, base + i, base + i + 1]);
@@ -821,27 +1223,61 @@ pub fn retier_roads(world: &mut World) -> Retiered {
     report
 }
 
-/// A convex piece of a footprint.
+/// A convex piece of a footprint, with how it maps to the road's coordinates.
 enum Piece {
     /// A segment's trapezoid: left start, left end, right end, right start.
-    Segment([[f64; 2]; 4]),
+    Segment([[f64; 2]; 4], Map),
     /// A round join or end: the centre, then the rim.
-    Round(Vec<[f64; 2]>),
+    Round(Vec<[f64; 2]>, Map),
 }
 
-/// A point of the centre line in world `[x, z]` with half the width there.
+/// How a piece maps a point of it to the road's coordinates: the distance along the centre
+/// line and the place across, both at the foot of the perpendicular onto the centre line.
+#[derive(Clone, Copy, Debug)]
+enum Map {
+    /// A segment's trapezoid: its index among the segments.
+    Segment(usize),
+    /// The round join on the outer side of a bend, around the node `at`: `u` is the node's
+    /// distance `s`, `v` the distance to the node over the half width `half`, on the `sign`
+    /// side of the road (+1: the left of the segment before it, -1: its right).
+    Join {
+        at: [f64; 2],
+        s: f64,
+        half: f64,
+        sign: f64,
+    },
+    /// A round end or a turn-back, around the node `at`: `u` is the node's distance `s`, `v`
+    /// the lateral offset in the frame of a segment of direction `u`.
+    Lateral {
+        at: [f64; 2],
+        s: f64,
+        half: f64,
+        u: [f64; 2],
+    },
+}
+
+/// The centre line on an entity with its pieces.
+struct Layout {
+    segments: Vec<Segment>,
+    pieces: Vec<Piece>,
+}
+
+/// A point of the centre line in world `[x, z]` with half the width there and the distance
+/// along the centre line from its start.
 #[derive(Clone, Copy, Debug)]
 struct Node {
     at: [f64; 2],
     half: f64,
+    s: f64,
 }
 
-/// A segment of the centre line with its unit direction.
+/// A segment of the centre line with its unit direction and length.
 #[derive(Clone, Copy, Debug)]
 struct Segment {
     a: Node,
     b: Node,
     u: [f64; 2],
+    len: f64,
 }
 
 /// A world `[x, z]` box: `(min, max)`.

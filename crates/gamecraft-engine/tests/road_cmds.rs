@@ -14,8 +14,8 @@ mod common;
 
 use common::{example, playing, refuse};
 use gamecraft_engine::Session;
-use gamecraft_world::{EntityId, Road, RoadEnds};
-use serde_json::json;
+use gamecraft_world::{EntityId, Road, RoadEnds, RoadMaterial, RoadWear};
+use serde_json::{Value, json};
 
 fn road(s: &Session, id: u64) -> Road {
     s.current_world()
@@ -283,7 +283,259 @@ fn component_list_describes_the_road() {
     assert_eq!(
         names,
         [
-            "points", "width_m", "widths_m", "color", "lift_m", "tier", "ends"
+            "points", "width_m", "widths_m", "color", "lift_m", "tier", "ends", "material", "wear"
         ]
     );
+    // A field left out of the defaults is in the example, with its doc; nothing is hidden.
+    let field = |name: &str| {
+        road["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["name"] == name)
+            .unwrap()
+            .clone()
+    };
+    for name in ["material", "wear"] {
+        let f = field(name);
+        assert_eq!(f["default"], Value::Null, "{f}");
+        assert!(f["doc"].as_str().unwrap().len() > 40, "{f}");
+        assert!(road["example"][name].is_object(), "{}", road["example"]);
+    }
+    assert_eq!(
+        field("material")["type"],
+        "{base?, normal?, repeat_m?, tint?}"
+    );
+    assert_eq!(field("wear")["type"], "{strength, scale_m}");
+    assert_eq!(road["example"]["material"]["base"], "roads/asphalt.png");
+    assert_eq!(
+        road["example"]["wear"],
+        json!({"strength": 0.3, "scale_m": 2})
+    );
+}
+
+// --------------------------------------------------------------- material and wear
+
+#[test]
+fn a_road_takes_a_material_and_wear_and_keeps_them_in_its_file() {
+    let mut s = example();
+    let r = s
+        .run(
+            "road.add",
+            &json!({
+                "name": "High Street",
+                "points": [[-30, 20], [0, 18], [24, 36]],
+                "material": {"base": "roads/asphalt.png", "normal": "roads/asphalt_n.jpg",
+                             "repeat_m": [4, 7], "tint": [0.9, 0.9, 0.8]},
+                "wear": {"strength": 0.3, "scale_m": 2},
+            }),
+        )
+        .unwrap();
+    let id = r["id"].as_u64().unwrap();
+    assert_eq!(
+        road(&s, id),
+        Road {
+            material: Some(RoadMaterial {
+                base: Some("roads/asphalt.png".into()),
+                normal: Some("roads/asphalt_n.jpg".into()),
+                repeat_m: Some([4.0, 7.0]),
+                tint: [0.9, 0.9, 0.8],
+            }),
+            wear: Some(RoadWear {
+                strength: 0.3,
+                scale_m: 2.0,
+            }),
+            ..Road::new(vec![[0.0, 0.0], [30.0, -2.0], [54.0, 16.0]])
+        }
+    );
+    let text = s.document().to_json().unwrap();
+    let document: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let written = document["entities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|e| e["components"].as_array().into_iter().flatten())
+        .find(|c| c["type"] == "road")
+        .unwrap();
+    assert_eq!(
+        written["material"],
+        json!({"base": "roads/asphalt.png", "normal": "roads/asphalt_n.jpg",
+               "repeat_m": [4.0, 7.0], "tint": [0.9, 0.9, 0.8]})
+    );
+    assert_eq!(written["wear"], json!({"strength": 0.3, "scale_m": 2.0}));
+    // A material replaces the whole of the old one; what is left out stays.
+    s.run(
+        "road.set",
+        &json!({"id": id, "material": {"base": "roads/concrete.png"}}),
+    )
+    .unwrap();
+    let changed = road(&s, id);
+    assert_eq!(
+        changed.material,
+        Some(RoadMaterial {
+            base: Some("roads/concrete.png".into()),
+            ..RoadMaterial::default()
+        })
+    );
+    assert_eq!(changed.wear.as_ref().map(|w| w.strength), Some(0.3));
+    // `null` removes them; nothing of them is left in the file.
+    s.run(
+        "road.set",
+        &json!({"id": id, "wear": null, "material": null}),
+    )
+    .unwrap();
+    assert_eq!(road(&s, id).material, None);
+    assert_eq!(road(&s, id).wear, None);
+    let text = s.document().to_json().unwrap();
+    assert!(
+        !text.contains("material") && !text.contains("\"wear\""),
+        "{text}"
+    );
+    // Left out, they stay.
+    s.run(
+        "road.set",
+        &json!({"id": id, "wear": {"strength": 0.5, "scale_m": 3}}),
+    )
+    .unwrap();
+    s.run("road.set", &json!({"id": id, "width_m": 6.5}))
+        .unwrap();
+    assert_eq!(
+        road(&s, id).wear,
+        Some(RoadWear {
+            strength: 0.5,
+            scale_m: 3.0,
+        })
+    );
+    // One undo step each: two back, the road has neither, and its file is what it was before
+    // the fields existed.
+    s.undo().unwrap();
+    s.undo().unwrap();
+    assert_eq!(road(&s, id).material, None);
+    assert_eq!(road(&s, id).wear, None);
+    let plain = s.document().to_json().unwrap();
+    assert!(plain.contains("\"ends\": \"round\""), "{plain}");
+    assert!(!plain.contains("material") && !plain.contains("\"wear\""));
+    // entity.set_component takes them as given.
+    s.run(
+        "entity.set_component",
+        &json!({"id": id, "component": {"type": "road", "points": [[0, 0], [10, 0]],
+            "material": {"normal": "roads/bumps.png"}}}),
+    )
+    .unwrap();
+    assert_eq!(
+        road(&s, id)
+            .material
+            .as_ref()
+            .and_then(|m| m.normal.clone()),
+        Some("roads/bumps.png".into())
+    );
+}
+
+#[test]
+fn bad_materials_and_wear_are_refused_naming_the_field_and_change_nothing() {
+    let mut s = example();
+    let id = s
+        .run(
+            "road.add",
+            &json!({"points": [[-30, 20], [24, 36]], "wear": {"strength": 0.3, "scale_m": 2}}),
+        )
+        .unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    for (params, needles) in [
+        (
+            json!({"material": {"base": "models/crate.glb"}}),
+            vec!["material.base"],
+        ),
+        (
+            json!({"material": {"base": "../roads/a.png"}}),
+            vec!["material.base"],
+        ),
+        (json!({"material": {}}), vec!["road.material", "base"]),
+        (
+            json!({"material": {"normal": "roads/n.bmp", "base": "roads/a.png"}}),
+            vec!["material.normal"],
+        ),
+        (
+            json!({"material": {"base": "roads/a.png", "repeat_m": [0, 4]}}),
+            vec!["material.repeat_m[0]"],
+        ),
+        (
+            json!({"material": {"base": "roads/a.png", "repeat_m": [4]}}),
+            vec!["`material`: field `repeat_m`", "length 1"],
+        ),
+        (
+            json!({"material": {"base": "roads/a.png", "tint": [1, 2, 1]}}),
+            vec!["material.tint[1]"],
+        ),
+        (
+            json!({"wear": {"strength": 2, "scale_m": 1}}),
+            vec!["wear.strength"],
+        ),
+        (
+            json!({"wear": {"strength": 0.2, "scale_m": 0}}),
+            vec!["wear.scale_m"],
+        ),
+        (
+            json!({"wear": {"strength": 0.5}}),
+            vec!["`wear`", "scale_m"],
+        ),
+        (
+            json!({"material": {"colour": 1}}),
+            vec!["`material`", "colour"],
+        ),
+        (json!({"material": "roads/a.png"}), vec!["`material`"]),
+        (json!({"material": {"base": 3}}), vec!["`material`", "base"]),
+        (json!({"wear": 1}), vec!["`wear`"]),
+        (json!({"wear": [0.5, 2]}), vec!["`wear`"]),
+        (json!({"material": [1]}), vec!["`material`"]),
+    ] {
+        let mut params = params;
+        params["id"] = json!(id);
+        refuse(&mut s, "road.set", params, &needles);
+    }
+    // The same on road.add; nothing is added.
+    let n = s.document().entities().count();
+    refuse(
+        &mut s,
+        "road.add",
+        json!({"points": [[-30, 20], [24, 36]], "material": {"base": "x.gif"}}),
+        &["material.base"],
+    );
+    refuse(
+        &mut s,
+        "road.add",
+        json!({"points": [[-30, 20], [24, 36]], "wear": {"strength": -1, "scale_m": 2}}),
+        &["wear.strength"],
+    );
+    assert_eq!(s.document().entities().count(), n);
+}
+
+#[test]
+fn a_material_is_set_on_a_running_world_without_moving_the_document() {
+    let mut s = playing();
+    let id = s
+        .run("road.add", &json!({"points": [[-30, 20], [24, 36]]}))
+        .unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    let before = s.document().to_json().unwrap();
+    s.run(
+        "road.set",
+        &json!({"id": id, "material": {"base": "roads/asphalt.png"}}),
+    )
+    .unwrap();
+    let current = s.current_world();
+    assert_eq!(
+        current
+            .entity(EntityId(id))
+            .unwrap()
+            .road()
+            .unwrap()
+            .material
+            .as_ref()
+            .and_then(|m| m.base.clone()),
+        Some("roads/asphalt.png".into())
+    );
+    assert_eq!(s.document().to_json().unwrap(), before);
 }

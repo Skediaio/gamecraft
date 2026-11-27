@@ -2,7 +2,9 @@
 //! `asset.credits`, the bounding boxes the simulation needs, and the bytes a renderer needs.
 //! An import takes a model's images into the pack's texture store
 //! (`gamecraft_project::textures`): each is stored once, under its content hash, with a licence
-//! record of its own.
+//! record of its own. A PNG or JPEG image is imported as it is, under its own record: a road's
+//! `material` names such images, which are assets like a model's textures (records, listing,
+//! credits, the files a renderer and an export are handed).
 //!
 //! When a project opens, or a world file finds its pack (`file.open`: the nearest `pack.json`
 //! above the file, the pack the command names, the host's own, or the `assets/` folder an export
@@ -29,6 +31,9 @@ use gamecraft_project::{
 };
 use gamecraft_world::attachments::visit_assets;
 use gamecraft_world::{EntityId, ModelBounds, ModelBox, Socket, World, is_model_path};
+use gamecraft_world::{
+    EntityId, ModelBounds, ModelBox, Socket, World, is_image_path, is_model_path,
+};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs;
@@ -175,7 +180,7 @@ fn collider_json(s: &ModelSummary) -> Value {
     })
 }
 
-/// Notes that the entity `id` uses the model `asset`: its id goes at the end of the asset's
+/// Notes that the entity `id` uses the asset `asset`: its id goes at the end of the asset's
 /// users, which are in id order, once however many of the entity's attachments show it.
 fn count(out: &mut BTreeMap<String, Vec<EntityId>>, asset: &str, id: EntityId) {
     match out.get_mut(asset) {
@@ -190,17 +195,22 @@ fn count(out: &mut BTreeMap<String, Vec<EntityId>>, asset: &str, id: EntityId) {
     }
 }
 
-/// The model assets `world` refers to, each with the entities that use it, in id order: what
-/// the entities show, their models' own and every attachment's (an entity counts once for an
-/// asset, whether its model or an attachment on it shows it).
+/// The assets `world` refers to, each with the entities that use it, in id order: the models
+/// (what the entities show, their models' own and every attachment's; an entity counts once for
+/// an asset, whether its model or an attachment on it shows it), and the images the roads'
+/// materials name.
 fn used(world: &World) -> BTreeMap<String, Vec<EntityId>> {
     let mut out: BTreeMap<String, Vec<EntityId>> = BTreeMap::new();
     for e in world.entities() {
-        let Some(m) = e.model() else {
-            continue;
-        };
-        count(&mut out, &m.asset, e.id);
-        visit_assets(m, &mut |asset| count(&mut out, asset, e.id));
+        if let Some(m) = e.model() {
+            count(&mut out, &m.asset, e.id);
+            visit_assets(m, &mut |asset| count(&mut out, asset, e.id));
+        }
+        if let Some(images) = e.road().and_then(|r| r.material.as_ref()) {
+            for image in images.images() {
+                count(&mut out, image, e.id);
+            }
+        }
     }
     out
 }
@@ -220,8 +230,10 @@ pub(crate) fn asset_specs() -> Vec<CommandSpec> {
              assets/textures/<content-hash>.<png | jpg>: an image the pack has already is \
              reused (nothing is stored again, its record stays), a new one is written with \
              `textures` as its record (else the model's), and the stored model refers to them, \
-             so a model draws exactly as before. Solid models that use it collide from then \
-             on. Needs the project folder inside the write root.",
+             so a model draws exactly as before. A PNG or JPEG image (\
+             `to` ending in .png, .jpg or .jpeg, checked by its signature) is copied as it is, \
+             under its own record: a road's material names such images. Solid models that use \
+             it collide from then on. Needs the project folder inside the write root.",
             vec![
                 param(
                     "file",
@@ -233,7 +245,8 @@ pub(crate) fn asset_specs() -> Vec<CommandSpec> {
                     "to",
                     T::String,
                     "Its path inside the pack's assets/ folder, with the same extension \
-                     (`models/crate.glb`); not under textures/, the store of shared images.",
+                     (`models/crate.glb`, `roads/asphalt.png` for an image); not under \
+                     textures/, the store of shared images.",
                 )
                 .required(),
                 param("license", T::String, "Its licence.")
@@ -285,10 +298,10 @@ pub(crate) fn asset_specs() -> Vec<CommandSpec> {
              `hides` can name) and what each socket hides while something is mounted on it \
              (`hides`; `sockets` names them), or the problem that kept it from being read; how \
              many entities of the world shown use it (an entity's attachments' models are the \
-             entity's use too). The \
+             entity's use too, and so are the roads whose material names an image). The \
              textures of the packs' store (`textures`) are listed apart, each once, with the \
-             models that refer to it. And the model assets the world refers to that no pack \
-             has.",
+             models that refer to it and the roads that name it (`used_by_roads`). And the \
+             assets the world refers to that no pack has.",
             vec![],
             "{assets: [{path, pack, kind, license, author, source_url, title, changes, bytes, \
              files, triangles, bounds: {min, max} | null, collider: {source: \"colliders\" | \
@@ -298,7 +311,8 @@ pub(crate) fn asset_specs() -> Vec<CommandSpec> {
              triangles, until_m}], draw_distance_m, lod_source, lod_warnings, warnings: \
              [sentences], problem, \
              used_by}], textures: [{path, \
-             pack, bytes, license, author, source_url, title, changes, used_by: [models]}], \
+             pack, bytes, license, author, source_url, title, changes, used_by: [models], \
+             used_by_roads: [entities]}], \
              missing: [{asset, entities}]}",
             json!({}),
         ),
@@ -369,10 +383,11 @@ fn files_with_records(asset: &PackAsset) -> impl Iterator<Item = String> + '_ {
     files.into_iter()
 }
 
-/// The files inside a pack's folder that the models of `world` need: each model's own files
-/// and the files they refer to, as the catalog lists them (`assets/models/crate.glb`, the
-/// textures of the store), with the licence record of each, sorted, each once, and the pack
-/// folder each is read from; and the models no pack has.
+/// The files inside a pack's folder that the models and roads of `world` need: each model's
+/// own files and the files they refer to, and the images of roads' materials, as the catalog
+/// lists them (`assets/models/crate.glb`, the textures of the store), with the licence record
+/// of each, sorted, each once, and the pack folder each is read from; and the assets no pack
+/// has.
 pub(crate) fn needed_sources(
     world: &World,
     catalog: &Catalog,
@@ -508,8 +523,10 @@ impl Host {
     pub(crate) fn asset_list(&mut self) -> Result<Value, String> {
         let catalog = self.catalog()?;
         let uses = used(self.session.current_world());
-        // Which models refer to which texture of the store (their files, as the gate lists them).
+        // Which models refer to which texture of the store (their files, as the gate lists
+        // them), and which roads name one.
         let mut users: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        let mut road_users: BTreeMap<&str, Vec<u64>> = BTreeMap::new();
         let prefix = format!("{ASSETS_DIR}/");
         for (path, a) in catalog.iter().filter(|(_, a)| a.asset.is_model()) {
             for file in &a.asset.files {
@@ -518,6 +535,18 @@ impl Host {
                 {
                     users.entry(inside).or_default().push(path.as_str());
                 }
+            }
+        }
+        let world = self.session.current_world();
+        for (path, ids) in &uses {
+            if is_texture(path) {
+                road_users.insert(
+                    path,
+                    ids.iter()
+                        .filter(|id| world.entity(**id).is_some_and(|e| e.road().is_some()))
+                        .map(|id| id.0)
+                        .collect(),
+                );
             }
         }
         let mut assets: Vec<Value> = Vec::new();
@@ -535,6 +564,7 @@ impl Host {
                     "title": r.title,
                     "changes": r.changes,
                     "used_by": users.get(path.as_str()).cloned().unwrap_or_default(),
+                    "used_by_roads": road_users.get(path.as_str()).cloned().unwrap_or_default(),
                 }));
                 continue;
             }
@@ -624,6 +654,119 @@ impl Host {
         Ok(json!({"text": text, "assets": assets}))
     }
 
+    /// `asset.import` of a PNG or JPEG image: the file must be one (by its signature), `to`
+    /// lies outside the texture store and has the extension of the file; it is copied as
+    /// `assets/<to>` and its record is written beside it. Nothing is decoded here: a road's
+    /// material draws it, or says why it cannot.
+    fn import_image(&mut self, file: &str, to: &str, record: AssetRecord) -> Result<Value, String> {
+        let extension = to
+            .rsplit_once('.')
+            .map_or(String::new(), |(_, ext)| ext.to_ascii_lowercase());
+        if is_texture(to) {
+            return Err(format!(
+                "`to` {to:?} lies in the pack's texture store (textures/), which holds the \
+                 images models share; import the image under a path of its own, such as \
+                 \"roads/asphalt.png\""
+            ));
+        }
+        if !file
+            .rsplit_once('.')
+            .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case(&extension))
+        {
+            return Err(format!(
+                "`to` {to:?} must end in .{extension} like the file it copies"
+            ));
+        }
+        let open = self.project.as_ref().ok_or_else(|| {
+            "no project is open; open one with project.open, then import into its pack".to_string()
+        })?;
+        let dir = open.dir.clone();
+        if !crate::projects::writable(&self.access, &dir) {
+            return Err(format!(
+                "the project folder `{}` is not inside the write root, so nothing can be \
+                 imported into it",
+                dir.display()
+            ));
+        }
+        let source = resolve(&self.access, file, Direction::Read, &extension)?;
+        let meta = fs::metadata(&source)
+            .map_err(|e| format!("cannot read `{}`: {e}", source.display()))?;
+        if !meta.is_file() || meta.len() > MAX_ASSET_BYTES {
+            return Err(format!(
+                "`{}` is not a file of at most {} MB",
+                source.display(),
+                MAX_ASSET_BYTES / (1024 * 1024)
+            ));
+        }
+        let bytes =
+            fs::read(&source).map_err(|e| format!("cannot read `{}`: {e}", source.display()))?;
+        let png: &[u8] = b"\x89PNG\r\n\x1a\n";
+        let jpeg: &[u8] = b"\xff\xd8\xff";
+        let signature = match extension.as_str() {
+            "png" => Some(png),
+            "jpg" | "jpeg" => Some(jpeg),
+            _ => None,
+        };
+        if !signature.is_some_and(|sig| bytes.starts_with(sig)) {
+            return Err(format!(
+                "`{file}` is not a {extension} image: it does not start with the signature of \
+                 that format"
+            ));
+        }
+        let asset_file = format!("{ASSETS_DIR}/{to}");
+        let record_file = record_path(to);
+        for relative in [&asset_file, &record_file] {
+            if dir.join(relative).exists() {
+                return Err(format!(
+                    "`{relative}` exists already in the pack; choose another `to`"
+                ));
+            }
+        }
+        let target = dir.join(&asset_file);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("cannot create the folder `{}`: {e}", parent.display()))?;
+            let real = fs::canonicalize(parent)
+                .map_err(|e| format!("cannot use the folder `{}`: {e}", parent.display()))?;
+            if !real.starts_with(&dir) {
+                return Err(format!(
+                    "`{}` is a link that leads out of the project; nothing more is written",
+                    parent.display()
+                ));
+            }
+        }
+        write_whole(&target, &bytes)?;
+        let license = record.license.id();
+        write_whole(&dir.join(&record_file), record.to_text().as_bytes())?;
+        let pack = open.project.root().to_string();
+        let size = bytes.len() as u64;
+        self.assets.insert(
+            to.to_string(),
+            HostAsset {
+                pack,
+                dir,
+                asset: PackAsset {
+                    path: to.to_string(),
+                    record,
+                    files: vec![asset_file.clone()],
+                    bytes: size,
+                },
+                summary: None,
+            },
+        );
+        self.provided.remove(to);
+        Ok(json!({
+            "asset": to,
+            "files": [asset_file, record_file.clone()],
+            "record": record_file,
+            "license": license,
+            "bytes": size,
+            "triangles": Value::Null,
+            "bounds": Value::Null,
+            "textures": [],
+        }))
+    }
+
     pub(crate) fn asset_import(&mut self, p: &Fields) -> Result<Value, String> {
         let file = p.required_str("file").map_err(strip_owner)?;
         let to = p.required_str("to").map_err(strip_owner)?;
@@ -668,11 +811,15 @@ impl Host {
             changes: t.str("changes").map_err(strip_owner)?.map(str::to_string),
         };
         texture_record.validate()?;
+        // An image, for a road's material: copied as it is, under its own record.
+        if is_image_path(to) {
+            return self.import_image(file, to, record);
+        }
         if !is_model_path(to) {
             return Err(format!(
-                "`to` {to:?} is not a model path inside assets/: ASCII letters, digits, `-`, \
-                 `_`, `.` and `/`, without `..`, ending in .glb or .gltf, such as \
-                 \"models/crate.glb\""
+                "`to` {to:?} is not a model or image path inside assets/: ASCII letters, digits, \
+                 `-`, `_`, `.` and `/`, without `..`, ending in .glb or .gltf (a model) or .png, \
+                 .jpg or .jpeg (an image), such as \"models/crate.glb\" or \"roads/asphalt.png\""
             ));
         }
         if is_texture(to) {

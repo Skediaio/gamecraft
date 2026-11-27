@@ -12,6 +12,8 @@ use crate::light;
 use crate::mesh::{self, MeshData};
 use crate::model::{self, Alpha, ModelMaterial, TexRef};
 use crate::plants::{self, PartKind, PlantImage};
+use crate::road_surface::{self, FailedSurface, ResidentSurface};
+use crate::roads::RoadLook;
 use crate::shadows::ShadowFilter;
 use crate::{
     Camera, FrameStats, HlodStats, LevelCount, ModelStats, Quality, RenderError, WaterStats,
@@ -1239,6 +1241,9 @@ pub struct WorldRenderer {
     /// The models uploaded, by asset path, kept from one rebuild to the next; or why one
     /// cannot be drawn.
     models: BTreeMap<String, Result<ResidentModel, FailedModel>>,
+    /// The road materials uploaded, by what they look like, kept from one rebuild to the
+    /// next; or why one could not be made.
+    surfaces: BTreeMap<crate::roads::RoadSurface, Result<ResidentSurface, FailedSurface>>,
     /// Model uploads so far: one per asset (and again after its files change).
     model_uploads: u64,
     /// The textures of the models on the GPU, shared by every model that shows the same
@@ -1473,6 +1478,7 @@ impl WorldRenderer {
             asset_files: BTreeMap::new(),
             assets_revision: 0,
             models: BTreeMap::new(),
+            surfaces: BTreeMap::new(),
             model_uploads: 0,
             model_textures: TextureCache::default(),
             followed: None,
@@ -1683,6 +1689,19 @@ impl WorldRenderer {
         for asset in stale {
             if let Some(Ok(m)) = self.models.remove(&asset) {
                 m.free(&mut self.renderer, &mut self.model_textures);
+            }
+        }
+        // A road material that reads this file is made again, and so is every one that
+        // could not be made yet (it may have been waiting for this file).
+        let stale: Vec<crate::roads::RoadSurface> = self
+            .surfaces
+            .iter()
+            .filter(|(surface, made)| surface.files().any(|f| f == path) || made.is_err())
+            .map(|(surface, _)| surface.clone())
+            .collect();
+        for surface in stale {
+            if let Some(Ok(made)) = self.surfaces.remove(&surface) {
+                made.free(&mut self.renderer);
             }
         }
     }
@@ -2309,6 +2328,12 @@ impl WorldRenderer {
             Some(l) => l.color.map(|c| c as f32 * GROUND_SHADE),
             None => GROUND_COLOR,
         };
+        upload_surfaces(
+            &mut self.renderer,
+            world,
+            &mut self.surfaces,
+            &self.asset_files,
+        );
         let mut cells = std::mem::take(&mut self.built.hlod);
         let mut blocks = std::mem::take(&mut self.built.horizon);
         let mut scene = Scene {
@@ -2318,7 +2343,7 @@ impl WorldRenderer {
             colors: &mut self.colour_materials,
             build,
         };
-        scene.roads(world, field.as_deref());
+        scene.roads(world, field.as_deref(), &self.surfaces);
         match field.as_deref() {
             Some(h) => {
                 let plane = border_mean(h);
@@ -2608,6 +2633,31 @@ fn set_far_shown(r: &mut vc::Renderer, item: &mut HlodBuilt, shown: bool) {
         let instances: &[Mat4] = if shown { &[Mat4::IDENTITY] } else { &[] };
         r.set_instances(id, instances);
         item.shown = shown;
+    }
+}
+
+/// Makes every road material the world shows that is not resident yet (one per look,
+/// however many roads have it, and again after one of its files changes).
+fn upload_surfaces(
+    r: &mut vc::Renderer,
+    world: &World,
+    resident: &mut BTreeMap<crate::roads::RoadSurface, Result<ResidentSurface, FailedSurface>>,
+    files: &BTreeMap<String, Vec<u8>>,
+) {
+    let mut wanted: BTreeSet<crate::roads::RoadSurface> = BTreeSet::new();
+    for e in world.entities() {
+        if let Some(road) = e.road()
+            && let RoadLook::Textured(surface) = RoadLook::of(road)
+        {
+            wanted.insert(surface);
+        }
+    }
+    for surface in wanted {
+        if resident.contains_key(&surface) {
+            continue;
+        }
+        let made = road_surface::upload(r, &surface, files);
+        resident.insert(surface, made);
     }
 }
 
@@ -3423,33 +3473,73 @@ impl Scene<'_> {
         }
     }
 
-    /// Roads: one item per terrain chunk and colour ([`crate::roads::road_meshes`]).
-    fn roads(&mut self, world: &World, field: Option<&HeightField>) {
+    /// Roads: one item per terrain chunk and look ([`crate::roads::road_meshes`]). A flat
+    /// road is drawn as it always was; one with a material through its uploaded surface, or
+    /// in its flat colour with a problem line while a file of it is missing.
+    fn roads(
+        &mut self,
+        world: &World,
+        field: Option<&HeightField>,
+        surfaces: &BTreeMap<crate::roads::RoadSurface, Result<ResidentSurface, FailedSurface>>,
+    ) {
         let built = crate::roads::road_meshes(world, field);
         self.problems.extend(built.problems);
-        let mut materials: BTreeMap<[u32; 3], vc::MaterialId> = BTreeMap::new();
+        let mut materials: BTreeMap<RoadLook, vc::MaterialId> = BTreeMap::new();
         for chunk in built.chunks {
             let what = format!("the roads of chunk {:?}", chunk.chunk);
             let Some(mesh) = self.add_mesh(&chunk.mesh, &what) else {
                 continue;
             };
-            let key = chunk.color.map(f32::to_bits);
-            let material = match materials.get(&key) {
+            let material = match materials.get(&chunk.look) {
                 Some(&m) => m,
                 None => {
-                    let [r, g, b] = chunk.color;
-                    let m = self.add_material(&vc::Material {
-                        base_color: [r, g, b, 1.0],
-                        roughness: ROAD_ROUGHNESS,
-                        puddles: true,
-                        ..Default::default()
-                    });
-                    materials.insert(key, m);
+                    let m = self.road_material(&chunk.look, surfaces);
+                    materials.insert(chunk.look.clone(), m);
                     m
                 }
             };
             self.add_item(&[(mesh, material)], &[Mat4::IDENTITY]);
         }
+    }
+
+    /// The material of a road look: a flat colour as before the material existed; a
+    /// resident surface's images; or, for a surface that could not be made (said once per
+    /// build), the flat colour.
+    fn road_material(
+        &mut self,
+        look: &RoadLook,
+        surfaces: &BTreeMap<crate::roads::RoadSurface, Result<ResidentSurface, FailedSurface>>,
+    ) -> vc::MaterialId {
+        let surface = match look {
+            RoadLook::Flat(color) => return self.flat_road_material(color.map(f32::from_bits)),
+            RoadLook::Textured(surface) => surface,
+        };
+        match surfaces.get(surface) {
+            Some(Ok(resident)) => {
+                self.add_material(&road_surface::material(surface, resident, ROAD_ROUGHNESS))
+            }
+            Some(Err(failed)) => {
+                self.problems.push(format!(
+                    "The roads with the material `{}` are drawn in their flat colour: {}.",
+                    surface.name(),
+                    failed.why
+                ));
+                self.flat_road_material(surface.color.map(f32::from_bits))
+            }
+            None => self.flat_road_material(surface.color.map(f32::from_bits)),
+        }
+    }
+
+    /// The material of a flat road: its colour, rough, puddles when wet, as before a road
+    /// had a material.
+    fn flat_road_material(&mut self, color: [f32; 3]) -> vc::MaterialId {
+        let [r, g, b] = color;
+        self.add_material(&vc::Material {
+            base_color: [r, g, b, 1.0],
+            roughness: ROAD_ROUGHNESS,
+            puddles: true,
+            ..Default::default()
+        })
     }
 
     /// Shapes: one item per (kind, colour), an instance per entity.

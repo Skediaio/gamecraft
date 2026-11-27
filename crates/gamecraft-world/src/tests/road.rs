@@ -508,3 +508,591 @@ fn a_road_survives_the_cooked_cache() {
     let back = World::from_cooked(&bytes, 7).unwrap();
     assert_eq!(back.to_json().unwrap(), world.to_json().unwrap());
 }
+
+// ------------------------------------------------------------- material, wear and texture coordinates
+
+use crate::{IMAGE_EXTENSIONS, RoadMaterial, RoadUv, RoadWear, is_image_path};
+use gamecraft_math::{Portable, deg_to_rad};
+
+fn asphalt() -> RoadMaterial {
+    RoadMaterial {
+        base: Some("roads/asphalt.png".into()),
+        normal: Some("roads/asphalt_normal.jpg".into()),
+        ..RoadMaterial::default()
+    }
+}
+
+#[test]
+fn bad_materials_and_wear_are_refused_naming_the_field() {
+    let base = Road::new(vec![[0.0, 0.0], [10.0, 0.0], [20.0, 5.0]]);
+    let with_material = |m: RoadMaterial| Road {
+        material: Some(m),
+        ..base.clone()
+    };
+    let with_wear = |w: RoadWear| Road {
+        wear: Some(w),
+        ..base.clone()
+    };
+    let cases: Vec<(Road, &str)> = vec![
+        (
+            with_material(RoadMaterial {
+                base: Some("models/crate.glb".into()),
+                ..RoadMaterial::default()
+            }),
+            "road.material.base",
+        ),
+        (
+            with_material(RoadMaterial {
+                base: Some("../roads/a.png".into()),
+                ..RoadMaterial::default()
+            }),
+            "road.material.base",
+        ),
+        (
+            with_material(RoadMaterial {
+                base: Some("roads/my image.png".into()),
+                ..RoadMaterial::default()
+            }),
+            "road.material.base",
+        ),
+        (
+            with_material(RoadMaterial {
+                normal: Some("roads/n.bmp".into()),
+                ..asphalt()
+            }),
+            "road.material.normal",
+        ),
+        (
+            with_material(RoadMaterial {
+                base: Some("".into()),
+                ..RoadMaterial::default()
+            }),
+            "road.material.base",
+        ),
+        // An image path of another kind of asset: not an image.
+        (
+            with_material(RoadMaterial {
+                base: Some("textures".into()),
+                ..RoadMaterial::default()
+            }),
+            "road.material.base",
+        ),
+        // No image at all.
+        (with_material(RoadMaterial::default()), "road.material"),
+        (
+            with_material(RoadMaterial {
+                repeat_m: Some([0.0, 6.0]),
+                ..asphalt()
+            }),
+            "road.material.repeat_m[0]",
+        ),
+        (
+            with_material(RoadMaterial {
+                repeat_m: Some([4.0, 1e9]),
+                ..asphalt()
+            }),
+            "road.material.repeat_m[1]",
+        ),
+        (
+            with_material(RoadMaterial {
+                repeat_m: Some([f64::NAN, 6.0]),
+                ..asphalt()
+            }),
+            "road.material.repeat_m[0]",
+        ),
+        (
+            with_material(RoadMaterial {
+                tint: [1.0, 1.5, 1.0],
+                ..asphalt()
+            }),
+            "road.material.tint[1]",
+        ),
+        (
+            with_material(RoadMaterial {
+                tint: [-0.1, 1.0, 1.0],
+                ..asphalt()
+            }),
+            "road.material.tint[0]",
+        ),
+        (
+            with_wear(RoadWear {
+                strength: 1.2,
+                scale_m: 2.0,
+            }),
+            "road.wear.strength",
+        ),
+        (
+            with_wear(RoadWear {
+                strength: -0.1,
+                scale_m: 2.0,
+            }),
+            "road.wear.strength",
+        ),
+        (
+            with_wear(RoadWear {
+                strength: 0.5,
+                scale_m: 0.0,
+            }),
+            "road.wear.scale_m",
+        ),
+        (
+            with_wear(RoadWear {
+                strength: 0.5,
+                scale_m: f64::INFINITY,
+            }),
+            "road.wear.scale_m",
+        ),
+        (
+            with_wear(RoadWear {
+                strength: f64::NAN,
+                scale_m: 2.0,
+            }),
+            "road.wear.strength",
+        ),
+    ];
+    for (road, field) in cases {
+        let mut world = World::new("bad", 1);
+        let err = world
+            .add_entity(EntityDraft {
+                components: vec![Component::Road(road)],
+                ..EntityDraft::default()
+            })
+            .unwrap_err();
+        match &err {
+            WorldError::Invalid { field: f, .. } => assert_eq!(f, field, "{err}"),
+            other => panic!("{other}"),
+        }
+    }
+    // A material and wear that are only just in range pass.
+    let (world, _, _) = world_with(
+        hilly(),
+        vec![Road {
+            material: Some(RoadMaterial {
+                base: Some("textures/0123abcd.png".into()),
+                normal: Some("roads/N.JPEG".into()),
+                repeat_m: Some([0.05, 1000.0]),
+                tint: [0.0, 1.0, 0.5],
+            }),
+            wear: Some(RoadWear {
+                strength: 1.0,
+                scale_m: 0.05,
+            }),
+            ..base
+        }],
+    );
+    assert_eq!(world.entities().count(), 1);
+    // What counts as an image path.
+    for good in ["a.png", "roads/asphalt.JPG", "textures/0123abcd.jpeg"] {
+        assert!(is_image_path(good), "{good}");
+    }
+    for bad in [
+        "a.gif",
+        "a.png/",
+        "a.png.exe",
+        "/a.png",
+        "a.png/..",
+        "a.png/",
+    ] {
+        assert!(!is_image_path(bad), "{bad}");
+    }
+    assert_eq!(IMAGE_EXTENSIONS, ["png", "jpg", "jpeg"]);
+    // Unknown fields and wrong types are refused by the file format, naming them.
+    for (text, needle) in [
+        (
+            r#"{"type": "road", "points": [[0, 0], [1, 0]], "material": {"colour": 1}}"#,
+            "colour",
+        ),
+        (
+            r#"{"type": "road", "points": [[0, 0], [1, 0]], "material": "roads/a.png"}"#,
+            "RoadMaterial",
+        ),
+        (
+            r#"{"type": "road", "points": [[0, 0], [1, 0]], "material": {"base": 3}}"#,
+            "expected a string",
+        ),
+        (
+            r#"{"type": "road", "points": [[0, 0], [1, 0]], "wear": {"strength": "much", "scale_m": 2}}"#,
+            "expected f64",
+        ),
+        (
+            r#"{"type": "road", "points": [[0, 0], [1, 0]], "wear": {"strength": 0.5}}"#,
+            "scale_m",
+        ),
+        (
+            r#"{"type": "road", "points": [[0, 0], [1, 0]], "wear": 1}"#,
+            "RoadWear",
+        ),
+    ] {
+        let err = serde_json::from_str::<Component>(text).unwrap_err();
+        assert!(err.to_string().contains(needle), "{text}: {err}");
+    }
+}
+
+#[test]
+fn a_road_without_material_and_wear_keeps_its_text_and_the_fields_round_trip() {
+    // The text is what it was before the fields existed: nothing is written for them.
+    let plain: Component = serde_json::from_str(r#"{"type": "road", "points": [[0, 0], [10, 0]], "width_m": 6, "color": [0.05, 0.05, 0.055]}"#).unwrap();
+    assert_eq!(
+        serde_json::to_string(&plain).unwrap(),
+        r#"{"type":"road","points":[[0.0,0.0],[10.0,0.0]],"width_m":6.0,"widths_m":[],"color":[0.05,0.05,0.055],"lift_m":0.03,"tier":0,"ends":"round"}"#
+    );
+    let same: Component = serde_json::from_str(
+        r#"{"type": "road", "points": [[0, 0], [10, 0]], "material": null, "wear": null}"#,
+    )
+    .unwrap();
+    assert_eq!(same, plain);
+    // A material and wear: written only with what is set, read back the same.
+    let textured = r#"{"type":"road","points":[[0.0,0.0],[10.0,0.0]],"width_m":6.0,"widths_m":[],"color":[0.05,0.05,0.055],"lift_m":0.03,"tier":0,"ends":"round","material":{"base":"roads/asphalt.png","normal":"roads/asphalt_n.jpg","repeat_m":[4.0,7.5],"tint":[0.9,0.9,0.8]},"wear":{"strength":0.4,"scale_m":2.5}}"#;
+    let c: Component = serde_json::from_str(textured).unwrap();
+    let Component::Road(r) = &c else {
+        panic!("not a road: {c:?}")
+    };
+    assert_eq!(
+        r.material.as_ref().map(|m| (m.repeat_m, m.tint)),
+        Some((Some([4.0, 7.5]), [0.9, 0.9, 0.8]))
+    );
+    assert_eq!(
+        r.wear.as_ref().map(|w| (w.strength, w.scale_m)),
+        Some((0.4, 2.5))
+    );
+    assert_eq!(serde_json::to_string(&c).unwrap(), textured);
+    // A tint of white is not written.
+    let c: Component = serde_json::from_str(
+        r#"{"type":"road","points":[[0,0],[10,0]],"material":{"base":"roads/a.png","tint":[1,1,1]}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        serde_json::to_string(&c).unwrap(),
+        r#"{"type":"road","points":[[0.0,0.0],[10.0,0.0]],"width_m":6.0,"widths_m":[],"color":[0.05,0.05,0.055],"lift_m":0.03,"tier":0,"ends":"round","material":{"base":"roads/a.png"}}"#
+    );
+    // Other documents built from such a road keep their text: a world with the road writes
+    // the same bytes as before for a road without the fields.
+    let (world, _, _) = world_with(hilly(), vec![r.clone()]);
+    let text = world.to_json().unwrap();
+    assert!(
+        text.contains("\"material\"")
+            && text.contains("\"roads/asphalt.png\"")
+            && text.contains("\"wear\""),
+        "{text}"
+    );
+    let back = World::from_json(&text).unwrap();
+    assert_eq!(back.to_json().unwrap(), text);
+}
+
+#[test]
+fn the_cooked_cache_keeps_a_material_and_wear() {
+    let road = Road {
+        material: Some(RoadMaterial {
+            repeat_m: Some([3.0, 4.0]),
+            tint: [0.5, 0.6, 0.7],
+            ..asphalt()
+        }),
+        wear: Some(RoadWear {
+            strength: 0.7,
+            scale_m: 1.25,
+        }),
+        ..Road::new(vec![[0.0, 0.0], [10.0, 0.0]])
+    };
+    let (world, _, _) = world_with(hilly(), vec![road]);
+    let bytes = world.to_cooked(7).unwrap();
+    let back = World::from_cooked(&bytes, 7).unwrap();
+    assert_eq!(back.to_json().unwrap(), world.to_json().unwrap());
+}
+
+/// Flat ground, 200 m at 1 m cells, centred on the origin.
+fn flat() -> Terrain {
+    Terrain::new(200.0, 1.0, TerrainSource::Flat { height_m: 0.0 })
+}
+
+/// The texture coordinates at ground point `p`: those of the triangle of `mesh` holding it,
+/// interpolated (a point on a shared edge gives the same from either side).
+fn uv_at(mesh: &crate::RoadMesh, p: [f64; 2]) -> Option<[f64; 2]> {
+    let at = |i: u32| -> Option<([f64; 2], [f64; 2])> {
+        let k = i as usize;
+        let pos = mesh.positions.get(k)?;
+        let uv = mesh.uvs.get(k)?;
+        Some(([pos[0], pos[2]], *uv))
+    };
+    for t in mesh.indices.as_chunks::<3>().0 {
+        let (Some(a), Some(b), Some(c)) = (at(t[0]), at(t[1]), at(t[2])) else {
+            continue;
+        };
+        let (pa, pb, pc) = (a.0, b.0, c.0);
+        let d = (pb[1] - pc[1]) * (pa[0] - pc[0]) + (pc[0] - pb[0]) * (pa[1] - pc[1]);
+        if d == 0.0 {
+            continue;
+        }
+        let w0 = ((pb[1] - pc[1]) * (p[0] - pc[0]) + (pc[0] - pb[0]) * (p[1] - pc[1])) / d;
+        let w1 = ((pc[1] - pa[1]) * (p[0] - pc[0]) + (pa[0] - pc[0]) * (p[1] - pc[1])) / d;
+        let w2 = 1.0 - w0 - w1;
+        if w0 >= -1e-9 && w1 >= -1e-9 && w2 >= -1e-9 {
+            let mix = |k: usize| w0 * a.1[k] + w1 * b.1[k] + w2 * c.1[k];
+            return Some([mix(0), mix(1)]);
+        }
+    }
+    None
+}
+
+fn mesh_of(road: &Road, ends: RoadEnds) -> (Entity, crate::RoadMesh, HeightField) {
+    let terrain = flat();
+    let field = terrain.build().unwrap();
+    let (world, _, ids) = world_with(
+        terrain,
+        vec![Road {
+            ends,
+            ..road.clone()
+        }],
+    );
+    let e = world.entity(ids[0]).unwrap().clone();
+    let mesh = e.road().unwrap().mesh(&e, &field).unwrap();
+    (e, mesh, field)
+}
+
+#[test]
+fn texture_coordinates_run_along_in_metres_and_across_from_zero_to_one() {
+    // A straight road 30 m long and 6 m wide, running east: u is the distance along, v 0 at
+    // the north edge and 1 at the south edge.
+    let (e, mesh, _) = mesh_of(&Road::new(vec![[0.0, 10.0], [30.0, 10.0]]), RoadEnds::Flat);
+    assert_eq!(mesh.uvs.len(), mesh.positions.len());
+    for (p, uv) in mesh.positions.iter().zip(&mesh.uvs) {
+        let (u, v) = (uv[0], uv[1]);
+        assert!((u - (p[0])).abs() < 1e-9, "{p:?}: u {u}");
+        assert!(
+            (v - (0.5 + (p[2] - 10.0) / 6.0)).abs() < 1e-9,
+            "{p:?}: v {v}"
+        );
+        assert!((0.0..=1.0).contains(&v), "{p:?}: v {v}");
+    }
+    assert!((uv_at(&mesh, [12.3, 10.0]).unwrap()[0] - 12.3).abs() < 1e-9);
+    assert!((uv_at(&mesh, [12.3, 8.0]).unwrap()[1] - (0.5 - 2.0 / 6.0)).abs() < 1e-9);
+    let _ = e;
+    // A road that widens from 4 m to 8 m: v still runs 0 to 1 at every cross-section.
+    let mut wide = Road::new(vec![[0.0, 0.0], [20.0, 0.0]]);
+    wide.widths_m = vec![4.0, 8.0];
+    let (_, mesh, _) = mesh_of(&wide, RoadEnds::Flat);
+    for t in [0.1, 0.5, 0.9] {
+        let (x, w) = (20.0 * t, 4.0 + 4.0 * t);
+        for (side, want) in [(-1.0, 0.0), (1.0, 1.0)] {
+            let uv = uv_at(&mesh, [x, side * (w / 2.0 - 0.01)]).unwrap();
+            assert!(
+                (uv[0] - x).abs() < 1e-9 && (uv[1] - want).abs() < 0.01,
+                "{uv:?} at t {t}"
+            );
+        }
+        let uv = uv_at(&mesh, [x, 0.0]).unwrap();
+        assert!((uv[1] - 0.5).abs() < 1e-3, "{uv:?} at t {t}");
+    }
+}
+
+#[test]
+fn texture_coordinates_are_continuous_over_a_bend_and_the_round_ends() {
+    // A road turning 45 degrees toward +z at (40, 0), 6 m wide, round ends: the outer side of
+    // the bend is -z. The centre line is [[0, 0], [40, 0], [70, 30]]: 40 m, then 42.43 m.
+    let bend = 2f64.sqrt();
+    let road = Road::new(vec![[0.0, 0.0], [40.0, 0.0], [70.0, 30.0]]);
+    let (_, mesh, _) = mesh_of(&road, RoadEnds::Round);
+    let len1 = 30.0 * bend;
+    let u1 = [1.0 / bend, 1.0 / bend];
+    let n1 = [-u1[1], u1[0]];
+    let check = |p: [f64; 2], u: f64, v: f64, tol: f64, what: &str| {
+        let uv = uv_at(&mesh, p).unwrap_or_else(|| panic!("{what}: {p:?} is not on the road"));
+        assert!(
+            (uv[0] - u).abs() <= tol,
+            "{what} {:?}: u {} not {u}",
+            p,
+            uv[0]
+        );
+        assert!(
+            (uv[1] - v).abs() <= 1e-6,
+            "{what} {:?}: v {} not {v}",
+            p,
+            uv[1]
+        );
+    };
+    // Along the centre line: u is the distance walked, v one half.
+    let length = 40.0 + len1;
+    for i in 0..=2000 {
+        let s = i as f64 * 0.05;
+        if s <= 40.0 {
+            check([s, 0.0], s, 0.5, 1e-6, "centre, first leg");
+        } else {
+            // Past the end the centre line runs into the round end, where u is the length.
+            let d = (s - 40.0).min(len1);
+            check(
+                [40.0 + d * u1[0], d * u1[1]],
+                if s - 40.0 > len1 { length } else { s },
+                0.5,
+                1e-6,
+                "centre, second leg",
+            );
+        }
+    }
+    // The outer side (-z), 2.4 m from the centre line: v is 0.1 everywhere; u runs to 40,
+    // holds through the round join (the foot of the perpendicular stays the bend's node) and
+    // runs on: no step anywhere.
+    let half = 3.0;
+    let r = 0.8 * half;
+    let mut outer: Vec<[f64; 2]> = (0..=800).map(|i| [i as f64 * 0.05, -r]).collect();
+    let mut phi = -90.0f64;
+    while phi < -45.0 {
+        let (a, b) = (deg_to_rad(phi).pcos(), deg_to_rad(phi).psin());
+        outer.push([40.0 + r * a, r * b]);
+        phi += 0.25;
+    }
+    for i in 1..=840 {
+        let d = i as f64 * 0.05;
+        outer.push([40.0 + d * u1[0] - r * n1[0], d * u1[1] - r * n1[1]]);
+    }
+    let mut last = 0.0;
+    for (i, &p) in outer.iter().enumerate() {
+        let uv =
+            uv_at(&mesh, p).unwrap_or_else(|| panic!("outer path {i}: {p:?} is not on the road"));
+        // Inside the round join v is the distance to the node, which is not flat: a
+        // triangle of the mesh interpolates it between its corners (a chord of the arc).
+        let in_join = p[0] > 40.0 && (p[0] - 40.0) * u1[0] + p[1] * u1[1] < 0.0;
+        let tol = if in_join { 0.012 } else { 1e-6 };
+        assert!((uv[1] - 0.1).abs() <= tol, "outer {:?}: v {}", p, uv[1]);
+        assert!(
+            uv[0] >= last - 1e-6 && uv[0] - last <= 0.051,
+            "outer {:?}: u {} after {last}",
+            p,
+            uv[0]
+        );
+        last = uv[0];
+    }
+    // The inner side (+z), 2.4 m from the centre line: v is 0.9 everywhere. Both legs'
+    // trapezoids overlap in the corner, so there u may lie anywhere between the two legs'
+    // positions (at most 2.4 tan(22.5 deg) = 1 m apart); away from the corner it is exact.
+    let mut inner: Vec<[f64; 2]> = (0..=800).map(|i| [i as f64 * 0.05, r]).collect();
+    for i in 1..=840 {
+        let d = i as f64 * 0.05;
+        inner.push([40.0 + d * u1[0] + r * n1[0], d * u1[1] + r * n1[1]]);
+    }
+    for &p in &inner {
+        let uv = uv_at(&mesh, p).unwrap_or_else(|| panic!("inner path: {p:?} is not on the road"));
+        // Both legs' trapezoids cover the corner on the inside of the bend, and the first
+        // leg's polygons come first in the mesh: there its coordinates are the ones found
+        // (the second leg's would lie up to 2.4 m further along and 0.4 across: the one step
+        // the footprint has, on the inside of a bend only).
+        let in_first = p[0] <= 40.0 && p[1] <= 3.0;
+        let d = (p[0] - 40.0) * u1[0] + p[1] * u1[1];
+        let (u, v) = if in_first {
+            (p[0], 0.5 + p[1] / 6.0)
+        } else {
+            (40.0 + d, 0.9)
+        };
+        assert!(
+            (uv[0] - u).abs() <= 1e-6,
+            "inner {:?}: u {} not {u}",
+            p,
+            uv[0]
+        );
+        assert!(
+            (uv[1] - v).abs() <= 1e-6,
+            "inner {:?}: v {} not {v}",
+            p,
+            uv[1]
+        );
+        // Away from the corner the path is 2.4 m from the centre line on either leg: v 0.9.
+        if !in_first || p[1] < 1.0 {
+            assert!((uv[1] - 0.9).abs() < 1e-6, "inner {:?}: v {}", p, uv[1]);
+        }
+    }
+    // The round ends: the half discs carry the texture of the road's end cross-section: u is
+    // 0 (the start) or the road's length (the end), v by the lateral offset.
+    check([-2.0, 0.0], 0.0, 0.5, 1e-9, "start cap");
+    check([-1.0, 2.0], 0.0, 0.5 + 2.0 / 6.0, 1e-9, "start cap");
+    let end = [70.0, 30.0];
+    check(
+        [end[0] + 2.0 * u1[0], end[1] + 2.0 * u1[1]],
+        length,
+        0.5,
+        1e-9,
+        "end cap",
+    );
+    check(
+        [
+            end[0] + 1.0 * u1[0] - 2.0 * n1[0],
+            end[1] + u1[1] - 2.0 * n1[1],
+        ],
+        length,
+        0.5 - 2.0 / 6.0,
+        1e-9,
+        "end cap",
+    );
+    // The same bits every time, coordinates included.
+    let (_, again, _) = mesh_of(&road, RoadEnds::Round);
+    let bits =
+        |m: &crate::RoadMesh| -> Vec<u64> { m.uvs.iter().flatten().map(|v| v.to_bits()).collect() };
+    assert_eq!(bits(&mesh), bits(&again));
+}
+
+#[test]
+fn the_texture_coordinates_scale_with_the_tile() {
+    let road = Road::new(vec![[0.0, 0.0], [40.0, 0.0], [70.0, 30.0]]);
+    let terrain = flat();
+    let field = terrain.build().unwrap();
+    let (world, _, ids) = world_with(terrain, vec![road]);
+    let e = world.entity(ids[0]).unwrap();
+    let road = e.road().unwrap();
+    // Road coordinates are metres along and 0 to 1 across.
+    let plain = road.mesh(e, &field).unwrap();
+    let [u, v] = uv_at(&plain, [30.0, 2.0]).unwrap();
+    assert!((u - 30.0).abs() < 1e-9 && (v - (0.5 + 2.0 / 6.0)).abs() < 1e-9);
+    // A tile of 4 m along and the road's own width across: u in tiles, v unchanged.
+    let once = road
+        .mesh_textured(e, &field, RoadUv::new(4.0, None))
+        .unwrap();
+    let [u, v] = uv_at(&once, [30.0, 2.0]).unwrap();
+    assert!((u - 7.5).abs() < 1e-9 && (v - (0.5 + 2.0 / 6.0)).abs() < 1e-9);
+    // A tile 6 m along and 2 m across: v is the lateral offset over 2 m (0 to 3 on a 6 m
+    // road), the same for the ends of a width that changes.
+    let tiled = road
+        .mesh_textured(e, &field, RoadUv::new(6.0, Some(2.0)))
+        .unwrap();
+    let [u, v] = uv_at(&tiled, [30.0, 2.0]).unwrap();
+    assert!((u - 5.0).abs() < 1e-9 && (v - (0.5 * 3.0 + 2.0 / 2.0)).abs() < 1e-9);
+    let [u, v] = uv_at(&tiled, [30.0, -3.0 + 0.01]).unwrap();
+    assert!((u - 5.0).abs() < 1e-9 && v.abs() < 0.01, "{u} {v}");
+    assert!((uv_at(&tiled, [30.0, 3.0 - 0.01]).unwrap()[1] - 3.0).abs() < 0.01);
+    // The geometry is the same mesh: positions, normals, indices and what it took.
+    assert_eq!(once.positions, plain.positions);
+    assert_eq!(once.normals, plain.normals);
+    assert_eq!(once.indices, plain.indices);
+    assert_eq!(tiled.stats, plain.stats);
+    // A road with a material or wear scales by it: `repeat_m`, else 4 m along and the road's
+    // own width across; without either there is nothing to scale.
+    let scale = |m: Option<RoadMaterial>, w: Option<RoadWear>| -> Option<RoadUv> {
+        Road {
+            material: m,
+            wear: w,
+            ..Road::new(vec![[0.0, 0.0], [10.0, 0.0]])
+        }
+        .uv_scale()
+    };
+    assert_eq!(scale(None, None), None);
+    assert_eq!(
+        scale(
+            None,
+            Some(RoadWear {
+                strength: 0.2,
+                scale_m: 3.0
+            })
+        ),
+        Some(RoadUv::new(4.0, None))
+    );
+    assert_eq!(
+        scale(Some(RoadMaterial::default()), None),
+        Some(RoadUv::new(4.0, None))
+    );
+    assert_eq!(
+        scale(
+            Some(RoadMaterial {
+                repeat_m: Some([2.5, 5.0]),
+                ..asphalt()
+            }),
+            None
+        ),
+        Some(RoadUv::new(2.5, Some(5.0)))
+    );
+}

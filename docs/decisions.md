@@ -8,6 +8,49 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-11-27: A road's material is images of the pack in tiles, its wear baked into them
+
+The wish list of the showcase block asked for asphalt with grain, patches, cracks and faded edge
+lines, and for dirt lanes that read as wheel tracks: `road.add {color}` gave one flat colour.
+Decisions:
+
+- **Images are assets, as a model's textures are.** `road.material` names a colour image and a
+  normal map by their path inside a pack's `assets/` folder (PNG or JPEG; a texture of the store
+  does too). The licence gate already refuses any file under `assets/` without a record, so a
+  road's image has one without a new rule; `asset.import` copies an image in under its record
+  (checked by its signature: nothing decodes it in the host, the renderer says when it cannot),
+  `asset.list` counts the roads that use an asset, `asset.credits` credits it, an export takes it
+  along, and the host hands it to the renderer with the models' files. Chosen over a "road
+  texture" kind of its own: one notion of an asset, one gate, one credit text.
+- **Tiles, in metres.** `repeat_m` is the size of one tile along and across the road; left out it
+  is 4 m along and the road's own width across, so an image's edge lines lie at the road's edges
+  however wide it is. VisionCraft's material has no UV transform at the pinned rev, so the
+  renderer divides the road's coordinates by the tile when it builds the mesh (`gamecraft-world`
+  gives them in metres along and 0 to 1 across). A per-material transform would save nothing:
+  the meshes are built once per change.
+- **The texture follows the centre line.** `u` is the distance walked along it, `v` the place
+  across, both at the foot of the perpendicular onto the centre line. So the image runs on from
+  one segment to the next, around the outer side of a bend and over the round ends (where it fans
+  out from the node). The one step is on the inside of a bend, where the two segments' trapezoids
+  overlap: at most the half width times the sine of the turn. A strip mesh with mitred
+  cross-sections (what most road tools build) stretches the outside of a bend instead and never
+  steps, but it is another footprint than the trapezoids, sectors and caps that rays and overlap
+  tests share: that is for when a road is drawn from a spline of its own.
+- **Wear is baked, not shaded.** `wear` darkens and smooths two bands a quarter of the width from
+  each edge, patchy (value noise of `scale_m` features under one seed: the same on every run),
+  and nothing at the edges. At the pinned rev VisionCraft has no second map in coordinates other
+  than a material's UVs (its own `aging` is world-space), so the wear is multiplied into a copy
+  of the base image, in linear light, and into an occlusion-roughness-metallic map: one baked
+  pair per distinct material, kept from one build of the scene to the next as models are, and
+  made again when one of its files changes. A wear shaded from a second map in metres along and
+  across the road is what VisionCraft would need to draw it without a copy: one adapter change
+  when it has it. The wear lives in the image's tile, so with a `repeat_m` across it repeats with
+  the tile.
+- **Nothing moves for a road without them.** No `material` and no `wear`: the file text, the mesh
+  bytes and the picture are what they were (a test pins the digest of a flat road's meshes to the
+  code before this change), and the state hash leaves both out as it leaves out a model's
+  distances: they change a picture only.
+
 ### 2026-11-27: A pack's old models are brought into the texture store in place
 
 Showcase step 1 stored a new model's images in the pack's texture store but left the models a
@@ -1098,7 +1141,8 @@ by the engine into one mesh draped on the terrain (`gamecraft-world/src/road.rs`
 
 Left for later: flattening the terrain across a road (a terrain edit derived from roads would
 make the height field depend on entities; it belongs with the generators of M3, "roads and
-rivers along splines that shape the terrain"); road markings and materials by id; a per-material
+rivers along splines that shape the terrain"); road markings by id (a `material` with images of
+the pack and `wear` came on 2026-11-27, the entry above); a per-material
 depth bias or reversed-Z depth in VisionCraft, which would let the lift shrink (with a standard
 depth buffer and a near plane of 5 cm, 3 cm of lift separates road and ground to about 150 m;
 beyond that a distant road can flicker into the ground; in first person the near plane is 10 cm

@@ -90,8 +90,8 @@ pub use model::{
 };
 pub use prefab::{GroundBox, Prefab, PrefabChild, Spawn, Spawned, components_box, prefab_box};
 pub use road::{
-    DrapeStats, DrapedPolygon, Retiered, Road, RoadEnds, RoadMesh, free_road_tier, raycast_roads,
-    retier_roads,
+    DrapeStats, DrapedPolygon, IMAGE_EXTENSIONS, Retiered, Road, RoadEnds, RoadMaterial, RoadMesh,
+    RoadUv, RoadWear, free_road_tier, is_image_path, raycast_roads, retier_roads,
 };
 pub use scale::Scale;
 pub use scenario::{

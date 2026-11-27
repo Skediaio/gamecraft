@@ -238,6 +238,17 @@ tier, length_m}`:
   lines of sight: a tree's, a conifer's or a palm's trunk (up to its crown), any other plant as
   the cylinder around it, and the answer's `plant` says which. Without the flag rays pass
   through plants.
+- A road is one flat colour (`color`) until it has a `material`: `{base: "roads/asphalt.png",
+  normal: "roads/asphalt_n.jpg", repeat_m: [4, 7], tint: [0.9, 0.9, 0.8]}`. `base` is a colour
+  image and `normal` a normal map, each a file of the pack's `assets/` folder with its licence
+  record (import one with `asset.import {file, to: "roads/asphalt.png", license, author,
+  source_url}`); the images cover the road in tiles of `repeat_m` metres (left out: 4 m along
+  and the road's own width across, so an image's edge lines lie at the road's edges) and are
+  multiplied by `tint`. `wear: {strength: 0.3, scale_m: 2}` darkens and smooths the wheel
+  tracks, a quarter of the width in from each edge. `road.set {id, material: {...}}` changes
+  either on a running world too. The image runs on along the centre line, over bends and round
+  ends; it steps only on the inside of a sharp bend. A road whose image no pack provides is
+  drawn in its flat colour and `view.render` says so.
 - `road.set {id, points?, width_m?, widths_m?, color?, lift_m?, tier?}` changes only what it is
   given; `widths_m` gives a width per point (a road that widens at a junction). Remove a road
   with `entity.remove`. Roads work on a running world like every world command.

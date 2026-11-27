@@ -26,8 +26,10 @@
 //!   mesh is built again only when its content changes. What they drew is in every picture's
 //!   stats ([`PictureStats::hlod`]).
 //! - **Roads**: every `road` draped on the terrain's triangles a few centimetres above them
-//!   ([`roads`]), one item per terrain chunk and colour, rough and lit like the ground under
-//!   it; where roads overlap the higher tier lies on top, so no two surfaces are coplanar.
+//!   ([`roads`]), one item per terrain chunk and look, rough and lit like the ground under
+//!   it; where roads overlap the higher tier lies on top, so no two surfaces are coplanar. A
+//!   road's `material` puts images of the pack's assets on it, in tiles, with its `wear` baked
+//!   in ([`road_surface`]).
 //! - **Cables**: every `cable` as a thin tube hanging in a parabola between its two ends
 //!   ([`cables`]), one item per colour with an instance per segment, following the entities its
 //!   ends hang on between rebuilds; a cable collides with nothing and no ray hits it.
@@ -75,6 +77,7 @@ pub mod mesh;
 pub mod model;
 mod plants;
 mod renderer;
+pub mod road_surface;
 pub mod roads;
 mod shadows;
 mod water;

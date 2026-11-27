@@ -12,7 +12,7 @@ mod common;
 
 use common::{add_character, noise_world, pos, walk};
 use gamecraft_sim::{Sim, ray};
-use gamecraft_world::{Component, EntityDraft, EntityId, Road, World};
+use gamecraft_world::{Component, EntityDraft, EntityId, Road, RoadMaterial, RoadWear, World};
 
 const TOL: f64 = 1e-9;
 
@@ -162,4 +162,39 @@ fn a_world_with_roads_hashes_the_same_every_run() {
         Sim::new(without).unwrap().state_hash(),
         "the road is part of the world"
     );
+}
+
+#[test]
+fn a_road_s_material_and_wear_do_not_move_the_state_hash() {
+    // What only changes a picture is left out of the hash, as a model's distances are.
+    let (mut world, road) = road_world();
+    let plain = Sim::new(world.clone()).unwrap();
+    let document = world.to_json().unwrap();
+    assert!(!document.contains("material") && !document.contains("\"wear\""));
+    world.entity_mut(road).unwrap().road_mut().unwrap().material = Some(RoadMaterial {
+        base: Some("roads/asphalt.png".into()),
+        repeat_m: Some([4.0, 5.0]),
+        tint: [0.8, 0.8, 0.75],
+        ..RoadMaterial::default()
+    });
+    let textured = Sim::new(world.clone()).unwrap();
+    assert_ne!(world.to_json().unwrap(), document);
+    assert_eq!(textured.state_hash(), plain.state_hash());
+    // And after a second of play.
+    let (mut plain, mut textured) = (plain, textured);
+    plain.step(60);
+    textured.step(60);
+    assert_eq!(textured.state_hash(), plain.state_hash());
+    // The wear alone neither.
+    {
+        let road = world.entity_mut(road).unwrap().road_mut().unwrap();
+        road.material = None;
+        road.wear = Some(RoadWear {
+            strength: 0.4,
+            scale_m: 2.0,
+        });
+    }
+    let mut worn = Sim::new(world).unwrap();
+    worn.step(60);
+    assert_eq!(worn.state_hash(), plain.state_hash());
 }

@@ -1242,7 +1242,8 @@ impl Sim {
 /// The hash of a world's static content: its JSON text with every character's position and
 /// rotation set to zero, since those move and are hashed per tick by [`Sim::state_hash`], and
 /// the derived bounds of the model assets that collide. What only changes a picture is left
-/// out: the distances at which a model changes level of detail and stops being drawn.
+/// out: the distances at which a model changes level of detail and stops being drawn, and a
+/// road's material and wear.
 fn static_hash(world: &World) -> Result<u64, SimError> {
     let mut still = world.clone();
     let characters: Vec<EntityId> = world
@@ -1273,6 +1274,22 @@ fn static_hash(world: &World) -> Result<u64, SimError> {
                 draw_distance_m: None,
                 ..model
             }));
+        }
+    }
+    let textured: Vec<EntityId> = world
+        .entities()
+        .filter(|e| {
+            e.road()
+                .is_some_and(|r| r.material.is_some() || r.wear.is_some())
+        })
+        .map(|e| e.id)
+        .collect();
+    for id in textured {
+        if let Some(entity) = still.entity_mut(id)
+            && let Some(road) = entity.road_mut()
+        {
+            road.material = None;
+            road.wear = None;
         }
     }
     let text = still

@@ -152,7 +152,9 @@ and a project's layers can be split into spatial cells (`cell_size_m`, `project.
 Roads (2026-11-23): a `road` component (a polyline with a width) whose surface is draped on
 the terrain's triangles, junctions ordered by a tier so no two surfaces are coplanar, drawn per
 terrain chunk, hit by rays, lines of sight and projectiles with the road's id (`road.add`,
-`road.set`; `decisions.md`, *Roads are a component*). Open: streaming cells near the player in
+`road.set`; `decisions.md`, *Roads are a component*); since 2026-11-27 drawn with a `material`
+(images of the pack in tiles) and `wear` (`decisions.md`, *A road's material is images of the
+pack in tiles*). Open: streaming cells near the player in
 the renderer and the simulation, derived children in layer files, cooking projects, flattening
 the terrain under a road.
 
@@ -188,8 +190,11 @@ What it still lacks, in the order it hurts the picture (details, commands and pr
 the project's `ENGINE-WISHLIST.md`):
 
 - **Decals** for dirt, stains, bullet pocks, posters: walls read freshly built without them.
-- **Road and terrain surface detail:** roads are one flat colour (no grain, patches, markings);
-  terrain layers are colour plus roughness, with no detail texture or ruts in lanes.
+- **Road and terrain surface detail:** a road's `material` is done (2026-11-27): images of the
+  pack (a colour image, a normal map) in tiles of metres with a tint, and `wear` in its wheel
+  tracks (`road.add`, `road.set`, `asset.import` of an image; `decisions.md`, *A road's material
+  is images of the pack in tiles*). Open: markings by id, and terrain layers are colour plus
+  roughness, with no detail texture or ruts in lanes.
 - **Ambient occlusion** (SSAO or baked per-vertex): facade recesses, lane corners and the ground
   under cars and gates read flat.
 - ~~**Shared textures between model assets**~~: done 2026-11-25. `asset.import` moves a model's
