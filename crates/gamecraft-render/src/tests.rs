@@ -1290,3 +1290,126 @@ fn a_water_outline_becomes_a_flat_mesh_facing_up() {
         mesh::water_polygon(&[[0.0, 0.0], [1.0, 0.0], [2.0, 0.0], [3.0, 0.0]], 0.0).unwrap_err();
     assert!(e.contains("simple polygon") || e.contains("three"), "{e}");
 }
+
+// ---------------------------------------------------------------------------- near and far planes
+
+/// The camera used below: anywhere valid, looking north.
+fn plane_camera(position: [f64; 3]) -> Camera {
+    Camera {
+        position,
+        target: [position[0], position[1], position[2] - 10.0],
+        fov_y_deg: 60.0,
+    }
+}
+
+/// A 4 km scene: the ground from -2 km to 2 km, up to 12 m high.
+const SCENE: (gamecraft_math::DVec3, gamecraft_math::DVec3) = (
+    gamecraft_math::DVec3::new(-2000.0, 0.0, -2000.0),
+    gamecraft_math::DVec3::new(2000.0, 12.0, 2000.0),
+);
+
+#[test]
+fn the_near_plane_inside_the_scene_is_fixed_and_the_far_plane_reaches_the_scene() {
+    let inside = plane_camera([0.0, 1.7, 0.0]);
+    let seen = inside.planes(Some(SCENE), [], false);
+    assert_eq!(
+        (seen.near, seen.far),
+        (0.05, 20_000.0),
+        "nothing is closer than 5 cm: {seen:?}"
+    );
+    let eyes = inside.planes(Some(SCENE), [], true);
+    assert_eq!((eyes.near, eyes.far), (0.1, 20_000.0), "{eyes:?}");
+    let nowhere = inside.planes(None, [], false);
+    assert_eq!((nowhere.near, nowhere.far), (0.05, 20_000.0), "{nowhere:?}");
+    // The same view from 15 km south: the far plane follows the scene's farthest corner.
+    let far = plane_camera([0.0, 1.7, 15_000.0]).planes(Some(SCENE), [], false);
+    let eye = gamecraft_math::DVec3::new(0.0, 1.7, 15_000.0);
+    let farthest = (0..8)
+        .map(|k| {
+            let c = gamecraft_math::DVec3::new(
+                if k & 1 == 0 { -2000.0 } else { 2000.0 },
+                if k & 2 == 0 { 0.0 } else { 12.0 },
+                if k & 4 == 0 { -2000.0 } else { 2000.0 },
+            );
+            eye.distance(c)
+        })
+        .fold(0.0, f64::max);
+    assert_eq!(far.far, 2.0 * farthest, "{far:?}");
+}
+
+#[test]
+fn a_camera_outside_the_scene_keeps_half_the_way_to_it_in_front_of_its_near_plane() {
+    // 600 m beyond the scene's edge and 600 m up. The nearest point of its box is the edge
+    // 588 m below the eye, 840 m away; the ground under the eye is 600 m down, and that
+    // ground is drawn too: it is the nearest thing, and the near plane is half the way to it.
+    let over = plane_camera([60.0, 600.0, -2600.0]).planes(Some(SCENE), [0.0], false);
+    assert_eq!(over.near, 300.0, "{over:?}");
+    // The same eye with nothing drawn under it (no ground, no sea): half the way to the box.
+    let high = plane_camera([60.0, 600.0, -2600.0]).planes(Some(SCENE), [], false);
+    let approach = gamecraft_math::DVec3::new(0.0, 588.0, 600.0).length();
+    assert_eq!(high.near, 0.5 * approach, "{high:?}");
+    // A camera 2 m above the ground, 100 m outside the edge: the ground under it is the
+    // nearest thing drawn, not the scene 100 m away.
+    let low = plane_camera([0.0, 2.0, -2100.0]).planes(Some(SCENE), [0.0], false);
+    assert_eq!(low.near, 1.0, "{low:?}");
+    // Through the eyes the near plane is never less than 10 cm, wherever the eye is.
+    let eyes = plane_camera([0.0, 2.0, -2100.0]).planes(Some(SCENE), [0.0], true);
+    assert_eq!(eyes.near, 1.0, "{eyes:?}");
+    // The sea counts as a plane too: 1 m under the eye, it keeps the near plane at 0.5 m.
+    let sea = plane_camera([0.0, 1.0, -2100.0]).planes(Some(SCENE), [0.0, 0.0], false);
+    assert_eq!(sea.near, 0.5, "{sea:?}");
+    // A plane whose height is not finite is ignored: only the way to the box counts.
+    let nan = plane_camera([0.0, 2.0, -2100.0]).planes(Some(SCENE), [f64::NAN], false);
+    assert_eq!(nan.near, 50.0, "{nan:?}");
+}
+
+#[test]
+fn a_scene_box_that_is_not_finite_counts_as_no_scene() {
+    let bad = (
+        gamecraft_math::DVec3::new(-2000.0, f64::NAN, -2000.0),
+        gamecraft_math::DVec3::new(2000.0, 12.0, 2000.0),
+    );
+    let planes = plane_camera([0.0, 600.0, -2600.0]).planes(Some(bad), [], false);
+    assert_eq!((planes.near, planes.far), (0.05, 20_000.0), "{planes:?}");
+}
+
+#[test]
+fn a_scene_whose_numbers_overflow_keeps_the_planes_of_no_scene() {
+    // An entity a non-finite or absurd distance away must not turn the projection into NaNs.
+    let huge = (
+        gamecraft_math::DVec3::new(-1e308, 0.0, -1e308),
+        gamecraft_math::DVec3::new(1e308, 1e308, 1e308),
+    );
+    let planes = plane_camera([0.0, 1.7, 0.0]).planes(Some(huge), [0.0], false);
+    assert!(
+        planes.near.is_finite() && planes.far.is_finite(),
+        "{planes:?}"
+    );
+    assert!(planes.near < planes.far, "{planes:?}");
+    // The box with a corner that is not finite counts as no scene.
+    let bad = (
+        gamecraft_math::DVec3::NEG_INFINITY,
+        gamecraft_math::DVec3::new(1.0, 1.0, 1.0),
+    );
+    let planes = plane_camera([0.0, 1.7, 0.0]).planes(Some(bad), [f64::NAN], false);
+    assert_eq!((planes.near, planes.far), (0.05, 20_000.0), "{planes:?}");
+}
+
+#[test]
+fn the_planes_give_the_depth_resolution_the_depth_tests_rely_on() {
+    // VisionCraft's Depth32Float keeps depth 0 to 1: next to 1 two values are 2^-24 apart,
+    // and a surface `d` away moves by near / d^2 per metre, so two surfaces are told apart
+    // from about 2^-24 x d^2 / near on.
+    let resolution = |metres: f64, near: f64| 2.0_f64.powi(-24) * metres * metres / near;
+    let at_14 = resolution(14.0, 0.05);
+    assert!(at_14 > 2.2e-4 && at_14 < 2.4e-4, "{at_14:e}");
+    let at_400 = resolution(400.0, 0.05);
+    assert!(at_400 > 0.18 && at_400 < 0.20, "{at_400:e}");
+    let over = plane_camera([60.0, 600.0, -2600.0]).planes(Some(SCENE), [0.0], false);
+    assert_eq!(over.near, 300.0);
+    let at_2650 = resolution(2650.0, over.near);
+    assert!(
+        at_2650 > 1.0e-3 && at_2650 < 2.0e-3,
+        "{at_2650:e} for {over:?}"
+    );
+}

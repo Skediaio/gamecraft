@@ -40,14 +40,30 @@ const THIRD_PERSON_PITCH_DEG: f64 = 20.0;
 const DEFAULT_FOCUS_HEIGHT_M: f64 = 1.0;
 /// Above this share of a full turn up or down, the view's up vector is north instead of +Y.
 const STRAIGHT_UP_DOWN: f64 = 0.999;
-/// The nearest the near plane comes, and the farthest it goes, metres.
-const NEAR_MIN_M: f64 = 0.05;
-const NEAR_MAX_M: f64 = 2.0;
-/// The near plane as a share of the distance to the target.
-const NEAR_SHARE: f64 = 0.002;
-/// The far plane: at least this far, metres, and this many times the distance to the target.
+/// Near plane of a view through a character's eyes (a first-person view, whose own body is
+/// left out of the picture), metres. Ten centimetres in front of the eyes there is nothing to
+/// see: what the character holds starts lower and further.
+const NEAR_EYE_M: f64 = 0.1;
+/// Near plane of any other camera inside the scene, metres. Anything may be right in front
+/// of it: a third-person boom is pulled in to 0.4 m, which leaves 9 cm between the camera and
+/// the shoulder of the character it looks at.
+const NEAR_SCENE_M: f64 = 0.05;
+/// The share of the way to the scene that a camera outside it keeps in front of its near
+/// plane: the rest is margin for what moved since the scene was built.
+const NEAR_APPROACH_SHARE: f64 = 0.5;
+/// The far plane: at least this far, metres, so the endless ground runs to the horizon as it
+/// always did, and this many times the distance to the farthest corner of the scene.
 const FAR_MIN_M: f64 = 20_000.0;
-const FAR_SHARE: f64 = 50.0;
+const FAR_SHARE: f64 = 2.0;
+
+/// The near and far planes of a view, metres.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Planes {
+    /// Nearer than this nothing is drawn.
+    pub near: f64,
+    /// Farther than this nothing is drawn.
+    pub far: f64,
+}
 
 /// A perspective camera in world coordinates (metres, Y up).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -241,17 +257,102 @@ impl Camera {
         Some((eye, forward, right, up))
     }
 
-    /// The view and projection matrices (depth 0 to 1) and the eye, for a picture of width /
-    /// height `aspect`. The camera must be valid.
-    pub(crate) fn matrices(&self, aspect: f64) -> (glam::Mat4, glam::Mat4, glam::Vec3) {
+    /// The near and far planes chosen for what this camera is for. `scene` is the box of
+    /// everything drawn that has a place (the terrain, the entities), `floors` the heights of
+    /// the planes drawn without end under or over it (the ground, the sea), and
+    /// `from_the_eyes` whether this is a view through a character's eyes.
+    ///
+    /// VisionCraft's depth buffer is `Depth32Float` with depth 0 to 1, so two surfaces are
+    /// told apart at a distance only when they are further apart than about
+    /// `2^-24 x distance^2 / near`: 0.2 mm at 14 m and 19 cm at 400 m for a near plane of
+    /// 5 cm. The near plane is therefore as far as what stands in front of the camera allows:
+    ///
+    /// - through a character's eyes: [`NEAR_EYE_M`];
+    /// - inside the scene's box, or without a scene: [`NEAR_SCENE_M`], since anything may be
+    ///   right in front of the camera;
+    /// - outside the scene: [`NEAR_APPROACH_SHARE`] of the way to its box and to the nearest
+    ///   endless plane, whichever is shorter, and never less than [`NEAR_SCENE_M`]. An
+    ///   overview of a large scene seen from kilometres away so resolves millimetres where
+    ///   the distance to the point looked at gave centimetres.
+    ///
+    /// The far plane is [`FAR_SHARE`] times the distance to the farthest corner of the scene,
+    /// at least [`FAR_MIN_M`]: the far plane of a float depth buffer hardly matters for its
+    /// resolution, and the ground must keep running to the horizon. A scene box or a scene so
+    /// far that the numbers are not finite counts as no scene, and the near plane never
+    /// reaches half the far plane.
+    pub(crate) fn planes(
+        &self,
+        scene: Option<(DVec3, DVec3)>,
+        floors: impl IntoIterator<Item = f64>,
+        from_the_eyes: bool,
+    ) -> Planes {
+        let eye = DVec3::from_array(self.position);
+        let inside = if from_the_eyes {
+            NEAR_EYE_M
+        } else {
+            NEAR_SCENE_M
+        };
+        let Some((lo, hi)) = scene.filter(|(lo, hi)| lo.is_finite() && hi.is_finite()) else {
+            return Planes {
+                near: inside,
+                far: FAR_MIN_M,
+            };
+        };
+        let mut near = inside;
+        // The nearest endless plane: a camera little above the ground sees that ground close
+        // by, whatever the scene's box is worth.
+        let approach = eye.distance(eye.clamp(lo, hi));
+        let reach = floors
+            .into_iter()
+            .filter(|y| y.is_finite())
+            .map(|y| (eye.y - y).abs())
+            .fold(approach, f64::min);
+        if reach.is_finite() {
+            near = near.max((reach * NEAR_APPROACH_SHARE).max(NEAR_SCENE_M));
+        }
+        let farthest = (0..8)
+            .map(|k| {
+                DVec3::new(
+                    if k & 1 == 0 { lo.x } else { hi.x },
+                    if k & 2 == 0 { lo.y } else { hi.y },
+                    if k & 4 == 0 { lo.z } else { hi.z },
+                )
+            })
+            .map(|c| eye.distance(c))
+            .fold(0.0, f64::max);
+        // A scene so far that the numbers overflow keeps the planes of no scene.
+        let far = match farthest * FAR_SHARE {
+            f if f.is_finite() => f.max(FAR_MIN_M),
+            _ => FAR_MIN_M,
+        };
+        Planes {
+            near: if near.is_finite() {
+                near.min(far / 2.0)
+            } else {
+                inside
+            },
+            far,
+        }
+    }
+
+    /// The view and projection matrices (depth 0 to 1, between `planes`) and the eye, for a
+    /// picture of width / height `aspect`. The camera must be valid and `planes` finite with
+    /// `0 < near < far`.
+    pub(crate) fn matrices(
+        &self,
+        aspect: f64,
+        planes: Planes,
+    ) -> (glam::Mat4, glam::Mat4, glam::Vec3) {
         let eye = DVec3::from_array(self.position);
         let target = DVec3::from_array(self.target);
         let forward = (target - eye).normalize_or(DVec3::NEG_Z);
         let view = glam::DMat4::look_at_rh(eye, target, view_up(forward));
-        let distance = (target - eye).length();
-        let near = (distance * NEAR_SHARE).clamp(NEAR_MIN_M, NEAR_MAX_M);
-        let far = (distance * FAR_SHARE).max(FAR_MIN_M);
-        let proj = glam::DMat4::perspective_rh(deg_to_rad(self.fov_y_deg), aspect, near, far);
+        let proj = glam::DMat4::perspective_rh(
+            deg_to_rad(self.fov_y_deg),
+            aspect,
+            planes.near,
+            planes.far,
+        );
         (view.as_mat4(), proj.as_mat4(), eye.as_vec3())
     }
 }
@@ -267,7 +368,7 @@ fn view_up(forward: DVec3) -> DVec3 {
 }
 
 /// The box holding the terrain and every entity from its base to its top.
-fn world_bounds(world: &World, heights: Option<&HeightField>) -> (DVec3, DVec3) {
+pub(crate) fn world_bounds(world: &World, heights: Option<&HeightField>) -> (DVec3, DVec3) {
     let mut lo = DVec3::splat(f64::INFINITY);
     let mut hi = DVec3::splat(f64::NEG_INFINITY);
     let mut add = |p: DVec3| {
