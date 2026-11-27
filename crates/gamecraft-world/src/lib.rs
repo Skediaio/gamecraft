@@ -24,13 +24,15 @@
 //! component, placed by sockets the host measures ([`World::set_model_sockets`]).
 //!
 //! A `water` component is an area covered by a flat surface at one level; where it is water and
-//! how deep follows from its outline, its level and the ground ([`water`]).
+//! how deep follows from its outline, its level and the ground ([`water`]). A `camera` component
+//! is a fixed camera at the entity's position, looking where it faces ([`camera`]).
 //!
 //! No GPU, no files, no clock: everything here is deterministic. Conventions: metres, Y up,
 //! the ground plane is x and z, north is -Z and east is +X; an entity's position is its base.
 
 pub mod attachments;
 mod bake;
+pub mod camera;
 mod combat;
 mod component;
 pub mod cooked;
@@ -61,6 +63,7 @@ pub use attachments::{
     Socket, Sockets, is_socket_name, list_sockets, place, socket_name_of, walk,
 };
 pub use bake::Baked;
+pub use camera::{CAMERA_FOV_DEFAULT_DEG, Camera};
 pub use combat::{Behaviour, BehaviourMode, Health, Launcher};
 pub use component::{
     Character, Component, Interactable, Light, Plant, Shape, ShapeKind, Tags, Zone, ZoneShape,

@@ -105,11 +105,14 @@ gamecraft-cli render valley.gamecraft --out eyes.png --follow Scout --view first
 gamecraft-cli render valley.gamecraft --out top.png --camera '{"position": [0, 120, 40], "target": [0, 0, 0], "fov_y_deg": 50}'
 gamecraft-cli render valley.gamecraft --out soft.png --shadow-filter pcss
 gamecraft-cli render valley.gamecraft --out wide.png --shadow-filter pcf16 --shadow-radius 0.3
+gamecraft-cli render valley.gamecraft --out gate.png --camera '{"entity": "Gate cam"}'
 ```
 
 Draws the world to a PNG on the GPU and prints what the renderer says: the camera it used, what it
-drew (`stats`) and `problems`, for example an unknown plant species. Without a camera the whole
-world is framed. `--follow` takes an entity's id or name: `--view third` (the default) looks at it
+drew (`stats`) and `problems`, for example an unknown plant species. `--camera` takes a camera as
+JSON: a position and a target, or `{"entity": "Gate cam"}`, a camera kept in the world (an entity
+with a `camera` component, standing where the entity stands and looking where it faces). Without a
+camera the whole world is framed. `--follow` takes an entity's id or name: `--view third` (the default) looks at it
 from behind, `--view first` through a character's eyes (its own body is left out of the picture,
 as in the window; what it holds stays drawn). `--shadow-filter` filters the sun's shadows of the
 picture over the preset's: `hard` (one tap, the sharpest edge), `pcf4`, `pcf9` (fixed grids a few

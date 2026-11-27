@@ -130,6 +130,105 @@ fn the_camera_variants() {
     assert_eq!(seen.borrow().last().unwrap().request.hidden, None);
 }
 
+/// A camera of the world takes the picture: the request the renderer is handed names the
+/// entity, whichever way it was given, and nobody is left out.
+#[test]
+fn a_camera_of_the_world_takes_the_picture() {
+    let (mut h, seen) = host_with_pictures(host());
+    // The camera is an entity like any other, with a component.
+    let added = ok(
+        &mut h,
+        "entity.add",
+        json!({"name": "Gate cam", "position": [10, 4, -2], "rotation_y_deg": 30.0,
+               "components": [{"type": "camera", "fov_y_deg": 50, "pitch_deg": -15}]}),
+    );
+    let id = added["id"].as_u64().expect("the new entity's id");
+    // The world's cameras are found with the other entities, by their component.
+    let found = ok(&mut h, "entity.find", json!({"component": "camera"}));
+    assert_eq!(found["total"], json!(1));
+    assert_eq!(found["entities"][0]["name"], json!("Gate cam"));
+    assert_eq!(found["entities"][0]["components"], json!(["camera"]));
+    // By name and by id: the renderer is handed the entity, and nobody is left out.
+    for entity in [json!("Gate cam"), json!(id), json!("GATE CAM")] {
+        ok(&mut h, "view.render", json!({"camera": {"entity": entity}}));
+        let seen = seen.borrow();
+        let last = seen.last().unwrap();
+        assert_eq!(
+            last.request.camera,
+            CameraRequest::Stored {
+                entity: EntityId(id)
+            },
+            "{entity}"
+        );
+        assert_eq!(last.request.hidden, None);
+        assert_eq!(&last.world, h.session().document());
+    }
+    // While the world is drawn from the camera, the camera itself is only data: the
+    // document does not change.
+    let document = h.session().document().to_json().unwrap();
+    ok(
+        &mut h,
+        "view.render",
+        json!({"camera": {"entity": "Gate cam"}}),
+    );
+    assert_eq!(h.session().document().to_json().unwrap(), document);
+    // "The gate cam, 2 m higher" is a plain edit of the entity, read by the next picture.
+    ok(
+        &mut h,
+        "entity.set",
+        json!({"id": id, "position": [10, 6, -2]}),
+    );
+    let e = h.session().document().entity(EntityId(id)).unwrap();
+    assert_eq!(
+        (e.position, e.camera().unwrap().fov_y_deg),
+        ([10.0, 6.0, -2.0], 50.0)
+    );
+    // A camera given by numbers still works, and says nothing about entities.
+    ok(
+        &mut h,
+        "view.render",
+        json!({"camera": {"position": [1, 2, 3], "target": [4, 5, 6], "fov_y_deg": 45}}),
+    );
+    assert!(matches!(
+        seen.borrow().last().unwrap().request.camera,
+        CameraRequest::LookAt { .. }
+    ));
+    // What is refused, and why, before anything is drawn.
+    let drew = seen.borrow().len();
+    for (params, says) in [
+        // An entity without the component.
+        (
+            json!({"camera": {"entity": "Crate"}}),
+            "has no camera component",
+        ),
+        (json!({"camera": {"entity": 99}}), "no entity has the id 99"),
+        (json!({"camera": {"entity": "Nobody"}}), "Nobody"),
+        // Both spellings in one object.
+        (
+            json!({"camera": {"entity": "Gate cam", "position": [0, 1, 0]}}),
+            "give `entity` alone",
+        ),
+        (
+            json!({"camera": {"entity": "Gate cam", "fov_y_deg": 60}}),
+            "give `entity` alone",
+        ),
+        // Neither a camera nor a followed entity.
+        (
+            json!({"camera": {"entity": "Gate cam"}, "follow": {"entity": "scout"}}),
+            "not both",
+        ),
+    ] {
+        let error = err(&mut h, "view.render", params.clone());
+        assert!(error.starts_with("view.render: "), "{params}: {error}");
+        assert!(error.contains(says), "{params}: {error}");
+    }
+    assert_eq!(
+        seen.borrow().len(),
+        drew,
+        "nothing was drawn for a refused request"
+    );
+}
+
 #[test]
 fn bad_requests_are_refused_before_drawing() {
     let (mut h, seen) = host_with_pictures(host());

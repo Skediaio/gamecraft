@@ -3,8 +3,8 @@
 use crate::error::Ctx;
 use crate::limits::MAX_COORDINATE_M;
 use crate::{
-    Behaviour, Character, Component, Health, Interactable, Launcher, Light, Model, Plant, Road,
-    Scale, Shape, Water, WorldError, Zone,
+    Behaviour, Camera, Character, Component, Health, Interactable, Launcher, Light, Model, Plant,
+    Road, Scale, Shape, Water, WorldError, Zone,
 };
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -282,6 +282,14 @@ impl Entity {
     pub fn water_mut(&mut self) -> Option<&mut Water> {
         self.components.iter_mut().find_map(|c| match c {
             Component::Water(w) => Some(w),
+            _ => None,
+        })
+    }
+
+    /// The camera component, if any.
+    pub fn camera(&self) -> Option<&Camera> {
+        self.components.iter().find_map(|c| match c {
+            Component::Camera(c) => Some(c),
             _ => None,
         })
     }

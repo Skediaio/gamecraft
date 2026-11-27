@@ -213,12 +213,14 @@ the project's `ENGINE-WISHLIST.md`):
   files into `assets/` beside the exported file (same paths, licence records, a
   `.gamecraft-export` marker), and `render`, `run`, the window and `file.open` find that folder
   on their own. A bundle in one file is M11.
-- **Cameras as world data**, ~~**prefab children that can be overridden per instance**~~:
-  done 2026-11-23 (`decisions.md`, *A prefab instance's children are derived data in the
-  file*): the entity commands on a child entity (`entity.set`, `entity.set_component`,
-  `entity.remove`) change or remove it in that instance only, the file keeps only the
-  difference and `prefab.set` keeps it (checked through the commands 2026-11-27,
-  `gamecraft-engine/tests/prefab_children.rs`).
+- ~~**Cameras as world data**~~: done 2026-11-27 as a `camera` component on an entity (at its
+  position, looking where it faces, with a pitch and a field of view); `view.render` takes a
+  picture from it with `camera: {entity}`, and it is moved and changed with the entity commands.
+- ~~**Prefab children that can be overridden per instance**~~: done 2026-11-23 (`decisions.md`,
+  *A prefab instance's children are derived data in the file*): the entity commands on a child
+  entity (`entity.set`, `entity.set_component`, `entity.remove`) change or remove it in that
+  instance only, the file keeps only the difference and `prefab.set` keeps it (checked through
+  the commands 2026-11-27, `gamecraft-engine/tests/prefab_children.rs`).
 - `entity.scatter` with a layer parameter, and plants for dry regions (a true date palm, dry
   scrub). The scatter's rotation bias is done (2026-11-27): `rotation_range` draws each copy's
   turn from a range of degrees. `align: "slope"` (a copy tilted to the normal of its ground)

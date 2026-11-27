@@ -108,10 +108,11 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
             "view.render",
             "Render",
             "Draws the current world (the running world while playing) to a PNG: the whole \
-             world framed, from a `camera`, or following an entity (`follow`); at most one of \
-             the two. With `path` the picture is written to a .png file inside the write root, \
-             otherwise it comes back as base64 (over MCP as an image block). Needs a renderer; \
-             the document does not change.",
+             world framed, from a `camera` (given by position and target, or a camera of the \
+             world), or following an entity (`follow`); at most one of the two. With `path` the \
+             picture is written to a .png file inside the write root, otherwise it comes back as \
+             base64 (over MCP as an image block). Needs a renderer; the document does not \
+             change.",
             vec![
                 param(
                     "path",
@@ -127,7 +128,10 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
                 param(
                     "camera",
                     T::Object,
-                    "{\"position\": [x, y, z], \"target\": [x, y, z], \"fov_y_deg\": 1 to 179 = \
+                    "{\"entity\": id or name}: a camera of the world (an entity with a camera \
+                     component: at its position, looking where it faces, with the component's \
+                     field of view; entity.find {\"component\": \"camera\"} lists them). Or \
+                     {\"position\": [x, y, z], \"target\": [x, y, z], \"fov_y_deg\": 1 to 179 = \
                      60}: a camera at position looking at target, metres and degrees.",
                 ),
                 param(
@@ -547,7 +551,7 @@ impl Host {
                         .into(),
                 );
             }
-            (Some(camera), None) => look_at(camera)?,
+            (Some(camera), None) => camera_request(camera, self.session.current_world())?,
             (None, Some(follow)) => follow_camera(follow, self.session.current_world())?,
             (None, None) => CameraRequest::Framing,
         };
@@ -701,14 +705,49 @@ fn picture_side(p: &Fields, key: &str, default: u64) -> Result<u32, String> {
         })
 }
 
-/// The `camera` object of `view.render`.
-fn look_at(value: &Value) -> Result<CameraRequest, String> {
+/// The `camera` object of `view.render`: a camera of the world (`entity` alone), or a camera
+/// given by its position and target.
+fn camera_request(value: &Value, world: &World) -> Result<CameraRequest, String> {
     let c = Fields::new(
         "`camera`",
         "key",
         Some(value),
-        &["position", "target", "fov_y_deg"],
+        &["entity", "position", "target", "fov_y_deg"],
     )?;
+    match c.get("entity") {
+        Some(entity) => {
+            if ["position", "target", "fov_y_deg"]
+                .into_iter()
+                .any(|key| c.get(key).is_some())
+            {
+                return Err(
+                    "`camera`: give `entity` alone; a camera of the world stands where its \
+                     entity stands and looks where it faces, so `position`, `target` and \
+                     `fov_y_deg` belong to a camera given by numbers"
+                        .into(),
+                );
+            }
+            let id = entity_of("`camera`", entity, world)?;
+            match world.entity(id) {
+                Some(e) if e.camera().is_some() => Ok(CameraRequest::Stored { entity: id }),
+                Some(e) => Err(format!(
+                    "`camera`: entity `{}` (id {}) has no camera component; add one with \
+                     entity.set_component {{\"component\": {{\"type\": \"camera\"}}}}, or give a \
+                     camera as `position` and `target`",
+                    e.name, e.id.0
+                )),
+                None => Err(format!(
+                    "`camera`: no entity has the id {}; world.inspect lists them",
+                    id.0
+                )),
+            }
+        }
+        None => look_at(&c),
+    }
+}
+
+/// The `camera` object of `view.render` given by numbers: `position`, `target`, `fov_y_deg`.
+fn look_at(c: &Fields) -> Result<CameraRequest, String> {
     let position = c.point3("position")?.ok_or_else(|| c.missing("position"))?;
     let target = c.point3("target")?.ok_or_else(|| c.missing("target"))?;
     if position == target {
@@ -740,7 +779,7 @@ fn follow_camera(value: &Value, world: &World) -> Result<CameraRequest, String> 
     )?;
     let entity = match f.get("entity") {
         None => return Err(f.missing("entity")),
-        Some(v) => entity_of(v, world)?,
+        Some(v) => entity_of("`follow`", v, world)?,
     };
     let view = f.str("view")?.unwrap_or("third_person");
     let distance = f.number("distance_m")?;
@@ -772,26 +811,27 @@ fn follow_camera(value: &Value, world: &World) -> Result<CameraRequest, String> 
     }
 }
 
-/// An entity of `world` by id (a number) or name (a string), as the engine's commands take it.
-fn entity_of(value: &Value, world: &World) -> Result<EntityId, String> {
+/// An entity of `world` by id (a number) or name (a string), as the engine's commands take it;
+/// `owner` names the object it came from in errors (` ``follow`` `).
+fn entity_of(owner: &str, value: &Value, world: &World) -> Result<EntityId, String> {
     match value {
         Value::Number(n) => {
             let id = n.as_u64().map(EntityId).ok_or_else(|| {
                 format!(
-                    "`follow`: `entity` must be an entity id (a whole number from 1) or a name, \
+                    "{owner}: `entity` must be an entity id (a whole number from 1) or a name, \
                      got {n}"
                 )
             })?;
             match world.entity(id) {
                 Some(_) => Ok(id),
                 None => Err(format!(
-                    "`follow`: no entity has the id {id}; world.inspect lists them"
+                    "{owner}: no entity has the id {id}; world.inspect lists them"
                 )),
             }
         }
-        Value::String(name) => world.find(name).map_err(|e| format!("`follow`: {e}")),
+        Value::String(name) => world.find(name).map_err(|e| format!("{owner}: {e}")),
         other => Err(format!(
-            "`follow`: `entity` must be an entity id or name, got {}",
+            "{owner}: `entity` must be an entity id or name, got {}",
             describe(other)
         )),
     }

@@ -4,7 +4,7 @@ use crate::mesh::{self, MeshData};
 use crate::{
     Camera, PictureRequest, Quality, RenderError, encode_png, light, plants, wind_towards,
 };
-use gamecraft_math::{Rng, yaw_forward};
+use gamecraft_math::{DVec3, Rng, yaw_forward};
 use gamecraft_world::{
     Character, Component, EntityDraft, HeightField, Light, Shape, ShapeKind, Terrain,
     TerrainSource, World,
@@ -512,6 +512,75 @@ fn first_person_sits_at_eye_height_and_looks_along_the_facing() {
     }
     let id = world.add_entity(EntityDraft::default()).unwrap();
     assert_eq!(Camera::first_person(world.entity(id).unwrap()), None);
+}
+
+#[test]
+fn a_camera_component_gives_the_view_its_entity_aims() {
+    let mut world = World::new("cams", 0);
+    let mut last = None;
+    for (yaw, pitch, fov) in [
+        (0.0, 0.0, 60.0),
+        (90.0, 30.0, 45.0),
+        (-135.0, -20.0, 90.0),
+        (33.0, 85.0, 5.0),
+    ] {
+        let id = world
+            .add_entity(EntityDraft {
+                name: "Cam".into(),
+                position: [3.0, 2.0, -7.0],
+                rotation_y_deg: yaw,
+                components: vec![Component::Camera(gamecraft_world::Camera {
+                    fov_y_deg: fov,
+                    pitch_deg: pitch,
+                    exposure: Some(1.0),
+                })],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+        let e = world.entity(id).unwrap();
+        let cam = Camera::of_entity(e).unwrap();
+        cam.validate().unwrap();
+        assert_eq!(cam.position, [3.0, 2.0, -7.0]);
+        assert_eq!(cam.fov_y_deg, fov, "the component's field of view");
+        let d = [0, 1, 2].map(|k| cam.target[k] - cam.position[k]);
+        let len = d.iter().map(|v| v * v).sum::<f64>().sqrt();
+        assert!((len - 10.0).abs() < 1e-9, "ten metres ahead");
+        // Closed form: the facing, brought level, times the cosine of the pitch, plus up
+        // times its sine: a positive pitch looks up.
+        let (sin, cos) = pitch.to_radians().sin_cos();
+        let f = yaw_forward(yaw) * cos + DVec3::Y * sin;
+        for k in 0..3 {
+            assert!(
+                (d[k] / len - f[k]).abs() < 1e-12,
+                "axis {k}, yaw {yaw}, pitch {pitch}"
+            );
+        }
+        last = Some((cam, yaw, pitch, fov));
+    }
+    // The same view as the parameters of view.render give: position, target and field of
+    // view, number for number.
+    let (stored, yaw, pitch, fov) = last.unwrap();
+    let (sin, cos) = pitch.to_radians().sin_cos();
+    let target = DVec3::new(3.0, 2.0, -7.0) + (yaw_forward(yaw) * cos + DVec3::Y * sin) * 10.0;
+    assert_eq!(
+        stored,
+        Camera {
+            position: [3.0, 2.0, -7.0],
+            target: target.to_array(),
+            fov_y_deg: fov,
+        }
+    );
+    // Without a camera component there is no view; a camera's exposure does not move it.
+    let bare = world.add_entity(EntityDraft::default()).unwrap();
+    assert_eq!(Camera::of_entity(world.entity(bare).unwrap()), None);
+    let e = world.entity_mut(bare).unwrap();
+    e.set_component(Component::Camera(gamecraft_world::Camera::default()));
+    let level = Camera::of_entity(e).unwrap();
+    e.set_component(Component::Camera(gamecraft_world::Camera {
+        exposure: Some(-2.0),
+        ..gamecraft_world::Camera::default()
+    }));
+    assert_eq!(Camera::of_entity(e).unwrap(), level);
 }
 
 fn request() -> PictureRequest {

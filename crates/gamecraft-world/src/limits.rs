@@ -109,6 +109,14 @@ pub const INTERACT_REACH_MAX_M: f64 = 100.0;
 pub const LIGHT_INTENSITY_MAX_CD: f64 = 1e7;
 /// Largest range of a light, metres.
 pub const LIGHT_RANGE_MAX_M: f64 = 10_000.0;
+/// Narrowest vertical field of view of a camera, degrees (the renderer's narrowest).
+pub const CAMERA_FOV_MIN_DEG: f64 = 5.0;
+/// Widest vertical field of view of a camera, degrees (the renderer's widest).
+pub const CAMERA_FOV_MAX_DEG: f64 = 150.0;
+/// Steepest tilt of a camera up or down, degrees (short of straight up and down).
+pub const CAMERA_PITCH_MAX_DEG: f64 = 85.0;
+/// Largest exposure compensation of a camera, stops.
+pub const CAMERA_EXPOSURE_STOPS_MAX: f64 = 8.0;
 
 /// Most variables in one world.
 pub const MAX_VARS: usize = 10_000;
