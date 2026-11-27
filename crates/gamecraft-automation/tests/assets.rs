@@ -647,6 +647,88 @@ fn an_embedded_model_still_loads_and_imports_into_the_store() {
 }
 
 #[test]
+fn a_world_keeps_its_state_hash_whether_a_model_s_image_is_embedded_or_in_the_store() {
+    // Two projects with the same crate: `old` as a pack from before the store keeps it (the
+    // file and its record copied by hand, the image embedded), `new` as `asset.import` stores
+    // it now (the image a file of the store). A world settles on the same hash in both.
+    let (dir, mut h) = project("assets-hash");
+    let models = examples().join("assets-demo/assets/models");
+    let crate_ = fs::read(models.join("crate.glb")).unwrap();
+    let record = fs::read_to_string(models.join("crate.glb.license.json")).unwrap();
+    ok(
+        &mut h,
+        "project.new",
+        json!({"path": "old", "id": "old", "name": "Old"}),
+    );
+    fs::create_dir_all(dir.path().join("old/assets/models")).unwrap();
+    fs::write(dir.path().join("old/assets/models/crate.glb"), &crate_).unwrap();
+    fs::write(
+        dir.path().join("old/assets/models/crate.glb.license.json"),
+        &record,
+    )
+    .unwrap();
+    ok(
+        &mut h,
+        "project.new",
+        json!({"path": "new", "id": "new", "name": "New"}),
+    );
+    fs::write(dir.path().join("downloads/crate.glb"), &crate_).unwrap();
+    let done = ok(
+        &mut h,
+        "asset.import",
+        json!({"file": "downloads/crate.glb", "to": "models/crate.glb",
+               "license": "CC0-1.0", "author": "The GameCraft project",
+               "source_url": "https://example.org/crate"}),
+    );
+    assert_eq!(done["textures"].as_array().unwrap().len(), 1, "{done}");
+    assert!(dir.path().join("new/assets/textures").is_dir());
+    assert!(!dir.path().join("old/assets/textures").exists());
+    // The same world in each: flat ground, a solid crate at the origin and a walker six metres
+    // south of it, walking north for ten seconds.
+    let settle = |h: &mut Host, path: &str| {
+        ok(h, "project.open", json!({"path": path}));
+        ok(
+            h,
+            "terrain.set",
+            json!({"kind": "flat", "size_m": 64, "cell_m": 1}),
+        );
+        ok(
+            h,
+            "entity.add",
+            json!({"name": "Crate", "position": [0.0, 0.0, 0.0],
+                   "components": [{"type": "model", "asset": "models/crate.glb", "solid": true,
+                                   "collider": "box"}]}),
+        );
+        ok(
+            h,
+            "entity.add",
+            json!({"name": "Walker", "position": [0.0, 0.0, 6.0],
+                   "components": [{"type": "character"}]}),
+        );
+        ok(h, "sim.start", json!({}));
+        ok(
+            h,
+            "sim.input",
+            json!({"entity": "Walker", "forward": 1, "yaw_deg": 0}),
+        );
+        ok(h, "sim.step", json!({"ticks": 600}));
+        ok(h, "sim.state", json!({}))["hash"].clone()
+    };
+    let old = settle(&mut h, "old");
+    // Both walkers stop against the crate's south face (z = 0.45 + the character's 0.3 m).
+    let z_old = z_of(&mut h, "Walker");
+    assert!((z_old - 0.75).abs() < 1e-6, "z {z_old}");
+    let new = settle(&mut h, "new");
+    assert!((z_of(&mut h, "Walker") - z_old).abs() < 1e-6);
+    assert_eq!(old, new, "the same world, the same hash");
+    // The old pack's file is the one it always was.
+    assert_eq!(
+        fs::read(dir.path().join("old/assets/models/crate.glb")).unwrap(),
+        crate_
+    );
+}
+
+#[test]
 fn the_renderer_is_handed_a_shared_texture_under_its_own_path() {
     let (dir, mut h) = project("assets-provide-texture");
     let (wood, _) = demo_images();

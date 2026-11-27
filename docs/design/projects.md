@@ -426,7 +426,9 @@ models of a pack share stored once (`gamecraft-project/src/textures.rs`;
   to its `Pictures` first (each once per opened project; `Pictures::provide_asset`), the window's
   game does the same before every frame (`gamecraft PROJECT` opens a project folder), and the
   browser fetches them from `?assets=<url>` or the `assets/` folder beside `?world=<url>`
-  (the files a `.glb` refers to too). A model's URIs are resolved against its folder and looked
+  (the files a `.glb` refers to too, each fetched once however many models use it;
+  `apps/gamecraft/src/assets.rs` lists what to fetch and measures each model, tested natively,
+  and `web.rs` only fetches). A model's URIs are resolved against its folder and looked
   up among the handed files (`resolve_uri`). A model is read once per asset (`gltf`, opened through `gamecraft_project::model::open`, which
   splits the GLB itself and checks the indices and accessors the `gltf` crate's reader would
   otherwise panic on), its PNG and JPEG textures decoded with `image` (at most 8192 pixels a

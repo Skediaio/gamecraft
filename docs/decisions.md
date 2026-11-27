@@ -29,6 +29,11 @@ the lifetime belongs to the models GameCraft frees. Measured on llvmpipe: three 
 image upload one texture where they uploaded three, and draw the same picture pixel for pixel. A
 texture that cannot be decoded is left out of the model as before.
 
+The browser loads the same way: `apps/gamecraft/src/assets.rs` fetches each file a model refers to
+once however many models use it (a `.gltf`'s buffers, the textures of the store) and measures each
+model as a native host does; only the fetching itself is the browser's (`web.rs`), so the loading
+is tested natively.
+
 Seen again on this pass: the store keeps FNV-1a, 64 bits, not a cryptographic hash (a new
 dependency, and every file of every existing store would be renamed), and a `.glb` stays a `.glb`
 with URIs to the store rather than becoming a `.gltf` with a `.bin` (two files per model and new
