@@ -870,6 +870,8 @@ const KINDS: &[Kind] = &[
         fields: CAMERA_FIELDS,
         minimal: || json!({"type": "camera"}),
         example: || json!({"type": "camera", "fov_y_deg": 55, "pitch_deg": -12, "exposure": -0.5}),
+    },
+    Kind {
         kind: "cable",
         summary: "A thin tube hanging between two points (a wire between poles, a service \
                   drop, a rope). Each end is an entity's position plus an offset, so the cable \
@@ -878,6 +880,8 @@ const KINDS: &[Kind] = &[
         fields: CABLE_FIELDS,
         minimal: || json!({"type": "cable"}),
         example: || json!({"type": "cable", "from_entity": 3, "from": [0, 7, 0], "to_entity": 5, "to": [0, 7, 0], "sag_m": 1.5, "radius_m": 0.02, "color": [0.05, 0.05, 0.05]}),
+    },
+    Kind {
         kind: "decal",
         summary: "A flat image lying on a surface: a stain, a poster, a bullet pock. An image \
                   of the pack, size_m [w, h], centred on the entity's position and facing \
