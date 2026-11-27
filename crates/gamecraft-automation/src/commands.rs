@@ -201,9 +201,10 @@ fn file_specs() -> Vec<CommandSpec> {
             "Opens a .gamecraft file inside the read root (at most 512 MB by default): it becomes \
              the document, with a new history; a running simulation stops. The world's models \
              come from a pack: the pack `pack` names, else the host's own (--pack DIR), else \
-             the nearest pack.json above the file (searched up to the read root), so a world \
-             file inside a pack draws its models and its solid models collide; `pack: null` \
-             wants none. That pack's assets are read (each through the licence gate: a broken \
+             the nearest pack.json above the file (searched up to the read root), else the \
+             assets/ folder an export wrote beside the file (project.export with with_assets), \
+             so a world file inside a pack or beside its exported assets draws its models and \
+             its solid models collide; `pack: null` wants none. That pack's assets are read (each through the licence gate: a broken \
              one is an error that names the file). A file that cannot be read or is not a valid \
              world is an error, and the session stays as it was.",
             vec![
@@ -223,7 +224,7 @@ fn file_specs() -> Vec<CommandSpec> {
             ],
             "{path, name, entities, terrain, cache, pack}: terrain is whether the world has one; \
              pack is null or {path, id, packs (in load order), found: \"given\" | \"default\" \
-             | \"above\", assets}",
+             | \"above\" | \"beside\", assets}",
             json!({"path": "valley.gamecraft"}),
         ),
         host_spec(
@@ -777,8 +778,10 @@ impl Host {
 
     /// The pack a world file at `path` (resolved) takes its assets from, and how it was
     /// chosen: the `pack` parameter (a folder inside the read root), else the host's own pack,
-    /// else the nearest `pack.json` above the file, up to the read root. `pack: null` wants
-    /// none. A folder that is missing or is not a pack is an error naming it.
+    /// else the nearest `pack.json` above the file, up to the read root, else the `assets/`
+    /// folder an export wrote beside the file (`project.export` with `with_assets`, which
+    /// marks the folder). `pack: null` wants none. A folder that is missing or is not a pack
+    /// is an error naming it.
     fn pack_of_file(
         &self,
         path: &std::path::Path,
@@ -807,11 +810,12 @@ impl Host {
                         .read_root
                         .as_ref()
                         .and_then(|r| std::fs::canonicalize(r).ok());
-                    Ok(crate::projects::find_pack_above(
-                        path.parent().unwrap_or(std::path::Path::new("/")),
-                        top.as_deref(),
-                    )
-                    .map(|dir| (dir, "above")))
+                    let folder = path.parent().unwrap_or(std::path::Path::new("/"));
+                    Ok(crate::projects::find_pack_above(folder, top.as_deref())
+                        .map(|dir| (dir, "above"))
+                        .or_else(|| {
+                            crate::projects::beside_assets(folder).map(|dir| (dir, "beside"))
+                        }))
                 }
             },
         }
@@ -833,10 +837,14 @@ impl Host {
         let mut world = world;
         let (pack_json, assets, pack_dir) = match pack {
             Some((dir, found)) => {
-                let (catalog, root, packs) = crate::projects::open_pack_assets(&self.access, &dir)
-                    .map_err(|e| {
-                        format!("{e}; open the world without its pack with `pack: null`")
-                    })?;
+                let opened = match found {
+                    // The assets an export wrote beside the file stand for a pack.
+                    "beside" => crate::projects::open_beside_assets(&self.access, &dir),
+                    _ => crate::projects::open_pack_assets(&self.access, &dir),
+                };
+                let (catalog, root, packs) = opened.map_err(|e| {
+                    format!("{e}; open the world without its pack with `pack: null`")
+                })?;
                 let count = catalog.len();
                 world.set_model_bounds(crate::assets::bounds(&catalog));
                 world.set_model_parts(crate::assets::parts(&catalog));

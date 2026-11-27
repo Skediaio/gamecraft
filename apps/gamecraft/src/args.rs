@@ -10,13 +10,14 @@ Usage: gamecraft [world.gamecraft | PROJECT] [--stdin] [--quality low|medium|hig
 
 Opens a window in which you walk the world's first character (by id). A folder is a project:
 its packs are layered and its models drawn from their assets. A world file's models come from
-the nearest pack.json above it, or from --pack DIR. Without a world, the engine's example
-valley opens.
+the nearest pack.json above it, from the assets/ beside it (`project export --with-assets`
+wrote it), or from --pack DIR. Without a world, the engine's example valley opens.
 
   --stdin            read JSON-lines requests on stdin (the protocol of `gamecraft-cli serve`),
                      run them between frames and answer on stdout
   --pack DIR         with a world file: the pack whose assets/ holds its models (a folder with
-                     a pack.json), instead of the nearest pack.json above the file
+                     a pack.json), instead of the nearest pack.json above the file or the
+                     assets/ beside it
   --quality <q>      live frames' effects: low, medium (default) or high
   --invert-look      a gamepad's right stick pushed up looks down
   --help             print this

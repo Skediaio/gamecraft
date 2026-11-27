@@ -111,8 +111,9 @@ world is framed. `--follow` takes an entity's id or name: `--view third` (the de
 from behind, `--view first` through a character's eyes (its own body is left out of the picture,
 as in the window; what it holds stays drawn). Without a GPU it fails with code 1 and says
 so; everything else works without one. A world file's models come from the nearest `pack.json`
-above it, or from `--pack DIR`; without a pack they are magenta boxes and `problems` says, in one
-sentence, which models are missing and what to do.
+above it, from the `assets/` folder beside it (`project export --with-assets` wrote it), or from
+`--pack DIR`; without any they are magenta boxes and `problems` says, in one sentence, which
+models are missing and what to do.
 
 ## Playing: `play`
 
@@ -172,6 +173,9 @@ gamecraft-cli project new my-skirmish --id my-skirmish --name "My skirmish" --wo
     --from examples/skirmish/world.gamecraft
 # One .gamecraft file of what a project resolves to.
 gamecraft-cli project export examples/skirmish-night-mod --out night.gamecraft   # says what it needs
+# The same, with the files its models need in assets/ beside it: one folder to hand over, which
+# render, run and the window draw without a pack.
+gamecraft-cli project export examples/skirmish-night-mod --out handover/night.gamecraft --with-assets
 # Ask the index: every enemy within 100 m of the houses.
 gamecraft-cli project query examples/skirmish/project \
     "SELECT e.name, e.x, e.z FROM entities e JOIN entity_tags t ON t.entity_id = e.id

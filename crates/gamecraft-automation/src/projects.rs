@@ -9,7 +9,9 @@
 //!
 //! A **world file** finds its pack too (`file.open`): the nearest `pack.json` above the file,
 //! the pack the command names, or the host's own; only that chain's assets are read then, not
-//! its worlds ([`open_pack_assets`], [`find_pack_above`]).
+//! its worlds ([`open_pack_assets`], [`find_pack_above`]). Last of all it finds the `assets/`
+//! folder an export wrote beside it with `with_assets` ([`beside_assets`], [`EXPORT_MARKER`]),
+//! which stands for a pack without a `pack.json` ([`open_beside_assets`]).
 
 use crate::commands::{host_spec, strip_owner};
 use crate::fields::Fields;
@@ -25,6 +27,14 @@ use std::path::{Component, Path, PathBuf};
 /// Most bytes all the files of one project may hold together, unless the host's world-file
 /// cap ([`Access::max_world_bytes`]) is higher.
 const MAX_PROJECT_BYTES: u64 = 512 * 1024 * 1024;
+/// The file that marks the `assets/` folder `project.export` wrote with `with_assets` beside a
+/// world file: opened, the file takes its models from that folder, as from a pack. A dot-file
+/// is no asset, so the licence gate does not see it; its presence is also what makes the
+/// folder the export's own, the only one an export writes over.
+const EXPORT_MARKER: &str = ".gamecraft-export";
+/// The id of the pack an export's `assets/` folder stands for (in `file.open`'s `pack` and in
+/// the asset listings).
+const EXPORT_PACK_ID: &str = "export";
 /// Most files read from one pack.
 const MAX_PACK_FILES: usize = 100_000;
 /// Rows `project.query` returns when `limit` is left out, and at most.
@@ -245,7 +255,12 @@ pub(crate) fn project_specs() -> Vec<CommandSpec> {
              its models by their paths inside a pack's assets/ folder: `pack` is the pack that \
              has them (open the file with --pack DIR, or keep it inside that pack, to draw \
              them), `needs` the files it needs of a pack and `missing` the models no pack has. \
-             Replacing an existing file needs `overwrite`.",
+             With `with_assets` those files are also copied, at the same paths, into an assets/ \
+             folder beside the file, licence records included: opened there, the file draws its \
+             models from it (render FILE, run FILE and the window need no pack then). Replacing \
+             an existing file needs `overwrite`; it also lets the export replace the asset files \
+             of its own earlier export (the folder holds a .gamecraft-export marker), never \
+             those of any other folder.",
             vec![
                 param(
                     "path",
@@ -254,10 +269,18 @@ pub(crate) fn project_specs() -> Vec<CommandSpec> {
                 )
                 .required(),
                 param("overwrite", T::Boolean, "Replace an existing file.").default(json!(false)),
+                param(
+                    "with_assets",
+                    T::Boolean,
+                    "Copy the files the world's models need into assets/ beside the file, so it \
+                     draws them without a pack.",
+                )
+                .default(json!(false)),
             ],
             "{path, bytes, entities, pack: {path, id, packs}, needs: [files inside the pack's \
-             folder], missing: [assets no pack has]}",
-            json!({"path": "skirmish.gamecraft"}),
+             folder], missing: [assets no pack has], assets: null | {dir, files: [the paths in \
+             that folder, as `needs`], written: [paths written now]}}",
+            json!({"path": "skirmish.gamecraft", "with_assets": true}),
         ),
         host_spec(
             "project.info",
@@ -387,47 +410,6 @@ pub(crate) fn writable(access: &Access, dir: &Path) -> bool {
 /// refused. Without `worlds` the prefabs and worlds are left out: a world file inside the
 /// pack needs its assets only.
 fn read_pack(dir: &Path, budget: &mut u64, cap: u64, worlds: bool) -> Result<PackSource, String> {
-    let mut source = PackSource {
-        location: dir.display().to_string(),
-        files: BTreeMap::new(),
-        assets: BTreeMap::new(),
-    };
-    let read = |relative: &str, source: &mut PackSource, budget: &mut u64| -> Result<(), String> {
-        let path = dir.join(relative);
-        let shown = path.display().to_string();
-        let real = fs::canonicalize(&path).map_err(|e| format!("cannot read `{shown}`: {e}"))?;
-        if !real.starts_with(dir) {
-            return Err(format!(
-                "`{shown}` is a link that leads out of its pack `{}`; a pack's files lie inside \
-                 its folder",
-                dir.display()
-            ));
-        }
-        let meta = fs::metadata(&real).map_err(|e| format!("cannot read `{shown}`: {e}"))?;
-        if !meta.is_file() {
-            return Err(format!("`{shown}` is not a file"));
-        }
-        if meta.len() > cap || meta.len() > *budget {
-            return Err(format!(
-                "`{shown}` is too large: this host reads pack files of at most {} MB, and a \
-                 project of at most {} MB together ({RAISE_CAP})",
-                mb(cap),
-                mb(cap.max(MAX_PROJECT_BYTES))
-            ));
-        }
-        *budget -= meta.len();
-        if source.files.len() >= MAX_PACK_FILES {
-            return Err(format!(
-                "the pack `{}` has more than {MAX_PACK_FILES} files",
-                dir.display()
-            ));
-        }
-        let bytes = fs::read(&real).map_err(|e| format!("cannot read `{shown}`: {e}"))?;
-        let text = String::from_utf8(bytes)
-            .map_err(|_| format!("`{shown}` is not UTF-8 text, so it is no pack file"))?;
-        source.files.insert(relative.to_string(), text);
-        Ok(())
-    };
     if !dir.join("pack.json").exists() {
         return Err(format!(
             "`{}` is not a pack: it has no pack.json ({{\"gamecraft_pack\": 1, \"id\": ..., \
@@ -435,9 +417,31 @@ fn read_pack(dir: &Path, budget: &mut u64, cap: u64, worlds: bool) -> Result<Pac
             dir.display()
         ));
     }
-    read("pack.json", &mut source, budget)?;
+    let mut source = PackSource {
+        location: dir.display().to_string(),
+        files: BTreeMap::new(),
+        assets: BTreeMap::new(),
+    };
+    read_pack_text(dir, cap, "pack.json", &mut source, budget)?;
+    read_pack_rest(dir, &mut source, budget, cap, worlds)?;
+    Ok(source)
+}
+
+/// The prefabs and worlds of the pack in `dir` (with `worlds`) and, always, its assets: every
+/// file under `assets/` is listed with its size, the licence records and the glTF documents
+/// are read for the licence gate. The same for the folder an export wrote its `assets/` to,
+/// which has no pack.json ([`open_beside_assets`]).
+fn read_pack_rest(
+    dir: &Path,
+    source: &mut PackSource,
+    budget: &mut u64,
+    cap: u64,
+    worlds: bool,
+) -> Result<(), String> {
     if worlds {
-        read_worlds(dir, &mut source, budget, &read)?;
+        read_worlds(dir, source, budget, &|relative, source, budget| {
+            read_pack_text(dir, cap, relative, source, budget)
+        })?;
     }
     let mut listed = Vec::new();
     list_assets(dir, "assets", 0, &mut listed)?;
@@ -451,7 +455,7 @@ fn read_pack(dir: &Path, budget: &mut u64, cap: u64, worlds: bool) -> Result<Pac
         // The licence records and the .gltf documents are read for the licence gate; of a
         // .glb only its JSON chunk (the whole file when a renderer or the measure needs it).
         if relative.ends_with(gamecraft_project::RECORD_SUFFIX) || relative.ends_with(".gltf") {
-            read(&relative, &mut source, budget)?;
+            read_pack_text(dir, cap, &relative, source, budget)?;
         } else if relative.ends_with(".glb") {
             let json = glb_json(&dir.join(&relative), cap.min(*budget))?;
             *budget -= json.len() as u64;
@@ -459,7 +463,52 @@ fn read_pack(dir: &Path, budget: &mut u64, cap: u64, worlds: bool) -> Result<Pac
         }
         source.assets.insert(relative, size);
     }
-    Ok(source)
+    Ok(())
+}
+
+/// Reads the pack file `relative` of the pack in `dir` into `source`: a link out of the pack
+/// is refused, as is a file over `cap` bytes or past the `budget`.
+fn read_pack_text(
+    dir: &Path,
+    cap: u64,
+    relative: &str,
+    source: &mut PackSource,
+    budget: &mut u64,
+) -> Result<(), String> {
+    let path = dir.join(relative);
+    let shown = path.display().to_string();
+    let real = fs::canonicalize(&path).map_err(|e| format!("cannot read `{shown}`: {e}"))?;
+    if !real.starts_with(dir) {
+        return Err(format!(
+            "`{shown}` is a link that leads out of its pack `{}`; a pack's files lie inside \
+             its folder",
+            dir.display()
+        ));
+    }
+    let meta = fs::metadata(&real).map_err(|e| format!("cannot read `{shown}`: {e}"))?;
+    if !meta.is_file() {
+        return Err(format!("`{shown}` is not a file"));
+    }
+    if meta.len() > cap || meta.len() > *budget {
+        return Err(format!(
+            "`{shown}` is too large: this host reads pack files of at most {} MB, and a \
+             project of at most {} MB together ({RAISE_CAP})",
+            mb(cap),
+            mb(cap.max(MAX_PROJECT_BYTES))
+        ));
+    }
+    *budget -= meta.len();
+    if source.files.len() >= MAX_PACK_FILES {
+        return Err(format!(
+            "the pack `{}` has more than {MAX_PACK_FILES} files",
+            dir.display()
+        ));
+    }
+    let bytes = fs::read(&real).map_err(|e| format!("cannot read `{shown}`: {e}"))?;
+    let text = String::from_utf8(bytes)
+        .map_err(|_| format!("`{shown}` is not UTF-8 text, so it is no pack file"))?;
+    source.files.insert(relative.to_string(), text);
+    Ok(())
 }
 
 /// The prefabs and worlds of the pack in `dir`: `prefabs/*.json`, `worlds/*/world.json`, each
@@ -666,6 +715,47 @@ pub(crate) fn open_pack_assets(
     Ok((crate::assets::catalog_of(&assets), root, ids))
 }
 
+/// The folder a world file in `folder` finds beside it: itself, when `assets/` in it was
+/// written by an export ([`EXPORT_MARKER`]). It then stands for a pack whose assets are that
+/// folder's, read as any pack's.
+pub(crate) fn beside_assets(folder: &Path) -> Option<PathBuf> {
+    let marked = folder
+        .join(gamecraft_project::ASSETS_DIR)
+        .join(EXPORT_MARKER)
+        .is_file();
+    marked.then(|| folder.to_path_buf())
+}
+
+/// The `assets/` folder an export wrote beside a world file in `folder`, as the pack it stands
+/// for ([`EXPORT_PACK_ID`]: no worlds, no dependencies, every file through the licence gate):
+/// the catalog, the pack's id and its id in load order, as [`open_pack_assets`] gives them.
+pub(crate) fn open_beside_assets(
+    access: &Access,
+    folder: &Path,
+) -> Result<(crate::assets::Catalog, String, Vec<String>), String> {
+    let cap = access.max_world_bytes();
+    let mut budget = cap.max(MAX_PROJECT_BYTES);
+    let mut source = PackSource {
+        location: folder.display().to_string(),
+        files: BTreeMap::new(),
+        assets: BTreeMap::new(),
+    };
+    // The manifest the layering reads: the folder has no pack.json of its own.
+    let manifest = Manifest::new(EXPORT_PACK_ID, "The assets beside a world file", Vec::new());
+    let text = serde_json::to_string(&manifest).map_err(|e| e.to_string())?;
+    source.files.insert("pack.json".into(), text);
+    read_pack_rest(folder, &mut source, &mut budget, cap, false)?;
+    let packs = BTreeMap::from([(EXPORT_PACK_ID.to_string(), source)]);
+    let assets =
+        gamecraft_project::pack_assets(EXPORT_PACK_ID, &packs).map_err(|e| e.to_string())?;
+    let ids = vec![EXPORT_PACK_ID.to_string()];
+    Ok((
+        crate::assets::catalog_of(&assets),
+        EXPORT_PACK_ID.to_string(),
+        ids,
+    ))
+}
+
 /// Reads the root pack in `dir` and every pack it depends on, directly or not; without
 /// `worlds`, the manifests and assets only.
 fn read_packs(
@@ -783,6 +873,141 @@ fn write_plan(dir: &Path, saving: &Saving) -> Result<(Vec<String>, Vec<String>),
         removed.push(relative.clone());
     }
     Ok((written, removed))
+}
+
+/// Checks the copy of each file of `sources` (a path inside a pack's folder, and that
+/// folder) into the `assets/` folder beside the world file `target`, before anything is
+/// written. A file that exists with the same bytes is left alone. One that exists with other
+/// bytes is replaced only with `overwrite`, and only in an export's own folder (it holds
+/// [`EXPORT_MARKER`]): a pack's or a hand-made folder is never written over. Returns the
+/// folder beside the file and whether its `assets/` is an export's own.
+fn check_asset_copies(
+    target: &Path,
+    overwrite: bool,
+    sources: &BTreeMap<String, PathBuf>,
+) -> Result<(PathBuf, bool), String> {
+    let folder = target
+        .parent()
+        .ok_or_else(|| {
+            format!(
+                "`{}` has no folder beside it for the assets",
+                target.display()
+            )
+        })?
+        .to_path_buf();
+    let shown = |p: &Path| {
+        p.strip_prefix(&folder)
+            .map(|r| r.display().to_string())
+            .unwrap_or_else(|_| p.display().to_string())
+    };
+    let ours = folder
+        .join(gamecraft_project::ASSETS_DIR)
+        .join(EXPORT_MARKER)
+        .is_file();
+    for (relative, from) in sources {
+        let to = folder.join(relative);
+        if fs::symlink_metadata(&to).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(format!(
+                "`{}` beside the exported file is a link; the assets are written in place, not \
+                 through links",
+                shown(&to)
+            ));
+        }
+        let source = fs::metadata(from.join(relative)).map_err(|e| {
+            format!(
+                "cannot read `{relative}` in the pack `{}`: {e}",
+                from.display()
+            )
+        })?;
+        let existing = match fs::metadata(&to) {
+            Err(_) => None,
+            Ok(m) if m.is_file() => Some(m),
+            Ok(_) => {
+                return Err(format!(
+                    "`{}` beside the exported file is a folder, not a file; remove it, or \
+                     export into another folder",
+                    shown(&to)
+                ));
+            }
+        };
+        let same = existing.as_ref().is_some_and(|m| {
+            m.len() == source.len()
+                && fs::read(&to)
+                    .ok()
+                    .zip(fs::read(from.join(relative)).ok())
+                    .is_some_and(|(a, b)| a == b)
+        });
+        if same || existing.is_none() {
+            continue;
+        }
+        if !ours {
+            return Err(format!(
+                "`{}` beside the exported file exists with other bytes, and that folder is not \
+                 an export's own (it has no `{}/{EXPORT_MARKER}`): export into another folder, \
+                 or remove the file",
+                shown(&to),
+                gamecraft_project::ASSETS_DIR
+            ));
+        }
+        if !overwrite {
+            return Err(format!(
+                "`{}` beside the exported file exists with other bytes; give overwrite: true \
+                 to replace it",
+                shown(&to)
+            ));
+        }
+    }
+    Ok((folder, ours))
+}
+
+/// What [`EXPORT_MARKER`] says.
+const EXPORT_MARKER_TEXT: &str = "The assets beside a world file, written by project.export with \
+    with_assets.\nKeep this folder beside the .gamecraft file: opened, the file draws its models \
+    from it.\n";
+
+/// Copies the files of `sources` into the `assets/` folder beside the world file in `folder`
+/// (made when missing): a file that is there with the same bytes is left alone, each other is
+/// read from its pack and written whole; the marker is written into a new folder and into an
+/// export's own (`ours`). Returns the paths written, in order.
+fn copy_assets(
+    folder: &Path,
+    ours: bool,
+    sources: &BTreeMap<String, PathBuf>,
+) -> Result<Vec<String>, String> {
+    let dir = folder.join(gamecraft_project::ASSETS_DIR);
+    let new = !dir.exists();
+    let mut written = Vec::new();
+    if new {
+        // Also for a world without models: the marker alone says the folder is the export's.
+        fs::create_dir_all(&dir)
+            .map_err(|e| format!("cannot create the folder `{}`: {e}", dir.display()))?;
+    }
+    for (relative, from) in sources {
+        let to = folder.join(relative);
+        if let Some(parent) = to.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("cannot create the folder `{}`: {e}", parent.display()))?;
+            let real = fs::canonicalize(parent)
+                .map_err(|e| format!("cannot use the folder `{}`: {e}", parent.display()))?;
+            if !real.starts_with(folder) {
+                return Err(format!(
+                    "`{}` is a link that leads out of the folder beside the world file; it is \
+                     not written",
+                    parent.display()
+                ));
+            }
+        }
+        let bytes = crate::assets::read_pack_file(from, relative)?;
+        if fs::read(&to).is_ok_and(|existing| existing == bytes) {
+            continue;
+        }
+        write_whole(&to, &bytes)?;
+        written.push(relative.clone());
+    }
+    if new || ours {
+        write_whole(&dir.join(EXPORT_MARKER), EXPORT_MARKER_TEXT.as_bytes())?;
+    }
+    Ok(written)
 }
 
 /// Milliseconds since `clock` started, as JSON; the clock starts again, so consecutive laps
@@ -1167,6 +1392,7 @@ impl Host {
     pub(crate) fn project_export(&mut self, p: &Fields) -> Result<Value, String> {
         let open = self.open_project()?;
         let overwrite = p.bool("overwrite").map_err(strip_owner)?.unwrap_or(false);
+        let with_assets = p.bool("with_assets").map_err(strip_owner)?.unwrap_or(false);
         let given = p.required_str("path").map_err(strip_owner)?;
         let target = resolve(&self.access, given, Direction::Write, "gamecraft")?;
         if target.exists() && !overwrite {
@@ -1180,10 +1406,29 @@ impl Host {
             .document()
             .to_json()
             .map_err(|e| format!("the document cannot be written: {e}"))?;
-        write_whole(&target, text.as_bytes())?;
         // What the exported world needs to draw its models: the files, inside a pack's
         // folder, and the pack that has them now.
-        let (needs, missing) = crate::assets::needed_files(self.session.document(), &self.assets);
+        let (sources, missing) =
+            crate::assets::needed_sources(self.session.document(), &self.assets);
+        let needs: Vec<String> = sources.keys().cloned().collect();
+        // With `with_assets`, the files are copied beside the world file; checked first, so
+        // an error leaves nothing written.
+        let copies = match with_assets {
+            true => Some(check_asset_copies(&target, overwrite, &sources)?),
+            false => None,
+        };
+        let written = match &copies {
+            Some((folder, ours)) => copy_assets(folder, *ours, &sources)?,
+            None => Vec::new(),
+        };
+        write_whole(&target, text.as_bytes())?;
+        let assets = copies.map(|(folder, _)| {
+            json!({
+                "dir": folder.join(gamecraft_project::ASSETS_DIR).display().to_string(),
+                "files": needs,
+                "written": written,
+            })
+        });
         let packs: Vec<String> = open
             .project
             .packs()
@@ -1199,6 +1444,7 @@ impl Host {
             "pack": {"path": dir, "id": root, "packs": packs},
             "needs": needs,
             "missing": missing,
+            "assets": assets,
         }))
     }
 

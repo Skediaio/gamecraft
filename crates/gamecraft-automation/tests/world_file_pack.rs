@@ -456,3 +456,183 @@ fn project_export_says_which_files_its_world_needs() {
     got.sort();
     assert_eq!(got, ["models/crate.glb", "models/fence.glb"]);
 }
+
+#[test]
+fn an_export_with_its_assets_draws_from_the_folder_beside_it() {
+    let dir = TempDir::new("world-file-export-assets");
+    copy(&examples().join("assets-demo"), &dir.join("demo"));
+    let mut h = host_in(&dir);
+    ok(&mut h, "project.open", json!({"path": "demo"}));
+    fs::create_dir_all(dir.join("out")).unwrap();
+    fs::create_dir_all(dir.join("bare")).unwrap();
+    // Without the flag nothing changes: one file, no folder beside it.
+    let plain = ok(
+        &mut h,
+        "project.export",
+        json!({"path": "bare/plain.gamecraft"}),
+    );
+    assert_eq!(plain["assets"], Value::Null, "{plain}");
+    assert!(!dir.join("bare/assets").exists());
+    // With it, the files the world needs are copied beside the file, at the same paths.
+    let with = ok(
+        &mut h,
+        "project.export",
+        json!({"path": "out/yard.gamecraft", "with_assets": true}),
+    );
+    let assets = &with["assets"];
+    assert!(
+        assets["dir"].as_str().unwrap().ends_with("/out/assets"),
+        "{with}"
+    );
+    assert_eq!(assets["files"].as_array().unwrap().len(), 4, "{with}");
+    assert_eq!(
+        assets["files"],
+        json!([
+            "assets/models/crate.glb",
+            "assets/models/crate.glb.license.json",
+            "assets/models/fence.glb",
+            "assets/models/fence.glb.license.json"
+        ]),
+        "{with}"
+    );
+    assert_eq!(with["needs"], plain["needs"], "{with}");
+    // The document is the same file, with or without the flag.
+    assert_eq!(
+        fs::read(dir.join("out/yard.gamecraft")).unwrap(),
+        fs::read(dir.join("bare/plain.gamecraft")).unwrap()
+    );
+    for file in ["models/crate.glb", "models/fence.glb"] {
+        assert_eq!(
+            fs::read(dir.join("out/assets").join(file)).unwrap(),
+            fs::read(dir.join("demo/assets").join(file)).unwrap(),
+            "{file} is the pack's"
+        );
+    }
+    assert!(dir.join("out/assets/.gamecraft-export").is_file());
+    // Opened outside every pack, the file finds the folder beside it: its models are
+    // measured, handed to the renderer and drawn (no stand-in is said of them).
+    let given = Rc::new(RefCell::new(Vec::new()));
+    let mut h = h.with_pictures(Box::new(Keeper {
+        given: given.clone(),
+    }));
+    let opened = ok(&mut h, "file.open", json!({"path": "out/yard.gamecraft"}));
+    let pack = &opened["pack"];
+    assert_eq!(pack["found"], "beside", "{opened}");
+    assert_eq!(pack["id"], "export");
+    assert!(pack["path"].as_str().unwrap().ends_with("/out"), "{pack}");
+    assert_eq!(pack["packs"], json!(["export"]));
+    assert_eq!(pack["assets"], 2);
+    assert!(
+        h.session()
+            .document()
+            .model_bounds("models/crate.glb")
+            .is_some()
+    );
+    let picture = ok(&mut h, "view.render", json!({"width": 32, "height": 32}));
+    assert!(
+        problems_mentioning(&picture, "crate").is_empty()
+            && problems_mentioning(&picture, "magenta").is_empty(),
+        "{picture}"
+    );
+    let mut got = given.borrow().clone();
+    got.sort();
+    assert_eq!(got, ["models/crate.glb", "models/fence.glb"]);
+    let list = ok(&mut h, "asset.list", json!({}));
+    assert_eq!(list["missing"], json!([]), "{list}");
+    assert_eq!(list["assets"][0]["pack"], "export");
+    // Another world file beside the same folder takes its models from it too.
+    fs::copy(
+        dir.join("out/yard.gamecraft"),
+        dir.join("out/copy.gamecraft"),
+    )
+    .unwrap();
+    let opened = ok(&mut h, "file.open", json!({"path": "out/copy.gamecraft"}));
+    assert_eq!(opened["pack"]["found"], "beside", "{opened}");
+    // A folder that is no export's (no marker) is not a pack: the world opens without one.
+    fs::create_dir_all(dir.join("stray/assets/models")).unwrap();
+    fs::copy(
+        dir.join("demo/assets/models/crate.glb"),
+        dir.join("stray/assets/models/crate.glb"),
+    )
+    .unwrap();
+    fs::copy(
+        dir.join("out/yard.gamecraft"),
+        dir.join("stray/loose.gamecraft"),
+    )
+    .unwrap();
+    let opened = ok(
+        &mut h,
+        "file.open",
+        json!({"path": "stray/loose.gamecraft"}),
+    );
+    assert_eq!(opened["pack"], Value::Null, "{opened}");
+    let picture = ok(&mut h, "view.render", json!({"width": 32, "height": 32}));
+    assert_eq!(
+        problems_mentioning(&picture, "no pack provides").len(),
+        1,
+        "{picture}"
+    );
+    // The project again: a world file is no project.
+    ok(&mut h, "project.open", json!({"path": "demo"}));
+    // Over its own export again: the folder is the export's (it holds the marker), so with
+    // overwrite an asset that differs is replaced with the pack's.
+    fs::write(dir.join("out/assets/models/fence.glb"), b"other").unwrap();
+    let e = err(
+        &mut h,
+        "project.export",
+        json!({"path": "out/yard.gamecraft", "with_assets": true}),
+    );
+    assert!(e.contains("overwrite"), "{e}");
+    let again = ok(
+        &mut h,
+        "project.export",
+        json!({"path": "out/yard.gamecraft", "with_assets": true, "overwrite": true}),
+    );
+    assert_eq!(
+        again["assets"]["written"],
+        json!(["assets/models/fence.glb"]),
+        "{again}"
+    );
+    assert_eq!(
+        fs::read(dir.join("out/assets/models/fence.glb")).unwrap(),
+        fs::read(dir.join("demo/assets/models/fence.glb")).unwrap()
+    );
+    // A folder that is no export's is never written over: an asset that differs there is an
+    // error, overwrite or not, and nothing is written at all.
+    fs::create_dir_all(dir.join("theirs/assets/models")).unwrap();
+    fs::write(dir.join("theirs/assets/models/fence.glb"), b"other").unwrap();
+    for overwrite in [false, true] {
+        let e = err(
+            &mut h,
+            "project.export",
+            json!({"path": "theirs/x.gamecraft", "with_assets": true, "overwrite": overwrite}),
+        );
+        assert!(
+            e.contains("assets/models/fence.glb") && e.contains(".gamecraft-export"),
+            "{e}"
+        );
+    }
+    assert!(!dir.join("theirs/x.gamecraft").exists());
+    assert!(!dir.join("theirs/assets/.gamecraft-export").exists());
+    // A model no pack has stays missing, with or without the flag.
+    ok(
+        &mut h,
+        "entity.add",
+        json!({"name": "Ghost crate", "position": [3, 0, 0],
+               "components": [{"type": "model", "asset": "models/ghost.glb"}]}),
+    );
+    let with = ok(
+        &mut h,
+        "project.export",
+        json!({"path": "out/ghost.gamecraft", "with_assets": true}),
+    );
+    assert_eq!(with["missing"][0]["asset"], "models/ghost.glb", "{with}");
+    assert_eq!(with["assets"]["written"], json!([]), "{with}");
+    // The flag is a boolean.
+    let e = err(
+        &mut h,
+        "project.export",
+        json!({"path": "out/other.gamecraft", "with_assets": "yes"}),
+    );
+    assert!(e.contains("`with_assets`"), "{e}");
+}

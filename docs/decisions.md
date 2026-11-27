@@ -142,14 +142,22 @@ from.
   draw; the host adds one sentence naming them all, why (no `pack.json` above the file and none
   given, or the pack has no such file) and what to do. An agent reads `problems`; one sentence
   with the remedy is what it can act on.
-- **An export says what it needs, and carries nothing.** `project.export` writes one
-  `.gamecraft` file; its answer names the pack that has the world's models (`pack`), the files
-  it needs of one, licence records included (`needs`), and the models no pack has (`missing`).
-  The file draws its models when it lies inside that pack or is opened with `--pack DIR`. A
-  bundle that carries its assets is distribution (M11, "packaging a game and its mods"): copying
-  a pack's files beside a loose world file would make a second, half-pack on disk that the
-  licence gate does not know. Chosen over embedding models in the world file (the document is
-  copied by every command and every undo step) and over a side folder of copies.
+- **An export says what it needs, and carries its assets only when asked** (changed
+  2026-11-27). `project.export` writes one `.gamecraft` file; its answer names the pack that has
+  the world's models (`pack`), the files it needs of one, licence records included (`needs`),
+  and the models no pack has (`missing`). The file draws its models when it lies inside that
+  pack or is opened with `--pack DIR`. With `with_assets: true` the files of `needs` are also
+  copied into `assets/` beside the file, at the same paths, and a `.gamecraft-export` marker
+  makes that folder an export's own: opened, the file takes its models from it as from a pack
+  (id `export`), through the same licence gate, last after the pack given, the host's and the
+  one above. Until 2026-11-27 this carried nothing, because copying a pack's files beside a
+  loose world file would make a second, half-pack on disk that the licence gate does not know;
+  the folder is now known to the gate (it is read as a pack), written only on request and read
+  only when marked, which answers that. An export writes over files only in its own folder
+  (with `overwrite`): a pack's or a hand-made `assets/` is never changed, a different file
+  there is an error and nothing is written. Still chosen over embedding models in the world
+  file (the document is copied by every command and every undo step). A bundle in one file is
+  distribution (M11, "packaging a game and its mods").
 
 ### 2026-11-26: A uniform grid over the ground plane for what a ray or a character can meet
 
