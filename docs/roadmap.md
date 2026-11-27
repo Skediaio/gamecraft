@@ -210,8 +210,9 @@ the project's `ENGINE-WISHLIST.md`):
   its models from inside that pack or with `--pack DIR`. A bundle that carries its assets is
   M11.
 - **Cameras as world data**, **prefab children that can be overridden per instance**,
-  `entity.scatter` with a layer parameter and a rotation bias, and plants for dry regions
-  (a true date palm, dry scrub).
+  `entity.scatter` with a rotation bias, and plants for dry regions (a true date palm, dry
+  scrub). The scatter's `layer` parameter is done (2026-11-27): every copy goes on that layer,
+  as `entity.add` places an entity.
 
 ### Open: found by building a large real-place map (2026-11-25)
 

@@ -182,9 +182,10 @@ What the files are, where it differs from the method above or adds to it:
   truncation of every file of a project is an error, never a panic (a test).
 - **The entity's `layer`** (`Entity::layer`, `EntityDraft::layer`, `Spawn::layer`): a plain name
   of 1 to 64 ASCII letters, digits, `-` and `_` (it becomes a file name), `None` for the world's
-  default layer. `entity.add`, `entity.set` (with the entity's children) and `prefab.spawn` take
-  it, `entity.get` and `world.inspect` show it, and the `.gamecraft` format keeps it. A loaded
-  entity carries its layer's name.
+  default layer. `entity.add`, `entity.set` (with the entity's children), `prefab.spawn`,
+  `road.add`, `water.add` and `entity.scatter` (every copy) take it, `entity.get` and
+  `world.inspect` show it, and the `.gamecraft` format keeps it. A loaded entity carries its
+  layer's name.
 - **The index** has the tables `entities(id, key, name, layer, pack, prefab, parent, x, y, z,
   rotation_y_deg, scale, tags, components)` (`scale`: the largest of an entity's scales along its
   axes), `entity_tags(entity_id, tag)`,

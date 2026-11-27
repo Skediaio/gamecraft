@@ -496,3 +496,66 @@ fn project_open_answers_the_milliseconds_of_each_phase() {
     assert!(made["timings_ms"]["assets"].is_number());
     assert!(made["timings_ms"]["total"].is_number());
 }
+
+#[test]
+fn a_scatter_on_a_layer_is_saved_to_that_layers_file_and_reopens_on_it() {
+    let dir = TempDir::new("project-scatter-layer");
+    let mut h = host_in(&dir);
+    ok(&mut h, "file.new", json!({"name": "Wood", "seed": 3}));
+    ok(
+        &mut h,
+        "terrain.set",
+        json!({"kind": "noise", "size_m": 128, "cell_m": 2, "relief_m": 4, "seed": 3}),
+    );
+    let scattered = ok(
+        &mut h,
+        "entity.scatter",
+        json!({
+            "count": 20,
+            "name": "Oak",
+            "seed": 5,
+            "center": [0, 0],
+            "radius_m": 50,
+            "layer": "forest",
+            "components": [{"type": "plant", "species": "quercus-robur", "growth": 1}]
+        }),
+    );
+    assert_eq!(scattered["placed"], json!(20), "{scattered}");
+    ok(
+        &mut h,
+        "entity.add",
+        json!({"name": "Sign", "position": [1, 0, 1]}),
+    );
+    ok(
+        &mut h,
+        "project.new",
+        json!({"path": "game", "id": "game", "name": "Game"}),
+    );
+    // Every copy is written to its layer's file; the default layer keeps the rest.
+    let on_disk = files(&dir.join("game"));
+    let forest = &on_disk["worlds/main/layers/forest.json"];
+    assert_eq!(forest.matches("\"name\":\"Oak ").count(), 20, "{forest}");
+    let main = &on_disk["worlds/main/layers/main.json"];
+    assert!(
+        main.contains("\"name\":\"Sign\"") && !main.contains("Oak"),
+        "{main}"
+    );
+    let info = ok(&mut h, "project.info", json!({}));
+    let listed: Vec<&Value> = info["layers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|l| l["name"] == json!("forest"))
+        .collect();
+    assert_eq!(listed.len(), 1, "{}", info["layers"]);
+    assert_eq!(listed[0]["entities"], json!(20));
+    // Reopened in another host, every copy answers with its layer.
+    let mut other = host_in(&dir);
+    ok(&mut other, "project.open", json!({"path": "game"}));
+    for n in 1..=20 {
+        let e = ok(&mut other, "entity.get", json!({"id": format!("Oak {n}")}));
+        assert_eq!(e["layer"], json!("forest"), "{e}");
+    }
+    let sign = ok(&mut other, "entity.get", json!({"id": "Sign"}));
+    assert_eq!(sign["layer"], json!("main"));
+}
