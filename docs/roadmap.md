@@ -86,9 +86,12 @@ first- and third-person cameras, lights drawn, and `--stdin` so an agent drives 
 person watches; a headless Chromium smoke test walks in the browser. Gamepads since 2026-11-19 (in the browser always; natively behind the feature `native-gamepad`,
 which needs the system's libudev development files). The hash is proven equal natively and in wasm (`cargo xtask wasm-hash`, 6 scenarios, in CI)
 since 2026-11-19. The smoke test runs in CI since 2026-11-27 (the `browser-smoke` job: a Trunk build walked in headless Chrome on SwiftShader, its two pictures kept).
-Open: the socket control channel and `--bridge`, a real native window tried by a person, and the canvas that stays 1×1 after
-loading in the browser in about half the runs (the window drops its first resize while the GPU is being created,
-`apps/gamecraft/src/app.rs`), which fails that job until it is fixed.
+Open: the socket control channel and `--bridge`, a real native window tried by a person.
+
+The canvas keeps the window's size since 2026-11-27: a resize that arrives before the GPU exists is kept and given to
+it when it does, and every frame compares the surface with the window's size (`Screen` in
+`apps/gamecraft/src/app.rs`). Before, about half the browser runs stayed at 1×1 and showed one stretched pixel, which
+failed the `browser-smoke` job.
 
 
 A person and an agent are in the same world, in a window and in the browser.

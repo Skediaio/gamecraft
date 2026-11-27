@@ -171,7 +171,7 @@ log('adapter:', adapter);
 const [canvasW, canvasH] = await evaluate("(() => { const c = document.getElementById('gamecraft_canvas'); return c ? [c.width, c.height] : [0, 0]; })()");
 const canvasOk = canvasW >= W && canvasH >= H;
 check('the canvas has the window\'s size', canvasOk, canvasOk ? `${canvasW}x${canvasH}`
-  : `${canvasW}x${canvasH} for a ${W}x${H} window: the window missed a resize (apps/gamecraft/src/app.rs, Gpu::new and Resized)`);
+  : `${canvasW}x${canvasH} for a ${W}x${H} window: the window missed a resize (apps/gamecraft/src/app.rs, Gpu::new and Screen)`);
 const first = await screenshot('window-browser.png');
 
 // Walk: hold W for WALK_MS. No click: the keys work without the pointer lock (the page
