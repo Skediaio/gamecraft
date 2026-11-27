@@ -4,7 +4,7 @@
 
 use crate::attachments::{
     Attachment, Attachment as A, MAX_ATTACHMENT_DEPTH, MAX_ATTACHMENTS, SOCKET_PREFIX, Socket,
-    Sockets, is_socket_name, list_sockets, place, socket_name_of, walk,
+    Sockets, is_socket_name, list_sockets, place, socket_name_of, visit_assets, walk,
 };
 use crate::{Component, EntityDraft, Model, World};
 use gamecraft_math::{DMat4, DQuat, DVec3, Portable, deg_to_rad};
@@ -84,6 +84,34 @@ fn rifle(world: &mut World) -> crate::Entity {
         .unwrap();
     world.set_model_sockets(sockets());
     world.entity(crate::EntityId(1)).unwrap().clone()
+}
+
+/// The assets of every attachment of `model`, depth first, as `visit_assets` visits them.
+fn assets(model: &Model) -> Vec<String> {
+    let mut out = Vec::new();
+    visit_assets(model, &mut |a| out.push(a.to_string()));
+    out
+}
+
+#[test]
+fn every_attachment_s_asset_is_visited_in_the_order_of_the_file() {
+    // The chain of the tests: the adapter on `rail_top`, the optic on its `top`; the model's
+    // own asset is not among them.
+    let mut model = chain();
+    assert_eq!(assets(&model), ["models/adapter.glb", "models/optic.glb"]);
+    // A second on the base, after the first branch; an asset mounted twice is visited twice.
+    model
+        .attachments
+        .push(Attachment::new("rail_left", "models/adapter.glb"));
+    assert_eq!(
+        assets(&model),
+        [
+            "models/adapter.glb",
+            "models/optic.glb",
+            "models/adapter.glb"
+        ]
+    );
+    assert_eq!(assets(&Model::of("models/base.glb")), Vec::<String>::new());
 }
 
 fn close(a: f64, b: f64, tolerance: f64) -> bool {

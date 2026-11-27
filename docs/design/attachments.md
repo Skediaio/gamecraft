@@ -76,9 +76,11 @@ stops drawing: that model's own draw distance, else the rule's for it. On a char
 follows the character between ticks as the character's own model does, on the frame that model
 is drawn in, and lies with it when it is down. A model that cannot be drawn (missing or
 broken) is a small magenta stand-in: at the entity for its own model, on the attachment's
-socket for an attachment, as the engine places it. The far levels of a cell (HLOD) merge the
-entity's model, not its attachments: where the merged mesh takes over, the attachment is not
-drawn either.
+socket for an attachment, as the engine places it. The host hands a renderer the files of the
+attachments' models as it does the entities' own models (`view.render`, the window), names the
+ones no pack provides in the same sentence, and `asset.list` counts an entity as using what is
+mounted on it. The far levels of a cell (HLOD) merge the entity's model, not its attachments:
+where the merged mesh takes over, the attachment is not drawn either.
 
 ## Open
 

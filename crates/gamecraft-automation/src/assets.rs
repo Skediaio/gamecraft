@@ -11,8 +11,8 @@
 //! bounding boxes and the parts to the session as derived data
 //! ([`gamecraft_engine::Session::set_model_bounds`], [`gamecraft_engine::Session::set_model_parts`]):
 //! the simulation never reads a file. Before a picture, the host hands the renderer the files of the models
-//! the world shows ([`crate::Pictures::provide_asset`]) and says, in one sentence, which models
-//! no pack provides.
+//! the world shows, the entities' own and those mounted on them ([`crate::Pictures::provide_asset`])
+//! and says, in one sentence, which models no pack provides.
 
 use crate::commands::{host_spec, strip_owner};
 use crate::fields::Fields;
@@ -26,6 +26,7 @@ use gamecraft_project::{
     ASSETS_DIR, AssetRecord, License, ModelSummary, PackAsset, Project, credits, inspect,
     record_path,
 };
+use gamecraft_world::attachments::visit_assets;
 use gamecraft_world::{EntityId, ModelBounds, ModelBox, Socket, World, is_model_path};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -162,13 +163,32 @@ fn collider_json(s: &ModelSummary) -> Value {
     })
 }
 
-/// The model assets `world` refers to, each with the entities that use it, in id order.
+/// Notes that the entity `id` uses the model `asset`: its id goes at the end of the asset's
+/// users, which are in id order, once however many of the entity's attachments show it.
+fn count(out: &mut BTreeMap<String, Vec<EntityId>>, asset: &str, id: EntityId) {
+    match out.get_mut(asset) {
+        Some(ids) => {
+            if ids.last() != Some(&id) {
+                ids.push(id);
+            }
+        }
+        None => {
+            out.insert(asset.to_string(), vec![id]);
+        }
+    }
+}
+
+/// The model assets `world` refers to, each with the entities that use it, in id order: what
+/// the entities show, their models' own and every attachment's (an entity counts once for an
+/// asset, whether its model or an attachment on it shows it).
 fn used(world: &World) -> BTreeMap<String, Vec<EntityId>> {
     let mut out: BTreeMap<String, Vec<EntityId>> = BTreeMap::new();
     for e in world.entities() {
-        if let Some(m) = e.model() {
-            out.entry(m.asset.clone()).or_default().push(e.id);
-        }
+        let Some(m) = e.model() else {
+            continue;
+        };
+        count(&mut out, &m.asset, e.id);
+        visit_assets(m, &mut |asset| count(&mut out, asset, e.id));
     }
     out
 }
@@ -248,7 +268,8 @@ pub(crate) fn asset_specs() -> Vec<CommandSpec> {
              with the `mesh` collider (`collider`: a box per `*_collider` or `*-collider` node or \
              per mesh, and \
              where they come from), or the problem that kept it from being read; how many \
-             entities of the world shown use it. The \
+             entities of the world shown use it (an entity's attachments' models are the entity's \
+             use too). The \
              textures of the packs' store (`textures`) are listed apart, each once, with the \
              models that refer to it. And the model assets the world refers to that no pack \
              has.",

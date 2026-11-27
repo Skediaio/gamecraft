@@ -357,6 +357,20 @@ pub fn shown(model: &Model) -> Vec<Shown> {
     out
 }
 
+/// Calls `visit` with the asset of every attachment of `model`, depth first, in the order the
+/// file lists them (as [`shown`] gives them, without their paths): the models an entity shows
+/// besides its own. An asset mounted twice is visited twice; the model's own asset is not
+/// visited.
+pub fn visit_assets<'a>(model: &'a Model, visit: &mut impl FnMut(&'a str)) {
+    fn below<'a>(list: &'a [Attachment], visit: &mut impl FnMut(&'a str)) {
+        for a in list {
+            visit(&a.asset);
+            below(&a.attachments, visit);
+        }
+    }
+    below(&model.attachments, visit);
+}
+
 /// The scale the levels of detail of the attachment at `path` follow: the entity's largest,
 /// the model's and every attachment's of the chain; for an empty `path` the entity's own model.
 pub fn chain_scale(entity: &Entity, model: &Model, path: &[String]) -> f64 {

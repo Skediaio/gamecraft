@@ -12,7 +12,7 @@
 mod common;
 
 use common::models::{
-    embedded_image, glb_json_only, glb_with_image, gltf_with_files, gltf_with_image_in_buffer,
+    embedded_image, glb, glb_json_only, glb_with_image, gltf_with_files, gltf_with_image_in_buffer,
 };
 use common::{TempDir, err, host_in, ok};
 use gamecraft_automation::{Host, Pictures, RenderRequest, Rendered};
@@ -266,6 +266,121 @@ fn the_renderer_is_handed_each_model_s_files_once() {
     let got = given.borrow().clone();
     assert_eq!(got.len(), 2, "{got:?}");
     assert!(got.contains(&("models/crate.glb".to_string(), crate_len)));
+}
+
+/// `bytes` with a node named `name` added to its scene: a socket's node (`socket_top`).
+fn with_node(bytes: &[u8], name: &str) -> Vec<u8> {
+    let word = |at: usize| {
+        u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]) as usize
+    };
+    let json_len = word(12);
+    let mut doc: Value = serde_json::from_slice(&bytes[20..20 + json_len]).unwrap();
+    let bin = bytes[20 + json_len + 8..].to_vec();
+    let at = doc["nodes"].as_array().unwrap().len();
+    doc["nodes"].as_array_mut().unwrap().push(json!({
+        "name": name, "translation": [0.0, 0.1, 0.0]}));
+    doc["scenes"][0]["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!(at));
+    glb(&serde_json::to_vec(&doc).unwrap(), &bin)
+}
+
+/// A project with a rifle whose model has the socket `top` (its node `socket_top`), and a
+/// sight for it; nothing is mounted yet.
+fn rifle_and_sight(tag: &str) -> (TempDir, Host) {
+    let (dir, mut h) = project(tag);
+    let (wood, _) = demo_images();
+    fs::write(
+        dir.path().join("downloads/rifle.glb"),
+        with_node(&glb_with_image(&wood, "rifle"), "socket_top"),
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("downloads/sight.glb"),
+        glb_with_image(&wood, "sight"),
+    )
+    .unwrap();
+    import(&mut h, "downloads/rifle.glb", "models/rifle.glb");
+    import(&mut h, "downloads/sight.glb", "models/sight.glb");
+    ok(
+        &mut h,
+        "entity.add",
+        json!({"name": "Rifle", "position": [0, 0, 0],
+               "components": [{"type": "model", "asset": "models/rifle.glb"}]}),
+    );
+    (dir, h)
+}
+
+/// How many entities of the world use the model `path`, as `asset.list` says.
+fn used_by(list: &Value, path: &str) -> u64 {
+    list["assets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["path"] == path)
+        .unwrap_or_else(|| panic!("no asset {path}: {list}"))["used_by"]
+        .as_u64()
+        .unwrap()
+}
+
+#[test]
+fn the_renderer_is_handed_the_files_of_an_attachment_s_model() {
+    let (dir, mut h) = rifle_and_sight("assets-provide-attachment");
+    ok(
+        &mut h,
+        "attachment.add",
+        json!({"entity": "Rifle", "socket": "top", "asset": "models/sight.glb"}),
+    );
+    let len = |name: &str| {
+        fs::metadata(dir.join(&format!("game/assets/models/{name}")))
+            .unwrap()
+            .len() as usize
+    };
+    let given = Rc::new(RefCell::new(Vec::new()));
+    let mut h = h.with_pictures(Box::new(Keeper {
+        given: given.clone(),
+    }));
+    ok(&mut h, "view.render", json!({"width": 32, "height": 32}));
+    ok(&mut h, "view.render", json!({"width": 32, "height": 32}));
+    let got = given.borrow().clone();
+    for name in ["models/rifle.glb", "models/sight.glb"] {
+        assert!(
+            got.contains(&(name.to_string(), len(&name["models/".len()..]))),
+            "{name} was not handed over: {got:?}"
+        );
+        assert_eq!(
+            got.iter().filter(|(p, _)| p == name).count(),
+            1,
+            "{name} once: {got:?}"
+        );
+    }
+}
+
+#[test]
+fn used_by_counts_an_entity_whose_attachment_shows_the_model() {
+    let (_dir, mut h) = rifle_and_sight("assets-used-by");
+    let list = ok(&mut h, "asset.list", json!({}));
+    assert_eq!(
+        (
+            used_by(&list, "models/rifle.glb"),
+            used_by(&list, "models/sight.glb")
+        ),
+        (1, 0)
+    );
+    ok(
+        &mut h,
+        "attachment.add",
+        json!({"entity": "Rifle", "socket": "top", "asset": "models/sight.glb"}),
+    );
+    let list = ok(&mut h, "asset.list", json!({}));
+    assert_eq!(
+        (
+            used_by(&list, "models/rifle.glb"),
+            used_by(&list, "models/sight.glb")
+        ),
+        (1, 1)
+    );
 }
 
 #[test]
