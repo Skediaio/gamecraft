@@ -321,7 +321,10 @@ drawn with their PBR materials and textures (`gamecraft-render/src/model.rs`), s
 the simulation, `examples/assets-demo` (a pack with a generated crate and fence) and three crates
 as cover in the Skirmish's village. Added 2026-11-24: the **texture store**, the images the
 models of a pack share stored once (`gamecraft-project/src/textures.rs`;
-`decisions.md`, *Shared textures are files of the pack*).
+`decisions.md`, *Shared textures are files of the pack*). Added 2026-11-27: `asset.reimport`,
+which brings a pack's models from before the store into it where they lie
+(`gamecraft-automation/src/reimport.rs`; `decisions.md`, *A pack's old models are brought into
+the store in place*).
 
 - **The component.** `{"type": "model", "asset": "models/crate.glb", "scale"?: 1, "solid"?:
   false, "collider"?: "box" | "none", "lod_distances_m"?: [number, ...], "draw_distance_m"?:
@@ -403,7 +406,14 @@ models of a pack share stored once (`gamecraft-project/src/textures.rs`;
   source for one left out), the first import of an image sets it and a later one reuses it. A
   model's `bytes` are its own files (itself and the files beside it); the textures it refers to
   are counted once, as the textures' own. Models with embedded images, imported before the store
-  existed or written by hand, load as before. Limits: the gate checks references pack by pack, so
+  existed or written by hand, load as before, and `asset.reimport` brings them into the store in
+  place (2026-11-27): it runs the same import on each model of the pack where it lies
+  (`textures::has_embedded_images` says which models still keep an image of their own: a buffer
+  view, a `data:` URI or a file beside a `.gltf`), writes the rewritten model, a rebuilt buffer
+  file and the new textures with their records back, and removes an image file beside a `.gltf`
+  once no model reads it and it has no record of its own (the pack would not open with it: a file
+  without a record). A picture of the world is the same before and after, pixel for pixel, and
+  the document does not change. Limits: the gate checks references pack by pack, so
   a mod's model that shares a base pack's texture gets its own copy in the mod (cross-pack
   sharing is not wanted now); a model at the top of `assets/` has that whole folder as its own,
   so its record still covers any non-model file there, as before the store.
@@ -419,11 +429,29 @@ models of a pack share stored once (`gamecraft-project/src/textures.rs`;
   `stored` (new or reused). `changes` is an addition to the brief's parameters: CC BY asks for
   it. `asset.list` lists the store apart (`textures`, each once with the models that refer to
   it) and `asset.credits` names a texture once however many models use it, as in
-  `control-protocol.md`. The three are native only.
+  `control-protocol.md`. `asset.reimport {path?, dry_run? = false}` does the same to the
+  models a pack already holds: over the one `path` names, or every `.glb` and `.gltf` of the pack
+  whose assets are open (the open project's root pack, or the pack of the open world file; never
+  a dependency's), in path order. It plans the whole run before it writes: every model is read
+  through the import, the store is checked (an image the pack has is reused once its file holds
+  that very image and has its record; other bytes under that name, or a record without its file,
+  refuse the run), and a model that cannot be rewritten refuses it too, with nothing written. A
+  texture it stores gets the model's licence, author and source, as an import without `textures`
+  writes them. Then the files are written as a whole (each first as a temporary file beside its
+  target, all renamed once every one is there), the image files nobody reads are removed, and the
+  catalog is read again from the files, through the licence gate. The answer says, per model,
+  whether it changed and why not, its own bytes before and after, its textures and the files
+  written and removed for it; and over the run `files`, `removed`, `bytes_before`, `bytes_after`
+  and `bytes_saved` (negative when the records outweigh the images moved). With `dry_run` it is
+  the same answer and nothing is written. The bounds, the parts and the sockets are not handed
+  over again: the import refuses a model that would not read the same. `gamecraft-cli asset
+  reimport DIR [--path P] [--dry-run]` runs it on a project folder. The four commands are native
+  only.
 - **Rendering.** The renderer is handed the bytes (`WorldRenderer::provide_asset(path, bytes)`,
   paths inside `assets/`: a model, a `.gltf`'s buffers beside it, the textures of the store;
   `..` in a path is resolved): `view.render` makes the host hand the files of the models shown
-  to its `Pictures` first (each once per opened project; `Pictures::provide_asset`), the window's
+  to its `Pictures` first (each once per opened project, and again with their new bytes after
+  `asset.reimport` rewrote them; `Pictures::provide_asset`), the window's
   game does the same before every frame (`gamecraft PROJECT` opens a project folder), and the
   browser fetches them from `?assets=<url>` or the `assets/` folder beside `?world=<url>`
   (the files a `.glb` refers to too). A model's URIs are resolved against its folder and looked

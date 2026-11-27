@@ -18,6 +18,7 @@ lists the subcommands, `gamecraft-cli <subcommand> --help` explains one.
 | `replay` | Runs a journal of a play session again and compares its state hashes |
 | `new` | Writes an empty world file |
 | `project` | Makes, opens, describes, exports and queries a project folder (packs, layers, mods), and bakes a script into one as cells |
+| `asset` | Moves a project's embedded model images into its texture store (`reimport`), with a dry run to measure first |
 | `serve` | The JSON-lines protocol on stdin and stdout |
 | `mcp` | The MCP server on stdin and stdout |
 
@@ -248,6 +249,29 @@ tags, components`), `entity_tags` (`entity_id, tag`), `entity_components` (`enti
 data`) and `prefabs` (`id, name, pack, components, instances`), and refuses anything else. Over
 `serve` and `mcp` the same is `project.new`, `project.open`, `project.save`, `project.export`,
 `project.info`, `pack.add_dependency` and `project.query`.
+
+## A pack's old models: `asset reimport`
+
+A pack from before the texture store keeps a copy of every image in each of its models (a
+`.glb` with its JPEGs embedded). `asset.import` now stores each image once, under its content
+hash, in `assets/textures/`; `asset reimport` does the same to the models a project already
+holds, in place:
+
+```sh
+# What it would do, and how many bytes it saves: nothing is written.
+gamecraft-cli asset reimport my-game --dry-run
+# Every .glb and .gltf of the project's root pack, or one model.
+gamecraft-cli asset reimport my-game
+gamecraft-cli asset reimport my-game --path models/house.glb
+```
+
+The models are rewritten to refer to the store and draw exactly as before; a model whose images
+are in the store already, or that has none, is left byte for byte; nothing is written while one
+model cannot be rewritten. The answer is the command's (`asset.reimport` in
+[control-protocol.md](../control-protocol.md)): per model whether it changed and why not, the
+textures stored or reused, the files written and removed, and the bytes before and after. Run it
+on a copy or with `--dry-run` first: git sees every rewritten model as a changed binary file.
+Over `serve` and `mcp` the same is `asset.reimport` (the pack folder inside the write root).
 
 ## Servers: `serve` and `mcp`
 

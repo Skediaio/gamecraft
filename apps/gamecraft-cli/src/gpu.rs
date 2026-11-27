@@ -24,6 +24,10 @@ struct Gpu {
     followed: Option<EntityId>,
     /// The character the last picture left out (followed in first person).
     hidden: Option<EntityId>,
+    /// Asset files were handed over since the last sync (a model rewritten in place by
+    /// `asset.reimport`): the scene is checked against them before the next picture, whatever
+    /// the world's revision.
+    assets_given: bool,
 }
 
 fn open_gpu() -> Result<Gpu, String> {
@@ -33,6 +37,7 @@ fn open_gpu() -> Result<Gpu, String> {
             synced: None,
             followed: None,
             hidden: None,
+            assets_given: false,
         }),
         Err(RenderError::NoGpu(why)) => Err(format!(
             "no GPU was found ({why}); pictures need a GPU adapter or a software Vulkan \
@@ -45,7 +50,12 @@ fn open_gpu() -> Result<Gpu, String> {
 impl Pictures for GpuPictures {
     fn provide_asset(&mut self, path: &str, bytes: Vec<u8>) {
         match &mut self.gpu {
-            Some(Ok(gpu)) => gpu.renderer.provide_asset(path, bytes),
+            // A file handed over an open device replaces what the renderer read before: a
+            // model rewritten in place (asset.reimport) is uploaded again at the next sync.
+            Some(Ok(gpu)) => {
+                gpu.renderer.provide_asset(path, bytes);
+                gpu.assets_given = true;
+            }
             _ => self.pending.push((path.to_string(), bytes)),
         }
     }
@@ -64,6 +74,9 @@ impl Pictures for GpuPictures {
         for (path, bytes) in self.pending.drain(..) {
             gpu.renderer.provide_asset(&path, bytes);
         }
+        // Files handed over since the last sync are part of the scene from this picture on,
+        // even when the world did not change.
+        let assets_changed = std::mem::take(&mut gpu.assets_given);
         let aspect = f64::from(request.width) / f64::from(request.height);
         let camera = camera_for(world, heights, &request.camera, aspect)?;
         // A camera that follows a character: its model is never culled by distance, which
@@ -78,7 +91,7 @@ impl Pictures for GpuPictures {
         if rehidden {
             gpu.renderer.set_hidden_character(request.hidden);
         }
-        if gpu.synced != Some(view_revision) || refollowed || rehidden {
+        if gpu.synced != Some(view_revision) || refollowed || rehidden || assets_changed {
             gpu.renderer.sync(world, heights);
             gpu.synced = Some(view_revision);
         }

@@ -22,7 +22,9 @@
 //! `EXT_meshopt_compression`) stops the import with a sentence, since the engine cannot
 //! renumber what it does not know. Models with embedded images (imported before the store
 //! existed, or written by hand) load as before: the renderer reads an image from a buffer view
-//! or from a URI.
+//! or from a URI. A pack's own such models are brought into the store by the host's
+//! `asset.reimport`, which runs [`import`] on each of them where it lies and writes the result
+//! back; [`has_embedded_images`] says which models still keep an image of their own.
 
 use crate::assets::RECORD_SUFFIX;
 use crate::model::{
@@ -283,6 +285,56 @@ pub fn import(
         textures: store.into_textures(),
         files,
     })
+}
+
+/// Where each image of the model `bytes` (a `.glb` or a `.gltf` stored as `to` inside
+/// `assets/`) comes from, in the order of its `images`: `None` for one the model carries in
+/// itself (a buffer view, a `data:` URI) and `Some(path)`, its path inside `assets/`, for one
+/// that is the file its `uri` names (a file beside the model, or a texture of the store). A
+/// model without `images` gives an empty list. An error, never a panic, for a file that is not
+/// glTF or an image that names neither.
+pub fn image_sources(bytes: &[u8], to: &str) -> Result<Vec<Option<String>>, String> {
+    let (json, _) = split_glb(bytes)?;
+    let doc: Value =
+        serde_json::from_slice(json).map_err(|e| format!("not a glTF document: {e}"))?;
+    if !doc.is_object() {
+        return Err("the glTF document is not a JSON object".into());
+    }
+    let folder = folder_of(to);
+    let images = match doc.get("images") {
+        None => Vec::new(),
+        Some(Value::Array(list)) => list.clone(),
+        Some(_) => return Err("the file's `images` is not a list".into()),
+    };
+    images
+        .iter()
+        .enumerate()
+        .map(|(i, image)| {
+            if image.get("bufferView").is_some() {
+                return Ok(None);
+            }
+            match image.get("uri").and_then(Value::as_str) {
+                Some(uri) if uri.starts_with("data:") => Ok(None),
+                Some(uri) => {
+                    let path = decode_uri(uri)?;
+                    resolve_uri(folder, &path)
+                        .map(Some)
+                        .map_err(|e| format!("image {i} {e}"))
+                }
+                None => Err(format!("image {i} has neither a `bufferView` nor a `uri`")),
+            }
+        })
+        .collect()
+}
+
+/// Whether the model `bytes` (stored as `to` inside `assets/`) keeps an image that is not yet
+/// a texture of the store: one it carries in itself (a buffer view, a `data:` URI) or a file
+/// beside it. [`import`] moves those into the store; a model without one (`false`) has no
+/// images or refers to the store already, and is stored as it came.
+pub fn has_embedded_images(bytes: &[u8], to: &str) -> Result<bool, String> {
+    Ok(image_sources(bytes, to)?
+        .into_iter()
+        .any(|source| !source.is_some_and(|path| is_texture(&path))))
 }
 
 /// The textures found so far, each once by content hash, in the order they came.
@@ -832,6 +884,7 @@ pub fn pack_glb(json: &[u8], bin: Option<&[u8]>) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn store_names_come_from_the_hash_and_back() {
@@ -866,6 +919,64 @@ mod tests {
         assert_eq!(extension_of(b"????", Some("image/jpeg")).unwrap(), "jpg");
         assert!(extension_of(b"????", Some("image/webp")).is_err());
         assert!(extension_of(b"????", None).is_err());
+    }
+
+    /// A glTF document (`.gltf` text) with `images` and nothing else that matters here.
+    fn image_doc(images: Value) -> Vec<u8> {
+        serde_json::to_vec(&json!({"asset": {"version": "2.0"}, "images": images})).unwrap()
+    }
+
+    #[test]
+    fn image_sources_tell_an_embedded_image_from_a_file_and_a_store_texture() {
+        // Embedded in the model: a buffer view, a data: URI (a .glb: its JSON chunk is read).
+        let glb = pack_glb(
+            &image_doc(json!([
+                {"bufferView": 2, "mimeType": "image/png"},
+                {"uri": "data:image/png;base64,iVBORw0KGgo="}
+            ])),
+            None,
+        )
+        .unwrap();
+        let sources = image_sources(&glb, "models/a.glb").unwrap();
+        assert_eq!(sources.len(), 2, "{sources:?}");
+        assert!(sources.iter().all(Option::is_none), "{sources:?}");
+        assert!(has_embedded_images(&glb, "models/a.glb").unwrap());
+        // Files the model names, as paths inside assets/ from its own folder; a texture of the
+        // store is one too.
+        let gltf = image_doc(json!([
+            {"uri": "tex/wood.png"},
+            {"uri": "../../textures/0abc.png"},
+            {"uri": "wood.jpg"}
+        ]));
+        assert_eq!(
+            image_sources(&gltf, "models/houses/house.gltf").unwrap(),
+            vec![
+                Some("models/houses/tex/wood.png".into()),
+                Some("textures/0abc.png".into()),
+                Some("models/houses/wood.jpg".into())
+            ]
+        );
+        assert!(has_embedded_images(&gltf, "models/houses/house.gltf").unwrap());
+        // Only textures of the store, or no image at all: nothing to move.
+        let stored = image_doc(json!([{"uri": "../textures/0abc.png"}]));
+        assert!(!has_embedded_images(&stored, "models/a.gltf").unwrap());
+        let none = image_doc(json!([]));
+        assert!(image_sources(&none, "models/a.gltf").unwrap().is_empty());
+        assert!(!has_embedded_images(&none, "models/a.gltf").unwrap());
+        assert!(!has_embedded_images(b"{}", "models/a.gltf").unwrap());
+    }
+
+    #[test]
+    fn image_sources_refuse_what_is_not_gltf_or_an_image() {
+        assert!(image_sources(b"glTF\x02\0\0\0garbage", "models/a.glb").is_err());
+        assert!(image_sources(b"[1, 2]", "models/a.gltf").is_err());
+        assert!(image_sources(&image_doc(json!({"uri": "x.png"})), "models/a.gltf").is_err());
+        assert!(image_sources(&image_doc(json!([{}])), "models/a.gltf").is_err());
+        // A URI that climbs out of assets/, or is not a plain path.
+        for uri in ["../../../etc/passwd", "http://x/y.png", "/etc/passwd"] {
+            let doc = image_doc(json!([{"uri": uri}]));
+            assert!(image_sources(&doc, "models/a.gltf").is_err(), "{uri}");
+        }
     }
 
     #[test]

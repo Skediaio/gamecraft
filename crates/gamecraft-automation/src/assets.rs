@@ -55,7 +55,7 @@ pub(crate) type Catalog = BTreeMap<String, HostAsset>;
 
 /// The bytes of the pack-relative file `relative` of the pack in `dir`; a link out of the pack
 /// is refused.
-fn read_pack_file(dir: &Path, relative: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn read_pack_file(dir: &Path, relative: &str) -> Result<Vec<u8>, String> {
     let path = dir.join(relative);
     let shown = path.display().to_string();
     let real = fs::canonicalize(&path).map_err(|e| format!("cannot read `{shown}`: {e}"))?;
