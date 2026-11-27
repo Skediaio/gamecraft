@@ -210,8 +210,11 @@ the project's `ENGINE-WISHLIST.md`):
   its models from inside that pack or with `--pack DIR`. A bundle that carries its assets is
   M11.
 - **Cameras as world data**, **prefab children that can be overridden per instance**,
-  `entity.scatter` with a layer parameter and a rotation bias, and plants for dry regions
-  (a true date palm, dry scrub).
+  `entity.scatter` with a layer parameter, and plants for dry regions (a true date palm, dry
+  scrub). The scatter's rotation bias is done (2026-11-27): `rotation_range` draws each copy's
+  turn from a range of degrees. `align: "slope"` (a copy tilted to the normal of its ground)
+  is in the command's spec and refused until entities have full orientation (M3), because an
+  entity turns about the vertical axis only.
 
 ### Open: found by building a large real-place map (2026-11-25)
 
