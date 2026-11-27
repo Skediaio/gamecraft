@@ -40,6 +40,19 @@ of a socket applied on the render side only. Decisions:
   entity between ticks as the entity's own model does; on a downed character it lies with the
   character's model. A hidden character (a first-person view's own body) keeps its attachments: they
   are what the player holds.
+- **An attachment changes level where its root entity's model does** (2026-11-27, from a play
+  test: a mounted gun went to its coarse level at 5.8 m while its vehicle kept its finest). Its
+  switch distances are the root's (the root component's `lod_distances_m`, else the root file's,
+  else the rule from the root's size), as many of them as it has changes of level; its draw
+  distance stays its own (its file's, else the rule's for its size), never beyond the root's.
+  Chosen over the distances of the attachment's own extent (what is mounted is seen at the size
+  of what carries it, never larger) and over drawing it as far as its root whatever its size (a
+  small part without levels would then be drawn for kilometres: it keeps the rule's four pixels).
+  A level the root has no distance for (an attachment with more levels than its root) keeps its
+  own. With all its ends given in metres, an attachment's item is kept where it is nearer where
+  a cell's merged mesh takes over, as one without levels always was; before, an attachment with
+  levels was stretched to that take-over whatever its root did, and could outdraw a root that
+  stops nearer.
 
 ### 2026-11-26: Collision from a model's own geometry by `*_collider` nodes or a box per mesh, and hidden shapes
 

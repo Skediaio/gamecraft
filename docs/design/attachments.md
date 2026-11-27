@@ -75,9 +75,13 @@ mass yet. The state hash covers the document, so a world with attachments hashes
 ## The picture
 
 An attachment is drawn as its own item at the socket's full rotation (the entity itself only
-turns about +Y until full orientation, M3), with the levels of detail the rule gives its size
-(it has no distances of its own in the data), and never beyond where its root entity's model
-stops drawing: that model's own draw distance, else the rule's for it. On a character it
+turns about +Y until full orientation, M3), with the levels of detail of its root entity's
+model: it changes level where that model does, at the root's switch distances (what the root's
+component says, else its file, else the rule from the root's size), never at those of its own
+extent (a gun mounted on a vehicle used to go to its coarse level at 6 m while the vehicle kept
+its finest). It has no distances of its own in the data: its draw distance is its file's, else
+the rule's for its size, and never beyond its root's; a level the root has no distance for (an
+attachment with more levels than its root) keeps its own. On a character it
 follows the character between ticks as the character's own model does, on the frame that model
 is drawn in, and lies with it when it is down. A model that cannot be drawn (missing or
 broken) is a small magenta stand-in: at the entity for its own model, on the attachment's
@@ -85,7 +89,9 @@ socket for an attachment, as the engine places it. The host hands a renderer the
 attachments' models as it does the entities' own models (`view.render`, the window), names the
 ones no pack provides in the same sentence, and `asset.list` counts an entity as using what is
 mounted on it. The far levels of a cell (HLOD) merge the entity's model, not its attachments:
-where the merged mesh takes over, the attachment is not drawn either.
+where the merged mesh takes over, the attachment is not drawn either, and it is not drawn on
+towards that take-over: it ends where its own distances say (a root's item whose distances are
+the rule's is drawn on until there).
 
 ## Open
 

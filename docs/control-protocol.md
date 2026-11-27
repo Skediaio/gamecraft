@@ -286,7 +286,8 @@ in the file format.
   height are 16 to 4096 pixels. `time_s` (at least 0) is the animation clock of wind and water:
   the simulation's time while playing, else 0. `info` is what the renderer says about the
   picture (the camera it used, counts, problems), merged into the answer. A model changes
-  level with its distance and is not drawn beyond its draw distance; `stats` says what was
+  level with its distance and is not drawn beyond its draw distance (one mounted as an
+  attachment at its root's switch distances, never beyond its root); `stats` says what was
   drawn: `triangles`, `draws` and `instances` over all passes, `forward_triangles` of the view
   alone, and `models`, one row per model item (an asset as entities with the same distances
   and scale show it, in order of asset path and then of the first entity that shows one):

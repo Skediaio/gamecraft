@@ -468,7 +468,10 @@ models of a pack share stored once (`gamecraft-project/src/textures.rs`;
   55, ... times the extent) and the model is drawn while it spans 4 pixels (234 times: a
   crate 0.9 m on a side to 364 m, a house 15 m across to 3.5 km). The extent is the finest
   level's, over every vertex, strips and fans included; it counts the model's scale and the
-  entity's, and the coverage follows it as the rule does. The distances given are metres as
+  entity's, and the coverage follows it as the rule does. A model mounted as an attachment
+  changes level at the switch distances of its root entity's model, and is drawn to its own
+  draw distance or its root's, whichever is nearer (`design/attachments.md`).
+  The distances given are metres as
   written, at the quality pictures are drawn at (the highest; a lower live quality switches
   sooner, and `count_models` counts a live view at that quality's share). Entities that
   differ only in scale share an item per bucket of scale (steps of 1.25) where a distance
