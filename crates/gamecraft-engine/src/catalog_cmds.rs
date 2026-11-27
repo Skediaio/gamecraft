@@ -403,6 +403,26 @@ const ROAD_FIELDS: &[Field] = &[
         None,
         "A half disc at each end (roads meeting end to end leave no gap) or a square cut.",
     ),
+    field(
+        "material",
+        "{base?, normal?, repeat_m?, tint?}",
+        None,
+        "Images of the pack's assets on the surface, in tiles with a tint; left out, the flat \
+         color. base: the path inside assets/ of a colour image (PNG or JPEG); normal: the path \
+         of a normal map; repeat_m: [along, across] metres one tile covers (0.05 to 1000; left \
+         out [4, the road's width], so the image's edge lines stay at the road's edges); tint: \
+         [r, g, b] linear 0 to 1 the colours are multiplied by (left out [1, 1, 1]). base or \
+         normal is required; each image is an asset with its own licence record (asset.import \
+         adds one, asset.list and asset.credits list it).",
+    ),
+    field(
+        "wear",
+        "{strength, scale_m}",
+        None,
+        "Wear along the wheel tracks: strength 0 to 1 (how dark and smooth two bands a quarter \
+         of the width from each edge get; nothing at the edges), scale_m the size of its \
+         patches, 0.05 to 1000. The same on every run; repeats with the image's tile.",
+    ),
 ];
 
 const WATER_FIELDS: &[Field] = &[
@@ -678,7 +698,7 @@ const KINDS: &[Kind] = &[
                   higher tier is on top. Characters walk on the terrain beneath it.",
         fields: ROAD_FIELDS,
         minimal: || json!({"type": "road", "points": [[0, 0], [20, 0]]}),
-        example: || json!({"type": "road", "points": [[0, 0], [20, 0], [35, 12]], "width_m": 7, "widths_m": [], "color": [0.05, 0.05, 0.055], "lift_m": 0.03, "tier": 0, "ends": "round"}),
+        example: || json!({"type": "road", "points": [[0, 0], [20, 0], [35, 12]], "width_m": 7, "widths_m": [], "color": [0.05, 0.05, 0.055], "lift_m": 0.03, "tier": 0, "ends": "round", "material": {"base": "roads/asphalt.png", "normal": "roads/asphalt_n.jpg", "repeat_m": [4, 7], "tint": [0.9, 0.9, 0.8]}, "wear": {"strength": 0.3, "scale_m": 2}}),
     },
     Kind {
         kind: "water",

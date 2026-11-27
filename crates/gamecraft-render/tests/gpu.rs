@@ -8,6 +8,8 @@
 //! one impact, one enemy down) and `out/lantern-night.png` (the Lantern world at night with
 //! three of five beacons lit). `a_street_view_on_a_sloped_road_shows_only_asphalt_ahead`
 //! writes `out/render-roads.png`: eye height on a road climbing a slope, crossed by others.
+//! `a_road_s_material_changes_its_picture_and_without_one_it_is_the_picture_it_was` writes
+//! `out/render-road-material.png`: the same road striped by its image, its tracks worn.
 
 // Integration tests are compiled as their own crates, outside `cfg(test)`, so clippy.toml's
 // test allowances do not reach their helper functions. Picture statistics are not part of the
@@ -26,8 +28,8 @@ use gamecraft_render::{
     headless_gpu,
 };
 use gamecraft_world::{
-    Character, Component, EntityDraft, HeightField, Light, Plant, Road, Shape, ShapeKind, Terrain,
-    TerrainSource, World,
+    Character, Component, EntityDraft, HeightField, Light, Plant, Road, RoadEnds, RoadMaterial,
+    RoadWear, Shape, ShapeKind, Terrain, TerrainSource, World,
 };
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
@@ -1203,4 +1205,241 @@ fn a_street_view_on_a_sloped_road_shows_only_asphalt_ahead() {
     // Without the roads the same pixels are the green ground.
     let ground = mean_rgb(&without, (h * 3 / 4) as u32..h as u32);
     assert!(ground[1] > ground[0], "{ground:?}");
+}
+
+/// A PNG of `side` by `side`: a dark brown stripe on the last quarter of the rows (one edge
+/// of the road once the image covers it: the near one, seen from the south), orange elsewhere.
+fn striped_png(side: u32) -> Vec<u8> {
+    let img = image::RgbaImage::from_fn(side, side, |_, y| {
+        if y >= side * 3 / 4 {
+            image::Rgba([40, 30, 20, 255])
+        } else {
+            image::Rgba([230, 120, 30, 255])
+        }
+    });
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+    bytes.into_inner()
+}
+
+/// The share of the rows the road fills in a picture (seen from above, from the south: rows
+/// 45 to 67 % here) whose pixels `test` accepts, and their mean colour.
+fn middle(p: &Picture, test: impl Fn([u64; 3]) -> bool) -> (f64, [f64; 3]) {
+    let (w, h) = (p.width as usize, p.height as usize);
+    let (mut hits, mut n) = (0usize, 0usize);
+    let mut sum = [0.0; 3];
+    for y in h * 9 / 20..h * 27 / 40 {
+        for x in w / 8..w * 7 / 8 {
+            let i = (y * w + x) * 4;
+            let rgb = [p.rgba[i], p.rgba[i + 1], p.rgba[i + 2]].map(f64::from);
+            if test(rgb.map(|v| v as u64)) {
+                hits += 1;
+            }
+            for k in 0..3 {
+                sum[k] += rgb[k];
+            }
+            n += 1;
+        }
+    }
+    (hits as f64 / n as f64, sum.map(|v| v / n as f64))
+}
+
+#[test]
+fn a_road_s_material_changes_its_picture_and_without_one_it_is_the_picture_it_was() {
+    let Some((_gpu, mut r)) = renderer() else {
+        return;
+    };
+    let (mut world, hf) = flat(80.0);
+    let mut road = Road::new(vec![[-30.0, 0.0], [30.0, 0.0]]);
+    road.width_m = 8.0;
+    road.ends = RoadEnds::Flat;
+    let id = world
+        .add_entity(EntityDraft {
+            components: vec![Component::Road(road)],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let camera = Camera {
+        position: [0.0, 12.0, 16.0],
+        target: [0.0, 0.0, -2.0],
+        fov_y_deg: 60.0,
+    };
+    let shot = || request(480, 270, camera);
+    let set = |world: &mut World, material: Option<RoadMaterial>, wear: Option<RoadWear>| {
+        let road = world.entity_mut(id).unwrap().road_mut().unwrap();
+        road.material = material;
+        road.wear = wear;
+    };
+    // The flat road: asphalt, no problems. One frame to warm up, then the picture.
+    assert!(r.sync(&world, Some(&hf)).is_empty());
+    let _ = r.render(&shot()).unwrap();
+    let flat = r.render(&shot()).unwrap();
+    assert!(flat.problems.is_empty(), "{:?}", flat.problems);
+    let orange =
+        |rgb: [u64; 3]| rgb[0] > 110 && rgb[0] > rgb[1] * 13 / 10 && rgb[1] > rgb[2] * 12 / 10;
+    let dark = |rgb: [u64; 3]| {
+        rgb[0] > 30 && rgb[0] < 120 && rgb[0] > rgb[1] * 11 / 10 && rgb[1] > rgb[2] * 11 / 10
+    };
+    let (flat_orange, flat_mean) = middle(&flat, orange);
+    let (flat_dark, _) = middle(&flat, dark);
+    assert!(
+        flat_orange < 0.001 && flat_dark < 0.001 && flat_mean[0] < flat_mean[1] + 6.0,
+        "asphalt: {flat_orange} {flat_dark} {flat_mean:?}"
+    );
+    // A material whose file was not handed over: drawn flat, exactly, and said.
+    set(
+        &mut world,
+        Some(RoadMaterial {
+            base: Some("roads/stripes.png".into()),
+            ..RoadMaterial::default()
+        }),
+        None,
+    );
+    let problems = r.sync(&world, Some(&hf));
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.contains("stripes.png") && p.contains("flat colour")),
+        "{problems:?}"
+    );
+    let _ = r.render(&shot()).unwrap();
+    let missing = r.render(&shot()).unwrap();
+    assert_eq!(missing.rgba, flat.rgba);
+    // The file handed over: the next sync draws the image, in tiles across the road.
+    r.provide_asset("roads/stripes.png", striped_png(16));
+    let problems = r.sync(&world, Some(&hf));
+    assert!(problems.is_empty(), "{problems:?}");
+    let _ = r.render(&shot()).unwrap();
+    let striped = r.render(&shot()).unwrap();
+    assert!(striped.problems.is_empty(), "{:?}", striped.problems);
+    save("render-road-material.png", &striped);
+    let (share, mean) = middle(&striped, orange);
+    let (dark_share, _) = middle(&striped, dark);
+    println!("striped: orange {share}, dark {dark_share}, mean {mean:?}");
+    assert!(
+        share > flat_orange + 0.15 && dark_share > flat_dark + 0.03,
+        "the image is on the road: orange {share}, dark {dark_share} against {flat_orange} and \
+         {flat_dark}; mean {mean:?}"
+    );
+    assert!(
+        mean[0] - mean[2] > flat_mean[0] - flat_mean[2] + 40.0,
+        "{mean:?} against {flat_mean:?}"
+    );
+    assert_ne!(striped.rgba, flat.rgba);
+    // The stripe repeats with the tile: 8 m across on an 8 m road, the dark quarter is one
+    // band along an edge. With a tile of 2 m across, four dark bands cross the road: a line
+    // down the middle of the picture meets more of them.
+    set(
+        &mut world,
+        Some(RoadMaterial {
+            base: Some("roads/stripes.png".into()),
+            repeat_m: Some([4.0, 2.0]),
+            ..RoadMaterial::default()
+        }),
+        None,
+    );
+    assert!(r.sync(&world, Some(&hf)).is_empty());
+    let _ = r.render(&shot()).unwrap();
+    let tiled = r.render(&shot()).unwrap();
+    let bands = |p: &Picture| {
+        let (w, h) = (p.width as usize, p.height as usize);
+        let (mut bands, mut last) = (0usize, None);
+        for y in 0..h {
+            let i = (y * w + w / 2) * 4;
+            let rgb = [p.rgba[i], p.rgba[i + 1], p.rgba[i + 2]].map(f64::from);
+            let class = if dark(rgb.map(|v| v as u64)) {
+                Some(true)
+            } else if orange(rgb.map(|v| v as u64)) {
+                Some(false)
+            } else {
+                None
+            };
+            if let Some(c) = class {
+                if last.is_some_and(|l| l != c) {
+                    bands += 1;
+                }
+                last = Some(c);
+            }
+        }
+        bands
+    };
+    let (striped_bands, tiled_bands) = (bands(&striped), bands(&tiled));
+    println!("bands down the middle: {striped_bands} striped, {tiled_bands} tiled");
+    assert!(striped_bands <= 3, "{striped_bands}");
+    assert!(tiled_bands >= 6, "{tiled_bands}");
+    assert_ne!(tiled.rgba, striped.rgba);
+    // Wear: the tracks darken and the edges do not. Where the road runs down the middle
+    // column, v is 0 at its far edge and 1 at its near one: a window a quarter of the way
+    // down (a track) darkens, one near the far edge (no wear) stays.
+    set(
+        &mut world,
+        Some(RoadMaterial {
+            base: Some("roads/stripes.png".into()),
+            ..RoadMaterial::default()
+        }),
+        Some(RoadWear {
+            strength: 0.8,
+            scale_m: 2.0,
+        }),
+    );
+    assert!(r.sync(&world, Some(&hf)).is_empty());
+    let _ = r.render(&shot()).unwrap();
+    let worn = r.render(&shot()).unwrap();
+    assert_ne!(worn.rgba, striped.rgba);
+    save("render-road-material-worn.png", &worn);
+    let (w, h) = (striped.width as usize, striped.height as usize);
+    let class = |p: &Picture, y: usize| {
+        let i = (y * w + w / 2) * 4;
+        [p.rgba[i], p.rgba[i + 1], p.rgba[i + 2]].map(f64::from)
+    };
+    let on_road = |p: &Picture, y: usize| {
+        let rgb = class(p, y).map(|v| v as u64);
+        orange(rgb) || dark(rgb)
+    };
+    let far = (0..h).find(|&y| on_road(&striped, y)).unwrap();
+    let near = (0..h).rev().find(|&y| on_road(&striped, y)).unwrap();
+    // The mean red of a row over the middle third of the road's length, in both pictures:
+    // where they differ most is a track; the first rows past the far edge (v near 0) do not
+    // move. (v is not linear in the row: the road is seen at an angle.)
+    let row_red = |p: &Picture, y: usize| -> f64 {
+        (w / 3..2 * w / 3)
+            .map(|x| f64::from(p.rgba[(y * w + x) * 4]))
+            .sum::<f64>()
+            / (w / 3) as f64
+    };
+    let mut best = (far, 0.0f64);
+    let mut edge = 0.0f64;
+    for y in far..=near {
+        let drop = row_red(&worn, y) - row_red(&striped, y);
+        if drop < best.1 {
+            best = (y, drop);
+        }
+        if y - far < 5 {
+            edge = edge.max(drop.abs());
+        }
+    }
+    println!(
+        "worn: rows {far} to {near}; the largest drop {} at row {} (red {} -> {}); the far \
+         edge moves at most {edge}",
+        best.1,
+        best.0,
+        row_red(&striped, best.0),
+        row_red(&worn, best.0)
+    );
+    // The sunlit road is tone-mapped, so a track keeps more of its light than its albedo
+    // does: a drop of 8 (of 255) is clear in the picture; the edges do not move.
+    assert!(edge < 2.0, "the edge is worn: {edge}");
+    assert!(best.1 < -8.0, "the track is not dark enough: {}", best.1);
+    let sixth = (near - far) / 6;
+    assert!(
+        best.0 > far + sixth && best.0 < near - sixth,
+        "the darkest track is at an edge: {} in {far}..{near}",
+        best.0
+    );
+    // Without the material and the wear, the road is the flat picture it was, to the pixel.
+    set(&mut world, None, None);
+    assert!(r.sync(&world, Some(&hf)).is_empty());
+    let _ = r.render(&shot()).unwrap();
+    let again = r.render(&shot()).unwrap();
+    assert_eq!(again.rgba, flat.rgba);
 }

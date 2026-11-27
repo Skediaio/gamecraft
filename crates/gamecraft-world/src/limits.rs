@@ -188,6 +188,19 @@ pub const ROAD_TIER_STEP_M: f64 = 0.01;
 /// Most terrain triangles one `road`'s surface is clipped against (the cells under its pieces,
 /// two triangles each): about a second of work.
 pub const ROAD_DRAPE_WORK_MAX: u64 = 1 << 24;
+/// Metres of road one tile of its image covers along the centre line when `repeat_m` is left
+/// out.
+pub const ROAD_TILE_ALONG_M: f64 = 4.0;
+/// Smallest side of a tile of a road's image, metres (`road.material.repeat_m`).
+pub const ROAD_TILE_MIN_M: f64 = 0.05;
+/// Largest side of a tile of a road's image, metres.
+pub const ROAD_TILE_MAX_M: f64 = 1000.0;
+/// Strongest wear of a road's wheel tracks (`road.wear.strength`).
+pub const ROAD_WEAR_STRENGTH_MAX: f64 = 1.0;
+/// Smallest patch of a road's wear, metres (`road.wear.scale_m`).
+pub const ROAD_WEAR_SCALE_MIN_M: f64 = 0.05;
+/// Largest patch of a road's wear, metres.
+pub const ROAD_WEAR_SCALE_MAX_M: f64 = 1000.0;
 
 /// Most points of a `water` outline (the renderer tests them per pixel, as its own sea's).
 pub const WATER_POINTS_MAX: usize = 64;

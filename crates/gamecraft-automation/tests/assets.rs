@@ -423,6 +423,7 @@ fn two_models_with_the_same_image_share_one_texture_file() {
                 "title": null,
                 "changes": null,
                 "used_by": ["models/a.glb", "models/b.glb"],
+                "used_by_roads": [],
             }]),
             "{list}"
         );
@@ -1014,4 +1015,145 @@ fn a_model_with_levels_of_detail_lists_them_with_their_distances() {
             .unwrap()
             .contains("level 2 has no geometry and is left out: nothing of the model is drawn")
     }));
+}
+
+// ------------------------------------------------- a road's images are assets
+
+#[test]
+fn a_road_s_images_are_assets_like_a_model_s_textures() {
+    let (dir, mut h) = project("assets-road");
+    fs::write(dir.join("downloads/asphalt.png"), common::PNG_1X1).unwrap();
+    let done = ok(
+        &mut h,
+        "asset.import",
+        json!({"file": "downloads/asphalt.png", "to": "roads/asphalt.png", "license": "CC-BY-4.0",
+               "author": "Ada", "source_url": "https://example.org/asphalt", "title": "Asphalt"}),
+    );
+    assert_eq!(done["asset"], "roads/asphalt.png");
+    assert_eq!(done["triangles"], Value::Null);
+    assert_eq!(done["bounds"], Value::Null);
+    assert_eq!(done["textures"], json!([]));
+    assert_eq!(done["license"], "CC-BY-4.0");
+    assert_eq!(done["bytes"], common::PNG_1X1.len());
+    assert_eq!(
+        done["files"],
+        json!([
+            "assets/roads/asphalt.png",
+            "assets/roads/asphalt.png.license.json"
+        ])
+    );
+    assert_eq!(
+        fs::metadata(dir.join("game/assets/roads/asphalt.png"))
+            .unwrap()
+            .len() as usize,
+        common::PNG_1X1.len()
+    );
+    let record =
+        fs::read_to_string(dir.join("game/assets/roads/asphalt.png.license.json")).unwrap();
+    assert!(
+        record.contains("\"CC-BY-4.0\"") && record.contains("Ada"),
+        "{record}"
+    );
+    // A road names it, and an image no pack has.
+    let id = ok(
+        &mut h,
+        "entity.add",
+        json!({"name": "Lane", "position": [0, 0, 0],
+               "components": [{"type": "road", "points": [[0, 0], [10, 0]],
+                               "material": {"base": "roads/asphalt.png", "normal": "textures/0123abcd.png"}}]}),
+        )["id"]
+        .as_u64()
+        .unwrap();
+    let list = ok(&mut h, "asset.list", json!({}));
+    let asset = list["assets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["path"] == "roads/asphalt.png")
+        .unwrap_or_else(|| panic!("{list}"));
+    assert_eq!(asset["kind"], "file");
+    assert_eq!(asset["license"], "CC-BY-4.0");
+    assert_eq!(asset["author"], "Ada");
+    assert_eq!(asset["title"], "Asphalt");
+    assert_eq!(asset["used_by"], 1);
+    assert_eq!(asset["triangles"], Value::Null);
+    assert_eq!(asset["files"], json!(["assets/roads/asphalt.png"]));
+    assert_eq!(
+        list["missing"],
+        json!([{"asset": "textures/0123abcd.png", "entities": [id]}])
+    );
+    // Credited, as a model's textures are.
+    let credits = ok(&mut h, "asset.credits", json!({}));
+    let text = credits["text"].as_str().unwrap();
+    assert!(
+        text.contains("\"Asphalt\" by Ada, CC BY 4.0") && text.contains("example.org/asphalt"),
+        "{text}"
+    );
+    // Handed to the renderer once, under its own path; an export needs it with its record.
+    let given = Rc::new(RefCell::new(Vec::new()));
+    let mut h = h.with_pictures(Box::new(Keeper {
+        given: given.clone(),
+    }));
+    ok(&mut h, "view.render", json!({"width": 32, "height": 32}));
+    ok(&mut h, "view.render", json!({"width": 32, "height": 32}));
+    let got = given.borrow().clone();
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!(got.contains(&("roads/asphalt.png".to_string(), common::PNG_1X1.len())));
+    let out = ok(&mut h, "project.export", json!({"path": "lane.gamecraft"}));
+    let needs = out["needs"].as_array().unwrap();
+    assert!(
+        needs.contains(&json!("assets/roads/asphalt.png"))
+            && needs.contains(&json!("assets/roads/asphalt.png.license.json")),
+        "{out}"
+    );
+    // The file is there again when the project is reopened.
+    ok(&mut h, "project.open", json!({"path": "game"}));
+    let list = ok(&mut h, "asset.list", json!({}));
+    assert!(
+        list["assets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["path"] == "roads/asphalt.png"),
+        "{list}"
+    );
+    // What is refused, before anything is written.
+    fs::write(dir.join("downloads/fake.png"), b"not a png at all").unwrap();
+    let e = err(
+        &mut h,
+        "asset.import",
+        json!({"file": "downloads/fake.png", "to": "roads/fake.png", "license": "CC0-1.0",
+               "author": "Ada", "source_url": "x"}),
+    );
+    assert!(e.contains("not a png image"), "{e}");
+    assert!(!dir.join("game/assets/roads/fake.png").exists());
+    let e = err(
+        &mut h,
+        "asset.import",
+        json!({"file": "downloads/asphalt.png", "to": "textures/x.png", "license": "CC0-1.0",
+               "author": "Ada", "source_url": "x"}),
+    );
+    assert!(e.contains("texture store"), "{e}");
+    let e = err(
+        &mut h,
+        "asset.import",
+        json!({"file": "downloads/asphalt.png", "to": "roads/a.jpg", "license": "CC0-1.0",
+               "author": "Ada", "source_url": "x"}),
+    );
+    assert!(e.contains("must end in .jpg"), "{e}");
+    let e = err(
+        &mut h,
+        "asset.import",
+        json!({"file": "downloads/asphalt.png", "to": "roads/asphalt.png", "license": "CC0-1.0",
+               "author": "Ada", "source_url": "x"}),
+    );
+    assert!(e.contains("exists already"), "{e}");
+    assert!(!dir.join("game/assets/roads/a.jpg").exists());
+    // A road's image without its licence record: the pack is refused, naming it.
+    fs::remove_file(dir.join("game/assets/roads/asphalt.png.license.json")).unwrap();
+    let e = err(&mut h, "project.open", json!({"path": "game"}));
+    assert!(
+        e.contains("asphalt.png") && e.contains("has no licence record"),
+        "{e}"
+    );
 }
