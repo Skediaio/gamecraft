@@ -239,7 +239,11 @@ from the engine, as mechanisms with no game in them, in the order they are sched
    is a terrain source named in `world.json` by its shape and content hash, its samples files of
    the project (`worlds/<world>/terrain/heightmap/`), read by `terrain.import` from a PGM, text or
    raw 16/32-bit file, with sculpting, paint and rules over it as over any terrain
-   (`decisions.md`). Open: baking a world's edits into its heightmap, a GeoTIFF decoder.
+   (`decisions.md`). GeoTIFF added 2026-11-27: one band of 16-bit unsigned, 16-bit signed or
+   32-bit float heights, uncompressed, LZW or Deflate, in strips or tiles, read by a decoder of
+   our own at the raster's true scale when it states its sample spacing; a geographic CRS and
+   no-data samples are refused (`decisions.md`). Open: baking a world's edits into its
+   heightmap.
 4. **A navigation mesh per cell**, built from solids and terrain, rebuilt for the cells an edit
    touches and queried by the simulation (walls, gates, bridges, rooftops); part of M7, after
    cells are streamed near the player.

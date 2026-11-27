@@ -120,6 +120,9 @@ pub enum ElevationFormat {
     U16,
     /// 32-bit floats, little-endian, metres.
     F32,
+    /// A GeoTIFF of one band ([`crate::geotiff`]): 16-bit unsigned or signed samples, raw, or
+    /// 32-bit floats in metres, whichever the file says.
+    GeoTiff,
 }
 
 impl ElevationFormat {
@@ -131,6 +134,7 @@ impl ElevationFormat {
             "txt" => Some(ElevationFormat::Text),
             "u16" => Some(ElevationFormat::U16),
             "f32" => Some(ElevationFormat::F32),
+            "tif" | "tiff" => Some(ElevationFormat::GeoTiff),
             _ => None,
         }
     }
@@ -142,6 +146,7 @@ impl ElevationFormat {
             "text" => Some(ElevationFormat::Text),
             "u16" => Some(ElevationFormat::U16),
             "f32" => Some(ElevationFormat::F32),
+            "geotiff" => Some(ElevationFormat::GeoTiff),
             _ => None,
         }
     }
@@ -153,13 +158,18 @@ impl ElevationFormat {
             ElevationFormat::Text => "text",
             ElevationFormat::U16 => "u16",
             ElevationFormat::F32 => "f32",
+            ElevationFormat::GeoTiff => "geotiff",
         }
     }
 
     /// Whether its numbers are raw and take `scale_m` and `offset_m` (height = raw * scale +
-    /// offset).
+    /// offset). A GeoTIFF's are raw when its samples are 16 bits; its floats are metres and
+    /// [`crate::geotiff::read_geotiff`] refuses the two parameters for them.
     pub fn takes_scale(self) -> bool {
-        matches!(self, ElevationFormat::Pgm | ElevationFormat::U16)
+        matches!(
+            self,
+            ElevationFormat::Pgm | ElevationFormat::U16 | ElevationFormat::GeoTiff
+        )
     }
 
     /// Whether `cols` and `rows` must be given (the file does not say).
@@ -219,6 +229,10 @@ pub fn read_elevation(
         ElevationFormat::F32 => {
             let (cols, rows) = shape()?;
             read_f32(bytes, cols, rows)
+        }
+        // The file says its shape itself; `terrain.import` reads more of it than the map.
+        ElevationFormat::GeoTiff => {
+            crate::geotiff::read_geotiff(bytes, None, None).map(|read| read.map)
         }
     }
 }
@@ -637,10 +651,17 @@ mod tests {
             ElevationFormat::by_extension("dem.PGM"),
             Some(ElevationFormat::Pgm)
         );
-        assert_eq!(ElevationFormat::by_extension("dem.tif"), None);
+        assert_eq!(
+            ElevationFormat::by_extension("dem.tif"),
+            Some(ElevationFormat::GeoTiff)
+        );
         assert_eq!(ElevationFormat::by_extension("dem"), None);
         assert_eq!(ElevationFormat::parse("f32"), Some(ElevationFormat::F32));
         assert_eq!(ElevationFormat::parse("tif"), None);
+        assert_eq!(
+            ElevationFormat::parse("geotiff"),
+            Some(ElevationFormat::GeoTiff)
+        );
         assert!(ElevationFormat::U16.takes_scale() && !ElevationFormat::Text.takes_scale());
     }
 }

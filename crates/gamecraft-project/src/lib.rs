@@ -40,6 +40,7 @@ pub mod bake;
 pub mod cells;
 mod error;
 mod fields;
+pub mod geotiff;
 pub mod heightmap;
 mod layer;
 pub mod lod;

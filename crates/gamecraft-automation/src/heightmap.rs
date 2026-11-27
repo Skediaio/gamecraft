@@ -14,6 +14,7 @@ use crate::files::{Direction, mb, resolve, write_whole};
 use crate::host::Host;
 use crate::projects::writable;
 use gamecraft_engine::{CommandSpec, ParamType as T, param};
+use gamecraft_project::geotiff;
 use gamecraft_project::{
     ElevationFormat, HEIGHTMAP_DIR, MAX_ELEVATION_BYTES, TILE_BYTES, decode_tile, encode_tiles,
     read_elevation, tile_file_name,
@@ -215,9 +216,9 @@ pub(crate) fn spec() -> CommandSpec {
          worlds/<world>/terrain/heightmap/ folder, so the project opens with them (without \
          one they live in the session only: save the world in a project to keep them). The \
          terrain's size, cell size, painted layers, paint rules and sculpt edits stay (or \
-         `size_m` and `cell_m` set them); entities are not moved (entity.snap_to_ground puts \
-         them on the new ground). A file that is not what it claims is refused and nothing \
-         changes.",
+         `size_m` and `cell_m` set them; a GeoTIFF that states its sample spacing brings its \
+         own true scale). Entities are not moved (entity.snap_to_ground puts them on the new \
+         ground). A file that is not what it claims is refused and nothing changes.",
         vec![
             param(
                 "path",
@@ -225,46 +226,64 @@ pub(crate) fn spec() -> CommandSpec {
                 "The elevation file, inside the read root: a PGM (.pgm, P5: 8 or 16 bits a \
                  sample, the usual export of elevation data), rows of text (.txt: metres, a \
                  row of samples per line), 16-bit integers (.u16) or 32-bit floats (.f32), \
-                 both little-endian.",
+                 both little-endian, or a GeoTIFF (.tif, .tiff: one band of 16-bit signed, \
+                 16-bit unsigned or 32-bit float heights, uncompressed, LZW or Deflate, in \
+                 strips or tiles; its tags say the shape, the sample spacing and the no-data \
+                 value; a geographic CRS in degrees is refused: reproject it first).",
             )
             .required(),
             param(
                 "format",
                 T::String,
-                "pgm, text, u16 or f32; left out, the file's extension says.",
+                "pgm, text, u16, f32 or geotiff; left out, the file's extension says.",
             )
-            .allowed(&["pgm", "text", "u16", "f32"]),
-            param("cols", T::Integer, "u16 and f32 (the file does not say): samples along x, 2 to 2049."),
-            param("rows", T::Integer, "u16 and f32: samples along z, 2 to 2049."),
+            .allowed(&["pgm", "text", "u16", "f32", "geotiff"]),
+            param(
+                "cols",
+                T::Integer,
+                "u16 and f32 (the file does not say): samples along x, 2 to 2049.",
+            ),
+            param(
+                "rows",
+                T::Integer,
+                "u16 and f32: samples along z, 2 to 2049.",
+            ),
             param(
                 "scale_m",
                 T::Number,
-                "pgm and u16, whose numbers are raw: metres per unit.",
+                "pgm, u16 and a GeoTIFF of 16-bit samples, whose numbers are raw: metres per \
+                 unit.",
             )
             .unit("m")
             .default(json!(1)),
             param(
                 "offset_m",
                 T::Number,
-                "pgm and u16: height_m = number * scale_m + offset_m.",
+                "pgm, u16 and a GeoTIFF of 16-bit samples: height_m = number * scale_m + \
+                 offset_m.",
             )
             .unit("m")
             .default(json!(0)),
             param(
                 "size_m",
                 T::Number,
-                "Side of the terrain, 8 to 16384; the terrain's own when there is one, else 256.",
+                "Side of the terrain, 8 to 16384; the terrain's own when there is one, else \
+                 256. A GeoTIFF that states its sample spacing is imported at its true \
+                 scale: (cols - 1) x that spacing; a `size_m` that differs is refused.",
             )
             .unit("m"),
             param(
                 "cell_m",
                 T::Number,
-                "Distance between the height field's samples, 0.25 to 64; the terrain's own, else 2.",
+                "Distance between the height field's samples, 0.25 to 64; the terrain's own, \
+                 else 2. For a GeoTIFF that states its sample spacing it is that spacing \
+                 (one cell a sample); a `cell_m` that differs is refused.",
             )
             .unit("m"),
         ],
         "{path, format, cols, rows, content, min_height_m, max_height_m, tiles, stored: \
-         \"session\" | \"project\", tiles_written, tiles_removed}",
+         \"session\" | \"project\", tiles_written, tiles_removed}; a GeoTIFF also says \
+         sample_format, compression, spacing_m, cell_m, size_m and crs",
         json!({"path": "dem/valley.pgm", "scale_m": 0.1, "offset_m": 20.0}),
     )
 }
@@ -286,12 +305,13 @@ impl Host {
     pub(crate) fn terrain_import(&mut self, p: &Fields) -> Result<Value, String> {
         let given = p.required_str("path").map_err(strip_owner)?;
         let format = match p.str("format").map_err(strip_owner)? {
-            Some(name) => ElevationFormat::parse(name)
-                .ok_or_else(|| format!("`format` is {name:?}; it must be pgm, text, u16 or f32"))?,
+            Some(name) => ElevationFormat::parse(name).ok_or_else(|| {
+                format!("`format` is {name:?}; it must be pgm, text, u16, f32 or geotiff")
+            })?,
             None => ElevationFormat::by_extension(given).ok_or_else(|| {
                 format!(
-                    "`path` is {given:?}: give a file ending in .pgm, .txt, .u16 or .f32, or \
-                     say `format`"
+                    "`path` is {given:?}: give a file ending in .pgm, .txt, .u16, .f32 or .tif, \
+                     or say `format`"
                 )
             })?,
         };
@@ -305,7 +325,7 @@ impl Host {
             .ok_or_else(|| {
                 format!(
                     "`path` is {given:?}: it names no file with an extension; give a file ending \
-                     in .pgm, .txt, .u16 or .f32"
+                     in .pgm, .txt, .u16, .f32 or .tif"
                 )
             })?;
         let path = resolve(&self.access, given, Direction::Read, extension)?;
@@ -323,11 +343,9 @@ impl Host {
                 mb(cap)
             ));
         }
-        let (scale_m, offset_m) = (
-            p.number("scale_m").map_err(strip_owner)?.unwrap_or(1.0),
-            p.number("offset_m").map_err(strip_owner)?.unwrap_or(0.0),
-        );
-        if !format.takes_scale() && (p.get("scale_m").is_some() || p.get("offset_m").is_some()) {
+        let number = |name: &str| p.number(name).map_err(strip_owner);
+        let (scale_given, offset_given) = (number("scale_m")?, number("offset_m")?);
+        if !format.takes_scale() && (scale_given.is_some() || offset_given.is_some()) {
             return Err(format!(
                 "`scale_m` and `offset_m` belong to the formats pgm and u16, whose numbers are \
                  raw; the format {} holds metres",
@@ -336,11 +354,43 @@ impl Host {
         }
         let cols = shape_param(p, "cols")?;
         let rows = shape_param(p, "rows")?;
+        if format == ElevationFormat::GeoTiff
+            && (p.get("cols").is_some() || p.get("rows").is_some())
+        {
+            return Err(
+                "`cols` and `rows` belong to the formats u16 and f32, whose files do not say \
+                 their shape; a GeoTIFF says its own"
+                    .into(),
+            );
+        }
         let bytes = fs::read(&path).map_err(|e| format!("cannot read `{given}`: {e}"))?;
-        let map = read_elevation(format, &bytes, cols, rows, scale_m, offset_m)?;
+        // A GeoTIFF says its shape, its scale and its no-data value itself, and may refuse
+        // the two numbers of the raw formats.
+        let geotiff = if format == ElevationFormat::GeoTiff {
+            let read = geotiff::read_geotiff(&bytes, scale_given, offset_given)?;
+            Some((read.map, read.geotiff))
+        } else {
+            None
+        };
+        let map = match &geotiff {
+            Some((map, _)) => map.clone(),
+            None => read_elevation(
+                format,
+                &bytes,
+                cols,
+                rows,
+                scale_given.unwrap_or(1.0),
+                offset_given.unwrap_or(0.0),
+            )?,
+        };
         let (lo, hi) = map.height_range();
         let content = Heightmap::content_text(map.content_hash());
         // Name it in the document (an undo step, like terrain.set), then hand the samples over.
+        // A GeoTIFF that states its sample spacing brings its own `size_m` and `cell_m`.
+        let (size_m, cell_m) = match &geotiff {
+            Some((_, g)) => (g.size_m(number("size_m")?)?, g.cell_m(number("cell_m")?)?),
+            None => (number("size_m")?, number("cell_m")?),
+        };
         let mut params = json!({
             "kind": "heightmap",
             "cols": map.cols(),
@@ -348,9 +398,9 @@ impl Host {
             "content": content,
         });
         if let Some(map_params) = params.as_object_mut() {
-            for key in ["size_m", "cell_m"] {
-                if let Some(value) = p.get(key) {
-                    map_params.insert(key.into(), value.clone());
+            for (key, value) in [("size_m", size_m), ("cell_m", cell_m)] {
+                if let Some(value) = value {
+                    map_params.insert(key.into(), json!(value));
                 }
             }
         }
@@ -369,7 +419,7 @@ impl Host {
             (written, removed) = write(&open.dir, open.project.world(), &map)?;
             stored = "project";
         }
-        Ok(json!({
+        let mut answer = json!({
             "path": given,
             "format": format.name(),
             "cols": map.cols(),
@@ -381,6 +431,20 @@ impl Host {
             "stored": stored,
             "tiles_written": written,
             "tiles_removed": removed,
-        }))
+        });
+        if let Some((_, g)) = &geotiff {
+            let terrain = self.session.document().terrain.as_ref();
+            let of_terrain =
+                |field: fn(&Terrain) -> f64| terrain.map_or(Value::Null, |t| json!(field(t)));
+            if let Some(object) = answer.as_object_mut() {
+                object.insert("sample_format".into(), json!(g.sample.name()));
+                object.insert("compression".into(), json!(g.compression.name()));
+                object.insert("spacing_m".into(), json!(g.spacing_m));
+                object.insert("cell_m".into(), of_terrain(|t| t.cell_m));
+                object.insert("size_m".into(), of_terrain(|t| t.size_m));
+                object.insert("crs".into(), json!(g.crs.describe()));
+            }
+        }
+        Ok(answer)
     }
 }
