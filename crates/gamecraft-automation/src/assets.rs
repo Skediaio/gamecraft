@@ -147,6 +147,18 @@ pub(crate) fn sockets(catalog: &Catalog) -> BTreeMap<String, BTreeMap<String, So
         .collect()
 }
 
+/// What the sockets of a model hide, for `asset.list`: per socket that declares something,
+/// the names of the nodes a mount on it hides.
+fn hides_json(s: &ModelSummary) -> Value {
+    let mut out = serde_json::Map::new();
+    for (name, socket) in &s.sockets {
+        if !socket.hides.is_empty() {
+            out.insert(name.clone(), json!(socket.hides));
+        }
+    }
+    Value::Object(out)
+}
+
 /// What a model collides as with the `mesh` collider, for `asset.list`.
 fn collider_json(s: &ModelSummary) -> Value {
     json!({
@@ -247,7 +259,9 @@ pub(crate) fn asset_specs() -> Vec<CommandSpec> {
              and how far it is drawn as its file says, else from its size), what it collides as \
              with the `mesh` collider (`collider`: a box per `*_collider` or `*-collider` node or \
              per mesh, and \
-             where they come from), or the problem that kept it from being read; how many \
+             where they come from), the names of its nodes (`nodes`: what a socket's `hides` \
+             can name) and what each socket hides while something is mounted on it (`hides`; \
+             `sockets` names them), or the problem that kept it from being read; how many \
              entities of the world shown use it. The \
              textures of the packs' store (`textures`) are listed apart, each once, with the \
              models that refer to it. And the model assets the world refers to that no pack \
@@ -255,7 +269,8 @@ pub(crate) fn asset_specs() -> Vec<CommandSpec> {
             vec![],
             "{assets: [{path, pack, kind, license, author, source_url, title, changes, bytes, \
              files, triangles, bounds: {min, max} | null, collider: {source: \"colliders\" | \
-             \"meshes\" | \"box\", parts, boxes: [{center, half}], note}, sockets: [names], lods: \
+             \"meshes\" | \"box\", parts, boxes: [{center, half}], note}, sockets: [names], nodes: \
+             [names], hides: {socket: [names]}, lods: \
              [{level, \
              triangles, until_m}], draw_distance_m, lod_source, lod_warnings, problem, \
              used_by}], textures: [{path, \
@@ -529,6 +544,14 @@ impl Host {
                 "sockets": match &a.summary {
                     Some(Ok(s)) => s.sockets.keys().cloned().collect::<Vec<_>>(),
                     _ => Vec::new(),
+                },
+                "nodes": match &a.summary {
+                    Some(Ok(s)) => json!(s.nodes),
+                    _ => Value::Null,
+                },
+                "hides": match &a.summary {
+                    Some(Ok(s)) => hides_json(s),
+                    _ => Value::Null,
                 },
                 "lods": lods,
                 "draw_distance_m": draw_distance_m,

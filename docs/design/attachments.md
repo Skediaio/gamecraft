@@ -13,6 +13,23 @@ the parent's length. What each asset's sockets are is derived data, measured by 
 bounding boxes are ([`Socket`], `World::set_model_sockets`); a node not in the scene has no
 place and is no socket.
 
+**What a mount hides.** A socket declares the nodes of its model that are not drawn while
+something is mounted on it, in its node's `extras`:
+
+```json
+{"name": "socket_muzzle_thread", "translation": [0.9, 0.03, 0], "extras": {"gamecraft": {"hides": ["muzzle_compensator"]}}}
+```
+
+A name hides the node so named, the levels of detail of its object (`muzzle_compensator_LOD0`,
+`_LOD1`, `_LOD2`: the name with a `_LOD<n>` suffix, as the levels are grouped) and everything
+below them, so the part stays hidden when the level switches; a node without a name goes by its
+mesh's name. Taken off, the mount hides nothing. The declaration is derived data like the
+socket's frame: the host measures it with it ([`gamecraft_project::inspect`]), it is in no file
+of the world and nothing changes in the state hash. A socket hides at most 32 names of 128
+bytes; what is broken in a declaration is a warning of the model (`asset.list`, with the ones
+about a broken set of levels) and hides nothing. `asset.list` names a model's nodes (`nodes`)
+and what each of its sockets declares (`hides`).
+
 An attachment is a model of its own, on the `model` component of an entity:
 
 ```json
@@ -54,11 +71,14 @@ mass yet. The state hash covers the document, so a world with attachments hashes
 
 - `attachment.list {entity?}`: the mount trees, each attachment with its `path` (the chain of
   socket names from the entity's model), where it landed, the sockets its own model has and
-  what is mounted on those.
+  what is mounted on those; `hides` of each attachment is what it hides on the model it is
+  mounted on (its socket's declaration), `hidden` of the entity's model and of each
+  attachment's own model the nodes hidden on it now.
 - `attachment.add {entity, path?, socket, asset, scale?}`: mounts a model on `socket` of the
   attachment at `path` (the entity's own model when empty). The socket must be one the parent's
   model has (the error lists them) and free; an asset whose sockets were not measured (a world
-  opened alone, without its pack) is an error saying so.
+  opened alone, without its pack) is an error saying so. The answer says where the attachment
+  landed and what it hides (`hides`), as `attachment.set` does for the mount it swaps.
 - `attachment.set {entity, path, asset, scale?}`: swaps the model, and sets the scale when one is
   given; what it holds stays on its sockets, so the new model must have them. A model without
   them is refused by name (with the sockets it has); a model whose sockets were not measured
@@ -79,6 +99,12 @@ broken) is a small magenta stand-in: at the entity for its own model, on the att
 socket for an attachment, as the engine places it. The far levels of a cell (HLOD) merge the
 entity's model, not its attachments: where the merged mesh takes over, the attachment is not
 drawn either.
+
+A node a mount hides is not drawn at any level of detail, nor in the merged far level of its
+cell. The same asset with other nodes hidden is another item: its file is read again without
+them and the parts that are left are uploaded with the model's own materials and textures, once
+per set of names; two launchers of one asset, one with a suppressor and one without, each draw
+their own parts. A model of which the mounts hide everything draws nothing.
 
 ## Open
 

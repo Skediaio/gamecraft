@@ -379,6 +379,13 @@ const MODEL_FIELDS: &[Field] = &[
          asset's own, else from its size (about 234 times its extent: a crate vanishes \
          sooner than a house).",
     ),
+    field(
+        "visible",
+        "boolean",
+        None,
+        "Whether it is drawn, with its attachments. false: drawn nowhere (not in the far levels \
+         of a cell either) while it still collides and counts for rays.",
+    ),
 ];
 
 const ROAD_FIELDS: &[Field] = &[
@@ -742,7 +749,7 @@ const KINDS: &[Kind] = &[
                   like a box.",
         fields: MODEL_FIELDS,
         minimal: || json!({"type": "model", "asset": "models/crate.glb"}),
-        example: || json!({"type": "model", "asset": "models/crate.glb", "scale": 1, "solid": true, "collider": "box", "lod_distances_m": [40, 150], "draw_distance_m": 800}),
+        example: || json!({"type": "model", "asset": "models/crate.glb", "scale": 1, "solid": true, "collider": "box", "visible": false, "lod_distances_m": [40, 150], "draw_distance_m": 800}),
     },
     Kind {
         kind: "road",

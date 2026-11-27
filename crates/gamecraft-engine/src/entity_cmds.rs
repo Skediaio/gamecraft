@@ -331,9 +331,11 @@ fn set_spec() -> CommandSpec {
             param(
                 "visible",
                 T::Boolean,
-                "Show or hide the entity's shape: a hidden shape (visible: false) is drawn \
-                 nowhere and still collides and counts for rays. An error when the entity has no \
-                 shape.",
+                "Show or hide what the entity shows: its model when it has one (with its \
+                 attachments; a shape beside a model is a collision helper and is left as it \
+                 is), else its shape. What is hidden (visible: false) is drawn nowhere and still \
+                 collides and counts for rays. An error when the entity has neither a model nor \
+                 a shape.",
             ),
             layer_param("The layer it goes to, with the entities that belong to it."),
         ],
@@ -376,13 +378,19 @@ fn set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
     }
     if let Some(visible) = p.bool("visible")? {
         let entity = entity_mut(edit, id)?;
-        let shape = entity.shape_mut().ok_or_else(|| {
-            failed(format!(
-                "entity {id} has no shape to show or hide (a model, a plant, a character: \
-                 nothing with `visible`)"
-            ))
-        })?;
-        shape.visible = visible;
+        // What the entity shows: its model when it has one (a shape beside a model is a
+        // collision helper, left as it is), else its shape.
+        let shown = match entity.model_mut() {
+            Some(model) => Some(&mut model.visible),
+            None => entity.shape_mut().map(|shape| &mut shape.visible),
+        };
+        let Some(shown) = shown else {
+            return Err(failed(format!(
+                "entity {id} has no shape or model to show or hide with `visible` (a plant, a \
+                 character or a light has none)"
+            )));
+        };
+        *shown = visible;
     }
     Ok(json!({"id": id.0, "position": position}))
 }

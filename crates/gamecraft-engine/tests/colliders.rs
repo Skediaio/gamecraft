@@ -1,7 +1,8 @@
 //! Collision from a model's own geometry through the commands (`collider: "mesh"`: the parts
-//! come from the host) and shapes that collide but are not drawn (`visible: false`): the file
-//! writes nothing for a visible shape, the simulation and the rays keep a hidden one, and the
-//! command line of a model says which collider it has.
+//! come from the host) and shapes and models that collide but are not drawn (`visible: false`):
+//! the file writes nothing for what is shown, the simulation and the rays keep a hidden one, a
+//! model alone is hidden and shown by `entity.set`, and the command line of a model says which
+//! collider it has.
 
 // Test code: clippy.toml allows these inside #[test] functions only, not in the helpers of an
 // integration test crate.
@@ -334,4 +335,197 @@ fn a_hidden_shape_collides_rays_and_is_written_only_when_hidden() {
         &["no shape"],
     );
     let _ = snapshot(&s);
+}
+
+const CRATE: &str = "models/crate.glb";
+
+/// The bounds of the crate's asset: a cube of 1 m standing on the origin.
+fn crate_bounds() -> ModelBounds {
+    ModelBounds {
+        min: [-0.5, 0.0, -0.5],
+        max: [0.5, 1.0, 0.5],
+    }
+}
+
+/// The session with one solid crate model at the origin, and nothing else.
+fn yard() -> Session {
+    let mut s = flat();
+    s.set_model_bounds(BTreeMap::from([(CRATE.to_string(), crate_bounds())]));
+    s.run(
+        "entity.add",
+        &json!({"name": "Crate", "position": [0, 0, 0],
+                 "components": [{"type": "model", "asset": "models/crate.glb", "solid": true}]}),
+    )
+    .unwrap();
+    s
+}
+
+/// The crate's model component, as `entity.get` answers it.
+fn crate_model(s: &mut Session) -> Value {
+    let e = s.run("entity.get", &json!({"id": "Crate"})).unwrap();
+    e["components"][0].clone()
+}
+
+#[test]
+fn a_model_alone_is_hidden_and_shown_by_entity_set() {
+    let mut s = yard();
+    let shown = s.document().to_json().unwrap();
+    assert!(!shown.contains("\"visible\""), "{shown}");
+    // Hidden: no longer refused for an entity whose only component is a model.
+    s.run("entity.set", &json!({"id": "Crate", "visible": false}))
+        .unwrap();
+    assert_eq!(crate_model(&mut s)["visible"], false);
+    let hidden = s.document().to_json().unwrap();
+    assert_eq!(hidden.matches("\"visible\": false").count(), 1, "{hidden}");
+    // Hidden, it still counts for rays.
+    let hit = ray(&mut s, [0.0, 0.5, 6.0], [0.0, 0.0, -1.0]);
+    assert_eq!(hit["hit"], true, "{hit}");
+    assert_eq!(hit["name"], "Crate");
+    assert!(
+        (hit["distance_m"].as_f64().unwrap() - 5.5).abs() < 1e-9,
+        "{hit}"
+    );
+    // Shown again: the text is the one from before, to the character.
+    s.run("entity.set", &json!({"id": "Crate", "visible": true}))
+        .unwrap();
+    // A shown model has no `visible`, as a shown shape has none: the default is left out.
+    assert!(crate_model(&mut s).get("visible").is_none());
+    assert_eq!(s.document().to_json().unwrap(), shown);
+    // One undo step each way.
+    s.undo().unwrap();
+    assert_eq!(s.document().to_json().unwrap(), hidden);
+    s.undo().unwrap();
+    assert_eq!(s.document().to_json().unwrap(), shown);
+    s.redo().unwrap();
+    assert_eq!(s.document().to_json().unwrap(), hidden);
+    // A running world takes it too: the walker is stopped by the hidden crate, and the
+    // document is untouched until the running world is kept.
+    walker(&mut s, "Walker", [0.0, 0.0, 6.0]);
+    s.run("entity.set", &json!({"id": "Crate", "visible": true}))
+        .unwrap();
+    let before_play = s.document().to_json().unwrap();
+    assert!(!before_play.contains("\"visible\""), "{before_play}");
+    s.run("sim.start", &json!({})).unwrap();
+    s.run("entity.set", &json!({"id": "Crate", "visible": false}))
+        .unwrap();
+    assert_eq!(crate_model(&mut s)["visible"], false);
+    s.run(
+        "sim.input",
+        &json!({"entity": "Walker", "forward": 1, "yaw_deg": 0}),
+    )
+    .unwrap();
+    s.run("sim.step", &json!({"seconds": 4})).unwrap();
+    let z = z_of(&mut s, "Walker");
+    assert!(
+        (z - 0.8).abs() < 1e-9 || (z > 0.8 && z < 1.0),
+        "stopped by the hidden crate: z {z}"
+    );
+    s.run("sim.stop", &json!({"keep": false})).unwrap();
+    assert_eq!(s.document().to_json().unwrap(), before_play);
+    // Kept: the hidden crate is in the document, as one undo step.
+    s.run("sim.start", &json!({})).unwrap();
+    s.run("entity.set", &json!({"id": "Crate", "visible": false}))
+        .unwrap();
+    s.run("sim.stop", &json!({"keep": true})).unwrap();
+    assert_eq!(crate_model(&mut s)["visible"], false);
+    s.undo().unwrap();
+    assert_eq!(s.document().to_json().unwrap(), before_play);
+    // Bad values name the parameter, and change nothing.
+    refuse(
+        &mut s,
+        "entity.set",
+        json!({"id": "Crate", "visible": "no"}),
+        &["`visible` must be boolean"],
+    );
+}
+
+#[test]
+fn visible_leaves_a_collision_helper_beside_a_model_as_it_is() {
+    let mut s = flat();
+    s.run(
+        "entity.add",
+        &json!({"name": "Car", "position": [0, 0, 0],
+        "components": [
+            {"type": "model", "asset": "models/crate.glb"},
+            {"type": "shape", "kind": "box", "size": [4, 1.5, 2], "visible": false}
+        ]}),
+    )
+    .unwrap();
+    let helper_hidden = s.document().to_json().unwrap();
+    assert_eq!(
+        helper_hidden.matches("\"visible\": false").count(),
+        1,
+        "{helper_hidden}"
+    );
+    let car = |s: &mut Session| s.run("entity.get", &json!({"id": "Car"})).unwrap();
+    // Shown: the model is shown (it writes nothing) and the helper stays hidden.
+    s.run("entity.set", &json!({"id": "Car", "visible": true}))
+        .unwrap();
+    assert_eq!(s.document().to_json().unwrap(), helper_hidden);
+    // Hidden: the model hides; the helper is not touched.
+    s.run("entity.set", &json!({"id": "Car", "visible": false}))
+        .unwrap();
+    let e = car(&mut s);
+    assert_eq!(e["components"][0]["visible"], false, "{e}");
+    assert_eq!(e["components"][1]["visible"], false, "{e}");
+    assert_eq!(
+        s.document()
+            .to_json()
+            .unwrap()
+            .matches("\"visible\": false")
+            .count(),
+        2
+    );
+    // Hidden, the entity still counts for rays: its helper is hit.
+    let hit = ray(&mut s, [0.0, 0.5, 6.0], [0.0, 0.0, -1.0]);
+    assert_eq!(hit["hit"], true, "{hit}");
+    assert_eq!(hit["name"], "Car");
+    assert!(
+        (hit["distance_m"].as_f64().unwrap() - 5.0).abs() < 1e-9,
+        "{hit}"
+    );
+    // Shown again: the model comes back and the helper stays as it was.
+    s.run("entity.set", &json!({"id": "Car", "visible": true}))
+        .unwrap();
+    let e = car(&mut s);
+    assert!(e["components"][0].get("visible").is_none(), "{e}");
+    assert_eq!(e["components"][1]["visible"], false, "{e}");
+    assert_eq!(s.document().to_json().unwrap(), helper_hidden);
+    // The helper itself changes as any field of a shape.
+    s.run(
+        "entity.set_component",
+        &json!({"id": "Car", "component": {"type": "shape", "kind": "box", "size": [4, 1.5, 2]}}),
+    )
+    .unwrap();
+    assert!(!s.document().to_json().unwrap().contains("\"visible\""));
+}
+
+/// The hash of `yard` with a house beside the crate, as it was before a model could be hidden
+/// (2026-11-26): a world that never sets `visible` keeps its state hash.
+const YARD_HASH: &str = "30885157aec25767";
+
+#[test]
+fn a_world_that_never_hides_a_model_keeps_its_state_hash() {
+    let mut s = yard();
+    s.set_model_bounds(BTreeMap::from([
+        (CRATE.to_string(), crate_bounds()),
+        (HOUSE.to_string(), bounds()),
+    ]));
+    s.run(
+        "entity.add",
+        &json!({"name": "House", "position": [20, 0, 0],
+                 "components": [{"type": "model", "asset": "models/house.glb", "solid": true,
+                                 "collider": "mesh"}]}),
+    )
+    .unwrap();
+    let started = s.run("sim.start", &json!({})).unwrap();
+    assert_eq!(started["hash"], json!(YARD_HASH));
+    s.run("sim.stop", &json!({"keep": false})).unwrap();
+    // Hidden and shown again is the world never touched.
+    s.run("entity.set", &json!({"id": "Crate", "visible": false}))
+        .unwrap();
+    s.run("entity.set", &json!({"id": "Crate", "visible": true}))
+        .unwrap();
+    let started = s.run("sim.start", &json!({})).unwrap();
+    assert_eq!(started["hash"], json!(YARD_HASH));
 }

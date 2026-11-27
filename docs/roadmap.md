@@ -316,7 +316,9 @@ from the engine, as mechanisms with no game in them, in the order they are sched
     box per node named `*_collider` or `*-collider` in the glTF (not drawn), else a box per mesh
     of the finest level; the host measures them as the bounds, the spatial index holds them, and rays, lines
     of sight, projectiles and character collision use them (`decisions.md`). With it, a shape
-    with `visible: false`: a collision helper drawn nowhere. Open: convex parts (a turned mesh
+    with `visible: false`: a collision helper drawn nowhere; and (2026-11-26, after a game found
+    it refused) a model with `visible: false`, by `entity.set {visible}` on an entity whose only
+    component is a model, on a running world too. Open: convex parts (a turned mesh
     gets the box around it), trimesh colliders, a default collider in the file.
 12. ~~**A world finds its pack's assets**~~: done 2026-11-26: a world file finds the nearest
     `pack.json` above it (as engines find the project a scene belongs to), `--pack DIR` /
@@ -342,6 +344,11 @@ from the engine, as mechanisms with no game in them, in the order they are sched
     attachment holds any, or `cascade`) and `.list` (`design/attachments.md`). The simulation
     treats an attachment as part of its root entity. Open: a collider and a mass of its own, what
     an attachment changes (a suppressor's sound range), attachments in the far levels of a cell.
+    A socket declares the nodes a mount on it hides (2026-11-27, after a game asked for it): its
+    glTF node's `extras.gamecraft.hides`; left out at every level of detail and in the far
+    levels, drawn again when the mount comes off. `asset.list` names a model's nodes (`nodes`)
+    and what each socket hides (`hides`); `attachment.list` says what is hidden on each model
+    (`hidden`) and what each mount hides (`hides`) (`decisions.md`).
 15. ~~**Several water surfaces drawn in one picture:**~~ done 2026-11-26 on VisionCraft's
     integration rev (`41e92ca`, with item 9): water everywhere is the sea (one per scene), every
     outlined area a pond, a flat mesh item at its level with a water material; VisionCraft ranks

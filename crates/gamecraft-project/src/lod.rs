@@ -28,10 +28,17 @@
 //! `model` component (`lod_distances_m`, `draw_distance_m`), then the file
 //! (`asset.extras.gamecraft` with the same two fields, else `MSFT_screencoverage`), then
 //! [`rule`]: a screen-size rule from the model's size.
+//!
+//! **Hidden nodes.** A mount on a socket hides the nodes the socket names in its `extras`
+//! ([`Plan::hide`]; the names are read with the sockets into
+//! [`gamecraft_world::Socket::hides`]):
+//! a node so named, its levels of detail (`<name>_LOD<n>`) and everything below them are left
+//! out of the walk, at every level. [`node_names`] lists what a socket may name.
 
 use crate::model::{IDENTITY, MAX_NODE_DEPTH, MAX_NODE_VISITS, apply, mul, to_f64};
 use gamecraft_math::{DMat4, DQuat, DVec3, Portable, deg_to_rad};
 use gamecraft_world::MAX_MODEL_LOD_LEVELS;
+use gamecraft_world::attachments::{MAX_HIDDEN_NODES, is_node_name};
 use gltf::Document;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -62,6 +69,8 @@ pub const MIN_MODEL_SIZE_M: f64 = 0.1;
 const SETTINGS_KEY: &str = "gamecraft";
 /// The key of the screen coverage in a node's `extras`.
 const COVERAGE_KEY: &str = "MSFT_screencoverage";
+/// The key, in a socket node's `extras.gamecraft`, of the nodes a mount on it hides.
+const HIDES_KEY: &str = "hides";
 /// Most digits of the level number in a name.
 const MAX_LEVEL_DIGITS: usize = 6;
 
@@ -442,6 +451,9 @@ pub struct Plan {
     pub settings: LodOverride,
     /// What is broken in the file, as sentences.
     pub warnings: Vec<String>,
+    /// The nodes a mount hides ([`Plan::hide`]): never drawn, at any level, and nothing
+    /// below them either.
+    pub hidden: BTreeSet<usize>,
 }
 
 impl Default for Plan {
@@ -456,6 +468,7 @@ impl Default for Plan {
             coverage: None,
             settings: LodOverride::default(),
             warnings: Vec::new(),
+            hidden: BTreeSet::new(),
         }
     }
 }
@@ -927,44 +940,62 @@ pub fn follows_scale(
 /// object, and what the file says of their distances. Anything broken is a warning in
 /// [`Plan::warnings`]; this never fails.
 pub fn plan(document: &Document, json: &[u8]) -> Plan {
-    let mut plan = Plan::default();
-    let root: Value = match serde_json::from_slice(json) {
-        Ok(root) => root,
-        Err(e) => {
-            plan.warn(format!(
-                "the file's extensions and extras could not be read ({e}); the model is drawn \
-                 as one level"
-            ));
-            return plan;
-        }
-    };
-    plan.read_settings(root.get("asset"));
-    let nodes: Vec<&Value> = root
-        .get("nodes")
-        .and_then(Value::as_array)
-        .map(|n| n.iter().collect())
-        .unwrap_or_default();
-    let tree = Tree::of(document);
-    let reachable = tree.reachable();
-    plan.read_extension(&tree, &nodes, &reachable);
-    plan.read_names(&tree, &reachable);
-    for node in &tree.nodes {
-        let collider = is_collider_name(node.name().unwrap_or(""))
-            || node
-                .mesh()
-                .is_some_and(|m| is_collider_name(m.name().unwrap_or("")));
-        if collider {
-            plan.colliders.insert(node.index());
-        }
+    match serde_json::from_slice::<Value>(json) {
+        Ok(root) => Plan::of_json(document, &root),
+        Err(e) => Plan::unreadable(&e),
     }
-    plan.levels = plan
-        .groups
-        .iter()
-        .map(|g| g.members.len())
-        .max()
-        .unwrap_or(1)
-        .max(1);
-    plan
+}
+
+impl Plan {
+    /// The plan of a file whose extras and extensions could not be read as JSON: one level,
+    /// and a sentence that says so.
+    pub(crate) fn unreadable(e: &serde_json::Error) -> Plan {
+        let mut plan = Plan::default();
+        plan.warn(format!(
+            "the file's extensions and extras could not be read ({e}); the model is drawn as \
+             one level"
+        ));
+        plan
+    }
+
+    /// [`plan`] of a document and its JSON chunk already read as a value, so that a reader
+    /// that needs the chunk for more too (the sockets) parses it once.
+    pub(crate) fn of_json(document: &Document, root: &Value) -> Plan {
+        let mut plan = Plan::default();
+        plan.read(root, document);
+        plan
+    }
+
+    /// What the file's JSON says of its levels: the distances of its asset, the `MSFT_lod`
+    /// of its nodes and the names ending in a level number, and its collision nodes.
+    fn read(&mut self, root: &Value, document: &Document) {
+        self.read_settings(root.get("asset"));
+        let nodes: Vec<&Value> = root
+            .get("nodes")
+            .and_then(Value::as_array)
+            .map(|n| n.iter().collect())
+            .unwrap_or_default();
+        let tree = Tree::of(document);
+        let reachable = tree.reachable();
+        self.read_extension(&tree, &nodes, &reachable);
+        self.read_names(&tree, &reachable);
+        for node in &tree.nodes {
+            let collider = is_collider_name(node.name().unwrap_or(""))
+                || node
+                    .mesh()
+                    .is_some_and(|m| is_collider_name(m.name().unwrap_or("")));
+            if collider {
+                self.colliders.insert(node.index());
+            }
+        }
+        self.levels = self
+            .groups
+            .iter()
+            .map(|g| g.members.len())
+            .max()
+            .unwrap_or(1)
+            .max(1);
+    }
 }
 
 /// One primitive of the scene: where it is in the file (the node that shows it), its
@@ -1079,6 +1110,11 @@ pub fn walk<'a>(document: &'a Document, plan: &Plan) -> Result<Vec<Visit<'a>>, S
         let Some(node) = nodes.get(index) else {
             continue;
         };
+        // A node a mount hides is never drawn, as a level standing in for another, and its
+        // children are never reached.
+        if plan.hidden.contains(&index) {
+            continue;
+        }
         if stands_in {
             // A coarser level in the place of the finest node in the scene: it keeps its own
             // rotation and scale, not its translation.
@@ -1175,13 +1211,133 @@ pub fn colliders<'a>(document: &'a Document, plan: &Plan) -> Result<Vec<Visit<'a
     Ok(out)
 }
 
+impl Plan {
+    /// From now on the walk leaves the nodes `names` name out: a node whose name, else whose
+    /// mesh's name, is one of them, or one of them with a `_LOD<n>` suffix, is never drawn at
+    /// any level of detail, and nothing below it is either. A name no node has hides nothing.
+    pub fn hide(&mut self, document: &Document, names: &[String]) {
+        self.hidden = document
+            .nodes()
+            .filter(|node| names.iter().any(|name| node_is_named(node, name)))
+            .map(|node| node.index())
+            .collect();
+    }
+}
+
+/// Whether `name` names `node`: the node's own name, else its mesh's, is `name` or
+/// `<name>_LOD<n>` (the levels of one object, as `read_names` groups them).
+fn node_is_named(node: &gltf::Node<'_>, name: &str) -> bool {
+    let is = |n: &str| n == name || lod_name(n).is_some_and(|(base, _)| base == name);
+    node.name().is_some_and(is) || node.mesh().and_then(|m| m.name()).is_some_and(is)
+}
+
+/// The names of the model's nodes, each once, in the order of the file: what a socket's
+/// `hides` can name. A node without a name goes by its mesh's name; a node with neither is
+/// left out.
+pub fn node_names(document: &Document) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    document
+        .nodes()
+        .filter_map(|node| {
+            let name = node
+                .name()
+                .filter(|n| !n.is_empty())
+                .or_else(|| node.mesh().and_then(|m| m.name()))
+                .filter(|n| !n.is_empty())?;
+            seen.insert(name.to_string()).then(|| name.to_string())
+        })
+        .collect()
+}
+
+/// What a socket node declares in the `extras` of its node (`index`, `node`: for the
+/// sentences): the names go to `hides`, each once, at most [`MAX_HIDDEN_NODES`]; what is broken
+/// in the declaration is a sentence in `warnings` and hides nothing.
+fn read_hides(
+    extras: Option<&Value>,
+    node: &str,
+    index: usize,
+    hides: &mut Vec<String>,
+    warnings: &mut Vec<String>,
+) {
+    let Some(settings) = extras.and_then(|e| e.get(SETTINGS_KEY)) else {
+        return;
+    };
+    let Some(fields) = settings.as_object() else {
+        warnings.push(format!(
+            "node {index} (`{node}`): extras.{SETTINGS_KEY} is {}, not an object with \
+             `{HIDES_KEY}`; nothing is hidden on this socket",
+            short(settings)
+        ));
+        return;
+    };
+    for (key, value) in fields {
+        if key != HIDES_KEY {
+            warnings.push(format!(
+                "node {index} (`{node}`): `extras.{SETTINGS_KEY}.{key}` is not known; \
+                 `{HIDES_KEY}` is read"
+            ));
+            continue;
+        }
+        let Some(list) = value.as_array() else {
+            warnings.push(format!(
+                "node {index} (`{node}`): extras.{SETTINGS_KEY}.{HIDES_KEY} is {}, not a list \
+                 of node names; nothing is hidden on this socket",
+                short(value)
+            ));
+            continue;
+        };
+        let mut not_names: Vec<String> = Vec::new();
+        let mut beyond: Vec<String> = Vec::new();
+        for entry in list {
+            let Some(name) = entry.as_str().filter(|n| is_node_name(n)) else {
+                not_names.push(short(entry));
+                continue;
+            };
+            if hides.iter().any(|h| h == name) {
+                continue;
+            }
+            if hides.len() < MAX_HIDDEN_NODES {
+                hides.push(name.to_string());
+            } else {
+                beyond.push(name.to_string());
+            }
+        }
+        if !not_names.is_empty() {
+            warnings.push(format!(
+                "node {index} (`{node}`): extras.{SETTINGS_KEY}.{HIDES_KEY} names what is not a \
+                 node name ({}); they are ignored",
+                not_names.join(", ")
+            ));
+        }
+        if !beyond.is_empty() {
+            warnings.push(format!(
+                "node {index} (`{node}`): extras.{SETTINGS_KEY}.{HIDES_KEY} names {} nodes, more \
+                 than the {MAX_HIDDEN_NODES} a socket may hide; the ones beyond are ignored ({})",
+                MAX_HIDDEN_NODES + beyond.len(),
+                beyond.join(", ")
+            ));
+        }
+    }
+}
+
 /// The sockets of a model: every node of the default scene named `socket_<name>`
 /// ([`gamecraft_world::attachments::socket_name_of`]) with its position and full rotation in
-/// the asset's own axes, by name. A name used twice keeps the first; a node outside the scene
-/// has no place and is no socket. An error, never a panic, for a file without a scene or a node
-/// tree that is too deep or loops.
-pub fn sockets(document: &Document) -> Result<BTreeMap<String, gamecraft_world::Socket>, String> {
+/// the asset's own axes, by name, and the nodes a mount on it hides (`root`: the file's JSON
+/// chunk as a value, for each socket node's `extras.gamecraft.hides`; what is broken in a
+/// declaration is a sentence in `warnings`, and hides nothing). A name used twice keeps the
+/// first; a node outside the scene has no place and is no socket. An error, never a panic, for
+/// a file without a scene or a node tree that is too deep or loops.
+pub(crate) fn sockets(
+    document: &Document,
+    root: &Value,
+    warnings: &mut Vec<String>,
+) -> Result<BTreeMap<String, gamecraft_world::Socket>, String> {
     use gamecraft_world::attachments::socket_name_of;
+    let nodes_json: Vec<&Value> = root
+        .get("nodes")
+        .and_then(Value::as_array)
+        .map(|n| n.iter().collect())
+        .unwrap_or_default();
     let scene = document
         .default_scene()
         .or_else(|| document.scenes().next())
@@ -1215,16 +1371,16 @@ pub fn sockets(document: &Document) -> Result<BTreeMap<String, gamecraft_world::
         }
         let turn = parent_turn * (own * (1.0 / own_sq.sqrt()));
         let name = node.name().unwrap_or("");
-        if let Some(socket) = socket_name_of(name) {
+        if let Some(plain) = socket_name_of(name) {
             let position = DMat4::from_cols_array(&world).w_axis.truncate();
-            found.push((
-                index,
-                socket.to_string(),
-                gamecraft_world::Socket {
-                    position: position.to_array(),
-                    rotation: turn.to_array(),
-                },
-            ));
+            let mut socket = gamecraft_world::Socket {
+                position: position.to_array(),
+                rotation: turn.to_array(),
+                hides: Vec::new(),
+            };
+            let extras = nodes_json.get(index).and_then(|n| n.get("extras"));
+            read_hides(extras, name, index, &mut socket.hides, warnings);
+            found.push((index, plain.to_string(), socket));
         }
         stack.extend(node.children().map(|c| (c.index(), world, turn, depth + 1)));
     }

@@ -32,7 +32,11 @@ const ROLL_Z: [f64; 4] = [
 const IDENTITY: [f64; 4] = [0.0, 0.0, 0.0, 1.0];
 
 fn socket(position: [f64; 3], rotation: [f64; 4]) -> Socket {
-    Socket { position, rotation }
+    Socket {
+        position,
+        rotation,
+        hides: Vec::new(),
+    }
 }
 
 /// The sockets of the three test models, as a host measures them.
@@ -94,6 +98,40 @@ const ROLL_X: [f64; 4] = [
 ];
 /// A turn of 45 degrees about +X.
 const TILT_X: [f64; 4] = [0.3826834323650897, 0.0, 0.0, 0.9238795325112867];
+
+/// A socket at `position`, turned by `rotation`, that hides the nodes `names` of its model
+/// while something is mounted on it.
+fn hiding(position: [f64; 3], rotation: [f64; 4], names: &[&str]) -> Socket {
+    Socket {
+        position,
+        rotation,
+        hides: names.iter().map(|n| n.to_string()).collect(),
+    }
+}
+
+/// The sockets as a host measured them off files whose sockets declare what a mount hides:
+/// the base's `muzzle_thread` hides its flash hider and its sights, `rail_top` its sights,
+/// `rail_left` nothing; the adapter's `top` hides the adapter's own cap.
+fn declaring() -> BTreeMap<String, BTreeMap<String, Socket>> {
+    let mut measured = sockets();
+    measured.get_mut("models/base.glb").unwrap().insert(
+        "muzzle_thread".to_string(),
+        hiding([0.0, 0.05, -0.4], IDENTITY, &["Compensator", "Sights"]),
+    );
+    measured
+        .get_mut("models/base.glb")
+        .unwrap()
+        .get_mut("rail_top")
+        .unwrap()
+        .hides = vec!["Sights".to_string()];
+    measured
+        .get_mut("models/adapter.glb")
+        .unwrap()
+        .get_mut("top")
+        .unwrap()
+        .hides = vec!["Cap".to_string()];
+    measured
+}
 
 /// A session with a flat terrain, a base entity turned 30 degrees with its model twice as
 /// large, and the sockets handed over.
@@ -747,4 +785,175 @@ fn the_rotation_reported_is_the_turns_under_a_scale_per_axis() {
     assert!(tilt["world_scale"].is_null(), "{tilt}");
     let tree = tree_of(&s.run("attachment.list", &json!({})).unwrap(), "Tilt");
     assert!(tree["attachments"][0]["world_scale"].is_null(), "{tree}");
+}
+
+#[test]
+fn a_mount_hides_the_nodes_its_socket_declares_and_shows_them_again_when_it_comes_off() {
+    let mut s = with_base();
+    s.set_model_sockets(declaring());
+    // The answer of a mount says what it hides: its socket's declaration of the model it is
+    // mounted on, sorted, each name once.
+    let added = s
+        .run(
+            "attachment.add",
+            &json!({"entity": "Base", "socket": "muzzle_thread", "asset": "models/suppressor.glb"}),
+        )
+        .unwrap();
+    assert_eq!(added["hides"], json!(["Compensator", "Sights"]), "{added}");
+    let added = s
+        .run(
+            "attachment.add",
+            &json!({"entity": "Base", "socket": "rail_top", "asset": "models/adapter.glb"}),
+        )
+        .unwrap();
+    assert_eq!(added["hides"], json!(["Sights"]), "{added}");
+    let added = s
+        .run(
+            "attachment.add",
+            &json!({"entity": "Base", "path": ["rail_top"], "socket": "top", "asset": "models/optic.glb"}),
+        )
+        .unwrap();
+    assert_eq!(added["hides"], json!(["Cap"]), "{added}");
+    let added = s
+        .run(
+            "attachment.add",
+            &json!({"entity": "Base", "socket": "rail_left", "asset": "models/torch.glb"}),
+        )
+        .unwrap();
+    assert_eq!(
+        added["hides"],
+        json!([]),
+        "a socket that declares nothing: {added}"
+    );
+    // The list: each mount what it hides, and each model what is hidden on it now.
+    let tree = tree_of(&s.run("attachment.list", &json!({})).unwrap(), "Base");
+    assert_eq!(tree["hidden"], json!(["Compensator", "Sights"]), "{tree}");
+    let mount = |socket: &str| {
+        tree["attachments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["socket"] == socket)
+            .unwrap_or_else(|| panic!("no mount on {socket}: {tree}"))
+    };
+    assert_eq!(
+        mount("muzzle_thread")["hides"],
+        json!(["Compensator", "Sights"])
+    );
+    assert_eq!(mount("muzzle_thread")["hidden"], json!([]));
+    assert_eq!(mount("rail_top")["hides"], json!(["Sights"]));
+    assert_eq!(
+        mount("rail_top")["hidden"],
+        json!(["Cap"]),
+        "the adapter: what the optic on it hides"
+    );
+    assert_eq!(mount("rail_top")["attachments"][0]["hides"], json!(["Cap"]));
+    assert_eq!(mount("rail_top")["attachments"][0]["hidden"], json!([]));
+    assert_eq!(mount("rail_left")["hides"], json!([]));
+    assert_eq!(mount("rail_left")["hidden"], json!([]));
+    // A swap says it too: the mount stays on the same socket.
+    let swapped = s
+        .run(
+            "attachment.set",
+            &json!({"entity": "Base", "path": ["muzzle_thread"], "asset": "models/other.glb"}),
+        )
+        .unwrap();
+    assert_eq!(
+        swapped["hides"],
+        json!(["Compensator", "Sights"]),
+        "{swapped}"
+    );
+    // Taken off, the nodes are shown again: nothing is hidden on the base, though its
+    // sockets still declare names.
+    s.run(
+        "attachment.remove",
+        &json!({"entity": "Base", "path": ["muzzle_thread"]}),
+    )
+    .unwrap();
+    let tree = tree_of(&s.run("attachment.list", &json!({})).unwrap(), "Base");
+    assert_eq!(tree["hidden"], json!(["Sights"]), "{tree}");
+    s.run(
+        "attachment.remove",
+        &json!({"entity": "Base", "path": ["rail_top"], "cascade": true}),
+    )
+    .unwrap();
+    s.run(
+        "attachment.remove",
+        &json!({"entity": "Base", "path": ["rail_left"]}),
+    )
+    .unwrap();
+    let list = s.run("attachment.list", &json!({})).unwrap();
+    assert_eq!(list["entities"], json!([]), "nothing is mounted: {list}");
+    // The declarations are derived data: in no file.
+    let text = s.document().to_json().unwrap();
+    assert!(
+        !text.contains("Sights") && !text.contains("hides") && !text.contains("hidden"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_world_whose_sockets_were_not_measured_answers_no_hidden_nodes() {
+    // A world opened alone: nothing is mounted, as `attachment.add` needs the sockets; what
+    // a file carries mounts is listed, and hides nothing.
+    let mut world = with_base().document().clone();
+    let mut model = world
+        .entity(gamecraft_world::EntityId(1))
+        .unwrap()
+        .model()
+        .unwrap()
+        .clone();
+    model
+        .attachments
+        .push(Attachment::new("rail_top", "models/adapter.glb"));
+    world
+        .entity_mut(gamecraft_world::EntityId(1))
+        .unwrap()
+        .set_component(Component::Model(model));
+    let mut s = Session::new(world);
+    let added = s
+        .run(
+            "attachment.set",
+            &json!({"entity": "Base", "path": ["rail_top"], "asset": "models/other.glb"}),
+        )
+        .unwrap();
+    assert_eq!(added["hides"], json!([]), "{added}");
+    let tree = tree_of(&s.run("attachment.list", &json!({})).unwrap(), "Base");
+    assert_eq!(tree["hidden"], json!([]));
+    assert_eq!(tree["attachments"][0]["hides"], json!([]));
+}
+
+#[test]
+fn while_playing_the_game_master_s_mount_hides_nodes_on_the_running_world() {
+    let mut s = with_base();
+    s.set_model_sockets(declaring());
+    s.run("sim.start", &json!({})).unwrap();
+    let before = s.document().to_json().unwrap();
+    let added = s
+        .run(
+            "attachment.add",
+            &json!({"entity": "Base", "socket": "muzzle_thread", "asset": "models/suppressor.glb"}),
+        )
+        .unwrap();
+    assert_eq!(added["hides"], json!(["Compensator", "Sights"]), "{added}");
+    assert_eq!(
+        s.document().to_json().unwrap(),
+        before,
+        "the document is untouched"
+    );
+    let tree = tree_of(&s.run("attachment.list", &json!({})).unwrap(), "Base");
+    assert_eq!(tree["hidden"], json!(["Compensator", "Sights"]), "{tree}");
+    s.run(
+        "attachment.remove",
+        &json!({"entity": "Base", "path": ["muzzle_thread"]}),
+    )
+    .unwrap();
+    // Nothing is mounted, so nothing is hidden: the entity is no longer listed.
+    let list = s.run("attachment.list", &json!({})).unwrap();
+    assert_eq!(list["entities"], json!([]), "{list}");
+    assert_eq!(
+        s.document().to_json().unwrap(),
+        before,
+        "the document is untouched"
+    );
 }

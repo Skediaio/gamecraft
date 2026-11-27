@@ -29,6 +29,7 @@ pub fn world() -> World {
     let socket = |position: [f64; 3]| Socket {
         position,
         rotation: identity,
+        hides: Vec::new(),
     };
     let sockets: BTreeMap<String, BTreeMap<String, Socket>> = [
         (

@@ -12,6 +12,7 @@ fn model(asset: &str) -> Model {
         scale: 1.0,
         solid: true,
         collider: ModelCollider::Box,
+        visible: true,
         lod_distances_m: None,
         draw_distance_m: None,
         attachments: Vec::new(),
@@ -51,6 +52,45 @@ fn a_model_reads_with_its_defaults_and_writes_back() {
             .is_err()
     );
     assert!(Component::KINDS.contains(&"model"));
+}
+
+#[test]
+fn a_hidden_model_is_written_only_when_hidden() {
+    // Shown is the default and is left out: a world that never hides a model keeps its text.
+    let shown: Component =
+        serde_json::from_str(r#"{"type": "model", "asset": "models/crate.glb"}"#).unwrap();
+    assert!(!serde_json::to_string(&shown).unwrap().contains("visible"));
+    let hidden: Component =
+        serde_json::from_str(r#"{"type": "model", "asset": "models/crate.glb", "visible": false}"#)
+            .unwrap();
+    let text = serde_json::to_string(&hidden).unwrap();
+    assert_eq!(
+        text,
+        r#"{"type":"model","asset":"models/crate.glb","scale":1.0,"solid":false,"collider":"box","visible":false}"#
+    );
+    let again: Component = serde_json::from_str(&text).unwrap();
+    assert_eq!(again, hidden);
+    assert!(Model::of("models/crate.glb").visible);
+    assert!(
+        serde_json::from_str::<Component>(
+            r#"{"type": "model", "asset": "models/crate.glb", "visible": "no"}"#
+        )
+        .is_err()
+    );
+    // The renderer and the far levels take a shown model only; what collides takes the model
+    // hidden or not.
+    let mut w = world_with(model("models/crate.glb"), 0.0, 1.0);
+    let id = w.entities().next().unwrap().id;
+    let e = w.entity(id).unwrap();
+    assert!(e.visible_model().is_some());
+    w.entity_mut(id).unwrap().model_mut().unwrap().visible = false;
+    let e = w.entity(id).unwrap();
+    assert!(e.visible_model().is_none());
+    assert!(e.model().is_some());
+    assert!(e.visible_shape().is_none());
+    let e = w.entity_mut(id).unwrap();
+    assert!(e.model_mut().is_some());
+    assert!(e.shape_mut().is_none());
 }
 
 #[test]

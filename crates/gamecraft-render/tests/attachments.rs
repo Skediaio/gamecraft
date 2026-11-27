@@ -224,6 +224,7 @@ fn sockets() -> BTreeMap<String, BTreeMap<String, Socket>> {
                 Socket {
                     position: [0.0, 1.0, 0.0],
                     rotation: ROLL_Z,
+                    hides: Vec::new(),
                 },
             )]
             .into_iter()
@@ -236,6 +237,7 @@ fn sockets() -> BTreeMap<String, BTreeMap<String, Socket>> {
                 Socket {
                     position: [0.0, 0.2, 0.3],
                     rotation: IDENTITY,
+                    hides: Vec::new(),
                 },
             )]
             .into_iter()
@@ -501,6 +503,7 @@ fn a_model_stretched_along_one_axis_is_drawn_stretched_its_attachment_with_it() 
                 Socket {
                     position: [0.5, 0.0, 0.0],
                     rotation: IDENTITY,
+                    hides: Vec::new(),
                 },
             )]
             .into_iter()
@@ -689,6 +692,7 @@ fn an_attachment_is_never_drawn_beyond_where_its_root_s_model_stops_drawing() {
             Socket {
                 position: [0.0, 0.05, 0.0],
                 rotation: IDENTITY,
+                hides: Vec::new(),
             },
         )]
         .into_iter()
@@ -731,4 +735,570 @@ fn an_attachment_is_never_drawn_beyond_where_its_root_s_model_stops_drawing() {
     // Fourteen metres away: both draw.
     let near = picture(&mut r, looking_from(14.0));
     assert!(centroid(&near, is_green).is_some(), "near, the slabs draw");
+}
+
+// ----------------------------------------------------- the nodes a mount hides
+
+/// One node of [`launcher`]: its name, its mesh (so many unit cubes side by side along x, in
+/// a colour) or none for a socket, its scale and where it stands.
+#[derive(Clone, Copy)]
+struct Spec {
+    name: &'static str,
+    mesh: Option<(usize, [f64; 3])>,
+    scale: [f64; 3],
+    at: [f64; 3],
+}
+
+const fn cube_spec(
+    name: &'static str,
+    cubes: usize,
+    color: [f64; 3],
+    scale: [f64; 3],
+    at: [f64; 3],
+) -> Spec {
+    Spec {
+        name,
+        mesh: Some((cubes, color)),
+        scale,
+        at,
+    }
+}
+
+const fn socket_spec(name: &'static str, at: [f64; 3]) -> Spec {
+    Spec {
+        name,
+        mesh: None,
+        scale: [1.0; 3],
+        at,
+    }
+}
+
+/// A launcher with a red body 1 m long and `socket_muzzle_thread` at the muzzle, with
+/// `declaration` on it (its `extras`); with `muzzle`, a muzzle device of three levels of detail
+/// named Unity style (3, 2 and 1 cubes of 0.1 m, each its own material, green), without it the
+/// same body and socket and nothing else.
+fn launcher(declaration: serde_json::Value, muzzle: bool) -> Vec<u8> {
+    let corners = cube();
+    let all = [
+        cube_spec("Body", 1, RED, [1.0, 0.2, 0.2], [0.5, 0.0, 0.0]),
+        cube_spec("Muzzle_LOD0", 3, GREEN, [0.1; 3], [1.0, 0.05, 0.0]),
+        cube_spec("Muzzle_LOD1", 2, GREEN, [0.1; 3], [1.0, 0.05, 0.0]),
+        cube_spec("Muzzle_LOD2", 1, GREEN, [0.12; 3], [1.0, 0.04, 0.0]),
+        socket_spec("socket_muzzle_thread", [1.0, 0.1, 0.0]),
+    ];
+    let specs: Vec<Spec> = all
+        .iter()
+        .copied()
+        .filter(|s| muzzle || !s.name.starts_with("Muzzle"))
+        .collect();
+    let mut bin: Vec<u8> = Vec::new();
+    let mut views = Vec::new();
+    let mut accessors = Vec::new();
+    let mut meshes = Vec::new();
+    let mut materials = Vec::new();
+    let mut nodes = Vec::new();
+    for (i, spec) in specs.iter().enumerate() {
+        let Spec {
+            name,
+            mesh,
+            scale,
+            at,
+        } = spec;
+        let mut node = serde_json::json!({"name": name, "translation": at, "scale": scale});
+        if let Some((cubes, color)) = mesh {
+            let offset = bin.len();
+            let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+            for b in 0..*cubes {
+                for p in &corners {
+                    let p = [p[0] + b as f32, p[1], p[2]];
+                    for k in 0..3 {
+                        lo[k] = lo[k].min(p[k]);
+                        hi[k] = hi[k].max(p[k]);
+                        bin.extend_from_slice(&p[k].to_le_bytes());
+                    }
+                }
+            }
+            views.push(serde_json::json!({"buffer": 0, "byteOffset": offset, "byteLength": bin.len() - offset}));
+            accessors.push(serde_json::json!({
+                "bufferView": views.len() - 1, "componentType": 5126, "count": cubes * 36,
+                "type": "VEC3", "min": lo, "max": hi,
+            }));
+            materials.push(serde_json::json!({
+                "name": format!("m{i}"),
+                "pbrMetallicRoughness": {
+                    "baseColorFactor": [color[0], color[1], color[2], 1.0],
+                    "metallicFactor": 0.0,
+                    "roughnessFactor": 0.9,
+                },
+            }));
+            meshes.push(serde_json::json!({"primitives": [{
+                "attributes": {"POSITION": accessors.len() - 1}, "material": i}]}));
+            node["mesh"] = serde_json::json!(i);
+        }
+        if name.starts_with("socket_") && !declaration.is_null() {
+            node["extras"] = declaration.clone();
+        }
+        nodes.push(node);
+    }
+    let roots: Vec<usize> = (0..nodes.len()).collect();
+    let doc = serde_json::json!({
+        "asset": {"version": "2.0"},
+        "scene": 0,
+        "scenes": [{"nodes": roots}],
+        "nodes": nodes,
+        "meshes": meshes,
+        "materials": materials,
+        "buffers": [{"byteLength": bin.len()}],
+        "bufferViews": views,
+        "accessors": accessors,
+    });
+    gamecraft_project::textures::pack_glb(&serde_json::to_vec(&doc).unwrap(), Some(&bin)).unwrap()
+}
+
+/// The launcher whose muzzle thread declares that a mount on it hides the muzzle device.
+fn threaded() -> Vec<u8> {
+    launcher(
+        serde_json::json!({"gamecraft": {"hides": ["Muzzle"]}}),
+        true,
+    )
+}
+
+/// The same launcher without its muzzle device, its socket declaring nothing: what the other
+/// one draws once its muzzle device is hidden.
+fn plain() -> Vec<u8> {
+    launcher(serde_json::Value::Null, false)
+}
+
+/// A blue suppressor 0.3 m on each side, standing on its socket's origin.
+fn suppressor() -> Vec<u8> {
+    glb(&[Part::cube(
+        "Suppressor",
+        [-0.15, 0.0, -0.15],
+        [0.3, 0.3, 0.3],
+        BLUE,
+    )])
+}
+
+/// The sockets of a model as the host measures them from its file.
+fn measured(asset: &str, bytes: &[u8]) -> BTreeMap<String, BTreeMap<String, Socket>> {
+    let summary = gamecraft_project::inspect(bytes, &|_: &str| None).unwrap();
+    [(asset.to_string(), summary.sockets.clone())]
+        .into_iter()
+        .collect()
+}
+
+/// A model at `at`: its levels end at 3 m and 6 m, it is drawn to 50 m; with a suppressor on
+/// its muzzle thread when `mounted`.
+fn launcher_entity(name: &str, at: [f64; 3], asset: &str, mounted: bool) -> EntityDraft {
+    let mut model = Model {
+        lod_distances_m: Some(vec![3.0, 6.0]),
+        draw_distance_m: Some(50.0),
+        ..Model::of(asset)
+    };
+    if mounted {
+        model.attachments = vec![Attachment::new("muzzle_thread", "models/suppressor.glb")];
+    }
+    EntityDraft {
+        name: name.into(),
+        position: at,
+        components: vec![Component::Model(model)],
+        ..EntityDraft::default()
+    }
+}
+
+fn provide_launcher(r: &mut WorldRenderer) {
+    r.provide_asset("models/launcher.glb", threaded());
+    r.provide_asset("models/plain.glb", plain());
+    r.provide_asset("models/suppressor.glb", suppressor());
+}
+
+/// The sockets of both models as the host measures them, in one map.
+fn measured_both() -> BTreeMap<String, BTreeMap<String, Socket>> {
+    let mut sockets = measured("models/launcher.glb", &threaded());
+    for (asset, own) in measured("models/plain.glb", &plain()) {
+        sockets.insert(asset, own);
+    }
+    sockets
+}
+
+/// A world with one model at the origin: the launcher (`models/launcher.glb`) or the same
+/// without its muzzle device (`models/plain.glb`), with a suppressor on its muzzle thread
+/// when `mounted`.
+fn launcher_world(asset: &str, mounted: bool) -> (World, gamecraft_world::HeightField) {
+    let (mut world, hf) = flat();
+    world.set_model_sockets(measured_both());
+    world
+        .add_entity(launcher_entity(
+            if mounted { "Mounted" } else { "Bare" },
+            [0.0; 3],
+            asset,
+            mounted,
+        ))
+        .unwrap();
+    (world, hf)
+}
+
+/// A camera `d` metres in front of a launcher at the origin, at its height: its levels end at
+/// 3 m and 6 m, so 2.5 m draws the finest, 4 m the second and 10 m the coarsest.
+fn looking(d: f64) -> Camera {
+    Camera {
+        position: [0.6, 0.5, d],
+        target: [0.6, 0.15, 0.0],
+        fov_y_deg: 50.0,
+    }
+}
+
+/// The level the model `asset` drew at in a picture, and the triangles it submitted there.
+fn drew(p: &Picture, asset: &str) -> (usize, u64) {
+    let row = p
+        .stats
+        .models
+        .iter()
+        .find(|m| m.asset == asset)
+        .unwrap_or_else(|| panic!("{asset} is in the picture's stats: {:?}", p.stats.models));
+    let drawn: Vec<(usize, u64)> = row
+        .levels
+        .iter()
+        .filter(|l| l.instances > 0)
+        .map(|l| (l.level, l.triangles))
+        .collect();
+    assert_eq!(drawn.len(), 1, "one level draws: {:?}", row.levels);
+    (drawn[0].0, drawn[0].1)
+}
+
+fn save(p: &Picture, name: &str) {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../out");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join(format!("render-hidden-nodes-{name}.png")),
+        encode_png(&p.rgba, p.width, p.height).unwrap(),
+    )
+    .unwrap();
+}
+
+/// How many pixels differ between two pictures of one size by more than `tolerance` in a
+/// channel, and the least and the greatest column they lie in. Two items of one asset that
+/// hold the same geometry with other levels of detail shade the ground about them a step
+/// differently (the renderer's dither), so "the same picture" is compared with a tolerance of
+/// 2, and a part that is drawn or not differs by far more.
+fn differences(a: &Picture, b: &Picture, tolerance: u8) -> (usize, usize, usize) {
+    assert_eq!((a.width, a.height), (b.width, b.height));
+    let (mut n, mut left, mut right) = (0usize, usize::MAX, 0usize);
+    for (i, (pa, pb)) in a
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(b.rgba.as_chunks::<4>().0)
+        .enumerate()
+    {
+        let far = (0..3).any(|k| pa[k].abs_diff(pb[k]) > tolerance);
+        if far {
+            n += 1;
+            let x = i % a.width as usize;
+            left = left.min(x);
+            right = right.max(x);
+        }
+    }
+    (n, left, right)
+}
+
+/// Two pictures show the same thing: no pixel differs by more than the dither.
+fn same_picture(a: &[Picture], b: &[Picture], what: &str) {
+    for (p, was) in a.iter().zip(b) {
+        let (n, left, _) = differences(p, was, 2);
+        assert_eq!(n, 0, "{what}: {n} pixels differ, from column {left}");
+    }
+}
+
+#[test]
+fn the_parse_leaves_a_hidden_node_out_of_every_level() {
+    let bytes = threaded();
+    let all = gamecraft_render::model::parse(&bytes, &|_: &str| None).unwrap();
+    assert_eq!(
+        (
+            all.triangles_at(0),
+            all.triangles_at(1),
+            all.triangles_at(2)
+        ),
+        (Some(48), Some(36), Some(24))
+    );
+    let hidden =
+        gamecraft_render::model::parse_hidden(&bytes, &|_: &str| None, &["Muzzle".to_string()])
+            .unwrap();
+    // The body alone, 12 triangles, at every level: the three muzzle nodes are not read.
+    assert_eq!(
+        (
+            hidden.triangles_at(0),
+            hidden.triangles_at(1),
+            hidden.triangles_at(2)
+        ),
+        (Some(12), Some(12), Some(12))
+    );
+    // Part for part what the launcher without its muzzle device holds.
+    let plain = gamecraft_render::model::parse(&plain(), &|_: &str| None).unwrap();
+    assert_eq!(hidden.prims, plain.prims);
+    // The levels of the file are the model's own (three, all drawn, nothing broken); only
+    // their triangles are fewer. Its distances and its images are the model's own too.
+    assert_eq!(hidden.lods.read.levels, 3);
+    assert_eq!(hidden.lods.read.drawn, all.lods.read.drawn);
+    assert_eq!(hidden.lods.read.triangles, [12, 12, 12]);
+    assert!(
+        hidden.lods.read.warnings.is_empty(),
+        "{:?}",
+        hidden.lods.read
+    );
+    assert_eq!(hidden.lods.read.file, all.lods.read.file);
+    assert_eq!(hidden.images, all.images);
+    // A name no node has changes nothing.
+    assert_eq!(
+        gamecraft_render::model::parse_hidden(&bytes, &|_: &str| None, &["Nothing".to_string()])
+            .unwrap(),
+        all
+    );
+    // Every node hidden: nothing is read, and no error (an item of it draws nothing).
+    let nothing = gamecraft_render::model::parse_hidden(
+        &bytes,
+        &|_: &str| None,
+        &["Body".to_string(), "Muzzle".to_string()],
+    )
+    .unwrap();
+    assert!(nothing.prims.is_empty(), "{:?}", nothing.prims);
+    assert_eq!(nothing.triangles_at(0), None);
+    // The host reads the same declaration off the socket; the other model's socket declares
+    // nothing.
+    let sockets = measured_both();
+    assert_eq!(
+        sockets["models/launcher.glb"]["muzzle_thread"].hides,
+        ["Muzzle"]
+    );
+    assert!(
+        sockets["models/plain.glb"]["muzzle_thread"]
+            .hides
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_mount_hides_the_nodes_its_socket_declares_at_every_level_and_taking_it_off_shows_them() {
+    let Some((_gpu, mut r)) = renderer() else {
+        return;
+    };
+    provide_launcher(&mut r);
+    let far = Camera {
+        position: [0.6, 80.0, 500.0],
+        target: [0.6, 0.0, 0.0],
+        fov_y_deg: 50.0,
+    };
+    // The model from 2.5 m (its finest level), 4 m (the second), 10 m (the coarsest), and
+    // its cell from 500 m (the merged far level, beyond the cell's 300 m).
+    let shots = |r: &mut WorldRenderer, tag: &str| -> Vec<Picture> {
+        let mut out = Vec::new();
+        for (name, camera) in [
+            ("lod0", looking(2.5)),
+            ("lod1", looking(4.0)),
+            ("lod2", looking(10.0)),
+            ("far", far),
+        ] {
+            let p = picture(r, camera);
+            save(&p, &format!("{tag}-{name}"));
+            out.push(p);
+        }
+        out
+    };
+    const LAUNCHER: &str = "models/launcher.glb";
+    const PLAIN: &str = "models/plain.glb";
+    let (bare, hf) = launcher_world(LAUNCHER, false);
+    assert_eq!(r.sync(&bare, Some(&hf)), Vec::<String>::new());
+    let before = shots(&mut r, "bare");
+    for (p, (level, triangles)) in before.iter().zip([(0, 48), (1, 36), (2, 24)]) {
+        assert_eq!(drew(p, LAUNCHER), (level, triangles), "bare, level {level}");
+    }
+    assert_eq!(
+        (before[3].stats.hlod.drawn, before[3].stats.hlod.triangles),
+        (1, 24),
+        "the far level merges the body and the muzzle device"
+    );
+    // The same model without its muzzle device: the pictures differ, and only at the muzzle
+    // end (right of the middle).
+    let (plain, _) = launcher_world(PLAIN, false);
+    // The model has one level, so the component's two switch distances are more than it has
+    // changes of level: said, and not used.
+    let problems = r.sync(&plain, Some(&hf));
+    assert!(
+        problems.len() == 1
+            && problems[0].starts_with("Model `models/plain.glb`: `lod_distances_m` gives 2"),
+        "{problems:?}"
+    );
+    let without = shots(&mut r, "plain");
+    for p in &without[..3] {
+        let level = drew(p, PLAIN).0;
+        assert_eq!(drew(p, PLAIN), (level, 12), "plain, level {level}");
+    }
+    // Seen from 2.5 m and from 4 m the difference is the muzzle device, right of the middle.
+    // (From 10 m its shaded side is a few dark pixels, as the ground's: the counts say it.)
+    for i in 0..2 {
+        let (n, left, _) = differences(&without[i], &before[i], 2);
+        assert!(
+            n > 0 && left > 160,
+            "{n} pixels differ, from column {left}: the muzzle device is at the muzzle end"
+        );
+    }
+    assert_eq!(
+        (without[3].stats.hlod.drawn, without[3].stats.hlod.triangles),
+        (1, 12),
+        "the far level merges the body alone"
+    );
+
+    // A suppressor on the muzzle thread: the socket hides the muzzle device, and what is drawn
+    // is what the model without it draws, with the suppressor: the same picture, pixel for
+    // pixel, at every level.
+    let (mounted, _) = launcher_world(LAUNCHER, true);
+    assert_eq!(r.sync(&mounted, Some(&hf)), Vec::<String>::new());
+    let hidden = shots(&mut r, "mounted");
+    for (p, level) in hidden.iter().zip([0, 1, 2]) {
+        assert_eq!(drew(p, LAUNCHER), (level, 12), "mounted: the body alone");
+    }
+    assert_eq!(
+        (hidden[3].stats.hlod.drawn, hidden[3].stats.hlod.triangles),
+        (1, 12),
+        "the far level merges the body alone"
+    );
+    let (plain_mounted, _) = launcher_world(PLAIN, true);
+    assert_eq!(r.sync(&plain_mounted, Some(&hf)).len(), 1);
+    let reference = shots(&mut r, "plain-mounted");
+    same_picture(
+        &reference,
+        &hidden,
+        "a hidden muzzle device leaves what a model without one draws",
+    );
+
+    // Taken off: the nodes are shown again, as before (to the dither), and where the model
+    // without the muzzle device has none.
+    assert_eq!(r.sync(&bare, Some(&hf)), Vec::<String>::new());
+    let again = shots(&mut r, "again");
+    same_picture(&again, &before, "shown again after unmounting");
+    for (p, (level, triangles)) in again.iter().zip([(0, 48), (1, 36), (2, 24)]) {
+        assert_eq!(
+            drew(p, LAUNCHER),
+            (level, triangles),
+            "again, level {level}"
+        );
+    }
+    assert_eq!(
+        (again[3].stats.hlod.drawn, again[3].stats.hlod.triangles),
+        (1, 24),
+        "the far level merges the muzzle device again"
+    );
+    for i in 0..2 {
+        let (n, left, _) = differences(&again[i], &without[i], 2);
+        assert!(
+            n > 0 && left > 160,
+            "{n} pixels differ from the model without the muzzle device, from column {left}"
+        );
+    }
+}
+
+#[test]
+fn a_mounted_launcher_and_a_bare_one_of_the_same_asset_each_draw_their_own_nodes() {
+    let Some((_gpu, mut r)) = renderer() else {
+        return;
+    };
+    provide_launcher(&mut r);
+    const LAUNCHER: &str = "models/launcher.glb";
+    const PLAIN: &str = "models/plain.glb";
+    // Both of them in the picture, from above their height: each farther than 3 m, at its
+    // second level.
+    let camera = Camera {
+        position: [2.0, 1.0, 5.5],
+        target: [1.9, 0.1, 0.0],
+        fov_y_deg: 50.0,
+    };
+    // Left: a launcher with a suppressor on its muzzle thread. Right: a bare one.
+    let (mut world, hf) = flat();
+    world.set_model_sockets(measured_both());
+    world
+        .add_entity(launcher_entity("Mounted", [0.0; 3], LAUNCHER, true))
+        .unwrap();
+    world
+        .add_entity(launcher_entity("Bare", [3.0, 0.0, 0.0], LAUNCHER, false))
+        .unwrap();
+    assert_eq!(r.sync(&world, Some(&hf)), Vec::<String>::new());
+    let p = picture(&mut r, camera);
+    save(&p, "two-launchers");
+    let rows: Vec<&gamecraft_render::ModelStats> = p
+        .stats
+        .models
+        .iter()
+        .filter(|m| m.asset == LAUNCHER)
+        .collect();
+    assert_eq!(rows.len(), 2, "one item for each, of the same asset");
+    let mut triangles: Vec<u64> = rows
+        .iter()
+        .map(|row| {
+            row.levels
+                .iter()
+                .filter(|l| l.instances > 0)
+                .map(|l| l.triangles)
+                .sum()
+        })
+        .collect();
+    triangles.sort_unstable();
+    // The mounted one is near (its finest level, the body alone); the bare one is farther
+    // than 3 m (its second level: the body and the muzzle device).
+    assert_eq!(triangles, [12, 36], "{triangles:?}");
+    // What they draw is what a model without the muzzle device with a suppressor and a bare
+    // launcher draw: the same picture.
+    let (mut reference, _) = flat();
+    reference.set_model_sockets(measured_both());
+    reference
+        .add_entity(launcher_entity("Mounted", [0.0; 3], PLAIN, true))
+        .unwrap();
+    reference
+        .add_entity(launcher_entity("Bare", [3.0, 0.0, 0.0], LAUNCHER, false))
+        .unwrap();
+    assert_eq!(r.sync(&reference, Some(&hf)).len(), 1);
+    let was = picture(&mut r, camera);
+    save(&was, "two-launchers-reference");
+    same_picture(&[was], &[p], "each launcher draws its own nodes");
+}
+
+#[test]
+fn a_model_of_which_a_mount_hides_everything_draws_nothing() {
+    let Some((_gpu, mut r)) = renderer() else {
+        return;
+    };
+    // The launcher with a socket that hides its body and its muzzle device.
+    let all = launcher(
+        serde_json::json!({"gamecraft": {"hides": ["Body", "Muzzle"]}}),
+        true,
+    );
+    r.provide_asset("models/all.glb", all.clone());
+    r.provide_asset("models/suppressor.glb", suppressor());
+    let (mut world, hf) = flat();
+    let mut sockets = measured("models/all.glb", &all);
+    for (asset, own) in measured("models/launcher.glb", &threaded()) {
+        sockets.insert(asset, own);
+    }
+    world.set_model_sockets(sockets);
+    world
+        .add_entity(launcher_entity("All", [0.0; 3], "models/all.glb", true))
+        .unwrap();
+    let problems = r.sync(&world, Some(&hf));
+    assert_eq!(problems, Vec::<String>::new(), "{problems:?}");
+    let p = picture(&mut r, looking(2.5));
+    save(&p, "all-hidden");
+    assert!(
+        centroid(&p, is_red).is_none() && centroid(&p, is_green).is_none(),
+        "nothing of the model is drawn"
+    );
+    assert!(
+        centroid(&p, is_blue).is_some(),
+        "the suppressor on it is drawn"
+    );
+    assert!(
+        p.stats.models.iter().all(|m| m.asset != "models/all.glb"),
+        "no item of the model: {:?}",
+        p.stats.models
+    );
 }
