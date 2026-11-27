@@ -197,6 +197,9 @@ the project's `ENGINE-WISHLIST.md`):
   licence record, listed once by `asset.list` and `asset.credits` (`docs/design/projects.md`).
   Since 2026-11-27 the renderer also uploads an image once however many models show it, and the
   browser fetches a shared texture once.
+  2026-11-27: `asset.reimport` brings the models a pack already held into the store in place
+  (`gamecraft-cli asset reimport DIR`, `--dry-run` to measure first); running it on the showcase
+  pack is the developer's call.
 - ~~**Distance LOD and culling for models**~~: done 2026-11-25. A glTF model's levels
   (`_LOD<n>` names, `MSFT_lod`) are drawn by distance and the model is culled beyond a draw
   distance, both from the file (`asset.extras.gamecraft`, `MSFT_screencoverage`), the

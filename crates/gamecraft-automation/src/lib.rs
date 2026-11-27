@@ -37,6 +37,8 @@ mod lines;
 pub mod mcp;
 #[cfg(not(target_arch = "wasm32"))]
 mod projects;
+#[cfg(not(target_arch = "wasm32"))]
+mod reimport;
 pub mod rpc;
 #[cfg(not(target_arch = "wasm32"))]
 mod terrain_cache;

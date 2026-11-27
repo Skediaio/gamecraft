@@ -17,6 +17,7 @@ Subcommands:
   replay     Run a journal of a play session again and compare its state hashes
   new        Write an empty world file
   project    Make, open, describe, export and query a project folder (packs, layers, mods)
+  asset      Move a project's embedded model images into its texture store (reimport)
   serve      JSON-lines server on stdin and stdout, for scripts
   mcp        Model Context Protocol server on stdin and stdout, for agents
   help       This text; `help <subcommand>` explains one
@@ -149,6 +150,23 @@ Usage: gamecraft-cli new FILE [--name NAME] [--seed N]
 
 Writes an empty world (no terrain, the default environment, no entities) to FILE, a .gamecraft
 file that must not exist yet, and prints {path, bytes, name, seed}.";
+
+pub const ASSET: &str = "\
+Usage: gamecraft-cli asset reimport DIR [--path P] [--dry-run]
+
+Takes the images a project's models kept for their own (embedded in each .glb, or beside a .gltf)
+into the pack's texture store (assets/textures/<content-hash>.<png | jpg>), as asset.import
+does for a new model: the command asset.reimport over the root pack of the project in DIR. The
+models are rewritten in place to refer to the store and draw exactly as before; a model whose
+images are in the store already, or that has none, is left byte for byte. Nothing is written
+while a model cannot be rewritten. The answer is the command's: {pack, dry_run, models, textures,
+files, removed, bytes_before, bytes_after, bytes_saved}. Try it with --dry-run first, or on a copy:
+git sees every rewritten model as a changed file. As project open does, it writes the project's
+index into DIR/.gamecraft-index.
+
+Options:
+  --path P     Only this model of the pack, by its path inside assets/ (models/crate.glb)
+  --dry-run    Answer only: say what would be written, removed and saved, and change nothing";
 
 pub const SERVE: &str = "\
 Usage: gamecraft-cli serve [--automation-read-root DIR] [--automation-write-root DIR]

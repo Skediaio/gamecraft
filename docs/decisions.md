@@ -8,6 +8,55 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-11-27: A pack's old models are brought into the texture store in place
+
+Showcase step 1 stored a new model's images in the pack's texture store but left the models a
+pack already held as they were: a pack from before (the 29-model showcase block, 21 MB, the same
+12 JPEGs in each model) kept its embedded copies on disk until someone imported every model
+again, by hand, with the source files at hand. `asset.reimport` now does it in place. Decisions:
+
+- **In place, not from the sources.** The command runs the same import (`textures::import`) on
+  each model of the pack where it lies, and writes the rewritten model, a rebuilt buffer file and
+  the new textures back under their own names. Chosen over re-running `asset.import` (it needs
+  the source files and a new `to`, and writes a new asset instead of changing the old one: every
+  entity referring to the old path would need editing) and over converting when the pack loads
+  (the copies would stay on disk, which is the cost being removed).
+- **"An image of its own" is the import's rule, not the file extension.** An image in a buffer
+  view, a `data:` URI or a file beside a `.gltf` moves; a model whose every image already names
+  the store, or that has none, is left byte for byte (`textures::has_embedded_images`). So a
+  second run is a no-op, and a dry run's answer can be compared with the run's.
+- **The store's rules are an import's.** The same content hash; a texture new to the pack is
+  stored with the model's licence, author and source (as `asset.import` writes them without
+  `textures`: a model's title and changes stay the model's); an image the pack has is reused once
+  its file holds that very image and has its record; any other bytes under that name are refused.
+  The run is planned whole before anything is written, so one bad model, or a collision, changes
+  nothing; then the files are written as a whole (each first as a temporary file beside its
+  target, all renamed once every one is there).
+- **The root pack only**: the models of the open project's root pack, or of the pack a world file
+  found, never a dependency's. `asset.import` writes into the root pack too, and a dependency is
+  another pack's to change.
+- **An image file beside a `.gltf` goes once nobody reads it.** Its bytes are in the store, and
+  without a record of its own the pack would no longer open with it (the licence gate). It stays
+  when it has a record of its own (an asset) or when a model out of scope still reads it. Chosen
+  over writing a record for the orphan (an asset nothing uses) and over leaving a pack that does
+  not open.
+- **A dry run answers first.** `dry_run` gives the same answer, with `bytes_before`,
+  `bytes_after` and `bytes_saved` over what changes, and writes nothing: the command changes
+  binary files under version control, so an agent looks before it leaps. The showcase block was
+  measured with it before anyone lets the command at it.
+- **The document, the hash and the picture do not move.** The import refuses a model that would
+  not read the same (triangles, bounds, counts), so the bounds, parts and sockets the session
+  holds stay right and are not handed over again; the renderer is handed the rewritten models
+  again. A GPU test compares a picture before and after byte for byte (after one warm-up picture:
+  the first picture a renderer draws differs by one step of 8-bit colour). The test found that
+  the CLI's pictures synced the scene on the world's revision only, so a model rewritten on disk
+  (or imported after entities named it) was not drawn until the document changed: they sync
+  now when files were handed over an open renderer too (`gamecraft-cli/src/gpu.rs`).
+- **The command line gets `asset reimport DIR [--path P] [--dry-run]`.** It had no asset commands,
+  and `run` cannot write into a pack (its write root is the `--out` folder), so the command is
+  shaped as `project <action> DIR`: the project folder opened, the root pack's models reimported,
+  the command's answer printed.
+
 ### 2026-11-27: An image is one GPU texture, shared by every model that shows it
 
 The texture store (2026-11-24) keeps each image of a pack once on disk, but the renderer still
