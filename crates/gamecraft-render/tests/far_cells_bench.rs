@@ -2,7 +2,10 @@
 //! fixed camera that looks over it. Prints how many items the renderer holds, what the far
 //! levels drew, the draw calls of a frame per pass, and the CPU time of a frame:
 //! `WorldRenderer::draw` (the renderer's culling, planning and recording) and the finishing
-//! and submission of the frame's command buffer. Run it in release:
+//! and submission of the frame's command buffer. It also prints the memory the device's
+//! allocator holds before the sync, after it and after the frames: everything, and the buffers
+//! of meshes, which without a terrain are the far levels' merged meshes (a block's are made the
+//! first frame it takes over, not at the sync). Run it in release:
 //!
 //! `cargo test --release -p gamecraft-render --test far_cells_bench -- --ignored --nocapture`
 //!
@@ -28,6 +31,8 @@ const DEFAULT_SHAPES: usize = 548 * 548;
 const SPACING_M: f64 = 8.0;
 /// Frames timed after the warm-up.
 const FRAMES: u32 = 20;
+/// Live frames after a sync that draw nothing new, to time a frame with nothing to merge.
+const QUIET_FRAMES: usize = 5;
 /// The camera: over one corner, looking at the town's middle.
 const CAMERA: Camera = Camera {
     position: [-200.0, 300.0, -200.0],
@@ -50,6 +55,20 @@ fn gpu() -> Option<(MutexGuard<'static, ()>, wgpu::Device, wgpu::Queue)> {
             None
         }
     }
+}
+
+/// The memory the device's allocator holds: everything it allocated, and its buffers of
+/// meshes (the renderer names them `vertices` and `indices`; without a terrain they are the
+/// unit meshes and the far levels' merged meshes). `None` where the backend gives no report.
+fn gpu_memory(device: &wgpu::Device) -> Option<(u64, u64)> {
+    let report = device.generate_allocator_report()?;
+    let meshes = report
+        .allocations
+        .iter()
+        .filter(|a| a.name == "vertices" || a.name == "indices")
+        .map(|a| a.size)
+        .sum();
+    Some((report.total_allocated_bytes, meshes))
 }
 
 /// A town of `n` boxes on a square grid, `SPACING_M` apart: 4 by 4 m, 3 to 18 m high and
@@ -123,6 +142,13 @@ fn a_town_of_300k_shapes_seen_from_a_corner() {
             view_formats: &[],
         })
         .create_view(&Default::default());
+    let memory = |what: &str| match gpu_memory(&device) {
+        Some((all, meshes)) => {
+            println!("memory {what}: {all} bytes allocated, {meshes} of them meshes")
+        }
+        None => println!("memory {what}: this backend gives no allocator report"),
+    };
+    memory("before the sync");
     let t = Instant::now();
     let problems = r.sync(&world, None);
     let sync_ms = t.elapsed().as_secs_f64() * 1e3;
@@ -132,6 +158,7 @@ fn a_town_of_300k_shapes_seen_from_a_corner() {
         r.item_count(),
         problems.len()
     );
+    memory("after the sync");
     let p = r
         .render(&PictureRequest {
             width: 320,
@@ -181,6 +208,7 @@ fn a_town_of_300k_shapes_seen_from_a_corner() {
         live.forward_triangles,
         r.frame_pass_draws(),
     );
+    memory("after the frames");
     println!(
         "BENCH {n} shapes: {} items, {} far levels, {} draws per frame ({:.2} ms CPU per \
          frame, high, 1280 by 720)",
@@ -189,4 +217,81 @@ fn a_town_of_300k_shapes_seen_from_a_corner() {
         r.frame_pass_draws().iter().map(|(_, n)| n).sum::<u32>(),
         (draw + submit) / f64::from(FRAMES),
     );
+    // The first renderer goes before the second is measured: with its gigabyte still
+    // allocated, llvmpipe's sync is half as fast again.
+    drop(r);
+    // The window's path after a load: no picture first, so the blocks beyond the horizon
+    // are merged in live frames, a frame's worth of vertices at a time, their cells' merged
+    // meshes drawing meanwhile. Drawn into 64 by 36, from over the corner and nearly straight
+    // down (the blocks beyond 2 km take over by their distance from the eye, whatever the view
+    // holds): the merging is in the CPU time of the draw, which does not depend on the view,
+    // and a short reach keeps llvmpipe's shadows small.
+    let overhead = Camera {
+        position: [-200.0, 300.0, -200.0],
+        target: [-200.0, 0.0, -150.0],
+        fov_y_deg: 60.0,
+    };
+    let mut r = WorldRenderer::new(device.clone(), queue.clone());
+    r.set_quality(Quality::High);
+    r.resize(64, 36);
+    let t = Instant::now();
+    let problems = r.sync(&world, None);
+    let sync_ms = t.elapsed().as_secs_f64() * 1e3;
+    println!(
+        "a second renderer's sync: {sync_ms:.0} ms, {} blocks merged, {} items, {} problems",
+        r.horizon_merged(),
+        r.item_count(),
+        problems.len()
+    );
+    memory("after a sync, before any frame");
+    let small = device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width: 64,
+                height: 36,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Bgra8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        })
+        .create_view(&Default::default());
+    let mut draws = Vec::new();
+    let mut merged = Vec::new();
+    let mut quiet = 0;
+    while quiet < QUIET_FRAMES && draws.len() < 600 {
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let t = Instant::now();
+        r.draw(&overhead, 0.0, &small, &mut encoder).unwrap();
+        draws.push(t.elapsed().as_secs_f64() * 1e3);
+        queue.submit([encoder.finish()]);
+        let now = r.horizon_merged();
+        quiet = if merged.last() == Some(&now) {
+            quiet + 1
+        } else {
+            0
+        };
+        merged.push(now);
+    }
+    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    let last = merged.len().saturating_sub(QUIET_FRAMES);
+    let mut worst = (0.0_f64, 0_usize);
+    for (i, &draw_ms) in draws.iter().enumerate() {
+        if draw_ms > worst.0 {
+            worst = (draw_ms, i + 1);
+        }
+    }
+    let settled = &draws[last..];
+    let settled_ms = settled.iter().sum::<f64>() / settled.len() as f64;
+    println!(
+        "live frames after that sync, from over the corner, 64 by 36: {last} blocks merged; the first frame merged \
+         {} and drew in {:.1} ms, the slowest frame ({}) in {:.1} ms; a frame with nothing to \
+         merge draws in {settled_ms:.1} ms",
+        merged[0], draws[0], worst.1, worst.0
+    );
+    memory("after the live frames");
 }

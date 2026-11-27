@@ -41,6 +41,16 @@ near cell drew an empty first level per colour in every pass. Decisions:
   take-over is decided by the distance to the block's box, so that no far corner of a block
   loses its cells before the block shows. A block too dense for merged meshes (sixteen times a
   cell's cap) has no level, and its cells draw to the far plane.
+- **A block's merged meshes are made the first frame it takes over, not at the sync**
+  (2026-11-27). Made for every block at the sync, they merged the cells' geometry once more:
+  the sync of 300 000 shapes took 0.9 s longer and the far levels took twice the memory.
+  Chosen over merging them from the cells' merged meshes: the block's would still be a second
+  copy on the GPU, and a cell kept from the build before has no meshes left on the CPU to
+  merge from. A sync now keeps a block's entities placed and gives it an item without a part; a picture makes every block it looks at from beyond the horizon,
+  a live frame the first such block and then as many as one frame's budget of vertices allows
+  (65 536), the rest in the frames after. Until a block is made its cells' merged meshes draw
+  on: the same triangles, so the picture is; only the draw calls are the cells' for some frames
+  more. A block that cannot be merged says so when it is first needed.
 - **Far cells stay out of the near shadow cascades through VisionCraft's
   `set_item_shadow_cascades`** when its stage 1 is pinned: the item gets it where it is made, with
   the first cascade whose far end lies beyond the cell's take-over distance.

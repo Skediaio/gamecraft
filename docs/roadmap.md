@@ -230,7 +230,8 @@ from the engine, as mechanisms with no game in them, in the order they are sched
    edit touches; `view.render`'s `stats.hlod` says what they drew (`decisions.md`). 2026-11-27:
    one item per cell, a colour one material for the whole world, and a near cell no draw (the
    item has its instance only where the cell takes over); and a horizon level of one item per
-   block of 4 by 4 cells beyond 2 km. Open: a copy in the project's cooked cache, plants merged
+   block of 4 by 4 cells beyond 2 km, whose merged meshes are made the first frame a block takes
+   over, not at the sync (2026-11-27). Open: a copy in the project's cooked cache, plants merged
    too, far cells kept out of the near shadow cascades (VisionCraft's
    `set_item_shadow_cascades`, when its stage 1 is pinned), VisionCraft drawing the parts of an
    item without binds between them (its stage 1).

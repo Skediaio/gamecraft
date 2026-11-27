@@ -227,8 +227,11 @@ What the files are, where it differs from the method above or adds to it:
   take-over distance changes, and a colour has one material for the whole world (2026-11-27;
   `decisions.md`, *A far cell is one item*). A second level stands over the cells for the
   horizon: one item per block of 4 by 4 cells, whose merged meshes draw where the block is
-  farther than 2 km instead of its cells'. In memory only: not yet in the project's cooked
-  cache. What they drew is in `view.render`'s `stats.hlod` (`{cells, drawn, triangles}`).
+  farther than 2 km instead of its cells'. They are made the first frame the block takes over
+  (2026-11-27; `decisions.md`, *A block's merged meshes are made the first frame it takes
+  over*): until then the block's cells' merged meshes draw on, the same triangles. In memory
+  only: not yet in the project's cooked cache. What they drew is in `view.render`'s
+  `stats.hlod` (`{cells, drawn, triangles}`).
 - **`entity.remove_many {ids}`** removes a set with its children in one pass, checked once:
   per entity `entity.remove` walks the world once, which a layer of a hundred thousand cannot
   afford.
