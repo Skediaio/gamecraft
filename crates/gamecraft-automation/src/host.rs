@@ -167,6 +167,11 @@ pub struct RenderRequest {
     /// `view.render`'s `shadow_radius_m`: the penumbra's radius in the world, metres, 0 to 1;
     /// given only with a filter that spreads over one.
     pub shadow_radius_m: Option<f64>,
+    /// `view.render`'s `exposure`: this picture's exposure compensation in stops on top of the
+    /// automatic exposure (+1 one stop brighter), -8 to 8, in place of the world's
+    /// (`environment.set`); `None`, the world's, as the window shows it. A renderer applies it
+    /// as `gamecraft_render::PictureRequest::exposure`.
+    pub exposure: Option<f64>,
 }
 
 /// A picture: PNG bytes and what the renderer says about it.

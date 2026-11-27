@@ -405,3 +405,31 @@ fn a_picture_takes_a_shadow_filter_of_its_own() {
         "a refused request draws nothing"
     );
 }
+
+#[test]
+fn a_picture_takes_an_exposure_of_its_own() {
+    let (mut h, seen) = host_with_pictures(host());
+    // Left out: the world's exposure, as the window shows it.
+    ok(&mut h, "view.render", json!({}));
+    assert_eq!(seen.borrow().last().unwrap().request.exposure, None);
+    // Stops on top of the automatic exposure: one stop darker, and the limits.
+    for stops in [-1.0, 0.5, -8.0, 8.0] {
+        ok(&mut h, "view.render", json!({"exposure": stops}));
+        assert_eq!(seen.borrow().last().unwrap().request.exposure, Some(stops));
+    }
+    // Refusals that name the parameter and the way out; nothing is drawn.
+    let drawn = seen.borrow().len();
+    for (params, says) in [
+        (json!({"exposure": 9}), "-8 to 8"),
+        (json!({"exposure": -8.5}), "-8 to 8"),
+        (json!({"exposure": "dark"}), "`exposure` must be number"),
+    ] {
+        let e = err(&mut h, "view.render", params.clone());
+        assert!(e.contains(says), "{params}: {e}");
+    }
+    assert_eq!(
+        seen.borrow().len(),
+        drawn,
+        "a refused request draws nothing"
+    );
+}

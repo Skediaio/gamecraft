@@ -56,6 +56,7 @@ state hash after it (`docs/design/journal.md`). `journal.save {path}` writes it,
 | Move people | `gm.order {entity, order, route? \| point?}`: `patrol` a route, `move` to a point, `hold` where they stand, `guard` their post; `entity` is a character, `tag:<tag>` or a list, so one command moves a squad |
 | Add people | `prefab.spawn {prefab, at, name?, rotation_y_deg?, overrides?}`; `entity.add` |
 | The weather | `environment.set {time_of_day_h?, mist?, rain?, cloud_cover?, wind_direction_deg?, wind_speed_mps?, ...}` |
+| How bright the picture is | `environment.set {exposure?}`: stops on top of the automatic exposure (+1 one stop brighter, -1 darker), for the window and every picture; `view.render {exposure?}` for one picture |
 | Talk | `message.show {text, to?, seconds?}`: `to` a character or `tag:<tag>` (`tag:player`); everyone when left out. The window tells a message only to the player it follows; `sim.state {for: "Player"}` shows what that player sees |
 | The story | `objective.add`, `objective.set`, `var.set`, `trigger.add` |
 | Play a character | `sim.input {entity, ...}` takes a character with a behaviour over; `sim.release {entity}` gives it back |

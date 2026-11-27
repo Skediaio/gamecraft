@@ -5,7 +5,9 @@
 //! (`crates/visioncraft-core/src/sun.rs`: `daylight_lux`, `usno_atmos`, after USNO Circular
 //! 171), ported to the inputs GameCraft has (no moon, the "natural" look). The world's
 //! `light` components become point lights here ([`spots`]), and lamps change the exposure as
-//! VisionCraft's studio does it ([`lamp_ev`]).
+//! VisionCraft's studio does it ([`lamp_ev`]). The environment's `exposure` ([`exposure_ev`])
+//! and a picture's own ([`exposure_ev_for`]) are stops on top of the automatic exposure, as
+//! the studio's exposure compensation and `view.render`'s `exposure_offset_ev` are.
 
 use gamecraft_math::{DVec3, yaw_forward};
 use gamecraft_world::{Entity, Environment};
@@ -117,11 +119,20 @@ pub(crate) fn lamp_ev(elevation_deg: f64) -> f64 {
 
 /// The exposure (EV100) for an environment: the automatic exposure for the sun's elevation,
 /// the natural look's lift by day, opened up in mist, and kept darker at dusk and night when
-/// `lamps` shine ([`lamp_ev`]).
+/// `lamps` shine ([`lamp_ev`]); the environment's `exposure` in stops on top of that.
 pub(crate) fn exposure_ev(env: &Environment, lamps: bool) -> f64 {
+    exposure_ev_for(env, lamps, env.exposure)
+}
+
+/// The exposure (EV100) of a picture with an exposure compensation of its own, `stops`, in
+/// place of the environment's (a `view.render` picture): the automatic exposure for the
+/// environment, and the stops on top. A stop brighter is an EV lower.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub(crate) fn exposure_ev_for(env: &Environment, lamps: bool, stops: f64) -> f64 {
     let elevation = env.sun().elevation_deg;
     let lamp = if lamps { lamp_ev(elevation) } else { 0.0 };
-    auto_ev(elevation) - natural_lift(elevation) - MIST_EV * env.mist.clamp(0.0, 1.0) + lamp
+    (auto_ev(elevation) - natural_lift(elevation) - MIST_EV * env.mist.clamp(0.0, 1.0) + lamp)
+        - stops
 }
 
 /// A lantern carried by a character hangs at this share of its height (about a hand's height).

@@ -8,6 +8,37 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-11-27: The exposure is a compensation in stops on top of the automatic one; the tone map stays AgX
+
+Found while building a game (reported 2026-11-27): a dark albedo of 2-5 % in direct sun renders
+mid-grey to beige, about 2.7 times the albedo on a lit face, so what is black in the sun reads
+khaki, and black only in the shade. Wanted: an exposure or a filmic tone map on the environment,
+used by the window and every picture. What VisionCraft offers at the pinned rev `41e92ca` (and
+on its main): a manual camera exposure (`Renderer::set_exposure`, EV100) and AgX as its only
+tone map (`tonemap.wgsl`), with a look on top (`set_grade`: a contrast power and a saturation; a
+project's `Look` is neutral, natural or vivid), colour grades and white balance. No operator to
+choose, and no exposure in `Quality`, the sky, the photo or the `Lens`.
+
+- **`environment.exposure` is a compensation in stops**, +1 one stop brighter, -1 one stop
+  darker, -8 to 8, on top of the automatic exposure the renderer already derives from the sun,
+  as VisionCraft's studio's `exposure` and its `view.render`'s `exposure_offset_ev` are. Chosen
+  over an absolute exposure value (VisionCraft's project `exposure_ev`): a game master turns the
+  time while the world plays, and a fixed value goes black at dusk; one number on top of the
+  automatic curve keeps day, dusk and night readable, darker or brighter as the world says.
+- **The window and every picture follow the world**: the renderer sets the exposure whenever it
+  syncs a changed environment. `view.render {exposure}` takes a compensation of its own for one
+  picture, in place of the world's, and the answer's `exposure` says what the picture used.
+- **No tone-map setting**: VisionCraft has one operator, and a tone mapper is not written here
+  (AGENTS.md rule 13). A `tone_map` field waits for an operator in VisionCraft; its `Look`
+  (neutral, natural, vivid) can be exposed the same way when a world wants it.
+- **Default 0, written only then**: a world without the setting keeps its file text and its
+  state hash (a test pins the hash of a world written before the setting, taken on the tree
+  without it). The setting is in the world's JSON, so changing it moves the hash of a running
+  world, as the time of day does.
+- **Checked in a picture**: a box of 3 % albedo in the noon sun is measurably darker at -1 stop
+  (a GPU test, `a_lower_exposure_darkens_a_dark_box_in_the_sun`), the same through the world's
+  setting and through the picture's own.
+
 ### 2026-11-27: The near and far planes come from what a camera is for, not from the distance to its target
 
 A box placed a few centimetres inside a wall showed through the wall's face (reported from

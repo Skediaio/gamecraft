@@ -142,6 +142,10 @@ pub const SEA_LEVEL_MIN_M: f64 = -500.0;
 /// Highest height of world y = 0 above sea level, metres: the top of the troposphere, where the
 /// barometric formula of the standard atmosphere used for the air ends.
 pub const SEA_LEVEL_MAX_M: f64 = 11_000.0;
+/// Largest compensation of the picture's exposure either way, in stops (`environment.exposure`
+/// and a picture's own): 8, the range VisionCraft's `view.render` takes for its
+/// `exposure_offset_ev`.
+pub const EXPOSURE_STOPS_MAX: f64 = 8.0;
 
 /// Fastest muzzle velocity of a `launcher`, metres per second.
 pub const MUZZLE_VELOCITY_MAX_MPS: f64 = 3000.0;

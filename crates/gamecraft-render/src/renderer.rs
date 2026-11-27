@@ -1852,7 +1852,10 @@ impl WorldRenderer {
         }
     }
 
-    /// Draws the synced scene and waits for the pixels (native only).
+    /// Draws the synced scene and waits for the pixels (native only). A picture with an
+    /// exposure of its own is drawn with it in place of the world's; the world's is back on
+    /// the renderer after the picture, drawn or not.
+
     #[cfg(not(target_arch = "wasm32"))]
     pub fn render(&mut self, request: &PictureRequest) -> Result<Picture, RenderError> {
         request.validate()?;
@@ -1861,31 +1864,25 @@ impl WorldRenderer {
         let (view, proj, eye) = self.aim(&request.camera, aspect, request.time_s);
         // A picture is settled: every far cell by its distance alone, at the highest quality.
         self.place_far_cells(eye, 1.0, true);
-        let rgba = match request.shadow_filter {
-            // The preset's picture: VisionCraft draws a still at its highest quality.
-            None => self
-                .renderer
-                .render_still(width, height, view, proj, eye)
-                .and_then(vc::Still::wait)
-                .map_err(RenderError::Failed)?,
-            // A filter of its own: the only still VisionCraft draws with a quality of its own
-            // is a photo's, so one sample through a pinhole at an instant (no depth of field,
-            // no motion blur). It keeps the finest levels of plants twice as far.
-            Some(filter) => {
-                let quality = still_quality(filter);
-                let mut photo = self
-                    .renderer
-                    .photo_begin(width, height, quality, (view, proj, eye), vc::Lens::SHARP)
-                    .map_err(RenderError::Failed)?;
-                self.renderer
-                    .photo_sample(&mut photo)
-                    .map_err(RenderError::Failed)?;
-                self.renderer
-                    .photo_finish(photo)
-                    .and_then(vc::Still::wait)
-                    .map_err(RenderError::Failed)?
-            }
-        };
+        // The picture's exposure and the world's, in EV100; both only for a picture with an
+        // exposure of its own. The environment of the last sync is the one the scene shows.
+        let exposures = request.exposure.map(|stops| {
+            let default = (Environment::default(), false);
+            let (env, lamps) = self.environment.as_ref().unwrap_or(&default);
+            (
+                light::exposure_ev_for(env, *lamps, stops) as f32,
+                light::exposure_ev(env, *lamps) as f32,
+            )
+        });
+        if let Some((own, _)) = exposures {
+            self.renderer.set_exposure(own);
+        }
+        let rgba = self.still(width, height, view, proj, eye, request.shadow_filter);
+        if let Some((_, world)) = exposures {
+            self.renderer.set_exposure(world);
+        }
+        let rgba = rgba?;
+
         let expected = (width as usize) * (height as usize) * 4;
         if rgba.len() != expected {
             return Err(RenderError::Failed(format!(
@@ -1915,6 +1912,41 @@ impl WorldRenderer {
             },
             problems: self.problems(),
         })
+    }
+
+    /// The still of the synced scene from `view`, the preset's or with a shadow `filter` of its
+    /// own, waited for: the pixels, RGBA8 (native only).
+    #[cfg(not(target_arch = "wasm32"))]
+    fn still(
+        &mut self,
+        width: u32,
+        height: u32,
+        view: Mat4,
+        proj: Mat4,
+        eye: Vec3,
+        filter: Option<ShadowFilter>,
+    ) -> Result<Vec<u8>, RenderError> {
+        let r = &mut self.renderer;
+        match filter {
+            // The preset's picture: VisionCraft draws a still at its highest quality.
+            None => r
+                .render_still(width, height, view, proj, eye)
+                .and_then(vc::Still::wait)
+                .map_err(RenderError::Failed),
+            // A filter of its own: the only still VisionCraft draws with a quality of its own
+            // is a photo's, so one sample through a pinhole at an instant (no depth of field,
+            // no motion blur). It keeps the finest levels of plants twice as far.
+            Some(filter) => {
+                let quality = still_quality(filter);
+                let mut photo = r
+                    .photo_begin(width, height, quality, (view, proj, eye), vc::Lens::SHARP)
+                    .map_err(RenderError::Failed)?;
+                r.photo_sample(&mut photo).map_err(RenderError::Failed)?;
+                r.photo_finish(photo)
+                    .and_then(vc::Still::wait)
+                    .map_err(RenderError::Failed)
+            }
+        }
     }
 
     /// The water surfaces of the last live frame that were in view and how each was reflected

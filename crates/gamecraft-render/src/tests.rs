@@ -594,6 +594,7 @@ fn request() -> PictureRequest {
         },
         time_s: 0.0,
         shadow_filter: None,
+        exposure: None,
     }
 }
 
@@ -641,6 +642,17 @@ fn bad_requests_are_refused_with_the_field_named() {
     r.validate().unwrap();
     (r.width, r.height, r.camera.fov_y_deg) = (3840, 16, 5.0);
     r.validate().unwrap();
+    // A picture's own exposure is within the stops the environment's takes.
+    for stops in [-8.0, -1.0, 0.0, 2.5, 8.0] {
+        let mut r = request();
+        r.exposure = Some(stops);
+        r.validate().unwrap();
+    }
+    for stops in [-8.5, 8.5, f64::NAN, f64::INFINITY] {
+        let mut r = request();
+        r.exposure = Some(stops);
+        refused(r, "request.exposure");
+    }
 }
 
 #[test]
@@ -715,6 +727,24 @@ fn exposure_follows_the_light() {
     env.time_of_day_h = 12.0;
     env.mist = 1.0;
     assert!(light::exposure_ev(&env, false) < noon);
+
+    // The environment's `exposure`, in stops on top of the automatic one: +1 is a stop
+    // brighter, so an EV lower; a picture's own stops take its place.
+    env.mist = 0.0;
+    let automatic = light::exposure_ev(&env, false);
+    for stops in [-8.0, -1.5, 1.0, 8.0] {
+        env.exposure = stops;
+        let ev = light::exposure_ev(&env, false);
+        assert!(
+            (ev - (automatic - stops)).abs() < 1e-9,
+            "{stops} stops: {ev} against {automatic}"
+        );
+    }
+    env.exposure = 2.0;
+    assert!(
+        (light::exposure_ev_for(&env, false, -1.0) - (automatic + 1.0)).abs() < 1e-9,
+        "a picture's own exposure replaces the environment's"
+    );
 }
 
 #[test]

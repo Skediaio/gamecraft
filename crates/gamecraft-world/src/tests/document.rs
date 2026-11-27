@@ -103,6 +103,26 @@ fn optional_fields_take_their_defaults() {
     assert_eq!(w.terrain, None);
 }
 
+#[test]
+fn exposure_is_written_only_when_it_is_set_and_reads_back_bit_for_bit() {
+    // A world that never compensates the exposure writes no `exposure`: its text, and so its
+    // state hash, are those of before the setting existed.
+    let plain = full_world();
+    let text = plain.to_json().unwrap();
+    assert!(!text.contains("exposure"), "{text}");
+    assert_eq!(plain.environment.exposure, 0.0);
+    let mut w = full_world();
+    w.environment.exposure = -1.5;
+    let text = w.to_json().unwrap();
+    assert!(text.contains("\"exposure\": -1.5"), "{text}");
+    let back = World::from_json(&text).unwrap();
+    assert_eq!(back, w);
+    assert_eq!(back.environment.exposure.to_bits(), (-1.5_f64).to_bits());
+    // Back to the automatic exposure: not written any more.
+    w.environment.exposure = 0.0;
+    assert_eq!(w.to_json().unwrap(), plain.to_json().unwrap());
+}
+
 fn err(text: &str) -> String {
     match World::from_json(text) {
         Ok(_) => panic!("accepted: {text}"),
@@ -191,6 +211,11 @@ fn bad_values_in_a_file_are_rejected_with_the_field() {
     assert!(e.contains("entity 1") && e.contains("scale"), "{e}");
     let e = err(r#"{"gamecraft": 1, "environment": {"day_of_year": 400}}"#);
     assert!(e.contains("day_of_year") && e.contains("400"), "{e}");
+    let e = err(r#"{"gamecraft": 1, "environment": {"exposure": 9}}"#);
+    assert!(e.contains("exposure") && e.contains("8"), "{e}");
+    // A value of the wrong type is serde's error, as for every other field.
+    let e = err(r#"{"gamecraft": 1, "environment": {"exposure": "dark"}}"#);
+    assert!(e.contains("expected f64"), "{e}");
     let e = err(r#"{"gamecraft": 1, "entities": [{"id": 1, "position": [1e999, 0, 0]}]}"#);
     assert!(!e.is_empty());
     let e = err(r#"{"gamecraft": 1, "seed": -1}"#);

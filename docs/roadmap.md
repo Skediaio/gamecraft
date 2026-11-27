@@ -376,6 +376,21 @@ from the engine, as mechanisms with no game in them, in the order they are sched
     against a world of half a million entities. Checked: a project folder with one character,
     one added through the commands and saved, a character added or removed while playing, F5.
     Open: `--follow NAME` to choose a character in a world with several.
+18. ~~**The exposure of the picture: a compensation in stops on top of the automatic one**~~ done
+    2026-11-27. A dark albedo (2 to 5 %) in direct sun rendered mid-grey to beige, so what is
+    black read khaki in the sun. VisionCraft (pinned rev `41e92ca`, and its main) has a manual
+    camera exposure (`Renderer::set_exposure`) and AgX as its only tone map; it has no tone-map
+    operator to choose and nothing in `Quality`, the sky, the photo or the `Lens` (`decisions.md`,
+    2026-11-27). So `environment.set {exposure}` is a compensation in stops on top of the
+    automatic exposure (-8 to 8; +1 one stop brighter, -1 darker, 0 the automatic exposure
+    alone), written only when it is not 0, so a world without it keeps its text and its hash
+    (pinned). The window and every picture follow it; `view.render {exposure}` takes one of its
+    own for a picture, and its answer's `exposure` says what was used. Checked in a picture:
+    a box of 3 % albedo in the noon sun, at 0 and at -1 stop, is measurably darker (the GPU
+    test `a_lower_exposure_darkens_a_dark_box_in_the_sun` writes
+    `out/exposure-box-before.png` and `out/exposure-box-after.png`). Open: VisionCraft's `Look`
+    (neutral, natural, vivid: a daylight lift, contrast and saturation on top of AgX) can be
+    exposed the same way when a world wants it; a tone-map operator waits for VisionCraft.
 
 ## M4: Physics
 

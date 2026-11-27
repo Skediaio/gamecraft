@@ -88,6 +88,8 @@ impl Pictures for GpuPictures {
             .map(|filter| ShadowFilter::parse(filter.name(), request.shadow_radius_m))
             .transpose()
             .map_err(|e| format!("view.render: {e}"))?;
+        // The picture's own exposure in stops, else the world's.
+        let exposure = request.exposure.unwrap_or(world.environment.exposure);
         let picture = gpu
             .renderer
             .render(&PictureRequest {
@@ -96,6 +98,7 @@ impl Pictures for GpuPictures {
                 camera,
                 time_s: request.time_s,
                 shadow_filter,
+                exposure: request.exposure,
             })
             .map_err(|e| e.to_string())?;
         let png =
@@ -149,6 +152,7 @@ impl Pictures for GpuPictures {
                     }),
                     None => Value::Null,
                 },
+                "exposure": json!(exposure),
                 "problems": Value::from(picture.problems),
             }),
         })

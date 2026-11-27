@@ -1,10 +1,11 @@
-//! The environment: time of day, date, place on Earth and weather; and the sun they give.
+//! The environment: time of day, date, place on Earth, weather and the picture's exposure;
+//! and the sun they give.
 
 use crate::WorldError;
 use crate::error::Ctx;
 use crate::limits::{
-    DAY_OF_YEAR_MAX, DAY_OF_YEAR_MIN, LATITUDE_MAX_DEG, SEA_LEVEL_MAX_M, SEA_LEVEL_MIN_M,
-    TEMPERATURE_MAX_C, TEMPERATURE_MIN_C, TIME_OF_DAY_MAX_H, WIND_SPEED_MAX_MPS,
+    DAY_OF_YEAR_MAX, DAY_OF_YEAR_MIN, EXPOSURE_STOPS_MAX, LATITUDE_MAX_DEG, SEA_LEVEL_MAX_M,
+    SEA_LEVEL_MIN_M, TEMPERATURE_MAX_C, TEMPERATURE_MIN_C, TIME_OF_DAY_MAX_H, WIND_SPEED_MAX_MPS,
 };
 use gamecraft_math::{Portable, deg_to_rad, rad_to_deg, wrap_deg};
 use serde::{Deserialize, Serialize};
@@ -39,6 +40,12 @@ pub struct Environment {
     /// when not the default.
     #[serde(skip_serializing_if = "is_default_sea_level")]
     pub sea_level_m: f64,
+    /// Exposure compensation of every picture and of the window, in stops on top of the
+    /// automatic exposure (which follows the sun): +1 is one stop brighter, -1 one stop
+    /// darker, -8 to 8. The window and every picture follow it. Default 0 (the automatic
+    /// exposure alone). Written only when not the default.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub exposure: f64,
 }
 
 /// The temperature of the standard atmosphere at sea level, degrees Celsius.
@@ -50,6 +57,11 @@ fn is_default_temperature(v: &f64) -> bool {
 }
 
 fn is_default_sea_level(v: &f64) -> bool {
+    v.to_bits() == 0f64.to_bits()
+}
+
+// Bit equality, as above: only the exact default is left out.
+fn is_zero(v: &f64) -> bool {
     v.to_bits() == 0f64.to_bits()
 }
 
@@ -66,6 +78,7 @@ impl Default for Environment {
             rain: 0.0,
             temperature_c: STANDARD_TEMPERATURE_C,
             sea_level_m: 0.0,
+            exposure: 0.0,
         }
     }
 }
@@ -187,6 +200,13 @@ impl Environment {
             SEA_LEVEL_MIN_M,
             SEA_LEVEL_MAX_M,
             " metres",
+        )?;
+        ctx.range(
+            "environment.exposure",
+            self.exposure,
+            -EXPOSURE_STOPS_MAX,
+            EXPOSURE_STOPS_MAX,
+            " stops",
         )?;
         Ok(())
     }
