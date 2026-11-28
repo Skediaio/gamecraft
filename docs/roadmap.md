@@ -427,8 +427,8 @@ from the engine, as mechanisms with no game in them, in the order they are sched
 ## M4: Physics
 
 Rigid bodies, colliders from shapes and models, ray and shape casts, joints, then vehicles. All
-deterministic. Whether GameCraft writes its own or wraps an existing pure-Rust library is an open
-decision (`decisions.md`).
+deterministic. Decided 2026-11-28: Rapier (`rapier3d-f64`, pinned, `enhanced-determinism`)
+behind one module of `gamecraft-sim` (`decisions.md`); the ten steps are in `design/physics.md`.
 
 ## M5: Gameplay and scripts
 

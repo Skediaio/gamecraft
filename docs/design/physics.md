@@ -1,0 +1,476 @@
+# Physics: rigid bodies for M4
+
+A proposal of 2026-11-28 for the open decision *Physics: own or an existing library*
+(`decisions.md`). Nothing of it is in the engine: no engine crate depends on a physics
+library, and the evidence is a throwaway spike in `spikes/physics/`, outside the workspace. The
+owner decided on 2026-11-28 (the list is at the end); M4 starts with the migration plan below.
+
+## The recommendation
+
+**Wrap a library, and write none of it: Rapier, behind one module of `gamecraft-sim`.**
+
+- `rapier3d-f64` 0.36.1 (Apache-2.0), or `rapier3d` if the owner prefers f32 (*f32 or f64*,
+  below), with its `enhanced-determinism` feature and without `parallel` and `simd8`. The version
+  is pinned exactly and moves on purpose, as VisionCraft's rev does.
+- One adapter module, `gamecraft-sim/src/physics.rs`, the only file that names a Rapier type.
+  It speaks the engine's terms (an entity's shape or model, a pose in metres and degrees, a
+  tick), answers `SimError` sentences where the library would panic, and refuses what the library
+  must not see: stale handles, a number that is not finite, counts beyond a cap.
+- The spike's scene becomes a scenario of `gamecraft-wasmcheck`. From the first commit with
+  physics, `cargo xtask wasm-hash` and CI prove that native x86_64 and wasm32 give the same bits,
+  and the golden hashes move only when the Rapier version moves.
+- Character movement stays GameCraft's own. A rigid body becomes a moving solid to it.
+
+Why a library: the scope of M4 is a collision library and a constraint solver with a long tail
+of stability cases; the two credible candidates have it, bit-identical natively and as
+wasm32 in Node in the spike, and neither costs a year of engine work that scripts, characters,
+navigation and networking are waiting for.
+
+Why Rapier: six years of releases, one company behind it, a set-and-builder API with no ECS of
+its own that maps onto `Sim`, every shape and joint M4 lists, a kinematic character controller
+and a ray-cast vehicle controller to borrow from, f32 and f64 from one source, and snapshots. Its
+cross-platform determinism is a maintained contract with tests on every target of its CI, which
+the spike confirms for the pair GameCraft needs.
+
+Why not Box3D's Rust port today: it is the better idea on paper (deterministic by construction:
+serial, scalar, its own trigonometry) and it passed the same spike, but the port is five months
+old, one porter's work with a C-mirror API, on top of an engine that is itself five months old.
+It is the named alternative: re-evaluate it at the start of M4 and at each step of the plan
+below; the adapter keeps the switch small and the spike makes it an hour's work.
+
+## The candidates
+
+Facts below are from crates.io, the repositories and the crate sources on 2026-11-28.
+
+| | Licence | wasm32 | Deterministic mode | Since | Fit |
+|---|---|---|---|---|---|
+| Rapier `rapier3d`, `rapier3d-f64` | Apache-2.0 | yes, `no_std` core | `enhanced-determinism` | 2020 | sets and builders, no ECS: good |
+| Avian `avian3d` | MIT OR Apache-2.0 | yes, with Bevy | `enhanced-determinism` | 2022 | a Bevy plugin: excluded |
+| Box3D `box3d-rust` | MIT | yes | by construction | 2026 | a C mirror: usable |
+| parry `parry3d` and our solver | Apache-2.0 | yes | `enhanced-determinism` | 2020 | collision only: the solver is ours |
+| Writing our own | MIT | ours to keep | ours to keep | — | full control, and a year |
+
+### Rapier
+
+[rapier3d](https://crates.io/crates/rapier3d) and
+[rapier3d-f64](https://crates.io/crates/rapier3d-f64) 0.36.1 (2026-10-10) by Dimforge,
+[Apache-2.0](https://github.com/dimforge/rapier/blob/master/LICENSE), rust 1.86; 6.1k stars,
+2.3M and 4.6M downloads; ten releases in the first ten months of 2026. **wasm32:** the
+crates are `no_std` with an `alloc` core and a `std` feature, list `wasm` as a category,
+ship official JavaScript bindings and a browser testbed, and the spike builds `rapier3d` for
+`wasm32-unknown-unknown` in under two minutes and runs it in Node. **Deterministic mode:**
+`enhanced-determinism` is `simba/libm_force` and `parry3d/enhanced-determinism`: every
+transcendental function goes through the Rust `libm` crate, glam's scalar core replaces its
+SIMD one, hash maps become insertion-ordered `IndexMap`s, some iterator orders are pinned,
+and stored impulses canonicalise signed zeros (0.35.0). The solver is always four lanes wide
+over the `wide` crate (SSE on x86_64, scalar where the target has no SIMD: wasm32 without
+`simd128`); since 0.35.0-beta.0 the crate tests that the lanes are bit-identical to the
+portable reference, op by op (`tests/simd_backend_parity.rs`) and end to end with a golden
+hash that CI runs on every target (`tests/simd_backend_determinism.rs`); `simd8` with it is
+a compile error. The [user guide](https://rapier.rs/docs/user_guides/rust/determinism/)
+states the contract: by default the library is deterministic on one machine only; across
+machines it needs the feature, targets that comply with IEEE 754-2008 ("most modern
+mainstream processors as well as WASM targets"), and inputs computed with its own
+transcendental functions, not the platform's. The CHANGELOG of 0.35.0-beta.0 adds that
+`parallel` may be combined with it ("results bitwise identical for any thread-pool size")
+and that "cross-platform reproducibility still requires matching numeric features
+(`block-solver`, f32 vs f64)". **Maintenance:** active, with breaking releases: 0.36.0 moved
+`ContactPair::manifolds` and made older snapshots unloadable. Determinism bugs were fixed
+over the years (0.3.1, 0.6.1, 0.7.1, issue 868, the signed zeros of 0.35.0), which is what a
+contract in use looks like. The README says AI assistance is used for documentation,
+changelogs, tests and CI, with human review. **API fit:** `PhysicsWorld` holds
+`RigidBodySet`, `ColliderSet`, `ImpulseJointSet`, `MultibodyJointSet`, a broad phase, a
+narrow phase and islands; bodies and colliders are built from builders and keyed by handles.
+Shapes: ball, cuboid, capsule, cylinder, cone, convex hull, convex mesh, triangle mesh,
+height field, voxels, compound, and round (dilated) variants. Joints: fixed, revolute,
+prismatic, spherical, rope, spring, a generic joint, and reduced-coordinate multibody joints
+with motors. `control` has a kinematic character controller, PID and PD controllers and a
+ray-cast vehicle controller. `serde-serialize` snapshots a whole world. Rapier is 73k lines
+over parry's 80k.
+
+### Avian
+
+[avian3d](https://crates.io/crates/avian3d) 0.8.0 (2026-10-20), MIT OR Apache-2.0, 3.3k stars.
+An ECS-driven engine that is a Bevy plugin: its ordinary dependencies are `bevy` 0.20,
+`bevy_heavy`, `bevy_math`, `bevy_curve` and `bevy_shape`; collision detection comes from parry
+(`parry-f32` by default), the solver is its own, with XPBD joints. **wasm32:** yes, wherever Bevy
+runs. **Deterministic mode:** `enhanced-determinism` routes Bevy's maths through `libm` and is
+described as improving determinism across architectures; there is an `f64` feature. **API fit:**
+none without Bevy. AGENTS.md rules out "Bevy, Godot, Unity or other engine, in any form", and
+Bevy's ECS, maths, curve and shape crates in layer L2 would break the layering that keeps the
+core headless and small. It is listed because it is the other large pure-Rust engine, not as a
+candidate.
+
+### Box3D and its Rust port
+
+[Box3D](https://github.com/erincatto/box3d) is Erin Catto's 3D physics engine for games: C17,
+[MIT](https://github.com/erincatto/box3d/blob/main/LICENSE), repository created 2026-05-10,
+6.8k stars. Convex hulls, capsules, spheres, triangle meshes and height fields, several shapes
+per body, continuous collision detection, contact events, ray casts, shape casts and overlap
+queries, a sensor system, a character mover, a soft-step rigid-body solver, island sleep,
+revolute, prismatic, distance, motor, weld and wheel joints with limits, motors, springs and
+friction, recording and replay; "extensive multithreading and SIMD" and "cross platform
+determinism". [box3d-rust](https://crates.io/crates/box3d-rust) 0.5.0 (2026-10-22), MIT, by
+Lars Brubaker: a pure-Rust port with no dependencies at all (100k lines, 22k of them tests),
+serial and scalar by design (the task scheduler and the SIMD paths of the C engine are not
+ported), with Box3D's own trigonometric approximations ported bit for bit. **wasm32:** the
+demonstration site runs the port in the browser. **Deterministic mode:** none needed: the
+crate's tests pin golden hashes of the C scalar reference for both precision modes, and the
+spike agrees natively and in Node. A `double-precision` feature is the large-world mode: world
+positions in f64, rotations and velocities in f32, the split Jolt uses. **Maintenance:** five
+months old, one porter, 27 stars, the upstream engine at 0.1, no release beyond this port's
+own. **API fit:** a direct mirror of the C API (definition structs, free functions, ids);
+`World::step(dt, sub_steps)`; usable, not idiomatic, and the ergonomic layer would be ours.
+
+### parry with a solver of our own
+
+[parry3d](https://crates.io/crates/parry3d) 0.31.1 (Apache-2.0, Dimforge) is the collision
+library under Rapier and Avian: shapes, broad-phase structures, narrow phase (GJK, EPA, SAT,
+contact manifolds), ray casts, shape casts and point queries, with its own
+`enhanced-determinism`. Writing the dynamics on top of it (islands, a sequential-impulse or a
+soft-step solver, joints, sleeping, continuous collision detection) is the middle road: the
+geometry is done and the solver is the best-documented part (Catto's *Iterative Dynamics with
+Temporal Coherence*, the Box2D and Box3D sources under MIT, Guendelman, Bridson and
+Fedkiw's *Nonconvex Rigid Bodies with Stacking*, SIGGRAPH 2003), but it is months of work with
+the same long tail as writing everything, and it makes us the maintainers of a solver while
+keeping parry's
+API churn. It is where to go if Rapier has to be replaced and Box3D's port has not survived.
+
+### The other pure-Rust crates
+
+A search of crates.io on 2026-11-28 found no third engine of the same standing:
+
+- `nphysics3d` 0.24.0 (2021) is unmaintained ("being superseded by Rapier"); `bevy_xpbd_3d` is
+  deprecated in favour of Avian.
+- `symtropy-physics` 0.3.0 (Apache-2.0 OR MIT; N-dimensional rigid bodies with GJK and EPA,
+  continuous collision detection, joints; first release April 2026, 2 stars),
+  `he3d-physics` 0.4.0 (MIT; `no_std`, sequential impulses; 118 downloads) and `gizmo-physics-rigid`
+  0.11.0 (part of one engine) are one author's work of a few months.
+- `impetus` 1.4.0 is GPL-3.0 and `alice-physics` 3.1.0 is AGPL-3.0 or commercial: out for an
+  MIT engine. The second is worth a look for its idea alone, 128-bit fixed-point rigid bodies
+  with bit-exact replay.
+- `bullet3-rs` 0.1.0 (Zlib OR MIT OR Apache-2.0) is a two-month-old port of Bullet 3;
+  `nexus_rbd3d` 0.7.0 (Dimforge) runs rigid bodies on the GPU, where results depend on the GPU.
+- Bindings to C++ engines (`orrin-jolt` 0.2.0 for Jolt Physics, and PhysX or Bullet through
+  FFI) are not pure Rust and do not build for `wasm32-unknown-unknown`: out by AGENTS.md.
+
+### Writing our own
+
+The scope the roadmap gives M4, rigid bodies, boxes, spheres, capsules, convex hulls, static
+trimeshes, joints and then vehicles, is: shapes and mass properties; a broad phase (sweep and
+prune or a BVH, kept up to date incrementally); a narrow phase for every pair of shape families
+(SAT with reference-face clipping for boxes, GJK and EPA for convex pairs, face contacts for
+triangle meshes and height fields, contact persistence and warm starting); a solver (sequential
+impulses with split impulses, or soft steps; friction as a cone; four substeps at 60 Hz);
+islands and sleeping; time of impact for fast bodies; joints as rows of constraints with limits
+and motors; a ray-cast vehicle; and ray and shape casts for the rest of the engine. That is the
+bulk of Box3D (100k lines of Rust, 22k of tests) or of Rapier and parry together (150k lines),
+and the hard part is not the first version but the piles that jitter, sink or pop after a
+minute of play. The reason to do it anyway would be full control of determinism and of crash
+safety; both are cheaper to get by pinning a library and wrapping it.
+
+## The spike
+
+`spikes/physics/` is its own workspace, so the root `Cargo.toml` does not change and no gate
+looks at it. One scene, built with sums, products and square roots only (a seeded splitmix64,
+value noise with smooth-step interpolation, a tilt from a literal and a square root), so that
+the input is the same bits on every target and a difference says something about the solver:
+
+- a bumpy ground: a triangle mesh of 8,192 triangles over 128 m by 128 m in 2 m cells, rising
+  and falling by 1.2 m;
+- a slab tilted by 30 degrees and a block, both fixed;
+- 200 boxes of 0.25 to 0.5 m half extents in ten columns of ten, two layers high, each with a
+  random orientation, a push, a spin, friction 0.5 to 0.9 and restitution 0 to 0.3; 2000 for
+  the timings, in twenty columns of twenty, five layers high;
+- 600 ticks of 1/60 s, the engine's `DT`; four substeps a tick (Rapier's default, and what
+  Box3D's own determinism scenes use);
+- a checkpoint every 60 ticks from tick 0: FNV-1a over the raw bits of every dynamic body's
+  translation and rotation, in creation order (the task's hash), and a second one over the same
+  with the velocities and the sleeping flags.
+
+Natively the runner is a binary; for wasm32 the same code is a `cdylib` with three
+`wasm-bindgen` exports, bound with `wasm-bindgen --target nodejs` (the CLI 0.2.130 on the build
+server) and run in Node 26.13.1, the major CI's `wasm-hash` job uses. Both ran on the build
+server: a Xeon E5-2670 (Sandy Bridge: SSE4.2 and AVX, no FMA), 32 threads, shared with other
+work. A dump mode writes every body's bits at every checkpoint on both sides, so a difference
+is found body by body.
+
+### Is it deterministic across native x86_64 and wasm32?
+
+| Build | Native, run against run | Native against wasm32 in Node | Every body's bits, every checkpoint |
+|---|---|---|---|
+| `rapier3d`, f32, `enhanced-determinism` | 11 of 11 | 11 of 11 | same |
+| `rapier3d-f64`, `enhanced-determinism` | 11 of 11 | 11 of 11 | same |
+| `rapier3d`, f32, default features (the control) | 11 of 11 | **1 of 11: differs from tick 60** | tick 60: body 2's x by 9 ulps; 1,378 components differ |
+| `box3d-rust`, f32 | 11 of 11 | 11 of 11 | same |
+| `box3d-rust`, large-world mode | 11 of 11 | 11 of 11 | same |
+
+The same scene also agrees between the two targets at 8,192 m and at 32,768 m from the origin,
+for every deterministic build. The control is the proof that the spike can see a difference:
+without the feature, the native build and the wasm build part within the first second, while
+two native runs agree with each other. That is the engine's worst case, a game tested headless
+on a server and played in a browser. The wasm build without the feature gives the same bits as
+the wasm build with it; only the native one moves: there `wide`'s SSE lanes use polynomial
+approximations of the trigonometric functions, where the feature routes every lane through
+`libm` (the note in Rapier's own parity test).
+
+What this does not cover: other processors (ARM64 phones, AVX2 and FMA desktops), other wasm
+engines than V8, threads (neither build has any), and other scenes (joints, vehicles, soft
+contacts between curved shapes). Rapier's CI runs its golden hash on its own targets; an ARM64
+runner and more scenarios of ours close the rest, step 1 of the plan.
+
+### How fast, and how well it settles
+
+Milliseconds a tick, one thread, release build, the least of three interleaved rounds on the
+shared build server (every variant in every round, so the load is the same for all): natively
+the process's CPU time, in Node the wall time of the call, the scene's build and V8's
+compiling included. The ratios mean more than the absolutes. "Falling" is the first 120 ticks
+of the 2000 boxes, while all of them fall and collide; "600 ticks" is the mean of the whole
+run; "asleep" is how many of the 2000 sleep within it.
+
+| Build | 200 boxes: native, Node | 2000 falling: native, Node | 2000 over 600 ticks: native, Node | Asleep of 2000 |
+|---|---|---|---|---|
+| `rapier3d` f32, `enhanced-determinism` | 0.48, 1.18 | 12.7, 20.0 | 12.5, 21.5 | 199 |
+| `rapier3d-f64`, `enhanced-determinism` | 0.60, 1.12 | 15.1, 25.3 | 18.7, 28.8 | 183 |
+| `rapier3d` f32, default features | 0.52, 1.08 | 12.5, 21.4 | 13.3, 24.6 | 195 |
+| `box3d-rust` f32 | 0.77, 1.16 | 26.1, 34.3 | 11.8, 17.9 | 2,000 |
+| `box3d-rust` large-world mode | 0.72, 1.47 | 25.9, 33.2 | 11.0, 16.0 | 2,000 |
+
+`enhanced-determinism` costs nothing that three rounds can see, natively or in Node, as
+Rapier's changelog says; f64 costs a quarter more on hundreds of bodies and a fifth to a half
+more on piles, in both builds. The libraries differ in how they settle: Box3D puts all 2000
+boxes to sleep within ten seconds, so its later ticks are cheap; Rapier, with its default
+parameters, leaves about nine in ten of them awake and creeping (a top speed of 7 cm/s, 9,410
+contact pairs, the deepest penetration 17 mm, the mean 0.6 mm), so its cost stays at its
+falling cost. Nothing was tuned: the sleep thresholds and the number of solver iterations are
+the libraries' own.
+
+### Far from the origin
+
+AGENTS.md rule 8 wants worlds tens of kilometres wide. The same 200 boxes at the origin and
+moved along +X and +Z:
+
+| Build | At the origin | 8,192 m from the origin | 32,768 m from the origin |
+|---|---|---|---|
+| `rapier3d` f32 | 175 asleep, top speed 0.073 m/s, deepest penetration 8.0 mm | 170, 0.092 m/s, 8.4 mm | 98, 0.119 m/s, 49 mm |
+| `rapier3d-f64` | 184, 0.099 m/s, 8.0 mm | 164, 0.099 m/s, 7.8 mm | 177, 0.048 m/s, 8.0 mm |
+| `box3d-rust` f32 | 200 asleep by tick 360, at rest | 200, at rest | 198, 0.026 m/s |
+| `box3d-rust` large-world mode | 147, 0.00005 m/s | 200, at rest | 196, 0.028 m/s |
+
+In f32 a position at 8 km is exact to a millimetre and at 32 km to four, and the pile shows it:
+at 32 km half of it never comes to rest and the deepest penetration is six times deeper. At
+8 km, the edge of a 16 km square, the damage is small. f64 does not degrade, and Box3D's f32
+did not in this scene. Two ways follow from that: f64 everywhere (`rapier3d-f64`, at the cost
+in the table), or f32 and a rule that keeps the played part of a world near the origin (cells
+streamed around the player, the physics origin moved with them: a command, so a replay makes
+the same moves). The second does not exist yet.
+
+## How it plugs into the simulation
+
+### Who owns the poses
+
+While a simulation runs, the physics state lives in the library's own sets inside `Sim`
+(`gamecraft_sim::Physics`, built by the adapter): poses, velocities, sleeping flags, and the
+library's caches. It is not document data. It is derived and mutable, rebuilt from the document
+at `sim.start` and thrown away at `sim.stop`, as a character's `Body` is; a replay rebuilds it
+from the document, the journal's inputs and commands and the ticks (rule 2), so nothing of it is
+ever saved. Bodies are created in id order of their entities, and inserted and removed in the
+order the commands came, so the library sees the same sequence on every target.
+
+Every tick, after the step, the adapter copies each body's pose into the running world's entity:
+its `position` and its orientation. Everything that reads entities, `entity.get`, `sim.state`,
+the renderer, the spatial index, rays and queries, then sees bodies where they are without
+knowing the library (rule 4). No command edits those copies directly: a body is moved by the
+physics commands (an impulse, a velocity, a teleport).
+
+`sim.stop` with `keep` writes the poses into the document, and the velocities with them only if
+the owner wants a kept world to go on moving (the list at the end); with characters the kept
+world starts at rest, and that is the recommendation.
+
+With `rapier3d` the library's scalar is f32 and the document keeps f64 (rule 8). The document
+hands a position to the library rounded to an f32 (a body starts where the document says, within
+6 cm at a thousand kilometres and 0.06 mm at a kilometre) and the library hands f32 back, which
+f64 holds exactly: a kept document reloads to the same f32 and replays to the same hash. What
+it costs is elsewhere: the kept document's positions change their text (3.14159265 becomes
+3.1415927), and the precision falls with the distance to the origin (*Far from the origin*).
+`rapier3d-f64` has neither: one scalar from the document to the body and back.
+
+### Units, axes and orientation
+
+Metres, seconds, Y up, the ground plane x and z, as in both libraries (Box3D's default gravity
+is 10, so the adapter sets 9.81). Degrees at the command surface, a quaternion inside. An
+entity's orientation today is `rotation_y_deg`; a tumbling box needs all three angles. Proposed:
+`pitch_deg` and `roll_deg` beside it, 0 and omitted when 0, applied as yaw about +Y, then pitch
+about the entity's +X, then roll about its +Z, so every world of today keeps its meaning and a
+document stays readable and diffable (three numbers of a few digits against four of seventeen).
+The conversion goes through `gamecraft_math::Portable` (`libm`), the same transcendental
+functions the library uses under `enhanced-determinism`, so a document gives the same quaternion
+on every target.
+
+### The fixed step and the order of a tick
+
+One step of the library per tick, `dt = DT`, with four substeps; a frame rate never reaches it.
+In `Sim::step`, after the behaviours decide and the characters have moved and before the
+launchers fire and the projectiles fly: the characters of tick *n* push the bodies of tick *n*,
+and a body moved in tick *n* is where the characters of tick *n + 1* meet it. The order is
+written down once and is the same in replay.
+
+### The hash
+
+`Sim::state_hash` gains, for every dynamic body in id order, its position, its orientation, its
+linear and angular velocity and its sleeping flag, written only when the world has a dynamic
+body, so a world without physics hashes as before (the rule that carried every milestone so
+far). Impulses and forces are consumed within their tick and are not state; a joint's limits and
+motor targets are document data. The library's caches (its broad phase, solver graph, warm-start
+impulses) are not hashed: given the same history they give the same results, and GameCraft never
+restores a library snapshot mid-run; it replays from tick 0.
+
+### Colliders from shapes and models
+
+- A `shape` component (box, cylinder, sphere) is a cuboid, a cylinder or a ball. With `solid`
+  and no `body` component it is a fixed collider.
+- The terrain is one height-field collider per cell of the project (the sample grid of the
+  chunk), from the same `HeightField` the renderer and the characters read, so the ground a
+  box lands on is the ground in the picture and under the character's feet. If the library's
+  diagonal in a cell differs from the engine's two triangles, a triangle mesh of exactly those
+  triangles replaces it: decided in step 3 of the plan, with a test that compares heights.
+- A `model` component with the `box` collider is its asset's bounding box; with `mesh` it is one
+  box per `*_collider` node or per mesh part, as today. M4 adds `trimesh`: the host hands over
+  the triangles of the `*_collider` nodes as derived data (`World::set_model_meshes`), as it
+  hands over boxes now, and a fixed model collides as its geometry. A dynamic model takes the
+  convex hull of those parts instead: a triangle mesh has no volume to give a mass.
+- Water, plants and lights are no colliders, as they are no solids today.
+- Every count is capped by validation (a world of a million bodies is an error that names the
+  limit, not an afternoon of stepping).
+
+### Characters stay ours
+
+The M0 movement is GameCraft's own, deterministic in f64, with closed-form oracles. It stays.
+A dynamic body becomes a moving solid for it: after each step, the body's collider is a solid in
+the spatial index at its current pose. The existing rules then hold unchanged for a box at rest
+or in motion under a yaw: the circle of a character is pushed out of its footprint, a low box is
+a step to stand on, a high one a wall. Three small additions close the gap:
+
+- a tipped box: its footprint is the convex hull of its corners projected on the ground plane,
+  and the push is circle against convex polygon (a generalisation of `solid.rs`'s rectangle);
+- standing on a body: the character is grounded on the body's top face and is carried by the
+  body's displacement of the tick;
+- pushing a body: when a character's step is refused by a dynamic solid, the adapter applies the
+  body an impulse at the height of the character's chest, in the wanted direction, with a force
+  a pack sets per character (a strong one moves a crate, a weak one does not), capped per tick.
+
+Rapier's `KinematicCharacterController` (slopes, stairs, snapping, and impulses to dynamic
+bodies) is the fallback if the three additions grow hard; it would replace the movement code,
+and the M0 oracles would have to be re-pinned.
+
+### Commands, queries and events
+
+Every new behaviour is a command (rule 1), in a new module of the engine, each with a runnable
+example, a test of what it does, a test that bad parameters name the parameter and a line in
+`docs/control-protocol.md`:
+
+- `body.add {id, mass_kg?, lock_rotation?: [x, y, z], ccd?, gravity_scale?, damping?}`: the
+  entity's shape or model becomes a dynamic body at the next tick; `body.remove {id}`.
+- `body.set_velocity {id, velocity_mps?, angular_velocity_dps?}`, `body.impulse {id, impulse_ns?,
+  torque_nms?, at?}` (applied in the next tick), `body.teleport {id, position?, pitch_deg?,
+  yaw_deg?, roll_deg?}`, `body.wake {id}`.
+- `joint.add {a, b, type: fixed | revolute | prismatic | spherical | rope, anchors?, limits_deg?,
+  motor?: {target, max_force}}`, `joint.set`, `joint.remove {id}`.
+- `vehicle.add {id, wheels: [{position, radius_m, suspension_m, drive, steer}]}` with
+  `steer` and `throttle` as fields of `sim.input` for the character that drives (rule 5).
+- `query.shape_cast {from, to, shape}` and `query.contacts {id}` beside `query.raycast`, all
+  reaching bodies at the pose of the tick; `sim.state` lists each body's pose, velocity and
+  sleeping flag, and what touches it.
+
+During play they act on the running world between two ticks (rule 6): the adapter inserts and
+removes at tick boundaries, in journal order. A body's contacts raise `hit` events as projectiles
+do, for a pack that wants a sound or damage.
+
+### Never crash
+
+The library is not written under the golden rules: lookups by handle panic on a stale handle,
+meshes with degenerate triangles are refused by a `Result`, a body given a huge impulse goes
+very fast. The adapter is the fence: handles are kept in a `BTreeMap` keyed by `EntityId` and
+looked up with `get`; every number is checked finite before it enters; speeds are capped by the
+integration parameters (Rapier's default is 400 m/s) and by the adapter; and after each step the
+poses are checked: a body whose pose is not finite is removed with an error in `problems`, never
+written into the world. The last-resort guard around command dispatch stays where it is.
+
+## Migration plan for M4
+
+Each step is a piece of work with its tests first, its oracle and its gate, and leaves the tree
+releasable. A world that uses nothing of a step keeps its file text and its hash.
+
+1. **The dependency and the oracle.** `rapier3d-f64 = "=0.36.1"` in `[workspace.dependencies]`
+   (default features off, `std` and `enhanced-determinism`), and only `gamecraft-sim` depends on
+   it. The adapter `gamecraft-sim/src/physics.rs` with the API the steps below need and nothing
+   more. The spike's scene as a scenario of `gamecraft-wasmcheck` (hashes every 60 ticks of
+   600), with its golden hash pinned natively; `cargo xtask wasm-hash` and CI from this commit
+   on. `cargo xtask wasm` covers L2 with the library in it. AGENTS.md gets its rule: physics
+   stays behind the adapter, as VisionCraft does.
+2. **Orientation in the document.** `pitch_deg` and `roll_deg` on entities: `entity.add`,
+   `entity.set` and `entity.get`, validation, the renderer, and the colliders of shapes and
+   models turned by the full orientation; a file with only a yaw reads and hashes as before.
+3. **Static colliders.** At `sim.start`, the terrain, the solid shapes and the solid models
+   become colliders through the adapter. Nothing uses them yet: characters keep the M0 solids
+   and index, and the golden hashes do not move. A test compares the library's ground under a
+   ray with `query.ground_height` on the example world, cell by cell.
+4. **Dynamic bodies.** The `body` component; `body.add`, `body.remove`, `body.set_velocity`,
+   `body.impulse`, `body.teleport`; the step in the tick; the poses copied to the entities; the
+   state hash; `sim.state`; the journal replays it. Oracles: a box falls the closed-form
+   distance before it lands, a box dropped from 2 m comes to rest and sleeps within a stated
+   number of ticks, a pushed box slides and stops, the same seed gives the same hash natively
+   and in wasm.
+5. **Characters and bodies.** Bodies as moving solids; the tipped footprint; carried by a body;
+   pushing a body. Oracles: a character walks onto a low crate and stands on it; a walking
+   character pushes a light crate a stated distance and a heavy one not at all; the M0 hashes
+   of the worlds without bodies do not move.
+6. **Queries.** `query.shape_cast` and `query.contacts`; `query.raycast` reaches bodies.
+7. **Joints.** The `joint` component and its commands; a door that stops at its limit, a
+   pendulum with the period of its length, a drawer that slides.
+8. **Vehicles.** The `vehicle` component, `steer` and `throttle` in `sim.input`; a straight
+   line at a known speed, a turn of a computed radius, a stop.
+9. **Performance and limits.** Count the work of a tick (awake bodies, contact pairs, the
+   step's time next to the rest) as `Sim::solid_tests` counts pushes; set the budget from the
+   table (for a start: 1,000 awake boxes at 60 ticks a second headlessly on the build server,
+   and faster than real time in Chromium); cap the counts in validation.
+10. **The documents.** `architecture.md` (the order of a tick, the hash, the boundary),
+    `control-protocol.md`, `agent.md` with a worked example, `roadmap.md`.
+
+## Risks
+
+- **The determinism contract is Rapier's, and recent.** The SIMD parity it rests on dates from
+  August 2026 and the bug list before it is long. Pinning the version and running our own
+  native-and-wasm oracle in CI gives the same protection the engine has for its own code; what
+  it does not give is a proof for processors and engines not in the oracle (an ARM64 runner, a
+  browser other than V8).
+- **API churn.** A breaking release every few months; snapshots of one version do not load in
+  the next. Only the adapter changes, and only on purpose. GameCraft has no use for the
+  snapshots.
+- **Precision in f32, cost in f64.** The tables above: f32 fails slowly beyond a few tens of
+  kilometres from the origin, f64 costs a quarter more on hundreds of bodies and up to a half
+  more on piles. The adapter makes the scalar a one-line choice with new golden hashes.
+- **Speed in the browser.** The wasm build takes about twice the native time: 200 boxes in
+  1.2 ms a tick in Node (more than 800 ticks a second) and a falling pile of 2000 in 20 ms
+  (50 ticks a second, real time), on an old shared server. Chromium and WebAssembly SIMD
+  (`simd128`, which Rust enables for wasm32 with `-C target-feature=+simd128`) are not
+  measured; the second would widen `wide`'s lanes in the browser and needs the parity test to
+  hold there.
+- **Weight.** Rapier brings parry, glam (already ours), nalgebra, simba, wide and a dozen small
+  crates: 2.5 MB of wasm against 0.7 MB for Box3D's port, before compression.
+- **Settling.** Out of the box, Rapier leaves a deep pile creeping where Box3D puts it to
+  sleep. That is tuning (solver iterations, contact softness, sleep thresholds), and step 9
+  measures it; a game of scattered props never sees it.
+- **Box3D's port may not last**, and if we choose Rapier, Box3D's may become the better engine
+  unchosen. The re-evaluation points in the plan keep that cheap to correct.
+
+## What the owner decided (2026-11-28)
+
+1. **A library or our own:** a library.
+2. **Which:** Rapier 0.36.1, pinned, with `enhanced-determinism`, behind the adapter.
+   `box3d-rust` stays the alternative to weigh again if Rapier falls short.
+3. **f32 or f64:** `rapier3d-f64`, for one scalar from the document to the body and no cliff far
+   from the origin.
+4. **Orientation in the document:** three angles in degrees.
+5. **A kept world's velocities:** dropped, as with characters.
+6. **When M4 starts:** after the open merges of the showcase.
