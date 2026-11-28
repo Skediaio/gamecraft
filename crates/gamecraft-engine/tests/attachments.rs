@@ -62,6 +62,7 @@ fn sockets() -> BTreeMap<String, BTreeMap<String, Socket>> {
         ("models/optic.glb".to_string(), BTreeMap::new()),
         // Models the host measured that have no sockets.
         ("models/torch.glb".to_string(), BTreeMap::new()),
+        ("models/suppressor.glb".to_string(), BTreeMap::new()),
         ("models/red_dot.glb".to_string(), BTreeMap::new()),
         ("models/other.glb".to_string(), BTreeMap::new()),
         // A link with one socket, for a deep chain; a relay with the adapter's socket.
