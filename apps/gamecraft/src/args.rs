@@ -1,6 +1,6 @@
 //! The native command line:
-//! `gamecraft [world.gamecraft] [--stdin] [--quality low|medium|high] [--shadow-filter F]
-//! [--view first|third] [--follow NAME]`.
+//! `gamecraft [world.gamecraft] [--stdin] [--control PATH] [--quality low|medium|high]
+//! [--shadow-filter F] [--view first|third] [--follow NAME]`.
 
 use gamecraft_render::{Quality, ShadowFilter};
 use gamecraft_world::ViewMode;
@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 /// The usage, as `--help` prints it.
 pub const USAGE: &str = "\
-Usage: gamecraft [world.gamecraft | PROJECT] [--stdin] [--quality low|medium|high] [--invert-look]
+Usage: gamecraft [world.gamecraft | PROJECT] [--stdin] [--control PATH] [--quality low|medium|high]
                   [--view first|third] [--follow NAME] [--pack DIR]
                   [--shadow-filter hard|pcf4|pcf9|pcf16|pcss [--shadow-radius M]]
 
@@ -21,6 +21,9 @@ engine's example valley opens.
 
   --stdin            read JSON-lines requests on stdin (the protocol of `gamecraft-cli serve`),
                      run them between frames and answer on stdout
+  --control PATH     listen on a Unix domain socket at PATH (over a stale one) and answer the
+                     same JSON-lines requests there, one connection at a time; an MCP client
+                     attaches with `gamecraft-cli mcp --bridge PATH`
   --pack DIR         with a world file: the pack whose assets/ holds its models (a folder with
                      a pack.json), instead of the nearest pack.json above the file or the
                      assets/ beside it
@@ -44,8 +47,9 @@ Gamepad: left stick walks, right stick looks, stick click or left trigger runs, 
 jumps, west interacts, right trigger fires, start pauses, select switches the view.";
 
 /// The flags it knows, for the nearest name in an error.
-const FLAGS: [&str; 9] = [
+const FLAGS: [&str; 10] = [
     "--stdin",
+    "--control",
     "--quality",
     "--invert-look",
     "--view",
@@ -66,6 +70,9 @@ pub struct Args {
     pub pack: Option<PathBuf>,
     /// Read the control protocol on stdin.
     pub stdin: bool,
+    /// Listen on a Unix domain socket at this path for the control protocol (native, Unix);
+    /// `None` for no socket.
+    pub control: Option<PathBuf>,
     /// The live frames' quality.
     pub quality: Quality,
     /// How the sun's shadows are filtered in live frames, over the quality's own; `None` as
@@ -91,6 +98,13 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
         match arg.as_str() {
             "--stdin" => out.stdin = true,
             "--invert-look" => out.invert_look = true,
+            "--control" => {
+                let value = args.next().ok_or_else(|| {
+                    "--control needs a value: the path of the socket to listen on, for example                      /tmp/gamecraft.sock"
+                        .to_string()
+                })?;
+                out.control = Some(PathBuf::from(value));
+            }
             "--view" => {
                 let value = args
                     .next()

@@ -34,8 +34,8 @@ The window shows the whole world from above: the world `Centre` has no character
 
 A world without a character is shown from above, whole (with `--follow`, a world whose
 followed character is gone: the line then names it); a character added while it runs (a control
-line on `--stdin`, a trigger) is followed from the next frame. The player is looked up, not
-searched for, every frame: a world of half a million entities costs one lookup.
+line on `--stdin` or `--control`, a trigger) is followed from the next frame. The player is looked
+up, not searched for, every frame: a world of half a million entities costs one lookup.
 
 **How the world is seen** is the world's rule (`view` in the document, `view.set`,
 `world.inspect`): the view it starts in (`third_person`, the default, or `first_person`), whether
@@ -110,9 +110,23 @@ frames, and answers each on stdout (stdout carries nothing else). For example:
 {"id": 2, "method": "engine.execute", "params": {"command": "sim.state"}}
 ```
 
-The window's automation may not read or write files, and `view.render` answers that no
-renderer is attached: a picture of the window, and the control channel over a socket
-(`gamecraft-cli mcp --bridge`), come later in M1.
+The window's automation may not write files, and `view.render` answers that no renderer is
+attached: the picture of the window is `view.screenshot` (the frame as the person sees it, as
+base64 PNG).
+
+### An agent attaches to the window: `--control`
+
+```sh
+gamecraft --control /tmp/gamecraft.sock worlds/valley.gamecraft &
+gamecraft-cli mcp --bridge /tmp/gamecraft.sock
+```
+
+The window listens on a Unix domain socket at the path `--control` names and answers the same
+JSON lines there, one connection at a time, each on its connection. `gamecraft-cli mcp --bridge`
+is the MCP server with its tools on the window's session, so an MCP client changes the world
+while you walk in it and sees what you see (`doc_render_preview`). The socket file goes with the
+window; a file a crashed window left behind is taken over. Everything else is in
+`docs/control-protocol.md`, *Control channel*.
 
 ## In the browser
 

@@ -186,6 +186,18 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
             json!({"width": 320, "height": 180, "follow": {"entity": "Scout", "view": "third_person", "distance_m": 8}}),
         ),
         host_spec(
+            "view.screenshot",
+            "Screenshot",
+            "The window's latest frame as the person at the window sees it: its camera (first \
+             or third person, as the window shows), its crosshair and effects, at the window's \
+             own size. Only a window has one (`gamecraft --stdin` or `--control`, and the MCP \
+             bridge to it); a host without a window refuses it, and draws the world with \
+             view.render instead when it has a renderer. The document does not change.",
+            vec![],
+            "{mime: \"image/png\", base64, width, height, view, followed, time_s}",
+            json!({}),
+        ),
+        host_spec(
             "project.query",
             "Query Project",
             "Runs one read-only SQL SELECT on the index of the open project (rebuilt first when \
@@ -360,6 +372,11 @@ impl Host {
             "view.render" if self.pictures.is_none() => {
                 Err("this host has no renderer, and a picture needs one".into())
             }
+            "view.screenshot" if self.frame.is_none() => Err(
+                "this host has no window, so there is no frame to take; over the bridge to a \
+                 window (gamecraft-cli mcp --bridge) it is the window's"
+                    .into(),
+            ),
             "file.open" if self.access.read_root.is_none() => {
                 Err("no read root is set (--automation-read-root DIR)".into())
             }
@@ -487,6 +504,7 @@ impl Host {
         match command {
             "edit.undo" | "edit.redo" => self.history(command),
             "view.render" => self.view_render(p),
+            "view.screenshot" => self.view_screenshot(),
             #[cfg(not(target_arch = "wasm32"))]
             "file.new" => self.file_new(p),
             #[cfg(not(target_arch = "wasm32"))]
@@ -671,6 +689,31 @@ impl Host {
         Ok(Value::Object(out))
     }
 
+    /// The window's latest frame ([`Frame`]), as `view.render` answers a picture without a
+    /// path: base64, with the size from the PNG itself and what the window says of it.
+    fn view_screenshot(&mut self) -> Result<Value, String> {
+        let rendered = self
+            .frame
+            .as_mut()
+            .ok_or_else(|| "this host has no window, so there is no frame to take".to_string())?
+            .frame()?;
+        let (width, height) = png_size(&rendered.png)?;
+        let mut out = match rendered.info {
+            Value::Object(map) => map,
+            Value::Null => Map::new(),
+            other => {
+                let mut map = Map::new();
+                map.insert("info".into(), other);
+                map
+            }
+        };
+        out.insert("mime".into(), json!("image/png"));
+        out.insert("base64".into(), json!(base64(&rendered.png)));
+        out.insert("width".into(), json!(width));
+        out.insert("height".into(), json!(height));
+        Ok(Value::Object(out))
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     fn picture_path(&self, path: &str) -> Result<std::path::PathBuf, String> {
         crate::files::resolve(&self.access, path, crate::files::Direction::Write, "png")
@@ -693,6 +736,32 @@ fn write_picture(path: &std::path::Path, png: &[u8]) -> Result<(), String> {
 #[cfg(target_arch = "wasm32")]
 fn write_picture(_path: &std::path::Path, _png: &[u8]) -> Result<(), String> {
     Err("pictures cannot be written to files in the browser".into())
+}
+
+/// The width and height in the header of a PNG; the error says when the bytes are no PNG.
+fn png_size(png: &[u8]) -> Result<(u32, u32), String> {
+    const SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    if png.get(..8) != Some(&SIGNATURE[..]) || png.get(12..16) != Some(b"IHDR") {
+        return Err("the frame is not a PNG: its signature is not there".to_string());
+    }
+    // The first chunk (IHDR) holds the width and the height, four big-endian bytes each.
+    let byte = |at: usize| {
+        png.get(at)
+            .copied()
+            .ok_or_else(|| "the frame is not a PNG: it is cut short".to_string())
+    };
+    let side = |from: usize| -> Result<u32, String> {
+        let raw = u32::from_be_bytes([
+            byte(from)?,
+            byte(from + 1)?,
+            byte(from + 2)?,
+            byte(from + 3)?,
+        ]);
+        (raw > 0)
+            .then_some(raw)
+            .ok_or_else(|| "the frame is not a PNG: a side of it is 0".to_string())
+    };
+    Ok((side(16)?, side(20)?))
 }
 
 /// The keys of a spec, for [`Fields`] (the spec has already refused any other key).

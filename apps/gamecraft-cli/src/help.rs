@@ -191,11 +191,19 @@ Options:
 pub const MCP: &str = "\
 Usage: gamecraft-cli mcp [--automation-read-root DIR] [--automation-write-root DIR]
                       [--file FILE [--pack DIR]]
+       gamecraft-cli mcp --bridge PATH
 
 The Model Context Protocol server (JSON-RPC 2.0, one message per line) on stdin and stdout, over
 the same commands as serve. The flags are those of serve.
 
+With --bridge PATH the tools run in the window that listens on PATH (`gamecraft --control
+PATH`): every tool call goes to the window over its control socket and its answer comes back,
+so the model changes the world a person is walking in, and doc_render_preview is the window's
+own frame (view.screenshot). Nothing else is given with --bridge: the window brings its world
+and writes nothing. A window that is missing or closes is said in the tool call that needed it.
+
 Options:
+  --bridge PATH                The window's control socket (an absolute path is safest)
   --automation-read-root DIR   Where file.open may read
   --automation-write-root DIR  Where file.save and pictures may write
   --file FILE                  Start with this world open. A world file's models come from the

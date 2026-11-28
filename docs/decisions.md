@@ -8,6 +8,40 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-11-28: The window's control channel is a Unix domain socket, one connection at a time; Windows gets a named pipe
+
+M1 needs an agent in the window a person walks in. Decisions:
+
+- **A socket in the file system, not a network port.** `gamecraft --control PATH` listens on a
+  Unix domain socket: local by construction (nothing to open in a firewall, no port to pick and
+  no token to hand over), and access to it is access to the file. Chosen over a localhost TCP
+  port with a token, which needs both of the last two for the same reach. The window takes over
+  a stale socket file a crashed window left behind, and refuses a path another window listens on.
+- **The same protocol as `serve` and `--stdin`**, so there is nothing new for an agent to learn:
+  a line is `rpc::handle_line` on the window's own host, between two of its frames, which is a
+  tick boundary (the journal records it with its tick, and a replay ends on the state hash the
+  window answers). One connection at a time: a window is one person's, and a second client waits.
+  The reader thread never touches the session, and a client that stops reading its replies loses
+  its connection after 30 s, so the window never waits on a client. A line wakes the window.
+- **The bridge is the MCP server with its tools elsewhere.** `gamecraft-cli mcp --bridge PATH`
+  keeps `initialize`, `tools/list`, the resources and the prompts of its own and runs every tool
+  call on the window through the socket. It connects at its first call and again after a
+  connection broke; a missing or closed window is an error of the call that needed it, and the
+  server carries on so that the window can start in the meantime. Over the bridge
+  `doc_render_preview` is the window's own frame.
+- **`view.screenshot` is a window-only command**, fed by a `Frame` the window gives its host: the
+  frame path draws the game again into a texture that can be copied, and reads it back, so the
+  picture is what the person sees (the window's camera, the poses between two ticks, the
+  crosshair and the effects) at the window's size. It comes back as base64, as `view.render`
+  without a path does, because the window writes nothing. A host without a window has the command
+  disabled.
+- **Windows gets a named pipe**, when the window runs there: the same shape (a path in a
+  namespace, local, access by the user), so `--control PATH` and `--bridge PATH` keep their
+  meaning; a TCP port with a token was not chosen, for the reasons above. Until then both say on
+  Windows that they are not supported there.
+
+No pinned state hash moved: the channel changes where a command comes from, not what it does.
+
 ### 2026-11-27: A World command on a running world costs what it changed
 
 After the lists (the decision below), a World command of the game master on a running world

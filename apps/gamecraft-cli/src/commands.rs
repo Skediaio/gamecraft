@@ -662,7 +662,9 @@ pub fn replay(raw: &[String]) -> Res {
     Ok(())
 }
 
-/// `serve` and `mcp`: the protocol servers over stdin and stdout.
+/// `serve` and `mcp`: the protocol servers over stdin and stdout. With `mcp` and `--bridge
+/// PATH`, the tools run in the window that listens on PATH (`gamecraft --control PATH`), and
+/// there is no world, pack or folder of this process's own.
 pub fn serve(raw: &[String], mcp_protocol: bool) -> Res {
     let a = Args::parse(
         raw,
@@ -671,6 +673,7 @@ pub fn serve(raw: &[String], mcp_protocol: bool) -> Res {
             "--automation-write-root",
             "--file",
             "--pack",
+            "--bridge",
         ],
         &[],
     )?;
@@ -678,7 +681,11 @@ pub fn serve(raw: &[String], mcp_protocol: bool) -> Res {
         return print(if mcp_protocol { help::MCP } else { help::SERVE });
     }
     a.positional(0)?;
+    let bridge = a.value("--bridge")?;
     let pack = a.value("--pack")?;
+    if let Some(path) = bridge {
+        return serve_bridge(mcp_protocol, &a, path);
+    }
     if pack.is_some() && a.value("--file")?.is_none() {
         return Err(CliError::Usage(
             "`--pack` says where the world file of --file finds its models; give --file FILE"
@@ -718,4 +725,46 @@ pub fn serve(raw: &[String], mcp_protocol: bool) -> Res {
         rpc::serve(&mut host, stdin, stdout)
     };
     served.map_err(|e| CliError::Failed(format!("standard input or output failed: {e}")))
+}
+
+/// `mcp --bridge PATH`: the MCP server with its tools in the window that listens on `path`.
+fn serve_bridge(mcp_protocol: bool, a: &Args, path: &str) -> Res {
+    if !mcp_protocol {
+        return Err(CliError::Usage(
+            "`--bridge` goes with mcp: `gamecraft-cli mcp --bridge PATH` runs the tools in the \
+             window that listens on PATH"
+                .into(),
+        ));
+    }
+    // The window has the world, and its own folders: nothing of a host is given here.
+    for flag in [
+        "--file",
+        "--pack",
+        "--automation-read-root",
+        "--automation-write-root",
+    ] {
+        if a.has(flag) {
+            return Err(CliError::Usage(format!(
+                "`--bridge` runs the tools in a window, which brings its own world: `{flag}` \
+                 goes without --bridge"
+            )));
+        }
+    }
+    let path = absolute(path)?;
+    #[cfg(unix)]
+    {
+        let mut bridge = gamecraft_automation::Bridge::new(&path);
+        let (stdin, stdout) = (std::io::stdin().lock(), std::io::stdout().lock());
+        mcp::serve_bridge(&mut bridge, stdin, stdout)
+            .map_err(|e| CliError::Failed(format!("standard input or output failed: {e}")))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        Err(CliError::Usage(
+            "`--bridge` is not supported on this platform yet: the window's control socket is \
+             a Unix domain socket (a named pipe is planned for Windows, docs/decisions.md)"
+                .into(),
+        ))
+    }
 }

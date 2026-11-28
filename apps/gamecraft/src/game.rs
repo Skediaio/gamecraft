@@ -553,6 +553,12 @@ impl Game {
         self.host.session_mut()
     }
 
+    /// The window this game is shown in, whose latest frame `frame` gives for
+    /// `view.screenshot` (`gamecraft_automation::Frame`); without one the command is refused.
+    pub fn set_frame(&mut self, frame: Box<dyn gamecraft_automation::Frame>) {
+        self.host.set_frame(frame);
+    }
+
     /// The player: the character the camera follows, the first character in id order of the
     /// world shown or the one `--follow` named, as the last search found it
     /// (`refresh_player`); `None` when that entity is gone or is no longer a character, or the

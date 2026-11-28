@@ -299,11 +299,13 @@ Over `serve` and `mcp` the same is `asset.reimport` (the pack folder inside the 
 ```sh
 gamecraft-cli serve --automation-read-root worlds --automation-write-root out
 gamecraft-cli mcp --automation-write-root out --file worlds/valley.gamecraft
+gamecraft-cli mcp --bridge /tmp/gamecraft.sock
 ```
 
 `serve` speaks the JSON-lines protocol and `mcp` the Model Context Protocol, one message per line
 on stdin and stdout ([`control-protocol.md`](../control-protocol.md)). Nothing listens on a network
-port. Files are touched only inside the roots given: `file.open` reads inside
+port. `mcp --bridge PATH` is the MCP server with its tools in the window that listens on that
+socket (`gamecraft --control PATH`): the world is the window's, the one a person is walking in. Files are touched only inside the roots given: `file.open` reads inside
 `--automation-read-root`, `file.save` and `view.render` with a `path` write inside
 `--automation-write-root`. With no root there is no file access, and the error names the flag that
 grants it. `--file` starts with a world open (read once; its path is not remembered, so `file.save`

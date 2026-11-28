@@ -18,11 +18,19 @@
 //!
 //! Adapted: GameCraft's tools, resources and prompts; no window tool (`control_call`) and no
 //! agent log; `command_run` and a batch step take the command as `id` or as `command`.
+//!
+//! The tools run on a [`Runner`]: the host in this process ([`serve`]), or the session of a
+//! window over the control socket, the bridge ([`serve_bridge`], `gamecraft-cli mcp
+//! --bridge PATH`). Everything else of the protocol is the same on both.
 
-use crate::commands::{BatchOptions, ListQuery, Stopwatch, command_of, panic_text, parse_steps};
+use crate::commands::{
+    BatchOptions, ListQuery, Step, Stopwatch, command_of, panic_text, parse_steps,
+};
 use crate::fields::{Fields, describe, shorten};
 use crate::host::Host;
 use crate::rpc::serialize;
+#[cfg(unix)]
+use crate::socket::Bridge;
 use crate::{MAX_BATCH_STEPS, MAX_REPLY_BYTES, MAX_REQUEST_BYTES};
 use serde_json::{Map, Value, json};
 use std::io::{self, BufRead, Write};
@@ -50,6 +58,15 @@ Play with sim.start, sim.input (what a character is asked to do), sim.step (whol
 Open and save with command_run file.open / file.save; undo with edit.undo. The resource gamecraft://guide is the agent guide. \
 To direct a running game as its game master, read gm.overview, act with world commands and gm.order, and step: the prompt direct_scenario and the resource gamecraft://guide/game-master brief you.";
 
+/// What `initialize` says over the bridge: the commands run in a window a person is in.
+const BRIDGE_INSTRUCTIONS: &str = "You are attached to a GameCraft window over the bridge (gamecraft-cli mcp --bridge): a person is in this world at the window, walking a character, and every tool call runs in that window's session between two of its frames, so what you change is what the person sees from the next frame on. Every action is a command with a stable id and JSON params. \
+Start with command_list {\"brief\": true} (its `enabled` says what the window allows) and doc_inspect: the running world while the person plays. \
+Act with command_run or command_batch: world commands (entity.add, entity.set, environment.set, terrain.set, ...), gm.order, message.show, var.set and objective.set steer the running game; to direct it as its game master, read the resource gamecraft://guide/game-master. \
+Look with doc_render_preview: over the bridge it is the window's own frame (view.screenshot), what the person sees, with the window's camera. \
+The window steps the simulation itself, 60 ticks a second while it plays: do not call sim.step to pass time; read gm.overview or sim.state to see the tick. sim.input drives a character until the person's own keys replace it: never send it to the character the person plays. \
+The window writes nothing: file.save and journal.save are refused (the person saves), edit.undo is refused while playing, and file.open replaces the world the person is in. \
+Units are metres, seconds and degrees; Y is up, north is -Z, east is +X; an entity's position is its base; entities are named by id or by name. The resource gamecraft://guide is the agent guide.";
+
 const GUIDE_URI: &str = "gamecraft://guide";
 const WORLD_URI: &str = "gamecraft://world";
 const GUIDE: &str = include_str!("../../../docs/agent.md");
@@ -76,21 +93,43 @@ fn invalid(message: impl Into<String>) -> RpcError {
     }
 }
 
-/// Handles one message. Returns the reply line, or `None` for a notification, a response or a
-/// blank line. Never panics, whatever the line holds.
+/// Handles one message on `host`. Returns the reply line, or `None` for a notification, a
+/// response or a blank line. Never panics, whatever the line holds.
 pub fn handle_line(host: &mut Host, line: &str) -> Option<String> {
     handle_line_capped(host, line, MAX_REPLY_BYTES)
 }
 
-/// Serves messages from `input` until it ends, flushing each reply.
+/// Serves messages from `input` on `host` until it ends, flushing each reply.
 pub fn serve(host: &mut Host, input: impl BufRead, output: impl Write) -> io::Result<()> {
+    serve_on(host, input, output)
+}
+
+/// Handles one message with its tools on the window at the other end of `bridge` ([`Bridge`]).
+#[cfg(unix)]
+pub fn handle_line_bridge(bridge: &mut Bridge, line: &str) -> Option<String> {
+    handle_line_capped(bridge, line, MAX_REPLY_BYTES)
+}
+
+/// Serves messages from `input` with its tools on the window at the other end of `bridge`,
+/// until it ends, flushing each reply. A window that is missing or closes is an error of each
+/// tool call that needs it, in the call's own result; the server carries on.
+#[cfg(unix)]
+pub fn serve_bridge(
+    bridge: &mut Bridge,
+    input: impl BufRead,
+    output: impl Write,
+) -> io::Result<()> {
+    serve_on(bridge, input, output)
+}
+
+fn serve_on(runner: &mut impl Runner, input: impl BufRead, output: impl Write) -> io::Result<()> {
     crate::lines::serve(input, output, |line| match line {
-        Ok(line) => handle_line(host, line),
+        Ok(line) => handle_line_capped(runner, line, MAX_REPLY_BYTES),
         Err(why) => Some(error_reply(&Value::Null, PARSE_ERROR, &why)),
     })
 }
 
-fn handle_line_capped(host: &mut Host, line: &str, max_reply: usize) -> Option<String> {
+fn handle_line_capped(runner: &mut impl Runner, line: &str, max_reply: usize) -> Option<String> {
     if line.trim().is_empty() {
         return None;
     }
@@ -167,7 +206,7 @@ fn handle_line_capped(host: &mut Host, line: &str, max_reply: usize) -> Option<S
     // Notifications are never answered, nor acted on (JSON-RPC 2.0, section 4.1).
     let id = id?;
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        dispatch(host, method, message.get("params"))
+        dispatch(runner, method, message.get("params"))
     }))
     .unwrap_or_else(|payload| {
         Err(RpcError {
@@ -198,7 +237,113 @@ fn handle_line_capped(host: &mut Host, line: &str, max_reply: usize) -> Option<S
     Some(reply)
 }
 
-fn dispatch(host: &mut Host, method: &str, params: Option<&Value>) -> Result<Value, RpcError> {
+/// What the tools run on: the host in this process, or a window's session over the bridge.
+trait Runner {
+    /// What `initialize` tells the model about this server.
+    fn instructions(&self) -> &'static str;
+    /// Whether the tools run in a window over the bridge (the preview is then the window's
+    /// frame, and the tool descriptions say so).
+    fn bridged(&self) -> bool;
+    /// `engine.commands`.
+    fn commands(&mut self, query: &ListQuery) -> Result<Value, String>;
+    /// `engine.execute` of one command; `Err` is the command's error sentence.
+    fn execute(&mut self, command: &str, params: &Value) -> Result<Value, String>;
+    /// `batch`: its report; `Err` is the report when a step failed, or why it could not run.
+    fn batch(&mut self, steps: &[Step], options: &BatchOptions) -> Result<Value, String>;
+}
+
+impl Runner for Host {
+    fn instructions(&self) -> &'static str {
+        INSTRUCTIONS
+    }
+
+    fn bridged(&self) -> bool {
+        false
+    }
+
+    fn commands(&mut self, query: &ListQuery) -> Result<Value, String> {
+        self.command_list(query)
+            .map_err(|e| format!("command_list: {e}"))
+    }
+
+    fn execute(&mut self, command: &str, params: &Value) -> Result<Value, String> {
+        Host::execute(self, command, params)
+    }
+
+    fn batch(&mut self, steps: &[Step], options: &BatchOptions) -> Result<Value, String> {
+        let outcome = self.run_batch(steps, options);
+        if outcome.failed {
+            Err(serialize(&outcome.report))
+        } else {
+            Ok(outcome.report)
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Runner for Bridge {
+    fn instructions(&self) -> &'static str {
+        BRIDGE_INSTRUCTIONS
+    }
+
+    fn bridged(&self) -> bool {
+        true
+    }
+
+    fn commands(&mut self, query: &ListQuery) -> Result<Value, String> {
+        let mut params = Map::new();
+        if let Some(filter) = query.filter {
+            params.insert("filter".into(), json!(filter));
+        }
+        if let Some(id) = query.id {
+            params.insert("id".into(), json!(id));
+        }
+        if query.brief {
+            params.insert("brief".into(), json!(true));
+        }
+        self.call("engine.commands", Value::Object(params))
+            .map_err(|e| format!("command_list: {e}"))
+    }
+
+    fn execute(&mut self, command: &str, params: &Value) -> Result<Value, String> {
+        self.call(
+            "engine.execute",
+            json!({"command": command, "params": params}),
+        )
+    }
+
+    fn batch(&mut self, steps: &[Step], options: &BatchOptions) -> Result<Value, String> {
+        let steps: Vec<Value> = steps
+            .iter()
+            .map(|s| json!({"command": s.command, "params": s.params}))
+            .collect();
+        let report = self.call(
+            "batch",
+            json!({
+                "steps": steps,
+                "stopOnError": options.stop_on_error,
+                "terse": options.terse,
+                "atomic": options.atomic,
+            }),
+        )?;
+        // The window's report says whether a step failed; one that does not say is a failure.
+        let failed = report
+            .get("failed")
+            .and_then(Value::as_u64)
+            .is_none_or(|n| n > 0);
+        if failed {
+            Err(serialize(&report))
+        } else {
+            Ok(report)
+        }
+    }
+}
+
+fn dispatch(
+    runner: &mut impl Runner,
+    method: &str,
+    params: Option<&Value>,
+) -> Result<Value, RpcError> {
     let params = match params {
         None | Some(Value::Null) => None,
         Some(Value::Object(map)) => Some(map),
@@ -211,10 +356,10 @@ fn dispatch(host: &mut Host, method: &str, params: Option<&Value>) -> Result<Val
         }
     };
     match method {
-        "initialize" => initialize(params),
+        "initialize" => initialize(params, runner.instructions()),
         "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({ "tools": tools() })),
-        "tools/call" => call_tool(host, params),
+        "tools/list" => Ok(json!({ "tools": tools(runner.bridged()) })),
+        "tools/call" => call_tool(runner, params),
         "resources/list" => Ok(json!({ "resources": [
             {"uri": WORLD_URI, "name": "world", "title": "The current world", "description": "world.inspect of the current world (the running world while playing), as the tool doc_inspect gives it.", "mimeType": "application/json"},
             {"uri": GUIDE_URI, "name": "guide", "title": "Driving GameCraft", "description": "The agent guide: conventions, the working loop, editing and playing, and a worked example.", "mimeType": "text/markdown"},
@@ -232,12 +377,13 @@ fn dispatch(host: &mut Host, method: &str, params: Option<&Value>) -> Result<Val
                 GUIDE_URI => ("text/markdown", GUIDE.to_string()),
                 GM_GUIDE_URI => ("text/markdown", GM_GUIDE.to_string()),
                 WORLD_URI => {
-                    let v = host
-                        .execute("world.inspect", &Value::Null)
-                        .map_err(|m| RpcError {
-                            code: INTERNAL_ERROR,
-                            message: m,
-                        })?;
+                    let v =
+                        runner
+                            .execute("world.inspect", &Value::Null)
+                            .map_err(|m| RpcError {
+                                code: INTERNAL_ERROR,
+                                message: m,
+                            })?;
                     ("application/json", serialize(&v))
                 }
                 other => {
@@ -336,7 +482,7 @@ Read the resource gamecraft://guide/game-master once: the loop, the commands and
     )
 }
 
-fn initialize(params: Option<&Map<String, Value>>) -> Result<Value, RpcError> {
+fn initialize(params: Option<&Map<String, Value>>, instructions: &str) -> Result<Value, RpcError> {
     let latest = PROTOCOL_VERSIONS.first().copied().unwrap_or("2025-11-25");
     let version = match params.and_then(|p| p.get("protocolVersion")) {
         None | Some(Value::Null) => latest,
@@ -356,19 +502,19 @@ fn initialize(params: Option<&Map<String, Value>>) -> Result<Value, RpcError> {
         "protocolVersion": version,
         "capabilities": { "tools": {}, "resources": {}, "prompts": {} },
         "serverInfo": { "name": SERVER_NAME, "version": env!("CARGO_PKG_VERSION") },
-        "instructions": INSTRUCTIONS,
+        "instructions": instructions,
     }))
 }
 
 /// The names of the tools, in `tools/list` order.
 pub fn tool_names() -> Vec<String> {
-    tools()
+    tools(false)
         .iter()
         .filter_map(|t| t.get("name").and_then(Value::as_str).map(str::to_string))
         .collect()
 }
 
-fn tools() -> Vec<Value> {
+fn tools(bridged: bool) -> Vec<Value> {
     let camera = json!({"type": "object", "description": "{position: [x, y, z], target: [x, y, z], fov_y_deg?: 60}: a camera at position looking at target (metres, degrees)."});
     let follow = json!({"type": "object", "description": "{entity: id or name, view?: \"first_person\" | \"third_person\" (default), distance_m?: 6}: through an entity's eyes, or behind it."});
     vec![
@@ -383,7 +529,7 @@ fn tools() -> Vec<Value> {
         }),
         json!({
             "name": "command_run",
-            "description": "Runs one command by id and returns its JSON result (its wall-clock milliseconds in the tool result's _meta.ms). A failed command returns isError with a message that starts with the command's id and names the parameter. World: world.set, terrain.set, environment.set, view.set, entity.*, prefab.*; play: sim.start, sim.input, sim.step, sim.state, sim.stop, journal.get; look: world.inspect, view.render (an image block); files: file.new, file.open, file.save, journal.save; history: edit.undo, edit.redo.",
+            "description": "Runs one command by id and returns its JSON result (its wall-clock milliseconds in the tool result's _meta.ms). A failed command returns isError with a message that starts with the command's id and names the parameter. World: world.set, terrain.set, environment.set, view.set, entity.*, prefab.*; play: sim.start, sim.input, sim.step, sim.state, sim.stop, journal.get; look: world.inspect, view.render (an image block); files: file.new, file.open, file.save, journal.save; history: edit.undo, edit.redo. Over a bridge to a window the commands run in the window, and view.screenshot is its frame.",
             "inputSchema": {"type": "object", "properties": {
                 "id": {"type": "string", "description": "A command id from command_list, e.g. \"entity.add\"."},
                 "command": {"type": "string", "description": "The same as id (the name the JSON-lines protocol uses); give one of the two."},
@@ -418,7 +564,11 @@ fn tools() -> Vec<Value> {
         }),
         json!({
             "name": "doc_render_preview",
-            "description": "Draws the current world (the running world while playing) to a PNG with GameCraft's renderer and returns it as an image block, with what the renderer says about it as text. The whole world framed, from a camera, or following an entity; at most one of camera and follow. The world does not change.",
+            "description": if bridged {
+                "The window's own frame as it was last drawn (view.screenshot): what the person at the window sees, with the window's camera, crosshair and effects, as an image block with what the window says of it as text. Over the bridge there is no camera, follow, width or height to choose: they are refused. The world does not change."
+            } else {
+                "Draws the current world (the running world while playing) to a PNG with GameCraft's renderer and returns it as an image block, with what the renderer says about it as text. The whole world framed, from a camera, or following an entity; at most one of camera and follow. The world does not change."
+            },
             "inputSchema": {"type": "object", "properties": {
                 "width": {"type": "integer", "minimum": 16, "maximum": 4096, "description": "Width in pixels. Default 640."},
                 "height": {"type": "integer", "minimum": 16, "maximum": 4096, "description": "Height in pixels. Default 360."},
@@ -446,7 +596,10 @@ fn text_block(text: String) -> Value {
     json!({ "type": "text", "text": text })
 }
 
-fn call_tool(host: &mut Host, params: Option<&Map<String, Value>>) -> Result<Value, RpcError> {
+fn call_tool(
+    runner: &mut impl Runner,
+    params: Option<&Map<String, Value>>,
+) -> Result<Value, RpcError> {
     let name = match params.and_then(|p| p.get("name")) {
         Some(Value::String(n)) => n.as_str(),
         Some(other) => {
@@ -467,9 +620,7 @@ fn call_tool(host: &mut Host, params: Option<&Map<String, Value>>) -> Result<Val
                 id: a.str("id")?,
                 brief: a.bool("brief")?.unwrap_or(false),
             };
-            let list = host
-                .command_list(&q)
-                .map_err(|e| Failure::Failed(format!("{name}: {e}")))?;
+            let list = runner.commands(&q).map_err(Failure::Failed)?;
             Ok(vec![text_block(serialize(&list))])
         })(),
         "command_run" => (|| {
@@ -484,7 +635,8 @@ fn call_tool(host: &mut Host, params: Option<&Map<String, Value>>) -> Result<Val
             a.str("intent")?;
             // A picture (`view.render` without a path) comes back as an image block, with the
             // rest of the answer as text.
-            host.execute(id, &p)
+            runner
+                .execute(id, &p)
                 .map(|mut r| picture_blocks(&mut r))
                 .map_err(Failure::Failed)
         })(),
@@ -502,22 +654,18 @@ fn call_tool(host: &mut Host, params: Option<&Map<String, Value>>) -> Result<Val
             };
             a.str("intent")?;
             let steps = parse_steps(name, "argument", &a, &["id", "command"])?;
-            let outcome = host.run_batch(&steps, &options);
-            let text = serialize(&outcome.report);
-            if outcome.failed {
-                Err(Failure::Failed(text))
-            } else {
-                Ok(vec![text_block(text)])
-            }
+            let report = runner.batch(&steps, &options).map_err(Failure::Failed)?;
+            Ok(vec![text_block(serialize(&report))])
         })(),
         "doc_inspect" => (|| {
             Fields::new(name, "argument", args, &["entities", "limit", "offset"])?;
             let p = args.cloned().unwrap_or(Value::Null);
-            host.execute("world.inspect", &p)
+            runner
+                .execute("world.inspect", &p)
                 .map(|r| vec![text_block(serialize(&r))])
                 .map_err(Failure::Failed)
         })(),
-        "doc_render_preview" => preview(host, args),
+        "doc_render_preview" => preview(runner, args),
         other => Err(Failure::Invalid(format!(
             "unknown tool `{}`; the tools are: {}",
             shorten(other),
@@ -552,7 +700,7 @@ fn picture_blocks(result: &mut Value) -> Vec<Value> {
     content
 }
 
-fn preview(host: &mut Host, args: Option<&Value>) -> Result<Vec<Value>, Failure> {
+fn preview(runner: &mut impl Runner, args: Option<&Value>) -> Result<Vec<Value>, Failure> {
     let name = "doc_render_preview";
     let a = Fields::new(
         name,
@@ -560,6 +708,21 @@ fn preview(host: &mut Host, args: Option<&Value>) -> Result<Vec<Value>, Failure>
         args,
         &["width", "height", "camera", "follow"],
     )?;
+    if runner.bridged() {
+        // Over the bridge the preview is the window's frame, as the window draws it.
+        for chosen in ["width", "height", "camera", "follow"] {
+            if a.get(chosen).is_some() {
+                return Err(Failure::Failed(format!(
+                    "{name}: over the bridge the preview is the window's own frame, so `{chosen}` \
+                     cannot be chosen here; leave width, height, camera and follow out"
+                )));
+            }
+        }
+        let mut result = runner
+            .execute("view.screenshot", &Value::Null)
+            .map_err(Failure::Failed)?;
+        return Ok(picture_blocks(&mut result));
+    }
     let mut params = Map::new();
     params.insert("width".into(), PREVIEW_DEFAULT_WIDTH.into());
     params.insert("height".into(), PREVIEW_DEFAULT_HEIGHT.into());
@@ -568,7 +731,7 @@ fn preview(host: &mut Host, args: Option<&Value>) -> Result<Vec<Value>, Failure>
             params.insert(key.into(), v.clone());
         }
     }
-    let mut result = host
+    let mut result = runner
         .execute("view.render", &Value::Object(params))
         .map_err(Failure::Failed)?;
     let bytes = result

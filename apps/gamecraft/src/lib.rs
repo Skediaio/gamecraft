@@ -7,9 +7,11 @@
 //!   what the scenario tells its player (the messages addressed to it, the objectives).
 //! - [`view::GameView`] draws a game into a colour target with `gamecraft-render`: the
 //!   window's surface, or a texture in the offscreen test.
-//! - `app` is the winit window around them, natively and in the browser; natively it can read
-//!   the JSON-lines control protocol on stdin (`--stdin`) so an agent drives the window a
-//!   person is watching.
+//! - `app` is the winit window around them, natively and in the browser; natively it takes
+//!   the JSON-lines control protocol on stdin (`--stdin`) and on a local socket (`--control`),
+//!   so an agent drives the window a person is watching.
+//! - `control` (native only) is where those lines come from and how each is answered between
+//!   two frames, with the window's frame for `view.screenshot`.
 //! - [`assets`] loads the model assets of a world shown without a project (the browser's
 //!   `web` fetches them): the files each model needs, and its measurement for the simulation.
 //!
@@ -25,6 +27,8 @@ pub mod app;
 pub mod args;
 pub mod assets;
 pub mod clock;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod control;
 pub mod game;
 pub mod gamepads;
 pub mod input;

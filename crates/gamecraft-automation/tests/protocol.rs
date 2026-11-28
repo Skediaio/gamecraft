@@ -38,6 +38,7 @@ const HOST_COMMANDS: [&str; 20] = [
     "project.save",
     "terrain.import",
     "view.render",
+    "view.screenshot",
 ];
 
 #[test]
@@ -321,6 +322,10 @@ fn every_listed_example_runs() {
             fresh
                 .session_mut()
                 .replace_document(common::mounts::world());
+        }
+        // The window's frame is the window's to give (the bridge tests give one too).
+        if id == "view.screenshot" {
+            fresh = common::host_with_frame(fresh, json!({"view": "third_person"}));
         }
         ok(&mut fresh, id, c["example"].clone());
         ran += 1;

@@ -85,8 +85,12 @@ Done 2026-11-18: `apps/gamecraft`, the window on winit and wgpu, native and in t
 first- and third-person cameras, lights drawn, and `--stdin` so an agent drives the window a
 person watches; a headless Chromium smoke test walks in the browser. Gamepads since 2026-11-19 (in the browser always; natively behind the feature `native-gamepad`,
 which needs the system's libudev development files). The hash is proven equal natively and in wasm (`cargo xtask wasm-hash`, 6 scenarios, in CI)
-since 2026-11-19. Open: the socket control channel and `--bridge`, a real native window tried by
-a person.
+since 2026-11-19. The control channel since 2026-11-28: `gamecraft --control PATH` (a Unix domain
+socket that takes the control protocol between two frames, as `--stdin` does, and wakes for a line
+when the window is hidden), `view.screenshot` (the window's frame, for any agent at the window) and
+`gamecraft-cli mcp --bridge PATH` (the MCP tools on the window's session); a headless integration
+test drives the socket through the window's own code path and replays its journal to the window's
+hash. Open: a real native window tried by a person, by hand with the bridge.
 
 
 A person and an agent are in the same world, in a window and in the browser.
@@ -96,7 +100,7 @@ A person and an agent are in the same world, in a window and in the browser.
 - Input devices mapped to input records: keyboard and mouse first, then gamepad.
 - First-person and third-person cameras that follow a character.
 - The control channel: an agent drives the window the developer is watching
-  (`gamecraft-cli mcp --bridge`), and takes its screenshot.
+  (`gamecraft-cli mcp --bridge`), and takes its screenshot. Done 2026-11-28.
 - The state hash proven equal natively and in wasm, in CI.
 - A browser smoke test in headless Chromium.
 
