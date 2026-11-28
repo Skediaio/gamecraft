@@ -1,0 +1,590 @@
+//! The navigation mesh end to end on small worlds: walls, courtyards, slopes, stairs, a
+//! bridge, water, and the bytes of a tile built twice.
+
+// Test code: clippy.toml allows these inside #[test] functions only, not in the helpers of an
+// integration test crate.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use gamecraft_nav::path::{Found, PathResult, Place, TileSet, find_path};
+use gamecraft_nav::raster::TileInput;
+use gamecraft_nav::tile::{EAST, TileMesh, opposite};
+use gamecraft_nav::{Agent, DEFAULT_TILE_M, NavCache, VOXEL_M, WaterBox, solids_of, water_boxes};
+use gamecraft_world::{
+    Component, EntityDraft, EntityId, GridHeights, HeightField, Shape, ShapeKind, Terrain,
+    TerrainSource, WaterArea, World,
+};
+
+/// A flat world of `size_m` with its height field.
+fn flat(size_m: f64) -> (World, HeightField) {
+    let mut world = World::new("nav", 1);
+    world.terrain = Some(Terrain::new(
+        size_m,
+        1.0,
+        TerrainSource::Flat { height_m: 0.0 },
+    ));
+    let field = world.terrain.clone().unwrap().build().unwrap();
+    (world, field)
+}
+
+/// A solid box named `name` of `size` centred on the ground plane at (`x`, `z`), its base
+/// at `y`.
+fn box_(
+    world: &mut World,
+    name: &str,
+    x: f64,
+    y: f64,
+    z: f64,
+    size: [f64; 3],
+    yaw_deg: f64,
+) -> EntityId {
+    world
+        .add_entity(EntityDraft {
+            name: name.into(),
+            position: [x, y, z],
+            rotation_y_deg: yaw_deg,
+            components: vec![Component::Shape(Shape {
+                kind: ShapeKind::Box,
+                size,
+                solid: true,
+                ..Shape::default()
+            })],
+            ..EntityDraft::default()
+        })
+        .unwrap()
+}
+
+fn ids(world: &World) -> Vec<EntityId> {
+    world.entities().map(|e| e.id).collect()
+}
+
+/// Every tile of the terrain of `world` for `agent`, as a set a search reads.
+fn build(world: &World, field: &HeightField, tile_m: f64, agent: Agent) -> TileSet {
+    let key = agent.key().unwrap();
+    let n = (tile_m / VOXEL_M).round() as u32;
+    let candidates = ids(world);
+    let water = water_boxes(&gamecraft_world::water_areas(world));
+    let half = (world.terrain.as_ref().unwrap().size_m / 2.0 / tile_m).ceil() as i64;
+    let mut set = TileSet::new(tile_m);
+    for tx in -half..half {
+        for tz in -half..half {
+            let mesh = TileMesh::build(&TileInput {
+                tile: [tx, tz],
+                n,
+                key,
+                world,
+                heights: Some(field),
+                candidates: &candidates,
+                water: &water,
+            })
+            .unwrap();
+            set.meshes.insert([tx, tz], mesh);
+        }
+    }
+    set
+}
+
+fn place(x: f64, z: f64) -> Place {
+    Place {
+        x: gamecraft_nav::to_fixed(x).unwrap(),
+        z: gamecraft_nav::to_fixed(z).unwrap(),
+        near_h: None,
+    }
+}
+
+fn place_at(x: f64, y: f64, z: f64) -> Place {
+    Place {
+        near_h: Some(gamecraft_nav::quantise_mm(y).unwrap()),
+        ..place(x, z)
+    }
+}
+
+fn path(set: &mut TileSet, agent: Agent, from: Place, to: Place) -> Found {
+    let key = agent.key().unwrap();
+    match find_path(set, key, from, to, 1.0) {
+        PathResult::Found(found) => found,
+        PathResult::NotFound(miss) => panic!("no path: {}", miss.reason),
+    }
+}
+
+/// The corners of a path in metres.
+fn corners(found: &Found) -> Vec<[f64; 3]> {
+    found.points.iter().map(|p| p.metres()).collect()
+}
+
+fn near(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1e-6
+}
+
+/// Whether a corner is at the place asked for, within the half voxel a polygon ends inside
+/// its columns (a place on the line between two tiles snaps to the nearer one).
+fn at(p: &[f64; 3], x: f64, z: f64) -> bool {
+    (p[0] - x).abs() <= 0.126 && (p[2] - z).abs() <= 0.126
+}
+
+#[test]
+fn a_wall_splits_the_ground_and_the_path_goes_round_it() {
+    let (mut world, field) = flat(64.0);
+    // A wall 1 m thick and 3 m high from z = -10 to z = 20, with room north of it.
+    box_(&mut world, "Wall", 0.0, 0.0, 5.0, [1.0, 3.0, 30.0], 0.0);
+    let agent = Agent::new();
+    let mut set = build(&world, &field, DEFAULT_TILE_M, agent);
+    // The ground is walkable on both sides of the wall and not in it: the mesh is cut.
+    let total: usize = set.meshes.values().map(|m| m.counts().0).sum();
+    assert!(total >= 2, "{total} polygons");
+    let west = set.meshes.get(&[-1, 0]).unwrap();
+    // On the ground: the top of the wall is walkable too, 3 m up.
+    let inside_wall = |x: i64, z: i64| {
+        set.meshes.values().any(|m| {
+            m.rects
+                .iter()
+                .any(|r| m.contains(r, x, z) && m.height_at(r, x, z) == Some(0))
+        })
+    };
+    let (wx, wz) = (
+        gamecraft_nav::to_fixed(0.0).unwrap(),
+        gamecraft_nav::to_fixed(5.0).unwrap(),
+    );
+    assert!(!inside_wall(wx, wz), "the wall's columns are not walkable");
+    let (ax, az) = (
+        gamecraft_nav::to_fixed(0.4).unwrap(),
+        gamecraft_nav::to_fixed(5.0).unwrap(),
+    );
+    assert!(
+        !inside_wall(ax, az),
+        "0.4 m from the wall's middle is within the agent's reach of it"
+    );
+    // The polygons end at the centres of the last columns kept: 0.875 m from the wall's
+    // middle, where the agent still clears it.
+    let (bx, bz) = (
+        gamecraft_nav::to_fixed(0.875).unwrap(),
+        gamecraft_nav::to_fixed(5.0).unwrap(),
+    );
+    assert!(inside_wall(bx, bz), "0.875 m from the wall is walkable");
+    let (cx, cz) = (
+        gamecraft_nav::to_fixed(0.75).unwrap(),
+        gamecraft_nav::to_fixed(5.0).unwrap(),
+    );
+    assert!(!inside_wall(cx, cz), "0.75 m from the wall is not walkable");
+    assert!(!west.is_empty());
+    let found = path(&mut set, agent, place(-10.0, 0.0), place(10.0, 0.0));
+    let pts = corners(&found);
+    assert!(pts.len() >= 3 && pts.len() <= 7, "{pts:?}");
+    assert!(found.length_m > 28.0, "{} {pts:?}", found.length_m);
+    // It starts and ends where asked, and keeps the agent's reach from the wall.
+    assert!(
+        at(&pts[0], -10.0, 0.0) && at(&pts[pts.len() - 1], 10.0, 0.0),
+        "{pts:?}"
+    );
+    // The distance from the wall's footprint (x within 0.5, z from -10 to 20), and whether
+    // the point is in it.
+    let wall = |p: &[f64; 3]| {
+        let dx = (p[0].abs() - 0.5).max(0.0);
+        let dz = ((-10.0 - p[2]).max(p[2] - 20.0)).max(0.0);
+        ((dx * dx + dz * dz).sqrt(), dx == 0.0 && dz == 0.0)
+    };
+    for p in &pts {
+        assert!(near(p[1], 0.0), "flat ground: {p:?}");
+        let (clear, inside) = wall(p);
+        assert!(!inside, "in the wall: {p:?}");
+        assert!(
+            clear >= 0.29,
+            "nearer to the wall than the agent's radius: {p:?} {clear}"
+        );
+    }
+    // It went round the north end.
+    let north = pts.iter().map(|p| p[2]).fold(f64::MAX, f64::min);
+    assert!(north <= -9.5, "{pts:?}");
+    // The same question again gives the same answer.
+    let again = path(&mut set, agent, place(-10.0, 0.0), place(10.0, 0.0));
+    assert_eq!(again, found);
+}
+
+#[test]
+fn a_closed_courtyard_is_unreachable_until_its_gate_opens() {
+    let (mut world, field) = flat(80.0);
+    let wall = |world: &mut World, name: &str, x: f64, z: f64, size: [f64; 3]| {
+        box_(world, name, x, 0.0, z, size, 0.0)
+    };
+    // Four walls round a courtyard of 20 m, closed by a gate that is a solid box.
+    wall(&mut world, "North", 0.0, -10.0, [21.0, 3.0, 1.0]);
+    wall(&mut world, "South", 0.0, 10.0, [21.0, 3.0, 1.0]);
+    wall(&mut world, "West", -10.0, 0.0, [1.0, 3.0, 20.0]);
+    wall(&mut world, "East", 10.0, 0.0, [1.0, 3.0, 20.0]);
+    let agent = Agent::new();
+    let mut set = build(&world, &field, DEFAULT_TILE_M, agent);
+    let key = agent.key().unwrap();
+    let miss = match find_path(&mut set, key, place(-25.0, 0.0), place(0.0, 0.0), 1.0) {
+        PathResult::Found(found) => panic!("a closed courtyard was entered: {:?}", corners(&found)),
+        PathResult::NotFound(miss) => miss,
+    };
+    assert!(miss.reason.contains("not connected"), "{}", miss.reason);
+    assert!(miss.nearest.is_some());
+    // Inside to inside is fine.
+    let inside = path(&mut set, agent, place(-5.0, -5.0), place(5.0, 5.0));
+    assert!(inside.length_m < 15.0, "{}", inside.length_m);
+
+    // A gate in the west wall: two walls with a 3 m gap, closed by a solid gate.
+    let mut open = flat(80.0).0;
+    box_(&mut open, "North", 0.0, 0.0, -10.0, [21.0, 3.0, 1.0], 0.0);
+    box_(&mut open, "South", 0.0, 0.0, 10.0, [21.0, 3.0, 1.0], 0.0);
+    box_(&mut open, "East", 10.0, 0.0, 0.0, [1.0, 3.0, 20.0], 0.0);
+    box_(&mut open, "West N", -10.0, 0.0, -6.25, [1.0, 3.0, 8.5], 0.0);
+    box_(&mut open, "West S", -10.0, 0.0, 6.25, [1.0, 3.0, 8.5], 0.0);
+    let gate = box_(&mut open, "Gate", -10.0, 0.0, 0.0, [1.0, 3.0, 3.0], 0.0);
+    let field_open = open.terrain.clone().unwrap().build().unwrap();
+    let mut set = build(&open, &field_open, DEFAULT_TILE_M, agent);
+    assert!(matches!(
+        find_path(&mut set, key, place(-25.0, 0.0), place(0.0, 0.0), 1.0),
+        PathResult::NotFound(_)
+    ));
+    // The gate is not solid: the path goes through the gap.
+    open.entity_mut(gate).unwrap().components.clear();
+    open.entity_mut(gate)
+        .unwrap()
+        .components
+        .push(Component::Shape(Shape {
+            kind: ShapeKind::Box,
+            size: [1.0, 3.0, 3.0],
+            solid: false,
+            ..Shape::default()
+        }));
+    let mut set = build(&open, &field_open, DEFAULT_TILE_M, agent);
+    let through = path(&mut set, agent, place(-25.0, 5.0), place(0.0, 0.0));
+    let pts = corners(&through);
+    // It bends to pass through the gap, and never through a wall.
+    assert!(pts.len() >= 3, "{pts:?}");
+    assert!(
+        pts.iter()
+            .all(|p| p[2].abs() < 1.5 || p[0] < -10.5 || p[0] > -9.5),
+        "through the west wall: {pts:?}"
+    );
+    assert!(through.length_m < 35.0, "{}", through.length_m);
+    // Straight through the middle of the gap needs no corner.
+    let straight = path(&mut set, agent, place(-25.0, 0.0), place(0.0, 0.0));
+    assert_eq!(corners(&straight).len(), 2);
+    assert!(
+        (straight.length_m - 24.875).abs() < 1e-6,
+        "{} {:?}",
+        straight.length_m,
+        corners(&straight)
+    );
+    assert_eq!(straight.from.snapped_um, 125_000);
+}
+
+/// A world whose ground is a step of 10 m along x, steep in the middle and a gentle ramp in
+/// its north band.
+fn stepped() -> (World, HeightField) {
+    let mut world = World::new("step", 1);
+    let (cols, rows, cell) = (65u32, 65u32, 1.0f64);
+    let mut heights = Vec::new();
+    for row in 0..rows {
+        let z = -32.0 + row as f64 * cell;
+        for col in 0..cols {
+            let x = -32.0 + col as f64 * cell;
+            let steep = if x <= -4.0 {
+                0.0
+            } else if x >= 4.0 {
+                10.0
+            } else {
+                10.0 * (x + 4.0) / 8.0
+            };
+            let ramp = if x <= -16.0 {
+                0.0
+            } else if x >= 0.0 {
+                10.0
+            } else {
+                10.0 * (x + 16.0) / 16.0
+            };
+            heights.push(if z <= -20.0 { ramp } else { steep });
+        }
+    }
+    world.terrain = Some(Terrain::new(
+        64.0,
+        cell,
+        TerrainSource::Grid {
+            cols,
+            rows,
+            heights: GridHeights::from(heights),
+        },
+    ));
+    let field = world.terrain.clone().unwrap().build().unwrap();
+    (world, field)
+}
+
+#[test]
+fn a_path_keeps_off_ground_steeper_than_the_agent_walks() {
+    let (world, field) = stepped();
+    let agent = Agent::new();
+    let mut set = build(&world, &field, DEFAULT_TILE_M, agent);
+    let found = path(&mut set, agent, place(-12.0, 0.0), place(12.0, 0.0));
+    let pts = corners(&found);
+    // The direct line is 24 m; round by the ramp it is at least 40 m.
+    assert!(found.length_m > 40.0, "{} {pts:?}", found.length_m);
+    for p in &pts {
+        let normal = field.normal_at(p[0], p[2]).unwrap();
+        assert!(
+            normal[1] >= 2f64.sqrt() / 2.0 - 1e-9,
+            "steeper than 45: {p:?} {normal:?}"
+        );
+        // The climb from 0 to 10 m happens in the ramp band.
+        if p[0] > -4.0 && p[0] < 4.0 {
+            assert!(p[2] <= -20.0, "{p:?}");
+        }
+    }
+    assert!(pts.iter().any(|p| p[2] < -20.0), "{pts:?}");
+    // An agent that walks up 60 degrees takes the short way.
+    let sure_footed = Agent {
+        max_slope_deg: 60.0,
+        ..Agent::new()
+    };
+    let mut set = build(&world, &field, DEFAULT_TILE_M, sure_footed);
+    let direct = path(&mut set, sure_footed, place(-12.0, 0.0), place(12.0, 0.0));
+    assert!(
+        direct.length_m < 30.0,
+        "{} {:?}",
+        direct.length_m,
+        corners(&direct)
+    );
+}
+
+#[test]
+fn stairs_are_climbed_and_a_high_step_is_not() {
+    let (mut world, field) = flat(40.0);
+    // Three steps of 0.3 m, each 1 m deep, onto a platform.
+    box_(&mut world, "Step 1", 0.0, 0.0, 0.5, [4.0, 0.3, 1.0], 0.0);
+    box_(&mut world, "Step 2", 0.0, 0.0, 1.5, [4.0, 0.6, 1.0], 0.0);
+    box_(&mut world, "Step 3", 0.0, 0.0, 2.5, [4.0, 0.9, 1.0], 0.0);
+    box_(&mut world, "Platform", 0.0, 0.0, 5.5, [4.0, 0.9, 5.0], 0.0);
+    let agent = Agent::new();
+    let mut set = build(&world, &field, DEFAULT_TILE_M, agent);
+    let up = path(&mut set, agent, place(0.0, -4.0), place_at(0.0, 0.9, 5.5));
+    let pts = corners(&up);
+    assert!(
+        near(pts[0][1], 0.0) && near(pts[pts.len() - 1][1], 0.9),
+        "{pts:?}"
+    );
+    assert!(up.length_m < 15.0, "{}", up.length_m);
+
+    // A single step of 1 m is not climbed: the platform is another region.
+    let (mut world, field) = flat(40.0);
+    box_(&mut world, "Platform", 0.0, 0.0, 5.5, [4.0, 1.0, 5.0], 0.0);
+    let key = agent.key().unwrap();
+    let mut set = build(&world, &field, DEFAULT_TILE_M, agent);
+    assert!(matches!(
+        find_path(
+            &mut set,
+            key,
+            place(0.0, -4.0),
+            place_at(0.0, 1.0, 5.5),
+            1.0
+        ),
+        PathResult::NotFound(_)
+    ));
+    // The platform is on the mesh all the same: a path on it exists.
+    let on_top = path(
+        &mut set,
+        agent,
+        place_at(0.0, 1.0, 4.0),
+        place_at(0.0, 1.0, 6.5),
+    );
+    assert!(near(corners(&on_top)[0][1], 1000.0 / 1000.0));
+}
+
+#[test]
+fn a_bridge_over_a_street_is_a_layer_of_its_own() {
+    let (mut world, field) = flat(40.0);
+    // A deck 8 m by 8 m, 3 m up, with nothing to climb onto it.
+    box_(&mut world, "Deck", 0.0, 3.0, 0.0, [8.0, 0.5, 8.0], 0.0);
+    let agent = Agent::new();
+    let key = agent.key().unwrap();
+    let mut set = build(&world, &field, DEFAULT_TILE_M, agent);
+    // Under it.
+    let under = path(&mut set, agent, place(-10.0, 0.0), place(10.0, 0.0));
+    assert!(near(under.length_m, 20.0), "{}", under.length_m);
+    assert!(corners(&under).iter().all(|p| near(p[1], 0.0)));
+    // On it, and not from the street.
+    let over = path(
+        &mut set,
+        agent,
+        place_at(-3.0, 3.5, 0.0),
+        place_at(3.0, 3.5, 0.0),
+    );
+    assert!(
+        corners(&over).iter().all(|p| near(p[1], 3.5)),
+        "{:?}",
+        corners(&over)
+    );
+    assert!(matches!(
+        find_path(
+            &mut set,
+            key,
+            place(-10.0, 0.0),
+            place_at(0.0, 3.5, 0.0),
+            1.0
+        ),
+        PathResult::NotFound(_)
+    ));
+    // Without a height asked for, the street is taken (the lowest layer).
+    let low = path(&mut set, agent, place(0.0, 0.0), place(10.0, 0.0));
+    assert!(near(corners(&low)[0][1], 0.0));
+}
+
+#[test]
+fn deep_water_is_not_waded_and_shallow_water_is() {
+    let (world, field) = flat(40.0);
+    let agent = Agent::new();
+    let key = agent.key().unwrap();
+    let area = |level: f64| WaterArea {
+        entity: EntityId(1),
+        level,
+        outline: vec![[-2.0, -20.0], [2.0, -20.0], [2.0, 20.0], [-2.0, 20.0]],
+    };
+    let build_with = |level: f64| {
+        let water = vec![WaterBox::of(area(level))];
+        let candidates = ids(&world);
+        let mut set = TileSet::new(DEFAULT_TILE_M);
+        for tx in -1..1 {
+            for tz in -1..1 {
+                let mesh = TileMesh::build(&TileInput {
+                    tile: [tx, tz],
+                    n: 128,
+                    key,
+                    world: &world,
+                    heights: Some(&field),
+                    candidates: &candidates,
+                    water: &water,
+                })
+                .unwrap();
+                set.meshes.insert([tx, tz], mesh);
+            }
+        }
+        set
+    };
+    let mut deep = build_with(2.0);
+    assert!(matches!(
+        find_path(&mut deep, key, place(-10.0, 0.0), place(10.0, 0.0), 1.0),
+        PathResult::NotFound(_)
+    ));
+    let mut shallow = build_with(1.0);
+    let waded = path(&mut shallow, agent, place(-10.0, 0.0), place(10.0, 0.0));
+    assert!(near(waded.length_m, 20.0), "{}", waded.length_m);
+}
+
+#[test]
+fn the_same_tile_gives_the_same_bytes_and_hash() {
+    let make = || {
+        let (mut world, field) = flat(64.0);
+        box_(&mut world, "Wall", 1.5, 0.0, 5.0, [1.0, 3.0, 30.0], 30.0);
+        box_(&mut world, "Crate", -9.0, 0.0, -7.0, [1.0, 1.0, 1.0], 0.0);
+        (world, field)
+    };
+    let (a, field_a) = make();
+    let (b, field_b) = make();
+    let agent = Agent::new();
+    let sa = build(&a, &field_a, DEFAULT_TILE_M, agent);
+    let sb = build(&b, &field_b, DEFAULT_TILE_M, agent);
+    assert_eq!(sa.meshes.len(), sb.meshes.len());
+    for (tile, ma) in &sa.meshes {
+        let mb = sb.meshes.get(tile).unwrap();
+        assert_eq!(ma.bytes(), mb.bytes(), "tile {tile:?}");
+        assert_eq!(ma.hash(), mb.hash());
+        assert!(ma.bytes().len() > 16);
+    }
+    // Another world: other bytes.
+    let (mut c, field_c) = flat(64.0);
+    box_(&mut c, "Wall", 1.5, 0.0, 5.0, [1.0, 3.0, 30.0], 31.0);
+    let sc = build(&c, &field_c, DEFAULT_TILE_M, agent);
+    let changed = sa
+        .meshes
+        .iter()
+        .filter(|(t, m)| sc.meshes.get(*t).is_some_and(|o| o.hash() != m.hash()))
+        .count();
+    assert!(changed >= 1, "a turned wall changes its tiles");
+
+    // A cache keeps a tile per agent and builds it again when it is stale.
+    let key = agent.key().unwrap();
+    let mut cache = NavCache::new();
+    let built = cache
+        .tile_or_build([-1, 0], key, || {
+            Some(sa.meshes.get(&[-1, 0]).unwrap().clone())
+        })
+        .unwrap()
+        .clone();
+    assert!(cache.is_current([-1, 0], key));
+    cache.mark_all_dirty();
+    assert!(!cache.is_current([-1, 0], key));
+    let other = Agent {
+        radius_m: 0.6,
+        ..Agent::new()
+    };
+    let other_key = other.key().unwrap();
+    assert!(
+        cache
+            .tile_or_build([-1, 0], other_key, || Some(TileMesh::empty(
+                [-1, 0],
+                128,
+                other_key
+            )))
+            .is_some()
+    );
+    assert_eq!(cache.tiles_of(key), 1);
+    assert_eq!(cache.tile_count(), 1);
+    assert_eq!(built.tile, [-1, 0]);
+}
+
+#[test]
+fn tiles_link_across_their_borders_and_sides_pair_up() {
+    let (world, field) = flat(64.0);
+    let agent = Agent::new();
+    let set = build(&world, &field, 16.0, agent);
+    assert_eq!(set.meshes.len(), 16);
+    for (tile, mesh) in &set.meshes {
+        // A flat world without solids is one rectangle per tile.
+        assert_eq!(mesh.rects.len(), 1, "{tile:?}");
+        // On the borders it shares with a tile inside the terrain; the rim of the world is a
+        // drop, kept clear like any edge.
+        for side in [0usize, 1, 2, 3] {
+            let next = gamecraft_nav::path::neighbour(*tile, side);
+            let inner = set.meshes.contains_key(&next) && next.iter().all(|t| (-2..2).contains(t));
+            let edges = mesh.border.get(side).unwrap().len();
+            assert_eq!(edges, usize::from(inner), "{tile:?} side {side}");
+        }
+    }
+    let a = set.meshes.get(&[0, 0]).unwrap();
+    let east = set.meshes.get(&[1, 0]).unwrap();
+    let crossings = gamecraft_nav::path::across(a, EAST, east, agent.key().unwrap().climb_mm);
+    assert_eq!(crossings.len(), 1, "{crossings:?}");
+    assert_eq!(opposite(EAST), gamecraft_nav::tile::WEST);
+    // The long path crosses every tile on its row.
+    let mut set = set;
+    let found = path(&mut set, agent, place(-31.0, 0.25), place(31.0, 0.25));
+    assert!(
+        (found.length_m - 62.0).abs() < 0.01,
+        "{} {:?}",
+        found.length_m,
+        corners(&found)
+    );
+    assert_eq!(found.polygons, 4);
+    assert_eq!(found.tiles, 4);
+}
+
+#[test]
+fn solids_of_an_entity_follow_the_simulation() {
+    let (mut world, _field) = flat(64.0);
+    let id = box_(&mut world, "Turned", 10.0, 1.0, -4.0, [2.0, 3.0, 6.0], 90.0);
+    let entity = world.entity(id).unwrap();
+    let mut solids = Vec::new();
+    solids_of(&world, entity, &mut solids);
+    assert_eq!(solids.len(), 1);
+    let solid = solids.first().unwrap();
+    assert!((solid.bottom - 1.0).abs() < 1e-9 && (solid.top - 4.0).abs() < 1e-9);
+    let (lo, hi) = gamecraft_nav::solid_bounds(solid);
+    assert!((lo[0] - 7.0).abs() < 1e-9 && (hi[0] - 13.0).abs() < 1e-9);
+    assert!((lo[1] - -5.0).abs() < 1e-9 && (hi[1] - -3.0).abs() < 1e-9);
+    assert!(solid.footprint.contains(12.5, -4.0) && !solid.footprint.contains(10.0, -2.0));
+}

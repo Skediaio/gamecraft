@@ -26,6 +26,7 @@ Dependencies point downwards only.
 | `crates/gamecraft-automation` | Command execution over a host, the JSON-lines and MCP protocols. |
 | `crates/gamecraft-render` | Draws a world with VisionCraft's renderer and plant generator. No UI. |
 | `crates/gamecraft-engine` | Session and command registry: every action is a command. Headless. |
+| `crates/gamecraft-nav` | The navigation mesh: where an agent can walk, and paths over it. |
 | `crates/gamecraft-sim` | The deterministic fixed-step simulation. |
 | `crates/gamecraft-world` | The world document: terrain, environment, entities, components. |
 | `crates/gamecraft-math` | Portable maths, seeded randomness, noise, the state hash. |

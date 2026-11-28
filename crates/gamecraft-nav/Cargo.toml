@@ -1,0 +1,17 @@
+[package]
+name = "gamecraft-nav"
+description = "The navigation mesh of a GameCraft world: walkable surfaces voxelised per tile, polygons, and paths over them. Pure: a world in, a path out."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# By path: the root manifest is shared with work in flight, so the crate is not (yet) named in
+# its `[workspace.dependencies]`; the engine depends on this crate the same way.
+gamecraft-math = { path = "../gamecraft-math" }
+gamecraft-world = { path = "../gamecraft-world" }
