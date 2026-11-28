@@ -33,6 +33,11 @@ pub const LAYERS: &[(&str, u8)] = &[
 /// Same-layer dependencies that are allowed, as (dependent, dependency). Empty today.
 pub const SAME_LAYER_ALLOWED: &[(&str, &str)] = &[];
 
+/// The apps of layer 5 that must build for wasm32 too (`cargo xtask wasm`): the window, whose
+/// page (`apps/gamecraft/src/web.rs`) is compiled for wasm32 only, so no native build or
+/// test sees it. It broke twice without a gate noticing (2026-11-28).
+pub const WASM_APPS: &[&str] = &["gamecraft"];
+
 /// Highest layer that must build for wasm (`cargo xtask wasm`).
 pub const WASM_MAX_LAYER: u8 = 4;
 
@@ -330,6 +335,16 @@ mod tests {
 
     fn mentions(v: &[String], parts: &[&str]) -> bool {
         v.iter().any(|m| parts.iter().all(|p| m.contains(p)))
+    }
+
+    #[test]
+    fn the_wasm_apps_are_window_crates_above_the_wasm_layers() {
+        for name in WASM_APPS {
+            assert!(
+                matches!(layer_of(name), Some(l) if l > WASM_MAX_LAYER),
+                "`{name}` is not an app above L{WASM_MAX_LAYER}"
+            );
+        }
     }
 
     #[test]

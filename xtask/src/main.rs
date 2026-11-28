@@ -8,7 +8,8 @@ use std::process::{Command, ExitCode};
 
 const USAGE: &str = "usage: cargo xtask <layers|wasm|wasm-hash|ci>
   layers     check the layer table, forbidden dependencies and workspace lints
-  wasm       cargo check --target wasm32-unknown-unknown for layers L0 to L4
+  wasm       cargo check --target wasm32-unknown-unknown for layers L0 to L4 and the
+             window app (its page is wasm-only code)
   wasm-hash  the determinism scenarios natively and as wasm in Node, every hash compared
              (needs Node and the wasm-bindgen CLI 0.2.129, on PATH or in GAMECRAFT_WASM_BINDGEN)
   ci         fmt, clippy, tests, layers and wasm, stopping at the first failure";
@@ -101,14 +102,20 @@ fn run_layers() -> Result<(), String> {
     }
 }
 
+/// `cargo xtask wasm`: `cargo check --target wasm32-unknown-unknown` for layers L0 to L4 and
+/// for the window app ([`layers::WASM_APPS`]), in one cargo run so the crates they share are
+/// checked once. A check, not a build of the page (Trunk does that; `docs/development.md`).
 fn run_wasm() -> Result<(), String> {
     let mut args = vec!["check", "--target", "wasm32-unknown-unknown"];
-    for name in layers::crates_up_to(layers::WASM_MAX_LAYER) {
+    for name in layers::crates_up_to(layers::WASM_MAX_LAYER)
+        .into_iter()
+        .chain(layers::WASM_APPS.iter().copied())
+    {
         args.push("-p");
         args.push(name);
     }
     run_cargo(&args).map_err(|e| {
-        format!("{e} Layers L0 to L4 must build for wasm32-unknown-unknown (AGENTS.md, rule 10); is the target installed (`rustup target add wasm32-unknown-unknown`)?")
+        format!("{e} Layers L0 to L4 and the window app must build for wasm32-unknown-unknown (AGENTS.md, rule 10: never break wasm); is the target installed (`rustup target add wasm32-unknown-unknown`)?")
     })
 }
 

@@ -161,7 +161,8 @@ a panic. Don't ship a feature by adding a panic path; fix a crash before buildin
    data of the document or constants with a name, never magic numbers in a loop.
 9. **Layers, dependencies only downwards** (§2). The core is headless: no GPU, no window, no
    files, no clock, no threads it does not join.
-10. **Never break wasm.** L0 to L4 must `cargo check --target wasm32-unknown-unknown` (run
+10. **Never break wasm.** L0 to L4, and the window app (`-p gamecraft`: its page is
+   wasm-only code), must `cargo check --target wasm32-unknown-unknown` (run
    `cargo xtask wasm`). Browser first (WebGPU), desktop second: a milestone with something to
    see is done when it runs in Chromium on WebGPU.
 11. **Tests are the gate, and agents close the loop.** Every change comes with tests. Prefer
@@ -219,7 +220,7 @@ cargo fmt --all
 cargo test -p <crates you touched>
 cargo clippy -p <crates you touched> --all-targets -- -D warnings
 cargo xtask layers
-cargo xtask wasm            # if you touched L0 to L4
+cargo xtask wasm            # if you touched L0 to L4 or apps/gamecraft (the page is wasm-only)
 cargo test -p gamecraft-engine --test panic_hunt   # if you added or changed commands
 ```
 
