@@ -16,6 +16,9 @@ pub const LAYERS: &[(&str, u8)] = &[
     ("gamecraft-world", 1),
     ("gamecraft-sim", 2),
     ("gamecraft-project", 2),
+    // The navigation mesh: walkable surfaces voxelised per tile and paths over them, read from
+    // the world document alone (`docs/design/navigation.md`).
+    ("gamecraft-nav", 2),
     ("gamecraft-engine", 3),
     ("gamecraft-render", 4),
     ("gamecraft-automation", 4),
@@ -270,9 +273,10 @@ mod tests {
             package("gamecraft-math", &["libm"], &[]),
             package("gamecraft-world", &["gamecraft-math", "serde"], &[]),
             package("gamecraft-sim", &["gamecraft-world"], &[]),
+            package("gamecraft-nav", &["gamecraft-math", "gamecraft-world"], &[]),
             package(
                 "gamecraft-engine",
-                &["gamecraft-sim", "visioncraft-flora"],
+                &["gamecraft-sim", "gamecraft-nav", "visioncraft-flora"],
                 &[],
             ),
             package(

@@ -1,0 +1,695 @@
+//! The navigation mesh of a GameCraft world: where a character can walk, as polygons per
+//! tile, and the corners of a path over them (`docs/design/navigation.md`).
+//!
+//! Built the way Recast and Detour build theirs, in less code and in integers:
+//!
+//! 1. [`raster`]: the ground plane in voxels of [`VOXEL_M`]; per column, the walkable surfaces
+//!    the terrain and the solids there give (the ground, the top of a box or cylinder), with
+//!    room to stand and not too deep under water; then eroded by the agent's radius (a distance
+//!    field over the columns) and grouped into regions.
+//! 2. [`tile`]: each region cut into rectangles, the polygons of one tile, linked by portals
+//!    along the lines they share; one byte layout and one hash per tile.
+//! 3. [`path`]: A\* over the polygons, tile by tile, and the funnel algorithm over the portals
+//!    crossed.
+//!
+//! Everything a result depends on is an integer: heights in millimetres, columns and rows,
+//! points as voxel corners times [`FIXED`]. The same world and the same agent give the same
+//! bytes, the same hash and the same path on every platform. Nothing here reads a file, a
+//! clock or a thread, and nothing panics: a hostile number is an error
+//! ([`NavError`]) or a column without a surface.
+//!
+//! The mesh is derived data: never written, never hashed into the state of a simulation. The
+//! engine keeps it per tile and per agent ([`NavCache`]) and marks dirty what an edit touches.
+
+pub mod path;
+pub mod raster;
+pub mod solid;
+pub mod tile;
+
+use gamecraft_math::{Portable, StateHasher, deg_to_rad};
+use gamecraft_world::{HeightField, ModelBox, ShapeKind, WaterArea, World};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+
+/// The side of a voxel of the ground plane, metres.
+pub const VOXEL_M: f64 = 0.25;
+/// The side of a tile, metres, until `nav.build` chooses another ([`TILE_SIZES_M`]).
+pub const DEFAULT_TILE_M: f64 = 32.0;
+/// The sides a tile may have, metres. A tile is a whole number of voxels and divides the
+/// usual cell of a project (512 m) or is a cell itself.
+pub const TILE_SIZES_M: [f64; 4] = [16.0, 32.0, 64.0, 128.0];
+/// Heights are kept in millimetres.
+pub const MM_PER_M: f64 = 1000.0;
+/// A point of a path is kept in voxel units times this (a quarter of a millimetre at [`VOXEL_M`]).
+pub const FIXED: i64 = 1024;
+/// The agent the commands assume when none is given: the default character
+/// (`gamecraft_world::Character`), the simulation's step and its deepest waded water.
+pub const DEFAULT_AGENT: Agent = Agent {
+    radius_m: 0.3,
+    height_m: 1.8,
+    max_climb_m: 0.35,
+    max_slope_deg: 45.0,
+    max_depth_m: 1.5,
+};
+/// The largest radius, metres, an agent may have: the erosion is counted in voxels and the
+/// padding of a tile grows with it (4 m is a car, not a character).
+pub const MAX_RADIUS_M: f64 = 4.0;
+/// The largest height, climb and depth, metres, an agent may have.
+pub const MAX_AGENT_METRES: f64 = 10.0;
+/// How far around a changed solid the tiles are marked dirty, metres: more than the erosion
+/// of any agent (its radius, at most [`MAX_RADIUS_M`]).
+pub const DIRTY_MARGIN_M: f64 = 5.0;
+/// A region with less ground than this inside a tile is left out: a spot to stand on, not a
+/// place to walk through.
+pub const MIN_REGION_M2: f64 = 2.0;
+/// The cosine of the steepest slope, in millionths.
+const COS_SCALE: f64 = 1_000_000.0;
+
+/// An error of the navigation mesh: a sentence that says what was wrong and what is allowed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NavError {
+    /// A field of the agent is not a usable number.
+    BadAgent(String),
+    /// The tile size is not one of [`TILE_SIZES_M`].
+    BadTile(String),
+    /// A number of the world does not fit what is kept (a height beyond ±2 000 km).
+    OutOfRange(String),
+}
+
+impl fmt::Display for NavError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            NavError::BadAgent(why) => write!(f, "the agent is not usable: {why}"),
+            NavError::BadTile(why) => write!(f, "the tile size is not usable: {why}"),
+            NavError::OutOfRange(what) => write!(f, "{what} is outside what the mesh keeps"),
+        }
+    }
+}
+
+impl std::error::Error for NavError {}
+
+/// Quantises a height in metres to millimetres: `round(h * 1000)`, by `floor` and `ceil` (exact
+/// on every platform). `None` for a number that is not finite or beyond ±1 000 000 000 mm.
+pub fn quantise_mm(h: f64) -> Option<i32> {
+    if !h.is_finite() {
+        return None;
+    }
+    let scaled = h * MM_PER_M;
+    let mm = if scaled >= 0.0 {
+        (scaled + 0.5).floor()
+    } else {
+        (scaled - 0.5).ceil()
+    };
+    // Within ±1e9 every double is a whole number or rounds to one.
+    if mm.abs() > 1.0e9 {
+        return None;
+    }
+    Some(mm as i32)
+}
+
+/// A point of the ground plane in metres as fixed voxel units ([`FIXED`] per voxel), `None`
+/// when it is not finite or beyond ±1 000 000 m.
+pub fn to_fixed(v: f64) -> Option<i64> {
+    if !v.is_finite() || v.abs() > 1.0e6 {
+        return None;
+    }
+    let fixed = (v / VOXEL_M * FIXED as f64).round();
+    // |fixed| is below 2.1e9 here, well inside an i64.
+    Some(fixed as i64)
+}
+
+/// Fixed voxel units as metres.
+pub fn from_fixed(v: i64) -> f64 {
+    v as f64 / FIXED as f64 * VOXEL_M
+}
+
+/// Voxel units as metres.
+pub fn voxel_to_m(v: i64) -> f64 {
+    v as f64 * VOXEL_M
+}
+
+/// Metres as voxel units (not rounded).
+pub fn m_to_voxel(v: f64) -> f64 {
+    v / VOXEL_M
+}
+
+/// An entity that walks: five numbers that decide what is walkable for it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Agent {
+    /// The radius of the disc it occupies on the ground, metres. A surface closer than this to
+    /// a wall, a drop or deep water is not walkable.
+    pub radius_m: f64,
+    /// Its standing height, metres. A surface with less room above it is not walkable.
+    pub height_m: f64,
+    /// The step it takes up or down, metres: stairs join, a higher edge does not.
+    pub max_climb_m: f64,
+    /// The steepest ground it walks on, degrees from 0 to 89.
+    pub max_slope_deg: f64,
+    /// The deepest water it wades, metres. A surface under more water is not walkable.
+    pub max_depth_m: f64,
+}
+
+impl Default for Agent {
+    fn default() -> Self {
+        DEFAULT_AGENT
+    }
+}
+
+impl Agent {
+    /// [`DEFAULT_AGENT`].
+    pub const fn new() -> Agent {
+        DEFAULT_AGENT
+    }
+
+    /// Checks the five fields: each finite and positive, `radius_m` at most [`MAX_RADIUS_M`],
+    /// `height_m`, `max_climb_m` and `max_depth_m` at most [`MAX_AGENT_METRES`], and
+    /// `max_slope_deg` from 1 to 89.
+    pub fn validate(self) -> Result<(), NavError> {
+        let field = |name: &str, v: f64, max: f64| {
+            if !v.is_finite() || v <= 0.0 {
+                Err(NavError::BadAgent(format!(
+                    "`{name}` must be a number above 0, got {v}"
+                )))
+            } else if v > max {
+                Err(NavError::BadAgent(format!(
+                    "`{name}` is {v}; it must be at most {max}"
+                )))
+            } else {
+                Ok(())
+            }
+        };
+        field("radius_m", self.radius_m, MAX_RADIUS_M)?;
+        field("height_m", self.height_m, MAX_AGENT_METRES)?;
+        field("max_climb_m", self.max_climb_m, MAX_AGENT_METRES)?;
+        field("max_depth_m", self.max_depth_m, MAX_AGENT_METRES)?;
+        if !(1.0..=89.0).contains(&self.max_slope_deg) || !self.max_slope_deg.is_finite() {
+            return Err(NavError::BadAgent(format!(
+                "`max_slope_deg` is {}; it must be from 1 to 89 degrees",
+                self.max_slope_deg
+            )));
+        }
+        Ok(())
+    }
+
+    /// The agent as the mesh keeps it, the fields that two agents must share to share a tile.
+    pub fn key(self) -> Result<AgentKey, NavError> {
+        self.validate()?;
+        let mm = |name: &str, v: f64| {
+            quantise_mm(v).ok_or_else(|| NavError::BadAgent(format!("`{name}` is {v}")))
+        };
+        // The radius in half voxels, rounded up: the distance field counts half voxels.
+        let half_voxels = (2.0 * self.radius_m / VOXEL_M).ceil();
+        let Some(erode_need) = u32::try_from(half_voxels as i64).ok().filter(|c| *c > 0) else {
+            return Err(NavError::BadAgent(format!(
+                "`radius_m` is {}; it must be at most half a voxel below 0",
+                self.radius_m
+            )));
+        };
+        let cos = deg_to_rad(self.max_slope_deg).pcos();
+        let cos_q = if self.max_slope_deg >= 89.0 {
+            0
+        } else {
+            (cos.max(0.0) * COS_SCALE).floor() as u32
+        };
+        let positive = |v: i32| u32::try_from(v).unwrap_or(0);
+        Ok(AgentKey {
+            erode_need,
+            height_mm: positive(mm("height_m", self.height_m)?),
+            climb_mm: positive(mm("max_climb_m", self.max_climb_m)?),
+            cos_q,
+            depth_mm: positive(mm("max_depth_m", self.max_depth_m)?),
+        })
+    }
+}
+
+/// An agent as the mesh keeps it: the key a tile is cached under. Two agents with the same
+/// key share every tile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct AgentKey {
+    /// The radius in half voxels, rounded up: a surface whose distance to what it cannot step
+    /// to is below this is not walkable.
+    pub erode_need: u32,
+    /// The standing height in millimetres.
+    pub height_mm: u32,
+    /// The climb in millimetres.
+    pub climb_mm: u32,
+    /// The cosine of the steepest slope in millionths (smaller is steeper).
+    pub cos_q: u32,
+    /// The deepest water in millimetres.
+    pub depth_mm: u32,
+}
+
+/// A solid of the world as the raster sees it: a footprint on the ground plane and a span
+/// from `bottom` to `top`, metres.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Solid {
+    /// Where it is on the ground plane.
+    pub footprint: solid::Footprint,
+    /// World y of its bottom.
+    pub bottom: f64,
+    /// World y of its top.
+    pub top: f64,
+    /// Whether its top is a surface to stand on (a box or a cylinder; not a sphere).
+    pub standable: bool,
+}
+
+/// The solids of one entity: its solid shape and the boxes of its solid model, as the
+/// simulation collides with them; a character's are left out. Pushed onto `out`, in that order.
+pub fn solids_of(world: &World, entity: &gamecraft_world::Entity, out: &mut Vec<Solid>) {
+    let is_character = entity.character().is_some();
+    if let Some(shape) = entity.shape()
+        && shape.solid
+        && !is_character
+    {
+        let s = entity.scale;
+        let [sx, sy, sz] = s.times(shape.size);
+        let round = s.middle() * shape.size[0];
+        let [px, py, pz] = entity.position;
+        let (footprint, height, standable) = match shape.kind {
+            ShapeKind::Box => {
+                let (sin, cos) = deg_to_rad(entity.rotation_y_deg).psin_cos();
+                (
+                    solid::Footprint::Rect {
+                        cx: px,
+                        cz: pz,
+                        hx: sx / 2.0,
+                        hz: sz / 2.0,
+                        sin,
+                        cos,
+                    },
+                    sy,
+                    true,
+                )
+            }
+            ShapeKind::Cylinder => (
+                solid::Footprint::Circle {
+                    cx: px,
+                    cz: pz,
+                    r: round / 2.0,
+                },
+                sy,
+                true,
+            ),
+            ShapeKind::Sphere => (
+                solid::Footprint::Circle {
+                    cx: px,
+                    cz: pz,
+                    r: round / 2.0,
+                },
+                round,
+                false,
+            ),
+        };
+        out.push(Solid {
+            footprint,
+            bottom: py,
+            top: py + height,
+            standable,
+        });
+    }
+    let solid_model = entity.model().is_some_and(|m| m.solid) && !is_character;
+    if solid_model {
+        world.model_boxes(entity, &mut |b: ModelBox| {
+            let ModelBox {
+                center,
+                half,
+                yaw_deg,
+            } = b;
+            let [cx, cy, cz] = center;
+            let [hx, hy, hz] = half;
+            let (sin, cos) = deg_to_rad(yaw_deg).psin_cos();
+            out.push(Solid {
+                footprint: solid::Footprint::Rect {
+                    cx,
+                    cz,
+                    hx,
+                    hz,
+                    sin,
+                    cos,
+                },
+                bottom: cy - hy,
+                top: cy + hy,
+                standable: true,
+            });
+        });
+    }
+}
+
+/// The smallest box around a solid's footprint on the ground plane, `(min [x, z], max [x, z])`.
+pub fn solid_bounds(s: &Solid) -> ([f64; 2], [f64; 2]) {
+    s.footprint.bounds()
+}
+
+/// The mesh of every tile kept for one world, per agent, with what an edit marked dirty.
+///
+/// Nothing is built here: [`NavCache::tile_or_build`] asks for a tile that is missing or dirty
+/// and keeps what the caller builds. A change of the world is told to the cache as the tiles
+/// it may touch ([`NavCache::mark_dirty`]) or as "everything" ([`NavCache::mark_all_dirty`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NavCache {
+    /// The side of the tiles, metres.
+    tile_m: f64,
+    /// Grows with every "everything is dirty": a tile built before is stale.
+    epoch: u64,
+    /// The tiles an edit touched since they were last built (empty after `mark_all_dirty`).
+    dirty: BTreeSet<[i64; 2]>,
+    /// The meshes, by tile then by agent.
+    tiles: BTreeMap<[i64; 2], BTreeMap<AgentKey, tile::TileMesh>>,
+}
+
+impl NavCache {
+    /// An empty cache with tiles of [`DEFAULT_TILE_M`].
+    pub fn new() -> NavCache {
+        NavCache {
+            tile_m: DEFAULT_TILE_M,
+            ..NavCache::default()
+        }
+    }
+
+    /// The side of the tiles, metres.
+    pub fn tile_m(&self) -> f64 {
+        self.tile_m
+    }
+
+    /// Chooses the side of the tiles; every mesh is dropped when it changes. `Err` for a side
+    /// that is not one of [`TILE_SIZES_M`].
+    pub fn set_tile_m(&mut self, tile_m: f64) -> Result<(), NavError> {
+        if !TILE_SIZES_M.contains(&tile_m) {
+            let list: Vec<String> = TILE_SIZES_M.iter().map(|m| m.to_string()).collect();
+            return Err(NavError::BadTile(format!(
+                "`tile_m` is {tile_m}; it must be one of {}",
+                list.join(", ")
+            )));
+        }
+        if self.tile_m != tile_m {
+            self.tile_m = tile_m;
+            self.forget_all();
+        }
+        Ok(())
+    }
+
+    /// The mesh kept for `tile` and `agent`, current or stale.
+    pub fn get(&self, tile: [i64; 2], agent: AgentKey) -> Option<&tile::TileMesh> {
+        self.tiles.get(&tile).and_then(|m| m.get(&agent))
+    }
+
+    /// The voxels along the side of a tile.
+    pub fn tile_voxels(&self) -> u32 {
+        (self.tile_m / VOXEL_M).round() as u32
+    }
+
+    /// The tile a point of the ground plane is in.
+    pub fn tile_of(&self, x: f64, z: f64) -> Option<[i64; 2]> {
+        if !x.is_finite() || !z.is_finite() {
+            return None;
+        }
+        let at = |v: f64| i64::try_from((v / self.tile_m).floor() as i128).ok();
+        Some([at(x)?, at(z)?])
+    }
+
+    /// Every tile kept, with the agents it was built for, in order of their coordinates.
+    pub fn tiles(&self) -> impl Iterator<Item = ([i64; 2], &BTreeMap<AgentKey, tile::TileMesh>)> {
+        self.tiles.iter().map(|(t, m)| (*t, m))
+    }
+
+    /// How many tiles are kept (any agent).
+    pub fn tile_count(&self) -> usize {
+        self.tiles.len()
+    }
+
+    /// How many tiles are kept for exactly this agent.
+    pub fn tiles_of(&self, agent: AgentKey) -> usize {
+        self.tiles
+            .values()
+            .filter(|m| m.contains_key(&agent))
+            .count()
+    }
+
+    /// How many tiles an edit marked dirty and that were not built again since.
+    pub fn dirty_count(&self) -> usize {
+        self.dirty.len()
+    }
+
+    /// Whether the tile is kept for `agent` and is current (not dirty, of this epoch).
+    pub fn is_current(&self, tile: [i64; 2], agent: AgentKey) -> bool {
+        !self.dirty.contains(&tile)
+            && self
+                .tiles
+                .get(&tile)
+                .is_some_and(|m| m.get(&agent).is_some_and(|t| t.epoch == self.epoch))
+    }
+
+    /// Every tile is stale: they are built again, each when it is asked for.
+    pub fn mark_all_dirty(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1).max(1);
+        self.dirty.clear();
+    }
+
+    /// Forgets every mesh (another tile size, another world).
+    pub fn forget_all(&mut self) {
+        self.tiles.clear();
+        self.dirty.clear();
+        self.epoch = self.epoch.wrapping_add(1).max(1);
+    }
+
+    /// The tiles that meet the box `(min [x, z], max [x, z])` of the ground plane, grown by
+    /// [`DIRTY_MARGIN_M`], are stale: what a solid added, changed or removed there touches.
+    /// A box that is not finite or beyond a million metres marks everything.
+    pub fn mark_dirty(&mut self, min: [f64; 2], max: [f64; 2]) {
+        let grow = |v: f64| v - DIRTY_MARGIN_M;
+        let shrink = |v: f64| v + DIRTY_MARGIN_M;
+        let Some(from) = self.tile_of(grow(min[0]), grow(min[1])) else {
+            self.mark_all_dirty();
+            return;
+        };
+        let Some(to) = self.tile_of(shrink(max[0]), shrink(max[1])) else {
+            self.mark_all_dirty();
+            return;
+        };
+        // A box wider than the whole terrain is not an edit: everything.
+        let span_x = to[0].saturating_sub(from[0]);
+        let span_z = to[1].saturating_sub(from[1]);
+        if span_x > 4096 || span_z > 4096 {
+            self.mark_all_dirty();
+            return;
+        }
+        for tx in from[0]..=to[0] {
+            for tz in from[1]..=to[1] {
+                self.dirty.insert([tx, tz]);
+            }
+        }
+    }
+
+    /// The mesh of `tile` for `agent` when it is current, else built by `build` and kept. The
+    /// epoch of the cache when the tile was built is stamped on it. `None` when `build` gives
+    /// nothing (the tile cannot be built).
+    pub fn tile_or_build(
+        &mut self,
+        tile: [i64; 2],
+        agent: AgentKey,
+        build: impl FnOnce() -> Option<tile::TileMesh>,
+    ) -> Option<&tile::TileMesh> {
+        if !self.is_current(tile, agent) {
+            let Some(mut mesh) = build() else {
+                // Not built: nothing current to give (a tile kept from before is stale).
+                return None;
+            };
+            mesh.epoch = self.epoch;
+            self.dirty.remove(&tile);
+            self.tiles.entry(tile).or_default().insert(agent, mesh);
+        }
+        self.tiles.get(&tile).and_then(|m| m.get(&agent))
+    }
+
+    /// The tiles kept, in order, at most `limit`.
+    pub fn list(&self, limit: usize) -> Vec<[i64; 2]> {
+        self.tiles.keys().copied().take(limit).collect()
+    }
+
+    /// Whether `tile` was marked dirty and not built since.
+    pub fn is_dirty(&self, tile: [i64; 2]) -> bool {
+        self.dirty.contains(&tile)
+    }
+}
+
+/// The byte layout and the hash of what a tile holds: the engine's state hash over the bytes
+/// ([`StateHasher`], FNV-1a), so two builds of the same tile give the same number.
+pub fn hash_bytes(bytes: &[u8]) -> u64 {
+    let mut hasher = StateHasher::new();
+    hasher.write_bytes(bytes);
+    hasher.finish()
+}
+
+/// The side of a tile of the terrain square, or `None` without a terrain.
+pub fn terrain_side(heights: Option<&HeightField>) -> Option<f64> {
+    let f = heights?;
+    let [x0, z0] = f.min();
+    let [x1, z1] = f.max();
+    (x1 > x0 && z1 > z0).then_some((x1 - x0).max(z1 - z0))
+}
+
+/// A water area with the box around its outline (everything without one), to skip it for a
+/// column it cannot cover.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WaterBox {
+    /// The area.
+    pub area: WaterArea,
+    /// `min [x, z]`, `max [x, z]` of the outline.
+    pub min: [f64; 2],
+    pub max: [f64; 2],
+}
+
+impl WaterBox {
+    /// The box around `area`.
+    pub fn of(area: WaterArea) -> WaterBox {
+        let mut min = [f64::INFINITY; 2];
+        let mut max = [f64::NEG_INFINITY; 2];
+        for &[x, z] in &area.outline {
+            min[0] = min[0].min(x);
+            min[1] = min[1].min(z);
+            max[0] = max[0].max(x);
+            max[1] = max[1].max(z);
+        }
+        if area.outline.is_empty() {
+            min = [-f64::INFINITY; 2];
+            max = [f64::INFINITY; 2];
+        }
+        WaterBox { area, min, max }
+    }
+
+    /// Whether the area can cover (`x`, `z`).
+    pub fn may_cover(&self, x: f64, z: f64) -> bool {
+        x >= self.min[0] && x <= self.max[0] && z >= self.min[1] && z <= self.max[1]
+    }
+}
+
+/// The areas of `water` with their boxes.
+pub fn water_boxes(water: &[WaterArea]) -> Vec<WaterBox> {
+    water.iter().cloned().map(WaterBox::of).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn agent(radius: f64, height: f64, climb: f64, slope: f64, depth: f64) -> Agent {
+        Agent {
+            radius_m: radius,
+            height_m: height,
+            max_climb_m: climb,
+            max_slope_deg: slope,
+            max_depth_m: depth,
+        }
+    }
+
+    #[test]
+    fn heights_quantise_the_same_way_everywhere() {
+        assert_eq!(quantise_mm(0.0), Some(0));
+        assert_eq!(quantise_mm(0.0005), Some(1));
+        assert_eq!(quantise_mm(-0.0005), Some(-1));
+        assert_eq!(quantise_mm(1.2345), Some(1235));
+        assert_eq!(quantise_mm(-1.2345), Some(-1235));
+        assert_eq!(quantise_mm(12.0), Some(12_000));
+        assert_eq!(quantise_mm(f64::NAN), None);
+        assert_eq!(quantise_mm(f64::INFINITY), None);
+        assert_eq!(quantise_mm(2.0e9), None);
+        assert_eq!(quantise_mm(-2.0e9), None);
+        assert_eq!(quantise_mm(1.0e6), Some(1_000_000_000));
+        assert_eq!(quantise_mm(-1.0e6), Some(-1_000_000_000));
+    }
+
+    #[test]
+    fn points_round_to_half_a_millimetre() {
+        assert_eq!(to_fixed(0.0), Some(0));
+        assert_eq!(to_fixed(VOXEL_M), Some(FIXED));
+        assert_eq!(to_fixed(-VOXEL_M), Some(-FIXED));
+        assert_eq!(to_fixed(1.0e6), Some(4_096_000_000));
+        assert_eq!(to_fixed(1.1e6), None);
+        assert_eq!(to_fixed(f64::NAN), None);
+        assert_eq!(from_fixed(to_fixed(12.5).unwrap_or(0)), 12.5);
+        assert!((from_fixed(to_fixed(12.34).unwrap_or(0)) - 12.34).abs() < 1.3e-4);
+    }
+
+    #[test]
+    fn an_agent_is_checked_and_keyed() {
+        assert!(Agent::new().validate().is_ok());
+        assert!(agent(0.0, 1.8, 0.35, 45.0, 1.5).validate().is_err());
+        assert!(agent(-1.0, 1.8, 0.35, 45.0, 1.5).validate().is_err());
+        assert!(agent(5.0, 1.8, 0.35, 45.0, 1.5).validate().is_err());
+        assert!(agent(0.3, f64::NAN, 0.35, 45.0, 1.5).validate().is_err());
+        assert!(agent(0.3, 1.8, 0.35, 0.0, 1.5).validate().is_err());
+        assert!(agent(0.3, 1.8, 0.35, 90.0, 1.5).validate().is_err());
+        let a = Agent::new().key().unwrap();
+        assert_eq!(
+            a,
+            AgentKey {
+                erode_need: 3,
+                height_mm: 1800,
+                climb_mm: 350,
+                cos_q: 707_106,
+                depth_mm: 1500,
+            }
+        );
+        // A share of a half voxel more is the same erosion; a millimetre more is another agent.
+        assert_eq!(agent(0.3, 1.8, 0.35, 45.0, 1.5).key().unwrap(), a);
+        assert_eq!(agent(0.26, 1.8, 0.35, 45.0, 1.5).key().unwrap(), a);
+        assert_ne!(agent(0.6, 1.8, 0.35, 45.0, 1.5).key().unwrap(), a);
+        assert_ne!(agent(0.3, 1.801, 0.35, 45.0, 1.5).key().unwrap(), a);
+        assert_eq!(agent(0.3, 1.8, 0.35, 89.0, 1.5).key().unwrap().cos_q, 0);
+    }
+
+    #[test]
+    fn a_cache_marks_what_an_edit_touches() {
+        let mut cache = NavCache::new();
+        assert_eq!(cache.tile_m(), 32.0);
+        assert_eq!(cache.tile_voxels(), 128);
+        assert_eq!(cache.tile_of(0.0, 0.0), Some([0, 0]));
+        assert_eq!(cache.tile_of(-0.5, 31.9), Some([-1, 0]));
+        assert_eq!(cache.tile_of(f64::NAN, 0.0), None);
+        let key = Agent::new().key().unwrap();
+        // Nothing is current before it was built.
+        assert!(!cache.is_current([0, 0], key));
+        let built = cache.tile_or_build([0, 0], key, || {
+            Some(tile::TileMesh::empty([0, 0], 128, key))
+        });
+        assert!(built.is_some());
+        assert!(cache.is_current([0, 0], key));
+        // An edit at (10, 10) touches the tile it is in and, grown by the margin, none other.
+        cache.mark_dirty([7.0, 7.0], [8.0, 8.0]);
+        assert!(cache.is_dirty([0, 0]) && !cache.is_current([0, 0], key));
+        assert_eq!(cache.dirty_count(), 1);
+        // An edit at a corner touches the tiles around it.
+        cache.mark_dirty([31.0, 31.0], [33.0, 33.0]);
+        assert!(cache.is_dirty([0, 0]) && cache.is_dirty([1, 0]) && cache.is_dirty([0, 1]));
+        assert_eq!(cache.dirty_count(), 4);
+        // An edit beyond any world marks everything, and forgets the small list.
+        cache.mark_dirty([f64::NAN, 0.0], [1.0, 1.0]);
+        assert_eq!(cache.dirty_count(), 0);
+        assert!(!cache.is_current([0, 0], key));
+        // A tile that cannot be built is not given out as current.
+        assert!(cache.tile_or_build([0, 0], key, || None).is_none());
+        // Another tile size drops everything.
+        cache.set_tile_m(64.0).unwrap();
+        assert_eq!(cache.tile_count(), 0);
+        assert_eq!(cache.tile_voxels(), 256);
+        let err = cache.set_tile_m(48.0).unwrap_err().to_string();
+        assert!(err.contains("48") && err.contains("16"), "{err}");
+    }
+
+    #[test]
+    fn water_is_skipped_outside_its_box() {
+        let area = WaterArea {
+            entity: gamecraft_world::EntityId(1),
+            level: 1.0,
+            outline: vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]],
+        };
+        let b = WaterBox::of(area);
+        assert!(b.may_cover(5.0, 5.0) && !b.may_cover(11.0, 5.0));
+        let sea = WaterBox::of(WaterArea {
+            entity: gamecraft_world::EntityId(2),
+            level: 0.0,
+            outline: Vec::new(),
+        });
+        assert!(sea.may_cover(1e9, -1e9));
+    }
+}

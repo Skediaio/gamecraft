@@ -965,6 +965,7 @@ name = "gamecraft-engine"
 version = "0.0.0"
 dependencies = [
  "gamecraft-math",
+ "gamecraft-nav",
  "gamecraft-sim",
  "gamecraft-world",
  "serde",
@@ -988,6 +989,14 @@ version = "0.0.0"
 dependencies = [
  "glam",
  "libm",
+]
+
+[[package]]
+name = "gamecraft-nav"
+version = "0.0.0"
+dependencies = [
+ "gamecraft-math",
+ "gamecraft-world",
 ]
 
 [[package]]

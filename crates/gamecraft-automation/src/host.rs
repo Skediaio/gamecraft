@@ -310,11 +310,25 @@ pub struct Host {
     pub(crate) default_pack: Option<PathBuf>,
 }
 
+/// Milliseconds since the process started: the clock the session times what it derives with.
+#[cfg(not(target_arch = "wasm32"))]
+fn clock_ms() -> f64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_secs_f64()
+        * 1000.0
+}
+
 impl Host {
     /// A host editing `world`, with no open file and no renderer: `view.render` answers with an
     /// error that says a renderer is needed.
     pub fn new(world: World, access: Access) -> Host {
-        let session = Session::new(world);
+        let mut session = Session::new(world);
+        // The session's `ms` (how long `nav.build` took, ...) are null without a clock.
+        #[cfg(not(target_arch = "wasm32"))]
+        session.set_clock(Some(clock_ms));
         Host {
             saved_revision: session.revision(),
             session,

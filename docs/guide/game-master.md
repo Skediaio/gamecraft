@@ -61,6 +61,7 @@ state hash after it (`docs/design/journal.md`). `journal.save {path}` writes it,
 | Talk | `message.show {text, to?, seconds?}`: `to` a character or `tag:<tag>` (`tag:player`); everyone when left out. The window tells a message only to the player it follows; `sim.state {for: "Player"}` shows what that player sees |
 | The story | `objective.add`, `objective.set`, `var.set`, `trigger.add` |
 | The clock | `timer.add {id, duration_s}`, `timer.start {id}`, `timer.stop {id}`: a named countdown; a trigger with `when: {event: "timer", timer}` acts when it runs out, and may itself start or stop one. `sim.state` and `gm.overview` list how long is left |
+| Find the way | `nav.path {from, to, agent?}`: the corners of a path an agent can walk between two places on the navigation mesh (`docs/agent.md`, *Navigation*), or why there is none. `gm.order` does not follow a path yet |
 | Play a character | `sim.input {entity, ...}` takes a character with a behaviour over; `sim.release {entity}` gives it back |
 | Keep it | `journal.save {path}`; `sim.stop {keep: true}` makes the directed world the document |
 

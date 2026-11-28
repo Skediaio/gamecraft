@@ -8,6 +8,30 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-11-28: A navigation mesh of integer voxels, built in the engine
+
+M3's open item 4 asked for a navigation mesh per cell and left open whether to write it or to
+take a crate. Decisions (`design/navigation.md`):
+
+- **Written here, in `gamecraft-nav`.** No crate does what the engine needs as it stands:
+  `navmesh-rs` and `rerecast` port Recast and Detour (Recast is zlib, not MIT or Apache) and
+  bring thread pools (`rayon`) and a clock with them, which the deterministic core cannot take
+  (rule 9); `polyanya` and `navmesh` find paths over a mesh that something else must build.
+  A raster of integer voxels, regions, rectangles and the funnel algorithm are a few hundred
+  lines each, so the engine owns them and they build for wasm like everything below L4.
+- **Integers everywhere a result depends on them.** Heights in millimetres, columns, regions,
+  rectangles and portals by index order, path corners as voxel corners times 1024. The same
+  world gives the same bytes and the same hash on every platform, which no float raster with
+  hash maps promises.
+- **Rectangles, not simplified contours.** Recast's contour simplification cuts corners by up
+  to its error and its polygons need a triangulation that handles holes. A region's columns cut
+  exactly into rectangles: nothing is approximated, a path stays inside what the raster found
+  walkable, and the tiles still stitch by the portals of their common line. Merging rectangles
+  into larger convex polygons is left for when a path through organic boundaries costs measurably more.
+- **Derived, lazy and per tile.** The mesh is never written or hashed; a query builds the tiles
+  it enters and an edit marks only the tiles it touches dirty, like the terrain's tiles and the
+  spatial index. The agent is data given with each command and the mesh is cached per agent.
+
 ### 2026-11-28: The window's control channel is a Unix domain socket, one connection at a time; Windows gets a named pipe
 
 M1 needs an agent in the window a person walks in. Decisions:

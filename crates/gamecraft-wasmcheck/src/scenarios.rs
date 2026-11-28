@@ -304,6 +304,93 @@ pub fn terrain(hashes: &mut Hashes) -> Result<(), String> {
     Ok(())
 }
 
+/// The navigation mesh of a small built world (`docs/design/navigation.md`): flat ground with
+/// a wall, stairs, a platform and deep water; every tile's hash, then the answers of two
+/// paths, one of them for another agent. The tiles are integers from the ground up, so their
+/// bytes and the corners of the paths are the same natively and in the browser.
+pub fn navigation(hashes: &mut Hashes) -> Result<(), String> {
+    let mut session = Session::new(World::new("nav", 1));
+    run(
+        &mut session,
+        "terrain.set",
+        &json!({"kind": "flat", "size_m": 128, "cell_m": 2}),
+    )?;
+    for (name, position, size) in [
+        ("Wall", json!([0, 0, 5]), json!([1, 3, 30])),
+        ("Step 1", json!([10, 0, 10]), json!([4, 0.3, 1])),
+        ("Step 2", json!([10, 0, 11]), json!([4, 0.6, 1])),
+        ("Platform", json!([10, 0, 14]), json!([4, 0.9, 6])),
+        ("Crate", json!([-20, 0, -7]), json!([1, 1, 1])),
+        ("Pillar", json!([-5, 0, 30]), json!([2, 4, 2])),
+    ] {
+        run(
+            &mut session,
+            "entity.add",
+            &json!({
+                "name": name,
+                "position": position,
+                "components": [{"type": "shape", "kind": "box", "size": size, "solid": true}],
+            }),
+        )?;
+    }
+    run(
+        &mut session,
+        "water.add",
+        &json!({"name": "Pond", "level_m": 2, "outline": [[20, -30], [40, -30], [40, -15], [20, -15]]}),
+    )?;
+    let built = run(&mut session, "nav.build", &json!({"tile_m": 16}))?;
+    hashes.push(("built".to_owned(), hash_text(&built.to_string())));
+    let info = run(&mut session, "nav.info", &json!({}))?;
+    let mut tiles = StateHasher::new();
+    let list = info
+        .get("list")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "`nav.info` lists no tiles".to_owned())?;
+    for tile in list {
+        let hash = tile
+            .get("hash")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "a tile of `nav.info` has no hash".to_owned())?;
+        tiles.write_str(hash);
+    }
+    hashes.push((format!("{} tiles", list.len()), hex(tiles.finish())));
+    let paths = [
+        ("round the wall", json!([-10, 0]), json!([10, 0]), json!({})),
+        (
+            "up the stairs",
+            json!([10, 6]),
+            json!([10, 0.9, 16]),
+            json!({}),
+        ),
+        (
+            "over the pond, refused",
+            json!([10, -22]),
+            json!([50, -22]),
+            json!({}),
+        ),
+        (
+            "round the wall, a wide agent",
+            json!([-10, 0]),
+            json!([10, 0]),
+            json!({"agent": {"radius_m": 0.8, "max_slope_deg": 40}}),
+        ),
+        (
+            "onto the crate",
+            json!([-25, -7]),
+            json!([-20, 1, -7]),
+            json!({}),
+        ),
+    ];
+    for (label, from, to, extra) in paths {
+        let mut params = extra.as_object().cloned().unwrap_or_default();
+        params.insert("from".into(), from);
+        params.insert("to".into(), to);
+        let answer = run(&mut session, "nav.path", &Value::Object(params))?;
+        hashes.push((label.to_owned(), hash_text(&answer.to_string())));
+    }
+    Ok(())
+}
+
 /// Two scatters on the example world, one over the whole terrain with a minimum distance and
 /// a slope limit, one in a circle with a clearing: each answer, then the document's text.
 pub fn scatter(hashes: &mut Hashes) -> Result<(), String> {

@@ -14,6 +14,9 @@ workspace = true
 gamecraft-math = { workspace = true }
 gamecraft-world = { workspace = true }
 gamecraft-sim = { workspace = true }
+# The navigation mesh the `nav.` commands read (`docs/design/navigation.md`). By path: the
+# root manifest is shared with work in flight, as the crate's own manifest says.
+gamecraft-nav = { path = "../gamecraft-nav" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 # VisionCraft (MIT): the built-in species, for `species.list` and for checking a plant's

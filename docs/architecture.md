@@ -30,6 +30,7 @@ Dependencies point downwards only (`cargo xtask layers`).
 | L0 | `gamecraft-math` | `Portable` maths, `Rng`, noise, `StateHasher`, angle helpers; re-exports glam | glam (with `libm`), libm |
 | L1 | `gamecraft-world` | `World`, `Terrain`, `HeightField`, `Environment`, `Entity`, `Component`; JSON format; validation | serde, serde_json |
 | L2 | `gamecraft-sim` | `Sim`: fixed step, `Input`, character movement, collisions, the spatial index of what a ray or a character can meet, rays, state hash | serde |
+| L2 | `gamecraft-nav` | the navigation mesh: walkable surfaces voxelised per tile in integers, polygons and their portals, A\* and the funnel over them (`design/navigation.md`) | none |
 | L3 | `gamecraft-engine` | `Session`, `CommandSpec`, the commands, undo, edit and play, queries | serde, serde_json, visioncraft-flora (species list) |
 | L4 | `gamecraft-render` | the adapter: world in, VisionCraft renderer calls and pictures out | visioncraft-render, visioncraft-flora, wgpu, glam, png |
 | L4 | `gamecraft-automation` | `Host` (session, files, pictures), JSON lines, MCP | serde, serde_json |
@@ -149,8 +150,9 @@ is bit-identical: the example world played for 600 ticks with every kind of inpu
 60 ticks), the Lantern and Skirmish prototypes played through to the end (every 60 ticks; their
 final hashes are the golden hashes of the CLI tests), `query.aim` solutions in still air and in
 wind, a 4 km noise terrain with layers, paint rules and sculpting (heights in bands of 128 rows,
-layer weights, interpolated heights and normals) and two `entity.scatter` calls with the
-document they leave. A difference fails with the scenario and its first differing tick or band.
+layer weights, interpolated heights and normals), two `entity.scatter` calls with the
+document they leave, and the navigation mesh of a built world (the hash of every tile and five
+`nav.path` answers). A difference fails with the scenario and its first differing tick or band.
 Not covered yet: rendering (pictures may differ between GPUs; they are not part of the state),
 threads (the simulation has none), and browsers other than Node's V8 (wasm floating point is
 specified exactly, apart from NaN bit patterns, which the simulation never stores).
