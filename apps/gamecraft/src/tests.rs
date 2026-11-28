@@ -796,7 +796,7 @@ fn pack_with_a_world_file(tag: &str) -> std::path::PathBuf {
     });
     world
         .add_entity(EntityDraft {
-            name: "Crate".into(),
+            name: "AgentBox".into(),
             components: vec![Component::Model(gamecraft_world::Model {
                 solid: true,
                 ..gamecraft_world::Model::of("models/crate.glb")
@@ -1313,5 +1313,122 @@ fn an_adapter_without_the_indirect_feature_still_gives_a_device() {
     assert_eq!(
         device.features().contains(Features::TEXTURE_COMPRESSION_BC),
         has.contains(Features::TEXTURE_COMPRESSION_BC)
+    );
+}
+
+// ---- the control channel (`--control`, and `--stdin` through the same path) ----
+
+/// A transparent PNG of 1 x 1 pixels: the stand-in's frame.
+#[cfg(not(target_arch = "wasm32"))]
+const PNG_1X1: &[u8] = &[
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
+    0x89, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
+    0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE,
+    0x42, 0x60, 0x82,
+];
+
+#[test]
+fn the_control_socket_is_a_flag_with_a_path() {
+    let a = parse(&["valley.gamecraft", "--control", "/tmp/gamecraft.sock"]).unwrap();
+    assert_eq!(
+        a.control.as_deref(),
+        Some(std::path::Path::new("/tmp/gamecraft.sock"))
+    );
+    assert_eq!(Args::default().control, None);
+    let e = parse(&["--control"]).unwrap_err();
+    assert!(e.contains("--control"), "{e}");
+    let e = parse(&["--controll", "x.sock"]).unwrap_err();
+    assert!(e.contains("--controll") && e.contains("--control"), "{e}");
+    assert!(args::USAGE.contains("--control PATH"));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_line_asks_for_the_frame_only_when_it_runs_the_screenshot_command() {
+    use crate::control::asks_for_frame;
+    assert!(asks_for_frame(
+        r#"{"id":1,"method":"engine.execute","params":{"command":"view.screenshot"}}"#
+    ));
+    assert!(asks_for_frame(
+        r#"{"method":"batch","params":{"steps":[{"command":"entity.set","params":{}},{"command":"view.screenshot"}]}}"#
+    ));
+    assert!(!asks_for_frame(
+        r#"{"method":"engine.commands","params":{"id":"view.screenshot"}}"#
+    ));
+    assert!(!asks_for_frame(
+        r#"{"method":"engine.execute","params":{"command":"world.set","params":{"name":"view.screenshot"}}}"#
+    ));
+    assert!(!asks_for_frame("not json"));
+    assert!(!asks_for_frame(""));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn control_lines_are_answered_on_the_sink_and_the_frame_is_taken_first() {
+    use crate::control::{Control, LatestFrame};
+    use gamecraft_automation::Rendered;
+    use std::sync::mpsc::channel;
+    let frame = LatestFrame::new();
+    let mut game = Game::new(example_world());
+    game.set_frame(Box::new(frame.clone()));
+    let (send, lines) = channel();
+    let mut control = Control::new(frame).with_stdin(lines);
+    send.send(Ok(
+        r#"{"id": 1, "method": "engine.execute", "params": {"command": "entity.add", "params": {"name": "AgentBox", "at": [3, 3], "components": [{"type": "shape", "kind": "box", "size": [1, 1, 1]}]}}}"#.to_string(),
+    ))
+    .unwrap();
+    send.send(Err("the request is not valid UTF-8".to_string()))
+        .unwrap();
+    send.send(Ok(
+        r#"{"id": 2, "method": "batch", "params": {"steps": [{"command": "view.screenshot"}]}}"#
+            .to_string(),
+    ))
+    .unwrap();
+    send.send(Ok("  ".to_string())).unwrap();
+    drop(send);
+    let mut asked = 0;
+    let mut sink = Vec::new();
+    let answered = control.serve(
+        &mut game,
+        &mut |_: &Game| {
+            asked += 1;
+            Ok(Rendered {
+                png: PNG_1X1.to_vec(),
+                info: json!({"view": "third_person"}),
+            })
+        },
+        &mut sink,
+    );
+    // Four lines handled; the blank one gets no reply.
+    assert_eq!(answered, 4, "every line is handled, the blank one too");
+    assert_eq!(
+        asked, 1,
+        "the frame is taken for the one line that asks for it"
+    );
+    let sink = String::from_utf8(sink).unwrap();
+    let replies: Vec<serde_json::Value> = sink
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(replies.len(), 3, "{sink}");
+    assert_eq!(replies[0]["ok"], true, "{}", replies[0]);
+    assert_eq!(replies[1]["ok"], false, "{}", replies[1]);
+    assert!(
+        replies[1]["error"].as_str().unwrap().contains("UTF-8"),
+        "{}",
+        replies[1]
+    );
+    assert_eq!(replies[2]["ok"], true, "{}", replies[2]);
+    let step = &replies[2]["result"]["results"][0];
+    assert_eq!(step["ok"], true, "{step}");
+    // The frame reaches the command through the host: the window's frame, with its own size.
+    assert_eq!(step["result"]["width"], 1, "{step}");
+    assert_eq!(step["result"]["view"], "third_person", "{step}");
+    assert_eq!(step["result"]["mime"], "image/png", "{step}");
+    // Nothing left to answer.
+    assert_eq!(
+        control.serve(&mut game, &mut |_: &Game| Err("no".into()), &mut Vec::new()),
+        0
     );
 }

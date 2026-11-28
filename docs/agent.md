@@ -321,6 +321,36 @@ Fighting is three components and two commands; they name no weapon, a pack fills
   "target": "tag:enemy"}` that adds 1 to a variable, and one on that variable reaching the count
   that sets the objective done.
 
+## A running window: the bridge
+
+A person can be in the world while you change it. The native window takes the same commands
+between two of its frames, on a control socket; the MCP server reaches it with `--bridge`:
+
+```sh
+gamecraft --control /tmp/gamecraft.sock worlds/valley.gamecraft &
+gamecraft-cli mcp --bridge /tmp/gamecraft.sock
+```
+
+- **You are in the window's session.** `command_run` and `command_batch` change the running
+  world the person walks in, from the next frame on. `command_list` says what the window allows
+  (`enabled`): it writes nothing (`file.save` is refused: the person saves), and `view.render`
+  has no renderer there.
+- **Look with `doc_render_preview`.** Over the bridge it is the window's own frame
+  (`view.screenshot`): what the person sees, with the window's camera. There is no camera or
+  size to choose.
+- **The window steps the game itself**, 60 ticks a second while the person plays: do not
+  `sim.step` to pass time. Read `gm.overview` or `sim.state` for the tick and the state hash.
+  `sim.input` drives a character until the person's own keys replace it: never send it to the
+  character the person plays. Direct the game as its game master (the prompt `direct_scenario`,
+  the guide `gamecraft://guide/game-master`).
+- **One agent at a time** holds the socket. A window that is missing or closed is an error of
+  the call that needed it: start it with `gamecraft --control PATH` and ask again; the server
+  keeps running meanwhile.
+- `--stdin` does the same for a window started as `gamecraft --stdin`, with the replies on its
+  stdout.
+
+Everything else is as above: the commands, the units, the errors and the hash.
+
 ## Known limits of M0
 
 - Shapes are boxes, spheres and cylinders; there are no meshes or scripts yet, and packs hold
@@ -331,7 +361,7 @@ Fighting is three components and two commands; they name no weapon, a pack fills
   obstacles; there are no rigid bodies.
 - A running world has no history; its journal is how a directed session is kept and replayed.
 - `intent` is accepted and checked on commands and batches, but not recorded yet.
-- There is no control channel to a running window yet (M1).
+- The control socket of the window is Unix only so far; a named pipe is planned for Windows.
 - Pictures need a GPU: without one, `view.render` and `doc_render_preview` say a renderer is
   needed, and everything else works.
 

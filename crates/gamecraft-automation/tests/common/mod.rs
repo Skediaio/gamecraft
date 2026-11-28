@@ -10,7 +10,7 @@ pub mod models;
 #[path = "../../../gamecraft-engine/tests/common/mounts.rs"]
 pub mod mounts;
 
-use gamecraft_automation::{Access, Host, Pictures, RenderRequest, Rendered, mcp, rpc};
+use gamecraft_automation::{Access, Frame, Host, Pictures, RenderRequest, Rendered, mcp, rpc};
 use gamecraft_world::{HeightField, World};
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -174,4 +174,197 @@ pub fn host_with_pictures(host: Host) -> (Host, Rc<RefCell<Vec<Seen>>>) {
     let seen = Rc::new(RefCell::new(Vec::new()));
     let host = host.with_pictures(Box::new(FakePictures { seen: seen.clone() }));
     (host, seen)
+}
+
+/// A window's frame for `view.screenshot` in tests: [`PNG_1X1`] and what the fake window says
+/// of it (`info`).
+pub struct FakeFrame {
+    pub info: Value,
+}
+
+impl Frame for FakeFrame {
+    fn frame(&mut self) -> Result<Rendered, String> {
+        Ok(Rendered {
+            png: PNG_1X1.to_vec(),
+            info: self.info.clone(),
+        })
+    }
+}
+
+/// A host with the fake window frame.
+pub fn host_with_frame(host: Host, info: Value) -> Host {
+    host.with_frame(Box::new(FakeFrame { info }))
+}
+
+#[cfg(unix)]
+pub mod window {
+    //! A window without a window, on a control socket: the JSON-lines protocol answered from
+    //! a host by a thread of its own, one connection at a time, as the real window answers
+    //! between its frames.
+
+    use super::{Host, TempDir, rpc};
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::Shutdown;
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::path::PathBuf;
+    use std::sync::mpsc::{Receiver, Sender, channel};
+    use std::sync::{Arc, Mutex};
+    use std::thread::JoinHandle;
+    use std::time::Duration;
+
+    /// The connection the window is answering now, if any: a clone, so the test can end it.
+    type Current = Arc<Mutex<Option<UnixStream>>>;
+
+    /// The stub: its socket's path, and a handle that stops it.
+    pub struct StubWindow {
+        /// Where the window listens.
+        pub path: PathBuf,
+        _dir: TempDir,
+        current: Current,
+        stop: Option<Sender<()>>,
+        thread: Option<JoinHandle<()>>,
+    }
+
+    /// Answers the connections of `listener` from the host `make_host` makes, one at a time,
+    /// until `stopped` asks to stop (seen once the current connection ends) or `rounds`
+    /// connections were served (`None`: any number). With `close_unanswered` every connection
+    /// is closed after one line, without an answer: a window that dies in the middle of a
+    /// request.
+    fn serve(
+        listener: UnixListener,
+        make_host: impl FnOnce() -> Host,
+        stopped: &Receiver<()>,
+        rounds: Option<usize>,
+        close_unanswered: bool,
+        current: Current,
+    ) {
+        // The host is made here: it holds trait objects that do not cross threads.
+        let mut host = make_host();
+        let mut served = 0usize;
+        for stream in listener.incoming() {
+            if stopped.try_recv().is_ok() || rounds.is_some_and(|n| served >= n) {
+                return;
+            }
+            let mut stream = match stream {
+                Ok(stream) => stream,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(5));
+                    continue;
+                }
+                Err(_) => return,
+            };
+            served += 1;
+            if close_unanswered {
+                let mut line = String::new();
+                let _ = BufReader::new(stream.try_clone().unwrap()).read_line(&mut line);
+                continue;
+            }
+            let mut reader = match stream.try_clone() {
+                Ok(reader) => BufReader::new(reader),
+                Err(_) => return,
+            };
+            if let Ok(handle) = stream.try_clone() {
+                *current.lock().unwrap() = Some(handle);
+            }
+            let _ = rpc::serve(&mut host, &mut reader, &mut stream);
+            *current.lock().unwrap() = None;
+        }
+    }
+
+    impl StubWindow {
+        /// A window on the host `make_host` makes, listening on a socket of its own in a
+        /// temporary folder, until [`StubWindow::close`]. The host is made on the window's
+        /// thread: a host does not cross threads.
+        pub fn start(make_host: impl FnOnce() -> Host + Send + 'static, tag: &str) -> StubWindow {
+            StubWindow::start_with(make_host, tag, None, false)
+        }
+
+        /// As [`StubWindow::start`], serving at most `rounds` connections, and closing every
+        /// connection after one line without answering when `close_unanswered`.
+        pub fn start_with(
+            make_host: impl FnOnce() -> Host + Send + 'static,
+            tag: &str,
+            rounds: Option<usize>,
+            close_unanswered: bool,
+        ) -> StubWindow {
+            let dir = TempDir::new(tag);
+            let path = dir.join("control.sock");
+            let listener = UnixListener::bind(&path).unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let (stop, stopped) = channel::<()>();
+            let current: Current = Arc::new(Mutex::new(None));
+            let in_thread = current.clone();
+            let thread = std::thread::spawn(move || {
+                serve(
+                    listener,
+                    make_host,
+                    &stopped,
+                    rounds,
+                    close_unanswered,
+                    in_thread.clone(),
+                );
+                // A window that goes away ends the connection it was answering.
+                if let Some(handle) = in_thread.lock().unwrap().take() {
+                    let _ = handle.shutdown(Shutdown::Both);
+                }
+            });
+            StubWindow {
+                path,
+                _dir: dir,
+                current,
+                stop: Some(stop),
+                thread: Some(thread),
+            }
+        }
+
+        /// The window goes away: the connection it was answering ends, its thread ends, and
+        /// its socket file with it.
+        pub fn close(mut self) {
+            self.stop_inner();
+        }
+
+        fn stop_inner(&mut self) {
+            if let Some(stop) = self.stop.take() {
+                let _ = stop.send(());
+            }
+            // The connection being answered ends now: the thread then sees the stop.
+            if let Some(handle) = self.current.lock().unwrap().take() {
+                let _ = handle.shutdown(Shutdown::Both);
+            }
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
+            }
+        }
+    }
+
+    impl Drop for StubWindow {
+        fn drop(&mut self) {
+            self.stop_inner();
+        }
+    }
+
+    /// The path of a socket file no window listens on any more (one that crashed): the file
+    /// is there, nothing accepts a connection. The folder is left behind on purpose, for the
+    /// system's temporary folder to clean.
+    pub fn stale_socket(tag: &str) -> PathBuf {
+        let dir = TempDir::new(tag);
+        let path = dir.join("control.sock");
+        drop(UnixListener::bind(&path).unwrap());
+        std::mem::forget(dir);
+        path
+    }
+
+    /// Writes `line` to the window's connection and flushes it.
+    pub fn send(stream: &mut UnixStream, line: &str) {
+        writeln!(stream, "{line}").unwrap();
+        stream.flush().unwrap();
+    }
+
+    /// The next reply line of the window.
+    pub fn receive(reader: &mut impl BufRead) -> String {
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        assert!(!line.is_empty(), "the window closed the connection");
+        line
+    }
 }

@@ -129,6 +129,17 @@ impl PictureShadowFilter {
     }
 }
 
+/// The frame a window shows, for `view.screenshot`: the window gives its host the picture of
+/// its latest frame, drawn as the person at the window sees it. A host without one (the
+/// command line, the browser) cannot take one, and says so.
+pub trait Frame {
+    /// The window's latest frame: the PNG in [`Rendered::png`], and in
+    /// [`Rendered::info`] what the window says of it (its `view`, whom it `follows`,
+    /// its `time_s`; the width and height come from the PNG). The error says why there is
+    /// no frame yet.
+    fn frame(&mut self) -> Result<Rendered, String>;
+}
+
 /// The character whose body a picture leaves out: the one the camera is in the eyes of, since
 /// its own body would fill the view from inside; none from behind a character, or from anywhere
 /// else. One rule for every picture ([`CameraRequest::hidden_character`], which the host puts
@@ -250,6 +261,9 @@ pub struct Host {
     pub(crate) saved_revision: u64,
     pub(crate) access: Access,
     pub(crate) pictures: Option<Box<dyn Pictures>>,
+    /// The frame of the window this host is in, for `view.screenshot`; `None` without a
+    /// window.
+    pub(crate) frame: Option<Box<dyn Frame>>,
     /// The open project, if the document came from one.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) project: Option<crate::projects::OpenProject>,
@@ -289,6 +303,7 @@ impl Host {
             path: None,
             access,
             pictures: None,
+            frame: None,
             #[cfg(not(target_arch = "wasm32"))]
             project: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -346,6 +361,18 @@ impl Host {
     pub fn with_pictures(mut self, pictures: Box<dyn Pictures>) -> Host {
         self.pictures = Some(pictures);
         self
+    }
+
+    /// The same host, in a window whose latest frame `frame` gives for `view.screenshot`.
+    pub fn with_frame(mut self, frame: Box<dyn Frame>) -> Host {
+        self.frame = Some(frame);
+        self
+    }
+
+    /// The window this host is in from now on, whose latest frame `frame` gives for
+    /// `view.screenshot` ([`Host::with_frame`]).
+    pub fn set_frame(&mut self, frame: Box<dyn Frame>) {
+        self.frame = Some(frame);
     }
 
     /// The session.

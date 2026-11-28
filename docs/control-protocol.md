@@ -3,7 +3,9 @@
 How agents and scripts drive GameCraft: a JSON-lines protocol (`gamecraft-cli serve`) and an MCP
 server (`gamecraft-cli mcp`), both over one host (`gamecraft_automation::Host`: a session, the
 open file, the folders it may touch and, with a GPU, pictures). Both run the same commands: the
-engine's and the host's own, in one namespace.
+engine's and the host's own, in one namespace. A window that is open takes the same lines while
+a person walks in it, on its control socket (`gamecraft --control PATH`), which the MCP server
+reaches with `--bridge` (*Control channel*).
 
 This is VisionCraft's control protocol (itself 3DCraft's), with the same envelope, method
 names, tool names, limits and error conventions, on GameCraft's commands. Where GameCraft
@@ -249,6 +251,7 @@ in the file format.
 | `edit.undo`, `edit.redo` | `{}` | `{can_undo, can_redo}`; refused while a simulation runs and when there is nothing to undo or redo |
 | `journal.save` | `{path, overwrite? = false}` | `{path, bytes, entries, final: {tick, hash}}`; writes the journal of the running (or last) simulation as a `.json` file inside the write root: `{gamecraft_journal: 1, world, entries, final}` (`docs/design/journal.md`); an existing file needs `overwrite`; `gamecraft-cli replay FILE --check` runs it again |
 | `view.render` | `{path?, width? = 960, height? = 540, camera?, follow?, time_s?, shadow_filter?, shadow_radius_m?}` | `{mime: "image/png", base64, width, height, renderer, camera, stats, shadow: {filter, radius_m} \| null, problems}`, or with `path` `{path, bytes, width, height, renderer, camera, stats, shadow, problems}`; `shadow_filter` (`hard`, `pcf4`, `pcf9`, `pcf16`, `pcss`) filters the sun's shadows of this picture over the highest quality's 9 taps, `shadow_radius_m` (0 to 1 metres, 0.03 for `pcf16` and 0.15 for `pcss` unless given) is the penumbra's radius in the world and needs one of the 16-tap filters; `shadow` says what the picture used; `stats` is `{triangles, draws, instances, forward_triangles, models}` (see *Pictures*); when models of the world have no pack that provides their files, `problems` carries one sentence naming them, why and what to do (see *Pictures*); `follow` with `view: "first_person"` leaves the followed character's own body out of the picture, as the window does (the camera is inside it), what it holds stays drawn |
+| `view.screenshot` | `{}` | `{mime: "image/png", base64, width, height, view, followed, time_s}`; the window's latest frame as the person at the window sees it: its camera (`view` is `first_person`, `third_person` or `framing`), the poses between the last two ticks, its crosshair and effects, at the window's own size (`width`, `height`); `followed` is the character the camera follows, `time_s` the animation clock. Only a window has one (`gamecraft --stdin` or `--control`, and the MCP bridge to it): the window draws the frame again into a texture it can read back, so the picture is taken before the command runs and every `view.screenshot` of one line or batch shows the same moment; a host without a window has it disabled (`view.render` draws the world there, when there is a renderer); the document does not change |
 | `project.new` | `{path, id, name, world? = "main", cell_size_m?}` | `{path, id, world, files, index}`; a new project folder inside the write root (new or empty) from the document: `pack.json`, `worlds/<world>/world.json`, one `worlds/<world>/layers/<layer>.json` per layer (entities without a layer in `main`), one `prefabs/<id>.json` per prefab; with `cell_size_m` (16 to 16384 m) each layer is a folder of cells `layers/<layer>/<cx>_<cz>.json` instead; the project is then open, with nothing to save |
 | `project.open` | `{path, world?, cells?}` | `{path, root, world, worlds, packs, entities, cell_size_m, cells, warnings, index, terrain, timings_ms}`; `timings_ms: {packs, cells, assets, heightmap, terrain, document, index, total}` are the milliseconds of each phase of the open (the files read, the cells resolved into one world, the models measured, the heightmap's tiles, the terrain cache, the document, the index), a phase a project does not have being null; with `cells` (`[[cx, cz], ...]`) only those cells of layers split into cells are loaded (layers of one file load whole) and the project refuses to save; the terrain is built from the tile cache (`worlds/<world>/terrain/cache`, git-ignored; `terrain: {tiles, from_cache, built, written, cache, problem, ms}`), and a heightmap's samples are read from `worlds/<world>/terrain/heightmap/` (`terrain.heightmap: {tiles, content, from, written, error}`; a missing or bad tile is named there and the project opens without ground, `terrain.error`); the project folder inside the read root and its dependencies (a dependency's `path` relative to the pack naming it, else `packs/<id>` in the project), layered into one world that becomes the document (a new history, any simulation stopped); `packs` in load order; a missing pack or a cycle is named with its chain (`mod -> game -> nature`) |
 | `project.save` | `{cell_size_m?}` | `{path, written, removed, unchanged, terrain_tiles_written, heightmap_tiles_written}`; with `cell_size_m` the layers are from now on saved in cells of that size (each entity in the cell of the entity at the top of its parents), 0 for one file per layer, the old files removed; refused for a project opened with only some `cells`; writes what changed in the document since the project was opened or saved, each change to its file in the root pack (an edited entity is one line of its layer file, the terrain's edits `terrain/edits.json`), and the tiles of the cache whose recipe changed; a change to what a dependency brought becomes an override or a removal in the root pack, never an edit of the dependency; needs the project folder inside the write root |
@@ -376,14 +379,57 @@ command an `intent`.
 | A picture | 16 to 4096 pixels a side; a preview's PNG at most 5 MB |
 | Entities in one `world.inspect` | 1000 (`limit`), paged with `offset` |
 | Ticks in one `sim.step` | 36000 (600 s) |
+| Connections of a window's control socket | one at a time; a client that does not read its replies loses its connection after 30 s |
 
 `methods` lists the first three as `limits: {requestBytes, replyBytes, batchSteps}`.
 
 ## Control channel
 
-A loopback control channel to a running window, with the bridge that lets an MCP client reach
-it, is planned for M1. Today both servers run in the process that owns the session
-(`gamecraft-cli serve`, `gamecraft-cli mcp`).
+A window that is open is driven while a person walks in it. Natively the window takes the
+JSON-lines protocol on stdin (`gamecraft --stdin`, replies on stdout) and on a **control
+socket**:
+
+```sh
+gamecraft --control /tmp/gamecraft.sock worlds/valley.gamecraft &
+gamecraft-cli mcp --bridge /tmp/gamecraft.sock
+```
+
+- **The socket** is a Unix domain socket at the path `--control` names (native and Unix; a named
+  pipe is planned for Windows, `decisions.md`). It takes the same lines as `serve` and as
+  `--stdin`: one request per line, one reply per line on the same connection, the same limits and
+  the same errors. A blank line gets no reply. Nothing listens on a network port: the socket is a
+  file, and who may connect to it is who may open that file. The window says the path on stderr
+  when it starts; an absolute path is safest, as the bridge may start from another folder.
+- **One connection at a time.** The window answers whoever is connected, in the order the lines
+  arrive; a second client waits until the first disconnects. A client that stops reading its
+  replies loses its connection after 30 s: the window never waits on a client. A script can be
+  that client too, with the lines of this protocol (for example `socat -
+  UNIX-CONNECT:/tmp/gamecraft.sock`).
+- **Between two frames.** Each line runs on the window's own session between two of its frames,
+  which is a tick boundary: the journal records it with its tick (`journal.get`), and a replay
+  of that journal ends on the state hash the window answers. The `--stdin` lines run the same
+  way. A line wakes the window, so a window that is hidden still answers.
+- **The window's host.** Commands run with what the window allows, and the listing's `enabled`
+  says so for each: its automation writes nothing (`file.save`, `journal.save` and `view.render`
+  with a path are refused), reads a world file or a project only in the folder of the one that is
+  open, has no second renderer (`view.render` is disabled: the window's frame is
+  `view.screenshot`) and no index. `sim.stop` stops the window's play (F5 starts it again) and
+  `edit.undo` is refused while it plays.
+- **A stale socket file** (a window that crashed) is taken over by the next window on the same
+  path; a window that listens there already is not, and the new window says so and stops.
+
+**The bridge**, `gamecraft-cli mcp --bridge PATH`, is the MCP server with its tools on the
+window's session. `initialize`, `tools/list`, the prompts and the guides are its own (its
+instructions tell the model it is in a window); every other call goes to the window over its
+socket and the answer comes back unchanged: `command_list` is `engine.commands` there,
+`command_run` is `engine.execute`, `command_batch` is `batch`, `doc_inspect` and the resource
+`gamecraft://world` are `world.inspect`. Over the bridge `doc_render_preview` is the window's own
+frame (`view.screenshot`): `camera`, `follow`, `width` and `height` are refused with a sentence.
+The window steps the simulation itself while the person plays, so `sim.step` is rarely needed.
+The bridge connects at its first call, and again after a connection broke: a window that is
+missing or was closed is an error of the call that needed it, naming the path and
+`gamecraft --control`, and the server carries on, so the window can be started in the meantime.
+Nothing else is given with `--bridge`: the window brings its world and its folders.
 
 ## Differences from VisionCraft and 3DCraft
 
@@ -407,4 +453,6 @@ it, is planned for M1. Today both servers run in the process that owns the sessi
   `gamecraft://guide/game-master`; the prompts are `build_world` and `direct_scenario`.
 - **Paths** need a root: there is no unrestricted mode, and the existing parent folder is
   resolved with its links before the check.
-- **No control channel yet** (M1).
+- **The control channel is a Unix domain socket** of the window (`--control`), one connection at
+  a time, with `mcp --bridge` for an MCP client; there is no window tool `control_call`, and the
+  window's frame is the command `view.screenshot`.

@@ -17,7 +17,7 @@ use common::*;
 use gamecraft_automation::{MAX_BATCH_STEPS, MAX_REQUEST_BYTES, rpc};
 use serde_json::{Value, json};
 
-const HOST_COMMANDS: [&str; 19] = [
+const HOST_COMMANDS: [&str; 20] = [
     "asset.credits",
     "asset.import",
     "asset.list",
@@ -37,6 +37,7 @@ const HOST_COMMANDS: [&str; 19] = [
     "project.save",
     "terrain.import",
     "view.render",
+    "view.screenshot",
 ];
 
 #[test]
@@ -320,6 +321,10 @@ fn every_listed_example_runs() {
             fresh
                 .session_mut()
                 .replace_document(common::mounts::world());
+        }
+        // The window's frame is the window's to give (the bridge tests give one too).
+        if id == "view.screenshot" {
+            fresh = common::host_with_frame(fresh, json!({"view": "third_person"}));
         }
         ok(&mut fresh, id, c["example"].clone());
         ran += 1;

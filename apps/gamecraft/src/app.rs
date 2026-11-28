@@ -2,18 +2,26 @@
 //! (WebGPU only). Keys and the mouse go to the game, frames to the surface, the scenario's
 //! messages to the console and the newest one into the title.
 //!
-//! Natively, `--stdin` reads the control protocol's JSON lines on stdin, runs each through the
-//! same session between two frames and answers on stdout (AGENTS.md rules 1 and 5: an agent
-//! drives the window a person is watching). Everything else the window says goes to stderr,
-//! so stdout carries only replies.
+//! Natively, `--stdin` and `--control` take the control protocol's JSON lines (on stdin, and
+//! on a Unix domain socket that `gamecraft-cli mcp --bridge` attaches to), run each through
+//! the same session between two frames and answer where it came from (AGENTS.md rules 1 and
+//! 5: an agent drives the window a person is watching). A line that runs `view.screenshot`
+//! gets the window's frame, drawn again offscreen ([`take_picture`]). Everything else the
+//! window says goes to stderr, so stdout carries only replies.
 
+#[cfg(not(target_arch = "wasm32"))]
+use crate::control::Control;
 use crate::game::{Follows, Game};
 use crate::gamepads::Pads;
 use crate::input::{Action, Key};
 use crate::pad::PadConfig;
 use crate::view::GameView;
+#[cfg(not(target_arch = "wasm32"))]
+use gamecraft_automation::Rendered;
 use gamecraft_render::{Quality, ShadowFilter};
 use std::sync::Arc;
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::Duration;
 use web_time::Instant;
 use winit::application::ApplicationHandler;
 use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, WindowEvent};
@@ -24,6 +32,10 @@ use winit::window::{CursorGrabMode, Window, WindowId};
 /// Frames after the pointer locks during which mouse movement is ignored: a browser can
 /// report the jump to the locked position as one large movement.
 const SETTLE_FRAMES: u8 = 2;
+/// How long the window waits for the GPU to finish a frame it takes for `view.screenshot`
+/// ([`take_picture`]), seconds: a GPU that does not answer is told, not waited for.
+#[cfg(not(target_arch = "wasm32"))]
+const PICTURE_WAIT_S: u64 = 10;
 /// The window's first size natively, logical pixels.
 #[cfg(not(target_arch = "wasm32"))]
 const START_SIZE: (f64, f64) = (1280.0, 720.0);
@@ -224,9 +236,9 @@ struct App {
     first_frame_told: bool,
     /// Why the window could not start (natively: the exit's reason).
     failure: Option<String>,
-    /// Lines read from stdin by the reader thread (`--stdin`), or why a line was refused.
+    /// The control lines of `--stdin` and `--control` ([`Control`]).
     #[cfg(not(target_arch = "wasm32"))]
-    stdin: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
+    control: Option<Control>,
     #[cfg(target_arch = "wasm32")]
     pending: Pending,
 }
@@ -255,7 +267,7 @@ impl App {
             first_frame_told: false,
             failure: None,
             #[cfg(not(target_arch = "wasm32"))]
-            stdin: None,
+            control: None,
             #[cfg(target_arch = "wasm32")]
             pending: Pending::default(),
         }
@@ -284,7 +296,8 @@ impl App {
         }
     }
 
-    /// One frame: control lines, the game's ticks, what it tells, the title and the picture.
+    /// One frame: the game's ticks, what it tells, the title and the picture. The control
+    /// lines ran before it ([`App::about_to_wait`]).
     fn frame(&mut self) {
         #[cfg(target_arch = "wasm32")]
         self.adopt();
@@ -294,8 +307,6 @@ impl App {
             .last_frame
             .map_or(0.0, |t| now.duration_since(t).as_secs_f64());
         self.last_frame = Some(now);
-        #[cfg(not(target_arch = "wasm32"))]
-        self.serve_stdin();
         let Some(game) = &mut self.game else { return };
         // Opened on the first frame: the browser reports pads only once the page is running.
         let pads = self.pads.get_or_insert_with(Pads::new);
@@ -350,24 +361,31 @@ impl App {
         }
     }
 
-    /// Runs the control lines that arrived since the last frame and answers each on stdout.
+    /// The control lines that arrived since the loop last ran (`--stdin`, `--control`), each
+    /// through the session between two frames: a tick boundary, so the journal and the hash
+    /// stay as they are. A line that runs `view.screenshot` gets the window's frame, drawn
+    /// again offscreen.
     #[cfg(not(target_arch = "wasm32"))]
-    fn serve_stdin(&mut self) {
-        use std::io::Write;
-        let (Some(lines), Some(game)) = (&self.stdin, &mut self.game) else {
+    fn serve_control(&mut self) {
+        let (Some(control), Some(game)) = (&mut self.control, &mut self.game) else {
             return;
         };
-        while let Ok(line) = lines.try_recv() {
-            let reply = match line {
-                Ok(line) => game.control(&line),
-                Err(why) => {
-                    Some(serde_json::json!({"id": null, "ok": false, "error": why}).to_string())
-                }
-            };
-            if let Some(reply) = reply {
-                let mut out = std::io::stdout().lock();
-                let _ = writeln!(out, "{reply}");
-                let _ = out.flush();
+        let mut out = std::io::stdout().lock();
+        match self.gpu.as_mut() {
+            // The model files that arrived go to the view first, so a frame taken now shows
+            // what the next frame shows.
+            Some(gpu) => {
+                gpu.view.provide_assets(game.take_assets());
+                control.serve(game, &mut |game| take_picture(game, gpu), &mut out);
+            }
+            None => {
+                control.serve(
+                    game,
+                    &mut |_: &Game| {
+                        Err("the window has no graphics device, so it drew no frame".to_string())
+                    },
+                    &mut out,
+                );
             }
         }
     }
@@ -516,24 +534,37 @@ impl ApplicationHandler for App {
         }
     }
 
+    /// Between two frames: the control lines, then the next frame.
     fn about_to_wait(&mut self, _: &ActiveEventLoop) {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.serve_control();
         if let Some(window) = &self.window {
             window.request_redraw();
         }
     }
 }
 
-/// Opens the window natively on `world` and runs until it is closed. With `stdin`, a thread
-/// reads control lines (at most the protocol's request size each) for the frames to run.
+/// Opens the window natively on `world` and runs until it is closed. With `--stdin`, a thread
+/// reads control lines; with `--control`, a socket takes them: the frames run them between
+/// two of them, and a reader wakes the window for each line.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn run_native(game: Game, args: &crate::args::Args) -> Result<(), String> {
+pub fn run_native(mut game: Game, args: &crate::args::Args) -> Result<(), String> {
     let event_loop = EventLoop::new()
         .map_err(|e| format!("no window can be opened here ({e}); GameCraft needs a display"))?;
+    // A control line wakes the window, which answers it between two frames
+    // (`App::about_to_wait`): a window that is hidden still answers.
+    let wake = event_loop.create_proxy();
+    let waker = move || {
+        let _ = wake.send_event(());
+    };
     // Said before the first frame, which a large world takes minutes to draw: a person then
     // knows whom the window will follow, or why it frames the whole world. Remembered, so
     // the first frame does not say it twice.
     let follows = game.follows();
     tell(&follows.to_string());
+    // The window's frame for `view.screenshot`, kept by the control and read by the host.
+    let frame = crate::control::LatestFrame::new();
+    game.set_frame(Box::new(frame.clone()));
     let mut app = App::new(
         args.quality,
         args.shadow_filter,
@@ -545,11 +576,32 @@ pub fn run_native(game: Game, args: &crate::args::Args) -> Result<(), String> {
     );
     app.follows = Some(follows);
     app.started = Some(Instant::now());
+    let mut control = Control::new(frame);
+    if args.stdin {
+        control = control.with_stdin(Control::read_stdin(waker.clone()));
+    }
+    #[cfg(unix)]
+    if let Some(path) = &args.control {
+        let socket = gamecraft_automation::ControlSocket::listen(path, waker.clone())?;
+        tell(&format!(
+            "GameCraft: the control socket is {} (an agent attaches with `gamecraft-cli mcp \
+             --bridge {}`)",
+            path.display(),
+            path.display()
+        ));
+        control = control.with_socket(socket);
+    }
+    #[cfg(not(unix))]
+    if args.control.is_some() {
+        return Err(
+            "--control is not supported on this platform yet: the control socket is a Unix \
+             domain socket (a named pipe is planned for Windows, docs/decisions.md)"
+                .to_string(),
+        );
+    }
+    app.control = Some(control);
     // How long the open took, phase by phase: said before the window opens.
     tell(&game_open_line(&app));
-    if args.stdin {
-        app.stdin = Some(read_stdin());
-    }
     event_loop
         .run_app(&mut app)
         .map_err(|e| format!("the window stopped: {e}"))?;
@@ -559,38 +611,133 @@ pub fn run_native(game: Game, args: &crate::args::Args) -> Result<(), String> {
     }
 }
 
+/// The window's frame for `view.screenshot`: the frame path draws `game` again, offscreen
+/// into a texture that can be copied, and the pixels come back as a PNG. What the window
+/// shows now: its camera, the poses between the last two ticks, its crosshair and effects.
+fn take_picture(game: &Game, gpu: &mut Gpu) -> Result<Rendered, String> {
+    let (width, height) = (gpu.config.width, gpu.config.height);
+    let size = wgpu::Extent3d {
+        width,
+        height,
+        depth_or_array_layers: 1,
+    };
+    let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("gamecraft frame to take"),
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let target = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let mut encoder = gpu
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("gamecraft frame to take"),
+        });
+    let problems = gpu
+        .view
+        .draw(game, &target, &mut encoder)
+        .map_err(|e| format!("the window's frame could not be drawn: {e}"))?;
+    problems.iter().for_each(|p| tell(p));
+    // Rows are copied out padded to the copy alignment; the picture takes them without it.
+    let wide = || "the window is too wide for a picture".to_string();
+    let row = usize::try_from(width)
+        .ok()
+        .and_then(|w| w.checked_mul(4))
+        .ok_or_else(wide)?;
+    let align = u64::from(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT).max(1);
+    let padded = u64::try_from(row).map_err(|_| wide())?.div_ceil(align) * align;
+    let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("gamecraft frame read back"),
+        size: padded.saturating_mul(u64::from(height)),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    encoder.copy_texture_to_buffer(
+        texture.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(u32::try_from(padded).map_err(|_| wide())?),
+                rows_per_image: Some(height),
+            },
+        },
+        size,
+    );
+    gpu.queue.submit([encoder.finish()]);
+    let (done, finished) = std::sync::mpsc::channel();
+    buffer
+        .slice(..)
+        .map_async(wgpu::MapMode::Read, move |result| {
+            let _ = done.send(result.is_ok());
+        });
+    // Waited for in steps, up to a limit: a GPU that does not answer is told of, not waited
+    // for.
+    let deadline = Instant::now() + Duration::from_secs(PICTURE_WAIT_S);
+    loop {
+        let poll = wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: Some(Duration::from_millis(100)),
+        };
+        let _ = gpu.device.poll(poll);
+        match finished.try_recv() {
+            Ok(true) => break,
+            Ok(false) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                return Err("the GPU gave the frame back unreadable".to_string());
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+        }
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "the GPU did not finish the frame in {PICTURE_WAIT_S} s"
+            ));
+        }
+    }
+    let data = buffer
+        .slice(..)
+        .get_mapped_range()
+        .map_err(|e| format!("the GPU's frame could not be read: {e}"))?;
+    let padded = usize::try_from(padded).map_err(|_| wide())?;
+    let rows = usize::try_from(height).map_err(|_| wide())?;
+    let mut rgba = Vec::with_capacity(row.saturating_mul(rows));
+    for y in 0..rows {
+        let from = y.saturating_mul(padded);
+        let line = data
+            .get(from..from.saturating_add(row))
+            .ok_or_else(|| "the GPU gave less than one frame".to_string())?;
+        rgba.extend_from_slice(line);
+    }
+    drop(data);
+    buffer.unmap();
+    let png = gamecraft_render::encode_png(&rgba, width, height)
+        .map_err(|e| format!("the window's frame could not be written as a PNG: {e}"))?;
+    let view = match game.follows() {
+        Follows::Character { .. } => match game.view() {
+            crate::rig::ViewMode::FirstPerson => "first_person",
+            crate::rig::ViewMode::ThirdPerson => "third_person",
+        },
+        _ => "framing",
+    };
+    Ok(Rendered {
+        png,
+        info: serde_json::json!({
+            "view": view,
+            "followed": game.player().map(|id| id.0),
+            "time_s": game.time_s(),
+        }),
+    })
+}
+
 /// The line about the game's open, from the game the app holds.
 #[cfg(not(target_arch = "wasm32"))]
 fn game_open_line(app: &App) -> String {
     app.game
         .as_ref()
         .map_or_else(|| "GameCraft: no game".to_string(), |g| g.open_line())
-}
-
-/// Reads stdin's lines on a thread until it ends.
-#[cfg(not(target_arch = "wasm32"))]
-fn read_stdin() -> std::sync::mpsc::Receiver<Result<String, String>> {
-    use gamecraft_automation::{Line, read_line};
-    let (sender, receiver) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let stdin = std::io::stdin();
-        let mut input = stdin.lock();
-        loop {
-            let line = match read_line(&mut input, gamecraft_automation::MAX_REQUEST_BYTES) {
-                Ok(Line::End) | Err(_) => break,
-                Ok(Line::Bytes(bytes)) => String::from_utf8(bytes)
-                    .map_err(|_| "the request is not valid UTF-8".to_string()),
-                Ok(Line::TooLong) => Err(format!(
-                    "the request is longer than {} bytes; send a shorter line",
-                    gamecraft_automation::MAX_REQUEST_BYTES
-                )),
-            };
-            if sender.send(line).is_err() {
-                break;
-            }
-        }
-    });
-    receiver
 }
 
 /// Reads a `.gamecraft` file; the error names the file and what is wrong.

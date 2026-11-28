@@ -18,7 +18,9 @@
 //!
 //! Each server is a function from one input line to at most one reply line (`handle_line`),
 //! plus a loop over a reader and a writer (`serve`). No line, however malformed, makes a server
-//! panic or stop. The file system is used only outside the browser: on `wasm32` there are no
+//! panic or stop. The window's control socket ([`socket`], native and Unix only) carries the
+//! same JSON lines to a running window, and `mcp::serve_bridge` runs the MCP tools on that
+//! window's session (`gamecraft-cli mcp --bridge PATH`). The file system is used only outside the browser: on `wasm32` there are no
 //! `file.*`, `project.*`, `pack.*` or `asset.*` commands (but `project.query`, which says the
 //! index is native only), and `view.render` cannot write a file.
 
@@ -37,21 +39,25 @@ pub mod mcp;
 #[cfg(not(target_arch = "wasm32"))]
 mod projects;
 pub mod rpc;
+#[cfg(unix)]
+pub mod socket;
 #[cfg(not(target_arch = "wasm32"))]
 mod terrain_cache;
 
 pub use docs::{CommandDoc, ParamDoc};
 pub use host::{
-    Access, CameraRequest, DEFAULT_MAX_WORLD_BYTES, Host, Indexer, PictureShadowFilter, Pictures,
-    ProjectIndex, RenderRequest, Rendered, hidden_body,
+    Access, CameraRequest, DEFAULT_MAX_WORLD_BYTES, Frame, Host, Indexer, PictureShadowFilter,
+    Pictures, ProjectIndex, RenderRequest, Rendered, hidden_body,
 };
 pub use lines::{Line, read_line};
 #[cfg(not(target_arch = "wasm32"))]
 pub use projects::{common_ancestor, find_pack_above};
+#[cfg(unix)]
+pub use socket::{Bridge, ControlSocket, SocketRequest};
 
 /// Longest request line a server reads, in bytes (as 3DCraft and VisionCraft).
 pub const MAX_REQUEST_BYTES: usize = 1 << 20;
-/// Longest reply line a server writes, in bytes.
+/// Longest reply line a server writes, in bytes (and a reply of the control socket).
 pub const MAX_REPLY_BYTES: usize = 8 << 20;
 /// Most steps in one batch.
 pub const MAX_BATCH_STEPS: usize = 256;
