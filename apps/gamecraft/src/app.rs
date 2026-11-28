@@ -763,13 +763,12 @@ pub fn run_web() {
         None => Quality::default(),
     };
     // `?shadow_filter=pcss&shadow_radius=0.1`: the sun's shadow filter, over the quality's.
-    let shadow_filter = crate::web::query("shadow_filter")
-        .and_then(|name| {
-            let radius = crate::web::query("shadow_radius").and_then(|r| r.parse::<f64>().ok());
-            ShadowFilter::parse(&name, radius)
-                .map_err(|e| tell(&e))
-                .ok()
-        });
+    let shadow_filter = crate::web::query("shadow_filter").and_then(|name| {
+        let radius = crate::web::query("shadow_radius").and_then(|r| r.parse::<f64>().ok());
+        ShadowFilter::parse(&name, radius)
+            .map_err(|e| tell(&e))
+            .ok()
+    });
     match EventLoop::new() {
         Ok(event_loop) => event_loop.spawn_app(App::new(
             quality,

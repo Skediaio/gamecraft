@@ -224,7 +224,10 @@ fn a_walk_belongs_to_its_route_and_is_checked() {
     // A whole take-over (a prefab, the terrain or the assets changed) keeps it by the same rule.
     let same = sim.world().clone();
     sim.replace_world_whole(same).unwrap();
-    assert!(sim.walk(id).is_some(), "a whole take-over keeps the walk of the same route");
+    assert!(
+        sim.walk(id).is_some(),
+        "a whole take-over keeps the walk of the same route"
+    );
     let mut other = sim.world().clone();
     let mut b = other.entity(id).unwrap().behaviour().unwrap().clone();
     b.route = vec![[6.0, 0.0], [0.0, 0.0]];
