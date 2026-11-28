@@ -627,12 +627,20 @@ impl Host {
                  use for example -1"
             ));
         }
+        // Through a character's eyes, what it holds is aimed when its input says so.
+        let aiming = hidden.is_some()
+            && self
+                .session
+                .live()
+                .and_then(|sim| camera.followed().and_then(|(id, _)| sim.input(id)))
+                .is_some_and(|i| i.aiming);
         let request = RenderRequest {
             width,
             height,
             camera,
             time_s,
             hidden,
+            aiming,
             shadow_filter,
             shadow_radius_m,
             exposure,
@@ -1025,6 +1033,7 @@ impl Host {
                 world.set_model_bounds(crate::assets::bounds(&catalog));
                 world.set_model_parts(crate::assets::parts(&catalog));
                 world.set_model_sockets(crate::assets::sockets(&catalog));
+                world.set_model_holds(crate::assets::held(&catalog));
                 let dir_text = dir.display().to_string();
                 (
                     json!({"path": dir_text, "id": root, "packs": packs, "found": found, "assets": count}),

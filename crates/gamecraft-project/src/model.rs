@@ -68,6 +68,10 @@ pub struct ModelSummary {
     /// `hides` can name. A node without a name goes by its mesh's name; a node with neither
     /// is left out.
     pub nodes: Vec<String>,
+    /// What the model declares for the first person ([`gamecraft_world::held`]): the hold of
+    /// its file (`extras.gamecraft.hold` on a node), `None` when it declares none, and the
+    /// centre of the lens of an optic that declares a reticle.
+    pub held: gamecraft_world::HeldModel,
 }
 
 /// Where a model's collision parts come from.
@@ -281,17 +285,22 @@ pub fn inspect(
 ) -> Result<ModelSummary, String> {
     let (document, blob) = open(bytes)?;
     let doc = &document;
-    // The JSON chunk is read once, for the levels and for the sockets.
+    // The JSON chunk is read once, for the levels, the sockets and the hold.
     let json = split_glb(bytes)?.0;
-    let (plan, sockets) = match serde_json::from_slice::<serde_json::Value>(json) {
+    let (plan, sockets, held) = match serde_json::from_slice::<serde_json::Value>(json) {
         Ok(root) => {
             let mut warnings = Vec::new();
             let sockets = crate::lod::sockets(doc, &root, &mut warnings)?;
+            let held = crate::lod::held(doc, &root, &mut warnings)?;
             let mut plan = crate::lod::Plan::of_json(doc, &root);
             plan.warnings.extend(warnings);
-            (plan, sockets)
+            (plan, sockets, held)
         }
-        Err(e) => (crate::lod::Plan::unreadable(&e), BTreeMap::new()),
+        Err(e) => (
+            crate::lod::Plan::unreadable(&e),
+            BTreeMap::new(),
+            Default::default(),
+        ),
     };
     let mut buffers: Vec<Option<Vec<u8>>> = Vec::new();
     for buffer in doc.buffers() {
@@ -476,6 +485,7 @@ pub fn inspect(
         lod,
         lod_source: plan.source,
         nodes: crate::lod::node_names(doc),
+        held,
     })
 }
 

@@ -6,7 +6,9 @@
 //!   before a full magazine. The muzzle is at a character's eyes, or `muzzle_height_m` above
 //!   any other entity's position. The direction is the yaw and pitch asked for, turned by the
 //!   dispersion: a uniform draw in a cone of `dispersion_mrad` from the world's seeded stream
-//!   forked by [`LABEL_DISPERSION`], the launcher's entity id and its shot number. The shooter's
+//!   forked by [`LABEL_DISPERSION`], the launcher's entity id and its shot number; while the
+//!   character's input holds `aiming` (aiming down its sights) the cone is
+//!   [`crate::AIM_DISPERSION_SHARE`] of it, the same draw in a narrower cone. The shooter's
 //!   own motion is not added.
 //! - **Hearing.** Every character but the shooter whose eyes are within `sound_range_m` of the
 //!   muzzle, and that is not down, hears the shot: a `heard` event.
@@ -180,6 +182,15 @@ pub(crate) fn cone_offset(rng: &mut Rng, radius_mrad: f64) -> (f64, f64) {
     (r * cos, r * sin)
 }
 
+/// Where a shot is aimed when it leaves: its yaw and pitch in degrees, and whether the
+/// shooter aims down its sights (the cone of dispersion is then narrower).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Sight {
+    pub(crate) yaw_deg: f64,
+    pub(crate) pitch_deg: f64,
+    pub(crate) aiming: bool,
+}
+
 /// One shot about to leave a muzzle.
 pub(crate) struct Shot {
     /// The entity whose launcher fires.
@@ -194,6 +205,9 @@ pub(crate) struct Shot {
     pub(crate) number: u64,
     /// The projectile's id.
     pub(crate) id: u64,
+    /// The shooter aims down its sights: the cone of dispersion is
+    /// [`AIM_DISPERSION_SHARE`] of the launcher's.
+    pub(crate) aiming: bool,
 }
 
 /// The projectile of `shot` from `launcher`.
@@ -202,7 +216,13 @@ pub(crate) fn launch(world: &World, launcher: &Launcher, shot: &Shot) -> Project
         .fork(LABEL_DISPERSION)
         .fork(shot.shooter.0)
         .fork(shot.number);
-    let (dy, dp) = cone_offset(&mut rng, launcher.dispersion_mrad);
+    // The same draw either way: aimed, the cone it is drawn in is narrower.
+    let radius_mrad = if shot.aiming {
+        launcher.dispersion_mrad * crate::AIM_DISPERSION_SHARE
+    } else {
+        launcher.dispersion_mrad
+    };
+    let (dy, dp) = cone_offset(&mut rng, radius_mrad);
     let yaw = shot.yaw_deg + dy.to_degrees();
     let pitch = shot.pitch_deg + dp.to_degrees();
     let [dx, up, dz] = aim_direction(yaw, pitch);
@@ -237,8 +257,7 @@ pub(crate) fn try_fire(
     shooter: &Entity,
     launcher: &Launcher,
     magazine: &mut Magazine,
-    yaw_deg: f64,
-    pitch_deg: f64,
+    sight: Sight,
     id: u64,
 ) -> Option<(Projectile, Vec<EventKind>, Fired)> {
     if !magazine.ready() {
@@ -249,10 +268,11 @@ pub(crate) fn try_fire(
     let shot = Shot {
         shooter: shooter.id,
         from,
-        yaw_deg,
-        pitch_deg,
+        yaw_deg: sight.yaw_deg,
+        pitch_deg: sight.pitch_deg,
         number: magazine.shots,
         id,
+        aiming: sight.aiming,
     };
     let projectile = launch(world, launcher, &shot);
     let fired = magazine.shoot(launcher);

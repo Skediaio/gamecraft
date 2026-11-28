@@ -509,6 +509,15 @@ client, joining from a browser; several game masters and many players in one wor
 Menus and a heads-up display described as data, drawn in the window, readable and operable
 through commands.
 
+Pulled forward in part (2026-11-28, play tests):
+
+- ~~**The first-person weapon is held, follows the look, and aims down its sights**~~: done
+  2026-11-28 (`design/held-weapon.md`): what a character carries is drawn relative to the eye
+  (a model declares its hold in its file; stated defaults), at the hip and, while the right
+  mouse button or the pad's left trigger is held, on its sight line; `sim.input {aiming}`
+  narrows the dispersion and is the only part the simulation hears. Open: a visible pose of
+  the arms, a magnifying optic's field of view, a second hold for a sidearm.
+
 ## M11: Mods and distribution
 
 Packaging a game and its mods, a web export, versioning and migration of the formats; a place

@@ -926,6 +926,22 @@ impl Session {
         }
     }
 
+    /// Hands over what the host measured for the first person of the model assets (the hold
+    /// a model's file declares, the centre of an optic's lens), for the document, every world
+    /// in the history and the running world ([`World::set_model_holds`]). Derived data:
+    /// neither revision changes and nothing is undone by it.
+    pub fn set_model_holds(&mut self, held: gamecraft_world::HeldModels) {
+        self.document.set_model_holds(held.clone());
+        for world in self.undo.iter_mut().chain(self.redo.iter_mut()) {
+            world.set_model_holds(held.clone());
+        }
+        if let Some(sim) = self.live.as_mut() {
+            let mut running = sim.world().clone();
+            running.set_model_holds(held);
+            let _ = sim.replace_world(running);
+        }
+    }
+
     /// A host opened a file or started a new world: stops any simulation, makes `world` the
     /// document and clears the history (inside a transaction: when it succeeds).
     pub fn replace_document(&mut self, world: World) {

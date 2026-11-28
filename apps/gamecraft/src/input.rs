@@ -2,7 +2,8 @@
 //!
 //! W and S walk forward and back, A and D strafe, Shift runs, Space jumps, E interacts; the
 //! mouse turns the character (the record's `yaw_deg`) and tilts the camera; the left button
-//! fires the character's launcher along that tilt (the record's `fire` and `pitch_deg`). F1 toggles first and third person, F5 restarts the simulation, P pauses
+//! fires the character's launcher along that tilt (the record's `fire` and `pitch_deg`), the
+//! right button aims down the sights (the record's `aiming`). F1 toggles first and third person, F5 restarts the simulation, P pauses
 //! and Esc releases the pointer: those are [`Action`]s for the window, not input.
 
 use gamecraft_engine::Session;
@@ -77,6 +78,8 @@ pub struct InputRecord {
     pub pitch_deg: f64,
     /// Fire the launcher while held.
     pub fire: bool,
+    /// Aim down the sights while held.
+    pub aiming: bool,
 }
 
 impl InputRecord {
@@ -92,6 +95,7 @@ impl InputRecord {
             "interact": self.interact,
             "pitch_deg": self.pitch_deg,
             "fire": self.fire,
+            "aiming": self.aiming,
         })
     }
 
@@ -119,6 +123,8 @@ pub struct Controls {
     interact_tapped: bool,
     /// The left mouse button is held.
     fire: bool,
+    /// The right mouse button is held.
+    aim: bool,
     yaw_deg: f64,
     pitch_deg: f64,
     /// The gamepad's left stick, and whether it moved after the walking keys last changed
@@ -131,6 +137,7 @@ pub struct Controls {
     pad_jump: bool,
     pad_interact: bool,
     pad_fire: bool,
+    pad_aim: bool,
 }
 
 impl Controls {
@@ -194,6 +201,11 @@ impl Controls {
         self.fire = held;
     }
 
+    /// The aim button (right mouse) went down or up.
+    pub fn set_aim(&mut self, held: bool) {
+        self.aim = held;
+    }
+
     /// The gamepad's left stick, already past its dead zone: `forward` and `right`, -1 to 1.
     /// A stick off centre owns the walking axes until a walking key is pressed; at rest it
     /// leaves them to the keys.
@@ -212,13 +224,14 @@ impl Controls {
 
     /// The gamepad's buttons as they are held now. A jump or interact that just went down is a
     /// tap, like a key's.
-    pub fn pad_buttons(&mut self, run: bool, jump: bool, interact: bool, fire: bool) {
+    pub fn pad_buttons(&mut self, run: bool, jump: bool, interact: bool, fire: bool, aim: bool) {
         self.jump_tapped |= jump && !self.pad_jump;
         self.interact_tapped |= interact && !self.pad_interact;
         self.pad_run = run;
         self.pad_jump = jump;
         self.pad_interact = interact;
         self.pad_fire = fire;
+        self.pad_aim = aim;
     }
 
     /// Turns the view by `dyaw_deg` (counter-clockwise positive) and tilts it by `dpitch_deg`
@@ -266,6 +279,7 @@ impl Controls {
             interact: self.interact || self.pad_interact || self.interact_tapped,
             pitch_deg: self.pitch_deg,
             fire: self.fire || self.pad_fire,
+            aiming: self.aim || self.pad_aim,
         }
     }
 

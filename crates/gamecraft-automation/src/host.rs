@@ -172,6 +172,11 @@ pub struct RenderRequest {
     /// person ([`hidden_body`]), `None` otherwise. A renderer applies it as
     /// `gamecraft_render::WorldRenderer::set_hidden_character` before it syncs its scene.
     pub hidden: Option<EntityId>,
+    /// Whether the character the camera follows in the first person holds `aiming` in its
+    /// stored input: what it carries is then drawn aimed, its sight on the eye's line, and
+    /// the view narrowed ([`gamecraft_render::held`]). A renderer applies it as
+    /// `gamecraft_render::WorldRenderer::set_held` with a settled pose.
+    pub aiming: bool,
     /// `view.render`'s `shadow_filter`: the sun's shadow filter of this picture, over the
     /// preset's own; `None` as the preset does.
     pub shadow_filter: Option<PictureShadowFilter>,

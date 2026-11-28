@@ -1411,6 +1411,203 @@ pub(crate) fn sockets(
     Ok(out)
 }
 
+/// What a model declares for the first person ([`gamecraft_world::held`]): `extras.gamecraft.hold`
+/// on a node of the default scene (the first one in the file's order that declares it), the
+/// position of the node its `sight` names, and the position of the node that declares
+/// `extras.gamecraft.reticle` (the centre of an optic's lens; the reticle's own fields are
+/// read elsewhere). `root`: the file's JSON chunk as a value. What is broken in a declaration
+/// is a sentence in `warnings`, and that field keeps its default. An error, never a panic, for
+/// a file without a scene or a node tree that is too deep or loops.
+pub(crate) fn held(
+    document: &Document,
+    root: &Value,
+    warnings: &mut Vec<String>,
+) -> Result<gamecraft_world::HeldModel, String> {
+    let nodes_json: Vec<&Value> = root
+        .get("nodes")
+        .and_then(Value::as_array)
+        .map(|n| n.iter().collect())
+        .unwrap_or_default();
+    let scene = scene_positions(document)?;
+    let at = |world: &[f64; 16]| {
+        let position = DMat4::from_cols_array(world).w_axis.truncate().to_array();
+        position.iter().all(|v| v.is_finite()).then_some(position)
+    };
+    let mut out = gamecraft_world::HeldModel::default();
+    let mut sight: Option<String> = None;
+    for (node, world) in &scene {
+        let index = node.index();
+        let Some(fields) = nodes_json
+            .get(index)
+            .and_then(|n| n.get("extras"))
+            .and_then(|e| e.get(SETTINGS_KEY))
+            .and_then(Value::as_object)
+        else {
+            continue;
+        };
+        if out.hold.is_none()
+            && let Some(value) = fields.get("hold")
+        {
+            let (hold, named) = read_hold(value, index, node.name().unwrap_or(""), warnings);
+            out.hold = Some(hold);
+            sight = named;
+        }
+        if out.lens_m.is_none() && fields.get("reticle").is_some_and(Value::is_object) {
+            out.lens_m = at(world);
+        }
+    }
+    // The node `sight` names: where it stands in the asset's own axes. A name no node of the
+    // scene has is said, and the default sight line is kept.
+    if let Some(wanted) = sight {
+        let named = scene
+            .iter()
+            .find_map(|(node, world)| node_is_named(node, &wanted).then_some(at(world)))
+            .flatten();
+        match named {
+            Some(position) => {
+                if let Some(hold) = out.hold.as_mut() {
+                    hold.sight_m = position;
+                }
+            }
+            None => warnings.push(format!(
+                "`extras.gamecraft.hold.sight` names `{wanted}`, which is no node of the \
+                 model's scene; the sight line is the default one, {} m above the origin",
+                gamecraft_world::held::DEFAULT_SIGHT_M[1]
+            )),
+        }
+    }
+    Ok(out)
+}
+
+/// Every node of the default scene with the transform that places it in the asset's own axes,
+/// in the file's order.
+fn scene_positions(document: &Document) -> Result<Vec<(gltf::Node<'_>, [f64; 16])>, String> {
+    let scene = document
+        .default_scene()
+        .or_else(|| document.scenes().next())
+        .ok_or("the file has no scene")?;
+    let nodes: Vec<gltf::Node<'_>> = document.nodes().collect();
+    let mut stack: Vec<(usize, [f64; 16], usize)> =
+        scene.nodes().map(|n| (n.index(), IDENTITY, 0)).collect();
+    let mut visits = 0usize;
+    let mut out: Vec<(usize, [f64; 16])> = Vec::new();
+    while let Some((index, parent, depth)) = stack.pop() {
+        visits += 1;
+        if visits > MAX_NODE_VISITS || depth > MAX_NODE_DEPTH {
+            return Err("the scene's node tree is too deep or loops".into());
+        }
+        let Some(node) = nodes.get(index) else {
+            continue;
+        };
+        let world = mul(&parent, &to_f64(&node.transform().matrix()));
+        out.push((index, world));
+        stack.extend(node.children().map(|c| (c.index(), world, depth + 1)));
+    }
+    out.sort_by_key(|(index, _)| *index);
+    Ok(out
+        .into_iter()
+        .filter_map(|(index, world)| Some((nodes.get(index)?.clone(), world)))
+        .collect())
+}
+
+/// The `extras.gamecraft.hold` of node `index` (`node`: for the sentences): what it gives, the
+/// default for what it leaves out, and a sentence in `warnings` for what is broken (that field
+/// keeps its default too). Also the name of the node declared as the sight, if any.
+fn read_hold(
+    value: &Value,
+    index: usize,
+    node: &str,
+    warnings: &mut Vec<String>,
+) -> (gamecraft_world::held::Hold, Option<String>) {
+    use gamecraft_world::held as h;
+    let mut hold = h::Hold::default();
+    let Some(fields) = value.as_object() else {
+        warnings.push(format!(
+            "node {index} (`{node}`): extras.{SETTINGS_KEY}.hold is {}, not an object with \
+             `hip_m`, `hip_deg`, `eye_relief_m` and `sight`; the model is held by the defaults",
+            short(value)
+        ));
+        return (hold, None);
+    };
+    let say = |warnings: &mut Vec<String>, field: &str, value: &Value, what: &str| {
+        warnings.push(format!(
+            "node {index} (`{node}`): extras.{SETTINGS_KEY}.hold.{field} is {}, not {what}; \
+             the default is used",
+            short(value)
+        ));
+    };
+    if let Some(value) = fields.get("hip_m")
+        && !matches!(triple_of(value), Some(v) if v.iter().all(|n| n.is_finite() && n.abs() <= h::MAX_HOLD_OFFSET_M))
+    {
+        say(
+            warnings,
+            "hip_m",
+            value,
+            "3 numbers of metres (right, up, forward), each within 2",
+        );
+    } else if let Some(v) = fields.get("hip_m").and_then(triple_of) {
+        hold.hip_m = v;
+    }
+    if let Some(value) = fields.get("hip_deg")
+        && !matches!(triple_of(value), Some(v) if v.iter().all(|n| n.is_finite() && n.abs() <= h::MAX_HIP_DEG))
+    {
+        say(
+            warnings,
+            "hip_deg",
+            value,
+            "3 numbers of degrees (pitch, yaw, roll), each within 180",
+        );
+    } else if let Some(v) = fields.get("hip_deg").and_then(triple_of) {
+        hold.hip_deg = v;
+    }
+    if let Some(value) = fields.get("eye_relief_m")
+        && !value
+            .as_f64()
+            .is_some_and(|v| (h::EYE_RELIEF_MIN_M..=h::EYE_RELIEF_MAX_M).contains(&v))
+    {
+        say(
+            warnings,
+            "eye_relief_m",
+            value,
+            "a number of metres from 0.01 to 1",
+        );
+    } else if let Some(v) = fields.get("eye_relief_m").and_then(Value::as_f64) {
+        hold.eye_relief_m = v;
+    }
+    let mut sight = None;
+    if let Some(value) = fields.get("sight") {
+        match value
+            .as_str()
+            .filter(|n| is_node_name(n) && n.len() <= h::MAX_SIGHT_NAME_CHARS)
+        {
+            Some(name) => sight = Some(name.to_string()),
+            None => say(warnings, "sight", value, "the name of a node of the model"),
+        }
+    }
+    for key in fields.keys() {
+        if !matches!(key.as_str(), "hip_m" | "hip_deg" | "eye_relief_m" | "sight") {
+            warnings.push(format!(
+                "node {index} (`{node}`): `extras.{SETTINGS_KEY}.hold.{key}` is not known; \
+                 `hip_m`, `hip_deg`, `eye_relief_m` and `sight` are read"
+            ));
+        }
+    }
+    (hold, sight)
+}
+
+/// The three numbers of a JSON list, or of one number repeated; `None` for anything else.
+fn triple_of(value: &Value) -> Option<[f64; 3]> {
+    match value {
+        Value::Array(list) if list.len() == 3 && list.iter().all(Value::is_number) => {
+            let mut it = list.iter().filter_map(Value::as_f64);
+            let out = [it.next()?, it.next()?, it.next()?];
+            Some(out)
+        }
+        Value::Number(_) => value.as_f64().map(|v| [v, v, v]),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

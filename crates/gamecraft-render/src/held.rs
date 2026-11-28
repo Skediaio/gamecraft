@@ -1,0 +1,758 @@
+//! The held weapon of a first-person view (`docs/design/held-weapon.md`): where a character's
+//! weapon is drawn relative to the eye, how it moves between the hip and the sights, and the
+//! small motions that make it feel carried.
+//!
+//! In a first-person view the character's own body is left out and what is mounted on its
+//! model (a rifle, and what is mounted on the rifle) is drawn relative to the eye: it turns
+//! with the look, sits at a hip offset by default, and is aimed when the player holds the aim
+//! button, so that its sight line is the eye's line. Everything here is for the picture only:
+//! the simulation never hears of it (a shot leaves along the look, wherever the weapon is
+//! drawn), and nothing is in any state hash.
+//!
+//! **The frames.** The view's frame has the glTF axes at the eye: +X right, +Y up, -Z
+//! forward, the same axes a weapon model has when nothing turns it. A model's hold
+//! ([`gamecraft_world::Hold`], which its file declares) says where its origin sits at the hip
+//! and how it is turned there. Aimed, the model is moved so that its sight point lies on the
+//! view's axis, the eye relief in front of the eye: its forward (-Z) is then the look's, so
+//! nothing turns.
+//!
+//! **The motions**, all stated numbers: the aim moves over [`AIM_TIME_S`] and narrows the
+//! field of view to [`AIM_FOV_SHARE`] of it; the weapon's look hangs a little behind a fast
+//! turn of the view ([`Sway`]) and comes back when the turn stops; walking bobs it
+//! ([`bob_m`]), less while aimed; a shot's kick is the renderer's own.
+
+use gamecraft_math::{
+    DMat4, DQuat, DVec3, deg_to_rad, rad_to_deg, wrap_deg, wrap_deg_signed, yaw_forward, yaw_of,
+};
+use gamecraft_world::ModelBounds;
+use gamecraft_world::attachments::{self, Attachment};
+use gamecraft_world::held::{HeldModel, Hold};
+use gamecraft_world::{Entity, World};
+use glam::EulerRot;
+
+/// How long the weapon takes to move from the hip to the sights, or back, seconds.
+pub const AIM_TIME_S: f64 = 0.25;
+/// The share of the field of view that is left while aimed: a red dot magnifies nothing, so
+/// the view narrows only a little (70 degrees become 61.6). Data per optic later.
+pub const AIM_FOV_SHARE: f64 = 0.88;
+/// A turn of the view hangs the weapon's look this many seconds behind it: at 100 degrees a
+/// second the muzzle trails 5 degrees.
+pub const SWAY_LAG_S: f64 = 0.05;
+/// However fast the view turns, the weapon's look hangs no further behind than this, degrees.
+pub const SWAY_MAX_DEG: f64 = 5.0;
+/// The weapon's look comes back with this time constant, seconds.
+pub const SWAY_SETTLE_S: f64 = 0.1;
+/// A jump of the clock longer than this (a restart, a pause) swings nothing: seconds.
+pub const SWAY_MAX_STEP_S: f64 = 0.25;
+/// The walk the bob is sized for, metres a second.
+pub const WALK_SPEED_MPS: f64 = 1.6;
+/// How far walking lifts and swings the weapon at the hip, metres.
+pub const BOB_M: f64 = 0.012;
+/// The share of the bob that is left while aimed.
+pub const BOB_AIM_SHARE: f64 = 0.3;
+/// A step of walking, metres: the bob beats at the speed divided by this.
+pub const BOB_STRIDE_M: f64 = 0.75;
+
+/// How far the weapon has moved from the hip to the sights, 0 to 1, over time: the aim button
+/// held or let go starts a move from wherever it is, and the rest of the way takes
+/// [`AIM_TIME_S`] in proportion.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Aim {
+    amount: f64,
+    from: f64,
+    to: f64,
+    since_s: f64,
+}
+
+impl Aim {
+    /// At the hip, still.
+    pub const HIP: Aim = Aim {
+        amount: 0.0,
+        from: 0.0,
+        to: 0.0,
+        since_s: 0.0,
+    };
+
+    /// Where a picture takes it: fully at the hip, or fully aimed (`aiming`), with no move
+    /// under way: a picture is settled.
+    pub fn settled(aiming: bool) -> Aim {
+        let amount = f64::from(u8::from(aiming));
+        Aim {
+            amount,
+            from: amount,
+            to: amount,
+            since_s: 0.0,
+        }
+    }
+
+    /// How far the weapon has moved, 0 (the hip) to 1 (the sights).
+    pub fn amount(&self) -> f64 {
+        self.amount
+    }
+
+    /// Brings the aim to `now_s` (seconds, a clock that only goes forward).
+    pub fn advance(&mut self, now_s: f64) {
+        if !now_s.is_finite() {
+            return;
+        }
+        let distance = (self.to - self.from).abs();
+        let t = if distance > 0.0 {
+            ((now_s - self.since_s) / (AIM_TIME_S * distance)).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        // Eased, so the weapon arrives and leaves without a jerk.
+        self.amount = self.from + (self.to - self.from) * (t * t * (3.0 - 2.0 * t));
+    }
+
+    /// The aim button went down (`aiming`) or up at `now_s`: from where the weapon is now,
+    /// the rest of the way to the hip or to the sights.
+    pub fn hold(&mut self, aiming: bool, now_s: f64) {
+        self.advance(now_s);
+        if !now_s.is_finite() {
+            return;
+        }
+        self.from = self.amount;
+        self.to = f64::from(u8::from(aiming));
+        self.since_s = now_s;
+    }
+}
+
+/// The weapon's look hanging a little behind the view's when it turns fast, and coming back
+/// when it stops: how far, in degrees of yaw and of pitch, is added to where the weapon looks.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sway {
+    last: Option<(f64, f64, f64)>,
+    yaw_deg: f64,
+    pitch_deg: f64,
+}
+
+impl Sway {
+    /// Nothing hanging.
+    pub const STILL: Sway = Sway {
+        last: None,
+        yaw_deg: 0.0,
+        pitch_deg: 0.0,
+    };
+
+    /// A frame looking along `yaw_deg` and `pitch_deg` at `now_s`: how far the weapon's look
+    /// hangs behind, `[pitch, yaw]` degrees (down and to the right when the view turns up and
+    /// to the left). The first frame hangs nothing; a clock that jumps resets it.
+    pub fn lag_deg(&mut self, yaw_deg: f64, pitch_deg: f64, now_s: f64) -> [f64; 2] {
+        let clean = yaw_deg.is_finite() && pitch_deg.is_finite() && now_s.is_finite();
+        let Some((last_yaw, last_pitch, last_s)) = self.last.filter(|_| clean) else {
+            self.last = clean.then_some((yaw_deg, pitch_deg, now_s));
+            self.settle();
+            return [self.pitch_deg, self.yaw_deg];
+        };
+        self.last = Some((yaw_deg, pitch_deg, now_s));
+        let dt = now_s - last_s;
+        if dt <= 0.0 || dt > SWAY_MAX_STEP_S {
+            self.settle();
+            return [self.pitch_deg, self.yaw_deg];
+        }
+        // The view's turn, degrees a second: a flick counts as fast, but not faster than the
+        // lag's cap makes it.
+        let target =
+            |turn_deg: f64| (-turn_deg / dt * SWAY_LAG_S).clamp(-SWAY_MAX_DEG, SWAY_MAX_DEG);
+        let (target_yaw, target_pitch) = (
+            target(wrap_deg_signed(yaw_deg - last_yaw)),
+            target(pitch_deg - last_pitch),
+        );
+        let follow = 1.0 - (-dt / SWAY_SETTLE_S).exp();
+        self.yaw_deg += (target_yaw - self.yaw_deg) * follow;
+        self.pitch_deg += (target_pitch - self.pitch_deg) * follow;
+        // Nothing left to feel is nothing.
+        if self.yaw_deg.abs() < 1e-4 && target_yaw == 0.0 {
+            self.yaw_deg = 0.0;
+        }
+        if self.pitch_deg.abs() < 1e-4 && target_pitch == 0.0 {
+            self.pitch_deg = 0.0;
+        }
+        [self.pitch_deg, self.yaw_deg]
+    }
+
+    /// Back to nothing hanging (the view changed, the weapon is let go).
+    pub fn reset(&mut self) {
+        *self = Sway::STILL;
+    }
+
+    fn settle(&mut self) {
+        self.yaw_deg = 0.0;
+        self.pitch_deg = 0.0;
+    }
+}
+
+/// What the first-person view's held weapon does this frame: everything the picture needs of
+/// the player's input and motion, and nothing of the simulation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Held {
+    /// How far the weapon has moved from the hip to the sights, 0 to 1.
+    pub aim: f64,
+    /// How far the weapon's look hangs behind the view's, degrees: `[pitch, yaw]`.
+    pub lag_deg: [f64; 2],
+    /// The bob, metres in the view's axes: `[right, up]`.
+    pub bob_m: [f64; 2],
+}
+
+impl Held {
+    /// At the hip, still.
+    pub const HIP: Held = Held {
+        aim: 0.0,
+        lag_deg: [0.0; 2],
+        bob_m: [0.0; 2],
+    };
+
+    /// Where a picture takes it: fully at the hip, or fully aimed (`aiming`), still.
+    pub fn settled(aiming: bool) -> Held {
+        Held {
+            aim: Aim::settled(aiming).amount,
+            ..Held::HIP
+        }
+    }
+
+    /// The weapon's frame from its state: the aim, the sway's lag and the bob of walking at
+    /// `speed_mps` on the clock `time_s`.
+    pub fn at(aim: f64, lag_deg: [f64; 2], speed_mps: f64, time_s: f64) -> Held {
+        Held {
+            aim,
+            lag_deg,
+            bob_m: bob_m(speed_mps, aim, time_s),
+        }
+    }
+}
+
+/// The vertical field of view while the weapon has moved `aim` of the way to the sights (0 to
+/// 1): `base_deg` narrowed to [`AIM_FOV_SHARE`] of it when aimed.
+pub fn fov_deg(base_deg: f64, aim: f64) -> f64 {
+    if !(base_deg.is_finite() && aim.is_finite()) {
+        return base_deg;
+    }
+    base_deg * (1.0 - (1.0 - AIM_FOV_SHARE) * aim.clamp(0.0, 1.0))
+}
+
+/// How far walking at `speed_mps` moves the weapon, metres `[right, up]` in the view's axes,
+/// at `time_s`: a swing to each step and a lift on each footfall, sized by the speed and
+/// lessened by `aim` (0 to 1). Still at rest, and for numbers that are not finite.
+pub fn bob_m(speed_mps: f64, aim: f64, time_s: f64) -> [f64; 2] {
+    if !(speed_mps.is_finite() && time_s.is_finite() && aim.is_finite()) {
+        return [0.0; 2];
+    }
+    let share = (speed_mps.abs() / WALK_SPEED_MPS).min(2.0);
+    let amplitude = BOB_M * share * (1.0 - (1.0 - BOB_AIM_SHARE) * aim.clamp(0.0, 1.0));
+    let phase = time_s * (speed_mps.abs() / BOB_STRIDE_M) * core::f64::consts::TAU;
+    [
+        amplitude * 0.8 * phase.sin(),
+        -amplitude * (2.0 * phase).cos(),
+    ]
+}
+
+/// The view's frame at `eye` looking along `forward`, with the weapon's look hanging
+/// `lag_deg` (`[pitch, yaw]`) behind: a model-to-world matrix for what the eye carries, the
+/// glTF axes at the eye (+X right, +Y up, -Z forward). `None` for an eye or a forward that is
+/// not finite, or a forward of no length.
+pub fn view_frame(eye: DVec3, forward: DVec3, lag_deg: [f64; 2]) -> Option<DMat4> {
+    let forward = forward.try_normalize()?;
+    let pitch = rad_to_deg(forward.y.clamp(-1.0, 1.0).asin());
+    // Straight up or down has no yaw of its own: the one it had just before is kept by the
+    // pitch limit of every view; 0 does as well there.
+    let yaw = yaw_of(forward.x, forward.z).unwrap_or(0.0);
+    let yaw = wrap_deg(yaw + lag_deg.get(1).copied().unwrap_or(0.0));
+    let pitch = (pitch + lag_deg.first().copied().unwrap_or(0.0)).clamp(-89.9, 89.9);
+    let (sin_p, cos_p) = (deg_to_rad(pitch).sin(), deg_to_rad(pitch).cos());
+    let ahead = yaw_forward(yaw) * cos_p + DVec3::Y * sin_p;
+    let right = yaw_forward(yaw - 90.0);
+    let up = right.cross(ahead);
+    Some(DMat4::from_cols(
+        right.extend(0.0),
+        up.extend(0.0),
+        (-ahead).extend(0.0),
+        eye.extend(1.0),
+    ))
+}
+
+/// Where a held model's origin is drawn, relative to `eye` looking along `forward`: the view's
+/// frame, the bob, and the model between its hip offset and its aimed one by `held.aim`.
+/// `hold` is the model's hold. `None` for numbers that are not finite ([`view_frame`] too).
+pub fn root_frame(eye: DVec3, forward: DVec3, held: Held, hold: &Hold) -> Option<DMat4> {
+    let [lag_pitch, lag_yaw] = held.lag_deg;
+    let [bob_right, bob_up] = held.bob_m;
+    let numbers = [
+        held.aim,
+        lag_pitch,
+        lag_yaw,
+        bob_right,
+        bob_up,
+        hold.eye_relief_m,
+    ];
+    let clean = eye.is_finite()
+        && numbers.iter().all(|v| v.is_finite())
+        && hold
+            .hip_m
+            .iter()
+            .chain(&hold.hip_deg)
+            .chain(&hold.sight_m)
+            .all(|v| v.is_finite());
+    if !clean {
+        return None;
+    }
+    let view = view_frame(eye, forward, held.lag_deg)?;
+    let [hip_pitch, hip_yaw, hip_roll] = hold.hip_deg;
+    let turn = DQuat::from_euler(
+        EulerRot::YXZ,
+        deg_to_rad(hip_yaw),
+        deg_to_rad(hip_pitch),
+        deg_to_rad(hip_roll),
+    );
+    let [hip_x, hip_y, hip_z] = hold.hip_m;
+    let hip = DVec3::new(hip_x, hip_y, hip_z);
+    let [sx, sy, sz] = hold.sight_m;
+    let aimed = DVec3::new(-sx, -sy, -(hold.eye_relief_m + sz));
+    let aim = held.aim.clamp(0.0, 1.0);
+    let turn = turn.slerp(DQuat::IDENTITY, aim);
+    let at = hip.lerp(aimed, aim);
+    Some(
+        view * DMat4::from_translation(DVec3::new(bob_right, bob_up, 0.0))
+            * DMat4::from_rotation_translation(turn, at),
+    )
+}
+
+/// What a character carries, for the first person: its weapon (the first model mounted on the
+/// character's own model, in the order of the file, with all that is mounted on it), how the
+/// weapon is held, and the point it is aimed on.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Carried {
+    /// The weapon's path from the entity's model: one socket name.
+    pub weapon: Vec<String>,
+    /// How it is held: what its file declares, else the defaults.
+    pub hold: Hold,
+    /// The sight point, metres in the weapon's own axes: the centre of the lens of the first
+    /// optic mounted on the weapon that declares one, else the weapon's declared sight node,
+    /// else the default height over its origin.
+    pub sight_m: [f64; 3],
+    /// The muzzle, metres in the weapon's own axes: the `muzzle` socket of the weapon or of
+    /// the last model mounted along its muzzles, else the front of its box; `None` when
+    /// neither is known.
+    pub muzzle_m: Option<[f64; 3]>,
+    /// Whether the sight is an optic's lens.
+    pub sight_is_lens: bool,
+}
+
+/// What `entity` carries if its model has a model mounted on it ([`Carried`]); `None`
+/// otherwise, and for a chain whose sockets were not measured (nothing of it is drawn then).
+pub fn carried(world: &World, entity: &Entity) -> Option<Carried> {
+    let model = entity.model()?;
+    let shown = attachments::shown(model);
+    let weapon = shown.first()?;
+    let weapon_path = weapon.path.clone();
+    let weapon_root = crate::attachments::relative(world, entity, model, &weapon_path)?;
+    let hold = world
+        .model_held(&weapon.asset)
+        .map_or_else(Hold::default, HeldModel::hold);
+    // An optic anywhere below the weapon that declares a lens: the first in the file's order.
+    let mut sight_m = hold.sight_m;
+    let mut sight_is_lens = false;
+    for below in shown.iter().skip(1) {
+        if !below.path.starts_with(&weapon_path) {
+            continue;
+        }
+        let Some(lens) = world
+            .model_held(&below.asset)
+            .and_then(|measured| measured.lens_m)
+        else {
+            continue;
+        };
+        let Some(below_root) = crate::attachments::relative(world, entity, model, &below.path)
+        else {
+            continue;
+        };
+        sight_m = (weapon_root.inverse() * below_root)
+            .transform_point3(DVec3::from_array(lens))
+            .to_array();
+        sight_is_lens = true;
+        break;
+    }
+    let muzzle_m = muzzle_of(world, model, &weapon_path, &weapon.asset);
+    Some(Carried {
+        weapon: weapon_path,
+        hold,
+        sight_m,
+        muzzle_m,
+        sight_is_lens,
+    })
+}
+
+/// The socket's frame as a matrix: its rotation, then its position.
+fn socket_frame(socket: &gamecraft_world::Socket) -> DMat4 {
+    DMat4::from_rotation_translation(
+        DQuat::from_array(socket.rotation),
+        DVec3::from_array(socket.position),
+    )
+}
+
+/// The muzzle of the weapon at `weapon_path` (whose asset is `asset`), in the weapon's own
+/// axes: along the `muzzle` sockets from the weapon down through what is mounted on them; the
+/// front of the weapon's box when it has no such socket. `None` when neither is known.
+fn muzzle_of(
+    world: &World,
+    model: &gamecraft_world::Model,
+    weapon_path: &[String],
+    asset: &str,
+) -> Option<[f64; 3]> {
+    let mut frame = DMat4::IDENTITY;
+    let mut current: Option<&Attachment> =
+        attachments::walk(model, weapon_path).and_then(|c| c.last().copied());
+    let mut asset = asset.to_string();
+    let mut depth = 0usize;
+    loop {
+        depth += 1;
+        let Some(sockets) = world.model_sockets(&asset) else {
+            break;
+        };
+        let Some(muzzle) = sockets.get("muzzle") else {
+            break;
+        };
+        frame *= socket_frame(muzzle);
+        let Some(next) = current.and_then(|a| a.attachments.iter().find(|m| m.socket == "muzzle"))
+        else {
+            return Some(frame.w_axis.truncate().to_array());
+        };
+        if depth >= gamecraft_world::MAX_ATTACHMENT_DEPTH {
+            break;
+        }
+        frame *= DMat4::from_scale(DVec3::splat(next.scale));
+        asset.clone_from(&next.asset);
+        current = Some(next);
+    }
+    world.model_bounds(asset.as_str()).and_then(front_of_box)
+}
+
+/// The middle of the front face (the -Z end) of a model's box.
+fn front_of_box(bounds: &ModelBounds) -> Option<[f64; 3]> {
+    let [x0, y0, front] = bounds.min;
+    let [x1, y1, _] = bounds.max;
+    Some([(x0 + x1) * 0.5, (y0 + y1) * 0.5, front])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Camera;
+    use gamecraft_math::deg_to_rad;
+
+    const EYE: DVec3 = DVec3::new(3.0, 1.65, -2.0);
+
+    /// A look of `yaw_deg` and `pitch_deg`.
+    fn look(yaw_deg: f64, pitch_deg: f64) -> DVec3 {
+        let p = deg_to_rad(pitch_deg);
+        yaw_forward(yaw_deg) * p.cos() + DVec3::Y * p.sin()
+    }
+
+    /// The direction a frame's -Z points, as (yaw, pitch) degrees.
+    fn pointing(frame: DMat4) -> (f64, f64) {
+        let ahead = -frame.z_axis.truncate();
+        let pitch = rad_to_deg(ahead.y.asin());
+        (yaw_of(ahead.x, ahead.z).unwrap_or(0.0), pitch)
+    }
+
+    #[test]
+    fn the_weapon_follows_the_look_and_the_body_does_not() {
+        // A hold that turns nothing: the weapon's forward is the look's, whatever the look.
+        let level = Hold {
+            hip_deg: [0.0; 3],
+            ..Hold::default()
+        };
+        for (yaw, pitch) in [(0.0, 20.0), (120.0, -35.0), (271.0, 0.0), (359.5, 60.0)] {
+            let root = root_frame(EYE, look(yaw, pitch), Held::HIP, &level).unwrap();
+            let (weapon_yaw, weapon_pitch) = pointing(root);
+            assert!(
+                (weapon_pitch - pitch).abs() < 1e-6,
+                "{weapon_pitch} against {pitch}"
+            );
+            assert!(
+                (wrap_deg_signed(weapon_yaw - yaw)).abs() < 1e-6,
+                "{weapon_yaw} against {yaw}"
+            );
+            // Its origin sits at the hip offset from the eye, whichever way the eye looks.
+            let view = view_frame(EYE, look(yaw, pitch), [0.0; 2]).unwrap();
+            let want = view.transform_point3(DVec3::from_array(level.hip_m));
+            assert!(
+                (root.w_axis.truncate() - want).length() < 1e-9,
+                "{} against {want}",
+                root.w_axis.truncate()
+            );
+        }
+        // The default hip pose (2 degrees of yaw, 4 of roll): pitched 20 up, the weapon is
+        // too, within a tenth of a degree, and turned 2 degrees aside: a little.
+        let root = root_frame(EYE, look(0.0, 20.0), Held::HIP, &Hold::default()).unwrap();
+        let (weapon_yaw, weapon_pitch) = pointing(root);
+        assert!((weapon_pitch - 20.0).abs() < 0.1, "{weapon_pitch}");
+        assert!((weapon_yaw - 2.0).abs() < 0.2, "{weapon_yaw}");
+        // A lag turns the weapon with the look it hangs behind, not with another one: 4
+        // degrees below and 3 to the right of a look 20 up.
+        let root = root_frame(
+            EYE,
+            look(0.0, 20.0),
+            Held {
+                lag_deg: [-4.0, 3.0],
+                ..Held::HIP
+            },
+            &level,
+        )
+        .unwrap();
+        let (weapon_yaw, weapon_pitch) = pointing(root);
+        assert!((weapon_pitch - 16.0).abs() < 0.1, "{weapon_pitch}");
+        assert!(
+            (wrap_deg_signed(weapon_yaw - 3.0)).abs() < 0.1,
+            "{weapon_yaw}"
+        );
+    }
+
+    #[test]
+    fn at_the_hip_the_middle_of_the_view_is_free() {
+        // A rifle the size of a carbine: 0.07 wide, 0.23 tall, 0.88 long, its muzzle 0.62 m
+        // ahead of its origin.
+        let (lo, hi) = (
+            DVec3::new(-0.04, -0.10, -0.62),
+            DVec3::new(0.03, 0.13, 0.26),
+        );
+        let hold = Hold::default();
+        let camera = Camera {
+            position: EYE.to_array(),
+            target: (EYE + look(30.0, 10.0)).to_array(),
+            fov_y_deg: 70.0,
+        };
+        let forward = DVec3::from_array(camera.target) - EYE;
+        let root = root_frame(EYE, forward, Held::HIP, &hold).unwrap();
+        // The ray of the middle of the view, in the weapon's own axes: it misses the box.
+        let inverse = root.inverse();
+        let ray_origin = inverse.transform_point3(EYE);
+        let ray_dir = (inverse.transform_vector3(forward)).normalize();
+        assert!(!hits_box(ray_origin, ray_dir, lo, hi));
+        // And no corner of the box is near the middle of a 1920 x 1080 picture.
+        for corner in corners(lo, hi) {
+            let at = root.transform_point3(corner);
+            // A corner behind the eye (the stock) is not in the picture at all.
+            if let Some([x, y]) = camera.project(at.to_array(), 1920.0 / 1080.0) {
+                assert!(
+                    x.abs() > 0.05 || y.abs() > 0.05,
+                    "a corner at {x}, {y} of the view"
+                );
+            }
+        }
+        // A weapon declared further aside is still free; one declared over the eye is not
+        // (the data is the pack's to get right, and this is what it sees).
+        let over = Hold {
+            hip_m: [0.0, -0.02, -0.3],
+            ..Hold::default()
+        };
+        let root = root_frame(EYE, forward, Held::HIP, &over).unwrap();
+        let inverse = root.inverse();
+        assert!(hits_box(
+            inverse.transform_point3(EYE),
+            inverse.transform_vector3(forward).normalize(),
+            lo,
+            hi
+        ));
+    }
+
+    #[test]
+    fn aimed_the_sight_point_is_the_middle_of_the_view() {
+        let camera = Camera {
+            position: EYE.to_array(),
+            target: (EYE + look(-140.0, 25.0)).to_array(),
+            fov_y_deg: fov_deg(70.0, 1.0),
+        };
+        let forward = DVec3::from_array(camera.target) - EYE;
+        for (hold, name) in [
+            (Hold::default(), "the default sight line"),
+            (
+                Hold {
+                    eye_relief_m: 0.14,
+                    sight_m: [0.0, 0.117, -0.081],
+                    ..Hold::default()
+                },
+                "a declared sight node and eye relief",
+            ),
+            (
+                Hold {
+                    hip_m: [0.2, -0.25, -0.1],
+                    hip_deg: [10.0, -20.0, 30.0],
+                    ..Hold::default()
+                },
+                "a turned hip pose",
+            ),
+        ] {
+            for bob in [[0.0; 2], [0.01, -0.008]] {
+                let held = Held {
+                    aim: 1.0,
+                    bob_m: bob,
+                    ..Held::HIP
+                };
+                let root = root_frame(EYE, forward, held, &hold).unwrap();
+                let sight = root.transform_point3(DVec3::from_array(hold.sight_m));
+                // The eye relief in front of the eye, on its line, and the bob aside.
+                let ahead = forward.normalize();
+                let view = view_frame(EYE, forward, [0.0; 2]).unwrap();
+                let want = EYE
+                    + ahead * hold.eye_relief_m
+                    + view.transform_vector3(DVec3::new(bob[0], bob[1], 0.0));
+                assert!(
+                    (sight - want).length() < 1e-9,
+                    "{name}: {sight} against {want}"
+                );
+                // Without the bob: the middle of the picture, within a pixel.
+                let root = root_frame(EYE, forward, Held::settled(true), &hold).unwrap();
+                let sight = root.transform_point3(DVec3::from_array(hold.sight_m));
+                let [x, y] = camera.project(sight.to_array(), 1920.0 / 1080.0).unwrap();
+                assert!(
+                    x.abs() * 960.0 <= 1.0 && y.abs() * 540.0 <= 1.0,
+                    "{name}: the sight at {x}, {y} of the view"
+                );
+                // The weapon's forward is the look's.
+                let (yaw, pitch) = pointing(root);
+                let (look_yaw, look_pitch) = {
+                    let ahead = forward.normalize();
+                    (
+                        yaw_of(ahead.x, ahead.z).unwrap_or(0.0),
+                        rad_to_deg(ahead.y.asin()),
+                    )
+                };
+                assert!((pitch - look_pitch).abs() < 1e-6, "{name}: {pitch}");
+                assert!(
+                    (wrap_deg_signed(yaw - look_yaw)).abs() < 1e-6,
+                    "{name}: {yaw}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_aim_takes_its_stated_time_and_the_field_of_view_returns() {
+        let mut aim = Aim::HIP;
+        assert_eq!(aim.amount(), 0.0);
+        aim.hold(true, 10.0);
+        assert_eq!(
+            aim.amount(),
+            0.0,
+            "nothing moves at the instant of the press"
+        );
+        aim.advance(10.0 + AIM_TIME_S / 2.0);
+        assert!((aim.amount() - 0.5).abs() < 1e-9, "{}", aim.amount());
+        assert!((fov_deg(70.0, aim.amount()) - 70.0 * (1.0 - 0.12 * 0.5)).abs() < 1e-9);
+        aim.advance(10.0 + AIM_TIME_S);
+        assert_eq!(aim.amount(), 1.0);
+        assert!((fov_deg(70.0, 1.0) - 70.0 * AIM_FOV_SHARE).abs() < 1e-9);
+        aim.advance(20.0);
+        assert_eq!(aim.amount(), 1.0, "it stays aimed while held");
+        // Let go half way through a new press: the rest of the way takes half the time.
+        aim.hold(false, 30.0);
+        aim.hold(true, 30.0 + AIM_TIME_S * 0.5);
+        assert!((aim.amount() - 0.5).abs() < 1e-9, "{}", aim.amount());
+        aim.advance(30.0 + AIM_TIME_S * 0.5 + AIM_TIME_S * 0.5 + 1e-9);
+        assert_eq!(aim.amount(), 1.0);
+        // Released: back to the hip, and the field of view with it.
+        aim.hold(false, 60.0);
+        assert!((fov_deg(70.0, aim.amount()) - 70.0 * AIM_FOV_SHARE).abs() < 1e-9);
+        aim.advance(60.0 + AIM_TIME_S);
+        assert_eq!(aim.amount(), 0.0);
+        assert_eq!(fov_deg(70.0, aim.amount()), 70.0);
+        assert_eq!(Aim::settled(true).amount(), 1.0);
+        assert_eq!(Aim::settled(false).amount(), 0.0);
+        assert_eq!(Held::settled(true).aim, 1.0);
+    }
+
+    #[test]
+    fn a_fast_turn_hangs_the_weapon_back_and_it_settles() {
+        let mut sway = Sway::STILL;
+        assert_eq!(sway.lag_deg(0.0, 0.0, 0.0), [0.0, 0.0]);
+        // 120 degrees a second to the left (the yaw grows) and 40 up.
+        let mut t = 0.0;
+        let mut lag = [0.0; 2];
+        for _ in 0..12 {
+            t += 1.0 / 60.0;
+            lag = sway.lag_deg(120.0 * t, 40.0 * t, t);
+        }
+        let [pitch, yaw] = lag;
+        assert!(yaw < -3.0, "hangs to the right: {lag:?}");
+        assert!(yaw >= -SWAY_MAX_DEG, "no further than the cap: {lag:?}");
+        assert!(pitch < -1.0, "hangs below: {lag:?}");
+        assert!(pitch >= -SWAY_MAX_DEG, "no further than the cap: {lag:?}");
+        // The turn stops: the lag goes.
+        let (rest_yaw, rest_pitch) = (120.0 * t, 40.0 * t);
+        for _ in 0..120 {
+            t += 1.0 / 60.0;
+            lag = sway.lag_deg(rest_yaw, rest_pitch, t);
+        }
+        assert_eq!(lag, [0.0, 0.0], "settled: {lag:?}");
+        // A jump of the clock (a restart) swings nothing.
+        sway.lag_deg(10.0, 0.0, 100.0);
+        assert_eq!(sway.lag_deg(250.0, 30.0, 100.5), [0.0, 0.0]);
+        sway.reset();
+        assert_eq!(sway, Sway::STILL);
+    }
+
+    #[test]
+    fn the_bob_is_small_less_when_aimed_and_nothing_at_rest() {
+        assert_eq!(bob_m(0.0, 0.0, 1.0), [0.0; 2]);
+        assert_eq!(bob_m(f64::NAN, 0.0, 1.0), [0.0; 2]);
+        let (hip, aimed) = (bob_m(1.6, 0.0, 0.3), bob_m(1.6, 1.0, 0.3));
+        assert!(hip[0].abs() <= BOB_M * 0.8 + 1e-12 && hip[1].abs() <= BOB_M + 1e-12);
+        assert!(aimed[0].abs() <= hip[0].abs() * BOB_AIM_SHARE + 1e-12);
+        assert!(aimed[1].abs() <= hip[1].abs() * BOB_AIM_SHARE + 1e-12);
+        // Faster: bigger, up to twice.
+        let run = bob_m(5.0, 0.0, 0.3);
+        assert!(run[1].abs() <= 2.0 * BOB_M + 1e-12);
+        let held = Held::at(0.0, [0.0; 2], 1.6, 0.3);
+        assert_eq!(held.bob_m, hip);
+    }
+
+    #[test]
+    fn numbers_that_are_not_finite_place_nothing() {
+        let hold = Hold::default();
+        assert!(root_frame(DVec3::NAN, look(0.0, 0.0), Held::HIP, &hold).is_none());
+        assert!(root_frame(EYE, DVec3::ZERO, Held::HIP, &hold).is_none());
+        assert!(
+            root_frame(
+                EYE,
+                look(0.0, 0.0),
+                Held {
+                    aim: f64::NAN,
+                    ..Held::HIP
+                },
+                &hold
+            )
+            .is_none()
+        );
+        assert_eq!(fov_deg(70.0, f64::NAN), 70.0);
+    }
+
+    fn hits_box(origin: DVec3, dir: DVec3, lo: DVec3, hi: DVec3) -> bool {
+        let (mut near, mut far) = (f64::NEG_INFINITY, f64::INFINITY);
+        for a in 0..3 {
+            let (o, d, l, h) = (origin[a], dir[a], lo[a], hi[a]);
+            if d.abs() < 1e-12 {
+                if o < l || o > h {
+                    return false;
+                }
+            } else {
+                let (t1, t2) = ((l - o) / d, (h - o) / d);
+                near = near.max(t1.min(t2));
+                far = far.min(t1.max(t2));
+            }
+        }
+        far >= near && far >= 0.0
+    }
+
+    fn corners(lo: DVec3, hi: DVec3) -> Vec<DVec3> {
+        (0..8)
+            .map(|k| {
+                DVec3::new(
+                    if k & 1 == 0 { lo.x } else { hi.x },
+                    if k & 2 == 0 { lo.y } else { hi.y },
+                    if k & 4 == 0 { lo.z } else { hi.z },
+                )
+            })
+            .collect()
+    }
+}

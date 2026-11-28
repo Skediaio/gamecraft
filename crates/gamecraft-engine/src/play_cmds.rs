@@ -45,7 +45,7 @@ const CHARACTERS_DOC: &str = "[{id, name, position, rotation_y_deg, velocity, gr
     null}]";
 
 const INPUT_DOC: &str = "{entity, forward, right, yaw_deg, pitch_deg, run, jump, interact, fire, \
-    face: [x, z] | null, face_entity: id | null, face_pitch}";
+    aiming, face: [x, z] | null, face_entity: id | null, face_pitch}";
 
 /// The state hash as 16 lowercase hex digits (a JSON number cannot hold a `u64` exactly).
 fn hash(sim: &Sim) -> String {
@@ -387,6 +387,13 @@ fn input_spec() -> CommandSpec {
                 T::Boolean,
                 "Held: the character's launcher fires every `rate_s` while it has shots.",
             ),
+            param(
+                "aiming",
+                T::Boolean,
+                "Held: the character aims down its sights. Its launcher's shots then disperse \
+                 over a quarter of their cone (hip fire is four times as wide). It does not turn \
+                 the body; a window also holds what the character carries up to its eye.",
+            ),
         ],
         &format!("{INPUT_DOC}: the stored input"),
         json!({"entity": "Scout", "forward": 1, "face": [0, -60], "run": true}),
@@ -405,6 +412,7 @@ fn input_json(id: u64, i: &Input) -> Value {
         "interact": i.interact,
         "pitch_deg": i.pitch_deg,
         "fire": i.fire,
+        "aiming": i.aiming,
         "face": match i.face {
             Some(Face::Point(p)) => json!(p),
             _ => Value::Null,
@@ -507,6 +515,9 @@ fn input(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     }
     if let Some(v) = p.bool("fire")? {
         record.fire = v;
+    }
+    if let Some(v) = p.bool("aiming")? {
+        record.aiming = v;
     }
     sim.set_input(id, record).map_err(failed)?;
     let stored = sim.input(id).copied().unwrap_or(record);

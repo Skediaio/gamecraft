@@ -55,6 +55,7 @@ every start (F5 too), and is refused with a sentence where the world forbids it.
 | E | interact (`sim.input`'s `interact`) |
 | mouse | turn (the input's `yaw_deg`) and look up and down (the camera, and the input's `pitch_deg` for a launcher); click the window to lock the pointer |
 | left button | fire the character's launcher (`fire`) once the pointer is locked; tracers, impact puffs and, in first person, a crosshair are drawn |
+| right button | aim down the sights (`aiming`) once the pointer is locked: in first person what the character carries moves over a quarter of a second from the hip to the eye, its sight on the line of sight, and the view narrows a little; the shots group four times as tight |
 | Esc | release the pointer |
 | F1 | first or third person (nothing where the world forbids the third person) |
 | F5 | restart the simulation from the document, in the starting view again |
@@ -71,10 +72,11 @@ and the right stick adds to the mouse's look.
 |---|---|
 | left stick | walk (radial dead zone of 0.2) |
 | right stick | look at up to 150 degrees per second, whatever the frame rate; `--invert-look` (natively) or `?invert_look=1` (browser) flips up and down |
-| left stick click, or left trigger held | run |
+| left stick click | run |
 | south button (A, cross) | jump |
 | west button (X, square) | interact |
 | right trigger | fire |
+| left trigger | aim down the sights (as the right mouse button) |
 | start | pause |
 | select | first or third person (as F1) |
 

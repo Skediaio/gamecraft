@@ -41,7 +41,8 @@
 //! ([`ballistics`] for the flight, [`combat`] for hits, damage and `down`). Then the events
 //! above are detected. The events of a tick are the scenario events above, then `heard`,
 //! `hit` and `down` in the order they happened (shots in id order of the shooter, projectiles
-//! in id order). A shot of [`Sim::fire`] (between two ticks) is heard at once.
+//! in id order). A shot of [`Sim::fire`] (between two ticks) is heard at once. An input that
+//! holds `aiming` fires down the sights: the same draw in a quarter of the cone.
 //!
 //! Perception (what a character sees) is described in [`perception`]; the ray maths it shares
 //! with the engine's queries is [`ray`]. Water is [`water`]: a character whose feet are under
@@ -165,6 +166,10 @@ pub const PROJECTILE_SUBSTEPS: u32 = 8;
 pub const MAX_PITCH_DEG: f64 = 89.0;
 /// Steepest aim of [`Sim::fire`], up or down, degrees (straight up is allowed).
 pub const MAX_FIRE_PITCH_DEG: f64 = 90.0;
+/// Share of its launcher's cone of dispersion that a character's shots disperse while its
+/// input holds `aiming` (aiming down the sights): hip fire is four times as wide. A stated
+/// number, the same for every launcher until a pack has a reason to make it data.
+pub const AIM_DISPERSION_SHARE: f64 = 0.25;
 
 /// Marks the projectiles, launchers, health, behaviours and aim in the state hash.
 const HASH_MARK_COMBAT: u64 = 0xC0BA_7C0B_A7C0_BA7C;
@@ -176,6 +181,8 @@ const HASH_MARK_HELD: u64 = 0x1A7E_1A7E_1A7E_1A7E;
 const HASH_MARK_FACE: u64 = 0xFACE_FACE_FACE_FACE;
 /// Marks the timers that were started in the state hash.
 const HASH_MARK_TIMERS: u64 = 0x7135_7135_7135_7135;
+/// Marks the inputs holding `aiming` in the state hash.
+const HASH_MARK_AIMING: u64 = 0xA161_6169_6D69_6E67;
 
 /// Where a timer's countdown stands ([`Sim::start_timer`], [`Sim::stop_timer`]). Not in the
 /// document: a stopped simulation keeps none of it.
@@ -228,6 +235,10 @@ pub struct Input {
     pub pitch_deg: f64,
     /// Held: the character's launcher fires every `rate_s` (while it has shots).
     pub fire: bool,
+    /// Held: the character aims down its sights. Its launcher's shots then disperse over
+    /// [`AIM_DISPERSION_SHARE`] of their cone. It does not turn the body, and it is not part
+    /// of the state hash while false.
+    pub aiming: bool,
     /// Held: what the character keeps turning towards, every tick; `None` keeps `yaw_deg`.
     pub face: Option<Face>,
 }
@@ -803,8 +814,11 @@ impl Sim {
             entity,
             launcher,
             &mut magazine,
-            wrap_deg(yaw),
-            pitch,
+            combat::Sight {
+                yaw_deg: wrap_deg(yaw),
+                pitch_deg: pitch,
+                aiming: false,
+            },
             projectile_id,
         );
         let Some((projectile, heard, fired)) = fired else {
@@ -918,8 +932,11 @@ impl Sim {
                     entity,
                     launcher,
                     &mut magazine,
-                    i.yaw_deg,
-                    i.pitch_deg,
+                    combat::Sight {
+                        yaw_deg: i.yaw_deg,
+                        pitch_deg: i.pitch_deg,
+                        aiming: i.aiming,
+                    },
                     self.next_projectile,
                 )
             {
@@ -1422,7 +1439,27 @@ impl Sim {
         }
         self.hash_combat(&mut hasher);
         self.hash_timers(&mut hasher);
+        self.hash_aiming(&mut hasher);
         hasher.finish()
+    }
+
+    /// The characters whose input holds `aiming`, in id order, written only when there are
+    /// any: a world where nobody aims (every script before the field existed) hashes as it
+    /// did before.
+    fn hash_aiming(&self, hasher: &mut StateHasher) {
+        let aiming: Vec<EntityId> = self
+            .inputs
+            .iter()
+            .filter(|(_, i)| i.aiming)
+            .map(|(id, _)| *id)
+            .collect();
+        if aiming.is_empty() {
+            return;
+        }
+        hasher.write_u64(HASH_MARK_AIMING);
+        for id in &aiming {
+            hasher.write_u64(id.0);
+        }
     }
 
     /// The timers that were started and not stopped since ([`TimerRun`]), written only when
