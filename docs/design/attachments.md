@@ -30,6 +30,24 @@ bytes; what is broken in a declaration is a warning of the model (`asset.list`, 
 about a broken set of levels) and hides nothing. `asset.list` names a model's nodes (`nodes`)
 and what each of its sockets declares (`hides`).
 
+**What a mount covers.** A socket also declares the other sockets of its model that a mount on
+it covers while it is there, in the same form:
+
+```json
+{"name": "socket_rail_top_rear", "translation": [0, 0.083, 0.038], "extras": {"gamecraft": {"hides": ["rear_sight"], "covers": ["rail_top"]}}}
+```
+
+A carry handle mounted on the rear stretch of a top rail lies over the whole rail: while it is
+there, nothing mounts on `rail_top`. Covering is mutual: while something sits on `rail_top`,
+nothing mounts on `rail_top_rear` either, whichever was mounted first. `attachment.add` refuses
+in both cases, naming the mount that is in the way and its path (it comes off with
+`attachment.remove`). A socket that declares nothing covers nothing and is covered by none, so a
+model without declarations mounts as before. A name must be another socket of the model: one
+that is not there, whose node lies outside the scene, or the socket itself is a warning of the
+model (`asset.list`) and is left out. A socket covers at most 32 sockets
+(`MAX_COVERED_SOCKETS`). `asset.list` says what each socket covers (`covers`), and every answer
+about a mount says what it covers (`covers`), as it says what it hides.
+
 An attachment is a model of its own, on the `model` component of an entity:
 
 ```json
@@ -78,13 +96,18 @@ mass yet. The state hash covers the document, so a world with attachments hashes
   with its `path` (the chain of socket names from the entity's model), where it landed, how far
   it is drawn (`draw_distance`), the sockets its own model has and what is mounted on those;
   `hides` of each attachment is what it hides on the model it is mounted on (its socket's
-  declaration), `hidden` of the entity's model and of each attachment's own model the nodes
-  hidden on it now.
+  declaration), `covers` the other sockets of that model it covers while it is mounted (its
+  socket's declaration too), `hidden` of the entity's model and of each attachment's own model
+  the nodes hidden on it now.
 - `attachment.add {entity, path?, socket, asset, scale?, draw_distance?}`: mounts a model on
   `socket` of the attachment at `path` (the entity's own model when empty). The socket must be
   one the parent's model has (the error lists them) and free. A socket is named by the part
   after `socket_` (`rail_top`) or by its node's own name (`socket_rail_top`), in `socket` and in
   every name of a `path` of this command and the next two; the document keeps the short name.
+  Nor may the socket be covered (*What a mount covers*): refused, naming the mount that is in
+  the way and its path, when a mount sits on a socket that declares it covers this one, or on a
+  socket this one covers. The answer says what it hides (`hides`) and what it covers (`covers`),
+  as `attachment.set` does for the mount it swaps.
   An asset whose sockets were not measured (a world opened alone, without its pack, or a model
   no open pack provides) is an error saying so: the sentence attachment.set gives when it
   refuses such a model, which it does whether or not the swapped attachment holds anything.
@@ -115,7 +138,11 @@ distance for (an attachment with more levels than its root) keeps its own. On a 
 follows the character between ticks as the character's own model does, on the frame that model
 is drawn in, and lies with it when it is down. A model that cannot be drawn (missing or
 broken) is a small magenta stand-in: at the entity for its own model, on the attachment's
-socket for an attachment, as the engine places it. The host hands a renderer the files of the
+socket for an attachment, as the engine places it. A model is drawn where its
+entity stands. A script that shows an attachment alone, as a model of its own put up in the air,
+sees a small, flat, dark copy of it on the ground below: that is its shadow from the sun, where
+the sun sends it, not a second item (`attachment.list` and the picture's `stats` say what is
+mounted and drawn). The host hands a renderer the files of the
 attachments' models as it does the entities' own models (`view.render`, the window), names the
 ones no pack provides in the same sentence, and `asset.list` counts an entity as using what is
 mounted on it. The far levels of a cell (HLOD) merge the entity's model, not its attachments:

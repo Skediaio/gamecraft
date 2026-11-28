@@ -76,6 +76,7 @@ mod tests {
                             std::f64::consts::FRAC_1_SQRT_2,
                         ],
                         hides: Vec::new(),
+                        covers: Vec::new(),
                     },
                 )]
                 .into_iter()

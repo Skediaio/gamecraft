@@ -225,6 +225,7 @@ fn sockets() -> BTreeMap<String, BTreeMap<String, Socket>> {
                     position: [0.0, 1.0, 0.0],
                     rotation: ROLL_Z,
                     hides: Vec::new(),
+                    covers: Vec::new(),
                 },
             )]
             .into_iter()
@@ -238,6 +239,7 @@ fn sockets() -> BTreeMap<String, BTreeMap<String, Socket>> {
                     position: [0.0, 0.2, 0.3],
                     rotation: IDENTITY,
                     hides: Vec::new(),
+                    covers: Vec::new(),
                 },
             )]
             .into_iter()
@@ -504,6 +506,7 @@ fn a_model_stretched_along_one_axis_is_drawn_stretched_its_attachment_with_it() 
                     position: [0.5, 0.0, 0.0],
                     rotation: IDENTITY,
                     hides: Vec::new(),
+                    covers: Vec::new(),
                 },
             )]
             .into_iter()
@@ -693,6 +696,7 @@ fn an_attachment_is_never_drawn_beyond_where_its_root_s_model_stops_drawing() {
                 position: [0.0, 0.05, 0.0],
                 rotation: IDENTITY,
                 hides: Vec::new(),
+                covers: Vec::new(),
             },
         )]
         .into_iter()
@@ -1300,5 +1304,270 @@ fn a_model_of_which_a_mount_hides_everything_draws_nothing() {
         p.stats.models.iter().all(|m| m.asset != "models/all.glb"),
         "no item of the model: {:?}",
         p.stats.models
+    );
+}
+
+/// A body of [`rifle`]: its levels are `name_LOD0`, `_LOD1` and `_LOD2`, three nodes that
+/// stand at the pivot `at` with their geometry about their own origin (a pack builds a
+/// moving part so: an animation turns or slides the node there), and they share one material
+/// per colour with the other bodies.
+#[derive(Clone)]
+struct Body {
+    name: &'static str,
+    at: [f64; 3],
+    color: [f64; 3],
+}
+
+/// A rifle the way a pack builds one: every body a node per level beside the others at the
+/// root of the scene, standing at its pivot; `socket_tube` with `declaration` on it.
+fn rifle(declaration: serde_json::Value, bodies: &[Body]) -> Vec<u8> {
+    let corners = cube();
+    let mut bin: Vec<u8> = Vec::new();
+    let mut views = Vec::new();
+    let mut accessors = Vec::new();
+    let mut meshes = Vec::new();
+    let mut materials: Vec<([f64; 3], serde_json::Value)> = Vec::new();
+    let mut nodes = Vec::new();
+    let mut add = |name: String,
+                   at: [f64; 3],
+                   scale: [f64; 3],
+                   cubes: Option<usize>,
+                   color: Option<[f64; 3]>| {
+        let mut node = serde_json::json!({"name": name, "translation": at});
+        if let (Some(cubes), Some(color)) = (cubes, color) {
+            let offset = bin.len();
+            let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+            for b in 0..cubes {
+                for p in &corners {
+                    let p = [p[0] + b as f32, p[1], p[2]];
+                    for k in 0..3 {
+                        lo[k] = lo[k].min(p[k]);
+                        hi[k] = hi[k].max(p[k]);
+                        bin.extend_from_slice(&p[k].to_le_bytes());
+                    }
+                }
+            }
+            views.push(serde_json::json!({"buffer": 0, "byteOffset": offset, "byteLength": bin.len() - offset}));
+            accessors.push(serde_json::json!({
+                "bufferView": views.len() - 1, "componentType": 5126, "count": cubes * 36,
+                "type": "VEC3", "min": lo, "max": hi,
+            }));
+            let material = match materials.iter().position(|(c, _)| *c == color) {
+                Some(i) => i,
+                None => {
+                    materials.push((
+                        color,
+                        serde_json::json!({
+                            "name": format!("m{}", materials.len()),
+                            "pbrMetallicRoughness": {
+                                "baseColorFactor": [color[0], color[1], color[2], 1.0],
+                                "metallicFactor": 0.0,
+                                "roughnessFactor": 0.9,
+                            },
+                        }),
+                    ));
+                    materials.len() - 1
+                }
+            };
+            meshes.push(serde_json::json!({"primitives": [{
+                "attributes": {"POSITION": accessors.len() - 1}, "material": material}]}));
+            node["mesh"] = serde_json::json!(meshes.len() - 1);
+            node["scale"] = serde_json::json!(scale);
+        }
+        if name == "socket_tube" && !declaration.is_null() {
+            node["extras"] = declaration.clone();
+        }
+        nodes.push(node);
+    };
+    for body in bodies {
+        for (level, (cubes, size)) in [(3usize, 0.1f64), (2, 0.1), (1, 0.12)]
+            .into_iter()
+            .enumerate()
+        {
+            add(
+                format!("{}_LOD{level}", body.name),
+                body.at,
+                [size; 3],
+                Some(cubes),
+                Some(body.color),
+            );
+        }
+    }
+    add(
+        "socket_tube".to_string(),
+        [0.6, 0.15, 0.0],
+        [1.0; 3],
+        None,
+        None,
+    );
+    let roots: Vec<usize> = (0..nodes.len()).collect();
+    let doc = serde_json::json!({
+        "asset": {"version": "2.0"},
+        "scene": 0,
+        "scenes": [{"nodes": roots}],
+        "nodes": nodes,
+        "meshes": meshes,
+        "materials": materials.iter().map(|(_, m)| m.clone()).collect::<Vec<_>>(),
+        "buffers": [{"byteLength": bin.len()}],
+        "bufferViews": views,
+        "accessors": accessors,
+    });
+    gamecraft_project::textures::pack_glb(&serde_json::to_vec(&doc).unwrap(), Some(&bin)).unwrap()
+}
+
+/// The bodies of the rifle: a receiver, a stock and its lever (one material), a grip of the
+/// stock's material that stays, and a sling ring.
+fn bodies() -> Vec<Body> {
+    vec![
+        Body {
+            name: "receiver",
+            at: [0.0; 3],
+            color: RED,
+        },
+        Body {
+            name: "stock",
+            at: [0.7, 0.1, 0.0],
+            color: GREEN,
+        },
+        Body {
+            name: "stock_lever",
+            at: [0.75, 0.05, 0.0],
+            color: GREEN,
+        },
+        Body {
+            name: "grip",
+            at: [0.3, -0.1, 0.0],
+            color: GREEN,
+        },
+        Body {
+            name: "stock_ring",
+            at: [0.9, 0.1, 0.0],
+            color: BLUE,
+        },
+    ]
+}
+
+/// The rifle with every body, its tube declaring that a stock mounted there hides the stock
+/// and its lever; and the same rifle built without them.
+fn full_and_bare() -> (Vec<u8>, Vec<u8>) {
+    let bodies = bodies();
+    let bare: Vec<Body> = bodies
+        .iter()
+        .filter(|b| b.name != "stock" && b.name != "stock_lever")
+        .cloned()
+        .collect();
+    (
+        rifle(
+            serde_json::json!({"gamecraft": {"hides": ["stock", "stock_lever"]}}),
+            &bodies,
+        ),
+        rifle(serde_json::Value::Null, &bare),
+    )
+}
+
+#[test]
+fn bodies_standing_at_their_pivots_are_hidden_at_every_level_sharing_their_materials() {
+    let Some((_gpu, mut r)) = renderer() else {
+        return;
+    };
+    const RIFLE: &str = "models/rifle.glb";
+    const BARE: &str = "models/bare.glb";
+    const STOCK: &str = "models/waffle.glb";
+    let (full, bare) = full_and_bare();
+    // The file read without the stock and its lever is the rifle built without them, part for
+    // part: the bodies that share a material are hidden one by one.
+    let hidden = gamecraft_render::model::parse_hidden(
+        &full,
+        &|_: &str| None,
+        &["stock".to_string(), "stock_lever".to_string()],
+    )
+    .unwrap();
+    assert_eq!(
+        hidden.prims,
+        gamecraft_render::model::parse(&bare, &|_: &str| None)
+            .unwrap()
+            .prims
+    );
+    assert_eq!(
+        (
+            hidden.triangles_at(0),
+            hidden.triangles_at(1),
+            hidden.triangles_at(2)
+        ),
+        (Some(108), Some(72), Some(36))
+    );
+    r.provide_asset(RIFLE, full.clone());
+    r.provide_asset(BARE, bare.clone());
+    r.provide_asset(STOCK, suppressor());
+    let mut sockets = measured(RIFLE, &full);
+    for (asset, own) in measured(BARE, &bare) {
+        sockets.insert(asset, own);
+    }
+    assert_eq!(sockets[RIFLE]["tube"].hides, ["stock", "stock_lever"]);
+    let rifle_world = |asset: &'static str| -> (World, gamecraft_world::HeightField) {
+        let (mut world, hf) = flat();
+        world.set_model_sockets(sockets.clone());
+        let model = Model {
+            lod_distances_m: Some(vec![3.0, 6.0]),
+            draw_distance_m: Some(50.0),
+            attachments: vec![Attachment::new("tube", STOCK)],
+            ..Model::of(asset)
+        };
+        world
+            .add_entity(EntityDraft {
+                name: "Rifle".into(),
+                position: [0.0; 3],
+                components: vec![Component::Model(model)],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+        (world, hf)
+    };
+    let shots = |r: &mut WorldRenderer, tag: &str| -> Vec<Picture> {
+        let far = Camera {
+            position: [0.6, 80.0, 500.0],
+            target: [0.6, 0.0, 0.0],
+            fov_y_deg: 50.0,
+        };
+        let mut out = Vec::new();
+        for (name, camera) in [
+            ("lod0", looking(2.5)),
+            ("lod1", looking(4.0)),
+            ("lod2", looking(10.0)),
+            ("far", far),
+        ] {
+            let p = picture(r, camera);
+            save(&p, &format!("pivots-{tag}-{name}"));
+            out.push(p);
+        }
+        out
+    };
+    // A stock on the tube: the stock and its lever are not drawn, at any level, nor in the
+    // merged far level; what is drawn is what the rifle without them draws with the stock.
+    let (mounted, hf) = rifle_world(RIFLE);
+    assert_eq!(r.sync(&mounted, Some(&hf)), Vec::<String>::new());
+    let hidden = shots(&mut r, "mounted");
+    for (p, level) in hidden.iter().zip([0, 1, 2]) {
+        assert_eq!(
+            drew(p, RIFLE),
+            (level, [108, 72, 36][level]),
+            "level {level}"
+        );
+    }
+    assert_eq!(
+        (hidden[3].stats.hlod.drawn, hidden[3].stats.hlod.triangles),
+        (1, 36),
+        "the far level merges the receiver, the grip and the ring: {:?} {:?}",
+        hidden[3].stats.hlod,
+        hidden[3].problems
+    );
+    // The reference has three levels, so nothing is said of its distances.
+    let (bare, _) = rifle_world(BARE);
+    assert_eq!(r.sync(&bare, Some(&hf)), Vec::<String>::new());
+    let reference = shots(&mut r, "reference");
+    same_picture(
+        &reference,
+        &hidden,
+        "the hidden stock and lever leave what a rifle without them draws",
     );
 }

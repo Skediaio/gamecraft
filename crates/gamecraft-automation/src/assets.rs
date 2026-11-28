@@ -158,10 +158,23 @@ pub(crate) fn sockets(catalog: &Catalog) -> BTreeMap<String, BTreeMap<String, So
 /// What the sockets of a model hide, for `asset.list`: per socket that declares something,
 /// the names of the nodes a mount on it hides.
 fn hides_json(s: &ModelSummary) -> Value {
+    declared_json(s, |socket| &socket.hides)
+}
+
+/// What the sockets of a model cover, for `asset.list`: per socket that declares something,
+/// the other sockets of the model a mount on it covers while it is mounted.
+fn covers_json(s: &ModelSummary) -> Value {
+    declared_json(s, |socket| &socket.covers)
+}
+
+/// Per socket that declares something, the names it declares: `declared` picks `hides` or
+/// `covers`.
+fn declared_json<'a>(s: &'a ModelSummary, declared: fn(&'a Socket) -> &'a [String]) -> Value {
     let mut out = serde_json::Map::new();
     for (name, socket) in &s.sockets {
-        if !socket.hides.is_empty() {
-            out.insert(name.clone(), json!(socket.hides));
+        let names = declared(socket);
+        if !names.is_empty() {
+            out.insert(name.clone(), json!(names));
         }
     }
     Value::Object(out)
@@ -303,8 +316,10 @@ pub(crate) fn asset_specs() -> Vec<CommandSpec> {
              where they come from; a collider node outside its scene is not read and is named), \
              `warnings` (all that is wrong with its file, as sentences: its `lod_warnings` and \
              the `note` of its `collider`), the names of its nodes (`nodes`: what a socket's \
-             `hides` can name) and what each socket hides while something is mounted on it \
-             (`hides`; `sockets` names them), or the problem that kept it from being read; how \
+             `hides` can name), what each socket hides while something is mounted on it \
+             (`hides`) and which other sockets of the model it covers then (`covers`: nothing \
+             mounts on those while it is there; `sockets` names them), or the problem that \
+             kept it from being read; how \
              many entities of the world shown use it (an entity's attachments' models are the \
              entity's use too, and so are the roads whose material and the decals that name an \
              image). An image (a road material's, a decal's) is an asset of its own: `kind` \
@@ -317,7 +332,7 @@ pub(crate) fn asset_specs() -> Vec<CommandSpec> {
             "{assets: [{path, pack, kind, license, author, source_url, title, changes, bytes, \
              files, triangles, bounds: {min, max} | null, collider: {source: \"colliders\" | \
              \"meshes\" | \"box\", parts, boxes: [{center, half}], note}, sockets: [names], nodes: \
-             [names], hides: {socket: [names]}, lods: \
+             [names], hides: {socket: [names]}, covers: {socket: [names]}, lods: \
              [{level, \
              triangles, until_m}], draw_distance_m, lod_source, lod_warnings, warnings: \
              [sentences], problem, \
@@ -646,6 +661,10 @@ impl Host {
                 },
                 "hides": match &a.summary {
                     Some(Ok(s)) => hides_json(s),
+                    _ => Value::Null,
+                },
+                "covers": match &a.summary {
+                    Some(Ok(s)) => covers_json(s),
                     _ => Value::Null,
                 },
                 "lods": lods,

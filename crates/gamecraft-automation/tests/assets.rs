@@ -1215,7 +1215,7 @@ fn a_model_with_levels_of_detail_lists_them_with_their_distances() {
 }
 
 #[test]
-fn asset_list_names_a_model_s_nodes_and_what_each_of_its_sockets_hides() {
+fn asset_list_names_a_model_s_nodes_and_what_each_of_its_sockets_hides_and_covers() {
     let dir = TempDir::new("assets-nodes");
     copy(&examples().join("assets-demo"), &dir.join("demo"));
     let models = dir.join("demo/assets/models");
@@ -1226,17 +1226,27 @@ fn asset_list_names_a_model_s_nodes_and_what_each_of_its_sockets_hides() {
         &[0, 1, 2],
         json!({"gamecraft": {"draw_distance_m": 900}}),
     );
-    // A second model of the same levels, with a socket beside them that hides the thing.
+    // A second model of the same levels, with a socket beside them that hides the thing, and
+    // a rail socket that covers that one while something is mounted on it (and names a socket
+    // the model has not: said, and left out).
     let mut doc: Value =
         serde_json::from_slice(&fs::read(models.join("thing.gltf")).unwrap()).unwrap();
     doc["nodes"]
         .as_array_mut()
         .unwrap()
         .push(json!({"name": "socket_side", "extras": {"gamecraft": {"hides": ["Thing"]}}}));
+    doc["nodes"].as_array_mut().unwrap().push(json!({
+        "name": "socket_rail",
+        "extras": {"gamecraft": {"hides": ["Thing"], "covers": ["side", "nope"]}}
+    }));
     doc["scenes"][0]["nodes"]
         .as_array_mut()
         .unwrap()
         .push(json!(3));
+    doc["scenes"][0]["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!(4));
     doc["buffers"][0]["uri"] = json!("threaded.bin");
     fs::write(
         models.join("threaded.gltf"),
@@ -1264,12 +1274,30 @@ fn asset_list_names_a_model_s_nodes_and_what_each_of_its_sockets_hides() {
     let threaded = asset("models/threaded.gltf");
     assert_eq!(
         threaded["nodes"],
-        json!(["Thing_LOD0", "Thing_LOD1", "Thing_LOD2", "socket_side"]),
+        json!([
+            "Thing_LOD0",
+            "Thing_LOD1",
+            "Thing_LOD2",
+            "socket_side",
+            "socket_rail"
+        ]),
         "{threaded}"
     );
-    assert_eq!(threaded["sockets"], json!(["side"]), "{threaded}");
-    assert_eq!(threaded["hides"], json!({"side": ["Thing"]}), "{threaded}");
-    assert_eq!(threaded["lod_warnings"], json!([]), "{threaded}");
+    assert_eq!(threaded["sockets"], json!(["rail", "side"]), "{threaded}");
+    assert_eq!(
+        threaded["hides"],
+        json!({"rail": ["Thing"], "side": ["Thing"]}),
+        "{threaded}"
+    );
+    assert_eq!(threaded["covers"], json!({"rail": ["side"]}), "{threaded}");
+    assert_eq!(
+        threaded["lod_warnings"],
+        json!([
+            "node 4 (`socket_rail`): extras.gamecraft.covers names what is not another socket \
+             of this model (`nope`); they are ignored"
+        ]),
+        "{threaded}"
+    );
     assert_eq!(
         threaded["triangles"], 36,
         "the declaration hides nothing by itself"
@@ -1286,6 +1314,7 @@ fn asset_list_names_a_model_s_nodes_and_what_each_of_its_sockets_hides() {
         json!({}),
         "no socket declares anything: {thing}"
     );
+    assert_eq!(thing["covers"], json!({}), "{thing}");
     // The host hands the declaration over with the sockets it measured.
     let sockets = h
         .session()
@@ -1294,6 +1323,8 @@ fn asset_list_names_a_model_s_nodes_and_what_each_of_its_sockets_hides() {
         .cloned()
         .expect("the sockets are measured");
     assert_eq!(sockets["side"].hides, vec!["Thing".to_string()]);
+    assert!(sockets["side"].covers.is_empty());
+    assert_eq!(sockets["rail"].covers, vec!["side".to_string()]);
 }
 
 // ------------------------------------------------- a road's images are assets

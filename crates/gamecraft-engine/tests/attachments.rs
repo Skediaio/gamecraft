@@ -38,6 +38,7 @@ fn socket(position: [f64; 3], rotation: [f64; 4]) -> Socket {
         position,
         rotation,
         hides: Vec::new(),
+        covers: Vec::new(),
     }
 }
 
@@ -113,6 +114,7 @@ fn hiding(position: [f64; 3], rotation: [f64; 4], names: &[&str]) -> Socket {
         position,
         rotation,
         hides: names.iter().map(|n| n.to_string()).collect(),
+        covers: Vec::new(),
     }
 }
 
@@ -1185,4 +1187,192 @@ fn one_entity_s_tree_is_listed_even_with_nothing_mounted() {
     // Without `entity`: an entity with nothing mounted is still left out.
     let all = s.run("attachment.list", &json!({})).unwrap();
     assert_eq!(all["entities"], json!([]), "{all}");
+}
+
+/// A socket at `position`, turned by `rotation`, that covers the sockets `names` of its model
+/// while something is mounted on it.
+fn covering(position: [f64; 3], rotation: [f64; 4], names: &[&str]) -> Socket {
+    Socket {
+        position,
+        rotation,
+        hides: Vec::new(),
+        covers: names.iter().map(|n| n.to_string()).collect(),
+    }
+}
+
+/// The sockets as a host measured them off files whose sockets declare what a mount covers:
+/// the base's `rail_top_rear` (where a carry handle goes, over the whole top rail) covers
+/// `rail_top`; the adapter's `top` covers its `side`; the others cover nothing.
+fn covering_sockets() -> BTreeMap<String, BTreeMap<String, Socket>> {
+    let mut measured = sockets();
+    measured.get_mut("models/base.glb").unwrap().insert(
+        "rail_top_rear".to_string(),
+        covering([0.0, 1.0, 0.1], ROLL_Z, &["rail_top"]),
+    );
+    measured
+        .get_mut("models/adapter.glb")
+        .unwrap()
+        .insert("side".to_string(), socket([0.1, 0.1, 0.2], IDENTITY));
+    measured
+        .get_mut("models/adapter.glb")
+        .unwrap()
+        .get_mut("top")
+        .unwrap()
+        .covers = vec!["side".to_string()];
+    measured
+}
+
+#[test]
+fn a_mount_on_a_covered_socket_is_refused_naming_the_mount_that_covers_it() {
+    let mut s = with_base();
+    s.set_model_sockets(covering_sockets());
+    // A socket that declares nothing mounts as before, and its answer says it covers
+    // nothing.
+    let added = s
+        .run(
+            "attachment.add",
+            &json!({"entity": "Base", "socket": "rail_left", "asset": "models/torch.glb"}),
+        )
+        .unwrap();
+    assert_eq!(added["covers"], json!([]), "{added}");
+    // The handle on the rear socket: its answer says what it covers while it is there.
+    let added = s
+        .run(
+            "attachment.add",
+            &json!({"entity": "Base", "socket": "rail_top_rear", "asset": "models/adapter.glb"}),
+        )
+        .unwrap();
+    assert_eq!(added["covers"], json!(["rail_top"]), "{added}");
+    // An optic on the top rail, which the handle covers: refused, naming the socket, the
+    // covering mount and its socket; nothing changes.
+    refuse(
+        &mut s,
+        "attachment.add",
+        json!({"entity": "Base", "socket": "rail_top", "asset": "models/optic.glb"}),
+        &[
+            "`rail_top`",
+            "covered",
+            "`rail_top_rear`",
+            "models/adapter.glb",
+            "remove it first",
+        ],
+    );
+    // A swap keeps what the mount covers: it stays on its socket, whatever model it is now.
+    let swapped = s
+        .run(
+            "attachment.set",
+            &json!({"entity": "Base", "path": ["rail_top_rear"], "asset": "models/other.glb"}),
+        )
+        .unwrap();
+    assert_eq!(swapped["covers"], json!(["rail_top"]), "{swapped}");
+    refuse(
+        &mut s,
+        "attachment.add",
+        json!({"entity": "Base", "socket": "rail_top", "asset": "models/optic.glb"}),
+        &["`rail_top`", "models/other.glb", "remove it first"],
+    );
+    let swapped = s
+        .run(
+            "attachment.set",
+            &json!({"entity": "Base", "path": ["rail_top_rear"], "asset": "models/adapter.glb"}),
+        )
+        .unwrap();
+    assert_eq!(swapped["covers"], json!(["rail_top"]), "{swapped}");
+    // At depth: the adapter's `top` covers its `side`.
+    let added = s
+        .run(
+            "attachment.add",
+            &json!({"entity": "Base", "path": ["rail_top_rear"], "socket": "top", "asset": "models/optic.glb"}),
+        )
+        .unwrap();
+    assert_eq!(added["covers"], json!(["side"]), "{added}");
+    refuse(
+        &mut s,
+        "attachment.add",
+        json!({"entity": "Base", "path": ["rail_top_rear"], "socket": "side", "asset": "models/torch.glb"}),
+        &["`side`", "`top`", "models/optic.glb", "remove it first"],
+    );
+    // The list says what each mount covers.
+    let tree = tree_of(&s.run("attachment.list", &json!({})).unwrap(), "Base");
+    let mount = |socket: &str| {
+        tree["attachments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["socket"] == socket)
+            .unwrap_or_else(|| panic!("no mount on {socket}: {tree}"))
+    };
+    assert_eq!(mount("rail_top_rear")["covers"], json!(["rail_top"]));
+    assert_eq!(mount("rail_left")["covers"], json!([]));
+    assert_eq!(
+        mount("rail_top_rear")["attachments"][0]["covers"],
+        json!(["side"])
+    );
+    // Taken off (with what it holds), the top rail is free again.
+    s.run(
+        "attachment.remove",
+        &json!({"entity": "Base", "path": ["rail_top_rear"], "cascade": true}),
+    )
+    .unwrap();
+    let added = s
+        .run(
+            "attachment.add",
+            &json!({"entity": "Base", "socket": "rail_top", "asset": "models/optic.glb"}),
+        )
+        .unwrap();
+    assert_eq!(added["covers"], json!([]), "{added}");
+    // The declarations are derived data: in no file.
+    let text = s.document().to_json().unwrap();
+    assert!(!text.contains("covers"), "{text}");
+}
+
+#[test]
+fn covering_is_mutual_whichever_socket_is_filled_first() {
+    let mut s = with_base();
+    s.set_model_sockets(covering_sockets());
+    s.run(
+        "attachment.add",
+        &json!({"entity": "Base", "socket": "rail_top", "asset": "models/optic.glb"}),
+    )
+    .unwrap();
+    // The handle on the rear socket, whose socket covers the top rail that is taken:
+    // refused, naming the mount that is there.
+    refuse(
+        &mut s,
+        "attachment.add",
+        json!({"entity": "Base", "socket": "rail_top_rear", "asset": "models/adapter.glb"}),
+        &[
+            "`rail_top_rear`",
+            "covers `rail_top`",
+            "models/optic.glb",
+            "remove it first",
+        ],
+    );
+    // The same after a swap of the mount that is there: it is still the optic's socket.
+    s.run(
+        "attachment.set",
+        &json!({"entity": "Base", "path": ["rail_top"], "asset": "models/other.glb"}),
+    )
+    .unwrap();
+    refuse(
+        &mut s,
+        "attachment.add",
+        json!({"entity": "Base", "socket": "rail_top_rear", "asset": "models/adapter.glb"}),
+        &["covers `rail_top`", "models/other.glb"],
+    );
+    // With the socket named as its glTF node names it, the same.
+    refuse(
+        &mut s,
+        "attachment.add",
+        json!({"entity": "Base", "socket": "socket_rail_top_rear", "asset": "models/adapter.glb"}),
+        &["covers `rail_top`", "models/other.glb"],
+    );
+    // A model that declares nothing is never in the way: the left rail mounts.
+    let added = s
+        .run(
+            "attachment.add",
+            &json!({"entity": "Base", "socket": "rail_left", "asset": "models/torch.glb"}),
+        )
+        .unwrap();
+    assert_eq!(added["covers"], json!([]), "{added}");
 }

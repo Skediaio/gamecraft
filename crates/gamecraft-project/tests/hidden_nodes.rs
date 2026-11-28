@@ -306,3 +306,115 @@ fn a_broken_declaration_hides_nothing_is_a_warning_and_the_socket_stays() {
     assert!(s.lod.warnings.is_empty(), "{:?}", s.lod.warnings);
     assert!(s.sockets["muzzle_thread"].hides.is_empty());
 }
+
+const RECEIVER: usize = 0;
+const STOCK0: usize = 3;
+const LEVER0: usize = 6;
+const PIVOT: usize = 9;
+const LEAF0: usize = 10;
+const TUBE: usize = 13;
+
+/// A rifle the way a pack builds one: every body is a node per level that stands at its
+/// pivot (its geometry lies about its own origin, so an animation turns or slides it there),
+/// the levels of a body beside each other at the root of the scene, all of one material per
+/// group of bodies; a sight whose leaf is a moving part below a pivot of its own, turned as
+/// folded; a socket on the buffer tube whose `hides` names the bodies a stock mounted there
+/// replaces, by the name of the object (the levels are found from it).
+fn rifle(declaration: Value) -> Model {
+    let stock = [0.0, 0.052, 0.172];
+    let lever = [-0.012, 0.049, 0.19];
+    let fold = 0.5f64.sqrt();
+    let mut tube = Node::new("socket_buffer_tube", None).at(0.0, 0.052, 0.2631);
+    tube.extras = declaration;
+    let mut m = Model::new(
+        &[Mesh(3), Mesh(2), Mesh(1)],
+        vec![
+            Node::new("receiver_LOD0", Some(0)),
+            Node::new("receiver_LOD1", Some(1)),
+            Node::new("receiver_LOD2", Some(2)),
+            Node::new("stock_LOD0", Some(0)).at(stock[0], stock[1], stock[2]),
+            Node::new("stock_LOD1", Some(1)).at(stock[0], stock[1], stock[2]),
+            Node::new("stock_LOD2", Some(2)).at(stock[0], stock[1], stock[2]),
+            Node::new("stock_lever_LOD0", Some(0)).at(lever[0], lever[1], lever[2]),
+            Node::new("stock_lever_LOD1", Some(1)).at(lever[0], lever[1], lever[2]),
+            Node::new("stock_lever_LOD2", Some(2)).at(lever[0], lever[1], lever[2]),
+            Node::new("pivot_sight", None)
+                .at(0.0, 0.089, 0.0308)
+                .children(&[LEAF0, LEAF0 + 1, LEAF0 + 2]),
+            Node::new("sight_leaf_LOD0", Some(0)).rotated([fold, 0.0, 0.0, fold]),
+            Node::new("sight_leaf_LOD1", Some(1)).rotated([fold, 0.0, 0.0, fold]),
+            Node::new("sight_leaf_LOD2", Some(2)).rotated([fold, 0.0, 0.0, fold]),
+            tube,
+        ],
+        &[
+            RECEIVER,
+            RECEIVER + 1,
+            RECEIVER + 2,
+            STOCK0,
+            STOCK0 + 1,
+            STOCK0 + 2,
+            LEVER0,
+            LEVER0 + 1,
+            LEVER0 + 2,
+            PIVOT,
+            TUBE,
+        ],
+    );
+    m.mesh_names = (0..3)
+        .map(|_| "receiver".to_string())
+        .chain((0..3).map(|_| "stock".to_string()))
+        .chain((0..3).map(|_| "stock_lever".to_string()))
+        .chain((0..3).map(|_| "sight_leaf".to_string()))
+        .collect();
+    m
+}
+
+#[test]
+fn a_body_standing_at_its_pivot_is_hidden_with_its_levels_and_what_lies_below_it() {
+    const NAMES: [&str; 3] = ["stock", "stock_lever", "sight_leaf"];
+    let declaration = hides(json!(NAMES));
+    // The host reads the declaration off the socket, and names the bodies the declaration
+    // may name (the nodes of the file, each once).
+    let s = rifle(declaration.clone()).inspect().unwrap();
+    assert_eq!(s.sockets["buffer_tube"].hides, NAMES);
+    assert!(s.lod.warnings.is_empty(), "{:?}", s.lod.warnings);
+    // (The nodes are listed as the file names them: `stock_LOD0`; the declaration names the
+    // object, `stock`, and the levels are found from it.)
+    for name in ["stock_LOD0", "stock_lever_LOD2", "sight_leaf_LOD1"] {
+        assert!(s.nodes.iter().any(|n| n == name), "{name}: {:?}", s.nodes);
+    }
+    let m = rifle(declaration);
+    let all = drawn(&m, &[]);
+    // Without a mount: every body at every level, the leaf turned as folded below its pivot.
+    for body in [RECEIVER, STOCK0, LEVER0, LEAF0] {
+        for (node, level) in [(body, 0), (body + 1, 1), (body + 2, 2)] {
+            assert_eq!(all.get(&(node, level)), Some(&1), "{all:?}");
+        }
+    }
+    assert_eq!(all.len(), 12, "{all:?}");
+    // The mount's names hide the bodies that stand at their pivots as they hide a body at
+    // the origin: their node at every level, wherever it stands in the scene, and the leaf
+    // under the sight's pivot with them. The receiver stays, at every level.
+    let hidden = drawn(&m, &NAMES);
+    for body in [STOCK0, LEVER0, LEAF0] {
+        for (node, level) in [(body, 0), (body + 1, 1), (body + 2, 2)] {
+            assert!(
+                !hidden.contains_key(&(node, level)),
+                "node {node} at level {level} is drawn: {hidden:?}"
+            );
+        }
+    }
+    // The receiver stays: its finest at level 0, the others standing in at theirs.
+    assert_eq!(hidden.len(), 3, "{hidden:?}");
+    for stays in [(RECEIVER, 0), (RECEIVER + 1, 1), (RECEIVER + 2, 2)] {
+        assert_eq!(hidden.get(&stays), Some(&1), "{hidden:?}");
+    }
+    // A pivot's name hides everything below it, the leaf of every level.
+    assert_eq!(drawn(&m, &["pivot_sight"]), drawn(&m, &["sight_leaf"]));
+    // A body is hidden by the name of its object (the levels are found from it) and by the
+    // name of its node.
+    assert_eq!(drawn(&m, &["stock"]), drawn(&m, &["stock_LOD0"]));
+    assert!(!drawn(&m, &["stock"]).contains_key(&(STOCK0, 0)));
+    let stock = drawn(&m, &["stock"]);
+    assert!(stock.contains_key(&(LEVER0, 0)), "{stock:?}");
+}

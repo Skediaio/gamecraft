@@ -8,6 +8,31 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-11-28: A socket declares the sockets a mount on it covers, and covering is mutual
+
+A game's builder found that a carry handle mounted over the whole top rail of a weapon did not
+stop a second attachment from going on the rail's own socket: two mounts on one covered stretch.
+Decisions:
+
+- **The declaration is the socket node's**, in the glTF, in the form `hides` already uses:
+  `extras.gamecraft.covers` on the node `socket_<name>` names the other sockets of the model that
+  a mount on it covers while it is there. For the same reasons as `hides` (the model knows what
+  its mounts take up; whoever mounts should not repeat it), and derived data in the same way: in
+  no file of the world, and a world without it keeps its text and its state hash.
+- **Covering is mutual.** A socket refuses while a mount sits on a socket that declares it covers
+  this one, and while a mount sits on a socket this one covers, whichever was filled first.
+  Chosen over the one-way rule (only the socket that is named refuses): with that, mounting the
+  small sight first and the handle after it puts both on one stretch, the same fault in another
+  order.
+- **A model that declares nothing mounts as before.** No command measures the overlap of
+  geometry: bounds say nothing about where a clamp reaches, so the declaration is the pack's.
+- **A name must be another socket of the model**, at most 32; the rest of a declaration is a
+  warning of the model and is left out.
+- **What the engine knows is asked for**: `asset.list` says what each socket covers (`covers`);
+  the answer of `attachment.add` and `.set` and each mount of `attachment.list` say what the
+  mount covers (`covers`). The error of a refusal names the mount that is in the way and its
+  path.
+
 ### 2026-11-28: A `_LOD<n>` name with no coarser twin is drawn at its own level only
 
 A large building of a pack in the making drew more triangles at its far level than at its
