@@ -167,6 +167,28 @@ fn hides_json(s: &ModelSummary) -> Value {
     Value::Object(out)
 }
 
+/// The reticles of a model, for `asset.list`: per node that declares one, what it says of the
+/// dot and where its lens is in the asset's own axes.
+fn reticles_json(s: &ModelSummary) -> Value {
+    Value::Array(
+        s.reticles
+            .iter()
+            .map(|r| {
+                json!({
+                    "node": r.name,
+                    "shape": r.shape.name(),
+                    "radius_moa": r.radius_moa,
+                    "color_srgb": r.color_srgb,
+                    "brightness": r.brightness,
+                    "aperture_m": r.aperture_m,
+                    "position": r.centre(),
+                    "axis": r.axis(),
+                })
+            })
+            .collect(),
+    )
+}
+
 /// What a model collides as with the `mesh` collider, for `asset.list`.
 fn collider_json(s: &ModelSummary) -> Value {
     json!({
@@ -303,8 +325,12 @@ pub(crate) fn asset_specs() -> Vec<CommandSpec> {
              where they come from; a collider node outside its scene is not read and is named), \
              `warnings` (all that is wrong with its file, as sentences: its `lod_warnings` and \
              the `note` of its `collider`), the names of its nodes (`nodes`: what a socket's \
-             `hides` can name) and what each socket hides while something is mounted on it \
-             (`hides`; `sockets` names them), or the problem that kept it from being read; how \
+             `hides` can name), what each socket hides while something is mounted on it \
+             (`hides`; `sockets` names them) and the reticles its nodes declare \
+             (`reticles`: an optic's dot, the lens it is seen through and the sight's line, in \
+             the asset's own axes; a broken field is a warning and takes the nearest value, a \
+             reticle that cannot be drawn is a warning and none), or the problem that kept it \
+             from being read; how \
              many entities of the world shown use it (an entity's attachments' models are the \
              entity's use too, and so are the roads whose material and the decals that name an \
              image). An image (a road material's, a decal's) is an asset of its own: `kind` \
@@ -317,7 +343,8 @@ pub(crate) fn asset_specs() -> Vec<CommandSpec> {
             "{assets: [{path, pack, kind, license, author, source_url, title, changes, bytes, \
              files, triangles, bounds: {min, max} | null, collider: {source: \"colliders\" | \
              \"meshes\" | \"box\", parts, boxes: [{center, half}], note}, sockets: [names], nodes: \
-             [names], hides: {socket: [names]}, lods: \
+             [names], hides: {socket: [names]}, reticles: [{node, shape, radius_moa, \
+             color_srgb, brightness, aperture_m, position, axis}], lods: \
              [{level, \
              triangles, until_m}], draw_distance_m, lod_source, lod_warnings, warnings: \
              [sentences], problem, \
@@ -646,6 +673,10 @@ impl Host {
                 },
                 "hides": match &a.summary {
                     Some(Ok(s)) => hides_json(s),
+                    _ => Value::Null,
+                },
+                "reticles": match &a.summary {
+                    Some(Ok(s)) => reticles_json(s),
                     _ => Value::Null,
                 },
                 "lods": lods,
