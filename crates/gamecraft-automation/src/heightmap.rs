@@ -16,64 +16,41 @@ use crate::projects::writable;
 use gamecraft_engine::{CommandSpec, ParamType as T, param};
 use gamecraft_project::geotiff;
 use gamecraft_project::{
-    ElevationFormat, HEIGHTMAP_DIR, MAX_ELEVATION_BYTES, TILE_BYTES, decode_tile, encode_tiles,
-    read_elevation, tile_file_name,
+    ElevationFormat, MAX_ELEVATION_BYTES, TILE_BYTES, TILES_DIR, encode_tiles, read_elevation,
+    tile_file_name,
 };
 use gamecraft_world::{Heightmap, Terrain, TerrainSource, World};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 /// The folder of the heightmap's tiles in the pack folder `pack`, world `world`.
 pub(crate) fn dir(pack: &Path, world: &str) -> PathBuf {
-    pack.join("worlds")
-        .join(world)
-        .join("terrain")
-        .join(HEIGHTMAP_DIR)
+    pack.join("worlds").join(world).join(TILES_DIR)
 }
 
 /// Reads the tiles the terrain names in the pack folder `pack` (resolved) for the world
 /// `world`: every tile a plain file inside the pack, of the right size, and together what
-/// the document names. An error, never a panic, for anything else.
+/// the document names ([`gamecraft_project::read_tiles`], the reader every host uses). An
+/// error, never a panic, for anything else.
 pub(crate) fn read(pack: &Path, world: &str, terrain: &Terrain) -> Result<Heightmap, String> {
-    let TerrainSource::Heightmap { cols, rows, .. } = &terrain.source else {
-        return Err("the terrain's source is not a heightmap".into());
-    };
     let folder = dir(pack, world);
-    let (tx, tz) = Heightmap::tiles_of(*cols, *rows);
-    let mut tiles = BTreeMap::new();
-    for tz_i in 0..tz {
-        for tx_i in 0..tx {
-            let (px, pz) = (tx_i as i32, tz_i as i32);
-            let path = folder.join(tile_file_name(px, pz));
-            let missing = || format!("tile ({px}, {pz}) is missing from `{}`", folder.display());
-            let Ok(real) = fs::canonicalize(&path) else {
-                return Err(missing());
-            };
-            let Ok(meta) = fs::metadata(&real) else {
-                return Err(missing());
-            };
-            if !real.starts_with(pack) || !meta.is_file() {
-                return Err(missing());
-            }
-            if meta.len() != TILE_BYTES as u64 {
-                return Err(format!(
-                    "tile ({px}, {pz}) holds {} bytes, {TILE_BYTES} expected",
-                    meta.len()
-                ));
-            }
-            let bytes =
-                fs::read(&real).map_err(|e| format!("cannot read `{}`: {e}", path.display()))?;
-            let tile = decode_tile(&bytes).map_err(|e| format!("tile ({px}, {pz}): {e}"))?;
-            tiles.insert(tile.place, tile.samples);
+    gamecraft_project::read_tiles(terrain, |(px, pz)| {
+        let path = folder.join(tile_file_name(px, pz));
+        let missing = || format!("tile ({px}, {pz}) is missing from `{}`", folder.display());
+        let real = fs::canonicalize(&path).map_err(|_| missing())?;
+        let meta = fs::metadata(&real).map_err(|_| missing())?;
+        if !real.starts_with(pack) || !meta.is_file() {
+            return Err(missing());
         }
-    }
-    let map = Heightmap::from_tiles(*cols, *rows, tiles)?;
-    // What the document names, exactly: the terrain checks.
-    let mut copy = terrain.clone();
-    copy.set_heightmap(map.clone()).map_err(|e| e.to_string())?;
-    Ok(map)
+        if meta.len() != TILE_BYTES as u64 {
+            return Err(format!(
+                "tile ({px}, {pz}) holds {} bytes, {TILE_BYTES} expected",
+                meta.len()
+            ));
+        }
+        fs::read(&real).map_err(|e| format!("cannot read `{}`: {e}", path.display()))
+    })
 }
 
 /// Writes the tiles of `map` that differ from the folder's and removes the folder's tile

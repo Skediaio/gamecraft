@@ -196,6 +196,189 @@ fn a_pgm_becomes_the_terrain_and_the_project_keeps_its_samples() {
 }
 
 #[test]
+fn an_export_with_its_assets_carries_the_heightmaps_tiles_beside_the_file() {
+    let dir = TempDir::new("heightmap-export");
+    // Two tiles: 134 samples along x, 129 along z.
+    fs::write(dir.join("dem.pgm"), pgm16(N + 5, N, raw)).unwrap();
+    let mut h = host_in(&dir);
+    ok(&mut h, "file.new", json!({"name": "Map", "seed": 1}));
+    let r = ok(
+        &mut h,
+        "terrain.import",
+        json!({"path": "dem.pgm", "scale_m": 0.5, "offset_m": -10.0, "size_m": 1024}),
+    );
+    assert_eq!(r["tiles"], 2, "{r}");
+    let content = r["content"].as_str().expect("the content hash").to_string();
+    ok(
+        &mut h,
+        "project.new",
+        json!({"path": "map", "id": "map", "name": "Map", "world": "main"}),
+    );
+    fs::create_dir_all(dir.join("out")).unwrap();
+    fs::create_dir_all(dir.join("theirs")).unwrap();
+    let project_tiles = dir.join("map/worlds/main/terrain/heightmap");
+    let native: Vec<Vec<u8>> = ["tile_0_0.bin", "tile_1_0.bin"]
+        .iter()
+        .map(|tile| fs::read(project_tiles.join(tile)).unwrap())
+        .collect();
+
+    // Without the flag nothing changes: one file, no folder beside it, and the answer says
+    // nothing was carried.
+    let plain = ok(&mut h, "project.export", json!({"path": "plain.gamecraft"}));
+    assert_eq!(plain["heightmap"], Value::Null, "{plain}");
+    assert!(!dir.join("terrain").exists());
+
+    // With it, the tiles are beside the file as a project keeps them beside its world, so a
+    // page that serves the folder finds them where it looks for them.
+    let with = ok(
+        &mut h,
+        "project.export",
+        json!({"path": "out/map.gamecraft", "with_assets": true}),
+    );
+    let heightmap = &with["heightmap"];
+    assert!(
+        heightmap["dir"]
+            .as_str()
+            .unwrap()
+            .ends_with("/out/terrain/heightmap"),
+        "{with}"
+    );
+    assert_eq!(
+        heightmap["files"],
+        json!([
+            "terrain/heightmap/tile_0_0.bin",
+            "terrain/heightmap/tile_1_0.bin"
+        ]),
+        "{with}"
+    );
+    assert_eq!(heightmap["written"], heightmap["files"], "{with}");
+    let beside = dir.join("out/terrain/heightmap");
+    for (tile, bytes) in ["tile_0_0.bin", "tile_1_0.bin"].iter().zip(&native) {
+        assert_eq!(
+            &fs::read(beside.join(tile)).unwrap(),
+            bytes,
+            "{tile} is the project's"
+        );
+    }
+    assert!(
+        dir.join("out/assets/.gamecraft-export").is_file(),
+        "the marker says the folder is the export's own"
+    );
+    // The document is the same file with or without the flag.
+    assert_eq!(
+        fs::read(dir.join("out/map.gamecraft")).unwrap(),
+        fs::read(dir.join("plain.gamecraft")).unwrap()
+    );
+
+    // Read back from that folder with the reader of a project, the tiles give the samples
+    // the exported document names: the same ones the project's own folder gives.
+    let terrain = h.session().document().terrain.clone().unwrap();
+    let read = gamecraft_project::read_tiles(&terrain, |(tx, tz)| {
+        fs::read(beside.join(gamecraft_project::tile_file_name(tx, tz)))
+            .map_err(|e| format!("tile ({tx}, {tz}): {e}"))
+    })
+    .unwrap();
+    assert_eq!(
+        gamecraft_world::Heightmap::content_text(read.content_hash()),
+        content
+    );
+    assert_eq!(
+        read.content_hash(),
+        terrain.heightmap().unwrap().content_hash()
+    );
+
+    // Over its own export again: the tiles are the same, so none is written; with overwrite,
+    // a tile that changed there is replaced with the document's.
+    let again = ok(
+        &mut h,
+        "project.export",
+        json!({"path": "out/map.gamecraft", "with_assets": true, "overwrite": true}),
+    );
+    assert_eq!(again["heightmap"]["written"], json!([]), "{again}");
+    fs::write(beside.join("tile_1_0.bin"), b"stale").unwrap();
+    fs::remove_file(dir.join("out/map.gamecraft")).unwrap();
+    let e = err(
+        &mut h,
+        "project.export",
+        json!({"path": "out/map.gamecraft", "with_assets": true}),
+    );
+    assert!(
+        e.contains("overwrite") && e.contains("terrain/heightmap/tile_1_0.bin"),
+        "{e}"
+    );
+    assert!(
+        !dir.join("out/map.gamecraft").exists(),
+        "nothing is written"
+    );
+    let over = ok(
+        &mut h,
+        "project.export",
+        json!({"path": "out/map.gamecraft", "with_assets": true, "overwrite": true}),
+    );
+    assert_eq!(
+        over["heightmap"]["written"],
+        json!(["terrain/heightmap/tile_1_0.bin"]),
+        "{over}"
+    );
+    assert_eq!(fs::read(beside.join("tile_1_0.bin")).unwrap(), native[1]);
+
+    // A folder that is no export's is never written over: a tile that differs there is an
+    // error, overwrite or not, and nothing is written at all.
+    fs::create_dir_all(dir.join("theirs/terrain/heightmap")).unwrap();
+    fs::write(dir.join("theirs/terrain/heightmap/tile_0_0.bin"), b"other").unwrap();
+    for overwrite in [false, true] {
+        let e = err(
+            &mut h,
+            "project.export",
+            json!({"path": "theirs/map.gamecraft", "with_assets": true, "overwrite": overwrite}),
+        );
+        assert!(
+            e.contains("terrain/heightmap/tile_0_0.bin") && e.contains(".gamecraft-export"),
+            "{e}"
+        );
+    }
+    assert!(!dir.join("theirs/map.gamecraft").exists());
+    assert_eq!(
+        fs::read(dir.join("theirs/terrain/heightmap/tile_0_0.bin")).unwrap(),
+        b"other"
+    );
+
+    // A heightmap whose samples the document does not hold (a project opened with a bad
+    // tile): an export that should carry them refuses, saying why, and writes nothing; one
+    // file alone is still written, as before.
+    let good = fs::read(project_tiles.join("tile_0_0.bin")).unwrap();
+    fs::write(project_tiles.join("tile_0_0.bin"), b"bad").unwrap();
+    let mut h = host_in(&dir);
+    let opened = ok(&mut h, "project.open", json!({"path": "map"}));
+    assert!(
+        !opened["terrain"]["heightmap"]["error"].is_null(),
+        "{opened}"
+    );
+    let e = err(
+        &mut h,
+        "project.export",
+        json!({"path": "out/bare.gamecraft", "with_assets": true}),
+    );
+    assert!(
+        e.contains("no ground") && e.contains("terrain.import"),
+        "{e}"
+    );
+    assert!(
+        !dir.join("out/bare.gamecraft").exists(),
+        "nothing is written"
+    );
+    assert_eq!(fs::read(beside.join("tile_0_0.bin")).unwrap(), native[0]);
+    let alone = ok(
+        &mut h,
+        "project.export",
+        json!({"path": "out/bare.gamecraft"}),
+    );
+    assert_eq!(alone["heightmap"], Value::Null, "{alone}");
+    assert!(dir.join("out/bare.gamecraft").is_file());
+    fs::write(project_tiles.join("tile_0_0.bin"), good).unwrap();
+}
+
+#[test]
 fn text_and_raw_files_import_and_bad_files_are_errors() {
     let dir = TempDir::new("heightmap-formats");
     let mut h = host_in(&dir);

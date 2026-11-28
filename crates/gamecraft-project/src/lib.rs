@@ -63,8 +63,8 @@ pub use error::ProjectError;
 pub use fields::WORLD_FORMAT;
 pub use heightmap::{
     ElevationFormat, HEIGHTMAP_DIR, MAX_ELEVATION_BYTES, TILE_BYTES, TILE_HEADER,
-    TILE_HEADER_BYTES, Tile, decode_tile, encode_tile, encode_tiles, read_elevation,
-    tile_file_name,
+    TILE_HEADER_BYTES, TILES_DIR, Tile, decode_tile, encode_tile, encode_tiles, read_elevation,
+    read_tiles, tile_file_name, tile_path,
 };
 pub use layer::LAYER_FORMAT;
 pub use lod::{

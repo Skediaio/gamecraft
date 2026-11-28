@@ -347,8 +347,10 @@ drops the earlier layer of its name).
   tests and exchange; its answer names the pack that has the world's models (`pack`), the files
   it needs of one (`needs`) and the models none has (`missing`). The file draws its models when it
   lies inside that pack or is opened with `--pack DIR`. With `with_assets: true` those files are
-  also copied into `assets/` beside the file: one folder to hand over, which `render`, `run` and
-  the window draw without a pack. `examples/skirmish/project` is the Skirmish as a project;
+  also copied into `assets/` beside the file, and the tiles of the world's heightmap into
+  `terrain/heightmap/` beside it: one folder to hand over, which `render`, `run` and
+  the window draw without a pack, and which the window's page in the browser also takes its
+  ground from (a world with a baked heightmap has none there without them). `examples/skirmish/project` is the Skirmish as a project;
   `examples/skirmish-night-mod` turns it to night, gives the enemies lanterns and adds a guard.
 
 ## Projectiles and behaviour

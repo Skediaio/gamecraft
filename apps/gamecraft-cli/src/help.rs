@@ -238,9 +238,11 @@ Actions:
   info     Print project.info: packs, worlds, layers with their entity counts, prefabs, warnings
   export   Write the project's world as one .gamecraft file. With --with-assets, the files its
            models need are copied into assets/ beside the file (same paths, licence records
-           included): render, run, info and the window then draw its models from there, with no
-           pack. The export only replaces files it wrote itself (assets/ holds a
-           .gamecraft-export marker); a different file in any other folder is an error
+           included) and the tiles of its heightmap into terrain/heightmap/ beside it: render,
+           run, info and the window then draw its models from there, with no pack, and the
+           window's page in the browser takes its ground from the tiles. The export only
+           replaces files it wrote itself (assets/ holds a .gamecraft-export marker); a
+           different file in any other folder is an error
   query    Run one read-only SQL SELECT on the project's index (kept in DIR/.gamecraft-index):
            tables entities, entity_tags, entity_components, prefabs; at most 1000 rows
   bake     Run the script SCRIPT (the JSON list of steps run --script takes, read one step at a

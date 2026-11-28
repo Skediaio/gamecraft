@@ -472,13 +472,18 @@ fn an_export_with_its_assets_draws_from_the_folder_beside_it() {
         json!({"path": "bare/plain.gamecraft"}),
     );
     assert_eq!(plain["assets"], Value::Null, "{plain}");
+    assert_eq!(plain["heightmap"], Value::Null, "{plain}");
     assert!(!dir.join("bare/assets").exists());
+    assert!(!dir.join("bare/terrain").exists());
     // With it, the files the world needs are copied beside the file, at the same paths.
     let with = ok(
         &mut h,
         "project.export",
         json!({"path": "out/yard.gamecraft", "with_assets": true}),
     );
+    // A flat world carries no heightmap.
+    assert_eq!(with["heightmap"], Value::Null, "{with}");
+    assert!(!dir.join("out/terrain").exists());
     let assets = &with["assets"];
     assert!(
         assets["dir"].as_str().unwrap().ends_with("/out/assets"),
