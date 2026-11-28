@@ -1,43 +1,130 @@
 name: release
 
-# A tag `v*` builds gamecraft-cli and the window gamecraft for Linux x86_64 in release mode and
-# publishes them together as one GitHub release, with a SHA-256 checksum each. A tag with a
-# hyphen (`v0.1.0-showcase.1`) is a pre-release. The release is created only once both are
-# built, so a tag never yields a release with a binary missing.
+# A pushed tag `v*` is a release (docs/releasing.md), in four jobs:
+#   verify  `cargo xtask release-check`: the tag is `v` and the manifest's version (or a
+#           pre-release of it), it is annotated, a release is on main; it writes the notes.
+#   gate    the gate of ci.yml, on the tagged commit and without build caches.
+#   build   gamecraft-cli and the gamecraft window for Linux x86_64, and SHA256SUMS over them.
+#   publish all of it as one GitHub release, a pre-release when the tag has a hyphen. It runs
+#           only when everything before it passed: a tag never yields half a release.
+# A dispatch does the same on a pushed tag and, with the default `dry_run`, stops before
+# publishing: the binaries and the notes are workflow artefacts then.
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The pushed tag (v*) to release
+        type: string
+        required: true
+      dry_run:
+        description: Verify, check and build only; publish nothing
+        type: boolean
+        default: true
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
+  # The tag of a push is the name of its ref; of a dispatch, the input.
+  RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
 
+# Every action is pinned to the commit its version tag resolves to; every checkout leaves no
+# credential behind (docs/releasing.md).
 jobs:
-  binaries:
+  verify:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+          # Every commit before the tag, for the notes and for the ancestry check.
+          fetch-depth: 0
+          persist-credentials: false
+      - name: The tag and main as they are on the remote
+        # The checkout fetches a pushed annotated tag as a lightweight one, and a release tag
+        # must be annotated. The ancestry check reads refs/remotes/origin/main, never a short
+        # name: a tag named `origin/main` could stand in for the branch.
+        run: |
+          git fetch --force origin "refs/tags/${RELEASE_TAG}:refs/tags/${RELEASE_TAG}" "+refs/heads/main:refs/remotes/origin/main"
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - name: The tag against the manifest, and the notes
+        # A tag without a hyphen is a release: its commit must be on main. A pre-release may be
+        # on any branch.
+        run: cargo xtask release-check "${RELEASE_TAG}" --main-ref refs/remotes/origin/main > notes.md
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-notes
+          path: notes.md
+          if-no-files-found: error
+      - name: The tag, for the jobs after
+        id: tag
+        run: echo "tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
+
+  gate:
+    needs: verify
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ needs.verify.outputs.tag }}
+      no_cache: true
+
+  build:
+    needs: [verify, gate]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      # No build cache here: a release is built from a clean checkout of the tagged commit.
       - name: Build
         run: cargo build --locked --release -p gamecraft-cli -p gamecraft
       - name: Package
         run: |
-          mkdir -p dist
+          mkdir dist
           for binary in gamecraft-cli gamecraft; do
-            name="${binary}-${GITHUB_REF_NAME}-x86_64-linux"
-            cp "target/release/${binary}" "dist/${name}"
-            (cd dist && sha256sum "${name}" > "${name}.sha256")
+            cp "target/release/${binary}" "dist/${binary}-${RELEASE_TAG}-x86_64-linux"
           done
-          cat dist/*.sha256
+          (cd dist && sha256sum -- * > SHA256SUMS && cat SHA256SUMS)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: gamecraft-${{ env.RELEASE_TAG }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    # A pushed tag publishes. A dispatch publishes only with dry_run false.
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false)
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: gamecraft-${{ env.RELEASE_TAG }}
+          path: dist
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-notes
+          path: notes
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
+        # --verify-tag: the release is of a tag that exists; nothing here creates one.
         run: |
-          flags=""
-          case "${GITHUB_REF_NAME}" in *-*) flags="--prerelease" ;; esac
-          gh release create "${GITHUB_REF_NAME}" dist/* ${flags} \
-            --title "GameCraft ${GITHUB_REF_NAME}" \
-            --notes "gamecraft-cli and the gamecraft window, built from ${GITHUB_SHA} for Linux x86_64 (the window needs a Vulkan driver). Verify each with: sha256sum -c <file>.sha256"
+          flags=()
+          case "${RELEASE_TAG}" in *-*) flags+=(--prerelease) ;; esac
+          gh release create "${RELEASE_TAG}" dist/* "${flags[@]}" --verify-tag \
+            --title "GameCraft ${RELEASE_TAG}" --notes-file notes/notes.md
