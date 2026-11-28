@@ -1461,6 +1461,25 @@ impl ResidentModel {
     }
 }
 
+/// What the items of a row of a model are made of, besides its instances ([`Scene::add_model_item`]).
+struct RowSource<'a> {
+    /// The entity of each instance.
+    ids: &'a [EntityId],
+    /// The parts at rest: a mesh, its material and where its level ends, with the nodes a
+    /// mount hides left out and an emissive override applied.
+    parts: &'a [(vc::MeshId, vc::MaterialId, f32)],
+    /// The levels drawn, as the variant shown has them.
+    levels: &'a [ResidentLevel],
+    /// The parts that move with the file's animation, among the levels drawn.
+    movers: &'a [Mover],
+    /// Where each level ends: by what decides the levels, and by the component, the file and
+    /// the rule alone.
+    ends: (Vec<f64>, Vec<f64>),
+    /// An emissive override for the moving parts, with a slot per material of the asset for
+    /// the variants it makes ([`Scene::glowing`]).
+    glow: Option<(&'a Emissive, &'a mut [Option<vc::MaterialId>])>,
+}
+
 /// The vertex arrays of one uploaded mesh, kept on the CPU for the far levels of cells.
 type CpuMesh = (Vec<[f32; 3]>, Vec<[f32; 3]>, Vec<[f32; 2]>, Vec<u32>);
 
@@ -4732,16 +4751,16 @@ impl Scene<'_> {
                     let ids: Vec<EntityId> = statics.iter().map(|s| s.entity.id).collect();
                     let before = self.built.models.len();
                     let items = self.add_model_item(
-                        &ids,
-                        &parts,
+                        RowSource {
+                            ids: &ids,
+                            parts: &parts,
+                            levels,
+                            movers,
+                            ends: (until_m.clone(), own_until_m.clone()),
+                            glow: glow.as_ref().map(|glow| (glow, variants.as_mut_slice())),
+                        },
                         instances,
                         m,
-                        movers,
-                        levels,
-                        until_m.clone(),
-                        own_until_m.clone(),
-                        glow.as_ref(),
-                        &mut variants,
                     );
                     if let Some(row) = self.built.models.get_mut(before) {
                         row.items = items;
@@ -4755,16 +4774,16 @@ impl Scene<'_> {
                         .collect();
                     let ids: Vec<EntityId> = characters.iter().map(|s| s.entity.id).collect();
                     let items = self.add_model_item(
-                        &ids,
-                        &parts,
+                        RowSource {
+                            ids: &ids,
+                            parts: &parts,
+                            levels,
+                            movers,
+                            ends: (until_m, own_until_m),
+                            glow: glow.as_ref().map(|glow| (glow, variants.as_mut_slice())),
+                        },
                         instances.clone(),
                         m,
-                        movers,
-                        levels,
-                        until_m,
-                        own_until_m,
-                        glow.as_ref(),
-                        &mut variants,
                     );
                     self.built.characters.push(CharacterGroup {
                         items,
@@ -4838,26 +4857,25 @@ impl Scene<'_> {
         id
     }
 
-    /// Adds the items of a model with its levels (`parts`: a mesh, its material and where its
-    /// level ends; the parts at rest of the levels drawn, with the nodes a mount hides left
-    /// out) and the items of the parts that move with the file's animation (`movers`: those
-    /// of the levels drawn), every one with `instances`, and remembers what is needed to
-    /// count what it draws (`ids`: the entity of each instance). An emissive override (`glow`)
-    /// glows the moving parts as it did the ones at rest ([`Self::glowing`]). The items, for
-    /// the row's posing.
+    /// Adds the items of a row of a model ([`RowSource`]) with `instances`: the parts at rest,
+    /// and the items of the parts that move with the file's animation, every one with the
+    /// row's instances; an emissive override glows the moving parts as [`Self::glowing`] did
+    /// the ones at rest. Remembers what is needed to count what it draws. The items, for the
+    /// row's posing.
     fn add_model_item(
         &mut self,
-        ids: &[EntityId],
-        parts: &[(vc::MeshId, vc::MaterialId, f32)],
+        source: RowSource<'_>,
         instances: Vec<Mat4>,
         m: &ResidentModel,
-        movers: &[Mover],
-        levels: &[ResidentLevel],
-        until_m: Vec<f64>,
-        own_until_m: Vec<f64>,
-        glow: Option<&Emissive>,
-        variants: &mut [Option<vc::MaterialId>],
     ) -> Vec<RowItem> {
+        let RowSource {
+            ids,
+            parts,
+            levels,
+            movers,
+            ends: (until_m, own_until_m),
+            glow,
+        } = source;
         let mut items = Vec::new();
         if !parts.is_empty() {
             items.push(self.row_item(parts, &instances, None));
@@ -4867,9 +4885,10 @@ impl Scene<'_> {
             moving.clear();
             for (level, &end) in mover.levels.iter().zip(&until_m) {
                 for &(mesh, material) in &level.parts {
-                    let material = match glow {
-                        Some(glow) => self.glowing(m, material, glow, variants),
-                        None => material,
+                    let material = if let Some((lit, variants)) = glow.as_mut() {
+                        self.glowing(m, material, *lit, variants)
+                    } else {
+                        material
                     };
                     moving.push((mesh, material, end as f32));
                 }
