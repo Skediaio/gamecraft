@@ -14,7 +14,8 @@ It draws with the wgpu renderer of [VisionCraft](https://github.com/Skediaio/vis
 follows the principles of [3DCraft](https://github.com/johancoppens/3dcraft): everything is a
 command, never crash, deterministic, tested by machines.
 
-Status: version 0.0.0, milestone M0 (the foundation). See the [roadmap](docs/roadmap.md).
+Status: pre-releases of 0.1.0 are out (`v0.1.0-showcase.N`); nothing final is released yet. See
+the [roadmap](docs/roadmap.md).
 
 ## Workspace layout
 
@@ -30,7 +31,7 @@ Dependencies point downwards only.
 | `crates/gamecraft-sim` | The deterministic fixed-step simulation. |
 | `crates/gamecraft-world` | The world document: terrain, environment, entities, components. |
 | `crates/gamecraft-math` | Portable maths, seeded randomness, noise, the state hash. |
-| `xtask` | The workspace's own checks: `cargo xtask layers`, `wasm`, `ci`. |
+| `xtask` | The workspace's own checks: `cargo xtask layers`, `wasm`, `ci`; `release-check` for a release. |
 
 Rules are in [AGENTS.md](AGENTS.md), the map in [docs/architecture.md](docs/architecture.md),
 decisions in [docs/decisions.md](docs/decisions.md). Code attribution is in

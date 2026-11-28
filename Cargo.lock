@@ -913,7 +913,7 @@ dependencies = [
 
 [[package]]
 name = "gamecraft"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "console_error_panic_hook",
  "gamecraft-automation",
@@ -937,7 +937,7 @@ dependencies = [
 
 [[package]]
 name = "gamecraft-automation"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "gamecraft-engine",
  "gamecraft-math",
@@ -948,7 +948,7 @@ dependencies = [
 
 [[package]]
 name = "gamecraft-cli"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "gamecraft-automation",
  "gamecraft-engine",
@@ -962,7 +962,7 @@ dependencies = [
 
 [[package]]
 name = "gamecraft-engine"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "gamecraft-math",
  "gamecraft-nav",
@@ -975,7 +975,7 @@ dependencies = [
 
 [[package]]
 name = "gamecraft-index"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "gamecraft-project",
  "gamecraft-world",
@@ -985,7 +985,7 @@ dependencies = [
 
 [[package]]
 name = "gamecraft-math"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "glam",
  "libm",
@@ -993,7 +993,7 @@ dependencies = [
 
 [[package]]
 name = "gamecraft-nav"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "gamecraft-math",
  "gamecraft-world",
@@ -1001,7 +1001,7 @@ dependencies = [
 
 [[package]]
 name = "gamecraft-project"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "gamecraft-math",
  "gamecraft-world",
@@ -1012,7 +1012,7 @@ dependencies = [
 
 [[package]]
 name = "gamecraft-render"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "gamecraft-math",
  "gamecraft-project",
@@ -1030,7 +1030,7 @@ dependencies = [
 
 [[package]]
 name = "gamecraft-sim"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "gamecraft-math",
  "gamecraft-world",
@@ -1040,7 +1040,7 @@ dependencies = [
 
 [[package]]
 name = "gamecraft-wasmcheck"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "gamecraft-engine",
  "gamecraft-math",
@@ -1052,7 +1052,7 @@ dependencies = [
 
 [[package]]
 name = "gamecraft-world"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "gamecraft-math",
  "postcard",
@@ -4732,7 +4732,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xtask"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "serde_json",
 ]

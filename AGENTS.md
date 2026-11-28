@@ -61,6 +61,7 @@ Read this file first, then `docs/`.
 | `docs/development.md` | Build, test, run; the VisionCraft dependency and how to move it |
 | `docs/control-protocol.md` | The JSON-lines protocol and MCP: how agents drive the engine |
 | `docs/agent.md` | The guide for an agent that *uses* GameCraft to build and play a world, with a worked example |
+| `docs/releasing.md` | How a release is cut: the tag, what the release pipeline checks, the dry run |
 
 ## 2. Workspace map
 
@@ -79,7 +80,7 @@ crates/
 apps/
   gamecraft-cli          L5  headless CLI: commands, run, batch, serve, mcp, render
   gamecraft              L5  the window, native and in the browser: walk, look, play (winit on wgpu)
-xtask/                       cargo xtask layers | wasm | ci | wasm-hash
+xtask/                       cargo xtask layers | wasm | ci | wasm-hash | release-check
 ```
 
 **Layering is enforced** by `cargo xtask layers`. A crate may depend only on lower layers;
@@ -224,7 +225,8 @@ cargo test -p gamecraft-engine --test panic_hunt   # if you added or changed com
 ```
 
 `cargo xtask ci` runs fmt, clippy, the tests, layers and wasm in one go; it is the gate, and CI
-runs the same. While iterating, run the tests of the crates you touched and keep the full gate
+runs the same, on a branch and again on a tagged commit in the release pipeline
+(`docs/releasing.md`). While iterating, run the tests of the crates you touched and keep the full gate
 for the end of a piece of work. Tests that need a GPU skip themselves, saying so, when no adapter
 exists; with `GAMECRAFT_REQUIRE_GPU=1` a missing adapter is a failure.
 
@@ -250,4 +252,5 @@ bad parameters give an error that names the parameter, and a line in `docs/contr
 
 - `docs/roadmap.md`: milestones, status and the current focus.
 - `docs/decisions.md`: decisions taken and open.
+- `docs/releasing.md`: releases are tags; how one is cut and what the pipeline checks.
 - `ATTRIBUTION.md`: where ported code and methods come from.
