@@ -50,6 +50,7 @@ web-sys = { workspace = true, features = [
     "Request",
     "RequestInit",
     "Response",
+    "Storage",
     "UrlSearchParams",
     "Window",
 ] }

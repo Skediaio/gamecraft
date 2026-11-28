@@ -44,21 +44,39 @@ draws a crosshair (`crosshair`, default true). The window starts in that view, F
 select do nothing where the third person is forbidden (one line says why), and a `view.set` over
 `--stdin` while it plays applies at once. `--view first|third` starts in that view instead, at
 every start (F5 too), and is refused with a sentence where the world forbids it. A picture
-(`view.render`, `gamecraft-cli render`) is taken from anywhere: the rule binds the window. Keys:
+(`view.render`, `gamecraft-cli render`) is taken from anywhere: the rule binds the window.
 
-| Key | Does |
-|---|---|
-| W / S | walk forward / back |
-| A / D | strafe left / right |
-| Shift | run |
-| Space | jump |
-| E | interact (`sim.input`'s `interact`) |
-| mouse | turn (the input's `yaw_deg`) and look up and down (the camera, and the input's `pitch_deg` for a launcher); click the window to lock the pointer |
-| left button | fire the character's launcher (`fire`) once the pointer is locked; tracers, impact puffs and, in first person, a crosshair are drawn |
-| Esc | release the pointer |
-| F1 | first or third person (nothing where the world forbids the third person) |
-| F5 | restart the simulation from the document, in the starting view again |
-| P | pause |
+**The controls are data** (`docs/design/controls.md`): every action the window can be asked
+for (`jump`, `fire`, `move_forward`, `stance_adjust`, ...) is bound to device inputs by an
+action map in three layers, the top one that has an action giving its whole list: the engine's
+defaults (the table below), a pack's `controls.json` (a game sets its own: R reloads, Ctrl and
+the wheel adjust the stance, Q and E lean), and the user's own overrides. The commands
+`input.actions`, `input.bind`, `input.unbind`, `input.reset` and `input.conflicts` read and
+change the map over the control channel, for an agent and for the controls menu to come; a
+window's keys follow at once. The user's layer is kept in `$XDG_CONFIG_HOME/gamecraft/
+controls.json` (else `~/.config/gamecraft/controls.json`), in the browser in the page's local
+storage. The default map:
+
+| Action | Input | Does |
+|---|---|---|
+| `move_forward` | W +1, S -1, left stick up | walk forward / back (`forward`) |
+| `move_right` | D +1, A -1, left stick right | strafe right / left (`right`) |
+| `run` | Shift, left stick click, left trigger | run (`run`) |
+| `jump` | Space, south button | jump (`jump`) |
+| `fire` | left mouse button, right trigger | fire the character's launcher (`fire`) once the pointer is locked; tracers, impact puffs and, in first person, a crosshair are drawn |
+| `reload` | nothing by default | reload (`reload`, not yet in `sim.input`) |
+| `look_x`, `look_y` | the mouse's movement, the right stick | turn (the input's `yaw_deg`) and look up and down (the camera, and the input's `pitch_deg` for a launcher); click the window to lock the pointer |
+| `free_look` | Alt held (200 ms), or Alt double-tapped (300 ms) | free look: the mouse turns the head, not the body (not yet in `sim.input`) |
+| `toggle_view` | F1, select | first or third person (nothing where the world forbids the third person) |
+| `interact` | E, west button | interact (`sim.input`'s `interact`) |
+| `pause` | P, start | pause |
+| `restart` | F5 | restart the simulation from the document, in the starting view again |
+| `release` | Esc | release the pointer |
+| `crouch`, `prone`, `stance_up`, `stance_down`, `stance_adjust`, `lean_left`, `lean_right`, `lean_adjust` | nothing by default | the stance and leaning (not yet in `sim.input`: a pack binds them, as Salvo does Ctrl and the wheel for the stance) |
+
+A binding may carry modifiers (`ctrl+WheelUp`), a trigger (`press`, `release`, `hold`,
+`toggle`, `double_tap`, `long_press`) and, for an axis, a scale. Two actions on one input are
+a conflict that `input.conflicts` reports; nothing is overwritten.
 
 ### Gamepad
 

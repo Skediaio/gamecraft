@@ -16,7 +16,7 @@
 //!   `web` fetches them): the files each model needs, and its measurement for the simulation.
 //!
 //! The pure parts ([`input`], [`pad`], [`clock`], [`pose`], [`rig`], [`notices`], [`args`],
-//! [`assets`]) are tested without a GPU.
+//! [`assets`], [`keys`]) are tested without a GPU.
 
 // The window is outside the deterministic core (layers L0 to L3): its camera and interpolation
 // maths is for display only and never reaches a simulation result, so the platform's sines are
@@ -32,6 +32,7 @@ pub mod control;
 pub mod game;
 pub mod gamepads;
 pub mod input;
+pub mod keys;
 pub mod notices;
 pub mod pad;
 pub mod pose;

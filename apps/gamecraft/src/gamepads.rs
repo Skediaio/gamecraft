@@ -80,10 +80,20 @@ impl Pads {
             left_trigger: trigger(Button::LeftTrigger2),
             right_trigger: trigger(Button::RightTrigger2),
             left_thumb: pad.is_pressed(Button::LeftThumb),
+            right_thumb: pad.is_pressed(Button::RightThumb),
+            left_bumper: pad.is_pressed(Button::LeftTrigger),
+            right_bumper: pad.is_pressed(Button::RightTrigger),
             south: pad.is_pressed(Button::South),
+            east: pad.is_pressed(Button::East),
+            north: pad.is_pressed(Button::North),
             west: pad.is_pressed(Button::West),
             start: pad.is_pressed(Button::Start),
             select: pad.is_pressed(Button::Select),
+            mode: pad.is_pressed(Button::Mode),
+            dpad_up: pad.is_pressed(Button::DPadUp),
+            dpad_down: pad.is_pressed(Button::DPadDown),
+            dpad_left: pad.is_pressed(Button::DPadLeft),
+            dpad_right: pad.is_pressed(Button::DPadRight),
         }
     }
 }

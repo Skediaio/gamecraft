@@ -1,13 +1,15 @@
 //! A gamepad turned into the same input records as the keyboard.
 //!
 //! Pure mapping, no device: [`PadState`] is a snapshot of one pad (what a backend such as
-//! `gilrs` reads), [`PadMapper`] turns snapshots into [`Controls`] changes and window
-//! [`Action`]s. The left stick walks (with a radial dead zone), the right stick looks at a
-//! speed in degrees per second, whatever the frame rate; the left stick's click or a held left
-//! trigger runs, the south button jumps, west interacts, the right trigger fires, start
-//! pauses and select switches the view.
+//! `gilrs` reads), [`PadMapper`] hands every button and stick of a snapshot to the
+//! [`Controls`] by its input, and the controls' map says what each does (by default: the left
+//! stick walks, with a radial dead zone; the right stick looks at a speed in degrees per
+//! second, whatever the frame rate; the left stick's click or a held left trigger runs, the
+//! south button jumps, west interacts, the right trigger fires, start pauses and select
+//! switches the view).
 
 use crate::input::{Action, Controls};
+use gamecraft_engine::controls::Input;
 
 /// Stick deflection below this is ignored (a stick never rests at exactly zero).
 pub const DEAD_ZONE: f64 = 0.2;
@@ -63,10 +65,30 @@ pub struct PadState {
     pub south: bool,
     /// West button (X, square).
     pub west: bool,
-    /// Start.
+    /// Start (menu, options).
     pub start: bool,
-    /// Select (back, view).
+    /// Select (back, view, share).
     pub select: bool,
+    /// Mode (guide, home, PS).
+    pub mode: bool,
+    /// East button (B, circle).
+    pub east: bool,
+    /// North button (Y, triangle).
+    pub north: bool,
+    /// The right stick, clicked (R3).
+    pub right_thumb: bool,
+    /// The left bumper (L1, LB).
+    pub left_bumper: bool,
+    /// The right bumper (R1, RB).
+    pub right_bumper: bool,
+    /// The direction pad, up.
+    pub dpad_up: bool,
+    /// The direction pad, down.
+    pub dpad_down: bool,
+    /// The direction pad, left.
+    pub dpad_left: bool,
+    /// The direction pad, right.
+    pub dpad_right: bool,
 }
 
 /// A stick with the radial dead zone taken out: inside it nothing, outside it rescaled so the
@@ -114,43 +136,47 @@ pub fn look_step(x: f64, y: f64, dt_s: f64, config: &PadConfig) -> (f64, f64) {
 pub struct PadMapper {
     /// How the pad is read.
     pub config: PadConfig,
-    start_was: bool,
-    select_was: bool,
 }
 
 impl PadMapper {
     /// A mapper reading pads with `config`.
     pub fn new(config: PadConfig) -> PadMapper {
-        PadMapper {
-            config,
-            ..PadMapper::default()
-        }
+        PadMapper { config }
     }
 
-    /// Applies `state` for a frame of `dt_s` seconds to `controls`; returns the window actions
-    /// (start, select) that were pressed since the last snapshot.
+    /// Applies `state` for a frame of `dt_s` seconds to `controls`: both sticks, and every
+    /// button by its input (the triggers count as pressed past the threshold), so the map
+    /// says what each does. Returns the window actions that fired since the last snapshot.
     pub fn update(&mut self, state: &PadState, dt_s: f64, controls: &mut Controls) -> Vec<Action> {
         let c = &self.config;
         let (forward, right) = move_axes(state.left_x, state.left_y, c);
-        controls.pad_move(forward, right);
-        controls.pad_buttons(
-            state.left_thumb || state.left_trigger >= c.trigger_threshold,
-            state.south,
-            state.west,
-            state.right_trigger >= c.trigger_threshold,
-        );
+        controls.stick(Input::PadLeftStickY, forward);
+        controls.stick(Input::PadLeftStickX, right);
+        let pulled = |value: f64| value.is_finite() && value >= c.trigger_threshold;
+        for (input, held) in [
+            (Input::PadLeftThumb, state.left_thumb),
+            (Input::PadRightThumb, state.right_thumb),
+            (Input::PadLeftTrigger, state.left_bumper),
+            (Input::PadRightTrigger, state.right_bumper),
+            (Input::PadLeftTrigger2, pulled(state.left_trigger)),
+            (Input::PadRightTrigger2, pulled(state.right_trigger)),
+            (Input::PadSouth, state.south),
+            (Input::PadEast, state.east),
+            (Input::PadNorth, state.north),
+            (Input::PadWest, state.west),
+            (Input::PadStart, state.start),
+            (Input::PadSelect, state.select),
+            (Input::PadMode, state.mode),
+            (Input::PadDpadUp, state.dpad_up),
+            (Input::PadDpadDown, state.dpad_down),
+            (Input::PadDpadLeft, state.dpad_left),
+            (Input::PadDpadRight, state.dpad_right),
+        ] {
+            controls.input(input, held);
+        }
         let (yaw, pitch) = look_step(state.right_x, state.right_y, dt_s, c);
-        controls.turn(yaw, pitch);
-        let mut actions = Vec::new();
-        if state.start && !self.start_was {
-            actions.push(Action::Pause);
-        }
-        if state.select && !self.select_was {
-            actions.push(Action::ToggleView);
-        }
-        self.start_was = state.start;
-        self.select_was = state.select;
-        actions
+        controls.pad_look(yaw, pitch);
+        controls.take_actions()
     }
 }
 
@@ -250,6 +276,15 @@ mod tests {
         controls.ticked();
         let r = controls.record();
         assert!(!r.run && !r.jump && !r.interact && !r.fire);
+        // A button the map binds to nothing (the east button, by default) does nothing.
+        let east = PadState {
+            east: true,
+            ..PadState::default()
+        };
+        assert!(mapper.update(&east, 0.016, &mut controls).is_empty());
+        let r = controls.record();
+        assert!(!r.jump && !r.fire && !r.run && !r.interact);
+        mapper.update(&PadState::default(), 0.016, &mut controls);
     }
 
     #[test]

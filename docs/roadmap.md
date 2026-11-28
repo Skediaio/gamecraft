@@ -509,6 +509,22 @@ client, joining from a browser; several game masters and many players in one wor
 Menus and a heads-up display described as data, drawn in the window, readable and operable
 through commands.
 
+Begun 2026-11-28 out of turn, at the owner's request: **the controls are data**
+(`design/controls.md`, `decisions.md`). Named actions (buttons, held axes, relative axes) with
+bindings (a device input by its physical name, modifiers, a trigger, a scale), layered as the
+engine's defaults, a pack's `controls.json` and the user's own overrides; a resolver tells a
+hold, a toggle, a double tap and a long press apart, and Ctrl and the wheel adjust the stance
+while the plain wheel stays free. The host commands `input.actions`, `input.bind`,
+`input.unbind`, `input.reset` and `input.conflicts` read and change the map; the window's
+`Controls` reads it instead of matching keys. Open:
+
+- the controls menu, drawn in the window and operated through the same commands;
+- the simulation's side of the new actions (`stance_up`, `stance_down`, `stance_adjust`,
+  `crouch`, `prone`, `lean_left`, `lean_right`, `lean_adjust`, `free_look`, `reload`): fields
+  of `sim.input` (r10); until then the window holds their values and passes none on;
+- in the browser, a pack's `controls.json` beside a fetched world (today only a project or a
+  world file with a pack brings one), and something that changes the map there (the menu).
+
 ## M11: Mods and distribution
 
 Packaging a game and its mods, a web export, versioning and migration of the formats; a place

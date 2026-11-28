@@ -13,25 +13,31 @@
 use crate::control::Control;
 use crate::game::{Follows, Game};
 use crate::gamepads::Pads;
-use crate::input::{Action, Key};
+use crate::input::Action;
 use crate::pad::PadConfig;
 use crate::view::GameView;
 #[cfg(not(target_arch = "wasm32"))]
 use gamecraft_automation::Rendered;
+use gamecraft_engine::controls::Input;
 use gamecraft_render::{Quality, ShadowFilter};
 use std::sync::Arc;
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
 use web_time::Instant;
 use winit::application::ApplicationHandler;
-use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, WindowEvent};
+use winit::event::{
+    DeviceEvent, DeviceId, ElementState, MouseButton, MouseScrollDelta, WindowEvent,
+};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
-use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::keyboard::PhysicalKey;
 use winit::window::{CursorGrabMode, Window, WindowId};
 
 /// Frames after the pointer locks during which mouse movement is ignored: a browser can
 /// report the jump to the locked position as one large movement.
 const SETTLE_FRAMES: u8 = 2;
+/// Scroll pixels that make one notch of the wheel (a mouse that reports pixels, as a
+/// touchpad does); a mouse that reports lines gives one notch per line.
+const WHEEL_PIXELS_PER_NOTCH: f64 = 120.0;
 /// How long the window waits for the GPU to finish a frame it takes for `view.screenshot`
 /// ([`take_picture`]), seconds: a GPU that does not answer is told, not waited for.
 #[cfg(not(target_arch = "wasm32"))]
@@ -40,21 +46,15 @@ const PICTURE_WAIT_S: u64 = 10;
 #[cfg(not(target_arch = "wasm32"))]
 const START_SIZE: (f64, f64) = (1280.0, 720.0);
 
-/// The game key of a physical key: WASD, Shift, Space, E, F1, F5, P and Esc.
-pub fn key_of(code: KeyCode) -> Option<Key> {
-    Some(match code {
-        KeyCode::KeyW => Key::Forward,
-        KeyCode::KeyS => Key::Back,
-        KeyCode::KeyA => Key::Left,
-        KeyCode::KeyD => Key::Right,
-        KeyCode::ShiftLeft | KeyCode::ShiftRight => Key::Run,
-        KeyCode::Space => Key::Jump,
-        KeyCode::KeyE => Key::Interact,
-        KeyCode::F1 => Key::ToggleView,
-        KeyCode::F5 => Key::Restart,
-        KeyCode::KeyP => Key::Pause,
-        KeyCode::Escape => Key::Release,
-        _ => return None,
+/// The controls' input of a mouse button.
+fn mouse_input(button: MouseButton) -> Option<Input> {
+    Some(match button {
+        MouseButton::Left => Input::MouseLeft,
+        MouseButton::Right => Input::MouseRight,
+        MouseButton::Middle => Input::MouseMiddle,
+        MouseButton::Back => Input::MouseBack,
+        MouseButton::Forward => Input::MouseForward,
+        MouseButton::Other(_) => return None,
     })
 }
 
@@ -224,6 +224,8 @@ struct App {
     captured: bool,
     /// Frames left in which mouse movement is ignored after locking ([`SETTLE_FRAMES`]).
     settling: u8,
+    /// Scroll lines not yet a whole notch ([`WHEEL_PIXELS_PER_NOTCH`]).
+    wheel_lines: f64,
     last_frame: Option<Instant>,
     title: String,
     /// What was last told about whom the camera follows, so it is told once and again only
@@ -260,6 +262,7 @@ impl App {
             window: None,
             captured: false,
             settling: 0,
+            wheel_lines: 0.0,
             last_frame: None,
             title: String::new(),
             follows: None,
@@ -292,7 +295,7 @@ impl App {
         }
         self.captured = false;
         if let Some(game) = &mut self.game {
-            game.fire(false);
+            game.release_mouse();
         }
     }
 
@@ -410,6 +413,15 @@ impl App {
         }
     }
 
+    /// One notch of the wheel reached the game.
+    fn notch(&mut self, up: bool) {
+        if let Some(game) = &mut self.game
+            && game.wheel(up) == Some(Action::Release)
+        {
+            self.release();
+        }
+    }
+
     /// The window's attributes on this platform.
     fn attributes() -> winit::window::WindowAttributes {
         let attributes = Window::default_attributes().with_title("GameCraft");
@@ -467,6 +479,11 @@ impl ApplicationHandler for App {
                     let files = crate::web::load_assets(&mut world).await;
                     let gpu = Gpu::new(window.clone(), quality, shadow_filter).await?;
                     let mut game = Game::new(world);
+                    // The user's own controls the page kept.
+                    game.read_user_controls(crate::web::local_storage_get(
+                        crate::web::CONTROLS_KEY,
+                    ));
+                    game.persist_controls(true);
                     game.provide_assets(files);
                     Ok((game, gpu))
                 }
@@ -490,34 +507,49 @@ impl ApplicationHandler for App {
                 let PhysicalKey::Code(code) = event.physical_key else {
                     return;
                 };
-                let (Some(key), Some(game)) = (key_of(code), &mut self.game) else {
-                    return;
-                };
                 if event.repeat {
                     return;
                 }
+                let (Some(input), Some(game)) = (crate::keys::input_of(code), &mut self.game)
+                else {
+                    return;
+                };
                 let pressed = event.state == ElementState::Pressed;
-                if game.key(key, pressed) == Some(Action::Release) {
+                if game.input(input, pressed) == Some(Action::Release) {
                     self.release();
                 }
             }
-            WindowEvent::MouseInput {
-                state,
-                button: MouseButton::Left,
-                ..
-            } => {
+            WindowEvent::MouseInput { state, button, .. } => {
                 let pressed = state == ElementState::Pressed;
                 if pressed && !self.captured {
-                    // The click that locks the pointer does not fire.
+                    // The click that locks the pointer does nothing else.
                     self.capture();
-                } else if let Some(game) = &mut self.game {
-                    game.fire(pressed && self.captured);
+                } else if let (Some(input), Some(game)) = (mouse_input(button), &mut self.game) {
+                    let _ = game.input(input, pressed);
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                // Whole notches only: a line as it comes, 120 pixels each (a touchpad).
+                let lines = match delta {
+                    MouseScrollDelta::LineDelta(_, lines) => f64::from(lines),
+                    MouseScrollDelta::PixelDelta(pixels) => pixels.y / WHEEL_PIXELS_PER_NOTCH,
+                };
+                if lines.is_finite() {
+                    self.wheel_lines += lines;
+                }
+                while self.wheel_lines >= 1.0 {
+                    self.wheel_lines -= 1.0;
+                    self.notch(true);
+                }
+                while self.wheel_lines <= -1.0 {
+                    self.wheel_lines += 1.0;
+                    self.notch(false);
                 }
             }
             WindowEvent::Focused(false) => {
                 if let Some(game) = &mut self.game {
                     game.release_keys();
-                    game.fire(false);
+                    game.release_mouse();
                 }
                 self.release();
             }
@@ -565,6 +597,9 @@ pub fn run_native(mut game: Game, args: &crate::args::Args) -> Result<(), String
     // The window's frame for `view.screenshot`, kept by the control and read by the host.
     let frame = crate::control::LatestFrame::new();
     game.set_frame(Box::new(frame.clone()));
+    // The user's own controls, read now and kept whenever they change.
+    game.load_user_controls();
+    game.persist_controls(true);
     let mut app = App::new(
         args.quality,
         args.shadow_filter,

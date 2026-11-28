@@ -9,6 +9,7 @@ use crate::input::{Action, Controls, Key};
 use crate::notices::{Notices, shown_to};
 use crate::pose::{self, Pose, Poses};
 use crate::rig;
+use gamecraft_engine::controls::{ActionMap, Input, Layer};
 use gamecraft_engine::example_world;
 use gamecraft_math::{DVec3, yaw_forward};
 use gamecraft_render::{Camera, Quality};
@@ -18,6 +19,7 @@ use gamecraft_world::{
     TerrainSource, View, ViewMode, World,
 };
 use serde_json::{Value, json};
+use std::sync::Arc;
 
 fn close(a: f64, b: f64, tolerance: f64) -> bool {
     (a - b).abs() <= tolerance
@@ -159,6 +161,220 @@ fn the_mouse_turns_and_tilts_within_limits() {
     c.look(f64::NAN, f64::INFINITY);
     assert!(c.yaw_deg().is_finite() && c.pitch_deg().is_finite());
     assert!((0.0..360.0).contains(&c.yaw_deg()));
+}
+
+// ---- controls as data: the map says what a key does ----
+
+/// The input stored for the player, as `sim.state` lists it.
+fn stored_input(game: &mut Game) -> Value {
+    let state = game.session_mut().run("sim.state", &json!({})).unwrap();
+    let player = game.player().unwrap().0;
+    state["inputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["entity"] == json!(player))
+        .cloned()
+        .unwrap_or_else(|| {
+            // Nothing stored: the character still stands as it started.
+            json!({"entity": player, "forward": 0.0, "right": 0.0, "yaw_deg": 0.0, "run": false,
+                   "jump": false, "interact": false, "pitch_deg": 0.0, "fire": false})
+        })
+}
+
+#[test]
+fn a_rebound_key_acts_and_the_old_one_no_longer_does() {
+    let mut game = Game::new(example_world());
+    game.read_user_controls(Some(
+        r#"{"gamecraft_controls": 1, "bindings": {"jump": ["KeyX"]}}"#.to_string(),
+    ));
+    game.frame(DT);
+    // Space was jump: it is nothing now.
+    game.key(Key::Jump, true);
+    game.frame(DT);
+    assert_eq!(stored_input(&mut game)["jump"], json!(false));
+    game.key(Key::Jump, false);
+    // X jumps.
+    game.input(Input::KeyX, true);
+    game.frame(DT);
+    assert_eq!(stored_input(&mut game)["jump"], json!(true));
+    game.input(Input::KeyX, false);
+    game.frame(DT);
+    assert_eq!(stored_input(&mut game)["jump"], json!(false));
+    // What the map says is asked over the control channel: where each binding comes from.
+    let reply = execute(&mut game, "input.actions", json!({}));
+    let jump = reply["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == "jump")
+        .unwrap();
+    assert_eq!(jump["source"], "user");
+    assert_eq!(jump["bindings"][0]["input"], "KeyX");
+}
+
+#[test]
+fn a_binding_over_a_control_line_applies_to_the_keys_at_once() {
+    let mut game = Game::new(example_world());
+    game.frame(DT);
+    let reply = execute(
+        &mut game,
+        "input.bind",
+        json!({"action": "interact", "binding": "KeyF", "replace": true}),
+    );
+    assert_eq!(reply["bindings"][0]["input"], "KeyF");
+    // E no longer interacts; F does.
+    game.key(Key::Interact, true);
+    game.frame(DT);
+    assert_eq!(stored_input(&mut game)["interact"], json!(false));
+    game.key(Key::Interact, false);
+    game.input(Input::KeyF, true);
+    game.frame(DT);
+    assert_eq!(stored_input(&mut game)["interact"], json!(true));
+    game.input(Input::KeyF, false);
+    // The window's own keys move too: Esc released the pointer; X does now, Esc does not.
+    assert_eq!(game.key(Key::Release, true), Some(Action::Release));
+    game.key(Key::Release, false);
+    execute(
+        &mut game,
+        "input.bind",
+        json!({"action": "release", "binding": "KeyX", "replace": true}),
+    );
+    assert_eq!(game.key(Key::Release, true), None);
+    assert_eq!(game.input(Input::KeyX, true), Some(Action::Release));
+    game.input(Input::KeyX, false);
+}
+
+#[test]
+fn a_hold_a_toggle_and_the_ctrl_wheel_read_through_the_map() {
+    let mut map = ActionMap::defaults();
+    map.set_user(
+        Layer::parse(
+            r#"{"gamecraft_controls": 1, "bindings": {
+                "stance_adjust": ["ctrl+WheelUp"],
+                "reload": ["WheelUp"],
+                "crouch": [{"input": "KeyC", "trigger": "toggle"}],
+                "release": [{"input": "KeyX", "trigger": "hold"}]}}"#,
+        )
+        .unwrap(),
+    );
+    let mut c = Controls::with_map(0.0, Arc::new(map));
+    // X held for the hold's time releases the pointer; a tap does not.
+    c.input(Input::KeyX, true);
+    c.advance_ms(100.0);
+    assert!(c.take_actions().is_empty());
+    c.input(Input::KeyX, false);
+    c.input(Input::KeyX, true);
+    c.advance_ms(250.0);
+    assert_eq!(c.take_actions(), [Action::Release]);
+    c.input(Input::KeyX, false);
+    // A toggle latches: crouched after a tap, straight after the next.
+    c.input(Input::KeyC, true);
+    c.input(Input::KeyC, false);
+    c.ticked();
+    assert_eq!(c.record().extra["crouch"], json!(true));
+    c.input(Input::KeyC, true);
+    c.input(Input::KeyC, false);
+    c.ticked();
+    assert_eq!(c.record().extra["crouch"], json!(false));
+    // Ctrl and the wheel: one step up for the stance and nothing else; the plain wheel
+    // reloads for one tick. Both last until the tick.
+    c.input(Input::ControlLeft, true);
+    c.wheel(true);
+    let r = c.record();
+    assert_eq!(r.extra["stance_adjust"], json!(1.0));
+    assert_eq!(r.extra["reload"], json!(false));
+    c.ticked();
+    assert_eq!(
+        c.record().extra["stance_adjust"],
+        json!(0.0),
+        "read for one tick"
+    );
+    c.input(Input::ControlLeft, false);
+    c.wheel(true);
+    let r = c.record();
+    assert_eq!(r.extra["stance_adjust"], json!(0.0));
+    assert_eq!(r.extra["reload"], json!(true));
+    c.ticked();
+    assert_eq!(c.record().extra["reload"], json!(false));
+    // The record the engine gets leaves out what its `sim.input` does not list.
+    let own = c.record().params(EntityId(1));
+    assert!(own.get("crouch").is_none() && own.get("jump").is_some());
+    let all = c.record().params_for(EntityId(1), |_| true);
+    assert!(all.get("crouch").is_some() && all.get("reload").is_some());
+    let some = c.record().params_for(EntityId(1), |name| name == "crouch");
+    assert!(some.get("crouch").is_some() && some.get("reload").is_none());
+    let known = c.record().params_for(EntityId(1), |name| {
+        !matches!(name, "crouch" | "reload" | "stance_adjust")
+    });
+    assert!(known.get("crouch").is_none() && known.get("jump").is_some());
+}
+
+#[test]
+fn the_users_controls_are_read_and_a_bad_file_is_told() {
+    let mut game = Game::new(example_world());
+    game.read_user_controls(Some(
+        r#"{"gamecraft_controls": 1, "bindings": {"run": ["KeyC"]}}"#.to_string(),
+    ));
+    assert!(
+        !game.take_notices().iter().any(|l| l.contains("not used")),
+        "a good file is not told"
+    );
+    game.frame(DT);
+    // Shift no longer runs.
+    game.key(Key::Run, true);
+    game.frame(DT);
+    assert_eq!(stored_input(&mut game)["run"], json!(false));
+    game.key(Key::Run, false);
+    game.input(Input::KeyC, true);
+    game.frame(DT);
+    assert_eq!(stored_input(&mut game)["run"], json!(true));
+    game.input(Input::KeyC, false);
+    // Reset over the control channel: Shift runs again.
+    execute(&mut game, "input.reset", json!({}));
+    game.key(Key::Run, true);
+    game.frame(DT);
+    assert_eq!(stored_input(&mut game)["run"], json!(true));
+    game.key(Key::Run, false);
+    // A file that cannot be used is told once, and the defaults stand.
+    let mut other = Game::new(example_world());
+    other.read_user_controls(Some("not json".to_string()));
+    assert!(
+        other
+            .take_notices()
+            .iter()
+            .any(|l| l.contains("not used") && l.contains("not valid JSON")),
+        "the bad file is told"
+    );
+    let reply = execute(&mut other, "input.actions", json!({}));
+    assert!(
+        reply["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|a| a["source"] == "default")
+    );
+    // The map of the game is the host's: a new map is taken over while a key is held.
+    let mut third = Game::new(example_world());
+    third.key(Key::Forward, true);
+    execute(
+        &mut third,
+        "input.bind",
+        json!({"action": "move_forward", "binding": "KeyI"}),
+    );
+    third.frame(DT);
+    assert_eq!(
+        stored_input(&mut third)["forward"],
+        json!(1.0),
+        "W is held still"
+    );
+    third.key(Key::Forward, false);
+    third.input(Input::KeyI, true);
+    third.frame(DT);
+    assert_eq!(stored_input(&mut third)["forward"], json!(1.0));
+    third.input(Input::KeyI, false);
+    third.frame(DT);
+    assert_eq!(stored_input(&mut third)["forward"], json!(0.0));
 }
 
 // ---- the fixed step ----
