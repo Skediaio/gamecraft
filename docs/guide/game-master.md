@@ -192,3 +192,59 @@ is `examples/skirmish/directed.journal.json`:
 ```sh
 gamecraft-cli replay examples/skirmish/directed.journal.json --check
 ```
+
+## An example: a scenario for a walking player
+
+`examples/gm-scenario` is milestone M2's done-when (`../roadmap.md`): an agent runs a scenario
+for a walking player. The whole game is one command script, `direct.json`: the game master's
+commands and the scripted player's inputs in order, a test plays it and checks that its journal
+replays to the same hash (`apps/gamecraft-cli/tests/m2_done.rs`). The world is a flat field with
+one character, the player at `[0, 60]`; everything else is done while the game runs. These are
+the game master's commands, in order (of the twelve `prefab.spawn` steps, the first of each
+squad is shown):
+
+```jsonl gamecraft-direct
+{"command": "timer.add", "params": {"id": "bell", "duration_s": 40}}
+{"command": "objective.add", "params": {"id": "crossing", "title": "Cross the gate"}}
+{"command": "entity.add", "params": {"name": "Gate", "at": [0, 30], "components": [{"type": "zone", "shape": "circle", "height_m": 4, "radius_m": 4}]}}
+{"command": "trigger.add", "params": {"id": "gate-passed", "when": {"event": "enter", "zone": "Gate", "who": "tag:player"}, "do": [{"command": "objective.set", "params": {"id": "crossing", "status": "done"}}, {"command": "objective.add", "params": {"id": "square", "title": "Reach the square before the bell rings"}}, {"command": "timer.start", "params": {"id": "bell"}}, {"command": "message.show", "params": {"text": "HQ: the gate is yours. The bell rings in 40 s: get to the square.", "to": "tag:player", "seconds": 8}}]}}
+{"command": "entity.add", "params": {"name": "Square", "at": [0, -30], "components": [{"type": "zone", "shape": "circle", "height_m": 4, "radius_m": 6}]}}
+{"command": "trigger.add", "params": {"id": "square-reached", "when": {"event": "enter", "zone": "Square", "who": "tag:player"}, "if": {"objective": "square", "status": "open"}, "do": [{"command": "objective.set", "params": {"id": "square", "status": "done"}}, {"command": "timer.stop", "params": {"id": "bell"}}, {"command": "message.show", "params": {"text": "HQ: well done, the square is yours.", "seconds": 8}}]}}
+{"command": "trigger.add", "params": {"id": "bell-rung", "when": {"event": "timer", "timer": "bell"}, "if": {"objective": "square", "status": "open"}, "do": [{"command": "objective.set", "params": {"id": "square", "status": "failed"}}, {"command": "message.show", "params": {"text": "HQ: too late, the bell rang.", "seconds": 10}}]}}
+{"command": "message.show", "params": {"text": "HQ: move north to the gate.", "to": "tag:player", "seconds": 8}}
+{"command": "prefab.add", "params": {"id": "walker", "name": "Walker", "components": [{"type": "character"}, {"type": "behaviour", "mode": "idle"}]}}
+{"command": "prefab.spawn", "params": {"prefab": "walker", "name": "West 0", "at": [-31, 0], "overrides": [{"type": "tags", "tags": ["squad-a"]}]}}
+{"command": "prefab.spawn", "params": {"prefab": "walker", "name": "East 0", "at": [29, 0], "overrides": [{"type": "tags", "tags": ["squad-b"]}]}}
+{"command": "sim.input", "params": {"entity": "Player", "face": [0, -60], "forward": 1}}
+{"command": "gm.order", "params": {"entity": "tag:squad-a", "order": "move", "point": [-10, 20], "formation": "wedge", "spacing_m": 3, "facing_deg": 0}}
+{"command": "gm.order", "params": {"entity": "tag:squad-b", "order": "move", "point": [15, -25], "formation": "column", "spacing_m": 3, "facing_deg": 0}}
+{"command": "environment.set", "params": {"mist": 0.5, "rain": 0.4, "cloud_cover": 0.9, "time_of_day_h": 17.5}}
+{"command": "sim.input", "params": {"entity": "West 0", "face_entity": "Player", "forward": 0}}
+{"command": "sim.release", "params": {"entity": "West 0"}}
+```
+
+What happens, move by move:
+
+1. **A clock and a first objective.** `timer.add` names a countdown of 40 s; `objective.add`
+   opens "Cross the gate"; a zone `Gate` at `[0, 30]` and a trigger close it when the player
+   enters, open the next objective ("Reach the square before the bell rings"), start the bell
+   and tell the player. A second zone and trigger close that objective and stop the bell when
+   the player reaches the square; a trigger on the `timer` event fails it if the bell rings
+   first. The game master changes objectives and timers by hand nowhere: the scenario does it.
+2. **Two squads.** A prefab `walker` (a character with an idle behaviour) is placed twelve
+   times: six tagged `squad-a` in the west, six tagged `squad-b` in the east. The player starts
+   walking north (`sim.input` with a held `face`), then one `gm.order` per squad: the west one
+   takes a wedge facing north at `[-10, 20]`, the east one a column headed north at `[15, -25]`.
+3. **The weather turns.** Ten seconds in, mist and rain come down and the afternoon ends.
+4. **A take-over.** The game master plays the wedge's apex for two seconds (it turns to face the
+   player), then `sim.release` hands it back: it walks on to its place.
+5. **The end.** The player crosses the gate at about 16 s and reaches the square at about 52 s,
+   before the bell: both objectives are `done`, the bell is `idle`, the squads stand in their
+   formations.
+
+```sh
+gamecraft-cli play examples/gm-scenario/world.gamecraft \
+    --script examples/gm-scenario/direct.json --seconds 0 --journal /tmp/directed.journal.json
+gamecraft-cli replay /tmp/directed.journal.json --check
+gamecraft-cli replay examples/gm-scenario/directed.journal.json --check
+```

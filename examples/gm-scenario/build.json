@@ -1,0 +1,5 @@
+[
+  ["terrain.set", {"kind": "flat", "size_m": 256, "cell_m": 4}],
+  ["environment.set", {"time_of_day_h": 14, "mist": 0, "rain": 0, "cloud_cover": 0.2}],
+  ["entity.add", {"name": "Player", "at": [0, 60], "components": [{"type": "character"}, {"type": "tags", "tags": ["player"]}]}]
+]

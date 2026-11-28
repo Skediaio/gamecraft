@@ -1,0 +1,55 @@
+{
+  "gamecraft": 1,
+  "name": "Field",
+  "seed": 7,
+  "terrain": {
+    "size_m": 256.0,
+    "cell_m": 4.0,
+    "source": {
+      "kind": "flat",
+      "height_m": 0.0
+    }
+  },
+  "environment": {
+    "time_of_day_h": 14.0,
+    "day_of_year": 172,
+    "latitude_deg": 50.85,
+    "wind_direction_deg": 250.0,
+    "wind_speed_mps": 3.0,
+    "cloud_cover": 0.2,
+    "mist": 0.0,
+    "rain": 0.0
+  },
+  "next_entity_id": 2,
+  "entities": [
+    {
+      "id": 1,
+      "name": "Player",
+      "position": [
+        0.0,
+        0.0,
+        60.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "character",
+          "height_m": 1.8,
+          "radius_m": 0.3,
+          "eye_height_m": 1.65,
+          "walk_speed_mps": 1.6,
+          "run_speed_mps": 5.0,
+          "jump_speed_mps": 4.5,
+          "max_slope_deg": 45.0
+        },
+        {
+          "type": "tags",
+          "tags": [
+            "player"
+          ]
+        }
+      ]
+    }
+  ]
+}
