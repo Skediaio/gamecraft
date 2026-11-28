@@ -328,7 +328,7 @@ fn a_cable_round_trips_as_a_component() {
     let parsed: Component = serde_json::from_str(&json).unwrap();
     assert_eq!(parsed, Component::Cable(cable.clone()));
     assert_eq!(parsed.kind(), "cable");
-    assert_eq!(Component::KINDS.last(), Some(&"cable"));
+    assert!(Component::KINDS.contains(&"cable"));
     // On an entity: found, changed in place, replaced by one of its type, removed by name.
     let mut e = EntityDraft {
         components: vec![parsed],

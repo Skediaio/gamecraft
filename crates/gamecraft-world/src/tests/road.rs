@@ -669,7 +669,7 @@ fn bad_materials_and_wear_are_refused_naming_the_field() {
         vec![Road {
             material: Some(RoadMaterial {
                 base: Some("textures/0123abcd.png".into()),
-                normal: Some("roads/N.JPEG".into()),
+                normal: Some("roads/n.jpeg".into()),
                 repeat_m: Some([0.05, 1000.0]),
                 tint: [0.0, 1.0, 0.5],
             }),
