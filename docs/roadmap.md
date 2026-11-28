@@ -369,7 +369,11 @@ from the engine, as mechanisms with no game in them, in the order they are sched
     glTF node's `extras.gamecraft.hides`; left out at every level of detail and in the far
     levels, drawn again when the mount comes off. `asset.list` names a model's nodes (`nodes`)
     and what each socket hides (`hides`); `attachment.list` says what is hidden on each model
-    (`hidden`) and what each mount hides (`hides`) (`decisions.md`).
+    (`hidden`) and what each mount hides (`hides`) (`decisions.md`). A socket also declares the
+    sockets a mount on it covers (2026-11-28, after a game found two attachments on one covered
+    rail stretch): its glTF node's `extras.gamecraft.covers`; `attachment.add` refuses on a
+    covered socket and on a socket with a mount on one it covers, naming the mount
+    (`decisions.md`).
 15. ~~**Several water surfaces drawn in one picture:**~~ done 2026-11-26 on VisionCraft's
     integration rev (`41e92ca`, with item 9): water everywhere is the sea (one per scene), every
     outlined area a pond, a flat mesh item at its level with a water material; VisionCraft ranks

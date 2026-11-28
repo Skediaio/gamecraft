@@ -38,7 +38,9 @@
 use crate::model::{IDENTITY, MAX_NODE_DEPTH, MAX_NODE_VISITS, apply, mul, to_f64};
 use gamecraft_math::{DMat4, DQuat, DVec3, Portable, deg_to_rad};
 use gamecraft_world::MAX_MODEL_LOD_LEVELS;
-use gamecraft_world::attachments::{MAX_HIDDEN_NODES, is_node_name};
+use gamecraft_world::attachments::{
+    MAX_COVERED_SOCKETS, MAX_HIDDEN_NODES, is_node_name, is_socket_name,
+};
 use gltf::Document;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -71,6 +73,9 @@ const SETTINGS_KEY: &str = "gamecraft";
 const COVERAGE_KEY: &str = "MSFT_screencoverage";
 /// The key, in a socket node's `extras.gamecraft`, of the nodes a mount on it hides.
 const HIDES_KEY: &str = "hides";
+/// The key, in a socket node's `extras.gamecraft`, of the other sockets of the model a mount
+/// on it covers.
+const COVERS_KEY: &str = "covers";
 /// Most digits of the level number in a name.
 const MAX_LEVEL_DIGITS: usize = 6;
 
@@ -1257,13 +1262,16 @@ pub fn node_names(document: &Document) -> Vec<String> {
 }
 
 /// What a socket node declares in the `extras` of its node (`index`, `node`: for the
-/// sentences): the names go to `hides`, each once, at most [`MAX_HIDDEN_NODES`]; what is broken
-/// in the declaration is a sentence in `warnings` and hides nothing.
-fn read_hides(
+/// sentences): `hides` names the nodes of the model a mount on it hides, `covers` the other
+/// sockets it covers ([`gamecraft_world::Socket`]); each name once, at most
+/// [`MAX_HIDDEN_NODES`] and [`MAX_COVERED_SOCKETS`]; what is broken in a declaration is a
+/// sentence in `warnings` and declares nothing. A name that is no socket of the model is left
+/// out by [`sockets`], which knows them all.
+fn read_declaration(
     extras: Option<&Value>,
     node: &str,
     index: usize,
-    hides: &mut Vec<String>,
+    socket: &mut gamecraft_world::Socket,
     warnings: &mut Vec<String>,
 ) {
     let Some(settings) = extras.and_then(|e| e.get(SETTINGS_KEY)) else {
@@ -1272,68 +1280,130 @@ fn read_hides(
     let Some(fields) = settings.as_object() else {
         warnings.push(format!(
             "node {index} (`{node}`): extras.{SETTINGS_KEY} is {}, not an object with \
-             `{HIDES_KEY}`; nothing is hidden on this socket",
+             `{HIDES_KEY}` and `{COVERS_KEY}`; nothing is hidden or covered on this socket",
             short(settings)
         ));
         return;
     };
     for (key, value) in fields {
-        if key != HIDES_KEY {
-            warnings.push(format!(
-                "node {index} (`{node}`): `extras.{SETTINGS_KEY}.{key}` is not known; \
-                 `{HIDES_KEY}` is read"
-            ));
-            continue;
-        }
-        let Some(list) = value.as_array() else {
-            warnings.push(format!(
-                "node {index} (`{node}`): extras.{SETTINGS_KEY}.{HIDES_KEY} is {}, not a list \
-                 of node names; nothing is hidden on this socket",
-                short(value)
-            ));
+        let (kind, names) = match key.as_str() {
+            HIDES_KEY => (HIDES, &mut socket.hides),
+            COVERS_KEY => (COVERS, &mut socket.covers),
+            other => {
+                warnings.push(format!(
+                    "node {index} (`{node}`): `extras.{SETTINGS_KEY}.{other}` is not known; \
+                     `{HIDES_KEY}` and `{COVERS_KEY}` are read"
+                ));
+                continue;
+            }
+        };
+        read_names(value, node, index, kind, names, warnings);
+    }
+}
+
+/// One kind of names a socket node's declaration lists: the nodes a mount hides
+/// ([`HIDES`]) or the sockets it covers ([`COVERS`]).
+#[derive(Clone, Copy)]
+struct Declared {
+    /// Its key in `extras.gamecraft`.
+    key: &'static str,
+    /// What a name is, for the sentences.
+    what: &'static str,
+    /// What the names do, for the sentences.
+    done: &'static str,
+    /// What a socket may, for the sentences.
+    may: &'static str,
+    /// Whether a name is one.
+    is_name: fn(&str) -> bool,
+    /// Most names a socket declares.
+    limit: usize,
+}
+
+const HIDES: Declared = Declared {
+    key: HIDES_KEY,
+    what: "node name",
+    done: "hidden",
+    may: "hide",
+    is_name: is_node_name,
+    limit: MAX_HIDDEN_NODES,
+};
+
+const COVERS: Declared = Declared {
+    key: COVERS_KEY,
+    what: "socket name",
+    done: "covered",
+    may: "cover",
+    is_name: is_socket_name,
+    limit: MAX_COVERED_SOCKETS,
+};
+
+/// One list of names of a socket node's declaration (the `key` of `extras.gamecraft`): the
+/// names go to `names`, each once and as the file gives them, at most the kind's limit; a name
+/// that is not one or beyond the limit is a sentence in `warnings` and is ignored.
+fn read_names(
+    value: &Value,
+    node: &str,
+    index: usize,
+    kind: Declared,
+    names: &mut Vec<String>,
+    warnings: &mut Vec<String>,
+) {
+    let Declared {
+        key,
+        what,
+        done,
+        may,
+        is_name,
+        limit,
+    } = kind;
+    let Some(list) = value.as_array() else {
+        warnings.push(format!(
+            "node {index} (`{node}`): extras.{SETTINGS_KEY}.{key} is {}, not a list of {what}s; \
+             nothing is {done} on this socket",
+            short(value)
+        ));
+        return;
+    };
+    let mut not_names: Vec<String> = Vec::new();
+    let mut beyond: Vec<String> = Vec::new();
+    for entry in list {
+        let Some(name) = entry.as_str().filter(|n| is_name(n)) else {
+            not_names.push(short(entry));
             continue;
         };
-        let mut not_names: Vec<String> = Vec::new();
-        let mut beyond: Vec<String> = Vec::new();
-        for entry in list {
-            let Some(name) = entry.as_str().filter(|n| is_node_name(n)) else {
-                not_names.push(short(entry));
-                continue;
-            };
-            if hides.iter().any(|h| h == name) {
-                continue;
-            }
-            if hides.len() < MAX_HIDDEN_NODES {
-                hides.push(name.to_string());
-            } else {
-                beyond.push(name.to_string());
-            }
+        if names.iter().any(|h| h == name) {
+            continue;
         }
-        if !not_names.is_empty() {
-            warnings.push(format!(
-                "node {index} (`{node}`): extras.{SETTINGS_KEY}.{HIDES_KEY} names what is not a \
-                 node name ({}); they are ignored",
-                not_names.join(", ")
-            ));
+        if names.len() < limit {
+            names.push(name.to_string());
+        } else {
+            beyond.push(name.to_string());
         }
-        if !beyond.is_empty() {
-            warnings.push(format!(
-                "node {index} (`{node}`): extras.{SETTINGS_KEY}.{HIDES_KEY} names {} nodes, more \
-                 than the {MAX_HIDDEN_NODES} a socket may hide; the ones beyond are ignored ({})",
-                MAX_HIDDEN_NODES + beyond.len(),
-                beyond.join(", ")
-            ));
-        }
+    }
+    if !not_names.is_empty() {
+        warnings.push(format!(
+            "node {index} (`{node}`): extras.{SETTINGS_KEY}.{key} names what is not a {what} \
+             ({}); they are ignored",
+            not_names.join(", ")
+        ));
+    }
+    if !beyond.is_empty() {
+        warnings.push(format!(
+            "node {index} (`{node}`): extras.{SETTINGS_KEY}.{key} names {} {what}s, more \
+             than the {limit} a socket may {may}; the ones beyond are ignored ({})",
+            limit + beyond.len(),
+            beyond.join(", ")
+        ));
     }
 }
 
 /// The sockets of a model: every node of the default scene named `socket_<name>`
 /// ([`gamecraft_world::attachments::socket_name_of`]) with its position and full rotation in
-/// the asset's own axes, by name, and the nodes a mount on it hides (`root`: the file's JSON
-/// chunk as a value, for each socket node's `extras.gamecraft.hides`; what is broken in a
-/// declaration is a sentence in `warnings`, and hides nothing). A name used twice keeps the
-/// first; a node outside the scene has no place and is no socket. An error, never a panic, for
-/// a file without a scene or a node tree that is too deep or loops.
+/// the asset's own axes, by name, and what a mount on it hides and covers (`root`: the file's
+/// JSON chunk as a value, for each socket node's `extras.gamecraft.hides` and `.covers`; what
+/// is broken in a declaration is a sentence in `warnings`, and hides and covers nothing). A
+/// name used twice keeps the first; a node outside the scene has no place and is no socket. An
+/// error, never a panic, for a file without a scene or a node tree that is too deep or loops.
 pub(crate) fn sockets(
     document: &Document,
     root: &Value,
@@ -1355,8 +1425,9 @@ pub(crate) fn sockets(
         .map(|n| (n.index(), IDENTITY, DQuat::IDENTITY, 0))
         .collect();
     let mut visits = 0usize;
-    // Every socket with its node, then the first node of a name in the file wins.
-    let mut found: Vec<(usize, String, gamecraft_world::Socket)> = Vec::new();
+    // Every socket with its node's index, its name and its node's name, then the first node
+    // of a name in the file wins.
+    let mut found: Vec<(usize, String, String, gamecraft_world::Socket)> = Vec::new();
     while let Some((index, parent, parent_turn, depth)) = stack.pop() {
         visits += 1;
         if visits > MAX_NODE_VISITS || depth > MAX_NODE_DEPTH {
@@ -1384,17 +1455,38 @@ pub(crate) fn sockets(
                 position: position.to_array(),
                 rotation: turn.to_array(),
                 hides: Vec::new(),
+                covers: Vec::new(),
             };
             let extras = nodes_json.get(index).and_then(|n| n.get("extras"));
-            read_hides(extras, name, index, &mut socket.hides, warnings);
-            found.push((index, plain.to_string(), socket));
+            read_declaration(extras, name, index, &mut socket, warnings);
+            found.push((index, plain.to_string(), name.to_string(), socket));
         }
         stack.extend(node.children().map(|c| (c.index(), world, turn, depth + 1)));
     }
-    found.sort_by_key(|(index, _, _)| *index);
+    found.sort_by_key(|(index, _, _, _)| *index);
+    let has: BTreeSet<String> = found.iter().map(|(_, name, _, _)| name.clone()).collect();
     let mut out: BTreeMap<String, gamecraft_world::Socket> = BTreeMap::new();
-    for (_, name, socket) in found {
-        out.entry(name).or_insert(socket);
+    for (index, name, node, mut socket) in found {
+        let std::collections::btree_map::Entry::Vacant(place) = out.entry(name.clone()) else {
+            continue;
+        };
+        // A socket covers only the other sockets of its model: the rest of what it names
+        // (a node outside the scene, a name that is not there, itself) is said and left out.
+        let not_sockets: Vec<String> = socket
+            .covers
+            .iter()
+            .filter(|c| *c == &name || !has.contains(*c))
+            .map(|c| format!("`{c}`"))
+            .collect();
+        socket.covers.retain(|c| c != &name && has.contains(c));
+        if !not_sockets.is_empty() {
+            warnings.push(format!(
+                "node {index} (`{node}`): extras.{SETTINGS_KEY}.{COVERS_KEY} names what is not \
+                 another socket of this model ({}); they are ignored",
+                not_sockets.join(", ")
+            ));
+        }
+        place.insert(socket);
     }
     Ok(out)
 }

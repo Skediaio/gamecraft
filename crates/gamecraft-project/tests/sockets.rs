@@ -1,8 +1,10 @@
 //! Sockets of a model as the host reads them (`gamecraft_project::lod::sockets`,
 //! `ModelSummary::sockets`): every node named `socket_<name>` of the scene with its position and
 //! full rotation in the asset's own axes, nested nodes included; a name used twice keeps the
-//! first; a node outside the scene is no socket. The models are built in the test
-//! (`common/gltf.rs`).
+//! first; a node outside the scene is no socket. What a socket declares in the `extras` of its
+//! node: the sockets a mount on it covers (`extras.gamecraft.covers`; `hides` is
+//! `tests/hidden_nodes.rs`), and a broken declaration a warning that covers nothing. The
+//! models are built in the test (`common/gltf.rs`).
 
 #![allow(
     clippy::unwrap_used,
@@ -17,6 +19,7 @@ mod common;
 use common::gltf::{Mesh, Model, Node};
 use gamecraft_math::{DMat4, DQuat, DVec3};
 use gamecraft_project::{ColliderSource, inspect};
+use serde_json::{Value, json};
 
 fn close(a: f64, b: f64) -> bool {
     (a - b).abs() <= 1e-6
@@ -177,4 +180,152 @@ fn a_socket_under_a_parent_scaled_per_axis_keeps_the_turns_and_its_place() {
     for k in 0..3 {
         assert!(close(arm.position[k], at.to_array()[k]), "{arm:?}");
     }
+}
+
+/// A receiver with a top rail in two stretches, `socket_rail_top` (with `declaration` on it) and
+/// `socket_rail_top_rear`, a left rail, a bottom rail that lies outside the scene (no socket),
+/// and `extra` more sockets, `s0`, `s1`, ...
+fn rail(declaration: Value, extra: usize) -> Model {
+    let mut top = Node::new("socket_rail_top", None).at(0.0, 0.083, -0.042);
+    top.extras = declaration;
+    let mut nodes = vec![
+        Node::new("Body", Some(0)),
+        top,
+        Node::new("socket_rail_top_rear", None).at(0.0, 0.083, 0.038),
+        Node::new("socket_rail_left", None).at(-0.031, 0.052, -0.232),
+        Node::new("socket_rail_bottom", None).at(0.0, 0.019, -0.232),
+    ];
+    let mut roots = vec![0, 1, 2, 3];
+    for i in 0..extra {
+        roots.push(nodes.len());
+        nodes.push(Node::new(&format!("socket_s{i}"), None).at(0.1 * i as f64, 0.1, 0.0));
+    }
+    Model::new(&[Mesh(1)], nodes, &roots)
+}
+
+#[test]
+fn a_socket_declares_the_sockets_a_mount_on_it_covers() {
+    let covers = |names: Value| json!({"gamecraft": {"covers": names}});
+    let s = rail(covers(json!(["rail_top_rear", "rail_left"])), 0)
+        .inspect()
+        .unwrap();
+    let names: Vec<&str> = s.sockets.keys().map(String::as_str).collect();
+    assert_eq!(
+        names,
+        ["rail_left", "rail_top", "rail_top_rear"],
+        "{:?}",
+        s.sockets
+    );
+    // Each name once, as the declaration gives them; the socket hides nothing; the other
+    // sockets cover nothing.
+    assert_eq!(
+        s.sockets["rail_top"].covers,
+        ["rail_top_rear", "rail_left"],
+        "{:?}",
+        s.sockets
+    );
+    assert!(s.sockets["rail_top"].hides.is_empty());
+    for other in ["rail_top_rear", "rail_left"] {
+        assert!(s.sockets[other].covers.is_empty(), "{other}");
+    }
+    assert!(s.lod.warnings.is_empty(), "{:?}", s.lod.warnings);
+    // The declaration changes nothing else: the model measures as one without it.
+    let bare = rail(Value::Null, 0).inspect().unwrap();
+    assert!(bare.sockets["rail_top"].covers.is_empty());
+    assert_eq!(s.triangles, bare.triangles);
+    assert_eq!(s.bounds.min, bare.bounds.min);
+    assert_eq!(s.bounds.max, bare.bounds.max);
+    assert_eq!(s.lod, bare.lod);
+    assert_eq!(s.nodes, bare.nodes);
+    for (name, socket) in &s.sockets {
+        let other = &bare.sockets[name];
+        assert_eq!(socket.position, other.position, "{name}");
+        assert_eq!(socket.rotation, other.rotation, "{name}");
+    }
+    // Both declarations on one socket: `hides` and `covers` are read apart.
+    let s = rail(
+        json!({"gamecraft": {"hides": ["Body"], "covers": ["rail_top_rear"]}}),
+        0,
+    )
+    .inspect()
+    .unwrap();
+    assert_eq!(s.sockets["rail_top"].hides, ["Body"]);
+    assert_eq!(s.sockets["rail_top"].covers, ["rail_top_rear"]);
+    assert!(s.lod.warnings.is_empty(), "{:?}", s.lod.warnings);
+    // What is broken in a declaration is said and covers nothing; the socket stays.
+    for (declaration, said) in [
+        (covers(json!("rail_top_rear")), "not a list of socket names"),
+        (covers(json!([7, null])), "not a socket name"),
+        (covers(json!([""])), "not a socket name"),
+        (covers(json!(["rail top"])), "not a socket name"),
+        (covers(json!(["x".repeat(65)])), "not a socket name"),
+        (json!({"gamecraft": "rail_top_rear"}), "not an object"),
+        (
+            json!({"gamecraft": {"cover": ["rail_top_rear"]}}),
+            "`hides` and `covers` are read",
+        ),
+    ] {
+        let s = rail(declaration.clone(), 0).inspect().unwrap();
+        let top = &s.sockets["rail_top"];
+        assert!(top.covers.is_empty(), "{declaration}: {:?}", top.covers);
+        for (found, want) in top.position.into_iter().zip([0.0, 0.083, -0.042]) {
+            assert!((found - want).abs() < 1e-6, "the socket stays: {top:?}");
+        }
+        assert_eq!(
+            s.lod.warnings.len(),
+            1,
+            "{declaration}: {:?}",
+            s.lod.warnings
+        );
+        let warning = &s.lod.warnings[0];
+        assert!(
+            warning.contains("`socket_rail_top`") && warning.contains(said),
+            "{declaration}: {warning}"
+        );
+    }
+    // The names that are socket names are kept, the others are said.
+    let s = rail(covers(json!(["rail_top_rear", 7, ""])), 0)
+        .inspect()
+        .unwrap();
+    assert_eq!(s.sockets["rail_top"].covers, ["rail_top_rear"]);
+    assert_eq!(s.lod.warnings.len(), 1, "{:?}", s.lod.warnings);
+    assert!(
+        s.lod.warnings[0].contains("7, \"\""),
+        "{:?}",
+        s.lod.warnings
+    );
+    // The same name twice is kept once.
+    let s = rail(covers(json!(["rail_left", "rail_left"])), 0)
+        .inspect()
+        .unwrap();
+    assert_eq!(s.sockets["rail_top"].covers, ["rail_left"]);
+    assert!(s.lod.warnings.is_empty(), "{:?}", s.lod.warnings);
+    // A name that is no other socket of the model (one that is not there, one whose node is
+    // outside the scene, the socket itself) is said and left out; the others are kept.
+    let s = rail(
+        covers(json!(["rail_top_rear", "rail_bottom", "nope", "rail_top"])),
+        0,
+    )
+    .inspect()
+    .unwrap();
+    assert_eq!(s.sockets["rail_top"].covers, ["rail_top_rear"]);
+    assert_eq!(s.lod.warnings.len(), 1, "{:?}", s.lod.warnings);
+    let warning = &s.lod.warnings[0];
+    assert!(
+        warning.contains("`socket_rail_top`")
+            && warning.contains("extras.gamecraft.covers")
+            && warning.contains("`rail_bottom`, `nope`, `rail_top`"),
+        "{warning}"
+    );
+    // More names than a socket may cover: the first 32 are kept, the rest is said.
+    let mut many = vec!["rail_top_rear".to_string(), "rail_left".to_string()];
+    many.extend((0..41).map(|i| format!("s{i}")));
+    let s = rail(covers(json!(many)), 41).inspect().unwrap();
+    assert_eq!(s.sockets["rail_top"].covers, many[..32]);
+    assert_eq!(s.lod.warnings.len(), 1, "{:?}", s.lod.warnings);
+    assert!(
+        s.lod.warnings[0].contains("43") && s.lod.warnings[0].contains("32"),
+        "{:?}",
+        s.lod.warnings
+    );
 }

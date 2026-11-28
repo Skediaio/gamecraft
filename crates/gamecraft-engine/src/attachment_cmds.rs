@@ -19,6 +19,13 @@
 //! what it hides (`hides`), and `attachment.list` says of each model what is hidden on it now
 //! (`hidden`). The renderer leaves those nodes out; the simulation never knew them. Taken off,
 //! a mount hides nothing.
+//!
+//! A socket also declares the other sockets of its model that a mount on it covers
+//! (`Socket::covers`, `extras.gamecraft.covers`): a carry handle over the whole top rail covers
+//! the rail's own socket. While something is mounted on a socket, nothing mounts on one it
+//! covers, and nothing mounts on it while one of them holds an attachment
+//! ([`in_the_way`]): `attachment.add` refuses, naming the mount that is in the way. Every
+//! answer about a mount says what it covers (`covers`).
 
 use crate::error::{CommandError, bad, failed};
 use crate::params::Params;
@@ -26,7 +33,7 @@ use crate::session::{Edit, Handler, Registration, Session};
 use crate::spec::{CommandSpec, ParamType as T, kind_of, param, spec};
 use gamecraft_world::attachments::{
     self, Attachment, DrawDistance, MAX_ATTACHMENT_DEPTH, MAX_ATTACHMENTS, MAX_SOCKET_NAME_CHARS,
-    Placed, SOCKET_PREFIX, hidden_nodes, is_socket_name, list_sockets, place, walk,
+    Placed, SOCKET_PREFIX, hidden_nodes, in_the_way, is_socket_name, list_sockets, place, walk,
 };
 use gamecraft_world::{Component, EntityId, Model, Socket, is_model_path};
 use serde_json::{Value, json};
@@ -111,6 +118,7 @@ fn placed_json(
     attachment: &Attachment,
     placed: &Placed,
     hides: &[String],
+    covers: &[String],
 ) -> Value {
     json!({
         "entity": entity.0,
@@ -123,27 +131,45 @@ fn placed_json(
         "rotation": placed.rotation,
         "world_scale": placed.scale,
         "hides": hides,
+        "covers": covers,
     })
 }
 
 const PLACED: &str = "{entity, path: [socket, ...], socket, asset, scale, draw_distance: \"own\" \
-     | \"root\", position, rotation ([x, y, z, w]), world_scale: [x, y, z] | null, hides: [names]}: \
+     | \"root\", position, rotation ([x, y, z, w]), world_scale: [x, y, z] | null, hides: [names], \
+     covers: [names]}: \
      where the attachment landed (world_scale is null when the entity is scaled per axis and a \
      socket of the chain turns by another angle than a right angle: the frame is skewed then, \
-     and has no single scale along its own axes) and the nodes of the model it is mounted on \
-     that it hides, as its socket declares (asset.list shows what each socket declares)";
+     and has no single scale along its own axes), the nodes of the model it is mounted on \
+     that it hides and the other sockets of that model it covers, as its socket declares \
+     (asset.list shows what each socket declares)";
 
-/// The nodes a mount on the socket `socket` of the asset `asset` hides, as the host measured
-/// the socket off its declaration: sorted, each once; none when the asset's sockets are not
-/// known.
-fn hides_of(sockets: &attachments::Sockets, asset: &str, socket: &str) -> Vec<String> {
+/// What a mount on the socket `socket` of the asset `asset` declares, as the host measured the
+/// socket: sorted, each once; none when the asset's sockets are not known.
+fn declared_of<'a>(
+    sockets: &'a attachments::Sockets,
+    asset: &str,
+    socket: &str,
+    declared: fn(&Socket) -> &[String],
+) -> Vec<String> {
     let mut names = sockets
         .get(asset)
         .and_then(|measured| measured.get(socket))
-        .map_or_else(Vec::new, |s| s.hides.clone());
+        .map_or_else(Vec::new, |s| declared(s).to_vec());
     names.sort();
     names.dedup();
     names
+}
+
+/// The nodes a mount on the socket `socket` of the asset `asset` hides.
+fn hides_of(sockets: &attachments::Sockets, asset: &str, socket: &str) -> Vec<String> {
+    declared_of(sockets, asset, socket, |s| &s.hides)
+}
+
+/// The other sockets of the asset `asset` a mount on its socket `socket` covers while it is
+/// mounted.
+fn covers_of(sockets: &attachments::Sockets, asset: &str, socket: &str) -> Vec<String> {
+    declared_of(sockets, asset, socket, |s| &s.covers)
 }
 
 /// The asset of the model at `path` below `entity`'s `model`: the attachment there, else the
@@ -167,7 +193,10 @@ fn add_spec() -> CommandSpec {
          tree at most 8 levels deep and an entity carries at most 64 attachments. Drawn as its \
          own item at the socket's full rotation, as far as draw_distance says; the simulation \
          counts it as part of its root entity. The nodes the socket declares are not drawn from \
-         then on (`hides`), and are drawn again once the attachment comes off.",
+         then on (`hides`), and are drawn again once the attachment comes off. Refused too when \
+         the socket is covered: another mount sits on a socket that declares it covers this one, \
+         or on one this one covers (a carry handle over the whole top rail: its socket covers the \
+         rail's own); the error names that mount.",
         vec![
             entity_param(),
             path_param(false),
@@ -237,8 +266,9 @@ fn list_spec() -> CommandSpec {
          mounted on it), or of every entity with a model and attachments. Each attachment with \
          its path (the chain of socket names from the entity's model), its model, its scale, how \
          far it is drawn (draw_distance), where it landed (position, rotation as [x, y, z, w], \
-         world scale), the nodes of the model it is mounted on that it hides (`hides`, as its \
-         socket declares), the nodes of its own model hidden by what is mounted on it \
+         world scale), the nodes of the model it is mounted on that it hides (`hides`) and the \
+         sockets of that model it covers (`covers`), as its socket declares, the nodes of its \
+         own model hidden by what is mounted on it \
          (`hidden`), the sockets its own model has, and what is mounted on those. The entity's \
          entry says the same of its own model (`hidden`, `sockets`).",
         vec![param(
@@ -249,7 +279,7 @@ fn list_spec() -> CommandSpec {
         )],
         "{entities: [{entity, name, asset, sockets: [names], hidden: [names], attachments: \
          [{path, socket, asset, scale, draw_distance, position, rotation, world_scale, sockets, \
-         hidden: [names], hides: [names], attachments: [...]}]}]}",
+         hidden: [names], hides: [names], covers: [names], attachments: [...]}]}]}",
         json!({}),
     )
     .query()
@@ -483,6 +513,11 @@ fn add(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
             }
         )));
     }
+    // Nor may another mount be in the way: a socket covers the sockets it declares while
+    // something is mounted on it, and is covered by them ([`in_the_way`]).
+    if let Some(e) = covered(edit, model, &chain, &path, parent_asset, socket) {
+        return Err(e);
+    }
     let attachment = Attachment {
         socket: socket.to_string(),
         asset: asset.to_string(),
@@ -540,9 +575,60 @@ fn finish(
             shown_path(&full)
         ))
     })?;
-    // What the mount hides: its socket's declaration on the model it is mounted on.
-    let hides = hides_of(sockets, asset_at(model, path), socket);
-    Ok(placed_json(id, &full, found, &placed, &hides))
+    // What the mount hides and covers: its socket's declaration on the model it is mounted on.
+    let parent = asset_at(model, path);
+    let hides = hides_of(sockets, parent, socket);
+    let covers = covers_of(sockets, parent, socket);
+    Ok(placed_json(id, &full, found, &placed, &hides, &covers))
+}
+
+/// Why a mount on the socket `socket` of the model at `path` (empty: the entity's own model)
+/// cannot stand beside the mounts that are there, when one is in the way
+/// ([`in_the_way`]): the error names the socket, the mount that is in the way, its socket and
+/// its path. `None` when the way is free, and for a model whose sockets were not measured
+/// (which [`socket_of`] refuses before).
+fn covered(
+    edit: &Edit<'_>,
+    model: &Model,
+    chain: &[&Attachment],
+    path: &[String],
+    parent_asset: &str,
+    socket: &str,
+) -> Option<CommandError> {
+    let measured = edit.world.model_sockets(parent_asset)?;
+    let siblings: &[Attachment] = match chain.last() {
+        None => &model.attachments,
+        Some(a) => &a.attachments,
+    };
+    let other = in_the_way(siblings, measured, socket)?;
+    let there = if chain.is_empty() {
+        format!("the model `{}`", model.asset)
+    } else {
+        format!("the attachment at `{}`", shown_path(path))
+    };
+    let mut other_path = path.to_vec();
+    other_path.push(other.socket.clone());
+    let covers_this = measured
+        .get(&other.socket)
+        .is_some_and(|s| s.covers.iter().any(|c| c == socket));
+    let why = if covers_this {
+        format!(
+            "the socket `{socket}` of {there} is covered while something is mounted on `{}`: \
+             the attachment `{}` is there, so nothing mounts on `{socket}`",
+            other.socket, other.asset
+        )
+    } else {
+        format!(
+            "the socket `{socket}` of {there} covers `{}` while something is mounted on it, \
+             and `{}` holds the attachment `{}`: the two cannot be mounted together",
+            other.socket, other.socket, other.asset
+        )
+    };
+    Some(failed(format!(
+        "{why}; remove it first (attachment.remove with path {}), or mount on another \
+         socket",
+        shown_path(&other_path)
+    )))
 }
 
 fn set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
@@ -676,8 +762,8 @@ fn remove(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
 }
 
 /// The tree of the attachments in `list` (what is mounted on the entity's model, or on the
-/// attachment at `prefix`), each with its path and its place, the nodes it hides and those
-/// hidden on its own model, and what is mounted on it in turn.
+/// attachment at `prefix`), each with its path and its place, the nodes it hides, the sockets
+/// it covers and those hidden on its own model, and what is mounted on it in turn.
 fn tree(
     entity: &gamecraft_world::Entity,
     model: &Model,
@@ -704,6 +790,7 @@ fn tree(
                 "sockets": sockets.get(&a.asset).map(|s| s.keys().cloned().collect::<Vec<_>>()),
                 "hidden": hidden,
                 "hides": hides_of(sockets, parent, &a.socket),
+                "covers": covers_of(sockets, parent, &a.socket),
                 "attachments": tree(entity, model, sockets, &path, &a.attachments),
             })
         })

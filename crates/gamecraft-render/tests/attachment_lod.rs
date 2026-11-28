@@ -141,6 +141,7 @@ fn world(distances: Option<(Vec<f64>, f64)>) -> World {
                     position: TOP,
                     rotation: [0.0, 0.0, 0.0, 1.0],
                     hides: Vec::new(),
+                    covers: Vec::new(),
                 },
             )]
             .into_iter()
@@ -472,6 +473,7 @@ fn an_attachment_that_draws_as_far_as_its_root_is_drawn_where_its_own_distance_e
                     position: TOP,
                     rotation: [0.0, 0.0, 0.0, 1.0],
                     hides: Vec::new(),
+                    covers: Vec::new(),
                 },
             )]
             .into_iter()

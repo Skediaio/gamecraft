@@ -5,7 +5,8 @@
 use crate::attachments::{
     Attachment, Attachment as A, DrawDistance, MAX_ATTACHMENT_DEPTH, MAX_ATTACHMENTS,
     MAX_HIDDEN_NODES, MAX_NODE_NAME_CHARS, SOCKET_PREFIX, Socket, Sockets, hidden_nodes,
-    is_node_name, is_socket_name, list_sockets, place, socket_name_of, visit_assets, walk,
+    in_the_way, is_node_name, is_socket_name, list_sockets, place, socket_name_of, visit_assets,
+    walk,
 };
 use crate::{Component, EntityDraft, Model, World};
 use gamecraft_math::{DMat4, DQuat, DVec3, Portable, deg_to_rad};
@@ -17,6 +18,7 @@ fn socket(position: [f64; 3], rotation: [f64; 4]) -> Socket {
         position,
         rotation,
         hides: Vec::new(),
+        covers: Vec::new(),
     }
 }
 
@@ -473,6 +475,7 @@ fn hiding(position: [f64; 3], rotation: [f64; 4], names: &[&str]) -> Socket {
         position,
         rotation,
         hides: names.iter().map(|n| n.to_string()).collect(),
+        covers: Vec::new(),
     }
 }
 
@@ -649,4 +652,53 @@ fn under_a_scale_per_axis_the_rotation_is_the_turns_and_the_scale_is_honest() {
         );
         assert_eq!(placed.matrix, frame.to_cols_array(), "{name}");
     }
+}
+
+#[test]
+fn a_socket_that_covers_another_is_in_its_way_whichever_is_filled_first() {
+    // A receiver with a top rail in two stretches: a carry handle on the rear one covers the
+    // front one while it is there. The left rail declares nothing.
+    let covers = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<String>>();
+    let measured: BTreeMap<String, Socket> = [
+        ("rail_top".to_string(), socket([0.0, 1.0, 0.0], ROLL_Z)),
+        (
+            "rail_top_rear".to_string(),
+            Socket {
+                covers: covers(&["rail_top"]),
+                ..socket([0.0, 1.0, 0.1], ROLL_Z)
+            },
+        ),
+        ("rail_left".to_string(), socket([-0.3, 0.6, 0.1], IDENTITY)),
+    ]
+    .into_iter()
+    .collect();
+    let mounts = [Attachment::new("rail_top_rear", "models/adapter.glb")];
+    let optic = [Attachment::new("rail_top", "models/optic.glb")];
+    // The handle is there: nothing mounts on the rail it covers, and it would not have
+    // mounted on the rear socket had the optic been there first.
+    assert_eq!(
+        in_the_way(&mounts, &measured, "rail_top").map(|a| a.asset.as_str()),
+        Some("models/adapter.glb")
+    );
+    assert_eq!(
+        in_the_way(&optic, &measured, "rail_top_rear").map(|a| a.asset.as_str()),
+        Some("models/optic.glb")
+    );
+    // The mount on the socket itself is not in the way (a socket holds one attachment:
+    // that is another refusal), and the left rail is free.
+    assert_eq!(in_the_way(&mounts, &measured, "rail_top_rear"), None);
+    assert_eq!(in_the_way(&mounts, &measured, "rail_left"), None);
+    assert_eq!(in_the_way(&optic, &measured, "rail_top"), None);
+    // A socket that declares nothing covers nothing and is covered by none.
+    let mut plain = measured.clone();
+    for socket in plain.values_mut() {
+        socket.covers.clear();
+    }
+    assert_eq!(in_the_way(&mounts, &plain, "rail_top"), None);
+    assert_eq!(in_the_way(&optic, &plain, "rail_top_rear"), None);
+    // A model whose sockets were not measured is in nobody's way, and neither is a socket
+    // that is not there.
+    let none: BTreeMap<String, Socket> = BTreeMap::new();
+    assert_eq!(in_the_way(&mounts, &none, "rail_top"), None);
+    assert_eq!(in_the_way(&mounts, &measured, "socket_not_there"), None);
 }

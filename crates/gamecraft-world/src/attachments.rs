@@ -42,6 +42,8 @@ pub const MAX_SOCKET_NAME_CHARS: usize = 64;
 pub const MAX_HIDDEN_NODES: usize = 32;
 /// Most bytes in the name of a node a socket hides.
 pub const MAX_NODE_NAME_CHARS: usize = 128;
+/// Most other sockets of its model a socket covers while something is mounted on it.
+pub const MAX_COVERED_SOCKETS: usize = 32;
 
 /// An attachment: a model mounted on a named socket of its parent entity's model, or of
 /// another attachment's.
@@ -223,6 +225,14 @@ pub struct Socket {
     /// node so named, the levels of detail of its object (`<name>_LOD<n>`) and everything
     /// below them ([`hidden_nodes`]). Empty when the socket declares none.
     pub hides: Vec<String>,
+    /// The other sockets of the model that a mount on this socket covers while it is
+    /// mounted, as its glTF node declares (`extras.gamecraft.covers`): nothing mounts on
+    /// them, and nothing mounts here while one of them holds an attachment
+    /// ([`in_the_way`]). A carry handle's socket covers the top rail it lies over. Each name
+    /// once, as the declaration lists them; a name that is no other socket of the model is
+    /// dropped when the host reads the declaration. Empty when the socket declares none: such
+    /// a socket is in nobody's way.
+    pub covers: Vec<String>,
 }
 
 /// Every socket of every model asset the host measured: by asset path, then by name.
@@ -438,6 +448,28 @@ pub fn hidden_nodes(model: &Model, sockets: &Sockets, path: &[String]) -> Vec<St
         }
     }
     names.into_iter().collect()
+}
+
+/// The attachment among `mounts` (what is mounted on one model) that a mount on `socket`
+/// cannot stand beside, as the host measured that model's sockets ([`Socket::covers`]): the
+/// one on a socket that covers `socket`, else the one on a socket that `socket` covers.
+/// Covering is mutual: whichever of the two sockets was filled first, the other refuses. `None`
+/// when the way is free: a socket that declares nothing covers nothing and is covered by none,
+/// and a model whose sockets were not measured is in nobody's way. An attachment on `socket`
+/// itself is not in the way: a socket holds one attachment, which is another refusal.
+pub fn in_the_way<'a>(
+    mounts: &'a [Attachment],
+    sockets: &BTreeMap<String, Socket>,
+    socket: &str,
+) -> Option<&'a Attachment> {
+    let covers = |a: &str, b: &str| {
+        sockets
+            .get(a)
+            .is_some_and(|s| s.covers.iter().any(|c| c == b))
+    };
+    mounts
+        .iter()
+        .find(|m| m.socket != socket && (covers(&m.socket, socket) || covers(socket, &m.socket)))
 }
 
 /// Every attachment of `model`, depth first, in the order the file lists them: what the

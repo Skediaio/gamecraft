@@ -225,6 +225,7 @@ fn sockets() -> BTreeMap<String, BTreeMap<String, Socket>> {
                     position: [0.0, 1.0, 0.0],
                     rotation: ROLL_Z,
                     hides: Vec::new(),
+                    covers: Vec::new(),
                 },
             )]
             .into_iter()
@@ -238,6 +239,7 @@ fn sockets() -> BTreeMap<String, BTreeMap<String, Socket>> {
                     position: [0.0, 0.2, 0.3],
                     rotation: IDENTITY,
                     hides: Vec::new(),
+                    covers: Vec::new(),
                 },
             )]
             .into_iter()
@@ -504,6 +506,7 @@ fn a_model_stretched_along_one_axis_is_drawn_stretched_its_attachment_with_it() 
                     position: [0.5, 0.0, 0.0],
                     rotation: IDENTITY,
                     hides: Vec::new(),
+                    covers: Vec::new(),
                 },
             )]
             .into_iter()
@@ -693,6 +696,7 @@ fn an_attachment_is_never_drawn_beyond_where_its_root_s_model_stops_drawing() {
                 position: [0.0, 0.05, 0.0],
                 rotation: IDENTITY,
                 hides: Vec::new(),
+                covers: Vec::new(),
             },
         )]
         .into_iter()
