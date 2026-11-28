@@ -1257,6 +1257,11 @@ pub struct WorldRenderer {
     /// For every attachment of the hidden character, its frame relative to its model's
     /// ([`attachments::relative`]), by path, at the last sync.
     held_frames: Vec<(Vec<String>, gamecraft_math::DMat4)>,
+    /// The character groups whose instances [`Self::place_held`] put on the held frame for
+    /// the frame being drawn (their lists hold that frame, the kick of a shot included): the
+    /// dots of their optics ([`Self::reticle_dots`]) are taken from there. Empty when nothing
+    /// is held.
+    held_groups: Vec<usize>,
     /// The muzzle of the held weapon in the world at the last frame placed: where its flash
     /// shows.
     held_muzzle: Option<[f64; 3]>,
@@ -1623,6 +1628,7 @@ impl WorldRenderer {
             held: None,
             carried: None,
             held_frames: Vec::new(),
+            held_groups: Vec::new(),
             held_muzzle: None,
             scene: None,
             ground: None,
@@ -1888,8 +1894,10 @@ impl WorldRenderer {
     /// The dots of the reticles in view from `camera`, on the frames their items draw their
     /// optics with: a static one as its item's instance, a character's where the sync last
     /// moved it (on the frame of its body, at its socket, as the item draws it), each with the
-    /// kick of the entity's latest shot as the item takes it ([`Self::pose`]). Only the rows
-    /// whose asset declares a reticle are looked at ([`Built::reticles`]).
+    /// kick of the entity's latest shot as the item takes it ([`Self::pose`]); what the hidden
+    /// character holds is taken from the lists [`Self::place_held`] wrote this frame, where
+    /// the item draws it (the eye is within the lens when it aims). Only the rows whose asset
+    /// declares a reticle are looked at ([`Built::reticles`]).
     fn reticle_dots(
         &self,
         camera: &Camera,
@@ -1904,6 +1912,7 @@ impl WorldRenderer {
             playback,
             last_world,
             hidden,
+            held_groups,
             ..
         } = self;
         let eye = DVec3::from_array(camera.position);
@@ -1929,20 +1938,33 @@ impl WorldRenderer {
             if m.reticles.is_empty() {
                 continue;
             }
-            // The entity of each instance, with the frame its item draws it with. A
-            // character's row has no items of its own (its group draws them) and moves its
-            // instances without a rebuild: they are taken as the sync takes them.
-            let frames: Vec<(EntityId, Mat4)> = if item.items.is_empty() {
-                let (Some(world), Some(group)) = (
+            // The entity of each instance, with the frame its item draws it with and whether
+            // that frame already has the kick of a shot. A character's row has no items of
+            // its own (its group draws them) and moves its instances without a rebuild: they
+            // are taken as the sync takes them, or, for what the hidden character holds, from
+            // the lists as they were placed for this frame.
+            let frames: Vec<(EntityId, Mat4, bool)> = if item.items.is_empty() {
+                let (Some(world), Some((g, group))) = (
                     last_world.as_ref(),
-                    built.characters.iter().find(|g| g.model == Some(row)),
+                    built
+                        .characters
+                        .iter()
+                        .enumerate()
+                        .find(|(_, g)| g.model == Some(row)),
                 ) else {
                     continue;
                 };
+                let held = held_groups.contains(&g);
                 let mut frames = Vec::new();
                 for (at, &id) in group.ids.iter().enumerate() {
                     let path = group.paths.get(at).map_or(&[][..], Vec::as_slice);
                     if *hidden == Some(id) && path.is_empty() {
+                        continue;
+                    }
+                    if held && *hidden == Some(id) {
+                        if let Some(&frame) = group.instances.get(at) {
+                            frames.push((id, frame, true));
+                        }
                         continue;
                     }
                     let Some(e) = world.entity(id) else {
@@ -1951,6 +1973,7 @@ impl WorldRenderer {
                     frames.push((
                         id,
                         on_frame(world, e, path, || character_pose(e, group.body)),
+                        false,
                     ));
                 }
                 frames
@@ -1958,11 +1981,15 @@ impl WorldRenderer {
                 item.ids
                     .iter()
                     .enumerate()
-                    .filter_map(|(at, &id)| Some((id, *item.instances.get(at)?)))
+                    .filter_map(|(at, &id)| Some((id, *item.instances.get(at)?, false)))
                     .collect()
             };
-            for (id, instance) in frames {
-                let frame = (instance * kick_of(id)).as_dmat4();
+            for (id, instance, kicked) in frames {
+                let frame = if kicked {
+                    instance.as_dmat4()
+                } else {
+                    (instance * kick_of(id)).as_dmat4()
+                };
                 for r in &m.reticles {
                     out.extend(reticle::dot(
                         r, frame, eye, camera, aspect, height_px, near_m,
@@ -2370,6 +2397,7 @@ impl WorldRenderer {
     /// change. Nothing to do when the weapon is not held: the attachments then stay where the
     /// body would be, as [`Self::move_characters`] put them.
     fn place_held(&mut self, camera: &Camera, time_s: f64) {
+        self.held_groups.clear();
         let Some(held) = self.held else {
             return;
         };
@@ -2415,6 +2443,7 @@ impl WorldRenderer {
                 ))
             })
             .collect();
+        self.held_groups = moved.iter().map(|(g, _, _)| *g).collect();
         let Self {
             renderer,
             built,

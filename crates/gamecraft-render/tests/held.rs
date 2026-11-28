@@ -3,6 +3,8 @@
 //! lens of the optic mounted on the rifle on the eye's line: the middle of the view is the
 //! lens), with the optic and, on the default sight line, without one. The holds, the sockets
 //! and the lens are measured from the models' files as the host measures them. The pictures
+//! The dot of the optic's reticle is where the weapon is held: on the middle of the view
+//! when it is aimed, nowhere at the hip or when the eye hangs out of the lens. The pictures
 //! are written to `out/render-held-*.png`. The GPU tests skip without an adapter (and fail
 //! with `GAMECRAFT_REQUIRE_GPU=1`). The models are built in the test.
 
@@ -55,13 +57,14 @@ fn flat() -> (World, gamecraft_world::HeightField) {
 }
 
 /// One node of a test model: a unit cube scaled and moved, in a colour; without a colour it
-/// is an empty node (a socket).
+/// is an empty node (a socket). With `alpha` below 1 the cube's material blends (a lens).
 struct Part {
     name: &'static str,
     /// The centre in x and z, the base in y, metres.
     at: [f64; 3],
     size: Option<[f64; 3]>,
     color: Option<[f64; 3]>,
+    alpha: Option<f64>,
     extras: Option<Value>,
 }
 
@@ -72,6 +75,7 @@ impl Part {
             at,
             size: Some(size),
             color: Some(color),
+            alpha: None,
             extras: None,
         }
     }
@@ -82,12 +86,18 @@ impl Part {
             at,
             size: None,
             color: None,
+            alpha: None,
             extras: None,
         }
     }
 
     fn extras(mut self, extras: Value) -> Part {
         self.extras = Some(extras);
+        self
+    }
+
+    fn alpha(mut self, alpha: f64) -> Part {
+        self.alpha = Some(alpha);
         self
     }
 }
@@ -136,12 +146,47 @@ fn rifle_default() -> Vec<u8> {
     glb(&rifle_parts(json!({"hip_deg": [0.0, 2.0, 4.0]})))
 }
 
+/// The clear radius of the test optics' lens, metres (the bore is 24 mm across).
+const APERTURE_M: f64 = 0.012;
+
 /// A red-dot optic: a tube of four walls 30 mm square whose axis is 34 mm above its clamp,
-/// and a red window in its front that declares the reticle. Looking through it from behind,
-/// the window is the middle of the view.
+/// and in its front a window that declares the reticle. Looking through it from behind, the
+/// window is the middle of the view.
 fn optic() -> Vec<u8> {
+    optic_of(LENS, None)
+}
+
+/// The same optic with the nearly clear glass of a real red dot, and a dot of 2 degrees
+/// across: through it the dot is seen against what is ahead.
+fn optic_clear() -> Vec<u8> {
+    optic_of([0.55, 0.7, 0.85], Some((0.12, 60.0)))
+}
+
+/// The optic with a window of `glass`, blended with `blend` when given (the alpha of the
+/// glass, and the radius of the dot in minutes of arc; else an opaque red window and the
+/// default dot).
+fn optic_of(glass: [f64; 3], blend: Option<(f64, f64)>) -> Vec<u8> {
     let (lo, hi, wall) = (0.019, 0.049, 0.002);
     let (left, right) = (-0.015, 0.013);
+    let mut reticle = json!({"shape": "dot", "radius_moa": 2, "aperture_m": APERTURE_M});
+    if let Some((_, radius_moa)) = blend {
+        reticle["radius_moa"] = json!(radius_moa);
+    }
+    let window = match blend {
+        Some((alpha, _)) => Part::cube(
+            "lens_glass",
+            [0.0, lo + wall, -0.039],
+            [0.026, 0.026, 0.002],
+            glass,
+        )
+        .alpha(alpha),
+        None => Part::cube(
+            "lens_glass",
+            [0.0, lo + wall, -0.039],
+            [0.026, 0.026, 0.002],
+            glass,
+        ),
+    };
     glb(&[
         Part::cube(
             "wall_top",
@@ -165,13 +210,8 @@ fn optic() -> Vec<u8> {
         // The window's node has its origin on the tube's axis, 34 mm up, and declares the
         // reticle; its glass is a node of its own beside it.
         Part::empty("lens", [0.0, 0.034, -0.039])
-            .extras(json!({"gamecraft": {"reticle": {"shape": "dot", "radius_moa": 2, "aperture_m": 0.012}})),
-        Part::cube(
-            "lens_glass",
-            [0.0, lo + wall, -0.039],
-            [0.026, 0.026, 0.002],
-            LENS,
-        ),
+            .extras(json!({"gamecraft": {"reticle": reticle}})),
+        window,
     ])
 }
 
@@ -230,14 +270,19 @@ fn glb(parts: &[Part]) -> Vec<u8> {
         if let (Some(size), Some(color)) = (p.size, p.color) {
             node["scale"] = serde_json::json!(size);
             let material = materials.len();
-            materials.push(serde_json::json!({
+            let mut entry = serde_json::json!({
                 "name": format!("m{material}"),
                 "pbrMetallicRoughness": {
                     "baseColorFactor": [color[0], color[1], color[2], 1.0],
                     "metallicFactor": 0.0,
                     "roughnessFactor": 0.9,
                 },
-            }));
+            });
+            if let Some(alpha) = p.alpha {
+                entry["alphaMode"] = serde_json::json!("BLEND");
+                entry["pbrMetallicRoughness"]["baseColorFactor"][3] = serde_json::json!(alpha);
+            }
+            materials.push(entry);
             meshes.push(serde_json::json!({"primitives": [{
                 "attributes": {"POSITION": 0}, "material": material}]}));
             node["mesh"] = serde_json::json!(meshes.len() - 1);
@@ -266,11 +311,12 @@ fn glb(parts: &[Part]) -> Vec<u8> {
 type ModelFile = (&'static str, fn() -> Vec<u8>);
 
 /// The files of the models.
-const FILES: [ModelFile; 4] = [
+const FILES: [ModelFile; 5] = [
     ("models/soldier.glb", soldier),
     ("models/rifle.glb", rifle),
     ("models/rifle_default.glb", rifle_default),
     ("models/optic.glb", optic),
+    ("models/optic_clear.glb", optic_clear),
 ];
 
 /// What the host measures in the models: their sockets, and what the rifles and the optic
@@ -291,6 +337,21 @@ fn measure() -> (BTreeMap<String, BTreeMap<String, Socket>>, HeldModels) {
     assert!(close(rifle.hold().sight_m, [0.0, 0.10, 0.19], 1e-6));
     let lens = held.get("models/optic.glb").unwrap().lens_m.unwrap();
     assert!(close(lens, [0.0, 0.034, -0.039], 1e-6));
+    // The same lens in the clear optic, and one reticle declared on each of the two, at the
+    // lens's centre: what the reader of the reticles and the reader of the hold agree on.
+    for path in ["models/optic.glb", "models/optic_clear.glb"] {
+        let summary = gamecraft_project::inspect(
+            &FILES.iter().find(|f| f.0 == path).unwrap().1(),
+            &|_: &str| None,
+        )
+        .unwrap();
+        assert_eq!(summary.reticles.len(), 1, "{path}");
+        assert!(
+            close(summary.reticles[0].centre(), [0.0, 0.034, -0.039], 1e-6),
+            "{path}: {:?}",
+            summary.reticles[0].centre()
+        );
+    }
     (sockets, held)
 }
 
@@ -302,6 +363,9 @@ enum Weapon {
     Rifle {
         optic: bool,
     },
+    /// The rifle with the optic of nearly clear glass, on the default sight line of the
+    /// optic's lens: the dot of its reticle is seen against what is ahead.
+    RifleClearOptic,
     /// The rifle on the default sight line.
     DefaultSight,
 }
@@ -313,19 +377,19 @@ fn world(weapon: Weapon) -> (World, gamecraft_world::HeightField) {
     world.set_model_sockets(sockets);
     world.set_model_holds(held);
     let (asset, optic) = match weapon {
-        Weapon::None => ("models/soldier.glb", false),
-        Weapon::Rifle { optic } => ("models/rifle.glb", optic),
-        Weapon::DefaultSight => ("models/rifle_default.glb", false),
+        Weapon::None => ("models/soldier.glb", None),
+        Weapon::Rifle { optic } => ("models/rifle.glb", optic.then_some("models/optic.glb")),
+        Weapon::RifleClearOptic => ("models/rifle.glb", Some("models/optic_clear.glb")),
+        Weapon::DefaultSight => ("models/rifle_default.glb", None),
     };
     let model = Model {
         attachments: if weapon == Weapon::None {
             Vec::new()
         } else {
             vec![Attachment {
-                attachments: if optic {
-                    vec![Attachment::new("rail_top", "models/optic.glb")]
-                } else {
-                    Vec::new()
+                attachments: match optic {
+                    Some(optic) => vec![Attachment::new("rail_top", optic)],
+                    None => Vec::new(),
                 },
                 ..Attachment::new("rifle", asset)
             }]
@@ -559,5 +623,101 @@ fn a_first_person_picture_holds_the_rifle_at_the_hip_and_aims_it() {
     assert!(
         changed(&default, &free, cx - 8, cy - 20, cx + 8, cy - 1) == 0,
         "nothing over the middle"
+    );
+}
+
+/// The red pixels of a picture and where their centre lies: `None` when there is none. The
+/// dot of a reticle is red by a wide margin (its colour at 0.8 over what is behind it);
+/// nothing else in the test's world is.
+fn red_pixels(p: &Picture) -> Option<(f64, f64, u32)> {
+    let (mut n, mut sx, mut sy) = (0u32, 0f64, 0f64);
+    for y in 0..p.height {
+        for x in 0..p.width {
+            let c = pixel(p, x, y);
+            if c[0] > c[1] + 0.2 && c[0] > c[2] + 0.2 {
+                n += 1;
+                sx += f64::from(x);
+                sy += f64::from(y);
+            }
+        }
+    }
+    (n > 0).then(|| (sx / f64::from(n), sy / f64::from(n), n))
+}
+
+/// The dot of the held optic is where the weapon is held, not where the body would carry
+/// it. Aimed, it is a red disc on the middle of the view (the sight's line through the clear
+/// glass) and nothing else is red. A lag of 4 degrees to the right swings the weapon about
+/// the eye: the eye stays behind the lens and the dot goes with the sight, 21 pixels right
+/// of the middle (the eye relief, 0.2 m, over 4 degrees), and the middle of the view is
+/// clear of it. At the hip the eye is far out of the lens: no dot anywhere.
+#[test]
+fn the_dot_of_the_held_optic_is_on_the_sights_line_of_the_held_weapon() {
+    let Some((_guard, mut r)) = renderer() else {
+        return;
+    };
+    r.resize(WIDTH, HEIGHT);
+    for (path, bytes) in FILES {
+        r.provide_asset(path, bytes());
+    }
+    let (cx, cy) = (WIDTH / 2, HEIGHT / 2);
+    let red = |p: &Picture, x: u32, y: u32| {
+        let c = pixel(p, x, y);
+        c[0] > c[1] + 0.2 && c[0] > c[2] + 0.2
+    };
+
+    let aimed = show(
+        &mut r,
+        Weapon::RifleClearOptic,
+        Some(Held::settled(true)),
+        true,
+    );
+    save("render-held-aim-dot.png", &aimed);
+    assert!(
+        red(&aimed, cx, cy),
+        "the dot is on the middle of the view: {:?}",
+        pixel(&aimed, cx, cy)
+    );
+    // A disc 2 degrees across is 10.5 pixels wide aimed (61.6 degrees over 360 lines): the
+    // dot is the only red there is.
+    let (_, _, around) = red_pixels(&aimed).expect("the dot is red");
+    assert!(
+        (40..=200).contains(&around),
+        "the dot and nothing else is red: {around} pixels"
+    );
+    for (x, y) in [(cx - 9, cy), (cx + 9, cy), (cx, cy - 9), (cx, cy + 9)] {
+        assert!(
+            !red(&aimed, x, y),
+            "the glass 9 pixels from the middle, at {x}, {y}: {:?}",
+            pixel(&aimed, x, y)
+        );
+    }
+
+    let lagged = show(
+        &mut r,
+        Weapon::RifleClearOptic,
+        Some(Held {
+            lag_deg: [0.0, -4.0],
+            ..Held::settled(true)
+        }),
+        true,
+    );
+    save("render-held-lag-dot.png", &lagged);
+    let (x, y, n) = red_pixels(&lagged).expect("the dot goes with the lens it is seen through");
+    assert!(
+        (x - f64::from(cx) - 21.0).abs() <= 3.0 && (y - f64::from(cy)).abs() <= 3.0,
+        "the dot hangs to the right with the lens: ({x}, {y}) around ({cx}, {cy} + 21), {n} pixels"
+    );
+    assert!(
+        !red(&lagged, cx, cy),
+        "the middle of the view is clear of it: {:?}",
+        pixel(&lagged, cx, cy)
+    );
+
+    let hip = show(&mut r, Weapon::RifleClearOptic, Some(Held::HIP), false);
+    save("render-held-hip-dot.png", &hip);
+    assert!(
+        red_pixels(&hip).is_none(),
+        "no dot at the hip: {:?}",
+        red_pixels(&hip)
     );
 }
