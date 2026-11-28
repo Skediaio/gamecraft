@@ -11,7 +11,7 @@ use serde_json::{Map, Value};
 pub const WORLD_FORMAT: u32 = 1;
 
 /// The keys a `world.json` may hold, in the order they are written.
-pub(crate) const WORLD_KEYS: [&str; 12] = [
+pub(crate) const WORLD_KEYS: [&str; 13] = [
     "gamecraft_world",
     "name",
     "seed",
