@@ -230,6 +230,33 @@ tier, length_m}`:
 - A road needs a terrain: without one, or beyond its edge, nothing is drawn or hit. One road
   covers at most 16.7 million terrain triangles; split a longer one.
 
+## Navigation
+
+Where a character can walk is worked out from the world: `nav.path {from, to}` answers with the
+corners of a path over the navigation mesh (`design/navigation.md`). Both places are `[x, z]`,
+`[x, y, z]` or an entity:
+
+```json
+{"command": "nav.path", "params": {"from": "Scout", "to": [40, 0], "agent": {"radius_m": 0.4}}}
+```
+
+- The answer is `{ok: true, points: [[x, y, z], ...], length_m, ...}`: walk the points in order
+  (`sim.input {face: [x, z], forward: 1}` turns a character towards the next one). The first and
+  the last point are the places asked for, snapped to the nearest walkable ground within
+  `snap_m` (2 m); a point on the way is a corner.
+- `{ok: false, reason, nearest}` when there is no path: `reason` says whether a place has
+  nothing walkable around it, or a wall, a drop, deep water or a steep slope separates the two;
+  `nearest` is the walkable point the search came nearest to `to` with, when it started at all.
+- What counts as walkable is the agent's: `agent {radius_m, height_m, max_climb_m, max_slope_deg,
+  max_depth_m}` or the id or name of a character (its radius, height and slope). Left out, it is
+  the default character: stairs of 0.35 m are climbed, ground up to 45 degrees is walked, water
+  up to 1.5 m is waded, the top of a wall or a table is walked on when it is wide enough.
+- The mesh is derived data, built per tile of 32 m when a path enters it and kept until an edit
+  touches that tile. `nav.build {cells, cell_size_m}` does the work ahead of time for cells of
+  the project (`{tiles, built, kept, ms}`), `nav.info` says what is kept and each tile's hash.
+- `gm.order` and behaviours still move in a straight line, pushed by the simulation's solids;
+  walking a `nav.path` is the next step (M7).
+
 ## Projects, packs and layers
 
 A game on disk is a **project**: a folder of text files you can read, diff and merge

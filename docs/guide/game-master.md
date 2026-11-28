@@ -58,6 +58,7 @@ state hash after it (`docs/design/journal.md`). `journal.save {path}` writes it,
 | The weather | `environment.set {time_of_day_h?, mist?, rain?, cloud_cover?, wind_direction_deg?, wind_speed_mps?, ...}` |
 | Talk | `message.show {text, to?, seconds?}`: `to` a character or `tag:<tag>` (`tag:player`); everyone when left out. `sim.state {for: "Player"}` shows what that player sees |
 | The story | `objective.add`, `objective.set`, `var.set`, `trigger.add` |
+| Find the way | `nav.path {from, to, agent?}`: the corners of a path an agent can walk between two places on the navigation mesh (`docs/agent.md`, *Navigation*), or why there is none. `gm.order` does not follow a path yet |
 | Play a character | `sim.input {entity, ...}` takes a character with a behaviour over; `sim.release {entity}` gives it back |
 | Keep it | `journal.save {path}`; `sim.stop {keep: true}` makes the directed world the document |
 

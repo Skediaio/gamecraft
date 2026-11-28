@@ -73,7 +73,8 @@ What they found awkward in the engine, and what follows from it:
 - Scatter could not keep areas clear: `exclude` circles, done 2026-11-19 (names were already
   numbered).
 - Scripts cannot react (a player script is a fixed list): scripting, M5.
-- Characters get stuck on solids without waypoints: navigation, M7.
+- Characters get stuck on solids without waypoints: navigation. A path is `nav.path` since
+  2026-11-28 (roadmap item 4 of the large maps); walking it is M7.
 
 **Done when:** an agent plays each from start to finish over MCP, a second run gives the same
 state hash, and a picture of each exists.
@@ -84,7 +85,7 @@ Done 2026-11-18: `apps/gamecraft`, the window on winit and wgpu, native and in t
 (Trunk), with a fixed-step loop and interpolated display, keyboard and mouse to input records,
 first- and third-person cameras, lights drawn, and `--stdin` so an agent drives the window a
 person watches; a headless Chromium smoke test walks in the browser. Gamepads since 2026-11-19 (in the browser always; natively behind the feature `native-gamepad`,
-which needs the system's libudev development files). The hash is proven equal natively and in wasm (`cargo xtask wasm-hash`, 6 scenarios, in CI)
+which needs the system's libudev development files). The hash is proven equal natively and in wasm (`cargo xtask wasm-hash`, 7 scenarios, in CI)
 since 2026-11-19. Open: the socket control channel and `--bridge`, a real native window tried by
 a person.
 
@@ -239,9 +240,18 @@ from the engine, as mechanisms with no game in them, in the order they are sched
    the project (`worlds/<world>/terrain/heightmap/`), read by `terrain.import` from a PGM, text or
    raw 16/32-bit file, with sculpting, paint and rules over it as over any terrain
    (`decisions.md`). Open: baking a world's edits into its heightmap, a GeoTIFF decoder.
-4. **A navigation mesh per cell**, built from solids and terrain, rebuilt for the cells an edit
-   touches and queried by the simulation (walls, gates, bridges, rooftops); part of M7, after
-   cells are streamed near the player.
+4. ~~**A navigation mesh per cell**, built from solids and terrain, rebuilt for the cells an edit
+   touches~~ done 2026-11-28, the querying by the simulation open: `gamecraft-nav` (L2) builds
+   a navigation mesh per tile of 32 m (16 to 128), in integers, from the terrain, solid shapes,
+   the collider boxes of solid models and water: walkable surfaces voxelised at 0.25 m, eroded
+   by the agent's radius, regions, rectangles linked by portals across the tiles
+   (`design/navigation.md`). `nav.build {cells}` builds tiles ahead of time, `nav.path {from,
+   to, agent}` answers the corners of a path (A\* over the polygons, then the funnel) or why
+   there is none, `nav.info` lists the tiles with their hash; an edit marks only the tiles it
+   touches dirty and a path builds the tiles it enters. The agent (radius, height, climb, slope,
+   depth) is data given with each command; the same tile gives the same hash everywhere. Open:
+   `gm.order`, patrols and behaviours walking a path (M7), then steering; merging rectangles
+   into larger polygons; a copy of the mesh in a project; jumping down and ladders.
 5. **A generic geodata importer** (optional): a DEM and an OpenStreetMap extract to a pack
    (frame, terrain, roads, building footprints, water, licence records); rules of a place stay in
    the game.
@@ -371,7 +381,10 @@ terrain. Needs skinning in VisionCraft's renderer.
 ## M7: Navigation and AI
 
 Navigation data derived from terrain and solids, path finding, steering, behaviours; characters
-driven by an agent outside the engine through the same input records as a player.
+driven by an agent outside the engine through the same input records as a player. Begun
+2026-11-28 out of turn, for the large maps (`design/navigation.md`): the navigation mesh per
+tile, `nav.build`, `nav.path` and `nav.info`. Open: characters and behaviours that walk a path,
+steering, off-mesh links.
 
 ## M8: Audio
 

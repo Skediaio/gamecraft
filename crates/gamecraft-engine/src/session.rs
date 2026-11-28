@@ -12,6 +12,7 @@ use crate::error::{CommandError, failed};
 use crate::journal::{
     CHECKPOINT_TICKS, Journal, JournalEnd, JournalEntry, MAX_JOURNAL_ENTRIES, hash_text,
 };
+use crate::nav_cmds::{NavSlot, Source};
 use crate::params::Params;
 use crate::spec::{CommandSpec, Scope, nearest};
 use crate::triggers::PlayLog;
@@ -27,6 +28,11 @@ use std::sync::Arc;
 
 /// Most undo steps kept.
 pub const UNDO_LIMIT: usize = 100;
+
+/// A clock, in milliseconds: what a host hands the session ([`Session::set_clock`]) to time
+/// what it derives. The engine has no clock of its own (AGENTS.md rule 9: nothing below L4
+/// reads one), so an answer's `ms` is null until a host gives one.
+pub type Clock = fn() -> f64;
 
 /// The world a World command edits: a copy of the target world, and the ground of the world
 /// it was copied from.
@@ -145,6 +151,7 @@ const MODULES: &[&[Registration]] = &[
     crate::road_cmds::SPECS,
     crate::water_cmds::SPECS,
     crate::attachment_cmds::SPECS,
+    crate::nav_cmds::SPECS,
 ];
 
 /// The spec and scope of the built-in command `name`, without a session (for checking the
@@ -238,6 +245,14 @@ pub struct Session {
     /// for is kept beside it: a copy shares its entities). `None` until then. While playing
     /// the simulation's own index is used.
     document_index: RefCell<Option<(World, SpatialIndex)>>,
+    /// The navigation mesh of the current world: the world it was made for, the tiles per
+    /// agent (`gamecraft_nav::NavCache`) and the water areas. Brought up to date for the
+    /// entities and the terrain an edit touched when a `nav.` command asks for it, as the
+    /// index is; built tile by tile, on demand. `None` until then. Derived data: never in the
+    /// document, never hashed.
+    nav: RefCell<Option<NavSlot>>,
+    /// The host's clock, for the `ms` of what the session derives.
+    clock: Option<Clock>,
 }
 
 /// What a transaction remembers of the journal: its length, end and truncation.
@@ -280,6 +295,55 @@ impl Session {
             validated: None,
             checked_entities: 0,
             document_index: RefCell::new(None),
+            nav: RefCell::new(None),
+            clock: None,
+        }
+    }
+
+    /// Hands over a clock, in milliseconds ([`Clock`]); the `ms` of `nav.build`, `nav.path`
+    /// and `nav.info` are null until a host does.
+    pub fn set_clock(&mut self, clock: Option<Clock>) {
+        self.clock = clock.filter(|c| c().is_finite());
+    }
+
+    /// The clock a host handed over, if any.
+    pub fn clock(&self) -> Option<Clock> {
+        self.clock
+    }
+
+    /// Milliseconds between two readings of the clock, to a tenth; `None` without a clock.
+    pub(crate) fn elapsed_ms(clock: Option<Clock>, started: f64) -> Option<f64> {
+        clock.map(|c| ((c() - started) * 10.0).round() / 10.0)
+    }
+
+    /// Brings the navigation mesh up to date with the current world and hands its source to
+    /// `f`: the tiles it asks for are built as needed, for the agent `f` names.
+    pub(crate) fn with_nav<R>(&self, f: impl FnOnce(&mut Source<'_>) -> R) -> R {
+        let current = self.current_world();
+        let started = self.clock.map_or(0.0, |c| c());
+        let mut slot = self.nav.borrow_mut();
+        let slot = slot.get_or_insert_with(|| NavSlot::new(current.clone()));
+        crate::nav_cmds::sync_nav(slot, current);
+        self.with_index(|index| {
+            let mut source = Source {
+                world: current,
+                heights: self.current_heights(),
+                index,
+                slot,
+                key: None,
+                clock: self.clock,
+                started,
+                built: 0,
+            };
+            f(&mut source)
+        })
+    }
+
+    /// The derived data a host handed over changed without the document: every tile is stale.
+    fn nav_stale(&mut self) {
+        if let Some(slot) = self.nav.get_mut() {
+            slot.cache.mark_all_dirty();
+            slot.water_stale = true;
         }
     }
 
@@ -755,6 +819,8 @@ impl Session {
         }
         // The field is built again from the samples.
         self.heights = HeightCache::for_world(&self.document);
+        // The ground of every tile changed without the document saying so.
+        self.nav_stale();
         Ok(())
     }
 
@@ -785,6 +851,8 @@ impl Session {
             // fail; if it did, the simulation would keep the bounds it had.
             let _ = sim.replace_world(running);
         }
+        // What the solids of models are changed without the document.
+        self.nav_stale();
     }
 
     /// Hands over the collision parts of the model assets (by asset path), which the host
@@ -804,6 +872,7 @@ impl Session {
             // fail; if it did, the simulation would keep the parts it had.
             let _ = sim.replace_world(running);
         }
+        self.nav_stale();
     }
 
     /// Hands over the sockets of the model assets (by asset path, then by name), which the host

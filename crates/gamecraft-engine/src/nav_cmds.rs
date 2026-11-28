@@ -1,0 +1,900 @@
+//! Navigation: `nav.build`, `nav.path` and `nav.info` (`docs/design/navigation.md`).
+//!
+//! The mesh is derived data the session keeps per tile and per agent ([`NavSlot`]): built when
+//! a command asks for a tile, marked dirty by the edits that touch it ([`sync_nav`]) and built
+//! again when it is asked for next. The three commands are queries: they change no world and
+//! no history, and answer for the running world while playing, else for the document.
+//!
+//! [`Source`] is what the search reads: the world, its height field, the spatial index (which
+//! entities may lie in a tile) and the water areas, in front of the cache.
+
+use crate::error::{CommandError, bad, failed};
+use crate::journal::hash_text;
+use crate::params::Params;
+use crate::session::{Clock, Handler, Registration, Session};
+use crate::spec::{CommandSpec, ParamType as T, kind_of, param, spec};
+use gamecraft_nav::path::{
+    self, Anchored, DEFAULT_SNAP_M, Found, MAX_SNAP_M, NotFound, PathResult, Place, Tiles,
+};
+use gamecraft_nav::raster::TileInput;
+use gamecraft_nav::tile::TileMesh;
+use gamecraft_nav::{
+    Agent, AgentKey, DEFAULT_TILE_M, NavCache, Solid, TILE_SIZES_M, VOXEL_M, WaterBox, quantise_mm,
+    solid_bounds, solids_of, to_fixed, water_boxes,
+};
+use gamecraft_sim::SpatialIndex;
+use gamecraft_world::{HeightField, World, water_areas};
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
+
+/// The commands of this module.
+pub(crate) const SPECS: &[Registration] = &[
+    Registration {
+        spec: build_spec,
+        handler: Handler::Query(build),
+    },
+    Registration {
+        spec: path_spec,
+        handler: Handler::Query(path),
+    },
+    Registration {
+        spec: info_spec,
+        handler: Handler::Query(info),
+    },
+];
+
+/// Most tiles one `nav.build` builds: a world of 8 km at 32 m tiles.
+pub const MAX_BUILD_TILES: usize = 65_536;
+/// Most tiles `nav.info` lists.
+pub const MAX_LISTED_TILES: usize = 10_000;
+/// Most cells one `nav.build` names.
+pub const MAX_CELLS: usize = 10_000;
+/// The side of a cell of a project's grid when `nav.build {cells}` says nothing: the usual one.
+const DEFAULT_CELL_M: f64 = 512.0;
+/// The sides a project's cells may have (`gamecraft_project::cells`).
+const CELL_MIN_M: f64 = 16.0;
+const CELL_MAX_M: f64 = 16_384.0;
+
+const AGENT_DOC: &str = "The agent that walks: {radius_m?, height_m?, max_climb_m?, \
+     max_slope_deg?, max_depth_m?}, or the id or name of an entity with a `character` \
+     component (its radius, height and slope); left out: the default character's (radius 0.3 \
+     m, height 1.8 m, climb 0.35 m, slope 45, depth 1.5 m). The mesh is kept per agent.";
+
+fn agent_param() -> crate::spec::ParamSpec {
+    param("agent", T::Any, AGENT_DOC)
+}
+
+fn build_spec() -> CommandSpec {
+    let sizes: Vec<String> = TILE_SIZES_M.iter().map(|m| m.to_string()).collect();
+    spec(
+        "nav.build",
+        "Build Navigation",
+        &format!(
+            "Builds the navigation mesh ahead of time: the tiles that meet `cells` of the \
+             project's grid, or every tile over the terrain. A tile is built when it is missing \
+             or an edit marked it dirty; a current one is kept. A path builds the tiles it \
+             enters by itself, so this is for doing the work before it is asked for. Another \
+             `tile_m` than the mesh has drops every tile first. {}",
+            AGENT_DOC
+        ),
+        vec![
+            param(
+                "cells",
+                T::Array,
+                &format!(
+                    "[[cx, cz], ...] cells of the project's grid (at most {MAX_CELLS}): a cell \
+                     `[cx, cz]` of side `cell_size_m` covers x from cx times the side to the \
+                     next; left out: every tile over the terrain"
+                ),
+            ),
+            param(
+                "cell_size_m",
+                T::Number,
+                &format!(
+                    "The side of a cell of the project's grid, metres ({CELL_MIN_M} to \
+                     {CELL_MAX_M}; a project's `cell_size_m`, 512 usual)"
+                ),
+            )
+            .unit("m")
+            .default(json!(DEFAULT_CELL_M)),
+            param(
+                "tile_m",
+                T::Number,
+                &format!(
+                    "The side of the tiles, metres: one of {} (left out: as they are, 32 m at \
+                     first); another one drops every tile first. A tile divides the cell of a \
+                     project when the cell is a multiple of it",
+                    sizes.join(", ")
+                ),
+            )
+            .unit("m")
+            .default(json!(DEFAULT_TILE_M)),
+            agent_param(),
+        ],
+        "{tile_m, agent: {radius_m, height_m, max_climb_m, max_slope_deg, max_depth_m}, tiles, \
+         built, kept, cells, polygons, ms}",
+        json!({}),
+    )
+    .query()
+}
+
+fn path_spec() -> CommandSpec {
+    spec(
+        "nav.path",
+        "Find Path",
+        &format!(
+            "Finds how an agent walks from `from` to `to` over the navigation mesh: the \
+             corners of a path, as few as possible, the two places included. Each place snaps \
+             to the nearest walkable point within `snap_m`; where layers lie above each other \
+             (a bridge over a street) the one nearest the given y, else the ground. Without a \
+             path: `ok: false` and why, and the walkable point the search came nearest to \
+             `to` with. The tiles the search enters are built as needed. {}",
+            AGENT_DOC
+        ),
+        vec![
+            param(
+                "from",
+                T::Any,
+                "Where it starts: `[x, z]` on the ground, `[x, y, z]` near that height, or \
+                 an entity (its id or name), from its base.",
+            )
+            .required(),
+            param("to", T::Any, "Where it ends, as `from`.").required(),
+            agent_param(),
+            param(
+                "snap_m",
+                T::Number,
+                &format!(
+                    "How far a place may be from anything walkable for this agent, metres \
+                     (above 0, at most {MAX_SNAP_M}): a place in the strip a wall keeps clear \
+                     snaps to the edge of that strip"
+                ),
+            )
+            .unit("m")
+            .default(json!(DEFAULT_SNAP_M)),
+        ],
+        "{ok: true, agent, points: [[x, y, z], ...], length_m, corners, from: {position, \
+         snapped_m, tile, polygon}, to: {...}, polygons, tiles, expanded, ms} or {ok: false, \
+         agent, reason, nearest, nearest_m, expanded, tiles, ms}",
+        json!({"from": [0, 0], "to": [10, 0]}),
+    )
+    .query()
+}
+
+fn info_spec() -> CommandSpec {
+    spec(
+        "nav.info",
+        "Navigation Info",
+        &format!(
+            "Says what the session keeps of the navigation mesh for an agent: how many tiles, \
+             polygons and walkable columns, how many tiles an edit left dirty, how long they \
+             took to build, and per tile its counts, its time and its hash (the same tile \
+             gives the same hash on every platform). {}",
+            AGENT_DOC
+        ),
+        vec![agent_param()],
+        "{tile_m, agent: {...}, tiles, dirty, polygons, vertices, cells, built_ms, list: [{tile, \
+         dirty, polygons, cells, regions, ms, hash}]}",
+        json!({}),
+    )
+    .query()
+}
+
+/// What the session keeps of the mesh: the world it was made for, the tiles per agent and the
+/// water areas.
+#[derive(Clone, Debug)]
+pub(crate) struct NavSlot {
+    /// The world the cache was last brought up to date with.
+    pub base: World,
+    /// The tiles, per agent, and what is dirty.
+    pub cache: NavCache,
+    /// The water areas of the base world with the box around each.
+    pub water: Vec<WaterBox>,
+    /// Whether the water must be read again (an entity with water changed, or everything is
+    /// stale). Read when the next tile is built, not before.
+    pub water_stale: bool,
+}
+
+impl NavSlot {
+    /// A slot for a world: nothing built, the water not yet read.
+    pub fn new(base: World) -> NavSlot {
+        NavSlot {
+            base,
+            cache: NavCache::new(),
+            water: Vec::new(),
+            water_stale: true,
+        }
+    }
+}
+
+/// Marks what an edit between the slot's `base` and `current` touched, then makes `current`
+/// the base. Called before a command reads the mesh.
+pub(crate) fn sync_nav(slot: &mut NavSlot, current: &World) {
+    if slot.base == *current {
+        return;
+    }
+    let base = std::mem::replace(&mut slot.base, current.clone());
+    match current.changed_entities_since(&base) {
+        Some(changed) => {
+            // New or changed entities: the tiles their solids lie in, before and after (the
+            // erosion of any agent reaches 5 m beyond a solid).
+            for id in changed {
+                let before = base.entity(id);
+                let now = current.entity(id);
+                if before.is_some_and(|e| e.water().is_some())
+                    || now.is_some_and(|e| e.water().is_some())
+                {
+                    slot.water_stale = true;
+                }
+                for (world, entity) in [(&base, before), (current, now)] {
+                    let Some(entity) = entity else {
+                        continue;
+                    };
+                    let mut solids: Vec<Solid> = Vec::new();
+                    solids_of(world, entity, &mut solids);
+                    for solid in &solids {
+                        let (lo, hi) = solid_bounds(solid);
+                        slot.cache.mark_dirty(lo, hi);
+                    }
+                }
+            }
+        }
+        None => {
+            // Not followable entity by entity (something was removed, a prefab changed, the
+            // ids went back): every tile is stale, rebuilt when it is asked for.
+            slot.cache.mark_all_dirty();
+            slot.water_stale = true;
+        }
+    }
+    match (&base.terrain, &current.terrain) {
+        (Some(before), Some(after)) if before != after => {
+            let same_grid = before.size_m == after.size_m
+                && before.cell_m == after.cell_m
+                && before.source == after.source;
+            // One sculpt edit appended: the tiles of its area. Paint, layers and rules change
+            // no height; anything else (an edit removed, another grid or source) is every tile.
+            let appended = same_grid
+                && after.edits.len() == before.edits.len() + 1
+                && after
+                    .edits
+                    .iter()
+                    .zip(before.edits.iter())
+                    .all(|(a, b)| a == b);
+            let sculpt = appended
+                .then(|| after.edits.last())
+                .flatten()
+                .filter(|edit| !edit.is_paint());
+            match sculpt {
+                Some(edit) => {
+                    let [x0, z0, x1, z1] = edit.bounds();
+                    slot.cache.mark_dirty([x0, z0], [x1, z1]);
+                }
+                None if same_grid
+                    && after.edits.len() >= before.edits.len()
+                    && after.edits.starts_with(before.edits.as_slice()) =>
+                {
+                    // Only paint, layers or rules were added: the heights are the same.
+                }
+                None => slot.cache.mark_all_dirty(),
+            }
+        }
+        (Some(_), None) | (None, Some(_)) => slot.cache.mark_all_dirty(),
+        _ => {}
+    }
+}
+
+/// What a search reads: the current world in front of the cache, for one agent once the
+/// command chose it.
+pub(crate) struct Source<'a> {
+    /// The current world.
+    pub world: &'a World,
+    /// Its height field, `None` without terrain.
+    pub heights: Option<&'a HeightField>,
+    /// The spatial index of the current world.
+    pub index: &'a SpatialIndex,
+    /// The cache.
+    pub slot: &'a mut NavSlot,
+    /// The agent, once the command chose it.
+    pub key: Option<AgentKey>,
+    /// The host's clock.
+    pub clock: Option<Clock>,
+    /// When the command started, on that clock.
+    pub started: f64,
+    /// How many tiles this command built.
+    pub built: usize,
+}
+
+/// How far beyond a tile its entities are looked for: the padding of the raster for the
+/// largest agent, and a voxel.
+fn reach_m(tile_m: f64, key: AgentKey) -> f64 {
+    let pad = key.erode_need.saturating_div(2).saturating_add(2).max(4) as f64;
+    tile_m / 2.0 + pad * VOXEL_M + VOXEL_M
+}
+
+impl Tiles for Source<'_> {
+    fn tile_m(&self) -> f64 {
+        self.slot.cache.tile_m()
+    }
+
+    fn tile(&mut self, tile: [i64; 2]) -> Option<&TileMesh> {
+        let key = self.key?;
+        if self.slot.water_stale {
+            self.slot.water = water_boxes(&water_areas(self.world));
+            self.slot.water_stale = false;
+        }
+        let n = self.slot.cache.tile_voxels();
+        let was = self.slot.cache.is_current(tile, key);
+        let (world, heights, index, clock) = (self.world, self.heights, self.index, self.clock);
+        let tile_m = self.slot.cache.tile_m();
+        let water = &self.slot.water;
+        let started = clock.map_or(0.0, |c| c());
+        let mesh = self.slot.cache.tile_or_build(tile, key, || {
+            let centre = [
+                (tile[0] as f64 + 0.5) * tile_m,
+                (tile[1] as f64 + 0.5) * tile_m,
+            ];
+            let reach = reach_m(tile_m, key);
+            let candidates = index.near(centre, reach);
+            let mut mesh = TileMesh::build(&TileInput {
+                tile,
+                n,
+                key,
+                world,
+                heights,
+                candidates: &candidates,
+                water,
+            })
+            .ok()?;
+            mesh.micros = clock.map_or(0, |c| ((c() - started) * 1000.0).round().max(0.0) as u64);
+            Some(mesh)
+        })?;
+        if !was {
+            self.built += 1;
+        }
+        Some(mesh)
+    }
+
+    fn pair(&self, a: [i64; 2], b: [i64; 2]) -> Option<(&TileMesh, &TileMesh)> {
+        let key = self.key?;
+        Some((self.slot.cache.get(a, key)?, self.slot.cache.get(b, key)?))
+    }
+}
+
+/// The `agent` parameter as an agent.
+fn agent(p: Params<'_>, world: &World) -> Result<Agent, CommandError> {
+    let mut agent = Agent::new();
+    match p.value("agent") {
+        None => {}
+        Some(Value::Object(fields)) => {
+            for (field, v) in fields {
+                let number = v.as_f64().filter(|n| n.is_finite()).ok_or_else(|| {
+                    bad(format!(
+                        "`agent.{field}` must be a number in metres (degrees for \
+                         max_slope_deg), got {}",
+                        kind_of(v)
+                    ))
+                });
+                match field.as_str() {
+                    "radius_m" => agent.radius_m = number?,
+                    "height_m" => agent.height_m = number?,
+                    "max_climb_m" => agent.max_climb_m = number?,
+                    "max_slope_deg" => agent.max_slope_deg = number?,
+                    "max_depth_m" => agent.max_depth_m = number?,
+                    other => {
+                        return Err(bad(format!(
+                            "`agent` has no field `{other}`; the fields are radius_m, \
+                             height_m, max_climb_m, max_slope_deg and max_depth_m"
+                        )));
+                    }
+                }
+            }
+        }
+        Some(v @ (Value::Number(_) | Value::String(_))) => {
+            let id = p
+                .entity_named("agent", world)?
+                .ok_or_else(|| bad(format!("`agent` must be an entity, got {}", kind_of(v))))?;
+            let entity = world
+                .entity(id)
+                .ok_or_else(|| failed(format!("no entity has the id {id}")))?;
+            let character = entity.character().ok_or_else(|| {
+                failed(format!(
+                    "`agent` is entity {id}, which has no `character` component; give its \
+                     radius_m, height_m and max_slope_deg in an object"
+                ))
+            })?;
+            agent.radius_m = character.radius_m;
+            agent.height_m = character.height_m;
+            agent.max_slope_deg = character.max_slope_deg;
+        }
+        Some(other) => {
+            return Err(bad(format!(
+                "`agent` must be an object (radius_m, height_m, max_climb_m, max_slope_deg, \
+                 max_depth_m) or the id or name of a character, got {}",
+                kind_of(other)
+            )));
+        }
+    }
+    agent.key().map_err(|e| {
+        bad(match e {
+            gamecraft_nav::NavError::BadAgent(why) => why,
+            other => other.to_string(),
+        })
+    })?;
+    Ok(agent)
+}
+
+/// The agent as the answers print it.
+fn agent_json(agent: Agent) -> Value {
+    json!({
+        "radius_m": agent.radius_m,
+        "height_m": agent.height_m,
+        "max_climb_m": agent.max_climb_m,
+        "max_slope_deg": agent.max_slope_deg,
+        "max_depth_m": agent.max_depth_m,
+    })
+}
+
+/// A `from` or `to` parameter: `[x, z]`, `[x, y, z]` or an entity.
+fn place(
+    p: Params<'_>,
+    name: &str,
+    world: &World,
+    heights: Option<&HeightField>,
+) -> Result<Place, CommandError> {
+    let point = |v: &Value| -> Option<(f64, f64, Option<f64>)> {
+        let a = v.as_array()?;
+        let n = |v: &Value| v.as_f64().filter(|x| x.is_finite() && x.abs() <= 1.0e6);
+        match a.as_slice() {
+            [x, z] => Some((n(x)?, n(z)?, None)),
+            [x, y, z] => Some((n(x)?, n(z)?, Some(n(y)?))),
+            _ => None,
+        }
+    };
+    let (x, z, y) = match p.value(name) {
+        Some(v @ Value::Array(_)) => point(v).ok_or_else(|| {
+            bad(format!(
+                "`{name}` must be [x, z] or [x, y, z] in metres within ±1000000, got {}",
+                kind_of(v)
+            ))
+        })?,
+        Some(v @ (Value::Number(_) | Value::String(_))) => {
+            let id = p
+                .entity_named(name, world)?
+                .ok_or_else(|| bad(format!("`{name}` must be an entity, got {}", kind_of(v))))?;
+            let entity = world
+                .entity(id)
+                .ok_or_else(|| failed(format!("no entity has the id {id}")))?;
+            let [x, y, z] = entity.position;
+            (x, z, Some(y))
+        }
+        Some(other) => {
+            return Err(bad(format!(
+                "`{name}` must be [x, z], [x, y, z] or an entity (its id or name), got {}",
+                kind_of(other)
+            )));
+        }
+        None => {
+            return Err(bad(format!(
+                "missing `{name}` ([x, z], [x, y, z] or an entity)"
+            )));
+        }
+    };
+    let (Some(fx), Some(fz)) = (to_fixed(x), to_fixed(z)) else {
+        return Err(bad(format!(
+            "`{name}` is [{x}, {z}]; a place is within ±1000000 m of the origin"
+        )));
+    };
+    // Without a height, the ground's is preferred: the street under a bridge.
+    let near_h = match y {
+        Some(y) => quantise_mm(y),
+        None => heights
+            .and_then(|f| f.height_at(x, z))
+            .and_then(quantise_mm),
+    };
+    Ok(Place {
+        x: fx,
+        z: fz,
+        near_h,
+    })
+}
+
+/// The cells a `nav.build` names and the side of a cell.
+type Cells = (Vec<[i64; 2]>, f64);
+
+/// The `cells` and `cell_size_m` parameters: the cells, each `[cx, cz]`, and their side.
+fn cells(p: Params<'_>) -> Result<Option<Cells>, CommandError> {
+    let size = match p.f64("cell_size_m")? {
+        None => DEFAULT_CELL_M,
+        Some(v) if (CELL_MIN_M..=CELL_MAX_M).contains(&v) => v,
+        Some(v) => {
+            return Err(bad(format!(
+                "`cell_size_m` is {v}; it must be from {CELL_MIN_M} to {CELL_MAX_M} metres"
+            )));
+        }
+    };
+    let Some(v) = p.value("cells") else {
+        return Ok(None);
+    };
+    let items = v.as_array().ok_or_else(|| {
+        bad(format!(
+            "`cells` must be [[cx, cz], ...], got {}",
+            kind_of(v)
+        ))
+    })?;
+    if items.is_empty() || items.len() > MAX_CELLS {
+        return Err(bad(format!(
+            "`cells` has {} cells; give 1 to {MAX_CELLS}, or leave it out for every tile over \
+             the terrain",
+            items.len()
+        )));
+    }
+    let cell = |v: &Value| -> Option<[i64; 2]> {
+        let a = v.as_array()?;
+        match a.as_slice() {
+            [cx, cz] => {
+                let n = |v: &Value| {
+                    v.as_i64()
+                        .or_else(|| v.as_u64().and_then(|u| i64::try_from(u).ok()))
+                };
+                Some([n(cx)?, n(cz)?])
+            }
+            _ => None,
+        }
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for (i, item) in items.iter().enumerate() {
+        let Some(c) = cell(item) else {
+            return Err(bad(format!(
+                "`cells[{i}]` must be [cx, cz] of whole numbers, got {}",
+                kind_of(item)
+            )));
+        };
+        out.push(c);
+    }
+    Ok(Some((out, size)))
+}
+
+/// The tiles that meet the cells `cells` of side `size`, sorted, each once.
+fn tiles_of_cells(
+    cells: &[[i64; 2]],
+    size: f64,
+    tile_m: f64,
+) -> Result<Vec<[i64; 2]>, CommandError> {
+    let mut tiles = BTreeSet::new();
+    for &[cx, cz] in cells {
+        let span = |c: i64| -> Option<(i64, i64)> {
+            let from = (c as f64 * size / tile_m).floor();
+            let to = ((c as f64 + 1.0) * size / tile_m).ceil() - 1.0;
+            let from = i64::try_from(from as i128).ok()?;
+            let to = i64::try_from(to as i128).ok()?;
+            Some((from, to.max(from)))
+        };
+        let (Some((x0, x1)), Some((z0, z1))) = (span(cx), span(cz)) else {
+            return Err(bad(format!(
+                "`cells` names a cell beyond ±1000000 m: [{cx}, {cz}]"
+            )));
+        };
+        for tx in x0..=x1 {
+            for tz in z0..=z1 {
+                tiles.insert([tx, tz]);
+            }
+        }
+    }
+    Ok(tiles.into_iter().collect())
+}
+
+/// Every tile that meets the terrain, sorted.
+fn tiles_of_terrain(heights: Option<&HeightField>, tile_m: f64) -> Option<Vec<[i64; 2]>> {
+    let f = heights?;
+    let [x0, z0] = f.min();
+    let [x1, z1] = f.max();
+    if !(x1 > x0 && z1 > z0) {
+        return None;
+    }
+    let at = |v: f64| i64::try_from((v / tile_m).floor() as i128).ok();
+    let before = |v: f64| i64::try_from(((v / tile_m).ceil() - 1.0) as i128).ok();
+    let (Some(a), Some(b), Some(c), Some(d)) = (at(x0), before(x1), at(z0), before(z1)) else {
+        return None;
+    };
+    let mut out = Vec::new();
+    for tx in a..=b {
+        for tz in c..=d {
+            out.push([tx, tz]);
+        }
+    }
+    Some(out)
+}
+
+/// Rounds a number as the answers print it: millimetres.
+fn mm(v: f64) -> f64 {
+    (v * 1000.0).round() / 1000.0
+}
+
+fn build(s: &Session, p: Params<'_>) -> Result<Value, CommandError> {
+    let agent = agent(p, s.current_world())?;
+    let key = agent.key().map_err(|e| bad(e.to_string()))?;
+    // Left out, the tiles stay as wide as they are (32 m until then).
+    let tile_m = match p.f64("tile_m")? {
+        None => None,
+        Some(v) if TILE_SIZES_M.contains(&v) => Some(v),
+        Some(v) => {
+            let list: Vec<String> = TILE_SIZES_M.iter().map(|m| m.to_string()).collect();
+            return Err(bad(format!(
+                "`tile_m` is {v}; it must be one of {}",
+                list.join(", ")
+            )));
+        }
+    };
+    let cells = cells(p)?;
+    s.with_nav(|src| {
+        if let Some(tile_m) = tile_m {
+            src.slot
+                .cache
+                .set_tile_m(tile_m)
+                .map_err(|e| bad(e.to_string()))?;
+        }
+        let tile_m = src.slot.cache.tile_m();
+        src.key = Some(key);
+        let named = cells.is_some();
+        let tiles = match &cells {
+            Some((cells, size)) => {
+                let mut tiles = tiles_of_cells(cells, *size, tile_m)?;
+                tiles.dedup();
+                tiles
+            }
+            None => tiles_of_terrain(src.heights, tile_m).ok_or_else(|| {
+                failed(
+                    "the world has no terrain to build tiles over; add one with terrain.set, \
+                     or name `cells`",
+                )
+            })?,
+        };
+        if tiles.len() > MAX_BUILD_TILES {
+            return Err(failed(format!(
+                "that is {} tiles, more than the {MAX_BUILD_TILES} one nav.build builds; \
+                 name fewer `cells`",
+                tiles.len()
+            )));
+        }
+        let mut polygons = 0usize;
+        let mut kept = 0usize;
+        for &tile in &tiles {
+            if let Some(mesh) = src.tile(tile) {
+                polygons += mesh.counts().0;
+                kept += 1;
+            }
+        }
+        let built = src.built;
+        Ok(json!({
+            "tile_m": tile_m,
+            "agent": agent_json(agent),
+            "tiles": kept,
+            "built": built,
+            "kept": kept.saturating_sub(built),
+            "cells": named.then_some(tiles.len()),
+            "polygons": polygons,
+            "ms": Session::elapsed_ms(src.clock, src.started),
+        }))
+    })
+}
+
+/// A place on the mesh as the answer prints it.
+fn anchored(a: &Anchored) -> Value {
+    let [x, y, z] = a.point.metres();
+    json!({
+        "position": [mm(x), mm(y), mm(z)],
+        "snapped_m": mm(f64::from(a.snapped_um) / 1.0e6),
+        "tile": a.node.tile,
+        "polygon": a.node.rect,
+    })
+}
+
+fn path(s: &Session, p: Params<'_>) -> Result<Value, CommandError> {
+    let world = s.current_world();
+    let agent = agent(p, world)?;
+    let key = agent.key().map_err(|e| bad(e.to_string()))?;
+    let snap_m = match p.f64("snap_m")? {
+        None => DEFAULT_SNAP_M,
+        Some(v) if v > 0.0 && v <= MAX_SNAP_M => v,
+        Some(v) => {
+            return Err(bad(format!(
+                "`snap_m` is {v}; it must be above 0 and at most {MAX_SNAP_M}"
+            )));
+        }
+    };
+    let heights = s.current_heights();
+    let from = place(p, "from", world, heights)?;
+    let to = place(p, "to", world, heights)?;
+    s.with_nav(|src| {
+        src.key = Some(key);
+        let result = path::find_path(src, key, from, to, snap_m);
+        let ms = Session::elapsed_ms(src.clock, src.started);
+        let agent = agent_json(agent);
+        Ok(match result {
+            PathResult::Found(found) => found_json(found, ms, agent),
+            PathResult::NotFound(miss) => not_found_json(miss, ms, agent),
+        })
+    })
+}
+
+fn found_json(found: Found, ms: Option<f64>, agent: Value) -> Value {
+    let points: Vec<Value> = found
+        .points
+        .iter()
+        .map(|p| {
+            let [x, y, z] = p.metres();
+            json!([mm(x), mm(y), mm(z)])
+        })
+        .collect();
+    json!({
+        "ok": true,
+        "agent": agent,
+        "points": points,
+        "length_m": mm(found.length_m),
+        "corners": found.points.len(),
+        "from": anchored(&found.from),
+        "to": anchored(&found.to),
+        "polygons": found.polygons,
+        "tiles": found.tiles,
+        "expanded": found.expanded,
+        "tiles_asked": found.tiles_asked,
+        "ms": ms,
+    })
+}
+
+fn not_found_json(miss: NotFound, ms: Option<f64>, agent: Value) -> Value {
+    let nearest = miss
+        .nearest
+        .as_ref()
+        .map(|n| {
+            let [x, y, z] = n.point.metres();
+            json!([mm(x), mm(y), mm(z)])
+        })
+        .unwrap_or(Value::Null);
+    json!({
+        "ok": false,
+        "agent": agent,
+        "reason": miss.reason,
+        "nearest": nearest,
+        "nearest_m": miss.nearest_m.map(|m| json!(mm(m))).unwrap_or(Value::Null),
+        "expanded": miss.expanded,
+        "tiles": miss.tiles,
+        "ms": ms,
+    })
+}
+
+fn info(s: &Session, p: Params<'_>) -> Result<Value, CommandError> {
+    let agent = agent(p, s.current_world())?;
+    let key = agent.key().map_err(|e| bad(e.to_string()))?;
+    s.with_nav(|src| {
+        src.key = Some(key);
+        let cache = &src.slot.cache;
+        let mut polygons = 0usize;
+        let mut cells = 0u32;
+        let mut micros = 0u64;
+        let mut dirty = 0usize;
+        let mut list = Vec::new();
+        for (tile, meshes) in cache.tiles().take(MAX_LISTED_TILES) {
+            let Some(mesh) = meshes.get(&key) else {
+                continue;
+            };
+            let current = cache.is_current(tile, key);
+            if !current {
+                dirty += 1;
+            }
+            polygons += mesh.counts().0;
+            cells = cells.saturating_add(mesh.cells);
+            micros = micros.saturating_add(mesh.micros);
+            list.push(json!({
+                "tile": tile,
+                "dirty": !current,
+                "polygons": mesh.counts().0,
+                "cells": mesh.cells,
+                "regions": mesh.regions,
+                "ms": (mesh.micros > 0).then(|| (mesh.micros as f64 / 10.0).round() / 100.0),
+                "hash": hash_text(mesh.hash()),
+            }));
+        }
+        Ok(json!({
+            "tile_m": cache.tile_m(),
+            "agent": agent_json(agent),
+            "tiles": cache.tiles_of(key),
+            "dirty": dirty,
+            "polygons": polygons,
+            "vertices": polygons * 4,
+            "cells": cells,
+            "built_ms": (micros > 0).then(|| (micros as f64 / 10.0).round() / 100.0),
+            "list": list,
+        }))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::Map;
+
+    fn params(v: Value) -> Params<'static> {
+        // The value is leaked for the test: a handful of small objects.
+        let map = v.as_object().cloned().unwrap_or_default();
+        let map: &'static Map<String, Value> = Box::leak(Box::new(map));
+        Params::new(Some(map))
+    }
+
+    #[test]
+    fn cells_map_to_tiles_that_nest_in_them() {
+        // A cell of 512 m holds 16 by 16 tiles of 32 m.
+        let tiles = tiles_of_cells(&[[0, 0], [1, 0]], 512.0, 32.0).unwrap();
+        assert_eq!(tiles.len(), 512, "{tiles:?}");
+        assert_eq!(tiles.first(), Some(&[0, 0]));
+        assert_eq!(tiles.last(), Some(&[31, 15]));
+        // A cell that is no multiple of the tile: the tiles that meet it.
+        let tiles = tiles_of_cells(&[[-1, 0]], 100.0, 32.0).unwrap();
+        assert_eq!(tiles.first(), Some(&[-4, 0]));
+        assert_eq!(tiles.last(), Some(&[-1, 3]));
+        assert_eq!(tiles.len(), 16);
+        assert!(tiles_of_cells(&[[i64::MAX, 0]], 512.0, 32.0).is_err());
+    }
+
+    #[test]
+    fn an_agent_is_read_from_an_object_or_a_character() {
+        let mut world = World::new("w", 1);
+        world
+            .add_entity(gamecraft_world::EntityDraft {
+                name: "Scout".into(),
+                components: vec![gamecraft_world::Component::Character(
+                    gamecraft_world::Character {
+                        radius_m: 0.5,
+                        ..gamecraft_world::Character::default()
+                    },
+                )],
+                ..gamecraft_world::EntityDraft::default()
+            })
+            .unwrap();
+        assert_eq!(agent(params(json!({})), &world).unwrap(), Agent::new());
+        let wide = agent(
+            params(json!({"agent": {"radius_m": 0.6, "max_slope_deg": 50}})),
+            &world,
+        )
+        .unwrap();
+        assert_eq!(
+            (wide.radius_m, wide.max_slope_deg, wide.height_m),
+            (0.6, 50.0, 1.8)
+        );
+        let scout = agent(params(json!({"agent": "scout"})), &world).unwrap();
+        assert_eq!((scout.radius_m, scout.height_m), (0.5, 1.8));
+        let err = agent(params(json!({"agent": {"radius_m": 0}})), &world).unwrap_err();
+        assert!(err.message().contains("radius_m"), "{err}");
+        let err = agent(params(json!({"agent": {"widht_m": 1}})), &world).unwrap_err();
+        assert!(err.message().contains("widht_m"), "{err}");
+        let err = agent(params(json!({"agent": "Nobody"})), &world).unwrap_err();
+        assert!(err.message().contains("Nobody"), "{err}");
+        let err = agent(params(json!({"agent": [1]})), &world).unwrap_err();
+        assert!(err.message().contains("object"), "{err}");
+    }
+
+    #[test]
+    fn places_are_points_or_entities() {
+        let mut world = World::new("w", 1);
+        let id = world
+            .add_entity(gamecraft_world::EntityDraft {
+                position: [3.0, 1.0, -4.0],
+                ..gamecraft_world::EntityDraft::default()
+            })
+            .unwrap();
+        let two = place(params(json!({"at": [1.5, -2.5]})), "at", &world, None).unwrap();
+        assert_eq!((two.x, two.z, two.near_h), (6144, -10240, None));
+        let three = place(params(json!({"at": [1.5, 2.0, -2.5]})), "at", &world, None).unwrap();
+        assert_eq!(three.near_h, Some(2000));
+        let entity = place(params(json!({"at": id.0})), "at", &world, None).unwrap();
+        assert_eq!(
+            (entity.x, entity.z, entity.near_h),
+            (12288, -16384, Some(1000))
+        );
+        assert!(place(params(json!({})), "at", &world, None).is_err());
+        assert!(place(params(json!({"at": [1.0]})), "at", &world, None).is_err());
+        assert!(place(params(json!({"at": [1e7, 0.0]})), "at", &world, None).is_err());
+        assert!(place(params(json!({"at": "Nobody"})), "at", &world, None).is_err());
+        assert!(place(params(json!({"at": true})), "at", &world, None).is_err());
+    }
+}
