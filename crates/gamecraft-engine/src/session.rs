@@ -16,6 +16,7 @@ use crate::nav_cmds::{NavSlot, Source};
 use crate::params::Params;
 use crate::spec::{CommandSpec, Scope, nearest};
 use crate::triggers::PlayLog;
+use crate::walk;
 use gamecraft_sim::Sim;
 use gamecraft_sim::SpatialIndex;
 use gamecraft_world::{
@@ -44,6 +45,10 @@ pub struct Edit<'a> {
     /// A height field the handler built for the new terrain, so the session need not build
     /// it again.
     pub(crate) built: Option<HeightField>,
+    /// What the handler asks to run once the command succeeded and the document or the
+    /// running world took its change ([`Edit::after`]). It borrows nothing of the handler's
+    /// own, so `edit` is dropped before the session changes.
+    pub(crate) after: Option<After>,
 }
 
 impl Edit<'_> {
@@ -91,6 +96,17 @@ impl Edit<'_> {
     /// The height field of the world before the command (`None` without terrain).
     pub fn heights(&self) -> Option<&HeightField> {
         self.heights
+    }
+}
+
+impl Edit<'_> {
+    /// Asks that `f` runs after the command succeeded and its world was taken over, with the
+    /// answer to complete and the session as it is then (while playing: with the simulation).
+    /// For what only the session can know after the change, such as the routes the engine
+    /// planned over the navigation mesh for the characters an order moved. Nothing runs when
+    /// the command fails. `f` borrows nothing of the handler: what it needs it owns.
+    pub fn after(&mut self, f: impl FnOnce(&mut Value, &Session) + 'static) {
+        self.after = Some(Box::new(f));
     }
 }
 
@@ -197,6 +213,10 @@ impl HeightCache {
         }
     }
 }
+
+/// What a World handler asks to run once the session took its change ([`Edit::after`]): it
+/// completes the answer with what only the session knows then.
+pub(crate) type After = Box<dyn FnOnce(&mut Value, &Session) + 'static>;
 
 /// A world being edited and, while playing, a simulation of it. Every action is a command.
 ///
@@ -344,7 +364,14 @@ impl Session {
         if let Some(slot) = self.nav.get_mut() {
             slot.cache.mark_all_dirty();
             slot.water_stale = true;
+            slot.edits = slot.edits.wrapping_add(1);
         }
+    }
+
+    /// Plans again the routes of characters that walk the navigation mesh, after the running
+    /// world changed or the simulation started (`walk::sync_walks`).
+    fn sync_walks(&mut self) {
+        walk::sync_walks(self);
     }
 
     /// Runs `f` with the spatial index of the current world: the simulation's while playing,
@@ -553,13 +580,24 @@ impl Session {
     }
 
     fn run_world(&mut self, f: WorldFn, params: Params<'_>) -> Result<Value, CommandError> {
-        let mut edit = Edit {
-            world: self.current_world().clone(),
-            heights: self.current_heights(),
-            built: None,
+        // `edit` borrows the session (the ground of the world before the command) and is
+        // dropped inside this block, before the session is changed.
+        let (mut result, world, built, after) = {
+            let mut edit = Edit {
+                world: self.current_world().clone(),
+                heights: self.current_heights(),
+                built: None,
+                after: None,
+            };
+            let result = f(&mut edit, params)?;
+            let Edit {
+                world,
+                built,
+                after,
+                heights: _,
+            } = edit;
+            (result, world, built, after)
         };
-        let result = f(&mut edit, params)?;
-        let Edit { world, built, .. } = edit;
         let base = self.current_world();
         let checked = match &self.validated {
             Some(valid) if valid == base => world.validate_change(base),
@@ -582,6 +620,12 @@ impl Session {
                     self.set_document(world, built);
                 }
             }
+        }
+        // The characters that walk the navigation mesh: planned again where the change
+        // touched their way, then what the handler asked to add to its answer.
+        walk::sync_walks(self);
+        if let Some(after) = after {
+            after(&mut result, self);
         }
         Ok(result)
     }
@@ -821,6 +865,7 @@ impl Session {
         self.heights = HeightCache::for_world(&self.document);
         // The ground of every tile changed without the document saying so.
         self.nav_stale();
+        self.sync_walks();
         Ok(())
     }
 
@@ -853,6 +898,7 @@ impl Session {
         }
         // What the solids of models are changed without the document.
         self.nav_stale();
+        self.sync_walks();
     }
 
     /// Hands over the collision parts of the model assets (by asset path), which the host
@@ -873,6 +919,7 @@ impl Session {
             let _ = sim.replace_world(running);
         }
         self.nav_stale();
+        self.sync_walks();
     }
 
     /// Hands over the sockets of the model assets (by asset path, then by name), which the host

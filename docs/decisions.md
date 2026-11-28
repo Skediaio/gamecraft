@@ -8,6 +8,24 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-11-28: The engine plans a route over the mesh, the simulation walks it
+
+M7 asked how a character gets from where it stands to the point of an order over the
+navigation mesh (`design/navigation.md`, *Who walks the mesh*). Decisions:
+
+- **The engine plans, the simulation walks.** The simulation and `gamecraft-nav` are both L2 and
+  a crate depends only on lower layers, and the tiles live in the engine's cache; a path found
+  per tick through a host would make the simulation depend on the host and on how it steps. A
+  behaviour's `path: "nav"` asks for it; the engine hands the simulation stretches of corners
+  after `sim.start`, after an order, and after an edit that touches the way; the simulation
+  follows them corner after corner and hashes them, so a replay gives the same state.
+- **Opt-in, with a straight line as the fallback.** A world that does not ask keeps its text,
+  its walking and its hashes; without ground there is nothing to plan over and the character
+  walks straight; a patrol with no way holds and says why.
+- **Corners are reached within 0.25 m.** The corners of a path lie where the mesh kept the
+  character's disc just clear; arriving at a corner from a metre away would cut it into the
+  wall. A point of a route counts as reached within a metre, as a straight patrol's does.
+
 ### 2026-11-28: A navigation mesh of integer voxels, built in the engine
 
 M3's open item 4 asked for a navigation mesh per cell and left open whether to write it or to

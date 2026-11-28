@@ -53,18 +53,34 @@ state hash after it (`docs/design/journal.md`). `journal.save {path}` writes it,
 | What | Command |
 |---|---|
 | The view | `gm.overview {near?, radius_m?, team?}`, `gm.sight {from}`, `sim.state {for?}`, `scenario.inspect`, `entity.get`, `entity.find` |
-| Move people | `gm.order {entity, order, route? \| point?}`: `patrol` a route, `move` to a point, `hold` where they stand, `guard` their post; `entity` is a character, `tag:<tag>` or a list, so one command moves a squad |
+| Move people | `gm.order {entity, order, route? \| point?, path?}`: `patrol` a route, `move` to a point, `hold` where they stand, `guard` their post; `entity` is a character, `tag:<tag>` or a list, so one command moves a squad. With `path: "nav"` they walk the navigation mesh: round walls, through gates |
 | Add people | `prefab.spawn {prefab, at, name?, rotation_y_deg?, overrides?}`; `entity.add` |
 | The weather | `environment.set {time_of_day_h?, mist?, rain?, cloud_cover?, wind_direction_deg?, wind_speed_mps?, ...}` |
 | Talk | `message.show {text, to?, seconds?}`: `to` a character or `tag:<tag>` (`tag:player`); everyone when left out. `sim.state {for: "Player"}` shows what that player sees |
 | The story | `objective.add`, `objective.set`, `var.set`, `trigger.add` |
-| Find the way | `nav.path {from, to, agent?}`: the corners of a path an agent can walk between two places on the navigation mesh (`docs/agent.md`, *Navigation*), or why there is none. `gm.order` does not follow a path yet |
+| Find the way | `nav.path {from, to, agent?}`: the corners of a path an agent can walk between two places on the navigation mesh (`docs/agent.md`, *Navigation*), or why there is none. `gm.order {path: "nav"}` lets characters find and walk the way themselves |
 | Play a character | `sim.input {entity, ...}` takes a character with a behaviour over; `sim.release {entity}` gives it back |
 | Keep it | `journal.save {path}`; `sim.stop {keep: true}` makes the directed world the document |
 
 `gm.order` changes only the mode and route of a behaviour and keeps the rest (team, ranges,
 aim). A character that is fighting or searching finishes that first, then follows its order;
 one taken over by an agent follows it after `sim.release`.
+
+**Round walls.** Left out, `path`, characters walk to the points of their route in a straight
+line and get stuck against a wall. With `path: "nav"` the engine plans each character's way
+over the navigation mesh with its own radius, height and slope: the first stretch from where it
+stands, then from each point of the route to the next. While playing the answer's `walk` says
+what became of it: `{ok: true, stretches, corners, length_m}`, or `{ok: false, reason}` when a
+wall, a drop or deep water cuts the way, and then the character holds and `gm.overview` shows
+`walk.blocked` with the reason. An edit on the way (a wall dropped on it) plans it again from
+where the character stands. Without terrain there is nothing to plan over: the answer says
+`straight: true` and they walk straight.
+
+```json
+{"command": "gm.order", "params": {"entity": "tag:enemy", "order": "move", "point": [40, -60], "path": "nav"}}
+```
+
+Fighting, searching and returning still go in a straight line; steering is the next step.
 
 ## Ten moves for the Skirmish
 

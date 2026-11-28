@@ -1,9 +1,12 @@
 //! The game master's tools (`docs/guide/game-master.md`): `gm.overview`, one compact answer
 //! to "what is going on"; `gm.sight`, who and what an entity sees, with the simulation's own
 //! perception; and `gm.order`, which changes the mode and route of behaviours, one character
-//! or a squad at a time, on a running world as on the document.
+//! or a squad at a time, on a running world as on the document. With `path: "nav"` an order
+//! walks the navigation mesh: the engine plans the way (`crate::walk`) and the answer says
+//! what became of it.
 
 use crate::error::{CommandError, bad, failed};
+use crate::nav_cmds::{character_agent, standing_place};
 use crate::params::Params;
 use crate::session::{Edit, Handler, Registration, Session};
 use crate::spec::{CommandSpec, ParamType as T, excerpt, param, spec};
@@ -13,8 +16,8 @@ use gamecraft_sim::behaviour::team_of;
 use gamecraft_sim::perception::{
     DEFAULT_FOV_DEG, DEFAULT_VIEW_RANGE_M, effective_range_m, light_factor, visibility_m,
 };
-use gamecraft_sim::{BrainState, Sim, ray};
-use gamecraft_world::{Behaviour, BehaviourMode, Entity, EntityId, TAG_PREFIX, World};
+use gamecraft_sim::{BrainState, Sim, Walk, ray};
+use gamecraft_world::{Behaviour, BehaviourMode, Entity, EntityId, TAG_PREFIX, WalkStyle, World};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -47,6 +50,14 @@ const MAX_ORDER_ENTITIES: usize = 256;
 const MIN_FACING_DISTANCE_M: f64 = 1e-9;
 /// The orders `gm.order` knows.
 const ORDERS: [&str; 4] = ["patrol", "guard", "hold", "move"];
+/// How `gm.order` makes characters walk, as in JSON.
+const WALK_STYLES: [&str; 2] = ["straight", "nav"];
+
+/// A length rounded to millimetres, as the answers print it.
+fn round_mm(v: f64) -> f64 {
+    let r = (v * 1000.0).round() / 1000.0;
+    if r == 0.0 { 0.0 } else { r }
+}
 
 /// `v` with every number that is not a whole number rounded to centimetres (two decimals).
 fn round_cm(v: Value) -> Value {
@@ -86,8 +97,11 @@ fn overview_spec() -> CommandSpec {
             "One compact answer to what is going on, for a game master: the tick and time; \
              every character with its team, position, health, whether it is down, its \
              behaviour's mode and state (patrol, guard, alert, engage, search, return) and \
-             target, the characters it sees (the simulation's own perception) and whether an \
-             agent took it over; every team with its characters alive and down; the \
+             target, the characters it sees (the simulation's own perception), whether an \
+             agent took it over, and the route over the navigation mesh it was handed, when \
+             there is one (`walk`: the route point it heads for, the corner it walks to, how \
+             many the stretch has, and why it holds when the way is blocked); every team with \
+             its characters alive and down; the \
              objectives; the last 50 events (enter, leave, interact, hit, down, heard, time, \
              var, start) with their ticks; the messages showing; the weather with how far one \
              sees; the variables. Numbers are rounded to centimetres, entities named by id \
@@ -119,7 +133,8 @@ fn overview_spec() -> CommandSpec {
         ],
         "{playing, tick (null while editing), time_s, hash, characters: [{id, name, team, \
          position, health (current, null without), down, mode, state, target?, sees: [ids] \
-         (null while editing), taken_over}], characters_omitted?, teams: [{team, alive, down}], \
+         (null while editing), taken_over, walk?: {to, corner, corners, stretches, blocked}}], \
+         characters_omitted?, teams: [{team, alive, down}], \
          objectives: [{id, title, status, hidden}], events: [{tick, event, who?, zone?, target?, \
          ...}], names: {id: name}, messages: [{text, to, recipients, shown_at_s, until_s}], \
          weather: {time_of_day_h, sun_elevation_deg, cloud_cover, mist, rain, \
@@ -194,6 +209,20 @@ fn character_json(world: &World, sim: Option<&Sim>, e: &Entity) -> Value {
             .collect::<Vec<_>>()
     });
     m.insert("sees".into(), json!(sees));
+    // The route over the navigation mesh the character was handed, when it has one.
+    if let Some(walk) = sim.and_then(|s| s.walk(e.id)) {
+        let stretch = walk.current();
+        m.insert(
+            "walk".into(),
+            json!({
+                "to": walk.point(),
+                "corner": walk.corner(),
+                "corners": stretch.corners.len(),
+                "stretches": walk.stretches().len(),
+                "blocked": stretch.blocked,
+            }),
+        );
+    }
     m.insert(
         "taken_over".into(),
         json!(sim.is_some_and(|s| s.is_taken_over(e.id))),
@@ -490,7 +519,12 @@ fn order_spec() -> CommandSpec {
          character without a behaviour gets one with the defaults (no team). One command \
          orders a squad: `entity` takes a list and `tag:<tag>`. A character that is fighting \
          or searching finishes that first and then follows the order; one an agent took over \
-         follows it after sim.release. Works on the running world as on the document.",
+         follows it after sim.release. Works on the running world as on the document. With \
+         `path: \"nav\"` (for patrol and move) the characters walk the navigation mesh: the \
+         engine plans the corners of the way from where they stand, they walk round walls and \
+         through gates, and an edit on the way plans it again. A patrol with no way holds and \
+         says why (`walk` in this answer while playing, and in gm.overview). Without terrain \
+         there is nothing to plan over and they walk straight.",
         vec![
             param(
                 "entity",
@@ -503,6 +537,16 @@ fn order_spec() -> CommandSpec {
                 .required()
                 .allowed(&ORDERS),
             param(
+                "path",
+                T::String,
+                "How they walk to the points of their route: `straight` (as before: a \
+                 straight line, pushed out of solids) or `nav`, over the navigation mesh \
+                 (docs/design/navigation.md) with each character's own radius, height and \
+                 slope. For the orders patrol and move; it stays on the behaviour until \
+                 another order or entity.set_component changes it.",
+            )
+            .allowed(&WALK_STYLES),
+            param(
                 "route",
                 T::Array,
                 "patrol: the points [[x, z], ...] to walk, 1 to 256; left out, the route it has.",
@@ -510,7 +554,7 @@ fn order_spec() -> CommandSpec {
             .unit("m"),
             param("point", T::Point2, "move: where to go, [x, z].").unit("m"),
         ],
-        "{ordered: [{id, name, mode, route}]}",
+        "{ordered: [{id, name, mode, route, path, walk?}]}",
         json!({"entity": "Scout", "order": "move", "point": [10, -20]}),
     )
 }
@@ -617,6 +661,24 @@ fn order(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
     let what = p.str("order")?.ok_or_else(|| bad("missing `order`"))?;
     let route = route_param(&p)?;
     let point = p.point2("point")?;
+    let path = p.str("path")?;
+    if path.is_some() && !matches!(what, "patrol" | "move") {
+        return Err(bad(format!(
+            "`path` is for the orders patrol and move, not {what}; leave it out"
+        )));
+    }
+    let style = match path {
+        None => None,
+        Some("straight") => Some(WalkStyle::Straight),
+        Some("nav") => Some(WalkStyle::Nav),
+        Some(other) => {
+            return Err(bad(format!(
+                "`path` is \"{}\"; it must be one of {}",
+                excerpt(other),
+                WALK_STYLES.join(", ")
+            )));
+        }
+    };
     if route.is_some() && what != "patrol" {
         return Err(bad(format!(
             "`route` is for the order patrol, not {what}; leave it out (move takes `point`)"
@@ -634,6 +696,7 @@ fn order(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
     }
     let targets = order_targets(&edit.world, &p)?;
     let mut ordered = Vec::new();
+    let mut walked = false;
     for id in targets {
         let entity = edit
             .world
@@ -652,10 +715,16 @@ fn order(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
                     )));
                 }
                 b.mode = BehaviourMode::Patrol;
+                if let Some(style) = style {
+                    b.path = style;
+                }
             }
             "move" => {
                 b.route = point.into_iter().collect();
                 b.mode = BehaviourMode::Patrol;
+                if let Some(style) = style {
+                    b.path = style;
+                }
             }
             "hold" => b.mode = BehaviourMode::Idle,
             "guard" => b.mode = BehaviourMode::Guard,
@@ -667,13 +736,94 @@ fn order(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
                 )));
             }
         }
-        let summary =
-            json!({"id": id.0, "name": entity.name, "mode": b.mode.name(), "route": b.route});
+        walked |= b.path == WalkStyle::Nav && b.mode == BehaviourMode::Patrol;
+        let summary = json!({
+            "id": id.0,
+            "name": entity.name,
+            "mode": b.mode.name(),
+            "route": b.route,
+            "path": b.path.name(),
+        });
         entity.set_component(gamecraft_world::Component::Behaviour(b));
         entity
             .validate()
             .map_err(|e| bad(format!("entity {id} (\"{}\"): {e}", entity.name)))?;
         ordered.push(summary);
     }
+    // The ways over the mesh are planned once the running world took the order: the answer
+    // then says what became of them.
+    if walked {
+        edit.after(describe_walks);
+    }
     Ok(json!({"ordered": ordered}))
+}
+
+/// Adds `walk` to every ordered character that walks the mesh: what became of its way. While
+/// editing nothing is planned yet (the ways are when the simulation starts).
+fn describe_walks(result: &mut Value, session: &Session) {
+    let Some(sim) = session.live() else {
+        return;
+    };
+    let Some(ordered) = result.get_mut("ordered").and_then(Value::as_array_mut) else {
+        return;
+    };
+    let world = sim.world();
+    for entry in ordered {
+        if entry.get("path").and_then(Value::as_str) != Some("nav") {
+            continue;
+        }
+        let Some(id) = entry.get("id").and_then(Value::as_u64).map(EntityId) else {
+            continue;
+        };
+        let Some(entity) = world.entity(id) else {
+            continue;
+        };
+        entry["walk"] = match sim.walk(id) {
+            Some(walk) => walk_json(walk),
+            None => match no_walk_reason(session, entity) {
+                Some(reason) => json!({"straight": true, "reason": reason}),
+                None => json!({
+                    "ok": false,
+                    "reason": "no way was planned for it; gm.overview says more",
+                }),
+            },
+        };
+    }
+}
+
+/// A handed route of corners as the answers print it.
+fn walk_json(walk: &Walk) -> Value {
+    let blocked = walk.stretches().iter().find_map(|s| s.blocked.as_deref());
+    json!({
+        "ok": blocked.is_none(),
+        "stretches": walk.stretches().len(),
+        "corners": walk.corner_count(),
+        "length_m": round_mm(walk.length_m()),
+        "reason": blocked,
+    })
+}
+
+/// Why a character that asks for the mesh got no way: no ground to plan over, or a character
+/// that is not an agent a mesh can be built for.
+fn no_walk_reason(session: &Session, entity: &Entity) -> Option<String> {
+    if standing_place(entity).is_none() {
+        return Some(
+            "the character stands beyond a million metres from the origin, where no place is; \
+             it walks in a straight line"
+                .to_owned(),
+        );
+    }
+    if session.current_heights().is_none() {
+        return Some(
+            "the world has no ground to plan over (no terrain, or a heightmap without \
+             samples yet), so the character walks in a straight line"
+                .to_owned(),
+        );
+    }
+    character_agent(entity).err().map(|e| {
+        format!(
+            "the character is not an agent a navigation mesh can be built for, so it walks \
+             in a straight line: {e}"
+        )
+    })
 }

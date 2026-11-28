@@ -64,6 +64,7 @@ mod span;
 pub mod spec;
 mod terrain_cmds;
 mod triggers;
+mod walk;
 mod water_cmds;
 mod world_cmds;
 

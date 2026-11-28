@@ -23,9 +23,9 @@ use gamecraft_nav::{
     solid_bounds, solids_of, to_fixed, water_boxes,
 };
 use gamecraft_sim::SpatialIndex;
-use gamecraft_world::{HeightField, World, water_areas};
+use gamecraft_world::{Entity, EntityId, HeightField, World, water_areas};
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The commands of this module.
 pub(crate) const SPECS: &[Registration] = &[
@@ -193,6 +193,12 @@ pub(crate) struct NavSlot {
     /// Whether the water must be read again (an entity with water changed, or everything is
     /// stale). Read when the next tile is built, not before.
     pub water_stale: bool,
+    /// How many changes of the world marked tiles since the slot was made
+    /// ([`sync_nav`], `Session::nav_stale`). A route planned over the mesh is planned again
+    /// when it is blocked and this moved since (`crate::walk`).
+    pub edits: u64,
+    /// For each character with a route over the mesh, `edits` when its route was planned.
+    pub planned: BTreeMap<EntityId, u64>,
 }
 
 impl NavSlot {
@@ -203,8 +209,47 @@ impl NavSlot {
             cache: NavCache::new(),
             water: Vec::new(),
             water_stale: true,
+            edits: 0,
+            planned: BTreeMap::new(),
         }
     }
+}
+
+/// The agent of a character: its `radius_m`, `height_m` and `max_slope_deg`, the other two
+/// fields default. `Err` when they are not an agent a mesh can be built for (the sentence
+/// says which field).
+pub(crate) fn character_agent(entity: &Entity) -> Result<Agent, gamecraft_nav::NavError> {
+    let mut agent = Agent::new();
+    if let Some(character) = entity.character() {
+        agent.radius_m = character.radius_m;
+        agent.height_m = character.height_m;
+        agent.max_slope_deg = character.max_slope_deg;
+    }
+    agent.key()?;
+    Ok(agent)
+}
+
+/// A place of the ground plane `[x, z]`, on the layer nearest the ground there (`None` beyond
+/// the million metres a place may be from the origin).
+pub(crate) fn ground_place(x: f64, z: f64, heights: Option<&HeightField>) -> Option<Place> {
+    Some(Place {
+        x: to_fixed(x)?,
+        z: to_fixed(z)?,
+        near_h: heights
+            .and_then(|f| f.height_at(x, z))
+            .and_then(quantise_mm),
+    })
+}
+
+/// The place a character stands on: `[x, z]`, on the layer nearest its own height (it may
+/// stand on a box, above the ground).
+pub(crate) fn standing_place(entity: &Entity) -> Option<Place> {
+    let [x, y, z] = entity.position;
+    Some(Place {
+        x: to_fixed(x)?,
+        z: to_fixed(z)?,
+        near_h: quantise_mm(y),
+    })
 }
 
 /// Marks what an edit between the slot's `base` and `current` touched, then makes `current`
@@ -214,6 +259,7 @@ pub(crate) fn sync_nav(slot: &mut NavSlot, current: &World) {
         return;
     }
     let base = std::mem::replace(&mut slot.base, current.clone());
+    let mut marked = false;
     match current.changed_entities_since(&base) {
         Some(changed) => {
             // New or changed entities: the tiles their solids lie in, before and after (the
@@ -235,6 +281,7 @@ pub(crate) fn sync_nav(slot: &mut NavSlot, current: &World) {
                     for solid in &solids {
                         let (lo, hi) = solid_bounds(solid);
                         slot.cache.mark_dirty(lo, hi);
+                        marked = true;
                     }
                 }
             }
@@ -244,6 +291,7 @@ pub(crate) fn sync_nav(slot: &mut NavSlot, current: &World) {
             // ids went back): every tile is stale, rebuilt when it is asked for.
             slot.cache.mark_all_dirty();
             slot.water_stale = true;
+            marked = true;
         }
     }
     match (&base.terrain, &current.terrain) {
@@ -268,6 +316,7 @@ pub(crate) fn sync_nav(slot: &mut NavSlot, current: &World) {
                 Some(edit) => {
                     let [x0, z0, x1, z1] = edit.bounds();
                     slot.cache.mark_dirty([x0, z0], [x1, z1]);
+                    marked = true;
                 }
                 None if same_grid
                     && after.edits.len() >= before.edits.len()
@@ -275,11 +324,20 @@ pub(crate) fn sync_nav(slot: &mut NavSlot, current: &World) {
                 {
                     // Only paint, layers or rules were added: the heights are the same.
                 }
-                None => slot.cache.mark_all_dirty(),
+                None => {
+                    slot.cache.mark_all_dirty();
+                    marked = true;
+                }
             }
         }
-        (Some(_), None) | (None, Some(_)) => slot.cache.mark_all_dirty(),
+        (Some(_), None) | (None, Some(_)) => {
+            slot.cache.mark_all_dirty();
+            marked = true;
+        }
         _ => {}
+    }
+    if marked {
+        slot.edits = slot.edits.wrapping_add(1);
     }
 }
 

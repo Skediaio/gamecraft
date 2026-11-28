@@ -510,6 +510,19 @@ impl NavCache {
     pub fn is_dirty(&self, tile: [i64; 2]) -> bool {
         self.dirty.contains(&tile)
     }
+
+    /// Whether a change of the world made the tile stale for `agent` since a mesh was built
+    /// for it: the tile was marked dirty, or the mesh kept for it is of an older epoch
+    /// (everything was marked stale since). A tile never built for the agent and not marked is
+    /// not stale: nothing of it is out of date.
+    pub fn is_stale(&self, tile: [i64; 2], agent: AgentKey) -> bool {
+        self.dirty.contains(&tile)
+            || self
+                .tiles
+                .get(&tile)
+                .and_then(|m| m.get(&agent))
+                .is_some_and(|t| t.epoch != self.epoch)
+    }
 }
 
 /// The byte layout and the hash of what a tile holds: the engine's state hash over the bytes
