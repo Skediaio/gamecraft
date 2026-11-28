@@ -8,6 +8,7 @@ mod combat;
 mod cooked;
 mod decals;
 mod document;
+mod flatten;
 mod fuzz;
 mod instance;
 mod layer;

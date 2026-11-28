@@ -926,8 +926,9 @@ impl World {
     /// where they are not the very ones of `before` (in id order), and the terrain only when
     /// it differs. Every entity is checked as by `validate` when the change could make an
     /// entity it did not touch invalid: a prefab changed, an entity was removed or got
-    /// another parent, `next_entity_id` went down. Returns how many entities it checked, a
-    /// measure of the work (AGENTS.md rule 18).
+    /// another parent, `next_entity_id` went down, or the terrain's grid changed and a road
+    /// that flattens the ground may now take more work than is allowed. Returns how many
+    /// entities it checked, a measure of the work (AGENTS.md rule 18).
     ///
     /// When `before` is not valid, an error of `validate` may go unreported; the session
     /// calls this only with a world that passed.
@@ -1008,11 +1009,25 @@ impl World {
             }
         }
         Lookup::new(&self.prefabs)?;
+        // A road that flattens the ground may take at most ROAD_FLATTEN_WORK_MAX on the
+        // terrain's grid: checked here, where the terrain is known, as the terrain's own edits
+        // are above. Only a flattening road costs anything.
+        let grid = self.terrain.as_ref().map(Terrain::grid).transpose()?;
+        let regrid = crate::ground::grid_changed(self.terrain.as_ref(), before);
         let checked = match before.and_then(|b| self.changed_entities(b)) {
             Some(keys) => {
                 for &key in &keys {
                     if let Some(entity) = self.entities.get(key) {
                         self.check_entity(key, entity, &prefabs)?;
+                        if let Some(grid) = &grid {
+                            crate::ground::check_flatten_work(entity, grid)?;
+                        }
+                    }
+                }
+                // Another grid: every flattening road's work is another.
+                if let Some(grid) = grid.filter(|_| regrid) {
+                    for entity in self.entities.values() {
+                        crate::ground::check_flatten_work(entity, &grid)?;
                     }
                 }
                 keys.len()
@@ -1020,6 +1035,9 @@ impl World {
             None => {
                 for (key, entity) in self.entities.iter() {
                     self.check_entity(key, entity, &prefabs)?;
+                    if let Some(grid) = &grid {
+                        crate::ground::check_flatten_work(entity, grid)?;
+                    }
                 }
                 self.entities.len()
             }

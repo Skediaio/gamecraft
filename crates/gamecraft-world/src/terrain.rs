@@ -800,6 +800,39 @@ impl HeightField {
         }
     }
 
+    /// Takes the heights and the weights of the samples of `rect` from `other`, a field of
+    /// the same grid (samples outside either are skipped).
+    pub(crate) fn copy_tile(&mut self, other: &HeightField, rect: Rect) {
+        for (c, r) in rect_samples(rect) {
+            if let (Some(slot), Some(v)) = (
+                row_col_mut(&mut self.heights, self.cols, c, r),
+                other.sample(c, r),
+            ) {
+                *slot = v;
+            }
+            if self.weights.len() == self.heights.len()
+                && let (Some(slot), Some(v)) = (
+                    row_col_mut(&mut self.weights, self.cols, c, r),
+                    other.weight(c, r),
+                )
+            {
+                *slot = v;
+            }
+        }
+    }
+
+    /// Writes one sample's height, metres; a non-finite value or a sample outside the grid
+    /// changes nothing.
+    pub(crate) fn set_sample(&mut self, col: usize, row: usize, height: f64) {
+        if !height.is_finite() {
+            return;
+        }
+        let index = row.checked_mul(self.cols).and_then(|i| i.checked_add(col));
+        if let Some(slot) = index.and_then(|i| self.heights.get_mut(i)) {
+            *slot = height as f32;
+        }
+    }
+
     /// Writes `values` (row-major over `rect`) into the weights.
     pub(crate) fn put_weights(&mut self, rect: Rect, values: &[[u8; WEIGHT_SLOTS]]) {
         let cols = self.cols;
@@ -903,7 +936,7 @@ impl HeightField {
     }
 
     /// The ground height under a point clamped into the terrain.
-    fn clamped_height(&self, x: f64, z: f64) -> Option<f64> {
+    pub(crate) fn clamped_height(&self, x: f64, z: f64) -> Option<f64> {
         let [x0, z0] = self.min;
         let [x1, z1] = self.max();
         self.height_at(x.clamp(x0, x1), z.clamp(z0, z1))
@@ -991,6 +1024,11 @@ impl HeightField {
         }
         None
     }
+}
+
+/// The sample (`col`, `row`) of a row-major buffer of `cols` columns.
+fn row_col_mut<T>(buffer: &mut [T], cols: usize, col: usize, row: usize) -> Option<&mut T> {
+    buffer.get_mut(row.checked_mul(cols)?.checked_add(col)?)
 }
 
 /// The samples of `rect`, row by row.
