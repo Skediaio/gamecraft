@@ -129,11 +129,66 @@ them and the parts that are left are uploaded with the model's own materials and
 per set of names; two launchers of one asset, one with a suppressor and one without, each draw
 their own parts. A model of which the mounts hide everything draws nothing.
 
+## A reticle
+
+An optic's dot is not a crosshair on the screen. A red dot is a collimated image: it appears at
+infinity along the sight's line, and only through the lens. The optic's model says where both
+are, on one node whose `extras.gamecraft` declares the reticle (2026-11-28; `decisions.md`, *A red
+dot is a collimated reticle drawn on the sight's axis*):
+
+```json
+{"name": "reticle", "translation": [0, 0.034, -0.039], "extras": {"gamecraft": {"reticle": {
+  "shape": "dot", "radius_moa": 2, "color_srgb": [255, 40, 30], "brightness": 0.8,
+  "aperture_m": 0.013}}}}
+```
+
+- The node's origin is the **centre of the lens** and its **-Z is the sight's line**, from the
+  eye towards the target (glTF's forward); its x and y are the axes of the lens's plane. The node
+  may be an empty one or the lens's own mesh.
+- `shape`: `dot`, the only shape. One that is not known is a warning, and no reticle.
+- `radius_moa`: the dot's radius in minutes of arc (2 is 5.8 cm at 100 m), 0.25 to 120. An
+  angle, so the dot covers the same share of the view at every distance. Default 2.
+- `color_srgb`: `[r, g, b]`, three whole numbers 0 to 255. Default `[255, 40, 30]`.
+- `brightness`: 0 to 1. Default 0.8.
+- `aperture_m`: the clear radius of the lens, metres in the asset's own axes, 1 mm to 10 cm: the
+  dot is seen while the eye is within it. Left out, the node's scale is taken: the smaller of the
+  two axes of the lens's plane (a node scaled to 13 mm is a lens of 13 mm). A node that is
+  neither is a warning and no reticle: give the radius.
+
+Every field left out takes its default. A field that is broken is a warning that names it, and
+the nearest value is used; a reticle that cannot be drawn is a warning and none. The declaration
+is derived data, as the sockets are: read with them in one walk
+(`gamecraft_project::lod::declared`), in no file of the world and in nothing of the state hash,
+and nothing in the simulation moves for it. `asset.list` reports each reticle with its node, what
+it says of the dot, and where the lens is (`position`) and which way the sight looks (`axis`), in
+the asset's own axes. A model declares at most 8.
+
+**The picture.** The renderer draws the dot of every optic it draws, an entity's own model or an
+attachment, a character's included, when the camera's eye is within the lens: the line from the
+eye along the sight's line must cross the plane of the lens inside the aperture. One round point
+is then drawn where that line meets the far distance, so it stays on the same far point however
+the eye moves behind the lens (there is no parallax) and leaves at the lens's edge; an eye in
+front of the lens, or out of it, sees none. For the depth test the point is on the lens's plane,
+so whatever stands between the eye and the lens hides it (a rear cap) and whatever is behind the
+lens does not (the target); a lens nearer than the near plane has its point just beyond it, on
+the same sight's line. Its radius is the angular one in pixels, its colour the declared one. A
+frame and a picture both draw it. The screen crosshair (`view.crosshair`) is another thing: a
+realism-first world switches it off.
+
+Two simplifications, for as long as VisionCraft's overlay is what it is at the pinned rev: the
+dot is alpha-blended onto the tone-mapped picture with its brightness as alpha, not added to the
+light of the scene; and nothing cuts it to the lens's silhouette: a dot is drawn whole while its
+centre is within the lens, which for a dot of a few minutes of arc (a tenth of a millimetre at
+the lens) is exact to far under a pixel. A reticle on a node that a clip moves stays at its rest
+frame; the kick of a shot moves it with its model.
+
 ## Open
 
 - Full orientation of entities (M3), so the simulation can reason about attachments too.
 - Mass, a collider of its own, and what an attachment changes (a suppressor's sound range): when
   the first pack needs it.
 - Attachments in the merged far levels; a view model of its own for a first-person view (today
-  a hidden character keeps its attachments, drawn where its body would be).
+  a hidden character keeps its attachments, drawn where its body would be), with a camera that
+  goes to the optic when the player aims: until then a dot is seen only when the eye comes to be
+  within the lens.
 - Animation of a model's nodes (roadmap item 13).

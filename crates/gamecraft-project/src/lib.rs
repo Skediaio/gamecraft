@@ -50,6 +50,7 @@ mod pack;
 mod paths;
 mod project;
 mod resolve;
+pub mod reticle;
 mod terrain;
 mod text;
 pub mod textures;
@@ -86,5 +87,6 @@ pub use project::{
     DEFAULT_LAYER, EntitySource, PackInfo, Project, ProjectAsset, Provenance, SavePlan, Saving,
     manifests, pack_assets,
 };
+pub use reticle::Reticle;
 pub use terrain::TERRAIN_EDITS_FORMAT;
 pub use textures::{TEXTURES_DIR, content_hash, is_texture};

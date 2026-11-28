@@ -34,6 +34,10 @@
 //! [`gamecraft_world::Socket::hides`]):
 //! a node so named, its levels of detail (`<name>_LOD<n>`) and everything below them are left
 //! out of the walk, at every level. [`node_names`] lists what a socket may name.
+//!
+//! **Reticles.** A node of an optic declares its reticle in `extras.gamecraft.reticle`
+//! ([`crate::reticle`]): read in the same walk as the sockets ([`declared`]), drawn data
+//! that is in no file of the world.
 
 use crate::model::{IDENTITY, MAX_NODE_DEPTH, MAX_NODE_VISITS, apply, mul, to_f64};
 use gamecraft_math::{DMat4, DQuat, DVec3, Portable, deg_to_rad};
@@ -1290,6 +1294,10 @@ fn read_hides(
         return;
     };
     for (key, value) in fields {
+        // A reticle is read on every node, a socket's included.
+        if key == crate::reticle::RETICLE_KEY {
+            continue;
+        }
         if key != HIDES_KEY {
             warnings.push(format!(
                 "node {index} (`{node}`): `extras.{SETTINGS_KEY}.{key}` is not known; \
@@ -1339,18 +1347,36 @@ fn read_hides(
     }
 }
 
-/// The sockets of a model: every node of the default scene named `socket_<name>`
+/// What the nodes of a model's default scene declare in their `extras.gamecraft`: derived
+/// data the host measures and the renderer reads, in no file of the world.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Declared {
+    /// The sockets: every node named `socket_<name>`
+    /// ([`gamecraft_world::attachments::socket_name_of`]) with its position and full
+    /// rotation in the asset's own axes, by name, and the nodes a mount on it hides
+    /// ([`gamecraft_world::Socket::hides`]). A name used twice keeps the first.
+    pub sockets: BTreeMap<String, gamecraft_world::Socket>,
+    /// The reticles ([`crate::reticle::Reticle`]): the nodes that declare one in
+    /// `extras.gamecraft.reticle`, in the order of the file, at most
+    /// [`crate::reticle::MAX_RETICLES`].
+    pub reticles: Vec<crate::reticle::Reticle>,
+}
+
+/// What the nodes of the model's scene declare in their `extras.gamecraft`: its sockets,
+/// every node of the default scene named `socket_<name>`
 /// ([`gamecraft_world::attachments::socket_name_of`]) with its position and full rotation in
 /// the asset's own axes, by name, and the nodes a mount on it hides (`root`: the file's JSON
 /// chunk as a value, for each socket node's `extras.gamecraft.hides`; what is broken in a
-/// declaration is a sentence in `warnings`, and hides nothing). A name used twice keeps the
-/// first; a node outside the scene has no place and is no socket. An error, never a panic, for
-/// a file without a scene or a node tree that is too deep or loops.
-pub(crate) fn sockets(
+/// declaration is a sentence in `warnings`, and hides nothing), and its reticles, the nodes
+/// that declare one in `extras.gamecraft.reticle`
+/// ([`crate::reticle`]; what is broken in a declaration is a sentence in `warnings`). A name
+/// used twice keeps the first; a node outside the scene has no place and is neither. An error,
+/// never a panic, for a file without a scene or a node tree that is too deep or loops.
+pub fn declared(
     document: &Document,
     root: &Value,
     warnings: &mut Vec<String>,
-) -> Result<BTreeMap<String, gamecraft_world::Socket>, String> {
+) -> Result<Declared, String> {
     use gamecraft_world::attachments::socket_name_of;
     let nodes_json: Vec<&Value> = root
         .get("nodes")
@@ -1369,6 +1395,8 @@ pub(crate) fn sockets(
     let mut visits = 0usize;
     // Every socket with its node, then the first node of a name in the file wins.
     let mut found: Vec<(usize, String, gamecraft_world::Socket)> = Vec::new();
+    let mut out = Declared::default();
+    let mut beyond: Vec<String> = Vec::new();
     while let Some((index, parent, parent_turn, depth)) = stack.pop() {
         visits += 1;
         if visits > MAX_NODE_VISITS || depth > MAX_NODE_DEPTH {
@@ -1390,6 +1418,7 @@ pub(crate) fn sockets(
         }
         let turn = parent_turn * (own * (1.0 / own_sq.sqrt()));
         let name = node.name().unwrap_or("");
+        let extras = nodes_json.get(index).and_then(|n| n.get("extras"));
         if let Some(plain) = socket_name_of(name) {
             let position = DMat4::from_cols_array(&world).w_axis.truncate();
             let mut socket = gamecraft_world::Socket {
@@ -1397,18 +1426,77 @@ pub(crate) fn sockets(
                 rotation: turn.to_array(),
                 hides: Vec::new(),
             };
-            let extras = nodes_json.get(index).and_then(|n| n.get("extras"));
             read_hides(extras, name, index, &mut socket.hides, warnings);
             found.push((index, plain.to_string(), socket));
         }
+        // A reticle is declared on any node, a socket's included: its lens's radius as the
+        // node's scale gives it, for a file that leaves `aperture_m` out.
+        let declares_reticle = extras.is_some_and(|e| {
+            e.get(SETTINGS_KEY)
+                .is_some_and(|g| g.get(crate::reticle::RETICLE_KEY).is_some())
+        });
+        if declares_reticle {
+            if out.reticles.len() >= crate::reticle::MAX_RETICLES {
+                beyond.push(name.to_string());
+            } else if let Some(setting) = crate::reticle::read(
+                extras,
+                name,
+                index,
+                crate::reticle::aperture_from_scale(&world),
+                warnings,
+            ) {
+                out.reticles.push(crate::reticle::Reticle {
+                    node: index,
+                    name: name.to_string(),
+                    shape: setting.shape,
+                    radius_moa: setting.radius_moa,
+                    color_srgb: setting.color_srgb,
+                    brightness: setting.brightness,
+                    aperture_m: setting.aperture_m,
+                    frame: world,
+                });
+            }
+        }
         stack.extend(node.children().map(|c| (c.index(), world, turn, depth + 1)));
     }
-    found.sort_by_key(|(index, _, _)| *index);
-    let mut out: BTreeMap<String, gamecraft_world::Socket> = BTreeMap::new();
-    for (_, name, socket) in found {
-        out.entry(name).or_insert(socket);
+    if !beyond.is_empty() {
+        warnings.push(format!(
+            "the model declares {} reticles, more than the {} it may draw; the ones beyond are \
+             ignored (the nodes {})",
+            crate::reticle::MAX_RETICLES + beyond.len(),
+            crate::reticle::MAX_RETICLES,
+            beyond
+                .iter()
+                .map(|n| if n.is_empty() {
+                    "without a name".to_string()
+                } else {
+                    format!("`{n}`")
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
     }
+    found.sort_by_key(|(index, _, _)| *index);
+    let mut sockets = BTreeMap::new();
+    for (_, name, socket) in found {
+        sockets.entry(name).or_insert(socket);
+    }
+    out.sockets = sockets;
+    out.reticles.sort_by_key(|r| r.node);
     Ok(out)
+}
+
+/// [`declared`] over a file's JSON chunk: the first chunk of a GLB or the whole of a `.gltf`
+/// ([`crate::model::split_glb`]). An error, never a panic, for a chunk that is not a glTF
+/// document.
+pub fn declared_in_json(
+    document: &Document,
+    json: &[u8],
+    warnings: &mut Vec<String>,
+) -> Result<Declared, String> {
+    let root = serde_json::from_slice::<Value>(json)
+        .map_err(|e| format!("not a valid glTF document: {e}"))?;
+    declared(document, &root, warnings)
 }
 
 #[cfg(test)]

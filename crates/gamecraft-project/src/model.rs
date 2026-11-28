@@ -16,6 +16,10 @@
 //! either, and the bounding box is the collider. That is said ([`Collider::note`], among
 //! [`ModelSummary::warnings`]), naming the nodes and how to put them in the scene.
 //!
+//! **Reticles** ([`ModelSummary::reticles`]): the nodes that declare one in
+//! `extras.gamecraft.reticle` ([`crate::reticle`]), read in the walk that measures the
+//! sockets; what is broken in a declaration is a warning too.
+//!
 //! Read with the `gltf` crate's parser (no import feature: the bytes are given). The bounding box
 //! is computed in `f64` with plain multiplications and additions over the node transforms the
 //! file gives, so it is the same bits on every platform: the simulation's state hash depends on
@@ -68,6 +72,9 @@ pub struct ModelSummary {
     /// `hides` can name. A node without a name goes by its mesh's name; a node with neither
     /// is left out.
     pub nodes: Vec<String>,
+    /// The reticles of the model ([`crate::reticle`]): the nodes that declare one in
+    /// `extras.gamecraft.reticle`, in the order of the file. Empty for a model without.
+    pub reticles: Vec<crate::reticle::Reticle>,
 }
 
 /// Where a model's collision parts come from.
@@ -281,17 +288,20 @@ pub fn inspect(
 ) -> Result<ModelSummary, String> {
     let (document, blob) = open(bytes)?;
     let doc = &document;
-    // The JSON chunk is read once, for the levels and for the sockets.
+    // The JSON chunk is read once, for the levels, the sockets and the reticles.
     let json = split_glb(bytes)?.0;
-    let (plan, sockets) = match serde_json::from_slice::<serde_json::Value>(json) {
+    let (plan, declared) = match serde_json::from_slice::<serde_json::Value>(json) {
         Ok(root) => {
             let mut warnings = Vec::new();
-            let sockets = crate::lod::sockets(doc, &root, &mut warnings)?;
+            let declared = crate::lod::declared(doc, &root, &mut warnings)?;
             let mut plan = crate::lod::Plan::of_json(doc, &root);
             plan.warnings.extend(warnings);
-            (plan, sockets)
+            (plan, declared)
         }
-        Err(e) => (crate::lod::Plan::unreadable(&e), BTreeMap::new()),
+        Err(e) => (
+            crate::lod::Plan::unreadable(&e),
+            crate::lod::Declared::default(),
+        ),
     };
     let mut buffers: Vec<Option<Vec<u8>>> = Vec::new();
     for buffer in doc.buffers() {
@@ -469,13 +479,14 @@ pub fn inspect(
         triangles,
         bounds,
         collider,
-        sockets,
+        sockets: declared.sockets,
         meshes: doc.meshes().len(),
         materials: doc.materials().len(),
         images: doc.images().len(),
         lod,
         lod_source: plan.source,
         nodes: crate::lod::node_names(doc),
+        reticles: declared.reticles,
     })
 }
 

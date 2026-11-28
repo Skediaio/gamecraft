@@ -10,7 +10,8 @@
 //! beside it, the occlusion texture is read (VisionCraft's library packs it into the
 //! metallic-roughness image), the texture samplers' wrap modes are kept, and the walk over the
 //! scene is `gamecraft_project::lod::walk`, which tells the levels of detail of every
-//! primitive (the same walk as the host's `inspect`, so both read the same levels). Glass is still
+//! primitive (the same walk as the host's `inspect`, so both read the same levels), and the
+//! reticles the nodes declare are read with the sockets (`ModelData::reticles`). Glass is still
 //! recognised by its name only: the workspace builds `gltf` without
 //! `KHR_materials_transmission`.
 
@@ -134,7 +135,11 @@ pub struct ModelData {
     /// The node animations of the file and what moves with them; `None` for a model whose file
     /// has none that could be read (each said in [`ModelData::warnings`]).
     pub animation: Option<Animation>,
-    /// What could not be read of the animation, as sentences.
+    /// The reticles the nodes declare in `extras.gamecraft.reticle`
+    /// ([`gamecraft_project::reticle`]), read as the host reads them with the sockets: where
+    /// each lens is and how it is turned, in the model's own axes. Empty for a model without.
+    pub reticles: Vec<gamecraft_project::Reticle>,
+    /// What could not be read of the animation or of a reticle, as sentences.
     pub warnings: Vec<String>,
 }
 
@@ -514,9 +519,15 @@ pub fn parse_hidden(
 
     // The levels of detail: which node stands for the levels of its object and which
     // primitive is drawn at which level.
-    let mut plan = lod::plan(&doc, gamecraft_project::model::split_glb(bytes)?.0);
+    let json = gamecraft_project::model::split_glb(bytes)?.0;
+    let mut plan = lod::plan(&doc, json);
     plan.hide(&doc, hidden);
     let mut warnings = Vec::new();
+    // The reticles, read in the walk that measures the sockets (as the host reads them for
+    // `asset.list`); a file whose JSON cannot be read has none, as it has no levels.
+    let reticles = lod::declared_in_json(&doc, json, &mut warnings)
+        .map(|declared| declared.reticles)
+        .unwrap_or_default();
     let animation = read_animation(&doc, data, &mut warnings).map(|mut animation| {
         // A coarser level stands in the place of its group's finest node: it is drawn under it.
         animation.drawn_under = animation.rig.parents.clone();
@@ -690,6 +701,7 @@ pub fn parse_hidden(
         source: plan.source,
     };
     out.animation = animation;
+    out.reticles = reticles;
     out.warnings = warnings;
     Ok(out)
 }
