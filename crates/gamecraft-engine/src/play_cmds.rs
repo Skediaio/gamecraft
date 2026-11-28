@@ -258,11 +258,14 @@ fn step(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     let start = sim.tick();
     triggers::begin_report(session);
     triggers::run_pending(session, start);
+    let mut shots = Vec::new();
     for _ in 0..ticks {
         let sim = running(session)?;
         sim.step(1);
         let tick = sim.tick();
-        for event in sim.take_events() {
+        let events = sim.take_events();
+        shots.extend(sim.take_fired());
+        for event in events {
             triggers::happen(session, event.tick, Happening::Sim(event.kind));
         }
         triggers::run_pending(session, tick);
@@ -276,11 +279,39 @@ fn step(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     put_hash(&mut result, sim, &p)?;
     result.insert("characters".into(), json!(characters(sim)));
     result.insert("projectiles".into(), json!(projectiles_json(sim)));
+    result.insert("shots".into(), json!(shots_json(&shots)));
     report.into_answer(&mut result);
     if ticks > 0 {
         session.bump_view();
     }
     Ok(Value::Object(result))
+}
+
+/// What the launchers did in the steps, for the picture: a weapon's clips, a flash, a kick.
+/// Never part of the state hash.
+fn shots_json(shots: &[gamecraft_sim::Shots]) -> Vec<Value> {
+    shots
+        .iter()
+        .map(|s| {
+            let mut shot = Vec::new();
+            if s.fired.fires() {
+                shot.push("fire");
+            }
+            if s.fired.reloads() {
+                shot.push("reload");
+            }
+            if s.fired.is_dry() {
+                shot.push("dry");
+            }
+            json!({
+                "entity": s.entity,
+                "tick": s.tick,
+                "at_s": s.tick as f64 * gamecraft_sim::DT,
+                "point": s.point,
+                "shot": shot,
+            })
+        })
+        .collect()
 }
 
 fn input_spec() -> CommandSpec {

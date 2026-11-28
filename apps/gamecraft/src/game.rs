@@ -15,7 +15,7 @@ use crate::rig::{self, ViewMode};
 use gamecraft_automation::{Access, Host, rpc};
 use gamecraft_engine::Session;
 use gamecraft_render::effects::IMPACT_LIFE_S;
-use gamecraft_render::{Camera, Effects, Impact, Tracer};
+use gamecraft_render::{Camera, Effects, Impact, Shot, Tracer};
 use gamecraft_sim::DT;
 use gamecraft_world::{Character, Entity, EntityId, HeightField, World};
 use serde_json::{Value, json};
@@ -150,6 +150,17 @@ impl fmt::Display for Follows {
 /// How much of its flight a tracer shows behind its head, seconds: at 800 m/s about 32 m.
 pub const TRACER_STREAK_S: f64 = 0.04;
 
+/// What a launcher did in a tick of the window's steps, for the renderer
+/// ([`gamecraft_render::WorldRenderer::shot`]).
+pub struct WeaponShot {
+    pub entity: EntityId,
+    pub kind: Shot,
+    /// Seconds on the simulation's clock when it happened.
+    pub at_s: f64,
+    /// The muzzle, world metres.
+    pub point: [f64; 3],
+}
+
 /// A world being played in a window.
 pub struct Game {
     host: Host,
@@ -170,6 +181,9 @@ pub struct Game {
     last_error: Option<String>,
     /// Where projectiles hit lately: (point, normal, simulation time of the hit).
     hits: Vec<([f64; 3], [f64; 3], f64)>,
+    /// The shots of the last steps, for the renderer: which entity's launcher did what, when
+    /// and from which muzzle.
+    shots: Vec<WeaponShot>,
     /// Asset files waiting for the view ([`Game::take_assets`]): what the browser fetched.
     assets: Vec<(String, Vec<u8>)>,
     /// The player as the last search found it (`seek_player`): the first character in id order
@@ -308,6 +322,7 @@ impl Game {
             told: Vec::new(),
             last_error: None,
             hits: Vec::new(),
+            shots: Vec::new(),
             assets: Vec::new(),
             player: None,
             player_stale: true,
@@ -534,6 +549,7 @@ impl Game {
             {
                 Ok(answer) => {
                     self.note_hits(&answer);
+                    self.note_shots(&answer);
                     // A trigger's action is a command: it may have changed who the player is.
                     if answer
                         .get("fired")
@@ -596,7 +612,13 @@ impl Game {
     /// boom at its interpolated pose; without a player (or with a camera that is not valid), a
     /// view of the whole world. [`Game::follows`] says which of the two, and why.
     pub fn camera(&self, aspect: f64) -> Camera {
-        match self.sight() {
+        self.camera_kicked(aspect, 0.0)
+    }
+
+    /// [`Game::camera`] with a first-person view's pitch raised by `kick_deg` (the recoil of
+    /// the player's latest shot).
+    pub fn camera_kicked(&self, aspect: f64, kick_deg: f64) -> Camera {
+        match self.sight_kicked(kick_deg) {
             Sight::Follow { camera, .. } => camera,
             Sight::Frame(_) => Camera::framing(
                 self.session().current_world(),
@@ -624,6 +646,11 @@ impl Game {
 
     /// The player's camera at its interpolated pose, or why there is none.
     fn sight(&self) -> Sight {
+        self.sight_kicked(0.0)
+    }
+
+    /// [`Game::sight`] with a first-person view's pitch raised by `kick_deg`.
+    fn sight_kicked(&self, kick_deg: f64) -> Sight {
         let session = self.session();
         let world = session.current_world();
         let heights = session.current_heights();
@@ -636,7 +663,7 @@ impl Game {
                 world: world.name.clone(),
             });
         };
-        let camera = self.rig_for(entity, character, heights);
+        let camera = self.rig_for(entity, character, heights, kick_deg);
         match camera.validate() {
             Ok(()) => Sight::Follow {
                 id: entity.id,
@@ -657,12 +684,16 @@ impl Game {
         entity: &Entity,
         character: &Character,
         heights: Option<&HeightField>,
+        kick_deg: f64,
     ) -> Camera {
         let pose = self.poses.at(entity.id, self.step.alpha()).unwrap_or(Pose {
             position: entity.position,
             yaw_deg: entity.rotation_y_deg,
         });
-        let (yaw, pitch) = (self.controls.yaw_deg(), self.controls.pitch_deg());
+        let (yaw, pitch) = (
+            self.controls.yaw_deg(),
+            self.controls.pitch_deg() + kick_deg,
+        );
         match self.view {
             ViewMode::FirstPerson => rig::first_person(&pose, character.eye_height_m, yaw, pitch),
             ViewMode::ThirdPerson => {
@@ -784,6 +815,54 @@ impl Game {
             }
         }
         self.hits.retain(|&(_, _, at)| now - at < IMPACT_LIFE_S);
+    }
+
+    /// Hands out the shots of the ticks stepped since the last call, in order.
+    pub fn take_shots(&mut self) -> Vec<WeaponShot> {
+        std::mem::take(&mut self.shots)
+    }
+
+    /// Keeps what the launchers did in a `sim.step` answer (its `shots`) for the renderer.
+    fn note_shots(&mut self, answer: &Value) {
+        let vec3 = |v: Option<&Value>| -> Option<[f64; 3]> {
+            let list = v?.as_array()?;
+            let mut it = list.iter().map(Value::as_f64);
+            let out = [it.next()??, it.next()??, it.next()??];
+            it.next().is_none().then_some(out)
+        };
+        for s in answer
+            .get("shots")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let (Some(entity), Some(at_s), Some(point)) = (
+                s.get("entity").and_then(Value::as_u64).map(EntityId),
+                s.get("at_s").and_then(Value::as_f64),
+                vec3(s.get("point")),
+            ) else {
+                continue;
+            };
+            for kind in s
+                .get("shot")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                let kind = match kind.as_str() {
+                    Some("fire") => Shot::Fire,
+                    Some("reload") => Shot::Reload,
+                    Some("dry") => Shot::Dry,
+                    _ => continue,
+                };
+                self.shots.push(WeaponShot {
+                    entity,
+                    kind,
+                    at_s,
+                    point,
+                });
+            }
+        }
     }
 
     /// Starts the simulation and puts the controls, the step and the poses at its start.

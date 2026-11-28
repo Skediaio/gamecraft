@@ -301,14 +301,16 @@ from the engine, as mechanisms with no game in them, in the order they are sched
     and `mcp` take it; the pack's assets are measured and handed over like a project's, and a
     world without one is told in one sentence. `project.export` says which pack and files its
     world needs (`decisions.md`). Open: an export that carries its assets in a bundle (M11).
-13. **Weapon animation without a skeleton:** a model's parts move on keyframes, with no skinning.
-    The glTF node animations (translation, rotation, scale) are read and played. Clips are
-    started by events: `fire` on a launcher's shot, `reload` on a reload, `dry` on an empty
-    magazine. Recoil is a short kick on the weapon and the first-person camera that springs back.
-    Muzzle flash is a light and an emissive quad for one or two frames.
-    All of it is render-side: the simulation only gives the moment of the event, so the pinned
-    hashes stay. The keyframe playback in the renderer may need VisionCraft, as the shadow
-    filter did. Skinned characters stay in M6.
+13. ~~**Weapon animation without a skeleton:**~~ done 2026-11-27 (`design/animation.md`): the
+    glTF node animations (translation, rotation, scale) are read and played, the triangles under
+    an animated node as an item of their own that VisionCraft turns in place
+    (`Renderer::set_instance`, pinned rev `cf8993a`). Clips are started by events: `fire` on a
+    launcher's shot, `reload` on the reload its last shot starts, `dry` on a trigger pulled on an
+    empty magazine; the simulation tells them in `sim.step`'s `shots` (never hashed). Recoil is
+    a short kick on what fired and on the first-person camera, on a damped spring. Muzzle flash
+    is a light and an emissive quad for one or two frames. All of it is render-side: no pinned
+    hash moved. Open: a host other than the window handing shots to `view.render` and MCP,
+    looping clips and blends, a play seen in a cell's far level; skinned characters stay in M6.
 14. ~~**Attachments as separate models on sockets**~~: done 2026-11-26: a model's mount points
     are glTF nodes `socket_<name>` (position and full rotation), measured by the host as the
     bounds are; an attachment is a model of its own on the `model` component (`attachments`, a

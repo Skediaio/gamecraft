@@ -152,7 +152,7 @@ fn a_walk_through_the_example_valley_in_both_views() {
         .position;
     assert_eq!(game.view(), ViewMode::ThirdPerson);
 
-    let draw = |game: &Game, view: &mut GameView| {
+    let draw = |game: &mut Game, view: &mut GameView| {
         let mut encoder = device.create_command_encoder(&Default::default());
         let problems = view.draw(game, &surface, &mut encoder).unwrap();
         assert!(problems.is_empty(), "{problems:?}");
@@ -164,7 +164,7 @@ fn a_walk_through_the_example_valley_in_both_views() {
     let mut ticks = 0;
     for _ in 0..120 {
         ticks += game.frame(DT);
-        draw(&game, &mut view);
+        draw(&mut game, &mut view);
     }
     let elapsed = started.elapsed();
     let end = game
@@ -208,7 +208,7 @@ fn a_walk_through_the_example_valley_in_both_views() {
     assert_eq!(game.view(), ViewMode::FirstPerson);
     for _ in 0..10 {
         game.frame(DT);
-        draw(&game, &mut view);
+        draw(&mut game, &mut view);
     }
     let first = read_back(&device, &queue, &texture);
     save("window-first.png", &first);
@@ -262,7 +262,7 @@ fn a_lantern_carried_at_night_lights_the_way() {
     for _ in 0..60 {
         game.frame(DT);
         let mut encoder = device.create_command_encoder(&Default::default());
-        view.draw(&game, &surface, &mut encoder).unwrap();
+        view.draw(&mut game, &surface, &mut encoder).unwrap();
         queue.submit([encoder.finish()]);
     }
     assert_eq!(
@@ -333,7 +333,7 @@ fn firing_in_first_person_shows_a_crosshair_and_tracers() {
         flying = flying.max(game.effects().tracers.len());
         view.provide_assets(game.take_assets());
         let mut encoder = device.create_command_encoder(&Default::default());
-        let problems = view.draw(&game, &surface, &mut encoder).unwrap();
+        let problems = view.draw(&mut game, &surface, &mut encoder).unwrap();
         assert!(problems.is_empty(), "{problems:?}");
         queue.submit([encoder.finish()]);
     }

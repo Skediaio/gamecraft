@@ -130,7 +130,7 @@ mod solid;
 pub mod water;
 
 pub use behaviour::{Brain, BrainState};
-pub use combat::{Magazine, Projectile};
+pub use combat::{Fired, Magazine, Projectile};
 pub use events::{Event, EventKind};
 pub use water::{WADE_FREE_DEPTH_M, WADE_MAX_DEPTH_M, WADE_SLOWEST_SHARE, refused, wade_share};
 
@@ -268,6 +268,19 @@ impl fmt::Display for SimError {
 
 impl std::error::Error for SimError {}
 
+/// What one launcher did in one tick, as [`Sim::take_fired`] hands it out.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct Shots {
+    /// The entity with the launcher.
+    pub entity: EntityId,
+    /// The tick it happened in (the time is the tick times the step).
+    pub tick: u64,
+    /// What it did.
+    pub fired: Fired,
+    /// Where its muzzle was, world metres: where a flash shows.
+    pub point: [f64; 3],
+}
+
 /// A running world.
 #[derive(Clone, Debug)]
 pub struct Sim {
@@ -305,6 +318,11 @@ pub struct Sim {
     next_projectile: u64,
     /// The state of every launcher of the running world.
     magazines: BTreeMap<EntityId, Magazine>,
+    /// What each launcher did since the host last asked ([`Sim::take_fired`]): its latest
+    /// shot, or else a pull on an empty magazine.
+    fired: BTreeMap<EntityId, Shots>,
+    /// Launchers whose trigger is held on an empty magazine: a pull is told once.
+    dry_pulled: BTreeSet<EntityId>,
     /// The state of every behaviour of a character of the running world.
     brains: BTreeMap<EntityId, Brain>,
     /// Characters with a behaviour whose input an agent took over.
@@ -344,6 +362,8 @@ impl Sim {
             projectiles: Vec::new(),
             next_projectile: 1,
             magazines: BTreeMap::new(),
+            fired: BTreeMap::new(),
+            dry_pulled: BTreeSet::new(),
             brains: BTreeMap::new(),
             taken_over: BTreeSet::new(),
             sounds: Vec::new(),
@@ -386,6 +406,31 @@ impl Sim {
     /// Which characters are inside which zones, as (character, zone), in id order.
     pub fn inside(&self) -> impl Iterator<Item = (EntityId, EntityId)> + '_ {
         self.inside.iter().copied()
+    }
+
+    /// What the launchers did since the last call, in entity order: for each launcher the
+    /// tick of its latest shot (with the reload it may have started), or else of its pull on
+    /// an empty magazine. For the picture only ([`crate::combat::Fired`]): the state hash
+    /// leaves it out, and whether a host asks or not changes nothing.
+    pub fn take_fired(&mut self) -> Vec<Shots> {
+        std::mem::take(&mut self.fired).into_values().collect()
+    }
+
+    /// Notes what launcher `id` did in `tick`.
+    fn record(&mut self, id: EntityId, tick: u64, fired: combat::Fired, point: [f64; 3]) {
+        // The latest shot stands for the period; a pull on an empty magazine is told only
+        // while nothing was fired since the host last asked.
+        if fired.fires() || !self.fired.contains_key(&id) {
+            self.fired.insert(
+                id,
+                Shots {
+                    entity: id,
+                    tick,
+                    fired,
+                    point,
+                },
+            );
+        }
     }
 
     /// Ticks stepped since the start.
@@ -657,11 +702,12 @@ impl Sim {
             pitch,
             projectile_id,
         );
-        let Some((projectile, heard)) = fired else {
+        let Some((projectile, heard, fired)) = fired else {
             return Err(SimError::NotReady(format!(
                 "the launcher of entity {id} is not ready"
             )));
         };
+        self.record(id, self.tick, fired, combat::muzzle(entity, launcher));
         self.magazines.insert(id, magazine);
         self.next_projectile = self.next_projectile.saturating_add(1);
         self.projectiles.push(projectile);
@@ -762,7 +808,7 @@ impl Sim {
                 && self.projectiles.len() < combat::MAX_PROJECTILES;
             if wants
                 && let Some(i) = input
-                && let Some((projectile, heard)) = combat::try_fire(
+                && let Some((projectile, heard, fired)) = combat::try_fire(
                     &self.field(),
                     entity,
                     launcher,
@@ -775,6 +821,16 @@ impl Sim {
                 self.next_projectile = self.next_projectile.saturating_add(1);
                 self.projectiles.push(projectile);
                 events.extend(heard);
+                let point = combat::muzzle(entity, launcher);
+                self.record(id, self.tick.saturating_add(1), fired, point);
+            } else if wants && magazine.left == 0 {
+                // Pulled on an empty magazine: said once per pull, while it lasts.
+                if self.dry_pulled.insert(id) {
+                    let point = combat::muzzle(entity, launcher);
+                    self.record(id, self.tick.saturating_add(1), combat::Fired::DRY, point);
+                }
+            } else {
+                self.dry_pulled.remove(&id);
             }
             self.magazines.insert(id, magazine);
         }

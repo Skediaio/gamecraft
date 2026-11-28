@@ -61,7 +61,7 @@ impl GameView {
     /// (an unknown plant species, ...), as sentences to tell.
     pub fn draw(
         &mut self,
-        game: &Game,
+        game: &mut Game,
         target: &wgpu::TextureView,
         encoder: &mut wgpu::CommandEncoder,
     ) -> Result<Vec<String>, RenderError> {
@@ -79,10 +79,22 @@ impl GameView {
             .collect();
         self.problems = problems;
         self.renderer.set_effects(&game.effects());
+        // What the launchers did in the steps: clips, kicks and flashes, on the clock drawn with.
+        for shot in game.take_shots() {
+            self.renderer
+                .shot(shot.entity, shot.kind, shot.at_s, shot.point);
+        }
         self.renderer
             .set_crosshair(game.view() == ViewMode::FirstPerson && game.player().is_some());
         let (width, height) = self.renderer.size();
-        let camera = game.camera(f64::from(width) / f64::from(height));
+        // The player's latest shot kicks a first-person camera.
+        let kick = game
+            .player()
+            .filter(|_| game.view() == ViewMode::FirstPerson)
+            .map_or(0.0, |player| {
+                self.renderer.recoil_deg(player, game.time_s())
+            });
+        let camera = game.camera_kicked(f64::from(width) / f64::from(height), kick);
         self.renderer
             .draw(&camera, game.time_s(), target, encoder)?;
         self.timings = (scene_ms, clock.elapsed().as_secs_f64() * 1000.0);

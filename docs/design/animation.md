@@ -1,0 +1,63 @@
+# Weapon animation without a skeleton
+
+A model's parts move on keyframes, as glTF stores node animations (translation, rotation and
+scale of a node): a slide that goes back, a bolt that turns, a magazine that drops out. Nothing
+is skinned: every triangle under an animated node is a rigid part (rule: *Weapon animation
+without a skeleton*, roadmap item 13; skinned characters are M6). Status: built 2026-11-27.
+Decisions in `decisions.md` (*Weapon animation without a skeleton*).
+
+## The file
+
+- An animation of the glTF file is a clip, named as the file names it (else `animation N`). A
+  weapon plays the clip `fire` when its launcher fires, `reload` when its magazine runs empty
+  (it starts in the tick of the shot that empties it) and `dry` when the trigger is pulled on
+  an empty magazine. A model without the clip does nothing; a model with several of these
+  clips plays each on its own event.
+- The triangles under an animated node (or under anything below one) are drawn by an item of
+  their own, in the model's own axes as the rest pose has them. While a clip plays, the item's
+  instances are turned by how far the play moved the node and every animated node above it;
+  the rest of the model draws as before. A coarser level of detail that stands in for a finer
+  node moves with what stands there.
+- A channel that is not well-formed (a key without values, a time out of order, a buffer that
+  cannot be read, morph targets) is dropped with a sentence in the sync's `problems`; a clip
+  without channels is dropped the same way; nothing panics. A channel has at most 100 000 keys
+  and a file at most 10 000 nodes for its animation to be read.
+- Only the entity that fired plays: other copies of the same model elsewhere stay at rest, and
+  every model of that entity plays (its own model and its attachments).
+- The pose is a function of the clock the picture is drawn with: the frame's `time_s` for a
+  live frame, the picture's for `view.render`. A picture at a time shows what a live frame
+  shows then. A play starts at the time of its event, never "now".
+
+## The shot
+
+- The simulation tells what the launchers did: `sim.step` answers `shots`, for each launcher
+  its latest shot of the steps (with the reload it starts when it empties the magazine) or
+  else its pull on an empty magazine, with the tick, the time and the muzzle. It is never part
+  of the state hash, and whether anybody asks changes nothing.
+- The window hands each shot to the renderer ([`WorldRenderer::shot`]): the clips play, a shot
+  kicks what fired it and lights a muzzle flash at the point the simulation names.
+- **The kick**: what fired turns up 2 degrees and slides back 5 cm, at the top of the kick, on
+  a spring of 8 Hz damped by half: back through rest in 60 ms, a small dip the other way, at
+  rest from half a second on. It moves what the entity holds (its attachments) and, when the
+  entity is not a character, its own model: a mounted weapon. A first-person camera adds the
+  same angle to its pitch ([`WorldRenderer::recoil_deg`]). In the model's own frame the
+  barrel points along -Z, as an entity faces.
+- **The flash**: a point light of 6 000 lm, warm, reaching 12 m, and a quad of 0.35 m that
+  glows and faces the camera, at the muzzle. It shows for two frames at 60 a second (one at a
+  slower frame rate), casts no shadow, and 16 show at once; 256 are kept.
+- At most 256 clips play at once; a later shot of the same clip on the same entity replaces
+  the play. A world that is closed leaves nothing playing.
+
+## Open
+
+- Only the window hands the shots over. `view.render` and the MCP server have no way to start
+  a clip or to show a play: the automation host should feed them the `shots` of the steps it
+  runs, or a command should start a clip by name.
+- Looping clips (an idle sway), a blend between two clips, a clip that follows a projectile's
+  flight, and a sound with the clip.
+- A model in the far level of a cell is merged at rest: a play is not seen beyond the cell's
+  take-over distance.
+- The keyframe maths is a port of VisionCraft's `visioncraft-core` (`keyframes.rs`, MIT,
+  `ATTRIBUTION.md`): that crate depends on 3DCraft's, so GameCraft does not depend on it. If
+  VisionCraft moves `keyframes` and `playback` into a crate of their own, this becomes a
+  dependency and the port goes.

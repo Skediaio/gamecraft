@@ -11,7 +11,7 @@
 mod common;
 
 use common::{add_shape, pos, settle};
-use gamecraft_sim::{BrainState, Event, EventKind, Input, Sim};
+use gamecraft_sim::{BrainState, Event, EventKind, Fired, Input, Shots, Sim};
 use gamecraft_world::{
     Behaviour, BehaviourMode, Character, Component, EntityDraft, EntityId, Health, Launcher,
     ShapeKind, Tags, World,
@@ -684,5 +684,100 @@ fn a_new_route_starts_at_its_first_point() {
         sim.brain(walker).unwrap().waypoint,
         0,
         "a new route starts at its first point"
+    );
+}
+
+/// What a launcher did is handed out with its tick, for the picture: a shot by command at the
+/// tick it was fired in; a held trigger's shots, the one that empties the magazine together
+/// with the reload it starts; a pull on an empty magazine, once per pull. Whether a host asks
+/// or not changes no state hash.
+#[test]
+fn shots_are_told_with_their_tick_and_change_no_hash() {
+    let mut w = range_world();
+    let gun = add_gun(&mut w, [0.0, 0.0, 0.0], rifle());
+    let mut sim = Sim::new(w).unwrap();
+    settle(&mut sim);
+    assert!(sim.take_fired().is_empty());
+    sim.fire(gun, None, Some(45.0)).unwrap();
+    let tick = sim.tick();
+    assert_eq!(
+        sim.take_fired(),
+        vec![Shots {
+            entity: gun,
+            tick,
+            fired: Fired::FIRE,
+            point: [0.0, 1.5, 0.0]
+        }]
+    );
+    assert!(sim.take_fired().is_empty(), "handed out once");
+
+    // A soldier holding the trigger: a shot every 30 ticks (the rifle's rate is 0.5 s), the
+    // fifth of the magazine told with the reload it starts, in the same tick.
+    let mut w = range_world();
+    let shooter = soldier(
+        &mut w,
+        "shooter",
+        [0.0, 0.0, 0.0],
+        vec![Component::Launcher(rifle())],
+    );
+    let mut sim = Sim::new(w.clone()).unwrap();
+    let mut quiet = Sim::new(w).unwrap();
+    settle(&mut sim);
+    settle(&mut quiet);
+    let input = Input {
+        fire: true,
+        ..Input::default()
+    };
+    sim.set_input(shooter, input).unwrap();
+    quiet.set_input(shooter, input).unwrap();
+    let mut seen = Vec::new();
+    for _ in 0..5 {
+        sim.step(30);
+        quiet.step(30);
+        seen.append(&mut sim.take_fired());
+    }
+    assert_eq!(seen.len(), 5, "{seen:?}");
+    assert!(
+        seen.iter().all(|s| s.entity == shooter && s.fired.fires()),
+        "{seen:?}"
+    );
+    for pair in seen.windows(2) {
+        assert_eq!(pair[1].tick - pair[0].tick, 30, "{seen:?}");
+    }
+    let last = seen.last().unwrap();
+    assert!(last.fired.reloads() && !last.fired.is_dry(), "{last:?}");
+    assert!(seen[..4].iter().all(|s| !s.fired.reloads()), "{seen:?}");
+    // Still held through the reload: that pull was told with its last shot, so nothing more
+    // is told until the trigger is released.
+    sim.step(10);
+    quiet.step(10);
+    assert!(sim.take_fired().is_empty(), "once per pull");
+    // Released and pulled again on the empty magazine: told again, at the tick of the pull.
+    let off = Input::default();
+    sim.set_input(shooter, off).unwrap();
+    quiet.set_input(shooter, off).unwrap();
+    sim.step(1);
+    quiet.step(1);
+    assert!(sim.take_fired().is_empty());
+    sim.set_input(shooter, input).unwrap();
+    quiet.set_input(shooter, input).unwrap();
+    sim.step(1);
+    quiet.step(1);
+    assert_eq!(
+        sim.take_fired(),
+        vec![Shots {
+            entity: shooter,
+            tick: sim.tick(),
+            fired: Fired::DRY,
+            point: [0.0, 1.65, 0.0]
+        }]
+    );
+    sim.step(5);
+    quiet.step(5);
+    assert!(sim.take_fired().is_empty());
+    assert_eq!(
+        sim.state_hash(),
+        quiet.state_hash(),
+        "telling changes nothing"
     );
 }

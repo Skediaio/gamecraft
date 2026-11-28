@@ -14,9 +14,11 @@
 //! recognised by its name only: the workspace builds `gltf` without
 //! `KHR_materials_transmission`.
 
+use crate::keyframes;
 use gamecraft_project::lod::{self, Levels, LodSource};
-use gamecraft_project::model::{check_primitive, decode_uri, open};
+use gamecraft_project::model::{check_accessor, check_primitive, decode_uri, open};
 use glam::{Mat3, Mat4, Vec3};
+use std::collections::BTreeSet;
 
 /// Largest side of a texture image, pixels.
 pub const MAX_TEXTURE_SIDE: u32 = 8192;
@@ -96,11 +98,16 @@ impl Default for ModelMaterial {
 }
 
 /// All triangles of one material that the same levels of detail draw, in the model's own
-/// axes (the node transforms applied).
+/// axes (the node transforms applied), and that move together: with the whole model, or with
+/// the animated node they are under.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Prim {
     /// Index into [`ModelData::materials`].
     pub material: usize,
+    /// The animated node the triangles move with ([`Animation::mover_of`]): they are in the
+    /// model's own axes as the rest pose has them, and the item that draws them is turned by
+    /// that node's play. `None` for the triangles of a model at rest.
+    pub mover: Option<usize>,
     /// Positions, metres.
     pub positions: Vec<[f32; 3]>,
     /// Unit normals.
@@ -124,6 +131,232 @@ pub struct ModelData {
     pub images: Vec<Vec<u8>>,
     /// The levels of detail.
     pub lods: ModelLods,
+    /// The node animations of the file and what moves with them; `None` for a model whose file
+    /// has none that could be read (each said in [`ModelData::warnings`]).
+    pub animation: Option<Animation>,
+    /// What could not be read of the animation, as sentences.
+    pub warnings: Vec<String>,
+}
+
+/// A model's keyframe animation as its file stores it: every node with its rest transform and
+/// parent, the clips that move them, and for every primitive the animated node it moves with
+/// ([`Prim::mover`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Animation {
+    /// The file's nodes.
+    pub rig: keyframes::Rig,
+    /// The clips, each checked ([`keyframes::Clip::validate`]).
+    pub clips: Vec<keyframes::Clip>,
+    /// The nodes a clip moves.
+    pub animated: BTreeSet<usize>,
+    /// For each node of the file, the node it is drawn under: its parent in the file, or the
+    /// finest node of its level-of-detail group when the walk draws it in that node's place.
+    drawn_under: Vec<Option<usize>>,
+}
+
+impl Animation {
+    /// The animated node a primitive of node `node` moves with: the first one up from the node
+    /// it is drawn under, or `None` when no clip moves anything above it.
+    pub fn mover_of(&self, node: usize) -> Option<usize> {
+        let mut at = Some(node);
+        // Bounded: a file's node tree is walked once, loops included.
+        for _ in 0..=self.drawn_under.len() {
+            let i = at?;
+            if self.animated.contains(&i) {
+                return Some(i);
+            }
+            at = self.drawn_under.get(i).copied().flatten();
+        }
+        None
+    }
+
+    /// The index of the clip named `name`.
+    pub fn clip(&self, name: &str) -> Option<usize> {
+        self.clips.iter().position(|c| c.name == name)
+    }
+}
+
+/// Nodes a file may have for its animation to be read; more and it has none (said).
+pub const MAX_ANIMATED_NODES: usize = 10_000;
+
+/// The floats of a channel's output, cut at `items` of its items ([f32; N]).
+fn flattened<const N: usize>(items: impl Iterator<Item = [f32; N]>, cap: usize) -> Vec<f32> {
+    items.take(cap).flat_map(IntoIterator::into_iter).collect()
+}
+
+/// The node animations of `doc`: its nodes, and every animation whose channels could be read
+/// (a channel that is not well-formed is dropped with a sentence, as a clip without channels
+/// is). `None` when no clip is left or no buffer could be read.
+fn read_animation<'a, 's, F>(
+    doc: &'a gltf::Document,
+    data: F,
+    warnings: &mut Vec<String>,
+) -> Option<Animation>
+where
+    F: Clone + Fn(gltf::Buffer<'a>) -> Option<&'s [u8]>,
+{
+    use gltf::accessor::{DataType as D, Dimensions as V};
+    use gltf::animation::Property as GltfPath;
+    use gltf::animation::util::ReadOutputs;
+    let nodes: Vec<gltf::Node> = doc.nodes().collect();
+    if nodes.len() > MAX_ANIMATED_NODES {
+        warnings.push(format!(
+            "the animation is not read: the file has more than {MAX_ANIMATED_NODES} nodes"
+        ));
+        return None;
+    }
+    let mut parents = vec![None; nodes.len()];
+    let mut rest = Vec::with_capacity(nodes.len());
+    for n in &nodes {
+        for c in n.children() {
+            if let Some(p) = parents.get_mut(c.index()) {
+                *p = Some(n.index());
+            }
+        }
+        rest.push(node_trs(&n.transform()));
+    }
+    let mut animation = Animation {
+        rig: keyframes::Rig { rest, parents },
+        clips: Vec::new(),
+        animated: BTreeSet::new(),
+        drawn_under: Vec::new(),
+    };
+    for (index, a) in doc.animations().enumerate() {
+        let name = a.name().unwrap_or_default().trim();
+        let name = if name.is_empty() {
+            format!("animation {index}")
+        } else {
+            name.to_string()
+        };
+        let mut channels = Vec::new();
+        let mut said = false;
+        for (c, channel) in a.channels().enumerate() {
+            let what = format!("animation `{name}`, channel {c}");
+            let mut drop = |why: String| {
+                if !said {
+                    said = true;
+                    warnings.push(format!(
+                        "{what} is not played: {why}; the other channels play without it"
+                    ));
+                }
+            };
+            let target = channel.target();
+            let (path, width, width_count) = match target.property() {
+                GltfPath::Translation => (keyframes::Path::Translation, V::Vec3, 3),
+                GltfPath::Rotation => (keyframes::Path::Rotation, V::Vec4, 4),
+                GltfPath::Scale => (keyframes::Path::Scale, V::Vec3, 3),
+                GltfPath::MorphTargetWeights => {
+                    drop("it animates morph targets, which are not played".into());
+                    continue;
+                }
+            };
+            let node = target.node().index();
+            if !animation.rig.has(node) {
+                drop(format!("node {node} has no finite transform"));
+                continue;
+            }
+            let sampler = channel.sampler();
+            let interpolation = match sampler.interpolation() {
+                gltf::animation::Interpolation::Step => keyframes::Interpolation::Step,
+                gltf::animation::Interpolation::Linear => keyframes::Interpolation::Linear,
+                gltf::animation::Interpolation::CubicSpline => {
+                    keyframes::Interpolation::CubicSpline
+                }
+            };
+            let (input, output) = (sampler.input(), sampler.output());
+            if let Err(e) = check_accessor(&input, "animation time", &[V::Scalar], &[D::F32]) {
+                drop(e);
+                continue;
+            }
+            if let Err(e) = check_accessor(&output, "animation value", &[width], &[D::F32]) {
+                drop(e);
+                continue;
+            }
+            // More keys than a clip may have are cut: the file is anyone's.
+            let stride = interpolation.stride(path);
+            let items = keyframes::MAX_KEYS.saturating_mul(stride) / width_count;
+            let reader = channel.reader(data.clone());
+            let (Some(mut inputs), Some(outputs)) = (reader.read_inputs(), reader.read_outputs())
+            else {
+                drop("its buffer could not be read".into());
+                continue;
+            };
+            let times: Vec<f32> = inputs.by_ref().take(keyframes::MAX_KEYS + 1).collect();
+            let values = match outputs {
+                ReadOutputs::Translations(it) | ReadOutputs::Scales(it) => flattened(it, items),
+                ReadOutputs::Rotations(it) => flattened(it.into_f32(), items),
+                ReadOutputs::MorphTargetWeights(_) => {
+                    drop("it animates morph targets, which are not played".into());
+                    continue;
+                }
+            };
+            let channel = keyframes::Channel {
+                node,
+                path,
+                interpolation,
+                times,
+                values,
+            };
+            if let Err(e) = channel.check(&what) {
+                drop(e);
+            } else {
+                channels.push(channel);
+            }
+        }
+        if channels.is_empty() {
+            if !said {
+                warnings.push(format!(
+                    "animation `{name}` is not played: it has no channels"
+                ));
+            }
+            continue;
+        }
+        let mut clip = keyframes::Clip {
+            name: name.clone(),
+            duration: 0.0,
+            channels,
+        };
+        clip.duration = clip.end();
+        match clip.validate() {
+            Ok(()) => animation.clips.push(clip),
+            Err(e) => warnings.push(format!("animation `{name}` is not played: {e}")),
+        }
+    }
+    if animation.clips.is_empty() {
+        return None;
+    }
+    animation.animated = animation
+        .clips
+        .iter()
+        .flat_map(|c| c.channels.iter().map(|ch| ch.node))
+        .collect();
+    Some(animation)
+}
+
+/// A node's local transform as glTF gives it (a node given as a matrix is taken apart); not
+/// finite when the matrix has no such transform.
+fn node_trs(t: &gltf::scene::Transform) -> keyframes::Trs {
+    let (scale, rotation, translation) = match *t {
+        gltf::scene::Transform::Decomposed {
+            translation,
+            rotation,
+            scale,
+        } => (scale, rotation, translation),
+        gltf::scene::Transform::Matrix { matrix } => {
+            let m = Mat4::from_cols_array_2d(&matrix);
+            let (scale, rotation, translation) = m.to_scale_rotation_translation();
+            (
+                scale.to_array(),
+                [rotation.x, rotation.y, rotation.z, rotation.w],
+                translation.to_array(),
+            )
+        }
+    };
+    keyframes::Trs {
+        translation,
+        rotation,
+        scale,
+    }
 }
 
 impl ModelData {
@@ -270,6 +503,17 @@ pub fn parse(
     // The levels of detail: which node stands for the levels of its object and which
     // primitive is drawn at which level.
     let plan = lod::plan(&doc, gamecraft_project::model::split_glb(bytes)?.0);
+    let mut warnings = Vec::new();
+    let animation = read_animation(&doc, data, &mut warnings).map(|mut animation| {
+        // A coarser level stands in the place of its group's finest node: it is drawn under it.
+        animation.drawn_under = animation.rig.parents.clone();
+        for (member, anchor) in plan.stand_ins() {
+            if let Some(under) = animation.drawn_under.get_mut(member) {
+                *under = Some(anchor);
+            }
+        }
+        animation
+    });
     let mut vertices = 0usize;
     let mut level_lo = vec![[f64::INFINITY; 3]; plan.levels];
     let mut level_hi = vec![[f64::NEG_INFINITY; 3]; plan.levels];
@@ -352,21 +596,24 @@ pub fn parse(
         let xf = Mat4::from_cols_array(&visit.world.map(|v| v as f32));
         let normal_xf = Mat3::from_mat4(xf).inverse().transpose();
         let flip = xf.determinant() < 0.0;
-        // Geometry of the same material and the same levels joins one list.
-        let at =
-            match out.prims.iter().enumerate().position(|(i, q)| {
-                q.material == material && drawn_at.get(i) == Some(&visit.drawn_at)
-            }) {
-                Some(i) => i,
-                None => {
-                    out.prims.push(Prim {
-                        material,
-                        ..Default::default()
-                    });
-                    drawn_at.push(visit.drawn_at);
-                    out.prims.len() - 1
-                }
-            };
+        // Geometry of the same material and the same levels joins one list; the triangles of an
+        // animated node (or of anything below one) are a list of their own: they move together,
+        // apart from the model.
+        let mover = animation.as_ref().and_then(|a| a.mover_of(visit.node));
+        let at = match out.prims.iter().enumerate().position(|(i, q)| {
+            q.material == material && q.mover == mover && drawn_at.get(i) == Some(&visit.drawn_at)
+        }) {
+            Some(i) => i,
+            None => {
+                out.prims.push(Prim {
+                    material,
+                    mover,
+                    ..Default::default()
+                });
+                drawn_at.push(visit.drawn_at);
+                out.prims.len() - 1
+            }
+        };
         let Some(dst) = out.prims.get_mut(at) else {
             continue;
         };
@@ -414,6 +661,8 @@ pub fn parse(
         size_m,
         source: plan.source,
     };
+    out.animation = animation;
+    out.warnings = warnings;
     Ok(out)
 }
 

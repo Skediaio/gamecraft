@@ -1003,6 +1003,18 @@ pub fn levels_of(mask: u8) -> impl Iterator<Item = usize> {
     (0..8).filter(move |k| mask >> k & 1 == 1)
 }
 
+/// Every node [`walk`] draws in another node's place, with that node: a coarser level of a
+/// group, which stands where the group's finest node is (the finest node itself draws where
+/// it stands). What reads a file's animation needs to know what moves with what.
+impl Plan {
+    pub fn stand_ins(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        self.member
+            .iter()
+            .filter_map(move |(&member, &g)| Some((member, self.groups.get(g)?.anchor)))
+            .filter(|&(member, anchor)| member != anchor)
+    }
+}
+
 /// A node's transform without its translation, column-major: its rotation and scale as
 /// glTF gives them (a node given as a matrix is taken apart).
 fn unshifted(t: &gltf::scene::Transform) -> [f64; 16] {
