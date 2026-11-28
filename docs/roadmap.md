@@ -85,7 +85,7 @@ Done 2026-11-18: `apps/gamecraft`, the window on winit and wgpu, native and in t
 (Trunk), with a fixed-step loop and interpolated display, keyboard and mouse to input records,
 first- and third-person cameras, lights drawn, and `--stdin` so an agent drives the window a
 person watches; a headless Chromium smoke test walks in the browser. Gamepads since 2026-11-19 (in the browser always; natively behind the feature `native-gamepad`,
-which needs the system's libudev development files). The hash is proven equal natively and in wasm (`cargo xtask wasm-hash`, 7 scenarios, in CI)
+which needs the system's libudev development files). The hash is proven equal natively and in wasm (`cargo xtask wasm-hash`, 9 scenarios, in CI)
 since 2026-11-19. The control channel since 2026-11-28: `gamecraft --control PATH` (a Unix domain
 socket that takes the control protocol between two frames, as `--stdin` does, and wakes for a line
 when the window is hidden), `view.screenshot` (the window's frame, for any agent at the window) and
