@@ -17,7 +17,7 @@ use common::*;
 use gamecraft_automation::{MAX_BATCH_STEPS, MAX_REQUEST_BYTES, rpc};
 use serde_json::{Value, json};
 
-const HOST_COMMANDS: [&str; 20] = [
+const HOST_COMMANDS: [&str; 21] = [
     "asset.credits",
     "asset.import",
     "asset.list",
