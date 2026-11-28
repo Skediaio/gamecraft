@@ -63,6 +63,11 @@ postcard = { version = "1.1", default-features = false, features = ["alloc"] }
 # float_roundtrip: a number read back from a file is the number that was written, bit for
 # bit, so a reopened world simulates to the same state hash.
 serde_json = { version = "1", features = ["float_roundtrip"] }
+# Rigid bodies (Apache-2.0): Rapier in f64, pinned exactly and moved on purpose, as VisionCraft's
+# rev is. `enhanced-determinism` gives the same bits natively and in wasm; `dim3` and `f64` are the
+# crate's own defaults, which `default-features = false` turns off with `parallel` and the rest
+# (docs/design/physics.md). Only `gamecraft-sim` depends on it, behind `src/physics.rs`.
+rapier3d-f64 = { version = "=0.36.1", default-features = false, features = ["std", "dim3", "f64", "enhanced-determinism"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

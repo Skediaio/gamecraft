@@ -29,7 +29,7 @@ Dependencies point downwards only (`cargo xtask layers`).
 |---|---|---|---|
 | L0 | `gamecraft-math` | `Portable` maths, `Rng`, noise, `StateHasher`, angle helpers; re-exports glam | glam (with `libm`), libm |
 | L1 | `gamecraft-world` | `World`, `Terrain`, `HeightField`, `Environment`, `Entity`, `Component`; JSON format; validation | serde, serde_json |
-| L2 | `gamecraft-sim` | `Sim`: fixed step, `Input`, character movement, collisions, the spatial index of what a ray or a character can meet, rays, state hash | serde |
+| L2 | `gamecraft-sim` | `Sim`: fixed step, `Input`, character movement, collisions, the spatial index of what a ray or a character can meet, rays, state hash; `physics`: the adapter of the rigid-body library | serde, rapier3d-f64 (behind `src/physics.rs`) |
 | L3 | `gamecraft-engine` | `Session`, `CommandSpec`, the commands, undo, edit and play, queries | serde, serde_json, visioncraft-flora (species list) |
 | L4 | `gamecraft-render` | the adapter: world in, VisionCraft renderer calls and pictures out | visioncraft-render, visioncraft-flora, wgpu, glam, png |
 | L4 | `gamecraft-automation` | `Host` (session, files, pictures), JSON lines, MCP | serde, serde_json |

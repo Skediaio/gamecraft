@@ -106,6 +106,9 @@
 //! own entity is ignored as an obstacle); a character's entity `scale` does not change its
 //! size or speed; spheres block but are not ground to stand on; plants are no obstacles;
 //! there are no rigid bodies, inertia or friction.
+//!
+//! Rigid bodies are [`physics`]: the physics library behind an adapter. `Sim` does not step
+//! them yet; they follow the plan of `docs/design/physics.md`.
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -125,6 +128,7 @@ mod events;
 pub mod index;
 mod motion;
 pub mod perception;
+pub mod physics;
 pub mod ray;
 mod solid;
 pub mod water;
@@ -243,6 +247,8 @@ pub enum SimError {
     NotReady(String),
     /// The entity is down and does nothing.
     Down(EntityId),
+    /// The entity has no rigid body in the physics world ([`physics`]).
+    NoBody(EntityId),
 }
 
 impl fmt::Display for SimError {
@@ -262,6 +268,7 @@ impl fmt::Display for SimError {
             ),
             Self::NotReady(why) => f.write_str(why),
             Self::Down(id) => write!(f, "entity {id} is down (its health is 0) and does nothing"),
+            Self::NoBody(id) => write!(f, "entity {id} has no rigid body in the physics world"),
         }
     }
 }

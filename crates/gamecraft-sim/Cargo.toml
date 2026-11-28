@@ -13,6 +13,7 @@ workspace = true
 [dependencies]
 gamecraft-math = { workspace = true }
 gamecraft-world = { workspace = true }
+rapier3d-f64 = { workspace = true }
 serde = { workspace = true }
 
 [dev-dependencies]
