@@ -83,7 +83,7 @@ pub use attachments::{
 pub use bake::Baked;
 pub use cable::{Cable, PlacedCable};
 pub use camera::{CAMERA_FOV_DEFAULT_DEG, Camera};
-pub use combat::{Behaviour, BehaviourMode, Health, Launcher};
+pub use combat::{Behaviour, BehaviourMode, Health, Launcher, WalkStyle};
 pub use component::{
     Character, Component, Interactable, Light, Plant, Shape, ShapeKind, Tags, Zone, ZoneShape,
 };

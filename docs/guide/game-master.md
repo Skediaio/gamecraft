@@ -54,14 +54,14 @@ state hash after it (`docs/design/journal.md`). `journal.save {path}` writes it,
 | What | Command |
 |---|---|
 | The view | `gm.overview {near?, radius_m?, team?}`, `gm.sight {from}`, `sim.state {for?}`, `scenario.inspect`, `entity.get`, `entity.find` |
-| Move people | `gm.order {entity, order, route? \| point?, formation?, spacing_m?, facing_deg?}`: `patrol` a route, `move` to a point, `hold` where they stand, `guard` their post; `entity` is a character, `tag:<tag>` or a list, so one command moves a squad; `formation` `line`, `wedge` or `column` gives each character its own place around the point |
+| Move people | `gm.order {entity, order, route? \| point?, formation?, spacing_m?, facing_deg?}`: `patrol` a route, `move` to a point, `hold` where they stand, `guard` their post; `entity` is a character, `tag:<tag>` or a list, so one command moves a squad; `formation` `line`, `wedge` or `column` gives each character its own place around the point; with `path: "nav"` they walk the navigation mesh: round walls, through gates |
 | Add people | `prefab.spawn {prefab, at, name?, rotation_y_deg?, overrides?}`; `entity.add` |
 | The weather | `environment.set {time_of_day_h?, mist?, rain?, cloud_cover?, wind_direction_deg?, wind_speed_mps?, ...}` |
 | How bright the picture is | `environment.set {exposure?}`: stops on top of the automatic exposure (+1 one stop brighter, -1 darker), for the window and every picture; `view.render {exposure?}` for one picture |
 | Talk | `message.show {text, to?, seconds?}`: `to` a character or `tag:<tag>` (`tag:player`); everyone when left out. The window tells a message only to the player it follows; `sim.state {for: "Player"}` shows what that player sees |
 | The story | `objective.add`, `objective.set`, `var.set`, `trigger.add` |
 | The clock | `timer.add {id, duration_s}`, `timer.start {id}`, `timer.stop {id}`: a named countdown; a trigger with `when: {event: "timer", timer}` acts when it runs out, and may itself start or stop one. `sim.state` and `gm.overview` list how long is left |
-| Find the way | `nav.path {from, to, agent?}`: the corners of a path an agent can walk between two places on the navigation mesh (`docs/agent.md`, *Navigation*), or why there is none. `gm.order` does not follow a path yet |
+| Find the way | `nav.path {from, to, agent?}`: the corners of a path an agent can walk between two places on the navigation mesh (`docs/agent.md`, *Navigation*), or why there is none. `gm.order {path: "nav"}` lets characters find and walk the way themselves |
 | Play a character | `sim.input {entity, ...}` takes a character with a behaviour over; `sim.release {entity}` gives it back |
 | Keep it | `journal.save {path}`; `sim.stop {keep: true}` makes the directed world the document |
 
@@ -76,6 +76,22 @@ centred on it, abreast across the heading; `spacing_m` is the distance between n
 a patrol every point of the route is formed the same way, headed along the leg that leads to
 it. They walk to their places each on their own, at walking pace, so they keep the formation
 once they arrive; they do not march locked together on the way.
+
+**Round walls.** Left out, `path`, characters walk to the points of their route in a straight
+line and get stuck against a wall. With `path: "nav"` the engine plans each character's way
+over the navigation mesh with its own radius, height and slope: the first stretch from where it
+stands, then from each point of the route to the next. While playing the answer's `walk` says
+what became of it: `{ok: true, stretches, corners, length_m}`, or `{ok: false, reason}` when a
+wall, a drop or deep water cuts the way, and then the character holds and `gm.overview` shows
+`walk.blocked` with the reason. An edit on the way (a wall dropped on it) plans it again from
+where the character stands. Without terrain there is nothing to plan over: the answer says
+`straight: true` and they walk straight.
+
+```json
+{"command": "gm.order", "params": {"entity": "tag:enemy", "order": "move", "point": [40, -60], "path": "nav"}}
+```
+
+Fighting, searching and returning still go in a straight line; steering is the next step.
 
 ## Ten moves for the Skirmish
 

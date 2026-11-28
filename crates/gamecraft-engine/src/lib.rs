@@ -68,6 +68,7 @@ mod terrain_cmds;
 mod timer_cmds;
 mod triggers;
 mod view_cmds;
+mod walk;
 mod water_cmds;
 mod world_cmds;
 

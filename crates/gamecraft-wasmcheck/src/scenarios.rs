@@ -391,6 +391,90 @@ pub fn navigation(hashes: &mut Hashes) -> Result<(), String> {
     Ok(())
 }
 
+/// Characters walk the navigation mesh (`docs/design/navigation.md`): a squad ordered to the
+/// far side of a wall walks round it, a wall dropped on a scout's way is planned round, and a
+/// patrol goes through a gate. Every order's answer and the state hash at every second: the
+/// plans and the walking are the same natively and in the browser.
+pub fn walking(hashes: &mut Hashes) -> Result<(), String> {
+    let mut session = Session::new(World::new("walk", 1));
+    run(
+        &mut session,
+        "terrain.set",
+        &json!({"kind": "flat", "size_m": 128, "cell_m": 2}),
+    )?;
+    for (name, position, size) in [
+        ("Wall", json!([0, 0, 5]), json!([1, 3, 30])),
+        ("Gate North", json!([0, 0, -12]), json!([1, 3, 20])),
+        ("Gate South", json!([0, 0, -36]), json!([1, 3, 20])),
+    ] {
+        run(
+            &mut session,
+            "entity.add",
+            &json!({
+                "name": name,
+                "position": position,
+                "components": [{"type": "shape", "kind": "box", "size": size, "solid": true}],
+            }),
+        )?;
+    }
+    for (name, at) in [
+        ("One", json!([-10, -1])),
+        ("Two", json!([-10, 0])),
+        ("Three", json!([-10, 1])),
+        ("Scout", json!([-10, 12])),
+        ("Patroller", json!([-10, -24])),
+    ] {
+        run(
+            &mut session,
+            "entity.add",
+            &json!({
+                "name": name,
+                "at": at,
+                "components": [{"type": "character"}, {"type": "behaviour"}],
+            }),
+        )?;
+    }
+    let mut play = Play { session, hashes };
+    run(&mut play.session, "sim.start", &json!({}))?;
+    play.checkpoint()?;
+    let order = run(
+        &mut play.session,
+        "gm.order",
+        &json!({"entity": ["One", "Two", "Three"], "order": "move", "point": [10, 0], "path": "nav"}),
+    )?;
+    play.hashes
+        .push(("squad ordered".to_owned(), hash_text(&order.to_string())));
+    play.step(40 * CHECKPOINT_TICKS)?;
+    let order = run(
+        &mut play.session,
+        "gm.order",
+        &json!({"entity": "Scout", "order": "move", "point": [10, 12], "path": "nav"}),
+    )?;
+    play.hashes
+        .push(("scout ordered".to_owned(), hash_text(&order.to_string())));
+    play.step(3 * CHECKPOINT_TICKS)?;
+    // A wall on the scout's way, 4 m ahead of it: planned again from where it stands.
+    run(
+        &mut play.session,
+        "entity.add",
+        &json!({
+            "name": "Wall 2",
+            "position": [0, 0, 12],
+            "components": [{"type": "shape", "kind": "box", "size": [1, 3, 30], "solid": true}],
+        }),
+    )?;
+    play.step(40 * CHECKPOINT_TICKS)?;
+    let order = run(
+        &mut play.session,
+        "gm.order",
+        &json!({"entity": "Patroller", "order": "patrol", "route": [[-10, -24], [10, -24]], "path": "nav"}),
+    )?;
+    play.hashes
+        .push(("patrol ordered".to_owned(), hash_text(&order.to_string())));
+    play.step(60 * CHECKPOINT_TICKS)?;
+    Ok(())
+}
+
 /// Two scatters on the example world, one over the whole terrain with a minimum distance and
 /// a slope limit, one in a circle with a clearing: each answer, then the document's text.
 pub fn scatter(hashes: &mut Hashes) -> Result<(), String> {

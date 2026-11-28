@@ -236,6 +236,37 @@ impl BehaviourMode {
     }
 }
 
+/// How a behaviour walks to the points of its route.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WalkStyle {
+    /// In a straight line, pushed out of solids by the simulation.
+    #[default]
+    Straight,
+    /// Over the navigation mesh: the engine plans the corners of the way from where the
+    /// character stands to the point it heads for, and from each point of the route to the
+    /// next; the character holds when there is no way, and `gm.overview` says why
+    /// (`docs/design/navigation.md`).
+    Nav,
+}
+
+impl WalkStyle {
+    /// The names as in JSON.
+    pub const NAMES: [&'static str; 2] = ["straight", "nav"];
+
+    /// The name as in JSON.
+    pub fn name(self) -> &'static str {
+        match self {
+            WalkStyle::Straight => "straight",
+            WalkStyle::Nav => "nav",
+        }
+    }
+
+    fn is_straight(&self) -> bool {
+        *self == WalkStyle::Straight
+    }
+}
+
 /// A small state machine the simulation runs for a character: it patrols, guards or idles;
 /// on seeing a character of another team it turns, waits its reaction time and fires at it
 /// with its aim error; on hearing a shot it searches towards it; and it returns when it has
@@ -248,6 +279,10 @@ pub struct Behaviour {
     pub mode: BehaviourMode,
     /// The patrol's points `[x, z]`, at most 256; a patrol needs at least one. Default none.
     pub route: Vec<[f64; 2]>,
+    /// How it walks to them: `straight` (default, left out of the file) or `nav`, over the
+    /// navigation mesh.
+    #[serde(skip_serializing_if = "WalkStyle::is_straight")]
+    pub path: WalkStyle,
     /// Its side. Characters of another, non-empty team are enemies; at most 200 characters.
     /// A character without a behaviour takes its team from a tag `team:<name>`. Default empty
     /// (no side: it fights nobody and nobody fights it).
@@ -274,6 +309,7 @@ impl Default for Behaviour {
         Behaviour {
             mode: BehaviourMode::Idle,
             route: Vec::new(),
+            path: WalkStyle::Straight,
             team: String::new(),
             view_range_m: 300.0,
             fov_deg: 120.0,

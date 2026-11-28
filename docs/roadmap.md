@@ -74,7 +74,7 @@ What they found awkward in the engine, and what follows from it:
   numbered).
 - Scripts cannot react (a player script is a fixed list): scripting, M5.
 - Characters get stuck on solids without waypoints: navigation. A path is `nav.path` since
-  2026-11-28 (roadmap item 4 of the large maps); walking it is M7.
+  2026-11-28 (roadmap item 4 of the large maps), and `gm.order {path: "nav"}` walks it (M7).
 
 **Done when:** an agent plays each from start to finish over MCP, a second run gives the same
 state hash, and a picture of each exists.
@@ -313,9 +313,10 @@ from the engine, as mechanisms with no game in them, in the order they are sched
    to, agent}` answers the corners of a path (A\* over the polygons, then the funnel) or why
    there is none, `nav.info` lists the tiles with their hash; an edit marks only the tiles it
    touches dirty and a path builds the tiles it enters. The agent (radius, height, climb, slope,
-   depth) is data given with each command; the same tile gives the same hash everywhere. Open:
-   `gm.order`, patrols and behaviours walking a path (M7), then steering; merging rectangles
-   into larger polygons; a copy of the mesh in a project; jumping down and ladders.
+   depth) is data given with each command; the same tile gives the same hash everywhere.
+   Characters walk it since 2026-11-28 (`gm.order {path: "nav"}`, `design/navigation.md`, *Who
+   walks the mesh*). Open: steering towards what moves (M7); merging rectangles into larger
+   polygons; a copy of the mesh in a project; jumping down and ladders.
 5. **A generic geodata importer** (optional): a DEM and an OpenStreetMap extract to a pack
    (frame, terrain, roads, building footprints, water, licence records); rules of a place stay in
    the game.
@@ -497,8 +498,11 @@ terrain. Needs skinning in VisionCraft's renderer.
 Navigation data derived from terrain and solids, path finding, steering, behaviours; characters
 driven by an agent outside the engine through the same input records as a player. Begun
 2026-11-28 out of turn, for the large maps (`design/navigation.md`): the navigation mesh per
-tile, `nav.build`, `nav.path` and `nav.info`. Open: characters and behaviours that walk a path,
-steering, off-mesh links.
+tile, `nav.build`, `nav.path` and `nav.info`; and characters that walk it: `gm.order {path:
+"nav"}` and a behaviour's `path` make a patrol plan its way over the mesh from where it stands,
+round walls and through gates, planned again when an edit touches the way, holding and saying
+why when there is no way (the same day). Open: steering towards what moves (fighting, searching
+and returning still walk straight), local avoidance, off-mesh links.
 
 ## M8: Audio
 

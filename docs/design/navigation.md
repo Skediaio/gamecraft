@@ -1,8 +1,9 @@
 # Navigation
 
 Where a character can walk, how that is worked out from the world, and how a path is found and
-answered. Status: built 2026-11-28 (roadmap M3 open item 4; opens M7). Decision in
-`decisions.md` (*A navigation mesh of integer voxels, built in the engine*).
+answered, and who walks it. Status: built 2026-11-28 (roadmap M3 open item 4); characters
+walk it since the same day (M7). Decision in `decisions.md` (*A navigation mesh of integer
+voxels, built in the engine*).
 
 ## The shape of it
 
@@ -129,6 +130,39 @@ A copy in the project's cooked cache, so that a large project does not build its
 every open, is not done: the tiles build in about a millisecond each (below), and a project
 could keep them as it keeps terrain tiles.
 
+## Who walks the mesh
+
+The engine plans, the simulation walks. A behaviour says how it walks to the points of its
+route with `path`: `straight` (the default, left out of the file, so every world made before
+walks and hashes as it did) or `nav`. `gm.order {path: "nav"}` sets it for `patrol` and `move`.
+
+- **The engine plans** (`gamecraft-engine/src/walk.rs`) after `sim.start` and after every World
+  command on the running world, for every character whose behaviour patrols a route and asks
+  for the mesh: **stretches** of corners, the first from where the character stands to the
+  point it heads for, then from each point of the route to the next, round the lap; each with
+  the character's own agent (its radius, height and slope) and `nav.path`'s default snap.
+- **The simulation walks** (`gamecraft_sim::walk`): a patrol follows its walk corner after
+  corner, within 0.25 m of a corner and 1 m of a point of the route; after the lap it starts
+  again at the lap's first stretch. The walk is runtime state of the simulation, like a brain:
+  in the state hash under its own mark, never in the document, dropped when the route changes.
+- **Planned again** when the route changed, when an edit made a tile the rest of the way crosses
+  stale (a wall dropped on it: from where the character stands, at the next tick boundary), and
+  when the way is blocked ahead and an edit marked any tile since. Every character's case is
+  decided before any path is planned, so a tile rebuilt for one does not hide the edit from
+  another. An edit that touches no tile of the way leaves it.
+- **No way**: the stretch is blocked with the reason the search gave; the character holds when
+  it gets there, `gm.order` answers `{ok: false, reason}` in `walk`, and `gm.overview` says
+  `walk.blocked`. Without ground (no terrain, a heightmap without samples) there is nothing to
+  plan over: the character walks straight and the order says so.
+- The replay of a journal runs the same commands over the same worlds, so the plans are the
+  same; `gamecraft-wasmcheck`'s `walk-the-mesh` scenario proves it across targets.
+
+Not from here: fighting, searching and returning go in a straight line (steering, the next
+step of M7); a character pushed off its way by a moving obstacle; local avoidance. A character
+on a box, a ledge or a wall top cannot walk off it over the mesh (a step down of more than
+`max_climb_m` is not a way, and there are no off-mesh links yet): such an order holds and says
+why; order `path: "straight"` to have it walk off as before.
+
 ## Asking
 
 All three are queries: they change no world and no history, and work the same while editing and
@@ -170,9 +204,8 @@ neighbour), the first thing to tighten when a large world asks for all its tiles
 
 ## What is not here yet
 
-- `gm.order`, patrols and behaviours move as before, in a straight line with the pushes of the
-  simulation: walking a `nav.path` is the next step (`behaviour.rs`, M7), then steering and a
-  path cut short when the world changes under it.
+- Fighting, searching and returning walk in a straight line, pushed by the simulation's solids:
+  steering towards a moving enemy over the mesh is the next step of M7.
 - Jumping down a ledge, ladders, swimming, doors that open: a surface is reached only by walking
   (steps of at most `max_climb_m`).
 - Merging rectangles into larger convex polygons (Hertel–Mehlhorn), which would cut the polygon

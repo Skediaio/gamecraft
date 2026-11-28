@@ -4,7 +4,7 @@
 use super::EXAMPLE_PRETTY;
 use crate::{
     Behaviour, BehaviourMode, Component, EntityDraft, EntityRef, Environment, Health, Launcher,
-    Trigger, When, World,
+    Trigger, WalkStyle, When, World,
 };
 
 fn armed_world() -> World {
@@ -95,6 +95,37 @@ fn defaults_of_the_new_parts() {
     for kind in ["launcher", "health", "behaviour"] {
         assert!(Component::KINDS.contains(&kind), "{kind}");
     }
+}
+
+/// How a behaviour walks is in the file only when it is not the default, so every world made
+/// before keeps its text (and so its state hashes); `nav` round trips.
+#[test]
+fn walk_style_round_trips_and_the_default_is_not_written() {
+    let mut w = armed_world();
+    let id = w.entities().next().unwrap().id;
+    let text = w.to_json().unwrap();
+    assert!(!text.contains("\"path\""), "{text}");
+    let b = w.entity(id).unwrap().behaviour().unwrap().clone();
+    assert_eq!(b.path, WalkStyle::Straight);
+    w.entity_mut(id)
+        .unwrap()
+        .set_component(Component::Behaviour(Behaviour {
+            path: WalkStyle::Nav,
+            ..b
+        }));
+    let text = w.to_json().unwrap();
+    assert!(text.contains("\"path\": \"nav\""), "{text}");
+    let back = World::from_json(&text).unwrap();
+    assert_eq!(back, w);
+    assert_eq!(
+        back.entity(id).unwrap().behaviour().unwrap().path,
+        WalkStyle::Nav
+    );
+    let c: Component = serde_json::from_str(r#"{"type": "behaviour", "path": "nav"}"#).unwrap();
+    let Component::Behaviour(b) = c else { panic!() };
+    assert_eq!((b.path.name(), b.mode), ("nav", BehaviourMode::Idle));
+    let bad = serde_json::from_str::<Component>(r#"{"type": "behaviour", "path": "x"}"#);
+    assert!(bad.is_err(), "an unknown walk style is refused");
 }
 
 /// A document without the new fields prints back exactly as before: old worlds keep their

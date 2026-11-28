@@ -184,11 +184,13 @@ three tools of its own; the full guide, with ten worked moves for the Skirmish, 
   the variables. Numbers are rounded to centimetres.
 - **`gm.sight {from}`**: who and what a character sees now, with distances, by the simulation's
   own perception (the rules enemies decide by).
-- **`gm.order {entity, order, route? | point?, formation?, spacing_m?, facing_deg?}`**: `patrol`
+- **`gm.order {entity, order, route? | point?, formation?, spacing_m?, facing_deg?, path?}`**: `patrol`
   a route (or the one it has, from its first point), `move` to a point and stay, `hold` where it
   stands, `guard` its post. It changes only the mode and route of the behaviour and keeps the
   rest; `entity` is a character, `tag:<tag>` or a list, so one command moves a squad, in a
-  `line`, `wedge` or `column` formation (each to its own place around the point).
+  `line`, `wedge` or `column` formation (each to its own place around the point). With
+  `path: "nav"` they walk the navigation mesh (*Navigation*): round walls and through gates,
+  each with its own radius.
 
 The loop: `gm.overview`, decide, act (`prefab.spawn`, `gm.order`, `environment.set`,
 `message.show {to: "tag:player"}`, objectives, triggers), `sim.step` a few seconds, again. Give
@@ -287,8 +289,11 @@ corners of a path over the navigation mesh (`design/navigation.md`). Both places
 - The mesh is derived data, built per tile of 32 m when a path enters it and kept until an edit
   touches that tile. `nav.build {cells, cell_size_m}` does the work ahead of time for cells of
   the project (`{tiles, built, kept, ms}`), `nav.info` says what is kept and each tile's hash.
-- `gm.order` and behaviours still move in a straight line, pushed by the simulation's solids;
-  walking a `nav.path` is the next step (M7).
+- Characters walk it themselves with `gm.order {path: "nav"}` (also a `behaviour`'s `path`):
+  the engine plans the way from where each one stands to the point of its route, and from each
+  point to the next; the answer's `walk` and `gm.overview`'s `walk` say what became of it, and
+  an edit on the way plans it again. A patrol with no way holds and says why; without terrain
+  they walk straight. Fighting, searching and returning still go in a straight line.
 
 ## Projects, packs and layers
 

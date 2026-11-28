@@ -20,6 +20,11 @@
 //! - **Patrol** walks the route point after point (within [`ARRIVE_M`] counts as there) and
 //!   starts again at the first; **guard** stands at its post facing the way it faced at the
 //!   start; **idle** stands.
+//!
+//! How a patrol gets from one point of its route to the next is a straight line, unless the
+//! engine handed it a route of corners over the navigation mesh ([`crate::walk`]): then it
+//! walks the corners and holds at a stretch that has no way. Fighting, searching and returning
+//! always go in a straight line.
 
 use gamecraft_math::{Portable, Rng, rad_to_deg, wrap_deg, yaw_of};
 use gamecraft_world::{Behaviour, BehaviourMode, Entity, EntityId, HeightField, World};
@@ -28,12 +33,18 @@ use serde::Serialize;
 use crate::combat::cone_offset;
 use crate::index::SpatialIndex;
 use crate::perception::{CHEST_SHARE, sees};
+use crate::walk::Walk;
 use crate::{DT, GRAVITY_MPS2, Input};
 
 /// The label of the aim error's random stream (forked from the world seed).
 pub const LABEL_AIM: u64 = 0xA1_3E44;
-/// Within this horizontal distance of a point, metres, a character is there.
+/// Within this horizontal distance of a point of a route, metres, a character is there.
 pub const ARRIVE_M: f64 = 1.0;
+/// Within this horizontal distance of a corner of a route over the mesh, metres, a character
+/// turns to the next one. Small: the corners lie where the mesh kept the character's disc
+/// just clear of what is not walkable, so cutting one by more than this would push it into
+/// a wall (`crate::walk`).
+pub const CORNER_M: f64 = 0.25;
 /// How fast a searching character turns to look around, degrees per second.
 pub const SEARCH_TURN_DEG_PER_S: f64 = 60.0;
 /// The tag prefix that gives a character without a behaviour its team.
@@ -285,8 +296,44 @@ impl Mind<'_> {
         }
     }
 
-    /// One decision: updates `brain` and gives the input it writes.
-    pub(crate) fn decide(&self, brain: &mut Brain) -> Input {
+    /// Follows a route of corners: towards the next corner, or standing when the walk holds
+    /// or is over. The brain's waypoint is the route point the walk leads to. A corner within
+    /// [`CORNER_M`] counts as reached, the last one of a stretch (the point of the route)
+    /// within [`ARRIVE_M`]: the walk goes on to the next corner or stretch at once. The point
+    /// a move ends at is walked up to like a corner, as a straight walk ends on its point.
+    fn follow(&self, brain: &mut Brain, walk: &mut Walk) -> Input {
+        brain.waypoint = walk.point();
+        // Back at the point of the route another way (it returned to it in a straight line):
+        // the rest of the stretch is not walked backwards.
+        if !walk.at_last_corner()
+            && walk.end().is_some_and(|[x, z]| {
+                horizontal(self.me.position, [x, self.me.position[1], z]) <= ARRIVE_M
+            })
+        {
+            walk.skip_rest();
+        }
+        let Some([x, z]) = walk.target() else {
+            return self.stand(self.me.rotation_y_deg);
+        };
+        let target = [x, self.me.position[1], z];
+        let there = if walk.at_last_corner() && !walk.is_single() {
+            ARRIVE_M
+        } else {
+            CORNER_M
+        };
+        if horizontal(self.me.position, target) > there {
+            return self.go(target, false);
+        }
+        walk.advance();
+        match walk.target() {
+            Some([x, z]) => self.go([x, self.me.position[1], z], false),
+            None => self.stand(self.me.rotation_y_deg),
+        }
+    }
+
+    /// One decision: updates `brain` and gives the input it writes. A patrol follows `walk`
+    /// when it has one for its route (`Sim::set_walk`).
+    pub(crate) fn decide(&self, brain: &mut Brain, walk: Option<&mut Walk>) -> Input {
         let b = self.behaviour;
         let enemy = self.enemy();
         // Transitions.
@@ -371,6 +418,9 @@ impl Mind<'_> {
                 }
             }
             BrainState::Patrol => {
+                if let Some(walk) = walk.filter(|w| w.is_for(&b.route)) {
+                    return self.follow(brain, walk);
+                }
                 let mut target = self.home(brain);
                 if horizontal(self.me.position, target) <= ARRIVE_M && !b.route.is_empty() {
                     brain.waypoint = (brain.waypoint + 1) % b.route.len();

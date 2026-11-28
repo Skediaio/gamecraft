@@ -153,6 +153,8 @@ fn start(session: &mut Session, _p: Params<'_>) -> Result<Value, CommandError> {
     triggers::begin_report(session);
     triggers::happen(session, 0, Happening::Start);
     let report = triggers::take_report(session);
+    // The behaviours that walk the navigation mesh get their routes before the first tick.
+    crate::walk::sync_walks(session);
     session.mark_journal_start();
     let sim = running(session)?;
     let mut result = Map::new();
