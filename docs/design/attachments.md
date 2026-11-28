@@ -138,7 +138,11 @@ distance for (an attachment with more levels than its root) keeps its own. On a 
 follows the character between ticks as the character's own model does, on the frame that model
 is drawn in, and lies with it when it is down. A model that cannot be drawn (missing or
 broken) is a small magenta stand-in: at the entity for its own model, on the attachment's
-socket for an attachment, as the engine places it. The host hands a renderer the files of the
+socket for an attachment, as the engine places it. A model is drawn where its
+entity stands. A script that shows an attachment alone, as a model of its own put up in the air,
+sees a small, flat, dark copy of it on the ground below: that is its shadow from the sun, where
+the sun sends it, not a second item (`attachment.list` and the picture's `stats` say what is
+mounted and drawn). The host hands a renderer the files of the
 attachments' models as it does the entities' own models (`view.render`, the window), names the
 ones no pack provides in the same sentence, and `asset.list` counts an entity as using what is
 mounted on it. The far levels of a cell (HLOD) merge the entity's model, not its attachments:
