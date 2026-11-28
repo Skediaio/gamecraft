@@ -2,7 +2,6 @@
 //! its heightmap, the console and the page's status card (`index.html`).
 
 use gamecraft_engine::example_world;
-use gamecraft_project::TILES_DIR;
 use gamecraft_world::World;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
@@ -197,28 +196,16 @@ pub async fn load_assets(world: &mut World) -> Vec<(String, Vec<u8>)> {
     loaded.files
 }
 
-/// Where the heightmap's tiles of the page's world are: the `terrain/heightmap/` folder
-/// beside the file of `?world=<url>`, where `project.export` with `with_assets` writes them
-/// and a project keeps them beside `world.json` ([`crate::heightmap`]). `None` without
-/// `?world=`: the example world names no heightmap.
-fn heightmap_base() -> Option<String> {
-    let world = query("world")?;
-    let folder = world.rsplit_once('/').map_or("", |(folder, _)| folder);
-    Some(if folder.is_empty() {
-        format!("{TILES_DIR}/")
-    } else {
-        format!("{folder}/{TILES_DIR}/")
-    })
-}
-
 /// Fetches the tiles of the heightmap the terrain of `world` names, beside the world file
-/// ([`crate::heightmap::load`]), and hands the samples to the world, so `sim.start` has
+/// (under its `terrain/heightmap/`, where `project.export` with `with_assets` writes them;
+/// [`crate::heightmap::load`]), and hands the samples to the world, so `sim.start` has
 /// ground: a world without a heightmap fetches nothing. A tile that cannot be fetched or
 /// read is told on the console, naming its file. Returns why the ground is missing when it
 /// is (the page's status says it, [`ground_missing`]); `None` when the world has its ground
 /// or needs none.
 pub async fn load_heightmap(world: &mut World) -> Option<String> {
-    let base = heightmap_base()?;
+    // `None` without `?world=`: the example world names no heightmap.
+    let base = crate::heightmap::world_folder(&query("world")?);
     let base = base.as_str();
     let name = world.name.clone();
     let ground = crate::heightmap::load(world, |file: String| async move {

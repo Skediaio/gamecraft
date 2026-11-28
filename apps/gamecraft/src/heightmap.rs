@@ -10,6 +10,14 @@ use gamecraft_world::{Heightmap, World};
 use std::collections::BTreeMap;
 use std::future::Future;
 
+/// The folder of the world file at `url`, ending in `/` (nothing for a file in the page's
+/// own folder): the tiles of its heightmap are fetched under it, at the paths a project has
+/// under `worlds/<world>/` ([`gamecraft_project::tile_path`]).
+pub fn world_folder(url: &str) -> String {
+    url.rsplit_once('/')
+        .map_or(String::new(), |(folder, _)| format!("{folder}/"))
+}
+
 /// What loading the heightmap gave ([`load`]).
 #[derive(Debug, Default, PartialEq)]
 pub struct Ground {
@@ -216,6 +224,32 @@ mod tests {
         for (c, r) in [(0, 0), (256, 0), (0, 128), (256, 128), (73, 101), (128, 1)] {
             assert_eq!(ground_at(&mut game, c, r), sample(c, r), "node ({c}, {r})");
         }
+    }
+
+    #[test]
+    fn the_tiles_of_a_world_file_are_asked_for_under_its_folder() {
+        // What the page asks for, relative to where it is served: the world file's folder,
+        // then the tile's path as a project has it under its world's folder (what [`load`]
+        // names a tile by), nothing doubled.
+        let asked = |world: &str, tx: i32, tz: i32| {
+            format!(
+                "{}{}",
+                world_folder(world),
+                gamecraft_project::tile_path(tx, tz)
+            )
+        };
+        assert_eq!(
+            asked("skirmish.gamecraft", 0, 0),
+            "terrain/heightmap/tile_0_0.bin"
+        );
+        assert_eq!(
+            asked("builds/x/skirmish.gamecraft", 1, 0),
+            "builds/x/terrain/heightmap/tile_1_0.bin"
+        );
+        assert_eq!(
+            asked("/x/y/skirmish.gamecraft", 0, 1),
+            "/x/y/terrain/heightmap/tile_0_1.bin"
+        );
     }
 
     #[test]
