@@ -1,0 +1,121 @@
+# Stance, adjustable stance height, leaning and free look
+
+Posture as military simulators have it: a character stands, crouches or lies, with the height
+adjusted in steps between those, leans left and right, and looks around with its head apart
+from its body. Status: built 2026-11-28 in the simulation (M10, pulled forward by the owner).
+The window's bindings are data (`input.*`, the controls work); the model's visible crouch and
+prone pose is still open (below).
+
+Everything here is state of the simulation, not of the document ([`decisions.md`](../decisions.md),
+*Stance is a ladder of nine notches*): a character starts standing tall, and an input says where
+its posture should go. `gamecraft-sim/src/stance.rs` holds the numbers; this page says what they
+mean.
+
+## The ladder
+
+Nine notches from flat on the ground to standing tall, each an upright share of the character's
+standing `height_m` and `eye_height_m`. Prone has two notches, crouch three, stand four: as many
+as Arma 3's stance indicator. For the default character (1.8 m tall, eyes at 1.65 m, radius
+0.3 m, walking 1.6 m/s):
+
+| Notch | Stance and height | Upright | Eye | Collider | Speed (share of the walk) | Dispersion of a still shot |
+|---|---|---|---|---|---|---|
+| 9 | stand, tall (**the default**) | 1.000 | 1.65 m | 1.80 m | 1.60 m/s (1.00) | x1 |
+| 8 | stand | 0.933 | 1.54 m | 1.68 m | 1.55 m/s (0.967) | x1 |
+| 7 | stand | 0.867 | 1.43 m | 1.56 m | 1.49 m/s (0.933) | x1 |
+| 6 | stand, low | 0.800 | 1.32 m | 1.44 m | 1.44 m/s (0.90) | x1 |
+| 5 | crouch, high | 0.650 | 1.07 m | 1.17 m | 1.04 m/s (0.65) | x0.82 |
+| 4 | crouch (by name) | 0.550 | 0.91 m | 0.99 m | 0.96 m/s (0.60) | x0.70 |
+| 3 | crouch, low | 0.450 | 0.74 m | 0.81 m | 0.88 m/s (0.55) | x0.64 |
+| 2 | prone, up (by name) | 0.200 | 0.33 m | 0.36 m | 0.40 m/s (0.25) | x0.50 |
+| 1 | prone, flat | 0.100 | 0.17 m | 0.18 m | 0.24 m/s (0.15) | x0.50 |
+
+- **`stance`** names a band of the ladder and goes to its notch: `stand` to standing tall,
+  `crouch` to the middle crouch (knees bent: the usual crouch), `prone` to prone up on the
+  elbows. **`stance_adjust: 1 | -1`** moves the notch asked for one step along the ladder every
+  tick it is set, as far as the ends: a window binds it to the wheel with a modifier (the
+  controls are data), an agent gives 1 or -1 for a tick per notch.
+- **`stance_height`** (0 to 1) says where the body is between its stance's lowest and highest
+  notch. Between two bands the stance is the one the body is nearer to (prone below 0.325, stand
+  from 0.725) and the height is clamped to that band's edge notch.
+- Everything between two notches is interpolated: a character half way down is half way lower
+  and half way slower.
+
+## Time
+
+The posture moves towards what is asked at a limited rate, so it can be seen and countered:
+
+| Change | Rate | Takes |
+|---|---|---|
+| between the highest crouch and standing tall (bending to a crouch, straightening up) | 2.0 upright shares per second | one standing notch 0.03 s |
+| from the highest crouch down and back up (kneeling to the ground, getting up) | 0.45 shares per second | one crouched or prone notch 0.22 s |
+| standing tall to the middle crouch | both | 0.38 s (23 ticks) |
+| standing tall to prone, up | both | 1.15 s (69 ticks) |
+| prone, up, to standing tall | both | 1.18 s (71 ticks) |
+| a lean, from one side to the other | 8 per second (-1 to 1) | 0.25 s |
+| the head, 100 degrees | 400 degrees per second | 0.25 s |
+
+A change of mind half way is followed from where the body is: the posture turns around at the
+same pace, never jumps.
+
+## What the posture changes
+
+| | Value |
+|---|---|
+| **Eye and muzzle** | over the feet by the upright share of `eye_height_m`; a character fires from its eyes |
+| **Collider** the solids push and the ground catches | a circle of `radius_m` under a body the upright share of `height_m` tall: a low box is a step for every stance, a table 1.4 m up lets a prone body through and stops a standing one |
+| **Hit volume** | a capsule from the feet to the head: standing, the capsule every world had (feet to `height_m`, `radius_m` wide); crouched, as tall as the collider; prone, lying along the facing from the feet to a head end `height_m - 2 * radius_m` (1.2 m) ahead, as thin as half its own height (radius 0.18 m) |
+| **Speed** | the share in the ladder table, of the walking speed; `run` counts standing only (so prone crawls at 0.40 m/s, crouched a character moves at 0.96 m/s, run or not) |
+| **Jump** | standing only |
+| **Dispersion** | the still shot's multiple in the table, times `1 + 0.5 * min(speed / walk_speed, 2)`: walking x1.5, running x2 (a prone or crouched character that moves is worse than one that holds still) |
+| **Free look** | the head turns +-100 degrees from the facing standing or crouched, +-60 prone, and +-89 degrees up and down; the eye, the camera and what the character *sees* follow the head; the body, the feet and the muzzle do not |
+| **Lean** | the eye, the shoulders (the top of the hit capsule) and the muzzle move 0.35 m sideways at a full lean; the feet and the collider stay where they are |
+| **Prone on a slope** | the body lies level: the ground under its head end counts too, less the eye's height over the feet and a clearance of 0.05 m, so the head is never buried and the feet come off their own ground by no more than that |
+| **A low ceiling** | a body rises only as far as the lowest solid above it lets: the head stops under it (within a centimetre, so it keeps counting) and rises on when there is room; a ceiling never pushes a body down |
+
+## The inputs
+
+All optional; a world and a script without them keep their file text and their hash.
+
+| Field | Meaning |
+|---|---|
+| `stance` | `"stand"`, `"crouch"` or `"prone"`: the notch it is asked for by name (it sets `stance_height` to that notch) |
+| `stance_adjust` | `-1`, `0` or `1`: while it is set, one notch lower or higher every tick |
+| `lean` | the lean the character keeps, -1 (left) to 1 (right) |
+| `lean_adjust` | `-1`, `0` or `1`: held, the character leans on from `lean` towards -1 or 1, progressively (a little each tick); let go and it returns to `lean`, not to 0 |
+| `head_yaw_deg` | where the head looks apart from the facing, counter-clockwise from it (negative to the right), clamped to what the stance allows |
+| `head_pitch_deg` | where the head looks, up from level, -89 to 89 |
+
+They are refused as anything else (`sim.input` names the field and the nearest valid value), a
+non-finite number is refused by the simulation too, and a character that is down takes none.
+
+## The state
+
+`sim.step`, `sim.state` and `gm.overview` show every character's `stance` (`"stand"`,
+`"crouch"`, `"prone"`), `stance_height` (0 to 1), `lean`, `head_yaw_deg`, `head_pitch_deg` and
+`eye` (where its eyes are, world metres); `sim.state` lists the stored inputs with the six fields
+as asked for. `gm.sight` looks from `eye`, around `looking_deg` (the facing turned by the head).
+A first-person picture (`view.render` with `follow`) is taken from the eye of a running
+character and looks where its head looks; the window's first-person camera follows the eye too.
+
+**The hash.** The posture, and what the input asks for, go into `state_hash` under their own
+mark, only for a character that is not at the default (standing tall, no lean, the head
+straight): every world that never bends keeps the hash it had. A journal replays the fields to
+the same hash.
+
+## Behaviours
+
+A behaviour keeps standing unless it is told otherwise: `gm.order {stance: "crouch" | "prone"}`
+puts a tag `stance:<name>` on each character, and the behaviour asks for that stance in every
+input it writes, walking, standing and fighting alike (`stand` takes the tag off; the tag can
+be set with the entity commands as well). An agent that takes a character over decides itself
+(`sim.input`), and the order waits until `sim.release`.
+
+## Not yet
+
+- The model's pose: a crouched or prone character is drawn standing. The instance is placed by
+  position and facing only; a crouch needs the character's rig to bend, or the capsule and visor
+  drawn shorter and the lying body drawn along the ground.
+- A lean is not stopped by a wall beside the character, and the head end of a lying body is not
+  a collider for movement: only the circle under its feet is pushed out of solids.
+- A character that is down keeps the posture it had; it does not drop to the ground.

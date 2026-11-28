@@ -509,6 +509,19 @@ client, joining from a browser; several game masters and many players in one wor
 Menus and a heads-up display described as data, drawn in the window, readable and operable
 through commands.
 
+Pulled forward on 2026-11-28 (the owner wants controls as rich as a military simulator's):
+
+- ~~**Stance, adjustable stance height, lean and free look in the simulation**~~: done
+  2026-11-28 (`design/stance.md`). Nine notches from prone to standing tall, moved through at a
+  limited pace; `sim.input` takes `stance`, `stance_adjust`, `lean`, `lean_adjust`,
+  `head_yaw_deg` and `head_pitch_deg`; the eye, the muzzle, the hit volume, the speed and the
+  steadiness of a shot follow; `gm.order` gives behaviours a stance; hashed only when a character
+  is not at the default. **Open:** the model's visible crouch and prone pose (the instance is
+  placed by position and facing only), a lean stopped by a wall, a lying body's length as a
+  collider.
+- **Controls as data** (actions, bindings, layered defaults; the window's keys and the gamepad):
+  in progress, another branch.
+
 ## M11: Mods and distribution
 
 Packaging a game and its mods, a web export, versioning and migration of the formats; a place
