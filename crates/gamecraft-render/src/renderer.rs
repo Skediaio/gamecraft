@@ -2888,6 +2888,7 @@ impl WorldRenderer {
     /// cells' merged meshes draw on, and a problem says so.
     fn merge_block(&mut self, cell: Cell) {
         let build = self.rebuilds;
+        let cascades = self.cascades;
         let Self {
             renderer,
             built,
@@ -2899,6 +2900,7 @@ impl WorldRenderer {
         let Some(block) = built.horizon.get_mut(&cell) else {
             return;
         };
+        let near_m = block.near_m;
         let Some(pending) = block.pending.take() else {
             return;
         };
@@ -2930,6 +2932,14 @@ impl WorldRenderer {
             triangles,
             bounds,
         } = upload_level(renderer, colour_materials, build, problems, cell, meshes);
+        // Out of the cascades that end before the block takes over, as a cell's level is told
+        // where it is made ([`Scene::far_levels`]): the far items are told again only when the
+        // splits move ([`WorldRenderer::aim`]), and this item is made in a frame in between.
+        if let Some(item) = item
+            && let Some(cascades) = cascades
+        {
+            renderer.set_item_shadow_cascades(item, cascades.first_for(near_m));
+        }
         if let Some(old) = old {
             renderer.remove_item(old);
         }
