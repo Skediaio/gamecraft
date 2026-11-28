@@ -253,8 +253,10 @@ the project's `ENGINE-WISHLIST.md`):
   scrub). The scatter's `layer` parameter is done (2026-11-27): every copy goes on that layer,
   as `entity.add` places an entity. The scatter's rotation bias is done (2026-11-27):
   `rotation_range` draws each copy's turn from a range of degrees. `align: "slope"` (a copy
-  tilted to the normal of its ground) is in the command's spec and still refused: entities
-  have their full orientation since 2026-11-28, but the scatter does not tilt its copies yet.
+  laid on the normal of its ground, its yaw a turn about its own up) is done (2026-11-28),
+  with `max_tilt_deg` (30 unless given) and `align_strength` (1 unless given);
+  `decisions.md` has the choice. Its oracle is the scenario `scatter-slope` of
+  `gamecraft-wasmcheck`.
 
 ### Open: found by building a large real-place map (2026-11-25)
 
@@ -452,8 +454,9 @@ rays, the solids and the spatial index meet a tipped box by its corners (a ramp 
 rolled wall stops a walker where it stands); the children of an instance follow its tilt. An
 upright entity takes the code paths it always did, to the bit: no pinned hash moved, and
 `cargo xtask wasm-hash` is bit-identical for all seven scenarios. A character stands upright
-(a tilt on it is refused). Not yet: `entity.scatter {align: "slope"}`; the solids of a tipped
-cylinder are its box. Next: step 3, static colliders through the adapter.
+(a tilt on it is refused). The scatter lays its copies on a slope (`entity.scatter {align:
+"slope"}`, 2026-11-28). Not yet: the solids of a tipped cylinder are its box. Next: step 3,
+static colliders through the adapter.
 
 ## M5: Gameplay and scripts
 

@@ -8,6 +8,54 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-11-28: A scattered copy lies on its ground with its yaw about its own up; the lean is capped, then scaled
+
+`entity.scatter {align: "slope"}` existed since 2026-11-27 and was refused, because an entity
+could only turn about the vertical. With the full orientation (the decision below) rocks,
+debris and bushes can sit flush on a hillside.
+
+- **The lean is the ground's; the yaw is the copy's.** A copy's +Y is put along the normal of
+  the terrain triangle it stands on, and its drawn yaw (`rotation_range`) is then a turn about
+  that axis, as a yaw is a turn about +Y for an upright copy. So the lean does not depend on
+  where the copy faces: two copies at one spot with different yaws sit alike on the ground and
+  differ by a spin only, and with `random_rotation: false` the copies on one triangle of the
+  ground have the same three angles, to the bit. **Consequence:** on a slope `rotation_y_deg`
+  in the file is the yaw of the turned copy as `Orientation::of_quaternion` reads it (the turn
+  about +Y that comes first in the document's order), not the number drawn from
+  `rotation_range`; turned back into the frame of the ground (`Orientation::relative_to`),
+  the copy has that drawn yaw and nothing else. The alternative, a yaw about world up first
+  and the lean in the copy's own frame (the heading stays and `rotation_y_deg` keeps the
+  drawn number), was not chosen: there the pitch and the roll that express one lean change
+  with the heading, and it is a yaw about world up, not the turn about the normal that was
+  asked for. It would be a small change in `Orientation::leaning` (the up axis read in the
+  yawed frame: a pitch and a roll from two `atan2`).
+- **Two limits.** `max_tilt_deg` (0 to 90, 30 unless given) is the most a copy leans from
+  upright: on steeper ground it leans that many degrees, straight downhill (the horizontal
+  part of the normal points downhill). `align_strength` (0 to 1, 1 unless given) is how much
+  of that lean it takes: 1 flush, 0.5 half the slope, 0 upright. The cap comes first and the
+  strength scales what is left: on a 20 degree slope, a cap of 10 and a strength of 0.5 lean
+  5 degrees. With `align` "up" or none, the two are refused, as `rotation_range` is with
+  `random_rotation: false`: they would be ignored without a word.
+- **Where the normal comes from.** The same four corner heights the slope limit already reads
+  (`Edit::ground_or_none` of the world before the command, the triangles of the height field),
+  so whatever levels the ground is followed without a second source, and a copy never leans
+  to another ground than the one it stands on. A template with a `character` is refused with
+  `"slope"`: a character stands upright.
+- **How it is computed.** The lean angle is `min(tilt, max_tilt_deg) * align_strength`, the
+  tilt `atan2` of the normal's horizontal part against its y; the leaning up axis is
+  `cos(lean) * up + sin(lean) * downhill`; the lean is the shortest arc from +Y to it and the
+  yaw a turn about it, two quaternions whose product is read back as the three angles. `+ - *
+  /`, `sqrt`, `hypot`, `atan2` and `sin_cos` through `Portable`, nothing else. The scenario
+  `scatter-slope` of `gamecraft-wasmcheck` hashes the three angles of every copy (flush,
+  capped and half, upright, and on flat ground), natively and in wasm bit-identical.
+- **Flat ground is upright, to the bit.** A lean of 0 gives `Orientation::yaw` of the drawn
+  yaw, with no pitch and no roll in the file, so `align: "slope"` on flat ground is `align:
+  "up"` and no pinned hash moved.
+- Chosen over the smoothed vertex normals (a copy would float over a break of slope),
+  skipping the spots steeper than the cap as `max_slope_deg` skips them (the cap asks for a
+  lean, not for an empty spot), and a strength that blends the vectors (half the tilt is the
+  angle halved, not the sine).
+
 ### 2026-11-28: An entity's orientation is three angles in degrees: yaw, then pitch, then roll
 
 Migration step 2 of M4 (`design/physics.md`): dynamic bodies tip and roll, and a tipped crate or
@@ -900,9 +948,8 @@ and thick, and its posts four times as tall.
   rescales what is below the entity the same
   way: a derived child to the bit, an entity with a scale of its own by the ratio in its own
   frame. A span stretches the length only now (`[1, 1, scale]` along its own z) and stands
-  upright. `entity.scatter {align: "slope"}` will tilt a copy to the ground with the full
-  orientation; the parameter exists (2026-11-27) and is still refused, as no copy is tilted
-  yet.
+  upright. `entity.scatter {align: "slope"}` tilts a copy to the ground with the full
+  orientation (done 2026-11-28; its own decision, above).
 - **What has one size takes the middle of the three** (`Scale::middle`): the width of a cylinder
   or a sphere (a cylinder's height is the y scale), a plant, a character's model body, a road's
   width (its points follow x and z), the height of a light's spot over a box and of a framed

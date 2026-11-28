@@ -11,6 +11,10 @@
 //! wasm-bindgen) and compares every hash. The plays are hashed every 60 ticks, so a difference
 //! names the first second in which the two targets part.
 //!
+//! The scatter on a slope (`entity.scatter {align: "slope"}`) turns its copies through the
+//! maths crate's own trigonometry and inverse trigonometry: its scenario hashes the three
+//! angles of every copy as the document writes them.
+//!
 //! Everything here is pure: the prototype worlds and playthroughs are included at compile
 //! time, so the WebAssembly module needs no file system.
 
@@ -71,6 +75,10 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "physics-600-ticks",
         run: scenarios::physics,
+    },
+    Scenario {
+        name: "scatter-slope",
+        run: scenarios::scatter_slope,
     },
 ];
 

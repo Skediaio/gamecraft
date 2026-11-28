@@ -37,6 +37,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "terrain-4km",
             "scatter",
             "physics-600-ticks",
+            "scatter-slope",
         ]
     );
 }
@@ -130,6 +131,33 @@ fn the_4km_terrain_is_hashed_in_bands_of_rows() {
 fn the_scatter_places_copies_and_hashes_the_document() {
     let o = outcome("scatter");
     assert!(labels(&o).contains(&"document"), "{:?}", labels(&o));
+}
+
+#[test]
+fn the_scatter_on_a_slope_tilts_its_copies_and_flat_ground_does_not() {
+    let o = outcome("scatter-slope");
+    assert_eq!(
+        labels(&o),
+        [
+            "scatter 1",
+            "scatter 2",
+            "scatter 3",
+            "copies with a tilt",
+            "angles on the slope",
+            "document",
+            "document read back",
+            "scatter on flat ground",
+            "copies with a tilt",
+            "angles on flat ground",
+        ]
+    );
+    // Flush, capped and half: two of the three scatters lean; the upright one does not.
+    assert_eq!(o.hashes[3].1, "300", "{:?}", o.hashes[3]);
+    assert_ne!(o.hashes[4].1, o.hashes[9].1);
+    // On flat ground nothing leans, so the count is what it was.
+    assert_eq!(o.hashes[8].1, "300", "{:?}", o.hashes[8]);
+    // A document read from its text is written the same.
+    assert_eq!(o.hashes[5].1, o.hashes[6].1);
 }
 
 #[test]

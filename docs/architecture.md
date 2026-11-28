@@ -146,8 +146,10 @@ is bit-identical: the example world played for 600 ticks with every kind of inpu
 60 ticks), the Lantern and Skirmish prototypes played through to the end (every 60 ticks; their
 final hashes are the golden hashes of the CLI tests), `query.aim` solutions in still air and in
 wind, a 4 km noise terrain with layers, paint rules and sculpting (heights in bands of 128 rows,
-layer weights, interpolated heights and normals) and two `entity.scatter` calls with the
-document they leave. The physics scene (`physics-600-ticks`) is compared the same way: the
+layer weights, interpolated heights and normals), two `entity.scatter` calls with the
+document they leave, and the same boxes scattered on a 20 degree slope, flush, capped and half,
+and on flat ground (`scatter-slope`: the three angles of every copy, which go through the
+maths crate's own trigonometry). The physics scene (`physics-600-ticks`) is compared the same way: the
 scene of the physics spike, 200 rigid bodies onto a bumpy triangle-mesh ground for 600 ticks,
 through the simulation's physics adapter, the state of every dynamic body hashed every 60
 ticks; its native hashes are pinned by the test of `gamecraft-wasmcheck` and move only when the
