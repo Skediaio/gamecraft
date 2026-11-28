@@ -4884,7 +4884,7 @@ impl Scene<'_> {
             levels,
             movers,
             ends: (until_m, own_until_m),
-            glow,
+            mut glow,
         } = source;
         let mut items = Vec::new();
         if !parts.is_empty() {
@@ -4896,7 +4896,7 @@ impl Scene<'_> {
             for (level, &end) in mover.levels.iter().zip(&until_m) {
                 for &(mesh, material) in &level.parts {
                     let material = if let Some((lit, variants)) = glow.as_mut() {
-                        self.glowing(m, material, *lit, variants)
+                        self.glowing(m, material, lit, variants)
                     } else {
                         material
                     };
