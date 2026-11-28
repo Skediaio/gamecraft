@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// How the writer of the document's text reads an entity: the world's own, or the same seen
 /// another way (`World::write`).
-pub(crate) type View<'r, 'w> = &'r (dyn Fn(EntityId) -> Option<Cow<'w, Entity>> + 'r);
+pub(crate) type Seen<'r, 'w> = &'r (dyn Fn(EntityId) -> Option<Cow<'w, Entity>> + 'r);
 
 /// What differs between a world and an earlier copy of it, when their entities can be
 /// compared one by one ([`World::changes_since`]): what is derived from the entities and kept
@@ -1227,7 +1227,7 @@ impl World {
     /// rest, wherever they stand); `lookup` and `plan` are from [`World::instances`].
     pub(crate) fn write(
         &self,
-        view: View<'_, '_>,
+        view: Seen<'_, '_>,
         lookup: &Lookup<'_>,
         plan: &Written,
     ) -> Result<String, WorldError> {
@@ -1278,7 +1278,7 @@ impl World {
         &self,
         lookup: &Lookup<'_>,
         written: &Written,
-        view: View<'_, '_>,
+        view: Seen<'_, '_>,
         e: &Entity,
     ) -> EntityFile {
         let mut file = EntityFile::of(e, lookup.of(e));

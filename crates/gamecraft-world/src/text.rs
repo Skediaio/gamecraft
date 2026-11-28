@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::instance::{Lookup, Written};
 use crate::limits::MAX_HIERARCHY_DEPTH;
-use crate::world::View;
+use crate::world::Seen;
 use crate::{Changes, Entity, EntityId, World, WorldError};
 
 /// How an entity is read where a text is written of it: as the world holds it
@@ -128,7 +128,7 @@ fn piece(
     world: &World,
     lookup: &Lookup<'_>,
     plan: &Written,
-    view: View<'_, '_>,
+    view: Seen<'_, '_>,
     e: &Entity,
 ) -> Result<String, WorldError> {
     let file = world.entity_file(lookup, plan, view, e);
