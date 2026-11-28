@@ -1687,6 +1687,52 @@ simulation state (`gamecraft-sim/src/stance.rs`, `design/stance.md`), driven by 
 - **Not yet:** the model's visible pose (the instance is placed by position and facing only), a
   lean stopped by a wall, and a downed character dropping to the ground.
 
+### 2026-11-28: Vegetation hides by Beer-Lambert over crowns, a moving target is seen farther, and a shot shows the shooter
+
+The owner: from inside a bush you should see out without being seen, without having to move.
+Perception (`gamecraft-sim/src/perception.rs`) said "cover in vegetation is not counted yet".
+The model is in `design/ballistics.md`, *Cover in vegetation*.
+
+- **Leaves attenuate, they do not block; a trunk is not cover.** Every plant is a crown, an
+  ellipsoid as wide and tall as its species above the point where its leaves begin; each metre
+  a line of sight spends inside it takes `exp(-density)` of its visibility away (Beer-Lambert,
+  as the mist already does: the range shrinks). Chosen over blocking, because a bush one stands
+  in is not a wall, and over per-leaf geometry, because it must cost nothing per tick and be
+  the same natively and in the browser. The trunk stays what only `query.raycast` hits with
+  `plants: true` (2026-11-27): too narrow to hide a character.
+- **The seer's own crown leaves its first metre free, and only that.** A line that starts
+  inside a crown does not count its first metre inside *that one* crown. Chosen over a blanket
+  free metre from the eye (the first wording of the task), because that would let anybody
+  standing against a hedge see through it while nobody could see them back; as built, a
+  character half a metre inside a bush sees out as if in the open, and a hedge hides both ways.
+- **The densities are the plant library adapter's table, per kind of plant** (the engine's
+  `plants.rs`: tree 0.8, conifer 1.5, palm 0.5, shrub 4, hedge 6, grass 2, perennial 1.5,
+  fern 2, ground cover 4, climber 4 per metre), handed to the simulation with the species
+  (`Sim::set_plant_species`, which replaces `set_plant_sizes`: the same table now carries the
+  mature size, the crown base and the density). The world document does not change, and a
+  `Sim` that was handed nothing sees through every plant, as before. `species.list` says
+  `leaf_density_per_m` and `crown_base_m` of each species, so an agent can choose its cover.
+  A density of one plant (a sparse hedge) is not built: the kinds suffice for now.
+- **Nothing of it is in the state hash.** What is seen is computed from the world each time.
+  A world without plants decides as before, unless a target moves while it is seen: then the
+  new factor applies (a moving target is seen 1.5 times as far walking, twice running, the
+  shares of the dispersion). The reveal of a shot is state (who fired, until which tick) that
+  is deliberately not hashed, as the task set: it follows from the shots, which the journal
+  replays, so a replay reproduces it; a snapshot hash alone cannot tell a shooter just
+  revealed from one long quiet. A divergence in the reveal logic itself would still show at the
+  next differing decision.
+- **A shot shows the shooter for two seconds within 300 m**, the light and the leaves aside,
+  the mist not: a flash at night. The line of sight must still be clear and the target in the
+  field of view.
+- **Reported, not hidden:** `query.line_of_sight` says `visibility` beside `clear` (a plant's
+  cylinder still blocks `clear` only with `plants: true`); `gm.sight` gives every character it
+  sees its `visibility` and says whether the looker is `revealed`; `gm.overview` says `revealed`
+  of every character. The same numbers while editing as while playing (the document's
+  `gm.sight` builds its simulation with the species).
+- **Pinned hashes:** none moved (the full gate on the committed tree: the skirmish and lantern
+  prototypes, M2, wasmcheck, the golden hashes). The skirmish has oaks and moving patrols, so
+  the gate is what proves it, not an argument.
+
 ## Open
 
 ### Physics: own or an existing library (blocks M4)
