@@ -59,7 +59,7 @@ pub use attachments::{
     Attachment, MAX_ATTACHMENT_DEPTH, MAX_ATTACHMENTS, MAX_SOCKET_NAME_CHARS, SOCKET_PREFIX,
     Socket, Sockets, is_socket_name, list_sockets, place, socket_name_of, walk,
 };
-pub use combat::{Behaviour, BehaviourMode, Health, Launcher};
+pub use combat::{Behaviour, BehaviourMode, Health, Launcher, WalkStyle};
 pub use component::{
     Character, Component, Interactable, Light, Plant, Shape, ShapeKind, Tags, Zone, ZoneShape,
 };

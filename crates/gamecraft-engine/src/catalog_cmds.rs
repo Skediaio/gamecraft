@@ -528,6 +528,13 @@ const BEHAVIOUR_FIELDS: &[Field] = &[
         "The patrol's points, at most 256; a patrol needs one at least.",
     ),
     field(
+        "path",
+        "\"straight\"|\"nav\"",
+        None,
+        "How it walks to the points of its route: in a straight line, or over the navigation \
+         mesh, round walls and through gates, with its own radius, height and slope.",
+    ),
+    field(
         "team",
         "string",
         None,
@@ -657,7 +664,7 @@ const KINDS: &[Kind] = &[
                   sim.release.",
         fields: BEHAVIOUR_FIELDS,
         minimal: || json!({"type": "behaviour"}),
-        example: || json!({"type": "behaviour", "mode": "patrol", "route": [[0, -20], [15, -20]], "team": "red", "reaction_s": 0.8}),
+        example: || json!({"type": "behaviour", "mode": "patrol", "route": [[0, -20], [15, -20]], "path": "nav", "team": "red", "reaction_s": 0.8}),
     },
     Kind {
         kind: "model",

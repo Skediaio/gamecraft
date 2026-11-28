@@ -44,6 +44,10 @@
 //! the surface wades, slower by depth, and water deeper than [`water::WADE_MAX_DEPTH_M`] is
 //! refused.
 //!
+//! A behaviour whose `path` is `nav` walks the corners of a route over the navigation mesh
+//! that the engine hands the simulation ([`walk`]: [`Sim::set_walk`]); one without a walk goes
+//! in a straight line.
+//!
 //! No GPU, no files, no clock, no threads.
 //!
 //! # The model (M0: characters on terrain among solid shapes)
@@ -127,11 +131,13 @@ mod motion;
 pub mod perception;
 pub mod ray;
 mod solid;
+pub mod walk;
 pub mod water;
 
 pub use behaviour::{Brain, BrainState};
 pub use combat::{Magazine, Projectile};
 pub use events::{Event, EventKind};
+pub use walk::{MAX_WALK_CORNERS, MAX_WALK_REASON_CHARS, Stretch, Walk};
 pub use water::{WADE_FREE_DEPTH_M, WADE_MAX_DEPTH_M, WADE_SLOWEST_SHARE, refused, wade_share};
 
 use motion::{State, Surroundings, clamp_to_disc};
@@ -173,6 +179,8 @@ const HASH_MARK_MODELS: u64 = 0x30DE_130D_E130_DE13;
 const HASH_MARK_PARTS: u64 = 0x9A47_09A4_709A_4709;
 /// Marks the held facings in the state hash.
 const HASH_MARK_FACE: u64 = 0xFACE_FACE_FACE_FACE;
+/// Marks the routes handed to the behaviours in the state hash.
+const HASH_MARK_WALK: u64 = 0x7A1C_07A1_C07A_1C07;
 
 /// What a character keeps facing, turned towards at the start of every tick (see the crate
 /// docs, *Facing*).
@@ -243,6 +251,12 @@ pub enum SimError {
     NotReady(String),
     /// The entity is down and does nothing.
     Down(EntityId),
+    /// The entity has no `behaviour` component, so there is no route to walk.
+    NoBehaviour(EntityId),
+    /// The entity's behaviour does not patrol, so it has no route to walk.
+    NotPatrolling(EntityId),
+    /// A route of corners handed over ([`Sim::set_walk`]) is not valid: why, as a sentence.
+    BadWalk(String),
 }
 
 impl fmt::Display for SimError {
@@ -262,6 +276,17 @@ impl fmt::Display for SimError {
             ),
             Self::NotReady(why) => f.write_str(why),
             Self::Down(id) => write!(f, "entity {id} is down (its health is 0) and does nothing"),
+            Self::NoBehaviour(id) => write!(
+                f,
+                "entity {id} has no `behaviour` component, so there is no route to walk; \
+                 give it one with gm.order or entity.set_component"
+            ),
+            Self::NotPatrolling(id) => write!(
+                f,
+                "entity {id} does not patrol (its behaviour's mode is not patrol, or it has \
+                 no route); a route of corners is for a patrol"
+            ),
+            Self::BadWalk(why) => write!(f, "bad walk: {why}"),
         }
     }
 }
@@ -307,6 +332,9 @@ pub struct Sim {
     magazines: BTreeMap<EntityId, Magazine>,
     /// The state of every behaviour of a character of the running world.
     brains: BTreeMap<EntityId, Brain>,
+    /// The route of corners over the navigation mesh of every character handed one
+    /// ([`walk`]).
+    walks: BTreeMap<EntityId, Walk>,
     /// Characters with a behaviour whose input an agent took over.
     taken_over: BTreeSet<EntityId>,
     /// Shots heard since the listeners last decided: (listener, muzzle), in order.
@@ -345,6 +373,7 @@ impl Sim {
             next_projectile: 1,
             magazines: BTreeMap::new(),
             brains: BTreeMap::new(),
+            walks: BTreeMap::new(),
             taken_over: BTreeSet::new(),
             sounds: Vec::new(),
         };
@@ -726,7 +755,8 @@ impl Sim {
                 heard,
             };
             let mut next = *brain;
-            let input = mind.decide(&mut next);
+            let walk = self.walks.get_mut(&id);
+            let input = mind.decide(&mut next, walk);
             decided.push((id, next, input));
         }
         for (id, brain, input) in decided {
@@ -932,7 +962,8 @@ impl Sim {
     /// height field is rebuilt only when the terrain changed. Projectiles fly on; a launcher
     /// and a behaviour that exist in both keep their state, new ones start fresh (a full
     /// magazine; the base state, with the entity's place as its post); a behaviour whose route
-    /// changed walks to the new route's first point next. On an error nothing changes.
+    /// changed walks to the new route's first point next, in a straight line until the engine
+    /// hands it a new route of corners ([`walk`]). On an error nothing changes.
     pub fn replace_world(&mut self, world: World) -> Result<(), SimError> {
         world
             .validate()
@@ -964,6 +995,7 @@ impl Sim {
         }
         let mut magazines = BTreeMap::new();
         let mut brains = BTreeMap::new();
+        let mut walks = BTreeMap::new();
         for entity in world.entities() {
             if let Some(launcher) = entity.launcher() {
                 let mut magazine = self
@@ -991,12 +1023,20 @@ impl Sim {
                 }
                 brain.adapt(behaviour);
                 brains.insert(entity.id, brain);
+                // A route of corners belongs to the route it was planned for; the engine
+                // plans again for a route that changed.
+                if let Some(walk) = self.walks.get(&entity.id)
+                    && walk.is_for(&behaviour.route)
+                {
+                    walks.insert(entity.id, walk.clone());
+                }
             }
         }
         self.taken_over.retain(|id| brains.contains_key(id));
         self.sounds.retain(|(id, _)| brains.contains_key(id));
         self.magazines = magazines;
         self.brains = brains;
+        self.walks = walks;
         self.watch = events::Watch::of(&world);
         let zone_ids: BTreeSet<EntityId> = self.watch.zones.iter().copied().collect();
         self.inside
@@ -1032,9 +1072,9 @@ impl Sim {
     /// characters are inside which zones and which hold `interact`, the inputs' held facings;
     /// and, when there are any,
     /// the projectiles in flight, the launchers' magazines, every health, the behaviours'
-    /// states, the inputs' aim and fire, the agents' take-overs and the shots heard but not yet
-    /// acted on. Events waiting to be taken are not part of it. Equal histories give equal
-    /// hashes on every platform.
+    /// states, the inputs' aim and fire, the agents' take-overs, the shots heard but not yet
+    /// acted on and the routes of corners handed to the behaviours ([`walk`]). Events waiting
+    /// to be taken are not part of it. Equal histories give equal hashes on every platform.
     pub fn state_hash(&self) -> u64 {
         let mut hasher = StateHasher::new();
         hasher.write_u64(self.tick);
@@ -1135,6 +1175,7 @@ impl Sim {
             || !aims.is_empty()
             || !self.taken_over.is_empty()
             || !self.sounds.is_empty()
+            || !self.walks.is_empty()
             || self.next_projectile != 1;
         if !any {
             return;
@@ -1220,6 +1261,37 @@ impl Sim {
             for v in p {
                 hasher.write_f64(*v);
             }
+        }
+        // The routes of corners, under their own mark and only when there are any, so every
+        // world without them hashes as it did.
+        if !self.walks.is_empty() {
+            hasher.write_u64(HASH_MARK_WALK);
+            hasher.write_u64(self.walks.len() as u64);
+        }
+        for (id, walk) in &self.walks {
+            hasher.write_u64(id.0);
+            hasher.write_u64(walk.route.len() as u64);
+            for point in &walk.route {
+                hasher.write_f64(point[0]);
+                hasher.write_f64(point[1]);
+            }
+            hasher.write_u64(walk.stretches.len() as u64);
+            for stretch in &walk.stretches {
+                hasher.write_u64(stretch.to as u64);
+                match &stretch.blocked {
+                    Some(reason) => {
+                        hasher.write_u64(u64::MAX);
+                        hasher.write_str(reason);
+                    }
+                    None => hasher.write_u64(stretch.corners.len() as u64),
+                }
+                for corner in &stretch.corners {
+                    hasher.write_f64(corner[0]);
+                    hasher.write_f64(corner[1]);
+                }
+            }
+            hasher.write_u64(walk.next as u64);
+            hasher.write_u64(walk.corner as u64);
         }
     }
 }
