@@ -8,6 +8,45 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-11-28: Image paths are lowercase, as model paths are
+
+Recorded when the owner accepted the doubtful resolutions of the merges into
+`integration/showcase-small`: `feat/road-material` and `feat/decals` each defined
+`is_image_path`, with opposite rules for the case of the extension, so one had to go.
+Decisions:
+
+- **One `is_image_path`, beside `is_model_path`** (`gamecraft_world::model`): a valid asset path
+  whose extension is one of `IMAGE_EXTENSIONS` (`png`, `jpg`, `jpeg`), compared as it is written.
+  `roads/asphalt.jpg` is an image path; `roads/asphalt.JPG` is not. The two definitions and
+  their two re-exports of `IMAGE_EXTENSIONS` from one crate root were a compile error together;
+  decals' stays.
+- **As the model paths are.** `is_model_path` has taken `glb` and `gltf` in lowercase only since
+  M0, and a pack's paths are part of its documents, which must open on every host. Chosen over
+  road-material's rule of any case: a pack made on a system that matches file names without
+  case (Windows, macOS) would name an image that a case-sensitive host (Linux, the browser's)
+  cannot open, and nothing would say so until a picture lacked it.
+- **The tests say the rule.** road-material's valid material names `roads/N.JPEG`, which only its
+  own rule took, are `roads/n.jpeg` (`gamecraft-world`, `tests/road.rs`); decals' test that
+  `a/b/c.JPEG` is not an image path (`tests/decals.rs`) stands as it was.
+
+### 2026-11-28: An image asset's kind is `image`
+
+Recorded with the decision above, from the same merges: decals' `PackAsset::kind()` was kept by
+the textual merge and road-material's test pinned `file` for a road's image. Decisions:
+
+- **`PackAsset::kind()` answers `image` for any image asset**, a road material's as a decal's:
+  an asset that is neither a model nor a file of the texture store and whose path is an image
+  path. `texture` stays for the files of `textures/`, `model` for a model and `file` for the
+  rest.
+- **Why.** A road's images are assets in their own right, as a decal's are: a file of their own
+  under `assets/` with a licence record, counted by the entities that name them (`used_by`); the
+  texture store's files are the models' shared images, counted by the models that refer to
+  them. A listing has one kind per asset, and `asset.list`'s row said `model`, `image`,
+  `texture` or `file` already. Chosen over `file` for a road's image: the same file was an image
+  to a decal and a file to a road.
+- road-material's test `a_road_s_images_are_assets_like_a_model_s_textures` now expects
+  `image` (`gamecraft-automation`, `tests/assets.rs`).
+
 ### 2026-11-28: The engine plans a route over the mesh, the simulation walks it
 
 M7 asked how a character gets from where it stands to the point of an order over the

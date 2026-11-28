@@ -200,14 +200,14 @@ impl PackAsset {
         is_model_path(&self.path)
     }
 
-    /// Whether it is an image a decal can show (`.png`, `.jpg` or `.jpeg` outside the
-    /// texture store).
+    /// Whether it is an image asset (`.png`, `.jpg` or `.jpeg` outside the texture store): a
+    /// decal's or a road material's.
     pub fn is_image(&self) -> bool {
         !self.is_model() && !is_texture(&self.path) && is_image_path(&self.path)
     }
 
-    /// `model`, `image` (a decal's image), `texture` (a file of the pack's texture store) or
-    /// `file`, as listings say it.
+    /// `model`, `image` (an image asset: a decal's or a road material's), `texture` (a file of
+    /// the pack's texture store) or `file`, as listings say it.
     pub fn kind(&self) -> &'static str {
         if self.is_model() {
             "model"
