@@ -3,7 +3,9 @@
 //! turned about Y, a sphere, an upright capped cylinder and a capsule, and [`cast`] and
 //! [`line_of_sight`] against the terrain, every entity's `shape`, every model's collider boxes
 //! and the surface of every `road` ([`gamecraft_world::raycast_roads`]); a plant only where the
-//! caller says what to hit ([`PlantCylinder`], the engine's queries with `plants: true`). Pure
+//! caller says what to hit ([`PlantCylinder`], the engine's queries with `plants: true`). The
+//! leaves are no wall to a ray: what they take away from a line of sight is
+//! [`crate::vegetation::visibility`], beside the hit. Pure
 //! `f64` functions,
 //! deterministic (sines through [`gamecraft_math::Portable`]), never panicking: every division
 //! and square root is guarded and a non-finite result is a miss.
@@ -316,7 +318,8 @@ pub fn ray_shape(origin: [f64; 3], dir: [f64; 3], e: &Entity, shape: &Shape) -> 
 /// metres, standing on the entity's position (world size: the species' own, sized by the
 /// plant's growth and the entity's scale). The engine's queries give a trunk where the species
 /// has one and the cylinder around the whole plant otherwise; the simulation's own rays give
-/// none, so projectiles and perception pass through plants.
+/// none, so projectiles pass through plants. What the leaves of a plant take away from sight
+/// is not a hit but [`crate::vegetation`].
 pub type PlantCylinder = (f64, f64);
 
 /// Whom a ray meets beyond what it is cast against: the entities `skip` names it passes

@@ -1,8 +1,12 @@
 //! The plant library: VisionCraft's built-in species, behind GameCraft's own types.
 //!
 //! This is the only module that uses `visioncraft-flora` (AGENTS.md rule 13): no VisionCraft
-//! type leaves it.
+//! type leaves it. It also says how thick the leaves of each kind of plant are against a line
+//! of sight ([`leaf_density_per_m`]: the table of `docs/design/ballistics.md`, *Perception*),
+//! which the simulation takes with the species ([`species_table`]).
 
+use gamecraft_sim::PlantSpecies;
+use std::collections::BTreeMap;
 use visioncraft_flora::{Category, Form, Species, species};
 
 /// One species of the plant library.
@@ -23,6 +27,35 @@ pub struct SpeciesInfo {
     pub mature_width_m: f64,
     /// Whether it keeps its leaves in winter.
     pub evergreen: bool,
+    /// Where its leaves begin above the base of a mature plant, metres: the top of its trunk
+    /// for a tree, a conifer or a palm ([`trunk`]); 0 for a bush, grass or ground cover.
+    pub crown_base_m: f64,
+    /// How thick its leaves are against sight: the extinction of a line of sight per metre
+    /// inside the crown ([`leaf_density_per_m`]).
+    pub leaf_density_per_m: f64,
+}
+
+/// How thick the leaves of each kind of plant are against a line of sight: the extinction per
+/// metre inside the crown, so that the share of a line's visibility left after `d` metres in
+/// the leaves is `exp(-density * d)` (`docs/design/ballistics.md`, *Perception*). A bush
+/// hides a character half a metre inside it from afar; a tree's crown is open and high, a
+/// hedge is a wall of leaves, grass hides what lies in it, and ground cover lies too low to
+/// hide anything that stands.
+pub fn leaf_density_per_m(category: &str) -> f64 {
+    match category {
+        "tree" => 0.8,
+        "conifer" => 1.5,
+        "palm" => 0.5,
+        "shrub" => 4.0,
+        "hedge" => 6.0,
+        "perennial" => 1.5,
+        "fern" => 2.0,
+        "grass" => 2.0,
+        "ground_cover" => 4.0,
+        "climber" => 4.0,
+        // A kind the library grows one day: a bush's leaves, the middle of the table.
+        _ => 3.0,
+    }
 }
 
 /// The trunk of a species as a ray hits it ([`trunk`]): an upright cylinder of `radius_m`
@@ -95,6 +128,8 @@ fn info(s: &Species) -> SpeciesInfo {
         mature_height_m: f64::from(s.mature_height_m),
         mature_width_m: f64::from(s.mature_width_m),
         evergreen: s.evergreen,
+        crown_base_m: trunk(s.id).map_or(0.0, |t| t.height_m),
+        leaf_density_per_m: leaf_density_per_m(category_name(s.category)),
     }
 }
 
@@ -108,16 +143,20 @@ pub fn species_info(id: &str) -> Option<SpeciesInfo> {
     Species::by_id(id).map(info)
 }
 
-/// The mature size of every species, by id: `[width, height]` in metres. What the engine hands
-/// a world as derived data ([`gamecraft_world::World::set_plant_sizes`]) for a ray that hits
-/// plants and for the spatial index.
-pub fn mature_sizes() -> std::collections::BTreeMap<String, [f64; 2]> {
-    species()
-        .iter()
+/// Every species as a simulation takes it ([`PlantSpecies`]), by id: what a session hands a
+/// simulation and builds its index with, so that a ray hits plants, the spatial index holds
+/// them and their crowns hide a character.
+pub fn species_table() -> BTreeMap<String, PlantSpecies> {
+    species_list()
+        .into_iter()
         .map(|s| {
             (
-                s.id.to_string(),
-                [f64::from(s.mature_width_m), f64::from(s.mature_height_m)],
+                s.id,
+                PlantSpecies {
+                    size_m: [s.mature_width_m, s.mature_height_m],
+                    crown_base_m: s.crown_base_m,
+                    density_per_m: s.leaf_density_per_m,
+                },
             )
         })
         .collect()

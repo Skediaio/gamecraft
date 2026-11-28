@@ -12,6 +12,9 @@
 //!   shot number. The shooter's own motion is not added.
 //! - **Hearing.** Every character but the shooter whose eyes are within `sound_range_m` of the
 //!   muzzle, and that is not down, hears the shot: a `heard` event.
+//! - **Revealing.** The shot shows the shooter: for [`crate::perception::REVEAL_S`] it is seen
+//!   within [`crate::perception::REVEAL_RANGE_M`] where the line is clear, whatever the light
+//!   and the leaves.
 //! - **Flight.** Per tick, projectiles in id order, each over [`crate::PROJECTILE_SUBSTEPS`]
 //!   substeps of [`crate::ballistics::advance`]. The segment flown in a substep is tested
 //!   against the terrain, every entity's shape (solid or not) and every character's capsule

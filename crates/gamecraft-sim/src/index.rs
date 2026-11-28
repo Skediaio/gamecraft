@@ -1,12 +1,14 @@
 //! A spatial index: a uniform grid over the ground plane of what a ray or a character can
 //! meet, so that neither walks every entity of a large world.
 //!
-//! Every entity with a shape, a model's collider boxes, a road or a plant (of a species whose
-//! sizes the index was given, [`SpatialIndex::build_with_plant_sizes`]) is a member, entered
-//! in each cell of the grid its footprint touches. A plant's footprint is the ground under the
-//! whole plant: a ray that hits plants ([`crate::ray::PlantCylinder`]) meets its trunk or the
-//! cylinder around it, both inside; a ray that does not skips it at once. An index built
-//! without the sizes ([`SpatialIndex::build`], the simulation's own) holds no plant. A ray visits the cells its ground projection
+//! Every entity with a shape, a model's collider boxes, a road or a plant (of a species the
+//! index was given, [`SpatialIndex::build_with_plants`]) is a member, entered in each cell of
+//! the grid its footprint touches. A plant's footprint is the ground under the whole plant: a
+//! ray that hits plants ([`crate::ray::PlantCylinder`]) meets its trunk or the cylinder around
+//! it, both inside, and so lies the crown a line of sight crosses for its visibility
+//! ([`crate::vegetation`]) inside it; a ray that meets nothing of a plant skips it at once. An
+//! index built without the plants ([`SpatialIndex::build`], the simulation's own until the
+//! engine hands them over) holds no plant. A ray visits the cells its ground projection
 //! crosses and tests only their members; a character takes the members of the cells around it.
 //! A road is entered in the cells its own segments touch ([`Entity::road`],
 //! `Road::segment_boxes`), so a road that crosses a whole town is looked at only where it
@@ -30,6 +32,8 @@ use gamecraft_world::{Entity, EntityId, World};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use crate::vegetation::PlantSpecies;
+
 /// The side of a cell, metres. Small enough that a kilometre of ray and a character's
 /// surroundings look at a few hundred entities in a district, large enough that a 8 km world
 /// is a few ten thousand cells.
@@ -48,7 +52,7 @@ pub const MAX_ROAD_CELLS: usize = 16_384;
 /// shape, no model with bounds, no road with points), or with a number that is not finite.
 /// Conservative: what the simulation collides with and the renderer draws lies inside. A road
 /// counts by the box around its whole line here; the index enters it by segment
-/// ([`MAX_ROAD_CELLS`]). Without plant sizes, as an index built by [`SpatialIndex::build`].
+/// ([`MAX_ROAD_CELLS`]). Without the plants, as an index built by [`SpatialIndex::build`].
 pub fn footprint(world: &World, e: &Entity) -> Option<([f64; 2], [f64; 2])> {
     let parts = parts_box(&BTreeMap::new(), world, e);
     let road = e.road().and_then(|road| road.bounds(e));
@@ -66,10 +70,10 @@ pub fn footprint(world: &World, e: &Entity) -> Option<([f64; 2], [f64; 2])> {
 }
 
 /// The smallest box around an entity's shape, model collider and plant (of a species
-/// `plant_sizes` knows) on the ground plane: `(min [x, z], max [x, z])`, or `None` when it has
+/// `plants` knows) on the ground plane: `(min [x, z], max [x, z])`, or `None` when it has
 /// none.
 fn parts_box(
-    plant_sizes: &BTreeMap<String, [f64; 2]>,
+    plants: &BTreeMap<String, PlantSpecies>,
     world: &World,
     e: &Entity,
 ) -> Option<([f64; 2], [f64; 2])> {
@@ -113,7 +117,7 @@ fn parts_box(
     // growth and the entity's scale as the renderer sizes it. A ray that hits plants meets
     // its trunk or the cylinder around it, both inside.
     if let Some(plant) = e.plant()
-        && let Some([width_m, _]) = plant_sizes.get(&plant.species).copied()
+        && let Some([width_m, _]) = plants.get(&plant.species).map(|s| s.size_m)
     {
         let half = width_m / 2.0 * plant.growth * e.scale.middle();
         if half.is_finite() && half > 0.0 {
@@ -206,10 +210,10 @@ pub struct SpatialIndex {
     /// The members found everywhere (`Place::Everywhere`), kept so that a query adds them
     /// without visiting every member.
     everywhere: BTreeSet<EntityId>,
-    /// The mature size of the plant species the index was given (`[width, height]` in
-    /// metres), by id: a plant of a species in it is a member. Empty for the simulation's own
-    /// index: its rays never hit plants.
-    plant_sizes: Arc<BTreeMap<String, [f64; 2]>>,
+    /// The plant species the index was given ([`PlantSpecies`], their mature sizes among
+    /// them), by id: a plant of a species in it is a member. Empty for the simulation's own
+    /// index until the engine hands them over.
+    plants: Arc<BTreeMap<String, PlantSpecies>>,
 }
 
 impl SpatialIndex {
@@ -221,18 +225,20 @@ impl SpatialIndex {
     /// The index of every entity of `world` that a ray or a character can meet, without the
     /// plants: what the simulation builds, whose rays never hit them.
     pub fn build(world: &World) -> SpatialIndex {
-        SpatialIndex::build_with_plant_sizes(world, Arc::default())
+        SpatialIndex::build_with_plants(world, Arc::default())
     }
 
-    /// [`SpatialIndex::build`] with the plants too: a plant of a species `plant_sizes` lists
-    /// (`[width, height]` in metres, mature) is a member over the ground under the whole
-    /// plant. What a session builds for its queries, which can hit plants (`plants: true`).
-    pub fn build_with_plant_sizes(
+    /// [`SpatialIndex::build`] with the plants too: a plant of a species `plants` lists is a
+    /// member over the ground under the whole plant, as wide as its mature width. What a
+    /// session builds for its queries, which can hit plants (`plants: true`), and what a
+    /// simulation builds once the engine hands its species over
+    /// ([`crate::Sim::set_plant_species`]): the crowns then hide.
+    pub fn build_with_plants(
         world: &World,
-        plant_sizes: Arc<BTreeMap<String, [f64; 2]>>,
+        plants: Arc<BTreeMap<String, PlantSpecies>>,
     ) -> SpatialIndex {
         let mut index = SpatialIndex {
-            plant_sizes,
+            plants,
             ..SpatialIndex::default()
         };
         for e in world.entities() {
@@ -247,10 +253,12 @@ impl SpatialIndex {
     /// (the prefabs changed, an entity got another parent), or the bounds or the parts of the
     /// assets changed (they are in every model's footprint), it is built again.
     pub fn update(&mut self, before: &World, world: &World) {
+        // Built again with the plants it was given: they stay members whatever changed.
+        let plants = Arc::clone(&self.plants);
         if world.all_model_bounds() != before.all_model_bounds()
             || world.all_model_parts() != before.all_model_parts()
         {
-            *self = SpatialIndex::build(world);
+            *self = SpatialIndex::build_with_plants(world, plants);
             return;
         }
         match world.changes_since(before) {
@@ -262,10 +270,7 @@ impl SpatialIndex {
                     }
                 }
             }
-            None => {
-                let sizes = Arc::clone(&self.plant_sizes);
-                *self = SpatialIndex::build_with_plant_sizes(world, sizes);
-            }
+            None => *self = SpatialIndex::build_with_plants(world, plants),
         }
     }
 
@@ -316,7 +321,7 @@ impl SpatialIndex {
         self.remove(e.id);
         // A character moves every tick, and what has more cells than the grid holds for it
         // has no place: both are found everywhere.
-        let (place, cells) = match Self::cells_of_entity(&self.plant_sizes, world, e) {
+        let (place, cells) = match Self::cells_of_entity(&self.plants, world, e) {
             Placed::Nothing => return,
             _ if e.character().is_some() => (Place::Everywhere, Vec::new()),
             Placed::Everywhere => (Place::Everywhere, Vec::new()),
@@ -346,16 +351,16 @@ impl SpatialIndex {
     }
 
     /// Where `e` goes: nothing to meet, everywhere, or in these cells sorted and each once.
-    /// The box around its shape, model collider and plant (of a species `plant_sizes` knows)
+    /// The box around its shape, model collider and plant (of a species `plants` knows)
     /// counts as one footprint, at most [`MAX_CELLS`] cells. A road counts by its segments: the cells each segment's box
     /// ([`gamecraft_world::Road::segment_boxes`]) touches, at most [`MAX_ROAD_CELLS`] in all.
     fn cells_of_entity(
-        plant_sizes: &BTreeMap<String, [f64; 2]>,
+        plants: &BTreeMap<String, PlantSpecies>,
         world: &World,
         e: &Entity,
     ) -> Placed {
         let mut cells = Vec::new();
-        if let Some((lo, hi)) = parts_box(plant_sizes, world, e) {
+        if let Some((lo, hi)) = parts_box(plants, world, e) {
             let Some((from, to)) = cells_of((lo, hi)) else {
                 return Placed::Everywhere;
             };
@@ -634,25 +639,32 @@ mod tests {
                 ..EntityDraft::default()
             })
             .unwrap();
-        // Without the sizes a plant is nothing a ray or a character can meet.
+        // Without the species a plant is nothing a ray or a character can meet.
         assert!(footprint(&world, world.entity(id).unwrap()).is_none());
         assert_eq!(SpatialIndex::build(&world).len(), 0);
         // With them: the ground under the whole plant, 8 m wide, half grown, scaled twice.
-        let mut sizes = BTreeMap::new();
-        sizes.insert("palm".to_string(), [8.0, 10.0]);
-        let sizes = Arc::new(sizes);
-        let (lo, hi) = parts_box(&sizes, &world, world.entity(id).unwrap()).unwrap();
+        let mut plants = BTreeMap::new();
+        plants.insert(
+            "palm".to_string(),
+            PlantSpecies {
+                size_m: [8.0, 10.0],
+                crown_base_m: 0.0,
+                density_per_m: 0.0,
+            },
+        );
+        let plants = Arc::new(plants);
+        let (lo, hi) = parts_box(&plants, &world, world.entity(id).unwrap()).unwrap();
         assert!(
             close(lo[0], 96.0) && close(hi[0], 104.0) && close(lo[1], 46.0) && close(hi[1], 54.0),
             "{lo:?} {hi:?}"
         );
-        let index = SpatialIndex::build_with_plant_sizes(&world, Arc::clone(&sizes));
+        let index = SpatialIndex::build_with_plants(&world, Arc::clone(&plants));
         assert_eq!(index.len(), 1);
         assert_eq!(
             index.ray_candidates([90.0, 2.0, 50.0], [1.0, 0.0, 0.0], 20.0),
             Some(vec![id])
         );
-        // A plant of a species the sizes do not list stays out.
+        // A plant of a species the table does not list stays out.
         let other = world
             .add_entity(EntityDraft {
                 position: [0.0, 0.0, 0.0],
