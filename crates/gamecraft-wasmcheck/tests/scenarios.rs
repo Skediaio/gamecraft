@@ -36,6 +36,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "query-aim",
             "terrain-4km",
             "scatter",
+            "navigation",
         ]
     );
 }
@@ -95,6 +96,26 @@ fn the_4km_terrain_is_hashed_in_bands_of_rows() {
 fn the_scatter_places_copies_and_hashes_the_document() {
     let o = outcome("scatter");
     assert!(labels(&o).contains(&"document"), "{:?}", labels(&o));
+}
+
+#[test]
+fn the_navigation_scenario_hashes_its_tiles_and_its_paths() {
+    let o = outcome("navigation");
+    // A world of 128 m in tiles of 16 m; the paths round a wall, up stairs, over deep water,
+    // for another agent, and onto a crate.
+    assert_eq!(
+        labels(&o),
+        [
+            "built",
+            "64 tiles",
+            "round the wall",
+            "up the stairs",
+            "over the pond, refused",
+            "round the wall, a wide agent",
+            "onto the crate",
+        ]
+    );
+    assert!(o.hashes.iter().all(|(_, h)| h.len() == 16));
 }
 
 #[test]
