@@ -186,6 +186,7 @@ fn picture(r: &mut WorldRenderer, camera: Camera, time_s: f64) -> Picture {
         camera,
         time_s,
         shadow_filter: None,
+        exposure: None,
     })
     .unwrap()
 }

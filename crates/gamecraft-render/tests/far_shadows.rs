@@ -177,6 +177,7 @@ fn a_far_level_casts_into_no_cascade_that_ends_before_its_take_over() {
             camera: far,
             time_s: 0.0,
             shadow_filter: None,
+            exposure: None,
         })
         .unwrap();
     println!("PICTURE {:?}", p.stats);
