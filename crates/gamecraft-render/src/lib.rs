@@ -85,6 +85,7 @@ pub mod model;
 mod plants;
 pub mod playback;
 mod renderer;
+pub mod reticle;
 pub mod road_surface;
 pub mod roads;
 mod shadows;
@@ -107,6 +108,7 @@ pub use playback::{
 pub use renderer::WorldRenderer;
 #[cfg(not(target_arch = "wasm32"))]
 pub use renderer::headless_gpu;
+pub use reticle::{Dot, dot, radius_px};
 pub use shadows::{DEFAULT_PCSS_MAX_RADIUS_M, DEFAULT_RADIUS_M, ShadowFilter, ShadowFilterKind};
 
 /// Smallest picture side, pixels.

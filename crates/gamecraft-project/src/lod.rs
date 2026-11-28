@@ -1372,7 +1372,7 @@ pub struct Declared {
 /// ([`crate::reticle`]; what is broken in a declaration is a sentence in `warnings`). A name
 /// used twice keeps the first; a node outside the scene has no place and is neither. An error,
 /// never a panic, for a file without a scene or a node tree that is too deep or loops.
-pub(crate) fn declared(
+pub fn declared(
     document: &Document,
     root: &Value,
     warnings: &mut Vec<String>,
@@ -1484,6 +1484,19 @@ pub(crate) fn declared(
     out.sockets = sockets;
     out.reticles.sort_by_key(|r| r.node);
     Ok(out)
+}
+
+/// [`declared`] over a file's JSON chunk: the first chunk of a GLB or the whole of a `.gltf`
+/// ([`crate::model::split_glb`]). An error, never a panic, for a chunk that is not a glTF
+/// document.
+pub fn declared_in_json(
+    document: &Document,
+    json: &[u8],
+    warnings: &mut Vec<String>,
+) -> Result<Declared, String> {
+    let root = serde_json::from_slice::<Value>(json)
+        .map_err(|e| format!("not a valid glTF document: {e}"))?;
+    declared(document, &root, warnings)
 }
 
 #[cfg(test)]

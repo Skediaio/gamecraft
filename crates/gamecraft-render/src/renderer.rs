@@ -15,6 +15,7 @@ use crate::mesh::{self, MeshData};
 use crate::model::{self, Alpha, ModelMaterial, TexRef};
 use crate::plants::{self, PartKind, PlantImage};
 use crate::playback::{self, Playback, Shot};
+use crate::reticle;
 use crate::road_surface::{self, FailedSurface, ResidentSurface};
 use crate::roads::RoadLook;
 use crate::shadows::{self, ShadowFilter};
@@ -146,6 +147,9 @@ struct Built {
     cables: Vec<CableItem>,
     /// The model items, for the count of what a frame drew ([`WorldRenderer::render`]).
     models: Vec<ModelItem>,
+    /// The rows among [`Built::models`] whose asset declares reticles
+    /// ([`ResidentModel::reticles`]): the only ones a frame looks at for the dots of optics.
+    reticles: Vec<usize>,
     /// The merged meshes of the far levels of detail, by cell: kept from one build to the
     /// next while a cell's content, assets and take-over distance are the same, and freed
     /// by hand (not by [`free`]) when they change.
@@ -1271,6 +1275,11 @@ pub struct WorldRenderer {
     puff_instances: Vec<Mat4>,
     /// The effects' overlay lines now.
     tracer_lines: Vec<vc::LineVertex>,
+    /// The dots of the reticles in view, as last placed for a frame or a picture.
+    reticle_lines: Vec<vc::LineVertex>,
+    /// The overlay lines tested against the scene (the tracers' and the reticles'), as last
+    /// handed to the renderer; an unchanged set uploads nothing.
+    tested_lines: Vec<vc::LineVertex>,
     /// Whether the live frames carry a crosshair.
     crosshair: bool,
     synced: Option<GeometryKey>,
@@ -1381,7 +1390,10 @@ struct ResidentModel {
     movers: Vec<Mover>,
     /// The file's animation (its nodes and clips); `None` when it has none that could be read.
     animation: Option<model::Animation>,
-    /// What could not be read of the animation, as sentences.
+    /// The reticles its nodes declare ([`crate::reticle`]), each with its lens's frame in the
+    /// model's own axes. Empty for a model without.
+    reticles: Vec<gamecraft_project::Reticle>,
+    /// What could not be read of the animation or of a reticle, as sentences.
     warnings: Vec<String>,
     meshes: Vec<vc::MeshId>,
     materials: Vec<vc::MaterialId>,
@@ -1611,6 +1623,8 @@ impl WorldRenderer {
             puffs,
             puff_instances: Vec::new(),
             tracer_lines: Vec::new(),
+            reticle_lines: Vec::new(),
+            tested_lines: Vec::new(),
             crosshair: false,
             synced: None,
             last_world: None,
@@ -1775,20 +1789,17 @@ impl WorldRenderer {
     }
 
     /// Hands the renderer what is in flight and what just hit: tracers become thin bright
-    /// streaks (overlay lines, hidden behind terrain and shapes) and impacts small glowing puffs
-    /// that swell and shrink away. Replaces the last effects; empty ones clear them. Cheap
-    /// enough for every frame; no rebuild.
+    /// streaks (overlay lines, hidden behind terrain and shapes, as the reticles' dots are)
+    /// and impacts small glowing puffs that swell and shrink away. Replaces the last effects;
+    /// empty ones clear them. Cheap enough for every frame; no rebuild.
     pub fn set_effects(&mut self, effects: &Effects) {
-        let lines: Vec<vc::LineVertex> = effects
+        self.tracer_lines = effects
             .tracers
             .iter()
             .flat_map(effects::tracer_segments)
             .flat_map(|s| line_pair(&s))
             .collect();
-        if lines != self.tracer_lines {
-            self.renderer.set_overlay_lines(&lines);
-            self.tracer_lines = lines;
-        }
+        self.set_tested_lines();
         let instances: Vec<Mat4> = effects
             .impacts
             .iter()
@@ -1807,6 +1818,133 @@ impl WorldRenderer {
     /// plus with a gap, drawn over everything. Off by default; pictures never carry one.
     pub fn set_crosshair(&mut self, on: bool) {
         self.crosshair = on;
+    }
+
+    /// Hands the renderer the overlay lines that are tested against the scene: the tracers'
+    /// followed by the dots of the reticles in view ([`Self::place_reticle_dots`]). An unchanged
+    /// set uploads nothing.
+    fn set_tested_lines(&mut self) {
+        let lines: Vec<vc::LineVertex> = self
+            .tracer_lines
+            .iter()
+            .copied()
+            .chain(self.reticle_lines.iter().copied())
+            .collect();
+        if lines != self.tested_lines {
+            self.renderer.set_overlay_lines(&lines);
+            self.tested_lines = lines;
+        }
+    }
+
+    /// Places the dots of the reticles the scene draws as `camera` sees them, a frame
+    /// `height_px` pixels tall at `time_s`: one round point per optic the eye is within the
+    /// lens of, where the sight's line meets the lens, so that whatever stands between the eye
+    /// and the lens hides it ([`crate::reticle`]). A picture takes them as a frame does; a
+    /// world without a reticle costs a frame nothing.
+    fn place_reticle_dots(&mut self, camera: &Camera, aspect: f64, height_px: u32, time_s: f64) {
+        let near = self.planes(camera).near;
+        self.reticle_lines = self
+            .reticle_dots(camera, aspect, height_px, near, time_s)
+            .iter()
+            .flat_map(|dot| {
+                // A segment whose ends are the same point: the overlay draws a round point.
+                line_pair(&Segment {
+                    from: dot.point,
+                    to: dot.point,
+                    rgba: dot.rgba,
+                    width_px: (2.0 * dot.radius_px) as f32,
+                })
+            })
+            .collect();
+        self.set_tested_lines();
+    }
+
+    /// The dots of the reticles in view from `camera`, on the frames their items draw their
+    /// optics with: a static one as its item's instance, a character's where the sync last
+    /// moved it (on the frame of its body, at its socket, as the item draws it), each with the
+    /// kick of the entity's latest shot as the item takes it ([`Self::pose`]). Only the rows
+    /// whose asset declares a reticle are looked at ([`Built::reticles`]).
+    fn reticle_dots(
+        &self,
+        camera: &Camera,
+        aspect: f64,
+        height_px: u32,
+        near_m: f64,
+        time_s: f64,
+    ) -> Vec<reticle::Dot> {
+        let Self {
+            built,
+            models,
+            playback,
+            last_world,
+            hidden,
+            ..
+        } = self;
+        let eye = DVec3::from_array(camera.position);
+        let kick_of = |entity: EntityId| -> Mat4 {
+            playback
+                .recoils()
+                .iter()
+                .find(|r| r.entity == entity)
+                .map_or(Mat4::IDENTITY, |r| {
+                    let (pitch, back) = playback::recoil_offset(time_s - r.start_s);
+                    Mat4::from_rotation_x(deg_to_rad(pitch) as f32)
+                        * Mat4::from_translation(Vec3::new(0.0, 0.0, back as f32))
+                })
+        };
+        let mut out = Vec::new();
+        for &row in &built.reticles {
+            let Some(item) = built.models.get(row) else {
+                continue;
+            };
+            let Some(Ok(m)) = models.get(&item.asset) else {
+                continue;
+            };
+            if m.reticles.is_empty() {
+                continue;
+            }
+            // The entity of each instance, with the frame its item draws it with. A
+            // character's row has no items of its own (its group draws them) and moves its
+            // instances without a rebuild: they are taken as the sync takes them.
+            let frames: Vec<(EntityId, Mat4)> = if item.items.is_empty() {
+                let (Some(world), Some(group)) = (
+                    last_world.as_ref(),
+                    built.characters.iter().find(|g| g.model == Some(row)),
+                ) else {
+                    continue;
+                };
+                let mut frames = Vec::new();
+                for (at, &id) in group.ids.iter().enumerate() {
+                    let path = group.paths.get(at).map_or(&[][..], Vec::as_slice);
+                    if *hidden == Some(id) && path.is_empty() {
+                        continue;
+                    }
+                    let Some(e) = world.entity(id) else {
+                        continue;
+                    };
+                    frames.push((
+                        id,
+                        on_frame(world, e, path, || character_pose(e, group.body)),
+                    ));
+                }
+                frames
+            } else {
+                item.ids
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(at, &id)| Some((id, *item.instances.get(at)?)))
+                    .collect()
+            };
+            for (id, instance) in frames {
+                let frame = (instance * kick_of(id)).as_dmat4();
+                for r in &m.reticles {
+                    out.extend(reticle::dot(
+                        r, frame, eye, camera, aspect, height_px, near_m,
+                    ));
+                }
+            }
+        }
+        out
     }
 
     /// How many times [`WorldRenderer::sync`] built the scene's geometry: a count of work for
@@ -1953,6 +2091,7 @@ impl WorldRenderer {
         self.pose(time_s);
         self.show_flashes(time_s, view);
         self.place_far_cells(eye, self.lod_scale, false);
+        self.place_reticle_dots(camera, aspect, self.size.1, time_s);
         self.renderer.set_camera(view, proj, eye);
         let sights: Vec<vc::LineVertex> = if self.crosshair {
             effects::crosshair_segments(camera, self.size.1)
@@ -2382,6 +2521,7 @@ impl WorldRenderer {
         self.show_flashes(request.time_s, view);
         // A picture is settled: every far cell by its distance alone, at the highest quality.
         self.place_far_cells(eye, 1.0, true);
+        self.place_reticle_dots(&request.camera, aspect, height, request.time_s);
         // The picture's exposure and the world's, in EV100; both only for a picture with an
         // exposure of its own. The environment of the last sync is the one the scene shows.
         let exposures = request.exposure.map(|stops| {
@@ -3811,6 +3951,7 @@ fn upload_model(
         read: data.lods.read.clone(),
         movers: Vec::new(),
         animation: data.animation.clone(),
+        reticles: data.reticles.clone(),
         warnings: data.warnings.clone(),
         meshes: Vec::new(),
         materials: Vec::new(),
@@ -4918,6 +5059,9 @@ impl Scene<'_> {
             if !moving.is_empty() {
                 items.push(self.row_item(&moving, &instances, Some(mover.node)));
             }
+        }
+        if !m.reticles.is_empty() {
+            self.built.reticles.push(self.built.models.len());
         }
         self.built.models.push(ModelItem {
             asset: m.asset.clone(),
