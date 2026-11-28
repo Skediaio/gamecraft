@@ -39,6 +39,8 @@
         "Firefox and Safari: WebGPU support depends on the version. If it fails, use a Chromium-based browser.",
       ],
       desktop: "The desktop version of GameCraft does not need a browser.",
+      groundTitle: "The ground of this world is missing",
+      groundHelp: "Its heightmap's tiles were not found beside the world file. Keep the terrain/heightmap folder, which project.export writes with with_assets, next to the .gamecraft file.",
     };
     const card = document.getElementById('gc-card');
     const status = document.getElementById('gc-status');
@@ -52,6 +54,11 @@
       console.error(`${title}: ${detail}`);
     };
     window.gcHide = () => { status.hidden = true; document.getElementById('gamecraft_canvas').focus(); };
+    // Called by the wasm (src/web.rs): the world runs without its ground, and the card stays over it, saying why.
+    window.gcGround = detail => {
+      status.hidden = false;
+      card.innerHTML = `<h1>${esc(T.groundTitle)}</h1><p>${esc(T.groundHelp)}</p><small>${esc(detail)}</small>`;
+    };
     // Resolves when WebGPU is usable; the wasm waits for it before asking for a device.
     window.__gcReady = (async () => {
       if (!navigator.gpu) { window.gcFail(T.noGpuTitle, T.noApi); throw new Error(T.noApi); }
