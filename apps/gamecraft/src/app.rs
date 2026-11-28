@@ -614,6 +614,7 @@ pub fn run_native(mut game: Game, args: &crate::args::Args) -> Result<(), String
 /// The window's frame for `view.screenshot`: the frame path draws `game` again, offscreen
 /// into a texture that can be copied, and the pixels come back as a PNG. What the window
 /// shows now: its camera, the poses between the last two ticks, its crosshair and effects.
+#[cfg(not(target_arch = "wasm32"))]
 fn take_picture(game: &mut Game, gpu: &mut Gpu) -> Result<Rendered, String> {
     let (width, height) = (gpu.config.width, gpu.config.height);
     let size = wgpu::Extent3d {
@@ -763,14 +764,12 @@ pub fn run_web() {
     };
     // `?shadow_filter=pcss&shadow_radius=0.1`: the sun's shadow filter, over the quality's.
     let shadow_filter = crate::web::query("shadow_filter")
-        .map(|name| {
+        .and_then(|name| {
             let radius = crate::web::query("shadow_radius").and_then(|r| r.parse::<f64>().ok());
-            ShadowFilter::parse(&name, radius).unwrap_or_else(|e| {
-                tell(&e);
-                None
-            })
-        })
-        .flatten();
+            ShadowFilter::parse(&name, radius)
+                .map_err(|e| tell(&e))
+                .ok()
+        });
     match EventLoop::new() {
         Ok(event_loop) => event_loop.spawn_app(App::new(
             quality,
