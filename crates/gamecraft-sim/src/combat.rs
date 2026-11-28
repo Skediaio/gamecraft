@@ -3,17 +3,20 @@
 //! - **Firing.** A launcher fires when its character's input holds `fire` (every `rate_s`
 //!   while held) or by [`crate::Sim::fire`]. A shot needs the launcher ready: `rate_s` after
 //!   the last shot, and after the last shot of a magazine `reload_s` (or `rate_s` when longer)
-//!   before a full magazine. The muzzle is at a character's eyes, or `muzzle_height_m` above
+//!   before a full magazine. The muzzle is at a character's eyes
+//!   (where its stance and lean put them: [`crate::Posture::eye`]), or `muzzle_height_m` above
 //!   any other entity's position. The direction is the yaw and pitch asked for, turned by the
-//!   dispersion: a uniform draw in a cone of `dispersion_mrad` from the world's seeded stream
-//!   forked by [`LABEL_DISPERSION`], the launcher's entity id and its shot number. The shooter's
-//!   own motion is not added.
+//!   dispersion: a uniform draw in a cone of `dispersion_mrad`, times how badly the shooter
+//!   shoots ([`crate::Posture::spread`]: crouched and prone steadier, moving worse), from the
+//!   world's seeded stream forked by [`LABEL_DISPERSION`], the launcher's entity id and its
+//!   shot number. The shooter's own motion is not added.
 //! - **Hearing.** Every character but the shooter whose eyes are within `sound_range_m` of the
 //!   muzzle, and that is not down, hears the shot: a `heard` event.
 //! - **Flight.** Per tick, projectiles in id order, each over [`crate::PROJECTILE_SUBSTEPS`]
 //!   substeps of [`crate::ballistics::advance`]. The segment flown in a substep is tested
 //!   against the terrain, every entity's shape (solid or not) and every character's capsule
-//!   (feet to head, `radius_m`); the nearest hit ends the flight with a `hit` event. The
+//!   (feet to head by its posture, `radius_m`; lying along the ground when prone); the nearest
+//!   hit ends the flight with a `hit` event. The
 //!   shooter's own capsule and shape are left out for its first [`SELF_HIT_GRACE_S`]. A flight
 //!   also ends, without a hit, after the launcher's `max_flight_s`, below the terrain, farther
 //!   outside the terrain than its size, below [`crate::FALL_FLOOR_M`] without terrain, or
@@ -27,10 +30,12 @@ use gamecraft_world::limits::MAX_COORDINATE_M;
 use gamecraft_world::{Entity, EntityId, Environment, HeightField, Launcher, World};
 use serde::Serialize;
 
+use std::collections::BTreeMap;
+
 use crate::ballistics::{Flight, SUBSTEP_S, advance, air_at};
 use crate::index::SpatialIndex;
 use crate::ray::{self, RayHit};
-use crate::{EventKind, FALL_FLOOR_M, PROJECTILE_SUBSTEPS};
+use crate::{Body, EventKind, FALL_FLOOR_M, PROJECTILE_SUBSTEPS, Posture};
 
 /// The label of the dispersion's random stream (forked from the world seed).
 pub const LABEL_DISPERSION: u64 = 0xD15B_E25E;
@@ -159,14 +164,14 @@ pub fn aim_direction(yaw_deg: f64, pitch_deg: f64) -> [f64; 3] {
     [f.x * cos_p, sin_p, f.z * cos_p]
 }
 
-/// Where an entity's launcher fires from: a character's eyes, or `muzzle_height_m` above
-/// any other entity's position.
-pub fn muzzle(entity: &Entity, launcher: &Launcher) -> [f64; 3] {
+/// Where an entity's launcher fires from: a character's eyes, where its posture puts them
+/// ([`Posture::eye`]), or `muzzle_height_m` above any other entity's position.
+pub fn muzzle(entity: &Entity, launcher: &Launcher, posture: &Posture) -> [f64; 3] {
     let [x, y, z] = entity.position;
-    let up = entity
-        .character()
-        .map_or(launcher.muzzle_height_m, |c| c.eye_height_m);
-    [x, y + up, z]
+    match entity.character() {
+        Some(c) => posture.eye(entity.position, entity.rotation_y_deg, c),
+        None => [x, y + launcher.muzzle_height_m, z],
+    }
 }
 
 /// A uniform offset (yaw, pitch) in radians within a cone of `radius_mrad`, drawn from `rng`.
@@ -194,6 +199,9 @@ pub(crate) struct Shot {
     pub(crate) number: u64,
     /// The projectile's id.
     pub(crate) id: u64,
+    /// How badly the shooter shoots: the multiple of the launcher's dispersion its posture
+    /// and motion ask for (1 exactly for a character standing still).
+    pub(crate) spread: f64,
 }
 
 /// The projectile of `shot` from `launcher`.
@@ -202,7 +210,7 @@ pub(crate) fn launch(world: &World, launcher: &Launcher, shot: &Shot) -> Project
         .fork(LABEL_DISPERSION)
         .fork(shot.shooter.0)
         .fork(shot.number);
-    let (dy, dp) = cone_offset(&mut rng, launcher.dispersion_mrad);
+    let (dy, dp) = cone_offset(&mut rng, launcher.dispersion_mrad * shot.spread);
     let yaw = shot.yaw_deg + dy.to_degrees();
     let pitch = shot.pitch_deg + dp.to_degrees();
     let [dx, up, dz] = aim_direction(yaw, pitch);
@@ -226,60 +234,54 @@ pub(crate) struct Field<'a> {
     pub(crate) world: &'a World,
     pub(crate) heights: Option<&'a HeightField>,
     pub(crate) index: &'a SpatialIndex,
+    /// The characters of the running world, in id order.
     pub(crate) characters: &'a [EntityId],
+    /// The bodies of those characters: where each posture puts its eyes and its hit volume.
+    pub(crate) bodies: &'a BTreeMap<EntityId, Body>,
+}
+
+impl<'a> Field<'a> {
+    /// The posture of the character `id`, the default for anything without a body.
+    pub(crate) fn posture(&self, id: EntityId) -> Posture {
+        self.bodies
+            .get(&id)
+            .map_or_else(Posture::default, |b| b.posture)
+    }
 }
 
 /// Fires `launcher` of `shooter` if it is ready: the projectile, the `heard` events of its
-/// sound and what the launcher did ([`Fired`]); the magazine counts the shot. `None` when it
-/// is not ready.
+/// sound and what the launcher did ([`Fired`]); the magazine counts the shot. `shot` says
+/// where it leaves, along what aim and with what spread; its `number` is replaced by the
+/// magazine's shot number, which numbers the dispersion's draw. `None` when it is not ready.
 pub(crate) fn try_fire(
     field: &Field,
     shooter: &Entity,
     launcher: &Launcher,
     magazine: &mut Magazine,
-    yaw_deg: f64,
-    pitch_deg: f64,
-    id: u64,
+    mut shot: Shot,
 ) -> Option<(Projectile, Vec<EventKind>, Fired)> {
     if !magazine.ready() {
         return None;
     }
     let world = field.world;
-    let from = muzzle(shooter, launcher);
-    let shot = Shot {
-        shooter: shooter.id,
-        from,
-        yaw_deg,
-        pitch_deg,
-        number: magazine.shots,
-        id,
-    };
+    shot.number = magazine.shots;
+    shot.shooter = shooter.id;
+    let from = shot.from;
     let projectile = launch(world, launcher, &shot);
     let fired = magazine.shoot(launcher);
     Some((
         projectile,
-        heard(
-            world,
-            field.characters,
-            shooter.id,
-            from,
-            launcher.sound_range_m,
-        ),
+        heard(field, shooter.id, from, launcher.sound_range_m),
         fired,
     ))
 }
 
 /// The `heard` events of a shot from `point` by `shooter`: every character but the shooter,
-/// not down, whose eyes are within `range_m`, in id order.
-fn heard(
-    world: &World,
-    characters: &[EntityId],
-    shooter: EntityId,
-    point: [f64; 3],
-    range_m: f64,
-) -> Vec<EventKind> {
+/// not down, whose eyes (by its posture) are within `range_m`, in id order.
+fn heard(field: &Field, shooter: EntityId, point: [f64; 3], range_m: f64) -> Vec<EventKind> {
     let mut out = Vec::new();
-    for &id in characters {
+    let world = field.world;
+    for &id in field.characters {
         let Some(e) = world.entity(id) else {
             continue;
         };
@@ -289,8 +291,9 @@ fn heard(
         if e.id == shooter || e.is_down() {
             continue;
         }
-        let [x, y, z] = e.position;
-        let (dx, dy, dz) = (x - point[0], y + c.eye_height_m - point[1], z - point[2]);
+        let [_, eye_y, _] = field.posture(id).eye(e.position, e.rotation_y_deg, c);
+        let [x, _, z] = e.position;
+        let (dx, dy, dz) = (x - point[0], eye_y - point[1], z - point[2]);
         let d = (dx * dx + dy * dy + dz * dz).sqrt();
         if d.is_finite() && d <= range_m {
             out.push(EventKind::Heard {
@@ -343,10 +346,7 @@ fn impact(
         let Some(c) = e.character() else {
             continue;
         };
-        let [x, y, z] = e.position;
-        let r = c.radius_m;
-        let a = [x, y + r, z];
-        let b = [x, y + (c.height_m - r).max(r), z];
+        let (a, b, r) = field.posture(id).capsule(e.position, e.rotation_y_deg, c);
         let Some(hit) = ray::ray_capsule(from, dir, a, b, r) else {
             continue;
         };
@@ -405,12 +405,14 @@ pub fn substep(
 
 /// Flies one projectile one tick. `Some(events)` (a `hit`, maybe a `down`) when it hit
 /// something, `Some(empty)` when its flight ended without a hit, `None` while it flies on.
-/// Damage is written into `world`.
+/// Damage is written into `world`. `bodies` are the characters' (their postures).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn fly(
     world: &mut World,
     heights: Option<&HeightField>,
     index: &SpatialIndex,
     characters: &[EntityId],
+    bodies: &BTreeMap<EntityId, Body>,
     p: &mut Projectile,
 ) -> Option<Vec<EventKind>> {
     for _ in 0..PROJECTILE_SUBSTEPS {
@@ -442,6 +444,7 @@ pub(crate) fn fly(
                     heights,
                     index,
                     characters,
+                    bodies,
                 },
                 p.position,
                 dir,

@@ -1640,6 +1640,53 @@ which takes the place of the emissive colour and strength of every material of t
   with a variant material each; it waits until the far-cell code is free to change.
 - **It lights nothing around it.** Light on what stands beside it is a `light` component.
 
+### 2026-11-28: Stance is a ladder of nine notches, moved through continuously
+
+The owner wants posture as military simulators have it: standing, crouching and prone with the
+height adjusted in steps between them, leaning, and a head that looks apart from the body. It is
+simulation state (`gamecraft-sim/src/stance.rs`, `design/stance.md`), driven by optional fields of
+`sim.input`.
+
+- **Nine notches, not a free height.** As in Arma 3: two prone, three crouched, four standing,
+  each an upright share of the character's height. A stance named by `stance` goes to its usual
+  notch (standing tall, the middle crouch, prone up on the elbows) and `stance_adjust` moves one
+  notch a tick. Chosen over a continuous height because a player and an agent both reason in
+  steps (Ctrl+wheel a notch), and a step is a number an order or a binding can name.
+- **The body moves through the ladder, it never jumps.** The upright share moves at 2.0 shares
+  per second above the highest crouch and 0.45 below it: bending to a crouch takes 0.38 s, going
+  to the ground 1.15 s, getting up 1.18 s. Two rates because one rate gives either a sluggish
+  crouch or a far too quick drop to the ground. A change of mind half way is followed from where
+  the body is.
+- **The stance label is the nearer band.** Between two stances the body counts as the one it is
+  nearer to (prone below 0.325, stand from 0.725) and the height is clamped to that band's edge:
+  a character half way up from prone may run only once it is more standing than crouching.
+- **A lean is a set value and a held lean on from it.** `lean` stays until replaced; holding
+  `lean_adjust` leans progressively on from it, and letting go returns to the set lean, not to 0
+  (the owner: "als je loslaat keer je terug naar de ingestelde lean"). The eye, the shoulders and
+  the muzzle move 0.35 m at a full lean; the feet and the collider stay.
+- **Free look is a rate-limited head.** The head turns +-100 degrees from the facing (60 prone)
+  at 400 degrees per second: perception, `gm.sight`, the first-person camera and a first-person
+  picture follow it; the body, the feet and the muzzle do not. A character in cover looks around
+  without showing more of itself.
+- **Prone lies along the facing.** Below the lowest crouch the body's head end moves ahead of
+  the feet (its length without head and feet, 1.2 m for the default character): the eye and the
+  muzzle are there, and the hit capsule runs from the feet to it, as thin as half the body's
+  height. The collider stays the circle under the feet: a lying body's length is not a collider
+  yet (written in the design doc's *Not yet*).
+- **The hash keeps every world that never bends.** The posture and what is asked for go under
+  their own mark, only for a character not at the default; the standing capsule, the muzzle and
+  the speed are computed by the same expressions as before for the default posture, so every
+  pinned hash stayed (the full test run proved it).
+- **A ceiling never pushes down.** Rising stops where the head would come under the lowest solid
+  above the character; nothing lowers a body (a game master's slab dropped onto a standing
+  character is left to the push, as before).
+- **A behaviour's stance is a tag.** `gm.order {stance}` sets `stance:<name>`, as `team:<name>`
+  gives a team: document data, so it is in the world text and its hash, works on a document and
+  on a running world alike, and needs no field in the `behaviour` component. A behaviour without
+  it keeps standing.
+- **Not yet:** the model's visible pose (the instance is placed by position and facing only), a
+  lean stopped by a wall, and a downed character dropping to the ground.
+
 ## Open
 
 ### Physics: own or an existing library (blocks M4)

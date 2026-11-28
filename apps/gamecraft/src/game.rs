@@ -21,7 +21,7 @@ use gamecraft_automation::{Access, Host, rpc};
 use gamecraft_engine::Session;
 use gamecraft_render::effects::IMPACT_LIFE_S;
 use gamecraft_render::{Camera, Effects, Impact, Shot, Tracer};
-use gamecraft_sim::DT;
+use gamecraft_sim::{DT, Posture, Sim};
 use gamecraft_world::{Character, Entity, EntityId, HeightField, World};
 use serde_json::{Value, json};
 use std::fmt;
@@ -333,6 +333,12 @@ pub struct Game {
     /// The characters of the world shown while nothing plays, and the view revision they were
     /// listed at: while playing they are the simulation's bodies and nothing is cached.
     stopped_characters: (Option<u64>, Vec<EntityId>),
+}
+
+/// The postures of the characters a running simulation keeps, for the poses shown between
+/// two ticks (`None` for every character when nothing plays: standing tall then).
+fn postures(live: Option<&Sim>) -> impl Fn(EntityId) -> Option<Posture> + '_ {
+    move |id| live.and_then(|sim| sim.posture(id)).copied()
 }
 
 impl Game {
@@ -746,7 +752,8 @@ impl Game {
             self.refresh_player();
             let ids = self.character_ids();
             let world = self.host.session().current_world();
-            self.poses.observe(world, ids);
+            let postures = postures(self.host.session().live());
+            self.poses.observe(world, ids, &postures);
             return 0;
         }
         self.send_input();
@@ -779,14 +786,16 @@ impl Game {
             ran += 1;
             let ids = self.character_ids();
             let world = self.host.session().current_world();
-            self.poses.ticked(world, ids);
+            self.poses
+                .ticked(world, ids, &postures(self.host.session().live()));
             self.controls.ticked();
             self.send_input();
         }
         if ran == 0 {
             let ids = self.character_ids();
             let world = self.host.session().current_world();
-            self.poses.observe(world, ids);
+            self.poses
+                .observe(world, ids, &postures(self.host.session().live()));
         }
         // The player first: what the scenario tells is told to whoever is followed now.
         self.refresh_player();
@@ -913,16 +922,18 @@ impl Game {
         let pose = self.poses.at(entity.id, self.step.alpha()).unwrap_or(Pose {
             position: entity.position,
             yaw_deg: entity.rotation_y_deg,
+            posture: Posture::default(),
         });
         let (yaw, pitch) = (
             self.controls.yaw_deg(),
             self.controls.pitch_deg() + kick_deg,
         );
+        // The eye by the posture (stance, lean, lying), turned to where the player looks: the
+        // body follows within a tick.
+        let eye = rig::eye(&pose, character, yaw);
         match self.view {
-            ViewMode::FirstPerson => rig::first_person(&pose, character.eye_height_m, yaw, pitch),
-            ViewMode::ThirdPerson => {
-                rig::third_person(&pose, character.eye_height_m, yaw, pitch, heights)
-            }
+            ViewMode::FirstPerson => rig::first_person_at(eye, yaw, pitch),
+            ViewMode::ThirdPerson => rig::third_person_at(eye, yaw, pitch, heights),
         }
     }
 
@@ -1110,7 +1121,8 @@ impl Game {
         self.controls.face(yaw);
         self.step.reset();
         let ids = self.character_ids();
-        self.poses = Poses::new(self.host.session().current_world(), ids);
+        let postures = postures(self.host.session().live());
+        self.poses = Poses::new(self.host.session().current_world(), ids, &postures);
         self.paused = false;
         self.notices.clear();
         self.noticed = false;

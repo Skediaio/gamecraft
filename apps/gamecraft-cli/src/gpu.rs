@@ -198,8 +198,15 @@ fn camera_for(
             target: *target,
             fov_y_deg: *fov_y_deg,
         }),
-        CameraRequest::FirstPerson { entity: id } => {
+        CameraRequest::FirstPerson { entity: id, eye } => {
             let e = entity(*id)?;
+            // A running character is seen from where its posture puts its eyes.
+            if let Some(eye) = eye {
+                return Ok(Camera::first_person_from(
+                    eye.position.into(),
+                    eye.looking_deg,
+                ));
+            }
             Camera::first_person(e).ok_or_else(|| {
                 format!(
                     "entity `{}` (id {}) has no character component, so it has no eyes to see \

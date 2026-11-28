@@ -92,7 +92,8 @@ fn the_camera_variants() {
     assert_eq!(
         seen.borrow().last().unwrap().request.camera,
         CameraRequest::FirstPerson {
-            entity: EntityId(3)
+            entity: EntityId(3),
+            eye: None
         }
     );
     // In its eyes, its own body would fill the view from inside: it is left out, as the
@@ -432,4 +433,41 @@ fn a_picture_takes_an_exposure_of_its_own() {
         drawn,
         "a refused request draws nothing"
     );
+}
+
+#[test]
+fn a_playing_character_is_seen_from_where_its_posture_puts_its_eyes() {
+    let (mut h, seen) = host_with_pictures(host());
+    ok(&mut h, "sim.start", json!({}));
+    ok(
+        &mut h,
+        "sim.input",
+        json!({"entity": "scout", "stance": "prone", "head_yaw_deg": 50}),
+    );
+    ok(&mut h, "sim.step", json!({"seconds": 2}));
+    ok(
+        &mut h,
+        "view.render",
+        json!({"follow": {"entity": "scout", "view": "first_person"}}),
+    );
+    let last = seen.borrow().last().unwrap().request.clone();
+    let CameraRequest::FirstPerson {
+        entity,
+        eye: Some(eye),
+    } = last.camera
+    else {
+        panic!("a first-person camera with an eye: {:?}", last.camera)
+    };
+    assert_eq!(entity, EntityId(3));
+    let live = h.session().live().unwrap();
+    let scout = live.world().entity(entity).unwrap();
+    assert_eq!(eye.position, live.eye(entity).unwrap());
+    // Prone up on the elbows: the eye 0.33 m over the feet, 1.2 m ahead of them.
+    assert!((eye.position[1] - scout.position[1] - 0.33).abs() < 1e-9);
+    assert!(
+        (eye.position[2] - (scout.position[2] - 1.2)).abs() < 1e-9,
+        "{eye:?}"
+    );
+    // The head turns 50 degrees left of the facing (prone, it may turn 60).
+    assert_eq!(eye.looking_deg, scout.rotation_y_deg + 50.0);
 }
