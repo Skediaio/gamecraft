@@ -558,11 +558,11 @@ impl Written {
     }
 
     /// The `children` and `child_edits` of instance `x`: `None` where they are what the
-    /// prefab gives. `view` is how the entities below are read (`crate::world::View`).
+    /// prefab gives. `view` is how the entities below are read (`crate::world::Seen`).
     pub(crate) fn of_instance(
         &self,
         lookup: &Lookup<'_>,
-        view: crate::world::View<'_, '_>,
+        view: crate::world::Seen<'_, '_>,
         x: &Entity,
         depth: usize,
     ) -> (Option<Vec<Option<EntityId>>>, Option<Vec<ChildEdit>>) {
