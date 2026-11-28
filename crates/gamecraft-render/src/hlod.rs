@@ -171,6 +171,11 @@ impl Content {
             self.hasher.write_f64(v);
         }
         self.hasher.write_f64(e.rotation_y_deg);
+        // Written only when tilted, so a cell of upright entities keeps its hash.
+        if e.pitch_deg != 0.0 || e.roll_deg != 0.0 {
+            self.hasher.write_f64(e.pitch_deg);
+            self.hasher.write_f64(e.roll_deg);
+        }
         for axis in e.scale.get() {
             self.hasher.write_f64(axis);
         }

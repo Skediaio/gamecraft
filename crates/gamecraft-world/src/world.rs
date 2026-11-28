@@ -5,12 +5,13 @@ use crate::error::Ctx;
 use crate::instance::{ChildEdit, Lookup, Pending, Written, mark_written, place_derived};
 use crate::limits::{MAX_ENTITIES, MAX_HIERARCHY_DEPTH, MAX_PREFABS};
 use crate::model::{MAX_MODEL_PARTS, ModelCollider};
-use crate::prefab::{check_components, place_child, relative};
+use crate::prefab::{check_components, place_child, relative, same_turn};
 use crate::store::EntityMap;
 use crate::{
     Component, Entity, EntityDraft, EntityId, Environment, Heightmap, ModelBounds, ModelBox,
     Objective, Prefab, Scale, Spawn, Spawned, Terrain, Trigger, VarValue, View, WorldError,
 };
+use gamecraft_math::Orientation;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -126,6 +127,11 @@ struct EntityFile {
     position: [f64; 3],
     #[serde(default)]
     rotation_y_deg: f64,
+    /// Absent when it is 0, so a world that is not tilted writes the text it always wrote.
+    #[serde(default, skip_serializing_if = "crate::entity::is_zero")]
+    pitch_deg: f64,
+    #[serde(default, skip_serializing_if = "crate::entity::is_zero")]
+    roll_deg: f64,
     #[serde(default = "default_scale")]
     scale: Scale,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -162,6 +168,8 @@ impl EntityFile {
             name: e.name.clone(),
             position: e.position,
             rotation_y_deg: e.rotation_y_deg,
+            pitch_deg: e.pitch_deg,
+            roll_deg: e.roll_deg,
             scale: e.scale,
             prefab: e.prefab.clone(),
             parent: e.parent,
@@ -214,6 +222,8 @@ impl EntityFile {
             name: self.name,
             position: self.position,
             rotation_y_deg: self.rotation_y_deg,
+            pitch_deg: self.pitch_deg,
+            roll_deg: self.roll_deg,
             scale: self.scale,
             prefab: self.prefab,
             parent: self.parent,
@@ -268,8 +278,8 @@ struct VersionProbe {
     gamecraft: Option<serde_json::Value>,
 }
 
-/// An entity's placement: its base position, its turn about +Y in degrees and its scale.
-type Pose = ([f64; 3], f64, Scale);
+/// An entity's placement: its base position, how it is turned and its scale.
+type Pose = ([f64; 3], Orientation, Scale);
 
 /// Where an entity stood before a move of its tree and where it stands after it.
 #[derive(Clone, Copy)]
@@ -549,20 +559,34 @@ impl World {
         out
     }
 
-    /// Moves and turns entity `id`, and carries everything below it along rigidly (children
-    /// keep their place relative to it, at their scale). A prefab's child that stands where
-    /// its prefab puts it is placed where the prefab puts it again, to the bit, so it stays
-    /// derived data (`instance.rs`). Nothing changes when a moved entity would be invalid (a
-    /// coordinate beyond 1e6 m, a non-finite number); the error names it.
+    /// Moves and turns entity `id` upright (no pitch, no roll), and carries everything below
+    /// it along rigidly: [`World::place_entity_oriented`] with a yaw only.
     pub fn place_entity(
         &mut self,
         id: EntityId,
         position: [f64; 3],
         rotation_y_deg: f64,
     ) -> Result<(), WorldError> {
+        self.place_entity_oriented(id, position, Orientation::yaw(rotation_y_deg))
+    }
+
+    /// Moves and turns entity `id` by `orientation` (yaw, pitch and roll), and carries
+    /// everything below it along rigidly (children keep their place and their turn relative
+    /// to it, at their scale). A prefab's child that stands where its prefab puts it is
+    /// placed where the prefab puts it again, to the bit, so it stays derived data
+    /// (`instance.rs`); a child that stands anywhere else keeps its offset and its turn
+    /// relative to `id`, in metres and degrees of its frame. Nothing changes when a moved
+    /// entity would be invalid (a coordinate beyond 1e6 m, a non-finite number, a pitch or a
+    /// roll beyond -180 to 180 degrees); the error names it.
+    pub fn place_entity_oriented(
+        &mut self,
+        id: EntityId,
+        position: [f64; 3],
+        orientation: Orientation,
+    ) -> Result<(), WorldError> {
         let below = self.descendants(id);
         let scale = self.placement_of(id)?.2;
-        self.place_tree(id, position, rotation_y_deg, scale, &below)
+        self.place_tree(id, position, orientation, scale, &below)
     }
 
     /// Sets the scale of entity `id` (0.001 to 1000 on every axis), where it stands:
@@ -574,8 +598,8 @@ impl World {
     /// frame. Nothing changes when the result would be invalid; the error names it.
     pub fn set_scale(&mut self, id: EntityId, scale: Scale) -> Result<(), WorldError> {
         let below = self.descendants(id);
-        let (position, rotation_y_deg, _) = self.placement_of(id)?;
-        self.place_tree(id, position, rotation_y_deg, scale, &below)
+        let (position, orientation, _) = self.placement_of(id)?;
+        self.place_tree(id, position, orientation, scale, &below)
     }
 
     /// Where entity `id` stands, how it is turned and how large it is ([`WorldError::NotFound`]
@@ -585,17 +609,17 @@ impl World {
             reference: id.to_string(),
             candidates: Vec::new(),
         })?;
-        Ok((entity.position, entity.rotation_y_deg, entity.scale))
+        Ok((entity.position, entity.orientation(), entity.scale))
     }
 
-    /// [`World::place_entity`] and [`World::set_scale`] in one pass: entity `id` at
-    /// `position`, turned by `rotation_y_deg` and of `scale`, with the entities below `id`
-    /// given, level by level.
+    /// [`World::place_entity_oriented`] and [`World::set_scale`] in one pass: entity `id` at
+    /// `position`, turned by `orientation` and of `scale`, with the entities below `id` given,
+    /// level by level.
     pub(crate) fn place_tree(
         &mut self,
         id: EntityId,
         position: [f64; 3],
-        rotation_y_deg: f64,
+        orientation: Orientation,
         scale: Scale,
         below: &[EntityId],
     ) -> Result<(), WorldError> {
@@ -604,8 +628,8 @@ impl World {
             candidates: Vec::new(),
         })?;
         let lookup = Lookup::new(&self.prefabs)?;
-        let from = (entity.position, entity.rotation_y_deg, entity.scale);
-        let (from_pos, from_yaw, from_scale) = from;
+        let from = (entity.position, entity.orientation(), entity.scale);
+        let (from_pos, from_turn, from_scale) = from;
         // How much everything below grows, axis by axis: 1 (exact) when the scale stays.
         let ratio = scale.over(from_scale);
         let mut moved = Vec::new();
@@ -613,14 +637,14 @@ impl World {
         let mut placements: BTreeMap<EntityId, Moved> = BTreeMap::new();
         let mut root = entity.clone();
         root.position = position;
-        root.rotation_y_deg = rotation_y_deg;
+        root.set_orientation(orientation);
         root.scale = scale;
         root.validate()?;
         placements.insert(
             id,
             Moved {
                 from,
-                to: (position, rotation_y_deg, scale),
+                to: (position, orientation, scale),
             },
         );
         moved.push(root);
@@ -630,52 +654,51 @@ impl World {
             };
             let exact = e.prefab_child.zip(e.parent).and_then(|(slot, parent)| {
                 let moved = placements.get(&parent).copied()?;
-                let (p0, y0, s0) = moved.from;
-                let (p1, y1, s1) = moved.to;
+                let (p0, t0, s0) = moved.from;
+                let (p1, t1, s1) = moved.to;
                 let def = lookup
                     .of(self.entities.get(parent)?)?
                     .children
                     .get(slot as usize)?;
                 // What the prefab gives this child, at the old and at the new placement.
-                let (was, was_yaw) = place_child(p0, y0, s0, def.offset, def.rotation_y_deg);
+                let relative = Orientation::yaw(def.rotation_y_deg);
+                let (was, was_turn) = place_child(p0, t0, s0, def.offset, relative);
                 let untouched = was
                     .iter()
                     .zip(&e.position)
                     .all(|(a, b)| a.to_bits() == b.to_bits())
-                    && was_yaw.to_bits() == e.rotation_y_deg.to_bits()
+                    && same_turn(was_turn, e.orientation())
                     && e.scale == s0.in_turned_frame(def.rotation_y_deg);
                 untouched.then(|| {
                     (
-                        place_child(p1, y1, s1, def.offset, def.rotation_y_deg),
+                        place_child(p1, t1, s1, def.offset, relative),
                         s1.in_turned_frame(def.rotation_y_deg),
                     )
                 })
             });
-            let ((p, yaw), child_scale) = exact.unwrap_or_else(|| {
+            let ((p, turn), child_scale) = exact.unwrap_or_else(|| {
                 // Relative to `id` as it stood, in metres of its frame: the offset grows by the
-                // ratio as it is. The entity's own scale is in its own frame, turned by `turn`,
-                // so there the ratio is turned too.
-                let (offset, turn) = relative(from_pos, from_yaw, e.position, e.rotation_y_deg);
+                // ratio as it is. The entity's own scale is in its own frame, turned by `turn`
+                // (its yaw; a tilt of its own has no frame for a scale per axis), so there the
+                // ratio is turned too.
+                let (offset, turn) = relative(from_pos, from_turn, e.position, e.orientation());
                 let own = if e.scale == from_scale {
                     scale
                 } else {
-                    e.scale.by(ratio.in_turned_frame(turn))
+                    e.scale.by(ratio.in_turned_frame(turn.yaw_deg))
                 };
-                (
-                    place_child(position, rotation_y_deg, ratio, offset, turn),
-                    own,
-                )
+                (place_child(position, orientation, ratio, offset, turn), own)
             });
             placements.insert(
                 child,
                 Moved {
-                    from: (e.position, e.rotation_y_deg, e.scale),
-                    to: (p, yaw, child_scale),
+                    from: (e.position, e.orientation(), e.scale),
+                    to: (p, turn, child_scale),
                 },
             );
             let mut e = e.clone();
             e.position = p;
-            e.rotation_y_deg = yaw;
+            e.set_orientation(turn);
             e.scale = child_scale;
             e.validate()?;
             moved.push(e);
@@ -833,6 +856,8 @@ impl World {
             name: spawn.name.unwrap_or_else(|| p.name.clone()),
             position: spawn.position,
             rotation_y_deg: spawn.rotation_y_deg,
+            pitch_deg: spawn.pitch_deg,
+            roll_deg: spawn.roll_deg,
             scale: spawn.scale,
             prefab: Some(p.id.clone()),
             parent: None,

@@ -50,7 +50,8 @@ pub struct Cable {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_entity: Option<EntityId>,
     /// Where the cable starts: an offset `[x, y, z]` in metres from that entity's position, in
-    /// its frame (times its scale along its own axes, turned by its `rotation_y_deg`), each
+    /// its frame (times its scale along its own axes, turned as the entity is: by its yaw, and
+    /// by its pitch and roll when it is tilted), each
     /// within ±1000000. Default `[0, 0, 0]`.
     #[serde(default = "default_offset")]
     pub from: [f64; 3],
@@ -116,23 +117,31 @@ impl Cable {
     }
 
     /// The position of entity `id` plus `offset` in its frame: the offset times the entity's
-    /// scale along its own axes and turned by its yaw, as a road's points are, then moved to
-    /// the entity's position. `None` when there is no such entity, or when the point is not a
-    /// finite number within 1000000 m of the origin on every axis.
+    /// scale along its own axes and turned as the entity is (by its yaw, and by its pitch and
+    /// roll when it is tilted), then moved to the entity's position. `None` when there is no
+    /// such entity, or when the point is not a finite number within 1000000 m of the origin
+    /// on every axis.
     fn point(world: &World, id: EntityId, offset: [f64; 3]) -> Option<[f64; 3]> {
         let e = world.entity(id)?;
-        let (sin, cos) = deg_to_rad(e.rotation_y_deg).psin_cos();
         let [x, y, z] = [
             offset[0] * e.scale.x,
             offset[1] * e.scale.y,
             offset[2] * e.scale.z,
         ];
-        // Local to world: counter-clockwise seen from above, as the simulation's solids turn.
-        let p = [
-            e.position[0] + x * cos + z * sin,
-            e.position[1] + y,
-            e.position[2] - x * sin + z * cos,
-        ];
+        let orientation = e.orientation();
+        let p = if orientation.is_upright() {
+            let (sin, cos) = deg_to_rad(e.rotation_y_deg).psin_cos();
+            // Local to world: counter-clockwise seen from above, as the simulation's solids
+            // turn.
+            [
+                e.position[0] + x * cos + z * sin,
+                e.position[1] + y,
+                e.position[2] - x * sin + z * cos,
+            ]
+        } else {
+            let [tx, ty, tz] = orientation.turn([x, y, z]);
+            [e.position[0] + tx, e.position[1] + ty, e.position[2] + tz]
+        };
         (p.iter()
             .all(|v| v.is_finite() && v.abs() <= MAX_COORDINATE_M))
         .then_some(p)

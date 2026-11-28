@@ -248,7 +248,7 @@ fn shape_meshes_are_closed_outward_and_unit_sized_on_the_ground() {
 #[test]
 fn a_shape_draws_to_its_scaled_size_on_every_axis() {
     use crate::hlod::Merged;
-    use crate::renderer::{model_size, placement, shape_size};
+    use crate::renderer::{model_size, placement_of, shape_size};
     use gamecraft_world::{Model, Scale};
     let close = |got: [f64; 3], want: [f64; 3], what: &str| {
         assert!(
@@ -320,11 +320,7 @@ fn a_shape_draws_to_its_scaled_size_on_every_axis() {
     // And that is where the vertices go: the box above, turned 90 degrees at (10, 0, 5),
     // covers 5 m along x, 2 m in height and 6 m along z (inside the merged copy's inset).
     let e = world.entities().next().unwrap();
-    let m = placement(
-        e.position,
-        e.rotation_y_deg,
-        shape_size(e, e.shape().unwrap()),
-    );
+    let m = placement_of(e, shape_size(e, e.shape().unwrap()));
     let mut merged = Merged::default();
     assert!(merged.push_mesh(&mesh::unit_box(), m));
     let (lo, hi) = merged.bounds().unwrap();

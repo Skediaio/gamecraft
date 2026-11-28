@@ -4,5 +4,6 @@ mod angle;
 mod glam_libm;
 mod hash;
 mod noise;
+mod orientation;
 mod portable;
 mod rng;

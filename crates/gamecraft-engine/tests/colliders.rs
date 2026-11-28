@@ -41,16 +41,22 @@ fn facade_parts() -> Vec<ModelBox> {
             center: [-2.5, 2.0, 0.0],
             half: [1.5, 2.0, 0.15],
             yaw_deg: 0.0,
+            pitch_deg: 0.0,
+            roll_deg: 0.0,
         },
         ModelBox {
             center: [2.5, 2.0, 0.0],
             half: [1.5, 2.0, 0.15],
             yaw_deg: 0.0,
+            pitch_deg: 0.0,
+            roll_deg: 0.0,
         },
         ModelBox {
             center: [0.0, 3.25, 0.0],
             half: [1.0, 0.75, 0.15],
             yaw_deg: 0.0,
+            pitch_deg: 0.0,
+            roll_deg: 0.0,
         },
     ]
 }
@@ -233,6 +239,8 @@ fn the_collider_is_the_component_s_and_the_file_and_the_list_say_it() {
             center: [f64::NAN, 0.0, 0.0],
             half: [1.0; 3],
             yaw_deg: 0.0,
+            pitch_deg: 0.0,
+            roll_deg: 0.0,
         }],
     )]));
     assert_eq!(s.document().model_parts(HOUSE), None);

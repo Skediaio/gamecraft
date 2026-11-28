@@ -10,6 +10,8 @@ fn entity(id: u64) -> Entity {
         name: format!("e{id}"),
         position: [id as f64, 0.0, 0.0],
         rotation_y_deg: 0.0,
+        pitch_deg: 0.0,
+        roll_deg: 0.0,
         scale: crate::Scale::ONE,
         prefab: None,
         parent: None,

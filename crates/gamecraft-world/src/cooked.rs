@@ -26,8 +26,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// The version of the cooked format; a cooked world of another version is not read. 2: the
-/// `road` component. 3: a scale per axis.
-pub const COOKED_FORMAT: u32 = 3;
+/// `road` component. 3: a scale per axis. 4: an entity's pitch and roll.
+pub const COOKED_FORMAT: u32 = 4;
 
 /// The first bytes of a cooked world.
 const MAGIC: [u8; 8] = *b"GCCOOKED";
@@ -71,6 +71,10 @@ struct OwnEntity {
     name: u32,
     position: [f64; 3],
     rotation_y_deg: f64,
+    /// `None` when the entity is not tilted (one byte; postcard has no way to leave a field
+    /// out, so the option is always written).
+    pitch_deg: Option<f64>,
+    roll_deg: Option<f64>,
     scale: CookedScale,
     prefab: Option<u32>,
     parent: Option<u64>,
@@ -180,6 +184,8 @@ impl World {
                 name: strings.of(&e.name)?,
                 position: e.position,
                 rotation_y_deg: e.rotation_y_deg,
+                pitch_deg: (e.pitch_deg != 0.0).then_some(e.pitch_deg),
+                roll_deg: (e.roll_deg != 0.0).then_some(e.roll_deg),
                 scale: e.scale.into(),
                 prefab: e.prefab.as_deref().map(|p| strings.of(p)).transpose()?,
                 parent: e.parent.map(|p| p.0),
@@ -275,6 +281,8 @@ impl World {
                 name: string(e.name)?,
                 position: e.position,
                 rotation_y_deg: e.rotation_y_deg,
+                pitch_deg: e.pitch_deg.unwrap_or(0.0),
+                roll_deg: e.roll_deg.unwrap_or(0.0),
                 scale: e.scale.into(),
                 prefab: e.prefab.map(string).transpose()?,
                 parent: e.parent.map(EntityId),

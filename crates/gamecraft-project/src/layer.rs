@@ -14,6 +14,11 @@ fn default_scale() -> Scale {
     Scale::ONE
 }
 
+/// Whether an angle of a layer file is 0, and so not written.
+fn is_zero(deg: &f64) -> bool {
+    *deg == 0.0
+}
+
 /// An entity as a layer file holds it: like an entity of the `.gamecraft` format, with a
 /// string id unique within its pack and its parent by string id.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -26,6 +31,12 @@ pub(crate) struct LayerEntity {
     pub position: [f64; 3],
     #[serde(default)]
     pub rotation_y_deg: f64,
+    /// The entity's pitch, degrees; absent when it is 0, as in a world file.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub pitch_deg: f64,
+    /// The entity's roll, degrees; absent when it is 0, as in a world file.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub roll_deg: f64,
     #[serde(default = "default_scale")]
     pub scale: Scale,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -54,6 +65,8 @@ impl LayerEntity {
             name: e.name.clone(),
             position: e.position,
             rotation_y_deg: e.rotation_y_deg,
+            pitch_deg: e.pitch_deg,
+            roll_deg: e.roll_deg,
             scale: e.scale,
             prefab: e.prefab.clone(),
             parent,
@@ -74,6 +87,12 @@ impl LayerEntity {
             "layer": layer,
         });
         if let Some(map) = v.as_object_mut() {
+            if self.pitch_deg != 0.0 {
+                map.insert("pitch_deg".into(), json!(self.pitch_deg));
+            }
+            if self.roll_deg != 0.0 {
+                map.insert("roll_deg".into(), json!(self.roll_deg));
+            }
             if let Some(p) = &self.prefab {
                 map.insert("prefab".into(), json!(p));
             }

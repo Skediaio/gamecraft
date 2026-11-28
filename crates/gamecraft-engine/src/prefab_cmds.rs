@@ -18,6 +18,7 @@ use crate::params::{Params, component};
 use crate::session::{Edit, Handler, Registration, Session};
 use crate::span::Measured;
 use crate::spec::{CommandSpec, ParamType as T, kind_of, nearest, param, spec};
+use gamecraft_math::Orientation;
 use gamecraft_world::{Component, Prefab, PrefabChild, Scale, Spawn};
 use serde_json::{Map, Value, json};
 
@@ -339,11 +340,13 @@ fn spawn_spec() -> CommandSpec {
             param(
                 "rotation_y_deg",
                 T::Number,
-                "Turn about +Y, counter-clockwise seen from above; 0 faces north (-Z). The \
-                 children turn with it.",
+                "Turn about +Y, counter-clockwise seen from above; 0 faces north (-Z). Applied \
+                 first, then `pitch_deg`, then `roll_deg`. The children turn with it.",
             )
             .unit("deg")
             .default(json!(0)),
+            crate::entity_cmds::pitch_param(Some(json!(0))),
+            crate::entity_cmds::roll_param(Some(json!(0))),
             param("scale", T::Scale, &crate::entity_cmds::scale_param_doc()).default(json!(1)),
             span_param(),
             param(
@@ -373,7 +376,7 @@ fn spawn(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
         .prefab(id)
         .ok_or_else(|| unknown(edit, id))?
         .clone();
-    let (position, rotation_y_deg, scale, span) = if p.has("span") {
+    let (position, orientation, scale, span) = if p.has("span") {
         span_alone(&p, "instance")?;
         let measured = edit.world.prefab_box(&prefab).map(Measured::of_box);
         let crate::span::Span {
@@ -389,12 +392,17 @@ fn spawn(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
             "has nothing to measure its length from (no shape, and no model whose asset has \
              bounds)",
         )?;
-        (position, rotation_y_deg, scale, Some(report))
+        (
+            position,
+            Orientation::yaw(rotation_y_deg),
+            scale,
+            Some(report),
+        )
     } else {
         (
             placement(edit, &p)?
                 .ok_or_else(|| bad("missing `position` or `at` (or `span`, a deck between two ground points); give one of them"))?,
-            p.f64("rotation_y_deg")?.unwrap_or(0.0),
+            crate::entity_cmds::new_orientation(&p)?.unwrap_or_default(),
             crate::entity_cmds::scale_of(&p)?.unwrap_or(Scale::ONE),
             None,
         )
@@ -402,7 +410,9 @@ fn spawn(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
     let spawn = Spawn {
         name: p.str("name")?.map(str::to_string),
         position,
-        rotation_y_deg,
+        rotation_y_deg: orientation.yaw_deg,
+        pitch_deg: orientation.pitch_deg,
+        roll_deg: orientation.roll_deg,
         scale,
         overrides: components(p, "overrides")?.unwrap_or_default(),
         layer: crate::entity_cmds::layer_of(p)?.flatten(),

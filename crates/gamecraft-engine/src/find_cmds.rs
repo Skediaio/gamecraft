@@ -42,7 +42,8 @@ fn get_spec() -> CommandSpec {
             .required(),
         ],
         &format!(
-            "{{id, name, position, rotation_y_deg, scale, prefab: id | null, overrides: [...] \
+            "{{id, name, position, rotation_y_deg, pitch_deg, roll_deg, scale, prefab: id | null, \
+             overrides: [...] \
              (its components that differ from its prefab's), parent: id | null, prefab_child: \
              index | null (which child of its parent's prefab it is; such a child is derived \
              data, the file keeps only its changes), children: [ids], layer: name | null (null: the world's default layer), components: [...] (the effective ones), ground_height_m: \
@@ -79,6 +80,8 @@ fn get(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
         "name": entity.name,
         "position": entity.position,
         "rotation_y_deg": entity.rotation_y_deg,
+        "pitch_deg": entity.pitch_deg,
+        "roll_deg": entity.roll_deg,
         "scale": entity.scale,
         "prefab": entity.prefab,
         "overrides": serde_json::to_value(world.overrides_of(id)).map_err(failed)?,

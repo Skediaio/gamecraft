@@ -486,8 +486,9 @@ const DECAL_FIELDS: &[Field] = &[
         "offset",
         "[x, y, z]",
         Some("m"),
-        "The quad's centre from the entity's position, in its frame (times its scale, turned by \
-         its rotation_y_deg). Default [0, 0, 0].",
+        "The quad's centre from the entity's position, in its frame (times its scale, turned \
+         as the entity is: by its rotation_y_deg, and by its pitch_deg and roll_deg when it is \
+         tilted). Default [0, 0, 0].",
     ),
     field(
         "normal",
@@ -552,8 +553,9 @@ const CABLE_FIELDS: &[Field] = &[
         "from",
         "[x, y, z]",
         Some("m"),
-        "Where the cable starts: an offset from that entity's position in its frame (turned by \
-         its rotation_y_deg, times its scale), each within ±1000000.",
+        "Where the cable starts: an offset from that entity's position in its frame (times its \
+         scale along its own axes, turned as the entity is: by its rotation_y_deg, and by its \
+         pitch_deg and roll_deg when it is tilted), each within ±1000000.",
     ),
     field(
         "to_entity",

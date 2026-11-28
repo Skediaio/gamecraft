@@ -46,7 +46,7 @@ const SCHEMA: &[&str] = &[
     "DROP TABLE IF EXISTS prefabs",
     "CREATE TABLE entities (id INTEGER PRIMARY KEY, key TEXT, name TEXT NOT NULL, layer TEXT, \
      pack TEXT, prefab TEXT, parent INTEGER, x REAL NOT NULL, y REAL NOT NULL, z REAL NOT NULL, \
-     rotation_y_deg REAL NOT NULL, scale REAL NOT NULL, tags TEXT NOT NULL, components TEXT NOT NULL)",
+     rotation_y_deg REAL NOT NULL, pitch_deg REAL NOT NULL, roll_deg REAL NOT NULL, scale REAL NOT NULL, tags TEXT NOT NULL, components TEXT NOT NULL)",
     "CREATE TABLE entity_tags (entity_id INTEGER NOT NULL, tag TEXT NOT NULL)",
     "CREATE TABLE entity_components (entity_id INTEGER NOT NULL, type TEXT NOT NULL, data TEXT NOT NULL)",
     "CREATE TABLE prefabs (id TEXT PRIMARY KEY, name TEXT NOT NULL, pack TEXT, components TEXT NOT NULL, \
@@ -123,8 +123,8 @@ impl Store {
             "prepare an insert",
             w.prepare(
                 "INSERT INTO entities (id, key, name, layer, pack, prefab, parent, x, y, z, \
-                 rotation_y_deg, scale, tags, components) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, \
-                 ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                 rotation_y_deg, pitch_deg, roll_deg, scale, tags, components) VALUES (?1, ?2, \
+                 ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
             ),
         )?;
         let mut tag = run(
@@ -161,6 +161,8 @@ impl Store {
                     turso::Value::Real(y),
                     turso::Value::Real(z),
                     turso::Value::Real(e.rotation_y_deg),
+                    turso::Value::Real(e.pitch_deg),
+                    turso::Value::Real(e.roll_deg),
                     turso::Value::Real(e.scale.largest()),
                     text(&json!(e.tags()).to_string()),
                     text(&json!(kinds).to_string()),

@@ -83,26 +83,75 @@ fn parts_box(
         let (ex, ez) = (hx * c.abs() + hz * s.abs(), hx * s.abs() + hz * c.abs());
         (cx - ex, cz - ez, cx + ex, cz + ez)
     };
-    let [px, _, pz] = e.position;
+    // A box tipped by a pitch or a roll: the smallest box around its corners on the ground.
+    let tipped = |center: [f64; 3], half: [f64; 3], orientation: gamecraft_math::Orientation| {
+        let (mut x0, mut z0, mut x1, mut z1) = (
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
+        );
+        for i in 0..8usize {
+            let sign = |bit: usize| if i & bit == 0 { -1.0 } else { 1.0 };
+            let c = orientation.turn([sign(1) * half[0], sign(2) * half[1], sign(4) * half[2]]);
+            x0 = x0.min(center[0] + c[0]);
+            z0 = z0.min(center[2] + c[2]);
+            x1 = x1.max(center[0] + c[0]);
+            z1 = z1.max(center[2] + c[2]);
+        }
+        (x0, z0, x1, z1)
+    };
+    let [px, py, pz] = e.position;
+    let orientation = e.orientation();
     if let Some(shape) = e.shape() {
         let (half, round) = (e.scale.times(shape.size), e.scale.middle() * shape.size[0]);
-        let (x0, z0, x1, z1) = match shape.kind {
-            gamecraft_world::ShapeKind::Box => {
-                turned(px, pz, half[0] / 2.0, half[2] / 2.0, e.rotation_y_deg)
+        let (x0, z0, x1, z1) = if !orientation.is_upright() {
+            // The middle of the shape, turned with it, is where it is centred.
+            let [mx, my, mz] = orientation.turn([0.0, half[1] / 2.0, 0.0]);
+            let middle = [px + mx, py + my, pz + mz];
+            match shape.kind {
+                gamecraft_world::ShapeKind::Sphere => (
+                    middle[0] - round / 2.0,
+                    middle[2] - round / 2.0,
+                    middle[0] + round / 2.0,
+                    middle[2] + round / 2.0,
+                ),
+                // A cylinder is as wide along z as along x.
+                gamecraft_world::ShapeKind::Cylinder => tipped(
+                    middle,
+                    [round / 2.0, half[1] / 2.0, round / 2.0],
+                    orientation,
+                ),
+                gamecraft_world::ShapeKind::Box => tipped(
+                    middle,
+                    [half[0] / 2.0, half[1] / 2.0, half[2] / 2.0],
+                    orientation,
+                ),
             }
-            gamecraft_world::ShapeKind::Cylinder | gamecraft_world::ShapeKind::Sphere => (
-                px - round / 2.0,
-                pz - round / 2.0,
-                px + round / 2.0,
-                pz + round / 2.0,
-            ),
+        } else {
+            match shape.kind {
+                gamecraft_world::ShapeKind::Box => {
+                    turned(px, pz, half[0] / 2.0, half[2] / 2.0, e.rotation_y_deg)
+                }
+                gamecraft_world::ShapeKind::Cylinder | gamecraft_world::ShapeKind::Sphere => (
+                    px - round / 2.0,
+                    pz - round / 2.0,
+                    px + round / 2.0,
+                    pz + round / 2.0,
+                ),
+            }
         };
         grow(x0, z0, x1, z1);
     }
     // The model's collider: its bounding box, or each part of its own geometry.
     world.model_boxes(e, &mut |b| {
         let [cx, _, cz] = b.center;
-        let (x0, z0, x1, z1) = turned(cx, cz, b.half[0], b.half[2], b.yaw_deg);
+        let orientation = b.orientation();
+        let (x0, z0, x1, z1) = if orientation.is_upright() {
+            turned(cx, cz, b.half[0], b.half[2], b.yaw_deg)
+        } else {
+            tipped(b.center, b.half, orientation)
+        };
         grow(x0, z0, x1, z1);
     });
     // A plant: the ground under the whole plant, as wide as its mature width, sized by its

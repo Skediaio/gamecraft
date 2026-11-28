@@ -39,7 +39,8 @@ pub(crate) const SPECS: &[Registration] = &[
 /// Below this horizontal distance, metres, a `face` point is the character's own position.
 const MIN_FACE_DISTANCE_M: f64 = 1e-9;
 
-const CHARACTERS_DOC: &str = "[{id, name, position, rotation_y_deg, velocity, grounded, \
+const CHARACTERS_DOC: &str = "[{id, name, position, rotation_y_deg, pitch_deg (always 0: a \
+    character stands upright), roll_deg (0), velocity, grounded, \
     water_depth_m: number | null (the water it stands in), health: {max, current, armor, down} | \
     null, behaviour: {state, ...} | null, magazine: {left, shots, ready_in_s, reloading} | \
     null}]";
@@ -63,6 +64,8 @@ fn characters(sim: &Sim) -> Vec<Value> {
                 "name": e.name,
                 "position": e.position,
                 "rotation_y_deg": e.rotation_y_deg,
+                "pitch_deg": e.pitch_deg,
+                "roll_deg": e.roll_deg,
                 "velocity": body.velocity,
                 "grounded": body.grounded,
                 "water_depth_m": sim.water_depth(e.id),
