@@ -149,12 +149,18 @@ impl Camera {
     pub fn first_person(entity: &Entity) -> Option<Camera> {
         let character = entity.character()?;
         let eye = DVec3::from_array(entity.position) + DVec3::Y * character.eye_height_m;
-        let forward = yaw_forward(entity.rotation_y_deg);
-        Some(Camera {
+        Some(Self::first_person_from(eye, entity.rotation_y_deg))
+    }
+
+    /// [`Camera::first_person`] from `eye`, looking along `looking_deg`: where a character's
+    /// posture (stance, lean, free look) puts a running one's eyes.
+    pub fn first_person_from(eye: DVec3, looking_deg: f64) -> Camera {
+        let forward = yaw_forward(looking_deg);
+        Camera {
             position: eye.to_array(),
             target: (eye + forward * LOOK_AHEAD_M).to_array(),
             fov_y_deg: FIRST_PERSON_FOV_DEG,
-        })
+        }
     }
 
     /// Behind and above an entity, looking at it: `distance_m` metres from the point looked at

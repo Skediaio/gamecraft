@@ -106,6 +106,13 @@
 //!    Positions also stay within the world document's coordinate limit, and no non-finite
 //!    number is ever written.
 //!
+//! 9. **Posture.** Before it moves, a character's posture moves towards what its input asks
+//!    ([`stance`] docs): the stance and its height, the lean and where the head looks, each at
+//!    a limited rate. The posture sets this tick's speed (a crouch is slower, prone crawls,
+//!    neither runs nor jumps), the height of the collider the solids push, the eye (and so
+//!    the muzzle and what the character sees) and how steadily it shoots. A body rises only
+//!    as far as the ceiling above it allows.
+//!
 //! What M0 leaves out: characters do not collide with each other (a shape on a character's
 //! own entity is ignored as an obstacle); a character's entity `scale` does not change its
 //! size or speed; spheres block but are not ground to stand on; plants are no obstacles;
@@ -131,12 +138,14 @@ mod motion;
 pub mod perception;
 pub mod ray;
 mod solid;
+pub mod stance;
 mod still;
 pub mod water;
 
 pub use behaviour::{Brain, BrainState};
 pub use combat::{Fired, Magazine, Projectile};
 pub use events::{Event, EventKind};
+pub use stance::{Posture, Stance};
 pub use water::{WADE_FREE_DEPTH_M, WADE_MAX_DEPTH_M, WADE_SLOWEST_SHARE, refused, wade_share};
 
 use motion::{State, Surroundings, clamp_to_disc};
@@ -176,6 +185,9 @@ const HASH_MARK_HELD: u64 = 0x1A7E_1A7E_1A7E_1A7E;
 const HASH_MARK_FACE: u64 = 0xFACE_FACE_FACE_FACE;
 /// Marks the timers that were started in the state hash.
 const HASH_MARK_TIMERS: u64 = 0x7135_7135_7135_7135;
+/// Marks the stance, the lean and the free look of characters that are not at the default
+/// posture in the state hash.
+const HASH_MARK_STANCE: u64 = 0x57A6_CE5E_57A6_CE5E;
 
 /// Where a timer's countdown stands ([`Sim::start_timer`], [`Sim::stop_timer`]). Not in the
 /// document: a stopped simulation keeps none of it.
@@ -207,7 +219,7 @@ pub enum Face {
 }
 
 /// What a character is asked to do, until the record is replaced.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Input {
     /// -1 (back) to 1 (forward), along the facing.
@@ -230,6 +242,52 @@ pub struct Input {
     pub fire: bool,
     /// Held: what the character keeps turning towards, every tick; `None` keeps `yaw_deg`.
     pub face: Option<Face>,
+    /// The stance the body goes to (`stand`, `crouch`, `prone`), at `stance_height` within
+    /// it. Default standing tall.
+    pub stance: Stance,
+    /// The height asked for within `stance`: 0 its lowest notch, 1 its highest, linear in
+    /// between ([`stance`] docs). Default 1. [`Input::stance_adjust`] moves it a notch a tick.
+    pub stance_height: f64,
+    /// -1 (one notch lower), 0 or 1 (one notch higher): every tick it is set, the notch asked
+    /// for moves one step along the ladder, as far as it goes. Default 0.
+    pub stance_adjust: i8,
+    /// The lean the character keeps, -1 (left) to 1 (right) (clamped). Default 0.
+    pub lean: f64,
+    /// -1 (on to the left), 0 or 1 (on to the right): held, the character leans on from
+    /// `lean` towards that side at -1 or 1; let go and it returns to `lean`. Default 0.
+    pub lean_adjust: i8,
+    /// Where the head looks apart from the body's facing, degrees counter-clockwise from it
+    /// (negative turns the head to the right), within the stance's limit (clamped): 100
+    /// standing or crouched, 60 prone. The eye and what the character sees follow; the body,
+    /// the feet and the muzzle do not. Default 0.
+    pub head_yaw_deg: f64,
+    /// Where the head looks, degrees up from level, -89 to 89 (clamped). Default 0.
+    pub head_pitch_deg: f64,
+}
+
+impl Default for Input {
+    /// Standing still, facing north, standing tall at the top notch of the ladder (a derived
+    /// default would ask for the lowest one).
+    fn default() -> Input {
+        Input {
+            forward: 0.0,
+            right: 0.0,
+            yaw_deg: 0.0,
+            run: false,
+            jump: false,
+            interact: false,
+            pitch_deg: 0.0,
+            fire: false,
+            face: None,
+            stance: Stance::Stand,
+            stance_height: 1.0,
+            stance_adjust: 0,
+            lean: 0.0,
+            lean_adjust: 0,
+            head_yaw_deg: 0.0,
+            head_pitch_deg: 0.0,
+        }
+    }
 }
 
 /// The moving state of one character that is not in the document. A new body is at rest and
@@ -240,6 +298,8 @@ pub struct Body {
     pub velocity: [f64; 3],
     /// Standing on the ground or on a solid.
     pub grounded: bool,
+    /// How upright the body is, how far it leans and where the head looks ([`stance`] docs).
+    pub posture: Posture,
 }
 
 /// Why the simulation refused something. `Display` gives a sentence an agent can act on.
@@ -527,6 +587,42 @@ impl Sim {
             }
             _ => {}
         }
+        for (field, value, valid) in [
+            ("lean", input.lean, "-1 to 1; further is clamped to it"),
+            (
+                "stance_height",
+                input.stance_height,
+                "0 to 1 within the stance; further is clamped to it",
+            ),
+            (
+                "head_yaw_deg",
+                input.head_yaw_deg,
+                "degrees from the body's facing; a turn beyond what the stance allows is \
+                 clamped to it",
+            ),
+            (
+                "head_pitch_deg",
+                input.head_pitch_deg,
+                "degrees up from level, -89 to 89",
+            ),
+        ] {
+            if !value.is_finite() {
+                return Err(SimError::BadInput(format!(
+                    "`{field}` of the input for entity {id} is {value}; it must be a finite \
+                     number ({valid})"
+                )));
+            }
+        }
+        for (field, value) in [
+            ("stance_adjust", input.stance_adjust),
+            ("lean_adjust", input.lean_adjust),
+        ] {
+            if !(-1..=1).contains(&value) {
+                return Err(SimError::BadInput(format!(
+                    "`{field}` of the input for entity {id} is {value}; it must be -1, 0 or 1"
+                )));
+            }
+        }
         let (forward, right) = clamp_to_disc(input.forward, input.right);
         self.inputs.insert(
             id,
@@ -535,6 +631,28 @@ impl Sim {
                 right,
                 yaw_deg: wrap_deg(input.yaw_deg),
                 pitch_deg: input.pitch_deg.clamp(-MAX_PITCH_DEG, MAX_PITCH_DEG),
+                stance_height: if input.stance_height.is_finite() {
+                    input.stance_height.clamp(0.0, 1.0)
+                } else {
+                    1.0
+                },
+                lean: if input.lean.is_finite() {
+                    input.lean.clamp(-1.0, 1.0)
+                } else {
+                    0.0
+                },
+                head_yaw_deg: if input.head_yaw_deg.is_finite() {
+                    input
+                        .head_yaw_deg
+                        .clamp(-stance::HEAD_YAW_LIMIT_DEG, stance::HEAD_YAW_LIMIT_DEG)
+                } else {
+                    0.0
+                },
+                head_pitch_deg: if input.head_pitch_deg.is_finite() {
+                    input.head_pitch_deg.clamp(-MAX_PITCH_DEG, MAX_PITCH_DEG)
+                } else {
+                    0.0
+                },
                 ..input
             },
         );
@@ -563,7 +681,7 @@ impl Sim {
         let (to, pitch) = match face {
             Face::Point([x, z]) => ([x, me.position[1], z], false),
             Face::Entity { id: target, pitch } => match self.world.entity(target) {
-                Some(t) => (aim::aim_point(t), pitch),
+                Some(t) => (self.aim_point(t), pitch),
                 None => return,
             },
         };
@@ -572,7 +690,7 @@ impl Sim {
             turned.yaw_deg = yaw;
         }
         if pitch && let Some(launcher) = me.launcher() {
-            let from = combat::muzzle(me, launcher);
+            let from = combat::muzzle(me, launcher, &self.posture_or_default(id));
             turned.pitch_deg = behaviour::aim_pitch_deg(from, to, launcher.muzzle_velocity_mps);
         }
         if turned != input {
@@ -671,11 +789,55 @@ impl Sim {
     /// a character of the running world.
     pub fn sees(&self, a: EntityId, b: EntityId) -> bool {
         match (self.world.entity(a), self.world.entity(b)) {
-            (Some(a), Some(b)) => {
-                perception::sees(&self.world, self.heights.as_deref(), &self.index, a, b)
-            }
+            (Some(a), Some(b)) => perception::sees(
+                &self.world,
+                self.heights.as_deref(),
+                &self.index,
+                (a, self.posture_or_default(a.id)),
+                (b, self.posture_or_default(b.id)),
+            ),
             _ => false,
         }
+    }
+
+    /// The posture of a character of the running world, `None` when it is not one.
+    pub fn posture(&self, id: EntityId) -> Option<&Posture> {
+        self.bodies.get(&id).map(|body| &body.posture)
+    }
+
+    /// The posture of `entity` as the simulation knows it: its body's when it is a character
+    /// of the running world, the default (standing tall) for anything else.
+    pub(crate) fn posture_or_default(&self, id: EntityId) -> Posture {
+        self.posture(id).copied().unwrap_or_default()
+    }
+
+    /// The aim point of `entity` in the running world: a character's chest where its posture
+    /// puts it ([`aim::aim_point`]).
+    pub(crate) fn aim_point(&self, entity: &Entity) -> [f64; 3] {
+        aim::aim_point_at(entity, &self.posture_or_default(entity.id))
+    }
+
+    /// Where the eyes of the character `id` are, world metres: over its feet by its stance,
+    /// ahead of them when it lies, and sideways with its lean ([`Posture::eye`]). The muzzle
+    /// of its launcher is the same point. `None` when it is not a character.
+    pub fn eye(&self, id: EntityId) -> Option<[f64; 3]> {
+        let entity = self.world.entity(id)?;
+        let character = entity.character()?;
+        Some(
+            self.posture_or_default(id)
+                .eye(entity.position, entity.rotation_y_deg, character),
+        )
+    }
+
+    /// Where the character `id` looks: its facing turned by its head (free look), degrees.
+    /// `None` when it is not a character.
+    pub fn looking_deg(&self, id: EntityId) -> Option<f64> {
+        let entity = self.world.entity(id)?;
+        entity.character()?;
+        Some(stance::look_yaw_deg(
+            entity.rotation_y_deg,
+            &self.posture_or_default(id),
+        ))
     }
 
     /// The running world as its shots meet it.
@@ -685,7 +847,24 @@ impl Sim {
             heights: self.heights.as_deref(),
             index: &self.index,
             characters: &self.characters,
+            bodies: &self.bodies,
         }
+    }
+
+    /// The dispersion of the next shot of the character `id`: its launcher's own, by its
+    /// posture and its motion ([`Posture::spread`]); the launcher's own for anything else.
+    fn spread(&self, id: EntityId) -> f64 {
+        let Some(body) = self.bodies.get(&id) else {
+            return 1.0;
+        };
+        let speed =
+            (body.velocity[0] * body.velocity[0] + body.velocity[2] * body.velocity[2]).sqrt();
+        let walk = self
+            .world
+            .entity(id)
+            .and_then(Entity::character)
+            .map_or(0.0, |c| c.walk_speed_mps);
+        body.posture.spread(speed, walk)
     }
 
     /// The index of what a ray or a character can meet in the running world
@@ -798,21 +977,33 @@ impl Sim {
             )));
         }
         let projectile_id = self.next_projectile;
+        let posture = self.posture_or_default(id);
         let fired = combat::try_fire(
             &self.field(),
             entity,
             launcher,
             &mut magazine,
-            wrap_deg(yaw),
-            pitch,
-            projectile_id,
+            combat::Shot {
+                shooter: id,
+                from: combat::muzzle(entity, launcher, &posture),
+                yaw_deg: wrap_deg(yaw),
+                pitch_deg: pitch,
+                number: 0,
+                id: projectile_id,
+                spread: self.spread(id),
+            },
         );
         let Some((projectile, heard, fired)) = fired else {
             return Err(SimError::NotReady(format!(
                 "the launcher of entity {id} is not ready"
             )));
         };
-        self.record(id, self.tick, fired, combat::muzzle(entity, launcher));
+        self.record(
+            id,
+            self.tick,
+            fired,
+            combat::muzzle(entity, launcher, &posture),
+        );
         self.magazines.insert(id, magazine);
         self.next_projectile = self.next_projectile.saturating_add(1);
         self.projectiles.push(projectile);
@@ -875,6 +1066,7 @@ impl Sim {
                 muzzle_velocity_mps: me.launcher().map(|l| l.muzzle_velocity_mps),
                 shots: self.magazines.get(&id).map_or(0, |m| m.shots),
                 heard,
+                bodies: &self.bodies,
             };
             let mut next = *brain;
             let input = mind.decide(&mut next);
@@ -907,6 +1099,8 @@ impl Sim {
             };
             magazine.wait(DT, launcher);
             let input = self.inputs.get(&id).copied();
+            let posture = self.posture_or_default(id);
+            let spread = self.spread(id);
             let wants = entity.character().is_some()
                 && !entity.is_down()
                 && input.is_some_and(|i| i.fire)
@@ -918,20 +1112,26 @@ impl Sim {
                     entity,
                     launcher,
                     &mut magazine,
-                    i.yaw_deg,
-                    i.pitch_deg,
-                    self.next_projectile,
+                    combat::Shot {
+                        shooter: id,
+                        from: combat::muzzle(entity, launcher, &posture),
+                        yaw_deg: i.yaw_deg,
+                        pitch_deg: i.pitch_deg,
+                        number: 0,
+                        id: self.next_projectile,
+                        spread,
+                    },
                 )
             {
                 self.next_projectile = self.next_projectile.saturating_add(1);
                 self.projectiles.push(projectile);
                 events.extend(heard);
-                let point = combat::muzzle(entity, launcher);
+                let point = combat::muzzle(entity, launcher, &posture);
                 self.record(id, self.tick.saturating_add(1), fired, point);
             } else if wants && magazine.left == 0 {
                 // Pulled on an empty magazine: said once per pull, while it lasts.
                 if self.dry_pulled.insert(id) {
-                    let point = combat::muzzle(entity, launcher);
+                    let point = combat::muzzle(entity, launcher, &posture);
                     self.record(id, self.tick.saturating_add(1), combat::Fired::DRY, point);
                 }
             } else {
@@ -953,6 +1153,7 @@ impl Sim {
                 heights.as_deref(),
                 &self.index,
                 &self.characters,
+                &self.bodies,
                 p,
             ) {
                 Some(hit) => {
@@ -991,6 +1192,7 @@ impl Sim {
         for _ in 0..ticks.min(MAX_STEP_TICKS) {
             self.think();
             self.turn_all();
+            self.adjust_stances();
             // The characters move; the index of what can be met is theirs to keep current.
             let tests = Cell::new(0u64);
             let around = Surroundings {
@@ -1038,6 +1240,39 @@ impl Sim {
         }
     }
 
+    /// Moves the notch every input with `stance_adjust` set asks for, one step along the
+    /// ladder (as far as its ends), before anybody moves: the stored `stance` and
+    /// `stance_height` say the notch from now on. A character that is down takes no input.
+    fn adjust_stances(&mut self) {
+        let stepped: Vec<(EntityId, Stance, f64)> = self
+            .inputs
+            .iter()
+            .filter(|(_, i)| i.stance_adjust != 0)
+            .filter(|(id, _)| self.world.entity(**id).is_some_and(|e| !e.is_down()))
+            .filter_map(|(id, i)| {
+                let now = stance::notch_of(i.stance, i.stance_height);
+                let next = if i.stance_adjust < 0 {
+                    now.checked_sub(1)?
+                } else if now + 1 < stance::NOTCHES.len() {
+                    now + 1
+                } else {
+                    return None;
+                };
+                let band = Stance::ALL.into_iter().find(|s| {
+                    let (first, count) = s.notches();
+                    next >= first && next < first + count
+                })?;
+                Some((*id, band, stance::notch_height(next)))
+            })
+            .collect();
+        for (id, stance, height) in stepped {
+            if let Some(input) = self.inputs.get_mut(&id) {
+                input.stance = stance;
+                input.stance_height = height;
+            }
+        }
+    }
+
     /// Detects the events of the tick that just ended (see the crate docs) and updates zone
     /// membership and the held interactions.
     fn detect(&mut self, characters: &[EntityId]) {
@@ -1069,11 +1304,11 @@ impl Sim {
                 held.insert(id);
                 if !self.held.contains(&id)
                     && let Some(who) = self.world.entity(id)
-                    && let Some(character) = who.character()
+                    && who.character().is_some()
                     && let Some(target) = events::reached(
                         &self.world,
                         who,
-                        character.eye_height_m,
+                        &self.posture_or_default(id),
                         &self.watch.interactables,
                     )
                 {
@@ -1422,7 +1657,65 @@ impl Sim {
         }
         self.hash_combat(&mut hasher);
         self.hash_timers(&mut hasher);
+        self.hash_stance(&mut hasher);
         hasher.finish()
+    }
+
+    /// The posture of every character that is not at the default, and the stance, lean and
+    /// head its input asks for when that is not the default either ([`stance`] docs), written
+    /// only when there is any, so a world that never bends keeps the hash it had.
+    fn hash_stance(&self, hasher: &mut StateHasher) {
+        let bent: Vec<Bent> = self
+            .bodies
+            .iter()
+            .filter_map(|(id, body)| {
+                let input = self.inputs.get(id).copied().unwrap_or_default();
+                let asked = input.stance != Stance::Stand
+                    || input.stance_height != 1.0
+                    || input.stance_adjust != 0
+                    || input.lean != 0.0
+                    || input.lean_adjust != 0
+                    || input.head_yaw_deg != 0.0
+                    || input.head_pitch_deg != 0.0;
+                if body.posture.is_default() && !asked {
+                    return None;
+                }
+                Some(Bent {
+                    id: *id,
+                    posture: body.posture,
+                    input,
+                })
+            })
+            .collect();
+        if bent.is_empty() {
+            return;
+        }
+        hasher.write_u64(HASH_MARK_STANCE);
+        hasher.write_u64(bent.len() as u64);
+        for bent in bent {
+            let input = bent.input;
+            hasher.write_u64(bent.id.0);
+            for v in [
+                bent.posture.upright,
+                bent.posture.lean,
+                bent.posture.head_yaw_deg,
+                bent.posture.head_pitch_deg,
+            ] {
+                hasher.write_f64(v);
+            }
+            hasher.write_u64(input.stance as u64);
+            for v in [
+                input.stance_height,
+                input.lean,
+                input.head_yaw_deg,
+                input.head_pitch_deg,
+            ] {
+                hasher.write_f64(v);
+            }
+            for step in [input.stance_adjust, input.lean_adjust] {
+                hasher.write_u64(step as u64);
+            }
+        }
     }
 
     /// The timers that were started and not stopped since ([`TimerRun`]), written only when
@@ -1615,6 +1908,14 @@ fn gather(
         brain.adapt(behaviour);
         brains.insert(entity.id, brain);
     }
+}
+
+/// A character that is not at the default posture, or whose input asks for another: what
+/// [`Sim::hash_stance`] writes.
+struct Bent {
+    id: EntityId,
+    posture: Posture,
+    input: Input,
 }
 
 /// Puts `id` in the list of ids in id order, once.

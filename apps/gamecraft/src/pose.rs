@@ -2,6 +2,7 @@
 //! is interpolated, the simulation is not touched.
 
 use gamecraft_math::{wrap_deg, wrap_deg_signed};
+use gamecraft_sim::Posture;
 use gamecraft_world::{EntityId, World};
 use std::collections::BTreeMap;
 
@@ -9,20 +10,29 @@ use std::collections::BTreeMap;
 /// it) and is shown where it is now instead of sliding there.
 pub const SNAP_DISTANCE_M: f64 = 5.0;
 
-/// A character's position (its base) and facing.
+/// A character's position (its base), facing and posture (its stance, lean and head).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pose {
     /// The base, metres.
     pub position: [f64; 3],
     /// The facing, degrees counter-clockwise from north.
     pub yaw_deg: f64,
+    /// How upright the body is, how far it leans and where the head looks: what the simulation
+    /// keeps of it, or the default (standing tall) when nothing plays.
+    pub posture: Posture,
 }
 
-/// The pose of each of `ids` that is a character of `world`, by id. One lookup per id: the
-/// caller names the characters (the simulation's bodies), so no entity is searched for.
+/// The posture of a character by id, as a running simulation knows it (`None` when nothing
+/// plays or it is nobody's body: standing tall then).
+pub type Postures<'a> = &'a dyn Fn(EntityId) -> Option<Posture>;
+
+/// The pose of each of `ids` that is a character of `world`, by id, each with the posture
+/// `postures` gives it. One lookup per id: the caller names the characters (the simulation's
+/// bodies), so no entity is searched for.
 pub fn characters(
     world: &World,
     ids: impl IntoIterator<Item = EntityId>,
+    postures: Postures<'_>,
 ) -> BTreeMap<EntityId, Pose> {
     ids.into_iter()
         .filter_map(|id| world.entity(id))
@@ -33,6 +43,7 @@ pub fn characters(
                 Pose {
                     position: e.position,
                     yaw_deg: e.rotation_y_deg,
+                    posture: postures(e.id).unwrap_or_default(),
                 },
             )
         })
@@ -58,9 +69,17 @@ pub fn interpolate(from: &Pose, to: &Pose, alpha: f64) -> Pose {
     }
     let lerp = |p: f64, q: f64| p + (q - p) * alpha;
     let turn = wrap_deg_signed(to.yaw_deg - from.yaw_deg);
+    let (was, now) = (&from.posture, &to.posture);
     Pose {
         position: [lerp(a[0], b[0]), lerp(a[1], b[1]), lerp(a[2], b[2])],
         yaw_deg: wrap_deg(from.yaw_deg + turn * alpha),
+        posture: Posture {
+            upright: lerp(was.upright, now.upright),
+            lean: lerp(was.lean, now.lean),
+            // The head is where the mouse looks: not lagged.
+            head_yaw_deg: now.head_yaw_deg,
+            head_pitch_deg: now.head_pitch_deg,
+        },
     }
 }
 
@@ -72,9 +91,14 @@ pub struct Poses {
 }
 
 impl Poses {
-    /// Both ticks as `world` stands now, for the characters `ids`.
-    pub fn new(world: &World, ids: impl IntoIterator<Item = EntityId>) -> Poses {
-        let now = characters(world, ids);
+    /// Both ticks as `world` stands now, for the characters `ids`, in the postures `postures`
+    /// gives them.
+    pub fn new(
+        world: &World,
+        ids: impl IntoIterator<Item = EntityId>,
+        postures: Postures<'_>,
+    ) -> Poses {
+        let now = characters(world, ids, postures);
         Poses {
             before: now.clone(),
             last: now,
@@ -82,16 +106,26 @@ impl Poses {
     }
 
     /// A tick ran: the last becomes the one before, `world` the last, for the characters
-    /// `ids`.
-    pub fn ticked(&mut self, world: &World, ids: impl IntoIterator<Item = EntityId>) {
-        self.before = std::mem::replace(&mut self.last, characters(world, ids));
+    /// `ids`, in the postures `postures` gives them.
+    pub fn ticked(
+        &mut self,
+        world: &World,
+        ids: impl IntoIterator<Item = EntityId>,
+        postures: Postures<'_>,
+    ) {
+        self.before = std::mem::replace(&mut self.last, characters(world, ids, postures));
     }
 
     /// No tick ran, but `world` may have changed by a command: a character that is not where
     /// the last tick left it is shown where it is now, without sliding. `ids` are the
-    /// characters of `world`.
-    pub fn observe(&mut self, world: &World, ids: impl IntoIterator<Item = EntityId>) {
-        let now = characters(world, ids);
+    /// characters of `world`, in the postures `postures` gives them.
+    pub fn observe(
+        &mut self,
+        world: &World,
+        ids: impl IntoIterator<Item = EntityId>,
+        postures: Postures<'_>,
+    ) {
+        let now = characters(world, ids, postures);
         if now != self.last {
             *self = Poses {
                 before: now.clone(),
@@ -109,6 +143,12 @@ impl Poses {
         })
     }
 
+    /// Character `id`'s posture `alpha` of the way from the tick before to the last (that of
+    /// the last when it has no tick before).
+    pub fn posture_at(&self, id: EntityId, alpha: f64) -> Option<Posture> {
+        Some(self.at(id, alpha)?.posture)
+    }
+
     /// Puts every character of `world` at its interpolated pose (for display only).
     pub fn apply(&self, world: &mut World, alpha: f64) {
         for &id in self.last.keys() {
@@ -120,5 +160,42 @@ impl Poses {
                 e.rotation_y_deg = pose.yaw_deg;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_posture_is_interpolated_with_the_position() {
+        let a = Pose {
+            position: [0.0; 3],
+            yaw_deg: 0.0,
+            posture: Posture {
+                upright: 1.0,
+                lean: -1.0,
+                head_yaw_deg: 0.0,
+                head_pitch_deg: 0.0,
+            },
+        };
+        let b = Pose {
+            position: [0.0, 0.0, -1.0],
+            yaw_deg: 0.0,
+            posture: Posture {
+                upright: 0.2,
+                lean: 1.0,
+                head_yaw_deg: 40.0,
+                head_pitch_deg: 10.0,
+            },
+        };
+        let half = interpolate(&a, &b, 0.5);
+        assert_eq!(half.posture.upright, 0.6);
+        assert_eq!(half.posture.lean, 0.0);
+        assert_eq!(
+            (half.posture.head_yaw_deg, half.posture.head_pitch_deg),
+            (40.0, 10.0)
+        );
+        assert_eq!(interpolate(&a, &b, 0.0).posture.upright, 1.0);
     }
 }

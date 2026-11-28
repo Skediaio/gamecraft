@@ -10,6 +10,9 @@ use crate::STEP_HEIGHT_M;
 /// Below this horizontal distance, metres, two centres count as one point and a push takes the
 /// fixed +X axis instead of the (undefined) direction between them.
 const MIN_PUSH_DISTANCE_M: f64 = 1e-12;
+/// How far into a solid the top of a rising head may already be for the solid to still count
+/// as the ceiling that stopped it, metres.
+const CEILING_TOLERANCE_M: f64 = 0.01;
 
 /// The horizontal outline of a solid, in its own frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -288,6 +291,55 @@ impl Solid {
         out.iter().all(|v| v.is_finite()).then_some(out)
     }
 
+    /// Whether a circle of `radius` at `p` comes within this solid's footprint: as a push
+    /// would meet it (a ball by its widest circle, whatever the height).
+    pub(crate) fn meets_circle(&self, p: [f64; 2], radius: f64) -> bool {
+        let [cx, cz] = self.centre;
+        let (dx, dz) = (p[0] - cx, p[1] - cz);
+        let (dist, reach) = match self.footprint {
+            Footprint::Rect {
+                half_x,
+                half_z,
+                sin,
+                cos,
+            } => {
+                let (lx, lz) = Self::to_local(sin, cos, dx, dz);
+                let (ex, ez) = (
+                    lx - lx.clamp(-half_x, half_x),
+                    lz - lz.clamp(-half_z, half_z),
+                );
+                ((ex * ex + ez * ez).sqrt(), radius)
+            }
+            Footprint::Circle { radius: r } | Footprint::Ball { radius: r } => {
+                ((dx * dx + dz * dz).sqrt(), r + radius)
+            }
+        };
+        dist.is_finite() && dist <= reach
+    }
+
+    /// The bottom of this solid when it is a ceiling to a character whose circle (`p`,
+    /// `radius`) it comes within, whose feet are at `feet`, whose body is `now` tall and is
+    /// rising to `wanted` tall: a solid that blocks (not a step), whose bottom is at or above
+    /// the head as it is (within [`CEILING_TOLERANCE_M`], so it keeps counting once the head
+    /// stopped just under it) and below the head as it would be. `None` when it is no ceiling
+    /// to that rise.
+    pub(crate) fn ceiling(
+        &self,
+        p: [f64; 2],
+        radius: f64,
+        feet: f64,
+        now: f64,
+        wanted: f64,
+    ) -> Option<f64> {
+        if self.top <= feet + STEP_HEIGHT_M || self.bottom >= feet + wanted {
+            return None;
+        }
+        if self.bottom < feet + now - CEILING_TOLERANCE_M {
+            return None;
+        }
+        self.meets_circle(p, radius).then_some(self.bottom)
+    }
+
     /// The radius of the widest horizontal circle of a ball of radius `r` between heights
     /// `feet` and `head` (clipped to the ball), `None` when there is none.
     fn ball_section(&self, r: f64, feet: f64, head: f64) -> Option<f64> {
@@ -374,6 +426,43 @@ mod tests {
         assert_eq!(push_from_circle(0.0, 0.0, 1.0), Some((1.0, 0.0)));
         assert_eq!(push_from_circle(0.0, 2.0, 1.0), None);
         assert_eq!(push_from_circle(f64::NAN, 0.0, 1.0), None);
+    }
+
+    #[test]
+    fn a_ceiling_is_what_the_head_would_hit_rising() {
+        let slab = Solid::from_box(&ModelBox {
+            center: [0.0, 1.5, 0.0],
+            half: [2.0, 0.1, 2.0],
+            yaw_deg: 0.0,
+        })
+        .unwrap();
+        // Lying under it (0.36 tall), rising to standing (1.8): the ceiling is its bottom.
+        assert_eq!(slab.ceiling([0.0, 0.0], 0.3, 0.0, 0.36, 1.8), Some(1.4));
+        // The head just under it, or a centimetre into it: still the ceiling.
+        assert_eq!(slab.ceiling([0.0, 0.0], 0.3, 0.0, 1.399, 1.8), Some(1.4));
+        assert_eq!(slab.ceiling([0.0, 0.0], 0.3, 0.0, 1.405, 1.8), Some(1.4));
+        // Raising to less than its bottom, beside it, or through it: no ceiling.
+        assert_eq!(slab.ceiling([0.0, 0.0], 0.3, 0.0, 0.36, 1.4), None);
+        assert_eq!(slab.ceiling([2.5, 0.0], 0.3, 0.0, 0.36, 1.8), None);
+        assert_eq!(slab.ceiling([0.0, 0.0], 0.3, 0.0, 1.5, 1.8), None);
+        // The circle's edge under the slab counts.
+        assert_eq!(slab.ceiling([2.2, 0.0], 0.3, 0.0, 0.36, 1.8), Some(1.4));
+        // A wall from the ground up is not a ceiling: the push sees to it.
+        let wall = Solid::from_box(&ModelBox {
+            center: [0.0, 1.25, 0.0],
+            half: [2.0, 1.25, 0.1],
+            yaw_deg: 0.0,
+        })
+        .unwrap();
+        assert_eq!(wall.ceiling([0.0, 0.0], 0.3, 0.0, 0.36, 1.8), None);
+        // A step is none either.
+        let step = Solid::from_box(&ModelBox {
+            center: [0.0, 0.15, 0.0],
+            half: [2.0, 0.15, 2.0],
+            yaw_deg: 0.0,
+        })
+        .unwrap();
+        assert_eq!(step.ceiling([0.0, 0.0], 0.3, 0.0, 0.36, 1.8), None);
     }
 
     #[test]

@@ -210,10 +210,12 @@ fn poses_are_interpolated_between_two_ticks() {
     let a = Pose {
         position: [0.0, 0.0, 0.0],
         yaw_deg: 350.0,
+        posture: Default::default(),
     };
     let b = Pose {
         position: [0.1, 0.2, -0.3],
         yaw_deg: 10.0,
+        posture: Default::default(),
     };
     let half = pose::interpolate(&a, &b, 0.5);
     assert!(close(half.position[0], 0.05, 1e-12) && close(half.position[2], -0.15, 1e-12));
@@ -228,6 +230,7 @@ fn poses_are_interpolated_between_two_ticks() {
     let far = Pose {
         position: [50.0, 0.0, 0.0],
         yaw_deg: 0.0,
+        posture: Default::default(),
     };
     assert_eq!(pose::interpolate(&a, &far, 0.3).position, far.position);
     // Out-of-range alphas are clamped.
@@ -250,18 +253,19 @@ fn one_walker(at: [f64; 3]) -> (World, EntityId) {
 #[test]
 fn poses_follow_ticks_and_snap_to_other_changes() {
     let (mut world, id) = one_walker([0.0, 0.0, 0.0]);
-    let mut poses = Poses::new(&world, [id]);
+    let none = |_| None;
+    let mut poses = Poses::new(&world, [id], &none);
     world.entity_mut(id).unwrap().position = [0.0, 0.0, -0.1];
-    poses.ticked(&world, [id]);
+    poses.ticked(&world, [id], &none);
     let mid = poses.at(id, 0.5).unwrap();
     assert!(close(mid.position[2], -0.05, 1e-12), "{mid:?}");
     // Between ticks, a change that is no tick (a command) is shown at once.
     world.entity_mut(id).unwrap().position = [0.0, 0.0, -0.2];
-    poses.observe(&world, [id]);
+    poses.observe(&world, [id], &none);
     assert!(close(poses.at(id, 0.0).unwrap().position[2], -0.2, 1e-12));
     // The display world carries the interpolated poses.
     world.entity_mut(id).unwrap().position = [0.0, 0.0, -0.3];
-    poses.ticked(&world, [id]);
+    poses.ticked(&world, [id], &none);
     let mut shown = world.clone();
     poses.apply(&mut shown, 0.5);
     assert!(close(shown.entity(id).unwrap().position[2], -0.25, 1e-12));
@@ -291,6 +295,7 @@ fn first_person_looks_from_the_eyes_where_the_mouse_points() {
     let pose = Pose {
         position: [1.0, 2.0, 3.0],
         yaw_deg: 0.0,
+        posture: Default::default(),
     };
     let c = rig::first_person(&pose, 1.65, 90.0, 0.0);
     assert_eq!(c.fov_y_deg, rig::FOV_DEG);
@@ -312,6 +317,7 @@ fn third_person_stands_behind_and_above_on_open_ground() {
     let pose = Pose {
         position: [0.0, 0.0, 0.0],
         yaw_deg: 0.0,
+        posture: Default::default(),
     };
     let heights = flat_heights(0.0);
     let c = rig::third_person(&pose, 1.65, 0.0, 0.0, Some(&heights));
@@ -332,6 +338,7 @@ fn the_boom_is_pulled_in_when_the_terrain_is_in_the_way() {
     let pose = Pose {
         position: [0.0, 0.0, 0.0],
         yaw_deg: 0.0,
+        posture: Default::default(),
     };
     let c = rig::third_person_over(&pose, 1.65, 0.0, 0.0, &hill_behind);
     let focus = DVec3::new(0.0, 1.65, 0.0);
@@ -859,6 +866,7 @@ fn a_player_far_from_the_terrain_still_gets_a_camera() {
     let _ = pose::characters(
         game.session().current_world(),
         [gamecraft_world::EntityId(1)],
+        &|_| None,
     );
 }
 

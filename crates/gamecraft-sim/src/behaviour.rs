@@ -20,15 +20,22 @@
 //! - **Patrol** walks the route point after point (within [`ARRIVE_M`] counts as there) and
 //!   starts again at the first; **guard** stands at its post facing the way it faced at the
 //!   start; **idle** stands.
+//!
+//! A behaviour keeps standing unless it is told otherwise: a tag `stance:<name>` on the
+//! character (`crouch`, `prone`; `gm.order` sets it) is the stance every input it writes asks
+//! for, walking, standing and fighting alike. An agent that takes the character over decides
+//! itself ([`crate::Sim::set_input`]).
 
 use gamecraft_math::{Portable, Rng, rad_to_deg, wrap_deg, yaw_of};
 use gamecraft_world::{Behaviour, BehaviourMode, Entity, EntityId, HeightField, World};
 use serde::Serialize;
 
+use std::collections::BTreeMap;
+
 use crate::combat::cone_offset;
 use crate::index::SpatialIndex;
-use crate::perception::{CHEST_SHARE, sees};
-use crate::{DT, GRAVITY_MPS2, Input};
+use crate::perception::sees;
+use crate::{Body, DT, GRAVITY_MPS2, Input, Posture, Stance};
 
 /// The label of the aim error's random stream (forked from the world seed).
 pub const LABEL_AIM: u64 = 0xA1_3E44;
@@ -38,6 +45,18 @@ pub const ARRIVE_M: f64 = 1.0;
 pub const SEARCH_TURN_DEG_PER_S: f64 = 60.0;
 /// The tag prefix that gives a character without a behaviour its team.
 pub const TEAM_TAG_PREFIX: &str = "team:";
+/// The tag prefix that orders a character's behaviour into a stance: `stance:crouch`,
+/// `stance:prone` (any other name, and no tag, is standing).
+pub const STANCE_TAG_PREFIX: &str = "stance:";
+
+/// The stance a character's `stance:<name>` tag orders (`gm.order`), `None` when it has none
+/// or the name is not a stance: it keeps standing.
+pub fn ordered_stance(e: &Entity) -> Option<Stance> {
+    e.tags()
+        .iter()
+        .find_map(|t| t.strip_prefix(STANCE_TAG_PREFIX))
+        .and_then(Stance::parse)
+}
 
 /// What a behaviour is doing.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -195,6 +214,33 @@ pub(crate) struct Mind<'a> {
     pub(crate) shots: u64,
     /// The muzzle of the last shot it heard since its last decision.
     pub(crate) heard: Option<[f64; 3]>,
+    /// The bodies of the characters: the posture of each, for eyes, chests and what is seen.
+    pub(crate) bodies: &'a BTreeMap<EntityId, Body>,
+}
+
+impl Mind<'_> {
+    /// The posture of a character of the running world (the default without a body).
+    fn posture(&self, id: EntityId) -> Posture {
+        self.bodies
+            .get(&id)
+            .map_or_else(Posture::default, |b| b.posture)
+    }
+
+    /// The stance it has been ordered to keep ([`ordered_stance`]).
+    fn stance(&self) -> Stance {
+        ordered_stance(self.me).unwrap_or_default()
+    }
+
+    /// An input in the ordered stance, facing as it does now; everything else as it is.
+    fn base(&self) -> Input {
+        let stance = self.stance();
+        Input {
+            stance,
+            stance_height: stance.default_height(),
+            yaw_deg: self.me.rotation_y_deg,
+            ..Input::default()
+        }
+    }
 }
 
 impl Mind<'_> {
@@ -213,7 +259,13 @@ impl Mind<'_> {
             if team_of(other).is_none_or(|t| t == mine) {
                 continue;
             }
-            if !sees(self.world, self.heights, self.index, self.me, other) {
+            if !sees(
+                self.world,
+                self.heights,
+                self.index,
+                (self.me, self.posture(self.me.id)),
+                (other, self.posture(other.id)),
+            ) {
                 continue;
             }
             let d = horizontal(self.me.position, other.position);
@@ -225,9 +277,10 @@ impl Mind<'_> {
     }
 
     fn eye(&self) -> [f64; 3] {
-        let [x, y, z] = self.me.position;
-        let up = self.me.character().map_or(0.0, |c| c.eye_height_m);
-        [x, y + up, z]
+        self.me.character().map_or(self.me.position, |c| {
+            self.posture(self.me.id)
+                .eye(self.me.position, self.me.rotation_y_deg, c)
+        })
     }
 
     /// Where it goes back to: its route's next point, or its post.
@@ -246,9 +299,10 @@ impl Mind<'_> {
         match yaw_towards(self.me.position, to) {
             Some(yaw_deg) => Input {
                 forward: 1.0,
+                // Running is for a standing body: the simulation sees to the rest.
+                run: run && self.stance() == Stance::Stand,
                 yaw_deg,
-                run,
-                ..Input::default()
+                ..self.base()
             },
             None => self.stand(self.me.rotation_y_deg),
         }
@@ -257,14 +311,14 @@ impl Mind<'_> {
     fn stand(&self, yaw_deg: f64) -> Input {
         Input {
             yaw_deg,
-            ..Input::default()
+            ..self.base()
         }
     }
 
     /// Faces and aims at `target`; with `fire`, also holds the trigger with the aim error.
     fn aim(&self, target: &Entity, fire: bool) -> Input {
         let eye = self.eye();
-        let chest = chest(target);
+        let chest = chest(target, self.posture(target.id));
         let yaw = yaw_towards(eye, chest).unwrap_or(self.me.rotation_y_deg);
         let pitch = aim_pitch_deg(eye, chest, self.muzzle_velocity_mps.unwrap_or(0.0));
         let (yaw, pitch) = if fire {
@@ -281,7 +335,7 @@ impl Mind<'_> {
             yaw_deg: wrap_deg(yaw),
             pitch_deg: pitch.clamp(-crate::MAX_PITCH_DEG, crate::MAX_PITCH_DEG),
             fire: fire && self.muzzle_velocity_mps.is_some(),
-            ..Input::default()
+            ..self.base()
         }
     }
 
@@ -291,7 +345,7 @@ impl Mind<'_> {
         let enemy = self.enemy();
         // Transitions.
         if let Some(t) = enemy {
-            brain.last_seen = Some(chest(t));
+            brain.last_seen = Some(chest(t, self.posture(t.id)));
             brain.state = match brain.state {
                 BrainState::Alert { target, wait_s } if target == t.id => {
                     let left = wait_s - DT;
@@ -390,14 +444,13 @@ impl Mind<'_> {
     }
 }
 
-/// A character's chest (its position without a character component).
-fn chest(e: &Entity) -> [f64; 3] {
-    let [x, y, z] = e.position;
-    [
-        x,
-        y + e.character().map_or(0.0, |c| c.height_m * CHEST_SHARE),
-        z,
-    ]
+/// A character's chest where its posture puts it (its position without a character
+/// component).
+fn chest(e: &Entity, posture: Posture) -> [f64; 3] {
+    match e.character() {
+        Some(c) => posture.chest(e.position, e.rotation_y_deg, c),
+        None => e.position,
+    }
 }
 
 fn horizontal(a: [f64; 3], b: [f64; 3]) -> f64 {
