@@ -20,6 +20,7 @@ mod sculpt;
 mod store;
 mod sun;
 mod terrain;
+mod text;
 mod validation;
 mod view;
 mod water;

@@ -1,0 +1,228 @@
+//! What the static hash is taken of, kept from one take-over of the world to the next.
+//!
+//! The static hash (what [`Sim::state_hash`](crate::Sim::state_hash) writes after the tick) is
+//! the hash of the running world's text with every character at the origin, every model
+//! without its distances of detail and every road without its material and wear, then of the
+//! bounds and the parts of the assets that collide. A [`Still`] holds that text in pieces ([`gamecraft_world::Text`]) and which
+//! entities use which colliding asset, so that a World command on a running world costs what
+//! it changed ([`Sim::replace_world`](crate::Sim::replace_world)): the pieces of the entities
+//! the change touched are written again and the rest is kept. The hash is what making all of
+//! it again gives, to the bit: no pinned hash moves.
+//!
+//! What stays is the hash itself: it is taken of the whole text, in one pass over its bytes
+//! (FNV-1a, one after the other), so a change to one entity still reads the text of all of
+//! them.
+
+use std::borrow::Cow;
+use std::collections::BTreeMap;
+
+use gamecraft_math::StateHasher;
+use gamecraft_world::{Component, Entity, EntityId, Model, ModelCollider, Text, World};
+
+use crate::SimError;
+
+/// Marks the bounds of the model assets in the static hash.
+const HASH_MARK_MODELS: u64 = 0x30DE_130D_E130_DE13;
+/// Marks the collision parts of the model assets that collide as their own geometry.
+const HASH_MARK_PARTS: u64 = 0x9A47_09A4_709A_4709;
+
+/// The entity as the static hash sees it: a character at the origin (wherever it stands: its
+/// position is hashed per tick), a model without the distances at which it changes level of
+/// detail and stops being drawn, and a road without its material and wear (what only changes
+/// a picture).
+fn at_rest(e: &Entity) -> Cow<'_, Entity> {
+    let character = e.character().is_some();
+    let far = e
+        .model()
+        .is_some_and(|m| m.lod_distances_m.is_some() || m.draw_distance_m.is_some());
+    let textured = e
+        .road()
+        .is_some_and(|r| r.material.is_some() || r.wear.is_some());
+    if !character && !far && !textured {
+        return Cow::Borrowed(e);
+    }
+    let mut still = e.clone();
+    if character {
+        still.position = [0.0; 3];
+        still.rotation_y_deg = 0.0;
+    }
+    if far && let Some(model) = e.model().cloned() {
+        still.set_component(Component::Model(Model {
+            lod_distances_m: None,
+            draw_distance_m: None,
+            ..model
+        }));
+    }
+    if textured && let Some(road) = still.road_mut() {
+        road.material = None;
+        road.wear = None;
+    }
+    Cow::Owned(still)
+}
+
+/// Enters what the model of `e` makes the hash read: the asset it collides by the bounds of
+/// (counted per asset), and the entity when it collides as its own geometry.
+fn enter(used: &mut BTreeMap<String, usize>, meshed: &mut Vec<(EntityId, String)>, e: &Entity) {
+    let Some(model) = e.model() else {
+        return;
+    };
+    if model.collider.collides() {
+        let count = used.entry(model.asset.clone()).or_default();
+        *count = count.saturating_add(1);
+    }
+    if model.collider == ModelCollider::Mesh {
+        let at = meshed.partition_point(|(id, _)| *id < e.id);
+        if meshed.get(at).is_none_or(|(id, _)| *id != e.id) {
+            meshed.insert(at, (e.id, model.asset.clone()));
+        }
+    }
+}
+
+/// Takes back what [`enter`] entered for `e`.
+fn leave(used: &mut BTreeMap<String, usize>, meshed: &mut Vec<(EntityId, String)>, e: &Entity) {
+    let Some(model) = e.model() else {
+        return;
+    };
+    if model.collider.collides()
+        && let Some(count) = used.get_mut(&model.asset)
+    {
+        *count = count.saturating_sub(1);
+        if *count == 0 {
+            used.remove(&model.asset);
+        }
+    }
+    let at = meshed.partition_point(|(id, _)| *id < e.id);
+    if meshed.get(at).is_some_and(|(id, _)| *id == e.id) {
+        meshed.remove(at);
+    }
+}
+
+/// What the static hash is taken of: the running world's text in pieces, with its characters
+/// at rest, and the assets that collide. All of it is as the world `made_for` is, the one it
+/// was last made or brought up to date for: a later world is compared with that one, not
+/// with the one the simulation runs in between (the ticks change health, not only where the
+/// characters stand, and the session's commands start from the running world).
+#[derive(Clone, Debug)]
+pub(crate) struct Still {
+    text: Text,
+    /// The world the text and the assets are as.
+    made_for: World,
+    /// The assets that entities collide by the bounds of, and how many entities use each.
+    used: BTreeMap<String, usize>,
+    /// The entities whose model collides as its own geometry, with the asset of each, in id
+    /// order: one entry per entity, as several entities on one asset are several entries.
+    meshed: Vec<(EntityId, String)>,
+    /// The hash of it all, taken again whenever the text or the assets change.
+    hash: u64,
+}
+
+impl Still {
+    /// Everything of `world`, made again: the text written whole, the assets counted.
+    pub(crate) fn of(world: &World) -> Result<Still, SimError> {
+        let text = Text::of(world, &at_rest).map_err(|e| SimError::World(e.to_string()))?;
+        let mut used = BTreeMap::new();
+        let mut meshed = Vec::new();
+        for entity in world.entities() {
+            enter(&mut used, &mut meshed, entity);
+        }
+        let mut still = Still {
+            text,
+            made_for: world.clone(),
+            used,
+            meshed,
+            hash: 0,
+        };
+        still.hash = still.hashed(world);
+        Ok(still)
+    }
+
+    /// Brings it from the world it is as to `world`: the change between the two is listed
+    /// ([`World::changes_since`]) or everything is made again. The same as [`Still::of`]
+    /// gives for `world`.
+    pub(crate) fn update(&mut self, world: &World) -> Result<(), SimError> {
+        let Some(changes) = world.changes_since(&self.made_for) else {
+            *self = Still::of(world)?;
+            return Ok(());
+        };
+        // A text that could not follow (what the writer of the format gave is not what its
+        // pieces expect) is made again: never an error of the take-over, and never a text
+        // that is half changed.
+        if self
+            .text
+            .update(&self.made_for, world, &changes, &at_rest)
+            .is_err()
+        {
+            *self = Still::of(world)?;
+            return Ok(());
+        }
+        for id in changes.touched() {
+            // Out as it was, in as it is.
+            if let Some(old) = self.made_for.entity(id) {
+                leave(&mut self.used, &mut self.meshed, old);
+            }
+            if let Some(now) = world.entity(id) {
+                enter(&mut self.used, &mut self.meshed, now);
+            }
+        }
+        self.made_for = world.clone();
+        self.hash = self.hashed(world);
+        Ok(())
+    }
+
+    /// The world the text and the assets are as: what the simulation derived last, at the
+    /// take-over before.
+    pub(crate) fn as_of(&self) -> &World {
+        &self.made_for
+    }
+
+    /// How many pieces of the text the last making or update wrote.
+    pub(crate) fn written(&self) -> usize {
+        self.text.written()
+    }
+
+    /// The static hash ([`Sim::state_hash`](crate::Sim::state_hash)): of the text, then of
+    /// the bounds of the assets that collide and of the parts of those that collide as their
+    /// own geometry, each written only when there are any, so a world without models hashes
+    /// as before.
+    pub(crate) fn hash(&self) -> u64 {
+        self.hash
+    }
+
+    fn hashed(&self, world: &World) -> u64 {
+        let mut hasher = StateHasher::new();
+        // The text as one string: its length, then its bytes.
+        hasher.write_u64(self.text.len() as u64);
+        hasher.write_bytes(self.text.as_str().as_bytes());
+        let bounded: Vec<(&str, &gamecraft_world::ModelBounds)> = self
+            .used
+            .keys()
+            .filter_map(|asset| world.model_bounds(asset).map(|b| (asset.as_str(), b)))
+            .collect();
+        if !bounded.is_empty() {
+            hasher.write_u64(HASH_MARK_MODELS);
+            for (asset, bounds) in bounded {
+                hasher.write_str(asset);
+                for v in bounds.min.iter().chain(&bounds.max) {
+                    hasher.write_f64(*v);
+                }
+            }
+        }
+        let meshed: Vec<(&str, &[gamecraft_world::ModelBox])> = self
+            .meshed
+            .iter()
+            .filter_map(|(_, asset)| world.model_parts(asset).map(|p| (asset.as_str(), p)))
+            .collect();
+        if !meshed.is_empty() {
+            hasher.write_u64(HASH_MARK_PARTS);
+            for (asset, parts) in meshed {
+                hasher.write_str(asset);
+                for part in parts {
+                    for v in part.center.iter().chain(&part.half) {
+                        hasher.write_f64(*v);
+                    }
+                }
+            }
+        }
+        hasher.finish()
+    }
+}

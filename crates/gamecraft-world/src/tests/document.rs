@@ -24,6 +24,20 @@ fn to_json_is_stable_and_round_trips() {
 }
 
 #[test]
+fn to_json_unchecked_is_to_json_without_the_check() {
+    let w = full_world();
+    assert_eq!(w.to_json_unchecked().unwrap(), w.to_json().unwrap());
+    // An invalid world is refused by the one and written as its fields are by the other,
+    // which is why only a caller that validated the world just before uses it.
+    let mut bad = full_world();
+    let first = bad.entities().next().map(|e| e.id).unwrap();
+    bad.entity_mut(first).unwrap().position[0] = f64::NAN;
+    assert!(bad.to_json().is_err());
+    let text = bad.to_json_unchecked().unwrap();
+    assert!(World::from_json(&text).is_err());
+}
+
+#[test]
 fn round_trip_keeps_awkward_floats_bit_for_bit() {
     let mut w = World::new("Floats", u64::MAX);
     w.environment.latitude_deg = 0.1 + 0.2;

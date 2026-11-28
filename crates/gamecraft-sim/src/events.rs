@@ -1,6 +1,7 @@
 //! Scenario events: characters entering and leaving zones, interacting with interactables, and
 //! simulated time reaching a `time` trigger's `at_s`. Pure functions of the world after a
-//! tick, so every platform detects the same events in the same order.
+//! tick, so every platform detects the same events in the same order. What the detection
+//! needs of the world ([`Watch`]) is gathered when the world is taken over, never per tick.
 
 use std::collections::BTreeSet;
 
@@ -143,17 +144,10 @@ pub(crate) struct Watch {
 }
 
 impl Watch {
-    pub(crate) fn of(world: &World) -> Watch {
-        let zones = world
-            .entities()
-            .filter(|e| e.zone().is_some())
-            .map(|e| e.id)
-            .collect();
-        let interactables = world
-            .entities()
-            .filter(|e| e.interactable().is_some())
-            .map(|e| e.id)
-            .collect();
+    /// The `at_s` of every enabled `time` trigger of `world`, ascending, each once
+    /// ([`Watch::times`]). The zones and the interactables are gathered where the rest is
+    /// derived from the entities, in one pass over them ([`Sim::replace_world`]).
+    pub(crate) fn times_of_triggers(world: &World) -> Vec<f64> {
         let mut times: Vec<f64> = world
             .triggers
             .iter()
@@ -165,11 +159,7 @@ impl Watch {
             .collect();
         times.sort_by(f64::total_cmp);
         times.dedup();
-        Watch {
-            zones,
-            interactables,
-            times,
-        }
+        times
     }
 
     /// The time events of tick `tick` (counted from 1): every `at_s` in

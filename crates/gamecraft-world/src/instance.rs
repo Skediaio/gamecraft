@@ -444,18 +444,22 @@ pub(crate) fn descendants_in(
 
 /// The children of instance `x` of `prefab` by prefab child: per index the child placed as
 /// it (the first in id order that is marked so and places the same prefab), `None` when the
-/// instance has none (it was removed).
+/// instance has none (it was removed). `children` are the entities whose parent is `x`, in
+/// id order.
 pub(crate) fn claims(
     prefab: &Prefab,
     x: EntityId,
-    index: &BTreeMap<EntityId, Vec<EntityId>>,
+    children: &[EntityId],
     entities: &EntityMap,
 ) -> Vec<Option<EntityId>> {
     let mut slots: Vec<Option<EntityId>> = vec![None; prefab.children.len()];
-    for &c in index.get(&x).into_iter().flatten() {
+    for &c in children {
         let Some(e) = entities.get(c) else {
             continue;
         };
+        if e.parent != Some(x) {
+            continue;
+        }
         let Some(i) = e.prefab_child else {
             continue;
         };
@@ -474,11 +478,14 @@ pub(crate) fn claims(
 
 /// What a world file holds of instances: which entities are written inside their instance
 /// rather than on their own, and per instance its children's ids and edits.
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Written {
     /// Children written inside their instance.
     pub absorbed: BTreeSet<EntityId>,
     /// Whether any instance has children from its prefab (the file then says so).
     pub derived: bool,
+    /// Per instance with a prefab that has children: what it claims of each, in id order of
+    /// the instances.
     claims: BTreeMap<EntityId, Vec<Option<EntityId>>>,
 }
 
@@ -486,34 +493,76 @@ impl Written {
     /// The plan for `entities` with `lookup`.
     pub(crate) fn plan(lookup: &Lookup<'_>, entities: &EntityMap) -> Written {
         let index = child_index(entities);
-        let mut claims_by = BTreeMap::new();
-        let mut absorbed = BTreeSet::new();
-        let mut derived = false;
+        let mut plan = Written::default();
         for e in entities.values() {
-            let Some(prefab) = lookup.of(e) else {
+            let Some(prefab) = lookup.of(e).filter(|p| !p.children.is_empty()) else {
                 continue;
             };
-            if prefab.children.is_empty() {
-                continue;
+            let children: &[EntityId] = index.get(&e.id).map_or(&[], Vec::as_slice);
+            let slots = claims(prefab, e.id, children, entities);
+            plan.absorbed.extend(slots.iter().flatten().copied());
+            plan.claims.insert(e.id, slots);
+        }
+        plan.derived = !plan.claims.is_empty();
+        plan
+    }
+
+    /// Whether the plan says anything of instance `x`.
+    pub(crate) fn has(&self, x: EntityId) -> bool {
+        self.claims.contains_key(&x)
+    }
+
+    /// Brings the plan up to date for the instances of `touched`, the ones a change touched
+    /// or the children of one it touched: each as it is now (`None` when it is gone or is no
+    /// longer the instance of a prefab with children) with the entities whose parent it is
+    /// now, in id order. Returns what that did to the children written inside their
+    /// instance: those that came to stand on their own, and those that came to be written
+    /// inside one, both in id order.
+    pub(crate) fn reclaim<'a>(
+        &mut self,
+        lookup: &Lookup<'_>,
+        entities: &EntityMap,
+        touched: impl IntoIterator<Item = (EntityId, Option<&'a Entity>, Vec<EntityId>)>,
+    ) -> (Vec<EntityId>, Vec<EntityId>) {
+        let (mut alone, mut inside) = (Vec::new(), Vec::new());
+        for (id, x, children) in touched {
+            let old = self.claims.remove(&id).unwrap_or_default();
+            for was in old.iter().flatten() {
+                self.absorbed.remove(was);
             }
-            derived = true;
-            let slots = claims(prefab, e.id, &index, entities);
-            absorbed.extend(slots.iter().flatten().copied());
-            claims_by.insert(e.id, slots);
+            let instance = x
+                .and_then(|x| lookup.of(x))
+                .filter(|prefab| !prefab.children.is_empty());
+            let Some(prefab) = instance else {
+                alone.extend(old.iter().flatten().copied());
+                continue;
+            };
+            let now = claims(prefab, id, &children, entities);
+            for was in old.iter().flatten() {
+                if !now.contains(&Some(*was)) {
+                    alone.push(*was);
+                }
+            }
+            for is in now.iter().flatten() {
+                if !old.contains(&Some(*is)) {
+                    inside.push(*is);
+                }
+            }
+            self.absorbed.extend(now.iter().flatten().copied());
+            self.claims.insert(id, now);
         }
-        Written {
-            absorbed,
-            derived,
-            claims: claims_by,
-        }
+        alone.sort_unstable();
+        inside.sort_unstable();
+        self.derived = !self.claims.is_empty();
+        (alone, inside)
     }
 
     /// The `children` and `child_edits` of instance `x`: `None` where they are what the
-    /// prefab gives.
+    /// prefab gives. `view` is how the entities below are read (`crate::world::View`).
     pub(crate) fn of_instance(
         &self,
         lookup: &Lookup<'_>,
-        entities: &EntityMap,
+        view: crate::world::View<'_, '_>,
         x: &Entity,
         depth: usize,
     ) -> (Option<Vec<Option<EntityId>>>, Option<Vec<ChildEdit>>) {
@@ -528,13 +577,13 @@ impl Written {
         let children = (*slots != defaults).then(|| slots.clone());
         let mut edits = Vec::new();
         for (i, (slot, def)) in slots.iter().zip(&prefab.children).enumerate() {
-            let Some(actual) = slot.and_then(|c| entities.get(c)) else {
+            let Some(actual) = slot.and_then(view) else {
                 continue;
             };
             let index = u32::try_from(i).unwrap_or(u32::MAX);
-            let mut edit = diff(index, &derive(lookup, x, i, def, actual.id), actual);
+            let mut edit = diff(index, &derive(lookup, x, i, def, actual.id), &actual);
             if depth < MAX_PREFAB_NESTING {
-                let (c, e) = self.of_instance(lookup, entities, actual, depth.saturating_add(1));
+                let (c, e) = self.of_instance(lookup, view, &actual, depth.saturating_add(1));
                 edit.children = c;
                 edit.child_edits = e;
             }
@@ -820,7 +869,12 @@ impl crate::World {
             x.components = new.effective(&overrides);
             x.validate()?;
             self.entities.insert(x_id, x.clone());
-            let slots = claims(old, x_id, &index, &self.entities);
+            let slots = claims(
+                old,
+                x_id,
+                index.get(&x_id).map_or(&[], Vec::as_slice),
+                &self.entities,
+            );
             for (i, od) in old.children.iter().enumerate() {
                 let Some(c) = slots.get(i).copied().flatten() else {
                     continue; // removed from this instance: stays removed

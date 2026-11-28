@@ -35,6 +35,10 @@
 //! A `decal` component is a flat image lying on a surface: decoration that takes no part in the
 //! simulation ([`decal`]).
 //!
+//! The document's text can be had in pieces, one per entity, and kept up to date for the
+//! entities a change touched ([`Text`]); [`World::changes_since`] says which entities those
+//! are.
+//!
 //! No GPU, no files, no clock: everything here is deterministic. Conventions: metres, Y up,
 //! the ground plane is x and z, north is -Z and east is +X; an entity's position is its base.
 
@@ -61,6 +65,7 @@ mod scenario;
 pub mod sculpt;
 mod store;
 mod terrain;
+pub mod text;
 pub mod tiles;
 mod view;
 pub mod water;
@@ -107,7 +112,8 @@ pub use scenario::{
 pub use sculpt::{PaintRule, TerrainEdit, TerrainLayer, is_terrain_layer_name};
 pub use store::entity_walks;
 pub use terrain::{HeightField, Rebuilt, Shared, Terrain, TerrainSource};
+pub use text::{Still, Text};
 pub use tiles::CachedBuild;
 pub use view::{View, ViewMode};
-pub use water::{Water, WaterArea, depth_at, inside_outline, surface_at, water_areas};
-pub use world::{FORMAT_VERSION, World};
+pub use water::{Water, WaterArea, depth_at, inside_outline, surface_at, water_area, water_areas};
+pub use world::{Changes, FORMAT_VERSION, World};

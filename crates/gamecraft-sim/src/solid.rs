@@ -51,20 +51,53 @@ pub(crate) struct Solids {
 }
 
 impl Solids {
-    /// The solids of `world`.
-    pub(crate) fn of(world: &World) -> Solids {
-        let mut solids = Solids::default();
-        for e in world.entities() {
-            if let Some(solid) = Solid::from_entity(e) {
-                solids.solids.push(solid);
-                solids.owners.push(e.id);
+    /// Adds the solids of `e`: its solid shape, then its model's boxes. Called for the
+    /// entities of a world in id order, where the rest is derived from them
+    /// ([`Sim::replace_world`]).
+    pub(crate) fn add(&mut self, world: &World, e: &Entity) {
+        if let Some(solid) = Solid::from_entity(e) {
+            self.solids.push(solid);
+            self.owners.push(e.id);
+        }
+        for solid in Solid::from_model(world, e) {
+            self.solids.push(solid);
+            self.owners.push(e.id);
+        }
+    }
+
+    /// Brings the solids from the entities they were made for to those of `world` for the
+    /// entities `ids` (in id order): the solids each had go out and the ones it has now come
+    /// in where they belong. The same as adding every entity of `world` in id order, and one
+    /// pass over the solids whatever the number of `ids`.
+    pub(crate) fn renew(&mut self, world: &World, ids: &[EntityId]) {
+        let mut solids = Vec::with_capacity(self.solids.len());
+        let mut owners = Vec::with_capacity(self.owners.len());
+        let mut i = 0;
+        for &id in ids {
+            while self.owners.get(i).is_some_and(|&owner| owner < id) {
+                if let (Some(solid), Some(owner)) = (self.solids.get(i), self.owners.get(i)) {
+                    solids.push(*solid);
+                    owners.push(*owner);
+                }
+                i += 1;
             }
-            for solid in Solid::from_model(world, e) {
-                solids.solids.push(solid);
-                solids.owners.push(e.id);
+            while self.owners.get(i) == Some(&id) {
+                i += 1;
+            }
+            if let Some(entity) = world.entity(id) {
+                let mut now = Solids::default();
+                now.add(world, entity);
+                solids.extend(now.solids);
+                owners.extend(now.owners);
             }
         }
-        solids
+        while let (Some(solid), Some(owner)) = (self.solids.get(i), self.owners.get(i)) {
+            solids.push(*solid);
+            owners.push(*owner);
+            i += 1;
+        }
+        self.solids = solids;
+        self.owners = owners;
     }
 
     /// Every solid, in their order.

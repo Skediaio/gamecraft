@@ -316,9 +316,26 @@ from the engine, as mechanisms with no game in them, in the order they are sched
    (43 ms), a tick with eight walkers 7 ms (52 ms, 66 solids tested instead of millions);
    the same hits to the bit (`decisions.md`). Roads are entered by their segments (the review
    fix of the same day): 300 roads crossing that world take a ray from 215 entities looked at
-   to 225, where found everywhere they took it to 515. Open: the per-tick walks that find
-   characters, zones and interactables; `sim.start` on that world takes 1.4 s (validation,
-   the state hash and the solids, all once).
+   to 225, where found everywhere they took it to 515.
+   **No walk per tick, and none per answer** (done 2026-11-27, `decisions.md`): step P
+   (2026-11-26) took the walks out of a window frame; the hashes (`sim.step` and `sim.state`
+   with `hash`, the journal) and `gm.overview` still searched the world for its entities with
+   health and its characters, and `sim.start` validated the world twice and walked it sixteen
+   times. The simulation now keeps the entities with health as a list the state hash reads,
+   `gm.overview` takes the characters from the bodies, the take-over is one pass over the
+   world and the static hash is taken of a world validated once. On the town of
+   `tick_walks.rs` (300 336 entities, eight runners, sixteen zones; release, the build
+   server, one sitting): the `sim.step` command 27.5 to 0.06 ms, `sim.state` 14.4 to
+   0.07 ms, `state_hash` 13.6 ms to 0.002 ms; `sim.start` 1.59 to 0.97 s, of which the
+   validation 0.25 s, the text the static hash is taken of 0.41 s and the spatial index
+   0.33 s.
+   **A World command on a running world costs what it changed** (done 2026-11-27,
+   `decisions.md`): the take-over is for the entities the change touched (validated, hashed
+   and gathered for those), and the same state to the bit as a whole take-over. On that town:
+   `entity.set` 0.82 to 0.10 s, `entity.add` 0.70 to 0.09 s, `entity.remove` 1.32 to
+   0.12 s. Open: the static hash still reads the whole text (54 ms of 43.9 MB
+   there: FNV-1a over it; an incremental hash moves every pinned hash), `gm.sight` while
+   editing starts a simulation of the document for one answer, and the index's own build.
 9. ~~**Filtered shadows** (PCF, soft edges) instead of stair-stepped shadow edges at eye level.~~
    Done 2026-11-26: VisionCraft's shadow filter (`Quality::shadow_filter`, pinned rev
    `41e92ca`): low and medium filter with 4 taps as before, high with 16 taps over 3 cm in the
