@@ -8,6 +8,43 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-11-28: A `_LOD<n>` name with no coarser twin is drawn at its own level only
+
+A large building of a pack in the making drew more triangles at its far level than at its
+finest: 453 of its objects were named with their finest level only (`..._LOD0`, no `_LOD1`),
+and the reader took a name with one level as ordinary geometry, drawn at every level. So the
+finest geometry of every object that lacked a twin stayed in the coarse levels and in the merged
+far levels of cells. The pack worked around it by giving every such object a `_LOD1` node.
+
+- **At level `n` only level `n` is drawn**, the rule of the LOD groups of Unity and Unreal. A
+  node (or a mesh) named `<object>_LOD<k>` whose object has no other level in the file is that
+  object's level `k` and no other: it is drawn at level `k` alone and the object draws nothing
+  at every other level. It does not fall back to a finer level: a missing twin has to be seen
+  to be fixed. Chosen over drawing it at every level (the far levels then draw the finest
+  geometry of whatever lacks a twin: the defect), over falling back to the finest level where
+  the coarser one is missing (the far levels would cost the finest triangles of every such
+  object and nothing would tell the pack), and over dropping the object from every level (its
+  geometry is right up close). A name with one level is a warning of the model (`lod_warnings`
+  of `asset.list`, a problem line of a build) that names the levels the object lacks and the
+  way out: give them, or drop `_LOD<n>` from the name.
+- **What does not change.** A model without a `_LOD` name, and every node without a level in
+  its name, is drawn at every level as before. A model whose `_LOD` names all have one level,
+  the finest, has one level and draws as a model without levels, without a warning. A set that
+  skips a number (`_LOD0` and `_LOD2`) keeps its order of numbers and its warning: in the
+  renderer's item the coarse mesh starts where the fine one ends either way. The box and the
+  collision parts are those of the finest level that draws; the lone names of every model
+  measured for this decision were finest ones, so no state hash moved.
+- **The model has at least `k + 1` levels** when a lone name says `_LOD<k>`: the level it names
+  exists and the object is drawn there, from its distance on. Chosen over drawing such a node
+  nowhere: a lone `_LOD1` in a model of no other levels would vanish whole, where it now leaves
+  an empty level 0, which is left out as any empty level is, and the model draws as one level.
+  A lone name past the eighth level (a model draws at most eight) and one whose nodes are all
+  outside the scene are not drawn, and are said.
+- **Every reader follows**, as all share the one walk of `gamecraft_project::lod`: `inspect`
+  (the `lods` and `lod_warnings` of `asset.list`), the renderer's parse, the variants that leave
+  hidden nodes out, and the merged far levels of cells and horizon blocks, which merge the
+  coarsest level that draws.
+
 ### 2026-11-27: Decals are a component, a flat quad lifted off its surface by what the depth buffer resolves
 
 Wish list item 2: dirt along wall bases, oil stains, posters, bullet pocks, the layer that makes

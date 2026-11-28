@@ -310,6 +310,13 @@ drops the earlier layer of its name).
   draw distance or, with `draw_distance: "root"` (a vehicle's weapon mount), as far as the
   entity's model; `attachment.set` swaps one and `attachment.remove {entity, path, cascade?}`
   takes one off, which shows the nodes again (`docs/design/attachments.md`).
+- `asset.list` says of a model its levels of detail: `lods` (`level`, `triangles`, `until_m`,
+  one row per level that draws), `draw_distance_m`, `lod_source` and `lod_warnings`. A glTF node
+  (or mesh) named `<object>_LOD<n>` is level `n` of its object, and at a level only that level
+  is drawn, as in Unity and Unreal: a `body_LOD0` with no `body_LOD1` is drawn at level 0 alone
+  and the body is gone from every coarser level. `lod_warnings` names such an object and the
+  levels it lacks; fix the file, or drop `_LOD0` from the name to draw the node at every level
+  (`docs/design/projects.md`).
 - `project.export {path}` writes the resolved world as one `.gamecraft` file, the format for
   tests and exchange; its answer names the pack that has the world's models (`pack`), the files
   it needs of one (`needs`) and the models none has (`missing`). The file draws its models when it

@@ -217,7 +217,9 @@ the project's `ENGINE-WISHLIST.md`):
   distance, both from the file (`asset.extras.gamecraft`, `MSFT_screencoverage`), the
   `model` component (`lod_distances_m`, `draw_distance_m`) or a rule from its size;
   `asset.list` lists the levels and `view.render` reports what each model drew per level
-  (`docs/design/projects.md`; `decisions.md`). No mesh is simplified yet; plants still have
+  (`docs/design/projects.md`; `decisions.md`). 2026-11-28: a `_LOD<n>` name with no coarser
+  twin is drawn at its own level only, near and in the far levels, and `lod_warnings` names
+  the levels it lacks. No mesh is simplified yet; plants still have
   one level in the adapter (VisionCraft's application gives them levels and impostors).
 - ~~**Model collision finer than the bounding box**~~: done 2026-11-26: a model with the collider
   `mesh` collides with its own geometry (a box per `*_collider` or `*-collider` node of its

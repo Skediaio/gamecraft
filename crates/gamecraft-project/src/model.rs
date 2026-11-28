@@ -539,7 +539,7 @@ fn collider_name(node: gltf::Node<'_>) -> String {
 
 /// The names as a sentence lists them, each in backticks: `a` alone; `a` and `b`; `a`, `b`
 /// and `c`. Nothing for no name.
-fn named_list(names: &[String]) -> String {
+pub(crate) fn named_list(names: &[String]) -> String {
     let quoted: Vec<String> = names.iter().map(|name| format!("`{name}`")).collect();
     match quoted.split_last() {
         Some((last, [])) => last.clone(),
