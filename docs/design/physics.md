@@ -3,7 +3,7 @@
 A proposal of 2026-11-28 for the open decision *Physics: own or an existing library*
 (`decisions.md`). Nothing of it is in the engine: no engine crate depends on a physics
 library, and the evidence is a throwaway spike in `spikes/physics/`, outside the workspace. The
-owner decides (the list is at the end); M4 then starts with the migration plan below.
+owner decided on 2026-11-28 (the list is at the end); M4 starts with the migration plan below.
 
 ## The recommendation
 
@@ -464,15 +464,13 @@ releasable. A world that uses nothing of a step keeps its file text and its hash
 - **Box3D's port may not last**, and if we choose Rapier, Box3D's may become the better engine
   unchosen. The re-evaluation points in the plan keep that cheap to correct.
 
-## What the owner decides
+## What the owner decided (2026-11-28)
 
-1. **A library or our own.** Recommended: a library.
-2. **Which.** Recommended: Rapier 0.36.1, pinned, with `enhanced-determinism`, behind the
-   adapter. The alternative to weigh at the start of M4: `box3d-rust`, on the strength of its
-   port in six months.
-3. **f32 or f64.** Recommended: `rapier3d-f64`, for one scalar from the document to the body and
-   no cliff far from the origin, at a quarter to a half more time. f32 is the choice for a
-   world that stays within about ten kilometres of its origin and wants the last fifth.
-4. **Orientation in the document:** three angles in degrees (recommended) or a quaternion.
-5. **A kept world's velocities:** dropped (recommended, as with characters) or written.
-6. **When M4 starts**, relative to the open work of the showcase.
+1. **A library or our own:** a library.
+2. **Which:** Rapier 0.36.1, pinned, with `enhanced-determinism`, behind the adapter.
+   `box3d-rust` stays the alternative to weigh again if Rapier falls short.
+3. **f32 or f64:** `rapier3d-f64`, for one scalar from the document to the body and no cliff far
+   from the origin.
+4. **Orientation in the document:** three angles in degrees.
+5. **A kept world's velocities:** dropped, as with characters.
+6. **When M4 starts:** after the open merges of the showcase.
