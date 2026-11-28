@@ -359,6 +359,7 @@ fn a_pack_from_before_the_store_shares_its_images_and_keeps_its_document_and_has
             "title": null,
             "changes": null,
             "used_by": ["models/a.glb", "models/b.glb", "models/crate.glb"],
+            "used_by_roads": [],
         }]),
         "{list}"
     );
