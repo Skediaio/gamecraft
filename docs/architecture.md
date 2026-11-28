@@ -64,9 +64,10 @@ file), terrain edits (sculpting and painting as an ordered list of recipes over 
 water (`water` components: an outline and a level, derived into where it is water and how deep;
 `design/water.md`), decals (`decal` components: a flat image of the pack on a surface, decoration
 the simulation never sees), attachments (models mounted on a model's named sockets: a tree on the
-`model` component, placed through sockets the host measures; `design/attachments.md`), cables
-(`cable` components: two ends in their entities' frames and a sag, bent into a curve by the
-renderer; `design/cables.md`) and projects of packs layered by id are in
+`model` component, placed through sockets the host measures; `design/attachments.md`), a
+model's node animations played on the renderer by a launcher's shots (`design/animation.md`),
+cables (`cable` components: two ends in their entities' frames and a sag, bent into a curve
+by the renderer; `design/cables.md`) and projects of packs layered by id are in
 (`design/projects.md`). Planned: full orientation,
 layers, generators (forests, roads, rivers) (M3); rigid bodies and colliders (M4); scripts (M5).
 

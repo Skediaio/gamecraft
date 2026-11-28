@@ -26,6 +26,7 @@ change.
 | `crates/gamecraft-project/src/assets.rs` | The licence record (licence, author, source, title, changes) follows the records of `tools/visioncraft-assets/` | MIT |
 | `crates/gamecraft-render/src/culling.rs` | The count of what the models drew follows the renderer's own rule in `crates/visioncraft-render/src/{lod,lib}.rs` (one level per cell of 8 m by the distance to the cell's box; the box against the clip planes by its centre and extents), so that the numbers match what it draws | MIT |
 | `crates/gamecraft-engine/src/session.rs` | Modelled on `crates/visioncraft-core/src/session.rs` (registry, checks before the handler, snapshot undo, transactions) | MIT |
+| `crates/gamecraft-render/src/keyframes.rs` | Ported from `crates/visioncraft-core/src/keyframes.rs` (glTF node keyframes: channels, STEP/LINEAR/CUBICSPLINE sampling, the parent chain into model space); `playback.rs` follows its `playback.rs` (plays and flashes started at a time on the clock, their caps) | MIT |
 
 ## From 3DCraft (MIT, <https://github.com/johancoppens/3dcraft>)
 

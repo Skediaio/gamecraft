@@ -272,10 +272,12 @@ from the engine, as mechanisms with no game in them, in the order they are sched
    one item per cell, a colour one material for the whole world, and a near cell no draw (the
    item has its instance only where the cell takes over); and a horizon level of one item per
    block of 4 by 4 cells beyond 2 km, whose merged meshes are made the first frame a block takes
-   over, not at the sync (2026-11-27). Open: a copy in the project's cooked cache, plants merged
-   too, far cells kept out of the near shadow cascades (VisionCraft's
-   `set_item_shadow_cascades`, when its stage 1 is pinned), VisionCraft drawing the parts of an
-   item without binds between them (its stage 1).
+   over, not at the sync (2026-11-27). 2026-11-27: VisionCraft's stage 1 is pinned
+   (`cf8993a`): the parts of an item draw without binds between them, and a far level casts only
+   into the cascades that end at or beyond where it takes over (`set_item_shadow_cascades`;
+   `decisions.md`). Open: a copy in the project's cooked cache, plants merged too, VisionCraft
+   refreshing the cascades itself when an item's first cascade is set (today every live frame
+   draws every cascade again, because the shadow distance is set each frame).
 3. ~~**Terrain from a DEM at full resolution:**~~ Done 2026-11-25: a heightmap in tiles of 128 cells
    is a terrain source named in `world.json` by its shape and content hash, its samples files of
    the project (`worlds/<world>/terrain/heightmap/`), read by `terrain.import` from a PGM, text or
@@ -348,14 +350,16 @@ from the engine, as mechanisms with no game in them, in the order they are sched
     world without one is told in one sentence. `project.export` says which pack and files its
     world needs (`decisions.md`); with `with_assets` (2026-11-27) it copies them into `assets/`
     beside the file, which every command then finds on its own. Open: a bundle in one file (M11).
-13. **Weapon animation without a skeleton:** a model's parts move on keyframes, with no skinning.
-    The glTF node animations (translation, rotation, scale) are read and played. Clips are
-    started by events: `fire` on a launcher's shot, `reload` on a reload, `dry` on an empty
-    magazine. Recoil is a short kick on the weapon and the first-person camera that springs back.
-    Muzzle flash is a light and an emissive quad for one or two frames.
-    All of it is render-side: the simulation only gives the moment of the event, so the pinned
-    hashes stay. The keyframe playback in the renderer may need VisionCraft, as the shadow
-    filter did. Skinned characters stay in M6.
+13. ~~**Weapon animation without a skeleton:**~~ done 2026-11-27 (`design/animation.md`): the
+    glTF node animations (translation, rotation, scale) are read and played, the triangles under
+    an animated node as an item of their own that VisionCraft turns in place
+    (`Renderer::set_instance`, pinned rev `cf8993a`). Clips are started by events: `fire` on a
+    launcher's shot, `reload` on the reload its last shot starts, `dry` on a trigger pulled on an
+    empty magazine; the simulation tells them in `sim.step`'s `shots` (never hashed). Recoil is
+    a short kick on what fired and on the first-person camera, on a damped spring. Muzzle flash
+    is a light and an emissive quad for one or two frames. All of it is render-side: no pinned
+    hash moved. Open: a host other than the window handing shots to `view.render` and MCP,
+    looping clips and blends, a play seen in a cell's far level; skinned characters stay in M6.
 14. ~~**Attachments as separate models on sockets**~~: done 2026-11-26: a model's mount points
     are glTF nodes `socket_<name>` (position and full rotation), measured by the host as the
     bounds are; an attachment is a model of its own on the `model` component (`attachments`, a

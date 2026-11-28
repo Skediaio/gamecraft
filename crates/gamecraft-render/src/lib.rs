@@ -77,11 +77,13 @@ mod culling;
 pub mod decals;
 pub mod effects;
 pub mod hlod;
-mod image;
+pub mod image;
+pub mod keyframes;
 mod light;
 pub mod mesh;
 pub mod model;
 mod plants;
+pub mod playback;
 mod renderer;
 pub mod road_surface;
 pub mod roads;
@@ -99,6 +101,9 @@ pub use camera::{Camera, FOV_MAX_DEG, FOV_MIN_DEG};
 pub use effects::{Effects, Impact, Tracer};
 pub use image::encode_png;
 pub use light::wind_towards;
+pub use playback::{
+    FLASH_LIFE_S, Flash, MAX_FLASHES, MAX_PLAYS, Play, Playback, Shot, recoil_offset, recoil_share,
+};
 pub use renderer::WorldRenderer;
 #[cfg(not(target_arch = "wasm32"))]
 pub use renderer::headless_gpu;

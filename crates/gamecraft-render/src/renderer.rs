@@ -9,13 +9,15 @@ use crate::culling;
 use crate::decals::{self, DecalKey};
 use crate::effects::{self, Effects, Segment};
 use crate::hlod::{self, Cell, CellPlan, Content, FAR_M, HORIZON_M, Merged, NEAR_MIN_M};
+use crate::keyframes;
 use crate::light;
 use crate::mesh::{self, MeshData};
 use crate::model::{self, Alpha, ModelMaterial, TexRef};
 use crate::plants::{self, PartKind, PlantImage};
+use crate::playback::{self, Playback, Shot};
 use crate::road_surface::{self, FailedSurface, ResidentSurface};
 use crate::roads::RoadLook;
-use crate::shadows::ShadowFilter;
+use crate::shadows::{self, ShadowFilter};
 use crate::{
     Camera, FrameStats, HlodStats, LevelCount, ModelStats, Quality, RenderError, WaterStats,
 };
@@ -339,7 +341,7 @@ fn merge(
                 let Some(Ok(model)) = resident.get(asset) else {
                     continue;
                 };
-                let (_, coarsest) = model.shown(hidden);
+                let (_, coarsest, _) = model.shown(hidden);
                 for part in coarsest {
                     // A part without triangles is no part (it drew as an empty level before).
                     if part.indices.is_empty() {
@@ -406,7 +408,7 @@ fn placed(
         {
             // What the mounts on the model hide is part of what a far level shows.
             let hidden = hidden_nodes(m, world.all_model_sockets(), &[]);
-            let (_, coarsest) = model.shown(&hidden);
+            let (_, coarsest, _) = model.shown(&hidden);
             out.push(Placed::Model {
                 at: placement(e.position, e.rotation_y_deg, model_size(e, m)),
                 asset: m.asset.clone(),
@@ -615,7 +617,7 @@ impl HlodPlan {
                 // What the mounts on it hide is part of what the cell shows.
                 let hidden = hidden_nodes(m, sockets, &[]);
                 content.hidden(&hidden);
-                let (_, coarsest) = model.shown(&hidden);
+                let (_, coarsest, _) = model.shown(&hidden);
                 (end, coarsest.iter().map(|p| p.positions.len()).sum())
             } else if let Some(shape) = e.visible_shape() {
                 content.shape(e, shape);
@@ -785,7 +787,9 @@ impl Source<'_> {
 
 /// One character item: the characters it draws, in instance order, and where it drew them.
 struct CharacterGroup {
-    item: vc::ItemId,
+    /// The items the group draws with: the parts at rest, and those that move with an animated
+    /// node of the model ([`RowItem`]); every one has the group's instances.
+    items: Vec<RowItem>,
     ids: Vec<EntityId>,
     /// For each of `ids`, the attachment shown (its path), or the entity's own model (empty).
     paths: Vec<Vec<String>>,
@@ -809,9 +813,14 @@ struct ModelItem {
     /// Where each level ends by the component, the file and the rule alone (without the far
     /// level's margin).
     own_until_m: Vec<f64>,
+    /// The entity of each instance (an attachment's: the entity it is shown on).
+    ids: Vec<EntityId>,
+    /// The items the row draws with when it is a static row (empty for the row that only
+    /// counts a character group, whose items are the group's).
+    items: Vec<RowItem>,
     /// The item's instances, as last handed to the renderer.
     instances: Vec<Mat4>,
-    /// Triangles each level submits per instance, finest first.
+    /// Triangles each level submits per instance, finest first (the moving parts' included).
     triangles: Vec<u64>,
     /// The level of the file each of those is (a level without geometry is left out).
     drawn: Vec<usize>,
@@ -1325,6 +1334,23 @@ pub struct WorldRenderer {
     /// The decal images uploaded, by path inside a pack's `assets/` folder, kept from one
     /// rebuild to the next; or why one cannot be drawn ([`FailedImage`]).
     decal_images: BTreeMap<String, Result<ResidentImage, FailedImage>>,
+    /// The sun's shadow cascades of the last frame drawn or picture made, live frames and
+    /// pictures alike: a far level made since is told at once from which cascade it casts, and
+    /// when they change every far item is told again ([`WorldRenderer::aim`]).
+    cascades: Option<shadows::Cascades>,
+    /// What plays on the models: clips started by a shot, the kicks and the muzzle flashes.
+    playback: Playback,
+    /// Every instance a play or a kick moved at the last frame, with where its item's list
+    /// has it: put back before the next frame poses again ([`WorldRenderer::pose`]).
+    posed: Vec<(vc::ItemId, u32, Mat4)>,
+    /// The item of the flashes' glowing quads and its material, when the quad could be
+    /// uploaded (kept for the renderer's life).
+    flash_quad: Option<(vc::ItemId, vc::MaterialId)>,
+    /// The lights handed to the renderer at the last frame, the flashes' included: set again
+    /// only when they change.
+    lights_set: Vec<vc::Light>,
+    /// The glowing quads of the last frame's flashes, as last handed to the renderer.
+    flash_instances: Vec<Mat4>,
 }
 
 /// A model that could not be read or uploaded: why, and the asset files it was being read
@@ -1351,6 +1377,12 @@ struct ResidentModel {
     /// says of the distances, and the sentences about a broken set (said once per build that
     /// draws the model).
     read: Levels,
+    /// The parts that move with the file's node animations, by animated node.
+    movers: Vec<Mover>,
+    /// The file's animation (its nodes and clips); `None` when it has none that could be read.
+    animation: Option<model::Animation>,
+    /// What could not be read of the animation, as sentences.
+    warnings: Vec<String>,
     meshes: Vec<vc::MeshId>,
     materials: Vec<vc::MaterialId>,
     /// The textures it took in use, each once, to release with it ([`TextureCache::release`]).
@@ -1377,23 +1409,54 @@ struct ResidentModel {
 struct Variant {
     levels: Vec<ResidentLevel>,
     coarsest: Vec<CpuPart>,
+    /// The parts that move with the file's animation among the nodes that are left.
+    movers: Vec<Mover>,
 }
 
 /// One level of detail of a model on the GPU: the meshes it draws (one per material and set
 /// of levels that share them) and their triangles. A mesh every level draws is in each.
+/// `triangles` counts every triangle of the level, the parts at rest's and the moving ones'
+/// ([`ResidentModel::movers`]); `parts` holds the parts at rest only.
 struct ResidentLevel {
     parts: Vec<(vc::MeshId, vc::MaterialId)>,
     triangles: u64,
 }
 
+/// The parts of a model that move together with an animated node of its file: a clip that
+/// moves the node (or an animated node above it) moves them. One item of every row of the
+/// model draws them ([`RowItem`]).
+struct Mover {
+    /// The animated node, an index into the animation's rig.
+    node: usize,
+    /// The animated nodes from the outermost to this one whose play moves the parts.
+    chain: Vec<usize>,
+    /// The inverse of each of their model-space rest matrices, as `chain` orders them.
+    rest: Vec<Mat4>,
+    /// What the mover draws per level of detail, as [`ResidentModel::levels`].
+    levels: Vec<ResidentLevel>,
+}
+
+/// One item of a row of a model: the parts at rest, or those of one mover; every item of a
+/// row has the row's instances.
+struct RowItem {
+    item: vc::ItemId,
+    /// The animated node the item's parts move with; `None` for the parts at rest.
+    mover: Option<usize>,
+    /// Where `set_instances` put each instance of the list ([`vc::Renderer::instance_order`]).
+    order: Vec<u32>,
+}
+
 impl ResidentModel {
-    /// How the model is drawn with the nodes `hidden` left out: its levels and its coarsest
-    /// geometry. For no names the model's own; for names whose variant could not be built the
-    /// model's own too (the nodes are drawn, and the sync that tried said why).
-    fn shown(&self, hidden: &[String]) -> (&[ResidentLevel], &[CpuPart]) {
+    /// How the model is drawn with the nodes `hidden` left out: its levels, its coarsest
+    /// geometry and the parts that move with the file's animation. For no names the model's
+    /// own; for names whose variant could not be built the model's own too (the nodes are
+    /// drawn, and the sync that tried said why).
+    fn shown(&self, hidden: &[String]) -> (&[ResidentLevel], &[CpuPart], &[Mover]) {
         match self.variants.get(hidden) {
-            Some(Ok(variant)) if !hidden.is_empty() => (&variant.levels, &variant.coarsest),
-            _ => (&self.levels, &self.coarsest),
+            Some(Ok(variant)) if !hidden.is_empty() => {
+                (&variant.levels, &variant.coarsest, &variant.movers)
+            }
+            _ => (&self.levels, &self.coarsest, &self.movers),
         }
     }
 }
@@ -1483,6 +1546,21 @@ impl WorldRenderer {
             });
             renderer.add_lod_item(&[(u.sphere, material, f32::INFINITY)], &[])
         });
+        // A muzzle flash's glowing quad: one in the model's own XY plane, turned to the camera
+        // by its instance; it casts no shadow.
+        let flash_quad = upload_mesh(&mut renderer, &flash_quad_mesh())
+            .ok()
+            .map(|mesh| {
+                let material = renderer.add_material(&vc::Material {
+                    emissive: playback::FLASH_COLOR,
+                    emissive_strength: FLASH_EMISSIVE_STRENGTH,
+                    double_sided: true,
+                    ..Default::default()
+                });
+                let item = renderer.add_lod_item(&[(mesh, material, f32::INFINITY)], &[]);
+                renderer.set_item_shadow_cascades(item, u8::MAX);
+                (item, material)
+            });
         // A camera sees the sun's glare and the air's own colour far off (VisionCraft's
         // studio sets both for every picture).
         renderer.set_sun_glare(1.0);
@@ -1536,6 +1614,12 @@ impl WorldRenderer {
             water_problems: Vec::new(),
             cable_problems: Vec::new(),
             decal_images: BTreeMap::new(),
+            cascades: None,
+            playback: Playback::default(),
+            posed: Vec::new(),
+            flash_quad,
+            lights_set: Vec::new(),
+            flash_instances: Vec::new(),
         };
         world_renderer.apply_environment(&Environment::default(), false);
         world_renderer
@@ -1639,6 +1723,9 @@ impl WorldRenderer {
         self.light_spots = None;
         self.water_env = None;
         self.synced = None;
+        // Nothing plays in a world that is closed: another opened starts at rest.
+        self.playback.clear();
+        self.posed.clear();
     }
 
     /// The problems of the last sync, the lights' included.
@@ -1842,7 +1929,10 @@ impl WorldRenderer {
         }
         let format = Blit::check_target(&self.device, target)?;
         let aspect = f64::from(self.size.0) / f64::from(self.size.1);
-        let (view, proj, eye) = self.aim(camera, aspect, time_s);
+        let cascades = live_quality(self.quality, self.shadow_filter).cascades;
+        let (view, proj, eye) = self.aim(camera, aspect, time_s, self.lod_scale, cascades);
+        self.pose(time_s);
+        self.show_flashes(time_s, view);
         self.place_far_cells(eye, self.lod_scale, false);
         self.renderer.set_camera(view, proj, eye);
         let sights: Vec<vc::LineVertex> = if self.crosshair {
@@ -1869,15 +1959,33 @@ impl WorldRenderer {
         Ok(())
     }
 
-    /// Shadows and the clock for a view from `camera`; its matrices and eye.
-    fn aim(&mut self, camera: &Camera, aspect: f64, time_s: f64) -> (Mat4, Mat4, Vec3) {
+    /// Shadows and the clock for a view from `camera`; its matrices and eye. Shadows reach
+    /// twice the distance to the point looked at, and the far levels are told again from which
+    /// cascade they cast when the splits move ([`shadows::Cascades`]): a frame divides the
+    /// far levels' distances by `lod_scale` and draws `cascades` of them. The renderer draws
+    /// every cascade again as the distance is set, so each frame shows the cascades as they
+    /// were last told.
+    fn aim(
+        &mut self,
+        camera: &Camera,
+        aspect: f64,
+        time_s: f64,
+        lod_scale: f32,
+        cascades: u32,
+    ) -> (Mat4, Mat4, Vec3) {
         self.place_decals(DVec3::from_array(camera.position));
         let reach =
             (DVec3::from_array(camera.target) - DVec3::from_array(camera.position)).length();
-        self.renderer
-            .set_shadow_distance((reach * SHADOW_SHARE).clamp(SHADOW_MIN_M, SHADOW_MAX_M) as f32);
+        let distance = (reach * SHADOW_SHARE).clamp(SHADOW_MIN_M, SHADOW_MAX_M) as f32;
+        let (view, proj, eye) = camera.matrices(aspect, self.planes(camera));
+        let splits = shadows::Cascades::of(proj, distance, cascades, lod_scale);
+        if self.cascades != Some(splits) {
+            self.set_far_cascades(splits);
+            self.cascades = Some(splits);
+        }
+        self.renderer.set_shadow_distance(distance);
         self.renderer.set_time(time_s);
-        camera.matrices(aspect, self.planes(camera))
+        (view, proj, eye)
     }
 
     /// The near and far planes of a view from `camera` ([`Camera::planes`]): a view that
@@ -1889,6 +1997,18 @@ impl WorldRenderer {
             [self.ground, self.sea_level].into_iter().flatten(),
             self.hidden.is_some(),
         )
+    }
+
+    /// Tells every far item, of the cells and of the horizon's blocks, that it casts only into
+    /// the cascades from the first one beyond its take-over distance on.
+    fn set_far_cascades(&mut self, cascades: shadows::Cascades) {
+        let Built { hlod, horizon, .. } = &self.built;
+        for level in hlod.values().chain(horizon.values()) {
+            if let Some(item) = level.item {
+                self.renderer
+                    .set_item_shadow_cascades(item, cascades.first_for(level.near_m));
+            }
+        }
     }
 
     /// Gives every far item its instance, or takes it, for a frame from `eye`. An item has
@@ -1970,12 +2090,179 @@ impl WorldRenderer {
                 .map(|(e, path)| on_frame(world, e, path, || character_pose(e, group.body)))
                 .collect();
             if instances != group.instances {
-                self.renderer.set_instances(group.item, &instances);
+                // Every item of the row at rest again, each instance where the list has it
+                // now; what a play moved is put back from there.
+                let order = vc::Renderer::instance_order(&instances);
+                for item in &group.items {
+                    self.renderer.set_instances(item.item, &instances);
+                    self.posed.retain(|(moved, _, _)| *moved != item.item);
+                }
+                for item in &mut group.items {
+                    item.order.clone_from(&order);
+                }
                 if let Some(row) = group.model.and_then(|i| models.get_mut(i)) {
                     row.instances.clone_from(&instances);
                 }
                 group.instances = instances;
             }
+        }
+    }
+
+    /// A launcher's shot, as the simulation reports it: from `at_s` on the clock every model
+    /// of `entity` that has a clip named for the shot plays it (its own model and its
+    /// attachments; `fire`, `reload` or `dry`), a shot kicks what fired it
+    /// ([`Self::recoil_deg`]) and lights a muzzle flash at `muzzle`. Nothing changes for a
+    /// model without the clip. The frames from `at_s` on show it until the clip ends, and a
+    /// picture at `at_s` shows the same as a live frame then.
+    pub fn shot(&mut self, entity: EntityId, shot: Shot, at_s: f64, muzzle: [f64; 3]) {
+        if !at_s.is_finite() || !muzzle.iter().all(|v| v.is_finite()) {
+            return;
+        }
+        self.playback.play(playback::Play {
+            entity,
+            clip: shot.clip().to_string(),
+            start_s: at_s,
+            looped: false,
+        });
+        if shot == Shot::Fire {
+            self.playback.recoil(entity, at_s);
+            self.playback.flash(playback::Flash::muzzle(at_s, muzzle));
+        }
+    }
+
+    /// How many degrees up the latest shot of `entity` holds a camera at `time_s`: what a
+    /// first-person view adds to its pitch. It springs back to 0 within half a second.
+    pub fn recoil_deg(&self, entity: EntityId, time_s: f64) -> f64 {
+        self.playback.recoil_deg(entity, time_s)
+    }
+
+    /// What plays now and what is kept of it, for tests and for a host that says it.
+    pub fn playback(&self) -> &Playback {
+        &self.playback
+    }
+
+    /// [`Self::playback`] to change: a looped play, which the window's shots never start. For
+    /// measurements.
+    pub fn playback_mut_for_test(&mut self) -> &mut Playback {
+        &mut self.playback
+    }
+
+    /// Puts back every instance a play or a kick moved at the frame before, then moves those
+    /// of the plays that show at `time_s` and of the kicks then: the parts that move with an
+    /// animated node by the clip, from where it stands `time_s` after its start, and what
+    /// fired a shot by its kick. A clip that has not started, or that no model of the entity
+    /// has, draws nothing; a play whose every clip is over is forgotten.
+    fn pose(&mut self, time_s: f64) {
+        for (item, index, rest) in std::mem::take(&mut self.posed) {
+            self.renderer.set_instance(item, index as usize, rest);
+        }
+        let Self {
+            renderer,
+            built,
+            models,
+            playback,
+            posed,
+            ..
+        } = self;
+        let mut ended = Vec::new();
+        for (pi, play) in playback.plays().iter().enumerate() {
+            let since = time_s - play.start_s;
+            // A clip that has not started is kept for the frame it starts in; one that is over
+            // (or that no model of the entity has) is forgotten.
+            let mut lives = since.is_finite() && since < 0.0;
+            if since.is_finite() && since >= 0.0 {
+                for row in built.rows_of(play.entity, true) {
+                    let Some(Ok(m)) = models.get(row.asset) else {
+                        continue;
+                    };
+                    let Some(animation) = &m.animation else {
+                        continue;
+                    };
+                    let Some(clip) = animation
+                        .clip(&play.clip)
+                        .and_then(|c| animation.clips.get(c))
+                    else {
+                        continue;
+                    };
+                    if play.looped || since < f64::from(clip.duration) {
+                        lives = true;
+                        pose_row(
+                            renderer,
+                            row,
+                            &m.movers,
+                            Some((&animation.rig, clip, since, play.looped)),
+                            None,
+                            posed,
+                        );
+                    }
+                }
+            }
+            if !lives {
+                ended.push(pi);
+            }
+        }
+        for pi in ended.into_iter().rev() {
+            playback.remove_play(pi);
+        }
+        for recoil in playback.recoils() {
+            let (pitch, back) = playback::recoil_offset(time_s - recoil.start_s);
+            if pitch == 0.0 && back == 0.0 {
+                continue;
+            }
+            let kick = Mat4::from_rotation_x(deg_to_rad(pitch) as f32)
+                * Mat4::from_translation(Vec3::new(0.0, 0.0, back as f32));
+            for row in built.rows_of(recoil.entity, false) {
+                let movers: &[Mover] = match models.get(row.asset) {
+                    Some(Ok(m)) => &m.movers,
+                    _ => &[],
+                };
+                pose_row(renderer, row, movers, None, Some(kick), posed);
+            }
+        }
+    }
+
+    /// The flashes that show at `time_s` from `view`: their lights beside the world's (set
+    /// again when they change), and a glowing quad at each muzzle, turned to the camera.
+    fn show_flashes(&mut self, time_s: f64, view: Mat4) {
+        let showing: Vec<&playback::Flash> = self
+            .playback
+            .flashes()
+            .iter()
+            .filter(|f| f.shows_at(time_s))
+            .collect();
+        let mut lights: Vec<vc::Light> = self.spots.iter().map(vc_light).collect();
+        lights.extend(showing.iter().map(|f| vc::Light {
+            position: Vec3::from_array(f.position),
+            kind: vc::LightKind::Point,
+            color: Vec3::from_array(f.color),
+            intensity: f.lumens,
+            range_m: f.range_m,
+        }));
+        if lights != self.lights_set {
+            self.renderer.set_lights(&lights);
+            self.lights_set = lights;
+        }
+        let Some((item, _)) = self.flash_quad else {
+            return;
+        };
+        // The camera's right and up in the world: the view's inverse holds them as its axes.
+        let axes = view.inverse();
+        let (right, up) = (axes.x_axis.truncate(), axes.y_axis.truncate());
+        let instances: Vec<Mat4> = showing
+            .iter()
+            .map(|f| {
+                let (s, p) = (f.size_m, Vec3::from_array(f.position));
+                Mat4::from_cols(
+                    (right * s).extend(0.0),
+                    (up * s).extend(0.0),
+                    right.cross(up).extend(0.0),
+                    p.extend(1.0),
+                )
+            })
+            .collect();
+        if instances != self.flash_instances && instances.iter().all(|m| m.is_finite()) {
+            self.renderer.set_instances(item, &instances);
+            self.flash_instances = instances;
         }
     }
 
@@ -2064,7 +2351,16 @@ impl WorldRenderer {
         request.validate()?;
         let (width, height) = (request.width, request.height);
         let aspect = f64::from(width) / f64::from(height);
-        let (view, proj, eye) = self.aim(&request.camera, aspect, request.time_s);
+        // A picture is drawn at the highest quality, with four cascades.
+        let (view, proj, eye) = self.aim(
+            &request.camera,
+            aspect,
+            request.time_s,
+            1.0,
+            vc::Quality::HIGH.cascades,
+        );
+        self.pose(request.time_s);
+        self.show_flashes(request.time_s, view);
         // A picture is settled: every far cell by its distance alone, at the highest quality.
         self.place_far_cells(eye, 1.0, true);
         // The picture's exposure and the world's, in EV100; both only for a picture with an
@@ -2304,9 +2600,9 @@ impl WorldRenderer {
     /// How many draw items the renderer holds (terrain chunks, shape groups, characters,
     /// plants, not the impact puffs' own): for tests that a sync leaves nothing behind.
     pub fn item_count(&self) -> usize {
-        self.renderer
-            .item_count()
-            .saturating_sub(usize::from(self.puffs.is_some()))
+        self.renderer.item_count().saturating_sub(
+            usize::from(self.puffs.is_some()) + usize::from(self.flash_quad.is_some()),
+        )
     }
 
     /// The far levels item by item, for tests: how many parts the one item of each cell has,
@@ -2324,6 +2620,13 @@ impl WorldRenderer {
     /// forward, post): the renderer's own statistics, for measurements.
     pub fn frame_pass_draws(&self) -> Vec<(&'static str, u32)> {
         self.renderer.stats().pass_draws
+    }
+
+    /// The calls issued per pass group of the last live frame, as [`Self::frame_pass_draws`]
+    /// counts draws: one per direct draw and one per indirect multi-draw, whose sub-draws the
+    /// draws count one each. For measurements.
+    pub fn frame_pass_calls(&self) -> Vec<(&'static str, u32)> {
+        self.renderer.stats().pass_calls
     }
 
     /// How many materials of plain colours the scene holds, for tests: one per colour that
@@ -2399,6 +2702,8 @@ impl WorldRenderer {
             &self.asset_files,
         );
         free(&mut self.renderer, &mut self.built);
+        // Every item of the scene is new: nothing posed is left to put back.
+        self.posed.clear();
         let mut problems = self.setup_problems.clone();
         problems.extend(hidden_problems);
         problems.append(&mut self.hlod_notes.clone());
@@ -2450,6 +2755,7 @@ impl WorldRenderer {
             problems: &mut problems,
             colors: &mut self.colour_materials,
             build,
+            cascades: self.cascades,
         };
         scene.roads(world, field.as_deref(), &self.surfaces);
         match field.as_deref() {
@@ -2878,6 +3184,201 @@ fn free_hlod(r: &mut vc::Renderer, built: HlodBuilt) {
     }
 }
 
+/// What one level of detail of a model draws of its uploaded prims: with `node` `None` the
+/// parts at rest (those of no mover, and of the movers in `at_rest`, which could not be made),
+/// else the parts that move with that animated node.
+fn level_parts(
+    uploaded: &[Option<(vc::MeshId, vc::MaterialId, u64)>],
+    data: &model::ModelData,
+    level: usize,
+    node: Option<usize>,
+    at_rest: &[usize],
+) -> ResidentLevel {
+    let mut parts = Vec::new();
+    let mut triangles = 0u64;
+    for (i, (part, &mask)) in uploaded.iter().zip(&data.lods.drawn_at).enumerate() {
+        let mover = data.prims.get(i).and_then(|p| p.mover);
+        let mine = match node {
+            None => mover.is_none_or(|m| at_rest.contains(&m)),
+            Some(node) => mover == Some(node),
+        };
+        if let Some((mesh, material, count)) = part
+            && mine
+            && mask >> level & 1 == 1
+        {
+            parts.push((*mesh, *material));
+            triangles += count;
+        }
+    }
+    ResidentLevel { parts, triangles }
+}
+
+/// One instance of a row of a model, with what poses it.
+#[derive(Clone, Copy)]
+struct RowRef<'a> {
+    asset: &'a str,
+    items: &'a [RowItem],
+    instances: &'a [Mat4],
+    at: usize,
+}
+
+impl Built {
+    /// The instances of `entity` that a play (`plays`) or a kick shows on: a character's
+    /// attachments (what it holds), and for a kick also the entity's own model when the
+    /// entity is not a character (a mounted weapon); for a play every model of the entity,
+    /// the character's own body included. Only rows with parts that move.
+    fn rows_of(&self, entity: EntityId, plays: bool) -> impl Iterator<Item = RowRef<'_>> + '_ {
+        let held = self.characters.iter().flat_map(move |g| {
+            let asset = g
+                .model
+                .and_then(|i| self.models.get(i))
+                .map_or("", |row| row.asset.as_str());
+            g.ids
+                .iter()
+                .enumerate()
+                .filter(move |(_, id)| **id == entity)
+                .filter(move |&(at, _)| {
+                    g.items.iter().any(|i| i.mover.is_some())
+                        && (plays || !g.paths.get(at).is_none_or(|p| p.is_empty()))
+                })
+                .map(move |(at, _)| RowRef {
+                    asset,
+                    items: &g.items,
+                    instances: &g.instances,
+                    at,
+                })
+        });
+        let own = self.models.iter().flat_map(move |row| {
+            row.ids
+                .iter()
+                .enumerate()
+                .filter(move |(_, id)| **id == entity)
+                .filter(move |&(_, _)| {
+                    !row.items.is_empty() && (plays || row.items.iter().any(|i| i.mover.is_none()))
+                })
+                .map(move |(at, _)| RowRef {
+                    asset: &row.asset,
+                    items: &row.items,
+                    instances: &row.instances,
+                    at,
+                })
+        });
+        held.chain(own)
+    }
+}
+
+/// A clip playing: the rig, the clip, how many seconds in, and whether it loops.
+type Playing<'a> = (&'a keyframes::Rig, &'a keyframes::Clip, f64, bool);
+
+/// Moves instance `at` of a row ([`RowRef`]): by the kick, and, where a clip plays, the parts
+/// of every mover by how far the play turned its node. An instance put anywhere but where its
+/// list has it is remembered in `posed`, with where that is.
+fn pose_row(
+    r: &mut vc::Renderer,
+    row: RowRef<'_>,
+    movers: &[Mover],
+    playing: Option<Playing<'_>>,
+    kick: Option<Mat4>,
+    posed: &mut Vec<(vc::ItemId, u32, Mat4)>,
+) {
+    let RowRef {
+        items,
+        instances,
+        at,
+        ..
+    } = row;
+    let Some(&rest) = instances.get(at) else {
+        return;
+    };
+    let with_kick = kick.map_or(rest, |k| rest * k);
+    let space = playing
+        .filter(|(_, _, since, _)| since.is_finite() && *since >= 0.0)
+        .map(|(rig, clip, since, looped)| rig.space(&keyframes::sample(rig, clip, since, looped)));
+    for item in items {
+        let Some(&index) = item.order.get(at) else {
+            continue;
+        };
+        let matrix = match (item.mover, space.as_ref()) {
+            (None, _) => with_kick,
+            (Some(node), Some(space)) => match movers.iter().find(|m| m.node == node) {
+                Some(mover) => with_kick * mover.motion(space),
+                None => with_kick,
+            },
+            (Some(_), None) => with_kick,
+        };
+        if matrix != rest {
+            r.set_instance(item.item, index as usize, matrix);
+            posed.push((item.item, index, rest));
+        }
+    }
+}
+
+impl Mover {
+    /// How far the play has turned the parts when the rig's nodes are at `space` (the rig's
+    /// model-space matrices at the time): the rest pose is the identity.
+    fn motion(&self, space: &[Mat4]) -> Mat4 {
+        self.chain
+            .iter()
+            .zip(&self.rest)
+            .fold(Mat4::IDENTITY, |m, (&k, &rest)| {
+                m * space.get(k).copied().unwrap_or(Mat4::IDENTITY) * rest
+            })
+    }
+
+    /// The mover of animated `node` of `animation`, whose rig's rest matrices are `space`:
+    /// the chain of animated nodes above it, with the inverses of their rest matrices. `Err`
+    /// (and why) when one of them has no inverse.
+    fn of(node: usize, animation: &model::Animation, space: &[Mat4]) -> Result<Mover, String> {
+        let mut chain = Vec::new();
+        let mut next = Some(node);
+        // Bounded: every node of the file once.
+        for _ in 0..=animation.rig.parents.len() {
+            let Some(i) = next else {
+                break;
+            };
+            if animation.animated.contains(&i) {
+                chain.push(i);
+            }
+            next = animation.rig.parents.get(i).copied().flatten();
+        }
+        chain.reverse();
+        let mut rest = Vec::with_capacity(chain.len());
+        for &k in &chain {
+            let inverse = space.get(k).copied().unwrap_or(Mat4::IDENTITY).inverse();
+            if !inverse.is_finite() {
+                return Err(format!(
+                    "node {k} moves, but its rest transform cannot be turned around (a scale of zero)"
+                ));
+            }
+            rest.push(inverse);
+        }
+        Ok(Mover {
+            node,
+            chain,
+            rest,
+            levels: Vec::new(),
+        })
+    }
+}
+
+/// How bright a muzzle flash's quad glows, cd/m2 per unit of its emissive colour: a fire's.
+const FLASH_EMISSIVE_STRENGTH: f32 = 50_000.0;
+
+/// A unit quad in the XY plane, facing +Z: a flash's glowing quad, turned by its instance.
+fn flash_quad_mesh() -> MeshData {
+    MeshData {
+        positions: vec![
+            [-0.5, -0.5, 0.0],
+            [0.5, -0.5, 0.0],
+            [0.5, 0.5, 0.0],
+            [-0.5, 0.5, 0.0],
+        ],
+        normals: vec![[0.0, 0.0, 1.0]; 4],
+        indices: vec![0, 1, 2, 0, 2, 3],
+        uvs: None,
+    }
+}
+
 /// The triangles the view pass of a frame submitted, of the renderer's statistics.
 fn forward_triangles(stats: &vc::RenderStats) -> u64 {
     stats
@@ -3149,57 +3650,98 @@ fn read_model(
     Ok((data, used.into_inner()))
 }
 
+/// What moves in a model that was read and uploaded: per animated node with triangles of its
+/// own, in node order, a [`Mover`] (a node whose chain cannot be turned around leaves its
+/// triangles at rest, and is in the second list with why in `warnings`).
+fn movers_of(
+    data: &model::ModelData,
+    uploaded: &[Option<(vc::MeshId, vc::MaterialId, u64)>],
+    warnings: &mut Vec<String>,
+) -> (Vec<Mover>, Vec<usize>) {
+    let mut moving: Vec<usize> = data.prims.iter().filter_map(|p| p.mover).collect();
+    moving.sort_unstable();
+    moving.dedup();
+    let mut at_rest: Vec<usize> = Vec::new();
+    let mut movers: Vec<Mover> = Vec::new();
+    if let Some(animation) = &data.animation {
+        let space = animation.rig.rest_space();
+        for &node in &moving {
+            match Mover::of(node, animation, &space) {
+                Ok(mut mover) => {
+                    mover.levels = data
+                        .lods
+                        .read
+                        .drawn
+                        .iter()
+                        .map(|&level| level_parts(uploaded, data, level, Some(node), &at_rest))
+                        .collect();
+                    movers.push(mover);
+                }
+                Err(why) => {
+                    warnings.push(why);
+                    at_rest.push(node);
+                }
+            }
+        }
+    }
+    (movers, at_rest)
+}
+
 /// The levels of detail of a model that was read and uploaded: per level of the file that
-/// draws, the uploaded parts that draw there (a mesh and its material) and their triangles;
-/// and the coarsest level's parts on the CPU, for the far levels of cells. `uploaded` and
-/// `cpu` are per prim of the data, in its order; `meshes` are the ids uploaded for it, in the
-/// order of the `cpu` entries that are `Some`.
+/// draws, the uploaded parts that draw there (a mesh and its material) and their triangles,
+/// the parts that move with the file's animation ([`movers_of`]) included; and the coarsest
+/// level's parts on the CPU, for the far levels of cells, at rest. `uploaded` and `cpu` are
+/// per prim of the data, in its order; `meshes` are the ids uploaded for it, in the order of
+/// the `cpu` entries that are `Some`.
 fn levels_of(
     data: &model::ModelData,
     uploaded: &[Option<(vc::MeshId, vc::MaterialId, u64)>],
     cpu: &[Option<CpuMesh>],
     meshes: &[vc::MeshId],
+    movers: &[Mover],
+    at_rest: &[usize],
 ) -> (Vec<ResidentLevel>, Vec<CpuPart>) {
     let levels: Vec<ResidentLevel> = data
         .lods
         .read
         .drawn
         .iter()
-        .map(|&level| {
-            let mut parts = Vec::new();
-            let mut triangles = 0u64;
-            for (part, &mask) in uploaded.iter().zip(&data.lods.drawn_at) {
-                if let Some((mesh, material, count)) = part
-                    && mask >> level & 1 == 1
-                {
-                    parts.push((*mesh, *material));
-                    triangles += count;
+        .enumerate()
+        .map(|(at, &level)| {
+            let mut rest = level_parts(uploaded, data, level, None, at_rest);
+            // The count of what the level draws, the moving parts' included.
+            for mover in movers {
+                if let Some(moving) = mover.levels.get(at) {
+                    rest.triangles += moving.triangles;
                 }
             }
-            ResidentLevel { parts, triangles }
+            rest
         })
         .collect();
-    // The coarsest level's geometry stays on the CPU for the far levels of cells.
+    // The coarsest level's geometry stays on the CPU for the far levels of cells: the parts at
+    // rest and the moving ones, as the model stands at rest.
     let coarsest = levels
         .last()
-        .map(|level| {
-            level
-                .parts
+        .into_iter()
+        .flat_map(|level| level.parts.iter().copied())
+        .chain(
+            movers
                 .iter()
-                .filter_map(|&(mesh, material)| {
-                    let at = meshes.iter().position(|&m| m == mesh)?;
-                    let (positions, normals, uvs, indices) = cpu.get(at).cloned().flatten()?;
-                    Some(CpuPart {
-                        positions,
-                        normals,
-                        uvs,
-                        indices,
-                        material,
-                    })
-                })
-                .collect()
+                .filter_map(|mover| mover.levels.last())
+                .flat_map(|level| level.parts.iter().copied()),
+        )
+        .filter_map(|(mesh, material)| {
+            let at = meshes.iter().position(|&m| m == mesh)?;
+            let (positions, normals, uvs, indices) = cpu.get(at).cloned().flatten()?;
+            Some(CpuPart {
+                positions,
+                normals,
+                uvs,
+                indices,
+                material,
+            })
         })
-        .unwrap_or_default();
+        .collect();
     (levels, coarsest)
 }
 
@@ -3222,6 +3764,9 @@ fn upload_model(
         size_m: data.lods.size_m,
         coarsest: Vec::new(),
         read: data.lods.read.clone(),
+        movers: Vec::new(),
+        animation: data.animation.clone(),
+        warnings: data.warnings.clone(),
         meshes: Vec::new(),
         materials: Vec::new(),
         cpu_materials: Vec::new(),
@@ -3332,7 +3877,11 @@ fn upload_model(
         out.free(r, textures);
         return Err(FailedModel { why, files });
     }
-    let (levels, coarsest) = levels_of(&data, &uploaded, &cpu, &out.meshes);
+    // What moves: the animated nodes with triangles of their own, in node order. A node
+    // whose chain cannot be turned around leaves its triangles at rest.
+    let (movers, at_rest) = movers_of(&data, &uploaded, &mut out.warnings);
+    out.movers = movers;
+    let (levels, coarsest) = levels_of(&data, &uploaded, &cpu, &out.meshes, &out.movers, &at_rest);
     out.levels = levels;
     out.coarsest = coarsest;
     if !notes.is_empty() {
@@ -3399,8 +3948,13 @@ fn build_variant(
         return Err(why);
     }
     model.meshes.extend(meshes.iter().copied());
-    let (levels, coarsest) = levels_of(&data, &uploaded, &cpu, &meshes);
-    Ok(Variant { levels, coarsest })
+    let (movers, at_rest) = movers_of(&data, &uploaded, &mut model.warnings);
+    let (levels, coarsest) = levels_of(&data, &uploaded, &cpu, &meshes, &movers, &at_rest);
+    Ok(Variant {
+        levels,
+        coarsest,
+        movers,
+    })
 }
 
 /// The uploaded textures of a model's material.
@@ -3583,6 +4137,9 @@ struct Scene<'a> {
     colors: &'a mut BTreeMap<[u32; 3], ColourMaterial>,
     /// This build's number, stamped on every colour it asks for.
     build: u64,
+    /// The sun's shadow cascades of the last frame, when a frame was drawn: a far item made
+    /// now is told at once from which cascade it casts, before its first frame.
+    cascades: Option<shadows::Cascades>,
 }
 
 impl Scene<'_> {
@@ -3792,7 +4349,10 @@ impl Scene<'_> {
     /// previous build in `kept` while its content, assets and take-over distance are the same.
     /// The item draws its meshes until [`FAR_M`], and has its instance only where it is far
     /// enough to take over ([`WorldRenderer::place_far_cells`]): what is near costs no draw, in
-    /// any pass. `built` counts the cells whose meshes were made. With `horizon` the plan is
+    /// any pass. It casts shadows only into the cascades that end at or beyond where it takes
+    /// over (`set_item_shadow_cascades`), so a near cascade spends no draw on it; told again
+    /// for every far item when the splits move ([`WorldRenderer::set_far_cascades`]). `built`
+    /// counts the cells whose meshes were made. With `horizon` the plan is
     /// the horizon level's blocks: their merged meshes are not made here but the first frame
     /// each takes over, from what is kept for it meanwhile ([`Pending`]).
     fn far_levels(
@@ -3866,6 +4426,15 @@ impl Scene<'_> {
                 *cell,
                 meshes,
             );
+            // Out of the cascades that end before the level takes over: before the item's
+            // first frame (VisionCraft keeps a cascade it has already drawn). Before any
+            // frame was drawn there are no splits yet; the next frame tells every far item.
+            if let Some(item) = item
+                && let Some(cascades) = self.cascades
+            {
+                self.r
+                    .set_item_shadow_cascades(item, cascades.first_for(cell_plan.near_m));
+            }
             if item.is_some() {
                 *built += 1;
             }
@@ -3973,6 +4542,9 @@ impl Scene<'_> {
                 self.problems.push(format!("Model `{asset}`: {note}"));
             }
             for warning in &m.read.warnings {
+                self.problems.push(format!("Model `{asset}`: {warning}"));
+            }
+            for warning in &m.warnings {
                 self.problems.push(format!("Model `{asset}`: {warning}"));
             }
             // By what decides the levels, in a map: a thousand scattered copies, each its
@@ -4115,8 +4687,11 @@ impl Scene<'_> {
                 }
                 // With the nodes the mounts hide left out ([`ResidentModel::shown`]); a model
                 // of which nothing is left draws nothing.
-                let (levels, _) = m.shown(&hidden);
-                if levels.iter().all(|l| l.parts.is_empty()) {
+                let (levels, _, movers) = m.shown(&hidden);
+                let nothing_moves = movers
+                    .iter()
+                    .all(|m| m.levels.iter().all(|l| l.parts.is_empty()));
+                if levels.iter().all(|l| l.parts.is_empty()) && nothing_moves {
                     continue;
                 }
                 let parts: Vec<(vc::MeshId, vc::MaterialId, f32)> = levels
@@ -4154,14 +4729,23 @@ impl Scene<'_> {
                         .iter()
                         .filter_map(|s| Some(static_pose(world, s.entity, s.model()?, &s.path)))
                         .collect();
-                    self.add_model_item(
+                    let ids: Vec<EntityId> = statics.iter().map(|s| s.entity.id).collect();
+                    let before = self.built.models.len();
+                    let items = self.add_model_item(
+                        &ids,
                         &parts,
                         instances,
                         m,
+                        movers,
                         levels,
                         until_m.clone(),
                         own_until_m.clone(),
+                        glow.as_ref(),
+                        &mut variants,
                     );
+                    if let Some(row) = self.built.models.get_mut(before) {
+                        row.items = items;
+                    }
                 }
                 if !characters.is_empty() {
                     let body = Body::Model { size: 1.0 };
@@ -4169,17 +4753,22 @@ impl Scene<'_> {
                         .iter()
                         .map(|s| source_pose(world, s, body))
                         .collect();
-                    let item = self.add_model_item(
+                    let ids: Vec<EntityId> = characters.iter().map(|s| s.entity.id).collect();
+                    let items = self.add_model_item(
+                        &ids,
                         &parts,
                         instances.clone(),
                         m,
+                        movers,
                         levels,
                         until_m,
                         own_until_m,
+                        glow.as_ref(),
+                        &mut variants,
                     );
                     self.built.characters.push(CharacterGroup {
-                        item,
-                        ids: characters.iter().map(|s| s.entity.id).collect(),
+                        items,
+                        ids,
                         paths: characters.iter().map(|s| s.path.clone()).collect(),
                         instances,
                         body,
@@ -4203,8 +4792,13 @@ impl Scene<'_> {
                 .map(|s| source_pose(world, s, body))
                 .collect();
             let item = self.add_item(&[(units.cube, material)], &instances);
+            let order = vc::Renderer::instance_order(&instances);
             self.built.characters.push(CharacterGroup {
-                item,
+                items: vec![RowItem {
+                    item,
+                    mover: None,
+                    order,
+                }],
                 ids: missing_characters.iter().map(|s| s.entity.id).collect(),
                 paths: missing_characters.iter().map(|s| s.path.clone()).collect(),
                 instances,
@@ -4244,31 +4838,76 @@ impl Scene<'_> {
         id
     }
 
-    /// Adds the item of a model with its levels (`parts`: a mesh, its material and where its
-    /// level ends; `levels` the ones drawn, with the nodes a mount hides left out), and
-    /// remembers what is needed to count what it draws.
+    /// Adds the items of a model with its levels (`parts`: a mesh, its material and where its
+    /// level ends; the parts at rest of the levels drawn, with the nodes a mount hides left
+    /// out) and the items of the parts that move with the file's animation (`movers`: those
+    /// of the levels drawn), every one with `instances`, and remembers what is needed to
+    /// count what it draws (`ids`: the entity of each instance). An emissive override (`glow`)
+    /// glows the moving parts as it did the ones at rest ([`Self::glowing`]). The items, for
+    /// the row's posing.
     fn add_model_item(
         &mut self,
+        ids: &[EntityId],
         parts: &[(vc::MeshId, vc::MaterialId, f32)],
         instances: Vec<Mat4>,
         m: &ResidentModel,
+        movers: &[Mover],
         levels: &[ResidentLevel],
         until_m: Vec<f64>,
         own_until_m: Vec<f64>,
-    ) -> vc::ItemId {
-        let item = self.r.add_lod_item(parts, &instances);
-        self.r.set_item_cull_fade(item, MODEL_CULL_FADE);
-        self.built.items.push(item);
+        glow: Option<&Emissive>,
+        variants: &mut [Option<vc::MaterialId>],
+    ) -> Vec<RowItem> {
+        let mut items = Vec::new();
+        if !parts.is_empty() {
+            items.push(self.row_item(parts, &instances, None));
+        }
+        let mut moving: Vec<(vc::MeshId, vc::MaterialId, f32)> = Vec::new();
+        for mover in movers {
+            moving.clear();
+            for (level, &end) in mover.levels.iter().zip(&until_m) {
+                for &(mesh, material) in &level.parts {
+                    let material = match glow {
+                        Some(glow) => self.glowing(m, material, glow, variants),
+                        None => material,
+                    };
+                    moving.push((mesh, material, end as f32));
+                }
+            }
+            if !moving.is_empty() {
+                items.push(self.row_item(&moving, &instances, Some(mover.node)));
+            }
+        }
         self.built.models.push(ModelItem {
             asset: m.asset.clone(),
             own_until_m,
+            ids: ids.to_vec(),
+            items: Vec::new(),
             instances,
             triangles: levels.iter().map(|l| l.triangles).collect(),
             drawn: m.read.drawn.clone(),
             bounds: m.bounds,
             until_m,
         });
-        item
+        items
+    }
+
+    /// One item of a row with `parts` and the row's `instances`, drawn until its levels' ends
+    /// as every model item ([`Self::add_item`]); where the renderer put each instance is kept.
+    fn row_item(
+        &mut self,
+        parts: &[(vc::MeshId, vc::MaterialId, f32)],
+        instances: &[Mat4],
+        mover: Option<usize>,
+    ) -> RowItem {
+        let item = self.r.add_lod_item(parts, instances);
+        self.r.set_item_cull_fade(item, MODEL_CULL_FADE);
+        self.built.items.push(item);
+        RowItem {
+            item,
+            mover,
+            order: vc::Renderer::instance_order(instances),
+        }
     }
 
     /// Characters without a model: one body and visor mesh per distinct size, an instance per
@@ -4344,8 +4983,13 @@ impl Scene<'_> {
                     &instances,
                 );
                 let paths = ids.iter().map(|_| Vec::new()).collect();
+                let order = vc::Renderer::instance_order(&instances);
                 self.built.characters.push(CharacterGroup {
-                    item,
+                    items: vec![RowItem {
+                        item,
+                        mover: None,
+                        order,
+                    }],
                     ids,
                     paths,
                     instances,

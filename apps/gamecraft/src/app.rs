@@ -164,7 +164,7 @@ impl Gpu {
 
     /// Draws a frame of `game` into the surface and presents it; false when the surface had
     /// to be configured again and nothing was drawn.
-    fn draw(&mut self, game: &Game) -> bool {
+    fn draw(&mut self, game: &mut Game) -> bool {
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t)
             | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,

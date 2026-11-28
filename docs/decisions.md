@@ -8,6 +8,65 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-11-27: Weapon animation without a skeleton: keyframes played by the simulation's shots
+
+Roadmap item 13. A model's parts move on the glTF file's node animations; nothing is skinned
+(M6). Decisions (`design/animation.md`):
+
+- **The simulation tells, the renderer plays.** A play, a kick and a flash are a function of
+  the clock the picture is drawn with, started at the time of the event; the event is the
+  simulation's to give. `sim.step` answers `shots` (each launcher's latest shot of the steps,
+  with the reload it starts, or else its pull on an empty magazine; the tick, the time, the
+  muzzle): for the picture only, never hashed, and asking or not changes nothing. So no pinned
+  hash moved.
+- **The triangles under an animated node are an item of their own**, in the model's own axes at
+  rest; VisionCraft's `Renderer::set_instance` turns them while a clip plays (how far the play
+  moved the node and every animated node above it). The rest pose is exactly the picture
+  before, and a model without animation draws as it did.
+- **Clips by name**: `fire` on a shot, `reload` when the magazine runs empty, `dry` on a pull
+  on an empty magazine; a model without the clip does nothing. Only the entity that fired
+  plays, every model of it (its own and its attachments).
+- **The kick** turns what fired up 2 degrees and back 5 cm on an under-damped spring (8 Hz,
+  damped by half; at rest from half a second on), what a character holds and a non-character's
+  own model; a first-person camera adds it to its pitch. **The flash** is a light of 6 000 lm
+  and a glowing quad facing the camera for two frames at 60 a second; 16 at once. Caps as
+  VisionCraft's playback: 256 plays (a later shot of the same clip replaces the play), 256
+  flashes kept, all forgotten with the world.
+- **No dependency on VisionCraft's playback module**: it lives in `visioncraft-core`, which
+  depends on 3DCraft's crates. The keyframe maths is ported (`keyframes.rs`, MIT,
+  `ATTRIBUTION.md`). A malformed animation is dropped with a sentence, never a panic.
+- VisionCraft's known gap, a shadow cache rebuilt every frame while a clip plays, costs
+  GameCraft nothing extra: its `aim` drops the caches every frame already (see the far levels'
+  cascades).
+- Open: a host other than the window handing shots to `view.render` and MCP; looping clips,
+  blends; a play in a cell's far level.
+
+### 2026-11-27: A far level casts into no cascade that ends before it takes over
+
+VisionCraft's stage 1 (pinned rev `cf8993a`) brings `Renderer::set_item_shadow_cascades(item,
+first)`: an item casts into the cascades from `first` on only. A far level (the merged meshes of
+a cell, or of a block beyond the horizon) is drawn only where its cell's own items have ended,
+and those own items still cast into every cascade, so the far level needs no shadow in a cascade
+that ends before the distance at which it can first be shown. Decisions:
+
+- **`first` is the first cascade whose far split lies at or beyond the level's take-over
+  distance less the renderer's metre of hysteresis, as the frame scales it**: 1 for a picture,
+  the live quality's share for a live frame (at low quality a far level shows from 40 percent
+  of its distance and casts there). The splits are VisionCraft's own (`shadow::split_distances`),
+  made for every frame from the projection's near plane and the shadow distance: a cell 300 m
+  away is in no cascade that ends under 299 m, a block's (2 km) in none of a shadow distance
+  under 2 km.
+- **Told before the item's first frame**, when the scene is built, and **again for every far
+  item when the splits move**: `aim` compares each frame's cascades with the last.
+- **The refresh.** VisionCraft keeps a cascade it has already drawn, and the call does not drop
+  the caches (its own refresh comes with a later pin). GameCraft's `aim` hands
+  `set_shadow_distance` every frame, which drops them unconditionally, so every frame draws its
+  cascades as they were last told. That same call is why no live frame reuses a cached cascade
+  though the camera stands still: an open saving.
+- Checked on the numbers, red first (`tests/far_shadows.rs`): a live frame of one far cell had
+  8 draws in the shadow pass and a picture 21; 7 and 20 after, the far level's cluster having
+  left the first cascade's map. BENCH_SENTENCE
+
 ### 2026-11-27: Decals are a component, a flat quad lifted off its surface by what the depth buffer resolves
 
 Wish list item 2: dirt along wall bases, oil stains, posters, bullet pocks, the layer that makes

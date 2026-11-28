@@ -1,6 +1,7 @@
 //! A measurement, not a gate: a generated town of about 300 000 static shapes, seen from a
 //! fixed camera that looks over it. Prints how many items the renderer holds, what the far
-//! levels drew, the draw calls of a frame per pass, and the CPU time of a frame:
+//! levels drew, the draw calls of a frame per pass and the calls issued, and the CPU time of a
+//! frame:
 //! `WorldRenderer::draw` (the renderer's culling, planning and recording) and the finishing
 //! and submission of the frame's command buffer. It also prints the memory the device's
 //! allocator holds before the sync, after it and after the frames: everything, and the buffers
@@ -201,13 +202,15 @@ fn a_town_of_300k_shapes_seen_from_a_corner() {
     let live = r.frame_stats();
     println!(
         "live frame at high quality, 1280 by 720: draw {:.2} ms, finish and submit {:.2} ms, \
-         wall {:.2} ms; instances {}, forward triangles {}; draws per pass {:?}",
+         wall {:.2} ms; instances {}, forward triangles {}; draws per pass {:?}; calls per \
+         pass {:?}",
         draw / f64::from(FRAMES),
         submit / f64::from(FRAMES),
         wall,
         live.instances,
         live.forward_triangles,
         r.frame_pass_draws(),
+        r.frame_pass_calls(),
     );
     memory("after the frames");
     println!(

@@ -106,16 +106,49 @@ impl Magazine {
         }
     }
 
-    /// Counts a shot and starts the wait for the next one.
-    fn shoot(&mut self, launcher: &Launcher) {
+    /// Whether the shot that emptied the magazine started a reload.
+    pub(crate) fn shoot(&mut self, launcher: &Launcher) -> Fired {
         self.left = self.left.saturating_sub(1);
         self.shots = self.shots.saturating_add(1);
         if self.left == 0 {
             self.reloading = true;
             self.ready_in_s = launcher.reload_s.max(launcher.rate_s);
+            Fired::FIRE.with(Fired::RELOAD)
         } else {
             self.ready_in_s = launcher.rate_s;
+            Fired::FIRE
         }
+    }
+}
+
+/// What a launcher did, as the picture takes it (a weapon's clip, a muzzle flash, a kick):
+/// never part of the state hash.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub struct Fired(u8);
+
+impl Fired {
+    /// A projectile left the muzzle.
+    pub const FIRE: Fired = Fired(1);
+    /// The magazine ran empty: the reload that refills it began.
+    pub const RELOAD: Fired = Fired(2);
+    /// The trigger was pulled on an empty magazine.
+    pub const DRY: Fired = Fired(4);
+
+    pub fn fires(self) -> bool {
+        self.0 & Self::FIRE.0 != 0
+    }
+
+    pub fn reloads(self) -> bool {
+        self.0 & Self::RELOAD.0 != 0
+    }
+
+    pub fn is_dry(self) -> bool {
+        self.0 & Self::DRY.0 != 0
+    }
+
+    pub(crate) fn with(self, other: Fired) -> Fired {
+        Fired(self.0 | other.0)
     }
 }
 
@@ -196,8 +229,9 @@ pub(crate) struct Field<'a> {
     pub(crate) characters: &'a [EntityId],
 }
 
-/// Fires `launcher` of `shooter` if it is ready: the projectile and the `heard` events of its
-/// sound; the magazine counts the shot. `None` when it is not ready.
+/// Fires `launcher` of `shooter` if it is ready: the projectile, the `heard` events of its
+/// sound and what the launcher did ([`Fired`]); the magazine counts the shot. `None` when it
+/// is not ready.
 pub(crate) fn try_fire(
     field: &Field,
     shooter: &Entity,
@@ -206,7 +240,7 @@ pub(crate) fn try_fire(
     yaw_deg: f64,
     pitch_deg: f64,
     id: u64,
-) -> Option<(Projectile, Vec<EventKind>)> {
+) -> Option<(Projectile, Vec<EventKind>, Fired)> {
     if !magazine.ready() {
         return None;
     }
@@ -221,7 +255,7 @@ pub(crate) fn try_fire(
         id,
     };
     let projectile = launch(world, launcher, &shot);
-    magazine.shoot(launcher);
+    let fired = magazine.shoot(launcher);
     Some((
         projectile,
         heard(
@@ -231,6 +265,7 @@ pub(crate) fn try_fire(
             from,
             launcher.sound_range_m,
         ),
+        fired,
     ))
 }
 

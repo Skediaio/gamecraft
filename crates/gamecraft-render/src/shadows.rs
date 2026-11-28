@@ -1,6 +1,7 @@
 //! The sun's shadow filter: how the edge of a sun shadow is shaded, in live frames (over the
 //! preset's own filter) and in a picture (over the highest quality's).
 
+use glam::Mat4;
 use visioncraft_render as vc;
 
 /// The penumbra's radius of the 16-tap filters when none is given, metres in the world
@@ -130,5 +131,127 @@ impl ShadowFilterKind {
     /// Whether the filter spreads over a radius (`pcf16`, `pcss`).
     pub fn takes_radius(self) -> bool {
         matches!(self, ShadowFilterKind::Pcf16 | ShadowFilterKind::Pcss)
+    }
+}
+
+/// The sun's shadow cascades of a frame, as VisionCraft splits them: the far view depth of
+/// each cascade, how many there are, and what the frame divides the distances of the far
+/// levels by (1 for a picture, the live quality's share for a live frame).
+///
+/// A far level (the merged meshes of a cell, or of a block beyond the horizon) is drawn only
+/// where its cell's own items have ended, so it needs no shadow in the cascades that end
+/// before its take-over distance: VisionCraft draws it into the cascades from
+/// [`Self::first_for`] on only. The splits follow the shadow distance, which follows what the
+/// camera looks at, and the camera's near plane: made again for every frame, and compared with
+/// the last, so the far items are told again only when one of them moved.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Cascades {
+    /// Far view depth of each cascade, metres; the entries past `count` are not read.
+    splits: [f32; vc::shadow::MAX_CASCADES],
+    count: usize,
+    lod_scale: f32,
+}
+
+impl Cascades {
+    /// The cascades of a frame through `proj` (their splits depend on its near plane) with
+    /// shadows reaching `distance` metres, `count` of them, at a frame that divides the far
+    /// levels' distances by `lod_scale`. The same arithmetic as VisionCraft's `shadow::compute`.
+    pub(crate) fn of(proj: Mat4, distance: f32, count: u32, lod_scale: f32) -> Cascades {
+        let (near, far) = vc::shadow::near_far(proj);
+        let far = far.min(distance).max(near * 2.0);
+        Cascades {
+            splits: vc::shadow::split_distances(near, far, count.max(1) as usize),
+            count: count.clamp(1, vc::shadow::MAX_CASCADES as u32) as usize,
+            lod_scale,
+        }
+    }
+
+    /// The first cascade a far level that takes over at `near_m` casts into: the first whose
+    /// far split is at or beyond the distance at which the level can first be shown (its
+    /// take-over distance less the renderer's metre of hysteresis, as the frame scales it).
+    /// `0` is every cascade; the count of cascades, none at all. A level first shown at 40
+    /// percent of its distance (a live frame at low quality) casts where it is drawn.
+    pub(crate) fn first_for(&self, near_m: f64) -> u8 {
+        let from = ((near_m as f32 - crate::culling::HYSTERESIS_M) * self.lod_scale).max(0.0);
+        let shown = self.splits.iter().take(self.count);
+        u8::try_from(shown.filter(|&&s| s < from).count()).unwrap_or(u8::MAX)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Cascades, vc};
+
+    fn cascades(splits: [f32; 4], count: usize, lod_scale: f32) -> Cascades {
+        Cascades {
+            splits,
+            count,
+            lod_scale,
+        }
+    }
+
+    /// A cell 300 m away is in no cascade that ends under 300 m; a block's (2 km) is beyond
+    /// every cascade of a shadow distance under 2 km; and the last cascade is kept when its
+    /// split lies at the take-over.
+    #[test]
+    fn a_far_level_casts_from_the_first_cascade_beyond_its_take_over() {
+        let far = cascades([162.0, 362.0, 836.0, 3000.0], 4, 1.0);
+        assert_eq!(far.first_for(300.0), 1, "cascades 0 ends under 300 m");
+        assert_eq!(far.first_for(2000.0), 3);
+        assert_eq!(far.first_for(363.0), 1, "only the first ends under 362 m");
+        assert_eq!(far.first_for(5000.0), 4, "past the last: no shadow at all");
+        assert_eq!(far.first_for(100.0), 0);
+        // The metre of hysteresis: a level shown from a metre before its take-over casts
+        // into a cascade that ends within that metre beyond it.
+        assert_eq!(far.first_for(163.0), 0, "162 is within a metre of 163");
+        // With two cascades only the second is kept for a cell.
+        assert_eq!(
+            cascades([162.0, 3000.0, 0.0, 0.0], 2, 1.0).first_for(300.0),
+            1
+        );
+        assert_eq!(
+            cascades([362.0, 3000.0, 0.0, 0.0], 2, 1.0).first_for(300.0),
+            0
+        );
+        // A live frame at low quality shows a far level from 40 percent of its distance.
+        assert_eq!(
+            cascades([162.0, 362.0, 836.0, 3000.0], 4, 0.4).first_for(300.0),
+            0
+        );
+        assert_eq!(
+            cascades([162.0, 362.0, 836.0, 3000.0], 4, 0.5).first_for(300.0),
+            0
+        );
+        assert_eq!(
+            cascades([100.0, 130.0, 836.0, 3000.0], 4, 0.5).first_for(300.0),
+            2
+        );
+    }
+
+    /// The splits are VisionCraft's, for the same projection and distance: the last one ends
+    /// at the shadow distance, the first is the shortest.
+    #[test]
+    fn the_splits_are_visioncrafts() {
+        let proj = glam::DMat4::perspective_rh(1.0, 16.0 / 9.0, 2.0, 20_000.0).as_mat4();
+        let c = Cascades::of(proj, 3000.0, 4, 1.0);
+        assert_eq!(c.count, 4);
+        assert!((c.splits[3] - 3000.0).abs() < 1.0, "{:?}", c.splits);
+        assert!(
+            c.splits[0] < c.splits[1] && c.splits[1] < c.splits[2],
+            "{:?}",
+            c.splits
+        );
+        assert_eq!(
+            c,
+            Cascades {
+                splits: vc::shadow::split_distances(2.0, 3000.0, 4),
+                count: 4,
+                lod_scale: 1.0
+            }
+        );
+        // An orthographic camera and a count out of range never panic.
+        let ortho = glam::DMat4::orthographic_rh(-1.0, 1.0, -1.0, 1.0, 0.1, 10.0).as_mat4();
+        let _ = Cascades::of(ortho, 80.0, 0, 1.0).first_for(300.0);
+        let _ = Cascades::of(proj, f32::NAN, 9, 1.0).first_for(f64::NAN);
     }
 }
