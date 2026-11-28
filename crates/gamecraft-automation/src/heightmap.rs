@@ -1,12 +1,14 @@
-//! The heightmap of a project's world on disk (not in the browser): the sample tiles under
+//! The heightmap of a world on disk (not in the browser): the sample tiles under
 //! `worlds/<world>/terrain/heightmap/` that `world.json` names by shape and content, read
-//! when a project opens and written when the heightmap changes; and `terrain.import`, which
-//! reads an elevation file into one (`docs/design/projects.md`).
+//! when a project opens and written when the heightmap changes; the same tiles beside a
+//! world file, where an export writes them and `file.open` reads them ([`beside`]); and
+//! `terrain.import`, which reads an elevation file into one (`docs/design/projects.md`).
 //!
 //! The tiles are a source, committed with the project (unlike the derived field's cache
 //! beside them). A tile that is missing, cut short, a link out of the pack or of another
-//! content than the document names is an error that says which; the project still opens,
-//! without ground until the heightmap is imported again.
+//! content than the document names is an error that says which; the project (or the world
+//! file) still opens, without ground until the heightmap is imported again (for a world
+//! file: exported again with its assets).
 
 use crate::commands::{host_spec, strip_owner};
 use crate::fields::Fields;
@@ -17,7 +19,7 @@ use gamecraft_engine::{CommandSpec, ParamType as T, param};
 use gamecraft_project::geotiff;
 use gamecraft_project::{
     ElevationFormat, MAX_ELEVATION_BYTES, TILE_BYTES, TILES_DIR, encode_tiles, read_elevation,
-    tile_file_name,
+    tile_file_name, tile_path, tile_problem,
 };
 use gamecraft_world::{Heightmap, Terrain, TerrainSource, World};
 use serde_json::{Value, json};
@@ -50,6 +52,90 @@ pub(crate) fn read(pack: &Path, world: &str, terrain: &Terrain) -> Result<Height
             ));
         }
         fs::read(&real).map_err(|e| format!("cannot read `{}`: {e}", path.display()))
+    })
+}
+
+/// Reads the tiles the terrain of the world file `path` (resolved) names beside the file:
+/// the folder `terrain/heightmap/` that `project.export` with `with_assets` wrote there and
+/// the browser's page reads, every tile a plain file inside the world file's folder, and
+/// together what the document names ([`gamecraft_project::read_tiles`], the reader every
+/// host uses). An error naming the tile and its file, never a panic, for a tile that is
+/// missing, a link out of the folder, not a plain file, of another size or unreadable.
+pub(crate) fn read_beside(path: &Path, terrain: &Terrain) -> Result<Heightmap, String> {
+    let Some(own) = path.parent() else {
+        return Err(format!(
+            "`{}` has no folder beside it, so no heightmap tiles",
+            path.display()
+        ));
+    };
+    let tiles = own.join(TILES_DIR);
+    gamecraft_project::read_tiles(terrain, |(px, pz)| {
+        let file = tile_path(px, pz);
+        let named = |what: String| tile_problem(px, pz, what);
+        let real = fs::canonicalize(tiles.join(tile_file_name(px, pz))).map_err(|_| {
+            named(format!(
+                "there is no `{file}` beside the world file (project.export with \
+                 with_assets: true writes the tiles there)"
+            ))
+        })?;
+        if !real.starts_with(own) {
+            return Err(named(format!(
+                "`{file}` beside the world file is a link out of the world file's folder; \
+                 give a plain file"
+            )));
+        }
+        let meta = fs::metadata(&real).map_err(|e| {
+            named(format!(
+                "`{file}` beside the world file cannot be read: {e}"
+            ))
+        })?;
+        if !meta.is_file() {
+            return Err(named(format!(
+                "`{file}` beside the world file is not a plain file"
+            )));
+        }
+        if meta.len() != TILE_BYTES as u64 {
+            return Err(named(format!(
+                "`{file}` beside the world file holds {} bytes, {TILE_BYTES} expected",
+                meta.len()
+            )));
+        }
+        fs::read(&real)
+            .map_err(|e| named(format!("cannot read `{file}` beside the world file: {e}")))
+    })
+}
+
+/// What opening the world file `path` (resolved) does with the heightmap its document
+/// names, in the one place every entry point opens a file through (`file.open`: the window's
+/// `gamecraft FILE`, `gamecraft-cli run`, `render` and `play`). A world file never keeps
+/// the samples, so when the terrain names a heightmap and holds none, the tiles are read
+/// beside the file ([`read_beside`]) and handed to the world. A tile that is missing or bad
+/// leaves the world as it was, without its ground: nothing stands on it and `sim.start`
+/// says why, as for any heightmap whose samples were not handed over. `null` when the
+/// terrain is no heightmap, else `{tiles, error}`: the tiles the world holds, and the
+/// sentence naming the tile that stopped it.
+pub(crate) fn beside(path: &Path, world: &mut World) -> Value {
+    let Some(terrain) = world.terrain.as_mut() else {
+        return Value::Null;
+    };
+    if terrain.heightmap().is_none() {
+        return Value::Null;
+    }
+    let mut error = Value::Null;
+    if terrain.needs_samples() {
+        match read_beside(path, terrain) {
+            // What the document names, exactly: the reader checked it on a copy.
+            Ok(samples) => {
+                if let Err(e) = terrain.set_heightmap(samples) {
+                    error = json!(e.to_string());
+                }
+            }
+            Err(e) => error = json!(e),
+        }
+    }
+    json!({
+        "tiles": terrain.heightmap().map_or(0, |m| m.tiles().len()),
+        "error": error,
     })
 }
 

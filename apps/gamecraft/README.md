@@ -95,6 +95,12 @@ GameCraft opened the world `Centre` (300301 entities) in 7157 ms (the files read
 GameCraft: the first frame 11800 ms after the window started to open: model files 100 ms, the scene 7527 ms (built and uploaded), drawn in 59 ms
 ```
 
+A world file (`gamecraft FILE`) is opened as `file.open` opens it: its models come from the pack
+above it, `--pack DIR` or the `assets/` an export wrote beside it, and the ground of its
+heightmap from the `terrain/heightmap/` beside it, the same files the page fetches (below).
+Without the tiles the world is shown without a simulation, and one line names the missing
+tile; the simulation's own error says why nothing plays.
+
 ### An agent drives the window: `--stdin`
 
 ```sh
@@ -161,7 +167,8 @@ as a project does, in files beside it, and the page fetches them itself before t
   browser has the ground the window has from a project. A tile that is missing or bad is told
   on the console with its file, the page's card says the ground is missing, and the world is
   shown without a simulation (nothing stands on a heightmap without its samples). A world
-  without a heightmap fetches nothing.
+  without a heightmap fetches nothing. Natively the window takes both from the same folder:
+  `file.open` reads the tiles beside the file.
 
 **What a web deployment serves:** the build (`index.html`, the JS shim and the wasm: Trunk
 builds the page and nothing else; no step of the engine's own puts a world into `dist/`) and,

@@ -111,6 +111,14 @@ pub fn tile_path(tx: i32, tz: i32) -> String {
     format!("{TILES_DIR}/{}", tile_file_name(tx, tz))
 }
 
+/// A problem with tile `(tx, tz)` of a heightmap, as a sentence that names the tile and its
+/// file: ``tile (tx, tz) (`tile_<tx>_<tz>.bin`): <what>``. What [`read_tiles`] says of a tile
+/// that is not one, and what a host says of a tile it cannot read, so every host (a project's
+/// folder, the folder beside a world file, the browser's page) names a tile the same way.
+pub fn tile_problem(tx: i32, tz: i32, what: impl std::fmt::Display) -> String {
+    format!("tile ({tx}, {tz}) (`{}`): {what}", tile_file_name(tx, tz))
+}
+
 /// The heightmap the terrain `terrain` names, its tiles read through `file`: the bytes of
 /// the file of tile `(tx, tz)`, or a sentence saying why it cannot be had (naming the tile
 /// and its file). Every tile is decoded as [`decode_tile`] does, and together they must be
@@ -130,8 +138,7 @@ pub fn read_tiles(
         for tx_i in 0..tx {
             let (px, pz) = (tx_i as i32, tz_i as i32);
             let bytes = file((px, pz))?;
-            let named =
-                |what: String| format!("tile ({px}, {pz}) (`{}`): {what}", tile_file_name(px, pz));
+            let named = |what: String| tile_problem(px, pz, what);
             let tile = decode_tile(&bytes).map_err(named)?;
             if tile.place != (px, pz) {
                 return Err(named(format!(

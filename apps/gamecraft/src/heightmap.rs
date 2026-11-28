@@ -326,4 +326,91 @@ mod tests {
         );
         assert!(world.heightmap().is_some_and(Heightmap::is_empty));
     }
+
+    /// A folder of its own under the system's temporary folder, removed when dropped.
+    struct Folder(std::path::PathBuf);
+
+    impl Folder {
+        fn new(tag: &str) -> Folder {
+            let path = std::env::temp_dir().join(format!(
+                "gamecraft-window-heightmap-{tag}-{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir_all(&path).unwrap();
+            Folder(path)
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A world file naming the heightmap `map`, its tiles beside it as an export with its
+    /// assets leaves them.
+    fn exported(tag: &str, map: &Heightmap) -> Folder {
+        let folder = Folder::new(tag);
+        std::fs::write(
+            folder.0.join("map.gamecraft"),
+            naming(map).to_json().unwrap(),
+        )
+        .unwrap();
+        let tiles = folder.0.join(gamecraft_project::TILES_DIR);
+        std::fs::create_dir_all(&tiles).unwrap();
+        for ((tx, tz), bytes) in gamecraft_project::encode_tiles(map) {
+            std::fs::write(tiles.join(gamecraft_project::tile_file_name(tx, tz)), bytes).unwrap();
+        }
+        folder
+    }
+
+    /// The window over a world file (`gamecraft FILE`, which opens through `file.open`): the
+    /// tiles beside the file are its ground and the simulation starts on them; without them
+    /// the world opens, the simulation does not start, and the console says which tile is
+    /// missing.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn the_window_opens_a_world_file_on_the_tiles_beside_it() {
+        use crate::game::{Game, Start};
+        let map = Heightmap::from_samples(COLS, ROWS, sample).unwrap();
+        let export = exported("window", &map);
+        let mut game =
+            Game::from_world_file(&export.0.join("map.gamecraft"), None, &Start::default())
+                .unwrap();
+        assert!(
+            game.session().live().is_some(),
+            "sim.start ran; the window told: {:?}",
+            game.take_notices()
+        );
+        assert!(game.take_notices().is_empty());
+        for (c, r) in [(0u32, 0u32), (256, 0), (73, 101), (256, 128)] {
+            let ground = game
+                .session_mut()
+                .run("query.ground_height", &json!({"x": x(c), "z": z(r)}))
+                .unwrap()["height_m"]
+                .as_f64()
+                .unwrap();
+            assert_eq!(ground, sample(c, r), "node ({c}, {r})");
+        }
+
+        // Without the tiles beside the file: the world is shown, nothing plays, and the
+        // missing tile is told with the reason there is no simulation.
+        std::fs::remove_dir_all(export.0.join("terrain")).unwrap();
+        let mut game =
+            Game::from_world_file(&export.0.join("map.gamecraft"), None, &Start::default())
+                .unwrap();
+        assert!(game.session().live().is_none(), "no ground, no simulation");
+        let lines = game.take_notices();
+        assert!(
+            lines.iter().any(|l| l.starts_with(
+                "The ground of this world is missing: tile (0, 0) (`tile_0_0.bin`): "
+            )),
+            "{lines:?}"
+        );
+        assert!(
+            lines.iter().any(|l| l.contains("heightmap has no samples")),
+            "{lines:?}"
+        );
+    }
 }

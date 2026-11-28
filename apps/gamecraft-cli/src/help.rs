@@ -86,6 +86,8 @@ it drew, problems) as one line of JSON. Without a camera the whole world is fram
 it fails (exit 1) and says so; everything else works without one. A world file's models come from
 the nearest pack above it, or from the assets/ beside it (`project export --with-assets` wrote
 it); without one they are magenta boxes and `problems` says, in one sentence, what is missing.
+The ground of a heightmap is the terrain/heightmap/ beside the file (the same export wrote
+it); without it a line on stderr names the missing tile.
 
 Options:
   --out PNG        The picture to write (replaced if it exists)
@@ -126,7 +128,11 @@ Options:
                    hash after it; docs/design/journal.md), for `gamecraft-cli replay`
   --pack DIR       With a world FILE: the pack whose assets/ holds its models, so solid ones
                    collide (default: the nearest pack.json above the file, else the assets/
-                   beside it)";
+                   beside it)
+
+The ground of a world file's heightmap is the terrain/heightmap/ beside it (`project export
+--with-assets` wrote it); without it sim.start is refused and a line on stderr names the
+missing tile.";
 
 pub const REPLAY: &str = "\
 Usage: gamecraft-cli replay JOURNAL [--to-tick N] [--check]
@@ -239,8 +245,8 @@ Actions:
   export   Write the project's world as one .gamecraft file. With --with-assets, the files its
            models need are copied into assets/ beside the file (same paths, licence records
            included) and the tiles of its heightmap into terrain/heightmap/ beside it: render,
-           run, info and the window then draw its models from there, with no pack, and the
-           window's page in the browser takes its ground from the tiles. The export only
+           run, play and the window then draw its models from there, with no pack, and take
+           the ground from the tiles (the window's page in the browser too). The export only
            replaces files it wrote itself (assets/ holds a .gamecraft-export marker); a
            different file in any other folder is an error
   query    Run one read-only SQL SELECT on the project's index (kept in DIR/.gamecraft-index):

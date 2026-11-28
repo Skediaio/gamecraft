@@ -121,9 +121,10 @@ command names (`entity.add {layer}`), or to the world's default layer.
   document is the same file with or without the flag. With the flag the tiles of the world's
   heightmap go beside the file too, into `terrain/heightmap/` (the paths a project has under
   `worlds/<world>/`; the bytes are the samples the document holds, which are the ones it
-  names), and the answer's `heightmap` is `{dir, files, written}`: the window's page in the
-  browser fetches them there and hands them to the world through the reader of a project
-  (`read_tiles`), so an exported world has its ground in the browser too. A heightmap whose
+  names), and the answer's `heightmap` is `{dir, files, written}`: opened as a world file
+  (`file.open`: the window, `run`, `render`, `play`) and by the window's page in the browser,
+  the file takes its ground from them through the reader of a project (`read_tiles`), so an
+  exported world has the same ground everywhere. A heightmap whose
   samples the document does not hold (a project opened with a bad tile) makes the export with
   the flag refuse, saying why: the file would have no ground. An export writes
   over files only in its own folder (with `overwrite`); a different file in any other folder
@@ -321,9 +322,13 @@ renderer.
   `world.json` names them (`cols`, `rows`, `content`: the hash of the samples). `project.open`
   reads them; a missing, cut-short or foreign tile is named in `terrain.heightmap.error` and the
   world opens without ground. One reader, `read_tiles`, gives them to every host: a project's
-  folder when it opens, and `terrain/heightmap/` beside an exported world file when the
-  window's page loads it in the browser (`project.export` with `with_assets` writes them
-  there). `terrain.import` writes them for the open project when its folder is
+  folder when it opens, and `terrain/heightmap/` beside a world file (`project.export` with
+  `with_assets` writes them there) when `file.open` opens it natively and when the window's
+  page loads it in the browser. Every native entry point opens a world file through
+  `file.open` (the window, `run`, `render`, `play`, the servers), so there is one code path;
+  its answer's `heightmap` is `{tiles, error}`, `null` for a terrain that is no heightmap:
+  the tiles handed over, or the sentence naming the one that is missing or bad (a project's
+  says `terrain.heightmap.error`). `terrain.import` writes them for the open project when its folder is
   in the write root, `project.new` for a session that holds samples, `project.save` the samples
   the document holds and the folder lacks. `terrain.bake` makes the heightmap from the ground
   itself (the source with its height edits); the save after it rewrites only the tiles that
