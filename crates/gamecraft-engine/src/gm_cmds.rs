@@ -1,19 +1,22 @@
 //! The game master's tools (`docs/guide/game-master.md`): `gm.overview`, one compact answer
 //! to "what is going on"; `gm.sight`, who and what an entity sees, with the simulation's own
 //! perception; and `gm.order`, which changes the mode and route of behaviours, one character
-//! or a squad at a time, on a running world as on the document.
+//! or a squad at a time, on a running world as on the document. A squad ordered in a
+//! formation gets, each character, the places of its slot around the point, or around every
+//! point of the route.
 
 use crate::error::{CommandError, bad, failed};
 use crate::params::Params;
 use crate::session::{Edit, Handler, Registration, Session};
 use crate::spec::{CommandSpec, ParamType as T, excerpt, param, spec};
-use gamecraft_math::{Portable, yaw_forward};
+use gamecraft_math::{Portable, yaw_forward, yaw_of};
 use gamecraft_sim::aim::aim_point;
 use gamecraft_sim::behaviour::team_of;
 use gamecraft_sim::perception::{
     DEFAULT_FOV_DEG, DEFAULT_VIEW_RANGE_M, effective_range_m, light_factor, visibility_m,
 };
 use gamecraft_sim::{BrainState, Sim, ray};
+use gamecraft_world::limits::MAX_COORDINATE_M;
 use gamecraft_world::{Behaviour, BehaviourMode, Entity, EntityId, TAG_PREFIX, World};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -47,6 +50,15 @@ const MAX_ORDER_ENTITIES: usize = 256;
 const MIN_FACING_DISTANCE_M: f64 = 1e-9;
 /// The orders `gm.order` knows.
 const ORDERS: [&str; 4] = ["patrol", "guard", "hold", "move"];
+/// The formations `gm.order` moves a squad in.
+const FORMATIONS: [&str; 3] = ["line", "wedge", "column"];
+/// The spacing of a formation when none is given, metres.
+const DEFAULT_SPACING_M: f64 = 3.0;
+/// The largest spacing of a formation, metres.
+const MAX_SPACING_M: f64 = 100.0;
+/// Below this distance, metres, the middle of a squad counts as being where it is sent, and
+/// the formation takes the heading of the route's last leg.
+const MIN_HEADING_DISTANCE_M: f64 = 1e-9;
 
 /// `v` with every number that is not a whole number rounded to centimetres (two decimals).
 fn round_cm(v: Value) -> Value {
@@ -88,8 +100,9 @@ fn overview_spec() -> CommandSpec {
              behaviour's mode and state (patrol, guard, alert, engage, search, return) and \
              target, the characters it sees (the simulation's own perception) and whether an \
              agent took it over; every team with its characters alive and down; the \
-             objectives; the last 50 events (enter, leave, interact, hit, down, heard, time, \
-             var, start) with their ticks; the messages showing; the weather with how far one \
+             objectives; the timers with how long they have left; the last 50 events (enter, \
+             leave, interact, hit, down, heard, time, timer, var, start) with their ticks; the \
+             messages showing; the weather with how far one \
              sees; the variables. Numbers are rounded to centimetres, entities named by id \
              (`names` gives the name of every id an event mentions). `near` and `team` narrow \
              the characters listed (at most {MAX_OVERVIEW_CHARACTERS}); the teams always \
@@ -120,8 +133,9 @@ fn overview_spec() -> CommandSpec {
         "{playing, tick (null while editing), time_s, hash, characters: [{id, name, team, \
          position, health (current, null without), down, mode, state, target?, sees: [ids] \
          (null while editing), taken_over}], characters_omitted?, teams: [{team, alive, down}], \
-         objectives: [{id, title, status, hidden}], events: [{tick, event, who?, zone?, target?, \
-         ...}], names: {id: name}, messages: [{text, to, recipients, shown_at_s, until_s}], \
+         objectives: [{id, title, status, hidden}], timers: [{id, duration_s, state, \
+         remaining_s}], events: [{tick, event, who?, zone?, target?, ...}], names: {id: name}, \
+         messages: [{text, to, recipients, shown_at_s, until_s}], \
          weather: {time_of_day_h, sun_elevation_deg, cloud_cover, mist, rain, \
          wind_direction_deg, wind_speed_mps, temperature_c, light, visibility_m (null in clear \
          air)}, vars: {name: value}, projectiles (in flight)}",
@@ -299,6 +313,7 @@ fn overview(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
         "objectives".into(),
         serde_json::to_value(&world.objectives).map_err(failed)?,
     );
+    out.insert("timers".into(), crate::timer_cmds::timers_json(world, sim));
     out.insert("events".into(), Value::Array(events));
     out.insert("names".into(), Value::Object(names));
     out.insert(
@@ -488,9 +503,11 @@ fn order_spec() -> CommandSpec {
          there (a patrol of one point); `hold` stands where it is (mode idle); `guard` goes \
          back to its post (where it stood when its behaviour started) and stands there. A \
          character without a behaviour gets one with the defaults (no team). One command \
-         orders a squad: `entity` takes a list and `tag:<tag>`. A character that is fighting \
-         or searching finishes that first and then follows the order; one an agent took over \
-         follows it after sim.release. Works on the running world as on the document.",
+         orders a squad: `entity` takes a list and `tag:<tag>`; in a `formation` (line, wedge, \
+         column) each character gets its own place around the point, or around every point of \
+         the patrol's route. A character that is fighting or searching finishes that first and \
+         then follows the order; one an agent took over follows it after sim.release. Works on \
+         the running world as on the document.",
         vec![
             param(
                 "entity",
@@ -509,14 +526,43 @@ fn order_spec() -> CommandSpec {
             )
             .unit("m"),
             param("point", T::Point2, "move: where to go, [x, z].").unit("m"),
+            param(
+                "formation",
+                T::String,
+                "With move or patrol, for several characters: each walks to its own place of \
+                 the formation around the point (or around every point of the route) and keeps \
+                 it there. A line is abreast across the heading, centred on the point; a wedge \
+                 has its apex at the point; a column its head. The first character of the list \
+                 (the lowest id for a tag) takes the point itself. They walk each on their own, \
+                 so the squad arrives in formation; it does not march locked together on the \
+                 way.",
+            )
+            .allowed(&FORMATIONS),
+            param(
+                "spacing_m",
+                T::Number,
+                "The formation's spacing between neighbours, above 0 and at most 100.",
+            )
+            .unit("m")
+            .default(json!(DEFAULT_SPACING_M)),
+            param(
+                "facing_deg",
+                T::Number,
+                "The formation's heading, counter-clockwise from north (0 faces north, 90 \
+                 west): the line is abreast across it, the wedge and the column point along it. \
+                 Left out, it is the direction from the middle of the squad to the point, and \
+                 for a patrol from each point of the route to the next.",
+            )
+            .unit("deg"),
         ],
         "{ordered: [{id, name, mode, route}]}",
         json!({"entity": "Scout", "order": "move", "point": [10, -20]}),
     )
 }
 
-/// The characters one reference names: an id, a name, or `tag:<tag>`.
-fn resolve_one(world: &World, v: &Value, out: &mut BTreeSet<EntityId>) -> Result<(), CommandError> {
+/// The characters one reference names: an id, a name, or `tag:<tag>`; each is added to `out`
+/// once.
+fn resolve_one(world: &World, v: &Value, out: &mut Vec<EntityId>) -> Result<(), CommandError> {
     let reference = match v {
         Value::Number(n) => n.as_u64().map(|n| n.to_string()).ok_or_else(|| {
             bad(format!(
@@ -545,7 +591,9 @@ fn resolve_one(world: &World, v: &Value, out: &mut BTreeSet<EntityId>) -> Result
                 excerpt(tag)
             )));
         }
-        out.extend(found);
+        for id in found {
+            add_once(out, id);
+        }
         return Ok(());
     }
     let id = world
@@ -561,16 +609,24 @@ fn resolve_one(world: &World, v: &Value, out: &mut BTreeSet<EntityId>) -> Result
             e.name
         )));
     }
-    out.insert(id);
+    add_once(out, id);
     Ok(())
 }
 
-/// The characters `entity` names, in id order.
+/// Adds `id` to `out` unless it is there already.
+fn add_once(out: &mut Vec<EntityId>, id: EntityId) {
+    if !out.contains(&id) {
+        out.push(id);
+    }
+}
+
+/// The characters `entity` names, in the order given (a tag adds its characters in id order),
+/// each once: the first leads a formation.
 fn order_targets(world: &World, p: &Params<'_>) -> Result<Vec<EntityId>, CommandError> {
     let v = p
         .value("entity")
         .ok_or_else(|| bad("missing `entity`: a character, `tag:<tag>` or a list"))?;
-    let mut out = BTreeSet::new();
+    let mut out = Vec::new();
     match v {
         Value::Array(items) => {
             if items.is_empty() || items.len() > MAX_ORDER_ENTITIES {
@@ -585,7 +641,7 @@ fn order_targets(world: &World, p: &Params<'_>) -> Result<Vec<EntityId>, Command
         }
         other => resolve_one(world, other, &mut out)?,
     }
-    Ok(out.into_iter().collect())
+    Ok(out)
 }
 
 /// `route` as points [x, z].
@@ -613,10 +669,126 @@ fn route_param(p: &Params<'_>) -> Result<Option<Vec<[f64; 2]>>, CommandError> {
         .map(Some)
 }
 
+/// The heading (degrees) of a formation at a point: the one given, or else the direction from
+/// `from` to the point when they are apart.
+fn heading(facing_deg: Option<f64>, from: [f64; 2], to: [f64; 2]) -> Option<f64> {
+    if let Some(f) = facing_deg {
+        return Some(f);
+    }
+    let (dx, dz) = (to[0] - from[0], to[1] - from[1]);
+    ((dx * dx + dz * dz).sqrt() > MIN_HEADING_DISTANCE_M)
+        .then(|| yaw_of(dx, dz))
+        .flatten()
+}
+
+/// Where member `i` of `n` stands in a formation of spacing `s` from the point it is formed
+/// around: (metres to the right, metres forward) along the formation's heading. The first
+/// member is the apex of a wedge and the head of a column; a line is centred.
+fn slot_offset(shape: &str, i: usize, n: usize, s: f64) -> (f64, f64) {
+    match shape {
+        "line" => ((i as f64 - (n as f64 - 1.0) / 2.0) * s, 0.0),
+        "wedge" if i == 0 => (0.0, 0.0),
+        "wedge" => {
+            let rank = i.div_ceil(2) as f64;
+            let side = if i % 2 == 1 { 1.0 } else { -1.0 };
+            (side * rank * s, -rank * s)
+        }
+        _ => (0.0, -(i as f64) * s),
+    }
+}
+
+/// The route of each member of a squad that moves in a formation: member `i` goes to its
+/// slot's place around every point of the squad's `route`, in order. The heading at the first
+/// point is `facing_deg`, or the direction from the middle of the squad (as it stands now)
+/// to it, or else that of the route's last leg; at every next point it is the direction from
+/// the point before, so the squad walks its legs abreast.
+fn formation_routes(
+    world: &World,
+    targets: &[EntityId],
+    route: &[[f64; 2]],
+    shape: &str,
+    spacing_m: f64,
+    facing_deg: Option<f64>,
+) -> Result<Vec<Vec<[f64; 2]>>, CommandError> {
+    let n = targets.len();
+    let mut middle = [0.0; 2];
+    for id in targets {
+        if let Some(e) = world.entity(*id) {
+            middle[0] += e.position[0] / n as f64;
+            middle[1] += e.position[2] / n as f64;
+        }
+    }
+    let first = route
+        .first()
+        .and_then(|&p| heading(facing_deg, middle, p))
+        .or_else(|| {
+            route
+                .last()
+                .and_then(|&last| route.first().and_then(|&p| heading(None, last, p)))
+        })
+        .unwrap_or(0.0);
+    let mut out: Vec<Vec<[f64; 2]>> = Vec::with_capacity(n);
+    for i in 0..n {
+        let (right, forward) = slot_offset(shape, i, n, spacing_m);
+        let mut own = Vec::with_capacity(route.len());
+        let mut before: Option<[f64; 2]> = None;
+        for &p in route {
+            let h = before
+                .and_then(|from| heading(facing_deg, from, p))
+                .unwrap_or(first);
+            before = Some(p);
+            let f = yaw_forward(h);
+            // Facing north (0 degrees) is -Z, and the right hand points east (+X).
+            let r = [-f.z, f.x];
+            own.push([
+                p[0] + r[0] * right + f.x * forward,
+                p[1] + r[1] * right + f.z * forward,
+            ]);
+        }
+        for q in &own {
+            if !q
+                .iter()
+                .all(|v| v.is_finite() && v.abs() <= MAX_COORDINATE_M)
+            {
+                return Err(failed(format!(
+                    "`formation`: a place of the {shape} falls outside the world's coordinates; \
+                     bring the point or the route closer to the origin"
+                )));
+            }
+        }
+        out.push(own);
+    }
+    Ok(out)
+}
+
 fn order(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
     let what = p.str("order")?.ok_or_else(|| bad("missing `order`"))?;
     let route = route_param(&p)?;
     let point = p.point2("point")?;
+    let formation = p.str("formation")?;
+    let facing_deg = p.f64("facing_deg")?;
+    let spacing_m = p.f64("spacing_m")?.unwrap_or(DEFAULT_SPACING_M);
+    if formation.is_none() && (p.has("spacing_m") || facing_deg.is_some()) {
+        return Err(bad(
+            "`spacing_m` and `facing_deg` describe a formation; give `formation` or leave them \
+             out",
+        ));
+    }
+    if let Some(shape) = formation
+        && !matches!(what, "move" | "patrol")
+    {
+        return Err(bad(format!(
+            "`formation` is for the orders move and patrol, not {what} (a {shape} goes \
+             somewhere); leave it out"
+        )));
+    }
+    if formation.is_some()
+        && !(spacing_m.is_finite() && spacing_m > 0.0 && spacing_m <= MAX_SPACING_M)
+    {
+        return Err(bad(format!(
+            "`spacing_m` is {spacing_m}; it must be above 0 and at most {MAX_SPACING_M}"
+        )));
+    }
     if route.is_some() && what != "patrol" {
         return Err(bad(format!(
             "`route` is for the order patrol, not {what}; leave it out (move takes `point`)"
@@ -633,8 +805,33 @@ fn order(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
         ));
     }
     let targets = order_targets(&edit.world, &p)?;
+    let squad_route: Vec<[f64; 2]> = match (what.as_bytes(), &route) {
+        (b"move", _) => point.into_iter().collect(),
+        (b"patrol", Some(r)) if formation.is_some() => r.clone(),
+        (b"patrol", None) if formation.is_some() => {
+            return Err(bad(
+                "a patrol in a formation needs `route`: one route for the whole squad",
+            ));
+        }
+        _ => Vec::new(),
+    };
+    let routes = formation
+        .map(|shape| {
+            formation_routes(
+                &edit.world,
+                &targets,
+                &squad_route,
+                shape,
+                spacing_m,
+                facing_deg,
+            )
+        })
+        .transpose()?;
     let mut ordered = Vec::new();
-    for id in targets {
+    for (i, id) in targets.into_iter().enumerate() {
+        let own = routes
+            .as_ref()
+            .map_or(Vec::new(), |rs| rs.get(i).cloned().unwrap_or_default());
         let entity = edit
             .world
             .entity_mut(id)
@@ -642,7 +839,9 @@ fn order(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
         let mut b: Behaviour = entity.behaviour().cloned().unwrap_or_default();
         match what {
             "patrol" => {
-                if let Some(r) = &route {
+                if formation.is_some() {
+                    b.route = own;
+                } else if let Some(r) = &route {
                     b.route.clone_from(r);
                 }
                 if b.route.is_empty() {
@@ -654,7 +853,11 @@ fn order(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
                 b.mode = BehaviourMode::Patrol;
             }
             "move" => {
-                b.route = point.into_iter().collect();
+                b.route = if formation.is_some() {
+                    own
+                } else {
+                    point.into_iter().collect()
+                };
                 b.mode = BehaviourMode::Patrol;
             }
             "hold" => b.mode = BehaviourMode::Idle,

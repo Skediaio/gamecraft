@@ -1,10 +1,11 @@
 //! Scenario data: the components `zone`, `interactable`, `light` and `tags`, and the world's
-//! `vars`, `objectives` and `triggers`.
+//! `vars`, `objectives`, `timers` and `triggers`.
 
 use super::{EXAMPLE_PRETTY, full_world};
+use crate::limits::MAX_TIMERS;
 use crate::{
     CompareOp, Component, Condition, EntityDraft, EntityId, EntityRef, Interactable, Light,
-    Objective, ObjectiveStatus, Step, Tags, Trigger, VarValue, When, World, Zone, ZoneShape,
+    Objective, ObjectiveStatus, Step, Tags, Timer, Trigger, VarValue, When, World, Zone, ZoneShape,
 };
 use std::collections::BTreeMap;
 
@@ -696,4 +697,106 @@ fn full_world_with_a_scenario_stays_valid() {
     w.triggers = s.triggers.clone();
     w.validate().unwrap();
     assert_eq!(World::from_json(&w.to_json().unwrap()).unwrap(), w);
+}
+
+#[test]
+fn timers_are_validated_and_written_after_the_triggers() {
+    let mut w = World::new("Timers", 1);
+    assert!(
+        !w.to_json().unwrap().contains("timers"),
+        "a world without timers writes none, so its text is as before"
+    );
+    assert_eq!(w.timer("bell"), None);
+    w.timers.push(Timer {
+        id: "bell".into(),
+        duration_s: 30.0,
+    });
+    assert_eq!(w.timer("bell").unwrap().duration_s, 30.0);
+    w.timers.push(Timer {
+        id: "bell".into(),
+        duration_s: 1.0,
+    });
+    let e = w.validate().unwrap_err().to_string();
+    assert!(
+        e.contains("timers[1].id") && e.contains("more than once"),
+        "{e}"
+    );
+    w.timers.pop();
+    for (wrong, needle) in [
+        (0.0, "above 0"),
+        (-5.0, "above 0"),
+        (f64::NAN, "finite"),
+        (86_401.0, "at most 86400"),
+    ] {
+        w.timers[0].duration_s = wrong;
+        let e = w.validate().unwrap_err().to_string();
+        assert!(
+            e.contains("timers[0].duration_s") && e.contains(needle),
+            "{wrong}: {e}"
+        );
+    }
+    w.timers[0].duration_s = 86_400.0;
+    w.validate().unwrap();
+    w.timers[0].id = " ".into();
+    let e = w.validate().unwrap_err().to_string();
+    assert!(e.contains("timers[0].id") && e.contains("empty"), "{e}");
+    w.timers[0].id = "bell".into();
+    for i in 1..=MAX_TIMERS {
+        w.timers.push(Timer {
+            id: format!("t{i}"),
+            duration_s: 1.0,
+        });
+    }
+    let e = w.validate().unwrap_err().to_string();
+    assert!(e.contains(&format!("at most {MAX_TIMERS} timers")), "{e}");
+    w.timers.truncate(1);
+    w.validate().unwrap();
+
+    // The file: timers come after the triggers and read back the same; a trigger may wait
+    // for one.
+    w.triggers.push(Trigger {
+        id: "ring".into(),
+        when: When::Timer {
+            timer: "bell".into(),
+        },
+        condition: None,
+        actions: Vec::new(),
+        once: true,
+        enabled: true,
+    });
+    let text = w.to_json().unwrap();
+    let at = |key: &str| text.find(key).unwrap();
+    assert!(
+        at("\"triggers\"") < at("\"timers\""),
+        "timers are written after the triggers"
+    );
+    assert_eq!(World::from_json(&text).unwrap(), w);
+    let bad = text.replace("\"duration_s\": 86400.0", "\"duration_s\": 0");
+    assert_ne!(bad, text);
+    let e = World::from_json(&bad).unwrap_err().to_string();
+    assert!(
+        e.contains("timers[0].duration_s") && e.contains("above 0"),
+        "{e}"
+    );
+    let bad = text.replace("\"duration_s\": 86400.0", "\"seconds\": 86400.0");
+    let e = World::from_json(&bad).unwrap_err().to_string();
+    assert!(e.contains("unknown field `seconds`"), "{e}");
+
+    // The `timer` event of a trigger.
+    let when: When =
+        serde_json::from_value(serde_json::json!({"event": "timer", "timer": "bell"})).unwrap();
+    assert_eq!(
+        when,
+        When::Timer {
+            timer: "bell".into()
+        }
+    );
+    assert_eq!(when.event(), "timer");
+    assert!(!when.has_who() && !when.has_target());
+    assert_eq!(serde_json::to_value(&when).unwrap()["event"], "timer");
+    w.triggers[0].when = When::Timer {
+        timer: String::new(),
+    };
+    let e = w.validate().unwrap_err().to_string();
+    assert!(e.contains("when.timer") && e.contains("empty"), "{e}");
 }

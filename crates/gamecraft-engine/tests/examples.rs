@@ -22,8 +22,30 @@ const RUN_WITHOUT_SIMULATION: [&str; 2] = ["sim.start", "sim.state"];
 /// lacks): they run on the example world with a mounted model.
 const NEEDS_SOCKETS: &str = "attachment.";
 
+/// Commands whose example names the timer `chime`: the example world has no timers (giving
+/// it one would change its hash), so they run on the example world with that timer added to
+/// the document before the session starts, which is no undo step. `timer.add`'s own example
+/// adds a timer called `bell`.
+const NEEDS_TIMER: &str = "timer.";
+
+fn session_with_timer(playing: bool) -> Session {
+    let mut world = example().document().clone();
+    world.timers.push(gamecraft_world::Timer {
+        id: "chime".into(),
+        duration_s: 30.0,
+    });
+    let mut s = Session::new(world);
+    if playing {
+        s.run("sim.start", &serde_json::json!({})).unwrap();
+    }
+    s
+}
+
 fn session_for(name: &str, scope: Scope) -> Session {
-    if scope == Scope::Play && !RUN_WITHOUT_SIMULATION.contains(&name) {
+    let needs_timer = name.starts_with(NEEDS_TIMER) && name != "timer.add";
+    if needs_timer {
+        session_with_timer(scope == Scope::Play)
+    } else if scope == Scope::Play && !RUN_WITHOUT_SIMULATION.contains(&name) {
         playing()
     } else if name.starts_with(NEEDS_SOCKETS) {
         example_with_mounts()

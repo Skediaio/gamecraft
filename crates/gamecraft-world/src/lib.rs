@@ -2,7 +2,7 @@
 //!
 //! A [`World`] is the source of truth of a game world: its terrain recipe, its environment
 //! (time, sun, weather), its prefabs, its entities with their components, and its scenario: variables,
-//! objectives and triggers whose actions are commands. It is pure data with serde:
+//! objectives, timers and triggers whose actions are commands. It is pure data with serde:
 //! [`World::to_json`] and [`World::from_json`] read and write the `.gamecraft` file format,
 //! version [`FORMAT_VERSION`], with a stable field and entity order so documents diff and merge.
 //! [`World::validate`] checks every invariant and names the field, the value and the allowed
@@ -81,7 +81,7 @@ pub use road::{
 };
 pub use scale::Scale;
 pub use scenario::{
-    CompareOp, Condition, EntityRef, Objective, ObjectiveStatus, Step, TAG_PREFIX, Trigger,
+    CompareOp, Condition, EntityRef, Objective, ObjectiveStatus, Step, TAG_PREFIX, Timer, Trigger,
     VarValue, When,
 };
 pub use sculpt::{PaintRule, TerrainEdit, TerrainLayer, is_terrain_layer_name};

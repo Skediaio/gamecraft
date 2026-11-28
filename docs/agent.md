@@ -123,8 +123,12 @@ built, saved and changed with commands like everything else.
   line in `sim.state` while playing; `to` is a character or `tag:<tag>` (`tag:player`), and
   `sim.state {for: "Player"}` lists only what that player sees. In a trigger its `text` may hold `{var:name}`, `{who}` and
   `{target}`: `"{var:enemies_left} left"`.
+- **Timers.** `timer.add {id, duration_s}` names a countdown; `timer.start {id}` starts it while
+  playing and a `timer` event happens when it runs out; `timer.stop {id}` stops it. `sim.state`
+  lists each with `remaining_s`.
 - **Triggers.** `trigger.add {id, when, if?, do, once?, enabled?}`: when the event happens while
-  playing (`enter`/`leave` a zone, `interact`, `time` at `at_s`, a `var` changed, `start`) and
+  playing (`enter`/`leave` a zone, `interact`, `time` at `at_s`, a `timer` run out, a `var`
+  changed, `start`) and
   the condition holds (`{var, op, value}`, `{objective, status}`, `{all: [...]}`, `{any:
   [...]}`), the commands of `do` run on the running world, exactly
   as you would send them, as one all-or-nothing transaction. In them `"$who"` and `"$target"`
@@ -133,8 +137,9 @@ built, saved and changed with commands like everything else.
   disables a trigger after it ran.
 - **Seeing what happened.** Each `sim.step` answers with the `events` of its ticks and the
   triggers that `fired` (`ok`, or the `error` that stopped one); `sim.state` lists the
-  objectives, the messages showing and the last trigger errors; `scenario.inspect` shows every
-  variable, objective and trigger. A trigger that fails changes nothing and the game goes on.
+  objectives, the timers and the messages showing, and the last trigger errors;
+  `scenario.inspect` shows every
+  variable, objective, timer and trigger. A trigger that fails changes nothing and the game goes on.
 - **Directing a game.** The game master is whoever sends world commands to a running world; see
   *The game master* below. A variable you change between steps fires its `var` triggers at the
   start of the next step.
@@ -167,10 +172,11 @@ three tools of its own; the full guide, with ten worked moves for the Skirmish, 
   the variables. Numbers are rounded to centimetres.
 - **`gm.sight {from}`**: who and what a character sees now, with distances, by the simulation's
   own perception (the rules enemies decide by).
-- **`gm.order {entity, order, route? | point?}`**: `patrol` a route (or the one it has, from its
-  first point), `move` to a point and stay, `hold` where it stands, `guard` its post. It changes
-  only the mode and route of the behaviour and keeps the rest; `entity` is a character,
-  `tag:<tag>` or a list, so one command moves a squad.
+- **`gm.order {entity, order, route? | point?, formation?, spacing_m?, facing_deg?}`**: `patrol`
+  a route (or the one it has, from its first point), `move` to a point and stay, `hold` where it
+  stands, `guard` its post. It changes only the mode and route of the behaviour and keeps the
+  rest; `entity` is a character, `tag:<tag>` or a list, so one command moves a squad, in a
+  `line`, `wedge` or `column` formation (each to its own place around the point).
 
 The loop: `gm.overview`, decide, act (`prefab.spawn`, `gm.order`, `environment.set`,
 `message.show {to: "tag:player"}`, objectives, triggers), `sim.step` a few seconds, again. Give

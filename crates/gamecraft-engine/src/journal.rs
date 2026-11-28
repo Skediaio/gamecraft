@@ -3,7 +3,8 @@
 //!
 //! While a simulation runs, the session records every command sent to it from outside that
 //! changes the running world or the simulation: world commands, `sim.input`, `sim.fire`,
-//! `sim.release`, `message.show` and `sim.step` ([`records`]), each with the tick at which it
+//! `sim.release`, `message.show`, `timer.start`, `timer.stop` and `sim.step` ([`records`]),
+//! each with the tick at which it
 //! took effect and the state hash after it; a `sim.step` also keeps the tick it ended on.
 //! Queries are not recorded, and neither are the commands of triggers: they follow from the
 //! rest. The journal starts with `sim.start`, embedding the document the simulation started
@@ -34,11 +35,13 @@ pub const MAX_JOURNAL_ENTRIES: usize = 1_000_000;
 pub const CHECKPOINT_TICKS: u64 = 600;
 
 /// The play commands a journal records, besides every world command.
-pub const RECORDED_PLAY_COMMANDS: [&str; 5] = [
+pub const RECORDED_PLAY_COMMANDS: [&str; 7] = [
     "sim.input",
     "sim.fire",
     "sim.release",
     "message.show",
+    "timer.start",
+    "timer.stop",
     "sim.step",
 ];
 

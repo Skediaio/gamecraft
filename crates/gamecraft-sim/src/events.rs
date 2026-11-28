@@ -1,6 +1,7 @@
-//! Scenario events: characters entering and leaving zones, interacting with interactables, and
-//! simulated time reaching a `time` trigger's `at_s`. Pure functions of the world after a
-//! tick, so every platform detects the same events in the same order.
+//! Scenario events: characters entering and leaving zones, interacting with interactables,
+//! simulated time reaching a `time` trigger's `at_s`, and timers running down to zero. Pure
+//! functions of the world after a tick, so every platform detects the same events in the same
+//! order.
 
 use std::collections::BTreeSet;
 
@@ -44,6 +45,11 @@ pub enum EventKind {
     Time {
         /// Seconds since the start.
         at_s: f64,
+    },
+    /// The timer `timer` (its id) ran down to zero ([`crate::Sim::start_timer`]).
+    Timer {
+        /// The timer's id.
+        timer: String,
     },
     /// A projectile hit something: a character, a shape or (`target` null) the terrain.
     Hit {
@@ -98,13 +104,14 @@ impl EventKind {
             EventKind::Leave { .. } => "leave",
             EventKind::Interact { .. } => "interact",
             EventKind::Time { .. } => "time",
+            EventKind::Timer { .. } => "timer",
             EventKind::Hit { .. } => "hit",
             EventKind::Down { .. } => "down",
             EventKind::Heard { .. } => "heard",
         }
     }
 
-    /// The entity that caused the event (`$who`), `None` for time.
+    /// The entity that caused the event (`$who`), `None` for time and timer events.
     pub fn who(&self) -> Option<EntityId> {
         match self {
             EventKind::Enter { who, .. }
@@ -113,7 +120,7 @@ impl EventKind {
             | EventKind::Down { who, .. }
             | EventKind::Heard { who, .. } => Some(*who),
             EventKind::Hit { shooter, .. } => Some(*shooter),
-            EventKind::Time { .. } => None,
+            EventKind::Time { .. } | EventKind::Timer { .. } => None,
         }
     }
 
@@ -126,7 +133,7 @@ impl EventKind {
             | EventKind::Down { target, .. }
             | EventKind::Heard { target, .. } => Some(*target),
             EventKind::Hit { target, .. } => *target,
-            EventKind::Time { .. } => None,
+            EventKind::Time { .. } | EventKind::Timer { .. } => None,
         }
     }
 }

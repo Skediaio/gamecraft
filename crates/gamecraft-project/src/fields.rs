@@ -11,7 +11,7 @@ use serde_json::{Map, Value};
 pub const WORLD_FORMAT: u32 = 1;
 
 /// The keys a `world.json` may hold, in the order they are written.
-pub(crate) const WORLD_KEYS: [&str; 11] = [
+pub(crate) const WORLD_KEYS: [&str; 12] = [
     "gamecraft_world",
     "name",
     "seed",
@@ -23,6 +23,7 @@ pub(crate) const WORLD_KEYS: [&str; 11] = [
     "vars",
     "objectives",
     "triggers",
+    "timers",
 ];
 
 /// The keys that belong to the project, not to the [`World`]: the default layer, the order
@@ -175,5 +176,6 @@ pub(crate) fn world_fields(world: &World) -> Result<Map<String, Value>, ProjectE
         "triggers".into(),
         to(serde_json::to_value(&world.triggers))?,
     );
+    map.insert("timers".into(), to(serde_json::to_value(&world.timers))?);
     Ok(map)
 }

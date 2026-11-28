@@ -22,12 +22,15 @@
 //!   first tick. A removed zone or character drops its membership without an event;
 //! - **interact**: a character's input `interact` went from false to true (held, it fires
 //!   once) and an `interactable` is within reach of its eye and faced, within 45 degrees; the
-//!   event names the nearest one.
+//!   event names the nearest one;
+//! - **timer**: a timer started with [`Sim::start_timer`] ran down to zero ([`TimerRun`]), once
+//!   each time it is started, in the order of the timers' ids.
 //!
-//! The events of a tick are ordered by time first (by `at_s`), then by the acting character's
-//! id, then by the zone's or target's id (leave, enter, then interact for the same pair). The
-//! state hash covers zone membership and the held interaction, not the events waiting to be
-//! taken. Lights and tags do not affect the simulation.
+//! The events of a tick are ordered by time first (by `at_s`), then the timers (by id), then
+//! by the acting character's id, then by the zone's or target's id (leave, enter, then
+//! interact for the same pair). The state hash covers zone membership, the held interaction
+//! and the timers that were started, not the events waiting to be taken. Lights and tags do
+//! not affect the simulation.
 //!
 //! # Projectiles, health and behaviour
 //!
@@ -173,6 +176,21 @@ const HASH_MARK_MODELS: u64 = 0x30DE_130D_E130_DE13;
 const HASH_MARK_PARTS: u64 = 0x9A47_09A4_709A_4709;
 /// Marks the held facings in the state hash.
 const HASH_MARK_FACE: u64 = 0xFACE_FACE_FACE_FACE;
+/// Marks the timers that were started in the state hash.
+const HASH_MARK_TIMERS: u64 = 0x7135_7135_7135_7135;
+
+/// Where a timer's countdown stands ([`Sim::start_timer`], [`Sim::stop_timer`]). Not in the
+/// document: a stopped simulation keeps none of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TimerRun {
+    /// Counts down, and elapses when the simulation reaches the tick `ends_tick`.
+    Running {
+        /// The tick the timer's event happens in.
+        ends_tick: u64,
+    },
+    /// Ran down to zero; its event happened. It stays so until it is started or stopped again.
+    Elapsed,
+}
 
 /// What a character keeps facing, turned towards at the start of every tick (see the crate
 /// docs, *Facing*).
@@ -243,6 +261,8 @@ pub enum SimError {
     NotReady(String),
     /// The entity is down and does nothing.
     Down(EntityId),
+    /// No timer of the running world has this id.
+    NoTimer(String),
 }
 
 impl fmt::Display for SimError {
@@ -262,6 +282,10 @@ impl fmt::Display for SimError {
             ),
             Self::NotReady(why) => f.write_str(why),
             Self::Down(id) => write!(f, "entity {id} is down (its health is 0) and does nothing"),
+            Self::NoTimer(id) => write!(
+                f,
+                "no timer of the running world has the id {id:?}; add one with timer.add"
+            ),
         }
     }
 }
@@ -311,6 +335,8 @@ pub struct Sim {
     taken_over: BTreeSet<EntityId>,
     /// Shots heard since the listeners last decided: (listener, muzzle), in order.
     sounds: Vec<(EntityId, [f64; 3])>,
+    /// The countdown of every timer that was started and not stopped since, by id.
+    timers: BTreeMap<String, TimerRun>,
 }
 
 impl Sim {
@@ -347,6 +373,7 @@ impl Sim {
             brains: BTreeMap::new(),
             taken_over: BTreeSet::new(),
             sounds: Vec::new(),
+            timers: BTreeMap::new(),
         };
         if let (Some(terrain), Some(field)) = (&world.terrain, heights) {
             // Taken over as built: the empty world's terrain differs, so replace_world would
@@ -522,6 +549,44 @@ impl Sim {
     /// Whether an agent's input took over this character's behaviour.
     pub fn is_taken_over(&self, id: EntityId) -> bool {
         self.taken_over.contains(&id)
+    }
+
+    /// Starts the timer `id` again from its whole `duration_s`, rounded to whole ticks and
+    /// never less than one: it elapses (a `timer` event) when the simulation reaches the tick
+    /// `duration_s` from now, which is returned. A running timer starts over; an elapsed or
+    /// stopped one runs again. An error when the running world has no such timer.
+    pub fn start_timer(&mut self, id: &str) -> Result<u64, SimError> {
+        let duration_s = self
+            .world
+            .timer(id)
+            .map(|t| t.duration_s)
+            .ok_or_else(|| SimError::NoTimer(id.to_string()))?;
+        let ticks = ((duration_s * f64::from(TICK_HZ)).round() as u64).max(1);
+        let ends_tick = self.tick.saturating_add(ticks);
+        self.timers
+            .insert(id.to_string(), TimerRun::Running { ends_tick });
+        Ok(ends_tick)
+    }
+
+    /// Stops the timer `id`: it counts no longer and gives no event. Stopping a timer that
+    /// does not run changes nothing. An error when the running world has no such timer.
+    pub fn stop_timer(&mut self, id: &str) -> Result<(), SimError> {
+        if self.world.timer(id).is_none() {
+            return Err(SimError::NoTimer(id.to_string()));
+        }
+        self.timers.remove(id);
+        Ok(())
+    }
+
+    /// Where the countdown of the timer `id` stands: `None` when it is not running and did
+    /// not elapse since it was last started.
+    pub fn timer_run(&self, id: &str) -> Option<TimerRun> {
+        self.timers.get(id).copied()
+    }
+
+    /// Every timer that was started and not stopped since, with its countdown, by id.
+    pub fn timers_run(&self) -> impl Iterator<Item = (&str, TimerRun)> + '_ {
+        self.timers.iter().map(|(id, run)| (id.as_str(), *run))
     }
 
     /// The behaviour state of a character, `None` without a behaviour.
@@ -882,6 +947,7 @@ impl Sim {
             .times_of(self.tick, DT)
             .map(|at_s| EventKind::Time { at_s })
             .collect();
+        found.extend(self.elapse());
         let now = events::memberships(&self.world, characters, &self.watch.zones);
         let mut held = BTreeSet::new();
         for &id in characters {
@@ -924,6 +990,26 @@ impl Sim {
         for kind in found {
             self.push_event(tick, kind);
         }
+    }
+
+    /// The timers that reached zero on the tick that just ended, in id order; each is
+    /// elapsed from now on, until it is started or stopped again.
+    fn elapse(&mut self) -> Vec<EventKind> {
+        let tick = self.tick;
+        let done: Vec<String> = self
+            .timers
+            .iter()
+            .filter_map(|(id, run)| match run {
+                TimerRun::Running { ends_tick } if *ends_tick <= tick => Some(id.clone()),
+                _ => None,
+            })
+            .collect();
+        for id in &done {
+            self.timers.insert(id.clone(), TimerRun::Elapsed);
+        }
+        done.into_iter()
+            .map(|timer| EventKind::Timer { timer })
+            .collect()
     }
 
     /// Takes over a changed world between two ticks. The tick is kept. A character that exists
@@ -995,6 +1081,9 @@ impl Sim {
         }
         self.taken_over.retain(|id| brains.contains_key(id));
         self.sounds.retain(|(id, _)| brains.contains_key(id));
+        // A timer the new world no longer has loses its countdown; one it keeps, runs on to
+        // the end it was given, whatever its duration now.
+        self.timers.retain(|id, _| world.timer(id).is_some());
         self.magazines = magazines;
         self.brains = brains;
         self.watch = events::Watch::of(&world);
@@ -1032,9 +1121,9 @@ impl Sim {
     /// characters are inside which zones and which hold `interact`, the inputs' held facings;
     /// and, when there are any,
     /// the projectiles in flight, the launchers' magazines, every health, the behaviours'
-    /// states, the inputs' aim and fire, the agents' take-overs and the shots heard but not yet
-    /// acted on. Events waiting to be taken are not part of it. Equal histories give equal
-    /// hashes on every platform.
+    /// states, the inputs' aim and fire, the agents' take-overs, the shots heard but not yet
+    /// acted on, and the timers that were started and not stopped since. Events waiting to be
+    /// taken are not part of it. Equal histories give equal hashes on every platform.
     pub fn state_hash(&self) -> u64 {
         let mut hasher = StateHasher::new();
         hasher.write_u64(self.tick);
@@ -1111,7 +1200,29 @@ impl Sim {
             }
         }
         self.hash_combat(&mut hasher);
+        self.hash_timers(&mut hasher);
         hasher.finish()
+    }
+
+    /// The timers that were started and not stopped since ([`TimerRun`]), written only when
+    /// there are any, so a world whose timers never ran (or were stopped again) hashes as it
+    /// did before timers existed.
+    fn hash_timers(&self, hasher: &mut StateHasher) {
+        if self.timers.is_empty() {
+            return;
+        }
+        hasher.write_u64(HASH_MARK_TIMERS);
+        hasher.write_u64(self.timers.len() as u64);
+        for (id, run) in &self.timers {
+            hasher.write_str(id);
+            match run {
+                TimerRun::Running { ends_tick } => {
+                    hasher.write_u64(0);
+                    hasher.write_u64(*ends_tick);
+                }
+                TimerRun::Elapsed => hasher.write_u64(1),
+            }
+        }
     }
 
     /// The combat part of [`Sim::state_hash`], written only when there is any, so a world

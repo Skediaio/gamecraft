@@ -313,6 +313,14 @@ fn every_world_command_acts_on_the_running_world() {
         } else {
             playing()
         };
+        if name == "timer.remove" {
+            // Its example names the timer `chime` (as tests/examples.rs gives it).
+            s.run(
+                "timer.add",
+                &serde_json::json!({"id": "chime", "duration_s": 30}),
+            )
+            .unwrap();
+        }
         let doc = s.document().clone();
         let running = s.live().unwrap().world().clone();
         let (rev, view) = (s.revision(), s.view_revision());

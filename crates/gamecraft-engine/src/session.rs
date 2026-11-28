@@ -138,6 +138,7 @@ const MODULES: &[&[Registration]] = &[
     crate::catalog_cmds::SPECS,
     crate::scatter_cmds::SPECS,
     crate::scenario_cmds::SPECS,
+    crate::timer_cmds::SPECS,
     crate::prefab_cmds::SPECS,
     crate::journal_cmds::SPECS,
     crate::gm_cmds::SPECS,

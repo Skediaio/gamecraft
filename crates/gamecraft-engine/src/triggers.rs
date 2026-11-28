@@ -1,11 +1,12 @@
 //! Running a scenario's triggers while playing (`docs/design/scenarios.md`, *Running*).
 //!
-//! The simulation detects `enter`, `leave`, `interact`, `time`, `hit`, `down` and `heard`
-//! events during a tick; the
+//! The simulation detects `enter`, `leave`, `interact`, `time`, `timer`, `hit`, `down` and
+//! `heard` events during a tick; the
 //! session adds `start` (on `sim.start`) and `var` (a variable changed). After each tick the
 //! session hands every event, in order, to [`happen`]: each enabled trigger of the running
 //! world that waits for it, whose references match and whose condition holds, runs its
-//! commands in order as one all-or-nothing transaction on the running world. A trigger with
+//! commands in order as one all-or-nothing transaction on the running world: world commands,
+//! `message.show`, and `timer.start` and `timer.stop`. A trigger with
 //! `once` is disabled when it has run successfully. Variables changed by a trigger's commands
 //! are `var` events run in the same pass, depth first, at most [`MAX_TRIGGER_DEPTH`] deep.
 //! A failing trigger leaves the world as it was before it and is reported, never fatal.
@@ -35,8 +36,16 @@ pub(crate) const MAX_REPORTED: usize = 1000;
 pub(crate) const MAX_RECENT_EVENTS: usize = 50;
 /// Most messages showing at once; the oldest goes first.
 pub(crate) const MAX_MESSAGES: usize = 100;
-/// The command a trigger may run besides world commands.
+/// The command a trigger may run besides world commands, to talk to the players.
 pub(crate) const MESSAGE_COMMAND: &str = "message.show";
+/// The commands a trigger may run besides world commands: a message, and starting or stopping
+/// a timer.
+pub(crate) const TRIGGER_PLAY_COMMANDS: [&str; 3] = ["message.show", "timer.start", "timer.stop"];
+
+/// Whether a command of any scope may run inside a trigger's `do`.
+pub(crate) fn runs_in_a_trigger(command: &str) -> bool {
+    TRIGGER_PLAY_COMMANDS.contains(&command)
+}
 /// The placeholder for the entity that caused the event.
 pub(crate) const WHO: &str = "$who";
 /// The placeholder for the entity the event was about.
@@ -205,6 +214,7 @@ impl Happening {
             | (Happening::Sim(EventKind::Down { .. }), When::Down { .. })
             | (Happening::Sim(EventKind::Heard { .. }), When::Heard { .. })
             | (Happening::Start, When::Start) => true,
+            (Happening::Sim(EventKind::Timer { timer }), When::Timer { timer: t }) => timer == t,
             (Happening::Sim(EventKind::Time { at_s }), When::Time { at_s: t }) => at_s == t,
             (Happening::Var(name), When::Var { name: n }) => name == n,
             _ => false,
@@ -610,10 +620,11 @@ fn run_steps(
                 return Err(format!("{at}: unknown command"));
             }
             Some(Scope::World) => {}
-            Some(_) if step.command == MESSAGE_COMMAND => {}
+            Some(_) if runs_in_a_trigger(&step.command) => {}
             Some(other) => {
                 return Err(format!(
-                    "{at}: a {} command; a trigger runs world commands and {MESSAGE_COMMAND}",
+                    "{at}: a {} command; a trigger runs world commands, {MESSAGE_COMMAND} and \
+                     the timer commands",
                     other.name()
                 ));
             }

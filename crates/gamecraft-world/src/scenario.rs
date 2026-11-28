@@ -1,15 +1,18 @@
-//! Scenario data of a world: variables, objectives and triggers whose actions are commands.
+//! Scenario data of a world: variables, objectives, timers and triggers whose actions are
+//! commands.
 //!
 //! These are data, not code: a trigger names an event pattern ([`When`]), an optional
 //! [`Condition`] over the variables and objectives and a list of command [`Step`]s, exactly as an agent sends
 //! them. The world checks their shape only; entity references and commands are resolved and
-//! checked by whoever runs them (the engine), when they run.
+//! checked by whoever runs them (the engine), when they run. A [`Timer`] is a named countdown;
+//! the simulation keeps how far it has run down.
 
 use crate::WorldError;
 use crate::error::Ctx;
 use crate::limits::{
     MAX_CONDITION_DEPTH, MAX_CONDITION_ITEMS, MAX_NAME_CHARS, MAX_OBJECTIVES, MAX_TEXT_CHARS,
-    MAX_TRIGGER_STEPS, MAX_TRIGGERS, MAX_VARS, TRIGGER_TIME_MAX_S,
+    MAX_TIMERS, MAX_TRIGGER_STEPS, MAX_TRIGGERS, MAX_VARS, TIMER_DURATION_MAX_S,
+    TRIGGER_TIME_MAX_S,
 };
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
@@ -157,6 +160,20 @@ pub struct Objective {
     pub hidden: bool,
 }
 
+/// A named countdown of a scenario (`docs/design/scenarios.md`). `timer.start` starts it again
+/// from `duration_s`; while the simulation steps it runs down, and a `timer` event happens when
+/// it reaches zero, for triggers to act on. The world holds the data; where a timer stands is
+/// not in the document.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Timer {
+    /// Unique among the world's timers, at most 200 characters.
+    pub id: String,
+    /// How long it counts each time it is started, seconds, above 0 and at most
+    /// [`TIMER_DURATION_MAX_S`].
+    pub duration_s: f64,
+}
+
 /// A reference to an entity inside a trigger: its id or its name, resolved when the trigger
 /// runs. Written as a string; a whole number in a file is read as that id. In a `who` filter
 /// it may also be `tag:<tag>`.
@@ -249,6 +266,11 @@ pub enum When {
         /// Seconds of simulated time, 0 to 1e9.
         at_s: f64,
     },
+    /// The timer `timer` (its id) ran down to zero.
+    Timer {
+        /// The timer's id.
+        timer: String,
+    },
     /// The variable `name` changed (was set to another value, created or removed).
     Var {
         /// The variable.
@@ -295,6 +317,7 @@ impl When {
             When::Leave { .. } => "leave",
             When::Interact { .. } => "interact",
             When::Time { .. } => "time",
+            When::Timer { .. } => "timer",
             When::Var { .. } => "var",
             When::Start => "start",
             When::Hit { .. } => "hit",
@@ -344,6 +367,7 @@ impl When {
             When::Time { at_s } => {
                 ctx.range(field("at_s"), *at_s, 0.0, TRIGGER_TIME_MAX_S, " seconds")?;
             }
+            When::Timer { timer } => ctx.id(field("timer"), timer)?,
             When::Var { name } => ctx.id(field("name"), name)?,
             When::Start => {}
         }
@@ -750,6 +774,7 @@ impl Trigger {
 pub(crate) fn validate(
     vars: &BTreeMap<String, VarValue>,
     objectives: &[Objective],
+    timers: &[Timer],
     triggers: &[Trigger],
 ) -> Result<(), WorldError> {
     let ctx = Ctx::WORLD;
@@ -788,6 +813,33 @@ pub(crate) fn validate(
             ));
         }
         ctx.text(format!("objectives[{i}].title"), &o.title, MAX_TEXT_CHARS)?;
+    }
+    if timers.len() > MAX_TIMERS {
+        return Err(ctx.invalid(
+            "timers",
+            format!("{} timers", timers.len()),
+            format!("a world holds at most {MAX_TIMERS} timers"),
+        ));
+    }
+    for (i, t) in timers.iter().enumerate() {
+        ctx.id(format!("timers[{i}].id"), &t.id)?;
+        if timers.iter().take(i).any(|earlier| earlier.id == t.id) {
+            return Err(ctx.invalid(
+                format!("timers[{i}].id"),
+                format!("{:?}", t.id),
+                "the id is used more than once; every timer needs its own id",
+            ));
+        }
+        if t.duration_s.is_finite() && t.duration_s > 0.0 && t.duration_s <= TIMER_DURATION_MAX_S {
+            continue;
+        }
+        return Err(ctx.invalid(
+            format!("timers[{i}].duration_s"),
+            t.duration_s,
+            format!(
+                "it must be a finite number above 0 and at most {TIMER_DURATION_MAX_S} seconds"
+            ),
+        ));
     }
     if triggers.len() > MAX_TRIGGERS {
         return Err(ctx.invalid(

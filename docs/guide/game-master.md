@@ -26,7 +26,8 @@ a script or another agent with `sim.input`, and you direct around it.
 1. **Look.** `gm.overview` answers what is going on in one go: the tick and time, every
    character (team, position, health, down, its behaviour's `mode` and `state`, its `target`,
    whom it `sees`, whether an agent `taken_over` it), every team with its characters alive and
-   down, the objectives, the last 50 events with their ticks (who entered which zone, who hit and
+   down, the objectives, the timers with the time left, the last 50 events with their ticks (who
+   entered which zone, who hit and
    downed whom, who heard a shot), the messages showing, the weather with how far one sees
    (`visibility_m`, `light`) and the variables. Numbers are rounded to centimetres; `names`
    gives the name of every id an event mentions. `near: [x, z]` with `radius_m`, and `team`,
@@ -53,17 +54,26 @@ state hash after it (`docs/design/journal.md`). `journal.save {path}` writes it,
 | What | Command |
 |---|---|
 | The view | `gm.overview {near?, radius_m?, team?}`, `gm.sight {from}`, `sim.state {for?}`, `scenario.inspect`, `entity.get`, `entity.find` |
-| Move people | `gm.order {entity, order, route? \| point?}`: `patrol` a route, `move` to a point, `hold` where they stand, `guard` their post; `entity` is a character, `tag:<tag>` or a list, so one command moves a squad |
+| Move people | `gm.order {entity, order, route? \| point?, formation?, spacing_m?, facing_deg?}`: `patrol` a route, `move` to a point, `hold` where they stand, `guard` their post; `entity` is a character, `tag:<tag>` or a list, so one command moves a squad; `formation` `line`, `wedge` or `column` gives each character its own place around the point |
 | Add people | `prefab.spawn {prefab, at, name?, rotation_y_deg?, overrides?}`; `entity.add` |
 | The weather | `environment.set {time_of_day_h?, mist?, rain?, cloud_cover?, wind_direction_deg?, wind_speed_mps?, ...}` |
 | Talk | `message.show {text, to?, seconds?}`: `to` a character or `tag:<tag>` (`tag:player`); everyone when left out. `sim.state {for: "Player"}` shows what that player sees |
 | The story | `objective.add`, `objective.set`, `var.set`, `trigger.add` |
+| The clock | `timer.add {id, duration_s}`, `timer.start {id}`, `timer.stop {id}`: a named countdown; a trigger with `when: {event: "timer", timer}` acts when it runs out, and may itself start or stop one. `sim.state` and `gm.overview` list how long is left |
 | Play a character | `sim.input {entity, ...}` takes a character with a behaviour over; `sim.release {entity}` gives it back |
 | Keep it | `journal.save {path}`; `sim.stop {keep: true}` makes the directed world the document |
 
 `gm.order` changes only the mode and route of a behaviour and keeps the rest (team, ranges,
 aim). A character that is fighting or searching finishes that first, then follows its order;
 one taken over by an agent follows it after `sim.release`.
+
+With `formation` a squad arrives in shape: the first character of the list (the lowest id for
+a tag) takes the point itself, the apex of a `wedge` or the head of a `column`, and a `line` is
+centred on it, abreast across the heading; `spacing_m` is the distance between neighbours and
+`facing_deg` the heading (0 north, 90 west), by default the direction the squad is sent in. On
+a patrol every point of the route is formed the same way, headed along the leg that leads to
+it. They walk to their places each on their own, at walking pace, so they keep the formation
+once they arrive; they do not march locked together on the way.
 
 ## Ten moves for the Skirmish
 
@@ -122,10 +132,10 @@ within about 18 m.
 ```
 
 **7. The patrol pulls back to the village.** One command per squad: both patrols fall back
-between the houses.
+between the houses, in a wedge six metres apart (Alpha takes the point, Bravo its right rear).
 
 ```jsonl gamecraft-gm
-{"command": "gm.order", "params": {"entity": ["Patrol Alpha", "Patrol Bravo"], "order": "move", "point": [4, -62]}, "intent": "the patrols fall back to defend the houses"}
+{"command": "gm.order", "params": {"entity": ["Patrol Alpha", "Patrol Bravo"], "order": "move", "point": [4, -62], "formation": "wedge", "spacing_m": 6}, "intent": "the patrols fall back to defend the houses"}
 ```
 
 **8. The whole red team holds.** Everyone stops where they stand: a breather for a player under

@@ -308,9 +308,21 @@ fn every_listed_example_runs() {
             continue;
         }
         let (mut fresh, _) = host_with_pictures(host());
+        // The timer commands' examples name the timer `chime`: the example world has no
+        // timers (giving it one would change its hash), so the session gets one first.
+        if id.starts_with("timer.") && id != "timer.add" {
+            let mut world = fresh.session().document().clone();
+            world.timers.push(gamecraft_world::Timer {
+                id: "chime".into(),
+                duration_s: 30.0,
+            });
+            fresh.session_mut().replace_document(world);
+        }
         // Play commands other than sim.start need a running simulation.
         if (id.starts_with("sim.") && id != "sim.start" && id != "sim.state")
             || id == "message.show"
+            || id == "timer.start"
+            || id == "timer.stop"
         {
             ok(&mut fresh, "sim.start", json!({}));
         }
