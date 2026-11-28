@@ -56,7 +56,7 @@ A world is one JSON document (`.gamecraft`, format version 1, `gamecraft-world`)
   a world with, optionally solid), `plant` (a species of the plant library, a seed and a growth
   stage) and `character` (a body that an input can move).
 
-Since then: scenario data (zones, objectives, triggers; `design/scenarios.md`), combat
+Since then: scenario data (zones, objectives, timers, triggers; `design/scenarios.md`), combat
 (`design/ballistics.md`) and prefabs with overrides and children, which an entity refers to by
 `prefab` and a child to its `parent` (`design/journal.md`). Models (`model` components referring to glTF assets of a pack, whose bounding boxes the host
 measures and the world carries as derived data, so the simulation can collide without reading a

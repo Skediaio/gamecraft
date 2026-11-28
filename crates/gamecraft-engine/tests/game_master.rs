@@ -497,3 +497,238 @@ fn messages_to_a_tag_reach_those_players() {
     );
     refuse(&mut s, "sim.state", json!({"for": "Nobody"}), &["Nobody"]);
 }
+
+/// Six characters tagged `fire`, standing close together around [20, 18]: their ids, in order.
+fn fire_team(s: &mut Session) -> Vec<u64> {
+    (0..6)
+        .map(|i| {
+            ok(
+                s,
+                "entity.add",
+                json!({"name": format!("Fire {i}"), "at": [18 + i, 18 + (i % 2)], "components": [
+                    {"type": "character"}, {"type": "behaviour", "mode": "idle"},
+                    {"type": "tags", "tags": ["fire"]}]}),
+            )["id"]
+                .as_u64()
+                .unwrap()
+        })
+        .collect()
+}
+
+/// Where a character stands now.
+fn at(s: &Session, id: u64) -> [f64; 3] {
+    s.current_world()
+        .entity(gamecraft_world::EntityId(id))
+        .unwrap()
+        .position
+}
+
+fn point2(v: &Value) -> [f64; 2] {
+    let a = v.as_array().unwrap();
+    [a[0].as_f64().unwrap(), a[1].as_f64().unwrap()]
+}
+
+fn near(a: [f64; 2], b: [f64; 2]) -> bool {
+    let (dx, dz) = (a[0] - b[0], a[1] - b[1]);
+    (dx * dx + dz * dz).sqrt() < 1e-6
+}
+
+fn near_at(p: [f64; 3], q: [f64; 2]) -> bool {
+    let (dx, dz) = (p[0] - q[0], p[2] - q[1]);
+    (dx * dx + dz * dz).sqrt() < 1.5
+}
+
+/// Whether two routes hold the same points, within a millimetre.
+fn route_near(a: &[[f64; 2]], b: &[[f64; 2]]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(p, q)| near(*p, *q))
+}
+
+/// The route of a character's behaviour, as points.
+fn route_of(s: &Session, id: u64) -> Vec<[f64; 2]> {
+    behaviour(s, id)["route"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(point2)
+        .collect()
+}
+
+#[test]
+fn order_moves_a_squad_in_a_formation() {
+    let mut s = field();
+    let team = fire_team(&mut s);
+    ok(&mut s, "sim.start", json!({}));
+    // A wedge facing north (0 degrees) at the origin, 4 m apart: the apex is the point, and
+    // the ranks open behind it (to the south), the right one first.
+    let r = ok(
+        &mut s,
+        "gm.order",
+        json!({"entity": "tag:fire", "order": "move", "point": [0, 0], "formation": "wedge",
+               "spacing_m": 4, "facing_deg": 0}),
+    );
+    assert_eq!(ids(&r["ordered"]), team, "{r}");
+    let wedge = [
+        [0.0, 0.0],
+        [4.0, 4.0],
+        [-4.0, 4.0],
+        [8.0, 8.0],
+        [-8.0, 8.0],
+        [12.0, 12.0],
+    ];
+    for (i, id) in team.iter().enumerate() {
+        assert!(route_near(&route_of(&s, *id), &[wedge[i]]), "member {i}");
+    }
+    // They walk there, each on its own, and keep the wedge.
+    ok(&mut s, "sim.step", json!({"seconds": 40}));
+    for (i, id) in team.iter().enumerate() {
+        assert!(
+            near_at(at(&s, *id), wedge[i]),
+            "member {i} stands at {:?}, not at {:?}",
+            at(&s, *id),
+            wedge[i]
+        );
+    }
+    // A line abreast of four, facing east (270 degrees), 2 m apart: centred on the point.
+    ok(
+        &mut s,
+        "gm.order",
+        json!({"entity": team[1..5], "order": "move", "point": [10, 10], "formation": "line",
+               "spacing_m": 2, "facing_deg": 270}),
+    );
+    let line = [[10.0, 7.0], [10.0, 9.0], [10.0, 11.0], [10.0, 13.0]];
+    for (i, id) in team[1..5].iter().enumerate() {
+        assert!(
+            route_near(&route_of(&s, *id), &[line[i]]),
+            "member {}: {:?}",
+            i + 1,
+            route_of(&s, *id)
+        );
+    }
+    // A column on a patrol of two points, facing north: every point of the route is the head
+    // of a column, three metres between the members.
+    ok(
+        &mut s,
+        "gm.order",
+        json!({"entity": "tag:fire", "order": "patrol", "route": [[0, 0], [0, -30]],
+               "formation": "column", "spacing_m": 3, "facing_deg": 0}),
+    );
+    for (i, id) in team.iter().enumerate() {
+        let f = 3.0 * i as f64;
+        let want = [[0.0, f], [0.0, -30.0 + f]];
+        assert!(
+            route_near(&route_of(&s, *id), &want),
+            "member {i}: {:?}",
+            route_of(&s, *id)
+        );
+    }
+    // The orders are journaled and replay.
+    ok(&mut s, "sim.step", json!({"seconds": 2}));
+    let replay = s.journal().unwrap().replay(None).unwrap();
+    assert!(replay.divergence.is_none(), "{:?}", replay.divergence);
+}
+
+#[test]
+fn a_formation_without_a_facing_takes_the_direction_of_the_squad() {
+    let mut s = field();
+    let team = fire_team(&mut s);
+    ok(&mut s, "sim.start", json!({}));
+    // The middle of the squad is at [20.5, 18.5]; the head of the column is sent to
+    // [20.5, -81.5], straight north, and the others get places 3 m behind it along that line.
+    ok(
+        &mut s,
+        "gm.order",
+        json!({"entity": "tag:fire", "order": "move", "point": [20.5, -81.5],
+               "formation": "column", "spacing_m": 3}),
+    );
+    for (i, id) in team.iter().enumerate() {
+        let f = 3.0 * i as f64;
+        let want = [[20.5, -81.5 + f]];
+        assert!(
+            route_near(&route_of(&s, *id), &want),
+            "member {i}: {:?}",
+            route_of(&s, *id)
+        );
+    }
+    // On a patrol, every point takes the heading of the leg that leads to it: the first is
+    // approached from the middle of the squad (from the south: the line is abreast, east to
+    // west), the second from the first (facing east, the right hand points south).
+    ok(
+        &mut s,
+        "gm.order",
+        json!({"entity": "tag:fire", "order": "patrol", "route": [[20.5, 8.5], [30.5, 8.5]],
+               "formation": "line", "spacing_m": 2}),
+    );
+    let mut expected: Vec<[[f64; 2]; 2]> = Vec::new();
+    for i in 0..6 {
+        let d = (i as f64 - 2.5) * 2.0;
+        expected.push([[20.5 + d, 8.5], [30.5, 8.5 + d]]);
+    }
+    for (i, id) in team.iter().enumerate() {
+        assert!(
+            route_near(&route_of(&s, *id), &expected[i]),
+            "member {i}: {:?}, not {:?}",
+            route_of(&s, *id),
+            expected[i]
+        );
+    }
+}
+
+#[test]
+fn order_refuses_what_a_formation_cannot_do() {
+    let mut s = field();
+    let _ = fire_team(&mut s);
+    ok(&mut s, "sim.start", json!({}));
+    refuse(
+        &mut s,
+        "gm.order",
+        json!({"entity": "tag:fire", "order": "hold", "formation": "line"}),
+        &["`formation`", "hold"],
+    );
+    refuse(
+        &mut s,
+        "gm.order",
+        json!({"entity": "tag:fire", "order": "guard", "formation": "column"}),
+        &["`formation`", "guard"],
+    );
+    refuse(
+        &mut s,
+        "gm.order",
+        json!({"entity": "tag:fire", "order": "patrol", "formation": "line"}),
+        &["`route`", "formation"],
+    );
+    refuse(
+        &mut s,
+        "gm.order",
+        json!({"entity": "tag:fire", "order": "move", "point": [0, 0], "formation": "blob"}),
+        &["`formation`", "blob", "line"],
+    );
+    for wrong in [json!(0), json!(-1), json!(101)] {
+        refuse(
+            &mut s,
+            "gm.order",
+            json!({"entity": "tag:fire", "order": "move", "point": [0, 0], "formation": "line",
+                   "spacing_m": wrong}),
+            &["`spacing_m`", &wrong.to_string()],
+        );
+    }
+    refuse(
+        &mut s,
+        "gm.order",
+        json!({"entity": "tag:fire", "order": "move", "point": [0, 0], "spacing_m": 4}),
+        &["`spacing_m`", "`formation`"],
+    );
+    refuse(
+        &mut s,
+        "gm.order",
+        json!({"entity": "tag:fire", "order": "move", "point": [0, 0], "facing_deg": 10}),
+        &["`facing_deg`", "`formation`"],
+    );
+    refuse(
+        &mut s,
+        "gm.order",
+        // A column facing west at the edge of the world: the members behind it fall outside.
+        json!({"entity": "tag:fire", "order": "move", "point": [1_000_000.0, 0], "formation": "column",
+               "spacing_m": 4, "facing_deg": 90}),
+        &["`formation`", "coordinates"],
+    );
+}

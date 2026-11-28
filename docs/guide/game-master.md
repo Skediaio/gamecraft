@@ -26,7 +26,8 @@ a script or another agent with `sim.input`, and you direct around it.
 1. **Look.** `gm.overview` answers what is going on in one go: the tick and time, every
    character (team, position, health, down, its behaviour's `mode` and `state`, its `target`,
    whom it `sees`, whether an agent `taken_over` it), every team with its characters alive and
-   down, the objectives, the last 50 events with their ticks (who entered which zone, who hit and
+   down, the objectives, the timers with the time left, the last 50 events with their ticks (who
+   entered which zone, who hit and
    downed whom, who heard a shot), the messages showing, the weather with how far one sees
    (`visibility_m`, `light`) and the variables. Numbers are rounded to centimetres; `names`
    gives the name of every id an event mentions. `near: [x, z]` with `radius_m`, and `team`,
@@ -53,18 +54,27 @@ state hash after it (`docs/design/journal.md`). `journal.save {path}` writes it,
 | What | Command |
 |---|---|
 | The view | `gm.overview {near?, radius_m?, team?}`, `gm.sight {from}`, `sim.state {for?}`, `scenario.inspect`, `entity.get`, `entity.find` |
-| Move people | `gm.order {entity, order, route? \| point?}`: `patrol` a route, `move` to a point, `hold` where they stand, `guard` their post; `entity` is a character, `tag:<tag>` or a list, so one command moves a squad |
+| Move people | `gm.order {entity, order, route? \| point?, formation?, spacing_m?, facing_deg?}`: `patrol` a route, `move` to a point, `hold` where they stand, `guard` their post; `entity` is a character, `tag:<tag>` or a list, so one command moves a squad; `formation` `line`, `wedge` or `column` gives each character its own place around the point |
 | Add people | `prefab.spawn {prefab, at, name?, rotation_y_deg?, overrides?}`; `entity.add` |
 | The weather | `environment.set {time_of_day_h?, mist?, rain?, cloud_cover?, wind_direction_deg?, wind_speed_mps?, ...}` |
 | How bright the picture is | `environment.set {exposure?}`: stops on top of the automatic exposure (+1 one stop brighter, -1 darker), for the window and every picture; `view.render {exposure?}` for one picture |
 | Talk | `message.show {text, to?, seconds?}`: `to` a character or `tag:<tag>` (`tag:player`); everyone when left out. The window tells a message only to the player it follows; `sim.state {for: "Player"}` shows what that player sees |
 | The story | `objective.add`, `objective.set`, `var.set`, `trigger.add` |
+| The clock | `timer.add {id, duration_s}`, `timer.start {id}`, `timer.stop {id}`: a named countdown; a trigger with `when: {event: "timer", timer}` acts when it runs out, and may itself start or stop one. `sim.state` and `gm.overview` list how long is left |
 | Play a character | `sim.input {entity, ...}` takes a character with a behaviour over; `sim.release {entity}` gives it back |
 | Keep it | `journal.save {path}`; `sim.stop {keep: true}` makes the directed world the document |
 
 `gm.order` changes only the mode and route of a behaviour and keeps the rest (team, ranges,
 aim). A character that is fighting or searching finishes that first, then follows its order;
 one taken over by an agent follows it after `sim.release`.
+
+With `formation` a squad arrives in shape: the first character of the list (the lowest id for
+a tag) takes the point itself, the apex of a `wedge` or the head of a `column`, and a `line` is
+centred on it, abreast across the heading; `spacing_m` is the distance between neighbours and
+`facing_deg` the heading (0 north, 90 west), by default the direction the squad is sent in. On
+a patrol every point of the route is formed the same way, headed along the leg that leads to
+it. They walk to their places each on their own, at walking pace, so they keep the formation
+once they arrive; they do not march locked together on the way.
 
 ## Ten moves for the Skirmish
 
@@ -123,10 +133,10 @@ within about 18 m.
 ```
 
 **7. The patrol pulls back to the village.** One command per squad: both patrols fall back
-between the houses.
+between the houses, in a wedge six metres apart (Alpha takes the point, Bravo its right rear).
 
 ```jsonl gamecraft-gm
-{"command": "gm.order", "params": {"entity": ["Patrol Alpha", "Patrol Bravo"], "order": "move", "point": [4, -62]}, "intent": "the patrols fall back to defend the houses"}
+{"command": "gm.order", "params": {"entity": ["Patrol Alpha", "Patrol Bravo"], "order": "move", "point": [4, -62], "formation": "wedge", "spacing_m": 6}, "intent": "the patrols fall back to defend the houses"}
 ```
 
 **8. The whole red team holds.** Everyone stops where they stand: a breather for a player under
@@ -182,4 +192,60 @@ is `examples/skirmish/directed.journal.json`:
 
 ```sh
 gamecraft-cli replay examples/skirmish/directed.journal.json --check
+```
+
+## An example: a scenario for a walking player
+
+`examples/gm-scenario` is milestone M2's done-when (`../roadmap.md`): an agent runs a scenario
+for a walking player. The whole game is one command script, `direct.json`: the game master's
+commands and the scripted player's inputs in order, a test plays it and checks that its journal
+replays to the same hash (`apps/gamecraft-cli/tests/m2_done.rs`). The world is a flat field with
+one character, the player at `[0, 60]`; everything else is done while the game runs. These are
+the game master's commands, in order (of the twelve `prefab.spawn` steps, the first of each
+squad is shown):
+
+```jsonl gamecraft-direct
+{"command": "timer.add", "params": {"id": "bell", "duration_s": 40}}
+{"command": "objective.add", "params": {"id": "crossing", "title": "Cross the gate"}}
+{"command": "entity.add", "params": {"name": "Gate", "at": [0, 30], "components": [{"type": "zone", "shape": "circle", "height_m": 4, "radius_m": 4}]}}
+{"command": "trigger.add", "params": {"id": "gate-passed", "when": {"event": "enter", "zone": "Gate", "who": "tag:player"}, "do": [{"command": "objective.set", "params": {"id": "crossing", "status": "done"}}, {"command": "objective.add", "params": {"id": "square", "title": "Reach the square before the bell rings"}}, {"command": "timer.start", "params": {"id": "bell"}}, {"command": "message.show", "params": {"text": "HQ: the gate is yours. The bell rings in 40 s: get to the square.", "to": "tag:player", "seconds": 8}}]}}
+{"command": "entity.add", "params": {"name": "Square", "at": [0, -30], "components": [{"type": "zone", "shape": "circle", "height_m": 4, "radius_m": 6}]}}
+{"command": "trigger.add", "params": {"id": "square-reached", "when": {"event": "enter", "zone": "Square", "who": "tag:player"}, "if": {"objective": "square", "status": "open"}, "do": [{"command": "objective.set", "params": {"id": "square", "status": "done"}}, {"command": "timer.stop", "params": {"id": "bell"}}, {"command": "message.show", "params": {"text": "HQ: well done, the square is yours.", "seconds": 8}}]}}
+{"command": "trigger.add", "params": {"id": "bell-rung", "when": {"event": "timer", "timer": "bell"}, "if": {"objective": "square", "status": "open"}, "do": [{"command": "objective.set", "params": {"id": "square", "status": "failed"}}, {"command": "message.show", "params": {"text": "HQ: too late, the bell rang.", "seconds": 10}}]}}
+{"command": "message.show", "params": {"text": "HQ: move north to the gate.", "to": "tag:player", "seconds": 8}}
+{"command": "prefab.add", "params": {"id": "walker", "name": "Walker", "components": [{"type": "character"}, {"type": "behaviour", "mode": "idle"}]}}
+{"command": "prefab.spawn", "params": {"prefab": "walker", "name": "West 0", "at": [-31, 0], "overrides": [{"type": "tags", "tags": ["squad-a"]}]}}
+{"command": "prefab.spawn", "params": {"prefab": "walker", "name": "East 0", "at": [29, 0], "overrides": [{"type": "tags", "tags": ["squad-b"]}]}}
+{"command": "sim.input", "params": {"entity": "Player", "face": [0, -60], "forward": 1}}
+{"command": "gm.order", "params": {"entity": "tag:squad-a", "order": "move", "point": [-10, 20], "formation": "wedge", "spacing_m": 3, "facing_deg": 0}}
+{"command": "gm.order", "params": {"entity": "tag:squad-b", "order": "move", "point": [15, -25], "formation": "column", "spacing_m": 3, "facing_deg": 0}}
+{"command": "environment.set", "params": {"mist": 0.5, "rain": 0.4, "cloud_cover": 0.9, "time_of_day_h": 17.5}}
+{"command": "sim.input", "params": {"entity": "West 0", "face_entity": "Player", "forward": 0}}
+{"command": "sim.release", "params": {"entity": "West 0"}}
+```
+
+What happens, move by move:
+
+1. **A clock and a first objective.** `timer.add` names a countdown of 40 s; `objective.add`
+   opens "Cross the gate"; a zone `Gate` at `[0, 30]` and a trigger close it when the player
+   enters, open the next objective ("Reach the square before the bell rings"), start the bell
+   and tell the player. A second zone and trigger close that objective and stop the bell when
+   the player reaches the square; a trigger on the `timer` event fails it if the bell rings
+   first. The game master changes objectives and timers by hand nowhere: the scenario does it.
+2. **Two squads.** A prefab `walker` (a character with an idle behaviour) is placed twelve
+   times: six tagged `squad-a` in the west, six tagged `squad-b` in the east. The player starts
+   walking north (`sim.input` with a held `face`), then one `gm.order` per squad: the west one
+   takes a wedge facing north at `[-10, 20]`, the east one a column headed north at `[15, -25]`.
+3. **The weather turns.** Ten seconds in, mist and rain come down and the afternoon ends.
+4. **A take-over.** The game master plays the wedge's apex for two seconds (it turns to face the
+   player), then `sim.release` hands it back: it walks on to its place.
+5. **The end.** The player crosses the gate at about 16 s and reaches the square at about 52 s,
+   before the bell: both objectives are `done`, the bell is `idle`, the squads stand in their
+   formations.
+
+```sh
+gamecraft-cli play examples/gm-scenario/world.gamecraft \
+    --script examples/gm-scenario/direct.json --seconds 0 --journal /tmp/directed.journal.json
+gamecraft-cli replay /tmp/directed.journal.json --check
+gamecraft-cli replay examples/gm-scenario/directed.journal.json --check
 ```

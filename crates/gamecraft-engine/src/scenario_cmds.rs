@@ -1,6 +1,7 @@
 //! Scenarios: `var.set`, `var.remove`, `objective.add`, `objective.set`, `objective.remove`,
 //! `trigger.add`, `trigger.set`, `trigger.remove`, `message.show`, and the queries
-//! `scenario.inspect` and `objective.list` (`docs/design/scenarios.md`).
+//! `scenario.inspect` and `objective.list` (`docs/design/scenarios.md`). Timers are in
+//! `timer_cmds.rs`.
 //!
 //! Every World command here works on a running world too: that is how a game master, a
 //! person or an agent, steers a game (AGENTS.md rule 6).
@@ -71,7 +72,7 @@ const MAX_MESSAGE_S: f64 = 3600.0;
 
 /// Validates the scenario part that a command writes, on an otherwise empty world, and
 /// refuses a problem as bad parameters.
-fn probe(set: impl FnOnce(&mut World)) -> Result<(), CommandError> {
+pub(crate) fn probe(set: impl FnOnce(&mut World)) -> Result<(), CommandError> {
     let mut w = World::new("", 0);
     set(&mut w);
     w.validate().map_err(|e| bad(e.to_string()))
@@ -163,7 +164,7 @@ fn var_remove_spec() -> CommandSpec {
     )
 }
 
-fn list_or(names: Vec<&str>, none: &str) -> String {
+pub(crate) fn list_or(names: Vec<&str>, none: &str) -> String {
     if names.is_empty() {
         none.to_string()
     } else {
@@ -364,15 +365,15 @@ fn objective_list(session: &Session, _p: Params<'_>) -> Result<Value, CommandErr
 
 const WHEN_DOC: &str = "The event: {\"event\": \"enter\"|\"leave\", \"zone\", \"who\"?}, \
     {\"event\": \"interact\", \"target\"?, \"who\"?}, {\"event\": \"time\", \"at_s\"}, \
-    {\"event\": \"var\", \"name\"}, {\"event\": \"start\"}, or {\"event\": \"hit\"|\"down\", \
+    {\"event\": \"timer\", \"timer\"} (the timer's id), {\"event\": \"var\", \"name\"}, {\"event\": \"start\"}, or {\"event\": \"hit\"|\"down\", \
     \"who\"? (the shooter), \"target\"? (the entity hit or downed)} and {\"event\": \"heard\", \
     \"who\"? (the listener), \"target\"? (the shooter)}. `zone`, `target` and `who` are entity \
     ids or names, or \"tag:<tag>\".";
 const IF_DOC: &str = "A condition over the variables: {\"var\", \"op\": \
     \"==\"|\"!=\"|\"<\"|\"<=\"|\">\"|\">=\", \"value\"}, {\"all\": [...]} or {\"any\": [...]}.";
 const DO_DOC: &str = "The commands to run, in order, as one transaction: [{\"command\", \
-    \"params\"?}], at most 64; world commands and message.show. A parameter that takes an entity \
-    may be \"$who\" (the entity that caused the event) or \"$target\" (the zone or the target; \
+    \"params\"?}], at most 64; world commands, message.show and timer.start and timer.stop. A parameter \
+    that takes an entity may be \"$who\" (the entity that caused the event) or \"$target\" (the zone or the target; \
     for hit, down and heard the event's `target`).";
 
 fn trigger_add_spec() -> CommandSpec {
@@ -467,10 +468,10 @@ fn check_steps(id: &str, when: &When, steps: &[Step]) -> Result<(), CommandError
                 .unwrap_or_default();
             return Err(bad(format!("{at}: unknown command{hint}")));
         };
-        if scope != Scope::World && command != MESSAGE_COMMAND {
+        if scope != Scope::World && !crate::triggers::runs_in_a_trigger(command) {
             return Err(bad(format!(
-                "{at}: a {} command cannot run in a trigger; a trigger runs world commands and \
-                 {MESSAGE_COMMAND}",
+                "{at}: a {} command cannot run in a trigger; a trigger runs world commands, \
+                 {MESSAGE_COMMAND} and the timer commands",
                 scope.name()
             )));
         }
@@ -720,12 +721,12 @@ fn inspect_spec() -> CommandSpec {
         "scenario.inspect",
         "Inspect Scenario",
         "Describes the scenario of the current world (the running world while playing): its \
-         variables, objectives and triggers with their state, and while playing the messages \
-         showing and the last trigger errors.",
+         variables, objectives, timers with their state and triggers with theirs, and while \
+         playing the messages showing and the last trigger errors.",
         vec![],
         "{playing, tick (null when not playing), vars: {name: value}, objectives: [{id, \
-         title, status, hidden}], triggers: [{id, when, if?, do, once, enabled, fired}], \
-         messages: [{text, to, shown_at_s, until_s}], trigger_errors: [{trigger, tick, \
+         title, status, hidden}], timers: [{id, duration_s, state, remaining_s}], triggers: \
+         [{id, when, if?, do, once, enabled, fired}], messages: [{text, to, shown_at_s, until_s}], trigger_errors: [{trigger, tick, \
          error}]}",
         json!({}),
     )
@@ -756,6 +757,10 @@ fn inspect(session: &Session, _p: Params<'_>) -> Result<Value, CommandError> {
     out.insert(
         "objectives".into(),
         serde_json::to_value(&world.objectives).map_err(failed)?,
+    );
+    out.insert(
+        "timers".into(),
+        crate::timer_cmds::timers_json(world, session.live()),
     );
     out.insert("triggers".into(), Value::Array(triggers));
     out.insert("messages".into(), messages_json(session, None));

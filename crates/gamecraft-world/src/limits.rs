@@ -132,6 +132,10 @@ pub const MAX_CONDITION_DEPTH: usize = 8;
 pub const MAX_CONDITION_ITEMS: usize = 64;
 /// Latest `at_s` of a `time` event, seconds of simulated time.
 pub const TRIGGER_TIME_MAX_S: f64 = 1e9;
+/// Most timers in one world.
+pub const MAX_TIMERS: usize = 256;
+/// Longest duration of a timer, seconds.
+pub const TIMER_DURATION_MAX_S: f64 = 86_400.0;
 
 /// Coldest air at the world's ground level (`environment.temperature_c`), degrees Celsius.
 pub const TEMPERATURE_MIN_C: f64 = -90.0;

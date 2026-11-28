@@ -1,6 +1,6 @@
 # Roadmap
 
-What is planned, in order. Updated 2026-11-18. Nothing here is a promise of a date. A milestone
+What is planned, in order. Updated 2026-11-28. Nothing here is a promise of a date. A milestone
 is done when its *Done when* holds and `cargo xtask ci` is green; one with something to see is
 done when it also runs in Chromium on WebGPU.
 
@@ -107,7 +107,7 @@ A person and an agent are in the same world, in a window and in the browser.
 **Done when:** the M0 valley is walked with the keyboard in Chromium, and an agent changes the
 world over MCP while the developer walks in it.
 
-## M2: Direct (in progress)
+## M2: Direct (done 2026-11-28)
 
 Done 2026-11-19: the journal (every command and input of a session with its tick and hash;
 `journal.get`, `journal.save`, `gamecraft-cli play --journal` and `replay --check` that names the
@@ -121,6 +121,16 @@ journal that replays to the same hash. Done 2026-11-27: the window tells the pla
 the messages addressed to it (to it, to a tag it has, or to everyone); the journal and
 `gm.overview` keep them all.
 
+Done 2026-11-28, the two gaps of the audit: timers as scenario data (`timer.add`,
+`timer.start`, `timer.stop`, a `timer` event for triggers, the countdown in the state hash and
+the journal) and `gm.order` with a formation (line, wedge, column; each character gets the place
+of its slot around the point, or around every point of a patrol's route). And the done-when as a
+test: `examples/gm-scenario`, a scripted game master that places twelve characters in two squads
+and moves them in a wedge and a column, opens and closes objectives as a walking player reaches
+their zones (a trigger starts a timer, another stops it), turns the weather, speaks to the player
+and takes a character over; its journal replays to the same hash
+(`apps/gamecraft-cli/tests/m2_done`). Open, for later milestones: a squad ordered in a formation
+arrives in shape but does not march locked together on the way (navigation, M7).
 
 Scenarios, and the game master who steers them.
 

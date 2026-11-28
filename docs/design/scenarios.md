@@ -1,7 +1,8 @@
-# Scenarios: zones, interactions, variables, objectives, triggers
+# Scenarios: zones, interactions, variables, objectives, timers, triggers
 
 How a world becomes a game that can be steered. Status: built 2026-11-18 for prototype P1
-(`roadmap.md`); the journal and roles are open.
+(`roadmap.md`); timers since 2026-11-28 (M2). The journal is built (`journal.md`); who may
+send which command is open (M9).
 
 ## Method
 
@@ -22,17 +23,24 @@ name no theme (AGENTS.md rule 16):
   them; conditions read them.
 - **Objectives**: `objectives`, a list of `{id, title, status: open | done | failed, hidden}`.
   Players and the game master read them; triggers change them.
+- **Timers**: `timers`, a list of `{id, duration_s}`: named countdowns. `timer.start {id}` starts
+  one again from its duration while playing; it runs down with the ticks and a `timer` event
+  happens when it reaches zero. `timer.stop {id}` stops it without an event. Where each stands
+  (`idle`, `running` with `remaining_s`, or `elapsed`) is in `sim.state`, `gm.overview` and
+  `scenario.inspect`: it is state of the simulation, not of the document, part of the state hash
+  from the moment it is started, and not kept by `sim.stop {keep}`.
 - **Triggers**: `triggers`, a list of `{id, when, if?, do, once = true, enabled = true}`:
   - `when` is one event pattern: `{event: "enter" | "leave", zone, who?}`,
     `{event: "interact", target?, who?}`, `{event: "time", at_s}` (simulated time since start),
-    `{event: "var", name}` (a variable changed), `{event: "start"}`. `zone` and `target` are
-    entity references; `who` filters the acting entity by reference or by tag (`"tag:player"`).
+    `{event: "timer", timer}` (a timer ran down to zero), `{event: "var", name}` (a variable
+    changed), `{event: "start"}`. `zone` and `target` are entity references; `who` filters the
+    acting entity by reference or by tag (`"tag:player"`).
   - `if` is an optional condition over variables: `{var, op: "==" | "!=" | "<" | "<=" | ">" | ">=", value}`,
     or `{all: [...]}` and `{any: [...]}` of those.
   - `do` is a list of **commands**, exactly as an agent sends them (`environment.set`,
-    `entity.set_component`, `objective.set`, `var.set`, `entity.add`, ...). Inside them the
-    strings `$who` and `$target` stand for the entity that caused the event and the entity it
-    was about.
+    `entity.set_component`, `objective.set`, `var.set`, `entity.add`, `timer.start`, ...), and
+    `message.show`. Inside them the strings `$who` and `$target` stand for the entity that
+    caused the event and the entity it was about.
 - **Messages**: `message.show {text, to?, seconds?}` puts a line on the players' screens and in
   `sim.state`; it is how a scenario and a game master talk to players. A screen is one player's:
   the window that follows a character shows only the messages addressed to it (to it, to a tag
@@ -43,7 +51,7 @@ can do, an agent can do, and the other way round (rules 1 and 6).
 
 ## Running
 
-The simulation detects events during a tick and hands them back in order (by tick, then by
+in order (by tick, then time events by `at_s`, then timers by id, then by
 the acting entity's id, then by the zone's or target's id). The session runs them after the
 tick, before the next one: each matching, enabled trigger whose condition holds runs its
 commands in order on the running world, as one all-or-nothing transaction; a trigger with
@@ -61,12 +69,15 @@ that plays or directs sees what happened without polling.
 The game master is whoever sends world commands to a running world. What makes it practical
 is a view and a few orders: `gm.overview` (every character with team, health, behaviour state
 and whom it sees; objectives, recent events, weather), `gm.sight` and `gm.order` (patrol, guard,
-hold, move, for one character or a squad by tag), messages to a character or a tag, and the
+hold, move, for one character or a squad by tag, in a line, wedge or column formation), messages
+to a character or a tag, and the
 events in each step's answer. The guide is `docs/guide/game-master.md`. An agent directing a
 scenario loops: read the state and the events, decide, send commands, step.
 
+A timer puts a clock on a task: `timer.add` names it, `timer.start` starts it (a trigger
+may, when the player crosses a line), and a trigger on the `timer` event fails the objective
+when its condition `{objective, status: open}` still holds.
+
 ## Open
 
-- A journal of every command and input with its tick, so a directed session replays to the
-  same hash (M2).
 - Who may send which command once there are players (M9): a game master's role.

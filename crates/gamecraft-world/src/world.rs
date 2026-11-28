@@ -9,7 +9,7 @@ use crate::prefab::{check_components, place_child, relative};
 use crate::store::EntityMap;
 use crate::{
     Component, Entity, EntityDraft, EntityId, Environment, Heightmap, ModelBounds, ModelBox,
-    Objective, Prefab, Scale, Spawn, Spawned, Terrain, Trigger, VarValue, View, WorldError,
+    Objective, Prefab, Scale, Spawn, Spawned, Terrain, Timer, Trigger, VarValue, View, WorldError,
 };
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -73,6 +73,9 @@ pub struct World {
     pub vars: BTreeMap<String, VarValue>,
     /// The scenario's objectives, in the order given; ids unique.
     pub objectives: Vec<Objective>,
+    /// The scenario's timers, in the order given; ids unique. Named countdowns that commands
+    /// start and the simulation runs down.
+    pub timers: Vec<Timer>,
     /// The scenario's triggers, in the order given (the order they run in); ids unique.
     pub triggers: Vec<Trigger>,
     /// The prefabs entities are placed from, in the order given; ids unique. Change them
@@ -134,6 +137,9 @@ struct WorldFile {
     objectives: Vec<Objective>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     triggers: Vec<Trigger>,
+    /// Absent in files of engines without timers, which write none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    timers: Vec<Timer>,
 }
 
 fn default_scale() -> Scale {
@@ -315,6 +321,7 @@ impl World {
             view: View::default(),
             vars: BTreeMap::new(),
             objectives: Vec::new(),
+            timers: Vec::new(),
             triggers: Vec::new(),
             prefabs: Vec::new(),
             entities: EntityMap::default(),
@@ -947,7 +954,8 @@ impl World {
     /// Checks every invariant of the document and reports the first violation, naming the
     /// entity (if any), the field, the value and what is allowed: the world name, the
     /// terrain, the environment, the view, the entity count, `next_entity_id`, every entity (in id
-    /// order) with its components, and the scenario: variables, objectives and triggers.
+    /// order) with its components, and the scenario: variables, objectives, timers and
+    /// triggers.
     pub fn validate(&self) -> Result<(), WorldError> {
         self.check(None).map(drop)
     }
@@ -1075,7 +1083,7 @@ impl World {
                 self.entities.len()
             }
         };
-        crate::scenario::validate(&self.vars, &self.objectives, &self.triggers)?;
+        crate::scenario::validate(&self.vars, &self.objectives, &self.timers, &self.triggers)?;
         Ok(checked)
     }
 
@@ -1197,6 +1205,11 @@ impl World {
         self.triggers.iter().find(|t| t.id == id)
     }
 
+    /// The timer with this id.
+    pub fn timer(&self, id: &str) -> Option<&Timer> {
+        self.timers.iter().find(|t| t.id == id)
+    }
+
     /// The document as pretty-printed JSON in the `.gamecraft` format: fields in a fixed
     /// order, entities sorted by id, numbers written so they read back bit for bit.
     ///
@@ -1266,6 +1279,7 @@ impl World {
             vars: self.vars.clone(),
             objectives: self.objectives.clone(),
             triggers: self.triggers.clone(),
+            timers: self.timers.clone(),
         };
         serde_json::to_string_pretty(&file).map_err(|e| WorldError::Serialize {
             message: e.to_string(),
@@ -1407,6 +1421,7 @@ impl World {
             view: file.view,
             vars: file.vars,
             objectives: file.objectives,
+            timers: file.timers,
             triggers: file.triggers,
             prefabs: file.prefabs,
             entities: entities.into_iter().collect(),

@@ -207,8 +207,9 @@ fn step_spec() -> CommandSpec {
          since the last step fire their triggers first. The answer lists the events and the \
          triggers that fired (at most 1000 of each; `events_omitted` and `fired_omitted` count \
          the rest). Projectiles fly, hit (`hit` events), take health (`down` at 0) and are \
-         heard (`heard`); behaviours decide. Refused while the terrain names a heightmap that \
-         has no samples yet: there is no ground to stand on.",
+         heard (`heard`); behaviours decide; started timers run down (`timer` events). Refused \
+         while the terrain names a heightmap that has no samples yet: there is no ground to \
+         stand on.",
         vec![
             param("ticks", T::Integer, "Ticks to advance, 0 to 36000.").default(json!(1)),
             param("seconds", T::Number, "Simulated time to advance, 0 to 600.").unit("s"),
@@ -216,9 +217,9 @@ fn step_spec() -> CommandSpec {
         ],
         &format!(
             "{{tick, time_s, hash?, characters: {CHARACTERS_DOC}, projectiles: [{PROJECTILE_DOC}], \
-             events: [{{tick, event, who?, zone?, target?, at_s?, name?, projectile?, shooter?, \
-             point?, normal?, speed_mps?, energy_j?}}], fired: [{{trigger, tick, event, ok, \
-             error?}}]}}"
+             events: [{{tick, event, who?, zone?, target?, at_s?, name?, timer?, projectile?, \
+             shooter?, point?, normal?, speed_mps?, energy_j?}}], fired: [{{trigger, tick, \
+             event, ok, error?}}]}}"
         ),
         json!({"seconds": 0.5}),
     )
@@ -517,8 +518,8 @@ fn state_spec() -> CommandSpec {
         "sim.state",
         "Play State",
         "Whether a simulation runs and, if so, its tick, hash, characters (with health, \
-         behaviour and magazine), projectiles in flight, stored inputs, objectives, the \
-         messages showing and the last 20 trigger errors. With `for`, the messages are those \
+         behaviour and magazine), projectiles in flight, stored inputs, objectives, timers \
+         with how long they have left, the messages showing and the last 20 trigger errors. With `for`, the messages are those \
          that character sees: the ones for everyone, for it, or for a tag it has.",
         vec![
             param(
@@ -532,8 +533,9 @@ fn state_spec() -> CommandSpec {
         &format!(
             "{{playing: false}} or {{playing: true, tick, time_s, hash?, characters: \
              {CHARACTERS_DOC}, projectiles: [{PROJECTILE_DOC}], inputs: [{INPUT_DOC}], \
-             objectives: [{{id, title, status, hidden}}], messages: [{{text, to, recipients, \
-             shown_at_s, until_s}}], trigger_errors: [{{trigger, tick, error}}]}}"
+             objectives: [{{id, title, status, hidden}}], timers: [{{id, duration_s, state, \
+             remaining_s}}], messages: [{{text, to, recipients, shown_at_s, until_s}}], \
+             trigger_errors: [{{trigger, tick, error}}]}}"
         ),
         json!({}),
     )
@@ -567,6 +569,7 @@ fn state(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         "projectiles": projectiles_json(sim),
         "inputs": inputs,
         "objectives": serde_json::to_value(&sim.world().objectives).map_err(failed)?,
+        "timers": crate::timer_cmds::timers_json(sim.world(), Some(sim)),
         "messages": crate::scenario_cmds::messages_json(session, only),
         "trigger_errors": session.play().errors.iter().cloned().collect::<Vec<_>>(),
     });
