@@ -8,7 +8,13 @@
 //!   in the file, as Unity, Unreal and most exporters write them. All the nodes of one object
 //!   name are its levels, in the order of their numbers. A number that occurs twice cannot be
 //!   told apart, so only the finest level is drawn and the coarser nodes are left out, with a
-//!   warning.
+//!   warning. **A name with one level** (`<object>_LOD<k>` and no other level of that object
+//!   in the file) is drawn at level `k` alone, and the object draws nothing at every other
+//!   level: as the LOD group of Unity or Unreal draws only the renderers of the level of the
+//!   moment, it does not fall back to a finer level. The model has at least `k + 1` levels
+//!   then. It is a warning ([`Plan::warnings`]): a name with one level is usually a missing
+//!   twin. A model whose names all have one level, the finest, draws as a model without
+//!   levels.
 //! - **`MSFT_lod`**, the level-of-detail extension of the glTF project's vendor list: the
 //!   finest node carries `extensions.MSFT_lod.ids`, the indices of the coarser nodes, which
 //!   stand in for it and are usually left out of the scene. `extras.MSFT_screencoverage` on
@@ -19,7 +25,8 @@
 //! that node's transform; a level keeps its own rotation and scale, not its translation (a
 //! modelling tool lays the levels out side by side). A level without geometry is left out; as
 //! the last level of a file that means "draw nothing beyond here". The other geometry of the
-//! scene is drawn at every level. A node of one group may hold groups of its own (a building with a roof that has levels of its own). Whatever is broken
+//! scene, without a level in its name, is drawn at every level. A node of one group may hold
+//! groups of its own (a building with a roof that has levels of its own). Whatever is broken
 //! (a level that has more triangles than the one before, a missing level, an id that points
 //! nowhere) is a warning in [`Plan::warnings`]; the model is drawn all the same.
 //!
@@ -35,7 +42,7 @@
 //! a node so named, its levels of detail (`<name>_LOD<n>`) and everything below them are left
 //! out of the walk, at every level. [`node_names`] lists what a socket may name.
 
-use crate::model::{IDENTITY, MAX_NODE_DEPTH, MAX_NODE_VISITS, apply, mul, to_f64};
+use crate::model::{IDENTITY, MAX_NODE_DEPTH, MAX_NODE_VISITS, apply, mul, named_list, to_f64};
 use gamecraft_math::{DMat4, DQuat, DVec3, Portable, deg_to_rad};
 use gamecraft_world::MAX_MODEL_LOD_LEVELS;
 use gamecraft_world::attachments::{MAX_HIDDEN_NODES, is_node_name};
@@ -73,6 +80,8 @@ const COVERAGE_KEY: &str = "MSFT_screencoverage";
 const HIDES_KEY: &str = "hides";
 /// Most digits of the level number in a name.
 const MAX_LEVEL_DIGITS: usize = 6;
+/// Most objects with one level only that one sentence names by name; the rest it counts.
+const MAX_NAMED_ALONE: usize = 10;
 
 /// How the levels of a model were found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -427,6 +436,10 @@ struct Group {
     anchor: usize,
     /// The levels by node index, finest first.
     members: Vec<usize>,
+    /// The one level of a name that has no other in the file: its only member is drawn at
+    /// that level alone, where it stands in the scene, and nowhere else. `None` for a group
+    /// of several levels, each over its own range.
+    only: Option<u8>,
 }
 
 /// Which nodes of a glTF scene are levels of detail of one object, and what the file says
@@ -569,12 +582,14 @@ impl Plan {
 
     /// Adds a group of `members` (finest first) whose finest member in the scene is its
     /// anchor, unless a member holds the anchor below it (the walk would never end); whether
-    /// the group was added.
+    /// the group was added. `only` is the one level of a name that has no other
+    /// ([`Group::only`]).
     fn add_group(
         &mut self,
         tree: &Tree<'_>,
         reachable: &BTreeSet<usize>,
         mut members: Vec<usize>,
+        only: Option<u8>,
         what: &str,
     ) -> bool {
         if members.len() > MAX_MODEL_LOD_LEVELS {
@@ -606,8 +621,26 @@ impl Plan {
         for &m in &members {
             self.member.entry(m).or_insert(id);
         }
-        self.groups.push(Group { anchor, members });
+        self.groups.push(Group {
+            anchor,
+            members,
+            only,
+        });
         true
+    }
+
+    /// The levels of the model: the most any group has, and one past the level of a name that
+    /// has no other; one without any group.
+    fn count_levels(&self) -> usize {
+        self.groups
+            .iter()
+            .map(|g| match g.only {
+                Some(k) => usize::from(k) + 1,
+                None => g.members.len(),
+            })
+            .max()
+            .unwrap_or(1)
+            .max(1)
     }
 
     /// `asset.extras.gamecraft`: `lod_distances_m` and `draw_distance_m`.
@@ -737,7 +770,7 @@ impl Plan {
                     )),
                 }
             }
-            if self.add_group(tree, reachable, members, &what) {
+            if self.add_group(tree, reachable, members, None, &what) {
                 self.source = Some(match self.source {
                     Some(LodSource::Names) | Some(LodSource::Mixed) => LodSource::Mixed,
                     _ => LodSource::MsftLod,
@@ -766,9 +799,51 @@ impl Plan {
                 .or_default()
                 .push(node.index());
         }
+        // The objects with one level only, with that level: said once the model's levels are
+        // known, which is after the last group.
+        let mut alone: Vec<(String, u32)> = Vec::new();
         for (base, numbers) in by_object {
-            // One level only: ordinary geometry that happens to be named with a level.
+            // One level only: that level of its object, and no other.
             if numbers.len() < 2 {
+                let Some((&number, nodes)) = numbers.first_key_value() else {
+                    continue;
+                };
+                let within = u8::try_from(number)
+                    .ok()
+                    .filter(|&k| usize::from(k) < MAX_MODEL_LOD_LEVELS);
+                match within {
+                    Some(level) if nodes.iter().any(|n| reachable.contains(n)) => {
+                        // Each node so named is drawn where it stands, at that level alone.
+                        let what = format!("`{base}_LOD{number}`");
+                        for &index in nodes {
+                            if self.add_group(tree, reachable, vec![index], Some(level), &what) {
+                                self.source = Some(match self.source {
+                                    Some(LodSource::MsftLod) | Some(LodSource::Mixed) => {
+                                        LodSource::Mixed
+                                    }
+                                    _ => LodSource::Names,
+                                });
+                            }
+                        }
+                        alone.push((base, number));
+                    }
+                    Some(_) => self.warn(format!(
+                        "`{base}` has `_LOD{number}` only and no node of it is in the scene, \
+                         so it is never drawn"
+                    )),
+                    None => {
+                        // Past the levels a model draws at most: never drawn, as a level
+                        // named twice.
+                        for &index in nodes {
+                            self.left_out.insert(index);
+                        }
+                        self.warn(format!(
+                            "`{base}` has `_LOD{number}` only, past the {MAX_MODEL_LOD_LEVELS} \
+                             levels a model draws at most: it is not drawn; drop `_LOD{number}` \
+                             from its name to draw it at every level"
+                        ));
+                    }
+                }
                 continue;
             }
             let Some((&finest, _)) = numbers.first_key_value() else {
@@ -817,11 +892,66 @@ impl Plan {
                 ));
             }
             let members: Vec<usize> = numbers.values().flatten().copied().collect();
-            if self.add_group(tree, reachable, members, &format!("the levels of `{base}`")) {
+            let what = format!("the levels of `{base}`");
+            if self.add_group(tree, reachable, members, None, &what) {
                 self.source = Some(match self.source {
                     Some(LodSource::MsftLod) | Some(LodSource::Mixed) => LodSource::Mixed,
                     _ => LodSource::Names,
                 });
+            }
+        }
+        // Said once the model's levels are known, which is after the last group: by that
+        // level, a few objects by name and many in one sentence (a building can have hundreds).
+        let levels = self.count_levels();
+        let mut by_number: BTreeMap<u32, Vec<String>> = BTreeMap::new();
+        for (base, number) in alone {
+            by_number.entry(number).or_default().push(base);
+        }
+        for (number, bases) in by_number {
+            // The finest level of a model of one level is drawn at every level there is: as
+            // geometry without a level in its name, and nothing to warn about.
+            if number == 0 && levels == 1 {
+                continue;
+            }
+            let own = usize::try_from(number).unwrap_or(usize::MAX);
+            let others: Vec<String> = (0..levels)
+                .filter(|&k| k != own)
+                .map(|k| k.to_string())
+                .collect();
+            let at = listed(&others, "level", "levels");
+            if bases.len() > MAX_NAMED_ALONE {
+                let named: Vec<String> = bases
+                    .iter()
+                    .take(MAX_NAMED_ALONE)
+                    .cloned()
+                    .collect::<Vec<_>>();
+                let more = bases.len() - MAX_NAMED_ALONE;
+                let lacks: Vec<String> = (0..levels)
+                    .filter(|&k| k != own)
+                    .map(|k| format!("`<object>_LOD{k}`"))
+                    .collect();
+                self.warn(format!(
+                    "{} and {more} more object{} have `_LOD{number}` only, so each is drawn at \
+                     level {number} and nothing of them at {at}; give each the levels it lacks \
+                     (nodes named {}), or drop `_LOD{number}` from their names to draw them at \
+                     every level",
+                    named_list(&named),
+                    if more == 1 { "" } else { "s" },
+                    lacks.join(", ")
+                ));
+                continue;
+            }
+            for base in bases {
+                let lacks: Vec<String> = (0..levels)
+                    .filter(|&k| k != own)
+                    .map(|k| format!("`{base}_LOD{k}`"))
+                    .collect();
+                self.warn(format!(
+                    "`{base}` has `_LOD{number}` only, so it is drawn at level {number} and \
+                     nothing of it at {at}; give it the levels it lacks (nodes named {}), or drop \
+                     `_LOD{number}` from its name to draw it at every level",
+                    lacks.join(", ")
+                ));
             }
         }
     }
@@ -995,14 +1125,27 @@ impl Plan {
                 }
             }
         }
-        self.levels = self
-            .groups
-            .iter()
-            .map(|g| g.members.len())
-            .max()
-            .unwrap_or(1)
-            .max(1);
+        self.levels = self.count_levels();
+        // A model of one level has no levels to tell the source of: its names are drawn as
+        // geometry without a level in its name is.
+        if self.levels < 2 {
+            self.source = None;
+        }
     }
+}
+
+/// A list in a sentence: `level 1`, `levels 0 and 1`, `levels 0, 1 and 2`. Empty for no items.
+fn listed(items: &[String], singular: &str, plural: &str) -> String {
+    let (Some(last), head) = (
+        items.last(),
+        items.get(..items.len().saturating_sub(1)).unwrap_or(&[]),
+    ) else {
+        return String::new();
+    };
+    if head.is_empty() {
+        return format!("{singular} {last}");
+    }
+    format!("{plural} {} and {last}", head.join(", "))
 }
 
 /// One primitive of the scene: where it is in the file (the node that shows it), its
@@ -1086,7 +1229,8 @@ fn mask(lo: u8, hi: u8) -> u8 {
 /// and the transform of its anchor (the finest node of the group that is in the scene), each
 /// over its own range of the levels, keeping its own rotation and scale; a coarser level met
 /// where it stands in the file stands in there instead, and a node the plan leaves out is
-/// not drawn. Geometry of no group is drawn at every level. An error, never a panic, for a file without a scene
+/// not drawn. Geometry of no group is drawn at every level; a name with one level is drawn at
+/// that level alone, where it stands. An error, never a panic, for a file without a scene
 /// or a node tree that is too deep or loops.
 pub fn walk<'a>(document: &'a Document, plan: &Plan) -> Result<Vec<Visit<'a>>, String> {
     let scene = document
@@ -1155,6 +1299,16 @@ pub fn walk<'a>(document: &'a Document, plan: &Plan) -> Result<Vec<Visit<'a>>, S
                 continue;
             };
             if group.anchor != index {
+                continue;
+            }
+            // A name with one level: drawn at that level alone, where it stands in the file.
+            if let Some(k) = group.only {
+                let end = k.saturating_add(1);
+                stack.extend(
+                    node.children()
+                        .map(|c| (c.index(), world, depth + 1, k, end, false)),
+                );
+                draw(node, world, k, end, &mut out);
                 continue;
             }
             // Every level of the group stands here, each over its own range of the levels.

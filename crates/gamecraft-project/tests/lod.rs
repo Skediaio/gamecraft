@@ -114,12 +114,13 @@ fn geometry_of_no_group_is_drawn_at_every_level() {
     let s = model.inspect().unwrap();
     assert_eq!(s.lod.triangles, vec![36 + 12, 12 + 12], "{s:?}");
     assert_eq!(s.triangles, 48);
-    // A node named with a level but alone is ordinary geometry.
+    // Every object named with its finest level and no other: one level, drawn as a model
+    // without levels is (a name with one level of the others: `tests/lod_twins.rs`).
     let alone = Model::new(
         &[Mesh(1), Mesh(1)],
         vec![
-            Node::new("Box_LOD1", Some(0)),
-            Node::new("Box_LOD1", Some(1)),
+            Node::new("Box_LOD0", Some(0)),
+            Node::new("Box_LOD0", Some(1)),
         ],
         &[0, 1],
     );

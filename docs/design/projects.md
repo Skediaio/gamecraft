@@ -524,12 +524,22 @@ the store in place*).
   extension (the finest node carries `extensions.MSFT_lod.ids`, the indices of the coarser
   nodes, usually left out of the scene). Every level of a group is drawn where the group's
   finest node in the scene stands, keeping its own rotation and scale but not its
-  translation; geometry of no group is drawn at every level; a level without geometry is left
-  out (as the last one: nothing is drawn beyond where it would have started); a group's node
-  may hold groups of its own. A number named twice cannot be told apart: only the finest
-  level is drawn and the rest is left out, with a warning. Each level ends at a distance from
-  the camera and the last end is the draw distance: what the component says
-  (`lod_distances_m`, `draw_distance_m`), else the file (`asset.extras.gamecraft` with the
+  translation; geometry without a level in its name is drawn at every level; a level without
+  geometry is left out (as the last one: nothing is drawn beyond where it would have started);
+  a group's node may hold groups of its own. A number named twice cannot be told apart: only
+  the finest level is drawn and the rest is left out, with a warning. **A name with one level**
+  (2026-11-28; `decisions.md`, *A `_LOD<n>` name with no coarser twin is drawn at its own level
+  only*): `<object>_LOD<k>` with no other level of that object in the file is that object's
+  level `k` and no other. It is drawn at level `k` alone and nothing of the object at the other
+  levels, near and in the merged far levels, as a LOD group of Unity or Unreal draws only the
+  renderers of the level of the moment; it does not fall back to a finer level. So a
+  `body_LOD0` with no `body_LOD1` is gone from every coarser level: give the object its coarser
+  levels, or drop `_LOD0` from the name to draw it at every level. The model has at least
+  `k + 1` levels then; a model whose `_LOD` names all have one level, the finest, draws as a
+  model without levels. A warning names the object, the levels it lacks and the way out; the
+  merged far levels of cells follow, as they merge the coarsest level that draws. Each level
+  ends at a distance from the camera and the last end is the draw distance: what the component
+  says (`lod_distances_m`, `draw_distance_m`), else the file (`asset.extras.gamecraft` with the
   same two fields, else `MSFT_screencoverage`, read as shares of the view's height), else the
   rule from the model's extent across, at a reference view 1080 pixels high at 60 degrees:
   level `k` ends where the extent spans a quarter of the height to the power `k + 1` (3.5, 14,
