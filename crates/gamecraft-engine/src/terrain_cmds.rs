@@ -321,36 +321,32 @@ fn edit_json(index: usize, e: &TerrainEdit) -> Result<Value, CommandError> {
 /// Appends `new` to the terrain's edits, checks the terrain and rebuilds the ground.
 fn add_edit(edit: &mut Edit<'_>, new: TerrainEdit) -> Result<Value, CommandError> {
     let terrain = terrain_of(edit)?;
-    let previous = terrain.clone();
     terrain.edits.push(new.clone());
     terrain.validate().map_err(|e| bad(e.to_string()))?;
     let index = terrain.edits.len() - 1;
     let count = terrain.edits.len();
-    let mut result = rebuild(edit, &previous)?;
+    let mut result = rebuild(edit)?;
     result.insert("index".into(), json!(index));
     result.insert("edit".into(), serde_json::to_value(&new).map_err(failed)?);
     result.insert("edits".into(), json!(count));
     Ok(Value::Object(result))
 }
 
-/// Rebuilds the ground of the edited world from that of `previous` (the tiles the change
-/// touches) for the session to take over, and says what was rebuilt.
-fn rebuild(edit: &mut Edit<'_>, previous: &Terrain) -> Result<Map<String, Value>, CommandError> {
-    let Some(terrain) = edit.world.terrain.as_ref() else {
+/// Rebuilds the ground of the edited world from the ground before the command (the tiles the
+/// terrain's change touches, and of a road that flattens it, the tiles its whole zone holds)
+/// for the session to take over, and says what was rebuilt. The roads did not change: only
+/// the terrain did.
+fn rebuild(edit: &mut Edit<'_>) -> Result<Map<String, Value>, CommandError> {
+    if edit.world.terrain.is_none() {
         return Ok(Map::new());
-    };
-    let rebuilt = match edit.heights() {
-        Some(field) => terrain.rebuild(previous, field).map_err(failed)?,
-        None => {
-            let field = terrain.build().map_err(failed)?;
-            let [nx, nz] = field.tile_count();
-            let tiles = (0..nz).flat_map(|z| (0..nx).map(move |x| [x, z])).collect();
-            gamecraft_world::Rebuilt {
-                field,
-                tiles,
-                tiles_total: nx * nz,
-            }
-        }
+    }
+    let rebuilt = match edit.ground_before() {
+        Some(before) => edit.world.rebuild_ground(edit.before, before),
+        None => edit.world.build_ground(),
+    }
+    .map_err(failed)?;
+    let Some(rebuilt) = rebuilt else {
+        return Ok(Map::new());
     };
     let (lo, hi) = rebuilt.field.height_range();
     let mut out = Map::new();
@@ -365,7 +361,7 @@ fn rebuild(edit: &mut Edit<'_>, previous: &Terrain) -> Result<Map<String, Value>
     out.insert("tiles".into(), json!(listed));
     out.insert("min_height_m".into(), json!(f64::from(lo)));
     out.insert("max_height_m".into(), json!(f64::from(hi)));
-    edit.built = Some(rebuilt.field);
+    edit.built = Some(rebuilt);
     Ok(out)
 }
 
@@ -466,11 +462,10 @@ fn layers(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
         list.push(layer);
     }
     let terrain = terrain_of(edit)?;
-    let previous = terrain.clone();
     terrain.layers = list.into();
     terrain.validate().map_err(|e| bad(e.to_string()))?;
     let shown = serde_json::to_value(&terrain.layers).map_err(failed)?;
-    let mut result = rebuild(edit, &previous)?;
+    let mut result = rebuild(edit)?;
     result.insert("layers".into(), shown);
     Ok(Value::Object(result))
 }
@@ -505,12 +500,11 @@ fn paint_rule(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError>
         height_max_m: p.f64("height_max_m")?,
     };
     let terrain = terrain_of(edit)?;
-    let previous = terrain.clone();
     terrain.paint_rules.push(rule.clone());
     terrain.validate().map_err(|e| bad(e.to_string()))?;
     let index = terrain.paint_rules.len() - 1;
     let count = terrain.paint_rules.len();
-    let mut result = rebuild(edit, &previous)?;
+    let mut result = rebuild(edit)?;
     result.insert("index".into(), json!(index));
     result.insert("rule".into(), serde_json::to_value(&rule).map_err(failed)?);
     result.insert("paint_rules".into(), json!(count));
@@ -533,7 +527,6 @@ fn remove_paint_rule_spec() -> CommandSpec {
 fn remove_paint_rule(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
     let index = p.u64("index")?.unwrap_or(u64::MAX);
     let terrain = terrain_of(edit)?;
-    let previous = terrain.clone();
     let count = terrain.paint_rules.len();
     let i = usize::try_from(index)
         .ok()
@@ -541,7 +534,7 @@ fn remove_paint_rule(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, Comman
         .ok_or_else(|| bad(out_of_range("index", index, count, "paint rule")))?;
     let removed = terrain.paint_rules.remove(i);
     let left = terrain.paint_rules.len();
-    let mut result = rebuild(edit, &previous)?;
+    let mut result = rebuild(edit)?;
     result.insert(
         "removed".into(),
         serde_json::to_value(&removed).map_err(failed)?,
@@ -619,7 +612,6 @@ fn remove_edit_spec() -> CommandSpec {
 fn remove_edit(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
     let index = p.u64("index")?.unwrap_or(u64::MAX);
     let terrain = terrain_of(edit)?;
-    let previous = terrain.clone();
     let count = terrain.edits.len();
     let i = usize::try_from(index)
         .ok()
@@ -627,7 +619,7 @@ fn remove_edit(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError
         .ok_or_else(|| bad(out_of_range("index", index, count, "edit")))?;
     let removed = terrain.edits.remove(i);
     let left = terrain.edits.len();
-    let mut result = rebuild(edit, &previous)?;
+    let mut result = rebuild(edit)?;
     result.insert(
         "removed".into(),
         serde_json::to_value(&removed).map_err(failed)?,

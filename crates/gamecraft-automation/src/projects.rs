@@ -1199,9 +1199,11 @@ impl Host {
         let Some(open) = self.project.as_mut() else {
             return Value::Null;
         };
+        // The terrain's own tiles: a road's levelled bed is derived and is not cached with
+        // them.
         let (Some(terrain), Some(field)) = (
             self.session.document().terrain.as_ref(),
-            self.session.document_heights(),
+            self.session.document_natural_heights(),
         ) else {
             return Value::Null;
         };

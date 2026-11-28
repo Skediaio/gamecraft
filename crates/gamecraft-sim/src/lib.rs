@@ -113,7 +113,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use gamecraft_math::{StateHasher, wrap_deg};
-use gamecraft_world::{Entity, EntityId, HeightField, World};
+use gamecraft_world::{Entity, EntityId, Ground, HeightField, World};
 pub use index::SpatialIndex;
 use serde::{Deserialize, Serialize};
 
@@ -272,7 +272,10 @@ impl std::error::Error for SimError {}
 #[derive(Clone, Debug)]
 pub struct Sim {
     world: World,
+    /// The ground: the terrain's height field with every road that flattens it applied.
     heights: Option<Arc<HeightField>>,
+    /// The terrain's own field while roads flatten the ground (what a rebuild levels again).
+    natural: Option<Arc<HeightField>>,
     tick: u64,
     bodies: BTreeMap<EntityId, Body>,
     inputs: BTreeMap<EntityId, Input>,
@@ -317,19 +320,20 @@ pub struct Sim {
 }
 
 impl Sim {
-    /// Starts a simulation of `world` at tick 0: validates it, builds its height field, and
+    /// Starts a simulation of `world` at tick 0: validates it, builds its ground, and
     /// gives every character a body at rest.
     pub fn new(world: World) -> Result<Sim, SimError> {
-        Sim::with_heights(world, None)
+        Sim::with_ground(world, None)
     }
 
-    /// [`Sim::new`] with the world's height field when the caller has it (it must be what
-    /// the world's terrain builds to; a session keeps it for its document), so a large
-    /// terrain is not built again.
-    pub fn with_heights(world: World, heights: Option<Arc<HeightField>>) -> Result<Sim, SimError> {
+    /// [`Sim::new`] with the world's ground when the caller has it (it must be what
+    /// [`World::build_ground`] gives; a session keeps it for its document), so a large terrain
+    /// is not built again.
+    pub fn with_ground(world: World, ground: Option<Ground>) -> Result<Sim, SimError> {
         let mut sim = Sim {
             world: World::new("", 0),
             heights: None,
+            natural: None,
             tick: 0,
             bodies: BTreeMap::new(),
             inputs: BTreeMap::new(),
@@ -352,13 +356,16 @@ impl Sim {
             taken_over: BTreeSet::new(),
             sounds: Vec::new(),
         };
-        if let (Some(terrain), Some(field)) = (&world.terrain, heights) {
+        if let (Some(terrain), Some(ground)) = (&world.terrain, ground) {
             // Taken over as built: the empty world's terrain differs, so replace_world would
-            // build it again; set both first so it sees the terrain unchanged.
+            // build it again; set both first so it sees the ground as unchanged.
             sim.world.terrain = Some(terrain.clone());
-            sim.heights = Some(field);
+            sim.heights = Some(ground.field);
+            sim.natural = ground.natural;
+            sim.take_over(world, true)?;
+        } else {
+            sim.replace_world(world)?;
         }
-        sim.replace_world(world)?;
         Ok(sim)
     }
 
@@ -372,7 +379,15 @@ impl Sim {
         self.world
     }
 
-    /// The height field of the running world's terrain, `None` without terrain.
+    /// The ground of the running world: the height field and, while roads flatten it, the
+    /// terrain's own field, to rebuild it in place from ([`World::rebuild_ground`]). `None`
+    /// without terrain. It does not say which tiles were last computed.
+    pub fn ground(&self) -> Option<Ground> {
+        Some(Ground::shared(self.heights.clone()?, self.natural.clone()))
+    }
+
+    /// The height field of the running world's ground (the terrain's, levelled under the
+    /// roads that flatten it), `None` without terrain.
     pub fn heights(&self) -> Option<&HeightField> {
         self.heights.as_deref()
     }
@@ -944,27 +959,39 @@ impl Sim {
     /// Takes over a changed world between two ticks. The tick is kept. A character that exists
     /// in both keeps its body and its input, a new one gets a body at rest, a removed one loses
     /// both; positions come from the new world (so a character can be moved by hand). The
-    /// height field is rebuilt only when the terrain changed. Projectiles fly on; a launcher
+    /// height field is rebuilt only when the ground changed: the terrain, or a road that
+    /// flattens it ([`gamecraft_world::World::same_ground`]). Projectiles fly on; a launcher
     /// and a behaviour that exist in both keep their state, new ones start fresh (a full
     /// magazine; the base state, with the entity's place as its post); a behaviour whose route
     /// changed walks to the new route's first point next. On an error nothing changes.
     pub fn replace_world(&mut self, world: World) -> Result<(), SimError> {
+        self.take_over(world, false)
+    }
+
+    /// [`Sim::replace_world`]; with `keep_ground` the ground is taken as it stands (the
+    /// caller hands over the world it was built for).
+    fn take_over(&mut self, world: World, keep_ground: bool) -> Result<(), SimError> {
         world
             .validate()
             .map_err(|e| SimError::World(e.to_string()))?;
         let static_hash = static_hash(&world)?;
-        // `None`: keep the current height field (the terrain did not change). A sculpted
-        // terrain is rebuilt in the tiles its change touches only.
+        // `None`: keep the current height field (the ground did not change: neither the
+        // terrain nor a road that flattens it). A changed ground is rebuilt in the tiles its
+        // change touches only.
         let to_sim = |e: gamecraft_world::WorldError| SimError::World(e.to_string());
-        let rebuilt = match (&world.terrain, &self.world.terrain, &self.heights) {
-            (Some(terrain), Some(old), _) if old == terrain => None,
-            // A heightmap the host has not handed the samples of yet: no ground until then.
-            (Some(terrain), _, _) if terrain.needs_samples() => Some(None),
-            (Some(terrain), Some(old), Some(field)) => Some(Some(Arc::new(
-                terrain.rebuild(old, field).map_err(to_sim)?.field,
-            ))),
-            (Some(terrain), _, _) => Some(Some(Arc::new(terrain.build().map_err(to_sim)?))),
-            (None, _, _) => Some(None),
+        let rebuilt = if keep_ground || world.same_ground(&self.world) {
+            None
+        } else {
+            match (&world.terrain, self.ground()) {
+                // A heightmap the host has not handed the samples of yet: no ground until
+                // then.
+                (Some(terrain), _) if terrain.needs_samples() => Some(None),
+                (Some(_), Some(before)) => {
+                    Some(world.rebuild_ground(&self.world, &before).map_err(to_sim)?)
+                }
+                (Some(_), _) => Some(world.build_ground().map_err(to_sim)?),
+                (None, _) => Some(None),
+            }
         };
         let mut bodies = BTreeMap::new();
         let mut inputs = BTreeMap::new();
@@ -1029,8 +1056,9 @@ impl Sim {
             .map(|e| e.id)
             .collect();
         self.world = world;
-        if let Some(heights) = rebuilt {
-            self.heights = heights;
+        if let Some(ground) = rebuilt.flatten() {
+            self.heights = Some(ground.field);
+            self.natural = ground.natural;
         }
         self.bodies = bodies;
         self.inputs = inputs;

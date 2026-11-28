@@ -19,7 +19,7 @@ use gamecraft_world::limits::{
     MAX_COORDINATE_M, ROAD_POINT_GAP_MIN_M, ROAD_POINTS_MAX, ROAD_POINTS_MIN, ROAD_TIER_MAX,
 };
 use gamecraft_world::{
-    Component, Entity, EntityDraft, EntityId, Road, RoadEnds, RoadMaterial, RoadWear,
+    Component, Entity, EntityDraft, EntityId, Road, RoadEnds, RoadFlatten, RoadMaterial, RoadWear,
     free_road_tier, retier_roads,
 };
 use serde_json::{Value, json};
@@ -47,6 +47,14 @@ const MATERIAL_DOC: &str = "Images of the pack's assets on the surface, in tiles
 const WEAR_DOC: &str = "Wear along the wheel tracks: {strength: 0 to 1 (how dark and smooth \
  the tracks get), scale_m: the size of its patches, 0.05 to 1000}. Two bands a quarter of the \
  width from each edge, nothing at the edges; the same on every run.";
+
+const FLATTEN_DOC: &str = "Level the ground under the road: {shoulder_m: metres beyond each \
+ edge over which the ground blends back to the terrain, 0 to 1000, max_cut_m?: the most the \
+ ground may be raised or lowered, metres, 0 to 1000 (left out: no limit)}. Across the road \
+ the ground takes the height of the centre line, smoothed along the road; where two such \
+ roads meet the one with the higher tier wins. The terrain, the simulation and the road's \
+ surface all stand on the levelled ground. `null` (road.set) lays the road on the terrain as \
+ it is again.";
 
 fn points_param(doc: &str) -> crate::spec::ParamSpec {
     param("points", T::Array, doc).unit("m")
@@ -98,6 +106,7 @@ fn shape_params(defaults: bool) -> Vec<crate::spec::ParamSpec> {
         ),
         param("material", T::Object, MATERIAL_DOC),
         param("wear", T::Object, WEAR_DOC),
+        param("flatten", T::Object, FLATTEN_DOC),
     ]
 }
 
@@ -150,8 +159,9 @@ fn add_spec() -> CommandSpec {
          The engine drapes its surface on the terrain (clipped to the terrain's triangles, \
          `lift_m` above them, so it follows the ground exactly), draws it, and rays and lines \
          of sight hit it with the road's id. Where it overlaps other roads it takes a tier none \
-         of them uses, so a junction never shows two surfaces at the same height. Characters \
-         walk on the terrain beneath it.",
+         of them uses, so a junction never shows two surfaces at the same height. With \
+         `flatten` the ground under it is levelled first (the terrain follows the road, so a \
+         road across a slope is no ledge). Characters walk on the terrain beneath it.",
         params,
         "{id, tier, length_m, position}",
         json!({"name": "High Street", "points": [[-30, 20], [0, 18], [24, 36]], "width_m": 7}),
@@ -180,9 +190,10 @@ fn set_spec() -> CommandSpec {
         "road.set",
         "Edit Road",
         "Changes the road of an entity, or gives one to an entity without: only the fields \
-         given change (`widths_m: []` goes back to one width; `material: null` and `wear: \
-         null` remove them; a `material` replaces the whole of the old one). A road that gets \
-         new points or widths keeps its tier unless `tier` says otherwise.",
+         given change (`widths_m: []` goes back to one width; `material: null`, `wear: null` \
+         and `flatten: null` remove them; a `material` or `flatten` replaces the whole of the \
+         old one). A road that gets new points or widths keeps its tier unless `tier` says \
+         otherwise. The ground is rebuilt where a flattening road changed.",
         params,
         "{id, tier, length_m, changed_tiers (with retier_all)}",
         json!({"id": "Crate", "points": [[-6, 4], [12, 4]], "width_m": 4, "tier": "auto"}),
@@ -247,6 +258,18 @@ fn wear(p: Params<'_>) -> Result<Option<Option<RoadWear>>, CommandError> {
     };
     let valid = [("strength", json!(0.3)), ("scale_m", json!(2.0))];
     parse_object(v, "wear", &valid).map(|w| Some(Some(w)))
+}
+
+/// `flatten` as the component takes it: as [`material`]. The world checks its ranges.
+fn flatten(p: Params<'_>) -> Result<Option<Option<RoadFlatten>>, CommandError> {
+    if p.is_null("flatten") {
+        return Ok(Some(None));
+    }
+    let Some(v) = p.value("flatten") else {
+        return Ok(None);
+    };
+    let valid = [("shoulder_m", json!(4.0)), ("max_cut_m", json!(2.0))];
+    parse_object(v, "flatten", &valid).map(|f| Some(Some(f)))
 }
 
 /// The centre line of `points` in world `[x, z]`: the count, every number and the gaps
@@ -406,6 +429,9 @@ fn apply(
     }
     if let Some(w) = wear(p)? {
         road.wear = w;
+    }
+    if let Some(f) = flatten(p)? {
+        road.flatten = f;
     }
     Ok(())
 }

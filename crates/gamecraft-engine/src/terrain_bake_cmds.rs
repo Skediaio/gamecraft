@@ -12,7 +12,7 @@ use crate::error::{CommandError, bad, failed};
 use crate::params::Params;
 use crate::session::{Edit, Handler, Registration};
 use crate::spec::{CommandSpec, spec};
-use gamecraft_world::TerrainSource;
+use gamecraft_world::{Ground, TerrainSource};
 use serde_json::{Value, json};
 
 /// The commands of this module.
@@ -58,12 +58,14 @@ fn bake(edit: &mut Edit<'_>, _p: Params<'_>) -> Result<Value, CommandError> {
              host hands them over (terrain.import over gamecraft-cli, or project.open)",
         ));
     }
-    // The ground the session shows; built here when the session has none.
-    let ground = match edit.heights() {
-        Some(field) => field.clone(),
+    // The terrain's own ground is what a bake turns into a heightmap: the ground the session
+    // shows when no road flattens it, else the terrain's field (a levelled road bed is derived
+    // and stays so: baked into the source it would be levelled again, and twice is not once).
+    let natural = match edit.ground_before() {
+        Some(g) => g.natural.as_deref().unwrap_or(&g.field).clone(),
         None => terrain.build().map_err(failed)?,
     };
-    let baked = terrain.bake(&ground).map_err(|e| bad(e.to_string()))?;
+    let baked = terrain.bake(&natural).map_err(|e| bad(e.to_string()))?;
     let TerrainSource::Heightmap {
         cols,
         rows,
@@ -87,8 +89,11 @@ fn bake(edit: &mut Edit<'_>, _p: Params<'_>) -> Result<Value, CommandError> {
         "none"
     };
     edit.world.terrain = Some(baked.terrain);
-    edit.built = Some(baked.field.clone());
-    let (low, high) = baked.field.height_range();
+    // The ground after: the terrain's own (the same samples, as the bake answers), then the
+    // roads that flatten it.
+    let ground = Ground::over(&edit.world, baked.field).map_err(|e| bad(e.to_string()))?;
+    edit.built = Some(ground.clone());
+    let (low, high) = ground.field.height_range();
     Ok(json!({
         "source_before": baked.source_before,
         "cols": cols,

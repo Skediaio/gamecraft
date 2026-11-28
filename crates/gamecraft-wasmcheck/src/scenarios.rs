@@ -304,6 +304,123 @@ pub fn terrain(hashes: &mut Hashes) -> Result<(), String> {
     Ok(())
 }
 
+/// A road across a 20 degree slope levels the ground (`road.flatten`): the ground after a
+/// series of edits, each rebuilt in place, and the ground of the same document built in one
+/// go (the test of the crate says they are the same bits); then a character on the bed, played
+/// for a second in both sessions.
+pub fn road_flatten(hashes: &mut Hashes) -> Result<(), String> {
+    const TAN_20: f64 = 0.363_970_234_266_202_34;
+    let h = 128.0 * TAN_20;
+    let mut session = Session::new(World::new("slope", 1));
+    run(
+        &mut session,
+        "terrain.set",
+        &json!({"kind": "grid", "cols": 2, "rows": 2, "heights": [-h, -h, h, h],
+                "size_m": 256, "cell_m": 2}),
+    )?;
+    run(
+        &mut session,
+        "road.add",
+        &json!({"name": "level", "points": [[-100, 0], [100, 0]], "width_m": 6,
+                "flatten": {"shoulder_m": 4, "max_cut_m": 2}}),
+    )?;
+    run(
+        &mut session,
+        "road.set",
+        &json!({"id": "level", "flatten": {"shoulder_m": 6}}),
+    )?;
+    run(
+        &mut session,
+        "road.add",
+        &json!({"name": "climb", "points": [[0, -100], [0, 100]], "width_m": 5, "ends": "flat",
+                "flatten": {"shoulder_m": 3}}),
+    )?;
+    run(
+        &mut session,
+        "terrain.sculpt",
+        &json!({"op": "raise", "center": [60, 60], "radius_m": 8, "strength_m": 2}),
+    )?;
+    let ground = |session: &Session| -> Result<[u64; 2], String> {
+        let field = session
+            .document_heights()
+            .ok_or_else(|| "the slope has no ground".to_owned())?;
+        let mut all = StateHasher::new();
+        for v in field.heights() {
+            all.write_f32(*v);
+        }
+        let mut points = StateHasher::new();
+        for x in [-96.0, -40.0, 0.0, 12.5, 96.0] {
+            for z in [-8.0, -3.0, -1.0, 0.0, 1.0, 3.0, 8.0] {
+                let g = field
+                    .height_at(x, z)
+                    .ok_or_else(|| format!("no ground at [{x}, {z}]"))?;
+                points.write_f64(g);
+            }
+        }
+        Ok([all.finish(), points.finish()])
+    };
+    let [edited, points] = ground(&session)?;
+    hashes.push(("ground after the edits".to_owned(), hex(edited)));
+    hashes.push(("height_at on the bed".to_owned(), hex(points)));
+    let text = session
+        .document()
+        .to_json()
+        .map_err(|e| format!("the document does not serialise: {e}"))?;
+    let loaded = World::from_json(&text).map_err(|e| format!("the document does not load: {e}"))?;
+    let [whole, _] = ground(&Session::new(loaded))?;
+    hashes.push(("ground built in one go".to_owned(), hex(whole)));
+    // A character on the bed, a second of play: the session that was edited and a session of
+    // the saved document must end on the same hash and the same place.
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Walker", "at": [40, 1], "components": [{"type": "character"}]}),
+    )?;
+    let text = session
+        .document()
+        .to_json()
+        .map_err(|e| format!("the document does not serialise: {e}"))?;
+    let place = |play: &Play<'_>| -> Result<[f64; 3], String> {
+        play.session
+            .live()
+            .and_then(|sim| sim.world().entities().find(|e| e.name == "Walker"))
+            .map(|e| e.position)
+            .ok_or_else(|| "the walker is gone".to_owned())
+    };
+    let (ta, ha, pa) = {
+        let mut edited = Play::start(session.document().clone(), hashes)?;
+        edited.step(60)?;
+        let (tick, hash) = edited.state()?;
+        (tick, hash, place(&edited)?)
+    };
+    let (tb, hb, pb) = {
+        let mut built = Play::start(
+            World::from_json(&text).map_err(|e| format!("the document does not load: {e}"))?,
+            hashes,
+        )?;
+        built.step(60)?;
+        let (tick, hash) = built.state()?;
+        (tick, hash, place(&built)?)
+    };
+    if (ta, ha) != (tb, hb) {
+        return Err(format!(
+            "the two sessions part: tick {ta} hash {ha:x} against tick {tb} hash {hb:x}"
+        ));
+    }
+    if pa != pb {
+        return Err("the walkers stand apart".to_owned());
+    }
+    let mut walker = StateHasher::new();
+    for v in pa {
+        walker.write_f64(v);
+    }
+    hashes.push((
+        "walker on the bed, tick 60".to_owned(),
+        hex(walker.finish()),
+    ));
+    Ok(())
+}
+
 /// Two scatters on the example world, one over the whole terrain with a minimum distance and
 /// a slope limit, one in a circle with a clearing: each answer, then the document's text.
 pub fn scatter(hashes: &mut Hashes) -> Result<(), String> {

@@ -36,6 +36,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "query-aim",
             "terrain-4km",
             "scatter",
+            "road-flatten",
         ]
     );
 }
@@ -95,6 +96,30 @@ fn the_4km_terrain_is_hashed_in_bands_of_rows() {
 fn the_scatter_places_copies_and_hashes_the_document() {
     let o = outcome("scatter");
     assert!(labels(&o).contains(&"document"), "{:?}", labels(&o));
+}
+
+#[test]
+fn a_flattening_road_is_levelled_the_same_way_in_two_sessions() {
+    let o = outcome("road-flatten");
+    assert_eq!(
+        labels(&o),
+        [
+            "ground after the edits",
+            "height_at on the bed",
+            "ground built in one go",
+            "tick 0",
+            "tick 60",
+            "tick 0",
+            "tick 60",
+            "walker on the bed, tick 60",
+        ]
+    );
+    // Ground rebuilt edit by edit, and built in one go from the saved document.
+    assert_eq!(
+        o.hashes[0].1, o.hashes[2].1,
+        "a rebuild in place is not the whole build"
+    );
+    assert_eq!(o.hashes[4].1, o.hashes[6].1, "the two sessions part");
 }
 
 #[test]
