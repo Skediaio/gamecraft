@@ -293,6 +293,7 @@ impl App {
         self.captured = false;
         if let Some(game) = &mut self.game {
             game.fire(false);
+            game.aim(false);
         }
     }
 
@@ -514,10 +515,22 @@ impl ApplicationHandler for App {
                     game.fire(pressed && self.captured);
                 }
             }
+            WindowEvent::MouseInput {
+                state,
+                button: MouseButton::Right,
+                ..
+            } => {
+                // The right button aims down the sights, while the pointer is locked.
+                let pressed = state == ElementState::Pressed;
+                if let Some(game) = &mut self.game {
+                    game.aim(pressed && self.captured);
+                }
+            }
             WindowEvent::Focused(false) => {
                 if let Some(game) = &mut self.game {
                     game.release_keys();
                     game.fire(false);
+                    game.aim(false);
                 }
                 self.release();
             }

@@ -76,6 +76,7 @@ mod camera;
 mod culling;
 pub mod decals;
 pub mod effects;
+pub mod held;
 pub mod hlod;
 pub mod image;
 pub mod keyframes;
@@ -100,6 +101,10 @@ use gamecraft_world::limits::EXPOSURE_STOPS_MAX;
 
 pub use camera::{Camera, FOV_MAX_DEG, FOV_MIN_DEG};
 pub use effects::{Effects, Impact, Tracer};
+pub use held::{
+    AIM_FOV_SHARE, AIM_TIME_S, Aim, Carried, Held, Sway, bob_m, carried, fov_deg, root_frame,
+    view_frame,
+};
 pub use image::encode_png;
 pub use light::wind_towards;
 pub use playback::{

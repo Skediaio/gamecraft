@@ -155,6 +155,32 @@ pub(crate) fn sockets(catalog: &Catalog) -> BTreeMap<String, BTreeMap<String, So
         .collect()
 }
 
+/// What the catalog's models declare for the first person (a hold, a lens):
+/// [`gamecraft_world::held`], for the world to draw a character's weapon from.
+pub(crate) fn held(catalog: &Catalog) -> gamecraft_world::HeldModels {
+    catalog
+        .iter()
+        .filter_map(|(path, a)| match &a.summary {
+            Some(Ok(s)) if !s.held.is_empty() => Some((path.clone(), s.held)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// What a model declares for the first person, for `asset.list`: its hold and the centre of
+/// its lens, or null for each it does not declare.
+fn held_json(s: &ModelSummary) -> Value {
+    json!({
+        "hold": s.held.hold.map(|h| json!({
+            "hip_m": h.hip_m,
+            "hip_deg": h.hip_deg,
+            "eye_relief_m": h.eye_relief_m,
+            "sight_m": h.sight_m,
+        })),
+        "lens_m": s.held.lens_m.map(|lens| json!(lens)),
+    })
+}
+
 /// What the sockets of a model hide, for `asset.list`: per socket that declares something,
 /// the names of the nodes a mount on it hides.
 fn hides_json(s: &ModelSummary) -> Value {
@@ -343,6 +369,8 @@ pub(crate) fn asset_specs() -> Vec<CommandSpec> {
             "{assets: [{path, pack, kind, license, author, source_url, title, changes, bytes, \
              files, triangles, bounds: {min, max} | null, collider: {source: \"colliders\" | \
              \"meshes\" | \"box\", parts, boxes: [{center, half}], note}, sockets: [names], nodes: \
+             [names], hides: {socket: [names]}, held: {hold: {hip_m, hip_deg, eye_relief_m, \
+             sight_m} | null, lens_m: [x, y, z] | null}, lods: \
              [names], hides: {socket: [names]}, reticles: [{node, shape, radius_moa, \
              color_srgb, brightness, aperture_m, position, axis}], lods: \
              [{level, \
@@ -673,6 +701,10 @@ impl Host {
                 },
                 "hides": match &a.summary {
                     Some(Ok(s)) => hides_json(s),
+                    _ => Value::Null,
+                },
+                "held": match &a.summary {
+                    Some(Ok(s)) => held_json(s),
                     _ => Value::Null,
                 },
                 "reticles": match &a.summary {
@@ -1089,6 +1121,8 @@ impl Host {
             .set_model_parts(crate::assets::parts(&self.assets));
         self.session
             .set_model_sockets(crate::assets::sockets(&self.assets));
+        self.session
+            .set_model_holds(crate::assets::held(&self.assets));
         Ok(answer)
     }
 }

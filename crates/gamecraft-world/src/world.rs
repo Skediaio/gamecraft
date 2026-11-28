@@ -2,6 +2,7 @@
 
 use crate::attachments::{Socket, Sockets};
 use crate::error::Ctx;
+use crate::held::{HeldModel, HeldModels};
 use crate::instance::{ChildEdit, Lookup, Pending, Written, mark_written, place_derived};
 use crate::limits::{MAX_ENTITIES, MAX_HIERARCHY_DEPTH, MAX_PREFABS};
 use crate::model::{MAX_MODEL_PARTS, ModelCollider};
@@ -96,6 +97,9 @@ pub struct World {
     /// The sockets of model assets the host measured (glTF nodes `socket_<name>`): by asset
     /// path, then by name. Derived data, never written to the file.
     model_sockets: BTreeMap<String, BTreeMap<String, Socket>>,
+    /// What the host measured of the model assets a character can carry in the first person
+    /// (a declared hold, a lens): by asset path. Derived data, never written to the file.
+    model_holds: HeldModels,
 }
 
 /// The file layout, in the order the fields are written.
@@ -329,6 +333,7 @@ impl World {
             model_bounds: BTreeMap::new(),
             model_parts: BTreeMap::new(),
             model_sockets: BTreeMap::new(),
+            model_holds: BTreeMap::new(),
         }
     }
 
@@ -420,6 +425,27 @@ impl World {
     /// Every socket of every model asset the host measured, by asset path, then by name.
     pub fn all_model_sockets(&self) -> &Sockets {
         &self.model_sockets
+    }
+
+    /// What the host measured for the first person of the model asset `asset` (a declared
+    /// hold, a lens); `None` when it declares neither or the host gave none.
+    pub fn model_held(&self, asset: &str) -> Option<&HeldModel> {
+        self.model_holds.get(asset)
+    }
+
+    /// What the host measured for the first person of every model asset that declares a hold
+    /// or a lens, by asset path.
+    pub fn all_model_held(&self) -> &HeldModels {
+        &self.model_holds
+    }
+
+    /// Hands over what the host measured for the first person of the model assets (by asset
+    /// path): the hold a model's file declares and the centre of an optic's lens
+    /// ([`crate::held`]). Derived data: it is not written to the file and does not change the
+    /// document's text. A model with a number that is not finite, or out of range, is left
+    /// out: it is then held by the defaults.
+    pub fn set_model_holds(&mut self, held: HeldModels) {
+        self.model_holds = held.into_iter().filter(|(_, m)| m.is_valid()).collect();
     }
 
     /// Hands over the sockets of the model assets (by asset path), which the host derived from
@@ -1429,6 +1455,7 @@ impl World {
             model_bounds: BTreeMap::new(),
             model_parts: BTreeMap::new(),
             model_sockets: BTreeMap::new(),
+            model_holds: BTreeMap::new(),
         };
         world.validate()?;
         Ok(world)

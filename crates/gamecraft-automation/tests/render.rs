@@ -131,6 +131,34 @@ fn the_camera_variants() {
     assert_eq!(seen.borrow().last().unwrap().request.hidden, None);
 }
 
+/// Through a character's eyes, what it holds is aimed when its stored input holds `aiming`:
+/// the request the renderer is handed says so, and only in the first person.
+#[test]
+fn a_first_person_picture_is_aimed_when_the_character_aims() {
+    let (mut h, seen) = host_with_pictures(host());
+    let eyes = json!({"follow": {"entity": 3, "view": "first_person"}});
+    let behind = json!({"follow": {"entity": 3, "view": "third_person"}});
+    ok(&mut h, "view.render", eyes.clone());
+    let last = seen.borrow().last().unwrap().request.clone();
+    assert_eq!(last.hidden, Some(EntityId(3)));
+    assert!(!last.aiming, "nobody aims yet");
+    ok(&mut h, "sim.start", json!({}));
+    ok(&mut h, "sim.input", json!({"entity": 3, "aiming": true}));
+    ok(&mut h, "view.render", eyes.clone());
+    let last = seen.borrow().last().unwrap().request.clone();
+    assert_eq!(last.hidden, Some(EntityId(3)));
+    assert!(last.aiming);
+    // From behind, nobody's weapon is held: the picture is not an aimed one, whatever the
+    // input.
+    ok(&mut h, "view.render", behind);
+    let last = seen.borrow().last().unwrap().request.clone();
+    assert_eq!(last.hidden, None);
+    assert!(!last.aiming);
+    ok(&mut h, "sim.input", json!({"entity": 3, "aiming": false}));
+    ok(&mut h, "view.render", eyes);
+    assert!(!seen.borrow().last().unwrap().request.aiming);
+}
+
 /// A camera of the world takes the picture: the request the renderer is handed names the
 /// entity, whichever way it was given, and nobody is left out.
 #[test]

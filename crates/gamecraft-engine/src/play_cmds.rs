@@ -47,7 +47,7 @@ const CHARACTERS_DOC: &str = "[{id, name, position, rotation_y_deg, velocity, gr
     head_yaw_deg, head_pitch_deg, eye: [x, y, z]}";
 
 const INPUT_DOC: &str = "{entity, forward, right, yaw_deg, pitch_deg, run, jump, interact, fire, \
-    face: [x, z] | null, face_entity: id | null, face_pitch, stance, stance_height, \
+    aiming, face: [x, z] | null, face_entity: id | null, face_pitch, stance, stance_height, \
     stance_adjust, lean, lean_adjust, head_yaw_deg, head_pitch_deg}";
 
 /// The stances `sim.input` and `gm.order` take by name.
@@ -412,6 +412,14 @@ fn input_spec() -> CommandSpec {
                 "Held: the character's launcher fires every `rate_s` while it has shots.",
             ),
             param(
+                "aiming",
+                T::Boolean,
+                "Held: the character aims down its sights. Its launcher's shots then disperse \
+                 over a quarter of the cone its posture and motion leave (hip fire is four times \
+                 as wide). It does not turn the body; a window also holds what the character \
+                 carries up to its eye.",
+            ),
+            param(
                 "stance",
                 T::String,
                 "The stance the body goes to: \"stand\" (standing tall), \"crouch\" (the \
@@ -473,6 +481,7 @@ fn input_json(id: u64, i: &Input) -> Value {
         "interact": i.interact,
         "pitch_deg": i.pitch_deg,
         "fire": i.fire,
+        "aiming": i.aiming,
         "face": match i.face {
             Some(Face::Point(p)) => json!(p),
             _ => Value::Null,
@@ -582,6 +591,9 @@ fn input(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     }
     if let Some(v) = p.bool("fire")? {
         record.fire = v;
+    }
+    if let Some(v) = p.bool("aiming")? {
+        record.aiming = v;
     }
     if let Some(name) = p.str("stance")? {
         // Among the allowed ones (the parameter says so): the notch it is asked for by name.

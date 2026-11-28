@@ -393,8 +393,10 @@ Fighting is three components and two commands; they name no weapon, a pack fills
   character fires from its eyes while its input holds `fire` (`sim.input {fire: true,
   pitch_deg}`; `pitch_deg` aims up or down without turning the body), every `rate_s`, with a
   `magazine` and a `reload_s`; anything else fires with `sim.fire {entity, yaw_deg?,
-  pitch_deg?}`. Spread (`dispersion_mrad`) is drawn from the world's seed, so the same world and
-  inputs give the same shots. `query.aim {from, to, launcher?}` gives the yaw and pitch that
+  pitch_deg?}`. With `aiming: true` the character aims down its sights: its shots disperse over
+  a quarter of the cone, and a first-person picture shows its weapon at the eye
+  (`design/held-weapon.md`). Spread (`dispersion_mrad`) is drawn from the world's seed, so the
+  same world and inputs give the same shots. `query.aim {from, to, launcher?}` gives the yaw and pitch that
   hit a point or an entity in the current air and wind (`reachable`, `time_of_flight_s`,
   `drop_m`, `drift_m`); `sim.input {face_entity}` keeps a character facing a target with the
   pitch for the drop.

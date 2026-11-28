@@ -7,9 +7,11 @@
 //!   (where its stance and lean put them: [`crate::Posture::eye`]), or `muzzle_height_m` above
 //!   any other entity's position. The direction is the yaw and pitch asked for, turned by the
 //!   dispersion: a uniform draw in a cone of `dispersion_mrad`, times how badly the shooter
-//!   shoots ([`crate::Posture::spread`]: crouched and prone steadier, moving worse), from the
-//!   world's seeded stream forked by [`LABEL_DISPERSION`], the launcher's entity id and its
-//!   shot number. The shooter's own motion is not added.
+//!   shoots ([`crate::Posture::spread`]: crouched and prone steadier, moving worse) and,
+//!   while the character's input holds `aiming` (aiming down its sights), in
+//!   [`crate::AIM_DISPERSION_SHARE`] of what is left (the same draw in a narrower cone), from
+//!   the world's seeded stream forked by [`LABEL_DISPERSION`], the launcher's entity id and
+//!   its shot number. The shooter's own motion is not added.
 //! - **Hearing.** Every character but the shooter whose eyes are within `sound_range_m` of the
 //!   muzzle, and that is not down, hears the shot: a `heard` event.
 //! - **Flight.** Per tick, projectiles in id order, each over [`crate::PROJECTILE_SUBSTEPS`]
@@ -202,6 +204,9 @@ pub(crate) struct Shot {
     /// How badly the shooter shoots: the multiple of the launcher's dispersion its posture
     /// and motion ask for (1 exactly for a character standing still).
     pub(crate) spread: f64,
+    /// The shooter aims down its sights: the cone of dispersion is
+    /// [`crate::AIM_DISPERSION_SHARE`] of what the spread left.
+    pub(crate) aiming: bool,
 }
 
 /// The projectile of `shot` from `launcher`.
@@ -210,7 +215,15 @@ pub(crate) fn launch(world: &World, launcher: &Launcher, shot: &Shot) -> Project
         .fork(LABEL_DISPERSION)
         .fork(shot.shooter.0)
         .fork(shot.number);
-    let (dy, dp) = cone_offset(&mut rng, launcher.dispersion_mrad * shot.spread);
+    // The same draw either way: aimed, the cone it is drawn in is narrower. The shares are
+    // exactly 1 for a character standing still that does not aim, so its shot is the one it
+    // always was (bit for bit).
+    let aim_share = if shot.aiming {
+        crate::AIM_DISPERSION_SHARE
+    } else {
+        1.0
+    };
+    let (dy, dp) = cone_offset(&mut rng, launcher.dispersion_mrad * shot.spread * aim_share);
     let yaw = shot.yaw_deg + dy.to_degrees();
     let pitch = shot.pitch_deg + dp.to_degrees();
     let [dx, up, dz] = aim_direction(yaw, pitch);
@@ -251,8 +264,9 @@ impl<'a> Field<'a> {
 
 /// Fires `launcher` of `shooter` if it is ready: the projectile, the `heard` events of its
 /// sound and what the launcher did ([`Fired`]); the magazine counts the shot. `shot` says
-/// where it leaves, along what aim and with what spread; its `number` is replaced by the
-/// magazine's shot number, which numbers the dispersion's draw. `None` when it is not ready.
+/// where it leaves, along what aim, with what spread and whether its shooter aims down its
+/// sights; its `number` is replaced by the magazine's shot number, which numbers the
+/// dispersion's draw. `None` when it is not ready.
 pub(crate) fn try_fire(
     field: &Field,
     shooter: &Entity,

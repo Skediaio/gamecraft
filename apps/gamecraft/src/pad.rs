@@ -3,9 +3,9 @@
 //! Pure mapping, no device: [`PadState`] is a snapshot of one pad (what a backend such as
 //! `gilrs` reads), [`PadMapper`] turns snapshots into [`Controls`] changes and window
 //! [`Action`]s. The left stick walks (with a radial dead zone), the right stick looks at a
-//! speed in degrees per second, whatever the frame rate; the left stick's click or a held left
-//! trigger runs, the south button jumps, west interacts, the right trigger fires, start
-//! pauses and select switches the view.
+//! speed in degrees per second, whatever the frame rate; the left stick's click runs, the south
+//! button jumps, west interacts, the right trigger fires, the left trigger aims down the
+//! sights, start pauses and select switches the view.
 
 use crate::input::{Action, Controls};
 
@@ -134,10 +134,11 @@ impl PadMapper {
         let (forward, right) = move_axes(state.left_x, state.left_y, c);
         controls.pad_move(forward, right);
         controls.pad_buttons(
-            state.left_thumb || state.left_trigger >= c.trigger_threshold,
+            state.left_thumb,
             state.south,
             state.west,
             state.right_trigger >= c.trigger_threshold,
+            state.left_trigger >= c.trigger_threshold,
         );
         let (yaw, pitch) = look_step(state.right_x, state.right_y, dt_s, c);
         controls.turn(yaw, pitch);
@@ -235,7 +236,8 @@ mod tests {
         let r = controls.record();
         assert!(close(r.forward, 1.0) && close(r.right, 0.0));
         assert!(r.run && r.jump && r.interact && r.fire);
-        // A held left trigger runs too; letting go of everything stops it all.
+        assert!(!r.aiming);
+        // A held left trigger aims down the sights; letting go of everything stops it all.
         mapper.update(
             &PadState {
                 left_trigger: 1.0,
@@ -245,11 +247,11 @@ mod tests {
             &mut controls,
         );
         let r = controls.record();
-        assert!(r.run && !r.fire && r.forward == 0.0);
+        assert!(r.aiming && !r.run && !r.fire && r.forward == 0.0);
         mapper.update(&PadState::default(), 0.016, &mut controls);
         controls.ticked();
         let r = controls.record();
-        assert!(!r.run && !r.jump && !r.interact && !r.fire);
+        assert!(!r.run && !r.jump && !r.interact && !r.fire && !r.aiming);
     }
 
     #[test]

@@ -1712,6 +1712,34 @@ simulation state (`gamecraft-sim/src/stance.rs`, `design/stance.md`), driven by 
 - **Not yet:** the model's visible pose (the instance is placed by position and facing only), a
   lean stopped by a wall, and a downed character dropping to the ground.
 
+### 2026-11-28: A first-person view holds what the character carries relative to the eye
+
+From a play test: in the first person the rifle was drawn where the body carries it, right in
+front of the eye (the model's socket puts the optic's axis at the eye's height), it never
+turned with the look, and there was no hip and no aiming. Realism first: there is no screen
+crosshair, so aiming happens through the sight. What was built: `design/held-weapon.md`.
+
+- **The picture is the picture.** What a character carries is drawn relative to the eye
+  (turned with the look, at the hip, aimed on its sight line, with a lag and a bob) and the
+  simulation knows none of it: a shot leaves along the look from the simulation's muzzle. The
+  one thing the simulation hears is the input field `aiming`, which narrows the cone of
+  dispersion. Chosen over moving the muzzle with the drawn weapon: the simulation must not
+  depend on a model's file, and a hidden-body view is one way of looking, not another world.
+- **A model declares how it is held** (`extras.gamecraft.hold`: the hip offset and turn, the
+  eye relief, its sight node), an optic declares its lens (the reticle's node), and every
+  number has a stated default: the glTF axes at the eye, the weapon 14 cm right, 20 cm below
+  and 20 cm ahead, aimed 0.2 m behind the sight point. Chosen over a component on the entity:
+  it is a property of the model, measured with its sockets, and it changes no file and no
+  hash. The eye relief is twice the near plane of a view through the eyes, so a sight's rear
+  end is not cut open.
+- **The sight line is the model's forward through the lens, the declared sight node, or the
+  bore raised 7 cm**, in that order: the lens's node gives where the optical axis is, its turn
+  does not matter (a modeller turns a disc to face forward).
+- **A red dot magnifies nothing**: the view narrows to 0.88 of itself while aimed, a stated
+  constant until a pack needs an optic that magnifies. The move takes a quarter of a second.
+- **`aiming` is hashed only while true**: every script and world that never sends it keeps its
+  hashes. Hip fire is four times as wide as aimed fire.
+
 ## Open
 
 ### Physics: own or an existing library (blocks M4)

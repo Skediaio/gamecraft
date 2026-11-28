@@ -187,8 +187,8 @@ frame; the kick of a shot moves it with its model.
 - Full orientation of entities (M3), so the simulation can reason about attachments too.
 - Mass, a collider of its own, and what an attachment changes (a suppressor's sound range): when
   the first pack needs it.
-- Attachments in the merged far levels; a view model of its own for a first-person view (today
-  a hidden character keeps its attachments, drawn where its body would be), with a camera that
-  goes to the optic when the player aims: until then a dot is seen only when the eye comes to be
-  within the lens.
+- Attachments in the merged far levels. What a character carries in the first person is held
+  relative to the eye since 2026-11-28 (`held-weapon.md`), so aiming brings the eye within the
+  lens and the dot shows; a character's model with several things mounted draws them all on the
+  one held frame.
 - Animation of a model's nodes (roadmap item 13).

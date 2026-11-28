@@ -41,7 +41,8 @@
 //! ([`ballistics`] for the flight, [`combat`] for hits, damage and `down`). Then the events
 //! above are detected. The events of a tick are the scenario events above, then `heard`,
 //! `hit` and `down` in the order they happened (shots in id order of the shooter, projectiles
-//! in id order). A shot of [`Sim::fire`] (between two ticks) is heard at once.
+//! in id order). A shot of [`Sim::fire`] (between two ticks) is heard at once. An input that
+//! holds `aiming` fires down the sights: the same draw in a quarter of the cone.
 //!
 //! Perception (what a character sees) is described in [`perception`]; the ray maths it shares
 //! with the engine's queries is [`ray`]. Water is [`water`]: a character whose feet are under
@@ -174,6 +175,10 @@ pub const PROJECTILE_SUBSTEPS: u32 = 8;
 pub const MAX_PITCH_DEG: f64 = 89.0;
 /// Steepest aim of [`Sim::fire`], up or down, degrees (straight up is allowed).
 pub const MAX_FIRE_PITCH_DEG: f64 = 90.0;
+/// Share of its launcher's cone of dispersion that a character's shots disperse while its
+/// input holds `aiming` (aiming down the sights): hip fire is four times as wide. A stated
+/// number, the same for every launcher until a pack has a reason to make it data.
+pub const AIM_DISPERSION_SHARE: f64 = 0.25;
 
 /// Marks the projectiles, launchers, health, behaviours and aim in the state hash.
 const HASH_MARK_COMBAT: u64 = 0xC0BA_7C0B_A7C0_BA7C;
@@ -188,6 +193,8 @@ const HASH_MARK_TIMERS: u64 = 0x7135_7135_7135_7135;
 /// Marks the stance, the lean and the free look of characters that are not at the default
 /// posture in the state hash.
 const HASH_MARK_STANCE: u64 = 0x57A6_CE5E_57A6_CE5E;
+/// Marks the inputs holding `aiming` in the state hash.
+const HASH_MARK_AIMING: u64 = 0xA161_6169_6D69_6E67;
 
 /// Where a timer's countdown stands ([`Sim::start_timer`], [`Sim::stop_timer`]). Not in the
 /// document: a stopped simulation keeps none of it.
@@ -240,6 +247,10 @@ pub struct Input {
     pub pitch_deg: f64,
     /// Held: the character's launcher fires every `rate_s` (while it has shots).
     pub fire: bool,
+    /// Held: the character aims down its sights. Its launcher's shots then disperse over
+    /// [`AIM_DISPERSION_SHARE`] of the cone its posture and motion leave. It does not turn the
+    /// body, and it is not part of the state hash while false.
+    pub aiming: bool,
     /// Held: what the character keeps turning towards, every tick; `None` keeps `yaw_deg`.
     pub face: Option<Face>,
     /// The stance the body goes to (`stand`, `crouch`, `prone`), at `stance_height` within
@@ -278,6 +289,7 @@ impl Default for Input {
             interact: false,
             pitch_deg: 0.0,
             fire: false,
+            aiming: false,
             face: None,
             stance: Stance::Stand,
             stance_height: 1.0,
@@ -991,6 +1003,7 @@ impl Sim {
                 number: 0,
                 id: projectile_id,
                 spread: self.spread(id),
+                aiming: false,
             },
         );
         let Some((projectile, heard, fired)) = fired else {
@@ -1120,6 +1133,7 @@ impl Sim {
                         number: 0,
                         id: self.next_projectile,
                         spread,
+                        aiming: i.aiming,
                     },
                 )
             {
@@ -1658,6 +1672,7 @@ impl Sim {
         self.hash_combat(&mut hasher);
         self.hash_timers(&mut hasher);
         self.hash_stance(&mut hasher);
+        self.hash_aiming(&mut hasher);
         hasher.finish()
     }
 
@@ -1715,6 +1730,25 @@ impl Sim {
             for step in [input.stance_adjust, input.lean_adjust] {
                 hasher.write_u64(step as u64);
             }
+        }
+    }
+
+    /// The characters whose input holds `aiming`, in id order, written only when there are
+    /// any: a world where nobody aims (every script before the field existed) hashes as it
+    /// did before.
+    fn hash_aiming(&self, hasher: &mut StateHasher) {
+        let aiming: Vec<EntityId> = self
+            .inputs
+            .iter()
+            .filter(|(_, i)| i.aiming)
+            .map(|(id, _)| *id)
+            .collect();
+        if aiming.is_empty() {
+            return;
+        }
+        hasher.write_u64(HASH_MARK_AIMING);
+        for id in &aiming {
+            hasher.write_u64(id.0);
         }
     }
 

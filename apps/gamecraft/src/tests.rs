@@ -54,7 +54,8 @@ fn keys_become_an_input_record() {
     assert_eq!(
         params,
         json!({"entity": 3, "forward": 0.0, "right": 1.0, "yaw_deg": 30.0, "run": true,
-               "jump": false, "interact": true, "pitch_deg": 0.0, "fire": false})
+               "jump": false, "interact": true, "pitch_deg": 0.0, "fire": false,
+               "aiming": false})
     );
 
     c.release_all();

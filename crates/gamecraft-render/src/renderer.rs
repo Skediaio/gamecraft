@@ -8,6 +8,7 @@ use crate::camera::{self, Planes};
 use crate::culling;
 use crate::decals::{self, DecalKey};
 use crate::effects::{self, Effects, Segment};
+use crate::held::{self, Carried, Held};
 use crate::hlod::{self, Cell, CellPlan, Content, FAR_M, HORIZON_M, Merged, NEAR_MIN_M};
 use crate::keyframes;
 use crate::light;
@@ -1247,6 +1248,18 @@ pub struct WorldRenderer {
     light_problem: Option<String>,
     /// The character left out of the picture (a first-person view's own body).
     hidden: Option<EntityId>,
+    /// How that character's weapon is held this frame, when the view is through its eyes
+    /// ([`WorldRenderer::set_held`]); `None`, its attachments stay where its body would be.
+    held: Option<Held>,
+    /// What the hidden character carries (its weapon, how it is held, its sight), worked out
+    /// at the last sync ([`held::carried`]).
+    carried: Option<Carried>,
+    /// For every attachment of the hidden character, its frame relative to its model's
+    /// ([`attachments::relative`]), by path, at the last sync.
+    held_frames: Vec<(Vec<String>, gamecraft_math::DMat4)>,
+    /// The muzzle of the held weapon in the world at the last frame placed: where its flash
+    /// shows.
+    held_muzzle: Option<[f64; 3]>,
     /// The box of everything with a place that the last build draws, the models' own boxes
     /// included; the near and far planes of a camera outside it come from it.
     scene: Option<(DVec3, DVec3)>,
@@ -1607,6 +1620,10 @@ impl WorldRenderer {
             spots: Vec::new(),
             light_problem: None,
             hidden: None,
+            held: None,
+            carried: None,
+            held_frames: Vec::new(),
+            held_muzzle: None,
             scene: None,
             ground: None,
             sea_level: None,
@@ -1786,6 +1803,15 @@ impl WorldRenderer {
             self.followed = id;
             self.synced = None;
         }
+    }
+
+    /// Says how the hidden character holds what it carries this frame: `Some` while the view
+    /// is through that character's eyes, and what it carries is then drawn relative to the
+    /// eye, turned with the look, at the hip or aimed ([`held`]); `None` (the default, and
+    /// for every other view) leaves its attachments where its body would be. Nothing of the
+    /// simulation changes: a shot leaves along the look.
+    pub fn set_held(&mut self, held: Option<Held>) {
+        self.held = held;
     }
 
     /// Hands the renderer what is in flight and what just hit: tracers become thin bright
@@ -2088,6 +2114,7 @@ impl WorldRenderer {
         let aspect = f64::from(self.size.0) / f64::from(self.size.1);
         let cascades = live_quality(self.quality, self.shadow_filter).cascades;
         let (view, proj, eye) = self.aim(camera, aspect, time_s, self.lod_scale, cascades);
+        self.place_held(camera, time_s);
         self.pose(time_s);
         self.show_flashes(time_s, view);
         self.place_far_cells(eye, self.lod_scale, false);
@@ -2232,7 +2259,32 @@ impl WorldRenderer {
 
     /// Moves every character item's instances to where its characters are now.
     fn move_characters(&mut self, world: &World) {
+        // What the hidden character carries, and where each of its attachments sits relative
+        // to its model's frame: what [`Self::place_held`] needs of the world between syncs.
         let hidden = self.hidden;
+        let carried = hidden
+            .and_then(|id| world.entity(id))
+            .and_then(|e| held::carried(world, e));
+        // From the weapon's own frame on: the body's socket is left out, as the eye takes
+        // its place.
+        self.held_frames = hidden
+            .and_then(|id| world.entity(id))
+            .and_then(|e| e.model().map(|m| (e, m)))
+            .and_then(|(e, model)| {
+                let shown = gamecraft_world::attachments::shown(model);
+                let root = attachments::relative(world, e, model, &shown.first()?.path)?;
+                Some(
+                    shown
+                        .into_iter()
+                        .filter_map(|s| {
+                            attachments::relative(world, e, model, &s.path)
+                                .map(|f| (s.path, root.inverse() * f))
+                        })
+                        .collect(),
+                )
+            })
+            .unwrap_or_default();
+        self.carried = carried;
         let Built {
             characters, models, ..
         } = &mut self.built;
@@ -2284,7 +2336,11 @@ impl WorldRenderer {
         });
         if shot == Shot::Fire {
             self.playback.recoil(entity, at_s);
-            self.playback.flash(playback::Flash::muzzle(at_s, muzzle));
+            let mut flash = playback::Flash::muzzle(at_s, muzzle);
+            // The flash of a weapon held in the first person shows at its muzzle, wherever
+            // the weapon is held then.
+            flash.held = (Some(entity) == self.hidden).then_some(entity);
+            self.playback.flash(flash);
         }
     }
 
@@ -2305,6 +2361,88 @@ impl WorldRenderer {
         &mut self.playback
     }
 
+    /// Puts what the hidden character carries where it holds it, for a view through its
+    /// eyes told how ([`Self::set_held`]): every attachment of that character is drawn on the
+    /// frame of its weapon relative to the eye ([`held::root_frame`]: turned with the look, at
+    /// the hip or aimed, the bob and the lag of the motion), kicked by its latest shot as a
+    /// whole. The frames are kept where the lists have them, so a clip's or a kick's own
+    /// posing starts from there and the next sync moves everything back should the view
+    /// change. Nothing to do when the weapon is not held: the attachments then stay where the
+    /// body would be, as [`Self::move_characters`] put them.
+    fn place_held(&mut self, camera: &Camera, time_s: f64) {
+        let Some(held) = self.held else {
+            return;
+        };
+        let Some(hidden) = self.hidden else {
+            return;
+        };
+        let Some(carried) = self.carried.clone() else {
+            return;
+        };
+        let eye = DVec3::from_array(camera.position);
+        let ahead = DVec3::from_array(camera.target) - eye;
+        // Aimed on the sight that is there: an optic's lens, else the weapon's own.
+        let sight = gamecraft_world::held::Hold {
+            sight_m: carried.sight_m,
+            ..carried.hold
+        };
+        let Some(root) = held::root_frame(eye, ahead, held, &sight) else {
+            return;
+        };
+        self.held_muzzle = carried
+            .muzzle_m
+            .map(|m| root.transform_point3(DVec3::from_array(m)).to_array());
+        let (pitch, back) = self.playback.recoil_of(hidden, time_s);
+        let kick = Mat4::from_rotation_x(deg_to_rad(pitch) as f32)
+            * Mat4::from_translation(Vec3::new(0.0, 0.0, back as f32));
+        let moved: Vec<(usize, usize, Mat4)> = self
+            .built
+            .characters
+            .iter()
+            .enumerate()
+            .filter_map(|(g, group)| {
+                let at = group.ids.iter().position(|id| *id == hidden)?;
+                let path = group.paths.get(at).filter(|p| !p.is_empty())?;
+                let frame = self
+                    .held_frames
+                    .iter()
+                    .find(|(p, _)| p == path)
+                    .map(|(_, f)| *f)?;
+                Some((
+                    g,
+                    listed_at(group, at, Some(hidden))?,
+                    (root * frame).as_mat4() * kick,
+                ))
+            })
+            .collect();
+        let Self {
+            renderer,
+            built,
+            posed,
+            ..
+        } = self;
+        for (g, at, matrix) in moved {
+            let Some(group) = built.characters.get_mut(g) else {
+                continue;
+            };
+            for item in &group.items {
+                if let Some(index) = item.order.get(at) {
+                    renderer.set_instance(item.item, *index as usize, matrix);
+                    // Placed afresh: a pose of the frame before has nothing to put back.
+                    posed.retain(|(moved, _, _)| *moved != item.item);
+                }
+            }
+            if let Some(slot) = group.instances.get_mut(at) {
+                *slot = matrix;
+            }
+            if let Some(row) = group.model.and_then(|i| built.models.get_mut(i))
+                && let Some(slot) = row.instances.get_mut(at)
+            {
+                *slot = matrix;
+            }
+        }
+    }
+
     /// Puts back every instance a play or a kick moved at the frame before, then moves those
     /// of the plays that show at `time_s` and of the kicks then: the parts that move with an
     /// animated node by the clip, from where it stands `time_s` after its start, and what
@@ -2320,6 +2458,7 @@ impl WorldRenderer {
             models,
             playback,
             posed,
+            held,
             ..
         } = self;
         let mut ended = Vec::new();
@@ -2329,7 +2468,7 @@ impl WorldRenderer {
             // (or that no model of the entity has) is forgotten.
             let mut lives = since.is_finite() && since < 0.0;
             if since.is_finite() && since >= 0.0 {
-                for row in built.rows_of(play.entity, true) {
+                for row in built.rows_of(play.entity, true, true) {
                     let Some(Ok(m)) = models.get(row.asset) else {
                         continue;
                     };
@@ -2369,7 +2508,9 @@ impl WorldRenderer {
             }
             let kick = Mat4::from_rotation_x(deg_to_rad(pitch) as f32)
                 * Mat4::from_translation(Vec3::new(0.0, 0.0, back as f32));
-            for row in built.rows_of(recoil.entity, false) {
+            // A weapon held in the first person is kicked whole, at its root
+            // ([`Self::place_held`]): its moving parts do not get the kick again.
+            for row in built.rows_of(recoil.entity, false, held.is_none()) {
                 let movers: &[Mover] = match models.get(row.asset) {
                     Some(Ok(m)) => &m.movers,
                     _ => &[],
@@ -2389,8 +2530,16 @@ impl WorldRenderer {
             .filter(|f| f.shows_at(time_s))
             .collect();
         let mut lights: Vec<vc::Light> = self.spots.iter().map(vc_light).collect();
+        let (hidden, muzzle) = (self.hidden, self.held_muzzle);
+        // A flash of the held weapon shows at the weapon's muzzle, wherever it is held.
+        let at = |f: &playback::Flash| {
+            f.held.filter(|e| Some(*e) == hidden).and(muzzle).map_or(
+                DVec3::from_array(f.position.map(f64::from)).as_vec3(),
+                |m| DVec3::from_array(m).as_vec3(),
+            )
+        };
         lights.extend(showing.iter().map(|f| vc::Light {
-            position: Vec3::from_array(f.position),
+            position: at(f),
             kind: vc::LightKind::Point,
             color: Vec3::from_array(f.color),
             intensity: f.lumens,
@@ -2409,7 +2558,7 @@ impl WorldRenderer {
         let instances: Vec<Mat4> = showing
             .iter()
             .map(|f| {
-                let (s, p) = (f.size_m, Vec3::from_array(f.position));
+                let (s, p) = (f.size_m, at(f));
                 Mat4::from_cols(
                     (right * s).extend(0.0),
                     (up * s).extend(0.0),
@@ -2517,6 +2666,7 @@ impl WorldRenderer {
             1.0,
             vc::Quality::HIGH.cascades,
         );
+        self.place_held(&request.camera, request.time_s);
         self.pose(request.time_s);
         self.show_flashes(request.time_s, view);
         // A picture is settled: every far cell by its distance alone, at the highest quality.
@@ -3391,12 +3541,39 @@ struct RowRef<'a> {
     at: usize,
 }
 
+/// Where the entry `at` of a character group's ids sits in the item's instance list: the
+/// hidden character's own body is left out of that list ([`WorldRenderer::move_characters`]),
+/// so the entries after it move up one. `None` for the one left out.
+fn listed_at(group: &CharacterGroup, at: usize, hidden: Option<EntityId>) -> Option<usize> {
+    let mut listed = 0usize;
+    for k in 0..=at {
+        let kept = group
+            .ids
+            .get(k)
+            .zip(group.paths.get(k))
+            .is_some_and(|(id, path)| Some(*id) != hidden || !path.is_empty());
+        if k == at {
+            return kept.then_some(listed);
+        }
+        if kept {
+            listed += 1;
+        }
+    }
+    None
+}
+
 impl Built {
     /// The instances of `entity` that a play (`plays`) or a kick shows on: a character's
     /// attachments (what it holds), and for a kick also the entity's own model when the
     /// entity is not a character (a mounted weapon); for a play every model of the entity,
-    /// the character's own body included. Only rows with parts that move.
-    fn rows_of(&self, entity: EntityId, plays: bool) -> impl Iterator<Item = RowRef<'_>> + '_ {
+    /// the character's own body included. Only rows with parts that move; the character's
+    /// attachments only when `carried` says so (they are kicked whole while held).
+    fn rows_of(
+        &self,
+        entity: EntityId,
+        plays: bool,
+        carried: bool,
+    ) -> impl Iterator<Item = RowRef<'_>> + '_ {
         let held = self.characters.iter().flat_map(move |g| {
             let asset = g
                 .model
@@ -3407,7 +3584,8 @@ impl Built {
                 .enumerate()
                 .filter(move |(_, id)| **id == entity)
                 .filter(move |&(at, _)| {
-                    g.items.iter().any(|i| i.mover.is_some())
+                    carried
+                        && g.items.iter().any(|i| i.mover.is_some())
                         && (plays || !g.paths.get(at).is_none_or(|p| p.is_empty()))
                 })
                 .map(move |(at, _)| RowRef {

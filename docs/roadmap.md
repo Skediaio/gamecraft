@@ -478,9 +478,10 @@ from the engine, as mechanisms with no game in them, in the order they are sched
     the eye moves behind the lens, is hidden by what stands between the eye and the lens, and is
     not there out of the lens or in front of it (`design/attachments.md`, *A reticle*;
     `decisions.md`). Checked on the GPU through a test optic (`crates/gamecraft-render/tests/reticle.rs`,
-    `out/render-reticle.png`). Open: a first-person view model with a camera that goes to the
-    optic when the player aims (M10), the dot added to the light of the scene instead of blended
-    and cut to the lens's silhouette (both wait for VisionCraft's overlay).
+    `out/render-reticle.png`). The first-person view model that brings the eye to the
+    lens when the player aims is the held weapon (M10, done the same day). Open: the dot added
+    to the light of the scene instead of blended, and cut to the lens's silhouette (both wait
+    for VisionCraft's overlay).
 
 ## M4: Physics
 
@@ -536,6 +537,15 @@ Pulled forward on 2026-11-28 (the owner wants controls as rich as a military sim
   collider.
 - **Controls as data** (actions, bindings, layered defaults; the window's keys and the gamepad):
   in progress, another branch.
+
+Pulled forward in part (2026-11-28, play tests):
+
+- ~~**The first-person weapon is held, follows the look, and aims down its sights**~~: done
+  2026-11-28 (`design/held-weapon.md`): what a character carries is drawn relative to the eye
+  (a model declares its hold in its file; stated defaults), at the hip and, while the right
+  mouse button or the pad's left trigger is held, on its sight line; `sim.input {aiming}`
+  narrows the dispersion and is the only part the simulation hears. Open: a visible pose of
+  the arms, a magnifying optic's field of view, a second hold for a sidearm.
 
 ## M11: Mods and distribution
 

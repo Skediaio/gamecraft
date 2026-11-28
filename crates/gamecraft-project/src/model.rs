@@ -75,6 +75,10 @@ pub struct ModelSummary {
     /// The reticles of the model ([`crate::reticle`]): the nodes that declare one in
     /// `extras.gamecraft.reticle`, in the order of the file. Empty for a model without.
     pub reticles: Vec<crate::reticle::Reticle>,
+    /// What the model declares for the first person ([`gamecraft_world::held`]): the hold of
+    /// its file (`extras.gamecraft.hold` on a node), `None` when it declares none, and the
+    /// centre of the lens of an optic that declares a reticle.
+    pub held: gamecraft_world::HeldModel,
 }
 
 /// Where a model's collision parts come from.
@@ -288,19 +292,21 @@ pub fn inspect(
 ) -> Result<ModelSummary, String> {
     let (document, blob) = open(bytes)?;
     let doc = &document;
-    // The JSON chunk is read once, for the levels, the sockets and the reticles.
+    // The JSON chunk is read once, for the levels, the sockets, the reticles and the hold.
     let json = split_glb(bytes)?.0;
-    let (plan, declared) = match serde_json::from_slice::<serde_json::Value>(json) {
+    let (plan, declared, held) = match serde_json::from_slice::<serde_json::Value>(json) {
         Ok(root) => {
             let mut warnings = Vec::new();
             let declared = crate::lod::declared(doc, &root, &mut warnings)?;
+            let held = crate::lod::held(doc, &root, &mut warnings)?;
             let mut plan = crate::lod::Plan::of_json(doc, &root);
             plan.warnings.extend(warnings);
-            (plan, declared)
+            (plan, declared, held)
         }
         Err(e) => (
             crate::lod::Plan::unreadable(&e),
             crate::lod::Declared::default(),
+            Default::default(),
         ),
     };
     let mut buffers: Vec<Option<Vec<u8>>> = Vec::new();
@@ -487,6 +493,7 @@ pub fn inspect(
         lod_source: plan.source,
         nodes: crate::lod::node_names(doc),
         reticles: declared.reticles,
+        held,
     })
 }
 
