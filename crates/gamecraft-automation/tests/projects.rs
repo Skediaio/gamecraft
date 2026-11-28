@@ -564,5 +564,6 @@ fn a_scatter_on_a_layer_is_saved_to_that_layers_file_and_reopens_on_it() {
         assert_eq!(e["layer"], json!("forest"), "{e}");
     }
     let sign = ok(&mut other, "entity.get", json!({"id": "Sign"}));
-    assert_eq!(sign["layer"], json!("main"));
+    // The default layer is no layer: an entity of the project's `main` answers null.
+    assert_eq!(sign["layer"], Value::Null, "{sign}");
 }
