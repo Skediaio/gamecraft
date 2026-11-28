@@ -37,6 +37,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "terrain-4km",
             "scatter",
             "navigation",
+            "walk-the-mesh",
         ]
     );
 }
@@ -115,6 +116,31 @@ fn the_navigation_scenario_hashes_its_tiles_and_its_paths() {
             "onto the crate",
         ]
     );
+    assert!(o.hashes.iter().all(|(_, h)| h.len() == 16));
+}
+
+#[test]
+fn the_walk_scenario_hashes_every_order_and_every_second() {
+    let o = outcome("walk-the-mesh");
+    // 143 seconds of play, a hash at every second from tick 0, and the three orders.
+    assert_eq!(o.hashes.len(), 144 + 3, "{:?}", labels(&o)[..8].to_vec());
+    assert_eq!(
+        labels(&o)[..4],
+        ["tick 0", "squad ordered", "tick 60", "tick 120"]
+    );
+    assert_eq!(
+        labels(&o)[42],
+        "scout ordered",
+        "{:?}",
+        labels(&o)[40..46].to_vec()
+    );
+    assert_eq!(
+        labels(&o)[86],
+        "patrol ordered",
+        "{:?}",
+        labels(&o)[84..90].to_vec()
+    );
+    assert_eq!(o.hashes.last().unwrap().0, "tick 8580");
     assert!(o.hashes.iter().all(|(_, h)| h.len() == 16));
 }
 
