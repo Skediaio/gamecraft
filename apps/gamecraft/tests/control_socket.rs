@@ -42,7 +42,7 @@ const PNG_1X1: &[u8] = &[
     0x42, 0x60, 0x82,
 ];
 
-type Picture<'a> = &'a mut dyn FnMut(&Game) -> Result<Rendered, String>;
+type Picture<'a> = &'a mut dyn FnMut(&mut Game) -> Result<Rendered, String>;
 
 /// A folder of its own under the system's temporary folder.
 fn temp_dir() -> PathBuf {
@@ -104,8 +104,8 @@ fn run_window(
 
 /// The stand-in's frame, counting in `asked` how often it is asked: refused the first time (a
 /// window that has not drawn yet), then a picture of 1 x 1 pixel.
-fn stand_in_frames(asked: Rc<Cell<usize>>) -> impl FnMut(&Game) -> Result<Rendered, String> {
-    move |_: &Game| {
+fn stand_in_frames(asked: Rc<Cell<usize>>) -> impl FnMut(&mut Game) -> Result<Rendered, String> {
+    move |_: &mut Game| {
         let times = asked.get();
         asked.set(times + 1);
         if times == 0 {

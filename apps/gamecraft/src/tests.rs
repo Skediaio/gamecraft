@@ -1996,7 +1996,7 @@ fn control_lines_are_answered_on_the_sink_and_the_frame_is_taken_first() {
     let mut sink = Vec::new();
     let answered = control.serve(
         &mut game,
-        &mut |_: &Game| {
+        &mut |_: &mut Game| {
             asked += 1;
             Ok(Rendered {
                 png: PNG_1X1.to_vec(),
@@ -2033,7 +2033,11 @@ fn control_lines_are_answered_on_the_sink_and_the_frame_is_taken_first() {
     assert_eq!(step["result"]["mime"], "image/png", "{step}");
     // Nothing left to answer.
     assert_eq!(
-        control.serve(&mut game, &mut |_: &Game| Err("no".into()), &mut Vec::new()),
+        control.serve(
+            &mut game,
+            &mut |_: &mut Game| Err("no".into()),
+            &mut Vec::new()
+        ),
         0
     );
 }

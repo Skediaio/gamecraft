@@ -133,7 +133,7 @@ impl Control {
     pub fn serve(
         &mut self,
         game: &mut Game,
-        picture: &mut dyn FnMut(&Game) -> Result<Rendered, String>,
+        picture: &mut dyn FnMut(&mut Game) -> Result<Rendered, String>,
         out: &mut dyn Write,
     ) -> usize {
         let mut answered = 0;
@@ -169,7 +169,7 @@ impl Control {
         &self,
         game: &mut Game,
         line: Result<String, String>,
-        picture: &mut dyn FnMut(&Game) -> Result<Rendered, String>,
+        picture: &mut dyn FnMut(&mut Game) -> Result<Rendered, String>,
     ) -> Option<String> {
         match line {
             Ok(line) => {

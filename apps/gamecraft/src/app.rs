@@ -381,7 +381,7 @@ impl App {
             None => {
                 control.serve(
                     game,
-                    &mut |_: &Game| {
+                    &mut |_: &mut Game| {
                         Err("the window has no graphics device, so it drew no frame".to_string())
                     },
                     &mut out,
@@ -614,7 +614,7 @@ pub fn run_native(mut game: Game, args: &crate::args::Args) -> Result<(), String
 /// The window's frame for `view.screenshot`: the frame path draws `game` again, offscreen
 /// into a texture that can be copied, and the pixels come back as a PNG. What the window
 /// shows now: its camera, the poses between the last two ticks, its crosshair and effects.
-fn take_picture(game: &Game, gpu: &mut Gpu) -> Result<Rendered, String> {
+fn take_picture(game: &mut Game, gpu: &mut Gpu) -> Result<Rendered, String> {
     let (width, height) = (gpu.config.width, gpu.config.height);
     let size = wgpu::Extent3d {
         width,
