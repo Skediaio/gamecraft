@@ -249,11 +249,19 @@ tier, length_m}`:
   either on a running world too. The image runs on along the centre line, over bends and round
   ends; it steps only on the inside of a sharp bend. A road whose image no pack provides is
   drawn in its flat colour and `view.render` says so.
-- `road.set {id, points?, width_m?, widths_m?, color?, lift_m?, tier?}` changes only what it is
-  given; `widths_m` gives a width per point (a road that widens at a junction). Remove a road
-  with `entity.remove`. Roads work on a running world like every world command.
-- Characters walk on the terrain beneath the road (its surface is a few centimetres higher).
-  The terrain is not flattened under a road yet: on a side slope the road tilts with the ground.
+- `road.set {id, points?, width_m?, widths_m?, color?, lift_m?, tier?, flatten?}` changes only
+  what it is given; `widths_m` gives a width per point (a road that widens at a junction).
+  Remove a road with `entity.remove`. Roads work on a running world like every world command.
+- `flatten: {shoulder_m: 4, max_cut_m: 2}` levels the ground under the road
+  (`road.add {"points": [[-40, 0], [40, 0]], "flatten": {"shoulder_m": 4}}`): across the road's
+  width the ground takes the height of the centre line, smoothed along the road, and over
+  `shoulder_m` beyond each edge it blends back to the terrain. `max_cut_m` (left out: no limit)
+  caps how far the ground moves, so a road across a steep slope keeps part of its slope instead
+  of a deep cut. The road's surface, the simulation, `query.raycast` and a picture all stand on
+  that ground, and only the tiles the change touches are rebuilt. Where two flattening roads
+  meet, the one with the higher `tier` sets the ground. `road.set {id, "flatten": null}` lays
+  the road on the terrain as it is again. Characters walk on the terrain beneath the surface
+  (a few centimetres higher), levelled or not.
 - A road needs a terrain: without one, or beyond its edge, nothing is drawn or hit. One road
   covers at most 16.7 million terrain triangles; split a longer one.
 
