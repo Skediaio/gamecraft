@@ -132,8 +132,8 @@ component says, else its file, else the rule from the root's size), never at tho
 extent (a gun mounted on a vehicle used to go to its coarse level at 6 m while the vehicle kept
 its finest). It has no distances of its own in the data: its draw distance is its file's, else
 the rule's for its size, and never beyond its root's, unless the attachment says
-`draw_distance: "root"`: then it is its root's, whatever the attachment's size (2026-11-27,
-Salvo: a vehicle's weapon mount is drawn while the vehicle is). A level the root has no
+`draw_distance: "root"`: then it is its root's, whatever the attachment's size (2026-11-27, a
+game's builder: a vehicle's weapon mount is drawn while the vehicle is). A level the root has no
 distance for (an attachment with more levels than its root) keeps its own. On a character it
 follows the character between ticks as the character's own model does, on the frame that model
 is drawn in, and lies with it when it is down. A model that cannot be drawn (missing or

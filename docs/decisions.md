@@ -950,10 +950,10 @@ of a socket applied on the render side only. Decisions:
   Chosen over the distances of the attachment's own extent (what is mounted is seen at the size
   of what carries it, never larger) and over drawing it as far as its root whatever its size (a
   small part without levels would then be drawn for kilometres: it keeps the rule's four pixels).
-  A pack that wants it anyway says so per attachment, `draw_distance: "root"` (2026-11-27, Salvo:
-  a vehicle's weapon mount is drawn while the vehicle is): the attachment's draw distance is then
-  its root's. Written only when it is `root`, so a world that does not use it keeps its text and
-  its hash.
+  A pack that wants it anyway says so per attachment, `draw_distance: "root"` (2026-11-27, a
+  game's builder: a vehicle's weapon mount is drawn while the vehicle is): the attachment's draw
+  distance is then its root's. Written only when it is `root`, so a world that does not use it
+  keeps its text and its hash.
   A level the root has no distance for (an attachment with more levels than its root) keeps its
   own. With all its ends given in metres, an attachment's item is kept where it is nearer where
   a cell's merged mesh takes over, as one without levels always was; before, an attachment with
@@ -1560,9 +1560,9 @@ Format: postcard (MIT/Apache-2.0, no_std and wasm-safe, a stable wire format; bi
 longer maintained), the developer's choice. Components are internally tagged in serde, which a
 format that does not describe itself cannot read, so each distinct component is stored once as
 JSON and entities refer to it by index, and a prefab child that is exactly what its prefab
-places is stored as its id, parent and index. The Fallujah world (297 535 entities, 66.3 MB of
-minified text) cooks to 12.3 MB and reads in about 0.37 s instead of 0.7 s, to the same state
-hash. Projects are not cooked yet: their load also builds where every entity came from.
+places is stored as its id, parent and index. A world of 297 535 entities (66.3 MB of minified
+text) cooks to 12.3 MB and reads in about 0.37 s instead of 0.7 s, to the same state hash.
+Projects are not cooked yet: their load also builds where every entity came from.
 
 ### 2026-11-23: A large world is stored in cells
 

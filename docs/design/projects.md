@@ -43,7 +43,7 @@ world, an edit touches the files of the places it changed, and a streamer can la
 cells near a player (`gamecraft-project/src/cells.rs`):
 
 ```text
-worlds/fallujah/
+worlds/city/
   world.json                 {"gamecraft_world": 1, "cell_size_m": 512.0, ...}
   layers/
     town/                    the layer `town`, split into cells
