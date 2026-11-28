@@ -125,15 +125,24 @@ fn along(sun: [f64; 3], position: [f64; 3], ahead: f64) -> Camera {
 }
 
 // The shadow pass's draws of a live frame at high quality (four cascades) of the cell, from
-// the two cameras below: the sixteen boxes' own item in the cascades that hold it, the far
-// level in the one that ends beyond its take-over (the fourth), and the block's in its own.
-// Before the far level was kept out of the near cascades it was 8: one more draw, the far
-// level's, in the first cascade (whose box of the light reaches 309 m along the view).
-const SHADOW_FAR: u32 = 7;
-const SHADOW_SHORT: u32 = 0;
-/// Every pass's draws of a picture of the cell from the far camera: 21 before (the far level's
-/// 192 triangles more in the first cascade's map).
-const PICTURE_FAR: u64 = 20;
+// the two cameras below, on the numbers the renderer reports on this tree (llvmpipe): the
+// sixteen boxes' own item is in the shadow pass four times from either camera (with the far
+// level told to cast nowhere: 4 and 4), and the far level, told from which cascade it casts,
+// adds four from the far camera and one from the short one, where every cascade ends under its
+// take-over. Told nothing (into every cascade) it adds four from either: the short camera's
+// frame had 8. (On the tree the pin was cut from, these were 7, 0 and 20: its cameras take
+// their near and far planes from the distance to what they look at, and since
+// `fix/depth-precision` they come from what the camera is for.)
+const SHADOW_FAR: u32 = 8;
+const SHADOW_SHORT: u32 = 5;
+/// Every pass's draws of a picture of the cell from the far camera: 17 with the far level
+/// told to cast nowhere.
+const PICTURE_FAR: u64 = 21;
+/// The shadow pass's draws of a live frame from beyond the horizon once the block is merged,
+/// from the sun's side: the block's merged meshes, which told nothing are in two shadow draws
+/// more (4). With every far item told to cast nowhere the pass has no draw: the boxes' own
+/// item, 2 400 m away, casts from there into none.
+const SHADOW_BLOCK_AWAY: u32 = 2;
 
 #[test]
 fn a_far_level_casts_into_no_cascade_that_ends_before_its_take_over() {
@@ -161,7 +170,7 @@ fn a_far_level_casts_into_no_cascade_that_ends_before_its_take_over() {
     let short = along(sun, eye, 80.0);
     assert_eq!(r.sync(&w, None), Vec::<String>::new());
     // The boxes' own item, the cell's far level and the block's (the horizon level of 4 by 4
-    // cells).
+    // cells; without a part until a frame takes it over, `horizon_blocks`).
     assert_eq!(r.item_count(), 3);
 
     let (first, passes) = frame(&mut r, &device, &queue, &target, &far);
@@ -194,12 +203,12 @@ fn a_far_level_casts_into_no_cascade_that_ends_before_its_take_over() {
     assert_eq!(
         shadow_draws(&passes),
         SHADOW_FAR,
-        "the far level casts into the last cascade only"
+        "the far level casts into the cascades that end at or beyond its take-over"
     );
     assert_eq!(
         shadow_draws(&short_passes),
         SHADOW_SHORT,
-        "every cascade ends under 300 m: the far level casts nowhere"
+        "every cascade ends under 300 m: the far level casts into no cascade (told nothing: 8)"
     );
     assert_eq!(
         shadow_draws(&again_passes),
@@ -212,4 +221,54 @@ fn a_far_level_casts_into_no_cascade_that_ends_before_its_take_over() {
         SHADOW_FAR,
         "after the picture's own cascades"
     );
+}
+
+/// A block of the horizon level is one item from the sync on, without a part, and is merged the
+/// first frame it takes over (`horizon_blocks`): a new item with its parts, which is told where
+/// it is made from which cascade it casts, like a cell's level, since the splits are told again
+/// only when they move. From beyond the horizon (2 km) the block of the cell takes over from
+/// the cell's level: 2 400 m from the cell's middle, its merged meshes are made in that frame,
+/// and cast into the cascades that end at or beyond where the block takes over (2 181 m): two
+/// shadow draws fewer than when the block is told nothing (it is in two cascades more).
+#[test]
+fn a_block_merged_in_a_frame_casts_into_no_cascade_that_ends_before_its_take_over() {
+    let Some((_guard, device, queue)) = gpu() else {
+        return;
+    };
+    let mut r = WorldRenderer::new(device.clone(), queue.clone());
+    r.set_quality(Quality::High);
+    r.resize(640, 360);
+    let target = target(&device);
+    let w = cell();
+    let sun = w.environment.sun().direction;
+    let len = (sun[0] * sun[0] + sun[2] * sun[2]).sqrt();
+    let (hx, hz) = (sun[0] / len, sun[2] / len);
+    assert_eq!(r.sync(&w, None), Vec::<String>::new());
+    assert_eq!(r.item_count(), 3);
+    assert_eq!(
+        r.horizon_merged(),
+        0,
+        "nothing of the block is made at the sync"
+    );
+    // The two sides of the cell along the sun's azimuth: from the sun's side (looking away
+    // from it), and from the other side (looking toward it, so the light's boxes of the near
+    // cascades reach out toward what stands between them and the sun).
+    let away = along(sun, [48.0 + hx * 2400.0, 1.5, 48.0 + hz * 2400.0], 4000.0);
+    let toward = Camera {
+        position: [48.0 - hx * 2400.0, 1.5, 48.0 - hz * 2400.0],
+        target: [48.0 + hx * 1600.0, 1.5, 48.0 + hz * 1600.0],
+        fov_y_deg: 60.0,
+    };
+    let (first, passes) = frame(&mut r, &device, &queue, &target, &away);
+    println!("AWAY {:?} {:?}", first, passes);
+    assert_eq!(r.horizon_merged(), 1, "the block took over and was merged");
+    assert_eq!(
+        shadow_draws(&passes),
+        SHADOW_BLOCK_AWAY,
+        "the block casts into the cascades that end at or beyond its take-over (told nothing: 4)"
+    );
+    let (_, toward_passes) = frame(&mut r, &device, &queue, &target, &toward);
+    println!("TOWARD {:?}", toward_passes);
+    let (_, again_passes) = frame(&mut r, &device, &queue, &target, &away);
+    println!("AGAIN {:?}", again_passes);
 }
