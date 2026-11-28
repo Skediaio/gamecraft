@@ -1037,7 +1037,8 @@ impl DrawnEntity {
             && plant.is_none()
             && character.is_none()
             && e.model().is_none()
-            && e.road().is_none();
+            && e.road().is_none()
+            && e.water().is_none();
         Some(DrawnEntity {
             id: e.id,
             pose: (!it_walks && !cable_only).then_some((e.position, e.rotation_y_deg)),
