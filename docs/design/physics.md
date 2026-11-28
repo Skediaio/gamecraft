@@ -1,9 +1,11 @@
 # Physics: rigid bodies for M4
 
 A proposal of 2026-11-28 for the open decision *Physics: own or an existing library*
-(`decisions.md`). Nothing of it is in the engine: no engine crate depends on a physics
-library, and the evidence is a throwaway spike in `spikes/physics/`, outside the workspace. The
-owner decided on 2026-11-28 (the list is at the end); M4 starts with the migration plan below.
+(`decisions.md`). The owner decided on 2026-11-28 (the list is at the end), and step 1 of the
+migration plan below is in the engine since that day: the dependency, the adapter
+`gamecraft-sim/src/physics.rs` and the oracle scenario of `gamecraft-wasmcheck`. Nothing of
+step 2 on is, and no command steps a body yet. The evidence remains the spike in
+`spikes/physics/`, outside the workspace, whose scene the oracle scenario repeats.
 
 ## The recommendation
 
@@ -401,13 +403,17 @@ written into the world. The last-resort guard around command dispatch stays wher
 Each step is a piece of work with its tests first, its oracle and its gate, and leaves the tree
 releasable. A world that uses nothing of a step keeps its file text and its hash.
 
-1. **The dependency and the oracle.** `rapier3d-f64 = "=0.36.1"` in `[workspace.dependencies]`
-   (default features off, `std` and `enhanced-determinism`), and only `gamecraft-sim` depends on
-   it. The adapter `gamecraft-sim/src/physics.rs` with the API the steps below need and nothing
-   more. The spike's scene as a scenario of `gamecraft-wasmcheck` (hashes every 60 ticks of
-   600), with its golden hash pinned natively; `cargo xtask wasm-hash` and CI from this commit
-   on. `cargo xtask wasm` covers L2 with the library in it. AGENTS.md gets its rule: physics
-   stays behind the adapter, as VisionCraft does.
+1. **The dependency and the oracle: done 2026-11-28.** `rapier3d-f64 = "=0.36.1"` in
+   `[workspace.dependencies]`, and only `gamecraft-sim` depends on it. The features are the
+   spike's: default features off, then `std`, `dim3` and `f64` (two of the crate's own defaults,
+   which have to be named once the rest is off) and `enhanced-determinism`; `block-solver`, a
+   default too, stays off, as it was when the settling and speed tables above were measured.
+   The adapter `gamecraft-sim/src/physics.rs` with the API the steps below need and nothing
+   more. The spike's scene as the scenario `physics-600-ticks` of `gamecraft-wasmcheck` (hashes
+   every 60 ticks of 600), with its native hashes pinned by that crate's test;
+   `cargo xtask wasm-hash` and CI compare them with wasm from this commit on. `cargo xtask
+   wasm` covers L2 with the library in it. AGENTS.md has its rule 19: physics stays behind the
+   adapter, as VisionCraft does, and `cargo xtask layers` refuses the dependency elsewhere.
 2. **Orientation in the document.** `pitch_deg` and `roll_deg` on entities: `entity.add`,
    `entity.set` and `entity.get`, validation, the renderer, and the colliders of shapes and
    models turned by the full orientation; a file with only a yaw reads and hashes as before.

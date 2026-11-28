@@ -430,6 +430,16 @@ Rigid bodies, colliders from shapes and models, ray and shape casts, joints, the
 deterministic. Decided 2026-11-28: Rapier (`rapier3d-f64`, pinned, `enhanced-determinism`)
 behind one module of `gamecraft-sim` (`decisions.md`); the ten steps are in `design/physics.md`.
 
+Step 1, the dependency, the adapter and the oracle, is done (2026-11-28). `rapier3d-f64` 0.36.1
+is pinned in the root manifest with `enhanced-determinism`, and only `gamecraft-sim` depends on
+it, behind `src/physics.rs` (AGENTS.md rule 19): bodies by entity id, fixed cuboids and
+triangle-mesh grounds, dynamic cuboids and balls with a mass, a tick of four substeps, poses and
+velocities read back and a state hash per dynamic body, everything checked before it enters. The
+spike's scene is the scenario `physics-600-ticks` of `gamecraft-wasmcheck`, hashed every 60 ticks
+of 600: its native hashes are pinned, and `cargo xtask wasm-hash` and CI compare them with wasm.
+`Sim` steps no body yet, no command exists, and no pinned hash moved. Next: step 2, orientation
+in the document.
+
 ## M5: Gameplay and scripts
 
 Game rules as data and code that a pack can bring: inventories, damage, equipment, the game

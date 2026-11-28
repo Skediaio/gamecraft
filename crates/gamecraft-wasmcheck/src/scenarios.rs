@@ -1,10 +1,11 @@
 //! The scenarios themselves. Each pushes its labelled hashes and stops at the first error.
 
-use crate::{hash_text, hex};
+use crate::{hash_text, hex, physics_scene};
 use gamecraft_engine::{Session, example_world};
 use gamecraft_math::StateHasher;
 use gamecraft_sim::TICK_HZ;
-use gamecraft_world::{Terrain, World};
+use gamecraft_sim::physics::{Material, Physics, Pose, Velocity};
+use gamecraft_world::{EntityId, Terrain, World};
 use serde_json::{Value, json};
 
 /// A play is hashed every this many ticks (one second).
@@ -329,4 +330,95 @@ pub fn scatter(hashes: &mut Hashes) -> Result<(), String> {
         .map_err(|e| format!("the document does not serialise: {e}"))?;
     hashes.push(("document".to_owned(), hash_text(&text)));
     Ok(())
+}
+
+/// The entity ids of the physics scene: the ground, the two obstacles, then the boxes in the
+/// order they are created, so that id order is creation order.
+const GROUND: EntityId = EntityId(0);
+const SLAB: EntityId = EntityId(1);
+const BLOCK: EntityId = EntityId(2);
+/// The first box; the others follow in the order they are created.
+const FIRST_BOX: u64 = 3;
+/// Boxes of the physics scene: the spike's standard 200.
+const PHYSICS_BODIES: u32 = 200;
+/// Ticks of the physics scene: ten seconds.
+const PHYSICS_TICKS: u64 = 600;
+
+/// The physics spike's scene (`physics_scene`, `docs/design/physics.md`) through the
+/// simulation's physics adapter (`gamecraft_sim::physics`): 200 boxes of 0.25 to 0.5 m half
+/// extents tumble onto a bumpy triangle-mesh ground beside a tilted slab and a block, for 600
+/// ticks, and the state of every dynamic body (position, rotation, velocities, sleeping flag)
+/// is hashed every 60 ticks. The boxes are homogeneous at the spike's density of 1 kg/m3:
+/// each has the mass of its volume, in the library's own sum.
+///
+/// This is the oracle for the library's determinism across targets: from the first commit with
+/// physics, `cargo xtask wasm-hash` and CI compare these hashes natively and in wasm, and the
+/// native ones are pinned by the test of this crate. They move only when the Rapier version
+/// moves (the root `Cargo.toml`).
+pub fn physics(hashes: &mut Hashes) -> Result<(), String> {
+    let mut physics = physics_world()?;
+    for tick in 0..=PHYSICS_TICKS {
+        if tick % CHECKPOINT_TICKS == 0 {
+            let mut hasher = StateHasher::new();
+            physics.write_state(&mut hasher);
+            hashes.push((format!("tick {tick}"), hex(hasher.finish())));
+        }
+        if tick < PHYSICS_TICKS {
+            physics.step();
+        }
+    }
+    Ok(())
+}
+
+/// The physics scene in a new adapter world: the ground, the slab, the block and the boxes,
+/// in the order the spike created them.
+fn physics_world() -> Result<Physics, String> {
+    let scene = physics_scene::scene(PHYSICS_BODIES, 0.0);
+    let mut physics = Physics::new();
+    let surface = |friction: f64, restitution: f64| Material {
+        friction,
+        restitution,
+    };
+    // The ground collides with the library's default friction, 0.5, as in the spike.
+    physics
+        .add_fixed_trimesh(
+            GROUND,
+            &scene.ground.vertices,
+            &scene.ground.triangles,
+            surface(0.5, 0.0),
+        )
+        .map_err(|e| format!("the physics scene's ground does not build: {e}"))?;
+    for (id, obstacle) in [SLAB, BLOCK].into_iter().zip(&scene.obstacles) {
+        physics
+            .add_fixed_cuboid(
+                id,
+                Pose {
+                    position: obstacle.position,
+                    rotation: obstacle.rotation,
+                },
+                obstacle.half,
+                surface(obstacle.friction, 0.0),
+            )
+            .map_err(|e| format!("the physics scene's obstacle {id} does not build: {e}"))?;
+    }
+    for (n, spec) in scene.boxes.iter().enumerate() {
+        let [hx, hy, hz] = spec.half;
+        physics
+            .add_dynamic_cuboid(
+                EntityId(FIRST_BOX + n as u64),
+                Pose {
+                    position: spec.position,
+                    rotation: spec.rotation,
+                },
+                spec.half,
+                hx * hy * hz * 8.0,
+                Velocity {
+                    linear: spec.linvel,
+                    angular: spec.angvel,
+                },
+                surface(spec.friction, spec.restitution),
+            )
+            .map_err(|e| format!("the physics scene's box {n} does not build: {e}"))?;
+    }
+    Ok(physics)
 }

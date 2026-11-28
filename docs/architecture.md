@@ -143,7 +143,11 @@ is bit-identical: the example world played for 600 ticks with every kind of inpu
 final hashes are the golden hashes of the CLI tests), `query.aim` solutions in still air and in
 wind, a 4 km noise terrain with layers, paint rules and sculpting (heights in bands of 128 rows,
 layer weights, interpolated heights and normals) and two `entity.scatter` calls with the
-document they leave. A difference fails with the scenario and its first differing tick or band.
+document they leave. The physics scene (`physics-600-ticks`) is compared the same way: the
+scene of the physics spike, 200 rigid bodies onto a bumpy triangle-mesh ground for 600 ticks,
+through the simulation's physics adapter, the state of every dynamic body hashed every 60
+ticks; its native hashes are pinned by the test of `gamecraft-wasmcheck` and move only when the
+Rapier version moves. A difference fails with the scenario and its first differing tick or band.
 Not covered yet: rendering (pictures may differ between GPUs; they are not part of the state),
 threads (the simulation has none), and browsers other than Node's V8 (wasm floating point is
 specified exactly, apart from NaN bit patterns, which the simulation never stores).
@@ -167,6 +171,20 @@ range; `decisions.md` 2026-11-27; the depth resolution of the usual 0 to 1 range
 square of the distance).
 If the shared part grows, the renderer and the plant generator move
 to a repository of their own that both projects depend on (`decisions.md`).
+
+## The physics boundary
+
+Rigid bodies are Rapier's: `rapier3d-f64`, pinned exactly (`0.36.1`) in the root `Cargo.toml`,
+with its `enhanced-determinism` feature (every transcendental function through `libm`, so the
+solver gives the same bits natively and as wasm) and without `parallel`, `simd8` and
+`block-solver`. Rule 19 keeps it behind `gamecraft-sim/src/physics.rs`, the one file that names
+it, as the renderer stays behind `gamecraft-render`. The adapter speaks the engine's terms: a
+body belongs to an entity id (kept in a `BTreeMap`, found with `get`), a pose is metres and a
+unit quaternion, a step is a tick (`DT` in four substeps), every number is checked finite
+before it enters and every refusal is a `SimError` sentence; a triangle mesh is checked before
+the library indexes it, and bodies, triangles and speeds have named caps. The plan is
+`design/physics.md`: step 1 (2026-11-28) brought the dependency, the adapter and the oracle; `Sim`
+does not step a body yet, no command exists and no document holds more than before.
 
 ## Structural debt
 
