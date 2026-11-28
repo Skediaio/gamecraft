@@ -1729,6 +1729,16 @@ mode exists and builds for wasm. Using one means a dependency at the heart of th
 proving that its determinism holds across targets. The character movement of M0 is GameCraft's
 own and does not depend on this.
 
+**Decided 2026-11-28 by the owner: Rapier, `rapier3d-f64` 0.36.1**, pinned exactly, with
+`enhanced-determinism`, behind one module of `gamecraft-sim`; orientation in the document as
+three angles in degrees; a kept world drops its velocities; M4 starts after the open merges of
+the showcase. The proposal (`design/physics.md`): wrap Rapier behind one
+module of `gamecraft-sim`, with its `enhanced-determinism` feature and the version pinned. The
+spike in `spikes/physics/` steps 200 boxes onto a trimesh ground for 600 ticks and hashes every
+body's bits every 60: Rapier and Box3D's Rust port give the same bits natively (x86_64) and as
+wasm32 in Node at every checkpoint, and Rapier without the feature parts within the first
+second. Box3D's Rust port stays the alternative to weigh again if Rapier falls short.
+
 ### Scripting: how game rules are written (blocks M5)
 
 Candidates: rules as data only (triggers and actions that are commands); WebAssembly modules

@@ -35,6 +35,12 @@ change.
 | `AGENTS.md` | The golden rules (never crash, everything is a command, determinism, tests as the gate, platform not applications) follow 3DCraft's `AGENTS.md` | MIT |
 | root `Cargo.toml`, `clippy.toml` | The never-crash clippy lints and the list of disallowed platform maths functions follow 3DCraft's | MIT |
 
+## Libraries used as they are
+
+| Where | Origin | Licence |
+|---|---|---|
+| root `Cargo.toml`, `crates/gamecraft-sim/src/physics.rs` | `rapier3d-f64` 0.36.1 (with `parry3d-f64`), a dependency pinned exactly and kept behind the physics adapter; nothing of it is ported or copied (`docs/design/physics.md`) | Apache-2.0 |
+
 ## Published methods
 
 | Where | Method | Source |

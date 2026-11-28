@@ -38,8 +38,43 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "scatter",
             "navigation",
             "walk-the-mesh",
+            "physics-600-ticks",
         ]
     );
+}
+
+#[test]
+fn the_physics_scene_records_a_hash_every_60_ticks() {
+    let o = outcome("physics-600-ticks");
+    let expected: Vec<String> = (0..=10).map(|i| format!("tick {}", i * 60)).collect();
+    assert_eq!(labels(&o), expected);
+}
+
+/// The native hashes of the physics scene, pinned on 2026-11-28: 200 rigid bodies through the
+/// simulation's physics adapter (Rapier 0.36.1 in f64 with `enhanced-determinism`). The bodies
+/// this scenario steps are the spike's, bit for bit: with the spike's own hash computed over
+/// them, all 11 checkpoints equal its recorded runs of that day, native x86_64 and wasm32 in
+/// Node. These hashes move only when the Rapier version moves (the root `Cargo.toml`):
+/// re-pin them then, natively and in CI's `wasm-hash` job.
+const PHYSICS_HASHES: [&str; 11] = [
+    "1a7bbf77ed174692",
+    "4e79525ddce4fca3",
+    "4380217e2a17979a",
+    "ceea97f7d8e40479",
+    "07a7a506449976c7",
+    "215c7b74243c4cc6",
+    "e8c9642ffe89b057",
+    "9a9f598d3cd5213d",
+    "d4037a636137ac4e",
+    "f091b8365ca62c42",
+    "c5f5937c730be850",
+];
+
+#[test]
+fn the_physics_scene_hashes_are_pinned() {
+    let o = outcome("physics-600-ticks");
+    let got: Vec<&str> = o.hashes.iter().map(|(_, h)| h.as_str()).collect();
+    assert_eq!(got, PHYSICS_HASHES, "golden hash changed");
 }
 
 #[test]

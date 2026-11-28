@@ -4,8 +4,10 @@
 //! A fixed set of deterministic scenarios, each giving a list of labelled hashes: the example
 //! world played for 600 ticks with scripted input, the Lantern and Skirmish prototypes played
 //! through to the end, `query.aim` solutions, a 4 km noise terrain's height field, a
-//! scatter, the navigation mesh of a built world and characters walking it. `cargo xtask
-//! wasm-hash` runs them natively (the binary of this crate) and as
+//! scatter, the navigation mesh of a built world and characters walking it, and the scene of
+//! the physics spike: 200 rigid bodies stepped through the simulation's physics adapter
+//! (`gamecraft_sim::physics`), the oracle that the physics library gives the same bits on
+//! every target. `cargo xtask wasm-hash` runs them natively (the binary of this crate) and as
 //! WebAssembly in Node (the export [`wasm_hash_report`], built with wasm-bindgen) and compares
 //! every hash. The plays are hashed every 60 ticks, so a difference names the first second
 //! in which the two targets part.
@@ -13,6 +15,7 @@
 //! Everything here is pure: the prototype worlds and playthroughs are included at compile
 //! time, so the WebAssembly module needs no file system.
 
+mod physics_scene;
 mod scenarios;
 
 pub use scenarios::Hashes;
@@ -73,6 +76,10 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "walk-the-mesh",
         run: scenarios::walking,
+    },
+    Scenario {
+        name: "physics-600-ticks",
+        run: scenarios::physics,
     },
 ];
 

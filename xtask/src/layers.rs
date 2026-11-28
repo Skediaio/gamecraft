@@ -58,6 +58,9 @@ const FORBIDDEN: &[(&str, Allow)] = &[
     ("egui", Allow::FromLayer(5)),
     ("egui-wgpu", Allow::FromLayer(5)),
     ("rfd", Allow::FromLayer(5)),
+    // The physics library (docs/design/physics.md): behind `gamecraft-sim/src/physics.rs`,
+    // the only file that names it (AGENTS.md rule 19).
+    ("rapier3d-f64", Allow::Only(&["gamecraft-sim"])),
 ];
 
 /// The layer of a registered crate.
@@ -272,7 +275,7 @@ mod tests {
         vec![
             package("gamecraft-math", &["libm"], &[]),
             package("gamecraft-world", &["gamecraft-math", "serde"], &[]),
-            package("gamecraft-sim", &["gamecraft-world"], &[]),
+            package("gamecraft-sim", &["gamecraft-world", "rapier3d-f64"], &[]),
             package("gamecraft-nav", &["gamecraft-math", "gamecraft-world"], &[]),
             package(
                 "gamecraft-engine",
@@ -420,6 +423,27 @@ mod tests {
             mentions(&v, &["gamecraft-automation", "winit", "L5"]),
             "{v:?}"
         );
+    }
+
+    #[test]
+    fn rapier_is_restricted_to_the_simulation() {
+        // The simulation itself may depend on it: the clean workspace has it.
+        let v = with("gamecraft-sim", &["gamecraft-world", "rapier3d-f64"], &[]);
+        assert_eq!(v, Vec::<String>::new(), "{v:?}");
+        // Any other crate is reported, wherever it sits.
+        let others: [(&str, &[&str]); 4] = [
+            ("gamecraft-world", &["gamecraft-math", "rapier3d-f64"]),
+            ("gamecraft-engine", &["gamecraft-sim", "rapier3d-f64"]),
+            ("gamecraft-wasmcheck", &["gamecraft-engine", "rapier3d-f64"]),
+            ("gamecraft-cli", &["gamecraft-render", "rapier3d-f64"]),
+        ];
+        for (crate_name, deps) in others {
+            let v = with(crate_name, deps, &[]);
+            assert!(
+                mentions(&v, &[crate_name, "rapier3d-f64", "only gamecraft-sim"]),
+                "{crate_name}: {v:?}"
+            );
+        }
     }
 
     #[test]

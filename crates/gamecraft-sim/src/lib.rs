@@ -114,6 +114,9 @@
 //! own entity is ignored as an obstacle); a character's entity `scale` does not change its
 //! size or speed; spheres block but are not ground to stand on; plants are no obstacles;
 //! there are no rigid bodies, inertia or friction.
+//!
+//! Rigid bodies are [`physics`]: the physics library behind an adapter. `Sim` does not step
+//! them yet; they follow the plan of `docs/design/physics.md`.
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -133,6 +136,7 @@ mod events;
 pub mod index;
 mod motion;
 pub mod perception;
+pub mod physics;
 pub mod ray;
 mod solid;
 mod still;
@@ -275,6 +279,8 @@ pub enum SimError {
     NotPatrolling(EntityId),
     /// A route of corners handed over ([`Sim::set_walk`]) is not valid: why, as a sentence.
     BadWalk(String),
+    /// The entity has no rigid body in the physics world ([`physics`]).
+    NoBody(EntityId),
 }
 
 impl fmt::Display for SimError {
@@ -309,6 +315,7 @@ impl fmt::Display for SimError {
                  no route); a route of corners is for a patrol"
             ),
             Self::BadWalk(why) => write!(f, "bad walk: {why}"),
+            Self::NoBody(id) => write!(f, "entity {id} has no rigid body in the physics world"),
         }
     }
 }

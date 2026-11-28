@@ -68,7 +68,8 @@ Read this file first, then `docs/`.
 crates/
   gamecraft-math         L0  deterministic maths: portable sines and powers, seeded randomness, noise, the state hash
   gamecraft-world        L1  the world document: terrain, environment, entities, components (pure data, serde)
-  gamecraft-sim          L2  the simulation: fixed step, input as data, character movement, collisions, state hash
+  gamecraft-sim          L2  the simulation: fixed step, input as data, character movement, collisions, state
+                              hash; the physics adapter (src/physics.rs, the only file that names the library)
   gamecraft-project      L2  projects and packs: manifests, layer files, layering by id, saving back (pure)
   gamecraft-nav          L2  the navigation mesh: walkable surfaces voxelised per tile, polygons, paths (pure)
   gamecraft-engine       L3  Session and command registry: every action is a command; undo; edit and play
@@ -199,6 +200,12 @@ a panic. Don't ship a feature by adding a panic path; fix a crash before buildin
 18. **Performance is a feature.** Count work, not wall-clock time, where a test can: ticks per
     second of a headless world, entities stepped, triangles and draws of a picture. Record
     before and after when you change a hot path.
+19. **Physics stays behind its adapter.** Rigid bodies are Rapier's (`rapier3d-f64`, pinned, with
+    `enhanced-determinism`), and only `gamecraft-sim/src/physics.rs` names the library; no other
+    file does, and `cargo xtask layers` refuses the dependency anywhere else
+    (`docs/design/physics.md`). The version moves on purpose, with the physics scenario of
+    `gamecraft-wasmcheck` re-pinned natively and compared with wasm in CI, as VisionCraft's rev
+    does.
 
 ## 4. Picking work
 

@@ -29,7 +29,7 @@ Dependencies point downwards only (`cargo xtask layers`).
 |---|---|---|---|
 | L0 | `gamecraft-math` | `Portable` maths, `Rng`, noise, `StateHasher`, angle helpers; re-exports glam | glam (with `libm`), libm |
 | L1 | `gamecraft-world` | `World`, `Terrain`, `HeightField`, `Environment`, `Entity`, `Component`; JSON format; validation | serde, serde_json |
-| L2 | `gamecraft-sim` | `Sim`: fixed step, `Input`, character movement, collisions, the spatial index of what a ray or a character can meet, rays, state hash | serde |
+| L2 | `gamecraft-sim` | `Sim`: fixed step, `Input`, character movement, collisions, the spatial index of what a ray or a character can meet, rays, state hash; `physics`: the adapter of the rigid-body library | serde, rapier3d-f64 (behind `src/physics.rs`) |
 | L2 | `gamecraft-nav` | the navigation mesh: walkable surfaces voxelised per tile in integers, polygons and their portals, A\* and the funnel over them (`design/navigation.md`) | none |
 | L3 | `gamecraft-engine` | `Session`, `CommandSpec`, the commands, undo, edit and play, queries | serde, serde_json, visioncraft-flora (species list) |
 | L4 | `gamecraft-render` | the adapter: world in, VisionCraft renderer calls and pictures out | visioncraft-render, visioncraft-flora, wgpu, glam, png |
@@ -154,8 +154,11 @@ layer weights, interpolated heights and normals), two `entity.scatter` calls wit
 document they leave, the navigation mesh of a built world (the hash of every tile and five
 `nav.path` answers), and characters walking that mesh (`gm.order {path: "nav"}`: a squad round
 a wall, a wall dropped on a scout's way, a patrol through a gate; every order's answer and the
-state hash at every second). A difference fails with the scenario and its first differing tick
-or band.
+state hash at every second). The physics scene (`physics-600-ticks`) is compared the same way: the
+scene of the physics spike, 200 rigid bodies onto a bumpy triangle-mesh ground for 600 ticks,
+through the simulation's physics adapter, the state of every dynamic body hashed every 60
+ticks; its native hashes are pinned by the test of `gamecraft-wasmcheck` and move only when the
+Rapier version moves. A difference fails with the scenario and its first differing tick or band.
 Not covered yet: rendering (pictures may differ between GPUs; they are not part of the state),
 threads (the simulation has none), and browsers other than Node's V8 (wasm floating point is
 specified exactly, apart from NaN bit patterns, which the simulation never stores).
@@ -179,6 +182,20 @@ range; `decisions.md` 2026-11-27; the depth resolution of the usual 0 to 1 range
 square of the distance).
 If the shared part grows, the renderer and the plant generator move
 to a repository of their own that both projects depend on (`decisions.md`).
+
+## The physics boundary
+
+Rigid bodies are Rapier's: `rapier3d-f64`, pinned exactly (`0.36.1`) in the root `Cargo.toml`,
+with its `enhanced-determinism` feature (every transcendental function through `libm`, so the
+solver gives the same bits natively and as wasm) and without `parallel`, `simd8` and
+`block-solver`. Rule 19 keeps it behind `gamecraft-sim/src/physics.rs`, the one file that names
+it, as the renderer stays behind `gamecraft-render`. The adapter speaks the engine's terms: a
+body belongs to an entity id (kept in a `BTreeMap`, found with `get`), a pose is metres and a
+unit quaternion, a step is a tick (`DT` in four substeps), every number is checked finite
+before it enters and every refusal is a `SimError` sentence; a triangle mesh is checked before
+the library indexes it, and bodies, triangles and speeds have named caps. The plan is
+`design/physics.md`: step 1 (2026-11-28) brought the dependency, the adapter and the oracle; `Sim`
+does not step a body yet, no command exists and no document holds more than before.
 
 ## Structural debt
 
