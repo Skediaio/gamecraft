@@ -161,7 +161,9 @@ the terrain under a road.
 
 Worlds of real size, made of reusable parts, by anyone.
 
-- Entities get full orientation; layers.
+- ~~Entities get full orientation~~ done 2026-11-28: `pitch_deg` and `roll_deg` beside
+  `rotation_y_deg`, yaw then pitch then roll; a world without them writes and hashes as before
+  (`decisions.md`). Layers.
 - Packs: a directory of text files (worlds, prefabs, resources, a manifest) in the engine's own
   formats. A game is a list of packs plus its own data, and a mod is one more pack layered on
   top (`decisions.md`, *Engine, packs, games*).
@@ -251,8 +253,8 @@ the project's `ENGINE-WISHLIST.md`):
   scrub). The scatter's `layer` parameter is done (2026-11-27): every copy goes on that layer,
   as `entity.add` places an entity. The scatter's rotation bias is done (2026-11-27):
   `rotation_range` draws each copy's turn from a range of degrees. `align: "slope"` (a copy
-  tilted to the normal of its ground) is in the command's spec and refused until entities
-  have full orientation (M3), because an entity turns about the vertical axis only.
+  tilted to the normal of its ground) is in the command's spec and still refused: entities
+  have their full orientation since 2026-11-28, but the scatter does not tilt its copies yet.
 
 ### Open: found by building a large real-place map (2026-11-25)
 
@@ -297,14 +299,14 @@ from the engine, as mechanisms with no game in them, in the order they are sched
    `offset_m`; `entity.add` and `prefab.spawn` take `span {from, to, offset_m?, length_m?}`,
    which places a deck level on the higher end's ground, facing `from` to `to`, scaled to span
    the ends, and says in `ends` how far each end is above its ground (`decisions.md`). Open: a
-   span scales uniformly until item 7, and cannot tilt (full orientation, M3).
+   span scales uniformly until item 7; it stands upright (tilt it after with `entity.set`).
 7. ~~**Non-uniform scale for prefab instances**~~ done 2026-11-25: `scale` is a number or
    `[x, y, z]` along an entity's own axes (`entity.add`, `entity.set`, `prefab.spawn`); shapes,
    models and a prefab's children take it in the instance's frame, a child turned a right angle
    included; what has one size takes the middle of the three; one number in a file when the
    three are equal, so no file or hash moved. A span stretches the length only (`decisions.md`).
-   Open: a child turned by another angle keeps the scale along its own axes (until full
-   orientation, M3).
+   A child turned by another angle keeps the scale along its own axes; the rule stayed with the
+   full orientation of 2026-11-28 (`decisions.md`).
 8. ~~**Raycasts and simulation at scale:**~~ done 2026-11-26: a uniform grid over the ground
    plane of what a ray or a character can meet (`gamecraft_sim::index`), built once and updated
    for the entities a change touches, used by rays, lines of sight, projectiles, behaviours,
@@ -437,8 +439,21 @@ triangle-mesh grounds, dynamic cuboids and balls with a mass, a tick of four sub
 velocities read back and a state hash per dynamic body, everything checked before it enters. The
 spike's scene is the scenario `physics-600-ticks` of `gamecraft-wasmcheck`, hashed every 60 ticks
 of 600: its native hashes are pinned, and `cargo xtask wasm-hash` and CI compare them with wasm.
-`Sim` steps no body yet, no command exists, and no pinned hash moved. Next: step 2, orientation
-in the document.
+`Sim` steps no body yet, no command exists, and no pinned hash moved.
+
+Step 2, orientation in the document, is done (2026-11-28). An entity has `pitch_deg` and
+`roll_deg` beside `rotation_y_deg`: -180 to 180 each, 0 unless given, written only when they
+are not 0, so a world file without them is byte for byte what it was. The order is yaw about
++Y, then pitch about the entity's own +X, then roll about its own +Z, and the quaternion is
+glTF's and VisionCraft's (`decisions.md`, `gamecraft_math::Orientation`). `entity.add`,
+`entity.set` and `prefab.spawn` take them, `entity.get`, `world.inspect`, `sim.step` and
+`sim.state` report them; the renderer draws a tilted shape, model, plant, cable or decal turned;
+rays, the solids and the spatial index meet a tipped box by its corners (a ramp is walked, a
+rolled wall stops a walker where it stands); the children of an instance follow its tilt. An
+upright entity takes the code paths it always did, to the bit: no pinned hash moved, and
+`cargo xtask wasm-hash` is bit-identical for all seven scenarios. A character stands upright
+(a tilt on it is refused). Not yet: `entity.scatter {align: "slope"}`; the solids of a tipped
+cylinder are its box. Next: step 3, static colliders through the adapter.
 
 ## M5: Gameplay and scripts
 

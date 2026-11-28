@@ -301,13 +301,17 @@ it costs is elsewhere: the kept document's positions change their text (3.141592
 
 Metres, seconds, Y up, the ground plane x and z, as in both libraries (Box3D's default gravity
 is 10, so the adapter sets 9.81). Degrees at the command surface, a quaternion inside. An
-entity's orientation today is `rotation_y_deg`; a tumbling box needs all three angles. Proposed:
-`pitch_deg` and `roll_deg` beside it, 0 and omitted when 0, applied as yaw about +Y, then pitch
-about the entity's +X, then roll about its +Z, so every world of today keeps its meaning and a
+entity's orientation is `rotation_y_deg` (the yaw), `pitch_deg` and `roll_deg` (step 2,
+2026-11-28; `decisions.md`): 0 and omitted when 0, applied as yaw about +Y, then pitch about
+the entity's +X, then roll about its +Z, so every world of before keeps its meaning and a
 document stays readable and diffable (three numbers of a few digits against four of seventeen).
 The conversion goes through `gamecraft_math::Portable` (`libm`), the same transcendental
 functions the library uses under `enhanced-determinism`, so a document gives the same quaternion
-on every target.
+on every target; it is glTF's `[x, y, z, w]`, what VisionCraft takes. Step 4 reads the library's
+quaternion back into the three angles with `Orientation::of_quaternion` (yaw in 0 to 360, pitch
+in -90 to 90, roll in -180 to 180): a body that tumbles past a pitch of 90 degrees is written
+with the equivalent triple, which is the same rotation. A character has no pitch and no roll
+(refused by validation): it stands upright, and its state hash per tick stays what it was.
 
 ### The fixed step and the order of a tick
 
@@ -353,8 +357,10 @@ the spatial index at its current pose. The existing rules then hold unchanged fo
 or in motion under a yaw: the circle of a character is pushed out of its footprint, a low box is
 a step to stand on, a high one a wall. Three small additions close the gap:
 
-- a tipped box: its footprint is the convex hull of its corners projected on the ground plane,
-  and the push is circle against convex polygon (a generalisation of `solid.rs`'s rectangle);
+- ~~a tipped box: its footprint is the convex hull of its corners projected on the ground plane,
+  and the push is circle against convex polygon (a generalisation of `solid.rs`'s
+  rectangle)~~ done with step 2 (2026-11-28), by the corners of the box and the column of it
+  under a point (`solid.rs`, `Tilted`), so a body's collider can be a solid at any pose;
 - standing on a body: the character is grounded on the body's top face and is carried by the
   body's displacement of the tick;
 - pushing a body: when a character's step is refused by a dynamic solid, the adapter applies the
@@ -414,9 +420,12 @@ releasable. A world that uses nothing of a step keeps its file text and its hash
    `cargo xtask wasm-hash` and CI compare them with wasm from this commit on. `cargo xtask
    wasm` covers L2 with the library in it. AGENTS.md has its rule 19: physics stays behind the
    adapter, as VisionCraft does, and `cargo xtask layers` refuses the dependency elsewhere.
-2. **Orientation in the document.** `pitch_deg` and `roll_deg` on entities: `entity.add`,
-   `entity.set` and `entity.get`, validation, the renderer, and the colliders of shapes and
-   models turned by the full orientation; a file with only a yaw reads and hashes as before.
+2. **Orientation in the document: done 2026-11-28.** `pitch_deg` and `roll_deg` on entities:
+   `entity.add`, `entity.set`, `prefab.spawn` and `entity.get`, validation (-180 to 180; a
+   character upright), the renderer, and the colliders of shapes and models turned by the full
+   orientation (a ray in the box's own frame, a tipped box by its corners for a walker and the
+   spatial index); a file with only a yaw reads and hashes as before, and so does every pinned
+   hash (`decisions.md`).
 3. **Static colliders.** At `sim.start`, the terrain, the solid shapes and the solid models
    become colliders through the adapter. Nothing uses them yet: characters keep the M0 solids
    and index, and the golden hashes do not move. A test compares the library's ground under a
