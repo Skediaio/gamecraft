@@ -17,7 +17,7 @@ use gamecraft_render::model;
 use gamecraft_render::{
     Camera, Picture, PictureRequest, Play, Playback, Quality, Shot, WorldRenderer, headless_gpu,
 };
-use gamecraft_world::{Component, EntityDraft, EntityId, Model, World};
+use gamecraft_world::{Component, Emissive, EntityDraft, EntityId, Model, World};
 use serde_json::json;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
@@ -68,6 +68,12 @@ fn cube(at: [f32; 3], size: f32) -> Vec<[f32; 3]> {
 /// `fire` slides it back 0.2 m and returns in 0.1 s; `reload` slides it out sideways 0.4 m
 /// and back in 0.2 s; `dry` is broken (a key without values), so it is not played and is said.
 fn rifle() -> Vec<u8> {
+    rifle_built([-0.15, 1.0, -0.15], None)
+}
+
+/// [`rifle`] with its slide standing at `slide_at` (the corner of its cube), and the one
+/// `material` of its two primitives when given.
+fn rifle_built(slide_at: [f32; 3], material: Option<serde_json::Value>) -> Vec<u8> {
     let mut bin: Vec<u8> = Vec::new();
     let mut views = Vec::new();
     let mut accessors = Vec::new();
@@ -102,10 +108,13 @@ fn rifle() -> Vec<u8> {
         Some(([0.0; 3], [1.0; 3])),
     );
     let slide = push(
-        &flat(&cube([-0.15, 1.0, -0.15], 0.3)),
+        &flat(&cube(slide_at, 0.3)),
         "VEC3",
         36,
-        Some(([-0.15, 1.0, -0.15], [0.15, 1.3, 0.15])),
+        Some((
+            slide_at,
+            [slide_at[0] + 0.3, slide_at[1] + 0.3, slide_at[2] + 0.3],
+        )),
     );
     let fire_t = push(&[0.0, 0.05, 0.1], "SCALAR", 3, none);
     let fire_v = push(
@@ -125,7 +134,7 @@ fn rifle() -> Vec<u8> {
     let dry_v = push(&[0.0, 0.0, 0.0], "VEC3", 1, none);
     let channel =
         |sampler: usize| json!({"sampler": sampler, "target": {"node": 2, "path": "translation"}});
-    let doc = json!({
+    let mut doc = json!({
         "asset": {"version": "2.0"},
         "scene": 0,
         "scenes": [{"nodes": [0]}],
@@ -147,6 +156,12 @@ fn rifle() -> Vec<u8> {
         "bufferViews": views,
         "accessors": accessors,
     });
+    if let Some(material) = material {
+        for mesh in doc["meshes"].as_array_mut().expect("the meshes") {
+            mesh["primitives"][0]["material"] = json!(0);
+        }
+        doc["materials"] = json!([material]);
+    }
     pack_glb(&serde_json::to_vec(&doc).unwrap(), Some(&bin)).unwrap()
 }
 
@@ -212,6 +227,27 @@ fn lit(p: &Picture) -> u64 {
         .sum()
 }
 
+/// Mean (r, g, b) of a square of `half` pixels around (`x`, `y`).
+fn mean_around(p: &Picture, x: usize, y: usize, half: usize) -> [f64; 3] {
+    let w = p.width as usize;
+    let mut sum = [0.0; 3];
+    let mut n = 0.0;
+    for row in y - half..y + half {
+        for col in x - half..x + half {
+            let i = (row * w + col) * 4;
+            for (k, s) in sum.iter_mut().enumerate() {
+                *s += f64::from(p.rgba[i + k]);
+            }
+            n += 1.0;
+        }
+    }
+    sum.map(|s| s / n)
+}
+
+fn luma(c: [f64; 3]) -> f64 {
+    (c[0] + c[1] + c[2]) / 3.0
+}
+
 fn synced() -> Option<(MutexGuard<'static, ()>, WorldRenderer, EntityId, EntityId)> {
     let (guard, device, queue) = gpu()?;
     let mut r = WorldRenderer::new(device, queue);
@@ -219,6 +255,81 @@ fn synced() -> Option<(MutexGuard<'static, ()>, WorldRenderer, EntityId, EntityI
     let (w, a, b) = world();
     assert_eq!(r.sync(&w, None), vec![format!("Model `{ASSET}`: {DRY}")]);
     Some((guard, r, a, b))
+}
+
+/// The parts that move glow with the entity's emissive override as the parts at rest do
+/// (`feat/model-emissive` and the movers of this file, which met in the integration). A dark
+/// rifle whose slide stands 3 m above its body, with the override: at night the slide, a part
+/// that moves with the file's animation and is an item of its own, is far brighter than on the
+/// same rifle without the override; the body glows as it always did.
+#[test]
+fn the_moving_parts_glow_with_the_entitys_emissive_override() {
+    let Some((_guard, device, queue)) = gpu() else {
+        return;
+    };
+    let mut r = WorldRenderer::new(device.clone(), queue.clone());
+    let dark = json!({
+        "pbrMetallicRoughness": {
+            "baseColorFactor": [0.05, 0.05, 0.05, 1.0],
+            "metallicFactor": 0.0,
+            "roughnessFactor": 1.0,
+        }
+    });
+    r.provide_asset(ASSET, rifle_built([-0.15, 4.0, -0.15], Some(dark)));
+    let mut w = World::new("glowing weapons", 1);
+    w.environment.time_of_day_h = 0.0;
+    w.environment.wind_speed_mps = 0.0;
+    w.environment.cloud_cover = 0.0;
+    for (name, x, emissive) in [
+        ("Plain", 0.0, None),
+        (
+            "Lit",
+            5.0,
+            Some(Emissive {
+                color: [1.0, 0.5, 0.25],
+                strength: 3.0,
+            }),
+        ),
+    ] {
+        let mut model = Model::of(ASSET);
+        model.emissive = emissive;
+        w.add_entity(EntityDraft {
+            name: name.into(),
+            position: [x, 0.0, 0.0],
+            components: vec![Component::Model(model)],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    }
+    assert_eq!(r.sync(&w, None), vec![format!("Model `{ASSET}`: {DRY}")]);
+    // 3 m in front of each rifle, at the height of the middle of its slide (4.15 m): the
+    // slide's face is the middle of the picture, and the body, 3 m lower, is out of it.
+    let face = |x: f64, height: f64| Camera {
+        position: [x, height, 3.0],
+        target: [x, height, 0.0],
+        fov_y_deg: 60.0,
+    };
+    let plain = picture(&mut r, face(0.0, 4.15), 0.0);
+    let glowing = picture(&mut r, face(5.0, 4.15), 0.0);
+    // Only the broken `dry` clip is said, as at the sync.
+    assert_eq!(plain.problems, vec![format!("Model `{ASSET}`: {DRY}")]);
+    assert_eq!(glowing.problems, vec![format!("Model `{ASSET}`: {DRY}")]);
+    let (dark, lit) = (
+        mean_around(&plain, 80, 60, 3),
+        mean_around(&glowing, 80, 60, 3),
+    );
+    println!("SLIDE plain {dark:?} glowing {lit:?}");
+    // Without the override on the moving parts the slide would read as the plain rifle's.
+    assert!(
+        luma(lit) > 2.0 * luma(dark) + 30.0,
+        "the slide {lit:?} against the plain rifle's {dark:?}"
+    );
+    // The body glows too, as it always did: from 3 m in front at its middle height, its front
+    // face (2 m away, x 0 to 1 m right of the axis) is the square around (104, 75).
+    let body = picture(&mut r, face(5.0, 0.5), 0.0);
+    let body = mean_around(&body, 104, 75, 3);
+    println!("BODY glowing {body:?}");
+    assert!(luma(body) > 2.0 * luma(dark) + 30.0, "the body {body:?}");
 }
 
 #[test]
@@ -366,6 +477,30 @@ fn a_files_animation_is_read_and_its_movers_named() {
     .unwrap();
     assert!(plain.animation.is_none() && plain.warnings.is_empty());
     assert!(plain.prims.iter().all(|p| p.mover.is_none()));
+}
+
+/// A node a mount hides is nobody's mover: hidden, its triangles are not read at any level of
+/// detail, animated or not (`fix/model-nodes`), while the file's animation is read as the file
+/// has it.
+#[test]
+fn a_hidden_node_is_nobodys_mover() {
+    let data = model::parse_hidden(&rifle(), &|_: &str| None, &["slide".to_string()]).unwrap();
+    assert_eq!(data.prims.len(), 1, "the body only: the slide is left out");
+    assert!(
+        data.prims.iter().all(|p| p.mover.is_none()),
+        "{:?}",
+        data.prims.iter().map(|p| p.mover).collect::<Vec<_>>()
+    );
+    // The rig and the clips are the file's, whatever is hidden.
+    let animation = data.animation.as_ref().expect("an animation");
+    assert_eq!(animation.rig.rest.len(), 3);
+    assert_eq!(animation.mover_of(2), Some(2));
+    let names: Vec<&str> = animation.clips.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["fire", "reload"]);
+    // The body hidden: the slide is what is left, and moves.
+    let data = model::parse_hidden(&rifle(), &|_: &str| None, &["body".to_string()]).unwrap();
+    let movers: Vec<Option<usize>> = data.prims.iter().map(|p| p.mover).collect();
+    assert_eq!(movers, [Some(2)], "the slide alone, with its mover");
 }
 
 /// A measurement, not a gate: a live frame while a clip plays against one at rest, on a town

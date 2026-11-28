@@ -3342,6 +3342,22 @@ fn pose_row(
     }
 }
 
+/// The parts of `mover` for an item of its own: a mesh, its material as `of` gives it (the
+/// asset's own, or the variant an emissive override makes of it) and where its level ends.
+fn mover_parts(
+    mover: &Mover,
+    until_m: &[f64],
+    mut of: impl FnMut(vc::MaterialId) -> vc::MaterialId,
+) -> Vec<(vc::MeshId, vc::MaterialId, f32)> {
+    let mut out = Vec::new();
+    for (level, &end) in mover.levels.iter().zip(until_m) {
+        for &(mesh, material) in &level.parts {
+            out.push((mesh, of(material), end as f32));
+        }
+    }
+    out
+}
+
 impl Mover {
     /// How far the play has turned the parts when the rig's nodes are at `space` (the rig's
     /// model-space matrices at the time): the rest pose is the identity.
@@ -4893,16 +4909,12 @@ impl Scene<'_> {
         let mut moving: Vec<(vc::MeshId, vc::MaterialId, f32)> = Vec::new();
         for mover in movers {
             moving.clear();
-            for (level, &end) in mover.levels.iter().zip(&until_m) {
-                for &(mesh, material) in &level.parts {
-                    let material = if let Some((lit, variants)) = glow.as_mut() {
-                        self.glowing(m, material, lit, variants)
-                    } else {
-                        material
-                    };
-                    moving.push((mesh, material, end as f32));
+            moving.extend(mover_parts(mover, &until_m, |material| {
+                match glow.as_mut() {
+                    Some((lit, variants)) => self.glowing(m, material, lit, variants),
+                    None => material,
                 }
-            }
+            }));
             if !moving.is_empty() {
                 items.push(self.row_item(&moving, &instances, Some(mover.node)));
             }
