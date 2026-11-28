@@ -1,0 +1,376 @@
+//! The host's `input.*` commands and where the controls come from: the engine's defaults, a
+//! pack's `controls.json` and the user's own file (`docs/design/controls.md`).
+
+// Test code: clippy.toml allows these inside #[test] functions only, not in the helpers of an
+// integration test crate.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+mod common;
+
+use common::{TempDir, ask, err, host, host_in, ok};
+use serde_json::{Value, json};
+use std::fs;
+
+/// The listing of one action in `input.actions`' answer.
+fn find<'a>(listed: &'a Value, id: &str) -> &'a Value {
+    listed["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == id)
+        .unwrap_or_else(|| panic!("{id} is not listed: {listed}"))
+}
+
+/// The inputs of the bindings in a change's answer, in order.
+fn inputs(change: &Value) -> Vec<&str> {
+    change["bindings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["input"].as_str().unwrap())
+        .collect()
+}
+
+#[test]
+fn every_action_is_listed_with_its_default_bindings_and_the_commands_too() {
+    let mut h = host();
+    let listed = ok(&mut h, "input.actions", json!({}));
+    let jump = find(&listed, "jump");
+    assert_eq!(jump["label"], "Jump");
+    assert_eq!(jump["group"], "movement");
+    assert_eq!(jump["kind"], "button");
+    assert_eq!(jump["output"], "input");
+    assert_eq!(jump["source"], "default");
+    let inputs: Vec<&str> = jump["bindings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["input"].as_str().unwrap())
+        .collect();
+    assert_eq!(inputs, ["Space", "PadSouth"]);
+    assert_eq!(jump["bindings"][0]["source"], "default");
+    let stance = find(&listed, "stance_adjust");
+    assert_eq!(stance["kind"], "relative");
+    assert_eq!(stance["bindings"], json!([]), "nothing binds it by default");
+    assert_eq!(find(&listed, "release")["output"], "window");
+    assert!(listed["actions"].as_array().unwrap().len() >= 20);
+    assert_eq!(listed["revision"], 0);
+    // The commands are listed with the rest, enabled everywhere, with the scope of the host.
+    let commands = ask(
+        &mut h,
+        json!({"id": 1, "method": "engine.commands", "params": {"filter": "input.", "brief": true}}),
+    )["result"]
+        .clone();
+    let ids: Vec<&str> = commands["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            "input.actions",
+            "input.bind",
+            "input.conflicts",
+            "input.reset",
+            "input.unbind"
+        ]
+    );
+    assert!(
+        commands["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|c| c["enabled"] == true)
+    );
+    let one = ask(
+        &mut h,
+        json!({"id": 1, "method": "engine.commands", "params": {"id": "input.bind"}}),
+    )["result"]
+        .clone();
+    assert_eq!(one["commands"][0]["scope"], "host");
+    assert_eq!(one["commands"][0]["undoable"], false);
+}
+
+#[test]
+fn bind_unbind_and_reset_change_the_users_layer_and_report_conflicts() {
+    let mut h = host();
+    // Binding E to lean_right conflicts with interact's default E: reported, and interact
+    // is bound still (nothing is overwritten).
+    let bound = ok(
+        &mut h,
+        "input.bind",
+        json!({"action": "lean_right", "binding": "KeyE"}),
+    );
+    assert_eq!(bound["changed"], true);
+    assert_eq!(bound["source"], "user");
+    assert_eq!(bound["conflicts"][0]["input"], "KeyE");
+    let ids: Vec<&str> = bound["conflicts"][0]["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["action"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["lean_right", "interact"]);
+    let conflicts = ok(&mut h, "input.conflicts", json!({}));
+    assert_eq!(conflicts["conflicts"].as_array().unwrap().len(), 1);
+    assert_eq!(conflicts["conflicts"][0]["modifiers"], json!([]));
+    // Interact moves to F alone, as the user's choice: the conflict is gone.
+    let moved = ok(
+        &mut h,
+        "input.bind",
+        json!({"action": "interact", "binding": {"input": "KeyF"}, "replace": true}),
+    );
+    assert_eq!(inputs(&moved), ["KeyF"]);
+    assert_eq!(moved["conflicts"], json!([]));
+    assert_eq!(
+        ok(&mut h, "input.conflicts", json!({}))["conflicts"],
+        json!([])
+    );
+    // Reload is bound to nothing by default: R is added, T too; the same again changes
+    // nothing; R comes off; then all; then reset gives the defaults back.
+    ok(
+        &mut h,
+        "input.bind",
+        json!({"action": "reload", "binding": "KeyR"}),
+    );
+    let both = ok(
+        &mut h,
+        "input.bind",
+        json!({"action": "reload", "binding": "KeyT"}),
+    );
+    assert_eq!(inputs(&both), ["KeyR", "KeyT"]);
+    let again = ok(
+        &mut h,
+        "input.bind",
+        json!({"action": "reload", "binding": "KeyT"}),
+    );
+    assert_eq!(again["changed"], false);
+    let off = ok(
+        &mut h,
+        "input.unbind",
+        json!({"action": "reload", "binding": "KeyR"}),
+    );
+    assert_eq!(inputs(&off), ["KeyT"]);
+    // Reset: reload was the user's, and is the defaults' again (nothing, by default).
+    let reset = ok(&mut h, "input.reset", json!({"action": "reload"}));
+    assert_eq!(reset["reset"], json!(["reload"]));
+    assert_eq!(reset["actions"][0]["source"], "default");
+    assert_eq!(reset["actions"][0]["bindings"], json!([]));
+    // Unbinding everything of an action the layers below bind to nothing changes nothing;
+    // where they bind something (interact's F here), it leaves it bound to nothing.
+    let none = ok(&mut h, "input.unbind", json!({"action": "reload"}));
+    assert_eq!(none["changed"], false);
+    ok(
+        &mut h,
+        "input.bind",
+        json!({"action": "reload", "binding": "KeyY"}),
+    );
+    let none = ok(&mut h, "input.unbind", json!({"action": "reload"}));
+    assert_eq!(none["changed"], true);
+    assert_eq!(none["bindings"], json!([]));
+    assert_eq!(none["source"], "default");
+    // Reset all: interact's F is gone too, and E is back.
+    let all = ok(&mut h, "input.reset", json!({}));
+    let reset: Vec<&str> = all["reset"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|id| id.as_str().unwrap())
+        .collect();
+    assert!(
+        reset.contains(&"interact") && reset.contains(&"lean_right"),
+        "{all}"
+    );
+    let after = ok(&mut h, "input.actions", json!({}));
+    assert_eq!(find(&after, "interact")["source"], "default");
+    assert_eq!(inputs(find(&after, "interact")), ["KeyE", "PadWest"]);
+    assert!(after["revision"].as_u64().unwrap() > 0);
+}
+
+#[test]
+fn a_bad_action_input_or_trigger_is_an_error_that_names_it() {
+    let mut h = host();
+    let e = err(
+        &mut h,
+        "input.bind",
+        json!({"action": "jmp", "binding": "KeyW"}),
+    );
+    assert!(
+        e.starts_with("input.bind:") && e.contains("unknown action `jmp`; did you mean `jump`?"),
+        "{e}"
+    );
+    let e = err(
+        &mut h,
+        "input.bind",
+        json!({"action": "jump", "binding": "Spce"}),
+    );
+    assert!(
+        e.contains("`binding`: unknown input `Spce`; did you mean `Space`?"),
+        "{e}"
+    );
+    let e = err(
+        &mut h,
+        "input.bind",
+        json!({"action": "jump", "binding": {"input": "KeyX", "trigger": "tap"}}),
+    );
+    assert!(e.contains("`trigger` `tap` is not known"), "{e}");
+    let e = err(&mut h, "input.bind", json!({"action": "jump"}));
+    assert!(e.contains("missing `binding`"), "{e}");
+    let e = err(
+        &mut h,
+        "input.bind",
+        json!({"action": "jump", "binding": "PadLeftStickX"}),
+    );
+    assert!(
+        e.contains("`PadLeftStickX` is a stick and cannot be bound to `jump`"),
+        "{e}"
+    );
+    let e = err(
+        &mut h,
+        "input.unbind",
+        json!({"action": "reload", "binding": "KeyR"}),
+    );
+    assert!(
+        e.contains("`reload` has no binding of `KeyR`; it has no binding"),
+        "{e}"
+    );
+    let e = err(&mut h, "input.reset", json!({"action": "x"}));
+    assert!(e.contains("unknown action `x`"), "{e}");
+    // The map did not move.
+    assert_eq!(h.controls().revision(), 0);
+}
+
+#[test]
+fn a_packs_controls_json_is_the_pack_layer_and_a_bad_one_a_warning() {
+    let dir = TempDir::new("controls-pack");
+    let mut h = host_in(&dir);
+    ok(&mut h, "file.new", json!({"name": "Game", "seed": 3}));
+    ok(
+        &mut h,
+        "project.new",
+        json!({"path": "game", "id": "game", "name": "Game"}),
+    );
+    let root = dir.path().join("game");
+    fs::write(
+        root.join("controls.json"),
+        r#"{"gamecraft_controls": 1, "bindings": {"reload": ["KeyR"], "jump": []}}"#,
+    )
+    .unwrap();
+    let opened = ok(&mut h, "project.open", json!({"path": "game"}));
+    assert_eq!(opened["warnings"], json!([]), "{opened}");
+    let listed = ok(&mut h, "input.actions", json!({}));
+    let reload = find(&listed, "reload");
+    assert_eq!(reload["source"], "pack");
+    assert_eq!(inputs(reload), ["KeyR"]);
+    assert_eq!(reload["bindings"][0]["source"], "pack");
+    assert_eq!(find(&listed, "jump")["bindings"], json!([]));
+    assert_eq!(find(&listed, "fire")["source"], "default");
+    // The user adds T to reload: the pack's R stays, in the user's list now.
+    let added = ok(
+        &mut h,
+        "input.bind",
+        json!({"action": "reload", "binding": "KeyT"}),
+    );
+    assert_eq!(inputs(&added), ["KeyR", "KeyT"]);
+    assert_eq!(added["source"], "user");
+    // A file with an error: nothing of it is taken, the defaults are for its actions, and
+    // the answer says why.
+    fs::write(
+        root.join("controls.json"),
+        r#"{"gamecraft_controls": 1, "bindings": {"reload": ["KeyR"], "jmp": []}}"#,
+    )
+    .unwrap();
+    let opened = ok(&mut h, "project.open", json!({"path": "game"}));
+    let warnings = opened["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 1, "{opened}");
+    let warning = warnings[0].as_str().unwrap();
+    assert!(
+        warning.contains("the pack `game` has a controls.json that is not used")
+            && warning.contains("unknown action `jmp`; did you mean `jump`?"),
+        "{warning}"
+    );
+    let listed = ok(&mut h, "input.actions", json!({}));
+    assert_eq!(find(&listed, "jump")["source"], "default");
+    // A world without a pack: the pack layer is gone; the user's overrides stay.
+    ok(&mut h, "file.new", json!({"name": "Other"}));
+    let listed = ok(&mut h, "input.actions", json!({}));
+    let reload = find(&listed, "reload");
+    assert_eq!(reload["source"], "user");
+    assert_eq!(inputs(reload), ["KeyR", "KeyT"]);
+    ok(&mut h, "input.reset", json!({}));
+    assert_eq!(
+        find(&ok(&mut h, "input.actions", json!({})), "reload")["source"],
+        "default"
+    );
+}
+
+#[test]
+fn the_users_file_round_trips_and_a_bad_one_keeps_the_defaults() {
+    let dir = TempDir::new("controls-user");
+    let config = dir.path().join("config");
+    let file = gamecraft_automation::user_controls_file(&config);
+    assert!(
+        file.ends_with("gamecraft/controls.json"),
+        "{}",
+        file.display()
+    );
+    let mut h = host();
+    ok(
+        &mut h,
+        "input.bind",
+        json!({"action": "reload", "binding": "KeyR"}),
+    );
+    ok(
+        &mut h,
+        "input.bind",
+        json!({"action": "interact", "binding": {"input": "KeyF"}, "replace": true}),
+    );
+    h.write_user_controls(&file).unwrap();
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(text.contains("\"gamecraft_controls\": 1"), "{text}");
+    assert!(text.contains("\"KeyF\""), "{text}");
+    // A new host reads it back: the same overrides, the user's.
+    let mut other = host();
+    assert_eq!(other.read_user_controls(&file), None);
+    let listed = ok(&mut other, "input.actions", json!({}));
+    assert_eq!(inputs(find(&listed, "reload")), ["KeyR"]);
+    assert_eq!(find(&listed, "reload")["source"], "user");
+    assert_eq!(inputs(find(&listed, "interact")), ["KeyF"]);
+    assert_eq!(
+        other.user_controls_text(),
+        text,
+        "what was read is what is written"
+    );
+    // An empty layer removes the file; a missing file is no problem.
+    ok(&mut other, "input.reset", json!({}));
+    other.write_user_controls(&file).unwrap();
+    assert!(!file.exists());
+    assert_eq!(other.read_user_controls(&file), None);
+    // A file that cannot be used: told once, and the defaults stand.
+    fs::write(
+        &file,
+        "{\"gamecraft_controls\": 1, \"bindings\": {\"jmp\": []}}",
+    )
+    .unwrap();
+    let warning = other.read_user_controls(&file).unwrap();
+    assert!(
+        warning.contains("is not used") && warning.contains("unknown action `jmp`"),
+        "{warning}"
+    );
+    let listed = ok(&mut other, "input.actions", json!({}));
+    assert_eq!(find(&listed, "reload")["source"], "default");
+    // A file over the cap is not read at all.
+    let big = dir.path().join("big.json");
+    fs::write(&big, "x".repeat(1024 * 1024 + 1)).unwrap();
+    let warning = other.read_user_controls(&big).unwrap();
+    assert!(warning.contains("bytes, over the"), "{warning}");
+    // The config folder is found, or honestly not (this test does not depend on the machine).
+    let _ = gamecraft_automation::config_dir();
+}

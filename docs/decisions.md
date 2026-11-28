@@ -8,6 +8,44 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-11-28: Controls are data: actions, bindings, layered defaults
+
+The owner asked for controls as rich as a military simulator's, all rebindable (M10, pulled
+forward). The window's keys were hard-coded (`Key`, `Action`, `Controls` matching key codes).
+Decisions (`design/controls.md`):
+
+- **Named actions, bound in a map.** An action is a button, a held axis or a relative axis,
+  with a label, a group and who acts on it (`sim.input` or the window). A binding is a device
+  input by a physical name (`KeyW`, `F1`, `WheelUp`, `PadSouth`), optional modifiers, a
+  trigger (`press`, `release`, `hold`, `toggle`, `double_tap`, `long_press`) and, for an axis,
+  a scale. A binding with modifiers wins over the same input without them, and two actions on
+  one input are a conflict that is reported, never overwritten.
+- **Three layers, the top one that has an action giving its whole list.** The engine's
+  defaults (today's keys, so nothing moves), a pack's `controls.json` (a game sets its own),
+  the user's own overrides. The first time the user touches an action its list starts as a
+  copy of the one below: one binding moves nothing else, and a list the user touched is
+  theirs as a whole until they reset it. The alternative, additions and removals over the
+  layers, keeps a pack's later changes flowing through, at the price of a file that says less
+  plainly what an action is bound to; a game's own menu reads better from whole lists.
+- **Pure data and logic in the engine (L3), the files and the commands in the host (L4).**
+  `gamecraft-engine::controls` holds the actions, the layers, the file and the resolver that
+  turns device events and a time into levels, edges and values: no device, no file, no clock,
+  so every trigger is tested with a fake clock. The map is the *host's*, not the document's
+  (how a person at this host plays): never written into a world, never hashed, never in a
+  journal. So `input.actions`, `input.bind`, `input.unbind`, `input.reset` and
+  `input.conflicts` are host commands like `file.*` and `view.render`, and they reach a window
+  over its control channel; engine commands would have had to live in the session, where they
+  do not belong, or to grow a scope of their own.
+- **New actions are in the map before the simulation knows them.** `reload`, `crouch`,
+  `prone`, `stance_up`, `stance_down`, `stance_adjust`, `lean_left`, `lean_right`,
+  `lean_adjust` and `free_look` are actions now; their values are passed to `sim.input` only
+  when its spec lists the field, so this step works on its own and the simulation (r10) adds
+  the fields when it implements them.
+- **The user's layer is kept by the window**: natively in the config folder
+  (`$XDG_CONFIG_HOME/gamecraft/controls.json`), in the browser in the page's local storage; a
+  file that cannot be used is told once and the defaults stand for it. No new dependency for
+  the config folder: the two environment variables are read directly.
+
 ### 2026-11-28: A navigation mesh of integer voxels, built in the engine
 
 M3's open item 4 asked for a navigation mesh per cell and left open whether to write it or to

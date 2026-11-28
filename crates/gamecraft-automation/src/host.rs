@@ -308,6 +308,9 @@ pub struct Host {
     /// `--pack DIR`); it overrides the pack above the file too.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) default_pack: Option<PathBuf>,
+    /// The controls: every action with its bindings, layered (`crate::controls`). The host's,
+    /// not the document's: never hashed and never in a journal.
+    pub(crate) controls: gamecraft_engine::controls::ActionMap,
 }
 
 /// Milliseconds since the process started: the clock the session times what it derives with.
@@ -350,6 +353,7 @@ impl Host {
             pack: None,
             #[cfg(not(target_arch = "wasm32"))]
             default_pack: None,
+            controls: gamecraft_engine::controls::ActionMap::defaults(),
         }
     }
 
