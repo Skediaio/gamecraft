@@ -343,6 +343,12 @@ drops the earlier layer of its name).
   draw distance or, with `draw_distance: "root"` (a vehicle's weapon mount), as far as the
   entity's model; `attachment.set` swaps one and `attachment.remove {entity, path, cascade?}`
   takes one off, which shows the nodes again (`docs/design/attachments.md`).
+- An optic's dot is its model's to declare: a node at the centre of the lens
+  (`extras.gamecraft.reticle`) says the dot's radius in minutes of arc, its colour and brightness,
+  and the lens's clear radius; `asset.list` shows a model's `reticles`, with what is broken in a
+  declaration among its `warnings`. The renderer draws the dot through the lens, on the sight's
+  line, for an eye within it, so a world whose optics draw their dot needs no crosshair
+  (`view.set {crosshair: false}`; `docs/design/attachments.md`, *A reticle*).
 - `project.export {path}` writes the resolved world as one `.gamecraft` file, the format for
   tests and exchange; its answer names the pack that has the world's models (`pack`), the files
   it needs of one (`needs`) and the models none has (`missing`). The file draws its models when it

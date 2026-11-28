@@ -8,6 +8,31 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-11-28: A red dot is a collimated reticle drawn on the sight's axis; no screen crosshair is needed
+
+Found while playing (2026-11-28): a realism-first game switches the screen crosshair off
+(`view.crosshair: false`), and then the red-dot sight on the rifle shows no dot at all, so nothing
+can be aimed. Wanted: the dot of the optic itself, where a real one is. Decisions:
+
+- **The model declares it**, in `extras.gamecraft.reticle` on one node at the centre of the lens
+  whose -Z is the sight's line: the dot's shape, its radius in minutes of arc, its colour and
+  brightness, and the clear radius of the lens (else the node's scale). Chosen over a component on
+  the entity (the dot is a property of the optic's model and travels with the attachment; nothing
+  of it is world data a command edits) and over a convention without a declaration (a radius and a
+  colour cannot be read off the geometry).
+- **It is drawn data.** Nothing moves in the simulation for it and nothing of it enters the state
+  hash. It is read with the sockets in the walk over the model, listed by `asset.list`, and a bad
+  field is a warning that names it, as a broken socket declaration is.
+- **It is collimated.** The dot appears where the sight's line meets the far distance, for any eye
+  within the lens: the eye moving behind the lens does not move the dot (no parallax), and out of
+  the lens it is gone. Chosen over a dot painted on the lens (it would slide over the target with
+  the eye) and over a ray from the camera (it would aim where the player looks, not where the
+  weapon points).
+- **It is hidden as the lens is.** The point is depth-tested on the lens's plane: what stands
+  between the eye and the lens hides it, what is behind the lens does not.
+- **The crosshair stays a rule of the world.** A game whose optics draw their dot needs none; one
+  with iron sights only may keep it.
+
 ### 2026-11-28: A navigation mesh of integer voxels, built in the engine
 
 M3's open item 4 asked for a navigation mesh per cell and left open whether to write it or to
