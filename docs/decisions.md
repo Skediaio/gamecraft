@@ -200,9 +200,9 @@ for the format and the key, `gamecraft-automation/src/far_cache.rs` for the fold
 ### 2026-11-29: A body has hit zones, plates take their thickness off the zone, and a round goes through tissue by its own depth
 
 Realism first (the owner: "as real as possible"): until now a character was one scalar health
-with a flat `armor`, a hit anywhere the same, and no plate stopped a round. Wanted: what the
-research proposes at concept level (`rb-ballistics-research.md` 6.2): zones, plates on the
-currency of *Materials*, a tissue rule. Decisions (M5 step 3, `design/ballistics.md`, *Bodies*):
+with a flat `armor`, a hit anywhere the same, and no plate stopped a round. Wanted: zones,
+plates on the currency of *Materials* and a tissue rule, as the ballistics research of that day
+proposes at concept level. Decisions (M5 step 3, `design/ballistics.md`, *Bodies*):
 
 - **Two components, opt-in, so nothing that exists moves.** A `hit_zones` component and a
   `plates` component; a character with either has hit zones, one with neither is hit as one
@@ -253,7 +253,7 @@ currency of *Materials*, a tissue rule. Decisions (M5 step 3, `design/ballistics
 Realism first (the owner: "as real as possible"): until now the first thing a round met ended its
 flight, so a board of drywall stopped a rifle round like concrete. Wanted: what a wall, a door, a
 car door and a sandbag do to a round, with numbers a pack can tune. Decisions (M5 step 2,
-`design/ballistics.md`, *Materials*; the research of 2026-11-29, `rb-ballistics-research.md` §5):
+`design/ballistics.md`, *Materials*, from the ballistics research of that day):
 
 - **One number does the work: a penetration resistance in megapascals.** The energy a round
   leaves behind per metre of its path and per square millimetre of its front, the strength term

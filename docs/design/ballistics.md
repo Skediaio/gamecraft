@@ -335,7 +335,7 @@ something, leaves the terrain or reaches `max_flight_s`, as ever.
 ## Bodies
 
 Where a round hits a character, what it costs there and what its armour does. Built 2026-11-29
-(M5 step 3). The concept is the research's (*Damage*, `rb-ballistics-research.md` 6.2): zones,
+(M5 step 3). The concept is the ballistics research's of that day: zones,
 plates on the currency of *Materials*, and a round's own depth in tissue instead of energy per
 front (in gelatin two rounds of equal energy per front stop at 0.23 m and 0.60 m). A character
 without a `hit_zones` and without a `plates` component is what it always was: one hit volume,
