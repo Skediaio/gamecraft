@@ -5,8 +5,9 @@ use gamecraft_engine::{Session, example_world};
 use gamecraft_math::StateHasher;
 use gamecraft_sim::TICK_HZ;
 use gamecraft_sim::physics::{Material, Physics, Pose, Velocity};
-use gamecraft_world::{Component, EntityDraft, Launcher, MadeOf, Shape, ShapeKind, Terrain, World};
-use gamecraft_world::{EntityId, Terrain, World};
+use gamecraft_world::{
+    Component, EntityDraft, EntityId, Launcher, MadeOf, Shape, ShapeKind, Terrain, World,
+};
 use serde_json::{Value, json};
 
 /// A play is hashed every this many ticks (one second).
