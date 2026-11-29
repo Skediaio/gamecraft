@@ -44,10 +44,51 @@ jobs:
       - name: Software Vulkan adapter (wgpu)
         run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
       # fmt, clippy, tests, the layer check and the wasm check, in that order.
-      - run: cargo xtask ci
+      - id: gate
+        run: cargo xtask ci
         env:
           # Tests that need a GPU fail instead of skipping when no adapter exists.
           GAMECRAFT_REQUIRE_GPU: 1
+      # DIAGNOSTIC (removed in the next commit): the offscreen tests in each way of taking the
+      # GPU, and the old way under gdb, so that the log holds the backtrace of the SIGSEGV of
+      # run 46286074615.
+      - name: The offscreen tests' crash (diagnostic)
+        if: always()
+        continue-on-error: true
+        run: |
+          set +e
+          export GAMECRAFT_REQUIRE_GPU=1
+          bin=$(find target -type f -name 'offscreen-*' -perm -u+x | head -1)
+          echo "binary: $bin; the gate's outcome: ${{ steps.gate.outcome }}"
+          lscpu | grep -E 'Model name|^CPU\(s\)'
+          free -m | sed -n 2p
+          sudo apt-get install -y -qq gdb >/dev/null 2>&1; gdb --version | head -1
+          attempt() {
+            # attempt <label> [VAR=value ...] -- plain|gdb
+            local label=$1; shift
+            local envs=()
+            while [ "$1" != -- ]; do envs+=("$1"); shift; done
+            shift
+            echo "::group::$label"
+            local start=$SECONDS
+            if [ "$1" = gdb ]; then
+              env "${envs[@]}" timeout 1500 gdb -q -batch -ex 'set pagination off' \
+                -ex 'handle SIGSEGV SIGBUS SIGILL SIGFPE stop print' -ex run \
+                -ex 'info registers rip' -ex 'thread apply all bt 40' \
+                --args "$bin" --nocapture
+            else
+              env "${envs[@]}" timeout 1500 "$bin" --nocapture
+            fi
+            echo "::endgroup::$label: exit $? after $((SECONDS - start)) s (139 is a SIGSEGV)"
+          }
+          attempt "own devices in parallel threads (how the file was), plain" GAMECRAFT_TEST_GPU_MODE=own -- plain
+          attempt "own devices in parallel threads (how the file was), under gdb" GAMECRAFT_TEST_GPU_MODE=own -- gdb
+          attempt "own devices in parallel threads, 256-bit vectors" GAMECRAFT_TEST_GPU_MODE=own LP_NATIVE_VECTOR_WIDTH=256 -- plain
+          if [ "${{ steps.gate.outcome }}" != success ]; then
+            attempt "own devices, one test at a time" GAMECRAFT_TEST_GPU_MODE=own-serial -- plain
+            attempt "one device, the tests in parallel threads" GAMECRAFT_TEST_GPU_MODE=shared-parallel -- plain
+            attempt "one device, one test at a time (the gate's way), under gdb" GAMECRAFT_TEST_GPU_MODE=shared -- gdb
+          fi
 
   # The determinism scenarios natively and as WebAssembly in Node, every hash compared
   # (docs/architecture.md, Determinism).
