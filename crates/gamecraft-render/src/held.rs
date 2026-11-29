@@ -50,8 +50,16 @@ pub const WALK_SPEED_MPS: f64 = 1.6;
 pub const BOB_M: f64 = 0.012;
 /// The share of the bob that is left while aimed.
 pub const BOB_AIM_SHARE: f64 = 0.3;
-/// A step of walking, metres: the bob beats at the speed divided by this.
+/// A step of walking, metres: the walk's steps follow at its speed over this.
 pub const BOB_STRIDE_M: f64 = 0.75;
+/// How much bigger than the walk's the bob gets, at the most: running (the default character
+/// runs at 5 m/s, three times its walk) then reads as a fast walk with a firmer stride, not
+/// as a double swing.
+pub const BOB_RUN_SHARE: f64 = 1.25;
+/// How much faster the steps follow with the speed: the cadence is the walk's times the
+/// ratio of the speed to it, to this power (3 times the speed is 1.4 times the cadence, a
+/// runner's against a walker's; the stride grows with what is left).
+pub const BOB_CADENCE_POWER: f64 = 0.3;
 
 /// How far the weapon has moved from the hip to the sights, 0 to 1, over time: the aim button
 /// held or let go starts a move from wherever it is, and the rest of the way takes
@@ -233,14 +241,19 @@ pub fn fov_deg(base_deg: f64, aim: f64) -> f64 {
 
 /// How far walking at `speed_mps` moves the weapon, metres `[right, up]` in the view's axes,
 /// at `time_s`: a swing to each step and a lift on each footfall, sized by the speed and
-/// lessened by `aim` (0 to 1). Still at rest, and for numbers that are not finite.
+/// lessened by `aim` (0 to 1). Up to the walk's speed the bob grows with it; faster, by no
+/// more than [`BOB_RUN_SHARE`], while the steps follow at the walk's cadence times the ratio
+/// of the speed to it, to the [`BOB_CADENCE_POWER`]. Still at rest, and for numbers that are
+/// not finite.
 pub fn bob_m(speed_mps: f64, aim: f64, time_s: f64) -> [f64; 2] {
     if !(speed_mps.is_finite() && time_s.is_finite() && aim.is_finite()) {
         return [0.0; 2];
     }
-    let share = (speed_mps.abs() / WALK_SPEED_MPS).min(2.0);
-    let amplitude = BOB_M * share * (1.0 - (1.0 - BOB_AIM_SHARE) * aim.clamp(0.0, 1.0));
-    let phase = time_s * (speed_mps.abs() / BOB_STRIDE_M) * core::f64::consts::TAU;
+    let over_walk = speed_mps.abs() / WALK_SPEED_MPS;
+    let amplitude =
+        BOB_M * over_walk.min(BOB_RUN_SHARE) * (1.0 - (1.0 - BOB_AIM_SHARE) * aim.clamp(0.0, 1.0));
+    let cadence_hz = (WALK_SPEED_MPS / BOB_STRIDE_M) * over_walk.powf(BOB_CADENCE_POWER);
+    let phase = time_s * cadence_hz * core::f64::consts::TAU;
     [
         amplitude * 0.8 * phase.sin(),
         -amplitude * (2.0 * phase).cos(),
@@ -693,17 +706,75 @@ mod tests {
         assert_eq!(sway, Sway::STILL);
     }
 
+    /// The bob over a minute of `speed_mps` at `aim`: the widest swing to the side, the
+    /// highest lift, and how many steps a second (a step: the swing back through the middle
+    /// to the right).
+    fn bob_numbers(speed_mps: f64, aim: f64) -> (f64, f64, f64) {
+        let (mut swing, mut lift, mut steps) = (0.0_f64, 0.0_f64, 0_u32);
+        let (dt, span) = (0.0005, 60.0);
+        let mut last = 0.0;
+        for n in 0..(span / dt) as usize {
+            let [x, y] = bob_m(speed_mps, aim, n as f64 * dt);
+            swing = swing.max(x.abs());
+            lift = lift.max(y.abs());
+            if last <= 0.0 && x > 0.0 {
+                steps += 1;
+            }
+            last = x;
+        }
+        (swing, lift, f64::from(steps) / span)
+    }
+
+    /// Within a fiftieth.
+    fn near(a: f64, b: f64) -> bool {
+        (a - b).abs() <= 0.02 * b.abs().max(1e-9)
+    }
+
+    /// Nothing at rest, and for numbers that are not finite. Walking at 1.6 m/s: a swing of
+    /// 9.6 mm, a lift of 12 mm and 2.13 steps a second (a stride of 0.75 m). Running at 5 m/s
+    /// (the default character's run, three times its walk) is a fast walk with a firmer
+    /// stride, not a double swing: a quarter more bob (12 and 15 mm) at 1.4 times the
+    /// cadence (3 steps a second), and no more however fast. A third of it while aimed.
     #[test]
     fn the_bob_is_small_less_when_aimed_and_nothing_at_rest() {
         assert_eq!(bob_m(0.0, 0.0, 1.0), [0.0; 2]);
         assert_eq!(bob_m(f64::NAN, 0.0, 1.0), [0.0; 2]);
-        let (hip, aimed) = (bob_m(1.6, 0.0, 0.3), bob_m(1.6, 1.0, 0.3));
-        assert!(hip[0].abs() <= BOB_M * 0.8 + 1e-12 && hip[1].abs() <= BOB_M + 1e-12);
-        assert!(aimed[0].abs() <= hip[0].abs() * BOB_AIM_SHARE + 1e-12);
-        assert!(aimed[1].abs() <= hip[1].abs() * BOB_AIM_SHARE + 1e-12);
-        // Faster: bigger, up to twice.
-        let run = bob_m(5.0, 0.0, 0.3);
-        assert!(run[1].abs() <= 2.0 * BOB_M + 1e-12);
+        assert_eq!(bob_m(1.6, f64::NAN, 1.0), [0.0; 2]);
+        assert_eq!(bob_m(1.6, 0.0, f64::NAN), [0.0; 2]);
+        let (walk_swing, walk_lift, walk_steps) = bob_numbers(WALK_SPEED_MPS, 0.0);
+        assert!(
+            near(walk_swing, 0.8 * BOB_M) && near(walk_lift, BOB_M),
+            "walking: {walk_swing} {walk_lift}"
+        );
+        assert!(
+            near(walk_steps, WALK_SPEED_MPS / BOB_STRIDE_M),
+            "the walk's cadence: {walk_steps}"
+        );
+        let (run_swing, run_lift, run_steps) = bob_numbers(5.0, 0.0);
+        assert!(
+            near(run_swing, 0.8 * BOB_M * BOB_RUN_SHARE) && near(run_lift, BOB_M * BOB_RUN_SHARE),
+            "running: {run_swing} {run_lift}"
+        );
+        assert!(
+            near(run_steps / walk_steps, 1.4),
+            "a runner's cadence: {} times the walk's",
+            run_steps / walk_steps
+        );
+        // No more however fast.
+        let (faster_swing, faster_lift, _) = bob_numbers(9.0, 0.0);
+        assert!(
+            near(faster_swing, run_swing) && near(faster_lift, run_lift),
+            "past the cap: {faster_swing} {faster_lift}"
+        );
+        // The same cadence aimed, the stated share of the bob.
+        let (aimed_swing, aimed_lift, aimed_steps) = bob_numbers(5.0, 1.0);
+        assert!(
+            near(aimed_swing, run_swing * BOB_AIM_SHARE)
+                && near(aimed_lift, run_lift * BOB_AIM_SHARE)
+                && near(aimed_steps, run_steps),
+            "aimed: {aimed_swing} {aimed_lift} {aimed_steps}"
+        );
+        let hip = bob_m(1.6, 0.0, 0.3);
         let held = Held::at(0.0, [0.0; 2], 1.6, 0.3);
         assert_eq!(held.bob_m, hip);
     }

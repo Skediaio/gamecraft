@@ -50,7 +50,11 @@ Decisions in `decisions.md` (*Weapon animation without a skeleton*).
   barrel points along -Z, as an entity faces.
 - **The flash**: a point light of 6 000 lm, warm, reaching 12 m, and a quad of 0.35 m that
   glows and faces the camera, at the muzzle. It shows for two frames at 60 a second (one at a
-  slower frame rate), casts no shadow, and 16 show at once; 256 are kept.
+  slower frame rate), casts no shadow, and 16 show at once; 256 are kept. The weapon held in
+  the first person is the one exception for the quad: seen from a few tens of centimetres
+  behind its muzzle, it spans what 0.35 m spans at 4 m (5 degrees), so it is a small flash at
+  the muzzle and not a square in the eye; with no muzzle known, the light alone
+  (`held-weapon.md`, 2026-11-29).
 - At most 256 clips play at once; a later shot of the same clip on the same entity replaces
   the play. A world that is closed leaves nothing playing.
 

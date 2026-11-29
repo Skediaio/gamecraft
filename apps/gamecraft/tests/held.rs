@@ -1,7 +1,8 @@
 //! The held weapon of the window, without a GPU: the aim button is an input field the
 //! simulation hears; in the first person the weapon moves to the sights over a quarter of a
 //! second while the view narrows, and back when the button is let go; a fast look hangs it a
-//! little behind and it settles; walking bobs it. In the third person none of that is drawn.
+//! little behind and it settles; walking bobs it, running a quarter more, and the camera
+//! itself does not move. In the third person none of that is drawn.
 
 // Integration tests are compiled as their own crates, outside `cfg(test)`, so clippy.toml's
 // test allowances do not reach them. The window's camera maths is for display only, never for
@@ -204,4 +205,56 @@ fn walking_bobs_the_weapon_less_when_aimed_and_standing_does_not() {
     game.key(Key::Back, false);
     frames(&mut game, 120);
     assert_eq!(game.held().unwrap().bob_m, [0.0; 2]);
+}
+
+/// The widest swing to the side and the highest lift of the weapon's bob, and the highest and
+/// the lowest the eye of the view reaches, over two seconds of frames.
+fn bob_and_eye(game: &mut Game) -> (f64, f64, [f64; 2]) {
+    let (mut swing, mut lift) = (0.0_f64, 0.0_f64);
+    let (mut highest, mut lowest) = (f64::MIN, f64::MAX);
+    for _ in 0..120 {
+        game.frame(DT);
+        let held = game.held().expect("the first person holds the weapon");
+        swing = swing.max(held.bob_m[0].abs());
+        lift = lift.max(held.bob_m[1].abs());
+        let y = game.camera(16.0 / 9.0).position[1];
+        highest = highest.max(y);
+        lowest = lowest.min(y);
+    }
+    (swing, lift, [highest, lowest])
+}
+
+/// Running is a fast walk with a firmer stride: the weapon bobs more than walking, by a
+/// quarter at the most, where it swung twice as far and three times as fast before. The
+/// camera itself does not bob: the eye stays where it stands while the weapon moves.
+#[test]
+fn running_bobs_the_weapon_a_little_more_than_walking_and_the_camera_does_not() {
+    let mut game = first_person();
+    frames(&mut game, 10);
+    let standing = game.camera(16.0 / 9.0).position[1];
+    game.key(Key::Forward, true);
+    let (walk_swing, walk_lift, walk_eye) = bob_and_eye(&mut game);
+    assert!(
+        walk_swing > 0.0 && walk_lift > walk_swing,
+        "walking bobs the weapon: {walk_swing} {walk_lift}"
+    );
+    assert!(
+        near(walk_eye[0], standing) && near(walk_eye[1], standing),
+        "the eye stays at its height while walking: {walk_eye:?} against {standing}"
+    );
+    game.key(Key::Run, true);
+    let (run_swing, run_lift, run_eye) = bob_and_eye(&mut game);
+    println!("walk {walk_swing} {walk_lift}; run {run_swing} {run_lift}");
+    assert!(
+        run_swing > walk_swing && run_swing <= walk_swing * 1.25 + 1e-9,
+        "running swings a quarter more at the most: {run_swing} against {walk_swing}"
+    );
+    assert!(
+        run_lift > walk_lift && run_lift <= walk_lift * 1.25 + 1e-9,
+        "and lifts a quarter more at the most: {run_lift} against {walk_lift}"
+    );
+    assert!(
+        near(run_eye[0], standing) && near(run_eye[1], standing),
+        "the eye stays at its height while running: {run_eye:?} against {standing}"
+    );
 }

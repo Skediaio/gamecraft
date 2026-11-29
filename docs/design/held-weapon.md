@@ -71,8 +71,14 @@ What is mounted on the weapon is drawn on its own sockets as before, on that fra
 kick moves the whole weapon (2 degrees up, 5 cm back, the spring of *Animation*), and its
 moving parts are not kicked again while it is held. Its muzzle flash shows at the weapon's
 `muzzle` socket (the last one along what is mounted on the muzzles), else at the front of its
-box, else where the simulation puts it. The near plane of a view through the eyes stays at
-10 cm: the stock and the rear of a receiver behind it are simply not in the picture.
+box; with neither known, the first person shows no quad at all and the light alone. Seen from
+behind, the eye a few tens of centimetres from the muzzle, that quad is small: it spans what
+the engine's 0.35 m quad spans at `FLASH_HELD_DISTANCE_M` 4 m (5 degrees), as every other
+flash looks from there, and it is depth-tested like anything else, so the weapon's own body
+hides what of it lies behind the receiver (2026-11-29, from a play test: the engine's quad
+62 cm from the eye filled the view behind the optic). The near plane of a view through the
+eyes stays at 10 cm: the stock and the rear of a receiver behind it are simply not in the
+picture.
 
 ## The motions
 
@@ -83,7 +89,12 @@ All of it is for the picture only: the simulation never hears of it.
 | the move between the hip and the sights | `AIM_TIME_S` 0.25 s over the whole way, eased; interrupted, the rest takes that in proportion |
 | the field of view while aimed | `AIM_FOV_SHARE` 0.88 of the view's (70 degrees become 61.6): a red dot magnifies nothing. Data per optic later |
 | the lag behind a fast turn | the weapon's look hangs `SWAY_LAG_S` 0.05 s behind the view's (100 degrees a second: 5 degrees), at most `SWAY_MAX_DEG` 5 degrees, back with a time constant of `SWAY_SETTLE_S` 0.1 s; a clock that jumps more than 0.25 s swings nothing |
-| the bob of walking | `BOB_M` 12 mm at `WALK_SPEED_MPS` 1.6 m/s (a swing to each step and a lift on each footfall, the step `BOB_STRIDE_M` 0.75 m), with the speed up to twice, and `BOB_AIM_SHARE` 0.3 of it while aimed |
+| the bob of walking | `BOB_M` 12 mm at `WALK_SPEED_MPS` 1.6 m/s (a swing to each step and a lift on each footfall), the walk's steps following at its speed over `BOB_STRIDE_M` 0.75 m (2.13 a second); faster, at most `BOB_RUN_SHARE` 1.25 times the walk's bob, however fast, and the steps at the walk's cadence times the ratio of the speed to it, to the `BOB_CADENCE_POWER` 0.3 (a runner's cadence is 1.4 times a walker's: 3 steps a second at the default 5 m/s, where the stride grows to 1.67 m); and `BOB_AIM_SHARE` 0.3 of it while aimed. The camera itself does not bob or roll |
+
+The bob's numbers come from a play test (2026-11-29): with the bob proportional to the speed,
+up to twice, and its rate the speed over the stride, running swung the weapon twice as far and
+three times as fast, which read as exaggerated; a runner moves a little more than a walker, on
+a firmer stride.
 
 The window owns the aim and the lag over its own clock (one that goes on while the simulation
 is paused, so nothing jumps when it resumes); a picture (`view.render`) is settled: fully at

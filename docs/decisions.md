@@ -2193,6 +2193,19 @@ crosshair, so aiming happens through the sight. What was built: `design/held-wea
   constant until a pack needs an optic that magnifies. The move takes a quarter of a second.
 - **`aiming` is hashed only while true**: every script and world that never sends it keeps its
   hashes. Hip fire is four times as wide as aimed fire.
+- **The shooter's own flash is a small flash at the held weapon's muzzle, or no quad**
+  (2026-11-29, play test: aimed through a red dot while firing, the engine's quad of 0.35 m
+  62 cm from the eye filled the view behind the optic). Seen from behind the quad spans what
+  the engine's spans at 4 m, 5 degrees, and is depth-tested like everything else; the light is
+  the same 6 000 lm as any flash; with no muzzle known (no socket, no box) there is no quad at
+  all, where before the quad at the simulation's muzzle, a few centimetres under the eye,
+  was worse still. Chosen over a textured or soft-edged flash: the engine draws every flash
+  as the same bare quad, and a flash texture would be an asset to licence.
+- **Running bobs the weapon by a quarter more than walking, at 1.4 times its cadence**
+  (2026-11-29, the same play test: with the bob and its rate proportional to the speed, running
+  swung the weapon twice as far and three times as fast). A runner's cadence is about 1.4
+  times a walker's; the stride takes the rest. The camera itself never bobbed or rolled: the
+  eye follows the interpolated pose only.
 
 ### 2026-11-29: A launcher's sight height and zero are two fields of its own
 
