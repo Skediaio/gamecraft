@@ -55,6 +55,41 @@ until VisionCraft skins (`design/animation.md`, *The pose of a skeleton*).
 - **Not yet:** drawing it (VisionCraft's palettes), the renderer evaluating the pose per
   frame, the joint names a pack declares, the feet on terrain (stage 7).
 
+### 2026-11-29: A character's locomotion clips are found by name, with eight directions and a declared speed
+
+M6, stage 5 (`gamecraft-render/src/locomotion.rs`), pure on the CPU until VisionCraft skins
+(`design/animation.md`, *Clips by name and the locomotion graph*). What the plan left open,
+chosen so a pack's files can be written against it:
+
+- **The clips are named by what they are** (`idle`, `walk`, `run`, `crouch_idle`,
+  `crouch_walk`, `prone_idle`, `crawl`, and optionally `turn_l`, `turn_r`, `jump`, `land`), as a
+  weapon's `fire` and `reload`. A missing clip falls back along a chain and is said once per
+  asset; the last resort is the stance pose, never a clip of another band's posture unless the
+  plan's chain says so (`crouch_walk` to `walk`). Chosen over a declared list in the file: a
+  file that names its clips this way needs no other declaration, and an agent reading
+  `asset.list` sees at once what a character can do.
+- **The eight directions are suffixes**: `walk`, `walk_forward_left`, `walk_left`,
+  `walk_back_left`, `walk_back`, `walk_back_right`, `walk_right`, `walk_forward_right`. The
+  plan named three of them; the diagonals follow the same words. The body faces where the
+  simulation faces it, so these are strafes and back-steps, and one clock per clip family keeps
+  the directions in step.
+- **What the file says of a clip is in `extras.gamecraft`**: `speed_mps`, the speed it was
+  captured at (the playback rate is the simulation's speed over it, clamped to 0.5 and 2), and
+  `loop`. A clip without them plays at its own rate. The reader reads no extras yet; the host
+  hands them over.
+- **Clips are in place, and the root is never followed.** The simulation moves the character.
+  A looping clip whose root travels is said, not corrected: making a clip in place is the
+  asset pipeline's job, and a linear strip would guess at the sway.
+- **The graph has a state per band and mode, bridged by a crossfade of 0.2 s** (the plan's 0.15
+  to 0.25); a still character turns in place above 60 degrees a second and goes on to 30;
+  0.05 m/s is still (the simulation's own `MOVING_SPEED_MPS`); the bands are the simulation's
+  own. Walking and running are two states, so the crossfade is the speed axis of the plan's
+  two-dimensional blend and a sprint does not pop.
+- **The posture goes on top of a clip, planting nothing.** A walking leg cannot be pinned, so
+  the stance pose's shift and leg solve are not applied to a clip's pose; its lean, look,
+  lying shift and height are (`Skeleton::in_posture`), and how far the clip's head then is from
+  where the simulation has it is said at load. Nothing is hashed.
+
 ### 2026-11-29: A character held back steps up onto the step its circle meets, and keeps that edge
 
 A two-storey house of a real-place map failed its walk at five of six places along a street.

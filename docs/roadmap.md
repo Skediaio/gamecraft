@@ -558,9 +558,12 @@ Begun 2026-11-29, before the skinning exists: the pose maths (`design/animation.
 of a skeleton*), pure on the CPU and proven against the simulation's posture at every notch: a
 skeleton and its palette, blending, a two-bone solver and the stance pose (scaled to the
 character, the head where the simulation says, feet planted, a lean, a look). Reading glTF
-skins runs in parallel. **Open:** VisionCraft's skinning; drawing skinned meshes; the renderer
-evaluating the pose per frame; clips, the locomotion graph, gear, the first-person body, the
-levels and `anim.*`.
+skins runs in parallel. Then the locomotion graph (`design/animation.md`, *Clips by name and
+the locomotion graph*), pure on the CPU too: a file's clips found by name with fallbacks,
+blends over eight directions, a crossfade between states, the playback rate from the clip's
+declared speed, and the posture of the stance pose on top. **Open:** VisionCraft's skinning;
+drawing skinned meshes; the renderer evaluating a pose per frame and keeping a locomotion
+state per character; gear, the first-person body, the levels and `anim.*`.
 
 ## M7: Navigation and AI
 

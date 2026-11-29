@@ -145,13 +145,164 @@ bytes per character; a hundred characters near the camera are 0.7 MiB a frame.
   capsule's foot end. The eyes of a crouch are 0.27 m ahead of the feet the simulation counts
   them over.
 
+## Clips by name and the locomotion graph
+
+A character's locomotion is a set of clips found **by name**, played by a small graph that
+follows what the simulation says the character does. Built 2026-11-29
+(`gamecraft-render/src/locomotion.rs`, M6, stage 5): pure maths on the CPU, not drawn until
+VisionCraft skins. Decisions in `decisions.md` (*A character's locomotion clips are found by
+name, with eight directions and a declared speed*).
+
+### The file
+
+- The clips a file holds for its locomotion, and what each is for:
+
+  | Clip | Plays when the character | Band |
+  |---|---|---|
+  | `idle` | stands still | stand |
+  | `walk`, `run` | walks, runs | stand (running is standing only) |
+  | `crouch_idle`, `crouch_walk` | is crouched, still or walking | crouch |
+  | `prone_idle`, `crawl` | is prone, still or crawling | prone |
+  | `turn_l`, `turn_r` (optional) | turns in place to its left, its right | stand |
+  | `jump`, `land` (optional) | leaves the ground, is back on it | stand |
+
+- **Eight directions.** A moving clip may have variants for where the character moves towards,
+  by the suffix of the clip's name: `walk` ahead, `walk_forward_left` (45 degrees), `walk_left`
+  (90), `walk_back_left` (135), `walk_back` (180), `walk_back_right`, `walk_right`,
+  `walk_forward_right`. Angles are counter-clockwise from the facing; the body itself faces
+  where the simulation faces it, so these are strafes and back-steps.
+- **What the file says of a clip** is in `extras.gamecraft`: `speed_mps`, the speed the clip
+  was captured at (a moving clip plays at the simulation's speed over it), and `loop`. The
+  renderer's reader does not read extras yet, so the host hands them over by clip name
+  (`ClipInfo`); a clip without an entry plays at its own rate and loops, unless it is `jump`
+  or `land`, which play once and hold their last key.
+- **Clips are in place.** The simulation moves the character; the instance matrix is its, and
+  a clip's root is never followed. A standing or crouched clip keeps its feet on the ground
+  around the model's origin; a prone one has the feet end at the origin and the body along the
+  facing, as the stance pose has (`StanceClips`). A looping clip whose root travels more than
+  3 % of the model's stand height over its cycle is said: it must be made in place.
+- **Fallback chains.** A clip the file lacks is replaced by the next of its chain, and the
+  last resort is the stance pose:
+
+  | State | Chain |
+  |---|---|
+  | stand idle | `idle`, the stance pose |
+  | stand walk | `walk`, `idle`, the stance pose |
+  | stand run | `run`, `walk`, `idle`, the stance pose |
+  | crouch idle | `crouch_idle`, the stance pose |
+  | crouch walk | `crouch_walk`, `walk`, `idle`, the stance pose |
+  | prone idle | `prone_idle`, the stance pose |
+  | prone crawl | `crawl`, `prone_idle`, the stance pose |
+
+  A clip of another band stands or crouches where the simulation has the body lower; the
+  sentence says so. The optional clips have no fallback: without them a turning character
+  plays its idle, and one in the air what it played on the ground.
+- **Said once per asset** (`LocomotionClips::sentences`, for `asset.list`): a clip that is not
+  well-formed (it is not played), a `speed_mps` that is not a positive number (ignored), the
+  nodes a clip moves that carry no joint of the skin (their channels are left out; the root
+  and any node joints hang under stay), a looping clip whose root travels, each state that
+  falls back along its chain, and a clip that puts the top of the head more than 0.2 m from
+  where the simulation has it at the band's notch, measured at four phases of the clip. A
+  file with none of the clips is no character's locomotion (`is_empty`) and says nothing.
+- A one-key or channel-less clip is a still pose.
+
+### The graph
+
+The host keeps a `LocomotionState` per character and calls `step(set, skeleton, motion, dt_s)`
+every frame. Each step:
+
+1. **The state the motion asks for.** In the air, `jump`, when the file has it. Landing, for
+   as long as the `land` clip lasts, when the character is back on the ground after a step off
+   it. Otherwise in the **band** of the posture (`upright`: prone below 0.325, crouch below
+   0.725, standing above, the simulation's own bands): **idle** below 0.05 m/s (the
+   simulation's `MOVING_SPEED_MPS`), **turning in place** when still and the facing turns
+   faster than 60 degrees a second, going on until it turns slower than 30 (standing, with
+   the clips), **running** when the simulation lets it run and its input asks to, else
+   **moving**.
+2. **The crossfade.** A new state fades in over `FADE_S`, 0.2 s, over all that still played;
+   each state under it keeps what the fades above leave, so the shares sum to one at every
+   time. When a state's share is exactly the whole picture the rest is dropped: from then on
+   the picture is that state's own, to the bit. At most four states play at once; beyond, the
+   oldest goes and the rest are scaled to one again. The first step enters a state without a
+   fade.
+3. **What a state plays.** Its clip family: over the **direction** of travel (`move_dir_deg`)
+   the two neighbouring variants on the circle, by the angle between them; exactly on a
+   direction, that clip alone; the forward clip alone when the file has no variants. One clock
+   per family, in seconds of the forward clip; a variant is sampled at the same share of its
+   own duration, so the directions keep step (the left foot does not swap with the right when
+   the character strafes). A gait that follows a gait starts at the same share of its cycle.
+4. **The rate.** A moving state's clock runs at the simulation's speed over the clips'
+   declared `speed_mps` (weighed by their shares), clamped to 0.5 and 2. A clip that does not
+   say, an idle, a turn, a jump and a landing play at 1. Walking and running are two states,
+   so the crossfade between them is the speed axis of the blend.
+5. **The posture.** The blended clips go through `Skeleton::in_posture`: the lean and the look
+   as the stance pose takes them, a lying body's eyes at the simulation's `reach`, the model
+   scaled to the character's height. Nothing is shifted up or down and no foot is planted: the
+   clip's own feet and height stand. How far the clip's head and eyes then are from where the
+   simulation has them is in the report, and said at load beyond 0.2 m.
+
+`Motion` carries what the graph needs: `speed_mps`, `move_dir_deg`, `turn_rate_deg`,
+`grounded` and `run`. The host fills them from the simulation; `Motion::direction_of` gives
+the speed and the direction of a velocity for a facing, `Motion::turn_rate` the turn rate of
+two facings a step apart. The simulation turns a character in one tick, so a turn rate taken
+over one tick is a spike: the window should average it over a few ticks, or turns in place
+show only while the facing keeps moving. `Body::velocity` is the velocity the input asked for,
+also on a tick a wall held the character back: a host that wants a character pushing a wall to
+stand still takes the speed from the positions instead.
+
+The clock is `f64` and accumulates the steps; the maths is `f32` with `libm`, as the pose is.
+The same motions and steps give the same bits. Nothing is hashed: the locomotion takes plain
+numbers and gives a pose, and a run that steps it every tick hashes as one that never does.
+
+### Checked
+
+`tests/locomotion.rs`, on the mannequin with its locomotion clips built in code:
+
+- The bands are the simulation's at every notch and between them; 0.05 m/s is its own still
+  threshold.
+- Each state plays the clip it should; a file with only `walk` and `idle` says in six
+  sentences what falls back and how far the standing walk misses the crouch; a file with none
+  of them says nothing; a broken clip, a bad speed, a travelling root and a channel that
+  carries no joint are each said once.
+- The rate is the quotient, clamped, for walking, running, crouching and crawling; a clip
+  without a declared speed plays at 1.
+- Over 6 000 steps of a script of changing postures, speeds, directions, turns, jumps and
+  landings, the weights sum to one at every step and nothing is not finite.
+- A crossfade into a state grows strictly from exactly nothing to exactly the whole picture
+  in 0.2 s, and from then on the picture is what that state draws alone, to the bit; a run
+  after a walk starts where the walk was in its cycle.
+- The feet cross at the cadence the speed implies: every half cycle of the walk, divided by
+  the rate, at five speeds including both clamps (asserted within 1.5 %, measured within a
+  microsecond).
+- The eight directions blend along the circle, across the seam too, exactly on a direction,
+  and keep step; without the variants the forward clip is every direction.
+- Turns in place enter above 60 degrees a second and hold to 30, standing only; a jump plays
+  once and holds its last key; a landing plays for its clip's 0.3 s, then the idle fades back.
+- A walker leans 0.35 m at the shoulders and looks where the simulation looks; each clip puts
+  the head within 6 cm of its band's notch; a crawling body has its eyes within 0.3 m of the
+  simulation's all through the cycle.
+- From the simulation itself: a character walked, stopped, crouched, walked to its right and
+  run settles in the idle, the crouch idle, the walk to its right and the run; the hashes are
+  those of a run that never poses. The same inputs give the same bits, step for step.
+- Counts (build server, a debug build, 104 joints): 37 µs a step with one state playing, 64 µs
+  while states crossfade.
+
+### Not yet
+
+- Drawing it (stage 3), the host wiring (the window and `view.render` build the `Motion` and
+  keep a `LocomotionState` per character), the host reading `extras.gamecraft` for `speed_mps`
+  and `loop`, foot IK (stage 7), an upper-body layer over a walk (a reload), a clip's root
+  *turn* (a turn clip that rotates its root turns twice: the simulation turns the character
+  too), phase matching beyond gait to gait, and the commands (`anim.*`, stage 10).
+
 ## Open
 
 - Only the window hands the shots over. `view.render` and the MCP server have no way to start
   a clip or to show a play: the automation host should feed them the `shots` of the steps it
   runs, or a command should start a clip by name.
-- Looping clips (an idle sway), a blend between two clips, a clip that follows a projectile's
-  flight, and a sound with the clip.
+- A weapon's play is still one clip, once. Looping a part's clip, blending two of them, a
+  clip that follows a projectile's flight, and a sound with the clip. (A character's
+  locomotion loops and blends; see above.)
 - A model in the far level of a cell is merged at rest: a play is not seen beyond the cell's
   take-over distance.
 - The keyframe maths is a port of VisionCraft's `visioncraft-core` (`keyframes.rs`, MIT,
