@@ -142,13 +142,14 @@ socket for an attachment, as the engine places it. A model is drawn where its
 entity stands. A script that shows an attachment alone, as a model of its own put up in the air,
 sees a small, flat, dark copy of it on the ground below: that is its shadow from the sun, where
 the sun sends it, not a second item (`attachment.list` and the picture's `stats` say what is
-mounted and drawn). The host hands a renderer the files of the
-attachments' models as it does the entities' own models (`view.render`, the window), names the
-ones no pack provides in the same sentence, and `asset.list` counts an entity as using what is
-mounted on it. The far levels of a cell (HLOD) merge the entity's model, not its attachments:
-where the merged mesh takes over, the attachment is not drawn either, and it is not drawn on
-towards that take-over: it ends where its own distances say (a root's item whose distances are
-the rule's is drawn on until there).
+mounted and drawn). The host hands a renderer the files of the attachments' models as it does the
+entities' own models (`view.render`, the window): with the first picture, and again for every
+entity that changed since the last one, so a mount added, swapped or nested after a picture has its
+file at the next; it names the ones no pack provides in the same sentence, and `asset.list` counts
+an entity as using what is mounted on it. The far levels of a cell (HLOD) merge the entity's model,
+not its attachments: where the merged mesh takes over, the attachment is not drawn either, and it
+is not drawn on towards that take-over: it ends where its own distances say (a root's item whose
+distances are the rule's is drawn on until there).
 
 A node a mount hides is not drawn at any level of detail, nor in the merged far level of its
 cell. The same asset with other nodes hidden is another item: its file is read again without
