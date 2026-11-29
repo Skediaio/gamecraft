@@ -13,8 +13,8 @@
 //!
 //! Tables:
 //!
-//! - `entities(id, key, name, layer, pack, prefab, parent, x, y, z, rotation_y_deg, scale,
-//!   tags, components)`: `id` the runtime id, `key` the string id in its pack (null until
+//! - `entities(id, key, name, layer, pack, prefab, parent, x, y, z, rotation_y_deg,
+//!   pitch_deg, roll_deg, scale, tags, components)`: `id` the runtime id, `key` the string id in its pack (null until
 //!   saved), `tags` and `components` JSON arrays of the tags and the component types, and
 //!   `scale` the largest of an entity's scales along its axes (one number when they are equal).
 //! - `entity_tags(entity_id, tag)`: one row per tag of an entity.

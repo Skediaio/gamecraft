@@ -135,6 +135,8 @@ fn box_of(min: [f64; 3], max: [f64; 3]) -> ModelBox {
         center,
         half,
         yaw_deg: 0.0,
+        pitch_deg: 0.0,
+        roll_deg: 0.0,
     }
 }
 

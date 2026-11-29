@@ -471,7 +471,7 @@ fn a_range_needs_random_rotation() {
 }
 
 #[test]
-fn align_up_changes_nothing_and_slope_waits_for_full_orientation() {
+fn align_up_changes_nothing_and_slope_is_refused() {
     let mut a = example();
     let bare = scatter(
         &mut a,
@@ -485,14 +485,14 @@ fn align_up_changes_nothing_and_slope_waits_for_full_orientation() {
     assert_eq!(up, bare);
     assert_eq!(b.document(), a.document());
 
-    // An entity turns about the vertical axis only until it has full orientation (M3), so a
-    // copy cannot be tilted to the ground yet: said, not silently ignored.
+    // The scatter does not tilt its copies yet (entities have a pitch and a roll since
+    // 2026-11-28): said, not silently ignored.
     let mut s = example();
     refuse(
         &mut s,
         "entity.scatter",
         json!({"count": 3, "components": oak_template(), "align": "slope"}),
-        &["`align`", "slope", "full orientation"],
+        &["`align`", "slope", "does not tilt"],
     );
 }
 

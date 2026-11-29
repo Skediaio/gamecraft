@@ -6,6 +6,7 @@ use crate::{
     Behaviour, Cable, Camera, Character, Component, Decal, Health, Interactable, Launcher, Light,
     Model, Plant, Road, Scale, Shape, Water, WorldError, Zone,
 };
+use gamecraft_math::{MAX_TILT_DEG, Orientation};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -23,6 +24,11 @@ impl fmt::Display for EntityId {
 
 fn default_scale() -> Scale {
     Scale::ONE
+}
+
+/// Whether an angle of a file is 0, and so not written (a negative zero is 0 too).
+pub(crate) fn is_zero(deg: &f64) -> bool {
+    *deg == 0.0
 }
 
 /// Most characters in a layer name.
@@ -70,6 +76,15 @@ pub struct Entity {
     /// Rotation about +Y in degrees, counter-clockwise seen from above. Default 0.
     #[serde(default)]
     pub rotation_y_deg: f64,
+    /// The pitch about the entity's own +X after the yaw, in degrees: positive raises its
+    /// front. Applied after the yaw and before the roll ([`Entity::orientation`]).
+    /// -180 to 180; default 0, and written only when it is not 0.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub pitch_deg: f64,
+    /// The roll about the entity's own +Z after the pitch, in degrees: positive tips its top
+    /// towards its left. -180 to 180; default 0, and written only when it is not 0.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub roll_deg: f64,
     /// Scale along its own x, y and z axes, 0.001 to 1000 each; a prefab's child has the
     /// instance's scale, in its own frame. In a file one number when the three are equal.
     /// Default 1.
@@ -110,6 +125,10 @@ pub struct EntityDraft {
     pub position: [f64; 3],
     /// Rotation about +Y in degrees.
     pub rotation_y_deg: f64,
+    /// Pitch about the entity's own +X after the yaw, degrees, -180 to 180.
+    pub pitch_deg: f64,
+    /// Roll about the entity's own +Z after the pitch, degrees, -180 to 180.
+    pub roll_deg: f64,
     /// Scale along its own axes.
     pub scale: Scale,
     /// Components, at most one of each type.
@@ -126,6 +145,8 @@ impl Default for EntityDraft {
             name: String::new(),
             position: [0.0; 3],
             rotation_y_deg: 0.0,
+            pitch_deg: 0.0,
+            roll_deg: 0.0,
             scale: Scale::ONE,
             components: Vec::new(),
             layer: None,
@@ -141,6 +162,8 @@ impl EntityDraft {
             name: self.name,
             position: self.position,
             rotation_y_deg: self.rotation_y_deg,
+            pitch_deg: self.pitch_deg,
+            roll_deg: self.roll_deg,
             scale: self.scale,
             prefab: None,
             parent: None,
@@ -152,6 +175,24 @@ impl EntityDraft {
 }
 
 impl Entity {
+    /// How the entity is turned: its yaw, pitch and roll, in the order they apply (yaw about
+    /// +Y, then pitch about its own +X, then roll about its own +Z). Upright, with only a
+    /// yaw, when it has no pitch and no roll.
+    pub fn orientation(&self) -> Orientation {
+        Orientation {
+            yaw_deg: self.rotation_y_deg,
+            pitch_deg: self.pitch_deg,
+            roll_deg: self.roll_deg,
+        }
+    }
+
+    /// Turns the entity like `orientation` ([`Entity::orientation`]).
+    pub fn set_orientation(&mut self, orientation: Orientation) {
+        self.rotation_y_deg = orientation.yaw_deg;
+        self.pitch_deg = orientation.pitch_deg;
+        self.roll_deg = orientation.roll_deg;
+    }
+
     /// The shape component if it is drawn (`visible`), as the renderer and the far levels of
     /// a cell take it; the simulation and the rays take [`Entity::shape`], hidden or not.
     pub fn visible_shape(&self) -> Option<&Shape> {
@@ -378,9 +419,10 @@ impl Entity {
     }
 
     /// Checks every rule of the entity on its own: name length, finite position within
-    /// 1e6 m per axis, finite rotation, the range of the scale on every axis, at most one
-    /// component of each type, and
-    /// each component's rules. The error names the entity id and the field.
+    /// 1e6 m per axis, finite rotation, pitch and roll within -180 to 180 degrees (both 0 on
+    /// a character, which stands upright), the range
+    /// of the scale on every axis, at most one component of each type, and each component's
+    /// rules. The error names the entity id and the field.
     pub fn validate(&self) -> Result<(), WorldError> {
         let ctx = Ctx::entity(self.id);
         ctx.name("name", &self.name)?;
@@ -394,6 +436,31 @@ impl Entity {
             )?;
         }
         ctx.finite("rotation_y_deg", self.rotation_y_deg)?;
+        ctx.range(
+            "pitch_deg",
+            self.pitch_deg,
+            -MAX_TILT_DEG,
+            MAX_TILT_DEG,
+            " degrees",
+        )?;
+        ctx.range(
+            "roll_deg",
+            self.roll_deg,
+            -MAX_TILT_DEG,
+            MAX_TILT_DEG,
+            " degrees",
+        )?;
+        // A character walks and stands upright: the simulation moves it on the ground plane
+        // and draws it as it faces, so a tilt of its own would be drawn and never collided.
+        if self.character().is_some() && !self.orientation().is_upright() {
+            let pitch = self.pitch_deg != 0.0;
+            return Err(ctx.invalid(
+                if pitch { "pitch_deg" } else { "roll_deg" },
+                if pitch { self.pitch_deg } else { self.roll_deg },
+                "a character stands upright: its pitch and its roll are 0 (a shape or a model \
+                 can be tilted)",
+            ));
+        }
         self.scale.validate(ctx)?;
         if let Some(layer) = &self.layer {
             check_layer(ctx, layer)?;

@@ -8,6 +8,71 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-11-28: An entity's orientation is three angles in degrees: yaw, then pitch, then roll
+
+Migration step 2 of M4 (`design/physics.md`): dynamic bodies tip and roll, and a tipped crate or
+a ramp a game master places needs the tilt in the document before anything can move it.
+
+- **Two fields beside the yaw.** `pitch_deg` and `roll_deg` after `rotation_y_deg` on an
+  entity: -180 to 180 each, default 0, written only when they are not 0. A world file without
+  them reads, writes and hashes exactly as before, and every pinned hash stayed (the seven
+  `wasmcheck` scenarios, 247 hashes, bit-identical natively and in wasm). A character stands
+  upright: pitch and roll on an entity with a `character` component are refused, naming the
+  field.
+- **The order is intrinsic: yaw, then pitch, then roll.** A turn about +Y by the yaw (0 faces
+  north, -Z; counter-clockwise seen from above, as it always was), then a turn about the
+  entity's own (turned) +X by the pitch, then a turn about its own (twice turned) +Z by the
+  roll, each positive by the right-hand rule. So a positive pitch raises the front, and a
+  positive roll tips the top towards the entity's left. This is the order of glTF tools and of
+  `glam::DQuat::from_euler(EulerRot::YXZ, yaw, pitch, roll)` (angles in radians), and it keeps
+  what every world of before means: with no pitch and no roll it is the yaw alone.
+- **The quaternion.** q = q_y(yaw) · q_x(pitch) · q_z(roll), with q_a(θ) = (axis · sin θ/2,
+  cos θ/2), the product applied to a point from the right: q_z first. Written out, with c_a =
+  cos(a/2) and s_a = sin(a/2): x = c_y s_x c_z + s_y c_x s_z, y = s_y c_x c_z − c_y s_x s_z,
+  z = c_y c_x s_z − s_y s_x c_z, w = c_y c_x c_z + s_y s_x s_z. That `[x, y, z, w]` is what a
+  glTF node's `rotation` holds and what VisionCraft's instance transform takes, as the
+  renderer's `placement` builds it: scale along the entity's own axes, then this turn, then a
+  move to the base. GameCraft computes it in `gamecraft_math::Orientation` through
+  `Portable` (libm), so a document gives the same bits on every platform; an upright entity's
+  quaternion is exactly `DQuat::from_rotation_y(yaw)`, the one the renderer always used.
+- **One type, two paths.** `Orientation { yaw_deg, pitch_deg, roll_deg }` turns points, gives
+  the quaternion, composes with a child's relative turn and reads angles back from a
+  quaternion (yaw in 0 to 360, pitch in -90 to 90, roll in -180 to 180; at a pitch of exactly
+  90 the yaw and the roll are one turn and the roll reads as 0). An orientation without a pitch
+  or a roll takes the sines-and-cosines paths every consumer had before (the same products, to
+  the bit): the solids, the rays, the spatial index, the colliders of models, the outlines of
+  roads and water, the cable points, the entity's model frame, the renderer's placement and the
+  cell hash of the far levels. Only a tilted entity takes the quaternion paths.
+- **What follows the tilt.** A shape, a model with its attachments, a plant, a cable's points
+  and a decal are drawn and met where the three angles put them. A ray is cut by a box turned
+  any way, in the box's own frame; a tipped box is solid by its eight corners: its outline on
+  the ground is the convex hull of their x and z, the push of a character's circle is circle
+  against that outline, and the column of the box under a point (its lowest and highest surface
+  there) decides what is a step (at most `STEP_HEIGHT_M` above the feet, and then the character
+  stands on that surface, so a ramp is walked up) and what is a wall (part of step 5 came
+  early, because a rolled wall had to stop a walker where it stands). The index takes the
+  smallest box around the corners. A cylinder or a sphere turned by a tilted entity is met by
+  its own turned shape for rays and, for a cylinder, by the box around it for a walker; a
+  sphere is the same ball wherever its centre is turned. A prefab's children follow the tilt of
+  their instance (a derived child stays derived: its world angles are the instance's turn
+  composed with the prefab child's yaw, placed again to the bit on reading); a child edited in
+  its tilt writes `pitch_deg` or `roll_deg` in its `child_edits`.
+- **What stays on the yaw.** A road, a water surface and a zone lie on the ground and follow
+  the yaw only, as before; a `camera` component looks where the entity faces with its own
+  pitch; a plant is hit by the engine's rays as the upright cylinder at its position; a
+  character is upright by validation, and the simulation writes only its yaw, so the state
+  hash per tick is byte for byte what it was.
+- **Where else the two numbers go.** The cooked format is 4 (a `None` byte for each when 0);
+  a project's layer files write them as a world file does, and its index has the columns
+  `pitch_deg` and `roll_deg` beside `rotation_y_deg`; the content hash of a far level's cell
+  takes them only when they are not 0. `entity.add`, `entity.set` and `prefab.spawn` take
+  them, `entity.get`, `world.inspect` (as the file: only when set) and `sim.step`/`sim.state`
+  report them. The project index and the `project.query` documentation list them.
+- Chosen over a quaternion in the document (four numbers of seventeen digits against two of a
+  few: a file would no longer read or diff), a matrix per entity (likewise, and it hides a
+  scale), extrinsic x-y-z (not what modellers write, and a yaw would no longer come first),
+  and letting a yaw be replaced by the general path everywhere (every pinned hash would move).
+
 ### 2026-11-28: A road can level the ground under it, as a layer derived over the terrain's own field
 
 A road lay on the terrain as it was: across a slope its surface was a ledge, and on rough ground
@@ -1221,12 +1286,15 @@ and thick, and its posts four times as tall.
   each offset is scaled axis by axis before it is turned, and a child's own scale is the
   instance's turned into the child's frame. A child turned by a right angle (or any multiple of
   it) has the instance's x and z swapped; turned by any other angle it keeps the scale along its
-  own axes as it is, since a box scaled across a skew turn is not a box. Full orientation is M3
-  work and replaces this rule. `entity.set {scale}` rescales what is below the entity the same
+  own axes as it is, since a box scaled across a skew turn is not a box. Full orientation
+  (2026-11-28) keeps this rule: a child's own scale under a tilted instance is still turned by
+  the yaw of its relative turn, the one frame a scale per axis has there. `entity.set {scale}`
+  rescales what is below the entity the same
   way: a derived child to the bit, an entity with a scale of its own by the ratio in its own
-  frame. A span stretches the length only now (`[1, 1, scale]` along its own z). Full
-  orientation also lets `entity.scatter {align: "slope"}` tilt a copy to the ground: the
-  parameter exists (2026-11-27) and is refused until then.
+  frame. A span stretches the length only now (`[1, 1, scale]` along its own z) and stands
+  upright. `entity.scatter {align: "slope"}` will tilt a copy to the ground with the full
+  orientation; the parameter exists (2026-11-27) and is still refused, as no copy is tilted
+  yet.
 - **What has one size takes the middle of the three** (`Scale::middle`): the width of a cylinder
   or a sphere (a cylinder's height is the y scale), a plant, a character's model body, a road's
   width (its points follow x and z), the height of a light's spot over a box and of a framed
@@ -1236,7 +1304,7 @@ and thick, and its posts four times as tall.
 - **Level of detail and the index take the largest of the three**: a model's extent across grew
   most, and `WHERE scale > 1` in the project index should find a stretched deck.
 - Chosen over scaling the children only at spawn (`entity.set {scale}` would leave them), a full
-  matrix per entity (there is no rotation but yaw yet), refusing a per-axis scale on round shapes
+  matrix per entity (a turn is three angles, not sixteen numbers), refusing a per-axis scale
   (a deck's posts are cylinders, and the middle rule is what a modeller expects), and always
   writing `[x, y, z]` (every file and every hash would change).
 

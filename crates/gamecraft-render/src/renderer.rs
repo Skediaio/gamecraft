@@ -23,7 +23,7 @@ use crate::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 use crate::{Picture, PictureRequest, PictureStats};
-use gamecraft_math::{DQuat, DVec3, deg_to_rad};
+use gamecraft_math::{DQuat, DVec3, Orientation, deg_to_rad};
 use gamecraft_project::lod::{Levels, LodDistances, LodOverride, follows_scale};
 use gamecraft_project::model::resolve_uri;
 use gamecraft_world::Emissive;
@@ -394,7 +394,7 @@ fn placed(
         let Some(e) = world.entity(id) else { continue };
         if let Some(shape) = e.visible_shape() {
             out.push(Placed::Shape {
-                at: placement(e.position, e.rotation_y_deg, shape_size(e, shape)),
+                at: placement_of(e, shape_size(e, shape)),
                 kind: shape.kind,
                 color: shape.color.map(f32::to_bits),
             });
@@ -410,7 +410,7 @@ fn placed(
             let hidden = hidden_nodes(m, world.all_model_sockets(), &[]);
             let (_, coarsest, _) = model.shown(&hidden);
             out.push(Placed::Model {
-                at: placement(e.position, e.rotation_y_deg, model_size(e, m)),
+                at: placement_of(e, model_size(e, m)),
                 asset: m.asset.clone(),
                 hidden,
             });
@@ -929,7 +929,7 @@ fn source_pose(world: &World, s: &Source<'_>, body: Body) -> Mat4 {
 /// ([`attachments::frame`]). An attachment whose chain has a socket nobody measured has no
 /// place and is drawn on the entity's frame.
 fn static_pose(world: &World, e: &Entity, model: &Model, path: &[String]) -> Mat4 {
-    let own = || placement(e.position, e.rotation_y_deg, model_size(e, model));
+    let own = || placement_of(e, model_size(e, model));
     if path.is_empty() {
         own()
     } else {
@@ -992,7 +992,7 @@ fn character_pose(e: &Entity, body: Body) -> Mat4 {
     if e.is_down() {
         lying(e.position, e.rotation_y_deg, radius_m, scale)
     } else {
-        placement(e.position, e.rotation_y_deg, [scale; 3])
+        placement_of(e, [scale; 3])
     }
 }
 
@@ -1002,7 +1002,7 @@ fn character_pose(e: &Entity, body: Body) -> Mat4 {
 #[derive(PartialEq)]
 struct DrawnEntity {
     id: EntityId,
-    pose: Option<([f64; 3], f64)>,
+    pose: Option<([f64; 3], Orientation)>,
     scale: Scale,
     shape: Option<Shape>,
     plant: Option<Plant>,
@@ -1050,7 +1050,7 @@ impl DrawnEntity {
             && e.water().is_none();
         Some(DrawnEntity {
             id: e.id,
-            pose: (!it_walks && !cable_only).then_some((e.position, e.rotation_y_deg)),
+            pose: (!it_walks && !cable_only).then_some((e.position, e.orientation())),
             scale: e.scale,
             shape: shape.cloned(),
             plant: plant.cloned(),
@@ -1076,7 +1076,7 @@ impl DrawnEntity {
             && self.water.as_ref() == e.water()
             && self.cable.as_ref() == e.cable()
             && self.decal.as_ref() == e.decal()
-            && (walks || self.pose == Some((e.position, e.rotation_y_deg)))
+            && (walks || self.pose == Some((e.position, e.orientation())))
     }
 }
 
@@ -4144,12 +4144,29 @@ pub(crate) fn model_size(e: &Entity, model: &Model) -> [f64; 3] {
 }
 
 /// A model-to-world transform: scale, then a turn of `yaw_deg` about +Y, then a move to the
-/// base `position`.
+/// base `position`. What an upright entity draws with ([`placement_of`]).
 pub(crate) fn placement(position: [f64; 3], yaw_deg: f64, scale: [f64; 3]) -> Mat4 {
     glam::DMat4::from_scale_rotation_translation(
         DVec3::from_array(scale),
         DQuat::from_rotation_y(deg_to_rad(yaw_deg)),
         DVec3::from_array(position),
+    )
+    .as_mat4()
+}
+
+/// Where entity `e` draws a source scaled by `scale` along its own axes: at its position,
+/// turned as it is (yaw, pitch and roll) and scaled. An upright entity gets the transform of
+/// its yaw, to the bit, as before it could be tilted; a tilted one the same quaternion the
+/// simulation turns its collider with (glTF's and VisionCraft's `[x, y, z, w]`).
+pub(crate) fn placement_of(e: &Entity, scale: [f64; 3]) -> Mat4 {
+    let orientation = e.orientation();
+    if orientation.is_upright() {
+        return placement(e.position, orientation.yaw_deg, scale);
+    }
+    glam::DMat4::from_scale_rotation_translation(
+        DVec3::from_array(scale),
+        orientation.quaternion(),
+        DVec3::from_array(e.position),
     )
     .as_mat4()
 }
@@ -4357,9 +4374,7 @@ impl Scene<'_> {
                         },
                     )
                 });
-            group
-                .1
-                .push(placement(e.position, e.rotation_y_deg, shape_size(e, s)));
+            group.1.push(placement_of(e, shape_size(e, s)));
         }
         for ((_, color, _), (kind, instances, until)) in groups {
             let material = self.color(color.map(f32::from_bits));
@@ -4575,7 +4590,7 @@ impl Scene<'_> {
                     // its socket, where the engine places the attachment.
                     let stand_in = if s.path.is_empty() {
                         let size = MISSING_MODEL_SIZE_M * model.scale;
-                        placement(e.position, e.rotation_y_deg, e.scale.times([size; 3]))
+                        placement_of(e, e.scale.times([size; 3]))
                     } else {
                         let Some(at) = attachments::frame(world, e, model, &s.path) else {
                             continue;
@@ -5066,11 +5081,7 @@ impl Scene<'_> {
             groups
                 .entry((p.species.clone(), p.seed, p.growth.to_bits()))
                 .or_default()
-                .push(placement(
-                    e.position,
-                    e.rotation_y_deg,
-                    [e.scale.middle(); 3],
-                ));
+                .push(placement_of(e, [e.scale.middle(); 3]));
         }
         let mut textures: BTreeMap<String, Option<PlantTextures>> = BTreeMap::new();
         let mut materials: BTreeMap<(String, PartKind, [u32; 3]), vc::MaterialId> = BTreeMap::new();

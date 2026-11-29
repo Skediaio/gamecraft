@@ -305,6 +305,8 @@ fn checked(components: &[Component], layer: Option<&str>) -> Result<(), WorldErr
         name: String::new(),
         position: [0.0; 3],
         rotation_y_deg: 0.0,
+        pitch_deg: 0.0,
+        roll_deg: 0.0,
         scale: gamecraft_world::Scale::ONE,
         prefab: None,
         parent: None,
@@ -495,9 +497,9 @@ fn scatter(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
         Some("slope") => {
             return Err(failed(
                 "`align` is \"slope\", which would tilt every copy to the normal of the ground \
-                 it stands on: an entity turns about the vertical axis only until it has full \
-                 orientation (M3), so no copy can be tilted yet. Leave `align` out for upright \
-                 copies, or turn them with `rotation_range`",
+                 it stands on; `entity.scatter` does not tilt its copies yet (an entity has a \
+                 pitch and a roll since 2026-11-28: `entity.set` tilts one). Leave `align` out \
+                 for upright copies, or turn them with `rotation_range`",
             ));
         }
         Some(other) => {
@@ -570,6 +572,8 @@ fn scatter(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
             },
             position: [x, y, z],
             rotation_y_deg,
+            pitch_deg: 0.0,
+            roll_deg: 0.0,
             scale: gamecraft_world::Scale::uniform(scale),
             components,
             layer: layer.clone(),

@@ -2,7 +2,7 @@
 //! character's circle out of them. A solid model is one solid per box of its collider: its
 //! bounding box, or with the `mesh` collider each part of its own geometry.
 
-use gamecraft_math::{Portable, deg_to_rad};
+use gamecraft_math::{Orientation, Portable, deg_to_rad};
 use gamecraft_world::{Entity, EntityId, ModelBox, ShapeKind, World};
 
 use crate::STEP_HEIGHT_M;
@@ -12,7 +12,7 @@ use crate::STEP_HEIGHT_M;
 const MIN_PUSH_DISTANCE_M: f64 = 1e-12;
 
 /// The horizontal outline of a solid, in its own frame.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 enum Footprint {
     /// A box: half extents along its local x and z, and the sine and cosine of its rotation.
     Rect {
@@ -25,10 +25,25 @@ enum Footprint {
     Circle { radius: f64 },
     /// A sphere of this radius, centred half way between bottom and top.
     Ball { radius: f64 },
+    /// A box tipped by a pitch or a roll: where it is drawn is where it is solid, by its
+    /// corners.
+    Tilted(Box<Tilted>),
+}
+
+/// A tipped box in the world: its eight corners, and the outline they leave on the ground
+/// plane. A box that is not tipped is a [`Footprint::Rect`], as it always was.
+#[derive(Clone, Debug, PartialEq)]
+struct Tilted {
+    /// The corners: bit 0 of the index says +x, bit 1 +y and bit 2 +z, in the box's own frame.
+    corners: [[f64; 3]; 8],
+    /// The outline: the corners' x and z that have others inside them left out, in order
+    /// round the box (counter-clockwise in the x, z plane); fewer than three when the box is
+    /// seen edge-on.
+    hull: Vec<[f64; 2]>,
 }
 
 /// One solid shape of the running world, sized and placed.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Solid {
     /// World x and z of the centre of the footprint (the entity's position).
     centre: [f64; 2],
@@ -131,6 +146,10 @@ impl Solid {
         let [sx, sy, sz] = s.times(shape.size);
         let round = s.middle() * shape.size[0];
         let [px, py, pz] = entity.position;
+        let orientation = entity.orientation();
+        if !orientation.is_upright() {
+            return Solid::tipped(entity, orientation, shape.kind, [sx, sy, sz], round);
+        }
         let (footprint, height) = match shape.kind {
             ShapeKind::Box => {
                 let (sin, cos) = deg_to_rad(entity.rotation_y_deg).psin_cos();
@@ -163,10 +182,7 @@ impl Solid {
             top: py + height,
             footprint,
         };
-        let finite = solid.centre.iter().all(|v| v.is_finite())
-            && solid.bottom.is_finite()
-            && solid.top.is_finite();
-        finite.then_some(solid)
+        solid.finite().then_some(solid)
     }
 
     /// The solid of an entity's model: a solid model on an entity that is not a character, one
@@ -191,7 +207,12 @@ impl Solid {
             center,
             half,
             yaw_deg,
+            ..
         } = *b;
+        let orientation = b.orientation();
+        if !orientation.is_upright() {
+            return Solid::tipped_at(center, orientation, half);
+        }
         let (sin, cos) = deg_to_rad(yaw_deg).psin_cos();
         let [cx, cy, cz] = center;
         let [hx, hy, hz] = half;
@@ -206,10 +227,63 @@ impl Solid {
                 cos,
             },
         };
-        let finite = solid.centre.iter().all(|v| v.is_finite())
-            && solid.bottom.is_finite()
-            && solid.top.is_finite();
-        finite.then_some(solid)
+        solid.finite().then_some(solid)
+    }
+
+    /// The solid of a shape on an entity turned by `orientation`, which has a pitch or a
+    /// roll: a box by its corners, a cylinder as the box around it is tipped, a sphere as the
+    /// ball it stays (its centre turned with the entity). `size` is the shape's size times the
+    /// scale along its own axes, `round` its width by the middle scale.
+    fn tipped(
+        entity: &Entity,
+        orientation: Orientation,
+        kind: ShapeKind,
+        size: [f64; 3],
+        round: f64,
+    ) -> Option<Solid> {
+        if kind == ShapeKind::Sphere {
+            // A ball is the same ball wherever its centre is turned.
+            let centre = add(entity.position, orientation.turn([0.0, size[1] / 2.0, 0.0]));
+            let solid = Solid {
+                centre: [centre[0], centre[2]],
+                bottom: centre[1] - round / 2.0,
+                top: centre[1] + round / 2.0,
+                footprint: Footprint::Ball {
+                    radius: round / 2.0,
+                },
+            };
+            return solid.finite().then_some(solid);
+        }
+        // A cylinder is as wide along z as along x.
+        let size = if kind == ShapeKind::Cylinder {
+            [round, size[1], round]
+        } else {
+            size
+        };
+        let corners = Tilted::corners_of(size, orientation, entity.position);
+        Tilted::of(corners).map(|tilted| Solid {
+            centre: [entity.position[0], entity.position[2]],
+            bottom: 0.0,
+            top: 0.0,
+            footprint: Footprint::Tilted(Box::new(tilted)),
+        })
+    }
+
+    /// The solid of a collider box of a model on an entity turned by `orientation`, which has
+    /// a pitch or a roll: the box by its corners, around `center`.
+    fn tipped_at(center: [f64; 3], orientation: Orientation, half: [f64; 3]) -> Option<Solid> {
+        let corners = Tilted::corners_around(center, half, orientation);
+        Tilted::of(corners).map(|tilted| Solid {
+            centre: [center[0], center[2]],
+            bottom: 0.0,
+            top: 0.0,
+            footprint: Footprint::Tilted(Box::new(tilted)),
+        })
+    }
+
+    /// Whether the solid's numbers are finite.
+    fn finite(&self) -> bool {
+        self.centre.iter().all(|v| v.is_finite()) && self.bottom.is_finite() && self.top.is_finite()
     }
 
     /// World offset (x, z) to the solid's local frame: the inverse of its rotation.
@@ -227,18 +301,22 @@ impl Solid {
     pub(crate) fn support_top(&self, x: f64, z: f64) -> Option<f64> {
         let [cx, cz] = self.centre;
         let (dx, dz) = (x - cx, z - cz);
-        let inside = match self.footprint {
+        let inside = match &self.footprint {
             Footprint::Rect {
                 half_x,
                 half_z,
                 sin,
                 cos,
             } => {
-                let (lx, lz) = Self::to_local(sin, cos, dx, dz);
-                lx.abs() <= half_x && lz.abs() <= half_z
+                let (lx, lz) = Self::to_local(*sin, *cos, dx, dz);
+                lx.abs() <= *half_x && lz.abs() <= *half_z
             }
             Footprint::Circle { radius } => dx * dx + dz * dz <= radius * radius,
             Footprint::Ball { .. } => false,
+            // What stands on a tipped box is its surface right there, not its highest point.
+            Footprint::Tilted(tipped) => {
+                return tipped.column([x, z]).map(|(_, top)| top);
+            }
         };
         inside.then_some(self.top)
     }
@@ -246,7 +324,9 @@ impl Solid {
     /// Where a character's circle (centre `p` as x, z, `radius`) standing with its feet at
     /// `feet` and `height` tall must go to leave this solid's footprint, or `None` when the
     /// solid does not block it: no vertical overlap, a top within [`STEP_HEIGHT_M`] of the
-    /// feet (a step, not a wall), or no horizontal overlap.
+    /// feet (a step, not a wall), or no horizontal overlap. A tipped box is met by its
+    /// surface under the circle: where that is a step the circle is not pushed, where it is
+    /// a wall it is.
     pub(crate) fn push(
         &self,
         p: [f64; 2],
@@ -255,36 +335,50 @@ impl Solid {
         height: f64,
     ) -> Option<[f64; 2]> {
         let head = feet + height;
-        let overlaps = self.bottom < head && self.top > feet;
-        let is_wall = self.top > feet + STEP_HEIGHT_M;
+        let (bottom, top, out) = match &self.footprint {
+            Footprint::Tilted(tipped) => {
+                let out = tipped.push_out_of(p, radius)?;
+                // The box under the circle, or where the circle touches it when its centre
+                // is outside the outline.
+                let touching = tipped.nearest(p).0;
+                let (bottom, top) = tipped.column(p).or_else(|| tipped.column(touching))?;
+                (bottom, top, out)
+            }
+            upright => {
+                let [cx, cz] = self.centre;
+                let [px, pz] = p;
+                let (dx, dz) = (px - cx, pz - cz);
+                let out = match upright {
+                    Footprint::Rect {
+                        half_x,
+                        half_z,
+                        sin,
+                        cos,
+                    } => {
+                        let (lx, lz) = Self::to_local(*sin, *cos, dx, dz);
+                        let (nx, nz) = push_from_rect(lx, lz, *half_x, *half_z, radius)?;
+                        let (wx, wz) = Self::to_world(*sin, *cos, nx, nz);
+                        [cx + wx, cz + wz]
+                    }
+                    Footprint::Circle { radius: r } => {
+                        let (wx, wz) = push_from_circle(dx, dz, r + radius)?;
+                        [cx + wx, cz + wz]
+                    }
+                    Footprint::Ball { radius: r } => {
+                        let section = self.ball_section(*r, feet, head)?;
+                        let (wx, wz) = push_from_circle(dx, dz, section + radius)?;
+                        [cx + wx, cz + wz]
+                    }
+                    Footprint::Tilted(_) => return None,
+                };
+                (self.bottom, self.top, out)
+            }
+        };
+        let overlaps = bottom < head && top > feet;
+        let is_wall = top > feet + STEP_HEIGHT_M;
         if !overlaps || !is_wall {
             return None;
         }
-        let [cx, cz] = self.centre;
-        let [px, pz] = p;
-        let (dx, dz) = (px - cx, pz - cz);
-        let out = match self.footprint {
-            Footprint::Rect {
-                half_x,
-                half_z,
-                sin,
-                cos,
-            } => {
-                let (lx, lz) = Self::to_local(sin, cos, dx, dz);
-                let (nx, nz) = push_from_rect(lx, lz, half_x, half_z, radius)?;
-                let (wx, wz) = Self::to_world(sin, cos, nx, nz);
-                [cx + wx, cz + wz]
-            }
-            Footprint::Circle { radius: r } => {
-                let (wx, wz) = push_from_circle(dx, dz, r + radius)?;
-                [cx + wx, cz + wz]
-            }
-            Footprint::Ball { radius: r } => {
-                let section = self.ball_section(r, feet, head)?;
-                let (wx, wz) = push_from_circle(dx, dz, section + radius)?;
-                [cx + wx, cz + wz]
-            }
-        };
         out.iter().all(|v| v.is_finite()).then_some(out)
     }
 
@@ -307,6 +401,249 @@ impl Solid {
         let sq = r * r - d * d;
         (sq > 0.0).then(|| sq.sqrt())
     }
+}
+
+fn add(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+
+impl Tilted {
+    /// The corners, in the world, of a box of full `size` standing on `position` (its base in
+    /// the centre), turned by `orientation`.
+    fn corners_of(size: [f64; 3], orientation: Orientation, position: [f64; 3]) -> [[f64; 3]; 8] {
+        let mut corners = [[0.0; 3]; 8];
+        for (i, corner) in corners.iter_mut().enumerate() {
+            let sign = |bit: usize| if i & bit == 0 { -0.5 } else { 0.5 };
+            let local = [
+                sign(1) * size[0],
+                if i & 2 == 0 { 0.0 } else { size[1] },
+                sign(4) * size[2],
+            ];
+            *corner = add(position, orientation.turn(local));
+        }
+        corners
+    }
+
+    /// The corners of a box of half extents `half` centred on `center`, turned by
+    /// `orientation`.
+    fn corners_around(center: [f64; 3], half: [f64; 3], orientation: Orientation) -> [[f64; 3]; 8] {
+        let mut corners = [[0.0; 3]; 8];
+        for (i, corner) in corners.iter_mut().enumerate() {
+            let sign = |bit: usize| if i & bit == 0 { -1.0 } else { 1.0 };
+            let local = [sign(1) * half[0], sign(2) * half[1], sign(4) * half[2]];
+            *corner = add(center, orientation.turn(local));
+        }
+        corners
+    }
+
+    /// The tipped box of `corners` on the ground plane: `None` when a corner is not finite.
+    fn of(corners: [[f64; 3]; 8]) -> Option<Tilted> {
+        let finite = corners.iter().flatten().all(|v| v.is_finite());
+        finite.then(|| Tilted {
+            corners,
+            hull: hull(&corners),
+        })
+    }
+
+    /// The lowest and the highest point of the box over ground point `p`: `None` outside its
+    /// outline. Found over the triangles of its faces that are not vertical: the plane of
+    /// each at `p`, where `p` lies within the triangle; kept within the corners' own range,
+    /// since a face that is nearly vertical gives a plane height far outside it for a point
+    /// a rounding off its sliver.
+    fn column(&self, p: [f64; 2]) -> Option<(f64, f64)> {
+        let hull = self.outline()?;
+        if !inside(hull, p) {
+            return None;
+        }
+        let ys = self.corners.iter().map(|c| c[1]);
+        let (low, high) = (
+            ys.clone().fold(f64::INFINITY, f64::min),
+            ys.fold(f64::NEG_INFINITY, f64::max),
+        );
+        let mut column: Option<(f64, f64)> = None;
+        for face in FACES {
+            for triangle in [(face[0], face[1], face[2]), (face[0], face[2], face[3])] {
+                let (Some(a), Some(b), Some(c)) = (
+                    self.corners.get(triangle.0).copied(),
+                    self.corners.get(triangle.1).copied(),
+                    self.corners.get(triangle.2).copied(),
+                ) else {
+                    continue;
+                };
+                let (ab, ac) = (sub3(b, a), sub3(c, a));
+                // The normal of the plane.
+                let n = [
+                    ab[1] * ac[2] - ab[2] * ac[1],
+                    ab[2] * ac[0] - ab[0] * ac[2],
+                    ab[0] * ac[1] - ab[1] * ac[0],
+                ];
+                // A vertical plane shows nothing from above.
+                if n[1] == 0.0 || !inside(&[[a[0], a[2]], [b[0], b[2]], [c[0], c[2]]], p) {
+                    continue;
+                }
+                let y = a[1] - (n[0] * (p[0] - a[0]) + n[2] * (p[1] - a[2])) / n[1];
+                let y = y.clamp(low, high);
+                if y.is_finite() {
+                    column = Some(match column {
+                        Some((lo, hi)) => (lo.min(y), hi.max(y)),
+                        None => (y, y),
+                    });
+                }
+            }
+        }
+        column
+    }
+
+    /// The outline of the box on the ground plane: `None` when it is thinner than a
+    /// triangle (a box of a size of 0 seen edge-on).
+    fn outline(&self) -> Option<&[[f64; 2]]> {
+        (self.hull.len() >= 3).then_some(self.hull.as_slice())
+    }
+
+    /// The point of the outline nearest to `p`: `(point, whether p is inside, the outward
+    /// direction of the nearest edge)`. A point outside gets the nearest point of the
+    /// outline and that edge's outward direction, a point inside the same, to leave by.
+    fn nearest(&self, p: [f64; 2]) -> ([f64; 2], bool, (f64, f64)) {
+        let Some(hull) = self.outline() else {
+            return (p, false, (1.0, 0.0));
+        };
+        let inside = inside(hull, p);
+        let mut best: Option<(f64, [f64; 2], (f64, f64))> = None;
+        for (i, &a) in hull.iter().enumerate() {
+            let Some(&b) = hull.get((i + 1) % hull.len()) else {
+                continue;
+            };
+            let q = closest_on_segment(a, b, p);
+            let (dx, dz) = (p[0] - q[0], p[1] - q[1]);
+            let d = dx * dx + dz * dz;
+            if best.as_ref().is_none_or(|(bd, _, _)| d < *bd) {
+                // The outward normal of the edge a -> b of a counter-clockwise outline.
+                let (ex, ez) = (b[0] - a[0], b[1] - a[1]);
+                let length = (ex * ex + ez * ez).sqrt();
+                let outward = if length > 0.0 {
+                    (ez / length, -ex / length)
+                } else {
+                    (1.0, 0.0)
+                };
+                best = Some((d, q, outward));
+            }
+        }
+        best.map_or((p, inside, (1.0, 0.0)), |(_, q, outward)| {
+            (q, inside, outward)
+        })
+    }
+
+    /// Where a character's circle of `radius` centred at `p` must go to leave the outline:
+    /// `None` when its centre is outside and too far to touch it.
+    fn push_out_of(&self, p: [f64; 2], radius: f64) -> Option<[f64; 2]> {
+        let (q, inside, outward) = self.nearest(p);
+        let (dx, dz) = (p[0] - q[0], p[1] - q[1]);
+        let d = (dx * dx + dz * dz).sqrt();
+        if !inside && d >= radius {
+            return None;
+        }
+        // From outside, away from the nearest point; from inside, towards it and on; on the
+        // outline itself, straight out of the nearest edge.
+        let (nx, nz) = if d < MIN_PUSH_DISTANCE_M {
+            outward
+        } else {
+            let k = if inside { -1.0 / d } else { 1.0 / d };
+            (dx * k, dz * k)
+        };
+        let out = [q[0] + nx * radius, q[1] + nz * radius];
+        out.iter().all(|v| v.is_finite()).then_some(out)
+    }
+}
+
+/// The six faces of a box by the corners of [`Tilted::corners_of`] (bit 1 of a corner's
+/// index says +x, bit 2 +y, bit 4 +z), each the four corners round the face.
+const FACES: [[usize; 4]; 6] = [
+    [0, 2, 6, 4],
+    [1, 3, 7, 5],
+    [0, 1, 5, 4],
+    [2, 3, 7, 6],
+    [0, 1, 3, 2],
+    [4, 5, 7, 6],
+];
+
+fn sub3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+/// The turning from `o` to `a` to `b` on the ground plane, by its sign: positive when `b`
+/// lies to the left of the line `o` to `a`.
+fn cross(o: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
+    (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+}
+
+/// Whether `p` is inside the convex outline `hull` or on it, whatever its winding. A point
+/// within a rounding's width outside counts as on it (a point put on the outline by
+/// [`closest_on_segment`] is a rounding off it).
+fn inside(hull: &[[f64; 2]], p: [f64; 2]) -> bool {
+    let n = hull.len();
+    let far = hull
+        .iter()
+        .fold(1.0f64, |far, q| far.max(q[0].abs()).max(q[1].abs()))
+        .max(p[0].abs())
+        .max(p[1].abs());
+    let tolerance = 1e-12 * far * far;
+    let mut positive = false;
+    let mut negative = false;
+    for (i, &a) in hull.iter().enumerate() {
+        let c = match hull.get((i + 1) % n) {
+            Some(&b) => cross(a, b, p),
+            None => continue,
+        };
+        positive = positive || c > tolerance;
+        negative = negative || c < -tolerance;
+    }
+    !(positive && negative)
+}
+
+/// The point of the segment `a` to `b` nearest to `p`.
+fn closest_on_segment(a: [f64; 2], b: [f64; 2], p: [f64; 2]) -> [f64; 2] {
+    let (abx, abz) = (b[0] - a[0], b[1] - a[1]);
+    let length_sq = abx * abx + abz * abz;
+    if !length_sq.is_finite() || length_sq <= 0.0 {
+        return a;
+    }
+    let t = (((p[0] - a[0]) * abx + (p[1] - a[1]) * abz) / length_sq).clamp(0.0, 1.0);
+    [a[0] + abx * t, a[1] + abz * t]
+}
+
+/// The last two points of `hull`.
+fn last_two(hull: &[[f64; 2]]) -> Option<([f64; 2], [f64; 2])> {
+    match hull {
+        [.., a, b] => Some((*a, *b)),
+        _ => None,
+    }
+}
+
+/// The outline of the corners' points on the ground plane: the convex hull, counter-clockwise,
+/// without points that lie on an edge of it.
+fn hull(corners: &[[f64; 3]; 8]) -> Vec<[f64; 2]> {
+    let mut points: Vec<[f64; 2]> = corners.iter().map(|c| [c[0], c[2]]).collect();
+    points.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
+    points.dedup();
+    let mut lower: Vec<[f64; 2]> = Vec::new();
+    for &p in &points {
+        // The last two points do not turn left (or turn back): the middle one is no corner.
+        while last_two(&lower).is_some_and(|(a, b)| cross(a, b, p) <= 0.0) {
+            lower.pop();
+        }
+        lower.push(p);
+    }
+    let mut upper: Vec<[f64; 2]> = Vec::new();
+    for &p in points.iter().rev() {
+        while last_two(&upper).is_some_and(|(a, b)| cross(a, b, p) <= 0.0) {
+            upper.pop();
+        }
+        upper.push(p);
+    }
+    lower.pop();
+    upper.pop();
+    lower.extend(upper);
+    lower
 }
 
 /// Pushes a point at offset (`dx`, `dz`) from a circle's centre out to distance `reach`;
@@ -374,6 +711,92 @@ mod tests {
         assert_eq!(push_from_circle(0.0, 0.0, 1.0), Some((1.0, 0.0)));
         assert_eq!(push_from_circle(0.0, 2.0, 1.0), None);
         assert_eq!(push_from_circle(f64::NAN, 0.0, 1.0), None);
+    }
+
+    #[test]
+    fn a_box_tipped_by_the_quarter_turns_of_its_corners() {
+        // A slab 2 x 4 x 1 (x, y, z) on the origin, pitched 90 degrees: it lies along +Z,
+        // from y = -0.5 to 0.5.
+        let size = [2.0, 4.0, 1.0];
+        let corners = Tilted::corners_of(
+            size,
+            Orientation {
+                yaw_deg: 0.0,
+                pitch_deg: 90.0,
+                roll_deg: 0.0,
+            },
+            [0.0; 3],
+        );
+        let tipped = Tilted::of(corners).unwrap();
+        let xs: Vec<f64> = corners.iter().map(|c| c[0]).collect();
+        let ys: Vec<f64> = corners.iter().map(|c| c[1]).collect();
+        let zs: Vec<f64> = corners.iter().map(|c| c[2]).collect();
+        assert!(xs.iter().all(|x| x.abs() == 1.0));
+        assert!((ys.iter().cloned().fold(f64::MAX, f64::min) + 0.5).abs() < 1e-12);
+        assert!((ys.iter().cloned().fold(f64::MIN, f64::max) - 0.5).abs() < 1e-12);
+        assert!((zs.iter().cloned().fold(f64::MIN, f64::max) - 4.0).abs() < 1e-12);
+        assert_eq!(tipped.hull.len(), 4, "{:?}", tipped.hull);
+        // Over a point of its outline the column is the box there; outside it is nothing.
+        let (lo, hi) = tipped.column([0.3, 2.0]).unwrap();
+        assert!((lo + 0.5).abs() < 1e-9 && (hi - 0.5).abs() < 1e-9);
+        assert_eq!(tipped.column([0.3, 4.5]), None);
+        assert_eq!(tipped.column([1.5, 2.0]), None);
+        // A circle is pushed out of the outline, to its radius from the nearest point.
+        let p = tipped.push_out_of([0.0, 4.1], 0.3).unwrap();
+        assert!((p[1] - 4.3).abs() < 1e-9 && p[0].abs() < 1e-9, "{p:?}");
+        assert_eq!(tipped.push_out_of([0.0, 5.0], 0.3), None);
+        let p = tipped.push_out_of([1.05, 2.0], 0.3).unwrap();
+        assert!((p[0] - 1.3).abs() < 1e-9, "{p:?}");
+        // From inside, out of the nearest side.
+        let p = tipped.push_out_of([0.9, 2.0], 0.3).unwrap();
+        assert!((p[0] - 1.3).abs() < 1e-9, "{p:?}");
+        let p = tipped.push_out_of([0.0, 0.1], 0.3).unwrap();
+        assert!((p[1] + 0.3).abs() < 1e-9, "{p:?}");
+        // Rolled 45 degrees it leans; its outline reaches x = -4.5 on a crate 4 high.
+        let corners = Tilted::corners_of(
+            [1.0, 4.0, 1.0],
+            Orientation {
+                yaw_deg: 0.0,
+                pitch_deg: 0.0,
+                roll_deg: 45.0,
+            },
+            [0.0; 3],
+        );
+        let tipped = Tilted::of(corners).unwrap();
+        // A roll alone leans it in one plane: a rectangle, four corners.
+        assert_eq!(tipped.hull.len(), 4, "{:?}", tipped.hull);
+        let min_x = tipped.hull.iter().map(|p| p[0]).fold(f64::MAX, f64::min);
+        assert!((min_x + 4.5 * 0.5f64.sqrt()).abs() < 1e-9, "{min_x}");
+        // Over a line across the leaning crate (x = -1.5) the box runs from where the line
+        // enters its west face to where it leaves its east face: 1.5 - sqrt(2)/2 to
+        // 1.5 + sqrt(2)/2 up; near its foot (x = 0.3) only a hand's height is above it.
+        let (lo, hi) = tipped.column([-1.5, 0.0]).unwrap();
+        assert!(
+            (lo - (1.5 - 0.5f64.sqrt())).abs() < 1e-9 && (hi - (1.5 + 0.5f64.sqrt())).abs() < 1e-9,
+            "{lo} {hi}"
+        );
+        let (_, hi) = tipped.column([0.3, 0.0]).unwrap();
+        assert!(hi < 0.6, "{hi}");
+        // Tipped both ways, its outline is the hexagon all three edges show.
+        let corners = Tilted::corners_of(
+            [1.0, 4.0, 1.0],
+            Orientation {
+                yaw_deg: 30.0,
+                pitch_deg: 45.0,
+                roll_deg: 45.0,
+            },
+            [2.0, 1.0, -3.0],
+        );
+        let tipped = Tilted::of(corners).unwrap();
+        assert_eq!(tipped.hull.len(), 6, "{:?}", tipped.hull);
+        let projected: Vec<[f64; 2]> = corners.iter().map(|c| [c[0], c[2]]).collect();
+        for p in &tipped.hull {
+            assert!(projected.contains(p), "{p:?} is a corner");
+        }
+        // The base is on (2, 1, -3): nothing of the box is below that corner, and the
+        // column through it leaves the box through a side.
+        let (lo, hi) = tipped.column([2.0, -3.0]).unwrap();
+        assert!((lo - 1.0).abs() < 1e-9 && hi > lo + 0.5, "{lo} {hi}");
     }
 
     #[test]

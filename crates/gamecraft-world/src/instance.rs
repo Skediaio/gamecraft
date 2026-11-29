@@ -23,6 +23,7 @@ use crate::limits::{MAX_ENTITIES, MAX_HIERARCHY_DEPTH, MAX_INSTANCE_ENTITIES, MA
 use crate::prefab::place_child;
 use crate::store::EntityMap;
 use crate::{Component, Entity, EntityId, Prefab, PrefabChild, Scale, WorldError};
+use gamecraft_math::Orientation;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -185,12 +186,12 @@ pub(crate) fn derive(
     def: &PrefabChild,
     id: EntityId,
 ) -> Entity {
-    let (position, rotation_y_deg) = place_child(
+    let (position, turn) = place_child(
         parent.position,
-        parent.rotation_y_deg,
+        parent.orientation(),
         parent.scale,
         def.offset,
-        def.rotation_y_deg,
+        Orientation::yaw(def.rotation_y_deg),
     );
     let nested = def.prefab.as_deref().and_then(|q| lookup.get(q));
     let name = match nested {
@@ -205,7 +206,9 @@ pub(crate) fn derive(
         id,
         name,
         position,
-        rotation_y_deg,
+        rotation_y_deg: turn.yaw_deg,
+        pitch_deg: turn.pitch_deg,
+        roll_deg: turn.roll_deg,
         // The instance's scale, in the child's own frame (its turn relative to the instance
         // swaps x and z at a right angle): a child of its own has none (a scale given to a
         // child is an edit of the instance, `ChildEdit::scale`).
@@ -270,6 +273,12 @@ pub(crate) struct ChildEdit {
     pub position: Option<[f64; 3]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rotation_y_deg: Option<f64>,
+    /// The child's own world pitch, when it differs from what the prefab places.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pitch_deg: Option<f64>,
+    /// The child's own world roll, when it differs from what the prefab places.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roll_deg: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scale: Option<Scale>,
     /// The child's layer; `null` is the world's default layer.
@@ -299,6 +308,8 @@ impl ChildEdit {
         self.name.is_none()
             && self.position.is_none()
             && self.rotation_y_deg.is_none()
+            && self.pitch_deg.is_none()
+            && self.roll_deg.is_none()
             && self.scale.is_none()
             && self.layer.is_none()
             && self.overrides.is_none()
@@ -346,6 +357,8 @@ pub(crate) fn diff(index: u32, derived: &Entity, actual: &Entity) -> ChildEdit {
         position: (!same3(derived.position, actual.position)).then_some(actual.position),
         rotation_y_deg: (!same(derived.rotation_y_deg, actual.rotation_y_deg))
             .then_some(actual.rotation_y_deg),
+        pitch_deg: (!same(derived.pitch_deg, actual.pitch_deg)).then_some(actual.pitch_deg),
+        roll_deg: (!same(derived.roll_deg, actual.roll_deg)).then_some(actual.roll_deg),
         scale: (derived.scale != actual.scale).then_some(actual.scale),
         layer: (derived.layer != actual.layer).then(|| actual.layer.clone()),
         overrides: (!overrides.is_empty()).then_some(overrides),
@@ -367,6 +380,12 @@ pub(crate) fn apply(edit: &ChildEdit, mut derived: Entity) -> Result<Entity, Wor
     }
     if let Some(r) = edit.rotation_y_deg {
         derived.rotation_y_deg = r;
+    }
+    if let Some(p) = edit.pitch_deg {
+        derived.pitch_deg = p;
+    }
+    if let Some(r) = edit.roll_deg {
+        derived.roll_deg = r;
     }
     if let Some(s) = edit.scale {
         derived.scale = s;
@@ -893,13 +912,15 @@ impl crate::World {
                     .filter(|(_, nd)| nd.prefab == od.prefab);
                 if let Some((j, nd)) = kept {
                     let mut e = apply(&edit, derive(&lookup, &x, j, nd, c))?;
-                    let (position, yaw) = (e.position, e.rotation_y_deg);
+                    let (position, turn) = (e.position, e.orientation());
                     e.position = actual.position;
-                    e.rotation_y_deg = actual.rotation_y_deg;
+                    e.set_orientation(actual.orientation());
                     e.validate()?;
                     self.entities.insert(c, e);
-                    if !same3(position, actual.position) || !same(yaw, actual.rotation_y_deg) {
-                        self.place_tree(c, position, yaw, actual.scale, &below)?;
+                    if !same3(position, actual.position)
+                        || !crate::prefab::same_turn(turn, actual.orientation())
+                    {
+                        self.place_tree(c, position, turn, actual.scale, &below)?;
                     }
                     continue;
                 }

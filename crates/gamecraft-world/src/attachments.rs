@@ -25,7 +25,7 @@ use crate::error::Ctx;
 use crate::limits::{SCALE_MAX, SCALE_MIN};
 use crate::model::{Model, is_model_path};
 use crate::{Entity, WorldError};
-use gamecraft_math::{DMat4, DQuat, DVec3, deg_to_rad};
+use gamecraft_math::{DMat4, DQuat, DVec3};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -305,12 +305,13 @@ pub fn walk<'a>(model: &'a Model, path: &[String]) -> Option<Vec<&'a Attachment>
     Some(chain)
 }
 
-/// The entity's model frame: its position, yaw and scale, and the model's scale, as a
-/// column-major matrix.
+/// The entity's model frame: its position, how it is turned and its scale, and the model's
+/// scale, as a column-major matrix. An upright entity gives the frame of its yaw, as before
+/// the tilt existed.
 pub fn entity_frame(entity: &Entity, model: &Model) -> DMat4 {
     DMat4::from_scale_rotation_translation(
         DVec3::from_array(entity.scale.times([model.scale; 3])),
-        DQuat::from_rotation_y(deg_to_rad(entity.rotation_y_deg)),
+        entity.orientation().quaternion(),
         DVec3::from_array(entity.position),
     )
 }
@@ -328,8 +329,8 @@ fn socket_frame(socket: &Socket) -> DMat4 {
 pub struct Placed {
     /// The origin of the attachment (where it meets its socket), world metres.
     pub position: [f64; 3],
-    /// Its turn in the world: a unit quaternion `[x, y, z, w]`, the entity's yaw and every
-    /// socket's turn of the chain, multiplied.
+    /// Its turn in the world: a unit quaternion `[x, y, z, w]`, the entity's turn (yaw,
+    /// pitch and roll) and every socket's turn of the chain, multiplied.
     pub rotation: [f64; 4],
     /// Its scale along its own axes: the lengths of the frame's axes, when they are at right
     /// angles to each other. `None` when the entity is scaled per axis and a socket of the
@@ -353,7 +354,7 @@ fn compose(
 ) -> Option<(DMat4, DQuat)> {
     let chain = walk(model, path)?;
     let mut frame = entity_frame(entity, model);
-    let mut turn = DQuat::from_rotation_y(deg_to_rad(entity.rotation_y_deg));
+    let mut turn = entity.orientation().quaternion();
     let mut parent_asset = model.asset.as_str();
     for attachment in chain {
         let socket = sockets.get(parent_asset)?.get(&attachment.socket)?;

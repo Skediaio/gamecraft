@@ -166,7 +166,8 @@ with materialised components, marked with the index of the prefab child it was p
   load, undo (a snapshot of the document) and the removal of other entities.
 - **Edited children.** A child changed after spawning is written on its instance as
   `child_edits: [{index, ...}]`, holding only what differs from what the prefab places: `name`,
-  `position` and `rotation_y_deg` (its own world placement), `scale`, `layer`, `overrides` and
+  `position`, `rotation_y_deg`, `pitch_deg` and `roll_deg` (its own world placement; the two
+  angles only when they differ), `scale`, `layer`, `overrides` and
   `removed_components`, and for a child that is itself an instance its own `children` and
   `child_edits`. Numbers are compared bit for bit, so a read world writes the same text again.
   Moving an instance (`entity.set`) places an untouched child where the prefab puts it, to the

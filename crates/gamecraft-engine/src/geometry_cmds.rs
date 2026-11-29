@@ -2,9 +2,9 @@
 //! `query.line_of_sight`.
 //!
 //! A ray hits the terrain (the triangle surface of [`gamecraft_world::HeightField`]) and the
-//! `shape` component of every entity, solid or not: a box turned by the entity's
-//! `rotation_y_deg`, a sphere or a capped cylinder, sized by `size * scale` and standing on the
-//! entity's position. With `plants: true` a plant is hit too, as an upright cylinder
+//! `shape` component of every entity, solid or not: a box turned as its entity is (by its
+//! yaw, and by its pitch and roll when it is tilted), a sphere or a capped cylinder, sized by
+//! `size * scale` and standing on the entity's position. With `plants: true` a plant is hit too, as an upright cylinder
 //! ([`plant_cylinder`]): its trunk where its species has one, else the cylinder around the whole
 //! plant. Characters are not hit yet. A ray that starts inside a shape hits it at distance 0.
 //! The ray maths is [`gamecraft_sim::ray`], the very code the simulation uses for projectiles

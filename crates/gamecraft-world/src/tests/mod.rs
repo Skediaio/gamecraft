@@ -13,6 +13,7 @@ mod fuzz;
 mod instance;
 mod layer;
 mod model;
+mod orientation;
 mod prefab;
 mod road;
 mod scale;
@@ -147,6 +148,8 @@ pub(crate) fn example_world() -> World {
             name: "Crate".into(),
             position: [4.0, 12.5, -3.0],
             rotation_y_deg: 30.0,
+            pitch_deg: 0.0,
+            roll_deg: 0.0,
             scale: crate::Scale::ONE,
             components: vec![Component::Shape(Shape {
                 visible: true,

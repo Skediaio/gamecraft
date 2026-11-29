@@ -14,7 +14,9 @@ JSON lines (`gamecraft-cli serve`). The protocol, every command and its paramete
 - **Axes.** Y is up; the ground plane is x and z. North is -Z, east is +X (so south is +Z and
   west is -X). A house "north of the pond" has a smaller z.
 - **Turning.** `rotation_y_deg` turns an entity about +Y, counter-clockwise seen from above. At 0
-  it faces north (-Z); at 90 it faces west (-X); at -90 (or 270) east.
+  it faces north (-Z); at 90 it faces west (-X); at -90 (or 270) east. `pitch_deg` and
+  `roll_deg` (both 0 when left out, -180 to 180) tilt it after that turn: a positive pitch
+  raises its front, a positive roll tips its top to its left.
 - **Scale.** `scale` is one number, or `[x, y, z]` along the entity's own axes. A prefab's
   children take the instance's scale in the instance's frame: a deck stretched along its length
   keeps its rails thin and its posts short. What has one size (a cylinder's width, a plant)
@@ -46,6 +48,14 @@ JSON lines (`gamecraft-cli serve`). The protocol, every command and its paramete
   fov_y_deg: 50, pitch_deg: -15}]}` keeps a fixed camera in the world, `view.render {camera:
   {entity: "Gate cam"}}` draws from it, and "the gate cam, 2 m higher" is `entity.set {id,
   position}`; `entity.find {component: "camera"}` lists them, `component.list` their fields.
+  A shape or a model can be tilted, for a ramp, a tipped crate or a fallen tree: `entity.add
+  {name: "Ramp", at: [x, z], rotation_y_deg: 90, pitch_deg: 12, components: [{type: "shape",
+  kind: "box", size: [4, 0.2, 6]}]}` lays a plank with its front raised 12 degrees, east to
+  west once the yaw has turned it; `entity.set {id: "Ramp", pitch_deg: 8}` makes it shallower
+  and `{id: "Crate", roll_deg: 90}` puts a crate on its side. It is drawn, met by rays and
+  solid where the three angles put it (a character walks up the ramp and is stopped by the
+  crate), and the children of an instance follow its tilt. A character is never tilted, and a
+  road, water or a zone follows the yaw only.
 
 - **Errors** are sentences that start with the command id and name the parameter, the value and
   what is allowed; an unknown key or command names the nearest one. Read them and correct the
@@ -101,7 +111,8 @@ true}` makes it the document, as one undo step.
   ticks (10 minutes) per call. Nothing moves between calls: the simulation is not tied to a
   clock, and runs as fast as it is stepped.
 - **What a step answers.** `{tick, time_s, hash, characters: [{id, name, position,
-  rotation_y_deg, velocity, grounded}]}`. `sim.state` answers the same, with the stored inputs,
+  rotation_y_deg, pitch_deg, roll_deg (both always 0: a character stands upright), velocity,
+  grounded}]}`. `sim.state` answers the same, with the stored inputs,
   at any time (and `{playing: false}` when nothing runs).
 - **The state hash.** `hash` (16 hex digits) covers the tick, the running world and every
   character's position, rotation, velocity, ground contact and input. The simulation is
@@ -200,7 +211,8 @@ each command an `intent`. Everything you send is in the journal and replays to t
 
 Describe an entity once and place it many times. `prefab.add {id, name?, components,
 children?}` keeps a prefab in the world; `prefab.spawn {prefab, at | position | span,
-rotation_y_deg?, scale?, name?, overrides?}` places one and answers `{id, children}`. A
+rotation_y_deg?, pitch_deg?, roll_deg?, scale?, name?, overrides?}` places one and answers
+`{id, children}`. A
 `scale` is the instance's and its children's. The instance's
 components are the prefab's, with each component of `overrides` replacing the prefab's of the
 same type (or adding a type it lacks): `"overrides": [{"type": "health", "max": 250, "current":
@@ -341,7 +353,8 @@ drops the earlier layer of its name).
   `gamecraft-cli project bake-terrain DIR` does both. One `edit.undo` step; on a running world
   it cannot be undone.
 - **`project.query {sql}`** asks the project's index with one `SELECT`: `entities` (`id, key,
-  name, layer, pack, prefab, parent, x, y, z, rotation_y_deg, scale, tags, components`),
+  name, layer, pack, prefab, parent, x, y, z, rotation_y_deg, pitch_deg, roll_deg, scale,
+  tags, components`),
   `entity_tags (entity_id, tag)`, `entity_components (entity_id, type, data)`, `prefabs (id,
   name, pack, components, instances)`. Every enemy within 100 m of a point:
   `SELECT e.name FROM entities e JOIN entity_tags t ON t.entity_id = e.id WHERE t.tag = 'enemy'

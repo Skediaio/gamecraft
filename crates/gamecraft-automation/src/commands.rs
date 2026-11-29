@@ -202,7 +202,8 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
             "Query Project",
             "Runs one read-only SQL SELECT on the index of the open project (rebuilt first when \
              the world changed): tables entities(id, key, name, layer, pack, prefab, parent, x, \
-             y, z, rotation_y_deg, scale, tags, components), entity_tags(entity_id, tag), \
+             y, z, rotation_y_deg, pitch_deg, roll_deg, scale, tags, components), \
+             entity_tags(entity_id, tag), \
              entity_components(entity_id, type, data) and prefabs(id, name, pack, components, \
              instances). Anything but one SELECT is refused. Native only: the browser has no \
              index.",

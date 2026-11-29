@@ -100,7 +100,9 @@ pub fn place(entity: &Entity, decal: &Decal) -> Option<Placed> {
     let normal = unit(stretch.recip() * n)?;
     let right = unit(stretch * right_hint)?;
     let up = unit(normal.cross(right))?;
-    let yaw = DQuat::from_rotation_y(deg_to_rad(entity.rotation_y_deg));
+    // The entity's turn (its yaw, and its pitch and roll when it is tilted): the same
+    // quaternion an upright entity always had.
+    let yaw = entity.orientation().quaternion();
     let centre =
         DVec3::from_array(entity.position) + yaw * (stretch * DVec3::from_array(decal.offset));
     let placed = Placed {
@@ -227,6 +229,8 @@ mod tests {
             name: "D".into(),
             position: [0.0; 3],
             rotation_y_deg: 0.0,
+            pitch_deg: 0.0,
+            roll_deg: 0.0,
             scale: Scale::ONE,
             prefab: None,
             parent: None,

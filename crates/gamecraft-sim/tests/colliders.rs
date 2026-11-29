@@ -31,16 +31,22 @@ fn facade_parts() -> Vec<ModelBox> {
             center: [-2.5, 2.0, 0.0],
             half: [1.5, 2.0, 0.15],
             yaw_deg: 0.0,
+            pitch_deg: 0.0,
+            roll_deg: 0.0,
         },
         ModelBox {
             center: [2.5, 2.0, 0.0],
             half: [1.5, 2.0, 0.15],
             yaw_deg: 0.0,
+            pitch_deg: 0.0,
+            roll_deg: 0.0,
         },
         ModelBox {
             center: [0.0, 3.25, 0.0],
             half: [1.0, 0.75, 0.15],
             yaw_deg: 0.0,
+            pitch_deg: 0.0,
+            roll_deg: 0.0,
         },
     ]
 }
@@ -215,6 +221,8 @@ fn the_box_collider_is_unchanged_and_one_part_moves_as_the_box() {
             center: [0.0, 2.0, 0.0],
             half: [4.0, 2.0, 0.15],
             yaw_deg: 0.0,
+            pitch_deg: 0.0,
+            roll_deg: 0.0,
         }]),
     );
     assert_eq!((one_part.1, one_part.2), (before.1, before.2));
@@ -273,6 +281,8 @@ fn a_part_outside_the_visual_bounds_is_met_through_the_index() {
         center: [100.5, 2.0, 0.0],
         half: [0.5, 2.0, 0.15],
         yaw_deg: 0.0,
+        pitch_deg: 0.0,
+        roll_deg: 0.0,
     }];
     let mut world = house(ModelCollider::Mesh, Some(far), 0.0, [1.0; 3]);
     let id = walker(&mut world, [100.5, 0.0, 6.0]);

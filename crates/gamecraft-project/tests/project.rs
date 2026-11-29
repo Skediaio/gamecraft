@@ -775,6 +775,8 @@ fn the_id_of_a_removed_entity_of_the_root_pack_is_free_again() {
         name: removed.name.clone(),
         position: removed.position,
         rotation_y_deg: removed.rotation_y_deg,
+        pitch_deg: 0.0,
+        roll_deg: 0.0,
         scale: removed.scale,
         layer: removed.layer.clone(),
         components: removed.components.clone(),

@@ -156,7 +156,7 @@ What the files are, where it differs from the method above or adds to it:
   same name, and `{"gamecraft_layer": 1, "replace": true, "entities": [...]}` first drops what
   earlier packs put in that layer. An entity's layer is the file it was last defined in.
 - **Layer files** are `{"gamecraft_layer": 1, "entities": [...]}`, one compact entity per line:
-  `{"id", "name", "position", "rotation_y_deg", "scale" (one number, or `[x, y, z]`), "prefab"?, "parent"?, "components" |
+  `{"id", "name", "position", "rotation_y_deg", "pitch_deg"?, "roll_deg"? (as in a world file: only when not 0), "scale" (one number, or `[x, y, z]`), "prefab"?, "parent"?, "components" |
   "overrides"}`, the `.gamecraft` entity with a string `id` (1 to 200 ASCII letters, digits,
   `-_./:`, no `..`) and the parent by string id. A prefab's children are lines of their own (a
   layer file does not spawn children). Ids are unique within a pack for each world (checked
@@ -217,7 +217,7 @@ default layer. `entity.add`, `entity.set` (with the entity's children), `prefab.
   naming a layer hashed otherwise once opened than run directly). A command that names   the
   default layer itself (`layer: "main"`) is saved to the same file and loads as no layer.
 - **The index** has the tables `entities(id, key, name, layer, pack, prefab, parent, x, y, z,
-  rotation_y_deg, scale, tags, components)` (`scale`: the largest of an entity's scales along its
+  rotation_y_deg, pitch_deg, roll_deg, scale, tags, components)` (`scale`: the largest of an entity's scales along its
   axes), `entity_tags(entity_id, tag)`,
   `entity_components(entity_id, type, data)` and `prefabs(id, name, pack, components,
   instances)` (assets later). It is built when a project opens, after `project.save`, and

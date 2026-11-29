@@ -9,6 +9,7 @@ use crate::params::{Params, component};
 use crate::session::{Edit, Handler, Registration};
 use crate::span::{Measured, Span};
 use crate::spec::{CommandSpec, ParamType as T, kind_of, param, spec};
+use gamecraft_math::Orientation;
 use gamecraft_world::limits::MAX_COORDINATE_M;
 use gamecraft_world::{Component, Entity, EntityDraft, EntityId, Scale};
 use serde_json::{Map, Value, json};
@@ -91,6 +92,77 @@ fn offset_of(p: &Params<'_>) -> Result<f64, CommandError> {
     Ok(offset)
 }
 
+/// What a tilt of an entity turns: the second paragraph of the `pitch_deg` parameter.
+const TILT_DOC: &str = "A pitch or a roll tilts the entity (a ramp, a tipped crate, a fallen \
+ tree), by all three angles in this order: the yaw first, then the pitch about its own x axis, \
+ then the roll about its own z axis. Its shape, its model with what is attached to it, its \
+ plant, a cable's points and a decal are drawn turned by them, its shape and its model collide \
+ turned (a character walks up a ramp and is stopped by a box on its side), and so do its \
+ children. A road, a water surface and a zone lie on the ground and follow the yaw only; a \
+ character is always upright.";
+
+/// The `pitch_deg` parameter of a command that places or edits an entity, with `default`
+/// (left out for `entity.set`, which keeps the pitch it has).
+pub(crate) fn pitch_param(default: Option<Value>) -> crate::spec::ParamSpec {
+    let p = param(
+        "pitch_deg",
+        T::Number,
+        &format!(
+            "The pitch about the entity's own +X after the yaw, in degrees: positive raises \
+             its front (what faced -Z tips towards the sky). -180 to 180. {TILT_DOC}"
+        ),
+    )
+    .unit("deg");
+    match default {
+        Some(v) => p.default(v),
+        None => p,
+    }
+}
+
+/// The `roll_deg` parameter, as [`pitch_param`].
+pub(crate) fn roll_param(default: Option<Value>) -> crate::spec::ParamSpec {
+    let p = param(
+        "roll_deg",
+        T::Number,
+        "The roll about the entity's own +Z after the pitch, in degrees: positive tips its \
+         top towards its left. -180 to 180. Tilts the entity as `pitch_deg` says.",
+    )
+    .unit("deg");
+    match default {
+        Some(v) => p.default(v),
+        None => p,
+    }
+}
+
+/// The turn an entity gets from `rotation_y_deg`, `pitch_deg` and `roll_deg`, each keeping
+/// its value in `current` when left out.
+fn orientation_of(p: &Params<'_>, current: Orientation) -> Result<Orientation, CommandError> {
+    Ok(Orientation {
+        yaw_deg: p.f64("rotation_y_deg")?.unwrap_or(current.yaw_deg),
+        pitch_deg: p.f64("pitch_deg")?.unwrap_or(current.pitch_deg),
+        roll_deg: p.f64("roll_deg")?.unwrap_or(current.roll_deg),
+    })
+}
+
+/// The turn of a new entity from `rotation_y_deg`, `pitch_deg` and `roll_deg`, 0 when left
+/// out; `None` when none of the three is given.
+pub(crate) fn new_orientation(p: &Params<'_>) -> Result<Option<Orientation>, CommandError> {
+    let (yaw, pitch, roll) = (
+        p.f64("rotation_y_deg")?,
+        p.f64("pitch_deg")?,
+        p.f64("roll_deg")?,
+    );
+    Ok(if yaw.is_some() || pitch.is_some() || roll.is_some() {
+        Some(Orientation {
+            yaw_deg: yaw.unwrap_or(0.0),
+            pitch_deg: pitch.unwrap_or(0.0),
+            roll_deg: roll.unwrap_or(0.0),
+        })
+    } else {
+        None
+    })
+}
+
 /// Why `offset_m` was refused: it goes with `at`.
 const OFFSET_NEEDS_AT: &str =
     "`offset_m` goes with `at`: it says how high the base stands above the ground `at` names";
@@ -127,8 +199,8 @@ pub(crate) fn span_param() -> crate::spec::ParamSpec {
          the higher end's ground plus `offset_m` (what a sloped span leaves above the lower \
          ground is in the answer, `ends`), faces from `from` to `to` (its front, -Z, at `to`), \
          and is scaled so that its length along its forward axis spans the two ends. Give this \
-         or `position` or `at`, not both; not with `scale`, `rotation_y_deg` or `offset_m`, \
-         which it sets itself.",
+         or `position` or `at`, not both; not with `scale`, `rotation_y_deg`, `pitch_deg`, \
+         `roll_deg` or `offset_m`, which it sets itself (a span stands upright).",
     )
 }
 
@@ -147,7 +219,7 @@ pub(crate) fn span_alone(p: &Params<'_>, thing: &str) -> Result<(), CommandError
             "`offset_m` goes with `at`; a span has its own, `span.offset_m`",
         ));
     }
-    for key in ["scale", "rotation_y_deg"] {
+    for key in ["scale", "rotation_y_deg", "pitch_deg", "roll_deg"] {
         if p.has(key) {
             return Err(bad(format!(
                 "`span` sets the scale and the turn itself; leave out `{key}`"
@@ -202,10 +274,13 @@ fn add_spec() -> CommandSpec {
             param(
                 "rotation_y_deg",
                 T::Number,
-                "Turn about +Y, counter-clockwise seen from above; 0 faces north (-Z).",
+                "Turn about +Y, counter-clockwise seen from above; 0 faces north (-Z). Applied \
+                 first, then `pitch_deg`, then `roll_deg`.",
             )
             .unit("deg")
             .default(json!(0)),
+            pitch_param(Some(json!(0))),
+            roll_param(Some(json!(0))),
             param("scale", T::Scale, &scale_param_doc()).default(json!(1)),
             span_param(),
             layer_param("The layer it belongs to."),
@@ -261,7 +336,7 @@ pub(crate) fn scale_param_doc() -> String {
 
 fn add(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
     let components = components_of(&p)?;
-    let (position, rotation_y_deg, scale, span) = if p.has("span") {
+    let (position, orientation, scale, span) = if p.has("span") {
         span_alone(&p, "entity")?;
         let measured = gamecraft_world::components_box(&components, edit.world.all_model_bounds())
             .map(Measured::of_box);
@@ -277,12 +352,17 @@ fn add(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
             "the entity",
             "has no shape to measure its length from",
         )?;
-        (position, rotation_y_deg, scale, Some(report))
+        (
+            position,
+            Orientation::yaw(rotation_y_deg),
+            scale,
+            Some(report),
+        )
     } else {
         (
             placement(edit, &p)?
                 .ok_or_else(|| bad("missing `position` or `at` (or `span`, a deck between two ground points); give one of them"))?,
-            p.f64("rotation_y_deg")?.unwrap_or(0.0),
+            new_orientation(&p)?.unwrap_or_default(),
             scale_of(&p)?.unwrap_or(Scale::ONE),
             None,
         )
@@ -290,7 +370,9 @@ fn add(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
     let draft = EntityDraft {
         name: p.str("name")?.unwrap_or("").to_string(),
         position,
-        rotation_y_deg,
+        rotation_y_deg: orientation.yaw_deg,
+        pitch_deg: orientation.pitch_deg,
+        roll_deg: orientation.roll_deg,
         scale,
         components,
         layer: layer_of(p)?.flatten(),
@@ -324,9 +406,12 @@ fn set_spec() -> CommandSpec {
             param(
                 "rotation_y_deg",
                 T::Number,
-                "Turn about +Y, counter-clockwise seen from above; 0 faces north (-Z).",
+                "Turn about +Y, counter-clockwise seen from above; 0 faces north (-Z). Applied \
+                 first, then `pitch_deg`, then `roll_deg`.",
             )
             .unit("deg"),
+            pitch_param(None),
+            roll_param(None),
             param("scale", T::Scale, &scale_param_doc()),
             param(
                 "visible",
@@ -348,14 +433,18 @@ fn set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
     let id = p.required_entity("id", &edit.world)?;
     let position = placement(edit, &p)?;
     let name = p.str("name")?;
-    let rotation = p.f64("rotation_y_deg")?;
+    let orientation = new_orientation(&p)?;
     let layer = layer_of(p)?;
-    if position.is_some() || rotation.is_some() {
+    if position.is_some() || orientation.is_some() {
         let entity = entity_mut(edit, id)?;
         let to = position.unwrap_or(entity.position);
-        let turn = rotation.unwrap_or(entity.rotation_y_deg);
+        // Only the angles given change; the others stay as they are.
+        let turn = match orientation {
+            Some(_) => orientation_of(&p, entity.orientation())?,
+            None => entity.orientation(),
+        };
         edit.world
-            .place_entity(id, to, turn)
+            .place_entity_oriented(id, to, turn)
             .map_err(|e| bad(e.to_string()))?;
     }
     if let Some(s) = scale_of(&p)? {

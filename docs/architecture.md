@@ -69,15 +69,19 @@ the simulation never sees), attachments (models mounted on a model's named socke
 model's node animations played on the renderer by a launcher's shots (`design/animation.md`),
 cables (`cable` components: two ends in their entities' frames and a sag, bent into a curve
 by the renderer; `design/cables.md`) and projects of packs layered by id are in
-(`design/projects.md`). Planned: full orientation,
-layers, generators (forests, roads, rivers) (M3); rigid bodies and colliders (M4); scripts (M5).
+(`design/projects.md`). Entities have their full orientation since 2026-11-28 (three angles,
+`gamecraft_math::Orientation`). Planned: layers, generators (forests, roads, rivers) (M3);
+rigid bodies and colliders (M4); scripts (M5).
 
 ### Axes and units
 
 Metres, seconds, degrees at the command surface. Y is up, the ground plane is x and z, north is
 -Z and east is +X. `rotation_y_deg` turns counter-clockwise seen from above; at 0 an entity
-faces north (-Z). World positions are `f64`; `f32` appears only in stored height samples,
-colours and at the GPU boundary.
+faces north (-Z). `pitch_deg` and `roll_deg` (0 unless given) tilt it after the yaw: a pitch
+about its own +X (positive raises the front), then a roll about its own +Z (`decisions.md`,
+2026-11-28); `gamecraft_math::Orientation` turns points and gives the quaternion, and what is
+not tilted keeps the bits it always had. World positions are `f64`; `f32` appears only in
+stored height samples, colours and at the GPU boundary.
 
 ## Pipelines
 

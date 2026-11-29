@@ -17,7 +17,7 @@ use crate::component::{default_true, is_true};
 use crate::error::Ctx;
 use crate::limits::{SCALE_MAX, SCALE_MIN};
 use crate::{Entity, WorldError};
-use gamecraft_math::{Portable, deg_to_rad};
+use gamecraft_math::Orientation;
 use serde::{Deserialize, Serialize};
 
 /// Longest asset path, in bytes.
@@ -373,7 +373,8 @@ impl ModelBounds {
     }
 }
 
-/// A model's collider in the world: a box turned about +Y.
+/// A model's collider in the world: a box turned like its entity. The parts of an asset are
+/// boxes in the asset's own axes, unturned (every angle 0).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ModelBox {
     /// World centre of the box.
@@ -382,6 +383,21 @@ pub struct ModelBox {
     pub half: [f64; 3],
     /// The turn about +Y, degrees (the entity's `rotation_y_deg`).
     pub yaw_deg: f64,
+    /// The pitch about the box's own +X after the yaw, degrees (the entity's `pitch_deg`).
+    pub pitch_deg: f64,
+    /// The roll about the box's own +Z after the pitch, degrees (the entity's `roll_deg`).
+    pub roll_deg: f64,
+}
+
+impl ModelBox {
+    /// How the box is turned, as its entity is.
+    pub fn orientation(&self) -> Orientation {
+        Orientation {
+            yaw_deg: self.yaw_deg,
+            pitch_deg: self.pitch_deg,
+            roll_deg: self.roll_deg,
+        }
+    }
 }
 
 impl ModelBox {
@@ -427,14 +443,16 @@ impl ModelBox {
         let [hx, hy, hz] = half;
         let (lx, ly, lz) = (cx * sx, cy * sy, cz * sz);
         let half = [hx * sx, hy * sy, hz * sz];
-        let (sin, cos) = deg_to_rad(entity.rotation_y_deg).psin_cos();
-        // Local to world: counter-clockwise seen from above, as the simulation's solids turn.
-        let (wx, wz) = (lx * cos + lz * sin, -lx * sin + lz * cos);
+        // Local to world: counter-clockwise seen from above, as the simulation's solids turn,
+        // and tilted as the entity is (upright, the same products as there always were).
+        let [wx, wy, wz] = entity.orientation().turn([lx, ly, lz]);
         let [px, py, pz] = entity.position;
         let out = ModelBox {
-            center: [px + wx, py + ly, pz + wz],
+            center: [px + wx, py + wy, pz + wz],
             half,
             yaw_deg: entity.rotation_y_deg,
+            pitch_deg: entity.pitch_deg,
+            roll_deg: entity.roll_deg,
         };
         let finite = out.center.iter().chain(&out.half).all(|v| v.is_finite());
         finite.then_some(out)

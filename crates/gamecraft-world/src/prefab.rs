@@ -13,7 +13,7 @@
 use crate::error::Ctx;
 use crate::limits::{MAX_COORDINATE_M, MAX_PREFAB_CHILDREN, MAX_PREFAB_NESTING};
 use crate::{Component, EntityId, ModelBounds, Scale, ShapeKind, WorldError};
-use gamecraft_math::{Portable, deg_to_rad};
+use gamecraft_math::{Orientation, Portable, deg_to_rad};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -63,7 +63,8 @@ pub struct PrefabChild {
     pub components: Vec<Component>,
 }
 
-/// How to place a prefab: [`crate::World::spawn_prefab`].
+/// How to place a prefab: [`crate::World::spawn_prefab`]. The instance is turned like any
+/// entity ([`Orientation`]: yaw, then pitch, then roll) and its children follow it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Spawn {
     /// The instance's name; the prefab's name when `None`.
@@ -72,6 +73,10 @@ pub struct Spawn {
     pub position: [f64; 3],
     /// The instance's turn about +Y, degrees.
     pub rotation_y_deg: f64,
+    /// The instance's pitch about its own +X after the yaw, degrees, -180 to 180. Default 0.
+    pub pitch_deg: f64,
+    /// The instance's roll about its own +Z after the pitch, degrees, -180 to 180. Default 0.
+    pub roll_deg: f64,
     /// The instance's scale along its own axes, 0.001 to 1000 each. Its children follow it in
     /// the instance's frame: each stands at its offset times it, and takes it along its own
     /// axes (a child turned a right angle has the instance's x and z swapped). Default 1.
@@ -90,6 +95,8 @@ impl Default for Spawn {
             name: None,
             position: [0.0; 3],
             rotation_y_deg: 0.0,
+            pitch_deg: 0.0,
+            roll_deg: 0.0,
             scale: Scale::ONE,
             overrides: Vec::new(),
             layer: None,
@@ -227,35 +234,51 @@ pub(crate) fn turn(offset: [f64; 3], yaw_deg: f64) -> [f64; 3] {
     [x * c + z * s, y, -x * s + z * c]
 }
 
-/// The world placement of a child at `offset` and `rotation_y_deg` relative to a parent at
-/// `position` turned by `yaw_deg` and of scale `scale`: the offset is scaled in the parent's
-/// own frame, axis by axis, then turned, so an instance's children follow its scale. A scale
-/// of 1 on every axis leaves the offset as it is, to the bit.
+/// The world placement of a child at `offset` and turned by `relative` (in the parent's
+/// frame) relative to a parent at `position` turned by `parent` and of scale `scale`: the
+/// offset is scaled in the parent's own frame, axis by axis, then turned, so an instance's
+/// children follow its scale and its tilt. A scale of 1 on every axis and a parent with only
+/// a yaw leave the offset as it is, to the bit, as they always did.
 pub(crate) fn place_child(
     position: [f64; 3],
-    yaw_deg: f64,
+    parent: Orientation,
     scale: Scale,
     offset: [f64; 3],
-    rotation_y_deg: f64,
-) -> ([f64; 3], f64) {
-    let [dx, dy, dz] = turn(scale.times(offset), yaw_deg);
+    relative: Orientation,
+) -> ([f64; 3], Orientation) {
+    let [dx, dy, dz] = parent.turn(scale.times(offset));
     let [px, py, pz] = position;
-    ([px + dx, py + dy, pz + dz], yaw_deg + rotation_y_deg)
+    ([px + dx, py + dy, pz + dz], parent.then(relative))
+}
+
+/// Whether two orientations are the same bits (so `-0.0` and `0.0` differ, as they do in a
+/// file).
+pub(crate) fn same_turn(a: Orientation, b: Orientation) -> bool {
+    a.yaw_deg.to_bits() == b.yaw_deg.to_bits()
+        && a.pitch_deg.to_bits() == b.pitch_deg.to_bits()
+        && a.roll_deg.to_bits() == b.roll_deg.to_bits()
 }
 
 /// Where a child is relative to its parent: the inverse of [`place_child`] for a parent of
 /// scale 1. The offset is in world metres, turned into the parent's frame but not divided by
-/// the parent's scale.
+/// the parent's scale. A parent and a child with only a yaw are the subtraction they always
+/// were, to the bit.
 pub(crate) fn relative(
     parent_position: [f64; 3],
-    parent_yaw_deg: f64,
+    parent: Orientation,
     position: [f64; 3],
-    yaw_deg: f64,
-) -> ([f64; 3], f64) {
+    child: Orientation,
+) -> ([f64; 3], Orientation) {
     let [px, py, pz] = parent_position;
     let [x, y, z] = position;
-    let offset = turn([x - px, y - py, z - pz], -parent_yaw_deg);
-    (offset, yaw_deg - parent_yaw_deg)
+    if parent.is_upright() {
+        let offset = turn([x - px, y - py, z - pz], -parent.yaw_deg);
+        return (offset, child.relative_to(parent));
+    }
+    (
+        parent.unturn([x - px, y - py, z - pz]),
+        child.relative_to(parent),
+    )
 }
 
 /// A box on the ground plane of some frame: its smallest and largest `[x, z]`.

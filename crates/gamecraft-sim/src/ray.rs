@@ -1,6 +1,7 @@
 //! Ray maths, one implementation for the engine's queries (`query.raycast`,
 //! `query.line_of_sight`) and the simulation (projectile hits, perception): a ray against a box
-//! turned about Y, a sphere, an upright capped cylinder and a capsule, and [`cast`] and
+//! turned any way an entity is, a sphere, a capped cylinder and a capsule, upright or turned
+//! with a tilted entity, and [`cast`] and
 //! [`line_of_sight`] against the terrain, every entity's `shape`, every model's collider boxes
 //! and the surface of every `road` ([`gamecraft_world::raycast_roads`]); a plant only where the
 //! caller says what to hit ([`PlantCylinder`], the engine's queries with `plants: true`). Pure
@@ -12,7 +13,7 @@
 //! normal pointing back along the ray (`-direction`): the ray is blocked where it starts.
 
 use crate::index::SpatialIndex;
-use gamecraft_math::{Portable, deg_to_rad};
+use gamecraft_math::Orientation;
 use gamecraft_world::{
     Entity, EntityId, HeightField, Road, Shape, ShapeKind, World, raycast_roads,
 };
@@ -30,6 +31,10 @@ fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     let [ax, ay, az] = a;
     let [bx, by, bz] = b;
     [ax - bx, ay - by, az - bz]
+}
+
+fn add(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
 }
 
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -78,8 +83,7 @@ fn inside(direction: [f64; 3]) -> Option<RayHit> {
 
 /// A ray from `origin` along `direction` (any non-zero length) against a box of half-extents
 /// `half` centred on `center` and turned `yaw_deg` about +Y (counter-clockwise seen from
-/// above). The ray is turned into the box's own frame by the negative yaw and cut by the three
-/// slabs.
+/// above): [`ray_box_oriented`] with a yaw only.
 pub fn ray_box(
     origin: [f64; 3],
     direction: [f64; 3],
@@ -87,10 +91,25 @@ pub fn ray_box(
     half: [f64; 3],
     yaw_deg: f64,
 ) -> Option<RayHit> {
+    ray_box_oriented(origin, direction, center, half, Orientation::yaw(yaw_deg))
+}
+
+/// A ray from `origin` along `direction` (any non-zero length) against a box of half-extents
+/// `half` centred on `center` and turned like an entity by `orientation` (yaw, pitch, roll).
+/// The ray is turned into the box's own frame by the inverse of its turn and cut by the three
+/// slabs; the normal comes back in world axes. A box with only a yaw is cut by the sines and
+/// cosines of the yaw, as it always was.
+pub fn ray_box_oriented(
+    origin: [f64; 3],
+    direction: [f64; 3],
+    center: [f64; 3],
+    half: [f64; 3],
+    orientation: Orientation,
+) -> Option<RayHit> {
     let dir = normalize(direction)?;
-    let (s, c) = deg_to_rad(yaw_deg).psin_cos();
-    // World from local: x = lx c + lz s, z = -lx s + lz c; local from world is the inverse.
-    let to_local = |[x, y, z]: [f64; 3]| [x * c - z * s, y, x * s + z * c];
+    // Local from world is the inverse of the turn; world from local the turn itself.
+    let to_local = |v: [f64; 3]| orientation.unturn(v);
+    let to_world = |v: [f64; 3]| orientation.turn(v);
     let o = to_local(sub(origin, center));
     let d = to_local(dir);
     let mut t_near = f64::NEG_INFINITY;
@@ -128,12 +147,12 @@ pub fn ray_box(
     if t_near <= 0.0 {
         return inside(dir);
     }
-    let [lx, ly, lz] = match axis {
+    let local = match axis {
         0 => [sign, 0.0, 0.0],
         1 => [0.0, sign, 0.0],
         _ => [0.0, 0.0, sign],
     };
-    finish(t_near, [lx * c + lz * s, ly, -lx * s + lz * c])
+    finish(t_near, to_world(local))
 }
 
 /// A ray against a sphere of `radius` around `center`.
@@ -223,6 +242,32 @@ pub fn ray_cylinder(
     best
 }
 
+/// A ray against a capped cylinder of `radius` and `height` whose bottom cap is centred on
+/// `base`, turned like an entity by `orientation` (its axis is the entity's own +Y):
+/// [`ray_cylinder`] with only a yaw.
+pub fn ray_cylinder_oriented(
+    origin: [f64; 3],
+    direction: [f64; 3],
+    base: [f64; 3],
+    radius: f64,
+    height: f64,
+    orientation: Orientation,
+) -> Option<RayHit> {
+    if orientation.is_upright() {
+        return ray_cylinder(origin, direction, base, radius, height);
+    }
+    let dir = normalize(direction)?;
+    // The ray in the cylinder's own frame, where it stands upright on the origin.
+    let hit = ray_cylinder(
+        orientation.unturn(sub(origin, base)),
+        orientation.unturn(dir),
+        [0.0; 3],
+        radius,
+        height,
+    )?;
+    finish(hit.distance_m, orientation.turn(hit.normal))
+}
+
 /// A ray against a capsule: the points within `radius` of the segment from `a` to `b`. A ray
 /// that starts inside hits at distance 0.
 pub fn ray_capsule(
@@ -292,13 +337,31 @@ pub fn ray_capsule(
 }
 
 /// A ray against one entity's shape: sized by `size` times the entity's scale along its own
-/// axes, standing on the entity's position, a box turned by its `rotation_y_deg`. A sphere or a
-/// cylinder, which has one width, takes the middle of the three scales for it (and the y scale
-/// for a cylinder's height).
+/// axes, standing on the entity's position and turned as the entity is (by its yaw, and by
+/// its pitch and roll when it is tilted). A sphere or a cylinder, which has one width, takes
+/// the middle of the three scales for it (and the y scale for a cylinder's height).
 pub fn ray_shape(origin: [f64; 3], dir: [f64; 3], e: &Entity, shape: &Shape) -> Option<RayHit> {
     let [px, py, pz] = e.position;
     let [sx, sy, sz] = e.scale.times(shape.size);
     let round = e.scale.middle() * shape.size[0];
+    let orientation = e.orientation();
+    if !orientation.is_upright() {
+        // The middle of the shape, turned with it, is where it is centred.
+        let middle = |local: [f64; 3]| add(e.position, orientation.turn(local));
+        return match shape.kind {
+            ShapeKind::Box => ray_box_oriented(
+                origin,
+                dir,
+                middle([0.0, sy / 2.0, 0.0]),
+                [sx / 2.0, sy / 2.0, sz / 2.0],
+                orientation,
+            ),
+            ShapeKind::Sphere => ray_sphere(origin, dir, middle([0.0, sy / 2.0, 0.0]), round / 2.0),
+            ShapeKind::Cylinder => {
+                ray_cylinder_oriented(origin, dir, e.position, round / 2.0, sy, orientation)
+            }
+        };
+    }
     match shape.kind {
         ShapeKind::Box => ray_box(
             origin,
@@ -418,7 +481,10 @@ fn cast_among<'w>(
         consider(plant, &mut best);
         // The model's collider: its bounding box, or each part of its own geometry.
         world.model_boxes(e, &mut |b| {
-            consider(ray_box(origin, dir, b.center, b.half, b.yaw_deg), &mut best)
+            consider(
+                ray_box_oriented(origin, dir, b.center, b.half, b.orientation()),
+                &mut best,
+            )
         });
     }
     if let Some(field) = heights
