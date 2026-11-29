@@ -353,7 +353,11 @@ corners of a path over the navigation mesh (`design/navigation.md`). Both places
   the engine plans the way from where each one stands to the point of its route, and from each
   point to the next; the answer's `walk` and `gm.overview`'s `walk` say what became of it, and
   an edit on the way plans it again. A patrol with no way holds and says why; without terrain
-  they walk straight. Fighting, searching and returning still go in a straight line.
+  they walk straight. With `path: "nav"` on any order, a character that fights, searches or
+  returns steers the same way: towards the enemy, the last place it saw one or the shot it
+  heard, and home, a new way planned every tick it needs one; with no way it holds and
+  `gm.overview`'s `steer.blocked` says why. Characters that steer give way to each other and
+  never walk through one another (`design/navigation.md`, *Steering towards what moves*).
 
 ## Projects, packs and layers
 

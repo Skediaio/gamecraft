@@ -616,17 +616,19 @@ fn bad_parameters_name_what_is_wrong() {
         json!({"entity": "Scout", "order": "move", "point": [10, 0], "path": "x"}),
         &["`path` must be one of \"straight\", \"nav\", got \"x\""],
     );
+    // `path` is for every order (a guard that fights steers too: tests/steer.rs); a route
+    // is for a patrol, and a point for a move.
     refuse(
         &mut s,
         "gm.order",
-        json!({"entity": "Scout", "order": "hold", "path": "nav"}),
-        &["`path` is for the orders patrol and move, not hold"],
+        json!({"entity": "Scout", "order": "hold", "route": [[10, 0]], "path": "nav"}),
+        &["`route` is for the order patrol, not hold"],
     );
     refuse(
         &mut s,
         "gm.order",
-        json!({"entity": "Scout", "order": "guard", "path": "nav"}),
-        &["`path` is for the orders patrol and move, not guard"],
+        json!({"entity": "Scout", "order": "guard", "point": [10, 0], "path": "nav"}),
+        &["`point` is for the order move, not guard"],
     );
     // Nothing changed.
     assert_eq!(

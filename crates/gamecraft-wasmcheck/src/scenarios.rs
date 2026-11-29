@@ -595,6 +595,62 @@ pub fn walking(hashes: &mut Hashes) -> Result<(), String> {
     Ok(())
 }
 
+/// Characters steer towards what moves over the navigation mesh
+/// (`docs/design/navigation.md`, *Steering towards what moves*): two pairs of riflemen on
+/// either side of a parapet with a gate, seen over it, closing on each other through the gate
+/// and giving way to the mate beside them. The state hash at every second: the plans and the
+/// giving way are the same natively and in the browser.
+pub fn steering(hashes: &mut Hashes) -> Result<(), String> {
+    let mut session = Session::new(World::new("steer", 5));
+    run(
+        &mut session,
+        "terrain.set",
+        &json!({"kind": "flat", "size_m": 128, "cell_m": 2}),
+    )?;
+    for (name, position) in [
+        ("West", json!([-15.75, 0, 0])),
+        ("East", json!([15.75, 0, 0])),
+    ] {
+        run(
+            &mut session,
+            "entity.add",
+            &json!({
+                "name": name,
+                "position": position,
+                "components": [{"type": "shape", "kind": "box", "size": [29.5, 1.2, 1], "solid": true}],
+            }),
+        )?;
+    }
+    for (name, at, yaw, team) in [
+        ("Red West", json!([2.5, 14]), 0, "red"),
+        ("Red East", json!([5.5, 14]), 0, "red"),
+        ("Blue West", json!([-2.5, -12]), 180, "blue"),
+        ("Blue East", json!([-5.5, -12]), 180, "blue"),
+    ] {
+        run(
+            &mut session,
+            "entity.add",
+            &json!({
+                "name": name,
+                "at": at,
+                "rotation_y_deg": yaw,
+                "components": [
+                    {"type": "character"},
+                    {"type": "health"},
+                    {"type": "launcher"},
+                    {"type": "behaviour", "team": team, "path": "nav", "engage_range_m": 12,
+                     "reaction_s": 0.4, "search_s": 8}
+                ],
+            }),
+        )?;
+    }
+    let mut play = Play { session, hashes };
+    run(&mut play.session, "sim.start", &json!({}))?;
+    play.checkpoint()?;
+    play.step(20 * CHECKPOINT_TICKS)?;
+    Ok(())
+}
+
 /// The tick and state hash of a playing session, recorded as its checkpoint (as [`Play`]
 /// does).
 fn checkpoint(session: &Session, hashes: &mut Hashes) -> Result<(), String> {

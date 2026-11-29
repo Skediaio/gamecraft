@@ -124,9 +124,12 @@ fn overview_spec() -> CommandSpec {
              every character with its team, position, health, whether it is down, its \
              behaviour's mode and state (patrol, guard, alert, engage, search, return) and \
              target, the characters it sees (the simulation's own perception), whether an \
-             agent took it over, and the route over the navigation mesh it was handed, when \
+             agent took it over, the route over the navigation mesh it was handed, when \
              there is one (`walk`: the route point it heads for, the corner it walks to, how \
-             many the stretch has, and why it holds when the way is blocked); every team with \
+             many the stretch has, and why it holds when the way is blocked), and its way \
+             towards what it heads for when it fights, searches or returns over the mesh \
+             (`steer`: the goal, the corner it walks to, how many there are, and why it holds); \
+             every team with \
              its characters alive and down; the objectives; the timers with how long they have \
              left; the last 50 events (enter, leave, interact, hit, down, heard, time, timer, var, \
              start) with their ticks; the messages showing; the weather with how far one \
@@ -161,7 +164,8 @@ fn overview_spec() -> CommandSpec {
         ],
         "{playing, tick (null while editing), time_s, hash, characters: [{id, name, team, \
          position, health (current, null without), down, mode, state, target?, sees: [ids] \
-         (null while editing), taken_over, walk?: {to, corner, corners, stretches, blocked}}], \
+         (null while editing), taken_over, walk?: {to, corner, corners, stretches, blocked}, \
+         steer?: {goal, corner, corners, blocked}}], \
          characters_omitted?, teams: [{team, alive, down}], objectives: [{id, title, status, hidden}], \
          timers: [{id, duration_s, state, remaining_s}], events: [{tick, event, who?, zone?, target?, \
          ...}], names: {id: name}, messages: [{text, to, recipients, shown_at_s, until_s}], \
@@ -277,6 +281,18 @@ fn character_json(session: &Session, sim: Option<&Sim>, e: &Entity) -> Value {
                 "corners": stretch.corners.len(),
                 "stretches": walk.stretches().len(),
                 "blocked": stretch.blocked,
+            }),
+        );
+    }
+    // Its way towards what it heads for (fighting, searching, returning), when it has one.
+    if let Some(steer) = sim.and_then(|s| s.steer(e.id)) {
+        m.insert(
+            "steer".into(),
+            json!({
+                "goal": steer.goal,
+                "corner": steer.corner(),
+                "corners": steer.corners.len(),
+                "blocked": steer.blocked,
             }),
         );
     }
@@ -600,12 +616,16 @@ fn order_spec() -> CommandSpec {
          then follows the order; one an agent took over follows it after sim.release. With \
          `stance` the characters also keep that stance, walking, standing and fighting alike: \
          it is a tag `stance:<name>` on each (`gm.order` with `stand` takes it off). With \
-         `path: \"nav\"` (for patrol and move) the characters walk the navigation mesh: the \
-         engine plans the corners of the way from where they stand, they walk round walls and \
-         through gates, and an edit on the way plans it again. A patrol with no way holds and \
-         says why (`walk` in this answer while playing, and in gm.overview). Without terrain \
-         there is nothing to plan over and they walk straight. Works on the running world as on \
-         the document.",
+         `path: \"nav\"` the characters walk the navigation mesh: a patrol's way is planned \
+         from where they stand when the order is given, they walk round walls and through \
+         gates, and an edit on the way plans it again; a patrol with no way holds and says why \
+         (`walk` in this answer while playing, and in gm.overview). With `path: \"nav\"` on any \
+         order, a character that fights, searches or returns walks the mesh too: towards the \
+         enemy, the last place it saw one or the shot it heard, and back to its route or post, \
+         a new way planned every tick it needs one (at most four a tick, the lowest ids first), \
+         giving way to other characters; with no way it holds and `steer` in gm.overview says \
+         why. Without terrain there is nothing to plan over and they walk straight. Works on the \
+         running world as on the document.",
         vec![
             param(
                 "entity",
@@ -620,11 +640,12 @@ fn order_spec() -> CommandSpec {
             param(
                 "path",
                 T::String,
-                "How they walk to the points of their route: `straight` (as before: a \
-                 straight line, pushed out of solids) or `nav`, over the navigation mesh \
-                 (docs/design/navigation.md) with each character's own radius, height and \
-                 slope. For the orders patrol and move; it stays on the behaviour until \
-                 another order or entity.set_component changes it.",
+                "How they walk to the points of their route, and towards what moves when \
+                 they fight, search or return: `straight` (as before: a straight line, pushed \
+                 out of solids) or `nav`, over the navigation mesh (docs/design/navigation.md) \
+                 with each character's own radius, height and slope. Any order takes it; it \
+                 stays on the behaviour until another order or entity.set_component changes \
+                 it.",
             )
             .allowed(&WALK_STYLES),
             param(
@@ -907,11 +928,6 @@ fn order(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
         )));
     }
     let path = p.str("path")?;
-    if path.is_some() && !matches!(what, "patrol" | "move") {
-        return Err(bad(format!(
-            "`path` is for the orders patrol and move, not {what}; leave it out"
-        )));
-    }
     let style = match path {
         None => None,
         Some("straight") => Some(WalkStyle::Straight),
@@ -1002,8 +1018,18 @@ fn order(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
                     b.path = style;
                 }
             }
-            "hold" => b.mode = BehaviourMode::Idle,
-            "guard" => b.mode = BehaviourMode::Guard,
+            "hold" => {
+                b.mode = BehaviourMode::Idle;
+                if let Some(style) = style {
+                    b.path = style;
+                }
+            }
+            "guard" => {
+                b.mode = BehaviourMode::Guard;
+                if let Some(style) = style {
+                    b.path = style;
+                }
+            }
             other => {
                 return Err(bad(format!(
                     "`order` is \"{}\"; it must be one of {}",

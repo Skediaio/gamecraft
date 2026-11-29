@@ -16,7 +16,7 @@
 //! when it gets there, and `gm.overview` says why. A walk belongs to the route it was planned
 //! for: when the route changes, the walk is dropped ([`Sim::replace_world`]) until the engine
 //! plans again. While the character fights, searches or returns, the walk waits where it was
-//! and resumes when it patrols again: those states still walk in a straight line.
+//! and resumes when it patrols again: those states walk their own ways ([`crate::steer`]).
 
 use gamecraft_world::{BehaviourMode, EntityId};
 

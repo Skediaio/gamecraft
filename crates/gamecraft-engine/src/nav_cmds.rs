@@ -199,6 +199,14 @@ pub(crate) struct NavSlot {
     pub edits: u64,
     /// For each character with a route over the mesh, `edits` when its route was planned.
     pub planned: BTreeMap<EntityId, u64>,
+    /// For each character with a way towards what moves, `edits` when that way was planned
+    /// (`crate::steer`).
+    pub steer_planned: BTreeMap<EntityId, u64>,
+    /// The tick the ways towards what moves were last planned in, and how many were planned
+    /// there: at most [`crate::steer::MAX_PLANS_PER_TICK`] a tick, the lowest ids first.
+    pub steer_tick: Option<u64>,
+    /// How many ways towards what moves were planned in [`NavSlot::steer_tick`].
+    pub steer_plans: u32,
 }
 
 impl NavSlot {
@@ -211,6 +219,9 @@ impl NavSlot {
             water_stale: true,
             edits: 0,
             planned: BTreeMap::new(),
+            steer_planned: BTreeMap::new(),
+            steer_tick: None,
+            steer_plans: 0,
         }
     }
 }

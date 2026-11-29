@@ -60,7 +60,10 @@
 //!
 //! A behaviour whose `path` is `nav` walks the corners of a route over the navigation mesh
 //! that the engine hands the simulation ([`walk`]: [`Sim::set_walk`]); one without a walk goes
-//! in a straight line.
+//! in a straight line. The same behaviour, fighting, searching or returning, walks the way
+//! towards its goal the engine hands it ([`steer`]: [`Sim::set_steer`]), asks for one every
+//! tick it has none for where it heads ([`Sim::wanted`]), and gives way to other characters
+//! as it walks ([`avoid`]).
 //!
 //! No GPU, no files, no clock, no threads.
 //!
@@ -139,10 +142,12 @@
 //!    the muzzle and what the character sees) and how steadily it shoots. A body rises only
 //!    as far as the ceiling above it allows.
 //!
-//! What M0 leaves out: characters do not collide with each other (a shape on a character's
-//! own entity is ignored as an obstacle); a character's entity `scale` does not change its
-//! size or speed; spheres block but are not ground to stand on; plants are no obstacles;
-//! there are no rigid bodies, inertia or friction.
+//! Characters walk through each other, with one exception: a behaviour that steers over the
+//! navigation mesh towards what moves gives way to other characters and is kept out of theirs
+//! ([`avoid`]); nobody else is ever moved by another character. What M0 leaves out: a shape
+//! on a character's own entity is ignored as an obstacle; a character's entity `scale` does
+//! not change its size or speed; spheres block but are not ground to stand on; plants are
+//! no obstacles; there are no rigid bodies, inertia or friction.
 //!
 //! Rigid bodies are [`physics`]: the physics library behind an adapter. `Sim` does not step
 //! them yet; they follow the plan of `docs/design/physics.md`.
@@ -153,11 +158,12 @@ use std::fmt;
 use std::sync::Arc;
 
 use gamecraft_math::{StateHasher, wrap_deg};
-use gamecraft_world::{Entity, EntityId, Ground, HeightField, Launcher, World};
+use gamecraft_world::{Entity, EntityId, Ground, HeightField, Launcher, WalkStyle, World};
 pub use index::SpatialIndex;
 use serde::{Deserialize, Serialize};
 
 pub mod aim;
+pub mod avoid;
 pub mod ballistics;
 pub mod behaviour;
 pub mod cells;
@@ -172,6 +178,7 @@ pub mod ray;
 mod solid;
 pub mod sound;
 pub mod stance;
+pub mod steer;
 mod still;
 pub mod vegetation;
 pub mod walk;
@@ -183,6 +190,7 @@ pub use combat::{Fired, Magazine, Projectile};
 pub use events::{Event, EventKind};
 pub use sound::{Audible, SoundKind, SoundSource};
 pub use stance::{Posture, Stance};
+pub use steer::Steer;
 pub use vegetation::PlantSpecies;
 pub use walk::{MAX_WALK_CORNERS, MAX_WALK_REASON_CHARS, Stretch, Walk};
 pub use water::{WADE_FREE_DEPTH_M, WADE_MAX_DEPTH_M, WADE_SLOWEST_SHARE, refused, wade_share};
@@ -262,6 +270,8 @@ pub enum TimerRun {
 }
 /// Marks the routes handed to the behaviours in the state hash.
 const HASH_MARK_WALK: u64 = 0x7A1C_07A1_C07A_1C07;
+/// Marks the ways towards what moves handed to the behaviours in the state hash.
+const HASH_MARK_STEER: u64 = 0x57EE_7057_EE70_57EE;
 
 /// What a character keeps facing, turned towards at the start of every tick (see the crate
 /// docs, *Facing*).
@@ -396,6 +406,11 @@ pub enum SimError {
     NotPatrolling(EntityId),
     /// A route of corners handed over ([`Sim::set_walk`]) is not valid: why, as a sentence.
     BadWalk(String),
+    /// The entity's behaviour does not ask for the navigation mesh, so there is no way to
+    /// hand it towards what moves.
+    NotSteering(EntityId),
+    /// A way towards a goal handed over ([`Sim::set_steer`]) is not valid: why, as a sentence.
+    BadSteer(String),
     /// The entity has no rigid body in the physics world ([`physics`]).
     NoBody(EntityId),
 }
@@ -432,6 +447,13 @@ impl fmt::Display for SimError {
                  no route); a route of corners is for a patrol"
             ),
             Self::BadWalk(why) => write!(f, "bad walk: {why}"),
+            Self::NotSteering(id) => write!(
+                f,
+                "entity {id} does not walk the navigation mesh (its behaviour's `path` is \
+                 not `nav`), so there is no way to hand it; order it with gm.order {{path: \
+                 \"nav\"}} or set the component first"
+            ),
+            Self::BadSteer(why) => write!(f, "bad steer: {why}"),
             Self::NoBody(id) => write!(f, "entity {id} has no rigid body in the physics world"),
         }
     }
@@ -539,6 +561,16 @@ pub struct Sim {
     /// The route of corners over the navigation mesh of every character handed one
     /// ([`walk`]).
     walks: BTreeMap<EntityId, Walk>,
+    /// The way towards its goal of every character that fights, searches or returns over the
+    /// navigation mesh, handed one ([`steer`]).
+    steers: BTreeMap<EntityId, Steer>,
+    /// The ways the behaviours asked for in the last tick ([`Sim::wanted`]): character and
+    /// goal. Asked again every tick; not in the state hash.
+    wanted: BTreeMap<EntityId, [f64; 3]>,
+    /// The characters that steer this tick, with the enemy each closes on, if any
+    /// ([`avoid`]): they give way to other characters. Decided every tick; not in the state
+    /// hash.
+    steering: BTreeMap<EntityId, Option<EntityId>>,
     /// Characters with a behaviour whose input an agent took over.
     taken_over: BTreeSet<EntityId>,
     /// Sounds heard since the listeners last decided: (listener, where it started), in order.
@@ -621,6 +653,9 @@ impl Sim {
             dry_pulled: BTreeSet::new(),
             brains: BTreeMap::new(),
             walks: BTreeMap::new(),
+            steers: BTreeMap::new(),
+            wanted: BTreeMap::new(),
+            steering: BTreeMap::new(),
             taken_over: BTreeSet::new(),
             sounds: Vec::new(),
             strides: BTreeMap::new(),
@@ -1474,16 +1509,32 @@ impl Sim {
             };
             let mut next = *brain;
             let walk = self.walks.get_mut(&id);
-            let input = mind.decide(&mut next, walk);
-            decided.push((id, next, input));
+            // Its way, out of the map for the decision and back in after it: the decision
+            // walks it on.
+            let mut steer = self.steers.remove(&id);
+            let decision = mind.decide(&mut next, walk, steer.as_mut());
+            decided.push((id, next, decision, steer));
         }
-        for (id, brain, input) in decided {
+        // Asked for and steering again from this tick on: what the last tick asked is gone.
+        self.wanted.clear();
+        self.steering.clear();
+        for (id, brain, decision, steer) in decided {
             self.brains.insert(id, brain);
+            let input = decision.input;
             let finite = [input.forward, input.right, input.yaw_deg, input.pitch_deg]
                 .iter()
                 .all(|v| v.is_finite());
             if finite {
                 self.inputs.insert(id, input);
+            }
+            if let Some(goal) = decision.wanted {
+                self.wanted.insert(id, goal);
+            }
+            if decision.steering {
+                self.steering.insert(id, decision.closes_on);
+            }
+            if let Some(steer) = steer {
+                self.steers.insert(id, steer);
             }
         }
     }
@@ -1638,6 +1689,14 @@ impl Sim {
             self.think();
             self.turn_all();
             self.adjust_stances();
+            // The characters that steer give way to the others this tick ([`avoid`]).
+            let crowd = avoid::Crowd::gather(
+                &self.world,
+                &self.bodies,
+                &self.inputs,
+                &self.characters,
+                &self.steering,
+            );
             // The characters move; the index of what can be met is theirs to keep current.
             self.started = 0;
             let tests = Cell::new(0u64);
@@ -1666,7 +1725,20 @@ impl Sim {
                 } else {
                     self.inputs.get(&id)
                 };
-                let next = around.step(state, character, input);
+                // One that gives way walks the course chosen for it and is kept out of the
+                // characters with the right of way over it; every other moves as before.
+                let (course, discs) = match crowd.as_ref().and_then(|c| c.course(id)) {
+                    Some(course) => {
+                        let feet = state.position[1];
+                        let top = feet + state.body.posture.collider_height(character);
+                        let discs = crowd
+                            .as_ref()
+                            .map_or_else(Vec::new, |c| c.right_of_way(id, feet, top));
+                        (Some(course), discs)
+                    }
+                    None => (None, Vec::new()),
+                };
+                let next = around.step(state, character, input, course, &discs);
                 if let Some(entity) = self.world.entity_mut(id) {
                     entity.position = next.position;
                     entity.rotation_y_deg = next.rotation_y_deg;
@@ -2120,6 +2192,17 @@ impl Sim {
         }
         self.strides.retain(|id, _| self.bodies.contains_key(id));
         self.revealed.retain(|id, _| world.entity(*id).is_some());
+        self.wanted.retain(|id, _| self.brains.contains_key(id));
+        self.steering.retain(|id, _| self.brains.contains_key(id));
+        // A way towards what moves belongs to a behaviour that asks for the mesh: it goes
+        // with the character, its behaviour or its `path`.
+        self.steers.retain(|id, steer| {
+            world
+                .entity(*id)
+                .filter(|e| e.character().is_some())
+                .and_then(Entity::behaviour)
+                .is_some_and(|b| b.path == WalkStyle::Nav && steer.next <= steer.corners.len())
+        });
         self.watch.times = events::Watch::times_of_triggers(&world);
         // A timer the new world no longer has loses its countdown; one it keeps, runs on to
         // the end it was given, whatever its duration now.
@@ -2158,8 +2241,9 @@ impl Sim {
     /// and, when there are any,
     /// the projectiles in flight, the launchers' magazines, every health, the behaviours'
     /// states, the inputs' aim and fire, the agents' take-overs, the shots heard but not yet
-    /// acted on, the timers that were started and not stopped since, and the routes of corners
-    /// handed to the behaviours ([`walk`]). Events waiting to be taken and the elevations of
+    /// acted on, the timers that were started and not stopped since, the routes of corners
+    /// handed to the behaviours ([`walk`]) and the ways towards what moves handed to them
+    /// ([`steer`]). Events waiting to be taken and the elevations of
     /// zeros ([`Sim::zero_elevation_deg`], derived data) are not part of it. Equal histories
     /// give equal hashes on every platform.
     pub fn state_hash(&self) -> u64 {
@@ -2409,6 +2493,7 @@ impl Sim {
             || !self.taken_over.is_empty()
             || !self.sounds.is_empty()
             || !self.walks.is_empty()
+            || !self.steers.is_empty()
             || self.next_projectile != 1;
         if !any {
             return;
@@ -2555,6 +2640,29 @@ impl Sim {
             for (id, left) in in_tissue {
                 hasher.write_u64(id);
                 hasher.write_f64(left);
+            }
+        }
+        // The ways towards what moves, under their own mark and only when there are any.
+        if !self.steers.is_empty() {
+            hasher.write_u64(HASH_MARK_STEER);
+            hasher.write_u64(self.steers.len() as u64);
+        }
+        for (id, steer) in &self.steers {
+            hasher.write_u64(id.0);
+            for v in steer.goal {
+                hasher.write_f64(v);
+            }
+            hasher.write_u64(steer.corners.len() as u64);
+            for corner in &steer.corners {
+                hasher.write_f64(corner[0]);
+                hasher.write_f64(corner[1]);
+            }
+            match &steer.blocked {
+                Some(reason) => {
+                    hasher.write_u64(u64::MAX);
+                    hasher.write_str(reason);
+                }
+                None => hasher.write_u64(steer.next as u64),
             }
         }
     }

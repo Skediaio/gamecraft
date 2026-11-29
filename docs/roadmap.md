@@ -85,7 +85,7 @@ Done 2026-11-18: `apps/gamecraft`, the window on winit and wgpu, native and in t
 (Trunk), with a fixed-step loop and interpolated display, keyboard and mouse to input records,
 first- and third-person cameras, lights drawn, and `--stdin` so an agent drives the window a
 person watches; a headless Chromium smoke test walks in the browser. Gamepads since 2026-11-19 (in the browser always; natively behind the feature `native-gamepad`,
-which needs the system's libudev development files). The hash is proven equal natively and in wasm (`cargo xtask wasm-hash`, 15 scenarios, in CI)
+which needs the system's libudev development files). The hash is proven equal natively and in wasm (`cargo xtask wasm-hash`, 16 scenarios, in CI)
 since 2026-11-19. The control channel since 2026-11-28: `gamecraft --control PATH` (a Unix domain
 socket that takes the control protocol between two frames, as `--stdin` does, and wakes for a line
 when the window is hidden), `view.screenshot` (the window's frame, for any agent at the window) and
@@ -336,15 +336,16 @@ from the engine, as mechanisms with no game in them, in the order they are sched
    touches dirty and a path builds the tiles it enters. The agent (radius, height, climb, slope,
    depth) is data given with each command; the same tile gives the same hash everywhere.
    Characters walk it since 2026-11-28 (`gm.order {path: "nav"}`, `design/navigation.md`, *Who
-   walks the mesh*). A solid with its base under the ground (a wall laid out along a slope) was
-   invisible to the mesh until 2026-11-29, when a patrol on a large map stood against one for
-   good: the raster counts every span that crosses a surface. The same day: a tile border
-   listed its edges by rectangle, and the pairing with the border across the line skipped
-   pairs, so walkable ground on both sides of a tile line had no way between them; the edges
-   are listed by place. Open: steering towards what moves (M7), and with it a character held
-   back by something the mesh does not know, which now holds without saying why; merging
-   rectangles into larger polygons; a region counted over the tiles it crosses; a copy of the
-   mesh in a project; jumping down and ladders.
+   walks the mesh*) and steer towards what moves on it since 2026-11-29 (M7). A solid with its
+   base under the ground (a wall laid out along a slope) was invisible to the mesh until
+   2026-11-29, when a patrol on a large map stood against one for good: the raster counts
+   every span that crosses a surface. The same day: a tile border listed its edges by
+   rectangle, and the pairing with the border across the line skipped pairs, so walkable
+   ground on both sides of a tile line had no way between them; the edges are listed by
+   place. Open: a character held back by something the mesh does not know, which now holds
+   without saying why; merging rectangles into larger polygons; a region counted over the
+   tiles it crosses; a copy of the mesh in a project; jumping down and ladders (off-mesh
+   links).
 5. **A generic geodata importer** (optional): a DEM and an OpenStreetMap extract to a pack
    (frame, terrain, roads, building footprints, water, licence records); rules of a place stay in
    the game.
@@ -654,8 +655,15 @@ driven by an agent outside the engine through the same input records as a player
 tile, `nav.build`, `nav.path` and `nav.info`; and characters that walk it: `gm.order {path:
 "nav"}` and a behaviour's `path` make a patrol plan its way over the mesh from where it stands,
 round walls and through gates, planned again when an edit touches the way, holding and saying
-why when there is no way (the same day). Open: steering towards what moves (fighting, searching
-and returning still walk straight), local avoidance, off-mesh links.
+why when there is no way (the same day). Done 2026-11-29: steering towards what moves (a
+behaviour with `path: "nav"` that engages out of range, searches or returning has its way
+planned between the ticks, at most four a tick, again when the goal moved 3 m or it was pushed
+off the way; it holds and says why when there is no way) and local avoidance (characters that
+steer give way: right of way to who does not steer, then the lower id; they never walk through
+each other and pass a doorway in order; nobody else is ever moved, so no hash moves where
+nobody steers on the mesh). Open: off-mesh links (what they need: `design/navigation.md`,
+*What is not here yet*); a patrol pushed off its way by a moving obstacle; avoidance for a
+patrol and a player's character.
 
 ## M8: Audio
 

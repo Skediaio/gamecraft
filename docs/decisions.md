@@ -720,6 +720,36 @@ navigation mesh (`design/navigation.md`, *Who walks the mesh*). Decisions:
   character's disc just clear; arriving at a corner from a metre away would cut it into the
   wall. A point of a route counts as reached within a metre, as a straight patrol's does.
 
+### 2026-11-29: Steering towards what moves is asked for by the simulation, planned between the ticks
+
+M7 asked for steering towards what moves and local avoidance (`design/navigation.md`, *Steering
+towards what moves* and *Local avoidance*). Decisions:
+
+- **Asked for by the simulation, answered by the engine, a tick at a time.** A fighter's goal
+  moves every tick, so a route planned once per command is stale within a `sim.step`. The
+  simulation still never sees the mesh (both are L2): it lists what it wants (`Sim::wanted`,
+  not hashed), the engine plans after each tick and hands the way over (`Sim::set_steer`,
+  hashed under its own mark). The same commands over the same ticks give the same plans, so a
+  journal replays and wasm matches.
+- **A budget of four plans a tick, the lowest ids first.** A plan costs what the tiles it enters
+  cost to build; a battle must not spend a second of planning a second. The others go on as
+  they did and are served next tick.
+- **Planned again at 3 m and off the way at 1 m.** A fighter follows its way until the enemy
+  moved 3 m (at a run, about every second while the enemy flees) or it was pushed a metre off
+  the corners; the old way takes it as far as it leads meanwhile, so it never walks into a
+  wall waiting for a plan.
+- **Only characters that steer avoid, and nobody else is ever moved by them.** Local avoidance
+  changes every step of two characters that come near each other; the skirmish, the lantern and
+  every world with a straight `path` keep their hashes to the bit, and so does a patrol on the
+  mesh that does not fight, search or return. The cost is stated: a patrol walks through a
+  colleague standing on its route, as before.
+- **Right of way: who does not steer, then the lower id.** A stated tie-break that cannot
+  oscillate: the yielder steps aside, and stops stepping forward when it cannot clear the
+  other in time, so a doorway is passed in order of id instead of by pushing. The enemy a
+  fighter closes on is never given way to.
+- **`path` on any order.** `gm.order {path: "nav"}` was for patrol and move; a guard that
+  fights must be able to ask for the mesh too.
+
 ### 2026-11-28: A socket declares the sockets a mount on it covers, and covering is mutual
 
 A game's builder found that a carry handle mounted over the whole top rail of a weapon did not

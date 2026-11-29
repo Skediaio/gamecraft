@@ -14,6 +14,9 @@
 //!   way is blocked somewhere ahead and an edit marked any tile since it was planned;
 //! - a character that no longer patrols a route (hold, guard) loses its walk.
 //!
+//! The ways towards what moves (fighting, searching, returning) are planned between the ticks
+//! by [`crate::steer`], which runs after this.
+//!
 //! All of that is decided before any path is planned: a tile rebuilt for one character's way
 //! must not hide the edit from another's. The first stretch is planned from where the
 //! character stands, the others from the points of the route, all with the character's own
@@ -40,9 +43,15 @@ pub(crate) fn asks(behaviour: Option<&Behaviour>) -> bool {
     })
 }
 
-/// Brings the walks of the running world up to date with its behaviours (the crate docs).
-/// Nothing while editing, and nothing when no character asks for the mesh or has a walk.
+/// Brings the walks of the running world up to date with its behaviours (the crate docs),
+/// then the ways towards what moves ([`crate::steer::sync`]). Nothing while editing.
 pub(crate) fn sync_walks(session: &mut Session) {
+    sync_the_walks(session);
+    crate::steer::sync(session);
+}
+
+/// The walks on their own: nothing when no character asks for the mesh or has a walk.
+fn sync_the_walks(session: &mut Session) {
     let Some(sim) = session.live() else {
         return;
     };
@@ -248,6 +257,15 @@ fn stretch(
 
 /// A stretch without a way, its reason cut to the length the simulation takes.
 fn blocked(index: usize, reason: &str) -> Stretch {
+    Stretch {
+        to: index,
+        corners: Vec::new(),
+        blocked: Some(cut_reason(reason)),
+    }
+}
+
+/// A reason cut to the most characters the simulation takes, on a character boundary.
+pub(crate) fn cut_reason(reason: &str) -> String {
     let mut cut = reason;
     while cut.len() > MAX_WALK_REASON_CHARS {
         let mut end = MAX_WALK_REASON_CHARS;
@@ -256,16 +274,16 @@ fn blocked(index: usize, reason: &str) -> Stretch {
         }
         cut = &cut[..end];
     }
-    Stretch {
-        to: index,
-        corners: Vec::new(),
-        blocked: Some(cut.to_owned()),
-    }
+    cut.to_owned()
 }
 
 /// The tiles a way crosses: from `start` through its `corners`, segment by segment, each
 /// once.
-fn tiles_crossed(start: [f64; 2], corners: Vec<[f64; 2]>, tile_m: f64) -> BTreeSet<[i64; 2]> {
+pub(crate) fn tiles_crossed(
+    start: [f64; 2],
+    corners: Vec<[f64; 2]>,
+    tile_m: f64,
+) -> BTreeSet<[i64; 2]> {
     let mut out = BTreeSet::new();
     let mut from = start;
     for to in &corners {
