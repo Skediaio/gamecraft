@@ -618,11 +618,11 @@ impl Condition {
     fn validate_items(&self, ctx: Ctx, field: &str) -> Result<(), WorldError> {
         match self {
             Condition::Compare { var, value, .. } => {
-                ctx.id(format!("{field}.var"), var)?;
+                ctx.id(|| format!("{field}.var"), var)?;
                 value.validate(ctx, &format!("{field}.value"))
             }
             Condition::Objective { objective, .. } => {
-                ctx.id(format!("{field}.objective"), objective)
+                ctx.id(|| format!("{field}.objective"), objective)
             }
             Condition::All(items) | Condition::Any(items) => {
                 let key = if matches!(self, Condition::All(_)) {
@@ -632,7 +632,7 @@ impl Condition {
                 };
                 if items.len() > MAX_CONDITION_ITEMS {
                     return Err(ctx.invalid(
-                        format!("{field}.{key}"),
+                        || format!("{field}.{key}"),
                         format!("{} conditions", items.len()),
                         format!("it holds at most {MAX_CONDITION_ITEMS} conditions"),
                     ));
@@ -750,17 +750,17 @@ impl Trigger {
         }
         if self.actions.len() > MAX_TRIGGER_STEPS {
             return Err(ctx.invalid(
-                format!("{at}.do"),
+                || format!("{at}.do"),
                 format!("{} commands", self.actions.len()),
                 format!("a trigger runs at most {MAX_TRIGGER_STEPS} commands"),
             ));
         }
         for (i, step) in self.actions.iter().enumerate() {
             let field = format!("{at}.do[{i}]");
-            ctx.id(format!("{field}.command"), &step.command)?;
+            ctx.id(|| format!("{field}.command"), &step.command)?;
             if !(step.params.is_object() || step.params.is_null()) {
                 return Err(ctx.invalid(
-                    format!("{field}.params"),
+                    || format!("{field}.params"),
                     excerpt(&step.params.to_string()),
                     "it must be an object of parameters (or left out)",
                 ));
@@ -793,7 +793,7 @@ pub(crate) fn validate(
                 "a variable's name holds at least one character other than a space",
             ));
         }
-        ctx.name(format!("vars.{}", excerpt(name)), name)?;
+        ctx.name(|| format!("vars.{}", excerpt(name)), name)?;
         value.validate(ctx, &format!("vars.{}", excerpt(name)))?;
     }
     if objectives.len() > MAX_OBJECTIVES {
@@ -804,15 +804,19 @@ pub(crate) fn validate(
         ));
     }
     for (i, o) in objectives.iter().enumerate() {
-        ctx.id(format!("objectives[{i}].id"), &o.id)?;
+        ctx.id(|| format!("objectives[{i}].id"), &o.id)?;
         if objectives.iter().take(i).any(|earlier| earlier.id == o.id) {
             return Err(ctx.invalid(
-                format!("objectives[{i}].id"),
+                || format!("objectives[{i}].id"),
                 format!("{:?}", o.id),
                 "the id is used more than once; every objective needs its own id",
             ));
         }
-        ctx.text(format!("objectives[{i}].title"), &o.title, MAX_TEXT_CHARS)?;
+        ctx.text(
+            || format!("objectives[{i}].title"),
+            &o.title,
+            MAX_TEXT_CHARS,
+        )?;
     }
     if timers.len() > MAX_TIMERS {
         return Err(ctx.invalid(
@@ -822,10 +826,10 @@ pub(crate) fn validate(
         ));
     }
     for (i, t) in timers.iter().enumerate() {
-        ctx.id(format!("timers[{i}].id"), &t.id)?;
+        ctx.id(|| format!("timers[{i}].id"), &t.id)?;
         if timers.iter().take(i).any(|earlier| earlier.id == t.id) {
             return Err(ctx.invalid(
-                format!("timers[{i}].id"),
+                || format!("timers[{i}].id"),
                 format!("{:?}", t.id),
                 "the id is used more than once; every timer needs its own id",
             ));
@@ -834,7 +838,7 @@ pub(crate) fn validate(
             continue;
         }
         return Err(ctx.invalid(
-            format!("timers[{i}].duration_s"),
+            || format!("timers[{i}].duration_s"),
             t.duration_s,
             format!(
                 "it must be a finite number above 0 and at most {TIMER_DURATION_MAX_S} seconds"
@@ -849,10 +853,10 @@ pub(crate) fn validate(
         ));
     }
     for (i, t) in triggers.iter().enumerate() {
-        ctx.id(format!("triggers[{i}].id"), &t.id)?;
+        ctx.id(|| format!("triggers[{i}].id"), &t.id)?;
         if triggers.iter().take(i).any(|earlier| earlier.id == t.id) {
             return Err(ctx.invalid(
-                format!("triggers[{i}].id"),
+                || format!("triggers[{i}].id"),
                 format!("{:?}", t.id),
                 "the id is used more than once; every trigger needs its own id",
             ));

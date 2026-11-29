@@ -175,10 +175,11 @@ impl Prefab {
         }
         for (i, child) in self.children.iter().enumerate() {
             let at = format!("children[{i}]");
-            ctx.name(format!("{at}.name"), &child.name).map_err(wrap)?;
+            ctx.name(|| format!("{at}.name"), &child.name)
+                .map_err(wrap)?;
             for (axis, &v) in child.offset.iter().enumerate() {
                 ctx.range(
-                    format!("{at}.offset[{axis}]"),
+                    || format!("{at}.offset[{axis}]"),
                     v,
                     -MAX_COORDINATE_M,
                     MAX_COORDINATE_M,
@@ -186,10 +187,10 @@ impl Prefab {
                 )
                 .map_err(wrap)?;
             }
-            ctx.finite(format!("{at}.rotation_y_deg"), child.rotation_y_deg)
+            ctx.finite(|| format!("{at}.rotation_y_deg"), child.rotation_y_deg)
                 .map_err(wrap)?;
             if let Some(id) = &child.prefab {
-                ctx.id(format!("{at}.prefab"), id).map_err(wrap)?;
+                ctx.id(|| format!("{at}.prefab"), id).map_err(wrap)?;
             }
             check_components(&child.components, &format!("{at}.components")).map_err(wrap)?;
         }

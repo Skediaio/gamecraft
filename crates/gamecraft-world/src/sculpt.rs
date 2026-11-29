@@ -485,7 +485,7 @@ pub(crate) fn validate(
     for (i, layer) in layers.iter().enumerate() {
         if !is_terrain_layer_name(&layer.name) {
             return Err(ctx.invalid(
-                format!("terrain.layers[{i}].name"),
+                || format!("terrain.layers[{i}].name"),
                 format!("{:?}", crate::scenario::excerpt(&layer.name)),
                 format!(
                     "it must be 1 to {MAX_TERRAIN_LAYER_NAME_CHARS} ASCII letters, digits, `-` \
@@ -495,16 +495,22 @@ pub(crate) fn validate(
         }
         if layers.iter().take(i).any(|l| l.name == layer.name) {
             return Err(ctx.invalid(
-                format!("terrain.layers[{i}].name"),
+                || format!("terrain.layers[{i}].name"),
                 format!("{:?}", layer.name),
                 "another layer has this name; layer names are unique",
             ));
         }
         for (k, c) in layer.color.iter().enumerate() {
-            ctx.range(format!("terrain.layers[{i}].color[{k}]"), *c, 0.0, 1.0, "")?;
+            ctx.range(
+                || format!("terrain.layers[{i}].color[{k}]"),
+                *c,
+                0.0,
+                1.0,
+                "",
+            )?;
         }
         ctx.range(
-            format!("terrain.layers[{i}].roughness"),
+            || format!("terrain.layers[{i}].roughness"),
             layer.roughness,
             0.0,
             1.0,
@@ -526,7 +532,13 @@ pub(crate) fn validate(
         )?;
         let bound = |name: &str, v: Option<f64>, lo: f64, hi: f64, unit: &str| {
             v.map_or(Ok(()), |v| {
-                ctx.range(format!("terrain.paint_rules[{i}].{name}"), v, lo, hi, unit)
+                ctx.range(
+                    || format!("terrain.paint_rules[{i}].{name}"),
+                    v,
+                    lo,
+                    hi,
+                    unit,
+                )
             })
         };
         bound("slope_min_deg", rule.slope_min_deg, 0.0, 90.0, " degrees")?;
@@ -542,7 +554,7 @@ pub(crate) fn validate(
                 && min > max
             {
                 return Err(ctx.invalid(
-                    format!("terrain.paint_rules[{i}]"),
+                    || format!("terrain.paint_rules[{i}]"),
                     format!("{name} from {min} to {max}"),
                     format!("the {name} minimum must not be above the maximum"),
                 ));

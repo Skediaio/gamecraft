@@ -1478,7 +1478,9 @@ impl World {
             });
         }
         let lookup = Lookup::new(&document.prefabs)?;
-        let mut entities = BTreeMap::new();
+        // The entities go straight into the world's own map, by id: no other order of them
+        // is kept and none is sorted afterwards.
+        let mut entities = EntityMap::default();
         let mut pending = Vec::new();
         for mut entity in document.entities {
             let (children, edits) = (entity.children.take(), entity.child_edits.take());
@@ -1503,7 +1505,7 @@ impl World {
                     edits: edits.unwrap_or_default(),
                 });
             }
-            if entities.insert(id, entity).is_some() {
+            if entities.insert(id, entity) {
                 return Err(WorldError::DuplicateEntityId { id });
             }
         }
@@ -1515,7 +1517,7 @@ impl World {
         let next_entity_id = match document.next_entity_id {
             Some(next) => next,
             None => {
-                let highest = entities.keys().next_back().map_or(0, |id| id.0);
+                let highest = entities.last_key().map_or(0, |id| id.0);
                 EntityId(highest.checked_add(1).ok_or(WorldError::IdsExhausted)?)
             }
         };
@@ -1530,7 +1532,7 @@ impl World {
             timers: document.timers,
             triggers: document.triggers,
             prefabs: document.prefabs,
-            entities: entities.into_iter().collect(),
+            entities,
             next_entity_id,
             model_bounds: BTreeMap::new(),
             model_parts: BTreeMap::new(),

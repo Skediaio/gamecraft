@@ -199,7 +199,7 @@ impl Decal {
         }
         for (axis, &v) in self.size_m.iter().enumerate() {
             ctx.range(
-                format!("decal.size_m[{axis}]"),
+                || format!("decal.size_m[{axis}]"),
                 v,
                 DECAL_SIZE_MIN_M,
                 DECAL_SIZE_MAX_M,
@@ -208,7 +208,7 @@ impl Decal {
         }
         for (axis, &v) in self.offset.iter().enumerate() {
             ctx.range(
-                format!("decal.offset[{axis}]"),
+                || format!("decal.offset[{axis}]"),
                 v,
                 -MAX_COORDINATE_M,
                 MAX_COORDINATE_M,
@@ -217,7 +217,7 @@ impl Decal {
         }
         for (axis, &v) in self.normal.iter().enumerate() {
             ctx.range(
-                format!("decal.normal[{axis}]"),
+                || format!("decal.normal[{axis}]"),
                 v,
                 -MAX_COORDINATE_M,
                 MAX_COORDINATE_M,
@@ -239,7 +239,7 @@ impl Decal {
         ctx.finite("decal.rotation_deg", self.rotation_deg)?;
         for (channel, &c) in self.tint.iter().enumerate() {
             ctx.range(
-                format!("decal.tint[{channel}]"),
+                || format!("decal.tint[{channel}]"),
                 f64::from(c),
                 0.0,
                 1.0,

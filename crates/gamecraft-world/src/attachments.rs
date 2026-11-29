@@ -21,7 +21,7 @@
 //! rotation. A world without attachments keeps its text and its hash: the field is written
 //! only when there is one.
 
-use crate::error::Ctx;
+use crate::error::{Ctx, Field};
 use crate::limits::{SCALE_MAX, SCALE_MIN};
 use crate::model::{Model, is_model_path};
 use crate::{Entity, WorldError};
@@ -190,14 +190,14 @@ impl Attachment {
         if !is_model_path(&self.asset) {
             let shown: String = self.asset.chars().take(208).collect();
             return Err(ctx.invalid(
-                format!("{field}.asset"),
+                || format!("{field}.asset"),
                 format!("{shown:?}"),
                 "it must be a path inside the pack's assets/ folder ending in .glb or .gltf, \
                  such as \"models/sight.glb\"",
             ));
         }
         ctx.range(
-            format!("{field}.scale"),
+            || format!("{field}.scale"),
             self.scale,
             SCALE_MIN,
             SCALE_MAX,
@@ -265,7 +265,7 @@ pub fn is_node_name(name: &str) -> bool {
 /// `socket` must be a plain socket name ([`is_socket_name`]); the error names `field`.
 pub(crate) fn check_socket_name(
     ctx: Ctx,
-    field: impl Into<String>,
+    field: impl Field,
     socket: &str,
 ) -> Result<(), WorldError> {
     if is_socket_name(socket) {

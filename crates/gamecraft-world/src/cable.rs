@@ -151,7 +151,7 @@ impl Cable {
         for (name, offset) in [("cable.from", &self.from), ("cable.to", &self.to)] {
             for (axis, &v) in offset.iter().enumerate() {
                 ctx.range(
-                    format!("{name}[{axis}]"),
+                    || format!("{name}[{axis}]"),
                     v,
                     -MAX_COORDINATE_M,
                     MAX_COORDINATE_M,
@@ -169,7 +169,7 @@ impl Cable {
         )?;
         for (channel, &c) in self.color.iter().enumerate() {
             ctx.range(
-                format!("cable.color[{channel}]"),
+                || format!("cable.color[{channel}]"),
                 f64::from(c),
                 0.0,
                 1.0,

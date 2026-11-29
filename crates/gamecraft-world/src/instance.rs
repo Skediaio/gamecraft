@@ -632,7 +632,7 @@ pub(crate) struct Pending {
 /// error naming the instance and the field.
 pub(crate) fn place_derived(
     lookup: &Lookup<'_>,
-    entities: &mut BTreeMap<EntityId, Entity>,
+    entities: &mut EntityMap,
     mut pending: Vec<Pending>,
 ) -> Result<(), WorldError> {
     let mut done: BTreeSet<EntityId> = BTreeSet::new();
@@ -647,7 +647,7 @@ pub(crate) fn place_derived(
             continue;
         }
         let ctx = Ctx::entity(id);
-        let Some(x) = entities.get(&id).cloned() else {
+        let Some(x) = entities.get(id).cloned() else {
             continue;
         };
         let Some(prefab) = lookup.of(&x) else {
@@ -686,7 +686,7 @@ pub(crate) fn place_derived(
             let slot = edit.index as usize;
             if slot >= prefab.children.len() {
                 return Err(ctx.invalid(
-                    format!("child_edits[{k}].index"),
+                    || format!("child_edits[{k}].index"),
                     edit.index,
                     format!(
                         "the index of a child of prefab \"{}\": 0 to {}",
@@ -697,7 +697,7 @@ pub(crate) fn place_derived(
             }
             if by_slot.insert(slot, edit).is_some() {
                 return Err(ctx.invalid(
-                    format!("child_edits[{k}].index"),
+                    || format!("child_edits[{k}].index"),
                     slot,
                     "each child is edited at most once",
                 ));
@@ -708,17 +708,17 @@ pub(crate) fn place_derived(
             let Some(cid) = *child else {
                 if edit.is_some() {
                     return Err(ctx.invalid(
-                        format!("child_edits (index {slot})"),
+                        || format!("child_edits (index {slot})"),
                         "given",
                         "that child is removed (null in `children`); leave out its edit",
                     ));
                 }
                 continue;
             };
-            if let Some(written) = entities.get_mut(&cid) {
+            if let Some(written) = entities.get_mut(cid) {
                 if written.parent != Some(id) {
                     return Err(ctx.invalid(
-                        format!("children[{slot}]"),
+                        || format!("children[{slot}]"),
                         cid,
                         format!(
                             "the entity {cid} is not a child of this instance; give each child \
@@ -728,7 +728,7 @@ pub(crate) fn place_derived(
                 }
                 if edit.is_some() {
                     return Err(ctx.invalid(
-                        format!("child_edits (index {slot})"),
+                        || format!("child_edits (index {slot})"),
                         "given",
                         format!(
                             "the child {cid} is written in full as an entity of its own; give \
@@ -772,7 +772,7 @@ pub(crate) fn place_derived(
                 pending.push(nested);
             } else if nested.children.is_some() || !nested.edits.is_empty() {
                 return Err(ctx.invalid(
-                    format!("child_edits (index {slot}).children"),
+                    || format!("child_edits (index {slot}).children"),
                     "given",
                     "only a child that places a prefab has children of its own to edit",
                 ));
@@ -784,9 +784,10 @@ pub(crate) fn place_derived(
 
 /// Marks the children of a file without derived children: a child of an instance at the id
 /// the instance would give it (and placing the same prefab) is taken as that prefab child.
-pub(crate) fn mark_written(lookup: &Lookup<'_>, entities: &mut BTreeMap<EntityId, Entity>) {
+pub(crate) fn mark_written(lookup: &Lookup<'_>, entities: &mut EntityMap) {
     let instances: Vec<(EntityId, &Prefab)> = entities
-        .values()
+        .iter_uncounted()
+        .map(|(_, e)| e)
         .filter_map(|e| lookup.of(e).map(|p| (e.id, p)))
         .filter(|(_, p)| !p.children.is_empty())
         .collect();
@@ -797,7 +798,7 @@ pub(crate) fn mark_written(lookup: &Lookup<'_>, entities: &mut BTreeMap<EntityId
             .zip(&prefab.children)
             .enumerate()
         {
-            if let Some(child) = entities.get_mut(&cid)
+            if let Some(child) = entities.get_mut(cid)
                 && child.parent == Some(x)
                 && child.prefab == def.prefab
                 && child.prefab_child.is_none()
