@@ -327,13 +327,15 @@ struct Impact {
 }
 
 /// The nearest hit along the segment from `from` with unit `dir` and length `len`: terrain,
-/// shapes and character capsules, leaving out `skip`.
+/// shapes and character capsules, leaving out `skip`. Counts the characters whose capsule
+/// was tested in `tests`.
 fn impact(
     field: &Field,
     from: [f64; 3],
     dir: [f64; 3],
     len: f64,
     skip: Option<EntityId>,
+    tests: &mut u64,
 ) -> Option<Impact> {
     let (world, characters) = (field.world, field.characters);
     let mut best = ray::cast_in(
@@ -360,6 +362,7 @@ fn impact(
         let Some(c) = e.character() else {
             continue;
         };
+        *tests = tests.saturating_add(1);
         let (a, b, r) = field.posture(id).capsule(e.position, e.rotation_y_deg, c);
         let Some(hit) = ray::ray_capsule(from, dir, a, b, r) else {
             continue;
@@ -419,7 +422,8 @@ pub fn substep(
 
 /// Flies one projectile one tick. `Some(events)` (a `hit`, maybe a `down`) when it hit
 /// something, `Some(empty)` when its flight ended without a hit, `None` while it flies on.
-/// Damage is written into `world`. `bodies` are the characters' (their postures).
+/// Damage is written into `world`. `bodies` are the characters' (their postures). Counts
+/// the characters whose capsule the substeps tested in `tests`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn fly(
     world: &mut World,
@@ -427,6 +431,7 @@ pub(crate) fn fly(
     index: &SpatialIndex,
     characters: &[EntityId],
     bodies: &BTreeMap<EntityId, Body>,
+    tests: &mut u64,
     p: &mut Projectile,
 ) -> Option<Vec<EventKind>> {
     for _ in 0..PROJECTILE_SUBSTEPS {
@@ -464,6 +469,7 @@ pub(crate) fn fly(
                 dir,
                 len,
                 skip,
+                tests,
             )
         {
             let k = if len > 0.0 {

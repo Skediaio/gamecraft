@@ -401,6 +401,9 @@ pub struct Sim {
     healths: Vec<EntityId>,
     /// How many solids the steps have tested so far: the work ([`Sim::solid_tests`]).
     solid_tests: u64,
+    /// How many characters the substeps of projectiles have tested for a hit so far: the
+    /// work of the flight ([`Sim::character_tests`]).
+    character_tests: u64,
     /// How many entities the last take-over looked at: the work ([`Sim::takeover_reads`]).
     takeover_reads: usize,
     /// What the static hash is taken of, kept from one take-over to the next (`still`):
@@ -463,6 +466,7 @@ impl Sim {
             characters: Vec::new(),
             healths: Vec::new(),
             solid_tests: 0,
+            character_tests: 0,
             takeover_reads: 0,
             still: None,
             watch: events::Watch::default(),
@@ -902,6 +906,13 @@ impl Sim {
         self.solid_tests
     }
 
+    /// How many characters the substeps of projectiles have tested for a hit so far: a count
+    /// of the work of the flight (AGENTS.md rule 18). Each substep of each projectile tests
+    /// the characters near its segment.
+    pub fn character_tests(&self) -> u64 {
+        self.character_tests
+    }
+
     /// How many entities the last take-over ([`Sim::replace_world`]) looked at one by one:
     /// what it checked, hashed and gathered its lists and solids from. A whole take-over
     /// reads them all; one for the entities a change touched reads those, and the entities a
@@ -1161,6 +1172,7 @@ impl Sim {
         let mut events = Vec::new();
         let heights = self.heights.clone();
         let mut flying = std::mem::take(&mut self.projectiles);
+        let mut tests = 0u64;
         flying.retain_mut(|p| {
             match combat::fly(
                 &mut self.world,
@@ -1168,6 +1180,7 @@ impl Sim {
                 &self.index,
                 &self.characters,
                 &self.bodies,
+                &mut tests,
                 p,
             ) {
                 Some(hit) => {
@@ -1178,6 +1191,7 @@ impl Sim {
             }
         });
         self.projectiles = flying;
+        self.character_tests = self.character_tests.saturating_add(tests);
         events
     }
 
