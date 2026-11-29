@@ -221,11 +221,12 @@ pub async fn load_assets(world: &mut World) -> Vec<(String, Vec<u8>)> {
 
 /// Fetches the tiles of the heightmap the terrain of `world` names, beside the world file
 /// (under its `terrain/heightmap/`, where `project.export` with `with_assets` writes them;
-/// [`crate::heightmap::load`]), and hands the samples to the world, so `sim.start` has
-/// ground: a world without a heightmap fetches nothing. A tile that cannot be fetched or
-/// read is told on the console, naming its file. Returns why the ground is missing when it
-/// is (the page's status says it, [`ground_missing`]); `None` when the world has its ground
-/// or needs none.
+/// [`crate::heightmap::load`], [`crate::heightmap::TILES_IN_FLIGHT`] requests in flight at a
+/// time), and hands the samples to the world, so `sim.start` has ground: a world without a
+/// heightmap fetches nothing. A tile that cannot be fetched or read is told on the console,
+/// naming its file, in tile order whatever order the answers came in. Returns why the ground
+/// is missing when it is (the page's status says it, [`ground_missing`]); `None` when the
+/// world has its ground or needs none.
 pub async fn load_heightmap(world: &mut World) -> Option<String> {
     // `None` without `?world=`: the example world names no heightmap.
     let base = crate::heightmap::world_folder(&query("world")?);

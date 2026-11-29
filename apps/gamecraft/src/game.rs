@@ -430,7 +430,10 @@ impl Game {
     /// A game of the world file `path` (natively), opened as `file.open` opens it: its models
     /// come from the pack `pack` names (a folder with a `pack.json`), else from the nearest
     /// `pack.json` above the file; their files go to the view ([`Game::take_assets`]) and
-    /// their bounds to the simulation. Automation may read the folder that holds the file and
+    /// their bounds to the simulation. The ground is the heightmap's tiles beside the file
+    /// (`terrain/heightmap/`, where an export with its assets writes them; without them the
+    /// world is shown, nothing plays and the console names the missing tile,
+    /// [`Game::take_notices`]). Automation may read the folder that holds the file and
     /// the folder that holds the pack (where a dependency beside it lies) and writes nothing.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn from_world_file(
@@ -481,16 +484,28 @@ impl Game {
             host = host.with_pack(dir.clone());
         }
         let clock = Instant::now();
-        host.execute("file.open", &json!({"path": path.display().to_string()}))
+        let opened = host
+            .execute("file.open", &json!({"path": path.display().to_string()}))
             .map_err(|e| format!("the world {}: {e}", path.display()))?;
         let (follow, asked) = resolve(start, host.session().current_world())?;
-        Ok(Game::with_host(
+        let mut game = Game::with_host(
             host,
             None,
             clock.elapsed().as_secs_f64() * 1000.0,
             follow,
             asked,
-        ))
+        );
+        // A world file whose ground could not be read beside it (a tile of its heightmap
+        // missing or bad): told once, naming the tile; the simulation's own error follows.
+        if let Some(error) = opened
+            .get("heightmap")
+            .and_then(|h| h.get("error"))
+            .and_then(Value::as_str)
+        {
+            game.told
+                .push(format!("The ground of this world is missing: {error}"));
+        }
+        Ok(game)
     }
 
     /// A game on `host`'s document, the simulation started: the camera follows `follow` and

@@ -22,7 +22,7 @@ fn read_names(folder: &std::path::Path) -> Vec<String> {
     names
 }
 
-use common::{TempDir, err, host_in, ok};
+use common::{TempDir, err, execute, host_in, ok};
 use serde_json::{Value, json};
 use std::fs;
 
@@ -376,6 +376,232 @@ fn an_export_with_its_assets_carries_the_heightmaps_tiles_beside_the_file() {
     assert_eq!(alone["heightmap"], Value::Null, "{alone}");
     assert!(dir.join("out/bare.gamecraft").is_file());
     fs::write(project_tiles.join("tile_0_0.bin"), good).unwrap();
+}
+
+/// `x` of column `c` of the two-tile map (134 columns over 1024 m: 1024 / 133 m apart).
+fn wide(c: usize) -> f64 {
+    -512.0 + c as f64 * (1024.0 / 133.0)
+}
+
+#[test]
+fn a_world_file_finds_its_heightmaps_tiles_beside_it() {
+    let dir = TempDir::new("heightmap-beside");
+    fs::write(dir.join("dem.pgm"), pgm16(N + 5, N, raw)).unwrap();
+    let mut h = host_in(&dir);
+    ok(&mut h, "file.save", json!({"path": "flat.gamecraft"}));
+    ok(&mut h, "file.new", json!({"name": "Map", "seed": 1}));
+    ok(
+        &mut h,
+        "terrain.import",
+        json!({"path": "dem.pgm", "scale_m": 0.5, "offset_m": -10.0, "size_m": 1024}),
+    );
+    ok(
+        &mut h,
+        "entity.add",
+        json!({"name": "Walker", "at": [0.0, at(64)], "components": [{"type": "character"}]}),
+    );
+    ok(
+        &mut h,
+        "project.new",
+        json!({"path": "map", "id": "map", "name": "Map", "world": "main"}),
+    );
+    fs::create_dir_all(dir.join("out")).unwrap();
+    let with = ok(
+        &mut h,
+        "project.export",
+        json!({"path": "out/map.gamecraft", "with_assets": true}),
+    );
+    assert_eq!(
+        with["heightmap"]["written"],
+        json!([
+            "terrain/heightmap/tile_0_0.bin",
+            "terrain/heightmap/tile_1_0.bin"
+        ]),
+        "{with}"
+    );
+
+    // The project: its ground at these points, and what a walk on it comes to.
+    let points = [
+        (0, 0),
+        (133, 0),
+        (0, 128),
+        (133, 128),
+        (100, 3),
+        (37, 90),
+        (128, 64),
+    ];
+    let mut project = host_in(&dir);
+    ok(&mut project, "project.open", json!({"path": "map"}));
+    let grounds: Vec<Value> = points
+        .iter()
+        .map(|&(c, r)| ground(&mut project, wide(c), at(r)))
+        .collect();
+    // The first column's nodes are the samples themselves.
+    assert_eq!(grounds[0], metres(0, 0));
+    assert_eq!(grounds[2], metres(0, 128));
+    assert_ne!(grounds[0], grounds[4]);
+    ok(&mut project, "sim.start", json!({}));
+    ok(
+        &mut project,
+        "sim.input",
+        json!({"entity": "Walker", "forward": 1}),
+    );
+    ok(&mut project, "sim.step", json!({"ticks": 180}));
+    let walked = ok(&mut project, "sim.state", json!({}));
+    assert_eq!(walked["playing"], true, "{walked}");
+
+    // The export opened as a world file, in a fresh session: its ground is the project's to
+    // the bit and the same walk ends on the same state hash. The second open comes from the
+    // cooked cache beside the file, which keeps no samples either.
+    for cooked in [false, true] {
+        let mut h = host_in(&dir);
+        let opened = ok(&mut h, "file.open", json!({"path": "out/map.gamecraft"}));
+        assert_eq!(opened["cache"]["used"], cooked, "{opened}");
+        assert_eq!(
+            opened["heightmap"],
+            json!({"tiles": 2, "error": null}),
+            "{opened}"
+        );
+        assert_eq!(opened["pack"]["found"], "beside", "{opened}");
+        for (&(c, r), want) in points.iter().zip(&grounds) {
+            assert_eq!(
+                ground(&mut h, wide(c), at(r)),
+                *want,
+                "cooked {cooked}: node ({c}, {r})"
+            );
+        }
+        ok(&mut h, "sim.start", json!({}));
+        ok(
+            &mut h,
+            "sim.input",
+            json!({"entity": "Walker", "forward": 1}),
+        );
+        ok(&mut h, "sim.step", json!({"ticks": 180}));
+        let state = ok(&mut h, "sim.state", json!({}));
+        assert_eq!(state["hash"], walked["hash"], "cooked {cooked}");
+        assert_eq!(state["characters"], walked["characters"], "cooked {cooked}");
+        // The walk was on the ground: the walker left its place and stands at a height of
+        // the heightmap.
+        let position = &state["characters"][0]["position"];
+        assert!(
+            position[0].as_f64() != Some(0.0) || position[2].as_f64() != Some(at(64)),
+            "{position}"
+        );
+        let y = position[1].as_f64().expect("a number");
+        assert!(
+            metres(0, 0) - 1.0 <= y && y <= metres(N - 1, N - 1) + 3.0,
+            "{y}"
+        );
+    }
+
+    // A world whose terrain is no heightmap says nothing about one.
+    let mut flat = host_in(&dir);
+    let opened = ok(&mut flat, "file.open", json!({"path": "flat.gamecraft"}));
+    assert_eq!(opened["heightmap"], Value::Null, "{opened}");
+
+    // Without the tiles beside the file (an export without its assets): the open succeeds,
+    // the answer names the tile, and there is no ground to stand on, as for any heightmap
+    // whose samples were not handed over.
+    fs::create_dir_all(dir.join("bare")).unwrap();
+    ok(
+        &mut h,
+        "project.export",
+        json!({"path": "bare/map.gamecraft"}),
+    );
+    let mut bare = host_in(&dir);
+    let opened = ok(
+        &mut bare,
+        "file.open",
+        json!({"path": "bare/map.gamecraft"}),
+    );
+    assert_eq!(opened["heightmap"]["tiles"], 0, "{opened}");
+    let e = opened["heightmap"]["error"]
+        .as_str()
+        .expect("the problem")
+        .to_string();
+    assert!(
+        e.contains("tile (0, 0) (`tile_0_0.bin`)") && e.contains("terrain/heightmap/tile_0_0.bin"),
+        "{e}"
+    );
+    assert!(
+        err(&mut bare, "sim.start", json!({})).contains("heightmap has no samples"),
+        "{opened}"
+    );
+    // A query answers nulls, as it does outside a terrain.
+    assert_eq!(
+        execute(
+            &mut bare,
+            "query.ground_height",
+            json!({"x": wide(0), "z": at(0)})
+        )["result"]["height_m"],
+        Value::Null
+    );
+
+    // One bad tile among good ones: named, with what is wrong with it.
+    let beside = dir.join("bad/terrain/heightmap");
+    fs::create_dir_all(&beside).unwrap();
+    fs::copy(dir.join("out/map.gamecraft"), dir.join("bad/map.gamecraft")).unwrap();
+    for tile in ["tile_0_0.bin", "tile_1_0.bin"] {
+        fs::copy(
+            dir.join("out/terrain/heightmap").join(tile),
+            beside.join(tile),
+        )
+        .unwrap();
+    }
+    fs::write(beside.join("tile_1_0.bin"), vec![b'x'; TILE_BYTES]).unwrap();
+    let mut bad = host_in(&dir);
+    let opened = ok(&mut bad, "file.open", json!({"path": "bad/map.gamecraft"}));
+    assert_eq!(opened["heightmap"]["tiles"], 0, "{opened}");
+    let e = opened["heightmap"]["error"]
+        .as_str()
+        .expect("the problem")
+        .to_string();
+    assert!(
+        e.starts_with("tile (1, 0) (`tile_1_0.bin`): ") && e.contains("GCHEIGHT1"),
+        "{e}"
+    );
+    assert!(
+        err(&mut bad, "sim.start", json!({})).contains("heightmap has no samples"),
+        "{opened}"
+    );
+    // A tile cut short: named too, with its size.
+    fs::write(beside.join("tile_1_0.bin"), "short".repeat(2000)).unwrap();
+    let mut cut = host_in(&dir);
+    let opened = ok(&mut cut, "file.open", json!({"path": "bad/map.gamecraft"}));
+    let e = opened["heightmap"]["error"].as_str().unwrap();
+    assert!(
+        e.starts_with("tile (1, 0) (`tile_1_0.bin`): ") && e.contains("bytes"),
+        "{e}"
+    );
+
+    // A link out of the world file's folder is not followed: the tile is missing, said so.
+    #[cfg(unix)]
+    {
+        let outside = TempDir::new("heightmap-beside-outside");
+        fs::copy(
+            dir.join("out/terrain/heightmap/tile_1_0.bin"),
+            outside.join("tile_1_0.bin"),
+        )
+        .unwrap();
+        fs::remove_file(beside.join("tile_1_0.bin")).unwrap();
+        std::os::unix::fs::symlink(outside.join("tile_1_0.bin"), beside.join("tile_1_0.bin"))
+            .unwrap();
+        let mut linked = host_in(&dir);
+        let opened = ok(
+            &mut linked,
+            "file.open",
+            json!({"path": "bad/map.gamecraft"}),
+        );
+        let e = opened["heightmap"]["error"]
+            .as_str()
+            .expect("the problem")
+            .to_string();
+        assert!(
+            e.contains("tile (1, 0) (`tile_1_0.bin`)") && e.contains("link"),
+            "{e}"
+        );
+        assert_eq!(opened["heightmap"]["tiles"], 0, "{opened}");
+    }
 }
 
 #[test]

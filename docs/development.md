@@ -16,7 +16,7 @@ The VisionCraft crates are fetched by Cargo from <https://github.com/Skediaio/vi
 ```sh
 cargo xtask ci        # fmt, clippy, tests, layers, wasm: the gate
 cargo xtask layers    # the layering and dependency rules of AGENTS.md
-cargo xtask wasm      # cargo check for wasm32-unknown-unknown, layers L0 to L4
+cargo xtask wasm      # cargo check for wasm32-unknown-unknown, layers L0 to L4 and the window app
 cargo xtask release-check v0.1.0   # a release tag against the manifest, with its notes
 ```
 
@@ -24,6 +24,16 @@ Releases are tags: `docs/releasing.md`.
 
 While iterating, run less: `cargo test -p <crate>`, `cargo test -p <crate> --test <file>`,
 `cargo clippy -p <crate> --all-targets -- -D warnings`.
+
+`cargo xtask wasm` checks layers L0 to L4 and the window app (`-p gamecraft`) in one cargo
+run. The app's page (`apps/gamecraft/src/web.rs`) is compiled for wasm32 only: no native build, clippy or test sees it, and it broke twice
+before 2026-11-28 while every gate was green. The step is a check, not a build of the page
+(Trunk builds that: `apps/gamecraft/README.md`). On a warm build folder it adds about
+nothing (cargo's own run: 0.3 s); the first time, and after `apps/gamecraft` changed, the
+app's check took 74 s on the build server (2026-11-28, a loaded machine with a warm
+sccache; 217 MiB of check artifacts) where layers L0 to L4 from an emptied wasm folder took
+117 s. What it adds is the browser crates the app alone pulls in: `web-sys`, `wasm-bindgen`,
+`winit`, `wgpu` and `gilrs` built for the web.
 
 Tests that need a GPU skip themselves, with a line that says so, when no adapter is found. Set
 `GAMECRAFT_REQUIRE_GPU=1` to turn a missing adapter into a failure, as CI does.

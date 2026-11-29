@@ -14,9 +14,11 @@
 //!   two frames, with the window's frame for `view.screenshot`.
 //! - [`assets`] loads the model assets of a world shown without a project (the browser's
 //!   `web` fetches them): the files each model needs, and its measurement for the simulation.
+//! - [`heightmap`] loads the ground the same way (the tiles of the world's heightmap), and
+//!   [`limited`] keeps a few futures in flight at a time for it, with plain `std`.
 //!
 //! The pure parts ([`input`], [`pad`], [`clock`], [`pose`], [`rig`], [`notices`], [`args`],
-//! [`assets`], [`keys`]) are tested without a GPU.
+//! [`assets`], [`heightmap`], [`keys`], [`limited`]) are tested without a GPU.
 
 // The window is outside the deterministic core (layers L0 to L3): its camera and interpolation
 // maths is for display only and never reaches a simulation result, so the platform's sines are
@@ -34,6 +36,7 @@ pub mod gamepads;
 pub mod heightmap;
 pub mod input;
 pub mod keys;
+pub mod limited;
 pub mod notices;
 pub mod pad;
 pub mod pose;

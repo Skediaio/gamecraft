@@ -168,11 +168,21 @@ pub fn opened(
     if given && let Some(pack) = &pack_dir {
         host = host.with_pack(pack.clone());
     }
-    exec(
+    let opened = exec(
         &mut host,
         "file.open",
         &json!({"path": path.display().to_string()}),
     )?;
+    // A world file whose ground could not be read beside it (a tile of its heightmap
+    // missing or bad): said once, naming the tile; a step that needs the ground then says
+    // there is none.
+    let missing = opened
+        .get("heightmap")
+        .and_then(|h| h.get("error"))
+        .and_then(Value::as_str);
+    if let Some(error) = missing {
+        eprintln!("gamecraft-cli: note: `{file}` has no ground: {error}");
+    }
     Ok(host)
 }
 

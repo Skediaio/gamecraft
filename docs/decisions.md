@@ -1300,8 +1300,15 @@ from.
   and the window's page reads them there with the reader of a project (`read_tiles`: one
   reader, so the browser cannot get other samples than the window) before the simulation
   starts. The samples are not a pack's files and no licence question: the bytes are the
-  document's own. A world file opened natively still reads none beside it: only a project's
-  folder does (open). Until 2026-11-27 this carried nothing, because copying a pack's files beside a
+  document's own. Natively the same since 2026-11-28: `file.open`, which every native entry
+  point opens a world file through (the window's `gamecraft FILE`, `gamecraft-cli run`,
+  `render`, `play` and the servers), reads the tiles beside the file with that reader when
+  the document names a heightmap and holds no samples, and its answer says what it got in
+  `heightmap` (`{tiles, error}`): a missing or bad tile is named and the world opens anyway,
+  without ground until the tiles are back (nothing stands on it; `sim.start` says why), as a
+  project opens with a bad tile. One code path, not a reader in the window and one in the
+  command line: the page's own path was the one no native test could see, and it was the one
+  that broke. Until 2026-11-27 this carried nothing, because copying a pack's files beside a
   loose world file would make a second, half-pack on disk that the licence gate does not know;
   the folder is now known to the gate (it is read as a pack), written only on request and read
   only when marked, which answers that. An export writes over files only in its own folder

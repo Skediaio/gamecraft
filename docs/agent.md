@@ -423,9 +423,11 @@ drops the earlier layer of its name).
   it needs of one (`needs`) and the models none has (`missing`). The file draws its models when it
   lies inside that pack or is opened with `--pack DIR`. With `with_assets: true` those files are
   also copied into `assets/` beside the file, and the tiles of the world's heightmap into
-  `terrain/heightmap/` beside it: one folder to hand over, which `render`, `run` and
-  the window draw without a pack, and which the window's page in the browser also takes its
-  ground from (a world with a baked heightmap has none there without them). `examples/skirmish/project` is the Skirmish as a project;
+  `terrain/heightmap/` beside it: one folder to hand over, which `render`, `run`, `play`
+  and the window open without a pack, taking the ground of a heightmap from the tiles beside
+  the file, as the window's page does in the browser. Without the tiles the file still
+  opens: `file.open` answers with `heightmap: {tiles: 0, error}` naming the missing tile,
+  and `sim.start` is refused until they are back. `examples/skirmish/project` is the Skirmish as a project;
   `examples/skirmish-night-mod` turns it to night, gives the enemies lanterns and adds a guard.
 
 ## Projectiles and behaviour

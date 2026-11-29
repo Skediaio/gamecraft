@@ -260,7 +260,12 @@ fn file_specs() -> Vec<CommandSpec> {
              assets/ folder an export wrote beside the file (project.export with with_assets), \
              so a world file inside a pack or beside its exported assets draws its models and \
              its solid models collide; `pack: null` wants none. That pack's assets are read (each through the licence gate: a broken \
-             one is an error that names the file). A file that cannot be read or is not a valid \
+             one is an error that names the file). A world whose terrain is a heightmap \
+             finds the samples the file does not keep in terrain/heightmap/ beside it, where \
+             project.export with with_assets writes them (read through the same reader as a \
+             project's): a missing or bad tile is named in `heightmap.error`, and the world \
+             opens without its ground until the tiles are back (nothing stands on it; sim.start \
+             says why). A file that cannot be read or is not a valid \
              world is an error, and the session stays as it was.",
             vec![
                 param(
@@ -277,9 +282,11 @@ fn file_specs() -> Vec<CommandSpec> {
                      else the nearest pack.json above the file.",
                 ),
             ],
-            "{path, name, entities, terrain, cache, pack}: terrain is whether the world has one; \
-             pack is null or {path, id, packs (in load order), found: \"given\" | \"default\" \
-             | \"above\" | \"beside\", assets}",
+            "{path, name, entities, terrain, cache, pack, heightmap}: terrain is whether the world \
+             has one; pack is null or {path, id, packs (in load order), found: \"given\" | \"default\" \
+             | \"above\" | \"beside\", assets}; heightmap is null, or {tiles, error} when the \
+             terrain is a heightmap: the tiles handed over, and null or the sentence naming the \
+             missing or bad tile",
             json!({"path": "valley.gamecraft"}),
         ),
         host_spec(
@@ -1078,6 +1085,11 @@ impl Host {
             }
             None => (Value::Null, std::collections::BTreeMap::new(), None),
         };
+        // The ground: a world file never keeps the samples of its heightmap. The tiles an
+        // export wrote beside the file are read here, for every entry point that opens a
+        // file (the window, the command line, a server): one code path. A tile that is
+        // missing or bad is said in the answer and the world opens without its ground.
+        let heightmap = crate::heightmap::beside(&path, &mut world);
         let result = json!({
             "path": path.display().to_string(),
             "name": world.name,
@@ -1085,6 +1097,7 @@ impl Host {
             "terrain": world.terrain.is_some(),
             "cache": cache,
             "pack": pack_json,
+            "heightmap": heightmap,
         });
         self.session.replace_document(world);
         self.path = Some(path);

@@ -19,7 +19,7 @@ drawn with VisionCraft's renderer.
 
 | Part | Status |
 |---|---|
-| Workspace, rules, layers, CI (`cargo xtask layers`, `wasm`, `ci`) | done 2026-11-18 |
+| Workspace, rules, layers, CI (`cargo xtask layers`, `wasm`, `ci`) | done 2026-11-18; the wasm step covers the window app since 2026-11-28 (its page is wasm-only code) |
 | `gamecraft-math`: portable maths, seeded randomness, noise, state hash | done 2026-11-18 |
 | `gamecraft-world`: the document, its JSON format, validation, the height field, the sun | done 2026-11-18 |
 | `gamecraft-sim`: fixed step, input, a character that walks, falls and is stopped by solids; taking over a changed world between ticks | done 2026-11-18 |
@@ -316,9 +316,10 @@ from the engine, as mechanisms with no game in them, in the order they are sched
    2026-11-28 (a skirmish tried there had no ground and `sim.start` refused): `project.export`
    with `with_assets` copies the tiles into `terrain/heightmap/` beside the exported file, and
    the page fetches them there through the same reader as a project (`read_tiles`) before the
-   simulation starts; a bad tile names its file on the console and on the page's card. Open: a
-   world file opened natively (`file.open`, `gamecraft FILE`) reads no tiles beside a file, only
-   a project's folder does.
+   simulation starts; a bad tile names its file on the console and on the page's card.
+   Natively the same day: `file.open` (so `gamecraft FILE` and `gamecraft-cli run`, `render`,
+   `play`) reads the tiles beside the file through that reader, and its answer's `heightmap`
+   (`{tiles, error}`) names a missing or bad tile.
 4. ~~**A navigation mesh per cell**, built from solids and terrain, rebuilt for the cells an edit
    touches~~ done 2026-11-28, the querying by the simulation open: `gamecraft-nav` (L2) builds
    a navigation mesh per tile of 32 m (16 to 128), in integers, from the terrain, solid shapes,
