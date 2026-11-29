@@ -88,8 +88,9 @@ it is for the picture: nothing reaches a document, a hash or the simulation.
 - The joints a stance needs are known by role: the pelvis, the shoulder line, the head, the
   eyes and the legs (hip, knee, ankle), with the centre and the radius of the head in the bind
   pose (the model's stand height) and the limits of the head's turn and of the body's roll (by
-  default the simulation's own numbers). The reader that reads skins fills them by name; the
-  names are the pack's to declare (the open decision on a game's own assets).
+  default the simulation's own numbers). The reader that reads skins fills them by name: the
+  canonical humanoid skeleton's names (`design/skeleton.md`, *The stance roles*), or a file's
+  own through the name map it declares.
 
 ### The maths
 

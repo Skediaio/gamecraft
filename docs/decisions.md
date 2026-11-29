@@ -8,6 +8,51 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-11-29: One canonical humanoid skeleton, with Unreal-style names, in an A-pose
+
+Gear made for one body must fit every body, and a clip made for one must move every one: the
+plan for a realistic soldier (skinned gear bound by joint name, rigid gear on bone sockets,
+body regions gear hides) needs one skeleton written down before any uniform, vest or clip is
+made on it. What was decided: `design/skeleton.md`, with the joints as data in
+`tools/characters/canonical-humanoid.json` and a base body that uses them
+(`examples/characters/base-body.glb`).
+
+- **74 joints, made from Anny's default 104-bone rig.** Fingers kept (a rifle grip and a
+  trigger finger need them), no face (nothing needs one yet; a face is extra joints under
+  `head` later), toes folded into one `ball` joint per foot, MakeHuman's pelvis halves and
+  shoulder bones folded into `pelvis` and `clavicle`, one `eyes` joint for the stance's eye
+  role and the camera. Twist bones are leaves under their limb joint, not links of the chain,
+  so that hip-knee-ankle and shoulder-elbow-wrist are straight chains for the two-bone solver
+  (`pose.rs` checks the leg). Chosen over Anny's rig as it is (its twist bones break the leg
+  chain, and 30 of its joints are toes and pelvis halves) and over MakeHuman's 163 bones (a
+  face nobody uses). 4 736 palette bytes per character, well under the 256-joint palette.
+- **Unreal Engine's mannequin names** (`pelvis`, `spine_01`, `thigh_l`, `calf_l`, `ball_l`,
+  `upperarm_l`, `lowerarm_l`, `hand_l`, `index_01_l`), lower snake case with `_l`/`_r`, and the
+  VRM 1.0 humanoid name of each joint written beside it. Chosen over VRM's camel-case names and
+  over MakeHuman's: they are what most game animation tools and humanoid libraries already
+  map, so a name map from those is short.
+- **An A-pose, facing -Z, Y up, metres, feet on y = 0, every joint's rest rotation the
+  identity.** The MakeHuman mesh is made and weighted in an A-pose; a T-pose would bake
+  skinning artefacts into the mesh every garment is made on. Identity rotations leave no bone
+  roll to get wrong between tools: a joint's frame is the model's at rest.
+- **Sockets under joints keep the body's axes** (`socket_chest`, `socket_back`, the hips, the
+  head, the eyes), not the rail rule's outward +Y: gear modelled around the base body then
+  needs only a translation. The hand sockets are a grip frame: the bore along the hand, up
+  along the knuckle row.
+- **Sixteen body regions**, the research's list and `body_neck`: a collar or a balaclava
+  covers the neck while a shirt and a helmet do not.
+- **A file whose joints carry the canonical names is a canonical humanoid and needs no
+  table**; another skeleton declares a name map in its skin's `extras.gamecraft.humanoid`,
+  from canonical names to its own. The map lives in the model file, as its `hold` does.
+  This closes the joint-name part of the open *A game's own assets*; its licence and streaming
+  parts stay open.
+- **The base body is made by a script, with no Blender**: Anny (Apache-2.0 code) over the
+  MakeHuman assets of its wheel (CC0-1.0), installed as `anny[examples]` only, never
+  `anny[smpl]` or the `smplx` topology (non-commercial). The body is CC0-1.0.
+- **Not yet:** the reader that builds a stance skeleton from a file by these names, sockets
+  that follow their joint, gear binding, slots and layers (a specification in
+  `design/skeleton.md`, built in later stages of M6).
+
 ### 2026-11-29: The project index is kept while it is current; its key is the content of the files
 
 - **An index on disk is not dropped at every open.** `project.open` of the generated town of
@@ -2683,6 +2728,10 @@ CC-BY (rule 15). A real game lives in a repository of its own, with its own art.
 - Equipment made of parts (a scope on a rail, a part swapped for another) needs attachment
   points kept from a model's nodes and a slot mechanism in the engine (M5); today the glTF
   reader merges the nodes away.
+- **Closed 2026-11-29: the names of a character's joints.** A pack's characters, gear and
+  clips use the canonical humanoid skeleton's names, or declare a name map in the model file
+  (*One canonical humanoid skeleton*, above; `design/skeleton.md`). The licence and streaming
+  parts of this decision stay open.
 - Terrains of several kilometres a side need streaming of terrain, vegetation and entities; no
   milestone plans it yet.
 

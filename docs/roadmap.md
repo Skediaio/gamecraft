@@ -702,17 +702,17 @@ under a joint says so, and `asset.list` shows a model's skeleton and animations
 (`design/characters.md`). The pose maths (`design/animation.md`, *The pose of a skeleton*) is
 pure on the CPU and proven against the simulation's posture at every notch: a skeleton and its
 palette, blending, a two-bone solver and the stance pose (scaled to the character, the head
-where the simulation says, feet planted, a lean, a look). Nothing skinned is posed or drawn
-yet: drawing waits for skinning in VisionCraft's renderer (its item v14, after its v0.1.1).
-
-Being built since 2026-11-29: the **canonical skeleton**, one human skeleton every character
-and every piece of gear is made for (74 joints, the common mannequin joint names, an A-pose,
-facing -Z with Y up), with a base body on it. Gear (helmets, vests, uniforms) is modelled
-against that body and skinned to the same joints, so it follows any pose the body takes.
-
-**Open:** VisionCraft's skinning;
-drawing skinned meshes; the renderer evaluating the pose per frame; clips, the locomotion
-graph, gear, the first-person body, the levels and `anim.*`.
+where the simulation says, feet planted, a lean, a look). The **canonical skeleton**, one
+human skeleton every character and every piece of gear is made for (74 joints, the common
+mannequin joint names, an A-pose, facing -Z with Y up; `design/skeleton.md`, with its bone
+sockets, body regions and gear slots), is specified since 2026-11-29, and a base body made by
+a script uses it (`examples/characters/base-body.glb`, with its stance clips). Gear (helmets,
+vests, uniforms) is modelled against that body and skinned to the same joints, so it follows
+any pose the body takes. Nothing skinned is posed or drawn yet: drawing waits for skinning in
+VisionCraft's renderer (its item v14, after its v0.1.1). **Open:** VisionCraft's skinning;
+drawing skinned meshes; the renderer evaluating the pose per frame and filling the stance
+roles by the canonical names; clips, the locomotion graph, gear binding and slots, the
+first-person body, the levels and `anim.*`.
 
 ## M7: Navigation and AI
 
