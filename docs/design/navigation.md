@@ -90,9 +90,16 @@ Per voxel column, in the order of height:
   decides whether that surface is walkable.
 - **Characters** never block (they move; the simulation pushes them).
 
-A surface is walkable when the next span above it starts at least `height_m` higher (room to
-stand): the ground under a table is not walkable, the top of the table is. Roads and plants are
-not obstacles: a road lies on the ground and plants do not collide.
+A surface is walkable when the lowest span not buried under it starts at least `height_m` higher
+(room to stand): the ground under a table is not walkable, the top of the table is. A span that
+ends at or below a surface lies inside the ground and is no obstacle; one that crosses the
+surface is not buried: a wall with its base a little under the ground, as a wall laid out along
+a slope is at its upper end, takes the ground under it as a wall standing on the ground does
+(the simulation holds a character back with either), and a kerb sunk the same way is still a
+step onto its top. Until 2026-11-29 every span that *started* under a surface was skipped, so
+such a wall was invisible: on a large map the way of a patrol was planned through one, and the
+patrol, pushed back by the solid every tick, stood against it for good (`walk.blocked: null`).
+Roads and plants are not obstacles: a road lies on the ground and plants do not collide.
 
 ## Deterministic, bit for bit
 
