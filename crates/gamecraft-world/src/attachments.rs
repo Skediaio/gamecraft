@@ -22,7 +22,7 @@
 //! only when there is one.
 
 use crate::error::{Ctx, Field};
-use crate::limits::{SCALE_MAX, SCALE_MIN};
+use crate::limits::{SCALE_MAX, SCALE_MIN, SILENCING_MAX_DB};
 use crate::model::{Model, is_model_path};
 use crate::{Entity, WorldError};
 use gamecraft_math::{DMat4, DQuat, DVec3};
@@ -72,6 +72,12 @@ pub struct Attachment {
         skip_serializing_if = "DrawDistance::is_own"
     )]
     pub draw_distance: DrawDistance,
+    /// How much quieter this mount makes a shot of the launcher of the entity it is mounted
+    /// on, decibels at 1 m (a suppressor on a muzzle), 0 to 60: taken off the launcher's
+    /// `sound_db` for every attachment of the entity that has one. Only a world with `sound`
+    /// settings hears a shot by level. Default none; written only when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub silences_db: Option<f64>,
 }
 
 /// How far an attachment is drawn from the camera: the value of [`Attachment::draw_distance`],
@@ -140,6 +146,7 @@ impl Attachment {
             scale: 1.0,
             attachments: Vec::new(),
             draw_distance: DrawDistance::Own,
+            silences_db: None,
         }
     }
 
@@ -203,6 +210,15 @@ impl Attachment {
             SCALE_MAX,
             "",
         )?;
+        if let Some(decibels) = self.silences_db {
+            ctx.range(
+                format!("{field}.silences_db"),
+                decibels,
+                0.0,
+                SILENCING_MAX_DB,
+                " decibels",
+            )?;
+        }
         for (i, child) in self.attachments.iter().enumerate() {
             child.validate(ctx, depth + 1, &format!("{field}.attachments[{i}]"), count)?;
         }

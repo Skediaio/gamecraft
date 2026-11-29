@@ -8,6 +8,54 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-11-29: Sound travels by level, and only a world that says so hears it
+
+A suppressed shot, a footstep on gravel, a prone crawl, a wall between a shot and a listener:
+none of them changed who heard what. Every character but the shooter within `sound_range_m` of
+the muzzle heard every shot, and nothing else sounded. Roadmap M8 asks for positional sound
+with a description an agent can read of what is audible where. Decisions:
+
+- **Sound is data and a rule of the simulation, with no playback.** A sound is a kind (a shot,
+  a step, an impact), who caused it, where it started and its level at 1 m in decibels. How loud
+  it is at an ear follows from spherical spreading (20 log10 of the distance: 6 dB per
+  doubling), a stated loss of the air per kilometre and a stated loss per solid the line
+  crosses, through the spatial index. A character hears it when the level at its ear, where its
+  posture puts its eye, is above a threshold. Every operation is `f64` with `log10` through
+  `gamecraft_math::Portable`, so it is the same in the browser (`gamecraft-wasmcheck`,
+  `sound-heard`).
+- **A world opts in.** `sound` settings of the world, absent in every world made before: a shot
+  is then heard within its launcher's `sound_range_m`, bit for bit as it was, and nothing else
+  sounds. *Why not the new rule for every world:* the skirmish tests, the directed journals and
+  the wasm scenarios pin hashes that depend on who hears a shot, the prototypes were balanced
+  on a 500 m range, and a world that does not use a new feature keeps its file text and its
+  hashes (AGENTS.md). `sound.set` gives the settings, also on a running world.
+- **Three sources, each stated.** A shot: the launcher's `sound_db`, else 160 (a rifle of
+  5.56 to 7.62 mm; the table of other calibres is in `design/sound.md` for a pack to choose
+  from). A step: every `stride_m` (0.75) of the way on the ground, by speed and stance
+  (standing 60 dB walking and 75 running, in proportion; crouched 50; prone 45). An impact:
+  85 dB, starting a centimetre off the surface it struck. The threshold is 40 dB, the air 10
+  dB per kilometre, a solid 6 dB: a rifle is noticed to about 4.7 km, the same with a
+  suppressor of 25 dB to 2.7 km, a run to 56 m, a crawl to 1.8 m.
+- **A suppressor is a field of the mount** (`silences_db`, taken off the launcher's level for
+  every attachment of its entity), not of the launcher: the mount is what is put on and taken
+  off, which is what the attachment design left open (*what an attachment changes*).
+- **A solid is what blocks a character**: a `shape` with `solid`, a model with a solid
+  collider, and the terrain; each entity once, whatever the number of its boxes the line
+  crosses. One value until solids have materials.
+- **Behaviours search towards what they hear, as they did towards a shot**, with two limits:
+  the steps of its own team a behaviour lets pass (a patrol walking beside its own would
+  otherwise never leave its search), and an impact does not move it (the shot was heard or
+  not; the place a bullet landed is not where to look).
+- **At most 128 sounds start in a tick**, the shots first, then the impacts, then the steps:
+  a cap on the work, since every sound is tried against every character. The rest is counted.
+- **For agents:** `sound.audible {at, radius?}` lists the sounds of the last 60 ticks audible at
+  a point (kind, source, distance, direction, solids, level), by the same rule the characters
+  hear by; the `heard` events carry the kind and the level.
+- **What is left out, on purpose:** playback (a dependency, a later step of M8), surfaces and
+  materials, bands of frequency (one figure for the air), wind and weather, rooms, a threshold
+  per character, and a `heard` trigger that names the kind. Each is a small addition on this
+  ground once a pack asks for it.
+
 ### 2026-11-29: The stance pose is fitted to the simulation, and a lean rolls about the ground under the pelvis
 
 M6, the maths of a skinned character's pose (`gamecraft-render/src/pose.rs`), built on the CPU

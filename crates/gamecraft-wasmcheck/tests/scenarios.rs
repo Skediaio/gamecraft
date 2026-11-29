@@ -44,6 +44,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "zeroed-shot",
             "penetration-burst",
             "hit-zones",
+            "sound-heard",
         ]
     );
 }
@@ -154,6 +155,29 @@ fn the_4km_terrain_is_hashed_in_bands_of_rows() {
     assert!(labels(&o).contains(&"rows 2048-2048"));
     assert!(labels(&o).contains(&"weights"));
     assert!(labels(&o).contains(&"height_at and normal_at"));
+}
+
+/// The sound scenario: the tick 0, 30, 60, 90, 210 and 270 (three shots half a second apart,
+/// then the runner for three seconds), then every `heard` event with its level, `sound.audible` behind the wall and the
+/// runner's overview.
+#[test]
+fn the_sound_scenario_hashes_its_ticks_its_heard_events_and_what_is_audible() {
+    let o = outcome("sound-heard");
+    assert_eq!(
+        labels(&o),
+        [
+            "tick 0",
+            "tick 30",
+            "tick 60",
+            "tick 90",
+            "tick 210",
+            "tick 270",
+            "heard events",
+            "sound.audible",
+            "runner",
+        ]
+    );
+    assert!(o.hashes.iter().all(|(_, h)| h.len() == 16));
 }
 
 #[test]

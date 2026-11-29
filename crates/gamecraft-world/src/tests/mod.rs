@@ -21,6 +21,7 @@ mod road;
 mod scale;
 mod scenario;
 mod sculpt;
+mod sound;
 mod store;
 mod sun;
 mod terrain;

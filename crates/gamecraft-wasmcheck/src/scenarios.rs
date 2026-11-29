@@ -1147,6 +1147,98 @@ pub fn hit_zones(hashes: &mut Hashes) -> Result<(), String> {
     Ok(())
 }
 
+/// A world that hears by level (`docs/design/sound.md`): a gun post whose shots are 150 dB at
+/// 1 m, a wall 200 m north of it, a guard behind the wall and a runner that runs past the
+/// gun; the state hash at 0, 30, 60, 90, 210 and 270 ticks (three shots half a second apart,
+/// then the runner), then every `heard` event of the play with its level, `sound.audible`'s
+/// answer behind the wall, and the runner's overview.
+pub fn sound(hashes: &mut Hashes) -> Result<(), String> {
+    let mut session = Session::new(World::new("sound", 23));
+    run(
+        &mut session,
+        "terrain.set",
+        &json!({"kind": "flat", "size_m": 2048, "cell_m": 16}),
+    )?;
+    run(&mut session, "sound.set", &json!({}))?;
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Gun", "at": [0, 0], "components": [
+            {"type": "launcher", "sound_db": 150, "rate_s": 0.5, "max_flight_s": 2,
+             "dispersion_mrad": 0}
+        ]}),
+    )?;
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Wall", "position": [0, 0, -200], "components": [
+            {"type": "shape", "kind": "box", "size": [60, 6, 0.5], "solid": true}
+        ]}),
+    )?;
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Guard", "at": [0, -230], "components": [
+            {"type": "character"},
+            {"type": "behaviour", "mode": "guard", "team": "red", "search_s": 5}
+        ]}),
+    )?;
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Runner", "at": [12, 0], "components": [
+            {"type": "character"},
+            {"type": "tags", "tags": ["team:blue"]}
+        ]}),
+    )?;
+    let mut play = Session::new(session.document().clone());
+    run(&mut play, "sim.start", &json!({}))?;
+    checkpoint(&play, hashes)?;
+    let mut heard = String::new();
+    let listen = |play: &mut Session, ticks: u64, heard: &mut String| -> Result<(), String> {
+        let answer = run(play, "sim.step", &json!({"ticks": ticks}))?;
+        for event in answer
+            .get("events")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if event.get("event").is_some_and(|e| e == "heard") {
+                heard.push_str(&event.to_string());
+            }
+        }
+        Ok(())
+    };
+    for _ in 0..3 {
+        run(
+            &mut play,
+            "sim.fire",
+            &json!({"entity": "Gun", "yaw_deg": 90, "pitch_deg": 60}),
+        )?;
+        listen(&mut play, 30, &mut heard)?;
+        checkpoint(&play, hashes)?;
+    }
+    run(
+        &mut play,
+        "sim.input",
+        &json!({"entity": "Runner", "forward": 1, "run": true, "yaw_deg": 270}),
+    )?;
+    listen(&mut play, 120, &mut heard)?;
+    checkpoint(&play, hashes)?;
+    listen(&mut play, 60, &mut heard)?;
+    checkpoint(&play, hashes)?;
+    hashes.push(("heard events".to_owned(), hash_text(&heard)));
+    let audible = run(&mut play, "sound.audible", &json!({"at": [0, 1.65, -210]}))?;
+    hashes.push(("sound.audible".to_owned(), hash_text(&audible.to_string())));
+    let runner = run(
+        &mut play,
+        "gm.overview",
+        &json!({"near": [0, 0], "team": "blue"}),
+    )?;
+    hashes.push(("runner".to_owned(), hash_text(&runner.to_string())));
+    Ok(())
+}
+
 /// Two scatters on the example world, one over the whole terrain with a minimum distance and
 /// a slope limit, one in a circle with a clearing: each answer, then the document's text.
 pub fn scatter(hashes: &mut Hashes) -> Result<(), String> {

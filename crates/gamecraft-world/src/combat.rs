@@ -7,10 +7,10 @@ use crate::WorldError;
 use crate::error::Ctx;
 use crate::limits::{
     AIM_ERROR_MAX_MRAD, BALLISTIC_COEFFICIENT_MAX, BEHAVIOUR_RANGE_MAX_M, BEHAVIOUR_TIME_MAX_S,
-    DAMAGE_PER_JOULE_MAX, DISPERSION_MAX_MRAD, HEALTH_MAX, LAUNCHER_TIME_MAX_S, MAGAZINE_MAX,
-    MAX_COORDINATE_M, MAX_FLIGHT_MAX_S, MAX_NAME_CHARS, MAX_ROUTE_POINTS, MUZZLE_VELOCITY_MAX_MPS,
-    PENETRATOR_MAX, PROJECTILE_DIAMETER_MAX_MM, PROJECTILE_MASS_MAX_KG, SHAPE_SIZE_MAX_M,
-    SIGHT_HEIGHT_MAX_M, SOUND_RANGE_MAX_M, TISSUE_DEPTH_MAX_M, ZERO_RANGE_MAX_M,
+    DAMAGE_PER_JOULE_MAX, DISPERSION_MAX_MRAD, HEALTH_MAX, LAUNCHER_TIME_MAX_S, LEVEL_MAX_DB,
+    MAGAZINE_MAX, MAX_COORDINATE_M, MAX_FLIGHT_MAX_S, MAX_NAME_CHARS, MAX_ROUTE_POINTS,
+    MUZZLE_VELOCITY_MAX_MPS, PENETRATOR_MAX, PROJECTILE_DIAMETER_MAX_MM, PROJECTILE_MASS_MAX_KG,
+    SHAPE_SIZE_MAX_M, SIGHT_HEIGHT_MAX_M, SOUND_RANGE_MAX_M, TISSUE_DEPTH_MAX_M, ZERO_RANGE_MAX_M,
 };
 use serde::{Deserialize, Serialize};
 
@@ -110,6 +110,24 @@ pub struct Launcher {
     /// out: not said. Not written when left out (`docs/design/ballistics.md`, *Bodies*).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tissue_depth_m: Option<f64>,
+    /// Sound pressure level of a shot at 1 m from the muzzle, decibels, 0 to 200. Left out:
+    /// [`Launcher::DEFAULT_SHOT_DB`], the 160 of a rifle of about 5.56 to 7.62 mm (other
+    /// calibres: `docs/design/sound.md`); a suppressor is a mount's `silences_db`. Only a
+    /// world with `sound` settings hears a shot by it: without them a shot is heard within
+    /// `sound_range_m`, whatever this says. Written only when set. Default none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sound_db: Option<f64>,
+}
+
+impl Launcher {
+    /// The sound pressure level at 1 m of a shot of a launcher that says none: a rifle of
+    /// about 5.56 to 7.62 mm (`docs/design/sound.md`).
+    pub const DEFAULT_SHOT_DB: f64 = 160.0;
+
+    /// The sound pressure level of a shot at 1 m: `sound_db`, else [`Launcher::DEFAULT_SHOT_DB`].
+    pub fn shot_db(&self) -> f64 {
+        self.sound_db.unwrap_or(Self::DEFAULT_SHOT_DB)
+    }
 }
 
 impl Default for Launcher {
@@ -131,6 +149,7 @@ impl Default for Launcher {
             diameter_mm: None,
             penetrator: 1.0,
             tissue_depth_m: None,
+            sound_db: None,
         }
     }
 }
@@ -250,6 +269,9 @@ impl Launcher {
                 TISSUE_DEPTH_MAX_M,
                 " metres",
             )?;
+        }
+        if let Some(level) = self.sound_db {
+            ctx.range("launcher.sound_db", level, 0.0, LEVEL_MAX_DB, " decibels")?;
         }
         Ok(())
     }

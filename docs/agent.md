@@ -490,7 +490,10 @@ Fighting is three components and two commands; they name no weapon, a pack fills
   a `down` event `{who: shooter, target, zone?}`; a character that is down stops and takes no
   input.
 - **Hearing.** A shot gives a `heard` event `{who: listener, target: shooter, point}` to every
-  character within the launcher's `sound_range_m`.
+  character within the launcher's `sound_range_m`. A world with `sound` settings (`sound.set`)
+  hears by level instead: `{who, target, point, kind, level_db}` for a shot, a step or an
+  impact, to every character whose ear is above `threshold_db` (`design/sound.md`), and
+  `sound.audible {at}` lists what the last 60 ticks left audible at a point.
 - **Seeing.** A character sees another within its view range, its field of view and a clear
   line of sight (the ray maths of `query.line_of_sight`). The range is
   `min(view_range_m * light, 3.912 / extinction)`: `light` is 1 by day and 0.15 at night (sun

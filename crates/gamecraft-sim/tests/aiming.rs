@@ -65,6 +65,7 @@ fn world() -> (World, EntityId) {
                     diameter_mm: None,
                     penetrator: 1.0,
                     tissue_depth_m: None,
+                    sound_db: None,
                 }),
             ],
             ..EntityDraft::default()

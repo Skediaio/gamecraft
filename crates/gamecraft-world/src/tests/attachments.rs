@@ -66,12 +66,14 @@ fn chain() -> Model {
             asset: "models/adapter.glb".to_string(),
             scale: 2.0,
             draw_distance: DrawDistance::Own,
+            silences_db: None,
             attachments: vec![Attachment {
                 socket: "top".to_string(),
                 asset: "models/optic.glb".to_string(),
                 scale: 0.5,
                 attachments: Vec::new(),
                 draw_distance: DrawDistance::Own,
+                silences_db: None,
             }],
         }],
         ..Model::of("models/base.glb")

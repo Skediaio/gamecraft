@@ -126,6 +126,7 @@ fn rifle() -> Launcher {
         zero_m: None,
         diameter_mm: None,
         penetrator: 1.0,
+        sound_db: None,
     }
 }
 

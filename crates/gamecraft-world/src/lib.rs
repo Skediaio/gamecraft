@@ -48,6 +48,11 @@
 //! A `hit_zones` component and a `plates` component say where a round hits a character and
 //! what it costs there ([`body`]).
 //!
+//! Sound is data too ([`Sound`]): a world says how sound travels, what may be heard and what a
+//! step and an impact sound like; a launcher says how loud its shot is, a mount how much it
+//! silences it (`docs/design/sound.md`). A world without `sound` hears a shot within the
+//! launcher's `sound_range_m`, as every world did before.
+//!
 //! The document's text can be had in pieces, one per entity, and kept up to date for the
 //! entities a change touched ([`Text`]); [`World::changes_since`] says which entities those
 //! are.
@@ -81,6 +86,7 @@ pub mod road;
 mod scale;
 mod scenario;
 pub mod sculpt;
+pub mod sound;
 mod store;
 mod terrain;
 pub mod text;
@@ -137,6 +143,7 @@ pub use scenario::{
     VarValue, When,
 };
 pub use sculpt::{PaintRule, TerrainEdit, TerrainLayer, is_terrain_layer_name};
+pub use sound::{Footsteps, Sound};
 pub use store::{entity_diffs, entity_walks};
 pub use terrain::{HeightField, Rebuilt, Shared, Terrain, TerrainSource};
 pub use text::{Still, Text};

@@ -8,6 +8,7 @@ use crate::limits::{MAX_ENTITIES, MAX_HIERARCHY_DEPTH, MAX_MATERIALS, MAX_PREFAB
 use crate::material::{Material, unknown_material};
 use crate::model::{MAX_MODEL_PARTS, ModelCollider};
 use crate::prefab::{check_components, place_child, relative, same_turn};
+use crate::sound::Sound;
 use crate::store::EntityMap;
 use crate::{
     Component, Entity, EntityDraft, EntityId, Environment, Heightmap, ModelBounds, ModelBox,
@@ -81,6 +82,10 @@ pub struct World {
     pub timers: Vec<Timer>,
     /// The scenario's triggers, in the order given (the order they run in); ids unique.
     pub triggers: Vec<Trigger>,
+    /// How sound travels: what may be heard, and what a step and an impact sound like
+    /// (`sound`, `docs/design/sound.md`). `None`: a shot is heard within its launcher's
+    /// `sound_range_m` and nothing else sounds, as every world did before.
+    pub sound: Option<Sound>,
     /// The prefabs entities are placed from, in the order given; ids unique. Change them
     /// with [`World::put_prefab`] and [`World::remove_prefab`], which keep the instances in
     /// step.
@@ -174,6 +179,11 @@ pub struct Document {
     /// did.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub materials: BTreeMap<String, Material>,
+    timers: Vec<Timer>,
+    /// Absent when the world hears as every world did before, so it writes the text it
+    /// always wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sound: Option<Sound>,
 }
 
 fn default_scale() -> Scale {
@@ -378,6 +388,7 @@ impl World {
             objectives: Vec::new(),
             timers: Vec::new(),
             triggers: Vec::new(),
+            sound: None,
             prefabs: Vec::new(),
             materials: BTreeMap::new(),
             entities: EntityMap::default(),
@@ -1104,10 +1115,10 @@ impl World {
 
     /// Checks every invariant of the document and reports the first violation, naming the
     /// entity (if any), the field, the value and what is allowed: the world name, the
-    /// terrain, the environment, the view, the entity count, `next_entity_id`, every entity (in id
-    /// order) with its components, the scenario: variables, objectives, timers and
-    /// triggers, and the materials: each one's fields, and that every surface that names one
-    /// (a `material` component, the terrain) names one that exists.
+    /// terrain, the environment, the view, the sound, the entity count, `next_entity_id`,
+    /// every entity (in id order) with its components, the scenario: variables, objectives,
+    /// timers and triggers, and the materials: each one's fields, and that every surface that
+    /// names one (a `material` component, the terrain) names one that exists.
     pub fn validate(&self) -> Result<(), WorldError> {
         self.check(None).map(drop)
     }
@@ -1189,6 +1200,9 @@ impl World {
         self.check_materials()?;
         self.environment.validate()?;
         self.view.validate()?;
+        if let Some(sound) = &self.sound {
+            sound.validate()?;
+        }
         if self.entities.len() > MAX_ENTITIES {
             return Err(WorldError::TooManyEntities {
                 count: self.entities.len(),
@@ -1518,6 +1532,7 @@ impl World {
             triggers: self.triggers.clone(),
             timers: self.timers.clone(),
             materials: self.materials.clone(),
+            sound: self.sound.clone(),
         };
         serde_json::to_string_pretty(&file).map_err(|e| WorldError::Serialize {
             message: e.to_string(),
@@ -1676,6 +1691,7 @@ impl World {
             triggers: document.triggers,
             prefabs: document.prefabs,
             materials: document.materials,
+            sound: document.sound,
             entities,
             next_entity_id,
             model_bounds: BTreeMap::new(),
