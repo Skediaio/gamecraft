@@ -55,6 +55,22 @@ fn zone(name: &str, from: f64, to: f64, radius: f64) -> HitZone {
     }
 }
 
+/// A sound soldier gets `components` one by one on a world that is valid without them (what
+/// `entity.set_component` does); the sentence of what is then wrong with the world.
+fn refusing(components: Vec<Component>) -> String {
+    let mut w = world();
+    let id = w.add_entity(soldier(None, None)).unwrap();
+    for component in components {
+        w.entity_mut(id).unwrap().set_component(component);
+    }
+    invalid(&w)
+}
+
+/// That a draft is refused as it is added, with the same sentence.
+fn refused(draft: EntityDraft) -> String {
+    world().add_entity(draft).unwrap_err().to_string()
+}
+
 #[test]
 fn a_body_without_them_writes_what_it_did_and_one_with_them_round_trips() {
     assert!(!EXAMPLE_PRETTY.contains("hit_zones"));
@@ -173,14 +189,12 @@ fn a_body_without_them_writes_what_it_did_and_one_with_them_round_trips() {
 
 #[test]
 fn bad_zones_name_the_field() {
-    let msg = |zones: Vec<HitZone>| {
-        let mut w = world();
-        w.add_entity(soldier(Some(HitZones { zones }), None))
-            .unwrap();
-        invalid(&w)
-    };
+    let msg = |zones: Vec<HitZone>| refusing(vec![Component::HitZones(HitZones { zones })]);
     let m = msg(vec![HitZone::default()]);
-    assert!(m.contains("zones[0].name") && m.contains("empty"), "{m}");
+    assert!(
+        m.contains("zones[0].name") && m.contains("plain name"),
+        "{m}"
+    );
     let m = msg(vec![zone("head", -0.1, 1.0, 0.4)]);
     assert!(m.contains("zones[0].from") && m.contains("-0.1"), "{m}");
     let m = msg(vec![zone("head", 0.9, 0.9, 0.4)]);
@@ -225,6 +239,14 @@ fn bad_zones_name_the_field() {
         .map(|i| zone(&format!("z{i}"), 0.0, 0.01, 0.1))
         .collect());
     assert!(m.contains("hit_zones.zones") && m.contains("41"), "{m}");
+    // The same draft is refused as it is added, with the same sentence.
+    let m = refused(soldier(
+        Some(HitZones {
+            zones: vec![zone("head", 0.9, 0.8, 0.4)],
+        }),
+        None,
+    ));
+    assert!(m.contains("zones[0].to") && m.contains("0.8"), "{m}");
     // A file's problems are said where serde sees them.
     let e = World::from_json(
         r#"{"gamecraft": 1, "entities": [{"id": 1, "components": [
@@ -234,7 +256,7 @@ fn bad_zones_name_the_field() {
     )
     .unwrap_err()
     .to_string();
-    assert!(e.contains("limb") || e.contains("hit_zones"), "{e}");
+    assert!(e.contains("nose") && e.contains("arm_left"), "{e}");
 }
 
 #[test]
@@ -250,27 +272,30 @@ fn plates_belong_to_a_character_cover_one_of_its_zones_and_name_a_material() {
     };
     // On anything but a character.
     let mut w = world();
-    w.add_entity(EntityDraft {
-        name: "Crate".into(),
-        components: vec![Component::Plates(vest.clone())],
-        ..EntityDraft::default()
-    })
-    .unwrap();
+    let crate_id = w
+        .add_entity(EntityDraft {
+            name: "Crate".into(),
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    w.entity_mut(crate_id)
+        .unwrap()
+        .set_component(Component::Plates(vest.clone()));
     let m = invalid(&w);
     assert!(
         m.contains("components.plates") && m.contains("`character`"),
         "{m}"
     );
+    let m = refused(EntityDraft {
+        name: "Crate".into(),
+        components: vec![Component::Plates(vest.clone())],
+        ..EntityDraft::default()
+    });
+    assert!(m.contains("components.plates"), "{m}");
     // A zone the body does not have, with the ones it has.
-    let mut w = world();
-    w.add_entity(soldier(
-        None,
-        Some(Plates {
-            plates: vec![plate("chest")],
-        }),
-    ))
-    .unwrap();
-    let m = invalid(&w);
+    let m = refusing(vec![Component::Plates(Plates {
+        plates: vec![plate("chest")],
+    })]);
     assert!(
         m.contains("components.plates[0].zone")
             && m.contains("chest")
@@ -292,12 +317,7 @@ fn plates_belong_to_a_character_cover_one_of_its_zones_and_name_a_material() {
     .unwrap();
     w.validate().unwrap();
     // Thickness and the names' shapes.
-    let msg = |plates: Vec<Plate>| {
-        let mut w = world();
-        w.add_entity(soldier(None, Some(Plates { plates })))
-            .unwrap();
-        invalid(&w)
-    };
+    let msg = |plates: Vec<Plate>| refusing(vec![Component::Plates(Plates { plates })]);
     let m = msg(vec![Plate {
         thickness_m: 0.0,
         ..plate("thorax")
@@ -318,18 +338,10 @@ fn plates_belong_to_a_character_cover_one_of_its_zones_and_name_a_material() {
     let m = msg((0..17).map(|i| plate(&format!("z{i}"))).collect());
     assert!(m.contains("components.plates") && m.contains("17"), "{m}");
     // A material the world does not have, with the ones it has.
-    let mut w = world();
-    w.add_entity(soldier(
-        None,
-        Some(Plates {
-            plates: vec![Plate {
-                material: "mud_brik".into(),
-                ..plate("thorax")
-            }],
-        }),
-    ))
-    .unwrap();
-    let m = invalid(&w);
+    let m = msg(vec![Plate {
+        material: "mud_brik".into(),
+        ..plate("thorax")
+    }]);
     assert!(
         m.contains("components.plates[0].material")
             && m.contains("mud_brik")
@@ -357,14 +369,10 @@ fn the_tissue_depth_of_a_round_is_written_only_when_set_and_checked() {
     let back: Launcher = serde_json::from_str(&serde_json::to_string(&launcher).unwrap()).unwrap();
     assert_eq!(back, launcher);
     for (bad, shown) in [(0.0, "0"), (-1.0, "-1"), (6.0, "6"), (f64::NAN, "NaN")] {
-        let mut w = world();
-        let mut draft = soldier(None, None);
-        draft.components.push(Component::Launcher(Launcher {
+        let m = refusing(vec![Component::Launcher(Launcher {
             tissue_depth_m: Some(bad),
             ..Launcher::default()
-        }));
-        w.add_entity(draft).unwrap();
-        let m = invalid(&w);
+        })]);
         assert!(
             m.contains("launcher.tissue_depth_m") && m.contains(shown),
             "{m}"
