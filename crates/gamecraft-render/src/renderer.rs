@@ -1927,8 +1927,9 @@ impl WorldRenderer {
 
     /// The muzzle of the held weapon in the world at the last frame one was placed: where
     /// its flash shows, drawn back and raised as the weapon was ([`held::root_frame`]). It
-    /// stays when the view stops holding a weapon. `None` until one was placed, or when its
-    /// muzzle is not known.
+    /// is `None` again once nothing is held: the muzzle of the frame before is forgotten
+    /// before a frame is placed, so no flash of this frame shows
+    /// there. `None` until one was placed, or when its muzzle is not known.
     pub fn held_muzzle(&self) -> Option<[f64; 3]> {
         self.held_muzzle
     }
