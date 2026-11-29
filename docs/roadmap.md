@@ -638,10 +638,14 @@ under a joint says so, and `asset.list` shows a model's skeleton and animations
 (`design/characters.md`). The pose maths (`design/animation.md`, *The pose of a skeleton*) is
 pure on the CPU and proven against the simulation's posture at every notch: a skeleton and its
 palette, blending, a two-bone solver and the stance pose (scaled to the character, the head
-where the simulation says, feet planted, a lean, a look). Nothing skinned is posed or drawn
+where the simulation says, feet planted, a lean, a look). The canonical humanoid skeleton is
+specified (`design/skeleton.md`: 74 joints, an A-pose, bone sockets, body regions, gear slots)
+and a base body made by a script uses it (`examples/characters/base-body.glb`, with its stance
+clips). Nothing skinned is posed or drawn
 yet: drawing waits for skinning in VisionCraft's renderer. **Open:** VisionCraft's skinning;
-drawing skinned meshes; the renderer evaluating the pose per frame; clips, the locomotion
-graph, gear, the first-person body, the levels and `anim.*`.
+drawing skinned meshes; the renderer evaluating the pose per frame and filling the stance
+roles by the canonical names; clips, the locomotion graph, gear binding and slots, the
+first-person body, the levels and `anim.*`.
 
 ## M7: Navigation and AI
 

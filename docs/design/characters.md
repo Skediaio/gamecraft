@@ -16,7 +16,9 @@ assets* names the content question).
   asset, the posture, the motion the host hands over and the clock the picture is drawn with:
   computed for the picture, never hashed, never fed back into the simulation.
 - **One skeleton, many meshes, one palette.** A body, a uniform and a vest bound to the same
-  joint names share one skeleton. Joints and sockets are referred to by name (rule 7).
+  joint names share one skeleton. Joints and sockets are referred to by name (rule 7): the
+  names, the rest pose, the bone sockets, the body regions and the gear slots are the
+  canonical humanoid skeleton's (`design/skeleton.md`, 2026-11-29).
 - **The world document holds recipes, not poses.** A skin, a clip and a socket are data of the
   model's file. What follows from them (the bind pose, the bounds) is derived, rebuilt from
   the file and thrown away at will.
@@ -100,5 +102,6 @@ sentences (a refused skin, a `skeleton` that is not above every joint, joints wi
   palette, **the first-person body**, **levels of detail of skinned meshes**, and the commands
   (`anim.clips`, `anim.state`, `anim.play`, `anim.stop`, `anim.pose`). Each is a stage of M6
   (`roadmap.md`).
-- **Content.** The engine's own character is a mannequin a script generates (rule 15, rule 16);
-  a game's characters, clips and gear are its pack's.
+- **Content.** The engine's own character is a body a script generates (rule 15, rule 16):
+  `examples/characters/base-body.glb`, made by `tools/characters/base_body.py` on the canonical
+  skeleton (`design/skeleton.md`); a game's characters, clips and gear are its pack's.
