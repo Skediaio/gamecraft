@@ -8,7 +8,7 @@
 
 use crate::docs::{CommandDoc, from_spec};
 use crate::fields::{Fields, describe, shorten};
-use crate::host::{CameraRequest, Host, PictureShadowFilter, RenderRequest};
+use crate::host::{CameraRequest, Eye, Host, PictureShadowFilter, RenderRequest};
 use crate::{MAX_BATCH_STEPS, base64};
 use gamecraft_engine::spec::nearest;
 use gamecraft_engine::{CommandError, CommandSpec, ParamType as T, Session, param, spec};
@@ -583,7 +583,20 @@ impl Host {
                 );
             }
             (Some(camera), None) => camera_request(camera, self.session.current_world())?,
-            (None, Some(follow)) => follow_camera(follow, self.session.current_world())?,
+            (None, Some(follow)) => {
+                let mut camera = follow_camera(follow, self.session.current_world())?;
+                // A running character is seen from where its posture puts its eyes, looking
+                // where its head looks; a standing body in a document from its `eye_height_m`.
+                if let CameraRequest::FirstPerson { entity, eye } = &mut camera
+                    && let Some(sim) = self.session.live()
+                {
+                    *eye = sim.eye(*entity).map(|position| Eye {
+                        position,
+                        looking_deg: sim.looking_deg(*entity).unwrap_or(0.0),
+                    });
+                }
+                camera
+            }
             (None, None) => CameraRequest::Framing,
         };
         let time_s = match p.number("time_s").map_err(strip_owner)? {
@@ -628,12 +641,20 @@ impl Host {
                  use for example -1"
             ));
         }
+        // Through a character's eyes, what it holds is aimed when its input says so.
+        let aiming = hidden.is_some()
+            && self
+                .session
+                .live()
+                .and_then(|sim| camera.followed().and_then(|(id, _)| sim.input(id)))
+                .is_some_and(|i| i.aiming);
         let request = RenderRequest {
             width,
             height,
             camera,
             time_s,
             hidden,
+            aiming,
             shadow_filter,
             shadow_radius_m,
             exposure,
@@ -883,7 +904,7 @@ fn follow_camera(value: &Value, world: &World) -> Result<CameraRequest, String> 
                         .into(),
                 );
             }
-            Ok(CameraRequest::FirstPerson { entity })
+            Ok(CameraRequest::FirstPerson { entity, eye: None })
         }
         "third_person" => {
             let distance_m = distance.unwrap_or(DEFAULT_FOLLOW_DISTANCE_M);
@@ -1026,6 +1047,7 @@ impl Host {
                 world.set_model_bounds(crate::assets::bounds(&catalog));
                 world.set_model_parts(crate::assets::parts(&catalog));
                 world.set_model_sockets(crate::assets::sockets(&catalog));
+                world.set_model_holds(crate::assets::held(&catalog));
                 let dir_text = dir.display().to_string();
                 (
                     json!({"path": dir_text, "id": root, "packs": packs, "found": found, "assets": count}),

@@ -69,6 +69,8 @@ impl GameView {
         let clock = Instant::now();
         self.renderer.set_hidden_character(game.hidden_character());
         self.renderer.set_followed_character(game.player());
+        // What the player carries, held to the eye while the view is through them.
+        self.renderer.set_held(game.held());
         let problems = self.renderer.sync(&world, game.heights());
         let scene_ms = clock.elapsed().as_secs_f64() * 1000.0;
         let clock = Instant::now();

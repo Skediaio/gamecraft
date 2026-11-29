@@ -3,9 +3,10 @@
 
 use crate::error::{CommandError, bad, failed};
 use crate::params::Params;
+use crate::play_cmds::posture_of;
 use crate::session::{Handler, Registration, Session};
 use crate::spec::{CommandSpec, ParamType as T, param, spec};
-use gamecraft_sim::aim::{AIM_TOLERANCE_M, aim_point, solve};
+use gamecraft_sim::aim::{AIM_TOLERANCE_M, aim_point_at, solve};
 use gamecraft_sim::combat::muzzle;
 use gamecraft_world::{EntityId, World};
 use serde_json::{Value, json};
@@ -52,8 +53,14 @@ fn aim_spec() -> CommandSpec {
     .query()
 }
 
-/// The target point of `to`: a point [x, y, z] or an entity's aim point.
-fn target(p: &Params<'_>, world: &World, from: EntityId) -> Result<[f64; 3], CommandError> {
+/// The target point of `to`: a point [x, y, z] or an entity's aim point (a character's chest
+/// where its posture puts it).
+fn target(
+    session: &Session,
+    p: &Params<'_>,
+    world: &World,
+    from: EntityId,
+) -> Result<[f64; 3], CommandError> {
     let Some(to) = p.value("to") else {
         return Err(bad("missing `to`: a point [x, y, z] or an entity"));
     };
@@ -79,7 +86,7 @@ fn target(p: &Params<'_>, world: &World, from: EntityId) -> Result<[f64; 3], Com
     let entity = world
         .entity(id)
         .ok_or_else(|| failed(format!("no entity {id}")))?;
-    Ok(aim_point(entity))
+    Ok(aim_point_at(entity, &posture_of(session, id)))
 }
 
 fn aim(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
@@ -110,8 +117,8 @@ fn aim(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
             ))
         })?,
     };
-    let to = target(&p, world, from_id)?;
-    let muzzle = muzzle(from, launcher);
+    let to = target(session, &p, world, from_id)?;
+    let muzzle = muzzle(from, launcher, &posture_of(session, from_id));
     let s = solve(world, session.current_heights(), muzzle, launcher, to);
     Ok(json!({
         "yaw_deg": s.yaw_deg,

@@ -10,6 +10,8 @@ use gamecraft_math::{Portable, deg_to_rad, yaw_forward};
 use gamecraft_world::{Entity, EntityId, When, World, ZoneShape};
 use serde::Serialize;
 
+use crate::Posture;
+
 /// Cosine of the widest angle, 45 degrees, between a character's facing and the direction to
 /// something it interacts with.
 const FACING_COS: f64 = core::f64::consts::FRAC_1_SQRT_2;
@@ -214,9 +216,9 @@ pub(crate) fn inside(who: &Entity, height_m: f64, zone: &Entity) -> bool {
     }
 }
 
-/// The interactable `who` (a character with eyes `eye_height_m` above its feet) reaches and
-/// faces, the nearest by distance from the eye (the lowest id on a tie); `None` when there is
-/// none.
+/// The interactable `who` (a character in the posture `posture`, which puts its eye and
+/// where it looks) reaches and faces, the nearest by distance from the eye (the lowest id on a
+/// tie); `None` when there is none.
 ///
 /// The distance is from the eye to the nearest point of the target's upright extent: its
 /// position up to the top of its shape (`size[1] * scale`), or its position alone without a
@@ -225,12 +227,13 @@ pub(crate) fn inside(who: &Entity, height_m: f64, zone: &Entity) -> bool {
 pub(crate) fn reached(
     world: &World,
     who: &Entity,
-    eye_height_m: f64,
+    posture: &Posture,
     candidates: &[EntityId],
 ) -> Option<EntityId> {
-    let [x, y, z] = who.position;
-    let eye = y + eye_height_m;
-    let forward = yaw_forward(who.rotation_y_deg);
+    let character = who.character()?;
+    let [x, _, z] = who.position;
+    let eye = posture.eye(who.position, who.rotation_y_deg, character)[1];
+    let forward = yaw_forward(crate::stance::look_yaw_deg(who.rotation_y_deg, posture));
     let mut best: Option<(f64, EntityId)> = None;
     for &id in candidates {
         if id == who.id {

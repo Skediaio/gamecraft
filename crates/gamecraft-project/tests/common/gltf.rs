@@ -62,6 +62,12 @@ impl Node {
         self
     }
 
+    /// With these `extras`.
+    pub fn extras(mut self, extras: Value) -> Node {
+        self.extras = extras;
+        self
+    }
+
     /// Turned by a quaternion `[x, y, z, w]`.
     pub fn rotated(mut self, q: [f64; 4]) -> Node {
         self.rotation = q;

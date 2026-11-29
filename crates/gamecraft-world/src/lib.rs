@@ -27,6 +27,8 @@
 //! that the host computes and hands over with [`World::set_model_bounds`] ([`ModelBounds`]).
 //! Attachments, models mounted on a model's named sockets, are [`attachments`]: a tree on the
 //! component, placed by sockets the host measures ([`World::set_model_sockets`]).
+//! What a character carries that way is held relative to the eye in a first-person view
+//! ([`held`]): how, a model declares in its file and the host measures ([`World::set_model_holds`]).
 //!
 //! A `water` component is an area covered by a flat surface at one level; where it is water and
 //! how deep follows from its outline, its level and the ground ([`water`]). A `camera` component
@@ -61,6 +63,7 @@ pub mod flatten;
 mod grid_heights;
 pub mod ground;
 pub mod heightmap;
+pub mod held;
 mod instance;
 pub mod limits;
 mod model;
@@ -101,6 +104,10 @@ pub use grid_heights::GridHeights;
 pub use ground::Ground;
 pub use heightmap::{
     Heightmap, TILE_CELLS as HEIGHTMAP_TILE_CELLS, TILE_SAMPLES as HEIGHTMAP_TILE_SAMPLES,
+};
+pub use held::{
+    DEFAULT_EYE_RELIEF_M, DEFAULT_HIP_DEG, DEFAULT_HIP_M, DEFAULT_SIGHT_M, EYE_RELIEF_MAX_M,
+    EYE_RELIEF_MIN_M, HeldModel, HeldModels, Hold, MAX_HIP_DEG, MAX_HOLD_OFFSET_M,
 };
 pub use model::{
     EMISSIVE_STRENGTH_MAX, Emissive, IMAGE_EXTENSIONS, MAX_ASSET_PATH_CHARS, MAX_MODEL_LOD_LEVELS,

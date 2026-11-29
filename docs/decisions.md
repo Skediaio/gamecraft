@@ -8,6 +8,31 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-11-28: A red dot is a collimated reticle drawn on the sight's axis; no screen crosshair is needed
+
+Found while playing (2026-11-28): a realism-first game switches the screen crosshair off
+(`view.crosshair: false`), and then the red-dot sight on the rifle shows no dot at all, so nothing
+can be aimed. Wanted: the dot of the optic itself, where a real one is. Decisions:
+
+- **The model declares it**, in `extras.gamecraft.reticle` on one node at the centre of the lens
+  whose -Z is the sight's line: the dot's shape, its radius in minutes of arc, its colour and
+  brightness, and the clear radius of the lens (else the node's scale). Chosen over a component on
+  the entity (the dot is a property of the optic's model and travels with the attachment; nothing
+  of it is world data a command edits) and over a convention without a declaration (a radius and a
+  colour cannot be read off the geometry).
+- **It is drawn data.** Nothing moves in the simulation for it and nothing of it enters the state
+  hash. It is read with the sockets in the walk over the model, listed by `asset.list`, and a bad
+  field is a warning that names it, as a broken socket declaration is.
+- **It is collimated.** The dot appears where the sight's line meets the far distance, for any eye
+  within the lens: the eye moving behind the lens does not move the dot (no parallax), and out of
+  the lens it is gone. Chosen over a dot painted on the lens (it would slide over the target with
+  the eye) and over a ray from the camera (it would aim where the player looks, not where the
+  weapon points).
+- **It is hidden as the lens is.** The point is depth-tested on the lens's plane: what stands
+  between the eye and the lens hides it, what is behind the lens does not.
+- **The crosshair stays a rule of the world.** A game whose optics draw their dot needs none; one
+  with iron sights only may keep it.
+
 ### 2026-11-28: An entity's orientation is three angles in degrees: yaw, then pitch, then roll
 
 Migration step 2 of M4 (`design/physics.md`): dynamic bodies tip and roll, and a tipped crate or
@@ -1895,6 +1920,81 @@ which takes the place of the emissive colour and strength of every material of t
   over, the glow goes out. Closing it is a part per (material, override) in the merged meshes
   with a variant material each; it waits until the far-cell code is free to change.
 - **It lights nothing around it.** Light on what stands beside it is a `light` component.
+
+### 2026-11-28: Stance is a ladder of nine notches, moved through continuously
+
+The owner wants posture as military simulators have it: standing, crouching and prone with the
+height adjusted in steps between them, leaning, and a head that looks apart from the body. It is
+simulation state (`gamecraft-sim/src/stance.rs`, `design/stance.md`), driven by optional fields of
+`sim.input`.
+
+- **Nine notches, not a free height.** As in Arma 3: two prone, three crouched, four standing,
+  each an upright share of the character's height. A stance named by `stance` goes to its usual
+  notch (standing tall, the middle crouch, prone up on the elbows) and `stance_adjust` moves one
+  notch a tick. Chosen over a continuous height because a player and an agent both reason in
+  steps (Ctrl+wheel a notch), and a step is a number an order or a binding can name.
+- **The body moves through the ladder, it never jumps.** The upright share moves at 2.0 shares
+  per second above the highest crouch and 0.45 below it: bending to a crouch takes 0.38 s, going
+  to the ground 1.15 s, getting up 1.18 s. Two rates because one rate gives either a sluggish
+  crouch or a far too quick drop to the ground. A change of mind half way is followed from where
+  the body is.
+- **The stance label is the nearer band.** Between two stances the body counts as the one it is
+  nearer to (prone below 0.325, stand from 0.725) and the height is clamped to that band's edge:
+  a character half way up from prone may run only once it is more standing than crouching.
+- **A lean is a set value and a held lean on from it.** `lean` stays until replaced; holding
+  `lean_adjust` leans progressively on from it, and letting go returns to the set lean, not to 0
+  (the owner: "als je loslaat keer je terug naar de ingestelde lean"). The eye, the shoulders and
+  the muzzle move 0.35 m at a full lean; the feet and the collider stay.
+- **Free look is a rate-limited head.** The head turns +-100 degrees from the facing (60 prone)
+  at 400 degrees per second: perception, `gm.sight`, the first-person camera and a first-person
+  picture follow it; the body, the feet and the muzzle do not. A character in cover looks around
+  without showing more of itself.
+- **Prone lies along the facing.** Below the lowest crouch the body's head end moves ahead of
+  the feet (its length without head and feet, 1.2 m for the default character): the eye and the
+  muzzle are there, and the hit capsule runs from the feet to it, as thin as half the body's
+  height. The collider stays the circle under the feet: a lying body's length is not a collider
+  yet (written in the design doc's *Not yet*).
+- **The hash keeps every world that never bends.** The posture and what is asked for go under
+  their own mark, only for a character not at the default; the standing capsule, the muzzle and
+  the speed are computed by the same expressions as before for the default posture, so every
+  pinned hash stayed (the full test run proved it).
+- **A ceiling never pushes down.** Rising stops where the head would come under the lowest solid
+  above the character; nothing lowers a body (a game master's slab dropped onto a standing
+  character is left to the push, as before).
+- **A behaviour's stance is a tag.** `gm.order {stance}` sets `stance:<name>`, as `team:<name>`
+  gives a team: document data, so it is in the world text and its hash, works on a document and
+  on a running world alike, and needs no field in the `behaviour` component. A behaviour without
+  it keeps standing.
+- **Not yet:** the model's visible pose (the instance is placed by position and facing only), a
+  lean stopped by a wall, and a downed character dropping to the ground.
+
+### 2026-11-28: A first-person view holds what the character carries relative to the eye
+
+From a play test: in the first person the rifle was drawn where the body carries it, right in
+front of the eye (the model's socket puts the optic's axis at the eye's height), it never
+turned with the look, and there was no hip and no aiming. Realism first: there is no screen
+crosshair, so aiming happens through the sight. What was built: `design/held-weapon.md`.
+
+- **The picture is the picture.** What a character carries is drawn relative to the eye
+  (turned with the look, at the hip, aimed on its sight line, with a lag and a bob) and the
+  simulation knows none of it: a shot leaves along the look from the simulation's muzzle. The
+  one thing the simulation hears is the input field `aiming`, which narrows the cone of
+  dispersion. Chosen over moving the muzzle with the drawn weapon: the simulation must not
+  depend on a model's file, and a hidden-body view is one way of looking, not another world.
+- **A model declares how it is held** (`extras.gamecraft.hold`: the hip offset and turn, the
+  eye relief, its sight node), an optic declares its lens (the reticle's node), and every
+  number has a stated default: the glTF axes at the eye, the weapon 14 cm right, 20 cm below
+  and 20 cm ahead, aimed 0.2 m behind the sight point. Chosen over a component on the entity:
+  it is a property of the model, measured with its sockets, and it changes no file and no
+  hash. The eye relief is twice the near plane of a view through the eyes, so a sight's rear
+  end is not cut open.
+- **The sight line is the model's forward through the lens, the declared sight node, or the
+  bore raised 7 cm**, in that order: the lens's node gives where the optical axis is, its turn
+  does not matter (a modeller turns a disc to face forward).
+- **A red dot magnifies nothing**: the view narrows to 0.88 of itself while aimed, a stated
+  constant until a pack needs an optic that magnifies. The move takes a quarter of a second.
+- **`aiming` is hashed only while true**: every script and world that never sends it keeps its
+  hashes. Hip fire is four times as wide as aimed fire.
 
 ## Open
 

@@ -30,10 +30,10 @@ use gamecraft_world::limits::MAX_COORDINATE_M;
 use gamecraft_world::{Entity, HeightField, Launcher, World};
 use serde::Serialize;
 
+use crate::Posture;
 use crate::ballistics::{Flight, SUBSTEP_S};
 use crate::behaviour::{aim_pitch_deg, yaw_towards};
 use crate::combat::{aim_direction, substep};
-use crate::perception::CHEST_SHARE;
 
 /// A solution passes this close to the target, metres.
 pub const AIM_TOLERANCE_M: f64 = 0.02;
@@ -73,12 +73,19 @@ pub struct AimSolution {
 /// The point a shot at `entity` aims at: a character's chest, the middle of a shape's height,
 /// or else the entity's position.
 pub fn aim_point(entity: &Entity) -> [f64; 3] {
+    aim_point_at(entity, &Posture::default())
+}
+
+/// [`aim_point`] for a character in the posture `posture`: its chest where that puts it (lower
+/// crouched or prone, shifted with a lean).
+pub fn aim_point_at(entity: &Entity, posture: &Posture) -> [f64; 3] {
     let [x, y, z] = entity.position;
-    let up = match (entity.character(), entity.shape()) {
-        (Some(c), _) => c.height_m * CHEST_SHARE,
-        (None, Some(shape)) => shape.size[1] * entity.scale.y * 0.5,
-        (None, None) => 0.0,
-    };
+    if let Some(c) = entity.character() {
+        return posture.chest(entity.position, entity.rotation_y_deg, c);
+    }
+    let up = entity
+        .shape()
+        .map_or(0.0, |shape| shape.size[1] * entity.scale.y * 0.5);
     [x, y + up, z]
 }
 

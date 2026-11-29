@@ -92,7 +92,8 @@ fn the_camera_variants() {
     assert_eq!(
         seen.borrow().last().unwrap().request.camera,
         CameraRequest::FirstPerson {
-            entity: EntityId(3)
+            entity: EntityId(3),
+            eye: None
         }
     );
     // In its eyes, its own body would fill the view from inside: it is left out, as the
@@ -128,6 +129,34 @@ fn the_camera_variants() {
     // A picture that follows nobody leaves nobody out, whatever came before.
     ok(&mut h, "view.render", json!({}));
     assert_eq!(seen.borrow().last().unwrap().request.hidden, None);
+}
+
+/// Through a character's eyes, what it holds is aimed when its stored input holds `aiming`:
+/// the request the renderer is handed says so, and only in the first person.
+#[test]
+fn a_first_person_picture_is_aimed_when_the_character_aims() {
+    let (mut h, seen) = host_with_pictures(host());
+    let eyes = json!({"follow": {"entity": 3, "view": "first_person"}});
+    let behind = json!({"follow": {"entity": 3, "view": "third_person"}});
+    ok(&mut h, "view.render", eyes.clone());
+    let last = seen.borrow().last().unwrap().request.clone();
+    assert_eq!(last.hidden, Some(EntityId(3)));
+    assert!(!last.aiming, "nobody aims yet");
+    ok(&mut h, "sim.start", json!({}));
+    ok(&mut h, "sim.input", json!({"entity": 3, "aiming": true}));
+    ok(&mut h, "view.render", eyes.clone());
+    let last = seen.borrow().last().unwrap().request.clone();
+    assert_eq!(last.hidden, Some(EntityId(3)));
+    assert!(last.aiming);
+    // From behind, nobody's weapon is held: the picture is not an aimed one, whatever the
+    // input.
+    ok(&mut h, "view.render", behind);
+    let last = seen.borrow().last().unwrap().request.clone();
+    assert_eq!(last.hidden, None);
+    assert!(!last.aiming);
+    ok(&mut h, "sim.input", json!({"entity": 3, "aiming": false}));
+    ok(&mut h, "view.render", eyes);
+    assert!(!seen.borrow().last().unwrap().request.aiming);
 }
 
 /// A camera of the world takes the picture: the request the renderer is handed names the
@@ -432,4 +461,41 @@ fn a_picture_takes_an_exposure_of_its_own() {
         drawn,
         "a refused request draws nothing"
     );
+}
+
+#[test]
+fn a_playing_character_is_seen_from_where_its_posture_puts_its_eyes() {
+    let (mut h, seen) = host_with_pictures(host());
+    ok(&mut h, "sim.start", json!({}));
+    ok(
+        &mut h,
+        "sim.input",
+        json!({"entity": "scout", "stance": "prone", "head_yaw_deg": 50}),
+    );
+    ok(&mut h, "sim.step", json!({"seconds": 2}));
+    ok(
+        &mut h,
+        "view.render",
+        json!({"follow": {"entity": "scout", "view": "first_person"}}),
+    );
+    let last = seen.borrow().last().unwrap().request.clone();
+    let CameraRequest::FirstPerson {
+        entity,
+        eye: Some(eye),
+    } = last.camera
+    else {
+        panic!("a first-person camera with an eye: {:?}", last.camera)
+    };
+    assert_eq!(entity, EntityId(3));
+    let live = h.session().live().unwrap();
+    let scout = live.world().entity(entity).unwrap();
+    assert_eq!(eye.position, live.eye(entity).unwrap());
+    // Prone up on the elbows: the eye 0.33 m over the feet, 1.2 m ahead of them.
+    assert!((eye.position[1] - scout.position[1] - 0.33).abs() < 1e-9);
+    assert!(
+        (eye.position[2] - (scout.position[2] - 1.2)).abs() < 1e-9,
+        "{eye:?}"
+    );
+    // The head turns 50 degrees left of the facing (prone, it may turn 60).
+    assert_eq!(eye.looking_deg, scout.rotation_y_deg + 50.0);
 }

@@ -155,6 +155,32 @@ pub(crate) fn sockets(catalog: &Catalog) -> BTreeMap<String, BTreeMap<String, So
         .collect()
 }
 
+/// What the catalog's models declare for the first person (a hold, a lens):
+/// [`gamecraft_world::held`], for the world to draw a character's weapon from.
+pub(crate) fn held(catalog: &Catalog) -> gamecraft_world::HeldModels {
+    catalog
+        .iter()
+        .filter_map(|(path, a)| match &a.summary {
+            Some(Ok(s)) if !s.held.is_empty() => Some((path.clone(), s.held)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// What a model declares for the first person, for `asset.list`: its hold and the centre of
+/// its lens, or null for each it does not declare.
+fn held_json(s: &ModelSummary) -> Value {
+    json!({
+        "hold": s.held.hold.map(|h| json!({
+            "hip_m": h.hip_m,
+            "hip_deg": h.hip_deg,
+            "eye_relief_m": h.eye_relief_m,
+            "sight_m": h.sight_m,
+        })),
+        "lens_m": s.held.lens_m.map(|lens| json!(lens)),
+    })
+}
+
 /// What the sockets of a model hide, for `asset.list`: per socket that declares something,
 /// the names of the nodes a mount on it hides.
 fn hides_json(s: &ModelSummary) -> Value {
@@ -178,6 +204,28 @@ fn declared_json<'a>(s: &'a ModelSummary, declared: fn(&'a Socket) -> &'a [Strin
         }
     }
     Value::Object(out)
+}
+
+/// The reticles of a model, for `asset.list`: per node that declares one, what it says of the
+/// dot and where its lens is in the asset's own axes.
+fn reticles_json(s: &ModelSummary) -> Value {
+    Value::Array(
+        s.reticles
+            .iter()
+            .map(|r| {
+                json!({
+                    "node": r.name,
+                    "shape": r.shape.name(),
+                    "radius_moa": r.radius_moa,
+                    "color_srgb": r.color_srgb,
+                    "brightness": r.brightness,
+                    "aperture_m": r.aperture_m,
+                    "position": r.centre(),
+                    "axis": r.axis(),
+                })
+            })
+            .collect(),
+    )
 }
 
 /// What a model collides as with the `mesh` collider, for `asset.list`.
@@ -317,9 +365,12 @@ pub(crate) fn asset_specs() -> Vec<CommandSpec> {
              `warnings` (all that is wrong with its file, as sentences: its `lod_warnings` and \
              the `note` of its `collider`), the names of its nodes (`nodes`: what a socket's \
              `hides` can name), what each socket hides while something is mounted on it \
-             (`hides`) and which other sockets of the model it covers then (`covers`: nothing \
-             mounts on those while it is there; `sockets` names them), or the problem that \
-             kept it from being read; how \
+              (`hides`) and which other sockets of the model it covers then (`covers`: nothing \
+              mounts on those while it is there; `sockets` names them), and the reticles its \
+              nodes declare (`reticles`: an optic's dot, the lens it is seen through and the \
+              sight's line, in the asset's own axes; a broken field is a warning and takes the nearest \
+              value, a reticle that cannot be drawn is a warning and none), or the problem that \
+              kept it from being read; how \
              many entities of the world shown use it (an entity's attachments' models are the \
              entity's use too, and so are the roads whose material and the decals that name an \
              image). An image (a road material's, a decal's) is an asset of its own: `kind` \
@@ -332,7 +383,9 @@ pub(crate) fn asset_specs() -> Vec<CommandSpec> {
             "{assets: [{path, pack, kind, license, author, source_url, title, changes, bytes, \
              files, triangles, bounds: {min, max} | null, collider: {source: \"colliders\" | \
              \"meshes\" | \"box\", parts, boxes: [{center, half}], note}, sockets: [names], nodes: \
-             [names], hides: {socket: [names]}, covers: {socket: [names]}, lods: \
+              [names], hides: {socket: [names]}, covers: {socket: [names]}, held: {hold: {hip_m, \
+              hip_deg, eye_relief_m, sight_m} | null, lens_m: [x, y, z] | null}, reticles: [{node, \
+              shape, radius_moa, color_srgb, brightness, aperture_m, position, axis}], lods: \
              [{level, \
              triangles, until_m}], draw_distance_m, lod_source, lod_warnings, warnings: \
              [sentences], problem, \
@@ -665,6 +718,14 @@ impl Host {
                 },
                 "covers": match &a.summary {
                     Some(Ok(s)) => covers_json(s),
+                    _ => Value::Null,
+                },
+                "held": match &a.summary {
+                    Some(Ok(s)) => held_json(s),
+                    _ => Value::Null,
+                },
+                "reticles": match &a.summary {
+                    Some(Ok(s)) => reticles_json(s),
                     _ => Value::Null,
                 },
                 "lods": lods,
@@ -1077,6 +1138,8 @@ impl Host {
             .set_model_parts(crate::assets::parts(&self.assets));
         self.session
             .set_model_sockets(crate::assets::sockets(&self.assets));
+        self.session
+            .set_model_holds(crate::assets::held(&self.assets));
         Ok(answer)
     }
 }

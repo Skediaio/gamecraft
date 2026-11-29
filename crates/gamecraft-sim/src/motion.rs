@@ -1,5 +1,6 @@
-//! One tick of one character: facing, wanted velocity, jump and gravity, slope limit, solids,
-//! ground. Pure functions of their arguments, so every platform gives the same bits.
+//! One tick of one character: posture, facing, wanted velocity, jump and gravity, slope
+//! limit, solids, ground. Pure functions of their arguments, so every platform gives the
+//! same bits.
 
 use gamecraft_math::{Portable, deg_to_rad, yaw_forward};
 use gamecraft_world::limits::MAX_COORDINATE_M;
@@ -8,6 +9,7 @@ use std::cell::Cell;
 
 use crate::index::SpatialIndex;
 use crate::solid::{Solid, Solids};
+use crate::stance::Posture;
 use crate::water::{Waters, refused, wade_share};
 use crate::{Body, DT, FALL_FLOOR_M, GRAVITY_MPS2, Input, MAX_PUSH_ITERATIONS, STEP_HEIGHT_M};
 
@@ -62,8 +64,10 @@ pub(crate) fn clamp_to_disc(forward: f64, right: f64) -> (f64, f64) {
     }
 }
 
-/// The horizontal velocity (x, z) an input asks of a character.
-fn wanted_velocity(input: &Input, character: &Character) -> (f64, f64) {
+/// The horizontal velocity (x, z) an input asks of a character in the posture `posture`: its
+/// walking speed times the posture's share of it, or its running speed when it asks to run and
+/// may (standing only).
+fn wanted_velocity(input: &Input, character: &Character, posture: &Posture) -> (f64, f64) {
     let (forward, right) = clamp_to_disc(input.forward, input.right);
     let f = yaw_forward(input.yaw_deg);
     // The facing turned 90 degrees clockwise seen from above.
@@ -72,10 +76,10 @@ fn wanted_velocity(input: &Input, character: &Character) -> (f64, f64) {
     // product with a finite speed stays finite.
     let dx = f.x * forward + rx * right;
     let dz = f.z * forward + rz * right;
-    let speed = if input.run {
+    let speed = if input.run && posture.may_run() {
         character.run_speed_mps
     } else {
-        character.walk_speed_mps
+        character.walk_speed_mps * posture.speed_share()
     };
     let (vx, vz) = (dx * speed, dz * speed);
     if vx.is_finite() && vz.is_finite() {
@@ -163,12 +167,18 @@ impl Surroundings<'_> {
     /// stays inside the square's inner edge. A character placed deep inside something large
     /// is carried beyond it; then the pass starts again from `start` with the square grown as
     /// far as it was carried (at most [`MAX_REACHES`] times, then over every solid).
-    fn push_out(&self, start: [f64; 2], feet: f64, character: &Character) -> [f64; 2] {
+    fn push_out(
+        &self,
+        start: [f64; 2],
+        feet: f64,
+        character: &Character,
+        posture: &Posture,
+    ) -> [f64; 2] {
         let radius = character.radius_m;
         let mut reach = radius + character.run_speed_mps * DT + PUSH_REACH_MARGIN_M;
         for _ in 0..MAX_REACHES {
             let around = self.around(start[0], start[1], reach);
-            let Some(p) = self.pushed(start, &around, feet, character) else {
+            let Some(p) = self.pushed(start, &around, feet, character, posture) else {
                 break;
             };
             let carried = (p[0] - start[0]).abs().max((p[1] - start[1]).abs());
@@ -177,16 +187,23 @@ impl Surroundings<'_> {
             }
             reach = carried + radius + PUSH_REACH_MARGIN_M;
         }
-        self.push_out_everywhere(start, feet, character)
+        self.push_out_everywhere(start, feet, character, posture)
     }
 
     /// [`Surroundings::push_out`] over every solid: the exact result, whatever it costs.
-    fn push_out_everywhere(&self, start: [f64; 2], feet: f64, character: &Character) -> [f64; 2] {
+    fn push_out_everywhere(
+        &self,
+        start: [f64; 2],
+        feet: f64,
+        character: &Character,
+        posture: &Posture,
+    ) -> [f64; 2] {
         self.pushed(
             start,
             &self.solids.all().iter().collect::<Vec<_>>(),
             feet,
             character,
+            posture,
         )
         .unwrap_or(start)
     }
@@ -200,13 +217,19 @@ impl Surroundings<'_> {
         around: &[&Solid],
         feet: f64,
         character: &Character,
+        posture: &Posture,
     ) -> Option<[f64; 2]> {
         let mut p = start;
         for _ in 0..MAX_PUSH_ITERATIONS {
             let mut moved = false;
             for solid in around {
                 self.tests.set(self.tests.get().saturating_add(1));
-                if let Some(q) = solid.push(p, character.radius_m, feet, character.height_m) {
+                if let Some(q) = solid.push(
+                    p,
+                    character.radius_m,
+                    feet,
+                    posture.collider_height(character),
+                ) {
                     p = q;
                     moved = true;
                 }
@@ -248,11 +271,55 @@ impl Surroundings<'_> {
         refused(self.water.depth_at(x, z, ground))
     }
 
+    /// How far a character whose circle is at `p`, its feet at `feet` and its body `now`
+    /// tall may rise on its way to `wanted` tall: the upright share the lowest ceiling its
+    /// head would come under allows, `None` when nothing is in the way.
+    fn room(
+        &self,
+        p: [f64; 2],
+        feet: f64,
+        character: &Character,
+        now: f64,
+        wanted: f64,
+    ) -> Option<f64> {
+        let mut ceiling: Option<f64> = None;
+        for solid in self.around(p[0], p[1], character.radius_m) {
+            self.tests.set(self.tests.get().saturating_add(1));
+            if let Some(bottom) = solid.ceiling(p, character.radius_m, feet, now, wanted) {
+                ceiling = Some(ceiling.map_or(bottom, |c| c.min(bottom)));
+            }
+        }
+        ceiling.map(|bottom| ((bottom - feet) / character.height_m).clamp(0.0, 1.0))
+    }
+
     /// Advances one character one tick.
     pub(crate) fn step(&self, state: State, character: &Character, input: Option<&Input>) -> State {
         let [x0, y0, z0] = state.position;
+        // The posture first: it sets this tick's height, speed and what the character may do.
+        // A character without an input (one that is down) keeps the posture it has.
+        let mut body = state.body;
+        if let Some(i) = input {
+            let wanted = i.stance.upright_at(i.stance_height);
+            let room = if wanted > body.posture.upright {
+                self.room(
+                    [x0, z0],
+                    y0,
+                    character,
+                    body.posture.collider_height(character),
+                    wanted * character.height_m,
+                )
+            } else {
+                None
+            };
+            body.posture.step(i, room, DT);
+        }
+        let posture = body.posture;
         let (rotation_y_deg, (vx, vz), jump) = match input {
-            Some(i) => (i.yaw_deg, wanted_velocity(i, character), i.jump),
+            Some(i) => (
+                i.yaw_deg,
+                wanted_velocity(i, character, &posture),
+                i.jump && posture.may_run(),
+            ),
             None => (state.rotation_y_deg, (0.0, 0.0), false),
         };
         let (vx, vz) = self.wading(x0, z0, y0, vx, vz);
@@ -281,11 +348,23 @@ impl Surroundings<'_> {
         if grounded && self.slope_blocks((x0, z0), (x, z), y, character.max_slope_deg) {
             (x, z) = (x0, z0);
         }
-        let [mut x, mut z] = self.push_out([x, z], y, character);
+        let [mut x, mut z] = self.push_out([x, z], y, character, &posture);
         (x, z) = self.clamp_horizontal(x, z);
 
-        // Ground: follow it, land on it, or leave it.
-        let ground = self.ground(x, z, y0.max(y) + STEP_HEIGHT_M);
+        // Ground: follow it, land on it, or leave it. A lying body's head end is ahead of its
+        // feet: the ground under it counts too, less the eye's height over the feet and the
+        // clearance the eye keeps, so the head is not buried in a slope (the feet come off
+        // their own ground by no more than that).
+        let under = self.ground(x, z, y0.max(y) + STEP_HEIGHT_M);
+        let reach = posture.reach(character);
+        let ground = if reach > 0.0 {
+            let f = yaw_forward(rotation_y_deg);
+            let under_head =
+                self.ground(x + f.x * reach, z + f.z * reach, y0.max(y) + STEP_HEIGHT_M);
+            under.max(under_head - posture.eye_height(character) + crate::stance::LYING_CLEARANCE_M)
+        } else {
+            under
+        };
         if grounded {
             if ground >= y - STEP_HEIGHT_M {
                 y = ground;
@@ -313,6 +392,7 @@ impl Surroundings<'_> {
             body: Body {
                 velocity: [vx, vy, vz],
                 grounded,
+                posture,
             },
         };
         let finite = next.position.iter().all(|v| v.is_finite())
@@ -348,7 +428,7 @@ mod tests {
             right: 1.0,
             ..Input::default()
         };
-        let (vx, vz) = wanted_velocity(&input, &c);
+        let (vx, vz) = wanted_velocity(&input, &c, &Posture::default());
         assert_eq!(
             (vx, vz.abs()),
             (c.walk_speed_mps, 0.0),
@@ -368,7 +448,29 @@ mod tests {
             yaw_deg: 45.0,
             ..Input::default()
         };
-        let (vx, vz) = wanted_velocity(&input, &c);
+        let (vx, vz) = wanted_velocity(&input, &c, &Posture::default());
         assert!(vx.is_finite() && vz.is_finite());
+    }
+
+    #[test]
+    fn only_a_standing_character_runs_or_jumps() {
+        let c = Character::default();
+        let input = Input {
+            forward: 1.0,
+            run: true,
+            ..Input::default()
+        };
+        let standing = Posture::default();
+        let lying = Posture {
+            upright: 0.2,
+            ..Posture::default()
+        };
+        let speed = |p: &Posture| {
+            let (vx, vz) = wanted_velocity(&input, &c, p);
+            (vx * vx + vz * vz).sqrt()
+        };
+        assert_eq!(speed(&standing), c.run_speed_mps);
+        // Prone at its top notch: a quarter of the walk, run or not.
+        assert!((speed(&lying) - 0.25 * c.walk_speed_mps).abs() < 1e-12);
     }
 }

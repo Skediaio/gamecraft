@@ -124,6 +124,30 @@ true}` makes it the document, as one undo step.
   without inertia; gravity pulls it down, it lands on the terrain and on the tops of low solid
   boxes and cylinders, it steps up at most 0.35 m, and it does not climb slopes steeper than its
   `max_slope_deg`. Solid shapes push it out; plants and other characters do not block it.
+- **Posture.** A character stands, crouches or lies, with nine notches of height from flat on
+  the ground to standing tall; it leans and looks with its head apart from its body
+  (`design/stance.md`). It takes time (a crouch 0.38 s, the ground 1.15 s, a lean 0.25 s), so it
+  can be seen and countered. Crouched it walks at 0.6 of its speed and shoots steadier, prone it
+  crawls at 0.25, shoots steadiest and may not run or jump; the eye, the muzzle and what it
+  *sees* follow the posture, and a free look turns what it sees without turning its body. What a
+  step answers says how it stands (`stance`, `stance_height`, `lean`, `head_yaw_deg`,
+  `head_pitch_deg`, `eye`).
+
+  ```jsonl
+  {"id": 1, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Scout", "stance": "crouch", "lean": 1}, "intent": "crouch behind the wall and lean round it"}}
+  {"id": 2, "method": "engine.execute", "params": {"command": "sim.step", "params": {"seconds": 0.5}}}
+  {"id": 3, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Scout", "stance_adjust": -1}}}
+  {"id": 4, "method": "engine.execute", "params": {"command": "sim.step", "params": {"ticks": 1}}}
+  {"id": 5, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Scout", "stance_adjust": 0, "head_yaw_deg": -90}, "intent": "stop at the lowest crouch and look right, without turning"}}
+  {"id": 6, "method": "engine.execute", "params": {"command": "gm.sight", "params": {"from": "Scout"}}}
+  ```
+
+  On the worked example's world, playing. Line 1 crouches Scout (the middle notch) and leans it
+  to the right; after line 2 its eye is 0.91 m over its feet and 0.35 m to the right of them.
+  Lines 3 and 4 step one notch down (the lowest crouch: `stance_adjust` moves one notch a tick
+  while it is set, so line 5 stops it) and turn its head 90 degrees to the right without turning
+  its body or its muzzle. Line 6 lists what it sees now, from that eye, around `looking_deg`. A character with a behaviour keeps standing
+  unless `gm.order {stance: "prone"}` tells it otherwise.
 
 ## Scenarios
 
@@ -378,6 +402,12 @@ drops the earlier layer of its name).
   and the body is gone from every coarser level. `lod_warnings` names such an object and the
   levels it lacks; fix the file, or drop `_LOD0` from the name to draw the node at every level
   (`docs/design/projects.md`).
+- An optic's dot is its model's to declare: a node at the centre of the lens
+  (`extras.gamecraft.reticle`) says the dot's radius in minutes of arc, its colour and brightness,
+  and the lens's clear radius; `asset.list` shows a model's `reticles`, with what is broken in a
+  declaration among its `warnings`. The renderer draws the dot through the lens, on the sight's
+  line, for an eye within it, so a world whose optics draw their dot needs no crosshair
+  (`view.set {crosshair: false}`; `docs/design/attachments.md`, *A reticle*).
 - `project.export {path}` writes the resolved world as one `.gamecraft` file, the format for
   tests and exchange; its answer names the pack that has the world's models (`pack`), the files
   it needs of one (`needs`) and the models none has (`missing`). The file draws its models when it
@@ -400,8 +430,10 @@ Fighting is three components and two commands; they name no weapon, a pack fills
   character fires from its eyes while its input holds `fire` (`sim.input {fire: true,
   pitch_deg}`; `pitch_deg` aims up or down without turning the body), every `rate_s`, with a
   `magazine` and a `reload_s`; anything else fires with `sim.fire {entity, yaw_deg?,
-  pitch_deg?}`. Spread (`dispersion_mrad`) is drawn from the world's seed, so the same world and
-  inputs give the same shots. `query.aim {from, to, launcher?}` gives the yaw and pitch that
+  pitch_deg?}`. With `aiming: true` the character aims down its sights: its shots disperse over
+  a quarter of the cone, and a first-person picture shows its weapon at the eye
+  (`design/held-weapon.md`). Spread (`dispersion_mrad`) is drawn from the world's seed, so the
+  same world and inputs give the same shots. `query.aim {from, to, launcher?}` gives the yaw and pitch that
   hit a point or an entity in the current air and wind (`reachable`, `time_of_flight_s`,
   `drop_m`, `drift_m`); `sim.input {face_entity}` keeps a character facing a target with the
   pitch for the drop.

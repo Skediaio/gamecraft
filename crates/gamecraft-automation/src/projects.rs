@@ -1175,6 +1175,7 @@ impl Host {
         world.set_model_bounds(crate::assets::bounds(&assets));
         world.set_model_parts(crate::assets::parts(&assets));
         world.set_model_sockets(crate::assets::sockets(&assets));
+        world.set_model_holds(crate::assets::held(&assets));
         timings.insert("assets".into(), lap(clock));
         // The heightmap's samples: the session's when they are the ones this world names (a
         // project made from the session), else the folder's.

@@ -33,10 +33,16 @@ pub(crate) fn pose(
     path: &[String],
     own: Mat4,
 ) -> Option<Mat4> {
+    Some((own.as_dmat4() * relative(world, e, model, path)?).as_mat4())
+}
+
+/// The frame of the attachment at `path` below `e`'s `model` relative to the entity's model
+/// frame ([`attachments::entity_frame`]): the chain of sockets and scales, what turns and
+/// moves the attachment's own axes. `None` when a socket of the chain was not measured or
+/// the path names no attachment.
+pub(crate) fn relative(world: &World, e: &Entity, model: &Model, path: &[String]) -> Option<DMat4> {
     let placed = attachments::place(e, model, world.all_model_sockets(), path)?;
-    let relative =
-        attachments::entity_frame(e, model).inverse() * DMat4::from_cols_array(&placed.matrix);
-    Some((own.as_dmat4() * relative).as_mat4())
+    Some(attachments::entity_frame(e, model).inverse() * DMat4::from_cols_array(&placed.matrix))
 }
 
 #[cfg(test)]

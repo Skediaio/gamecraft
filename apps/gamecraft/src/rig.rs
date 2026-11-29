@@ -5,8 +5,8 @@
 use crate::pose::Pose;
 use gamecraft_math::{DVec3, deg_to_rad, yaw_forward};
 use gamecraft_render::Camera;
-use gamecraft_world::HeightField;
 pub use gamecraft_world::ViewMode;
+use gamecraft_world::{Character, HeightField};
 
 /// Vertical field of view of both views, degrees.
 pub const FOV_DEG: f64 = 70.0;
@@ -32,10 +32,26 @@ fn direction(yaw_deg: f64, pitch_deg: f64) -> DVec3 {
     yaw_forward(yaw_deg) * pitch.cos() + DVec3::Y * pitch.sin()
 }
 
-/// From the eyes of a character standing at `pose`, `eye_height_m` over its base, looking
-/// along `yaw_deg` and `pitch_deg` (the mouse's, not the pose's: the view does not lag a tick).
+/// Where the eyes of a character at `pose` are, by its posture: over its base by its stance,
+/// ahead of it when it lies, and [`gamecraft_sim::stance::LEAN_SHIFT_M`] to the side it leans.
+/// The side is taken from `yaw_deg` (where the player looks: the body follows within a tick).
+pub fn eye(pose: &Pose, character: &Character, yaw_deg: f64) -> DVec3 {
+    DVec3::from_array(pose.posture.eye(pose.position, yaw_deg, character))
+}
+
+/// From the eyes of a character at `pose`, `eye_height_m` over its base (a standing body:
+/// [`eye`] puts them by the posture), looking along `yaw_deg` and `pitch_deg` (the mouse's,
+/// not the pose's: the view does not lag a tick).
 pub fn first_person(pose: &Pose, eye_height_m: f64, yaw_deg: f64, pitch_deg: f64) -> Camera {
-    let eye = DVec3::from_array(pose.position) + DVec3::Y * eye_height_m;
+    first_person_at(
+        DVec3::from_array(pose.position) + DVec3::Y * eye_height_m,
+        yaw_deg,
+        pitch_deg,
+    )
+}
+
+/// [`first_person`] from `eye`, where [`eye`] put it for a character in its posture.
+pub fn first_person_at(eye: DVec3, yaw_deg: f64, pitch_deg: f64) -> Camera {
     Camera {
         position: eye.to_array(),
         target: (eye + direction(yaw_deg, pitch_deg) * LOOK_AHEAD_M).to_array(),
@@ -44,8 +60,8 @@ pub fn first_person(pose: &Pose, eye_height_m: f64, yaw_deg: f64, pitch_deg: f64
 }
 
 /// Behind and above a character at `pose`, looking at its eyes: a boom of [`BOOM_M`] at 15
-/// degrees over the horizontal, swung down as the mouse looks up and up as it looks down,
-/// pulled in where the terrain (`heights`) would come between the eyes and the camera.
+/// degrees over the horizontal, swung down as the mouse looks up and up as the mouse looks
+/// down, pulled in where the terrain (`heights`) would come between the eyes and the camera.
 pub fn third_person(
     pose: &Pose,
     eye_height_m: f64,
@@ -53,12 +69,27 @@ pub fn third_person(
     pitch_deg: f64,
     heights: Option<&HeightField>,
 ) -> Camera {
+    third_person_at(
+        DVec3::from_array(pose.position) + DVec3::Y * eye_height_m,
+        yaw_deg,
+        pitch_deg,
+        heights,
+    )
+}
+
+/// [`third_person`] from `eye`, where [`eye`] put it for a character in its posture.
+pub fn third_person_at(
+    eye: DVec3,
+    yaw_deg: f64,
+    pitch_deg: f64,
+    heights: Option<&HeightField>,
+) -> Camera {
     let ground = |x: f64, z: f64| heights.and_then(|h| h.height_at(x, z));
-    third_person_over(pose, eye_height_m, yaw_deg, pitch_deg, &ground)
+    third_person_over_at(eye, yaw_deg, pitch_deg, &ground)
 }
 
 /// [`third_person`] over any ground: `ground(x, z)` is the height there, `None` where there
-/// is none.
+/// is none (the eyes of a standing body, `eye_height_m` over the base).
 pub fn third_person_over(
     pose: &Pose,
     eye_height_m: f64,
@@ -66,7 +97,22 @@ pub fn third_person_over(
     pitch_deg: f64,
     ground: &dyn Fn(f64, f64) -> Option<f64>,
 ) -> Camera {
-    let focus = DVec3::from_array(pose.position) + DVec3::Y * eye_height_m;
+    third_person_over_at(
+        DVec3::from_array(pose.position) + DVec3::Y * eye_height_m,
+        yaw_deg,
+        pitch_deg,
+        ground,
+    )
+}
+
+/// [`third_person_over`] from `eye`, where [`eye`] put it for a character in its posture.
+pub fn third_person_over_at(
+    eye: DVec3,
+    yaw_deg: f64,
+    pitch_deg: f64,
+    ground: &dyn Fn(f64, f64) -> Option<f64>,
+) -> Camera {
+    let focus = eye;
     let elevation =
         (BOOM_ELEVATION_DEG - pitch_deg).clamp(BOOM_ELEVATION_MIN_DEG, BOOM_ELEVATION_MAX_DEG);
     // Back along the facing, raised by the elevation.
@@ -79,7 +125,7 @@ pub fn third_person_over(
     }
 }
 
-/// How long the boom from `focus` along the unit `back` can be, [`BOOM_MIN_M`] to [`BOOM_M`]:
+/// How long the boom from `focus` along unit `back` can be, [`BOOM_MIN_M`] to [`BOOM_M`]:
 /// up to the last step whose point stays [`CLEARANCE_M`] over the ground.
 fn boom_length(focus: DVec3, back: DVec3, ground: &dyn Fn(f64, f64) -> Option<f64>) -> f64 {
     let steps = (BOOM_M / BOOM_STEP_M).ceil() as u32;
@@ -93,4 +139,41 @@ fn boom_length(focus: DVec3, back: DVec3, ground: &dyn Fn(f64, f64) -> Option<f6
         clear = distance;
     }
     clear.max(BOOM_MIN_M)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gamecraft_sim::Posture;
+
+    #[test]
+    fn the_eye_follows_the_stance_and_the_lean() {
+        let standing = Pose {
+            position: [1.0, 2.0, 3.0],
+            yaw_deg: 0.0,
+            posture: Posture::default(),
+        };
+        let character = Character::default();
+        let close = |a: DVec3, b: DVec3| (a - b).length() < 1e-9;
+        assert!(close(
+            eye(&standing, &character, 0.0),
+            DVec3::new(1.0, 3.65, 3.0)
+        ));
+        let lying = Pose {
+            posture: Posture {
+                upright: 0.2,
+                lean: 1.0,
+                ..Posture::default()
+            },
+            ..standing
+        };
+        // Prone up on the elbows, leaning right: 0.33 m up, 1.2 m ahead and 0.35 m east.
+        let e = eye(&lying, &character, 0.0);
+        assert!(close(e, DVec3::new(1.35, 2.33, 1.8)), "{e}");
+        // Facing east (yaw 270), the lean goes south and the body lies east.
+        let e = eye(&lying, &character, 270.0);
+        assert!(close(e, DVec3::new(2.2, 2.33, 3.35)), "{e}");
+        let camera = first_person_at(eye(&lying, &character, 0.0), 0.0, 0.0);
+        assert!((camera.position[2] - 1.8).abs() < 1e-9);
+    }
 }

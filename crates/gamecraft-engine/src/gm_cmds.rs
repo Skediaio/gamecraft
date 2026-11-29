@@ -9,17 +9,21 @@
 use crate::error::{CommandError, bad, failed};
 use crate::nav_cmds::{character_agent, standing_place};
 use crate::params::Params;
+use crate::play_cmds::{STANCES, posture_of};
 use crate::session::{Edit, Handler, Registration, Session};
 use crate::spec::{CommandSpec, ParamType as T, excerpt, param, spec};
 use gamecraft_math::{Portable, yaw_forward, yaw_of};
 use gamecraft_sim::aim::aim_point;
-use gamecraft_sim::behaviour::team_of;
+use gamecraft_sim::behaviour::{STANCE_TAG_PREFIX, team_of};
 use gamecraft_sim::perception::{
     DEFAULT_FOV_DEG, DEFAULT_VIEW_RANGE_M, effective_range_m, light_factor, visibility_m,
 };
+use gamecraft_sim::stance::look_yaw_deg;
 use gamecraft_sim::{BrainState, Sim, Walk, ray};
 use gamecraft_world::limits::MAX_COORDINATE_M;
-use gamecraft_world::{Behaviour, BehaviourMode, Entity, EntityId, TAG_PREFIX, WalkStyle, World};
+use gamecraft_world::{
+    Behaviour, BehaviourMode, Component, Entity, EntityId, TAG_PREFIX, Tags, WalkStyle, World,
+};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -226,6 +230,14 @@ fn character_json(session: &Session, sim: Option<&Sim>, e: &Entity) -> Value {
     m.insert("health".into(), json!(e.health().map(|h| h.current)));
     m.insert("down".into(), json!(e.is_down()));
     m.insert("mode".into(), json!(e.behaviour().map(|b| b.mode.name())));
+    // Standing until the simulation gives it a body: nothing that is not playing bends.
+    m.insert(
+        "stance".into(),
+        json!(
+            sim.and_then(|s| s.posture(e.id))
+                .map_or("stand", |posture| posture.stance().name())
+        ),
+    );
     let brain = sim.and_then(|s| s.brain(e.id));
     m.insert("state".into(), json!(brain.map(|b| b.state.name())));
     if let Some(b) = brain
@@ -390,8 +402,10 @@ fn sight_spec() -> CommandSpec {
             "Who and what a character sees now, with the simulation's own perception (the \
              function enemies decide by): its view range (a behaviour's `view_range_m`, else \
              {DEFAULT_VIEW_RANGE_M} m) shortened by night, mist and rain, its field of view \
-             (a behaviour's `fov_deg`, else {DEFAULT_FOV_DEG} degrees) around its facing, and \
-             a clear line of sight. `characters` are the characters it sees; `entities` the \
+             (a behaviour's `fov_deg`, else {DEFAULT_FOV_DEG} degrees) around where its head \
+             looks (its facing turned by its free look: `looking_deg`), from the eye its stance \
+             and lean put it (`eye`), and a clear line of sight. `characters` are the characters \
+             it sees; `entities` the \
              shapes, zones, interactables and lights whose middle it sees by the same rules, \
              nearest first, at most {MAX_SIGHT_ENTITIES} (plants are left out). While editing \
              it looks at the document."
@@ -404,8 +418,9 @@ fn sight_spec() -> CommandSpec {
             )
             .required(),
         ],
-        "{from, name, eye: [x, y, z], facing_deg, range_m, fov_deg, light, visibility_m (null \
-         in clear air), characters: [{id, name, team, enemy, down, distance_m}], entities: \
+        "{from, name, eye: [x, y, z], facing_deg, looking_deg, range_m, fov_deg, light, \
+         visibility_m (null in clear air), characters: [{id, name, team, enemy, down, \
+         distance_m}], entities: \
          [{id, name, kind, distance_m}], entities_omitted?}",
         json!({"from": "Scout"}),
     )
@@ -460,8 +475,9 @@ fn sight(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
         });
     let env = &world.environment;
     let range = effective_range_m(env, view);
-    let [x, y, z] = me.position;
-    let eye = [x, y + body.eye_height_m, z];
+    let posture = posture_of(session, id);
+    let eye = posture.eye(me.position, me.rotation_y_deg, body);
+    let looking_deg = look_yaw_deg(me.rotation_y_deg, &posture);
     let mine = team_of(me);
     let characters: Vec<Value> = characters_of(session)
         .filter(|o| o.id != id && sim.sees(id, o.id))
@@ -477,7 +493,7 @@ fn sight(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
             })
         })
         .collect();
-    let forward = yaw_forward(me.rotation_y_deg);
+    let forward = yaw_forward(looking_deg);
     let half = (fov / 2.0).to_radians().pcos();
     let mut things: Vec<(f64, &Entity, &str)> = Vec::new();
     for o in world.entities() {
@@ -518,6 +534,7 @@ fn sight(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
     out.insert("name".into(), json!(me.name));
     out.insert("eye".into(), json!(eye));
     out.insert("facing_deg".into(), json!(me.rotation_y_deg));
+    out.insert("looking_deg".into(), json!(looking_deg));
     out.insert("range_m".into(), json!(range));
     out.insert("fov_deg".into(), json!(fov));
     out.insert("light".into(), json!(light_factor(env)));
@@ -549,13 +566,15 @@ fn order_spec() -> CommandSpec {
          orders a squad: `entity` takes a list and `tag:<tag>`; in a `formation` (line, wedge, \
          column) each character gets its own place around the point, or around every point of \
          the patrol's route. A character that is fighting or searching finishes that first and \
-         then follows the order; one an agent took over follows it after sim.release. Works on \
-         the running world as on the document. With \
+         then follows the order; one an agent took over follows it after sim.release. With \
+         `stance` the characters also keep that stance, walking, standing and fighting alike: \
+         it is a tag `stance:<name>` on each (`gm.order` with `stand` takes it off). With \
          `path: \"nav\"` (for patrol and move) the characters walk the navigation mesh: the \
          engine plans the corners of the way from where they stand, they walk round walls and \
          through gates, and an edit on the way plans it again. A patrol with no way holds and \
          says why (`walk` in this answer while playing, and in gm.overview). Without terrain \
-         there is nothing to plan over and they walk straight.",
+         there is nothing to plan over and they walk straight. Works on the running world as on \
+         the document.",
         vec![
             param(
                 "entity",
@@ -612,8 +631,16 @@ fn order_spec() -> CommandSpec {
                  for a patrol from each point of the route to the next.",
             )
             .unit("deg"),
+            param(
+                "stance",
+                T::String,
+                "The stance the characters keep from now on, whatever they do: \"crouch\" or \
+                 \"prone\" (a tag `stance:<name>` on each, which its behaviour reads every \
+                 tick); \"stand\" takes such an order off. Left out, nothing changes.",
+            )
+            .allowed(&STANCES),
         ],
-        "{ordered: [{id, name, mode, route, path, walk?}]}",
+        "{ordered: [{id, name, mode, route, path, stance?, walk?}]}",
         json!({"entity": "Scout", "order": "move", "point": [10, -20]}),
     )
 }
@@ -826,6 +853,7 @@ fn order(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
     let formation = p.str("formation")?;
     let facing_deg = p.f64("facing_deg")?;
     let spacing_m = p.f64("spacing_m")?.unwrap_or(DEFAULT_SPACING_M);
+    let stance = p.str("stance")?;
     if formation.is_none() && (p.has("spacing_m") || facing_deg.is_some()) {
         return Err(bad(
             "`spacing_m` and `facing_deg` describe a formation; give `formation` or leave them \
@@ -954,14 +982,34 @@ fn order(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
             }
         }
         walked |= b.path == WalkStyle::Nav && b.mode == BehaviourMode::Patrol;
-        let summary = json!({
+        let mut summary = json!({
             "id": id.0,
             "name": entity.name,
             "mode": b.mode.name(),
             "route": b.route,
             "path": b.path.name(),
         });
-        entity.set_component(gamecraft_world::Component::Behaviour(b));
+        entity.set_component(Component::Behaviour(b));
+        if let Some(stance) = stance {
+            // The order is a tag: `stance:crouch`, `stance:prone`; `stand` takes it off.
+            let had = entity.tags().to_vec();
+            let mut tags = Tags {
+                tags: had
+                    .iter()
+                    .filter(|t| !t.starts_with(STANCE_TAG_PREFIX))
+                    .cloned()
+                    .collect(),
+            };
+            if stance != "stand" {
+                tags.tags.push(format!("{STANCE_TAG_PREFIX}{stance}"));
+            }
+            if tags.tags != had {
+                entity.set_component(Component::Tags(tags));
+            }
+            if let Some(object) = summary.as_object_mut() {
+                object.insert("stance".into(), json!(stance));
+            }
+        }
         entity
             .validate()
             .map_err(|e| bad(format!("entity {id} (\"{}\"): {e}", entity.name)))?;

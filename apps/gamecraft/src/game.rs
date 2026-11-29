@@ -20,8 +20,9 @@ use crate::rig::{self, ViewMode};
 use gamecraft_automation::{Access, Host, rpc};
 use gamecraft_engine::Session;
 use gamecraft_render::effects::IMPACT_LIFE_S;
+use gamecraft_render::held::{Aim, Held, Sway, fov_deg};
 use gamecraft_render::{Camera, Effects, Impact, Shot, Tracer};
-use gamecraft_sim::DT;
+use gamecraft_sim::{DT, Posture, Sim};
 use gamecraft_world::{Character, Entity, EntityId, HeightField, World};
 use serde_json::{Value, json};
 use std::fmt;
@@ -293,6 +294,15 @@ pub struct Game {
     step: FixedStep,
     poses: Poses,
     view: ViewMode,
+    /// How far the player's weapon has moved to the sights, the lag of its look behind the
+    /// view's, and what the aim button asked at the frame before ([`Game::held`]).
+    aim: Aim,
+    sway: Sway,
+    lag_deg: [f64; 2],
+    aiming_asked: Option<bool>,
+    /// Seconds of frames so far: the clock of the held weapon's motions (the simulation's
+    /// stops when it is paused; this one goes on, so nothing jumps when it resumes).
+    clock_s: f64,
     /// The view every start begins with: the one asked for (`--view`), else the world's own
     /// starting view, read from the document at each start.
     asked_view: Option<ViewMode>,
@@ -333,6 +343,12 @@ pub struct Game {
     /// The characters of the world shown while nothing plays, and the view revision they were
     /// listed at: while playing they are the simulation's bodies and nothing is cached.
     stopped_characters: (Option<u64>, Vec<EntityId>),
+}
+
+/// The postures of the characters a running simulation keeps, for the poses shown between
+/// two ticks (`None` for every character when nothing plays: standing tall then).
+fn postures(live: Option<&Sim>) -> impl Fn(EntityId) -> Option<Posture> + '_ {
+    move |id| live.and_then(|sim| sim.posture(id)).copied()
 }
 
 impl Game {
@@ -478,6 +494,11 @@ impl Game {
             step: FixedStep::new(DT),
             poses: Poses::default(),
             view: ViewMode::default(),
+            aim: Aim::HIP,
+            sway: Sway::STILL,
+            lag_deg: [0.0; 2],
+            aiming_asked: None,
+            clock_s: 0.0,
             asked_view: asked,
             follow,
             paused: false,
@@ -731,6 +752,54 @@ impl Game {
         self.controls.set_fire(held);
     }
 
+    /// The aim button (right mouse, the pad's left trigger) went down or up: the character
+    /// aims down the sights while it is held (`aiming`, an input the simulation hears), and in
+    /// the first person its weapon moves to the eye over a quarter of a second.
+    pub fn aim(&mut self, held: bool) {
+        self.controls.set_aim(held);
+    }
+
+    /// How the first-person view holds the player's weapon this frame ([`Held`]): `None` in
+    /// the third person and without a player, so nothing is held.
+    pub fn held(&self) -> Option<Held> {
+        if self.view != ViewMode::FirstPerson || self.player().is_none() {
+            return None;
+        }
+        Some(Held::at(
+            self.aim.amount(),
+            self.lag_deg,
+            self.player_speed_mps(),
+            self.time_s(),
+        ))
+    }
+
+    /// How fast the player walks, metres a second over the ground (0 while it stands, and
+    /// when nothing plays).
+    fn player_speed_mps(&self) -> f64 {
+        self.player()
+            .and_then(|id| self.session().live().and_then(|sim| sim.body(id)))
+            .map_or(0.0, |body| {
+                let [vx, _, vz] = body.velocity;
+                (vx * vx + vz * vz).sqrt()
+            })
+    }
+
+    /// Brings the held weapon's motions to this frame: the aim moves towards what the button
+    /// asks from the moment it asked, and the weapon's look hangs behind the view's turn.
+    fn held_motion(&mut self) {
+        let aiming = self.controls.record().aiming;
+        if self.aiming_asked != Some(aiming) {
+            self.aim.hold(aiming, self.clock_s);
+            self.aiming_asked = Some(aiming);
+        }
+        self.aim.advance(self.clock_s);
+        self.lag_deg = self.sway.lag_deg(
+            self.controls.yaw_deg(),
+            self.controls.pitch_deg(),
+            self.clock_s,
+        );
+    }
+
     /// The window lost the keyboard: every key is let go.
     pub fn release_keys(&mut self) {
         self.controls.release_all();
@@ -741,12 +810,17 @@ impl Game {
     /// reads what the scenario tells. Returns the ticks run.
     pub fn frame(&mut self, frame_s: f64) -> u32 {
         self.honour_the_view_rule();
+        if frame_s.is_finite() && frame_s > 0.0 {
+            self.clock_s += frame_s;
+        }
+        self.held_motion();
         if !self.session().is_playing() || self.paused {
             self.step.reset();
             self.refresh_player();
             let ids = self.character_ids();
             let world = self.host.session().current_world();
-            self.poses.observe(world, ids);
+            let postures = postures(self.host.session().live());
+            self.poses.observe(world, ids, &postures);
             return 0;
         }
         self.send_input();
@@ -779,14 +853,16 @@ impl Game {
             ran += 1;
             let ids = self.character_ids();
             let world = self.host.session().current_world();
-            self.poses.ticked(world, ids);
+            self.poses
+                .ticked(world, ids, &postures(self.host.session().live()));
             self.controls.ticked();
             self.send_input();
         }
         if ran == 0 {
             let ids = self.character_ids();
             let world = self.host.session().current_world();
-            self.poses.observe(world, ids);
+            self.poses
+                .observe(world, ids, &postures(self.host.session().live()));
         }
         // The player first: what the scenario tells is told to whoever is followed now.
         self.refresh_player();
@@ -875,6 +951,15 @@ impl Game {
             return Sight::Frame(self.why_nobody());
         };
         let camera = self.rig_for(entity, character, heights, kick_deg);
+        // Aimed, a first-person view narrows by the stated share, with the weapon's move.
+        let camera = if self.view == ViewMode::FirstPerson {
+            Camera {
+                fov_y_deg: fov_deg(camera.fov_y_deg, self.aim.amount()),
+                ..camera
+            }
+        } else {
+            camera
+        };
         match camera.validate() {
             Ok(()) => Sight::Follow {
                 id: entity.id,
@@ -913,16 +998,18 @@ impl Game {
         let pose = self.poses.at(entity.id, self.step.alpha()).unwrap_or(Pose {
             position: entity.position,
             yaw_deg: entity.rotation_y_deg,
+            posture: Posture::default(),
         });
         let (yaw, pitch) = (
             self.controls.yaw_deg(),
             self.controls.pitch_deg() + kick_deg,
         );
+        // The eye by the posture (stance, lean, lying), turned to where the player looks: the
+        // body follows within a tick.
+        let eye = rig::eye(&pose, character, yaw);
         match self.view {
-            ViewMode::FirstPerson => rig::first_person(&pose, character.eye_height_m, yaw, pitch),
-            ViewMode::ThirdPerson => {
-                rig::third_person(&pose, character.eye_height_m, yaw, pitch, heights)
-            }
+            ViewMode::FirstPerson => rig::first_person_at(eye, yaw, pitch),
+            ViewMode::ThirdPerson => rig::third_person_at(eye, yaw, pitch, heights),
         }
     }
 
@@ -1109,8 +1196,13 @@ impl Game {
         self.controls.release_all();
         self.controls.face(yaw);
         self.step.reset();
+        self.aim = Aim::HIP;
+        self.sway.reset();
+        self.lag_deg = [0.0; 2];
+        self.aiming_asked = None;
         let ids = self.character_ids();
-        self.poses = Poses::new(self.host.session().current_world(), ids);
+        let postures = postures(self.host.session().live());
+        self.poses = Poses::new(self.host.session().current_world(), ids, &postures);
         self.paused = false;
         self.notices.clear();
         self.noticed = false;

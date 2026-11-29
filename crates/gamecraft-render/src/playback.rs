@@ -50,6 +50,10 @@ pub struct Flash {
     pub range_m: f32,
     /// The glowing quad's width, metres.
     pub size_m: f32,
+    /// The character whose held weapon fired it, when that weapon is drawn in the first
+    /// person: the flash then shows at the weapon's muzzle, wherever it is held, and not at
+    /// `position` (where the simulation's muzzle is). `None` for every other flash.
+    pub held: Option<EntityId>,
 }
 
 impl Flash {
@@ -62,6 +66,7 @@ impl Flash {
             lumens: FLASH_LUMENS,
             range_m: FLASH_RANGE_M,
             size_m: FLASH_SIZE_M,
+            held: None,
         }
     }
 
@@ -258,11 +263,18 @@ impl Playback {
 
     /// How many degrees up the kick of `entity`'s latest shot holds the camera at `t`.
     pub fn recoil_deg(&self, entity: EntityId, t: f64) -> f64 {
+        self.recoil_of(entity, t).0
+    }
+
+    /// Where the shots of `entity` hold what fired them at `t`: the muzzle up by so many
+    /// degrees and the weapon back by so many metres, in its own frame, every shot of it
+    /// summed.
+    pub fn recoil_of(&self, entity: EntityId, t: f64) -> (f64, f64) {
         self.recoils
             .iter()
             .filter(|r| r.entity == entity)
-            .map(|r| recoil_offset(t - r.start_s).0)
-            .sum()
+            .map(|r| recoil_offset(t - r.start_s))
+            .fold((0.0, 0.0), |(a, b), (c, d)| (a + c, b + d))
     }
 }
 

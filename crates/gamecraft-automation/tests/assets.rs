@@ -1327,6 +1327,104 @@ fn asset_list_names_a_model_s_nodes_and_what_each_of_its_sockets_hides_and_cover
     assert_eq!(sockets["rail"].covers, vec!["side".to_string()]);
 }
 
+#[test]
+fn asset_list_names_the_reticles_a_model_declares_and_what_is_broken_in_them() {
+    let dir = TempDir::new("assets-reticles");
+    copy(&examples().join("assets-demo"), &dir.join("demo"));
+    let models = dir.join("demo/assets/models");
+    write_levels(&models, "Tube", &[1], &[0], Value::Null);
+    let tube: Value =
+        serde_json::from_slice(&fs::read(models.join("thing.gltf")).unwrap()).unwrap();
+    // An optic: the tube, and a node inside its front that declares the reticle.
+    let optic = |reticle: Value, file: &str| {
+        let mut doc = tube.clone();
+        doc["nodes"].as_array_mut().unwrap().push(json!({
+            "name": "reticle",
+            "translation": [0.0, 0.25, -0.5],
+            "extras": {"gamecraft": {"reticle": reticle}},
+        }));
+        doc["scenes"][0]["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(1));
+        doc["buffers"][0]["uri"] = json!(format!("{file}.bin"));
+        fs::write(
+            models.join(format!("{file}.gltf")),
+            serde_json::to_vec(&doc).unwrap(),
+        )
+        .unwrap();
+        fs::copy(models.join("thing.bin"), models.join(format!("{file}.bin"))).unwrap();
+        fs::write(
+            models.join(format!("{file}.gltf.license.json")),
+            r#"{"license": "CC0-1.0", "author": "a", "source_url": "u"}"#,
+        )
+        .unwrap();
+    };
+    optic(
+        json!({
+            "shape": "dot",
+            "radius_moa": 2,
+            "color_srgb": [255, 40, 30],
+            "brightness": 0.8,
+            "aperture_m": 0.013,
+        }),
+        "optic",
+    );
+    // The same optic with a radius that is not a number: the default, and a warning.
+    optic(json!({"radius_moa": "big", "aperture_m": 0.013}), "broken");
+    // A node whose reticle cannot be drawn: a warning, and none.
+    optic(json!({"shape": "ring", "aperture_m": 0.013}), "ring");
+    let mut h = host_in(&dir);
+    ok(&mut h, "project.open", json!({"path": "demo"}));
+    let list = ok(&mut h, "asset.list", json!({}));
+    let asset = |path: &str| {
+        list["assets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["path"] == path)
+            .cloned()
+            .unwrap_or_else(|| panic!("no asset {path}: {list}"))
+    };
+    let sight = asset("models/optic.gltf");
+    assert_eq!(
+        sight["reticles"],
+        json!([{
+            "node": "reticle",
+            "shape": "dot",
+            "radius_moa": 2.0,
+            "color_srgb": [255, 40, 30],
+            "brightness": 0.8,
+            "aperture_m": 0.013,
+            "position": [0.0, 0.25, -0.5],
+            "axis": [0.0, 0.0, -1.0],
+        }]),
+        "{sight}"
+    );
+    assert_eq!(sight["warnings"], json!([]), "{sight}");
+    assert_eq!(sight["triangles"], 12, "the declaration draws no triangle");
+    assert_eq!(asset("models/crate.glb")["reticles"], json!([]));
+    let broken = asset("models/broken.gltf");
+    assert_eq!(broken["reticles"][0]["radius_moa"], json!(2.0), "{broken}");
+    assert_eq!(broken["reticles"][0]["brightness"], json!(0.8), "{broken}");
+    let warnings = broken["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 1, "{broken}");
+    assert!(
+        warnings[0]
+            .as_str()
+            .unwrap()
+            .contains("extras.gamecraft.reticle.radius_moa"),
+        "{warnings:?}"
+    );
+    let ring = asset("models/ring.gltf");
+    assert_eq!(ring["reticles"], json!([]), "{ring}");
+    let warning = ring["warnings"][0].as_str().unwrap();
+    assert!(
+        warning.contains("extras.gamecraft.reticle.shape") && warning.contains("\"ring\""),
+        "{warning}"
+    );
+}
+
 // ------------------------------------------------- a road's images are assets
 
 #[test]

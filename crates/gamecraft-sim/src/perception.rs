@@ -3,7 +3,8 @@
 //! A character `a` sees `b` when
 //!
 //! 1. the distance from `a`'s eyes to `b`'s eyes is within `a`'s **effective range**,
-//! 2. `b` lies within `a`'s field of view (horizontally, around `a`'s facing), and
+//! 2. `b` lies within `a`'s field of view (horizontally, around where `a`'s head looks: its
+//!    facing turned by its free look), and
 //! 3. the line from `a`'s eyes to `b`'s eyes, or to `b`'s chest, is clear: the same ray maths
 //!    as `query.line_of_sight` ([`crate::ray::line_of_sight`]), against the terrain and every
 //!    shape but those of `a` and `b` themselves.
@@ -29,8 +30,10 @@
 use gamecraft_math::{Portable, yaw_forward};
 use gamecraft_world::{Entity, Environment, HeightField, World};
 
+use crate::Posture;
 use crate::index::SpatialIndex;
 use crate::ray;
+use crate::stance::look_yaw_deg;
 
 /// View range of a character without a behaviour, metres.
 pub const DEFAULT_VIEW_RANGE_M: f64 = 300.0;
@@ -96,28 +99,32 @@ pub fn effective_range_m(env: &Environment, view_range_m: f64) -> f64 {
     (view_range_m * light_factor(env)).min(visibility_m(env))
 }
 
-/// A character's eyes and chest.
-fn eye_and_chest(e: &Entity) -> Option<([f64; 3], [f64; 3])> {
-    let c = e.character()?;
-    let [x, y, z] = e.position;
+/// A character's eyes and chest, where its posture puts them.
+fn eye_and_chest(e: &Entity, posture: &Posture) -> Option<([f64; 3], [f64; 3])> {
+    e.character()?;
     Some((
-        [x, y + c.eye_height_m, z],
-        [x, y + c.height_m * CHEST_SHARE, z],
+        posture.eye(e.position, e.rotation_y_deg, e.character()?),
+        posture.chest(e.position, e.rotation_y_deg, e.character()?),
     ))
 }
 
-/// Whether `a` sees `b` (see the module docs). False when either is not a character.
+/// Whether `a` (with the posture `a_posture`) sees `b` (with `b_posture`): see the module
+/// docs. False when either is not a character.
 pub(crate) fn sees(
     world: &World,
     heights: Option<&HeightField>,
     index: &SpatialIndex,
-    a: &Entity,
-    b: &Entity,
+    a: (&Entity, Posture),
+    b: (&Entity, Posture),
 ) -> bool {
+    let (a, a_posture) = a;
+    let (b, b_posture) = b;
     if a.id == b.id {
         return false;
     }
-    let (Some((eye, _)), Some((their_eye, chest))) = (eye_and_chest(a), eye_and_chest(b)) else {
+    let (Some((eye, _)), Some((their_eye, chest))) =
+        (eye_and_chest(a, &a_posture), eye_and_chest(b, &b_posture))
+    else {
         return false;
     };
     let (view, fov) = a
@@ -137,7 +144,7 @@ pub(crate) fn sees(
     }
     let horizontal = (dx * dx + dz * dz).sqrt();
     if horizontal > MIN_FACING_DISTANCE_M && fov < 360.0 {
-        let f = yaw_forward(a.rotation_y_deg);
+        let f = yaw_forward(look_yaw_deg(a.rotation_y_deg, &a_posture));
         let cos = (f.x * dx + f.z * dz) / horizontal;
         let half = (fov / 2.0).to_radians().pcos();
         if cos < half {

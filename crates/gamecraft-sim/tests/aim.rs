@@ -144,7 +144,13 @@ fn the_solution_fired_without_dispersion_hits_its_target() {
         let me = world.entity(shooter).unwrap();
         let launcher = me.launcher().unwrap();
         let aim_at = aim_point(world.entity(target).unwrap());
-        let s = solve(world, sim.heights(), muzzle(me, launcher), launcher, aim_at);
+        let s = solve(
+            world,
+            sim.heights(),
+            muzzle(me, launcher, &gamecraft_sim::Posture::default()),
+            launcher,
+            aim_at,
+        );
         assert!(s.reachable, "{s:?}");
         sim.fire(shooter, Some(s.yaw_deg), Some(s.pitch_deg))
             .unwrap();

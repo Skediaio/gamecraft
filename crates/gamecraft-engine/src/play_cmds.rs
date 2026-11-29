@@ -8,8 +8,9 @@ use crate::params::Params;
 use crate::session::{Handler, Registration, Session};
 use crate::spec::{CommandSpec, ParamType as T, param, spec};
 use crate::triggers::{self, Happening};
-use gamecraft_sim::{Face, Input, MAX_PITCH_DEG, MAX_STEP_TICKS, Sim, TICK_HZ};
-use gamecraft_world::{Terrain, World};
+use gamecraft_sim::stance::{HEAD_YAW_LIMIT_DEG, HEAD_YAW_LIMIT_PRONE_DEG};
+use gamecraft_sim::{Face, Input, MAX_PITCH_DEG, MAX_STEP_TICKS, Posture, Sim, Stance, TICK_HZ};
+use gamecraft_world::{EntityId, Terrain, World};
 use serde_json::{Map, Value, json};
 
 /// The commands of this module.
@@ -43,10 +44,25 @@ const CHARACTERS_DOC: &str = "[{id, name, position, rotation_y_deg, pitch_deg (a
     character stands upright), roll_deg (0), velocity, grounded, \
     water_depth_m: number | null (the water it stands in), health: {max, current, armor, down} | \
     null, behaviour: {state, ...} | null, magazine: {left, shots, ready_in_s, reloading} | \
-    null}]";
+    null, stance: \"stand\" | \"crouch\" | \"prone\", stance_height: 0 to 1, lean: -1 to 1, \
+    head_yaw_deg, head_pitch_deg, eye: [x, y, z]}";
 
 const INPUT_DOC: &str = "{entity, forward, right, yaw_deg, pitch_deg, run, jump, interact, fire, \
-    face: [x, z] | null, face_entity: id | null, face_pitch}";
+    aiming, face: [x, z] | null, face_entity: id | null, face_pitch, stance, stance_height, \
+    stance_adjust, lean, lean_adjust, head_yaw_deg, head_pitch_deg}";
+
+/// The stances `sim.input` and `gm.order` take by name.
+pub(crate) const STANCES: [&str; 3] = ["stand", "crouch", "prone"];
+
+/// The posture of the character `id` as the running simulation knows it: its body's while it
+/// plays, the default (standing tall) otherwise or for anything that is not a character.
+pub(crate) fn posture_of(session: &Session, id: EntityId) -> Posture {
+    session
+        .live()
+        .and_then(|sim| sim.posture(id))
+        .copied()
+        .unwrap_or_default()
+}
 
 /// The state hash as 16 lowercase hex digits (a JSON number cannot hold a `u64` exactly).
 fn hash(sim: &Sim) -> String {
@@ -72,6 +88,12 @@ fn characters(sim: &Sim) -> Vec<Value> {
                 "health": health_json(e),
                 "behaviour": behaviour_json(sim, e.id),
                 "magazine": magazine_json(sim, e.id),
+                "stance": body.posture.stance().name(),
+                "stance_height": body.posture.stance_height(),
+                "lean": body.posture.lean,
+                "head_yaw_deg": body.posture.head_yaw_deg,
+                "head_pitch_deg": body.posture.head_pitch_deg,
+                "eye": sim.eye(e.id),
             }))
         })
         .collect()
@@ -334,7 +356,9 @@ fn input_spec() -> CommandSpec {
          given takes the pitch back. `yaw_deg` replaces a held facing, and `face: null` or \
          `face_entity: null` clears it, keeping the current facing. A character with a \
          behaviour is taken over: its behaviour stops deciding until sim.release. A character \
-         that is down takes no input.",
+         that is down takes no input. The posture goes where `stance`, `stance_adjust`, `lean`, \
+         `lean_adjust`, `head_yaw_deg` and `head_pitch_deg` ask, at its own pace: a crouch in \
+         about 0.4 s, the ground in 1.2 s, a lean in 0.25 s (design/stance.md).",
         vec![
             param("entity", T::Entity, "The character: its id or name.").required(),
             param(
@@ -392,6 +416,58 @@ fn input_spec() -> CommandSpec {
                 T::Boolean,
                 "Held: the character's launcher fires every `rate_s` while it has shots.",
             ),
+            param(
+                "aiming",
+                T::Boolean,
+                "Held: the character aims down its sights. Its launcher's shots then disperse \
+                 over a quarter of the cone its posture and motion leave (hip fire is four times \
+                 as wide). It does not turn the body; a window also holds what the character \
+                 carries up to its eye.",
+            ),
+            param(
+                "stance",
+                T::String,
+                "The stance the body goes to: \"stand\" (standing tall), \"crouch\" (the \
+                 middle crouch) or \"prone\" (up on the elbows). It sets `stance_height` to that \
+                 notch. Crouched it walks slower and shoots steadier, prone it crawls, shoots \
+                 steadiest and may not run or jump; standing up under a low ceiling stops where \
+                 the head would hit it.",
+            )
+            .allowed(&STANCES),
+            param(
+                "stance_adjust",
+                T::Integer,
+                "While it is 1 or -1, one notch higher or lower every tick, as far as the nine \
+                 notches go (two prone, three crouched, four standing); the stance asked for \
+                 moves with it. Give 1 or -1 once for one notch; 0 (the default) stops.",
+            ),
+            param(
+                "lean",
+                T::Number,
+                "The lean the character keeps, -1 (left) to 1 (right).",
+            ),
+            param(
+                "lean_adjust",
+                T::Integer,
+                "Held at 1 or -1: leans on from `lean` towards that side, progressively (a \
+                 little each tick); back to 0 it returns to `lean`. The eye and the muzzle move \
+                 sideways, the feet stay.",
+            ),
+            param(
+                "head_yaw_deg",
+                T::Number,
+                "Free look: where the head turns apart from the body, counter-clockwise from its \
+                 facing (negative turns it to the right), -100 to 100 standing or crouched and \
+                 -60 to 60 prone. The eye, the camera and what the character sees follow the \
+                 head; the body, the feet and the muzzle do not.",
+            )
+            .unit("deg"),
+            param(
+                "head_pitch_deg",
+                T::Number,
+                "Free look: where the head looks, up from level, -89 to 89.",
+            )
+            .unit("deg"),
         ],
         &format!("{INPUT_DOC}: the stored input"),
         json!({"entity": "Scout", "forward": 1, "face": [0, -60], "run": true}),
@@ -410,6 +486,7 @@ fn input_json(id: u64, i: &Input) -> Value {
         "interact": i.interact,
         "pitch_deg": i.pitch_deg,
         "fire": i.fire,
+        "aiming": i.aiming,
         "face": match i.face {
             Some(Face::Point(p)) => json!(p),
             _ => Value::Null,
@@ -419,6 +496,13 @@ fn input_json(id: u64, i: &Input) -> Value {
             _ => Value::Null,
         },
         "face_pitch": matches!(i.face, Some(Face::Entity { pitch: true, .. })),
+        "stance": i.stance.name(),
+        "stance_height": i.stance_height,
+        "stance_adjust": i.stance_adjust,
+        "lean": i.lean,
+        "lean_adjust": i.lean_adjust,
+        "head_yaw_deg": i.head_yaw_deg,
+        "head_pitch_deg": i.head_pitch_deg,
     })
 }
 
@@ -513,6 +597,59 @@ fn input(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     if let Some(v) = p.bool("fire")? {
         record.fire = v;
     }
+    if let Some(v) = p.bool("aiming")? {
+        record.aiming = v;
+    }
+    if let Some(name) = p.str("stance")? {
+        // Among the allowed ones (the parameter says so): the notch it is asked for by name.
+        if let Some(stance) = Stance::parse(name) {
+            record.stance = stance;
+            record.stance_height = stance.default_height();
+        }
+    }
+    for (name, field) in [
+        ("stance_adjust", &mut record.stance_adjust),
+        ("lean_adjust", &mut record.lean_adjust),
+    ] {
+        if let Some(v) = p.f64(name)? {
+            if !(-1.0..=1.0).contains(&v) || v.fract() != 0.0 {
+                return Err(bad(format!("`{name}` is {v}; it must be -1, 0 or 1")));
+            }
+            *field = if v < 0.0 {
+                -1
+            } else if v > 0.0 {
+                1
+            } else {
+                0
+            };
+        }
+    }
+    if let Some(v) = p.f64("lean")? {
+        if !(-1.0..=1.0).contains(&v) {
+            return Err(bad(format!(
+                "`lean` is {v}; it must be from -1 (leaning left) to 1 (leaning right)"
+            )));
+        }
+        record.lean = v;
+    }
+    if let Some(v) = p.f64("head_yaw_deg")? {
+        if !(-HEAD_YAW_LIMIT_DEG..=HEAD_YAW_LIMIT_DEG).contains(&v) {
+            return Err(bad(format!(
+                "`head_yaw_deg` is {v}; it must be from -{HEAD_YAW_LIMIT_DEG} to \
+                 {HEAD_YAW_LIMIT_DEG} degrees ({HEAD_YAW_LIMIT_PRONE_DEG} prone)"
+            )));
+        }
+        record.head_yaw_deg = v;
+    }
+    if let Some(v) = p.f64("head_pitch_deg")? {
+        if !(-MAX_PITCH_DEG..=MAX_PITCH_DEG).contains(&v) {
+            return Err(bad(format!(
+                "`head_pitch_deg` is {v}; it must be from -{MAX_PITCH_DEG} to {MAX_PITCH_DEG} \
+                 degrees"
+            )));
+        }
+        record.head_pitch_deg = v;
+    }
     sim.set_input(id, record).map_err(failed)?;
     let stored = sim.input(id).copied().unwrap_or(record);
     Ok(input_json(id.0, &stored))
@@ -523,7 +660,8 @@ fn state_spec() -> CommandSpec {
         "sim.state",
         "Play State",
         "Whether a simulation runs and, if so, its tick, hash, characters (with health, \
-         behaviour and magazine), projectiles in flight, stored inputs, objectives, timers \
+         behaviour, magazine, stance, lean, head and eye), projectiles in flight, stored \
+         inputs, objectives, timers \
          with how long they have left, the messages showing and the last 20 trigger errors. With `for`, the messages are those \
          that character sees: the ones for everyone, for it, or for a tag it has.",
         vec![

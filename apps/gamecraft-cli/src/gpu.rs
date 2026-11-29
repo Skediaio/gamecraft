@@ -91,6 +91,19 @@ impl Pictures for GpuPictures {
         if rehidden {
             gpu.renderer.set_hidden_character(request.hidden);
         }
+        // Through that character's eyes its weapon is held to the eye: aimed when its input
+        // says so, and the view narrowed with it.
+        let held = request
+            .hidden
+            .map(|_| gamecraft_render::held::Held::settled(request.aiming));
+        gpu.renderer.set_held(held);
+        let camera = match held {
+            Some(held) => Camera {
+                fov_y_deg: gamecraft_render::held::fov_deg(camera.fov_y_deg, held.aim),
+                ..camera
+            },
+            None => camera,
+        };
         if gpu.synced != Some(view_revision) || refollowed || rehidden || assets_changed {
             gpu.renderer.sync(world, heights);
             gpu.synced = Some(view_revision);
@@ -198,8 +211,15 @@ fn camera_for(
             target: *target,
             fov_y_deg: *fov_y_deg,
         }),
-        CameraRequest::FirstPerson { entity: id } => {
+        CameraRequest::FirstPerson { entity: id, eye } => {
             let e = entity(*id)?;
+            // A running character is seen from where its posture puts its eyes.
+            if let Some(eye) = eye {
+                return Ok(Camera::first_person_from(
+                    eye.position.into(),
+                    eye.looking_deg,
+                ));
+            }
             Camera::first_person(e).ok_or_else(|| {
                 format!(
                     "entity `{}` (id {}) has no character component, so it has no eyes to see \

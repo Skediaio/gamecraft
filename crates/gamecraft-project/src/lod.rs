@@ -41,6 +41,10 @@
 //! [`gamecraft_world::Socket::hides`]):
 //! a node so named, its levels of detail (`<name>_LOD<n>`) and everything below them are left
 //! out of the walk, at every level. [`node_names`] lists what a socket may name.
+//!
+//! **Reticles.** A node of an optic declares its reticle in `extras.gamecraft.reticle`
+//! ([`crate::reticle`]): read in the same walk as the sockets ([`declared`]), drawn data
+//! that is in no file of the world.
 
 use crate::model::{IDENTITY, MAX_NODE_DEPTH, MAX_NODE_VISITS, apply, mul, named_list, to_f64};
 use gamecraft_math::{DMat4, DQuat, DVec3, Portable, deg_to_rad};
@@ -1452,6 +1456,10 @@ fn read_declaration(
         return;
     };
     for (key, value) in fields {
+        // A reticle is read on every node, a socket's included.
+        if key == crate::reticle::RETICLE_KEY {
+            continue;
+        }
         let (kind, names) = match key.as_str() {
             HIDES_KEY => (HIDES, &mut socket.hides),
             COVERS_KEY => (COVERS, &mut socket.covers),
@@ -1470,7 +1478,7 @@ fn read_declaration(
 /// One kind of names a socket node's declaration lists: the nodes a mount hides
 /// ([`HIDES`]) or the sockets it covers ([`COVERS`]).
 #[derive(Clone, Copy)]
-struct Declared {
+struct NamesKind {
     /// Its key in `extras.gamecraft`.
     key: &'static str,
     /// What a name is, for the sentences.
@@ -1485,7 +1493,7 @@ struct Declared {
     limit: usize,
 }
 
-const HIDES: Declared = Declared {
+const HIDES: NamesKind = NamesKind {
     key: HIDES_KEY,
     what: "node name",
     done: "hidden",
@@ -1494,7 +1502,7 @@ const HIDES: Declared = Declared {
     limit: MAX_HIDDEN_NODES,
 };
 
-const COVERS: Declared = Declared {
+const COVERS: NamesKind = NamesKind {
     key: COVERS_KEY,
     what: "socket name",
     done: "covered",
@@ -1510,11 +1518,11 @@ fn read_names(
     value: &Value,
     node: &str,
     index: usize,
-    kind: Declared,
+    kind: NamesKind,
     names: &mut Vec<String>,
     warnings: &mut Vec<String>,
 ) {
-    let Declared {
+    let NamesKind {
         key,
         what,
         done,
@@ -1563,18 +1571,36 @@ fn read_names(
     }
 }
 
-/// The sockets of a model: every node of the default scene named `socket_<name>`
+/// What the nodes of a model's default scene declare in their `extras.gamecraft`: derived
+/// data the host measures and the renderer reads, in no file of the world.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Declared {
+    /// The sockets: every node named `socket_<name>`
+    /// ([`gamecraft_world::attachments::socket_name_of`]) with its position and full
+    /// rotation in the asset's own axes, by name, and the nodes a mount on it hides
+    /// ([`gamecraft_world::Socket::hides`]). A name used twice keeps the first.
+    pub sockets: BTreeMap<String, gamecraft_world::Socket>,
+    /// The reticles ([`crate::reticle::Reticle`]): the nodes that declare one in
+    /// `extras.gamecraft.reticle`, in the order of the file, at most
+    /// [`crate::reticle::MAX_RETICLES`].
+    pub reticles: Vec<crate::reticle::Reticle>,
+}
+
+/// What the nodes of the model's scene declare in their `extras.gamecraft`: its sockets,
+/// every node of the default scene named `socket_<name>`
 /// ([`gamecraft_world::attachments::socket_name_of`]) with its position and full rotation in
 /// the asset's own axes, by name, and what a mount on it hides and covers (`root`: the file's
 /// JSON chunk as a value, for each socket node's `extras.gamecraft.hides` and `.covers`; what
-/// is broken in a declaration is a sentence in `warnings`, and hides and covers nothing). A
-/// name used twice keeps the first; a node outside the scene has no place and is no socket. An
-/// error, never a panic, for a file without a scene or a node tree that is too deep or loops.
-pub(crate) fn sockets(
+/// is broken in a declaration is a sentence in `warnings`, and hides and covers nothing), and
+/// its reticles, the nodes that declare one in `extras.gamecraft.reticle`
+/// ([`crate::reticle`]; what is broken in a declaration is a sentence in `warnings`). A name
+/// used twice keeps the first; a node outside the scene has no place and is neither. An error,
+/// never a panic, for a file without a scene or a node tree that is too deep or loops.
+pub fn declared(
     document: &Document,
     root: &Value,
     warnings: &mut Vec<String>,
-) -> Result<BTreeMap<String, gamecraft_world::Socket>, String> {
+) -> Result<Declared, String> {
     use gamecraft_world::attachments::socket_name_of;
     let nodes_json: Vec<&Value> = root
         .get("nodes")
@@ -1594,6 +1620,8 @@ pub(crate) fn sockets(
     // Every socket with its node's index, its name and its node's name, then the first node
     // of a name in the file wins.
     let mut found: Vec<(usize, String, String, gamecraft_world::Socket)> = Vec::new();
+    let mut out = Declared::default();
+    let mut beyond: Vec<String> = Vec::new();
     while let Some((index, parent, parent_turn, depth)) = stack.pop() {
         visits += 1;
         if visits > MAX_NODE_VISITS || depth > MAX_NODE_DEPTH {
@@ -1615,6 +1643,7 @@ pub(crate) fn sockets(
         }
         let turn = parent_turn * (own * (1.0 / own_sq.sqrt()));
         let name = node.name().unwrap_or("");
+        let extras = nodes_json.get(index).and_then(|n| n.get("extras"));
         if let Some(plain) = socket_name_of(name) {
             let position = DMat4::from_cols_array(&world).w_axis.truncate();
             let mut socket = gamecraft_world::Socket {
@@ -1623,17 +1652,61 @@ pub(crate) fn sockets(
                 hides: Vec::new(),
                 covers: Vec::new(),
             };
-            let extras = nodes_json.get(index).and_then(|n| n.get("extras"));
             read_declaration(extras, name, index, &mut socket, warnings);
             found.push((index, plain.to_string(), name.to_string(), socket));
         }
+        // A reticle is declared on any node, a socket's included: its lens's radius as the
+        // node's scale gives it, for a file that leaves `aperture_m` out.
+        let declares_reticle = extras.is_some_and(|e| {
+            e.get(SETTINGS_KEY)
+                .is_some_and(|g| g.get(crate::reticle::RETICLE_KEY).is_some())
+        });
+        if declares_reticle {
+            if out.reticles.len() >= crate::reticle::MAX_RETICLES {
+                beyond.push(name.to_string());
+            } else if let Some(setting) = crate::reticle::read(
+                extras,
+                name,
+                index,
+                crate::reticle::aperture_from_scale(&world),
+                warnings,
+            ) {
+                out.reticles.push(crate::reticle::Reticle {
+                    node: index,
+                    name: name.to_string(),
+                    shape: setting.shape,
+                    radius_moa: setting.radius_moa,
+                    color_srgb: setting.color_srgb,
+                    brightness: setting.brightness,
+                    aperture_m: setting.aperture_m,
+                    frame: world,
+                });
+            }
+        }
         stack.extend(node.children().map(|c| (c.index(), world, turn, depth + 1)));
+    }
+    if !beyond.is_empty() {
+        warnings.push(format!(
+            "the model declares {} reticles, more than the {} it may draw; the ones beyond are \
+             ignored (the nodes {})",
+            crate::reticle::MAX_RETICLES + beyond.len(),
+            crate::reticle::MAX_RETICLES,
+            beyond
+                .iter()
+                .map(|n| if n.is_empty() {
+                    "without a name".to_string()
+                } else {
+                    format!("`{n}`")
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
     }
     found.sort_by_key(|(index, _, _, _)| *index);
     let has: BTreeSet<String> = found.iter().map(|(_, name, _, _)| name.clone()).collect();
-    let mut out: BTreeMap<String, gamecraft_world::Socket> = BTreeMap::new();
+    let mut sockets: BTreeMap<String, gamecraft_world::Socket> = BTreeMap::new();
     for (index, name, node, mut socket) in found {
-        let std::collections::btree_map::Entry::Vacant(place) = out.entry(name.clone()) else {
+        let std::collections::btree_map::Entry::Vacant(place) = sockets.entry(name.clone()) else {
             continue;
         };
         // A socket covers only the other sockets of its model: the rest of what it names
@@ -1654,7 +1727,219 @@ pub(crate) fn sockets(
         }
         place.insert(socket);
     }
+    out.sockets = sockets;
+    out.reticles.sort_by_key(|r| r.node);
     Ok(out)
+}
+
+/// [`declared`] over a file's JSON chunk: the first chunk of a GLB or the whole of a `.gltf`
+/// ([`crate::model::split_glb`]). An error, never a panic, for a chunk that is not a glTF
+/// document.
+pub fn declared_in_json(
+    document: &Document,
+    json: &[u8],
+    warnings: &mut Vec<String>,
+) -> Result<Declared, String> {
+    let root = serde_json::from_slice::<Value>(json)
+        .map_err(|e| format!("not a valid glTF document: {e}"))?;
+    declared(document, &root, warnings)
+}
+
+/// What a model declares for the first person ([`gamecraft_world::held`]): `extras.gamecraft.hold`
+/// on a node of the default scene (the first one in the file's order that declares it), the
+/// position of the node its `sight` names, and the position of the node that declares
+/// `extras.gamecraft.reticle` (the centre of an optic's lens; the reticle's own fields are
+/// read elsewhere). `root`: the file's JSON chunk as a value. What is broken in a declaration
+/// is a sentence in `warnings`, and that field keeps its default. An error, never a panic, for
+/// a file without a scene or a node tree that is too deep or loops.
+pub(crate) fn held(
+    document: &Document,
+    root: &Value,
+    warnings: &mut Vec<String>,
+) -> Result<gamecraft_world::HeldModel, String> {
+    let nodes_json: Vec<&Value> = root
+        .get("nodes")
+        .and_then(Value::as_array)
+        .map(|n| n.iter().collect())
+        .unwrap_or_default();
+    let scene = scene_positions(document)?;
+    let at = |world: &[f64; 16]| {
+        let position = DMat4::from_cols_array(world).w_axis.truncate().to_array();
+        position.iter().all(|v| v.is_finite()).then_some(position)
+    };
+    let mut out = gamecraft_world::HeldModel::default();
+    let mut sight: Option<String> = None;
+    for (node, world) in &scene {
+        let index = node.index();
+        let Some(fields) = nodes_json
+            .get(index)
+            .and_then(|n| n.get("extras"))
+            .and_then(|e| e.get(SETTINGS_KEY))
+            .and_then(Value::as_object)
+        else {
+            continue;
+        };
+        if out.hold.is_none()
+            && let Some(value) = fields.get("hold")
+        {
+            let (hold, named) = read_hold(value, index, node.name().unwrap_or(""), warnings);
+            out.hold = Some(hold);
+            sight = named;
+        }
+        if out.lens_m.is_none() && fields.get("reticle").is_some_and(Value::is_object) {
+            out.lens_m = at(world);
+        }
+    }
+    // The node `sight` names: where it stands in the asset's own axes. A name no node of the
+    // scene has is said, and the default sight line is kept.
+    if let Some(wanted) = sight {
+        let named = scene
+            .iter()
+            .find_map(|(node, world)| node_is_named(node, &wanted).then_some(at(world)))
+            .flatten();
+        match named {
+            Some(position) => {
+                if let Some(hold) = out.hold.as_mut() {
+                    hold.sight_m = position;
+                }
+            }
+            None => warnings.push(format!(
+                "`extras.gamecraft.hold.sight` names `{wanted}`, which is no node of the \
+                 model's scene; the sight line is the default one, {} m above the origin",
+                gamecraft_world::held::DEFAULT_SIGHT_M[1]
+            )),
+        }
+    }
+    Ok(out)
+}
+
+/// Every node of the default scene with the transform that places it in the asset's own axes,
+/// in the file's order.
+fn scene_positions(document: &Document) -> Result<Vec<(gltf::Node<'_>, [f64; 16])>, String> {
+    let scene = document
+        .default_scene()
+        .or_else(|| document.scenes().next())
+        .ok_or("the file has no scene")?;
+    let nodes: Vec<gltf::Node<'_>> = document.nodes().collect();
+    let mut stack: Vec<(usize, [f64; 16], usize)> =
+        scene.nodes().map(|n| (n.index(), IDENTITY, 0)).collect();
+    let mut visits = 0usize;
+    let mut out: Vec<(usize, [f64; 16])> = Vec::new();
+    while let Some((index, parent, depth)) = stack.pop() {
+        visits += 1;
+        if visits > MAX_NODE_VISITS || depth > MAX_NODE_DEPTH {
+            return Err("the scene's node tree is too deep or loops".into());
+        }
+        let Some(node) = nodes.get(index) else {
+            continue;
+        };
+        let world = mul(&parent, &to_f64(&node.transform().matrix()));
+        out.push((index, world));
+        stack.extend(node.children().map(|c| (c.index(), world, depth + 1)));
+    }
+    out.sort_by_key(|(index, _)| *index);
+    Ok(out
+        .into_iter()
+        .filter_map(|(index, world)| Some((nodes.get(index)?.clone(), world)))
+        .collect())
+}
+
+/// The `extras.gamecraft.hold` of node `index` (`node`: for the sentences): what it gives, the
+/// default for what it leaves out, and a sentence in `warnings` for what is broken (that field
+/// keeps its default too). Also the name of the node declared as the sight, if any.
+fn read_hold(
+    value: &Value,
+    index: usize,
+    node: &str,
+    warnings: &mut Vec<String>,
+) -> (gamecraft_world::held::Hold, Option<String>) {
+    use gamecraft_world::held as h;
+    let mut hold = h::Hold::default();
+    let Some(fields) = value.as_object() else {
+        warnings.push(format!(
+            "node {index} (`{node}`): extras.{SETTINGS_KEY}.hold is {}, not an object with \
+             `hip_m`, `hip_deg`, `eye_relief_m` and `sight`; the model is held by the defaults",
+            short(value)
+        ));
+        return (hold, None);
+    };
+    let say = |warnings: &mut Vec<String>, field: &str, value: &Value, what: &str| {
+        warnings.push(format!(
+            "node {index} (`{node}`): extras.{SETTINGS_KEY}.hold.{field} is {}, not {what}; \
+             the default is used",
+            short(value)
+        ));
+    };
+    if let Some(value) = fields.get("hip_m")
+        && !matches!(triple_of(value), Some(v) if v.iter().all(|n| n.is_finite() && n.abs() <= h::MAX_HOLD_OFFSET_M))
+    {
+        say(
+            warnings,
+            "hip_m",
+            value,
+            "3 numbers of metres (right, up, forward), each within 2",
+        );
+    } else if let Some(v) = fields.get("hip_m").and_then(triple_of) {
+        hold.hip_m = v;
+    }
+    if let Some(value) = fields.get("hip_deg")
+        && !matches!(triple_of(value), Some(v) if v.iter().all(|n| n.is_finite() && n.abs() <= h::MAX_HIP_DEG))
+    {
+        say(
+            warnings,
+            "hip_deg",
+            value,
+            "3 numbers of degrees (pitch, yaw, roll), each within 180",
+        );
+    } else if let Some(v) = fields.get("hip_deg").and_then(triple_of) {
+        hold.hip_deg = v;
+    }
+    if let Some(value) = fields.get("eye_relief_m")
+        && !value
+            .as_f64()
+            .is_some_and(|v| (h::EYE_RELIEF_MIN_M..=h::EYE_RELIEF_MAX_M).contains(&v))
+    {
+        say(
+            warnings,
+            "eye_relief_m",
+            value,
+            "a number of metres from 0.01 to 1",
+        );
+    } else if let Some(v) = fields.get("eye_relief_m").and_then(Value::as_f64) {
+        hold.eye_relief_m = v;
+    }
+    let mut sight = None;
+    if let Some(value) = fields.get("sight") {
+        match value
+            .as_str()
+            .filter(|n| is_node_name(n) && n.len() <= h::MAX_SIGHT_NAME_CHARS)
+        {
+            Some(name) => sight = Some(name.to_string()),
+            None => say(warnings, "sight", value, "the name of a node of the model"),
+        }
+    }
+    for key in fields.keys() {
+        if !matches!(key.as_str(), "hip_m" | "hip_deg" | "eye_relief_m" | "sight") {
+            warnings.push(format!(
+                "node {index} (`{node}`): `extras.{SETTINGS_KEY}.hold.{key}` is not known; \
+                 `hip_m`, `hip_deg`, `eye_relief_m` and `sight` are read"
+            ));
+        }
+    }
+    (hold, sight)
+}
+
+/// The three numbers of a JSON list, or of one number repeated; `None` for anything else.
+fn triple_of(value: &Value) -> Option<[f64; 3]> {
+    match value {
+        Value::Array(list) if list.len() == 3 && list.iter().all(Value::is_number) => {
+            let mut it = list.iter().filter_map(Value::as_f64);
+            let out = [it.next()?, it.next()?, it.next()?];
+            Some(out)
+        }
+        Value::Number(_) => value.as_f64().map(|v| [v, v, v]),
+        _ => None,
+    }
 }
 
 #[cfg(test)]

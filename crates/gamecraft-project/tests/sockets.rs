@@ -1,4 +1,4 @@
-//! Sockets of a model as the host reads them (`gamecraft_project::lod::sockets`,
+//! Sockets of a model as the host reads them (`gamecraft_project::lod::declared`,
 //! `ModelSummary::sockets`): every node named `socket_<name>` of the scene with its position and
 //! full rotation in the asset's own axes, nested nodes included; a name used twice keeps the
 //! first; a node outside the scene is no socket. What a socket declares in the `extras` of its

@@ -214,7 +214,9 @@ fn never_below_the_ground_with_random_inputs() {
                 interact: false,
                 pitch_deg: 0.0,
                 fire: false,
+                aiming: false,
                 face: None,
+                ..Input::default()
             };
             sim.set_input(id, input).unwrap();
         }

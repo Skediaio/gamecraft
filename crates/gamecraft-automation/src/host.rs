@@ -67,10 +67,15 @@ pub enum CameraRequest {
         /// The entity that carries the camera.
         entity: EntityId,
     },
-    /// Through the eyes of an entity (a character's `eye_height_m`), looking where it faces.
+    /// Through the eyes of an entity, looking where it faces: a character's `eye_height_m`
+    /// over its position, or (while it plays) its eye and look by its posture: stance, lean
+    /// and where its head turns ([`Eye`], which the command fills in from the simulation).
     FirstPerson {
         /// The entity followed.
         entity: EntityId,
+        /// Where its eyes are and where it looks, as the running simulation keeps its posture;
+        /// `None` for a standing body looking where it faces.
+        eye: Option<Eye>,
     },
     /// Behind and above an entity, looking at it in the direction it faces.
     ThirdPerson {
@@ -157,6 +162,16 @@ pub fn hidden_body(followed: Option<EntityId>, first_person: bool) -> Option<Ent
 }
 
 /// What `view.render` asks a renderer for.
+/// Where the eyes of a followed character are, and where it looks: by its posture (stance, lean,
+/// free look) as the simulation keeps it when the picture is asked for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Eye {
+    /// The eye, world metres.
+    pub position: [f64; 3],
+    /// Where it looks, degrees counter-clockwise from north: the facing turned by the head.
+    pub looking_deg: f64,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct RenderRequest {
     /// Picture width, pixels, 16 to 4096.
@@ -172,6 +187,11 @@ pub struct RenderRequest {
     /// person ([`hidden_body`]), `None` otherwise. A renderer applies it as
     /// `gamecraft_render::WorldRenderer::set_hidden_character` before it syncs its scene.
     pub hidden: Option<EntityId>,
+    /// Whether the character the camera follows in the first person holds `aiming` in its
+    /// stored input: what it carries is then drawn aimed, its sight on the eye's line, and
+    /// the view narrowed ([`gamecraft_render::held`]). A renderer applies it as
+    /// `gamecraft_render::WorldRenderer::set_held` with a settled pose.
+    pub aiming: bool,
     /// `view.render`'s `shadow_filter`: the sun's shadow filter of this picture, over the
     /// preset's own; `None` as the preset does.
     pub shadow_filter: Option<PictureShadowFilter>,
@@ -224,7 +244,7 @@ impl CameraRequest {
     /// `None` for a camera that follows nobody.
     pub fn followed(&self) -> Option<(EntityId, bool)> {
         match self {
-            CameraRequest::FirstPerson { entity } => Some((*entity, true)),
+            CameraRequest::FirstPerson { entity, .. } => Some((*entity, true)),
             CameraRequest::ThirdPerson { entity, .. } => Some((*entity, false)),
             CameraRequest::Framing
             | CameraRequest::LookAt { .. }
