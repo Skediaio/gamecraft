@@ -250,7 +250,7 @@ impl Model {
         };
         for (channel, &c) in emissive.color.iter().enumerate() {
             ctx.range(
-                format!("model.emissive.color[{channel}]"),
+                || format!("model.emissive.color[{channel}]"),
                 f64::from(c),
                 0.0,
                 1.0,
@@ -299,12 +299,12 @@ impl Model {
         }
         let mut previous: Option<f64> = None;
         for (k, &d) in distances.iter().enumerate() {
-            ctx.positive(format!("model.lod_distances_m[{k}]"), d, " m")?;
+            ctx.positive(|| format!("model.lod_distances_m[{k}]"), d, " m")?;
             if let Some(before) = previous
                 && d <= before
             {
                 return Err(ctx.invalid(
-                    format!("model.lod_distances_m[{k}]"),
+                    || format!("model.lod_distances_m[{k}]"),
                     d,
                     format!(
                         "it must be farther than the one before ({before} m): each coarser level \
@@ -339,7 +339,7 @@ fn check_siblings(ctx: Ctx, field: &str, list: &[Attachment]) -> Result<(), Worl
     for (i, a) in list.iter().enumerate() {
         if list.iter().take(i).any(|b| b.socket == a.socket) {
             return Err(ctx.invalid(
-                format!("{field}[{i}].socket"),
+                || format!("{field}[{i}].socket"),
                 format!("{:?}", a.socket),
                 format!(
                     "the socket `{}` already holds an attachment of this list; a socket holds one \

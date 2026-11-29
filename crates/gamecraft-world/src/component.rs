@@ -226,7 +226,7 @@ impl Shape {
     fn validate(&self, ctx: Ctx) -> Result<(), WorldError> {
         for (axis, &v) in self.size.iter().enumerate() {
             ctx.range(
-                format!("shape.size[{axis}]"),
+                || format!("shape.size[{axis}]"),
                 v,
                 SHAPE_SIZE_MIN_M,
                 SHAPE_SIZE_MAX_M,
@@ -259,7 +259,7 @@ impl Shape {
         }
         for (channel, &c) in self.color.iter().enumerate() {
             ctx.range(
-                format!("shape.color[{channel}]"),
+                || format!("shape.color[{channel}]"),
                 f64::from(c),
                 0.0,
                 1.0,
@@ -452,7 +452,7 @@ impl Zone {
         )?;
         for (axis, &v) in self.size.iter().enumerate() {
             ctx.range(
-                format!("zone.size[{axis}]"),
+                || format!("zone.size[{axis}]"),
                 v,
                 SHAPE_SIZE_MIN_M,
                 SHAPE_SIZE_MAX_M,
@@ -539,7 +539,7 @@ impl Light {
     fn validate(&self, ctx: Ctx) -> Result<(), WorldError> {
         for (channel, &c) in self.color.iter().enumerate() {
             ctx.range(
-                format!("light.color[{channel}]"),
+                || format!("light.color[{channel}]"),
                 f64::from(c),
                 0.0,
                 1.0,

@@ -2,11 +2,13 @@
 //! per line, and markers that remove an entity of an earlier pack.
 
 use crate::ProjectError;
+use crate::cells::Cell;
 use crate::paths::{MAX_ENTITY_KEY_CHARS, is_entity_key};
 use gamecraft_world::{Component, Entity, EntityFile, EntityId, Scale, World};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
+use std::collections::{BTreeMap, btree_map};
 
 // How many entity lines the value reader (`Layer::from_values`) read on this thread: the typed
 // reader (`Layer::parse`) is to leave it at 0 for a well-formed file (AGENTS.md rule 18: the
@@ -288,6 +290,93 @@ impl Layer {
         }
         out.push_str("  ]\n}\n");
         Ok(out)
+    }
+}
+
+/// The layers of a world folder as they are on disk: each layer that is one file
+/// (`layers/<layer>.json`) and the layers split into cells, each cell's file; a layer is in
+/// one of the two. A parsed pack holds them ([`crate::pack`]) and so does an open project for
+/// the root pack's files ([`crate::project`]); both read a layer through this, whichever kind
+/// it is, so a layer split into cells is never copied into one list.
+#[derive(Clone, Copy)]
+pub(crate) struct LayerFiles<'a> {
+    /// The layers that are one file each, by name.
+    pub files: &'a BTreeMap<String, Layer>,
+    /// The layers split into cells, by name, with each cell's file in cell order.
+    pub cells: &'a BTreeMap<String, BTreeMap<Cell, Layer>>,
+}
+
+impl<'a> LayerFiles<'a> {
+    /// The layers of `files` (one file each) and `cells` (split into cells).
+    pub(crate) fn new(
+        files: &'a BTreeMap<String, Layer>,
+        cells: &'a BTreeMap<String, BTreeMap<Cell, Layer>>,
+    ) -> LayerFiles<'a> {
+        LayerFiles { files, cells }
+    }
+
+    /// The name of every layer, those of one file first.
+    pub(crate) fn names(&self) -> impl Iterator<Item = &'a str> {
+        self.files
+            .keys()
+            .chain(self.cells.keys())
+            .map(String::as_str)
+    }
+
+    /// Whether the layer `name` says `replace`: its file's own, or that of any of its cells.
+    /// `None` when there is no such layer.
+    pub(crate) fn replaces(&self, name: &str) -> Option<bool> {
+        if let Some(layer) = self.files.get(name) {
+            return Some(layer.replace);
+        }
+        self.cells
+            .get(name)
+            .map(|cells| cells.values().any(|layer| layer.replace))
+    }
+
+    /// The lines of the layer `name` in file order: those of its one file, or those of its
+    /// cells in cell order ([`Lines`]). `None` when there is no such layer.
+    pub(crate) fn lines(&self, name: &str) -> Option<Lines<'a>> {
+        if let Some(layer) = self.files.get(name) {
+            return Some(Lines::File(layer.entries.iter()));
+        }
+        let cells = self.cells.get(name)?;
+        let mut cells = cells.values();
+        let first = cells.next();
+        Some(Lines::Cells {
+            cells,
+            lines: first.map_or([].iter(), |layer| layer.entries.iter()),
+        })
+    }
+}
+
+/// The lines of one layer in file order, as [`LayerFiles::lines`] gives them.
+pub(crate) enum Lines<'a> {
+    /// The lines of the layer's one file.
+    File(std::slice::Iter<'a, Entry>),
+    /// The lines of the layer's cells in cell order: those still to come, and those of the
+    /// cell being read.
+    Cells {
+        cells: btree_map::Values<'a, Cell, Layer>,
+        lines: std::slice::Iter<'a, Entry>,
+    },
+}
+
+impl<'a> Iterator for Lines<'a> {
+    type Item = &'a Entry;
+
+    fn next(&mut self) -> Option<&'a Entry> {
+        loop {
+            match self {
+                Lines::File(lines) => return lines.next(),
+                Lines::Cells { cells, lines } => {
+                    if let Some(entry) = lines.next() {
+                        return Some(entry);
+                    }
+                    *lines = cells.next()?.entries.iter();
+                }
+            }
+        }
     }
 }
 

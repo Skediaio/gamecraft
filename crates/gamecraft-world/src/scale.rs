@@ -138,7 +138,13 @@ impl Scale {
     /// (`scale[1]`).
     pub(crate) fn validate(self, ctx: Ctx) -> Result<(), WorldError> {
         for (axis, value) in self.get().iter().enumerate() {
-            ctx.range(format!("scale[{axis}]"), *value, SCALE_MIN, SCALE_MAX, "")?;
+            ctx.range(
+                || format!("scale[{axis}]"),
+                *value,
+                SCALE_MIN,
+                SCALE_MAX,
+                "",
+            )?;
         }
         Ok(())
     }

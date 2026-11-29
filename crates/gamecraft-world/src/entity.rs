@@ -479,7 +479,7 @@ impl Entity {
         ctx.name("name", &self.name)?;
         for (axis, &v) in self.position.iter().enumerate() {
             ctx.range(
-                format!("position[{axis}]"),
+                || format!("position[{axis}]"),
                 v,
                 -MAX_COORDINATE_M,
                 MAX_COORDINATE_M,

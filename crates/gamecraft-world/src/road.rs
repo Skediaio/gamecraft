@@ -288,7 +288,7 @@ impl Road {
         for (i, point) in self.points.iter().enumerate() {
             for (axis, &v) in point.iter().enumerate() {
                 ctx.range(
-                    format!("road.points[{i}][{axis}]"),
+                    || format!("road.points[{i}][{axis}]"),
                     v,
                     -MAX_COORDINATE_M,
                     MAX_COORDINATE_M,
@@ -301,7 +301,7 @@ impl Road {
             let gap = length(sub(b, a));
             if gap.is_nan() || gap < ROAD_POINT_GAP_MIN_M {
                 return Err(ctx.invalid(
-                    format!("road.points[{}]", i + 1),
+                    || format!("road.points[{}]", i + 1),
                     format!("[{}, {}], {gap} m from the point before it", b[0], b[1]),
                     format!(
                         "consecutive points must be at least {ROAD_POINT_GAP_MIN_M} m apart; \
@@ -326,7 +326,7 @@ impl Road {
         }
         for (i, &w) in self.widths_m.iter().enumerate() {
             ctx.range(
-                format!("road.widths_m[{i}]"),
+                || format!("road.widths_m[{i}]"),
                 w,
                 ROAD_WIDTH_MIN_M,
                 ROAD_WIDTH_MAX_M,
@@ -335,7 +335,7 @@ impl Road {
         }
         for (channel, &c) in self.color.iter().enumerate() {
             ctx.range(
-                format!("road.color[{channel}]"),
+                || format!("road.color[{channel}]"),
                 f64::from(c),
                 0.0,
                 1.0,
@@ -401,7 +401,7 @@ impl Road {
                 if !is_image_path(path) {
                     let shown: String = path.chars().take(MAX_ASSET_PATH_CHARS + 8).collect();
                     return Err(ctx.invalid(
-                        format!("road.material.{name}"),
+                        || format!("road.material.{name}"),
                         format!("{shown:?}"),
                         format!(
                             "it must be a path inside the pack's assets/ folder ending in .png, \
@@ -429,7 +429,7 @@ impl Road {
             }
             for (channel, &c) in m.tint.iter().enumerate() {
                 ctx.range(
-                    format!("road.material.tint[{channel}]"),
+                    || format!("road.material.tint[{channel}]"),
                     f64::from(c),
                     0.0,
                     1.0,

@@ -431,7 +431,7 @@ impl Behaviour {
         for (i, point) in self.route.iter().enumerate() {
             for (axis, &v) in point.iter().enumerate() {
                 ctx.range(
-                    format!("behaviour.route[{i}][{axis}]"),
+                    || format!("behaviour.route[{i}][{axis}]"),
                     v,
                     -MAX_COORDINATE_M,
                     MAX_COORDINATE_M,

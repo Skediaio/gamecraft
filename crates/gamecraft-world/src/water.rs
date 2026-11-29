@@ -105,7 +105,7 @@ impl Water {
         for (i, point) in self.outline.iter().enumerate() {
             for (axis, &v) in point.iter().enumerate() {
                 ctx.range(
-                    format!("water.outline[{i}][{axis}]"),
+                    || format!("water.outline[{i}][{axis}]"),
                     v,
                     -MAX_COORDINATE_M,
                     MAX_COORDINATE_M,
@@ -132,7 +132,7 @@ impl Water {
             if gap.is_nan() || gap < WATER_POINT_GAP_MIN_M {
                 let next = if i + 1 < n { i + 1 } else { 0 };
                 return Err(ctx.invalid(
-                    format!("water.outline[{next}]"),
+                    || format!("water.outline[{next}]"),
                     format!("[{}, {}]", b[0], b[1]),
                     format!(
                         "it is {gap} m from the point before it; consecutive points of an \

@@ -255,6 +255,38 @@ pub(crate) struct Ctx {
     pub(crate) entity: Option<EntityId>,
 }
 
+/// The name of a field as an error gives it: text, or what a closure makes only when there is
+/// an error to name it in. The name of an axis, a channel or a list item is made per item
+/// while every entity of a world is checked, and nearly all pass ([`Ctx`]).
+pub(crate) trait Field {
+    /// The name.
+    fn field(self) -> String;
+}
+
+impl Field for &str {
+    fn field(self) -> String {
+        self.to_string()
+    }
+}
+
+impl Field for String {
+    fn field(self) -> String {
+        self
+    }
+}
+
+impl Field for &String {
+    fn field(self) -> String {
+        self.clone()
+    }
+}
+
+impl<F: FnOnce() -> String> Field for F {
+    fn field(self) -> String {
+        self()
+    }
+}
+
 impl Ctx {
     pub(crate) const WORLD: Ctx = Ctx { entity: None };
 
@@ -265,13 +297,13 @@ impl Ctx {
     /// An [`WorldError::Invalid`] for `field`.
     pub(crate) fn invalid(
         self,
-        field: impl Into<String>,
+        field: impl Field,
         value: impl fmt::Display,
         expected: impl Into<String>,
     ) -> WorldError {
         WorldError::Invalid {
             entity: self.entity,
-            field: field.into(),
+            field: field.field(),
             value: value.to_string(),
             expected: expected.into(),
         }
@@ -280,7 +312,7 @@ impl Ctx {
     /// `value` must be finite and within `min..=max`.
     pub(crate) fn range(
         self,
-        field: impl Into<String>,
+        field: impl Field,
         value: f64,
         min: f64,
         max: f64,
@@ -300,7 +332,7 @@ impl Ctx {
     /// `value` must be finite and above 0.
     pub(crate) fn positive(
         self,
-        field: impl Into<String>,
+        field: impl Field,
         value: f64,
         unit: &str,
     ) -> Result<(), WorldError> {
@@ -316,7 +348,7 @@ impl Ctx {
     }
 
     /// `value` must be finite.
-    pub(crate) fn finite(self, field: impl Into<String>, value: f64) -> Result<(), WorldError> {
+    pub(crate) fn finite(self, field: impl Field, value: f64) -> Result<(), WorldError> {
         if value.is_finite() {
             Ok(())
         } else {
@@ -325,12 +357,7 @@ impl Ctx {
     }
 
     /// `text` must have at most `max` characters.
-    pub(crate) fn text(
-        self,
-        field: impl Into<String>,
-        text: &str,
-        max: usize,
-    ) -> Result<(), WorldError> {
+    pub(crate) fn text(self, field: impl Field, text: &str, max: usize) -> Result<(), WorldError> {
         let chars = text.chars().count();
         if chars <= max {
             Ok(())
@@ -345,8 +372,7 @@ impl Ctx {
 
     /// `id` must not be empty (or only spaces) and have at most
     /// [`crate::limits::MAX_NAME_CHARS`] characters.
-    pub(crate) fn id(self, field: impl Into<String>, id: &str) -> Result<(), WorldError> {
-        let field = field.into();
+    pub(crate) fn id(self, field: impl Field, id: &str) -> Result<(), WorldError> {
         if id.trim().is_empty() {
             return Err(self.invalid(
                 field,
@@ -358,7 +384,7 @@ impl Ctx {
     }
 
     /// `name` must have at most [`crate::limits::MAX_NAME_CHARS`] characters.
-    pub(crate) fn name(self, field: impl Into<String>, name: &str) -> Result<(), WorldError> {
+    pub(crate) fn name(self, field: impl Field, name: &str) -> Result<(), WorldError> {
         let chars = name.chars().count();
         if chars <= crate::limits::MAX_NAME_CHARS {
             Ok(())

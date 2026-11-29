@@ -136,6 +136,27 @@ impl EntityMap {
         self.get(key).is_some()
     }
 
+    /// The highest key, when the map is not empty.
+    pub(crate) fn last_key(&self) -> Option<EntityId> {
+        let mut node = self.root.as_deref()?;
+        let mut level = self.levels;
+        let mut key = 0u64;
+        loop {
+            match node {
+                Node::Branch(children) => {
+                    let last = children.iter().rposition(Option::is_some)?;
+                    key = key_of(key, last, level);
+                    node = children.get(last)?.as_deref()?;
+                    level = level.checked_sub(1)?;
+                }
+                Node::Leaf(items) => {
+                    let last = items.iter().rposition(Option::is_some)?;
+                    return Some(EntityId(key_of(key, last, 0)));
+                }
+            }
+        }
+    }
+
     /// The entity stored under `key`, to change; copies the nodes on its path that are shared.
     pub(crate) fn get_mut(&mut self, key: EntityId) -> Option<&mut Entity> {
         // Copy nothing for a key that is not there.
@@ -175,6 +196,17 @@ impl EntityMap {
     /// Every entry, in key order.
     pub(crate) fn iter(&self) -> Iter<'_> {
         ENTITY_WALKS.with(|walks| walks.set(walks.get().saturating_add(1)));
+        self.iter_uncounted()
+    }
+
+    /// Every entity, in key order.
+    pub(crate) fn values(&self) -> impl Iterator<Item = &Entity> {
+        self.iter().map(|(_, e)| e)
+    }
+
+    /// Every entry, in key order, not counted as a walk: for reading the whole map while a
+    /// world is made from a document, where nothing is compared with an earlier state.
+    pub(crate) fn iter_uncounted(&self) -> Iter<'_> {
         let mut stack = Vec::new();
         if let Some(root) = self.root.as_deref() {
             stack.push((root, 0, 0, self.levels));
@@ -183,11 +215,6 @@ impl EntityMap {
             stack,
             remaining: Some(self.len),
         }
-    }
-
-    /// Every entity, in key order.
-    pub(crate) fn values(&self) -> impl Iterator<Item = &Entity> {
-        self.iter().map(|(_, e)| e)
     }
 
     /// Where this map differs from `before`: the keys whose entity is new or not the very
