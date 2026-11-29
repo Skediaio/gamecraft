@@ -392,13 +392,14 @@ impl Solid {
     pub(crate) fn meets_circle(&self, p: [f64; 2], radius: f64) -> bool {
         let [cx, cz] = self.centre;
         let (dx, dz) = (p[0] - cx, p[1] - cz);
-        let (dist, reach) = match self.footprint {
+        let (dist, reach) = match &self.footprint {
             Footprint::Rect {
                 half_x,
                 half_z,
                 sin,
                 cos,
             } => {
+                let (half_x, half_z, sin, cos) = (*half_x, *half_z, *sin, *cos);
                 let (lx, lz) = Self::to_local(sin, cos, dx, dz);
                 let (ex, ez) = (
                     lx - lx.clamp(-half_x, half_x),
@@ -407,8 +408,10 @@ impl Solid {
                 ((ex * ex + ez * ez).sqrt(), radius)
             }
             Footprint::Circle { radius: r } | Footprint::Ball { radius: r } => {
-                ((dx * dx + dz * dz).sqrt(), r + radius)
+                ((dx * dx + dz * dz).sqrt(), *r + radius)
             }
+            // A tipped box is met as a push would meet it: by its outline on the ground.
+            Footprint::Tilted(tipped) => return tipped.push_out_of(p, radius).is_some(),
         };
         dist.is_finite() && dist <= reach
     }
@@ -427,6 +430,9 @@ impl Solid {
         now: f64,
         wanted: f64,
     ) -> Option<f64> {
+        if let Footprint::Tilted(tipped) = &self.footprint {
+            return tipped.ceiling(p, radius, feet, now, wanted);
+        }
         if self.top <= feet + STEP_HEIGHT_M || self.bottom >= feet + wanted {
             return None;
         }
@@ -585,6 +591,27 @@ impl Tilted {
         best.map_or((p, inside, (1.0, 0.0)), |(_, q, outward)| {
             (q, inside, outward)
         })
+    }
+
+    /// The bottom of the box over the circle of `radius` at `p` when it is a ceiling to a
+    /// rise of a body at `feet`, now `now` tall, to `wanted` tall, as [`Solid::ceiling`] says of
+    /// an upright solid: the column of the box over the circle's centre, or over the nearest
+    /// point of its outline when the centre is outside it. A wall (the column from the feet
+    /// up by more than a step) is no ceiling, nor is what the head as it is already touches.
+    fn ceiling(&self, p: [f64; 2], radius: f64, feet: f64, now: f64, wanted: f64) -> Option<f64> {
+        if self.push_out_of(p, radius).is_none() {
+            return None;
+        }
+        let q = if inside(self.outline()?, p) {
+            p
+        } else {
+            self.nearest(p).0
+        };
+        let (low, high) = self.column(q)?;
+        (high > feet + STEP_HEIGHT_M
+            && low >= feet + now - CEILING_TOLERANCE_M
+            && low < feet + wanted)
+            .then_some(low)
     }
 
     /// Where a character's circle of `radius` centred at `p` must go to leave the outline:
@@ -894,6 +921,34 @@ mod tests {
         })
         .unwrap();
         assert_eq!(step.ceiling([0.0, 0.0], 0.3, 0.0, 0.36, 1.8), None);
+        // The same slab tipped by a quarter turn about its own x lies as flat as before, 4 by
+        // 4 m and 0.2 m thick: a ceiling over its outline, of a circle whose centre is off it
+        // but touches it (the column over the nearest point of the outline), and of none that
+        // is further away than its radius.
+        let tipped = Solid::from_box(&ModelBox {
+            center: [0.0, 1.5, 0.0],
+            half: [2.0, 2.0, 0.1],
+            yaw_deg: 0.0,
+            pitch_deg: 90.0,
+            roll_deg: 0.0,
+        })
+        .unwrap();
+        assert!(matches!(tipped.footprint, Footprint::Tilted(_)));
+        let close = |a: Option<f64>, b: f64| a.is_some_and(|x| (x - b).abs() < 1e-9);
+        assert!(close(tipped.ceiling([0.0, 0.0], 0.3, 0.0, 0.36, 1.8), 1.4));
+        assert!(close(tipped.ceiling([2.2, 0.0], 0.3, 0.0, 0.36, 1.8), 1.4));
+        assert_eq!(tipped.ceiling([2.4, 0.0], 0.3, 0.0, 0.36, 1.8), None);
+        assert_eq!(tipped.ceiling([0.0, 0.0], 0.3, 0.0, 0.36, 1.4), None);
+        // On edge (a quarter turn about z: 0.2 m wide and 4 m tall) it is a wall, not a ceiling.
+        let edge = Solid::from_box(&ModelBox {
+            center: [0.0, 1.5, 0.0],
+            half: [2.0, 2.0, 0.1],
+            yaw_deg: 0.0,
+            pitch_deg: 0.0,
+            roll_deg: 90.0,
+        })
+        .unwrap();
+        assert_eq!(edge.ceiling([0.0, 0.0], 0.3, 0.0, 0.36, 1.8), None);
     }
 
     #[test]

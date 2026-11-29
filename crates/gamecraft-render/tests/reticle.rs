@@ -563,6 +563,7 @@ fn walker() -> (World, gamecraft_world::HeightField, EntityId) {
                     position: OPTIC,
                     rotation: [0.0, 0.0, 0.0, 1.0],
                     hides: Vec::new(),
+                    covers: Vec::new(),
                 },
             )]
             .into_iter()

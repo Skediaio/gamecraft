@@ -39,7 +39,7 @@ use std::collections::BTreeMap;
 
 use crate::combat::cone_offset;
 use crate::index::SpatialIndex;
-use crate::perception::{CHEST_SHARE, sees};
+use crate::perception::sees;
 use crate::walk::Walk;
 use crate::{Body, DT, GRAVITY_MPS2, Input, Posture, Stance};
 
