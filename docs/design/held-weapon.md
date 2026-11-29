@@ -126,10 +126,10 @@ aim flaps when the muzzle rests against an edge.
 **The aim.** While a solid is there the window does not hold `aiming`: the view leaves the
 sights (the weapon goes back to the hip over its stated time) and the simulation does not
 narrow the dispersion. That is acceptable. The window is the player's hands for the input
-record (it lets the aim go too when the window loses the mouse), it is an input the player
-could give anyway, and it is the only thing the simulation hears of any of this: a script or
-an agent that sends `aiming` itself still aims. The shot leaves from the bore as before, and
-the flash shows at the drawn muzzle.
+record, it is an input the player could give anyway (nobody aims down the sights with a
+weapon raised against a wall), and it is the only thing the simulation hears of any of this:
+a script or an agent that sends `aiming` itself still aims. The shot leaves from the bore as
+before, and the flash shows at the drawn muzzle.
 
 **Lying.** A body lying on the ground (up to the crouch: 1 from prone's highest notch down, 0
 from the crouch's lowest notch up, by share in between as the body goes down and comes up)
