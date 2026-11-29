@@ -3,7 +3,8 @@
 A model's parts move on keyframes, as glTF stores node animations (translation, rotation and
 scale of a node): a slide that goes back, a bolt that turns, a magazine that drops out. Nothing
 is skinned: every triangle under an animated node is a rigid part (rule: *Weapon animation
-without a skeleton*, roadmap item 13; skinned characters are M6). Status: built 2026-11-27.
+without a skeleton*, roadmap item 13; skinned characters are M6, `characters.md`). Status:
+built 2026-11-27.
 Decisions in `decisions.md` (*Weapon animation without a skeleton*).
 
 ## The file

@@ -82,6 +82,8 @@ mod tests {
                             std::f64::consts::FRAC_1_SQRT_2,
                         ],
                         hides: Vec::new(),
+                        joint: None,
+                        local: Default::default(),
                         covers: Vec::new(),
                     },
                 )]

@@ -45,6 +45,11 @@
 //! **Reticles.** A node of an optic declares its reticle in `extras.gamecraft.reticle`
 //! ([`crate::reticle`]): read in the same walk as the sockets ([`declared`]), drawn data
 //! that is in no file of the world.
+//!
+//! **Sockets under a joint.** A socket node that lies under (or is) a joint of one of the
+//! file's skins ([`crate::skin`]) says so ([`gamecraft_world::Socket::joint`]) with its frame
+//! in that joint ([`gamecraft_world::Socket::local`]), read in the walk that measures the
+//! sockets.
 
 use crate::model::{IDENTITY, MAX_NODE_DEPTH, MAX_NODE_VISITS, apply, mul, named_list, to_f64};
 use gamecraft_math::{DMat4, DQuat, DVec3, Portable, deg_to_rad};
@@ -167,8 +172,15 @@ pub fn extend_bounds(
     lo: &mut [f64; 3],
     hi: &mut [f64; 3],
 ) {
-    for q in positions {
-        let w = apply(world, q.map(f64::from));
+    let placed = positions.iter().map(|q| apply(world, q.map(f64::from)));
+    extend_with(placed, lo, hi);
+}
+
+/// Grows the box `lo..hi` to hold the `points`, already in the model's axes: the vertices of
+/// a skinned primitive in the bind pose ([`crate::skin::skin_points`]), which no node
+/// transform places.
+pub fn extend_with(points: impl Iterator<Item = [f64; 3]>, lo: &mut [f64; 3], hi: &mut [f64; 3]) {
+    for w in points {
         for (axis, v) in w.iter().enumerate() {
             if let (Some(l), Some(h)) = (lo.get_mut(axis), hi.get_mut(axis)) {
                 *l = l.min(*v);
@@ -1639,7 +1651,11 @@ pub struct Declared {
 /// JSON chunk as a value, for each socket node's `extras.gamecraft.hides` and `.covers`; what
 /// is broken in a declaration is a sentence in `warnings`, and hides and covers nothing), and
 /// its reticles, the nodes that declare one in `extras.gamecraft.reticle`
-/// ([`crate::reticle`]; what is broken in a declaration is a sentence in `warnings`). A name
+/// ([`crate::reticle`]; what is broken in a declaration is a sentence in `warnings`), and of
+/// each socket the joint it lies under, when it lies under one
+/// ([`gamecraft_world::Socket::joint`]: the nearest joint of the file's skins at or above
+/// its node; a joint without a name, or one whose frame cannot be read back, is a sentence in
+/// `warnings` and the socket has none). A name
 /// used twice keeps the first; a node outside the scene has no place and is neither. An error,
 /// never a panic, for a file without a scene or a node tree that is too deep or loops.
 pub fn declared(
@@ -1658,9 +1674,15 @@ pub fn declared(
         .or_else(|| document.scenes().next())
         .ok_or("the file has no scene")?;
     let nodes: Vec<gltf::Node<'_>> = document.nodes().collect();
-    let mut stack: Vec<(usize, [f64; 16], DQuat, usize)> = scene
+    // The joints of the file's skins, whatever became of the skins: a socket under one says so.
+    let joints: BTreeSet<usize> = document
+        .skins()
+        .flat_map(|s| s.joints().map(|n| n.index()))
+        .collect(); // The joint at or above the node, when there is one: the joint and its transform.
+    type Joint = Option<(usize, [f64; 16])>;
+    let mut stack: Vec<(usize, [f64; 16], DQuat, usize, Joint)> = scene
         .nodes()
-        .map(|n| (n.index(), IDENTITY, DQuat::IDENTITY, 0))
+        .map(|n| (n.index(), IDENTITY, DQuat::IDENTITY, 0, None))
         .collect();
     let mut visits = 0usize;
     // Every socket with its node's index, its name and its node's name, then the first node
@@ -1668,7 +1690,7 @@ pub fn declared(
     let mut found: Vec<(usize, String, String, gamecraft_world::Socket)> = Vec::new();
     let mut out = Declared::default();
     let mut beyond: Vec<String> = Vec::new();
-    while let Some((index, parent, parent_turn, depth)) = stack.pop() {
+    while let Some((index, parent, parent_turn, depth, joint)) = stack.pop() {
         visits += 1;
         if visits > MAX_NODE_VISITS || depth > MAX_NODE_DEPTH {
             return Err("the scene's node tree is too deep or loops".into());
@@ -1695,9 +1717,28 @@ pub fn declared(
             let mut socket = gamecraft_world::Socket {
                 position: position.to_array(),
                 rotation: turn.to_array(),
+                joint: None,
+                local: gamecraft_world::LocalFrame::IDENTITY,
                 hides: Vec::new(),
                 covers: Vec::new(),
             };
+            // The socket lies under a joint, or is one: its frame in it.
+            let under = if joints.contains(&index) {
+                Some((index, world))
+            } else {
+                joint
+            };
+            if let Some((j, joint_world)) = under {
+                under_joint(
+                    j,
+                    joint_world,
+                    world,
+                    nodes.get(j).and_then(|n| n.name()),
+                    &format!("node {index} (`{name}`)"),
+                    &mut socket,
+                    warnings,
+                );
+            }
             read_declaration(extras, name, index, &mut socket, warnings);
             found.push((index, plain.to_string(), name.to_string(), socket));
         }
@@ -1728,8 +1769,16 @@ pub fn declared(
                     frame: world,
                 });
             }
-        }
-        stack.extend(node.children().map(|c| (c.index(), world, turn, depth + 1)));
+        };
+        let below = if joints.contains(&index) {
+            Some((index, world))
+        } else {
+            joint
+        };
+        stack.extend(
+            node.children()
+                .map(|c| (c.index(), world, turn, depth + 1, below)),
+        );
     }
     if !beyond.is_empty() {
         warnings.push(format!(
@@ -1776,6 +1825,56 @@ pub fn declared(
     out.sockets = sockets;
     out.reticles.sort_by_key(|r| r.node);
     Ok(out)
+}
+
+/// Puts in `socket` the joint `joint` its node (`label`: for the sentences) lies under or is:
+/// the joint's name (`joint_name`: [`gamecraft_world::Socket::joint`]) and the socket's frame
+/// in it ([`gamecraft_world::Socket::local`]), read back from the joint's transform and the
+/// socket's. A joint without a name cannot be referred to, and a joint scaled per axis gives a
+/// frame that is no single turn: both leave the socket without a joint and are a sentence in
+/// `warnings`.
+fn under_joint(
+    joint: usize,
+    joint_world: [f64; 16],
+    socket_world: [f64; 16],
+    joint_name: Option<&str>,
+    label: &str,
+    socket: &mut gamecraft_world::Socket,
+    warnings: &mut Vec<String>,
+) {
+    let mut say = |what: String| {
+        warnings.push(format!(
+            "{label}: the socket lies under joint node {joint}, {what}; the socket keeps its \
+             place in the model and follows no joint"
+        ));
+    };
+    let Some(named) = joint_name.filter(|n| !n.is_empty()) else {
+        say("which has no name; name the joint".into());
+        return;
+    };
+    // The socket's frame in the joint: the joint's transform undone, then the socket's.
+    let local =
+        DMat4::from_cols_array(&joint_world).inverse() * DMat4::from_cols_array(&socket_world);
+    let (scale, rotation, position) = local.to_scale_rotation_translation();
+    let s = scale.abs();
+    let uniform = s.x.is_finite()
+        && s.y.is_finite()
+        && s.z.is_finite()
+        && s.x > 0.0
+        && (s.x - s.y).abs() <= 1e-6 * s.x.max(1.0)
+        && (s.x - s.z).abs() <= 1e-6 * s.x.max(1.0);
+    let usable = uniform
+        && position.to_array().iter().all(|v| v.is_finite())
+        && rotation.to_array().iter().all(|v| v.is_finite());
+    if !usable {
+        say("whose transform cannot be read back (it is scaled per axis, or not finite)".into());
+        return;
+    }
+    socket.joint = Some(named.to_string());
+    socket.local = gamecraft_world::LocalFrame {
+        position: position.to_array(),
+        rotation: rotation.to_array(),
+    };
 }
 
 /// [`declared`] over a file's JSON chunk: the first chunk of a GLB or the whole of a `.gltf`

@@ -38,6 +38,8 @@ fn socket(position: [f64; 3], rotation: [f64; 4]) -> Socket {
         position,
         rotation,
         hides: Vec::new(),
+        joint: None,
+        local: Default::default(),
         covers: Vec::new(),
     }
 }
@@ -114,6 +116,8 @@ fn hiding(position: [f64; 3], rotation: [f64; 4], names: &[&str]) -> Socket {
         position,
         rotation,
         hides: names.iter().map(|n| n.to_string()).collect(),
+        joint: None,
+        local: Default::default(),
         covers: Vec::new(),
     }
 }
@@ -191,6 +195,29 @@ fn tree_of(answer: &Value, entity: &str) -> Value {
 
 fn close(a: f64, b: f64, tolerance: f64) -> bool {
     (a - b).abs() <= tolerance
+}
+
+#[test]
+fn a_socket_under_a_joint_is_listed_with_it_and_mounts_as_before() {
+    let mut s = with_chain();
+    // The base's top rail lies under a joint of its skeleton (a hand); nothing else does.
+    let mut measured = sockets();
+    measured
+        .get_mut("models/base.glb")
+        .unwrap()
+        .get_mut("rail_top")
+        .unwrap()
+        .joint = Some("hand_r".to_string());
+    s.set_model_sockets(measured);
+    let list = s.run("attachment.list", &json!({})).unwrap();
+    let tree = tree_of(&list, "Base");
+    assert_eq!(tree["sockets"], json!(["rail_left", "rail_top"]));
+    assert_eq!(tree["under_joint"], json!({"rail_top": "hand_r"}));
+    // The adapter's own socket follows no joint; the mount itself is where it was (on top of
+    // the base at its scale).
+    let adapter = &tree["attachments"][0];
+    assert_eq!(adapter["under_joint"], json!({}));
+    assert_eq!(adapter["position"], json!([10.0, 2.0, 20.0]));
 }
 
 #[test]
@@ -1196,6 +1223,8 @@ fn covering(position: [f64; 3], rotation: [f64; 4], names: &[&str]) -> Socket {
         position,
         rotation,
         hides: Vec::new(),
+        joint: None,
+        local: Default::default(),
         covers: names.iter().map(|n| n.to_string()).collect(),
     }
 }

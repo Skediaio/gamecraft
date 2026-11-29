@@ -220,6 +220,18 @@ pub struct Socket {
     pub position: [f64; 3],
     /// The node's rotation: `[x, y, z, w]`.
     pub rotation: [f64; 4],
+    /// The joint the socket node lies under, by name: the nearest ancestor of the node that is
+    /// a joint of one of the model's skins (`skin` in `gamecraft-project`), when the node lies under
+    /// one. Nothing follows that joint yet: a mount is placed by [`Self::position`] and
+    /// [`Self::rotation`] as before. `None` for a socket of a model without skins, one outside
+    /// its skeleton, and one under a joint that has no name or no usable frame (a sentence in
+    /// the model's warnings says so).
+    pub joint: Option<String>,
+    /// The socket's frame relative to [`Self::joint`]: its position, metres, and its rotation
+    /// in the joint's frame, so that the joint's model-space transform followed by this frame
+    /// is the socket's ([`Self::position`], [`Self::rotation`]). The frame at the origin, turned
+    /// as the joint is, when `joint` is `None`.
+    pub local: LocalFrame,
     /// The names of the nodes of the model that are not drawn while something is mounted on
     /// the socket, as its glTF node declares (`extras.gamecraft.hides`). A name hides the
     /// node so named, the levels of detail of its object (`<name>_LOD<n>`) and everything
@@ -233,6 +245,29 @@ pub struct Socket {
     /// dropped when the host reads the declaration. Empty when the socket declares none: such
     /// a socket is in nobody's way.
     pub covers: Vec<String>,
+}
+
+/// A frame relative to another: a position, metres, and a rotation `[x, y, z, w]`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LocalFrame {
+    /// The position, metres.
+    pub position: [f64; 3],
+    /// The rotation: `[x, y, z, w]`, a unit quaternion.
+    pub rotation: [f64; 4],
+}
+
+impl LocalFrame {
+    /// The frame at the origin, turned as its parent is.
+    pub const IDENTITY: LocalFrame = LocalFrame {
+        position: [0.0; 3],
+        rotation: [0.0, 0.0, 0.0, 1.0],
+    };
+}
+
+impl Default for LocalFrame {
+    fn default() -> LocalFrame {
+        LocalFrame::IDENTITY
+    }
 }
 
 /// Every socket of every model asset the host measured: by asset path, then by name.
