@@ -385,7 +385,7 @@ impl Session {
         let started = self.clock.map_or(0.0, |c| c());
         let mut slot = self.nav.borrow_mut();
         let slot = slot.get_or_insert_with(|| NavSlot::new(current.clone()));
-        crate::nav_cmds::sync_nav(slot, current);
+        crate::nav_cmds::sync_nav(slot, current, self.ground_is_levelled());
         self.with_index(|index| {
             let mut source = Source {
                 world: current,
@@ -399,6 +399,17 @@ impl Session {
             };
             f(&mut source)
         })
+    }
+
+    /// Whether roads flatten the ground of [`Session::current_world`]: the terrain's own
+    /// field is kept beside the ground only then ([`gamecraft_world::Ground::natural`]). What
+    /// the mesh asks before it looks for the roads a sculpt edit moves.
+    fn ground_is_levelled(&self) -> bool {
+        let natural = match &self.live {
+            Some(sim) => sim.ground().and_then(|g| g.natural),
+            None => self.heights.ground.as_ref().and_then(|g| g.natural.clone()),
+        };
+        natural.is_some()
     }
 
     /// The derived data a host handed over changed without the document: every tile is stale.

@@ -13,7 +13,9 @@
 //! natural ground at its centre line's stations wherever they are, so no road makes another
 //! one's zone dirty, and the result is the bits of a whole build ([`crate::flatten`]). A
 //! project's tile cache keeps the terrain's own tiles ([`crate::tiles`]); a host makes the
-//! ground of a field loaded from it with [`Ground::over`].
+//! ground of a field loaded from it with [`Ground::over`]. What else is derived from the ground
+//! and kept up to date in place, as the navigation mesh is, asks the same zones of the world
+//! ([`World::flattening_zones_changed`], [`World::flattening_zones_over`]).
 
 use crate::flatten::{FlattenStats, Flattener, Plan};
 use crate::limits::ROAD_FLATTEN_WORK_MAX;
@@ -138,6 +140,51 @@ impl World {
             self.entity(id).and_then(Entity::flattener)
                 == other.entity(id).and_then(Entity::flattener)
         })
+    }
+
+    /// The zones of the ground that the entities `touched` of a change from `before` to this
+    /// world level differently: for each of them, in id order, that is a flattening road on
+    /// one side and not the very same one on the other (what [`World::same_roads`] asks),
+    /// the zone as it was and the zone as it is, as boxes `(min [x, z], max [x, z])` of the
+    /// ground plane in metres ([`Flattener::zone`]). What [`World::rebuild_ground`]
+    /// computes again for the roads that went, came or changed, for what else is derived
+    /// from the ground and kept up to date in place, as the navigation mesh is: what it
+    /// keeps under those zones is stale. Nothing for a world without flattening roads,
+    /// however many entities changed; work in proportion to `touched`.
+    pub fn flattening_zones_changed<'a>(
+        &'a self,
+        before: &'a World,
+        touched: &'a [EntityId],
+    ) -> impl Iterator<Item = ([f64; 2], [f64; 2])> + 'a {
+        touched
+            .iter()
+            .filter_map(|&id| {
+                let was = before.entity(id).and_then(Entity::flattener);
+                let is = self.entity(id).and_then(Entity::flattener);
+                (was != is).then(|| was.into_iter().chain(is))
+            })
+            .flatten()
+            .map(|f| f.zone())
+    }
+
+    /// The zones of the flattening roads whose ground a change of the terrain's own heights
+    /// within `area` (`[x0, z0, x1, z1]`, as [`crate::TerrainEdit::bounds`] gives it) moves:
+    /// of every road whose zone meets `area`, the whole zone, since a road's bed follows the
+    /// ground along its whole length. What [`World::rebuild_ground`] computes again for a
+    /// road that stayed where the terrain's change meets its zone. Walks the entities: ask it
+    /// of a world known to have flattening roads ([`Ground::natural`] is set).
+    pub fn flattening_zones_over(
+        &self,
+        area: [f64; 4],
+    ) -> impl Iterator<Item = ([f64; 2], [f64; 2])> + '_ {
+        let [x0, z0, x1, z1] = area;
+        self.flatteners()
+            .into_iter()
+            .filter(move |f| {
+                let ([ax0, az0], [ax1, az1]) = f.zone();
+                ax0 <= x1 && x0 <= ax1 && az0 <= z1 && z0 <= az1
+            })
+            .map(|f| f.zone())
     }
 
     /// The ground of the world, built: its terrain's height field with every road that

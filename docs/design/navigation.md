@@ -124,9 +124,15 @@ lazily (`gamecraft_engine::Session`, like the document's spatial index):
 - **An edit marks the tiles it touches dirty**: the tiles that meet the footprint of the solid
   it added, changed or removed (before and after, grown by 5 m: more than the erosion of any
   agent, whose radius is at most 4 m), or the area of the sculpt edit it appended
-  (`terrain.sculpt`); paint does not change heights, so painting marks nothing. A change that cannot be followed entity by entity
-  (a removed entity, a changed prefab, another terrain, another document) marks every tile
-  dirty. They are rebuilt on the next query or `nav.build`, each only when it is asked for.
+  (`terrain.sculpt`); paint does not change heights, so painting marks nothing. A road that
+  starts or stops flattening the ground, or whose zone moved, marks the tiles under its zone
+  dirty, before and after (its footprint and shoulder, `Flattener::zone`): the same tiles the
+  ground computes again (`World::rebuild_ground`), so a way is planned over the bed as it is;
+  a sculpt edit that meets the zone of a flattening road marks that road's whole zone too, since
+  its bed follows the ground along its whole length (2026-11-29). A change that cannot be
+  followed entity by entity (a removed entity, a changed prefab, another terrain, another
+  document) marks every tile dirty. They are rebuilt on the next query or `nav.build`, each
+  only when it is asked for.
 - While a simulation runs, the mesh is that of the running world (the game master's walls
   count); while editing, that of the document.
 
@@ -213,7 +219,6 @@ neighbour), the first thing to tighten when a large world asks for all its tiles
 - Jumping down a ledge, ladders, swimming, doors that open: a surface is reached only by walking
   (steps of at most `max_climb_m`).
 - A tipped box as the sloped surface it is: the raster takes the upright span around it, so a
-  ramp is planned round, not over. A road that starts or stops flattening the ground marks no
-  tile stale either.
+  ramp is planned round, not over.
 - Merging rectangles into larger convex polygons (Hertel–Mehlhorn), which would cut the polygon
   count of organic boundaries; off-mesh links (a jump, a ladder); a mesh kept in a project.
