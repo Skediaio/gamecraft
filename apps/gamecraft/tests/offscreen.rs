@@ -25,10 +25,36 @@ use gamecraft_engine::example_world;
 use gamecraft_render::{Quality, encode_png, headless_gpu};
 use gamecraft_sim::DT;
 use gamecraft_world::{Component, Light};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
 const WIDTH: u32 = 960;
 const HEIGHT: u32 = 540;
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+
+/// One test at a time on the GPU, on one device ([`GPU`]). The three tests of this file each
+/// made their own device in their own thread, and on GitHub's runner, whose only adapter is
+/// lavapipe, that crashed the test binary (a SIGSEGV two seconds in; `docs/development.md`).
+/// The render tests take the GPU the same way (`gamecraft-render/tests/gpu.rs`).
+static SERIAL: Mutex<()> = Mutex::new(());
+
+/// The device and queue of this file's tests, made by the first test that needs them.
+static GPU: OnceLock<Result<(wgpu::Device, wgpu::Queue), String>> = OnceLock::new();
+
+/// The GPU for one test, after taking it for that test alone; `None` (one printed line) when
+/// there is no adapter and `GAMECRAFT_REQUIRE_GPU` is not 1.
+fn gpu() -> Option<(MutexGuard<'static, ()>, wgpu::Device, wgpu::Queue)> {
+    let one_at_a_time = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    match GPU.get_or_init(|| headless_gpu().map_err(|e| e.to_string())) {
+        Ok((device, queue)) => Some((one_at_a_time, device.clone(), queue.clone())),
+        Err(e) => {
+            if std::env::var("GAMECRAFT_REQUIRE_GPU").as_deref() == Ok("1") {
+                panic!("GAMECRAFT_REQUIRE_GPU=1 but there is no GPU: {e}");
+            }
+            println!("skipping GPU test: {e}");
+            None
+        }
+    }
+}
 
 fn target(device: &wgpu::Device) -> wgpu::Texture {
     device.create_texture(&wgpu::TextureDescriptor {
@@ -123,15 +149,8 @@ fn orange(rgba: &[u8], from: usize, to: usize) -> usize {
 
 #[test]
 fn a_walk_through_the_example_valley_in_both_views() {
-    let (device, queue) = match headless_gpu() {
-        Ok(gpu) => gpu,
-        Err(e) => {
-            if std::env::var("GAMECRAFT_REQUIRE_GPU").as_deref() == Ok("1") {
-                panic!("GAMECRAFT_REQUIRE_GPU=1 but there is no GPU: {e}");
-            }
-            println!("skipping GPU test: {e}");
-            return;
-        }
+    let Some((_one_at_a_time, device, queue)) = gpu() else {
+        return;
     };
     let texture = target(&device);
     let surface = texture.create_view(&Default::default());
@@ -222,15 +241,8 @@ fn a_walk_through_the_example_valley_in_both_views() {
 
 #[test]
 fn a_lantern_carried_at_night_lights_the_way() {
-    let (device, queue) = match headless_gpu() {
-        Ok(gpu) => gpu,
-        Err(e) => {
-            if std::env::var("GAMECRAFT_REQUIRE_GPU").as_deref() == Ok("1") {
-                panic!("GAMECRAFT_REQUIRE_GPU=1 but there is no GPU: {e}");
-            }
-            println!("skipping GPU test: {e}");
-            return;
-        }
+    let Some((_one_at_a_time, device, queue)) = gpu() else {
+        return;
     };
     let mut world = example_world();
     world.environment.time_of_day_h = 0.0;
@@ -300,15 +312,8 @@ fn a_lantern_carried_at_night_lights_the_way() {
 
 #[test]
 fn firing_in_first_person_shows_a_crosshair_and_tracers() {
-    let (device, queue) = match headless_gpu() {
-        Ok(gpu) => gpu,
-        Err(e) => {
-            if std::env::var("GAMECRAFT_REQUIRE_GPU").as_deref() == Ok("1") {
-                panic!("GAMECRAFT_REQUIRE_GPU=1 but there is no GPU: {e}");
-            }
-            println!("skipping GPU test: {e}");
-            return;
-        }
+    let Some((_one_at_a_time, device, queue)) = gpu() else {
+        return;
     };
     // The project, so the village's crates come from its pack as the window hands them over.
     let path =

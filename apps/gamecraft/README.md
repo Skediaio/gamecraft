@@ -245,4 +245,5 @@ GAMECRAFT_REQUIRE_GPU=1 cargo test -p gamecraft --test offscreen
 The offscreen test plays the example valley for 120 frames with W held through the window's
 frame path into a texture, and writes `out/window-third.png`, `out/window-first.png` and a
 night walk with a lantern, `out/window-night.png`. Without a GPU it skips, unless
-`GAMECRAFT_REQUIRE_GPU=1`.
+`GAMECRAFT_REQUIRE_GPU=1`. Its three tests share one device and run one at a time, as every
+test file with a GPU does (`docs/development.md`, Checks).
