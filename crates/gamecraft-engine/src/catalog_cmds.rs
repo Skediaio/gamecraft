@@ -678,6 +678,16 @@ const LAUNCHER_FIELDS: &[Field] = &[
          steel tip, 1.9 a steel-core round, 3 an armour-piercing core. Soft materials take \
          energy only. Default 1.",
     ),
+    field(
+        "tissue_depth_m",
+        "number",
+        Some("m"),
+        "How far the round goes through a body before it stops: its own depth in tissue, above \
+         0 and at most 5 (0.25 a 5.56 with a steel tip, 0.60 a steel-core 7.62x39, 0.65 a 7.62 \
+         NATO ball). With it the round goes through a limb or a body and on into what is \
+         behind, leaving its energy in proportion to its path; without it it stops in the first \
+         zone of a body it enters (design/ballistics.md, Bodies). Left out: not said.",
+    ),
 ];
 
 const HEALTH_FIELDS: &[Field] = &[
@@ -835,7 +845,7 @@ const KINDS: &[Kind] = &[
                   gravity, G7 drag, air density and wind, and hit terrain, shapes and characters.",
         fields: LAUNCHER_FIELDS,
         minimal: || json!({"type": "launcher"}),
-        example: || json!({"type": "launcher", "muzzle_velocity_mps": 790, "mass_kg": 0.0109, "ballistic_coefficient": 200, "dispersion_mrad": 0.3, "rate_s": 1.2, "magazine": 5, "reload_s": 3, "diameter_mm": 5.7, "penetrator": 0.6}),
+        example: || json!({"type": "launcher", "muzzle_velocity_mps": 790, "mass_kg": 0.0109, "ballistic_coefficient": 200, "dispersion_mrad": 0.3, "rate_s": 1.2, "magazine": 5, "reload_s": 3, "diameter_mm": 5.7, "penetrator": 0.6, "tissue_depth_m": 0.25}),
     },
     Kind {
         kind: "health",
@@ -931,7 +941,58 @@ const KINDS: &[Kind] = &[
         minimal: || json!({"type": "material", "material": "concrete_block"}),
         example: || json!({"type": "material", "material": "concrete_block"}),
     },
+    Kind {
+        kind: "hit_zones",
+        summary: "Where a round hits a character and what a hit costs there: the zones of its \
+                  body, capsules along it where its posture puts them, those that differ from \
+                  the defaults (head, thorax, abdomen, pelvis, arm_left, arm_right, leg_left, \
+                  leg_right). With it, or with `plates`, a round asks which zone it enters and \
+                  takes that zone's share of the damage; without both the character is hit as \
+                  one volume. On a character only.",
+        fields: HIT_ZONES_FIELDS,
+        minimal: || json!({"type": "hit_zones"}),
+        example: || json!({"type": "hit_zones", "zones": [{"name": "head", "from": 0.84, "to": 1.0, "radius": 0.45, "damage": 5, "down_above_j": 60}]}),
+    },
+    Kind {
+        kind: "plates",
+        summary: "The armour a character wears over zones of its body: plates of materials of \
+                  the world's `materials`, each with a thickness. A round meets the plate \
+                  before the zone under it and stops in it, goes through it or bounces off it \
+                  as it would with a wall of that material; what stops there costs the body a \
+                  tenth of its damage. A character with plates has hit zones. On a character \
+                  only.",
+        fields: PLATES_FIELDS,
+        minimal: || json!({"type": "plates"}),
+        example: || json!({"type": "plates", "plates": [{"zone": "thorax", "facing": "front", "material": "sheet_steel", "thickness_m": 0.006}, {"zone": "thorax", "facing": "back", "material": "sheet_steel", "thickness_m": 0.006}, {"zone": "head", "facing": "all", "material": "sheet_steel", "thickness_m": 0.002}]}),
+    },
 ];
+
+const HIT_ZONES_FIELDS: &[Field] = &[field(
+    "zones",
+    "[{name, from, to, radius, offset?, damage?, down_above_j?, limb?}, ...]",
+    None,
+    "The zones that replace a default of the same name or add one, at most 24 beside the \
+     eight defaults. Each: `name` (a plain name, at most 32 characters: the events say it and \
+     a plate names its zone by it); `from` and `to`, the band of the body's length it covers \
+     from the soles (0) to the crown (1), `to` above `from`; `radius` and `offset`, its width \
+     and how far its axis is to the body's right, as shares of the body's radius (radius above \
+     0; radius plus the offset at most 1); `damage`, what a hit there counts beside \
+     `damage_per_joule` (0 to 100, default 1); `down_above_j`, a hit that leaves at least this \
+     many joules there downs the character at once; `limb`, `arm_left`, `arm_right`, `leg_left` \
+     or `leg_right`: a round that goes through it lowers that limb's function (design/\
+     ballistics.md, Bodies).",
+)];
+
+const PLATES_FIELDS: &[Field] = &[field(
+    "plates",
+    "[{zone, facing?, material, thickness_m}, ...]",
+    Some("m"),
+    "The plates worn, at most 16. Each: `zone`, a zone of this character's body by name; \
+     `facing`, the sides of the zone it lies on: `front`, `back`, `left`, `right` or `all` \
+     (a helmet), default `front`; `material`, a material of the world's `materials`; \
+     `thickness_m`, above 0 and at most 0.2 (a rifle plate is 6 mm of steel or 20 mm of \
+     ceramic, a helmet 2 mm of steel).",
+)];
 
 /// The component with every optional field at its default, as JSON.
 fn defaults(kind: &Kind) -> Result<Value, CommandError> {

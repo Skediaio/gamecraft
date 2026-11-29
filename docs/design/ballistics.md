@@ -2,8 +2,9 @@
 
 The mechanisms prototype P2 (a skirmish: a small map, one rifle, a few enemies) needs, and of
 M5's military pack. Status: flight, hits and damage built 2026-11-18 (see *As built*); materials,
-penetration and ricochet built 2026-11-29 (*Materials*). The rifle, its cartridge and the enemies
-are pack data; everything here names no weapon (AGENTS.md rule 16).
+penetration and ricochet built 2026-11-29 (*Materials*); hit zones, plates and a round's depth
+in tissue built 2026-11-29 (*Bodies*). The rifle, its cartridge and the enemies are pack data;
+everything here names no weapon (AGENTS.md rule 16).
 
 ## Projectiles
 
@@ -30,9 +31,11 @@ only while playing, it is part of the state hash, and `sim.state` lists the ones
 - **Hits**: the segment flown in a substep is tested against the terrain, every shape, every
   model's collider box and every character (a capsule from feet to head). The first hit ends the
   flight and produces a `hit` event `{projectile, shooter, target?, point, normal, speed_mps,
-  energy_j, material?, depth_m?}`; a projectile that falls below the ground, leaves the terrain
-  by more than its size or flies longer than `max_flight_s` ends without one. A surface made of a
-  material does not end the flight when the round goes through it or bounces off it: *Materials*.
+  energy_j, material?, depth_m?, zone?, plate?}`; a projectile that falls below the ground, leaves
+  the terrain by more than its size or flies longer than `max_flight_s` ends without one. A
+  surface made of a material does not end the flight when the round goes through it or bounces
+  off it: *Materials*. A character with hit zones is asked which zone the round entered, and a
+  round can leave it and hit the next: *Bodies*.
 
 Oracles: in a vacuum (density 0) the flight is the closed-form parabola; with drag and no
 wind the drop and the time of flight at 100 m steps match a published G7 table for one
@@ -44,7 +47,9 @@ hash.
 
 `health {max, current, armor}`: a hit takes `energy_j * damage_per_joule - armor` (at least 0)
 from `current`. Reaching 0 produces a `down` event and the character stops taking input. What
-"down" means for a game (respawn, lose, a body that can be looted) is the pack's triggers.
+"down" means for a game (respawn, lose, a body that can be looted) is the pack's triggers. A
+character with hit zones takes that damage zone by zone, with each zone's share, and a zone's
+rule can down it at once: *Bodies*.
 
 ## Perception and behaviour
 
@@ -96,8 +101,9 @@ always did, keeps its hash, and every round stops at the first thing it meets.
   | `mud_brick` (adobe) | 200 | yes | 15 | 300 | 1700 | tuning |
   | `concrete_block` (hollow, 190 mm; its air is folded into `R`) | 450 | yes | 20 | 250 | 1700 | an EPR round through the block at 40 m |
   | `concrete` (poured, reinforced) | 700 | yes | 15 | 250 | 2400 | tuning |
-  | `sheet_steel` (a car body's 0.8 mm, mild-steel plate) | 5400 | yes | 20 | 100 | 7850 | a 7.62 ball round stopped by 3.45 mm at 620 m |
-  | `flesh` (a placeholder) | 250 | no | 0 | 100 | 1050 | the gelatin depth of one 5.56 round; bodies do not take a material yet (M5 step 3: energy is the wrong currency for tissue) |
+  | `sheet_steel` (a car body's 0.8 mm, mild-steel plate; a quarter-inch steel plate is 6.35 mm of it) | 5400 | yes | 20 | 100 | 7850 | a 7.62 ball round stopped by 3.45 mm at 620 m |
+  | `ceramic_plate` (a rifle plate of ceramic tiles in a composite, 20 mm) | 5000 | yes | 25 | 60 | 1900 | the reference round of level III body armour (a 7.62 ball round at 847 m/s: 72 J/mm2) stopped by 20 mm, with a margin |
+  | `flesh` (a placeholder) | 250 | no | 0 | 100 | 1050 | kept for a pack that wants a wall of it: a body does not take a material, a round goes through tissue by its own depth (*Bodies*) |
 
 - **On an entity**: a `material` component, `{"type": "material", "material": "concrete_block"}`,
   naming an entry of the table (one that must exist: a name the world does not have is an error
@@ -162,8 +168,9 @@ How many surfaces have turned a round is its `turns`, listed by `sim.state`: the
 stability and each numbers its draws.
 
 **The rest.** A round without `diameter_mm`, a surface that names no material or one the table
-does not have, the ground (no far side) and a character's body: the round stops there. Bodies
-are M5 step 3, where a round's own depth in tissue replaces the rule.
+does not have, the ground (no far side) and a character without hit zones: the round stops
+there. A character with hit zones is walked through its zones and plates (*Bodies*); a plate is
+a layer like any other here, and a round without a `diameter_mm` stops at any plate.
 
 **Bounds.** A round meets at most 128 surfaces in one substep and 256 in its flight: the next
 stops it, so a round inside a stack of layers cannot loop and its casts are bounded whatever a
@@ -194,9 +201,152 @@ something, leaves the terrain or reaches `max_flight_s`, as ever.
 - On each launcher: `diameter_mm` and `penetrator` of its round, beside `mass_kg` and
   `ballistic_coefficient`. A launcher without them fires rounds that stop at everything.
 
+## Bodies
+
+Where a round hits a character, what it costs there and what its armour does. Built 2026-11-29
+(M5 step 3). The concept is the research's (*Damage*, `rb-ballistics-research.md` 6.2): zones,
+plates on the currency of *Materials*, and a round's own depth in tissue instead of energy per
+front (in gelatin two rounds of equal energy per front stop at 0.23 m and 0.60 m). A character
+without a `hit_zones` and without a `plates` component is what it always was: one hit volume,
+`energy_j * damage_per_joule - armor`, every hash and every file text unchanged.
+
+### The data
+
+- **`hit_zones`** component, on a character: `{"type": "hit_zones", "zones": [{name, from, to,
+  radius, offset?, damage?, down_above_j?, limb?}]}`. The body's zones that replace a default of
+  the same name or add one (at most 24 beside the eight). Each is a capsule in the **body's own
+  frame**: along the axis its posture gives the body (the capsule a shot is tested against first:
+  *Stance*, `design/stance.md`), from the sole (0) to the crown (1), however it stands, crouches,
+  leans or lies; `from` and `to` are the band of that length it covers; `radius` and `offset` are
+  shares of the body's radius (its width, and how far its axis is to the body's right; `radius +
+  |offset|` at most 1, so the zone lies within the body). The capsule that spans the band is
+  shorter than the band by its width at both ends; a band shorter than its width is a sphere at
+  its middle. Where the body is too short or too thin to hold a zone (a deep crouch), the
+  simulation shrinks its radius to what the capsule holds, so no zone ever leaves the capsule.
+  `damage` is what a hit there counts, as a multiple of `damage_per_joule` (0 to 100, default 1);
+  `down_above_j` downs the character at once when a hit leaves at least that many joules there;
+  `limb` (`arm_left`, `arm_right`, `leg_left`, `leg_right`) says a round through it lowers that
+  limb's function.
+
+  The defaults (`HitZone::defaults`; a person of 1.8 m with the capsule's default radius of 0.3 m,
+  the shares hold for any size; tuning):
+
+  | zone | band | radius | offset | damage | downs above | limb |
+  |---|---|---|---|---|---|---|
+  | `head` | 0.86 to 1.00 | 0.40 | 0 | 4 | 80 J | |
+  | `thorax` | 0.70 to 0.86 | 0.63 | 0 | 1 | 2500 J | |
+  | `abdomen` | 0.58 to 0.70 | 0.57 | 0 | 0.9 | | |
+  | `pelvis` | 0.50 to 0.58 | 0.57 | 0 | 0.8 | | |
+  | `arm_left`, `arm_right` | 0.44 to 0.80 | 0.18 | -0.72, +0.72 | 0.6 | | arm |
+  | `leg_left`, `leg_right` | 0.05 to 0.47 | 0.40 | -0.35, +0.35 | 0.6 | | leg |
+
+  Standing, the head is a sphere of 24 cm centred 1.67 m over the feet, the thorax 38 cm wide
+  from the ribs to the shoulders, the arms 11 cm wide at the sides, the legs 24 cm each, meeting
+  at the middle.
+- **`plates`** component, on a character: `{"type": "plates", "plates": [{zone, facing?, material,
+  thickness_m}]}`, at most 16. A plate is armour worn over a zone, by name (one of the
+  character's zones: the defaults, or what its `hit_zones` says; a name the body does not have is
+  an error that lists them), on the sides `facing` says: `front` (the way the character faces),
+  `back`, `left`, `right` or `all` (a helmet); default `front`. It is made of a material of the
+  world's `materials` (which must exist) and is `thickness_m` thick (above 0 and at most 0.2). A
+  character with plates has hit zones. **A plate takes its thickness off the zone it covers**
+  (at most half the zone's radius): the zone is its capsule shrunk by the thickest plate over it,
+  and each plate is a shell from its own inner surface up to the zone's own capsule, so armour
+  never makes the body larger than the capsule a round is tested against.
+- **On the round**: `launcher.tissue_depth_m` (above 0 and at most 5): how far it goes through
+  tissue, its own depth, measured in gelatin: a 5.56 with a steel tip 0.25, a steel-core 7.62x39
+  0.60, a 7.62 NATO ball 0.65. Left out, the round stops in the first zone of a body it enters.
+
+### The mechanism
+
+1. **The capsule, then the zones.** The capsule test a shot always did stays the broad phase
+   (`Posture::capsule`: standing, crouched, lying along the facing with its head end ahead,
+   leaning; the body's frame is that capsule's axis, its right and its front, which points down
+   when it lies face down). A round that enters the capsule of a character with hit zones then
+   meets the first zone shape along its way, from the capsule's surface to its far side. The
+   capsule's outline alone (over a shoulder, beside the head) is not a hit: the round goes on
+   past the body. So a prone soldier presents his head to a round from the front at ankle height,
+   where a standing one presents a leg.
+2. **Plates first.** A plate's shell is met where the round would meet the zone's capsule, on the
+   sides it covers. The material's rule of *Materials* decides: it **stops** `e / R` metres in (a
+   `hit` with `material`, `plate` and `depth_m`; the body takes a tenth (`BLUNT_SHARE`) of what
+   the round would have done to the zone, with the zone's own share, and no zone rule), it **goes
+   through** with what is left (a `penetrate` event with the plate's `material` and the `zone` it
+   covers, deflected and upset as through a wall, then the zone), or below the material's
+   `ricochet_deg` it **bounces off** (a `ricochet` event whose `target` is the character). A
+   round without a `diameter_mm` stops at any plate.
+3. **Tissue.** In each zone the round goes straight on and leaves a share of its energy equal to
+   the share of its path: `deposited = energy * chord / tissue_depth_m`. It stops where its path
+   adds up to its depth (`depth_m` into that zone), or in the first zone when it has no depth. A
+   round that leaves a zone meets the next along its way (through an arm into the thorax) or
+   leaves the body: a `penetrate` event per zone passed (`zone` instead of `material`, the
+   entry and exit points, the energies), and the same substep goes on from the body's far side
+   into what is behind: the next soldier. What it has left of its depth it brings there. After
+   tissue a round tumbles, as after a wall.
+4. **What it costs.** Each zone passed takes `deposited * damage_per_joule * zone.damage`; the
+   target's `armor` comes off once. So a round that stops in one zone does what it always did
+   where the zone's share is 1. A zone's `down_above_j` downs the character at once (its health
+   is 0 from then on) whatever its health was; otherwise it is down when its health is. The
+   `down` event names the zone.
+5. **Limbs.** A limb's zone lowers that limb's function by the share of the round's depth spent
+   there (a round that stops in it, or has no depth, costs it all). The simulation keeps the
+   four functions (1 sound, 0 disabled; `sim.state` lists `limbs` while any is below 1; nothing
+   raises them yet). The worse arm's loss multiplies the character's dispersion by
+   `1 + 2 * (1 - function)` and takes its aim below half: a rifle is held with both hands. The
+   worse leg's loss multiplies its speed by `1 - 0.75 * (1 - function)`.
+
+Stated numbers that are tuning: the default table (the shares, 4 for the head, 80 J and
+2500 J), `BLUNT_SHARE` 0.1, 2 and 0.5 for the arms, 0.75 for the legs, and at most 16 zones and
+plates met in one body before the next stops the round. No bleed-out: a wound costs what the
+round left, once.
+
+With the table and the defaults: a 5.56 (M855: 5.7 mm, penetrator 0.6, 0.25 m of depth) at 100 m
+(1335 J) is stopped by 6.35 mm of mild steel on the thorax (31 J/mm2 against 34) and by 20 mm of
+ceramic (6.3 mm in), and the body takes 7 of the 67 it would have taken; the same round 25 cm
+lower, below the plate, leaves 60 in the abdomen. It goes through a 1.5 mm helmet into the head
+and downs at once (80 J is little: so does a .22 at 50 m); through a 24 cm head it has a
+centimetre of depth to spare, and downs by the rule all the same. Through an arm (11 cm) it
+spends 43 % of its depth and goes on; through a leg (24 cm) with 30 cm of depth it keeps 20 % and
+stops 6 cm into the leg of the one behind.
+
+### Events
+
+- `hit` gains `zone` (the zone it stopped in) and `plate` (the material of the plate it stopped
+  in); both left out for everything else.
+- `penetrate` gains `zone`: the zone of a body it went through (then `material` is left out: a
+  body is not a material) or the zone a plate it went through covers.
+- `down` gains `zone`: the zone of the hit that downed the character.
+- `ricochet` off a plate has the character as `target` and the plate's `material`.
+
+Triggers take them as ever (`$target` is the character). The bodies a round went through lose
+their health and limbs before the final `hit` is listed; their `down` events come before it too.
+
+### Determinism, hash and cost
+
+- No new function class: the frame is square roots (through `ray::normalize`), the walk is
+  additions and comparisons; the two draws are a plate's deflection and a ricochet, from the
+  streams *Materials* uses, forked by the round's id and its `turns`. A round meets at most 16
+  zones and plates in one body.
+- The state hash gains, each under a mark of its own written only when there is any: the
+  function of the limbs below sound, and the depth a round in flight has left once it has been
+  through tissue. The zone and plate data is document data (in the text of the world).
+- The walk runs only for a round that enters the capsule of a character with hit zones: nothing
+  is done per tick. The wasmcheck scenario `hit-zones` (a round through one soldier's leg into
+  the next, through a helmet into a head, one a plate stops, one into the head of a soldier lying
+  down, a wounded arm shooting wide) is bit-identical natively and in Node.
+
+### What a pack declares
+
+- `{"type": "hit_zones"}` on every soldier (the defaults), or with the zones it wants changed:
+  a helmet that covers more of the head (`head` from 0.84), a beast with other parts.
+- `plates` on each soldier by role: a rifleman `thorax` front and back of `ceramic_plate`
+  20 mm and a `head` plate `all` around of `sheet_steel` 2 mm; a heavy one side plates (`left`,
+  `right` on `thorax` too); nobody else.
+- `tissue_depth_m` on each launcher beside `diameter_mm` and `penetrator`: M855 0.25, M43 0.60,
+  M80 0.65. A launcher without it fires rounds that stop in the first zone.
+
 ## Open
 
-- Bodies: hit zones, plates as materials, a round's own depth in tissue (M5 step 3).
 - Commands to add, change and remove a material of the table while playing (the table is
   document data today: a pack's `world.json` brings it, merged by name across packs;
   `world.inspect` lists it).

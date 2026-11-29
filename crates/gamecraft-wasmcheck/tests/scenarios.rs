@@ -38,6 +38,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "scatter",
             "navigation",
             "penetration-burst",
+            "hit-zones",
         ]
     );
 }
@@ -128,6 +129,20 @@ fn the_penetration_burst_is_hashed_every_second_and_its_events_are_listed() {
         "{:?}",
         labels(&o)
     );
+    assert!(o.hashes.iter().all(|(_, h)| h.len() == 16));
+}
+
+#[test]
+fn the_hit_zones_are_hashed_every_second_and_their_events_are_listed() {
+    let o = outcome("hit-zones");
+    let labels = labels(&o);
+    assert_eq!(
+        &labels[..5],
+        ["tick 0", "tick 60", "tick 120", "tick 180", "tick 240"]
+    );
+    assert_eq!(labels.len(), 7, "{labels:?}");
+    assert!(labels[5].ends_with(" events"), "{labels:?}");
+    assert_eq!(labels[6], "limbs");
     assert!(o.hashes.iter().all(|(_, h)| h.len() == 16));
 }
 

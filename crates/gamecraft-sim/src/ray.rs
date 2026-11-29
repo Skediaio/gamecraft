@@ -434,6 +434,88 @@ pub fn ray_capsule(
     finish(t, normal)
 }
 
+/// A ray against the same capsule, with where it leaves it again: the farthest crossing of
+/// its surface (the side's second root where it lies within the segment, or a cap's far
+/// root). A capsule is convex, so the ray is inside it over one stretch of its length: the
+/// nearest crossing is the entry ([`ray_capsule`]) and the farthest the exit. A ray that starts
+/// inside enters at distance 0.
+pub fn cut_capsule(
+    origin: [f64; 3],
+    direction: [f64; 3],
+    a: [f64; 3],
+    b: [f64; 3],
+    radius: f64,
+) -> Option<Cut> {
+    let dir = normalize(direction)?;
+    if !(radius.is_finite() && radius > 0.0) {
+        return None;
+    }
+    let ba = sub(b, a);
+    let oa = sub(origin, a);
+    let baba = dot(ba, ba);
+    // The point of the axis nearest to `p`.
+    let nearest = |p: [f64; 3]| {
+        let t = if baba > 0.0 {
+            (dot(sub(p, a), ba) / baba).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        along(a, ba, t)
+    };
+    let surface = |t: f64| -> Option<RayHit> {
+        let point = along(origin, dir, t);
+        finish(t, normalize(sub(point, nearest(point)))?)
+    };
+    let starts_inside = {
+        let d = sub(origin, nearest(origin));
+        dot(d, d) <= radius * radius
+    };
+    let mut entry: Option<RayHit> = None;
+    let mut exit: Option<RayHit> = None;
+    let mut consider = |hit: Option<RayHit>| {
+        if let Some(hit) = hit {
+            if entry.as_ref().is_none_or(|e| hit.distance_m < e.distance_m) {
+                entry = Some(hit);
+            }
+            if exit.as_ref().is_none_or(|e| hit.distance_m > e.distance_m) {
+                exit = Some(hit);
+            }
+        }
+    };
+    // The side: the infinite cylinder around the axis, cut to the segment.
+    if baba > 0.0 {
+        let bard = dot(ba, dir);
+        let baoa = dot(ba, oa);
+        let rdoa = dot(dir, oa);
+        let oaoa = dot(oa, oa);
+        let qa = baba - bard * bard;
+        let qb = baba * rdoa - baoa * bard;
+        let qc = baba * oaoa - baoa * baoa - radius * radius * baba;
+        let h = qb * qb - qa * qc;
+        if qa > 0.0 && h >= 0.0 {
+            let root = h.sqrt();
+            for t in [(-qb - root) / qa, (-qb + root) / qa] {
+                let y = baoa + t * bard;
+                if y > 0.0 && y < baba {
+                    consider(surface(t));
+                }
+            }
+        }
+    }
+    // The two caps.
+    for end in [a, b] {
+        if let Some(cut) = cut_sphere(origin, dir, end, radius) {
+            consider(Some(cut.hit));
+            consider(Some(cut.exit));
+        }
+    }
+    if starts_inside {
+        let hit = inside(dir)?;
+        return Some(Cut::new(hit, exit.unwrap_or(hit)));
+    }
+    Some(Cut::new(entry?, exit?))
+}
+
 /// A ray against one entity's shape: sized by `size` times the entity's scale along its own
 /// axes, standing on the entity's position, a box turned by its `rotation_y_deg`. A sphere or a
 /// cylinder, which has one width, takes the middle of the three scales for it (and the y scale

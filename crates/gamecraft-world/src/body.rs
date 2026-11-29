@@ -1,0 +1,459 @@
+//! The body of a character: where a round hits it, what a hit costs there and the armour it
+//! wears (`docs/design/ballistics.md`, *Bodies*).
+//!
+//! A character with a `hit_zones` component or a `plates` component has **hit zones**: a small
+//! set of capsules laid out along the axis of its body, in the body's own frame (the soles at 0,
+//! the crown at 1, right and front by its facing), put where its posture has the body while the
+//! simulation runs. Each zone has a share of the damage a round's energy does there, may down
+//! the character at once above an energy, and may be a limb. A character with neither component
+//! is what it always was: one hit volume and one scalar health.
+//!
+//! - **Zones** ([`HitZone`]): eight by default ([`HitZone::defaults`]): `head`, `thorax`,
+//!   `abdomen`, `pelvis`, `arm_left`, `arm_right`, `leg_left` and `leg_right`. A `hit_zones`
+//!   component replaces a default by name or adds a zone.
+//! - **Plates** ([`Plate`]): armour worn over a zone, made of a material of the world's
+//!   `materials` with a thickness. A round meets the plate first and stops in it, goes through
+//!   it or bounces off it as it would with a wall of the same material; what stops there costs
+//!   the body a stated share of its damage, and what goes through meets the zone with what is
+//!   left.
+
+use crate::WorldError;
+use crate::entity::is_plain_name;
+use crate::error::Ctx;
+use crate::limits::{
+    MAX_PLATES, MAX_ZONE_NAME_CHARS, MAX_ZONES, PLATE_THICKNESS_MAX_M, ZONE_DAMAGE_MAX,
+    ZONE_DOWN_ABOVE_MAX_J,
+};
+use serde::{Deserialize, Serialize};
+
+fn is_zero(v: &f64) -> bool {
+    *v == 0.0
+}
+
+/// Bit equality: only the exact default is left out.
+fn is_one(v: &f64) -> bool {
+    v.to_bits() == 1.0f64.to_bits()
+}
+
+/// A limb of a body: what the simulation keeps a function for ([`crate::combat`] docs). A
+/// round that goes through the limb's zone lowers it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Limb {
+    /// The left arm.
+    ArmLeft,
+    /// The right arm.
+    ArmRight,
+    /// The left leg.
+    LegLeft,
+    /// The right leg.
+    LegRight,
+}
+
+impl Limb {
+    /// The four limbs, as [`Limb::index`] numbers them.
+    pub const ALL: [Limb; 4] = [Limb::ArmLeft, Limb::ArmRight, Limb::LegLeft, Limb::LegRight];
+
+    /// The name, as a command gives and JSON shows it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Limb::ArmLeft => "arm_left",
+            Limb::ArmRight => "arm_right",
+            Limb::LegLeft => "leg_left",
+            Limb::LegRight => "leg_right",
+        }
+    }
+
+    /// The limb of a name (`arm_left`, ...); `None` for any other.
+    pub fn parse(name: &str) -> Option<Limb> {
+        Self::ALL.into_iter().find(|l| l.name() == name)
+    }
+
+    /// Its number among [`Limb::ALL`].
+    pub fn index(self) -> usize {
+        Self::ALL.iter().position(|l| *l == self).unwrap_or(0)
+    }
+}
+
+/// One zone of a body: a capsule in the body's own frame.
+///
+/// The body's length runs along the axis its posture gives it, from the soles (0) to the crown
+/// (1), however it stands, crouches or lies; its width is the capsule's `radius_m`. The zone
+/// covers the band from [`from`](Self::from) to [`to`](Self::to) of that length, `radius` wide
+/// (a share of the body's radius) around an axis `offset` of the body's radius to the right.
+/// The capsule that spans the band is shorter than the band by its width at both ends; a band
+/// shorter than its width is a sphere at its middle. The simulation shrinks a zone wherever
+/// the body's capsule is too short or too thin to hold it, so a zone never leaves the capsule a
+/// round is tested against first.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct HitZone {
+    /// Its name: a plain name of at most 32 ASCII letters, digits, `-` and `_`, such as
+    /// `head`. A plate names its zone by it; the `hit`, `penetrate` and `down` events say it.
+    pub name: String,
+    /// Where the zone starts: a share of the body's length from the soles (0 the soles, 1 the
+    /// crown), 0 to below 1. Default 0.
+    pub from: f64,
+    /// Where it ends: a share of the body's length, above `from` and at most 1. Default 0 (so a
+    /// zone that says none is refused, naming the field).
+    pub to: f64,
+    /// How wide it is: a share of the body's radius (the character's `radius_m`), above 0; with
+    /// `offset` at most 1, so the zone lies within the body. Default 0 (refused).
+    pub radius: f64,
+    /// How far its axis is off the body's, to the right (negative: left), as a share of the
+    /// body's radius. Default 0; written only when it is not 0.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub offset: f64,
+    /// What a hit there counts, as a multiple of the damage the same energy deposited in the
+    /// thorax does (`damage_per_joule`): 0 to 100. Default 1; written only when it is not 1.
+    #[serde(skip_serializing_if = "is_one")]
+    pub damage: f64,
+    /// A hit that deposits at least this much energy in the zone, joules, downs the character
+    /// at once whatever its health. Left out: a hit there downs only through health. Not
+    /// written when left out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub down_above_j: Option<f64>,
+    /// The limb it is: a round that goes through the zone lowers that limb's function. Left
+    /// out: not a limb. Not written when left out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limb: Option<Limb>,
+}
+
+impl Default for HitZone {
+    fn default() -> Self {
+        HitZone {
+            name: String::new(),
+            from: 0.0,
+            to: 0.0,
+            radius: 0.0,
+            offset: 0.0,
+            damage: 1.0,
+            down_above_j: None,
+            limb: None,
+        }
+    }
+}
+
+impl HitZone {
+    /// The zones of a body that says none of its own: a person of 1.8 m with the capsule's
+    /// default radius of 0.3 m (the shares hold for any size). A tuning table: the proportions
+    /// of a standing body, the multipliers of `docs/design/ballistics.md`.
+    ///
+    /// | zone | band of the length | radius | offset | damage | downs above | limb |
+    /// |---|---|---|---|---|---|---|
+    /// | `head` | 0.86 to 1.00 | 0.40 | 0 | 4 | 80 J | |
+    /// | `thorax` | 0.70 to 0.86 | 0.63 | 0 | 1 | 2500 J | |
+    /// | `abdomen` | 0.58 to 0.70 | 0.57 | 0 | 0.9 | | |
+    /// | `pelvis` | 0.50 to 0.58 | 0.57 | 0 | 0.8 | | |
+    /// | `arm_left`, `arm_right` | 0.44 to 0.80 | 0.18 | -0.72, +0.72 | 0.6 | | arm |
+    /// | `leg_left`, `leg_right` | 0.05 to 0.47 | 0.40 | -0.35, +0.35 | 0.6 | | leg |
+    ///
+    /// (`radius` and `offset` are shares of the body's radius.)
+    pub fn defaults() -> [HitZone; 8] {
+        [
+            zone("head", [0.86, 1.00, 0.40, 0.0], 4.0, Some(80.0), None),
+            zone("thorax", [0.70, 0.86, 0.63, 0.0], 1.0, Some(2500.0), None),
+            zone("abdomen", [0.58, 0.70, 0.57, 0.0], 0.9, None, None),
+            zone("pelvis", [0.50, 0.58, 0.57, 0.0], 0.8, None, None),
+            zone(
+                "arm_left",
+                [0.44, 0.80, 0.18, -0.72],
+                0.6,
+                None,
+                Some(Limb::ArmLeft),
+            ),
+            zone(
+                "arm_right",
+                [0.44, 0.80, 0.18, 0.72],
+                0.6,
+                None,
+                Some(Limb::ArmRight),
+            ),
+            zone(
+                "leg_left",
+                [0.05, 0.47, 0.40, -0.35],
+                0.6,
+                None,
+                Some(Limb::LegLeft),
+            ),
+            zone(
+                "leg_right",
+                [0.05, 0.47, 0.40, 0.35],
+                0.6,
+                None,
+                Some(Limb::LegRight),
+            ),
+        ]
+    }
+
+    pub(crate) fn validate(&self, ctx: Ctx, at: &str) -> Result<(), WorldError> {
+        if !is_plain_name(&self.name, MAX_ZONE_NAME_CHARS) {
+            return Err(ctx.invalid(
+                format!("{at}.name"),
+                &self.name,
+                format!(
+                    "it must be a plain name: 1 to {MAX_ZONE_NAME_CHARS} ASCII letters, digits, \
+                     `-` and `_`, such as \"head\"; a plate and the events name the zone by it"
+                ),
+            ));
+        }
+        ctx.range(format!("{at}.from"), self.from, 0.0, 1.0, "")?;
+        ctx.range(format!("{at}.to"), self.to, 0.0, 1.0, "")?;
+        if self.to <= self.from {
+            return Err(ctx.invalid(
+                format!("{at}.to"),
+                self.to,
+                format!(
+                    "it must be above `{at}.from` {} (a zone covers a band of the body's length)",
+                    self.from
+                ),
+            ));
+        }
+        if !(self.radius.is_finite() && self.radius > 0.0) {
+            return Err(ctx.invalid(
+                format!("{at}.radius"),
+                self.radius,
+                "it must be a finite number above 0 (a share of the body's radius)",
+            ));
+        }
+        ctx.range(format!("{at}.offset"), self.offset, -1.0, 1.0, "")?;
+        if self.radius + self.offset.abs() > 1.0 {
+            return Err(ctx.invalid(
+                format!("{at}.radius"),
+                self.radius,
+                format!(
+                    "with `{at}.offset` {} it must be at most {} (a zone lies within the body's \
+                     capsule: radius and offset are shares of its radius)",
+                    self.offset,
+                    1.0 - self.offset.abs()
+                ),
+            ));
+        }
+        ctx.range(
+            format!("{at}.damage"),
+            self.damage,
+            0.0,
+            ZONE_DAMAGE_MAX,
+            "",
+        )?;
+        if let Some(joules) = self.down_above_j {
+            ctx.range(
+                format!("{at}.down_above_j"),
+                joules,
+                0.0,
+                ZONE_DOWN_ABOVE_MAX_J,
+                " joules",
+            )?;
+        }
+        Ok(())
+    }
+}
+
+/// One row of [`HitZone::defaults`]: its name, `[from, to, radius, offset]`, its damage and
+/// what downs at once or is a limb.
+fn zone(
+    name: &str,
+    [from, to, radius, offset]: [f64; 4],
+    damage: f64,
+    down_above_j: Option<f64>,
+    limb: Option<Limb>,
+) -> HitZone {
+    HitZone {
+        name: name.to_owned(),
+        from,
+        to,
+        radius,
+        offset,
+        damage,
+        down_above_j,
+        limb,
+    }
+}
+
+/// The `hit_zones` component of a character: the zones of its body, those that differ from
+/// the defaults. A character with it (or with a `plates` component) has hit zones; one with
+/// neither is hit as one volume.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct HitZones {
+    /// The body's zones that replace a default of the same name or add one, at most 32 with
+    /// the defaults: the defaults come first, in their order, each replaced where a zone here
+    /// has its name, then the zones here that add a name, in the order listed. Default none.
+    pub zones: Vec<HitZone>,
+}
+
+impl HitZones {
+    /// The body's zones: [`HitZone::defaults`], each replaced by the zone of [`Self::zones`]
+    /// that has its name, then the zones of `zones` that add a name.
+    pub fn effective(&self) -> Vec<HitZone> {
+        let mut out = HitZone::defaults().to_vec();
+        for mine in &self.zones {
+            match out.iter_mut().find(|z| z.name == mine.name) {
+                Some(slot) => *slot = mine.clone(),
+                None => out.push(mine.clone()),
+            }
+        }
+        out
+    }
+
+    pub(crate) fn validate(&self, ctx: Ctx) -> Result<(), WorldError> {
+        let total = HitZone::defaults().len() + self.zones.len();
+        if total > MAX_ZONES {
+            return Err(ctx.invalid(
+                "components.hit_zones.zones",
+                format!("{total} zones with the defaults"),
+                format!("a body has at most {MAX_ZONES} zones"),
+            ));
+        }
+        for (i, zone) in self.zones.iter().enumerate() {
+            zone.validate(ctx, &format!("components.hit_zones.zones[{i}]"))?;
+            if self.zones.iter().take(i).any(|z| z.name == zone.name) {
+                return Err(ctx.invalid(
+                    format!("components.hit_zones.zones[{i}].name"),
+                    &zone.name,
+                    "a zone is listed more than once; list each zone once",
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The sides of a zone a [`Plate`] covers, by the body's own frame: `front` is the way the
+/// character faces, `right` its right hand, whichever way it stands or lies.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlateFacing {
+    /// The front of the zone: the chest side.
+    #[default]
+    Front,
+    /// The back of the zone.
+    Back,
+    /// Its left side.
+    Left,
+    /// Its right side.
+    Right,
+    /// All around it (a helmet).
+    All,
+}
+
+impl PlateFacing {
+    /// The five facings, as in JSON.
+    pub const NAMES: [&'static str; 5] = ["front", "back", "left", "right", "all"];
+
+    /// The name as in JSON.
+    pub fn name(self) -> &'static str {
+        match self {
+            PlateFacing::Front => "front",
+            PlateFacing::Back => "back",
+            PlateFacing::Left => "left",
+            PlateFacing::Right => "right",
+            PlateFacing::All => "all",
+        }
+    }
+}
+
+/// A plate of armour worn over one zone: a shell of a material of the world's `materials`,
+/// `thickness_m` thick, lying on the zone's surface on the sides [`facing`](Self::facing) says.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Plate {
+    /// The zone it covers, by name: one of the character's zones (the defaults, or what its
+    /// `hit_zones` says). A name the body does not have is an error that lists them.
+    pub zone: String,
+    /// Which sides of the zone it lies on. Default `front`; written always.
+    #[serde(default)]
+    pub facing: PlateFacing,
+    /// What it is made of: the name of a material of the world's `materials`, which must
+    /// exist (a round goes through it, stops in it or bounces off it by that material's
+    /// numbers, as with a wall).
+    pub material: String,
+    /// How thick it is, metres, above 0 and at most 0.2 (a rifle plate is 6 mm of steel or
+    /// 20 mm of ceramic composite; a helmet 1.5 to 2 mm of steel).
+    pub thickness_m: f64,
+}
+
+/// The `plates` component of a character: the armour it wears, at most 16 plates. A round
+/// meets a plate before the zone under it. A character with it has hit zones.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Plates {
+    /// The plates, in the order listed (where two cover the same spot the outer one, the
+    /// thicker, is met first). Default none.
+    pub plates: Vec<Plate>,
+}
+
+impl Plates {
+    /// Checks the plates' own fields: how many, each zone name's and material name's shape,
+    /// each thickness. That every zone is one of the character's is [`Self::check_zones`], and
+    /// that the material is one of the world's is the world's check.
+    pub(crate) fn validate(&self, ctx: Ctx) -> Result<(), WorldError> {
+        if self.plates.len() > MAX_PLATES {
+            return Err(ctx.invalid(
+                "components.plates",
+                format!("{} plates", self.plates.len()),
+                format!("a character wears at most {MAX_PLATES} plates"),
+            ));
+        }
+        for (i, plate) in self.plates.iter().enumerate() {
+            let at = format!("components.plates[{i}]");
+            if !is_plain_name(&plate.zone, MAX_ZONE_NAME_CHARS) {
+                return Err(ctx.invalid(
+                    format!("{at}.zone"),
+                    &plate.zone,
+                    format!(
+                        "it must name a zone: 1 to {MAX_ZONE_NAME_CHARS} ASCII letters, digits, \
+                         `-` and `_`, such as \"thorax\""
+                    ),
+                ));
+            }
+            if !crate::material::is_material_name(&plate.material) {
+                return Err(ctx.invalid(
+                    format!("{at}.material"),
+                    &plate.material,
+                    format!(
+                        "it must name a material: 1 to {} ASCII letters, digits, `-` and `_`, \
+                         such as \"sheet_steel\"; the name is an entry of the world's \
+                         `materials`",
+                        crate::limits::MAX_MATERIAL_NAME_CHARS
+                    ),
+                ));
+            }
+            if !(plate.thickness_m.is_finite() && plate.thickness_m > 0.0)
+                || plate.thickness_m > PLATE_THICKNESS_MAX_M
+            {
+                return Err(ctx.invalid(
+                    format!("{at}.thickness_m"),
+                    plate.thickness_m,
+                    format!(
+                        "it must be a finite number above 0 and at most {PLATE_THICKNESS_MAX_M} \
+                         metres"
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Checks that every plate names one of `zones` (the character's body: its `hit_zones`
+    /// component or the defaults).
+    pub(crate) fn check_zones(&self, ctx: Ctx, zones: &[HitZone]) -> Result<(), WorldError> {
+        for (i, plate) in self.plates.iter().enumerate() {
+            if zones.iter().any(|z| z.name == plate.zone) {
+                continue;
+            }
+            let mut known: Vec<&str> = zones.iter().map(|z| z.name.as_str()).collect();
+            known.sort_unstable();
+            return Err(ctx.invalid(
+                format!("components.plates[{i}].zone"),
+                &plate.zone,
+                format!(
+                    "it must name a zone of this character's body (its `hit_zones` component or \
+                     the defaults); the zones are: {}",
+                    known.join(", ")
+                ),
+            ));
+        }
+        Ok(())
+    }
+}

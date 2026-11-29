@@ -1294,6 +1294,18 @@ impl World {
                 self.materials.keys().cloned(),
             ));
         }
+        if let Some(plates) = entity.plates() {
+            for (i, plate) in plates.plates.iter().enumerate() {
+                if !self.materials.contains_key(&plate.material) {
+                    return Err(unknown_material(
+                        ectx,
+                        &format!("components.plates[{i}].material"),
+                        &plate.material,
+                        self.materials.keys().cloned(),
+                    ));
+                }
+            }
+        }
         if let Some(id) = &entity.prefab {
             let prefab = prefabs
                 .get(id.as_str())

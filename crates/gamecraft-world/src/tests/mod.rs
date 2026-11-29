@@ -9,6 +9,7 @@ mod cooked;
 mod decals;
 mod document;
 mod fuzz;
+mod hit_zones;
 mod instance;
 mod layer;
 mod materials;

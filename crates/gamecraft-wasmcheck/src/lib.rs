@@ -5,7 +5,8 @@
 //! world played for 600 ticks with scripted input, the Lantern and Skirmish prototypes played
 //! through to the end, `query.aim` solutions, a 4 km noise terrain's height field, a
 //! scatter, the navigation mesh of a built world and a burst through walls and off a plate
-//! (materials, penetration and ricochet). `cargo xtask wasm-hash` runs them natively (the binary of this crate) and as
+//! (materials, penetration and ricochet) and soldiers with hit zones, plates and a round through
+//! one into the next. `cargo xtask wasm-hash` runs them natively (the binary of this crate) and as
 //! WebAssembly in Node (the export [`wasm_hash_report`], built with wasm-bindgen) and compares
 //! every hash. The plays are hashed every 60 ticks, so a difference names the first second
 //! in which the two targets part.
@@ -73,6 +74,10 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "penetration-burst",
         run: scenarios::penetration,
+    },
+    Scenario {
+        name: "hit-zones",
+        run: scenarios::hit_zones,
     },
 ];
 

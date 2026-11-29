@@ -1,0 +1,767 @@
+//! What a round does in a body that has hit zones (`gamecraft_world::body`,
+//! `docs/design/ballistics.md`, *Bodies*): which zone it enters, what a plate over the zone does
+//! to it, how far it goes through tissue and what each zone it passes costs the character. A
+//! character without a `hit_zones` or a `plates` component never comes here: it is hit as one
+//! volume, as every character was before.
+//!
+//! - **The body's frame.** The capsule a shot is tested against first
+//!   ([`crate::Posture::capsule`]: feet to head however it stands, leans or lies) is the body.
+//!   Along its axis, from the sole to the crown, the zones are the bands their `from` and `to`
+//!   say, each a capsule `radius` wide (shares of the body's) beside the axis at `offset`; a
+//!   band shorter than its width is a sphere at its middle. Where the body is too short or too
+//!   thin for a zone (a deep crouch), its radius shrinks to what the capsule holds, so no zone
+//!   leaves it.
+//! - **Zones and tissue.** The round must meet a zone's own shape: the capsule's outline alone
+//!   (over a shoulder, beside the head, between the legs) is not a hit and the round goes on. In
+//!   the first zone it enters it goes straight on, losing energy in proportion to its path
+//!   (`launcher.tissue_depth_m`: its own depth in tissue), and stops where the path adds up to
+//!   that depth. A round without a depth stops in the first zone it enters. One that leaves a
+//!   zone meets the next along its way (through an arm into the thorax) or leaves the body, and
+//!   flies on: a `penetrate` event per zone passed, and the body takes its damage all the same.
+//!   After tissue a round tumbles, as after a wall ([`crate::penetrate`]).
+//! - **Plates.** A plate is a shell of its material over a zone on the sides it faces. The round
+//!   meets it first, at the surface it would meet the zone, and the material's rule says stop
+//!   (a `hit` with `plate`, and the body takes [`BLUNT_SHARE`] of the damage), through (a
+//!   `penetrate`, deflected, then the zone with what is left) or ricochet (the material's
+//!   `ricochet_deg`, a `ricochet` event). A round without a `diameter_mm` stops at any plate.
+//!   A plate takes its thickness off the zone under it, so armour never makes the body larger
+//!   than its capsule.
+//! - **What a hit costs.** Each zone passed takes the energy it absorbed times the launcher's
+//!   `damage_per_joule` times the zone's `damage`; the target's `armor` comes off once, at the
+//!   end. A zone's `down_above_j` downs the character at once. A limb's zone lowers that limb's
+//!   function by the share of the round's depth spent there ([`Limbs`]): the worse arm's loss
+//!   widens the character's shots and takes its aim, the worse leg's slows it.
+//!
+//! Nothing here draws a random number except a plate's deflection and a ricochet, with the
+//! streams [`crate::penetrate`] uses; the walk is additions and comparisons, the same bits on
+//! every platform. A round meets at most [`MAX_BODY_SURFACES`] zones and plates in one body.
+
+use gamecraft_math::{Rng, yaw_forward};
+use gamecraft_world::{Character, Entity, EntityId, HitZone, Limb, Material, Plate, PlateFacing};
+
+use crate::combat::{Field, Projectile};
+use crate::events::EventKind;
+use crate::penetrate::{
+    self, LABEL_DEFLECTION, LABEL_RICOCHET, MAX_DEFLECTION_MRAD, RICOCHET_SCATTER_MRAD,
+    SURFACE_SKIN_M, Struck, away_from, bounce, front_mm2, grazes, turn, upset,
+};
+use crate::ray::{self, Cut};
+use crate::stance::Posture;
+
+/// The share of its damage a round that a plate stops still does to the body behind it (the
+/// blow of the blow): a stated number, the same for every plate and every zone's own share.
+pub const BLUNT_SHARE: f64 = 0.1;
+/// How much the loss of an arm widens a character's shots: the dispersion is multiplied by
+/// `1 + this * (1 - the function of its worse arm)`. A rifle is held with both hands.
+pub const ARM_WOUND_SPREAD: f64 = 2.0;
+/// The worse arm needs this much function left for the character to aim down its sights.
+pub const AIM_ARM_MIN_FUNCTION: f64 = 0.5;
+/// How much the loss of a leg slows a character: its speed is multiplied by
+/// `1 - this * (1 - the function of its worse leg)`. Walking needs both.
+pub const LEG_WOUND_SLOW: f64 = 0.75;
+/// Most zones and plates a round meets in one body before the next stops it.
+pub(crate) const MAX_BODY_SURFACES: usize = 16;
+/// Below this radius, metres, a zone shrunk by the body's capsule is nothing and is not hit.
+const MIN_ZONE_RADIUS_M: f64 = 0.001;
+/// Distances closer than this, metres, are the same point (ties go to the first zone).
+const SAME_POINT_M: f64 = 1e-9;
+
+/// How well a character's four limbs still work: 1 sound, 0 disabled. State of the simulation,
+/// not of the document; a round that goes through a limb's zone lowers it
+/// ([`Limbs::wound`]) and nothing raises it yet.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Limbs {
+    /// The left arm.
+    pub arm_left: f64,
+    /// The right arm.
+    pub arm_right: f64,
+    /// The left leg.
+    pub leg_left: f64,
+    /// The right leg.
+    pub leg_right: f64,
+}
+
+impl Default for Limbs {
+    /// Sound.
+    fn default() -> Self {
+        Limbs {
+            arm_left: 1.0,
+            arm_right: 1.0,
+            leg_left: 1.0,
+            leg_right: 1.0,
+        }
+    }
+}
+
+impl Limbs {
+    /// The function of `limb`.
+    pub fn of(&self, limb: Limb) -> f64 {
+        match limb {
+            Limb::ArmLeft => self.arm_left,
+            Limb::ArmRight => self.arm_right,
+            Limb::LegLeft => self.leg_left,
+            Limb::LegRight => self.leg_right,
+        }
+    }
+
+    /// A round spent `lost` (0 to 1, at most all) of a body's depth in `limb`'s zone: the limb
+    /// loses that much function, never below 0. A `lost` that is not a number costs the limb.
+    pub(crate) fn wound(&mut self, limb: Limb, lost: f64) {
+        let lost = if lost.is_finite() {
+            lost.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let left = (self.of(limb) - lost).max(0.0);
+        *match limb {
+            Limb::ArmLeft => &mut self.arm_left,
+            Limb::ArmRight => &mut self.arm_right,
+            Limb::LegLeft => &mut self.leg_left,
+            Limb::LegRight => &mut self.leg_right,
+        } = left;
+    }
+
+    /// Whether any limb is below 1.
+    pub fn wounded(&self) -> bool {
+        Limb::ALL.iter().any(|l| self.of(*l) < 1.0)
+    }
+
+    /// The function of its worse arm (1 without wounds): a weapon is held with both, so the
+    /// one that works least says.
+    pub fn arms(&self) -> f64 {
+        self.arm_left.min(self.arm_right)
+    }
+
+    /// The function of its worse leg (1 without wounds): walking needs both.
+    pub fn legs(&self) -> f64 {
+        self.leg_left.min(self.leg_right)
+    }
+
+    /// The multiple of its launcher's dispersion the character shoots with because of its
+    /// arms: exactly 1 while they are sound.
+    pub fn spread_share(&self) -> f64 {
+        1.0 + ARM_WOUND_SPREAD * (1.0 - self.arms())
+    }
+
+    /// Whether the character can aim down its sights.
+    pub fn may_aim(&self) -> bool {
+        self.arms() >= AIM_ARM_MIN_FUNCTION
+    }
+
+    /// The share of its speed the character's legs still give: exactly 1 while they are sound.
+    pub fn speed_share(&self) -> f64 {
+        1.0 - LEG_WOUND_SLOW * (1.0 - self.legs())
+    }
+}
+
+/// What a round cost a body it went into: the damage to write into its health, the zone whose
+/// rule downs it and what its limbs lost. Written after the substep, when the world can be
+/// changed; the events that say where it went are pushed as it goes.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Wound {
+    /// The character.
+    pub target: EntityId,
+    /// The zone the round stopped in, or the last one it passed.
+    pub zone: Option<String>,
+    /// The energy each zone took, times its share: times the launcher's `damage_per_joule`
+    /// and less the target's `armor` it is the damage.
+    pub damage: f64,
+    /// A zone whose `down_above_j` the round's energy there reached.
+    pub down: Option<String>,
+    /// The function each limb lost ([`Limb::index`]).
+    pub lost: [f64; 4],
+}
+
+impl Wound {
+    fn new(target: EntityId) -> Wound {
+        Wound {
+            target,
+            zone: None,
+            damage: 0.0,
+            down: None,
+            lost: [0.0; 4],
+        }
+    }
+
+    /// The round spent `path_m` of tissue in `zone` and left `deposited_j` there; `depth_m` is
+    /// the round's own depth in tissue (`None`: it stops there, and costs a limb all it has).
+    fn hit(&mut self, zone: &HitZone, deposited_j: f64, path_m: f64, depth_m: Option<f64>) {
+        self.zone = Some(zone.name.clone());
+        if deposited_j.is_finite() {
+            self.damage += deposited_j * zone.damage;
+        }
+        if zone.down_above_j.is_some_and(|j| deposited_j >= j) {
+            self.down = Some(zone.name.clone());
+        }
+        if let Some(limb) = zone.limb {
+            let lost = match depth_m {
+                Some(depth) if depth > 0.0 && path_m.is_finite() => (path_m / depth).min(1.0),
+                _ => 1.0,
+            };
+            if let Some(slot) = self.lost.get_mut(limb.index()) {
+                *slot += lost;
+            }
+        }
+    }
+}
+
+/// What the round did in the body.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Met {
+    /// Its flight ends here.
+    Stops(Struck),
+    /// It goes on: it flew `used` metres of the substep's segment, and leaves `point` in `dir`
+    /// at `speed` (metres per second), having cost the body `wound`.
+    GoesOn {
+        used: f64,
+        point: [f64; 3],
+        dir: [f64; 3],
+        speed: f64,
+        wound: Wound,
+    },
+}
+
+fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+/// The distance from `p` to the segment `a`-`b`.
+fn to_segment(p: [f64; 3], a: [f64; 3], b: [f64; 3]) -> f64 {
+    let ab = sub(b, a);
+    let len = dot(ab, ab);
+    let t = if len > 0.0 {
+        (dot(sub(p, a), ab) / len).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let d = sub(p, ray::along(a, ab, t));
+    dot(d, d).sqrt()
+}
+
+/// The point of the segment `a`-`b` nearest to `p`.
+fn nearest_on(p: [f64; 3], a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    let ab = sub(b, a);
+    let len = dot(ab, ab);
+    let t = if len > 0.0 {
+        (dot(sub(p, a), ab) / len).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    ray::along(a, ab, t)
+}
+
+/// The body of a character in its own frame: the capsule a shot meets, and where along it the
+/// zones go.
+struct Frame {
+    /// The centres of the capsule's end spheres.
+    a: [f64; 3],
+    b: [f64; 3],
+    /// Its radius.
+    r: f64,
+    /// The sole: `a` back by the radius along the axis.
+    foot: [f64; 3],
+    /// Along the body, sole to crown.
+    u: [f64; 3],
+    /// To the body's right, across the axis.
+    right: [f64; 3],
+    /// The way the body faces (its chest), across both: down when it lies face down.
+    front: [f64; 3],
+    /// Sole to crown, metres.
+    length: f64,
+}
+
+impl Frame {
+    /// The frame of the capsule `posture` gives the character; `None` when it cannot be
+    /// measured (then the round is treated as it always was).
+    fn of(
+        position: [f64; 3],
+        yaw_deg: f64,
+        character: &Character,
+        posture: &Posture,
+    ) -> Option<Frame> {
+        let (a, b, r) = posture.capsule(position, yaw_deg, character);
+        let axis = sub(b, a);
+        let u = ray::normalize(axis)?;
+        let f = yaw_forward(yaw_deg);
+        // The facing turned 90 degrees clockwise seen from above, made square to a tilted axis.
+        let k = dot([-f.z, 0.0, f.x], u);
+        let right = ray::normalize([-f.z - k * u[0], -k * u[1], f.x - k * u[2]])?;
+        let front = cross(u, right);
+        let length = dot(axis, axis).sqrt() + 2.0 * r;
+        if !(r.is_finite() && r > 0.0 && length.is_finite() && length > 0.0) {
+            return None;
+        }
+        Some(Frame {
+            a,
+            b,
+            r,
+            foot: [a[0] - r * u[0], a[1] - r * u[1], a[2] - r * u[2]],
+            u,
+            right,
+            front,
+            length,
+        })
+    }
+
+    /// The point `along` metres from the sole up the body's axis and `beside` metres to its
+    /// right.
+    fn at(&self, along: f64, beside: f64) -> [f64; 3] {
+        let [fx, fy, fz] = self.foot;
+        [
+            fx + self.u[0] * along + self.right[0] * beside,
+            fy + self.u[1] * along + self.right[1] * beside,
+            fz + self.u[2] * along + self.right[2] * beside,
+        ]
+    }
+
+    /// The capsule of `zone`: the ends of its axis and its radius. It spans the zone's band,
+    /// shorter than the band by its width at both ends (a band shorter than its width is a
+    /// sphere at its middle), and it is shrunk to what the body's capsule holds. `None` when
+    /// nothing of it fits.
+    fn zone_capsule(&self, zone: &HitZone) -> Option<([f64; 3], [f64; 3], f64)> {
+        let width = zone.radius * self.r;
+        let beside = zone.offset * self.r;
+        let (s0, s1) = (zone.from * self.length, zone.to * self.length);
+        let (q0, q1) = if s1 - s0 >= 2.0 * width {
+            (s0 + width, s1 - width)
+        } else {
+            (0.5 * (s0 + s1), 0.5 * (s0 + s1))
+        };
+        let (p0, p1) = (self.at(q0, beside), self.at(q1, beside));
+        let hold = self.r - to_segment(p0, self.a, self.b).max(to_segment(p1, self.a, self.b));
+        let radius = width.min(hold);
+        (radius.is_finite() && radius >= MIN_ZONE_RADIUS_M).then_some((p0, p1, radius))
+    }
+}
+
+/// A zone put where the body is.
+struct ZoneShape<'z> {
+    zone: &'z HitZone,
+    /// Its axis.
+    a: [f64; 3],
+    b: [f64; 3],
+    radius: f64,
+}
+
+/// A plate put over its zone: its shell is the zone's capsule grown by `thickness`.
+struct PlateShape<'p> {
+    plate: &'p Plate,
+    /// Where the way it meets the shell is covered, in the body's frame.
+    facing: PlateFacing,
+    /// Its material, `None` for a name the world does not have (then it stops every round).
+    material: Option<&'p Material>,
+    /// The zone's axis and radius.
+    a: [f64; 3],
+    b: [f64; 3],
+    radius: f64,
+    /// How thick the shell is, shrunk to what the body's capsule holds (0: a bare layer).
+    thickness: f64,
+    zone: usize,
+}
+
+impl PlateShape<'_> {
+    /// Whether the shell is met at `point` on a side the plate covers.
+    fn covers(&self, frame: &Frame, point: [f64; 3]) -> bool {
+        let v = sub(point, nearest_on(point, self.a, self.b));
+        match self.facing {
+            PlateFacing::Front => dot(v, frame.front) > 0.0,
+            PlateFacing::Back => dot(v, frame.front) < 0.0,
+            PlateFacing::Left => dot(v, frame.right) < 0.0,
+            PlateFacing::Right => dot(v, frame.right) > 0.0,
+            PlateFacing::All => true,
+        }
+    }
+}
+
+/// What the round met first in the body.
+enum Found {
+    Zone(usize, Cut),
+    Plate(usize, Cut),
+}
+
+/// The nearest zone or plate the ray from `pos` along `dir` meets between `from` and `to`
+/// metres along it, not counting the plates of `passed` (the round is behind them). A plate
+/// wins a tie: it lies over its zone.
+#[allow(clippy::too_many_arguments)]
+fn nearest(
+    shapes: &[ZoneShape<'_>],
+    plates: &[PlateShape<'_>],
+    passed: &[usize],
+    frame: &Frame,
+    pos: [f64; 3],
+    dir: [f64; 3],
+    from: f64,
+    to: f64,
+) -> Option<Found> {
+    let mut best: Option<(f64, Found)> = None;
+    for (i, z) in shapes.iter().enumerate() {
+        if let Some(cut) = ray::cut_capsule(pos, dir, z.a, z.b, z.radius) {
+            let t = cut.hit.distance_m;
+            if t >= from - SAME_POINT_M
+                && t <= to + SAME_POINT_M
+                && best.as_ref().is_none_or(|(bt, _)| t < *bt)
+            {
+                best = Some((t, Found::Zone(i, cut)));
+            }
+        }
+    }
+    for (i, pl) in plates.iter().enumerate() {
+        if passed.contains(&i) {
+            continue;
+        }
+        if let Some(cut) = ray::cut_capsule(pos, dir, pl.a, pl.b, pl.radius + pl.thickness) {
+            let t = cut.hit.distance_m;
+            if t >= from - SAME_POINT_M
+                && t <= to + SAME_POINT_M
+                && best.as_ref().is_none_or(|(bt, _)| t <= *bt)
+                && pl.covers(frame, ray::along(pos, dir, t))
+            {
+                best = Some((t, Found::Plate(i, cut)));
+            }
+        }
+    }
+    best.map(|(_, found)| found)
+}
+
+/// The round `p` met the capsule of the character `entity` at `pos` + `dir * t_c`, where the
+/// body's capsule starts (`t_c` is where [`super::combat::impact`] found it) and it was going
+/// `speed` metres per second. Walks it through the zones and plates of the body:
+/// [`Met::Stops`] when its flight ends there (the struck surface, with the wound to write), or
+/// [`Met::GoesOn`] when it leaves the body and flies on (the events of what it passed are in
+/// `events`). `None` when the body cannot be measured: the round stops in the capsule as it
+/// always did.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn meet(
+    field: &Field,
+    p: &mut Projectile,
+    entity: &Entity,
+    posture: &Posture,
+    pos: [f64; 3],
+    dir: [f64; 3],
+    speed: f64,
+    events: &mut Vec<EventKind>,
+) -> Option<Met> {
+    let character = entity.character()?;
+    let frame = Frame::of(entity.position, entity.rotation_y_deg, character, posture)?;
+    let zones = entity.zones();
+    let mut shapes: Vec<ZoneShape<'_>> = zones
+        .iter()
+        .filter_map(|zone| {
+            let (a, b, radius) = frame.zone_capsule(zone)?;
+            Some(ZoneShape { zone, a, b, radius })
+        })
+        .collect();
+    // A plate takes its thickness off the zone it covers (at most half its radius): the zone
+    // shrinks by the thickest plate over it, and each plate is a shell from its own inner
+    // surface up to the zone's own capsule. So armour never makes the body larger than the
+    // capsule the round was tested against.
+    let worn: Vec<(usize, f64, &Plate)> = entity
+        .plates()
+        .into_iter()
+        .flat_map(|w| &w.plates)
+        .filter_map(|plate| {
+            let zone = shapes.iter().position(|s| s.zone.name == plate.zone)?;
+            let radius = shapes.get(zone)?.radius;
+            Some((zone, plate.thickness_m.min(0.5 * radius), plate))
+        })
+        .collect();
+    let lost = |zone: usize| {
+        worn.iter()
+            .filter(|(z, _, _)| *z == zone)
+            .map(|(_, t, _)| *t)
+            .fold(0.0f64, f64::max)
+    };
+    for (i, shape) in shapes.iter_mut().enumerate() {
+        shape.radius -= lost(i);
+    }
+    let plates: Vec<PlateShape<'_>> = worn
+        .iter()
+        .filter_map(|(zone, thickness, plate)| {
+            let s = shapes.get(*zone)?;
+            Some(PlateShape {
+                plate,
+                facing: plate.facing,
+                material: field.world.material(&plate.material),
+                a: s.a,
+                b: s.b,
+                radius: s.radius + lost(*zone) - thickness,
+                thickness: *thickness,
+                zone: *zone,
+            })
+        })
+        .collect();
+    if shapes.is_empty() {
+        return None;
+    }
+    let id = entity.id;
+    let mut wound = Wound::new(id);
+    let mut pos = pos;
+    let mut dir = dir;
+    let mut speed = speed;
+    let mut energy = 0.5 * p.mass_kg * speed * speed;
+    // How much of its depth in tissue the round has left, from what it spent in bodies before
+    // (`None`: it stops in the first zone).
+    let mut left = p.tissue_left_m;
+    let mut used = 0.0;
+    let mut surfaces = 0usize;
+    let mut passed = 0usize;
+    // The plates the round is behind already: from inside their shell it would meet them again.
+    let mut behind: Vec<usize> = Vec::new();
+    'body: while let Some(body) = ray::cut_capsule(pos, dir, frame.a, frame.b, frame.r) {
+        let (t_in, t_out) = (body.hit.distance_m, body.exit.distance_m);
+        // At the capsule's surface the first time; inside the body after a plate turned it.
+        let mut from = if surfaces == 0 { t_in } else { 0.0 };
+        while let Some(found) = nearest(&shapes, &plates, &behind, &frame, pos, dir, from, t_out) {
+            surfaces += 1;
+            let exhausted = surfaces > MAX_BODY_SURFACES;
+            match found {
+                Found::Plate(i, cut) => {
+                    let pl = plates.get(i)?;
+                    let plate = pl.plate;
+                    let zone = shapes.get(pl.zone)?.zone;
+                    let t = cut.hit.distance_m;
+                    let point = ray::along(pos, dir, t);
+                    let normal = cut.hit.normal;
+                    // A stopped round: the blow of the blow, a stated share; no zone rule,
+                    // no limb.
+                    fn blunt(
+                        id: EntityId,
+                        zone: &HitZone,
+                        plate: &str,
+                        at: ([f64; 3], [f64; 3], f64, f64),
+                        depth_m: Option<f64>,
+                        wound: &mut Wound,
+                    ) -> Met {
+                        let (point, normal, speed, energy) = at;
+                        wound.zone = Some(zone.name.clone());
+                        if energy.is_finite() {
+                            wound.damage += energy * BLUNT_SHARE * zone.damage;
+                        }
+                        Met::Stops(Struck {
+                            target: Some(id),
+                            point,
+                            normal,
+                            speed_mps: speed,
+                            energy_j: energy,
+                            material: Some(plate.to_owned()),
+                            depth_m,
+                            zone: Some(zone.name.clone()),
+                            plate: Some(plate.to_owned()),
+                            wound: Some(std::mem::replace(wound, Wound::new(id))),
+                        })
+                    }
+                    // (A round that starts inside a plate, at distance 0, has already gone in.)
+                    if let Some(material) = pl.material
+                        && !exhausted
+                        && t > 0.0
+                        && grazes(dir, normal, material.ricochet_deg)
+                    {
+                        let (bounced, share) = bounce(dir, normal);
+                        if share > 0.0 {
+                            let speed_out = speed * share;
+                            let mut rng = Rng::new(field.world.seed)
+                                .fork(LABEL_RICOCHET)
+                                .fork(p.id)
+                                .fork(u64::from(p.turns));
+                            let turned =
+                                away_from(turn(&mut rng, RICOCHET_SCATTER_MRAD, bounced), normal);
+                            events.push(EventKind::Ricochet {
+                                projectile: p.id,
+                                shooter: p.shooter,
+                                target: Some(id),
+                                point,
+                                normal,
+                                material: plate.material.clone(),
+                                entry_speed_mps: speed,
+                                entry_energy_j: energy,
+                                speed_mps: speed_out,
+                                energy_j: 0.5 * p.mass_kg * speed_out * speed_out,
+                            });
+                            upset(p);
+                            return Some(Met::GoesOn {
+                                used: used + t,
+                                point: ray::along(point, normal, SURFACE_SKIN_M),
+                                dir: turned,
+                                speed: speed_out,
+                                wound,
+                            });
+                        }
+                    }
+                    // The path through the plate: up to the zone where the ray enters it, else
+                    // through the shell.
+                    let core = ray::cut_capsule(pos, dir, pl.a, pl.b, pl.radius)
+                        .map(|c| c.hit.distance_m)
+                        .filter(|t_core| *t_core >= t)
+                        .unwrap_or(cut.exit.distance_m)
+                        .min(cut.exit.distance_m);
+                    let chord = (core - t).max(0.0);
+                    // A round out of surfaces, or one not described for materials, stops here.
+                    let described = if exhausted {
+                        None
+                    } else {
+                        p.diameter_mm.map(front_mm2).zip(pl.material)
+                    };
+                    match described {
+                        Some((front, material)) => {
+                            match penetrate::passage(material, p.penetrator, front, energy, chord) {
+                                penetrate::Passage::Stops { depth_m } => {
+                                    let at = (point, normal, speed, energy);
+                                    return Some(blunt(
+                                        id,
+                                        zone,
+                                        &plate.material,
+                                        at,
+                                        Some(depth_m),
+                                        &mut wound,
+                                    ));
+                                }
+                                penetrate::Passage::Exits { energy_out_j } => {
+                                    let speed_out = (2.0 * energy_out_j / p.mass_kg).sqrt();
+                                    let mut rng = Rng::new(field.world.seed)
+                                        .fork(LABEL_DEFLECTION)
+                                        .fork(p.id)
+                                        .fork(u64::from(p.turns));
+                                    let cone = (material.deflect_mrad_per_m * chord)
+                                        .min(MAX_DEFLECTION_MRAD);
+                                    let turned = turn(&mut rng, cone, dir);
+                                    let exit = ray::along(pos, dir, core);
+                                    events.push(EventKind::Penetrate {
+                                        projectile: p.id,
+                                        shooter: p.shooter,
+                                        target: id,
+                                        point,
+                                        exit,
+                                        normal,
+                                        material: Some(plate.material.clone()),
+                                        zone: Some(zone.name.clone()),
+                                        thickness_m: chord,
+                                        entry_speed_mps: speed,
+                                        entry_energy_j: energy,
+                                        speed_mps: speed_out,
+                                        energy_j: energy_out_j,
+                                    });
+                                    upset(p);
+                                    behind.push(i);
+                                    // It goes on from the plate's far side into the body.
+                                    used += core;
+                                    pos = ray::along(exit, turned, SURFACE_SKIN_M);
+                                    dir = turned;
+                                    speed = speed_out;
+                                    energy = energy_out_j;
+                                    continue 'body;
+                                }
+                            }
+                        }
+                        None => {
+                            let at = (point, normal, speed, energy);
+                            return Some(blunt(id, zone, &plate.material, at, None, &mut wound));
+                        }
+                    }
+                }
+                Found::Zone(i, cut) => {
+                    let zone = shapes.get(i)?.zone;
+                    let t = cut.hit.distance_m;
+                    let chord = (cut.exit.distance_m - t).max(0.0);
+                    // The round stops `depth` into this zone with all it has left.
+                    fn stop(
+                        p: &Projectile,
+                        id: EntityId,
+                        zone: &HitZone,
+                        at: ([f64; 3], [f64; 3], f64, f64),
+                        depth: f64,
+                        wound: &mut Wound,
+                    ) -> Met {
+                        let (point, normal, speed, energy) = at;
+                        wound.hit(zone, energy, depth, p.tissue_depth_m);
+                        Met::Stops(Struck {
+                            target: Some(id),
+                            point,
+                            normal,
+                            speed_mps: speed,
+                            energy_j: energy,
+                            material: None,
+                            depth_m: Some(depth),
+                            zone: Some(zone.name.clone()),
+                            plate: None,
+                            wound: Some(std::mem::replace(wound, Wound::new(id))),
+                        })
+                    }
+                    match left {
+                        // It has depth to spare: it leaves the zone with what is left.
+                        Some(depth) if chord < depth && !exhausted => {
+                            let deposited = energy * chord / depth;
+                            wound.hit(zone, deposited, chord, left);
+                            let energy_out = (energy - deposited).max(0.0);
+                            let speed_out = (2.0 * energy_out / p.mass_kg).sqrt();
+                            events.push(EventKind::Penetrate {
+                                projectile: p.id,
+                                shooter: p.shooter,
+                                target: id,
+                                point: ray::along(pos, dir, t),
+                                exit: ray::along(pos, dir, cut.exit.distance_m),
+                                normal: cut.hit.normal,
+                                material: None,
+                                zone: Some(zone.name.clone()),
+                                thickness_m: chord,
+                                entry_speed_mps: speed,
+                                entry_energy_j: energy,
+                                speed_mps: speed_out,
+                                energy_j: energy_out,
+                            });
+                            passed += 1;
+                            energy = energy_out;
+                            speed = speed_out;
+                            left = Some(depth - chord);
+                            // What it has left it brings into the next body.
+                            p.tissue_left_m = left;
+                            from = cut.exit.distance_m + SURFACE_SKIN_M;
+                        }
+                        // Out of tissue (or of surfaces): it stops where the depth runs out.
+                        _ => {
+                            let depth = if exhausted {
+                                0.0
+                            } else {
+                                left.unwrap_or(chord)
+                            };
+                            let at = (ray::along(pos, dir, t), cut.hit.normal, speed, energy);
+                            return Some(stop(p, id, zone, at, depth.min(chord), &mut wound));
+                        }
+                    }
+                }
+            }
+        }
+        // Nothing more in the body along its way: it leaves the capsule and flies on.
+        if passed > 0 {
+            // A round that went through tissue tumbles, as through a wall.
+            upset(p);
+        }
+        return Some(Met::GoesOn {
+            used: used + t_out,
+            point: ray::along(pos, dir, t_out + SURFACE_SKIN_M),
+            dir,
+            speed,
+            wound,
+        });
+    }
+    // Inside after a plate turned it the capsule could no longer be measured: it leaves from
+    // where it is.
+    Some(Met::GoesOn {
+        used,
+        point: pos,
+        dir,
+        speed,
+        wound,
+    })
+}

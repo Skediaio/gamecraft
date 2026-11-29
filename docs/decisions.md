@@ -8,6 +8,57 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-11-29: A body has hit zones, plates take their thickness off the zone, and a round goes through tissue by its own depth
+
+Realism first (the owner: "as real as possible"): until now a character was one scalar health
+with a flat `armor`, a hit anywhere the same, and no plate stopped a round. Wanted: what the
+research proposes at concept level (`rb-ballistics-research.md` 6.2): zones, plates on the
+currency of *Materials*, a tissue rule. Decisions (M5 step 3, `design/ballistics.md`, *Bodies*):
+
+- **Two components, opt-in, so nothing that exists moves.** A `hit_zones` component and a
+  `plates` component; a character with either has hit zones, one with neither is hit as one
+  volume with the damage it always took, to the bit: every pinned hash and every file text stay.
+  Chosen over fields of `character` (46 full struct literals in 30 files for a field of
+  `shape`; the same for `character`) and over making zones the default (the brief's own rule: a
+  zone that always applies would move every hash, and that is a re-pinning milestone).
+- **Zones are capsules in the body's own frame, by the posture.** The capsule a shot is tested
+  against first stays the broad phase (`Posture::capsule`: standing, crouched, lying along the
+  facing, leaning); a zone is a band of the body's length (sole to crown) with a radius and an
+  offset as shares of the body's radius. The simulation follows r10's posture and never the
+  drawn skeleton (M6). Where the body is too short or too thin for a zone its radius shrinks to
+  what the capsule holds. **The capsule's outline alone is not a hit**: over a shoulder or beside
+  the head the round goes on (a miss, as it would be), where a character without zones is hit
+  there as before.
+- **Eight default zones**, stated with shares, multipliers, two thresholds and four limbs: head
+  (x4, down above 80 J), thorax (x1, down above 2500 J), abdomen (x0.9), pelvis (x0.8), arms
+  (x0.6) and legs (x0.6). A pack replaces a default by name or adds a zone. The thresholds are
+  tuning: 80 J downs by the head's rule where health alone (100, x4) would need 500 J.
+- **A plate is a shell of a material over a zone, and it takes its thickness off the zone.**
+  `facing` is front, back, left, right or all around (a helmet); the material's rule of
+  *Materials* says stop, through or ricochet, with pn's draws. A stopped round costs a stated
+  tenth of the damage (`BLUNT_SHARE`), no zone rule, no limb. That the plate comes off the zone
+  rather than sitting outside it keeps the body the size of its capsule in every posture, so
+  the broad phase never misses a plate.
+- **Tissue by the round's own depth, linear in the path.** `launcher.tissue_depth_m` (M855 0.25,
+  M43 0.60, M80 0.65: the gelatin depths): a round leaves `energy * path / depth` in each zone it
+  passes, stops where the paths add up to its depth, and brings what is left into the next body
+  (the depth left is state of the projectile, hashed only once it is less than the depth). Energy
+  per front is the wrong currency for tissue (the research: two rounds of equal energy per front
+  stop at 0.23 m and 0.60 m); Poncelet is the extension to take if play says a heavy slow round
+  should go deeper than a light fast one. A round without a depth stops in the first zone. After
+  tissue a round tumbles, as after a wall.
+- **Limbs, and the worse one decides.** A limb's zone lowers that limb's function by the share of
+  the round's depth spent there; the worse arm multiplies the dispersion by `1 + 2 * loss` and
+  takes the aim below half (a rifle is held with both hands), the worse leg multiplies the speed
+  by `1 - 0.75 * loss`. The functions are simulation state, hashed under a mark written only when
+  a limb is wounded; `sim.state` lists them only then. Nothing raises them yet.
+- **Events name the zone.** `hit` gains `zone` and `plate`, `penetrate` gains `zone` (one per
+  zone passed through a body; `material` is left out there: a body is not a material), `down`
+  gains `zone`. Triggers take them as ever. No bleed-out in this step: a wound costs what the
+  round left, once.
+- **Stated numbers that are tuning:** the default table, 0.1 for the blunt share, 2 and 0.5 for
+  the arms, 0.75 for the legs, 16 zones and plates met in one body, 0.2 m for the thickest plate.
+
 ### 2026-11-29: A round goes through a material by its energy per front; the ground and a body stop it
 
 Realism first (the owner: "as real as possible"): until now the first thing a round met ended its

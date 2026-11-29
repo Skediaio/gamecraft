@@ -143,6 +143,7 @@ mod solid;
 pub mod stance;
 mod still;
 pub mod water;
+pub mod zones;
 
 pub use behaviour::{Brain, BrainState};
 pub use combat::{Fired, Magazine, Projectile};
@@ -151,6 +152,7 @@ pub use stance::{Posture, Stance};
 pub use water::{WADE_FREE_DEPTH_M, WADE_MAX_DEPTH_M, WADE_SLOWEST_SHARE, refused, wade_share};
 
 use motion::{State, Surroundings, clamp_to_disc};
+pub use zones::Limbs;
 
 /// Simulation ticks per second.
 pub const TICK_HZ: u32 = 60;
@@ -198,6 +200,10 @@ const HASH_MARK_STANCE: u64 = 0x57A6_CE5E_57A6_CE5E;
 const HASH_MARK_AIMING: u64 = 0xA161_6169_6D69_6E67;
 /// Marks the surfaces that turned the projectiles in flight in the state hash.
 const HASH_MARK_TURNS: u64 = 0x7A59_5A5E_7A59_5A5E;
+/// Marks the limbs of characters that a round wounded in the state hash.
+const HASH_MARK_LIMBS: u64 = 0x11B5_11B5_11B5_11B5;
+/// Marks the depth the rounds in flight have left in tissue in the state hash.
+const HASH_MARK_TISSUE: u64 = 0x7155_0E00_7155_0E00;
 
 /// Where a timer's countdown stands ([`Sim::start_timer`], [`Sim::stop_timer`]). Not in the
 /// document: a stopped simulation keeps none of it.
@@ -306,7 +312,7 @@ impl Default for Input {
 }
 
 /// The moving state of one character that is not in the document. A new body is at rest and
-/// not yet grounded: it settles on the ground in its first tick.
+/// not yet grounded: it settles on the ground in its first tick, with sound limbs.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Body {
     /// Metres per second, world axes.
@@ -315,6 +321,9 @@ pub struct Body {
     pub grounded: bool,
     /// How upright the body is, how far it leans and where the head looks ([`stance`] docs).
     pub posture: Posture,
+    /// How well its limbs still work: a round that went through a limb's zone lowers it
+    /// ([`zones`] docs).
+    pub limbs: Limbs,
 }
 
 /// Why the simulation refused something. `Display` gives a sentence an agent can act on.
@@ -870,6 +879,11 @@ impl Sim {
         }
     }
 
+    /// The limbs of the character `id` (sound for anything else).
+    fn limbs_of(&self, id: EntityId) -> Limbs {
+        self.bodies.get(&id).copied().unwrap_or_default().limbs
+    }
+
     /// The dispersion of the next shot of the character `id`: its launcher's own, by its
     /// posture and its motion ([`Posture::spread`]); the launcher's own for anything else.
     fn spread(&self, id: EntityId) -> f64 {
@@ -1016,7 +1030,7 @@ impl Sim {
                 pitch_deg: pitch,
                 number: 0,
                 id: projectile_id,
-                spread: self.spread(id),
+                spread: self.spread(id) * self.limbs_of(id).spread_share(),
                 aiming: false,
             },
         );
@@ -1127,7 +1141,10 @@ impl Sim {
             magazine.wait(DT, launcher);
             let input = self.inputs.get(&id).copied();
             let posture = self.posture_or_default(id);
-            let spread = self.spread(id);
+            // A wounded arm shoots worse and cannot aim; sound limbs change nothing (a share
+            // of exactly 1).
+            let limbs = self.limbs_of(id);
+            let spread = self.spread(id) * limbs.spread_share();
             let wants = entity.character().is_some()
                 && !entity.is_down()
                 && input.is_some_and(|i| i.fire)
@@ -1147,7 +1164,7 @@ impl Sim {
                         number: 0,
                         id: self.next_projectile,
                         spread,
-                        aiming: i.aiming,
+                        aiming: i.aiming && limbs.may_aim(),
                     },
                 )
             {
@@ -1181,7 +1198,7 @@ impl Sim {
                 heights.as_deref(),
                 &self.index,
                 &self.characters,
-                &self.bodies,
+                &mut self.bodies,
                 p,
             );
             self.layers_crossed = self.layers_crossed.saturating_add(
@@ -1691,7 +1708,33 @@ impl Sim {
         self.hash_timers(&mut hasher);
         self.hash_stance(&mut hasher);
         self.hash_aiming(&mut hasher);
+        self.hash_limbs(&mut hasher);
         hasher.finish()
+    }
+
+    /// The limbs of every character below sound, in id order, written only when there are any,
+    /// so a world where nobody was wounded in a limb hashes as it did before hit zones.
+    fn hash_limbs(&self, hasher: &mut StateHasher) {
+        let wounded: Vec<(EntityId, [f64; 4])> = self
+            .bodies
+            .iter()
+            .filter_map(|(id, body)| {
+                let l = body.limbs;
+                l.wounded()
+                    .then_some((*id, [l.arm_left, l.arm_right, l.leg_left, l.leg_right]))
+            })
+            .collect();
+        if wounded.is_empty() {
+            return;
+        }
+        hasher.write_u64(HASH_MARK_LIMBS);
+        hasher.write_u64(wounded.len() as u64);
+        for (id, limbs) in wounded {
+            hasher.write_u64(id.0);
+            for v in limbs {
+                hasher.write_f64(v);
+            }
+        }
     }
 
     /// The posture of every character that is not at the default, and the stance, lean and
@@ -1916,6 +1959,23 @@ impl Sim {
             for (id, turns) in turned {
                 hasher.write_u64(id);
                 hasher.write_u32(turns);
+            }
+        }
+        // Written only for rounds that have been through tissue: a world without hit zones
+        // hashes as before.
+        let in_tissue: Vec<(u64, f64)> = self
+            .projectiles
+            .iter()
+            .filter_map(|p| {
+                let left = p.tissue_left_m?;
+                (left.is_finite() && Some(left) != p.tissue_depth_m).then_some((p.id, left))
+            })
+            .collect();
+        if !in_tissue.is_empty() {
+            hasher.write_u64(HASH_MARK_TISSUE);
+            for (id, left) in in_tissue {
+                hasher.write_u64(id);
+                hasher.write_f64(left);
             }
         }
     }

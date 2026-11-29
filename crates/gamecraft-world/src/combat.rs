@@ -10,7 +10,7 @@ use crate::limits::{
     DAMAGE_PER_JOULE_MAX, DISPERSION_MAX_MRAD, HEALTH_MAX, LAUNCHER_TIME_MAX_S, MAGAZINE_MAX,
     MAX_COORDINATE_M, MAX_FLIGHT_MAX_S, MAX_NAME_CHARS, MAX_ROUTE_POINTS, MUZZLE_VELOCITY_MAX_MPS,
     PENETRATOR_MAX, PROJECTILE_DIAMETER_MAX_MM, PROJECTILE_MASS_MAX_KG, SHAPE_SIZE_MAX_M,
-    SOUND_RANGE_MAX_M,
+    SOUND_RANGE_MAX_M, TISSUE_DEPTH_MAX_M,
 };
 use serde::{Deserialize, Serialize};
 
@@ -87,6 +87,14 @@ pub struct Launcher {
     /// it is not 1.
     #[serde(default = "one", skip_serializing_if = "is_one")]
     pub penetrator: f64,
+    /// How far the round goes through a body's tissue before it stops, metres, above 0 and at
+    /// most 5: its own depth, measured in gelatin (a 5.56 with a steel tip 0.25, a steel-core
+    /// 7.62x39 0.60, a 7.62 NATO ball 0.65). A round with it goes through a limb, a body and
+    /// on into what is behind, leaving its energy in proportion to its path; without it it
+    /// stops in the first zone of a body it enters, as every round did before hit zones. Left
+    /// out: not said. Not written when left out (`docs/design/ballistics.md`, *Bodies*).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tissue_depth_m: Option<f64>,
 }
 
 impl Default for Launcher {
@@ -105,6 +113,7 @@ impl Default for Launcher {
             sound_range_m: 500.0,
             diameter_mm: None,
             penetrator: 1.0,
+            tissue_depth_m: None,
         }
     }
 }
@@ -203,7 +212,17 @@ impl Launcher {
             0.0,
             PENETRATOR_MAX,
             "",
-        )
+        )?;
+        if let Some(depth) = self.tissue_depth_m {
+            above_zero(
+                ctx,
+                "launcher.tissue_depth_m",
+                depth,
+                TISSUE_DEPTH_MAX_M,
+                " metres",
+            )?;
+        }
+        Ok(())
     }
 }
 

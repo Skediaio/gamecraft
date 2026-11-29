@@ -1,6 +1,7 @@
 //! Components: the typed pieces of data an entity carries.
 
 use crate::WorldError;
+use crate::body::{HitZones, Plates};
 use crate::cable::Cable;
 use crate::camera::Camera;
 use crate::combat::{Behaviour, Health, Launcher};
@@ -58,11 +59,15 @@ pub enum Component {
     Decal(Decal),
     /// What the entity's surfaces are made of where a projectile meets them.
     Material(MadeOf),
+    /// Where a round hits a character and what a hit costs there: the zones of its body.
+    HitZones(HitZones),
+    /// The armour a character wears over zones of its body: plates of materials.
+    Plates(Plates),
 }
 
 impl Component {
     /// Every component type name, in the order the engine lists them.
-    pub const KINDS: [&'static str; 17] = [
+    pub const KINDS: [&'static str; 19] = [
         "shape",
         "plant",
         "character",
@@ -80,11 +85,13 @@ impl Component {
         "cable",
         "decal",
         "material",
+        "hit_zones",
+        "plates",
     ];
 
     /// The type name of this component (`shape`, `plant`, `character`, `zone`,
     /// `interactable`, `light`, `tags`, `launcher`, `health`, `behaviour`, `model`, `road`,
-    /// `water`, `camera`, `cable`, `decal` or `material`), as in JSON.
+    /// `water`, `camera`, `cable`, `decal`, `material`, `hit_zones` or `plates`), as in JSON.
     pub fn kind(&self) -> &'static str {
         match self {
             Component::Shape(_) => "shape",
@@ -104,6 +111,8 @@ impl Component {
             Component::Cable(_) => "cable",
             Component::Decal(_) => "decal",
             Component::Material(_) => "material",
+            Component::HitZones(_) => "hit_zones",
+            Component::Plates(_) => "plates",
         }
     }
 
@@ -127,6 +136,8 @@ impl Component {
             Component::Cable(c) => c.validate(ctx),
             Component::Decal(d) => d.validate(ctx),
             Component::Material(m) => m.validate(ctx),
+            Component::HitZones(z) => z.validate(ctx),
+            Component::Plates(p) => p.validate(ctx),
         }
     }
 }

@@ -508,7 +508,17 @@ day):
   layer; `penetrate` and `ricochet` events and triggers on them; a wasmcheck scenario. **Open:**
   `material.set` and `material.remove` while playing; a hole and dust in the renderer where a
   round went through.
-- **Step 3, bodies**: hit zones, plates as materials, a round's own depth in tissue.
+- ~~**Step 3, bodies**~~: done 2026-11-29 (`design/ballistics.md`, *Bodies*). A `hit_zones`
+  component (eight default zones as capsules in the body's frame, where the posture puts them; a
+  pack replaces by name or adds), a `plates` component (a material of the table with a thickness
+  over a zone, front, back, left, right or all around: a plate takes its thickness off the zone),
+  a launcher's `tissue_depth_m`: a round walks the zones, meets a plate first, leaves energy in
+  tissue in proportion to its path and can go through one body into the next; each zone has a
+  share of the damage and may down at once above an energy; a limb's zone lowers that limb's
+  function (a wounded arm shoots wide and cannot aim, a wounded leg slows); `hit`, `penetrate`
+  and `down` name the zone, `hit` names the plate; a wasmcheck scenario. A character without
+  both components is hit as it always was. **Open:** a bleed-out and a way to heal; raising a
+  limb's function; the visible pose of a wound (M6).
 - **Step 4**: characters in a cell list for projectiles (the one walk per substep that remains),
   and the work counters of a shot.
 

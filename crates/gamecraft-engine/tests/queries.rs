@@ -733,7 +733,9 @@ fn component_list_describes_every_component_and_its_examples_parse() {
             "camera",
             "cable",
             "decal",
-            "material"
+            "material",
+            "hit_zones",
+            "plates"
         ]
     );
     for c in list {
@@ -747,23 +749,30 @@ fn component_list_describes_every_component_and_its_examples_parse() {
         // The example is a component entity.add accepts.
         let example = c["example"].clone();
         assert_eq!(example["type"], c["type"]);
-        if example["type"] == "material" {
-            // It names a material the example world does not have: one that does.
+        if matches!(
+            example["type"].as_str(),
+            Some("material" | "plates" | "hit_zones")
+        ) {
+            // It names a material the example world does not have: ones that do.
             let mut world = gamecraft_engine::example_world();
-            world.materials.insert(
-                example["material"].as_str().unwrap().to_string(),
-                gamecraft_world::Material {
-                    resistance_mpa: 450.0,
-                    hard: true,
-                    ricochet_deg: 20.0,
-                    deflect_mrad_per_m: 250.0,
-                    density_kg_m3: None,
-                },
-            );
+            for name in ["concrete_block", "sheet_steel"] {
+                world.materials.insert(
+                    name.to_string(),
+                    gamecraft_world::Material {
+                        resistance_mpa: 5400.0,
+                        hard: true,
+                        ricochet_deg: 20.0,
+                        deflect_mrad_per_m: 100.0,
+                        density_kg_m3: None,
+                    },
+                );
+            }
             let mut with = gamecraft_engine::Session::new(world);
+            // Zones and plates belong to a character.
+            let components = vec![json!({"type": "character"}), example];
             with.run(
                 "entity.add",
-                &json!({"position": [0, 0, 0], "components": [example]}),
+                &json!({"position": [0, 0, 0], "components": components}),
             )
             .unwrap_or_else(|e| panic!("{c}: {e}"));
             continue;
