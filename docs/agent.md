@@ -55,7 +55,11 @@ JSON lines (`gamecraft-cli serve`). The protocol, every command and its paramete
   and `{id: "Crate", roll_deg: 90}` puts a crate on its side. It is drawn, met by rays and
   solid where the three angles put it (a character walks up the ramp and is stopped by the
   crate), and the children of an instance follow its tilt. A character is never tilted, and a
-  road, water or a zone follows the yaw only.
+  road, water or a zone follows the yaw only. Scattered copies lie on their ground with
+  `entity.scatter {align: "slope"}` (at most `max_tilt_deg`, 30 unless given, times
+  `align_strength`, 1 unless given): each copy leans to the normal of the ground it stands on
+  and keeps its drawn yaw as a turn about its own up, so on a slope its `rotation_y_deg` is
+  not the number `rotation_range` drew.
 
 - **Errors** are sentences that start with the command id and name the parameter, the value and
   what is allowed; an unknown key or command names the nearest one. Read them and correct the

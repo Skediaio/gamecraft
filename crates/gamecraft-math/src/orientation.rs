@@ -209,4 +209,38 @@ impl Orientation {
         }
         Orientation::of_quat(mul(undo(base.quat()), self.quat()))
     }
+
+    /// An upright thing laid onto a slope whose unit normal is `normal`: turned from upright
+    /// towards the downhill of that normal by `lean_deg` (at most 90), so its +Y is the
+    /// leaning up axis, and then turned `yaw_deg` about that axis, as [`Orientation::yaw`]
+    /// turns an upright thing about +Y. The lean is the ground's and the yaw is the thing's
+    /// own, whatever the slope: the lean without a yaw is the same turn for a given normal and
+    /// lean, and in the frame of that leaning copy a yawed one has a yaw only.
+    ///
+    /// Only the downhill of `normal` counts: the direction of its horizontal part, which for
+    /// the normal of a plane points downhill. A `normal` that is not finite or has no
+    /// horizontal part (flat
+    /// ground), and a `lean_deg` that is not finite or not above 0, give [`Orientation::yaw`]
+    /// of `yaw_deg`, to the bit. Nothing here panics; a `yaw_deg` that is not a number gives
+    /// angles that are not numbers.
+    pub fn leaning(normal: [f64; 3], lean_deg: f64, yaw_deg: f64) -> Orientation {
+        let downhill = normal[0].phypot(normal[2]);
+        if !(normal.iter().all(|v| v.is_finite())
+            && lean_deg.is_finite()
+            && lean_deg > 0.0
+            && downhill > 0.0)
+        {
+            return Orientation::yaw(yaw_deg);
+        }
+        let lean_deg = lean_deg.min(90.0);
+        let (dx, dz) = (normal[0] / downhill, normal[2] / downhill);
+        // The lean: the shortest arc from +Y to the leaning up axis, a turn about the
+        // horizontal axis perpendicular to the downhill, (dz, 0, -dx).
+        let (s, c) = half_sin_cos(lean_deg);
+        let lean = [s * dz, 0.0, -s * dx, c];
+        // The yaw: a turn about the leaning up axis.
+        let [ux, uy, uz] = rotate(lean, [0.0, 1.0, 0.0]);
+        let (sy, cy) = half_sin_cos(yaw_deg);
+        Orientation::of_quat(mul([ux * sy, uy * sy, uz * sy, cy], lean))
+    }
 }

@@ -620,6 +620,103 @@ pub fn scatter(hashes: &mut Hashes) -> Result<(), String> {
     Ok(())
 }
 
+/// The tangent of the slope of the scatter's test plane: it descends 20 degrees towards +x.
+const TAN_20: f64 = 0.363_970_234_266_202_34;
+
+/// Scatters on a slope (`entity.scatter {align: "slope"}`): a plane descending 20 degrees
+/// towards +x with the same boxes scattered flush, with a cap and half of it, and upright; then
+/// the same boxes on flat ground, where a slope-aligned copy is upright. Each answer, the three
+/// angles of every copy as JSON numbers, then the document's text: the turns go through the
+/// maths crate's own trigonometry, so this is the oracle that they are the same bits on every
+/// target.
+pub fn scatter_slope(hashes: &mut Hashes) -> Result<(), String> {
+    let mut session = Session::new(World::new("slope", 5));
+    let heights: Vec<f64> = (0..33 * 33)
+        .map(|i| -(f64::from((i % 33) as u32) - 16.0) * 2.0 * TAN_20)
+        .collect();
+    run(
+        &mut session,
+        "terrain.set",
+        &json!({"kind": "grid", "size_m": 64, "cell_m": 2, "cols": 33, "rows": 33,
+                "heights": heights}),
+    )?;
+    let stone = json!([{"type": "shape", "kind": "box", "size": [0.6, 0.5, 0.8],
+                        "color": [0.4, 0.35, 0.3]}]);
+    let calls = [
+        json!({"count": 150, "seed": 7, "name": "Flush", "align": "slope", "components": stone}),
+        json!({"count": 150, "seed": 7, "name": "Capped", "align": "slope", "max_tilt_deg": 8,
+               "align_strength": 0.75, "random_rotation": false, "components": stone}),
+        json!({"count": 150, "seed": 7, "name": "Plumb", "align": "up", "components": stone}),
+    ];
+    for (index, call) in calls.iter().enumerate() {
+        let answer = run(&mut session, "entity.scatter", call)?;
+        if answer.get("placed").and_then(Value::as_u64) != Some(150) {
+            return Err(format!("scatter {} placed {answer}", index + 1));
+        }
+        hashes.push((
+            format!("scatter {}", index + 1),
+            hash_text(&answer.to_string()),
+        ));
+    }
+    let turned = angles(&session, hashes)?;
+    hashes.push((
+        "angles on the slope".to_owned(),
+        hash_text(&turned.to_string()),
+    ));
+    let text = session
+        .document()
+        .to_json()
+        .map_err(|e| format!("the document does not serialise: {e}"))?;
+    hashes.push(("document".to_owned(), hash_text(&text)));
+    let loaded = World::from_json(&text).map_err(|e| format!("the document does not load: {e}"))?;
+    hashes.push((
+        "document read back".to_owned(),
+        match loaded.to_json() {
+            Ok(text) => hash_text(&text),
+            Err(e) => return Err(format!("the loaded document does not serialise: {e}")),
+        },
+    ));
+
+    // Flat ground: a slope-aligned copy stands upright, to the bit.
+    run(
+        &mut session,
+        "terrain.set",
+        &json!({"kind": "flat", "size_m": 64, "cell_m": 2}),
+    )?;
+    let answer = run(
+        &mut session,
+        "entity.scatter",
+        &json!({"count": 150, "seed": 7, "name": "Level", "align": "slope",
+                "max_tilt_deg": 45, "align_strength": 0.5, "components": stone}),
+    )?;
+    hashes.push((
+        "scatter on flat ground".to_owned(),
+        hash_text(&answer.to_string()),
+    ));
+    let level = angles(&session, hashes)?;
+    hashes.push((
+        "angles on flat ground".to_owned(),
+        hash_text(&level.to_string()),
+    ));
+    Ok(())
+}
+
+/// The three angles and the height of every entity of the session's current world, as JSON
+/// numbers; records first how many of them have a tilt.
+fn angles(session: &Session, hashes: &mut Hashes) -> Result<Value, String> {
+    let mut tilted = 0usize;
+    let list: Vec<Value> = session
+        .current_world()
+        .entities()
+        .map(|e| {
+            tilted += usize::from(e.pitch_deg != 0.0 || e.roll_deg != 0.0);
+            json!([e.rotation_y_deg, e.pitch_deg, e.roll_deg, e.position[1]])
+        })
+        .collect();
+    hashes.push(("copies with a tilt".to_owned(), tilted.to_string()));
+    Ok(Value::Array(list))
+}
+
 /// The entity ids of the physics scene: the ground, the two obstacles, then the boxes in the
 /// order they are created, so that id order is creation order.
 const GROUND: EntityId = EntityId(0);

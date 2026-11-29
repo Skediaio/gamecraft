@@ -40,6 +40,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "navigation",
             "walk-the-mesh",
             "physics-600-ticks",
+            "scatter-slope",
         ]
     );
 }
@@ -202,6 +203,32 @@ fn a_flattening_road_is_levelled_the_same_way_in_two_sessions() {
         "a rebuild in place is not the whole build"
     );
     assert_eq!(o.hashes[4].1, o.hashes[6].1, "the two sessions part");
+
+#[test]
+fn the_scatter_on_a_slope_tilts_its_copies_and_flat_ground_does_not() {
+    let o = outcome("scatter-slope");
+    assert_eq!(
+        labels(&o),
+        [
+            "scatter 1",
+            "scatter 2",
+            "scatter 3",
+            "copies with a tilt",
+            "angles on the slope",
+            "document",
+            "document read back",
+            "scatter on flat ground",
+            "copies with a tilt",
+            "angles on flat ground",
+        ]
+    );
+    // Flush, capped and half: two of the three scatters lean; the upright one does not.
+    assert_eq!(o.hashes[3].1, "300", "{:?}", o.hashes[3]);
+    assert_ne!(o.hashes[4].1, o.hashes[9].1);
+    // On flat ground nothing leans, so the count is what it was.
+    assert_eq!(o.hashes[8].1, "300", "{:?}", o.hashes[8]);
+    // A document read from its text is written the same.
+    assert_eq!(o.hashes[5].1, o.hashes[6].1);
 }
 
 #[test]

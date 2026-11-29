@@ -160,8 +160,10 @@ is bit-identical: the example world played for 600 ticks with every kind of inpu
 final hashes are the golden hashes of the CLI tests), `query.aim` solutions in still air and in
 wind, a 4 km noise terrain with layers, paint rules and sculpting (heights in bands of 128 rows,
 layer weights, interpolated heights and normals), two `entity.scatter` calls with the
-document they leave, a road that levels the ground under it (rebuilt edit by edit and built in
-one go from the saved document, then a character walked for a second in both sessions), the
+document they leave, and the same boxes scattered on a 20 degree slope, flush, capped and half,
+and on flat ground (`scatter-slope`: the three angles of every copy, which go through the maths
+crate's own trigonometry), a road that levels the ground under it (rebuilt edit by edit and built
+in one go from the saved document, then a character walked for a second in both sessions), the
 navigation mesh of a built world (the hash of every tile and five
 `nav.path` answers), and characters walking that mesh (`gm.order {path: "nav"}`: a squad round
 a wall, a wall dropped on a scout's way, a patrol through a gate; every order's answer and the

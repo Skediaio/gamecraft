@@ -336,3 +336,179 @@ fn hostile_numbers_never_panic() {
     );
     assert_eq!(MAX_TILT_DEG, 180.0);
 }
+
+/// The unit normal of a plane that descends `slope_deg` towards the horizontal direction
+/// `(dx, dz)`: its horizontal part points downhill.
+fn plane_normal(slope_deg: f64, downhill: [f64; 2]) -> [f64; 3] {
+    let (s, c) = deg_to_rad(slope_deg).psin_cos();
+    [s * downhill[0], c, s * downhill[1]]
+}
+
+/// The angle between two unit vectors, degrees.
+fn angle_between(a: [f64; 3], b: [f64; 3]) -> f64 {
+    let dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    crate::rad_to_deg(dot.clamp(-1.0, 1.0).pacos())
+}
+
+#[test]
+fn leaning_lays_the_up_axis_on_the_slope_and_spins_the_yaw_about_it() {
+    let east = [1.0, 0.0];
+    for slope in [5.0, 20.0, 45.0, 70.0] {
+        for downhill in [east, [0.0, 1.0], [-0.6, 0.8], [0.6, -0.8]] {
+            let normal = plane_normal(slope, downhill);
+            for yaw in [0.0, 90.0, 137.25, -60.0, 359.0, 740.5] {
+                let o = Orientation::leaning(normal, slope, yaw);
+                assert!(o.is_finite() && !o.is_upright(), "{o:?}");
+                // Its +Y is the normal.
+                let up = o.turn([0.0, 1.0, 0.0]);
+                assert!(close3(up, normal), "{slope} {downhill:?} {yaw}: {up:?}");
+                // Independently: the shortest arc from +Y to the normal (the lean, downhill),
+                // then a turn about the normal by the yaw, as a yaw turns an upright thing
+                // about +Y.
+                let n = DVec3::new(normal[0], normal[1], normal[2]);
+                let expected = DQuat::from_axis_angle(n, deg_to_rad(yaw))
+                    * DQuat::from_rotation_arc(DVec3::Y, n);
+                let got = o.quaternion();
+                for v in [
+                    [0.7, -1.3, 2.9],
+                    [1.0, 0.0, 0.0],
+                    [0.0, 0.0, -1.0],
+                    [0.0, 1.0, 0.0],
+                ] {
+                    let a = o.turn(v);
+                    let b = expected * DVec3::new(v[0], v[1], v[2]);
+                    assert!(
+                        close3(a, [b.x, b.y, b.z]),
+                        "{slope} {downhill:?} {yaw}: {v:?} -> {a:?} vs {b:?}"
+                    );
+                }
+                assert!((got.length() - 1.0).abs() < 1e-12);
+            }
+        }
+    }
+}
+
+#[test]
+fn leaning_less_than_the_slope_keeps_the_downhill_and_the_lean_asked() {
+    let normal = plane_normal(35.0, [-0.8, 0.6]);
+    for lean in [0.0, 1.0, 10.0, 34.999, 35.0] {
+        let o = Orientation::leaning(normal, lean, 200.0);
+        let up = o.turn([0.0, 1.0, 0.0]);
+        assert!(close(angle_between(up, [0.0, 1.0, 0.0]), lean), "{up:?}");
+        // Straight downhill, in the vertical plane through the normal.
+        let (s, c) = deg_to_rad(lean).psin_cos();
+        assert!(close3(up, [-0.8 * s, c, 0.6 * s]), "{lean}: {up:?}");
+        // A lean of the slope itself puts the up axis on the normal, from any yaw.
+        for yaw in [0.0, 200.0, 271.7] {
+            let o = Orientation::leaning(normal, 35.0, yaw);
+            assert!(close3(o.turn([0.0, 1.0, 0.0]), normal), "{yaw}");
+        }
+    }
+    // Past horizontal a lean is stopped at 90 degrees; a negative one is no lean.
+    let o = Orientation::leaning(normal, 120.0, 200.0);
+    let up = o.turn([0.0, 1.0, 0.0]);
+    assert!(
+        close(up[1], 0.0) && close(up[0], -0.8) && close(up[2], 0.6),
+        "{up:?}"
+    );
+    assert_eq!(
+        Orientation::leaning(normal, -30.0, 200.0),
+        Orientation::yaw(200.0)
+    );
+    // No lean at all keeps the yaw to the bit, whatever the ground.
+    assert_eq!(
+        Orientation::leaning(normal, 0.0, -0.0),
+        Orientation::yaw(-0.0)
+    );
+    assert_eq!(
+        Orientation::leaning(normal, -0.0, 123.45),
+        Orientation::yaw(123.45)
+    );
+    // Flat ground has no downhill to lean to: upright, the yaw kept.
+    for flat in [[0.0, 1.0, 0.0], [-0.0, 2.5, 0.0], [0.0, 1e-9, 0.0]] {
+        assert_eq!(
+            Orientation::leaning(flat, 30.0, 77.0),
+            Orientation::yaw(77.0)
+        );
+    }
+    // The length of the normal does not matter, only its downhill.
+    let o = Orientation::leaning(
+        [normal[0] * 40.0, normal[1] * 40.0, normal[2] * 40.0],
+        12.0,
+        0.0,
+    );
+    let same = Orientation::leaning(plane_normal(35.0, [-0.8, 0.6]), 12.0, 0.0);
+    assert!(close3(o.turn([0.0, 1.0, 0.0]), same.turn([0.0, 1.0, 0.0])));
+}
+
+#[test]
+fn leaning_reads_back_as_angles_that_turn_the_same_way() {
+    for (slope, downhill, lean, yaw) in [
+        (20.0, [1.0, 0.0], 20.0, 0.0),
+        (20.0, [1.0, 0.0], 20.0, 45.0),
+        (20.0, [1.0, 0.0], 20.0, 90.0),
+        (33.0, [0.6, 0.8], 12.5, 137.25),
+        (80.0, [-1.0, 0.0], 80.0, 271.7),
+        (45.0, [0.0, -1.0], 90.0, 10.0),
+    ] {
+        let o = Orientation::leaning(plane_normal(slope, downhill), lean, yaw);
+        assert!(o.is_finite(), "{o:?}");
+        assert!(o.pitch_deg >= -90.0 && o.pitch_deg <= 90.0, "{o:?}");
+        assert!(o.roll_deg > -180.0 && o.roll_deg <= 180.0, "{o:?}");
+        assert!(wrap_deg(o.yaw_deg) == o.yaw_deg, "{o:?}");
+        assert!(
+            o.pitch_deg.abs() <= lean + 1e-9 && o.roll_deg.abs() <= lean + 1e-9,
+            "{o:?}"
+        );
+        let back = Orientation::of_quaternion(o.quaternion());
+        for v in [[0.7, -1.3, 2.9], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]] {
+            assert!(close3(o.turn(v), back.turn(v)), "{o:?} -> {back:?}");
+        }
+        // The yaw is a turn about the copy's own up: relative to the leaning copy without a
+        // yaw there is a yaw only.
+        let bare = Orientation::leaning(plane_normal(slope, downhill), lean, 0.0);
+        let relative = o.relative_to(bare);
+        assert!(
+            close(relative.pitch_deg, 0.0) && close(relative.roll_deg, 0.0),
+            "{relative:?}"
+        );
+        assert!(close(relative.yaw_deg, wrap_deg(yaw)), "{relative:?} {yaw}");
+        // The same inputs give the same angles, to the bit.
+        assert_eq!(
+            Orientation::leaning(plane_normal(slope, downhill), lean, yaw),
+            o
+        );
+    }
+}
+
+#[test]
+fn leaning_on_hostile_numbers_is_upright_and_never_panics() {
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        for normal in [[bad, 1.0, 0.0], [0.0, bad, 0.0], [bad, bad, bad]] {
+            let o = Orientation::leaning(normal, 30.0, 15.0);
+            assert_eq!(o, Orientation::yaw(15.0), "{normal:?}");
+            assert!(Orientation::leaning(normal, bad, 15.0).is_upright());
+        }
+        assert_eq!(
+            Orientation::leaning([0.0, 1.0, 0.0], bad, 15.0),
+            Orientation::yaw(15.0)
+        );
+        // A yaw that is not a number gives angles that are not numbers: nothing panics.
+        let o = Orientation::leaning([0.3, 0.9, 0.0], 20.0, bad);
+        assert!(!o.is_finite());
+    }
+    // A zero or a downward normal has no downhill that means anything: upright.
+    assert_eq!(
+        Orientation::leaning([0.0, 0.0, 0.0], 30.0, 1.0),
+        Orientation::yaw(1.0)
+    );
+    assert_eq!(
+        Orientation::leaning([0.0, -1.0, 0.0], 30.0, 1.0),
+        Orientation::yaw(1.0)
+    );
+    // Subnormal downhill components still lean the right way (no division by zero).
+    let tiny = Orientation::leaning([f64::from_bits(1), 1.0, 0.0], 30.0, 1.0);
+    let up = tiny.turn([0.0, 1.0, 0.0]);
+    assert!(up.iter().all(|v| v.is_finite()) && close(angle_between(up, [0.0, 1.0, 0.0]), 30.0));
+    assert!(close3(up, plane_normal(30.0, [1.0, 0.0])), "{up:?}");
+}

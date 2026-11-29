@@ -394,3 +394,154 @@ fn the_m0_scenario_ends_with_a_picture() {
     let _: &Value = &reply;
     assert!(s.finish());
 }
+
+/// The tangent of the slope of the test plane: it descends 20 degrees towards +x (east).
+const TAN_20: f64 = 0.363_970_234_266_202_34;
+
+/// A world of red posts (0.5 m wide, 3 m tall, a seed of their own) scattered on a plane that
+/// descends 20 degrees towards +x: upright, or lying on the slope with `align: "slope"` when
+/// `slope` is true. Returns the file.
+fn posts(dir: &Temp, file: &str, slope: bool) {
+    let heights: Vec<String> = (0..33 * 33)
+        .map(|i| {
+            let col = f64::from((i % 33) as u32) - 16.0;
+            (-col * 2.0 * TAN_20).to_string()
+        })
+        .collect();
+    let terrain = format!(
+        r#"{{"kind":"grid","size_m":64,"cell_m":2,"cols":33,"rows":33,"heights":[{}]}}"#,
+        heights.join(",")
+    );
+    let mut scatter = String::from(
+        r#"{"count":14,"seed":3,"name":"Post","center":[0,0],"radius_m":20,"min_distance_m":9,"random_rotation":false,"components":[{"type":"shape","kind":"box","size":[0.5,3,0.5],"color":[1,0.05,0.05]}]}"#,
+    );
+    if slope {
+        scatter.truncate(scatter.len() - 1);
+        scatter.push_str(r#","align":"slope"}"#);
+    }
+    let args = [
+        "run",
+        "--new",
+        r#"{"name":"slope","seed":3}"#,
+        "--cmd",
+        "terrain.set",
+        "--params",
+        &terrain,
+        "--cmd",
+        "entity.scatter",
+        "--params",
+        &scatter,
+        "--out",
+        file,
+    ];
+    let made = run_in(&dir.0, &args);
+    assert_eq!(made.code, 0, "{}", made.err);
+}
+
+/// Renders `file` from the south, looking north over the posts: east, downhill, is to the
+/// right. Returns the picture.
+fn from_the_south(dir: &Temp, file: &str, png: &str) -> Option<(u32, u32, Vec<u8>)> {
+    let r = run_in(
+        &dir.0,
+        &[
+            "render",
+            file,
+            "--out",
+            png,
+            "--size",
+            "480x270",
+            "--camera",
+            r#"{"position":[0,6,34],"target":[0,2,0],"fov_y_deg":60}"#,
+        ],
+    );
+    if r.code != 0 && !has_gpu(&r.err) {
+        return None;
+    }
+    assert_eq!(r.code, 0, "{}", r.err);
+    Some(decode_rgba(&std::fs::read(dir.path(png)).unwrap()))
+}
+
+/// The red pixels of a picture: whether each pixel is the posts' red, how many there are, and
+/// their centre of mass in columns from the left.
+fn red(picture: &(u32, u32, Vec<u8>)) -> (Vec<bool>, usize, f64) {
+    let (w, h, rgba) = (picture.0 as usize, picture.1 as usize, &picture.2);
+    let mut mask = vec![false; w * h];
+    let (mut n, mut sum) = (0usize, 0f64);
+    for i in 0..w * h {
+        let (r, g, b) = (
+            i32::from(rgba[i * 4]),
+            i32::from(rgba[i * 4 + 1]),
+            i32::from(rgba[i * 4 + 2]),
+        );
+        if r > 110 && r > g * 2 && r > b * 2 {
+            mask[i] = true;
+            n += 1;
+            sum += (i % w) as f64;
+        }
+    }
+    let centre = if n == 0 { f64::NAN } else { sum / n as f64 };
+    (mask, n, centre)
+}
+
+#[test]
+fn scattered_posts_on_a_slope_lean_downhill() {
+    let dir = Temp::new("slope");
+    posts(&dir, "up.gamecraft", false);
+    posts(&dir, "slope.gamecraft", true);
+    let (Some(up), Some(laid)) = (
+        from_the_south(&dir, "up.gamecraft", "up.png"),
+        from_the_south(&dir, "slope.gamecraft", "slope.png"),
+    ) else {
+        return;
+    };
+    // The same posts stand at the same places; only their lean differs: the upright ones
+    // have no tilt in the file, every leaning one has one.
+    let text = |file: &str| std::fs::read_to_string(dir.path(file)).unwrap();
+    let (up_text, laid_text) = (text("up.gamecraft"), text("slope.gamecraft"));
+    let count = |t: &str, needle: &str| t.matches(needle).count();
+    let posts_placed = count(&up_text, "\"name\": \"Post ");
+    assert!(posts_placed >= 8, "{posts_placed} posts were placed");
+    assert_eq!(count(&laid_text, "\"name\": \"Post "), posts_placed);
+    assert_eq!(
+        count(&up_text, "pitch_deg") + count(&up_text, "roll_deg"),
+        0,
+        "{up_text}"
+    );
+    assert_eq!(
+        count(&laid_text, "pitch_deg") + count(&laid_text, "roll_deg"),
+        posts_placed,
+        "{laid_text}"
+    );
+
+    let (up_mask, up_n, up_centre) = red(&up);
+    let (laid_mask, laid_n, laid_centre) = red(&laid);
+    assert!(up_n > 200 && laid_n > 200, "{up_n} {laid_n}");
+    // Every post leans downhill, to the right of the picture: its red moves right, and what
+    // it covers is no longer what the upright post covered.
+    assert!(
+        laid_centre > up_centre + 1.0,
+        "the leaning posts' centre is at {laid_centre}, the upright posts' at {up_centre}"
+    );
+    let moved = up_mask
+        .iter()
+        .zip(&laid_mask)
+        .filter(|(a, b)| a != b)
+        .count();
+    assert!(moved * 5 > up_n, "{moved} pixels moved of {up_n} red ones");
+    println!(
+        "{posts_placed} posts; upright: {up_n} red pixels, centre at column {up_centre}; on \
+         the slope: {laid_n} red pixels, centre at column {laid_centre}; {moved} pixels moved"
+    );
+    // For a person to look at.
+    if let Some(out) = std::env::var_os("GAMECRAFT_OUT_DIR") {
+        let out = PathBuf::from(out);
+        std::fs::create_dir_all(&out).unwrap();
+        for name in ["up.png", "slope.png"] {
+            std::fs::copy(
+                dir.path(name),
+                out.join(format!("render-scatter-slope-{name}")),
+            )
+            .unwrap();
+        }
+    }
+}
