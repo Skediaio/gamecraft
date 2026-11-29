@@ -361,7 +361,9 @@ pub struct Game {
     stopped_characters: (Option<u64>, Vec<EntityId>),
     /// Whether the window opened the project folder itself ([`Game::from_project`]): then the
     /// cooked far levels of the project are kept in it ([`Game::far_level_cache`]), while the
-    /// window's automation writes nothing else there.
+    /// window's automation writes nothing else there. Only where [`Game::far_level_cache`]
+    /// exists: natively.
+    #[cfg(not(target_arch = "wasm32"))]
     owns_project: bool,
 }
 
@@ -523,6 +525,7 @@ impl Game {
         asked: Option<ViewMode>,
     ) -> Game {
         // A game that opened a project (`from_project`) owns its folder.
+        #[cfg(not(target_arch = "wasm32"))]
         let owns_project = project.is_some();
         let mut game = Game {
             host,
@@ -557,6 +560,7 @@ impl Game {
                 sim_start_ms: 0.0,
             },
             stopped_characters: (None, Vec::new()),
+            #[cfg(not(target_arch = "wasm32"))]
             owns_project,
             controls_saved: 0,
             keeps_controls: false,
