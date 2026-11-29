@@ -182,6 +182,146 @@ fn a_flattening_road_levels_the_ground_across_its_width_and_leaves_the_rest() {
 }
 
 #[test]
+fn a_zone_is_the_footprint_and_shoulder_and_is_levelled_whole() {
+    // 256 m at 1 m: tiles of 128 m, with their one inner border along z = 0.
+    let mut world = World::new("edge", 1);
+    world.terrain = Some(slope(256.0, 1.0));
+    // A road along x at z = -5, 6 m wide, with a shoulder of 8 m: its zone runs from z = -16
+    // to 6, over the tile border at z = 0, which the box of its centre line does not reach.
+    let id = add_road(
+        &mut world,
+        "edge",
+        vec![[-100.0, -5.0], [100.0, -5.0]],
+        RoadFlatten {
+            shoulder_m: 8.0,
+            max_cut_m: None,
+        },
+    );
+    world.validate().unwrap();
+    assert_eq!(
+        world.entity(id).unwrap().flattener().unwrap().zone(),
+        ([-111.0, -16.0], [111.0, 6.0])
+    );
+    let g = ground(&world);
+    let field = &g.field;
+    let natural = world.terrain.as_ref().unwrap().build().unwrap();
+    let at = |z: f64| field.height_at(0.0, z).unwrap();
+    let slope_at = |z: f64| natural.height_at(0.0, z).unwrap();
+    let bed = -5.0 * TAN_20;
+    // Inside the footprint, on both sides of the tile border, the bed is level.
+    for z in [-7.5, -5.0, -2.0] {
+        close(at(z), bed, "the bed");
+    }
+    // Half way into the shoulder (z = 2, 4 m beyond the edge) the ground is half way back to
+    // the slope: in the tile the centre line does not meet, where it stayed the slope before.
+    close(
+        at(2.0),
+        (slope_at(2.0) + bed) / 2.0,
+        "the shoulder beyond the border",
+    );
+    // At the end of the shoulder and beyond it, the slope itself, to the bit.
+    for z in [6.0, 8.0, 20.0] {
+        assert_eq!(at(z), slope_at(z), "z = {z}");
+    }
+}
+
+#[test]
+fn the_zones_a_change_moves_are_the_ones_the_ground_computes_again() {
+    // 1024 m at 2 m: 16 tiles of 256 m.
+    let (mut world, level, climb) = roads(1024.0, 2.0);
+    let level_zone = ([-263.0, -7.0], [263.0, 7.0]);
+    let climb_zone = ([289.0, -267.0], [311.0, 267.0]);
+    let zones = |before: &World, now: &World| {
+        let changes = now.changes_since(before).unwrap();
+        now.flattening_zones_changed(before, &changes.touched())
+            .collect::<Vec<_>>()
+    };
+    // Nothing changed, a colour, an entity that is no road, a road without `flatten`: no zone.
+    let before = world.clone();
+    assert!(zones(&before, &world).is_empty());
+    road_mut(&mut world, level).color = [0.3, 0.3, 0.3];
+    assert!(zones(&before, &world).is_empty());
+    world
+        .add_entity(EntityDraft {
+            name: "Lamp".into(),
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let before = world.clone();
+    add_road(
+        &mut world,
+        "plain",
+        vec![[-50.0, 400.0], [50.0, 400.0]],
+        LEVEL,
+    );
+    let plain = world.find("plain").unwrap();
+    road_mut(&mut world, plain).flatten = None;
+    assert!(zones(&before, &world).is_empty());
+    // A road that stops flattening: its zone as it was.
+    let before = world.clone();
+    road_mut(&mut world, level).flatten = None;
+    assert_eq!(zones(&before, &world), vec![level_zone]);
+    // One that starts, wider: its zone as it is.
+    let before = world.clone();
+    road_mut(&mut world, level).flatten = Some(RoadFlatten {
+        shoulder_m: 20.0,
+        max_cut_m: None,
+    });
+    assert_eq!(
+        zones(&before, &world),
+        vec![([-279.0, -23.0], [279.0, 23.0])]
+    );
+    // One that moved: both, the old zone first.
+    let before = world.clone();
+    road_mut(&mut world, climb).width_m = 10.0;
+    assert_eq!(
+        zones(&before, &world),
+        vec![climb_zone, ([287.0, -269.0], [313.0, 269.0])]
+    );
+    // Both roads in one change: in id order, level first.
+    let before = world.clone();
+    road_mut(&mut world, level).flatten = None;
+    road_mut(&mut world, climb).flatten = None;
+    assert_eq!(
+        zones(&before, &world),
+        vec![
+            ([-279.0, -23.0], [279.0, 23.0]),
+            ([287.0, -269.0], [313.0, 269.0])
+        ]
+    );
+    // The zones over a place on the terrain: the roads whose zone meets it, whole.
+    road_mut(&mut world, level).flatten = Some(LEVEL);
+    road_mut(&mut world, climb).flatten = Some(RoadFlatten {
+        shoulder_m: 8.0,
+        max_cut_m: Some(0.5),
+    });
+    assert_eq!(
+        world
+            .flattening_zones_over([-10.0, 400.0, 10.0, 420.0])
+            .collect::<Vec<_>>(),
+        Vec::<([f64; 2], [f64; 2])>::new()
+    );
+    assert_eq!(
+        world
+            .flattening_zones_over([-270.0, -5.0, -250.0, 5.0])
+            .collect::<Vec<_>>(),
+        vec![level_zone]
+    );
+    // The rim of a zone, shoulder only, counts; just outside it does not.
+    assert_eq!(
+        world
+            .flattening_zones_over([100.0, 6.0, 110.0, 20.0])
+            .collect::<Vec<_>>(),
+        vec![level_zone]
+    );
+    assert!(
+        world
+            .flattening_zones_over([100.0, 7.5, 110.0, 20.0])
+            .next()
+            .is_none()
+    );
+}
+#[test]
 fn a_flat_end_cuts_the_levelled_ground_square() {
     let (mut world, level, climb) = roads(256.0, 1.0);
     road_mut(&mut world, level).ends = RoadEnds::Flat;

@@ -253,8 +253,10 @@ pub(crate) fn standing_place(entity: &Entity) -> Option<Place> {
 }
 
 /// Marks what an edit between the slot's `base` and `current` touched, then makes `current`
-/// the base. Called before a command reads the mesh.
-pub(crate) fn sync_nav(slot: &mut NavSlot, current: &World) {
+/// the base. Called before a command reads the mesh. `levelled` says whether roads flatten the
+/// ground of `current` ([`gamecraft_world::Ground::natural`] is kept): then a sculpt edit
+/// moves the bed of every flattening road whose zone it meets, along the whole zone.
+pub(crate) fn sync_nav(slot: &mut NavSlot, current: &World, levelled: bool) {
     if slot.base == *current {
         return;
     }
@@ -262,6 +264,15 @@ pub(crate) fn sync_nav(slot: &mut NavSlot, current: &World) {
     let mut marked = false;
     match current.changed_entities_since(&base) {
         Some(changed) => {
+            // A road that started or stopped flattening the ground, or whose zone moved: the
+            // tiles under its zone, before and after. It is what the ground computes again
+            // for that road (`World::rebuild_ground`), asked of the same change; a road has
+            // no solid and is no edit of the terrain, so nothing else marks these, and a way
+            // over them was planned over the bed as it was.
+            for (lo, hi) in current.flattening_zones_changed(&base, &changed) {
+                slot.cache.mark_dirty(lo, hi);
+                marked = true;
+            }
             // New or changed entities: the tiles their solids lie in, before and after (the
             // erosion of any agent reaches 5 m beyond a solid).
             for id in changed {
@@ -314,8 +325,17 @@ pub(crate) fn sync_nav(slot: &mut NavSlot, current: &World) {
                 .filter(|edit| !edit.is_paint());
             match sculpt {
                 Some(edit) => {
-                    let [x0, z0, x1, z1] = edit.bounds();
+                    let area = edit.bounds();
+                    let [x0, z0, x1, z1] = area;
                     slot.cache.mark_dirty([x0, z0], [x1, z1]);
+                    // A flattening road's bed follows the ground along its whole length: a
+                    // sculpt edit that meets its zone moves the bed farther than the edit
+                    // reaches (the same tiles `World::rebuild_ground` computes again).
+                    if levelled {
+                        for (lo, hi) in current.flattening_zones_over(area) {
+                            slot.cache.mark_dirty(lo, hi);
+                        }
+                    }
                     marked = true;
                 }
                 None if same_grid

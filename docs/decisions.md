@@ -365,6 +365,8 @@ take a crate. Decisions (`design/navigation.md`):
 - **Derived, lazy and per tile.** The mesh is never written or hashed; a query builds the tiles
   it enters and an edit marks only the tiles it touches dirty, like the terrain's tiles and the
   spatial index. The agent is data given with each command and the mesh is cached per agent.
+  What follows from the ground under a flattening road goes stale by the same zones the ground
+  computes again (`World::flattening_zones_changed`, `flattening_zones_over`, 2026-11-29).
 
 ### 2026-11-28: The window's control channel is a Unix domain socket, one connection at a time; Windows gets a named pipe
 

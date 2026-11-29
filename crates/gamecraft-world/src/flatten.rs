@@ -114,9 +114,14 @@ impl Flattener {
             if !finite || seg.len <= 0.0 {
                 return None;
             }
-            for (((lo, hi), a), b) in lo.iter_mut().zip(hi.iter_mut()).zip(a).zip(b) {
-                *lo = (*lo).min(a).min(b);
-                *hi = (*hi).max(a).max(b);
+            // The zone is around the footprint and the shoulder (the span's reach box), not
+            // the centre line alone: a wide road, or a wide shoulder, levels samples in a
+            // terrain tile the centre line does not meet.
+            let (box_lo, box_hi) = reach_box;
+            for (((lo, hi), v_lo), v_hi) in lo.iter_mut().zip(hi.iter_mut()).zip(box_lo).zip(box_hi)
+            {
+                *lo = (*lo).min(v_lo);
+                *hi = (*hi).max(v_hi);
             }
             spans.push(Span {
                 a,
@@ -156,6 +161,16 @@ impl Flattener {
     /// The `flatten` of the road.
     pub fn flatten(&self) -> &RoadFlatten {
         &self.flatten
+    }
+
+    /// The road's zone: the smallest box around its footprint and shoulder, in world metres,
+    /// `(min [x, z], max [x, z])`. Every sample the road can level lies inside it. What
+    /// follows from the ground under the road and is kept up to date in place, as the
+    /// navigation mesh is, is stale inside this box when the road's flattening changes
+    /// ([`crate::World::rebuild_ground`], which computes the terrain tiles that meet it
+    /// again).
+    pub fn zone(&self) -> ([f64; 2], [f64; 2]) {
+        self.zone
     }
 
     /// The samples of `grid` inside the road's zone and one more on every side; `None` when

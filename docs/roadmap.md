@@ -175,10 +175,10 @@ and rebuilt tile by tile, bit for bit the whole build (`road.add`, `road.set {fl
 `decisions.md`, *A road can level the ground under it*). Open: streaming cells near the player in
 the renderer and the simulation, derived children in layer files, cooking projects. Open after
 the flattening: junction patches where three or more roads meet, cut and fill balanced along a
-road, a retaining wall at a deep cut, and the shoulder painted as dirt by the flattening itself;
-and a road that starts or stops flattening in a running world does not mark the tiles of the
-navigation mesh under it stale yet (`nav.build` marks them by solids and by the terrain's edits),
-so a way planned there is planned over the ground as it was.
+road, a retaining wall at a deep cut, and the shoulder painted as dirt by the flattening itself.
+A road that starts or stops flattening, in a running world too, marks the tiles of the
+navigation mesh under its zone stale since 2026-11-29 (`design/navigation.md`), so a way planned
+there is planned over the ground as it is.
 
 
 Worlds of real size, made of reusable parts, by anyone.
