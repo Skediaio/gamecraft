@@ -353,3 +353,91 @@ fn an_old_world_keeps_its_file_text_and_its_hash() {
     assert_eq!(after, text);
     assert_eq!(source_hash(after.as_bytes()), EXAMPLE_SOURCE_HASH);
 }
+
+/// A prefab of one child: an instance of it has children.
+fn table_prefab() -> Prefab {
+    Prefab {
+        id: "table".into(),
+        name: "Table".into(),
+        components: vec![shape(ShapeKind::Box)],
+        children: vec![crate::PrefabChild {
+            name: "Leg".into(),
+            offset: [0.0, -0.5, 0.0],
+            rotation_y_deg: 0.0,
+            prefab: None,
+            components: vec![shape(ShapeKind::Box)],
+        }],
+    }
+}
+
+#[test]
+fn a_body_has_no_children() {
+    // The children of an entity do not follow its body (and a solid child would be a fixed
+    // collider inside the body), so a body on an entity with children is refused: the error
+    // names the entity and says why, in a document, in a change of a valid one, and from a
+    // file; and a prefab whose instance would be a body above children places nothing.
+    let mut w = World::new("w", 1);
+    w.put_prefab(table_prefab()).unwrap();
+    let table = w.spawn_prefab("table", crate::Spawn::default()).unwrap().id;
+    let leg = w.children(table)[0];
+    w.validate().unwrap();
+    let valid = w.clone();
+    w.entity_mut(table)
+        .unwrap()
+        .set_component(Component::Body(Body::default()));
+    let e = w.validate().unwrap_err().to_string();
+    assert!(
+        e.contains(&format!("entity {table}"))
+            && e.contains("children")
+            && e.contains(&format!("entity {leg}")),
+        "{e}"
+    );
+    let e = w.validate_change(&valid).unwrap_err().to_string();
+    assert!(
+        e.contains(&format!("entity {table}")) && e.contains("children"),
+        "{e}"
+    );
+    // The other way round, as a file says it: a child under a body.
+    let text = r#"{"gamecraft": 1, "next_entity_id": 3, "entities": [
+        {"id": 1, "name": "Slab", "components": [{"type": "shape", "kind": "box", "size": [2, 1, 2]}, {"type": "body"}]},
+        {"id": 2, "name": "Lid", "position": [0, 1, 0], "parent": 1, "components": [{"type": "shape", "kind": "box", "size": [1, 0.2, 1]}]}
+    ]}"#;
+    let e = World::from_json(text).unwrap_err().to_string();
+    assert!(e.contains("entity 1") && e.contains("children"), "{e}");
+    // A prefab whose instance would be a body above its children: nothing is placed, the
+    // body being the prefab's or an override's.
+    let mut w = World::new("w", 2);
+    w.put_prefab(Prefab {
+        id: "crate".into(),
+        name: "Crate".into(),
+        components: vec![shape(ShapeKind::Box), Component::Body(Body::default())],
+        children: vec![crate::PrefabChild {
+            name: "Lid".into(),
+            offset: [0.0, 0.6, 0.0],
+            rotation_y_deg: 0.0,
+            prefab: None,
+            components: vec![shape(ShapeKind::Box)],
+        }],
+    })
+    .unwrap();
+    let e = w
+        .spawn_prefab("crate", crate::Spawn::default())
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("children") && e.contains("free entity"), "{e}");
+    assert_eq!(w.entity_count(), 0, "all or nothing");
+    assert_eq!(w.next_entity_id(), EntityId(1));
+    w.put_prefab(table_prefab()).unwrap();
+    let spawn = crate::Spawn {
+        overrides: vec![Component::Body(Body::default())],
+        ..crate::Spawn::default()
+    };
+    let e = w.spawn_prefab("table", spawn).unwrap_err().to_string();
+    assert!(e.contains("children") && e.contains("free entity"), "{e}");
+    assert_eq!(w.entity_count(), 0, "all or nothing");
+    assert_eq!(w.next_entity_id(), EntityId(1));
+    // Without the body the table is placed, and it is a valid document.
+    let table = w.spawn_prefab("table", crate::Spawn::default()).unwrap().id;
+    assert_eq!(w.children(table).len(), 1);
+    w.validate().unwrap();
+}

@@ -22,7 +22,8 @@ pub const DEFAULT_RESTITUTION: f64 = 0.0;
 /// sphere) or, without one, its `model`'s bounding box is a dynamic body of the physics. It
 /// falls, tumbles, lands and sleeps, and every tick its position and its three angles are
 /// written back into the entity. A character cannot be a body (it stands upright and moves by
-/// its input), nor can a prefab's child (it moves with its parent).
+/// its input), nor can a prefab's child (it moves with its parent), nor can an entity with
+/// children (they would not follow the physics).
 ///
 /// The body is homogeneous: with `mass_kg` it has that mass at the one density its shape
 /// needs; without it, it has the mass of its shape's volume at [`DEFAULT_DENSITY_KG_M3`].

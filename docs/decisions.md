@@ -41,8 +41,10 @@ tested:
   library world's cap (65 536) says so once in `problems` and steps the bodies it has; a
   body whose pose is not a finite place within the world is taken out for good and said. A
   character cannot be a body (it stands upright), nor a prefab's child (it moves with its
-  parent); a body with children is allowed, as a walking character is, with the same known
-  limit (`agent.md`): its children stay where they were placed.
+  parent). A body with children was allowed at first, as a walking character is; **refused
+  since the review of 2026-11-29**: its children do not follow the physics, and a solid child
+  became a fixed collider inside the body, shoving it. The document refuses the component on
+  an entity with children, and `prefab.spawn` an instance that would be one.
 - **`body.add` and `body.remove` are World commands on the component; the other three are
   play commands that act at once.** The component (`mass_kg`?, `friction`?, `restitution`?,
   written only when set) is document data, so adding it is one undo step while editing and a

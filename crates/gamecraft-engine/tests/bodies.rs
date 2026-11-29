@@ -651,3 +651,46 @@ fn hostile_values_are_refused_naming_the_field() {
     let answer = s.run("sim.state", &json!({})).unwrap();
     assert_eq!(answer["bodies"].as_array().unwrap().len(), 1, "{answer}");
 }
+
+#[test]
+fn a_body_is_refused_on_an_entity_with_children() {
+    // The children of an entity do not follow its body, so a body above children is refused
+    // by name, whether it is asked of an instance or a prefab would place it.
+    let mut s = example();
+    s.run(
+        "prefab.add",
+        &json!({"id": "table", "name": "Table", "components": [{"type": "shape", "kind": "box", "size": [2, 1, 1]}],
+            "children": [{"name": "Leg", "offset": [0, -0.5, 0]}]}),
+    )
+    .unwrap();
+    let table = s
+        .run("prefab.spawn", &json!({"prefab": "table", "at": [20, 20]}))
+        .unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    refuse(
+        &mut s,
+        "body.add",
+        json!({"entity": table}),
+        &["children", "free entity"],
+    );
+    s.run(
+        "prefab.add",
+        &json!({"id": "crate", "components": [{"type": "shape", "kind": "box"}, {"type": "body"}],
+            "children": [{"name": "Lid", "offset": [0, 0.6, 0]}]}),
+    )
+    .unwrap();
+    refuse(
+        &mut s,
+        "prefab.spawn",
+        json!({"prefab": "crate", "at": [30, 30]}),
+        &["children", "free entity"],
+    );
+    // A child of an instance is no body either, as before.
+    refuse(
+        &mut s,
+        "prefab.spawn",
+        json!({"prefab": "table", "at": [40, 40], "overrides": [{"type": "body"}]}),
+        &["children", "free entity"],
+    );
+}

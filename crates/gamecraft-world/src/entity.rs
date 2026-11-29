@@ -120,7 +120,8 @@ impl Entity {
     /// The rules of a `body` component on this entity: it is no character (one stands upright
     /// and moves by its input), no child of an instance (one moves with its parent), it has a
     /// `shape` or a `model` to be the body of, and the mass it takes when none is given (its
-    /// shape's volume at the default density) is one a body can have.
+    /// shape's volume at the default density) is one a body can have. That it has no children
+    /// is the world's check ([`crate::World::validate`]): the children do not follow a body.
     fn check_body(&self, ctx: Ctx, body: &Body) -> Result<(), WorldError> {
         if self.character().is_some() {
             return Err(ctx.invalid(

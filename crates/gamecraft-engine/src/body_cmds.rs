@@ -117,8 +117,9 @@ fn add_spec() -> CommandSpec {
          what the component had, else its default: the mass of the shape's volume at 500 \
          kg/m3 (a box of 1 m is 500 kg), friction 0.5, no bounce. While editing, the body \
          starts moving when a simulation starts. Refused for a character (one stands upright \
-         and moves by its input), for a prefab's child, and for an entity with neither a \
-         `shape` nor a `model`.",
+         and moves by its input), for a prefab's child, for an entity with children (they \
+         would not follow the physics), and for an entity with neither a `shape` nor a \
+         `model`.",
         vec![
             param("entity", T::Entity, "The entity: its id or name.").required(),
             param(

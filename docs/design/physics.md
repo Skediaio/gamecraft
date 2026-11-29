@@ -441,7 +441,11 @@ example, a test of what it does, a test that bad parameters name the parameter a
   a `mass_kg` is 0.001 to 1e9, a friction 0 to 2. A body is the entity's `shape` (a box, a
   cylinder, a sphere, as the characters see it) or, without one, its `model`'s bounding box
   (whatever the model's collider; a model whose asset is not measured yet becomes a body once
-  the host hands the box over). A character cannot be a body, nor a prefab's child.
+  the host hands the box over). A character cannot be a body, nor a prefab's child, nor an
+  entity with children: they would not follow the physics, and a solid child became a fixed
+  collider inside the body, shoving it. The document refuses the component on such an
+  entity (naming it and the child), and `prefab.spawn` refuses an instance that would be
+  one, the `body` being the prefab's or an `overrides`' (review fix, 2026-11-29).
   `lock_rotation`, `ccd`, `gravity_scale` and `damping` wait for a pack that needs them.
 - ~~`body.set_velocity {id, velocity_mps?, angular_velocity_dps?}`, `body.impulse {id, impulse_ns?,
   torque_nms?, at?}` (applied in the next tick), `body.teleport {id, position?, pitch_deg?,

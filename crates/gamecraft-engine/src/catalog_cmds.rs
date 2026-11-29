@@ -958,8 +958,8 @@ const KINDS: &[Kind] = &[
                   (a box, a cylinder or a sphere) or, without one, its `model`'s bounding box. It \
                   falls, tumbles, lands and sleeps, and every tick its position and three angles \
                   are written back into the entity. body.add, body.set_velocity, body.impulse and \
-                  body.teleport drive it while playing. Not on a character (one stands upright) \
-                  nor on a prefab's child.",
+                  body.teleport drive it while playing. Not on a character (one stands upright), nor \
+                  on a prefab's child, nor on an entity with children.",
         fields: BODY_FIELDS,
         minimal: || json!({"type": "body"}),
         example: || json!({"type": "body", "mass_kg": 20, "friction": 0.7, "restitution": 0.1}),
