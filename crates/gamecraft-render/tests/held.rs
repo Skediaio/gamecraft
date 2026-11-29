@@ -2,11 +2,13 @@
 //! is drawn at the hip (the middle of the view free, the weapon lower right), and aimed (the
 //! lens of the optic mounted on the rifle on the eye's line: the middle of the view is the
 //! lens), with the optic and, on the default sight line, without one. The holds, the sockets
-//! and the lens are measured from the models' files as the host measures them. The pictures
-//! The dot of the optic's reticle is where the weapon is held: on the middle of the view
-//! when it is aimed, nowhere at the hip or when the eye hangs out of the lens. The pictures
-//! are written to `out/render-held-*.png`. The GPU tests skip without an adapter (and fail
-//! with `GAMECRAFT_REQUIRE_GPU=1`). The models are built in the test.
+//! and the lens are measured from the models' files as the host measures them. The dot of the
+//! optic's reticle is where the weapon is held: on the middle of the view when it is aimed,
+//! nowhere at the hip or when the eye hangs out of the lens. A reticle that cannot be drawn is
+//! no lens: the weapon is then aimed on its own sight line, and with two reticles of which the
+//! first cannot be drawn the lens is the second's. The pictures are written to
+//! `out/render-held-*.png`. The GPU tests skip without an adapter (and fail with
+//! `GAMECRAFT_REQUIRE_GPU=1`). The models are built in the test.
 
 #![allow(
     clippy::unwrap_used,
@@ -153,25 +155,68 @@ const APERTURE_M: f64 = 0.012;
 /// and in its front a window that declares the reticle. Looking through it from behind, the
 /// window is the middle of the view.
 fn optic() -> Vec<u8> {
-    optic_of(LENS, None)
+    optic_of(LENS, None, &[("lens", [0.0, 0.034, -0.039], dot_of(None))])
 }
 
 /// The same optic with the nearly clear glass of a real red dot, and a dot of 2 degrees
 /// across: through it the dot is seen against what is ahead.
 fn optic_clear() -> Vec<u8> {
-    optic_of([0.55, 0.7, 0.85], Some((0.12, 60.0)))
+    optic_of(
+        [0.55, 0.7, 0.85],
+        Some((0.12, 60.0)),
+        &[("lens", [0.0, 0.034, -0.039], dot_of(Some(60.0)))],
+    )
+}
+
+/// The optic of the red window whose only reticle cannot be drawn (an aperture out of
+/// range): the host warns and measures no lens, so a weapon it is mounted on is aimed on its
+/// own sight line.
+fn optic_broken() -> Vec<u8> {
+    optic_of(
+        LENS,
+        None,
+        &[("lens", [0.0, 0.034, -0.039], json!({"aperture_m": 0.5}))],
+    )
+}
+
+/// The optic of the red window with two reticles: the first in the file's order cannot be
+/// drawn (a shape that is not known) and stands 26 mm over the tube's axis; the second is the
+/// one on the axis. The lens is the second's.
+fn optic_two() -> Vec<u8> {
+    optic_of(
+        LENS,
+        None,
+        &[
+            (
+                "lens_broken",
+                [0.0, 0.06, -0.039],
+                json!({"shape": "chevron", "aperture_m": APERTURE_M}),
+            ),
+            ("lens", [0.0, 0.034, -0.039], dot_of(None)),
+        ],
+    )
+}
+
+/// The reticle the test optics declare on the tube's axis: a dot of `radius_moa` (the default
+/// when `None`) in a lens of [`APERTURE_M`].
+fn dot_of(radius_moa: Option<f64>) -> Value {
+    let mut reticle = json!({"shape": "dot", "radius_moa": 2, "aperture_m": APERTURE_M});
+    if let Some(radius_moa) = radius_moa {
+        reticle["radius_moa"] = json!(radius_moa);
+    }
+    reticle
 }
 
 /// The optic with a window of `glass`, blended with `blend` when given (the alpha of the
-/// glass, and the radius of the dot in minutes of arc; else an opaque red window and the
-/// default dot).
-fn optic_of(glass: [f64; 3], blend: Option<(f64, f64)>) -> Vec<u8> {
+/// glass; else an opaque red window), and the empty nodes that declare a reticle, `reticles`
+/// in the file's order: `(name, at, declaration)`.
+fn optic_of(
+    glass: [f64; 3],
+    blend: Option<(f64, f64)>,
+    reticles: &[(&'static str, [f64; 3], Value)],
+) -> Vec<u8> {
     let (lo, hi, wall) = (0.019, 0.049, 0.002);
     let (left, right) = (-0.015, 0.013);
-    let mut reticle = json!({"shape": "dot", "radius_moa": 2, "aperture_m": APERTURE_M});
-    if let Some((_, radius_moa)) = blend {
-        reticle["radius_moa"] = json!(radius_moa);
-    }
     let window = match blend {
         Some((alpha, _)) => Part::cube(
             "lens_glass",
@@ -187,7 +232,7 @@ fn optic_of(glass: [f64; 3], blend: Option<(f64, f64)>) -> Vec<u8> {
             glass,
         ),
     };
-    glb(&[
+    let mut parts = vec![
         Part::cube(
             "wall_top",
             [0.0, hi - wall, -0.004],
@@ -207,12 +252,18 @@ fn optic_of(glass: [f64; 3], blend: Option<(f64, f64)>) -> Vec<u8> {
             [0.002, 0.026, 0.072],
             GUN,
         ),
-        // The window's node has its origin on the tube's axis, 34 mm up, and declares the
-        // reticle; its glass is a node of its own beside it.
-        Part::empty("lens", [0.0, 0.034, -0.039])
-            .extras(json!({"gamecraft": {"reticle": reticle}})),
-        window,
-    ])
+    ];
+    // The lens nodes have their origin where their reticle is seen, and declare it; the
+    // window's glass is a node of its own after them.
+    parts.extend(
+        reticles
+            .iter()
+            .map(|(name, at, declared)| {
+                Part::empty(name, *at).extras(json!({"gamecraft": {"reticle": declared}}))
+            })
+            .chain([window]),
+    );
+    glb(&parts)
 }
 
 /// The 36 corners of a box standing on the origin, 1 m on each side and centred on x and z.
@@ -319,7 +370,14 @@ const FILES: [ModelFile; 5] = [
     ("models/optic_clear.glb", optic_clear),
 ];
 
-/// What the host measures in the models: their sockets, and what the rifles and the optic
+/// The optics with a reticle the reader of the reticles refuses: what the host measures of
+/// them comes with that one warning.
+const REFUSED: [ModelFile; 2] = [
+    ("models/optic_broken.glb", optic_broken),
+    ("models/optic_two.glb", optic_two),
+];
+
+/// What the host measures in the models: their sockets, and what the rifles and the optics
 /// declare for the first person.
 fn measure() -> (BTreeMap<String, BTreeMap<String, Socket>>, HeldModels) {
     let mut sockets = BTreeMap::new();
@@ -328,6 +386,20 @@ fn measure() -> (BTreeMap<String, BTreeMap<String, Socket>>, HeldModels) {
         let summary = gamecraft_project::inspect(&bytes(), &|_: &str| None).unwrap();
         assert!(summary.warnings().is_empty(), "{:?}", summary.warnings());
         sockets.insert(path.to_string(), summary.sockets.clone());
+        if !summary.held.is_empty() {
+            held.insert(path.to_string(), summary.held);
+        }
+    }
+    // The optics with a refused reticle: the reader's sentence is the only thing wrong with
+    // them.
+    for (path, bytes) in REFUSED {
+        let summary = gamecraft_project::inspect(&bytes(), &|_: &str| None).unwrap();
+        let warnings = summary.warnings();
+        assert_eq!(warnings.len(), 1, "{path}: {warnings:?}");
+        assert!(
+            warnings[0].contains("no reticle is drawn on this node"),
+            "{path}: {warnings:?}"
+        );
         if !summary.held.is_empty() {
             held.insert(path.to_string(), summary.held);
         }
@@ -368,6 +440,12 @@ enum Weapon {
     RifleClearOptic,
     /// The rifle on the default sight line.
     DefaultSight,
+    /// That rifle with the optic whose only reticle cannot be drawn: no lens, so it is
+    /// aimed on the default sight line all the same, the optic standing over the middle.
+    RifleBrokenOptic,
+    /// That rifle with the optic of two reticles, the first of which cannot be drawn: the
+    /// lens is the second's, on the tube's axis.
+    RifleTwoReticles,
 }
 
 /// A world with one character at the origin carrying `weapon`, and the ground it stands on.
@@ -381,6 +459,8 @@ fn world(weapon: Weapon) -> (World, gamecraft_world::HeightField) {
         Weapon::Rifle { optic } => ("models/rifle.glb", optic.then_some("models/optic.glb")),
         Weapon::RifleClearOptic => ("models/rifle.glb", Some("models/optic_clear.glb")),
         Weapon::DefaultSight => ("models/rifle_default.glb", None),
+        Weapon::RifleBrokenOptic => ("models/rifle_default.glb", Some("models/optic_broken.glb")),
+        Weapon::RifleTwoReticles => ("models/rifle_default.glb", Some("models/optic_two.glb")),
     };
     let model = Model {
         attachments: if weapon == Weapon::None {
@@ -720,4 +800,140 @@ fn the_dot_of_the_held_optic_is_on_the_sights_line_of_the_held_weapon() {
         "no dot at the hip: {:?}",
         red_pixels(&hip)
     );
+}
+
+/// What the held weapon aims on, as the host measured it and `held::carried` makes of it
+/// (no GPU): the centre of the lens of the first optic mounted on the weapon that has one,
+/// the centre of the first reticle the reader of the reticles lists. An optic with two
+/// reticles, the first of which cannot be drawn, has the second's centre for its lens. An
+/// optic whose only reticle cannot be drawn has no lens: the weapon is aimed on its own sight
+/// line, here the default one, 70 mm over its origin.
+#[test]
+fn the_weapon_aims_on_the_lens_of_the_first_reticle_the_reader_lists() {
+    // The lens of the test optics in the rifle's axes: the `rail_top` socket 83 mm up and
+    // 42 mm ahead of the origin, the lens 34 mm over the optic's and 39 mm into it.
+    let lens = [0.0, 0.117, -0.081];
+    for (weapon, name) in [
+        (Weapon::Rifle { optic: true }, "an optic with one reticle"),
+        (
+            Weapon::RifleTwoReticles,
+            "an optic with two reticles, the first of which cannot be drawn",
+        ),
+    ] {
+        let (world, _hf) = world(weapon);
+        let walker = world.entities().next().unwrap();
+        let carried = gamecraft_render::held::carried(&world, walker).expect("a weapon is carried");
+        assert!(carried.sight_is_lens, "{name}: {:?}", carried.sight_m);
+        assert!(
+            close(carried.sight_m, lens, 1e-6),
+            "{name}: {:?} against {lens:?}",
+            carried.sight_m
+        );
+    }
+    let (world, _hf) = world(Weapon::RifleBrokenOptic);
+    let walker = world.entities().next().unwrap();
+    let carried = gamecraft_render::held::carried(&world, walker).expect("a weapon is carried");
+    assert!(
+        !carried.sight_is_lens,
+        "an optic whose only reticle cannot be drawn is no lens: {:?}",
+        carried.sight_m
+    );
+    assert_eq!(
+        carried.sight_m,
+        gamecraft_world::held::DEFAULT_SIGHT_M,
+        "the default sight line"
+    );
+}
+
+/// A reticle that cannot be drawn is no lens. The optic whose only reticle is refused is
+/// mounted on the rifle of the default sight line, aimed: the middle of the view is what it is
+/// without the optic (the top of the barrel just under it, nothing over it), not the red
+/// window, and the optic stands over the middle, out of the way. The optic of two reticles,
+/// the first refused, is aimed on the second: the middle of the view is the red lens, as it is
+/// for the optic of one reticle.
+#[test]
+fn a_refused_reticle_is_no_lens_and_the_weapon_is_aimed_on_its_own_sight_line() {
+    let Some((_guard, mut r)) = renderer() else {
+        return;
+    };
+    r.resize(WIDTH, HEIGHT);
+    for (path, bytes) in FILES.into_iter().chain(REFUSED) {
+        r.provide_asset(path, bytes());
+    }
+    let (cx, cy) = (WIDTH / 2, HEIGHT / 2);
+    let red = |p: &Picture, x: u32, y: u32| {
+        let c = pixel(p, x, y);
+        c[0] > c[1] + 0.2 && c[0] > c[2] + 0.2
+    };
+
+    // Without a weapon: what the picture shows where nothing is held.
+    let free = show(&mut r, Weapon::None, None, false);
+    // Without the optic, on the default sight line: what the weapon alone shows.
+    let bare = show(
+        &mut r,
+        Weapon::DefaultSight,
+        Some(Held::settled(true)),
+        true,
+    );
+    // The optic whose only reticle cannot be drawn: the weapon is on the default sight line,
+    // as if the optic declared no lens.
+    let broken = show(
+        &mut r,
+        Weapon::RifleBrokenOptic,
+        Some(Held::settled(true)),
+        true,
+    );
+    save("render-held-aim-refused.png", &broken);
+    assert!(
+        !red(&broken, cx, cy),
+        "the middle of the view is no lens: {:?}",
+        pixel(&broken, cx, cy)
+    );
+    // The barrel is under the middle of the view and nothing is over it, as on the default
+    // sight line without the optic.
+    assert!(
+        changed(&broken, &free, cx - 8, cy + 1, cx + 8, cy + 16) > 40,
+        "the barrel is under the middle of the view"
+    );
+    assert!(
+        changed(&broken, &free, cx - 8, cy - 20, cx + 8, cy - 1) == 0,
+        "nothing over the middle"
+    );
+    // The optic is drawn, over the middle: its lens 47 mm over the sight point, seen from
+    // 0.2 m behind it.
+    assert!(
+        changed(&broken, &bare, 0, 0, WIDTH, cy - 24) > 300,
+        "the optic stands over the middle: {} pixels",
+        changed(&broken, &bare, 0, 0, WIDTH, cy - 24)
+    );
+
+    // Two reticles, the first refused: the lens is the second's, on the tube's axis, so the
+    // middle of the view is the red window, 14 pixels out on every side, and the tube's
+    // walls are not red.
+    let two = show(
+        &mut r,
+        Weapon::RifleTwoReticles,
+        Some(Held::settled(true)),
+        true,
+    );
+    save("render-held-aim-two-reticles.png", &two);
+    assert!(
+        red(&two, cx, cy),
+        "the middle of the view is the red lens: {:?}",
+        pixel(&two, cx, cy)
+    );
+    for (x, y) in [(cx - 14, cy), (cx + 14, cy), (cx, cy - 14), (cx, cy + 14)] {
+        assert!(
+            red(&two, x, y),
+            "the window at {x}, {y}: {:?}",
+            pixel(&two, x, y)
+        );
+    }
+    for (x, y) in [(cx - 20, cy), (cx + 20, cy), (cx, cy - 22), (cx, cy + 22)] {
+        assert!(
+            !red(&two, x, y),
+            "the tube's wall at {x}, {y}: {:?}",
+            pixel(&two, x, y)
+        );
+    }
 }

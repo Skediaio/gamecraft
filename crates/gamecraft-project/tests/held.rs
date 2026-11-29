@@ -1,8 +1,9 @@
 //! What a model declares for the first person as the host reads it
 //! (`gamecraft_project::lod::held`, `ModelSummary::held`): `extras.gamecraft.hold` on a node
-//! of the scene, the node it names as its sight, and a node that declares a reticle (the
-//! centre of an optic's lens). What is broken is a warning that names the field. The models
-//! are built in the test (`common/gltf.rs`).
+//! of the scene, the node it names as its sight, and the lens, which is the centre of the
+//! first reticle the reader of the reticles lists (a reticle that cannot be drawn is no
+//! lens). What is broken is a warning that names the field. The models are built in the test
+//! (`common/gltf.rs`).
 
 #![allow(
     clippy::unwrap_used,
@@ -16,7 +17,7 @@ mod common;
 
 use common::gltf::{Mesh, Model, Node};
 use gamecraft_world::{HeldModel, Hold};
-use serde_json::json;
+use serde_json::{Value, json};
 
 fn close(a: f64, b: f64) -> bool {
     (a - b).abs() <= 1e-6
@@ -159,4 +160,106 @@ fn what_is_broken_in_a_declaration_is_a_warning_naming_the_field() {
     let warnings = s.warnings().join("\n");
     assert!(warnings.contains("`ghost`"), "{warnings}");
     assert_eq!(s.held.hold().sight_m, Hold::default().sight_m);
+}
+
+/// An optic with two reticles on two empty nodes of its scene, `first` on the node that comes
+/// first in the file's order. Each says its aperture, so neither needs a scale.
+fn two_reticles(first: Value, second: Value) -> Model {
+    Model::new(
+        &[Mesh(1)],
+        vec![
+            Node::new("tube", Some(0)).children(&[1, 2]),
+            Node::new("lens_a", None)
+                .at(0.02, 0.034, -0.039)
+                .extras(json!({"gamecraft": {"reticle": first}})),
+            Node::new("lens_b", None)
+                .at(-0.01, 0.05, -0.039)
+                .extras(json!({"gamecraft": {"reticle": second}})),
+        ],
+        &[0],
+    )
+}
+
+#[test]
+fn the_lens_is_the_centre_of_the_reticle_the_reader_of_the_reticles_lists_first() {
+    let drawn = json!({"shape": "dot", "aperture_m": 0.013});
+    // Two that can be drawn: the first in the file's order is the lens, as it is the first
+    // reticle listed.
+    let s = two_reticles(drawn.clone(), drawn.clone())
+        .inspect()
+        .unwrap();
+    assert_eq!(s.reticles.len(), 2, "{:?}", s.reticles);
+    assert!(close3(s.reticles[0].centre(), [0.02, 0.034, -0.039]));
+    assert!(close3(s.reticles[1].centre(), [-0.01, 0.05, -0.039]));
+    assert_eq!(s.held.lens_m, Some(s.reticles[0].centre()));
+    assert!(s.warnings().is_empty(), "{:?}", s.warnings());
+
+    // The first cannot be drawn (a shape that is not known): the reader of the reticles lists
+    // the second alone, and the lens is its centre. There is one reader of the lens node, so
+    // the warning of the refused reticle is the only message.
+    let refused = json!({"shape": "chevron", "aperture_m": 0.013});
+    let s = two_reticles(refused, drawn).inspect().unwrap();
+    assert_eq!(s.reticles.len(), 1, "{:?}", s.reticles);
+    assert_eq!(s.reticles[0].node, 2);
+    assert!(close3(s.reticles[0].centre(), [-0.01, 0.05, -0.039]));
+    assert_eq!(
+        s.held.lens_m,
+        Some(s.reticles[0].centre()),
+        "the lens is the centre of the reticle listed first"
+    );
+    let warnings = s.warnings();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0].contains("no reticle is drawn on this node"),
+        "{warnings:?}"
+    );
+}
+
+#[test]
+fn a_reticle_that_cannot_be_drawn_is_no_lens() {
+    // An optic whose only reticle has an aperture out of range: the reader of the reticles
+    // refuses it with a sentence, and it is no lens either.
+    let m = Model::new(
+        &[Mesh(1)],
+        vec![
+            Node::new("tube", Some(0)).children(&[1]),
+            Node::new("lens", None)
+                .at(0.0, 0.034, -0.039)
+                .extras(json!({"gamecraft": {"reticle": {"aperture_m": 0.5}}})),
+        ],
+        &[0],
+    );
+    let s = m.inspect().unwrap();
+    assert!(s.reticles.is_empty(), "{:?}", s.reticles);
+    assert_eq!(s.held, HeldModel::default(), "no lens");
+    let warnings = s.warnings();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0].contains("no reticle is drawn on this node"),
+        "{warnings:?}"
+    );
+
+    // A rifle with such an optic built in and a declared sight node: no lens, so it is aimed
+    // on the sight node; the hold is read as before, and nothing more is said.
+    let m = Model::new(
+        &[Mesh(1)],
+        vec![
+            Node::new("rifle", Some(0))
+                .at(0.0, 1.5, 0.0)
+                .children(&[1, 2])
+                .extras(json!({"gamecraft": {"hold": {"sight": "rear_sight"}}})),
+            Node::new("lens", None)
+                .at(0.0, 0.034, -0.039)
+                .extras(json!({"gamecraft": {"reticle": {"aperture_m": 0.5}}})),
+            Node::new("rear_sight", None).at(0.0, 0.074, 0.12),
+        ],
+        &[0],
+    );
+    let s = m.inspect().unwrap();
+    assert_eq!(s.held.lens_m, None, "no lens");
+    let hold = s.held.hold.expect("the hold is read all the same");
+    assert!(close3(hold.sight_m, [0.0, 1.574, 0.12]), "{hold:?}");
+    let warnings = s.warnings();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("aperture_m"), "{warnings:?}");
 }

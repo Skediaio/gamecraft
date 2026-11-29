@@ -161,7 +161,9 @@ is derived data, as the sockets are: read with them in one walk
 (`gamecraft_project::lod::declared`), in no file of the world and in nothing of the state hash,
 and nothing in the simulation moves for it. `asset.list` reports each reticle with its node, what
 it says of the dot, and where the lens is (`position`) and which way the sight looks (`axis`), in
-the asset's own axes. A model declares at most 8.
+the asset's own axes. A model declares at most 8. The first of them is the optic's lens, the
+`lens_m` of its `held`: a held weapon is aimed on it (*Held weapon*), and an optic none of
+whose reticles can be drawn has no lens.
 
 **The picture.** The renderer draws the dot of every optic it draws, an entity's own model or an
 attachment, a character's included, when the camera's eye is within the lens: the line from the

@@ -1358,7 +1358,8 @@ pub struct Declared {
     pub sockets: BTreeMap<String, gamecraft_world::Socket>,
     /// The reticles ([`crate::reticle::Reticle`]): the nodes that declare one in
     /// `extras.gamecraft.reticle`, in the order of the file, at most
-    /// [`crate::reticle::MAX_RETICLES`].
+    /// [`crate::reticle::MAX_RETICLES`]. The first of them is the model's lens
+    /// ([`gamecraft_world::HeldModel::lens_m`]).
     pub reticles: Vec<crate::reticle::Reticle>,
 }
 
@@ -1501,14 +1502,17 @@ pub fn declared_in_json(
 
 /// What a model declares for the first person ([`gamecraft_world::held`]): `extras.gamecraft.hold`
 /// on a node of the default scene (the first one in the file's order that declares it), the
-/// position of the node its `sight` names, and the position of the node that declares
-/// `extras.gamecraft.reticle` (the centre of an optic's lens; the reticle's own fields are
-/// read elsewhere). `root`: the file's JSON chunk as a value. What is broken in a declaration
-/// is a sentence in `warnings`, and that field keeps its default. An error, never a panic, for
-/// a file without a scene or a node tree that is too deep or loops.
+/// position of the node its `sight` names, and its lens: the centre
+/// ([`crate::reticle::Reticle::centre`]) of the first of `reticles`, the model's reticles as
+/// [`declared`] read them (the ones that can be drawn, in the order of the file); `None` when
+/// there is none. The lens has that one reader: a reticle that cannot be drawn is no lens, and
+/// said by [`declared`] alone. `root`: the file's JSON chunk as a value. What is broken in a
+/// declaration is a sentence in `warnings`, and that field keeps its default. An error, never
+/// a panic, for a file without a scene or a node tree that is too deep or loops.
 pub(crate) fn held(
     document: &Document,
     root: &Value,
+    reticles: &[crate::reticle::Reticle],
     warnings: &mut Vec<String>,
 ) -> Result<gamecraft_world::HeldModel, String> {
     let nodes_json: Vec<&Value> = root
@@ -1521,9 +1525,16 @@ pub(crate) fn held(
         let position = DMat4::from_cols_array(world).w_axis.truncate().to_array();
         position.iter().all(|v| v.is_finite()).then_some(position)
     };
-    let mut out = gamecraft_world::HeldModel::default();
+    // A lens that is not a finite place is none, like a sight point that is not.
+    let mut out = gamecraft_world::HeldModel {
+        lens_m: reticles
+            .first()
+            .map(crate::reticle::Reticle::centre)
+            .filter(|centre| centre.iter().all(|v| v.is_finite())),
+        ..gamecraft_world::HeldModel::default()
+    };
     let mut sight: Option<String> = None;
-    for (node, world) in &scene {
+    for (node, _) in &scene {
         let index = node.index();
         let Some(fields) = nodes_json
             .get(index)
@@ -1539,9 +1550,6 @@ pub(crate) fn held(
             let (hold, named) = read_hold(value, index, node.name().unwrap_or(""), warnings);
             out.hold = Some(hold);
             sight = named;
-        }
-        if out.lens_m.is_none() && fields.get("reticle").is_some_and(Value::is_object) {
-            out.lens_m = at(world);
         }
     }
     // The node `sight` names: where it stands in the asset's own axes. A name no node of the

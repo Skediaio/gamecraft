@@ -1734,7 +1734,10 @@ crosshair, so aiming happens through the sight. What was built: `design/held-wea
   end is not cut open.
 - **The sight line is the model's forward through the lens, the declared sight node, or the
   bore raised 7 cm**, in that order: the lens's node gives where the optical axis is, its turn
-  does not matter (a modeller turns a disc to face forward).
+  does not matter (a modeller turns a disc to face forward). The lens is the first reticle the
+  walk over the model lists, read once (2026-11-29, found where the reticle and the held
+  weapon met: the hold's reader took the lens from any node with a `reticle` object, the
+  reticles' reader only from those it can draw, so a broken reticle still gave a lens).
 - **A red dot magnifies nothing**: the view narrows to 0.88 of itself while aimed, a stated
   constant until a pack needs an optic that magnifies. The move takes a quarter of a second.
 - **`aiming` is hashed only while true**: every script and world that never sends it keeps its
