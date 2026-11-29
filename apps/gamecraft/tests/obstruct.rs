@@ -58,6 +58,8 @@ fn world(ahead_m: Option<f64>, solid: bool) -> World {
         Socket {
             position: [0.0, 1.5, -0.1],
             rotation: upright,
+            joint: None,
+            local: Default::default(),
             hides: Vec::new(),
             covers: Vec::new(),
         },
@@ -68,6 +70,8 @@ fn world(ahead_m: Option<f64>, solid: bool) -> World {
         Socket {
             position: MUZZLE,
             rotation: upright,
+            joint: None,
+            local: Default::default(),
             hides: Vec::new(),
             covers: Vec::new(),
         },
