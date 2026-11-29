@@ -2244,10 +2244,13 @@ impl Sim {
                 {
                     return;
                 }
-                if let Err(why) = self.physics.set_terrain(&field) {
-                    self.problem(why.to_string());
+                // Made from the field only when the library took it: a refusal leaves the
+                // collider there was and the field it was made from, so the next change
+                // tries again; the sentence is said once.
+                match self.physics.set_terrain(&field) {
+                    Ok(()) => self.terrain_of = Some(field),
+                    Err(why) => self.problem(why.to_string()),
                 }
-                self.terrain_of = Some(field);
             }
             None => {
                 if self.terrain_of.take().is_some() {
@@ -2977,6 +2980,42 @@ mod tests {
             assert!(!sim.physics.has_terrain());
             assert_eq!(sim.problems().len(), 1);
         }
+    }
+
+    #[test]
+    fn a_terrain_the_library_refuses_leaves_the_old_one_and_is_tried_again() {
+        let (mut sim, _) = with_cube();
+        // The terrain was made from the ground's field.
+        let made_from = Arc::clone(sim.terrain_of.as_ref().expect("the terrain was made"));
+        assert!(sim.physics.has_terrain());
+        assert!(sim.problems().is_empty(), "{:?}", sim.problems());
+        // Another ground, which the library refuses: the collider that stayed is the old one,
+        // so the field it was made from stays the old one too (the new one is tried again at
+        // the next change), and the refusal is said once.
+        let mut other = sim.world().terrain.clone().expect("a terrain");
+        other.source = TerrainSource::Flat { height_m: 3.0 };
+        let refused = Arc::new(other.build().expect("the other ground builds"));
+        sim.heights = Some(Arc::clone(&refused));
+        sim.physics.refuse_next_terrain();
+        sim.sync_terrain();
+        assert_eq!(sim.problems().len(), 1, "{:?}", sim.problems());
+        assert!(sim.physics.has_terrain(), "the old collider stays");
+        assert!(
+            sim.terrain_of
+                .as_ref()
+                .is_some_and(|from| Arc::ptr_eq(from, &made_from)),
+            "the terrain is still the one made from the first field, as the collider is"
+        );
+        // The next change tries again, and now the library takes it: said once still.
+        sim.sync_terrain();
+        assert!(
+            sim.terrain_of
+                .as_ref()
+                .is_some_and(|from| Arc::ptr_eq(from, &refused)),
+            "the terrain was made from the refused field at the second try"
+        );
+        assert!(sim.physics.has_terrain());
+        assert_eq!(sim.problems().len(), 1, "{:?}", sim.problems());
     }
 
     #[test]

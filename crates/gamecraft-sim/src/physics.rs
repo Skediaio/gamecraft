@@ -279,6 +279,10 @@ pub struct Physics {
     terrain: Option<ColliderHandle>,
     /// How many of `bodies` are dynamic.
     dynamic: usize,
+    /// For the tests of the simulation's fence around the terrain
+    /// ([`Physics::refuse_next_terrain`]).
+    #[cfg(test)]
+    refuse_terrain: bool,
 }
 
 impl Default for Physics {
@@ -321,6 +325,8 @@ impl Clone for Physics {
             grounds: self.grounds.clone(),
             terrain: self.terrain,
             dynamic: self.dynamic,
+            #[cfg(test)]
+            refuse_terrain: self.refuse_terrain,
         }
     }
 }
@@ -339,6 +345,8 @@ impl Physics {
             grounds: BTreeMap::new(),
             terrain: None,
             dynamic: 0,
+            #[cfg(test)]
+            refuse_terrain: false,
         }
     }
 
@@ -563,6 +571,13 @@ impl Physics {
     /// Its contacts take the triangles' neighbours into account (the library's
     /// `FIX_INTERNAL_EDGES`), so a box sliding over the cells does not catch on their edges.
     pub fn set_terrain(&mut self, field: &HeightField) -> Result<(), SimError> {
+        #[cfg(test)]
+        if self.refuse_terrain {
+            self.refuse_terrain = false;
+            return Err(SimError::BadInput(
+                "the terrain was refused, as a test of the simulation asked".to_string(),
+            ));
+        }
         let (rows, cols) = (field.rows(), field.cols());
         if rows < 2 || cols < 2 {
             return Err(SimError::BadInput(format!(
@@ -902,6 +917,14 @@ impl Physics {
             max_m,
             true,
         )
+    }
+
+    /// For the tests of the simulation's fence around the terrain: the next
+    /// [`Self::set_terrain`] is refused, as a field the terrain's own rules never let through
+    /// would be (every refusal of a valid document's ground is caught before this adapter).
+    #[cfg(test)]
+    pub(crate) fn refuse_next_terrain(&mut self) {
+        self.refuse_terrain = true;
     }
 
     /// Puts the dynamic body of entity `id` where the world cannot follow (`position`),
