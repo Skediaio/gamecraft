@@ -101,7 +101,7 @@ pub struct VertexSkin {
     /// Per vertex, the weight of each of its joints, renormalised.
     pub weights: Vec<[f64; INFLUENCES]>,
     /// The most influences (weights above 0) a vertex of the primitive has in its file, over
-    /// every set, before they were folded.
+    /// every set, before they were folded into [`INFLUENCES`].
     pub influences: usize,
 }
 
@@ -730,7 +730,8 @@ pub fn check_attributes(p: &gltf::Primitive, positions: usize) -> Result<(), Str
                 ));
             }
         }
-    } // A primitive with more sets than are read is refused: the sets beyond would be dropped
+    }
+    // A primitive with more sets than are read is refused: the sets beyond would be dropped
     // silently otherwise.
     if p.get(&Semantic::Joints(MAX_JOINT_SETS)).is_some()
         || p.get(&Semantic::Weights(MAX_JOINT_SETS)).is_some()
@@ -851,8 +852,10 @@ where
     };
     let mut most = 0usize;
     for (v, (raw, used)) in raw.into_iter().enumerate() {
+        // What the file gives, before the four heaviest are kept: more than four says the
+        // rest was dropped.
+        most = most.max(raw.iter().take(used).filter(|&&(_, w)| w > 0.0).count());
         let kept = fold(&raw, used);
-        most = most.max(kept.iter().filter(|&&(_, w)| w > 0.0).count());
         let sum: f64 = kept.iter().map(|&(_, w)| w).sum();
         if !sum.is_finite() {
             return Err(format!(

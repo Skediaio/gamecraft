@@ -656,12 +656,14 @@ fn a_vertex_without_a_weight_goes_to_joint_zero_and_a_negative_weight_is_clamped
 #[test]
 fn several_sets_are_folded_into_the_four_heaviest_influences() {
     let mut doc = plank();
-    // A second set: joint B with 0.1 for the first four vertices.
+    // A second set with four influences of its own for the first four vertices: joint B and
+    // joint A twice each.
     let mut joints1 = Vec::new();
     let mut weights1 = Vec::new();
     for v in 0..8 {
-        joints1.extend_from_slice(&[1u16, 0, 0, 0]);
-        weights1.extend_from_slice(&[if v < 4 { 0.1f32 } else { 0.0 }, 0.0, 0.0, 0.0]);
+        joints1.extend_from_slice(&[1u16, 0, 1, 0]);
+        let extra = if v < 4 { 0.1f32 } else { 0.0 };
+        weights1.extend_from_slice(&[extra, extra / 2.0, extra / 4.0, extra / 4.0]);
     }
     let set = doc.accessor(U16, "VEC4", 8, &u16s(&joints1));
     let set_w = doc.accessor(F32, "VEC4", 8, &f32s(&weights1));
@@ -673,21 +675,26 @@ fn several_sets_are_folded_into_the_four_heaviest_influences() {
     let skeleton = doc.skeleton();
     assert!(skeleton.refused.is_empty(), "{:?}", skeleton.refused);
     let (_, vertices) = skeleton.vertices_of(PLANK, 0).unwrap();
-    // Vertex 0: joint A 1.0, then joint B 0.1 from the second set: renormalised.
-    assert_eq!(vertices.joints[0], [0, 1, 0, 0]);
-    assert!(
-        (vertices.weights[0][0] - 1.0 / 1.1).abs() < 1e-7,
-        "{:?}",
-        vertices.weights[0]
+    // Vertex 0 hangs on joint A with 1.0 and gets the second set's four: five influences,
+    // of which the four heaviest are kept (the first of two equal ones), heaviest first, and
+    // renormalised.
+    assert_eq!(vertices.joints[0], [0, 1, 0, 1]);
+    let want = [1.0, 0.1, 0.05, 0.025];
+    for (got, w) in vertices.weights[0].iter().zip(want) {
+        assert!((got - w / 1.175).abs() < 1e-7, "{:?}", vertices.weights[0]);
+    }
+    // Vertices 1 to 3 hang on both joints and get the second set's four: six.
+    assert_eq!(
+        vertices.influences, 6,
+        "what the file gives, before the fold"
     );
-    assert!(
-        (vertices.weights[0][1] - 0.1 / 1.1).abs() < 1e-7,
-        "{:?}",
-        vertices.weights[0]
-    );
-    assert_eq!(vertices.influences, 3);
-    assert_eq!(skeleton.influences, 3);
-    assert_eq!(doc.inspect().unwrap().skeleton.unwrap().influences, 3);
+    // A vertex at the far end, beyond the second set's reach, hangs on both joints and no
+    // more.
+    assert_eq!(vertices.joints[5], [1, 0, 0, 0]);
+    assert!((vertices.weights[5][0] - 0.75).abs() < 1e-9);
+    assert!((vertices.weights[5][1] - 0.25).abs() < 1e-9);
+    assert_eq!(skeleton.influences, 6);
+    assert_eq!(doc.inspect().unwrap().skeleton.unwrap().influences, 6);
 }
 
 #[test]

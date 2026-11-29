@@ -53,8 +53,9 @@ the stage that draws skins. Nothing of it is in a file of the world.
   joints; an inverse bind matrix accessor of another count than the joints, or not `MAT4` of
   `F32`; a matrix or a weight that is not a finite number; `JOINTS_n` without `WEIGHTS_n` or
   the other way round; a set of another length than the positions; a joint index the skin does
-  not have; more than 8 sets; a chain of joints that loops. Said as a warning (`asset.list`'s
-  `warnings`), with the skin's `refused` sentence.
+  not have; more than 8 sets, or a gap between them; a skin without joints; a chain of joints
+  that loops. Said as a warning (`asset.list`'s `warnings`), with the skin's `refused`
+  sentence.
 - **A socket under a joint** (`design/attachments.md`): a node `socket_<name>` that lies under,
   or is, a joint of one of the file's skins says so: `Socket.joint` is the joint's name and
   `Socket.local` the socket's frame in that joint (its position and rotation, so that the
