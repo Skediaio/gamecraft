@@ -40,6 +40,7 @@ change.
 | Where | Origin | Licence |
 |---|---|---|
 | root `Cargo.toml`, `crates/gamecraft-sim/src/physics.rs` | `rapier3d-f64` 0.36.1 (with `parry3d-f64`), a dependency pinned exactly and kept behind the physics adapter; nothing of it is ported or copied (`docs/design/physics.md`) | Apache-2.0 |
+| root `Cargo.toml`, `crates/gamecraft-engine/src/expr.rs` | `rhai` 1.27.0 (with `rhai_codegen`), the language of the expressions of triggers: a dependency pinned exactly, built without its default features and kept behind the facade, which registers GameCraft's own portable maths instead of Rhai's; nothing of it is ported or copied (`docs/design/scenarios.md`, *Expressions*) | MIT OR Apache-2.0 |
 
 ## Published methods
 

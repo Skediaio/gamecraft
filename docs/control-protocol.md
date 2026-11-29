@@ -201,7 +201,7 @@ lights a muzzle flash; render-side only, so no hash moves (`design/animation.md`
 | `objective.add` | `{id, title, status? = "open", hidden? = false}` | `{id, title, status, hidden}`; `status` is `open`, `done` or `failed` |
 | `objective.set` | `{id, title?, status?, hidden?}` | `{id, title, status, hidden}`; only the fields given change |
 | `objective.remove` | `{id}` | `null` |
-| `trigger.add` | `{id, when, if?, do, once? = true, enabled? = true}` | the trigger; every command of `do` is checked against its spec now (world commands, `message.show` and `timer.start` and `timer.stop` only; `$who` and `$target` only as the whole value of an entity parameter of an `enter`, `leave`, `interact`, `hit`, `down` or `heard` trigger); `if` is `{var, op, value}`, `{objective, status}` (`open`, `done` or `failed`), `{all: [...]}` or `{any: [...]}` |
+| `trigger.add` | `{id, when, if?, do, once? = true, enabled? = true}` | the trigger; every command of `do` is checked against its spec now (world commands, `message.show` and `timer.start` and `timer.stop` only; `$who` and `$target` only as the whole value of an entity parameter of an `enter`, `leave`, `interact`, `hit`, `down` or `heard` trigger); `if` is `{var, op, value}`, `{objective, status}` (`open`, `done` or `failed`), `{all: [...]}`, `{any: [...]}` or `{expr: "..."}`; an `if` of `{expr}` and an `{expr}` where a parameter takes a number, a boolean or any value are checked now as `expr.check` does |
 | `trigger.set` | `{id, when?, if?, do?, once?, enabled?}` | the trigger; only the fields given change, then the whole trigger is checked again |
 | `trigger.remove` | `{id}` | `null` |
 | `message.show` | `{text, to?, seconds? = 5}` | `{text, to, recipients, shown_at_s, until_s}`; while playing only; `to` is a character (id or name) or `tag:<tag>` for every character with that tag (some character must have it), everyone when left out; `recipients` are the characters it reaches now (null for everyone); listed in `sim.state` until it expires; the window tells it only to the player it follows (what `sim.state {for}` lists for that character); inside a trigger `{var:name}` in `text` becomes the variable's value and `{who}` and `{target}` the names of the event's entities, when the step runs; a placeholder without a value stays as written and is reported once in `trigger_errors` |
@@ -218,8 +218,11 @@ A trigger: `when` is `{"event": "enter" | "leave", "zone", "who"?}`, `{"event": 
 "start"}`, `{"event": "hit" | "down", "who"? (the shooter), "target"? (the entity hit or
 downed)}` or `{"event": "heard", "who"? (the listener), "target"? (the shooter)}` (`zone`,
 `target` and `who` are entity ids or names, or `"tag:<tag>"`); `if`
-is `{"var", "op": "==" | "!=" | "<" | "<=" | ">" | ">=", "value"}`, `{"all": [...]}` or
-`{"any": [...]}`; `do` is `[{"command", "params"?}]`. Events in a step's answer: `{tick, event:
+is `{"var", "op": "==" | "!=" | "<" | "<=" | ">" | ">=", "value"}`, `{"objective", "status"}`,
+`{"all": [...]}`, `{"any": [...]}` or `{"expr": "..."}`, the text of an expression that gives
+`true` or `false`; `do` is `[{"command", "params"?}]`, and where a parameter of a command
+takes a number, a boolean or any value, `{"expr": "..."}` there is an expression evaluated
+when the step runs (`design/scenarios.md`, *Expressions*; `expr.check` checks a text). Events in a step's answer: `{tick, event:
 "enter" | "leave", who, zone}`, `{tick, event: "interact", who, target}`, `{tick, event: "time",
 at_s}`, `{tick, event: "var", name}`, `{tick, event: "start"}`, `{tick, event: "hit", projectile,
 shooter, target (null for the terrain), point, normal, speed_mps, energy_j}`, `{tick, event:
@@ -231,6 +234,7 @@ false`, `trigger_errors`) and changes nothing. Triggers fired by triggers nest a
 
 | Command | Params | Result |
 |---|---|---|
+| `expr.check` | `{source}` | `{ok: true, functions: [names it calls], names: [$who, $target and the variables it reads]}` or `{ok: false, error}`; parses the text of an expression of a trigger without running it and lists what it uses; an error names the line and the column and, for a mistyped function, the nearest one (`design/scenarios.md`, *Expressions*) |
 | `world.inspect` | `{entities? = true, limit? = 200, offset? = 0}` | below |
 | `prefab.list` | `{}` | `{prefabs: [{id, name, components, children, instances: [ids], instance_count}]}`; in the order given |
 | `entity.get` | `{id}` | `{id, name, position, rotation_y_deg, pitch_deg, roll_deg, scale, prefab, overrides, parent, prefab_child, children, layer, components, ground_height_m, height_above_ground_m, body, input, health, behaviour, magazine}`; `prefab` (the prefab's id or null), `overrides` (its components that differ from its prefab's), `parent` (an id or null), `prefab_child` (which child of its parent's prefab it is, or null) and `children` (ids), `layer` (its layer, null for the default one); `components` are the effective ones; `body` (`{velocity, grounded}`) and `input` while playing, for a character, else null; `health` (`{max, current, armor, down}`) with a `health` component; `behaviour` (its state) and `magazine` (its launcher's) while playing |
@@ -429,6 +433,7 @@ command an `intent`.
 | A picture | 16 to 4096 pixels a side; a preview's PNG at most 5 MB |
 | Entities in one `world.inspect` | 1000 (`limit`), paged with `offset` |
 | Ticks in one `sim.step` | 36000 (600 s) |
+| An expression of a trigger (its `if`, or a command parameter) | 2000 characters; nested 64 levels (31 calls in a row); 10 000 operations; a string of 8192 bytes |
 | Connections of a window's control socket | one at a time; a client that does not read its replies loses its connection after 30 s |
 
 `methods` lists the first three as `limits: {requestBytes, replyBytes, batchSteps}`.

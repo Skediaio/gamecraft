@@ -1,8 +1,8 @@
 # Scenarios: zones, interactions, variables, objectives, timers, triggers
 
 How a world becomes a game that can be steered. Status: built 2026-11-18 for prototype P1
-(`roadmap.md`); timers since 2026-11-28 (M2). The journal is built (`journal.md`); who may
-send which command is open (M9).
+(`roadmap.md`); timers since 2026-11-28 (M2); expressions in triggers since 2026-11-29 (M5,
+step 1). The journal is built (`journal.md`); who may send which command is open (M9).
 
 ## Method
 
@@ -36,7 +36,8 @@ name no theme (AGENTS.md rule 16):
     changed), `{event: "start"}`. `zone` and `target` are entity references; `who` filters the
     acting entity by reference or by tag (`"tag:player"`).
   - `if` is an optional condition over variables: `{var, op: "==" | "!=" | "<" | "<=" | ">" | ">=", value}`,
-    or `{all: [...]}` and `{any: [...]}` of those.
+    `{objective, status}`, `{all: [...]}` and `{any: [...]}` of those, or `{expr: "..."}`, the
+    text of an expression (*Expressions*).
   - `do` is a list of **commands**, exactly as an agent sends them (`environment.set`,
     `entity.set_component`, `objective.set`, `var.set`, `entity.add`, `timer.start`, ...), and
     `message.show`. Inside them the strings `$who` and `$target` stand for the entity that
@@ -48,6 +49,73 @@ name no theme (AGENTS.md rule 16):
 
 Because a trigger's actions are commands, there is one way to change a world: what a trigger
 can do, an agent can do, and the other way round (rules 1 and 6).
+
+## Expressions
+
+Since 2026-11-29 (M5 step 1; `decisions.md`, *Scripting*) a rule may compute: the `if` of a
+trigger, and a parameter of a command of its `do` where a number, a boolean or any value is
+expected, may be the text of an expression instead of a value.
+
+```json
+{"id": "warn-when-badly-hit", "when": {"event": "hit"},
+ "if": {"expr": "health($target) > 0 && health($target) <= 20"},
+ "do": [{"command": "message.show", "params": {"to": "$target", "text": "You are badly hit"}},
+        {"command": "var.set", "params": {"name": "last_loss", "value": {"expr": "max(0, 100 - health($target))"}}}]}
+```
+
+- **Where.** `if: {"expr": "..."}` beside the other forms, inside an `all` or an `any` too;
+  it must give `true` or `false`. In a step's `params`, a top-level parameter whose spec takes
+  a number, a whole number, a scale, a boolean or any value takes `{"expr": "..."}`, and the
+  result must be of that kind: a whole number for an integer; a number, a boolean or a text
+  for `var.set`'s `value`. An object with another key, or a value of another shape, is not an
+  expression and is refused as a value of the wrong type.
+- **The language** is [Rhai](https://rhai.rs)'s (1.27.0, pinned in the root `Cargo.toml`), an
+  expression only: no statement, no loop, no function, no `eval`, nothing printed. Whole
+  numbers and reals, `+ - * / %`, the comparisons, `&& || !`, texts in quotes with `+`,
+  indexing (`position(e)[1]`), the constants `PI` and `E`. Reals compare as Rhai does, equal
+  within a relative `f64::EPSILON`, so `0.1 + 0.2 == 0.3` holds and `health(e) > 0` is false
+  at zero.
+- **The functions** are GameCraft's, behind one facade (`gamecraft-engine`, `src/expr.rs`),
+  never Rhai's maths package, whose sines and powers call the platform's library: `pow`,
+  `sqrt`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2(y, x)`, `hypot`, `ln`, `exp`,
+  `to_degrees`, `to_radians`, `min`, `max`, `clamp(x, lo, hi)`, `floor`, `ceil`, `round`,
+  beside Rhai's exact `abs`, `sign`, `is_zero`, `is_odd` and `is_even`. The transcendental
+  ones are one call of `gamecraft_math::Portable` each, so the same expression gives the same
+  bits natively and in the browser (`cargo xtask wasm-hash`, the scenario `expressions`, whose
+  hashes depend on
+  `sin(1.1) * cos(2.2) + pow(1.01, 0.37) + atan2(3.0, 7.0) + hypot(3.0, 4.0)`). `**` is
+  refused (in Rhai it is the platform's `powf`): write `pow`.
+- **What it reads.** `$who` and `$target` are the event's entities, as in a step's
+  parameters (one that the event has no entity for, such as the target of a hit on the
+  terrain, is an error that names it); `variable("name")` is a variable; `health(e)`,
+  `position(e)` (as `[x, y, z]`), `distance(a, b)` (two entities, two points, or one of
+  each), `ground(x, z)` and `count("tag")` (the characters with the tag) read the running
+  world, read-only, as it is when the expression is evaluated: the condition when the event is
+  handled, a parameter when its step runs. An entity is given by its id or its name, resolved
+  as the commands resolve it. An expression writes nothing: it answers with a value, and the
+  commands do.
+- **The limits** are named constants (`src/expr.rs`). The text is at most 2000 characters
+  (`MAX_EXPR_CHARS`, a limit of the file format); it nests at most 64 levels
+  (`MAX_EXPR_DEPTH`: 31 calls or parentheses in a row, or about 60 terms of a sum); it costs
+  at most 10 000 operations (`MAX_EXPR_OPERATIONS`, a backstop for the statements of step 2
+  that a text within the other limits cannot reach); a string it builds is at most 8192 bytes
+  and an array or a map has at most 64 items. Over a limit is an error, never a hang.
+- **Errors** are sentences that name the trigger and the expression, with the place in line
+  and column as Rhai counts them: ``trigger `warn-when-badly-hit`, expression
+  `health("Nobody") > 0`: no entity has the id or name "Nobody" in the running world;
+  candidates: 1 "Shooter", 2 "Target" (line 1, column 1)``. An expression that fails is a
+  trigger that fails: it is reported in `fired` and `trigger_errors`, and the whole trigger is
+  rolled back. A result that is not finite (`1.0 / 0.0`, `sqrt(0.0 - 1.0)`) is refused, and
+  so is a result of another kind than its parameter takes.
+- **Before a tick runs it.** `trigger.add` and `trigger.set` refuse an expression that does
+  not parse, calls an unknown function, reads an unknown name, has `**`, or names a `$who` or
+  `$target` its event cannot have; `expr.check {source}` makes the same check for any text
+  and lists the functions and names it uses. A file that holds a bad one still opens (the
+  world checks its shape); the error comes when the trigger runs.
+
+Everything else is as for any trigger: it runs after the tick, among the triggers of its
+event, as one transaction, deterministically (the same world and inputs give the same values
+and so the same hash). Statements, loops and script files are step 2.
 
 ## Running
 
