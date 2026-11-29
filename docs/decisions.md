@@ -8,6 +8,53 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-11-29: The stance pose is fitted to the simulation, and a lean rolls about the ground under the pelvis
+
+M6, the maths of a skinned character's pose (`gamecraft-render/src/pose.rs`), built on the CPU
+until VisionCraft skins (`design/animation.md`, *The pose of a skeleton*).
+
+- **The simulation is authoritative, and the pose is fitted to it.** A character's file gives
+  a stand, a crouch and a prone pose as one-key clips; the posture picks and blends between
+  them, and the body is then scaled to the character's height, shifted so that the top of the
+  head is `upright` times the height over the feet, and its legs are solved back to the feet
+  the clip planted. Chosen over trusting the clips as they come: a hit volume and a visible
+  body that disagree is a visible bug and a fairness one, and so the oracles tie the two at
+  each of the nine notches (within 3 cm) whatever an artist authored. The shift goes up only
+  as far as the legs reach (never a floating body), down as far as they fold, and no further
+  down as the body lies; what cannot be reached is in a report, and said once at load beyond
+  0.2 m.
+- **The top of the head is a sphere.** A point on the head's axis is its height standing and
+  loses it when the head tilts or the body lies; the centre and the radius, carried by the
+  head's joint, give a top in every pose.
+- **A fourth clip, `pose_prone_flat`, is optional.** The plan's three clips cannot show both
+  prone notches: flat and up on the elbows differ by the body's posture, not by a shift (a
+  shift down would sink the body into the ground). With the clip both notches are exact;
+  without it prone flat is drawn from `pose_prone`, 0.18 m higher than the simulation says,
+  under the warning.
+- **How far the body lies is read off the pelvis, not off a threshold.** The simulation's
+  `reach` begins at the lowest crouch; switching the rules for a lying body on there would make
+  a body pop half a metre along the facing as its stance passes the notch. The pelvis of the
+  blended pose says how far it lies (0 upright, 1 flat), and the eyes going to the simulation's
+  `reach`, the body not sinking and the lean fading all follow that share.
+- **A lean rolls the body about the ground under the pelvis, and the head stays level.** The
+  simulation moves the shoulders and the eye 0.35 m sideways without dropping them. A roll at
+  the waist, the plan's first thought, would lower the head 27 cm at a full lean standing tall,
+  where straight legs cannot make it up; a roll about the ground under the pelvis lowers it
+  8 cm there and not at all at the other notches, shifts the pelvis as a leaning person's does,
+  and the legs are solved back to the planted feet (the body comes 3 cm lower so that the foot
+  of the raised hip reaches). The shoulders move no more than 60 % of their height, so a lying
+  body hardly leans.
+- **The feet are planted on the line between two key poses' ankles.** Legs blended joint by
+  joint between prone and crouching swing through the ground; the knees then follow a two-bone
+  solve, and a knee that would still go through the ground bends the other way.
+- **Nothing is hashed, and the renderer still does not see the simulation.** The pose is a
+  function of the clips and of the posture handed over as plain numbers (`Motion`); a run that
+  poses every tick hashes as one that never does. `gamecraft-sim` is a dev-dependency of
+  `gamecraft-render` for the oracles only: one line in `Cargo.lock`, no root manifest change,
+  and `cargo xtask layers` does not count dev-dependencies.
+- **Not yet:** drawing it (VisionCraft's palettes), the renderer evaluating the pose per
+  frame, the joint names a pack declares, the feet on terrain (stage 7).
+
 ### 2026-11-29: A character held back steps up onto the step its circle meets, and keeps that edge
 
 A two-storey house of a real-place map failed its walk at five of six places along a street.
