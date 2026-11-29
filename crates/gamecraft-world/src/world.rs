@@ -173,7 +173,7 @@ pub struct Document {
     /// Absent when the world has none, so a world without materials writes the text it always
     /// did.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    materials: BTreeMap<String, Material>,
+    pub materials: BTreeMap<String, Material>,
 }
 
 fn default_scale() -> Scale {
