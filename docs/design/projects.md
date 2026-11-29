@@ -103,6 +103,17 @@ command names (`entity.add {layer}`), or to the world's default layer.
   `terrain` (the tile cache read or built), `document`, `index` and `total`; a phase a project
   does not have is null. The window prints the same phases in one line when it opens a project,
   then the parts of its first frame.
+- How a project is read (2026-11-29): each layer file is read once. A first pass finds the
+  lines by skipping their JSON text; every line that is a plain entity with an id a file may
+  have is read straight into its typed form, and no JSON value is made of an entity. Any other
+  file (one with a removal, or with a wrong line, a number no parser reads or a nesting too
+  deep) is read again as values, so every refusal keeps the sentence it always had, with its
+  line and column. The layered world is assembled typed: the merged `world.json` fields are
+  read once from their small JSON and the entities are moved into a `gamecraft_world::Document`
+  (`World::from_document`, the checks and errors of `World::from_json`). The tests read the
+  same files both ways, typed and through values, and require the same world, the same
+  document text and the same refusals; a project opened by the host must keep the state hash
+  it had through the value-based reader.
 - `project.save` writes only what changed, each change to the file it belongs to, in the
   owning pack; changes to things that came from a dependency go into the project's own pack as
   overrides (so editing a game you depend on produces a mod, never edits the game).

@@ -95,6 +95,16 @@ parameters against it (types, required keys, allowed values; an unknown key is r
 nearest name), runs the handler on the world, validates the result and pushes the previous
 world on the undo stack. A failed command leaves the world as it was.
 
+**Open.** `project.open` reads a folder of packs. Each layer file is read once: a pass finds the
+lines by skipping their JSON text, and each line that is a plain entity is deserialised straight
+into its typed form; no JSON value is made per entity. A file that is not all plain entities (a
+removal, a wrong line) is read again as JSON values, so every refusal keeps its sentence. The
+packs are layered by id into slots (string id, pack, layer, file), and the world is assembled
+typed, as a `gamecraft_world::Document`: the small JSON of the merged `world.json` fields is read
+once and the entities are moved in; `World::from_document` places, checks and validates them as
+`from_json` does. The value-based reader stays as the reader of last resort and as the oracle:
+the same text read both ways must give the same world and the same refusals (`design/projects.md`).
+
 **Play.** `sim.start` builds a `Sim` from a copy of the document: derived data first (the height
 field), then, in one pass over the entities, the lists the simulation keeps while the world runs
 (the characters, with a body each, the entities with health, the zones, the interactables, the

@@ -103,90 +103,116 @@ pub struct World {
     model_holds: HeldModels,
 }
 
-/// The file layout, in the order the fields are written.
-#[derive(Serialize, Deserialize)]
+/// A world document, typed: the `.gamecraft` file layout, in the order the fields are
+/// written. [`World::from_json`] and [`World::from_value`] read it from JSON, and a host
+/// that assembles a document from many files (a project's layers and cells) and has its
+/// entities typed already hands it to [`World::from_document`]: the same checks and the
+/// same errors, with no JSON value built per entity.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct WorldFile {
-    gamecraft: u32,
+pub struct Document {
+    /// The format version, [`FORMAT_VERSION`].
+    pub gamecraft: u32,
+    /// The world's name; empty when the document gives none.
     #[serde(default)]
-    name: String,
+    pub name: String,
+    /// The world seed, from which every generator derives its own random stream.
     #[serde(default)]
-    seed: u64,
+    pub seed: u64,
+    /// The terrain recipe; `None` means no ground.
     #[serde(default)]
-    terrain: Option<Terrain>,
+    pub terrain: Option<Terrain>,
+    /// Time, place and weather.
     #[serde(default)]
-    environment: Environment,
+    pub environment: Environment,
     /// Absent when it is the default ([`View::is_default`]), so a world that says nothing
     /// about it writes the text it always wrote.
     #[serde(default, skip_serializing_if = "View::is_default")]
-    view: View,
+    pub view: View,
+    /// The prefabs, in the order given.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    prefabs: Vec<Prefab>,
+    pub prefabs: Vec<Prefab>,
     /// Absent: one more than the highest entity id.
     #[serde(default)]
-    next_entity_id: Option<EntityId>,
+    pub next_entity_id: Option<EntityId>,
     /// True when the children of prefab instances are derived from their prefabs and only
     /// their differences are written (`instance.rs`); absent in files of earlier engines,
     /// which write every child in full.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    derived_children: bool,
+    pub derived_children: bool,
+    /// The entities, as the file holds them; the world places them in id order.
     #[serde(default)]
-    entities: Vec<EntityFile>,
+    pub entities: Vec<EntityFile>,
+    /// The scenario's variables, by name.
     #[serde(
         default,
         deserialize_with = "crate::scenario::deserialize_vars",
         skip_serializing_if = "BTreeMap::is_empty"
     )]
-    vars: BTreeMap<String, VarValue>,
+    pub vars: BTreeMap<String, VarValue>,
+    /// The scenario's objectives, in the order given.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    objectives: Vec<Objective>,
+    pub objectives: Vec<Objective>,
+    /// The scenario's triggers, in the order they run in.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    triggers: Vec<Trigger>,
-    /// Absent in files of engines without timers, which write none.
+    pub triggers: Vec<Trigger>,
+    /// The scenario's timers; absent in files of engines without timers, which write none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    timers: Vec<Timer>,
+    pub timers: Vec<Timer>,
 }
 
 fn default_scale() -> Scale {
     Scale::ONE
 }
 
-/// An entity as the file holds it: an instance of a prefab keeps its prefab and overrides
-/// instead of its components.
-#[derive(Serialize, Deserialize)]
+/// An entity as a document holds it ([`Document::entities`]): an instance of a prefab keeps
+/// its prefab and overrides instead of its components.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct EntityFile {
-    id: EntityId,
+pub struct EntityFile {
+    /// The entity's id, unique in the document and below the document's `next_entity_id`.
+    pub id: EntityId,
+    /// The entity's name; empty when the document gives none.
     #[serde(default)]
-    name: String,
+    pub name: String,
+    /// Where the entity stands, in metres.
     #[serde(default)]
-    position: [f64; 3],
+    pub position: [f64; 3],
+    /// How the entity is turned around y, in degrees.
     #[serde(default)]
-    rotation_y_deg: f64,
-    /// Absent when it is 0, so a world that is not tilted writes the text it always wrote.
+    pub rotation_y_deg: f64,
+    /// The entity's pitch, in degrees; absent when it is 0, so a world that is not tilted
+    /// writes the text it always wrote.
     #[serde(default, skip_serializing_if = "crate::entity::is_zero")]
-    pitch_deg: f64,
+    pub pitch_deg: f64,
+    /// The entity's roll, in degrees; absent when it is 0.
     #[serde(default, skip_serializing_if = "crate::entity::is_zero")]
-    roll_deg: f64,
+    pub roll_deg: f64,
+    /// The entity's scale.
     #[serde(default = "default_scale")]
-    scale: Scale,
+    pub scale: Scale,
+    /// The prefab the entity is an instance of, when it is one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    prefab: Option<String>,
+    pub prefab: Option<String>,
+    /// The entity's parent, when it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    parent: Option<EntityId>,
+    pub parent: Option<EntityId>,
+    /// The layer the entity is on; `None` is the world's default layer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    layer: Option<String>,
+    pub layer: Option<String>,
+    /// The entity's own components; an instance of a prefab has none here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    components: Option<Vec<Component>>,
+    pub components: Option<Vec<Component>>,
+    /// What an instance replaces of its prefab's components.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    overrides: Option<Vec<Component>>,
+    pub overrides: Option<Vec<Component>>,
     /// An instance's children by prefab child (`null`: removed), when they are not the ids
-    /// it was spawned with.
+    /// it was spawned with. Read only from a document with `derived_children` set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    children: Option<Vec<Option<EntityId>>>,
+    pub children: Option<Vec<Option<EntityId>>>,
     /// What differs in an instance's children from what its prefab places.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    child_edits: Option<Vec<ChildEdit>>,
+    pub child_edits: Option<Vec<ChildEdit>>,
 }
 
 impl EntityFile {
@@ -1334,7 +1360,7 @@ impl World {
 
     /// The document as `entities` are written, in the `.gamecraft` format.
     fn to_text(&self, entities: Vec<EntityFile>, derived: bool) -> Result<String, WorldError> {
-        let file = WorldFile {
+        let file = Document {
             gamecraft: FORMAT_VERSION,
             name: self.name.clone(),
             seed: self.seed,
@@ -1406,13 +1432,15 @@ impl World {
                 });
             }
         }
-        World::from_file(serde_json::from_str(text)?)
+        World::from_document(serde_json::from_str(text)?)
     }
 
     /// [`World::from_json`] of a document that is already parsed as JSON (`serde_json::Value`):
     /// the same checks and the same errors, without a line and column. For a host that
-    /// assembles a document from many files (a project's cells) and need not write it as text
-    /// to read it: a large world costs one conversion less.
+    /// assembles a document from many files and need not write it as text to read it: a
+    /// large world costs one conversion less. When its entities are typed already,
+    /// [`World::from_document`] costs no JSON value per entity either: the other fields are
+    /// read with this, and the entities put in.
     pub fn from_value(value: serde_json::Value) -> Result<World, WorldError> {
         let version = value.get("gamecraft").and_then(serde_json::Value::as_u64);
         if version != Some(u64::from(FORMAT_VERSION)) {
@@ -1428,24 +1456,33 @@ impl World {
                 ),
             });
         }
-        World::from_file(serde_json::from_value(value)?)
+        World::from_document(serde_json::from_value(value)?)
     }
 
-    /// The world of a parsed document: its entities placed (the children of a prefab's
-    /// instances derived), checked against its prefabs and validated.
-    fn from_file(file: WorldFile) -> Result<World, WorldError> {
-        if file.entities.len() > MAX_ENTITIES {
+    /// The world of a document: its entities placed (the children of a prefab's instances
+    /// derived), checked against its prefabs and validated, with every rule of
+    /// [`World::from_json`] and the same errors. For a host that assembles a document from
+    /// many files and has its entities typed: [`EntityFile`] for each, and the other fields
+    /// read once from the small JSON they come from ([`World::from_value`] of a document
+    /// without its entities, then the entities put in).
+    pub fn from_document(document: Document) -> Result<World, WorldError> {
+        if document.gamecraft != FORMAT_VERSION {
+            return Err(WorldError::Version {
+                found: document.gamecraft.to_string(),
+            });
+        }
+        if document.entities.len() > MAX_ENTITIES {
             return Err(WorldError::TooManyEntities {
-                count: file.entities.len(),
+                count: document.entities.len(),
                 max: MAX_ENTITIES,
             });
         }
-        let lookup = Lookup::new(&file.prefabs)?;
+        let lookup = Lookup::new(&document.prefabs)?;
         let mut entities = BTreeMap::new();
         let mut pending = Vec::new();
-        for mut entity in file.entities {
+        for mut entity in document.entities {
             let (children, edits) = (entity.children.take(), entity.child_edits.take());
-            if !file.derived_children && (children.is_some() || edits.is_some()) {
+            if !document.derived_children && (children.is_some() || edits.is_some()) {
                 return Err(Ctx::entity(entity.id).invalid(
                     if children.is_some() {
                         "children"
@@ -1457,7 +1494,7 @@ impl World {
                      with `\"derived_children\": true`; add it, or write the children in full",
                 ));
             }
-            let entity = entity.into_entity(&file.prefabs)?;
+            let entity = entity.into_entity(&document.prefabs)?;
             let id = entity.id;
             if entity.prefab.is_some() {
                 pending.push(Pending {
@@ -1470,12 +1507,12 @@ impl World {
                 return Err(WorldError::DuplicateEntityId { id });
             }
         }
-        if file.derived_children {
+        if document.derived_children {
             place_derived(&lookup, &mut entities, pending)?;
         } else {
             mark_written(&lookup, &mut entities);
         }
-        let next_entity_id = match file.next_entity_id {
+        let next_entity_id = match document.next_entity_id {
             Some(next) => next,
             None => {
                 let highest = entities.keys().next_back().map_or(0, |id| id.0);
@@ -1483,16 +1520,16 @@ impl World {
             }
         };
         let world = World {
-            name: file.name,
-            seed: file.seed,
-            terrain: file.terrain,
-            environment: file.environment,
-            view: file.view,
-            vars: file.vars,
-            objectives: file.objectives,
-            timers: file.timers,
-            triggers: file.triggers,
-            prefabs: file.prefabs,
+            name: document.name,
+            seed: document.seed,
+            terrain: document.terrain,
+            environment: document.environment,
+            view: document.view,
+            vars: document.vars,
+            objectives: document.objectives,
+            timers: document.timers,
+            triggers: document.triggers,
+            prefabs: document.prefabs,
             entities: entities.into_iter().collect(),
             next_entity_id,
             model_bounds: BTreeMap::new(),

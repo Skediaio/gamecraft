@@ -260,17 +260,20 @@ where
 }
 
 /// What differs in one child of an instance from what its prefab places, by the child's
-/// index in the prefab. Every field is optional; absent means as the prefab places it.
+/// index in the prefab. Every field is optional; absent means as the prefab places it. Part of
+/// the file layout ([`EntityFile::child_edits`](crate::EntityFile::child_edits)).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct ChildEdit {
+pub struct ChildEdit {
     /// The index of the child in its prefab's `children`.
     pub index: u32,
+    /// The child's name, when it is not its prefab's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// The child's own world position, metres.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub position: Option<[f64; 3]>,
+    /// The child's own world turn about y, in degrees.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rotation_y_deg: Option<f64>,
     /// The child's own world pitch, when it differs from what the prefab places.
@@ -279,6 +282,7 @@ pub(crate) struct ChildEdit {
     /// The child's own world roll, when it differs from what the prefab places.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub roll_deg: Option<f64>,
+    /// The child's own scale, when it differs from what the prefab places.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scale: Option<Scale>,
     /// The child's layer; `null` is the world's default layer.

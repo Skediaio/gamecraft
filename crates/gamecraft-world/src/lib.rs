@@ -109,6 +109,7 @@ pub use held::{
     DEFAULT_EYE_RELIEF_M, DEFAULT_HIP_DEG, DEFAULT_HIP_M, DEFAULT_SIGHT_M, EYE_RELIEF_MAX_M,
     EYE_RELIEF_MIN_M, HeldModel, HeldModels, Hold, MAX_HIP_DEG, MAX_HOLD_OFFSET_M,
 };
+pub use instance::ChildEdit;
 pub use model::{
     EMISSIVE_STRENGTH_MAX, Emissive, IMAGE_EXTENSIONS, MAX_ASSET_PATH_CHARS, MAX_MODEL_LOD_LEVELS,
     MODEL_EXTENSIONS, Model, ModelBounds, ModelBox, ModelCollider, is_asset_path, is_image_path,
@@ -131,4 +132,4 @@ pub use text::{Still, Text};
 pub use tiles::CachedBuild;
 pub use view::{View, ViewMode};
 pub use water::{Water, WaterArea, depth_at, inside_outline, surface_at, water_area, water_areas};
-pub use world::{Changes, FORMAT_VERSION, World};
+pub use world::{Changes, Document, EntityFile, FORMAT_VERSION, World};

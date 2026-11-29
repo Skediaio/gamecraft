@@ -1,6 +1,7 @@
 use super::{EXAMPLE_COMPACT, EXAMPLE_PRETTY, example_world, full_world};
 use crate::{
-    Character, Component, EntityDraft, EntityId, Plant, Shape, ShapeKind, World, WorldError,
+    Character, Component, Document, EntityDraft, EntityId, Plant, Shape, ShapeKind, World,
+    WorldError,
 };
 
 #[test]
@@ -10,6 +11,48 @@ fn golden_document_parses_to_the_expected_world_and_prints_back_identically() {
     assert_eq!(parsed.to_json().unwrap(), EXAMPLE_PRETTY);
     let compact = World::from_json(EXAMPLE_COMPACT).unwrap();
     assert_eq!(compact, example_world());
+}
+
+#[test]
+fn a_document_with_its_entities_typed_reads_as_its_json() {
+    let value: serde_json::Value = serde_json::from_str(EXAMPLE_PRETTY).unwrap();
+    let from_json = World::from_json(EXAMPLE_PRETTY).unwrap();
+    let document: Document = serde_json::from_value(value).unwrap();
+    assert_eq!(World::from_document(document.clone()).unwrap(), from_json);
+    // Without its entities the document gives the world's other fields; with them put back,
+    // typed, the world of the JSON they were written as.
+    let mut split = document.clone();
+    let entities = std::mem::take(&mut split.entities);
+    assert_eq!(
+        entities.len(),
+        from_json.entity_count() - derived_children(&from_json)
+    );
+    let bare = World::from_document(split.clone()).unwrap();
+    assert_eq!(bare.entity_count(), 0);
+    assert_eq!(bare.prefabs, from_json.prefabs);
+    assert_eq!(bare.terrain, from_json.terrain);
+    assert_eq!(bare.environment, from_json.environment);
+    split.entities = entities;
+    let whole = World::from_document(split).unwrap();
+    assert_eq!(whole, from_json);
+    assert_eq!(whole.to_json().unwrap(), EXAMPLE_PRETTY);
+    // The rules are the document's: a version this engine does not read, an entity twice.
+    let mut other = document.clone();
+    other.gamecraft = 2;
+    let e = World::from_document(other).unwrap_err().to_string();
+    assert!(e.contains("is 2") && !e.contains("line"), "{e}");
+    let mut twice = document.clone();
+    twice.entities = vec![twice.entities.first().cloned().unwrap(); 2];
+    let e = World::from_document(twice).unwrap_err().to_string();
+    assert!(e.contains("more than one"), "{e}");
+}
+
+/// How many entities the document does not write because they follow from a prefab.
+fn derived_children(world: &World) -> usize {
+    world
+        .entities()
+        .filter(|e| e.prefab_child.is_some())
+        .count()
 }
 
 #[test]

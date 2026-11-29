@@ -457,11 +457,22 @@ from the engine, as mechanisms with no game in them, in the order they are sched
     and the terrain cache 0.04 s; the simulation's start 2.2 s; the first frame 10.9 s, of which
     the scene 7.5 s. The largest cost that could be cut safely was cut: the resolved world was
     written as 84 MB of JSON and parsed again (2.8 s); it is now read from the value it is
-    assembled into (`World::from_value`), 8.1 to 8.6 s before, 7.1 s after, the same world. Open,
-    in order: the cells phase still parses each line twice and builds a JSON value per entity
-    (about 5 s more to gain by a typed assembly); the first scene build (7.5 s here, 19.5 s on
-    the play test's project of 525 000 entities); the simulation's start (the state hash
-    serialises the whole world once).
+    assembled into (`World::from_value`), 8.1 to 8.6 s before, 7.1 s after, the same world. Done
+    2026-11-29, the typed read: each line is parsed once, straight into its entity, and the world
+    is assembled typed (`World::from_document`), no JSON value per entity; a file with a removal
+    or a wrong line is read again as values, so no refusal changed. Measured with the CLI on the
+    same generated project (it opens with an indexer; release, the build server under a load of
+    17 to 41, ten interleaved runs each): the `cells` phase 9.1 s at the median before (6.7 s at
+    the least), 5.5 s after (4.3 s at the least); the whole open 18.1 s before, 15.1 s after, of
+    which the index 8.0 s and 8.4 s. What the 5.5 s of the cells phase is (a temporary profiling,
+    the same runs): reading the files typed 1.0 s, the cells merged 0.2 s, the layering 1.0 s,
+    the world placed and validated 1.1 s, the root pack's files normalised against the loaded
+    world (`own_of`) 1.1 s. Open, in order: the index, which is dropped and rebuilt in full at
+    every open (8 s here, as much as all the rest; a fingerprint of the files would let an
+    unchanged project keep it); `own_of` (could wait for the first save); the two more copies of
+    every entity between its line and its world (the cells merged and the layering, 0.4 s);
+    the first scene build (7.5 s here, 19.5 s on the play test's project of 525 000 entities);
+    the simulation's start (the state hash serialises the whole world once).
 17. ~~**The window follows the player of a project, and says whom**~~: done 2026-11-26 (a play
     test saw the framing view of a project that was believed to hold one character). The window
     frames the whole world only when the world it opened has no character, or the player's
