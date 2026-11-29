@@ -27,7 +27,8 @@ only while playing, it is part of the state hash, and `sim.state` lists the ones
   - gravity.
   Rain and mist do not move a projectile; they shorten what characters see (below).
 - **Hits**: the segment flown in a substep is tested against the terrain, every shape and every
-  character (a capsule from feet to head). The first hit ends the flight and produces a `hit`
+  character (a capsule from feet to head; the ones near the segment are found through the cells
+  of the tick, see *As built*). The first hit ends the flight and produces a `hit`
   event `{projectile, shooter, target?, point, normal, speed_mps, energy_j}`; a projectile that
   falls below the ground, leaves the terrain by more than its size or flies longer than
   `max_flight_s` ends without one.
@@ -89,3 +90,20 @@ Enough for enemies that patrol and react; navigation proper is M7.
   shooter's own motion is not added to the projectile.
 - The ray maths lives in `gamecraft-sim/src/ray.rs`, shared by projectiles, sight and the
   engine's `query.raycast` and `query.line_of_sight`.
+- **Who a substep tests.** Characters move every tick, so the static spatial index does not
+  hold them. Once per tick that flies a projectile, the simulation lists them by cell
+  (`gamecraft_sim::cells`): each character's capsule as its posture puts it that tick, in every
+  cell of an 8 m grid over the ground plane that the capsule's footprint touches (grown by a
+  centimetre, so rounding at a cell line never leaves a character out). A substep's segment
+  visits only the cells its ground projection crosses (a grid walk) and tests the capsules in
+  them; a cell also knows the heights its characters reach, so a shot over their heads tests
+  none. The hit is the one a walk over every character gave: the candidates come in id order,
+  through the same capsule test and the same choice (the nearest, ties to the lowest id).
+  `Sim::set_character_lookup` with `Walk` brings the walk back as the reference: the battle
+  oracle of `tests/projectile_cells.rs` plays a seeded fight both ways and compares every hit,
+  every `down` and the hash of every tick. Before this (2026-11-29) every substep of every
+  round walked every character and computed its capsule again: at 200 rounds in flight over
+  1000 characters that was 1600 x 1000 capsule tests a tick and 374 ms per tick (release, the
+  build server); with the cells it is 0.08 capsules per substep and 2.6 ms per tick
+  (`Sim::character_tests` counts them). What still walks the characters once per tick, not per
+  substep: hearing (once per shot) and a character with a behaviour looking for an enemy.

@@ -16,9 +16,11 @@
 //!   muzzle, and that is not down, hears the shot: a `heard` event.
 //! - **Flight.** Per tick, projectiles in id order, each over [`crate::PROJECTILE_SUBSTEPS`]
 //!   substeps of [`crate::ballistics::advance`]. The segment flown in a substep is tested
-//!   against the terrain, every entity's shape (solid or not) and every character's capsule
-//!   (feet to head by its posture, `radius_m`; lying along the ground when prone); the nearest
-//!   hit ends the flight with a `hit` event. The
+//!   against the terrain, every entity's shape (solid or not) and the capsules of the
+//!   characters near it (feet to head by its posture, `radius_m`; lying along the ground when
+//!   prone), found through the cells of the tick ([`crate::cells`]) or, by
+//!   [`Cast::Walk`], over every character: the nearest hit ends the flight with a `hit`
+//!   event. The
 //!   shooter's own capsule and shape are left out for its first [`SELF_HIT_GRACE_S`]. A flight
 //!   also ends, without a hit, after the launcher's `max_flight_s`, below the terrain, farther
 //!   outside the terrain than its size, below [`crate::FALL_FLOOR_M`] without terrain, or
@@ -35,6 +37,7 @@ use serde::Serialize;
 use std::collections::BTreeMap;
 
 use crate::ballistics::{Flight, SUBSTEP_S, advance, air_at};
+use crate::cells::{Capsule, CharacterCells};
 use crate::index::SpatialIndex;
 use crate::ray::{self, RayHit};
 use crate::{Body, EventKind, FALL_FLOOR_M, PROJECTILE_SUBSTEPS, Posture};
@@ -241,12 +244,10 @@ pub(crate) fn launch(world: &World, launcher: &Launcher, shot: &Shot) -> Project
     }
 }
 
-/// The running world as a shot meets it: its entities, who is a character (few, and they move
-/// every tick), its ground and what a ray can meet.
+/// The running world as a shot is fired and heard: its entities, who is a character (few,
+/// and they move every tick) and where each posture puts its eyes.
 pub(crate) struct Field<'a> {
     pub(crate) world: &'a World,
-    pub(crate) heights: Option<&'a HeightField>,
-    pub(crate) index: &'a SpatialIndex,
     /// The characters of the running world, in id order.
     pub(crate) characters: &'a [EntityId],
     /// The bodies of those characters: where each posture puts its eyes and its hit volume.
@@ -290,6 +291,21 @@ pub(crate) fn try_fire(
     ))
 }
 
+/// How the substep of a projectile finds the characters its segment may hit.
+#[derive(Clone, Copy)]
+pub(crate) enum Cast<'a> {
+    /// Through the cells of the tick: the characters near the segment, in id order.
+    Cells(&'a CharacterCells),
+    /// Every character of the running world, in id order: the reference the cells are
+    /// checked against, at a cost that grows with their number.
+    Walk {
+        /// The characters, in id order.
+        characters: &'a [EntityId],
+        /// Their bodies (their postures).
+        bodies: &'a BTreeMap<EntityId, Body>,
+    },
+}
+
 /// The `heard` events of a shot from `point` by `shooter`: every character but the shooter,
 /// not down, whose eyes (by its posture) are within `range_m`, in id order.
 fn heard(field: &Field, shooter: EntityId, point: [f64; 3], range_m: f64) -> Vec<EventKind> {
@@ -327,45 +343,39 @@ struct Impact {
 }
 
 /// The nearest hit along the segment from `from` with unit `dir` and length `len`: terrain,
-/// shapes and character capsules, leaving out `skip`. Counts the characters whose capsule
-/// was tested in `tests`.
-fn impact(
-    field: &Field,
+/// shapes and character capsules, leaving out `skip`. The characters are found through
+/// `cast`, with `near` as scratch. Counts the characters whose capsule was tested in `tests`.
+#[allow(clippy::too_many_arguments)]
+fn impact<'a>(
+    world: &World,
+    heights: Option<&HeightField>,
+    index: &SpatialIndex,
+    cast: &Cast<'a>,
     from: [f64; 3],
     dir: [f64; 3],
     len: f64,
     skip: Option<EntityId>,
+    near: &mut Vec<&'a Capsule>,
     tests: &mut u64,
 ) -> Option<Impact> {
-    let (world, characters) = (field.world, field.characters);
-    let mut best = ray::cast_in(
-        world,
-        field.heights,
-        Some(field.index),
-        from,
-        dir,
-        len,
-        |id| Some(id) == skip,
-    )
+    let mut best = ray::cast_in(world, heights, Some(index), from, dir, len, |id| {
+        Some(id) == skip
+    })
     .map(|f| Impact {
         hit: f.hit,
         target: f.entity,
     });
-    // The characters' capsules: few, and they move every tick.
-    for &id in characters {
+    // The characters' capsules, in id order. The walk over every character of before, and
+    // the same walk over the ones near the segment: the same test, and the same choice, so
+    // the same hit. A capsule never displaces what stands at the same distance (a walk in id
+    // order kept the first it met: the terrain or a shape above, then the lowest id).
+    let mut test = |id: EntityId, capsule: ([f64; 3], [f64; 3], f64)| {
         if Some(id) == skip {
-            continue;
+            return;
         }
-        let Some(e) = world.entity(id) else {
-            continue;
-        };
-        let Some(c) = e.character() else {
-            continue;
-        };
         *tests = tests.saturating_add(1);
-        let (a, b, r) = field.posture(id).capsule(e.position, e.rotation_y_deg, c);
-        let Some(hit) = ray::ray_capsule(from, dir, a, b, r) else {
-            continue;
+        let Some(hit) = ray::ray_capsule(from, dir, capsule.0, capsule.1, capsule.2) else {
+            return;
         };
         if hit.distance_m <= len
             && best
@@ -374,8 +384,29 @@ fn impact(
         {
             best = Some(Impact {
                 hit,
-                target: Some(e.id),
+                target: Some(id),
             });
+        }
+    };
+    match cast {
+        Cast::Cells(cells) => {
+            cells.near(from, dir, len, near);
+            for capsule in near.iter() {
+                test(capsule.id, (capsule.a, capsule.b, capsule.radius));
+            }
+        }
+        Cast::Walk { characters, bodies } => {
+            // The characters: few, and they move every tick.
+            for &id in *characters {
+                let Some(e) = world.entity(id) else {
+                    continue;
+                };
+                let Some(c) = e.character() else {
+                    continue;
+                };
+                let posture = bodies.get(&id).map_or_else(Posture::default, |b| b.posture);
+                test(e.id, posture.capsule(e.position, e.rotation_y_deg, c));
+            }
         }
     }
     best
@@ -422,18 +453,17 @@ pub fn substep(
 
 /// Flies one projectile one tick. `Some(events)` (a `hit`, maybe a `down`) when it hit
 /// something, `Some(empty)` when its flight ended without a hit, `None` while it flies on.
-/// Damage is written into `world`. `bodies` are the characters' (their postures). Counts
-/// the characters whose capsule the substeps tested in `tests`.
-#[allow(clippy::too_many_arguments)]
+/// Damage is written into `world`. The characters are found through `cast`; the ones whose
+/// capsule the substeps tested are counted in `tests`.
 pub(crate) fn fly(
     world: &mut World,
     heights: Option<&HeightField>,
     index: &SpatialIndex,
-    characters: &[EntityId],
-    bodies: &BTreeMap<EntityId, Body>,
+    cast: &Cast,
     tests: &mut u64,
     p: &mut Projectile,
 ) -> Option<Vec<EventKind>> {
+    let mut near = Vec::new();
     for _ in 0..PROJECTILE_SUBSTEPS {
         let next = substep(
             &world.environment,
@@ -458,18 +488,7 @@ pub(crate) fn fly(
         let skip = (p.age_s < SELF_HIT_GRACE_S).then_some(p.shooter);
         if let Some(dir) = ray::normalize(delta)
             && let Some(found) = impact(
-                &Field {
-                    world,
-                    heights,
-                    index,
-                    characters,
-                    bodies,
-                },
-                p.position,
-                dir,
-                len,
-                skip,
-                tests,
+                world, heights, index, cast, p.position, dir, len, skip, &mut near, tests,
             )
         {
             let k = if len > 0.0 {

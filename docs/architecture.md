@@ -138,7 +138,10 @@ The simulation's promise (rule 3) rests on five habits:
 - **Ordered iteration.** Entities are stepped in id order; maps are `BTreeMap`. The spatial
   index (`gamecraft_sim::index`) gathers candidates out of id order, so where order could
   change a result it is restored: the solids around a character are sorted by id before they
-  push, and a ray settles equal distances by the lowest id, as the walk in id order did.
+  push, and a ray settles equal distances by the lowest id, as the walk in id order did. The
+  characters' cells of a tick (`gamecraft_sim::cells`) offer a projectile's substep the
+  characters near its segment, sorted by id again, so it hits what a walk over every
+  character hit.
 - **Seeded randomness.** `gamecraft_math::Rng`, forked per use from the world seed.
 - **A hash of everything that moves or decides what moves next.** `Sim::state_hash` covers the
   tick, the static content of the running world, and for every character its position,
