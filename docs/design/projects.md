@@ -157,8 +157,11 @@ command names (`entity.add {layer}`), or to the world's default layer.
 When a project opens, the engine builds a Turso database beside it (`.gamecraft-index/`, ignored
 by git) with one row per entity, prefab and asset: id, name, tags, components, layer, pack,
 position. `project.query {sql}` runs a read-only SQL query against it, so an agent asks "every
-enemy within 100 m of the village" in one line. It is rebuilt when files change, and deleting it
-loses nothing.
+enemy within 100 m of the village" in one line. It is kept from one open to the next while it is
+current: the rows are made for a key of the project (the content of every file the host read,
+the world and the cells, the layout of the index and the engine's version), the next open of the
+same files reuses them, and other files bring only what differs up to date. Deleting it loses
+nothing: it is made anew.
 
 ## As built
 
@@ -246,12 +249,38 @@ default layer. `entity.add`, `entity.set` (with the entity's children), `prefab.
   rotation_y_deg, pitch_deg, roll_deg, scale, tags, components)` (`scale`: the largest of an entity's scales along its
   axes), `entity_tags(entity_id, tag)`,
   `entity_components(entity_id, type, data)` and `prefabs(id, name, pack, components,
-  instances)` (assets later). It is built when a project opens, after `project.save`, and
-  before a `project.query` when the world shown changed since (the world's view revision),
-  rather than after every command: a full rebuild of 10 000 entities takes about 600 ms on the
-  build server (a tag query over them about 3 ms), too long for every `entity.set` of a batch,
-  and the answer is the same. It lives in `.gamecraft-index/index.db` (with a `.gitignore`)
-  when the project folder is inside the write root, in memory otherwise. `project.query` takes
+  instances)` (assets later), a `print` column on `entities` (a 64-bit FNV-1a of everything
+  the entity's rows hold, of no use to a query: it says whether the row changed) and a table
+  `meta(key, value)`: the key the rows were made for and the layout they have. It is brought
+  up to date when a project
+  opens, after `project.save`, and before a `project.query` when the world shown changed since
+  (the world's view revision), rather than after every command: a full rebuild of 10 000
+  entities takes about 600 ms on the build server (a tag query over them about 3 ms), too long
+  for every `entity.set` of a batch, and the answer is the same. **Kept while it is current**
+  (2026-11-29; `docs/decisions.md`): the host hashes every file it read for the project, with
+  the root pack, the world and the cells it was loaded with, into one 64-bit number
+  (`index_content`, FNV-1a; the files' times and sizes play no part), and the index adds its
+  layout (`gamecraft_index::FORMAT`) and the engine's version: that text is the key. An open
+  finds the rows current for its key (`index.reused: true`, nothing written; on the generated
+  town of 300 301 entities the index phase of the open went from 7.2 s to 0.1 s and the whole
+  open from 13.3 s to 5.8 s); otherwise the rows are brought up to date by comparing each
+  entity's print with the one kept: only the rows that differ are written (`index.written`,
+  `index.removed`; an entity renamed in one cell is one row, 1.4 s; 2 104 rows renamed in
+  thirty cells, 2.4 s; the floor is the comparison itself, about 1 s on 300 000 entities), and the tables
+  are made anew (`index.anew`) when the layout is another, nothing can be compared, or more
+  than a share of the world differs (2 000 entities, or one in 16 of the index): a row written
+  among others costs far more than one written in order, and the rows that differ are removed
+  together (through the `stale` table) since `entity_id` has no index. So a save that adds an
+  entity before others shifts the runtime ids of all behind it, and the next open makes the
+  tables anew; a rename, a move or a few hundred edits are the quick way.
+  Rows made from a world a session changed, or while it plays, are for no files (their key is
+  empty): the next open brings them up to date with the files. A rebuild is one `BEGIN
+  IMMEDIATE` transaction, and Turso locks the file while a process holds it: a second process
+  on the same project answers that the index is locked (`index.error`) and has none for that
+  command, as before. A file that is no database, or is cut short, is removed and made anew
+  with a warning (`index.warning`), never an error. It lives in
+  `.gamecraft-index/index.db` (with a `.gitignore`) when the project folder is inside the write
+  root, in memory otherwise (then nothing is kept). `project.query` takes
   one `SELECT` (no `;` outside quotes and comments, no `load_extension`) and runs it on a
   connection set to `query_only`; at most 1000 rows.
 - **Turso** 0.8.3 with `default-features = false`: no full-text search (tantivy), no mimalloc.

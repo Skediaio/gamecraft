@@ -18,7 +18,9 @@ use crate::fields::Fields;
 use crate::files::{Direction, RAISE_CAP, mb, resolve, write_whole};
 use crate::host::{Access, Host, ProjectIndex};
 use gamecraft_engine::{CommandSpec, ParamType as T, param};
-use gamecraft_project::{Cell, MAX_PACKS, Manifest, PackSource, Project, ProjectAsset, Saving};
+use gamecraft_project::{
+    Cell, MAX_PACKS, Manifest, PackSource, Project, ProjectAsset, Saving, textures::content_hash,
+};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
@@ -40,14 +42,39 @@ const MAX_PACK_FILES: usize = 100_000;
 /// Rows `project.query` returns when `limit` is left out, and at most.
 pub(crate) const MAX_QUERY_ROWS: u64 = 1000;
 
+/// A project as the host just loaded it, before it is taken as the open project
+/// ([`Host::take_project`]).
+struct Loaded {
+    project: Project,
+    /// The root pack's folder (resolved).
+    dir: PathBuf,
+    world: gamecraft_world::World,
+    /// Whether the document is the one the project was made from (`project.new`): the
+    /// heightmap's samples are the session's then, not the folder's.
+    from_session: bool,
+    /// The files it was loaded from: they say whether an index on disk already holds their
+    /// world.
+    packs: BTreeMap<String, PackSource>,
+}
+
 /// A project the host has open.
 pub(crate) struct OpenProject {
     pub project: Project,
     /// The root pack's folder (resolved).
     pub dir: PathBuf,
     pub index: Option<Box<dyn ProjectIndex>>,
-    /// The view revision the index was built at.
+    /// The view revision the index was brought up to date at.
     pub indexed: Option<u64>,
+    /// What the rows describe, when that is a project's files: the host's number for them
+    /// ([`index_content`]). `None` when they are the session's world (changed since the
+    /// project was loaded, or playing) or when nothing says (just saved, or nothing built).
+    pub indexed_content: Option<u64>,
+    /// The view revision when the project was loaded: while it is still the session's, the
+    /// world shown is the one the files load as.
+    pub loaded_view: Option<u64>,
+    /// Why the project has no index, as the open said it (`index.error`); `None` when it has
+    /// one, or when the host has no indexer at all.
+    pub index_problem: Option<String>,
     /// The terrain tiles the cache folder holds, by key, as last written or checked.
     pub terrain_keys: crate::terrain_cache::Keys,
 }
@@ -861,6 +888,58 @@ fn read_packs(
     Ok((manifest, packs))
 }
 
+/// What an index of the project is made from, as one number: the root pack, the world and the
+/// cells it was loaded with, and of every pack (in id order) every file the host read (its path
+/// and its content), each mixed into the number so far with FNV-1a. Two loads of the same files
+/// give the same number whatever the files' times and sizes say; any other content, world or
+/// cells gives another.
+fn index_content(packs: &BTreeMap<String, PackSource>, project: &Project) -> u64 {
+    let mut mix = Mix::default();
+    mix.text(project.root());
+    mix.text(project.world());
+    // 0 for every cell, else how many: the cells themselves follow.
+    mix.u64(project.partial().map_or(0, |cells| cells.len() as u64 + 1));
+    if let Some(cells) = project.partial() {
+        for cell in cells {
+            mix.u64(cell.x as u64);
+            mix.u64(cell.z as u64);
+        }
+    }
+    for (id, source) in packs {
+        mix.text(id);
+        for (path, text) in &source.files {
+            mix.text(path);
+            mix.u64(content_hash(text.as_bytes()));
+        }
+    }
+    mix.0
+}
+
+/// A number that grows by parts: each part is hashed with FNV-1a into the number so far, with
+/// the number and the part's byte length in front, so that `"ab", "c"` and `"a", "bc"`
+/// differ. The parts are short (ids, paths, a file's content hash): a file's bytes are hashed
+/// on their own first.
+#[derive(Default)]
+struct Mix(u64);
+
+impl Mix {
+    fn part(&mut self, part: &[u8]) {
+        let mut bytes = Vec::with_capacity(16 + part.len());
+        bytes.extend_from_slice(&self.0.to_le_bytes());
+        bytes.extend_from_slice(&(part.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(part);
+        self.0 = content_hash(&bytes);
+    }
+
+    fn text(&mut self, text: &str) {
+        self.part(text.as_bytes());
+    }
+
+    fn u64(&mut self, n: u64) {
+        self.part(&n.to_le_bytes());
+    }
+}
+
 /// Writes a save plan into `dir`, creating folders as needed. Paths come from the project
 /// crate; each is checked to stay inside `dir` all the same.
 fn write_plan(dir: &Path, saving: &Saving) -> Result<(Vec<String>, Vec<String>), String> {
@@ -1150,8 +1229,9 @@ fn timings_after(timings: &serde_json::Map<String, Value>, total: Value) -> Valu
 }
 
 impl Host {
-    /// Opens an index for the project in `dir` (on disk when the folder is writable) and
-    /// builds it; `null` without an indexer.
+    /// Opens an index for the project in `dir` (on disk when the folder is writable, where
+    /// it keeps its rows from an earlier open); `null` without an indexer. What it holds is
+    /// brought up to date by [`Host::refresh_index`].
     fn index_project(&mut self, dir: &Path) -> (Option<Box<dyn ProjectIndex>>, Value) {
         let on_disk = writable(&self.access, dir).then_some(dir);
         let Some(indexer) = self.indexer.as_mut() else {
@@ -1163,8 +1243,18 @@ impl Host {
         }
     }
 
-    /// Rebuilds the index of the open project when the world changed since it was built.
-    fn refresh_index(&mut self) -> Result<Value, String> {
+    /// Brings the index of the open project up to date when the world changed since it was
+    /// made. `content` is what the project's files load as ([`index_content`]) at an open;
+    /// `None` later. Rows no command of this session made may be the files' already (another
+    /// open of the same files): then they are reused. Otherwise the rows are brought up to
+    /// date with the world shown; they are made for the files only while that world is still
+    /// the one they loaded as. `clock` started when the index phase of the command did (the
+    /// files' number is part of it).
+    fn refresh_index(
+        &mut self,
+        content: Option<u64>,
+        clock: crate::commands::Stopwatch,
+    ) -> Result<Value, String> {
         let revision = self.session.view_revision();
         let world = self.session.current_world();
         let Some(open) = self.project.as_mut() else {
@@ -1176,31 +1266,59 @@ impl Host {
         if open.indexed == Some(revision) {
             return Ok(json!({"location": index.location(), "rebuilt": false}));
         }
-        let clock = crate::commands::Stopwatch::start();
-        let mut done = index.rebuild(world, &open.project)?;
-        open.indexed = Some(revision);
-        if let Some(map) = done.as_object_mut() {
-            map.insert("location".into(), json!(index.location()));
-            map.insert("rebuilt".into(), json!(true));
+        let mut report = json!({"location": index.location(), "rebuilt": false, "reused": false});
+        let asked = open.indexed.is_none() && open.indexed_content.is_none();
+        let current = match (asked, content) {
+            (true, Some(content)) => index.is_current(content).unwrap_or(false),
+            _ => false,
+        };
+        let reused = if current {
+            open.indexed = Some(revision);
+            open.indexed_content = content;
+            true
+        } else {
+            // The rows are the session's world from here (one that could not be read is
+            // repaired now). They are what the files load as only while the world shown is
+            // still the one they loaded as, and only the files of an open are known.
+            let files = content.filter(|_| open.loaded_view == Some(revision));
+            let mut done = index.rebuild(world, &open.project, files)?;
+            open.indexed = Some(revision);
+            open.indexed_content = files;
+            if let Some(map) = done.as_object_mut() {
+                map.insert("location".into(), json!(index.location()));
+                map.insert("rebuilt".into(), json!(true));
+                report = done;
+            }
+            false
+        };
+        if let Some(map) = report.as_object_mut() {
+            map.insert("reused".into(), json!(reused));
+            if let Some(warning) = index.take_warning() {
+                map.insert("warning".into(), json!(warning));
+            }
             map.insert("ms".into(), clock.ms());
         }
-        Ok(done)
+        Ok(report)
     }
 
-    /// Makes `project` (from `dir`) and `world` the open project and the document; the
-    /// terrain is built with the tile cache. Returns the index's report and the terrain's, and
-    /// adds to `timings` the milliseconds of each phase since the one before (`assets`: the
-    /// models read and measured; `heightmap`; `terrain`: the tile cache; `document`; `index`),
-    /// timed with `clock`.
+    /// Makes the loaded project and its world the open project and the document; the
+    /// terrain is built with the tile cache. Returns the index's report and the terrain's,
+    /// and adds to `timings` the milliseconds of each phase since the one before (`assets`:
+    /// the models read and measured; `heightmap`; `terrain`: the tile cache; `document`;
+    /// `index`), timed with `clock`.
     fn take_project(
         &mut self,
-        project: Project,
-        dir: PathBuf,
-        world: gamecraft_world::World,
-        from_session: bool,
+        loaded: Loaded,
         clock: &mut crate::commands::Stopwatch,
         timings: &mut serde_json::Map<String, Value>,
     ) -> (Value, Value) {
+        let Loaded {
+            project,
+            dir,
+            world,
+            from_session,
+            packs,
+        } = loaded;
         let assets = crate::assets::catalog(&project);
         let mut world = world;
         world.set_model_bounds(crate::assets::bounds(&assets));
@@ -1288,15 +1406,30 @@ impl Host {
         self.handed = None;
         self.pack = Some(dir.clone());
         let (index, problem) = self.index_project(&dir);
+        let index_problem = problem
+            .get("error")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let clock = crate::commands::Stopwatch::start();
+        // An index in memory keeps nothing from one open to the next: its files are not hashed.
+        let content = index
+            .as_ref()
+            .filter(|i| i.location().is_some())
+            .map(|_| index_content(&packs, &project));
+        let loaded_view = Some(self.session.view_revision());
         self.project = Some(OpenProject {
             project,
             dir,
             index,
             indexed: None,
+            indexed_content: None,
+            loaded_view,
+            index_problem,
             terrain_keys,
         });
         let index = if problem.is_null() {
-            self.refresh_index().unwrap_or_else(|e| json!({"error": e}))
+            self.refresh_index(content, clock)
+                .unwrap_or_else(|e| json!({"error": e}))
         } else {
             problem
         };
@@ -1385,10 +1518,13 @@ impl Host {
         let mut timings = serde_json::Map::new();
         let whole = crate::commands::Stopwatch::start();
         let (index, terrain) = self.take_project(
-            project,
-            dir.clone(),
-            world,
-            true,
+            Loaded {
+                project,
+                dir: dir.clone(),
+                world,
+                from_session: true,
+                packs,
+            },
             &mut crate::commands::Stopwatch::start(),
             &mut timings,
         );
@@ -1444,8 +1580,17 @@ impl Host {
                 "files": crate::far_cache::files(&far_levels_dir),
             },
         });
-        let (index, terrain) =
-            self.take_project(project, dir, loaded, false, &mut clock, &mut timings);
+        let (index, terrain) = self.take_project(
+            Loaded {
+                project,
+                dir,
+                world: loaded,
+                from_session: false,
+                packs,
+            },
+            &mut clock,
+            &mut timings,
+        );
         let mut result = result;
         if let Some(map) = result.as_object_mut() {
             map.insert("index".into(), index);
@@ -1506,7 +1651,13 @@ impl Host {
                 open.project = copy;
             }
             open.project.finish_save(saving);
-            open.indexed = None;
+            if !(written.is_empty() && removed.is_empty()) {
+                // Other files now, and other string ids in the rows: they are brought up to
+                // date at the next query, for no files. A save that wrote nothing keeps them.
+                open.indexed = None;
+                open.indexed_content = None;
+                open.loaded_view = None;
+            }
         }
         self.saved_revision = self.session.revision();
         let unchanged = written.is_empty() && removed.is_empty();
@@ -1670,13 +1821,13 @@ impl Host {
             // The controls of the packs as they are now (the new one may bring some).
             let (controls, _) = crate::controls::of_packs(&packs);
             Project::load(&root, &packs, Some(&world))
-                .map(|loaded| (loaded, controls))
+                .map(|loaded| (packs, controls, loaded))
                 .map_err(|e| e.to_string())
         });
-        let (project, loaded) = match reopened {
-            Ok((done, controls)) => {
+        let (sources, project, loaded) = match reopened {
+            Ok((packs, controls, done)) => {
                 self.controls.set_pack(controls);
-                done
+                (packs, done.0, done.1)
             }
             Err(e) => {
                 write_whole(&manifest_path, old.as_bytes())?;
@@ -1690,10 +1841,13 @@ impl Host {
             .collect();
         let entities = loaded.entity_count();
         let _ = self.take_project(
-            project,
-            dir,
-            loaded,
-            false,
+            Loaded {
+                project,
+                dir,
+                world: loaded,
+                from_session: false,
+                packs: sources,
+            },
             &mut crate::commands::Stopwatch::start(),
             &mut serde_json::Map::new(),
         );
@@ -1753,13 +1907,19 @@ impl Host {
         };
         let open = self.open_project()?;
         if open.index.is_none() {
-            return Err(
-                "this host has no project index; gamecraft-cli builds one (with Turso) when a \
-                 project opens"
+            return Err(match &open.index_problem {
+                // Another process may hold the index (it was open when this project opened):
+                // that is what the open answered, and it is why there is none.
+                Some(why) => format!(
+                    "the project has no index: it could not be opened with the project ({why}); \
+                     when another process holds it, wait for it or share one session"
+                ),
+                None => "this host has no project index; gamecraft-cli builds one (with Turso) \
+                         when a project opens"
                     .into(),
-            );
+            });
         }
-        let refreshed = self.refresh_index()?;
+        let refreshed = self.refresh_index(None, crate::commands::Stopwatch::start())?;
         let Some(index) = self.project.as_mut().and_then(|o| o.index.as_mut()) else {
             return Err("the project has no index".into());
         };

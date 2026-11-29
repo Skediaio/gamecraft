@@ -279,16 +279,33 @@ impl Host {
 }
 
 /// The SQL index of an open project (the CLI's is `gamecraft-index`, on Turso): rebuilt from
-/// the world, queried with one read-only `SELECT`.
+/// the world, queried with one read-only `SELECT`. Its rows are kept from one open of a
+/// project to the next while they are what the project's files load as.
 pub trait ProjectIndex {
-    /// Replaces every row with the entities and prefabs of `world`, with their string ids,
-    /// layers and packs from `project`. Answers what it wrote, as JSON.
-    fn rebuild(&mut self, world: &World, project: &Project) -> Result<Value, String>;
+    /// Brings the rows up to date with the entities and prefabs of `world`, with their string
+    /// ids, layers and packs from `project`, and answers what it wrote, as JSON. `content` is
+    /// what the project's files load as (the host's number for them): the rows are then made
+    /// for those files, and [`ProjectIndex::is_current`] answers `true` for them until the
+    /// files change. `None` when the world is not what the files load as (a session that
+    /// changed it, or is playing): the rows are for no files then.
+    fn rebuild(
+        &mut self,
+        world: &World,
+        project: &Project,
+        content: Option<u64>,
+    ) -> Result<Value, String>;
     /// Runs one read-only `SELECT` and answers `{columns, rows, truncated}` with at most
     /// `max_rows` rows.
     fn query(&mut self, sql: &str, max_rows: usize) -> Result<Value, String>;
     /// Where the index is stored (a file path), or `None` in memory.
     fn location(&self) -> Option<String>;
+    /// Whether the rows are the ones an earlier [`ProjectIndex::rebuild`] made for the files
+    /// that load as `content`: `false` in memory and for other files.
+    fn is_current(&mut self, content: u64) -> Result<bool, String>;
+    /// What was wrong with the index and repaired (a file that could not be read and was made
+    /// anew, rows that could not be brought up to date): `None` when all went well; answered
+    /// once.
+    fn take_warning(&mut self) -> Option<String>;
 }
 
 /// Opens project indexes for a [`Host`].
