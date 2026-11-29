@@ -647,6 +647,8 @@ Found in the owner's first-person play test (2026-11-29), in order of priority:
 - **The eye never enters a wall**: a lean (and a raised stance) stops where the head would
   touch a solid, with a margin of at least the camera's near distance (today the view can look
   through a wall at its end).
+- **Fall damage**: a landing faster than a survivable speed costs health by the impact speed
+  (a jump from one storey hurts, from three storeys downs), legs first once hit zones exist.
 - **Reload**: a `reload` field of `sim.input`, a magazine's state in the launcher, the time it
   takes, and an animation of the view model (with M6's clips).
 
