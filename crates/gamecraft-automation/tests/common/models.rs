@@ -1,7 +1,132 @@
 //! Small glTF models built in the test: a GLB (or a `.gltf` with its files beside it) with one
-//! textured triangle, its image embedded, beside it, or in its buffer file.
+//! textured triangle, its image embedded, beside it, or in its buffer file; and a skinned plank
+//! with two joints, a socket under one of them and an animation.
 
 use serde_json::{Value, json};
+
+/// A GLB of a skinned plank: a box from the origin to (2, 0.2, 0.1) bound to two joints
+/// (`joint_a`, `joint_b` moved 1 m up) of the skin `PlankSkin`, whose inverse bind matrices are
+/// the inverses of the joints' rest transforms (the usual export: the bind pose is the rest
+/// pose); a socket `socket_hand` 0.5 m along the plank under joint B; and one animation, `nod`,
+/// that moves joint B (keys at 0 s and 1.5 s).
+pub fn skinned_plank() -> Vec<u8> {
+    let f32s = |values: &[f32]| {
+        values
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect::<Vec<_>>()
+    };
+    let u16s = |values: &[u16]| {
+        values
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect::<Vec<_>>()
+    };
+    let corners: [[f32; 3]; 8] = [
+        [0.0, 0.0, 0.0],
+        [2.0, 0.0, 0.0],
+        [2.0, 0.2, 0.0],
+        [0.0, 0.2, 0.0],
+        [0.0, 0.0, 0.1],
+        [2.0, 0.0, 0.1],
+        [2.0, 0.2, 0.1],
+        [0.0, 0.2, 0.1],
+    ];
+    let faces: [u16; 36] = [
+        0, 1, 5, 0, 5, 4, 3, 7, 6, 3, 6, 2, 0, 3, 2, 0, 2, 1, 4, 5, 6, 4, 6, 7, 0, 4, 7, 0, 7, 3,
+        1, 2, 6, 1, 6, 5,
+    ];
+    let mut bin = Vec::new();
+    let mut views = Vec::new();
+    let mut accessors = Vec::new();
+    // Appends the bytes of an accessor; a position accessor carries its bounds.
+    let mut push = |bytes: &[u8],
+                    component: u32,
+                    kind: &str,
+                    count: usize,
+                    bounds: Option<([f32; 3], [f32; 3])>|
+     -> usize {
+        let at = bin.len();
+        bin.extend_from_slice(bytes);
+        views.push(json!({"buffer": 0, "byteOffset": at, "byteLength": bytes.len()}));
+        let mut accessor = json!({
+            "bufferView": views.len() - 1, "componentType": component, "count": count, "type": kind,
+        });
+        if let Some((min, max)) = bounds {
+            accessor["min"] = json!(min);
+            accessor["max"] = json!(max);
+        }
+        accessors.push(accessor);
+        accessors.len() - 1
+    };
+    let mut positions = Vec::new();
+    let mut joints = Vec::new();
+    let mut weights = Vec::new();
+    let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+    for c in &corners {
+        positions.extend_from_slice(c);
+        // The share of joint B grows from 0 at x = 0 to 0.75 at x = 2.
+        let b = 0.75 * c[0] / 2.0;
+        joints.extend_from_slice(&[0u16, 1, 0, 0]);
+        weights.extend_from_slice(&[1.0 - b, b, 0.0, 0.0]);
+        for k in 0..3 {
+            lo[k] = lo[k].min(c[k]);
+            hi[k] = hi[k].max(c[k]);
+        }
+    }
+    let position = push(&f32s(&positions), 5126, "VEC3", 8, Some((lo, hi)));
+    let joints0 = push(&u16s(&joints), 5123, "VEC4", 8, None);
+    let weights0 = push(&f32s(&weights), 5126, "VEC4", 8, None);
+    let indices = push(&u16s(&faces), 5123, "SCALAR", 36, None);
+    // The inverse bind matrices: the identity for joint A, the inverse of joint B's 1 m up.
+    let ibm_b = [
+        1.0f32, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, -1.0, 0.0, 1.0,
+    ];
+    let identity = [
+        1.0f32, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+    ];
+    let ibms = push(
+        &f32s(&identity.iter().chain(&ibm_b).copied().collect::<Vec<_>>()),
+        5126,
+        "MAT4",
+        2,
+        None,
+    );
+    let times = push(&f32s(&[0.0, 1.5]), 5126, "SCALAR", 2, None);
+    let keys = push(
+        &f32s(&[0.0, 1.0, 0.0, 0.0, 1.2, 0.0]),
+        5126,
+        "VEC3",
+        2,
+        None,
+    );
+    let doc = json!({
+        "asset": {"version": "2.0"},
+        "scene": 0,
+        "scenes": [{"nodes": [0]}],
+        "nodes": [
+            {"name": "Armature", "children": [1, 2, 3]},
+            {"name": "joint_a"},
+            {"name": "joint_b", "translation": [0.0, 1.0, 0.0], "children": [4]},
+            {"name": "Plank", "mesh": 0, "skin": 0},
+            {"name": "socket_hand", "translation": [0.5, 0.0, 0.0]},
+        ],
+        "meshes": [{"primitives": [{
+            "attributes": {"POSITION": position, "JOINTS_0": joints0, "WEIGHTS_0": weights0},
+            "indices": indices,
+        }]}],
+        "skins": [{"name": "PlankSkin", "joints": [1, 2], "inverseBindMatrices": ibms}],
+        "animations": [{
+            "name": "nod",
+            "channels": [{"sampler": 0, "target": {"node": 2, "path": "translation"}}],
+            "samplers": [{"input": times, "output": keys, "interpolation": "LINEAR"}],
+        }],
+        "buffers": [{"byteLength": bin.len()}],
+        "bufferViews": views,
+        "accessors": accessors,
+    });
+    glb(&serde_json::to_vec(&doc).unwrap(), &bin)
+}
 
 /// The bytes of the first image embedded in the demo GLB `glb`.
 pub fn embedded_image(glb: &[u8]) -> Vec<u8> {

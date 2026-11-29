@@ -156,6 +156,16 @@ them and the parts that are left are uploaded with the model's own materials and
 per set of names; two launchers of one asset, one with a suppressor and one without, each draw
 their own parts. A model of which the mounts hide everything draws nothing.
 
+## A socket under a joint
+
+A model with skins (a character: `characters.md`) has joints among its nodes. A socket node
+that lies under a joint, or is one (`socket_hand_r` under `hand_r`), is measured with the joint
+it lies under: `Socket.joint` is the joint's name and `Socket.local` the socket's frame in the
+joint (its position and rotation, so that the joint's model-space transform followed by the
+frame is the socket's). `attachment.list` lists them per model under `under_joint`
+(`{socket: joint}`). A mount is placed by the socket's place in the model as before; an
+attachment that follows the joint while the skeleton is posed is a stage of M6.
+
 ## A reticle
 
 An optic's dot is not a crosshair on the screen. A red dot is a collimated image: it appears at

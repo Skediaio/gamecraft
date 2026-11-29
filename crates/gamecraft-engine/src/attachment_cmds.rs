@@ -166,6 +166,19 @@ fn hides_of(sockets: &attachments::Sockets, asset: &str, socket: &str) -> Vec<St
     declared_of(sockets, asset, socket, |s| &s.hides)
 }
 
+/// The sockets of the asset `asset` that lie under a joint of its skeleton, for
+/// `attachment.list`: by socket, the joint's name ([`gamecraft_world::Socket::joint`]). Empty
+/// for a model without skins.
+fn under_joints_of(sockets: &attachments::Sockets, asset: &str) -> Value {
+    let mut out = serde_json::Map::new();
+    for (name, socket) in sockets.get(asset).into_iter().flatten() {
+        if let Some(joint) = &socket.joint {
+            out.insert(name.clone(), json!(joint));
+        }
+    }
+    Value::Object(out)
+}
+
 /// The other sockets of the asset `asset` a mount on its socket `socket` covers while it is
 /// mounted.
 fn covers_of(sockets: &attachments::Sockets, asset: &str, socket: &str) -> Vec<String> {
@@ -270,16 +283,19 @@ fn list_spec() -> CommandSpec {
          sockets of that model it covers (`covers`), as its socket declares, the nodes of its \
          own model hidden by what is mounted on it \
          (`hidden`), the sockets its own model has, and what is mounted on those. The entity's \
-         entry says the same of its own model (`hidden`, `sockets`).",
+         entry says the same of its own model (`hidden`, `sockets`). A socket of a model with
+         skins that lies under one of its joints is listed under `under_joint`, by socket, with
+         the joint's name; nothing follows that joint yet.",
         vec![param(
             "entity",
             T::Entity,
             "Only this entity's tree (it needs a `model`); with nothing mounted, the tree is \
              empty.",
         )],
-        "{entities: [{entity, name, asset, sockets: [names], hidden: [names], attachments: \
-         [{path, socket, asset, scale, draw_distance, position, rotation, world_scale, sockets, \
-         hidden: [names], hides: [names], covers: [names], attachments: [...]}]}]}",
+        "{entities: [{entity, name, asset, sockets: [names], hidden: [names], under_joint: \
+         {socket: joint}, attachments: [{path, socket, asset, scale, draw_distance, position, \
+         rotation, world_scale, sockets, hidden: [names], under_joint: {socket: joint}, hides: \
+         [names], covers: [names], attachments: [...]}]}]}",
         json!({}),
     )
     .query()
@@ -788,6 +804,7 @@ fn tree(
                 "rotation": placed.map(|p| p.rotation),
                 "world_scale": placed.map(|p| p.scale),
                 "sockets": sockets.get(&a.asset).map(|s| s.keys().cloned().collect::<Vec<_>>()),
+                "under_joint": under_joints_of(sockets, &a.asset),
                 "hidden": hidden,
                 "hides": hides_of(sockets, parent, &a.socket),
                 "covers": covers_of(sockets, parent, &a.socket),
@@ -825,6 +842,7 @@ fn list(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
             "name": e.name,
             "asset": model.asset,
             "sockets": sockets.get(&model.asset).map(|s| s.keys().cloned().collect::<Vec<_>>()),
+            "under_joint": under_joints_of(sockets, &model.asset),
             "hidden": hidden_nodes(model, sockets, &[]),
             "attachments": tree(e, model, sockets, &[], &model.attachments),
         }));

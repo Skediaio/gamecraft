@@ -545,6 +545,12 @@ pack: weapons, ballistics, damage.
 Skinned models, animation clips and blending, a locomotion graph, inverse kinematics for feet on
 terrain. Needs skinning in VisionCraft's renderer.
 
+Begun 2026-11-29 out of turn: glTF skins are read by `gamecraft-project` (joints, inverse bind
+matrices, joints and weights per vertex), a skinned mesh is measured in its bind pose, a socket
+under a joint says so, and `asset.list` shows a model's skeleton and animations
+(`design/characters.md`). Nothing skinned is posed or drawn yet; the pose maths is next, and
+drawing waits for skinning in VisionCraft's renderer.
+
 ## M7: Navigation and AI
 
 Navigation data derived from terrain and solids, path finding, steering, behaviours; characters

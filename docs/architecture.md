@@ -72,7 +72,8 @@ the simulation never sees), attachments (models mounted on a model's named socke
 `model` component, placed through sockets the host measures; `design/attachments.md`; what a
 character carries is held relative to the eye in the first person, `design/held-weapon.md`), a
 model's node animations played on the renderer by a launcher's shots (`design/animation.md`),
-cables (`cable` components: two ends in their entities' frames and a sag, bent into a curve
+the skins of a glTF file read for both of its readers and a skinned mesh measured in its bind
+pose (`design/characters.md`; M6, begun), cables (`cable` components: two ends in their entities' frames and a sag, bent into a curve
 by the renderer; `design/cables.md`) and projects of packs layered by id are in
 (`design/projects.md`). Entities have their full orientation since 2026-11-28 (three angles,
 `gamecraft_math::Orientation`). Planned: layers, generators (forests, roads, rivers) (M3);

@@ -228,6 +228,47 @@ fn reticles_json(s: &ModelSummary) -> Value {
     )
 }
 
+/// What the file says of a model's skins, for `asset.list` ([`gamecraft_project::skin`]):
+/// `null` for a file without skins.
+fn skeleton_json(s: &ModelSummary) -> Value {
+    match &s.skeleton {
+        Some(skeleton) => json!({
+            "skins": skeleton.skins.iter().map(|skin| json!({
+                "name": skin.name,
+                "joints": skin.joints,
+                "root": skin.root,
+                "depth": skin.depth,
+                "refused": skin.refused,
+            })).collect::<Vec<_>>(),
+            "joints": skeleton.joints,
+            "root": skeleton.root,
+            "depth": skeleton.depth,
+            "names": skeleton.names,
+            "influences": skeleton.influences,
+            "bind_is_rest": skeleton.bind_is_rest,
+            "warnings": skeleton.warnings,
+        }),
+        None => Value::Null,
+    }
+}
+
+/// The node animations of a model's file, for `asset.list`.
+fn animations_json(s: &ModelSummary) -> Value {
+    Value::Array(
+        s.animations
+            .iter()
+            .map(|a| {
+                json!({
+                    "name": a.name,
+                    "duration_s": a.duration_s,
+                    "channels": a.channels,
+                    "joints": a.joints,
+                })
+            })
+            .collect(),
+    )
+}
+
 /// What a model collides as with the `mesh` collider, for `asset.list`.
 fn collider_json(s: &ModelSummary) -> Value {
     json!({
@@ -369,8 +410,13 @@ pub(crate) fn asset_specs() -> Vec<CommandSpec> {
               mounts on those while it is there; `sockets` names them), and the reticles its \
               nodes declare (`reticles`: an optic's dot, the lens it is seen through and the \
               sight's line, in the asset's own axes; a broken field is a warning and takes the nearest \
-              value, a reticle that cannot be drawn is a warning and none), or the problem that \
-              kept it from being read; how \
+              value, a reticle that cannot be drawn is a warning and none), its skins (`skeleton`:
+              the joints, their root and names, how many influences a vertex has and whether
+              the bind pose is the rest pose; a skin that cannot be read is refused, said in
+              its `warnings`, and its meshes are measured as rigid ones;
+              `design/characters.md`) and its node animations (`animations`: the name, the
+              duration and the channels of each, and how many joints it moves), or the problem
+              that kept it from being read; how \
              many entities of the world shown use it (an entity's attachments' models are the \
              entity's use too, and so are the roads whose material and the decals that name an \
              image). An image (a road material's, a decal's) is an asset of its own: `kind` \
@@ -385,7 +431,10 @@ pub(crate) fn asset_specs() -> Vec<CommandSpec> {
              \"meshes\" | \"box\", parts, boxes: [{center, half}], note}, sockets: [names], nodes: \
               [names], hides: {socket: [names]}, covers: {socket: [names]}, held: {hold: {hip_m, \
               hip_deg, eye_relief_m, sight_m} | null, lens_m: [x, y, z] | null}, reticles: [{node, \
-              shape, radius_moa, color_srgb, brightness, aperture_m, position, axis}], lods: \
+              shape, radius_moa, color_srgb, brightness, aperture_m, position, axis}], skeleton: \
+             {skins: [{name, joints, root, depth, refused: sentence | null}], joints, root, \
+             depth, names: [names], influences, bind_is_rest, warnings: [sentences]} | null, \
+             animations: [{name, duration_s, channels, joints}], lods: \
              [{level, \
              triangles, until_m}], draw_distance_m, lod_source, lod_warnings, warnings: \
              [sentences], problem, \
@@ -726,6 +775,14 @@ impl Host {
                 },
                 "reticles": match &a.summary {
                     Some(Ok(s)) => reticles_json(s),
+                    _ => Value::Null,
+                },
+                "skeleton": match &a.summary {
+                    Some(Ok(s)) => skeleton_json(s),
+                    _ => Value::Null,
+                },
+                "animations": match &a.summary {
+                    Some(Ok(s)) => animations_json(s),
                     _ => Value::Null,
                 },
                 "lods": lods,

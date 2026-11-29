@@ -13,6 +13,7 @@ mod common;
 
 use common::models::{
     embedded_image, glb, glb_json_only, glb_with_image, gltf_with_files, gltf_with_image_in_buffer,
+    skinned_plank,
 };
 use common::{TempDir, err, host_in, ok};
 use gamecraft_automation::{Host, Pictures, RenderRequest, Rendered};
@@ -1325,6 +1326,86 @@ fn asset_list_names_a_model_s_nodes_and_what_each_of_its_sockets_hides_and_cover
     assert_eq!(sockets["side"].hides, vec!["Thing".to_string()]);
     assert!(sockets["side"].covers.is_empty());
     assert_eq!(sockets["rail"].covers, vec!["side".to_string()]);
+}
+
+#[test]
+fn asset_list_shows_a_model_s_skeleton_and_its_animations() {
+    let dir = TempDir::new("assets-skin");
+    copy(&examples().join("assets-demo"), &dir.join("demo"));
+    let models = dir.join("demo/assets/models");
+    fs::write(models.join("plank.glb"), skinned_plank()).unwrap();
+    fs::write(
+        models.join("plank.glb.license.json"),
+        r#"{"license": "CC0-1.0", "author": "a", "source_url": "u"}"#,
+    )
+    .unwrap();
+    let mut h = host_in(&dir);
+    ok(&mut h, "project.open", json!({"path": "demo"}));
+    let list = ok(&mut h, "asset.list", json!({}));
+    let asset = |path: &str| {
+        list["assets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["path"] == path)
+            .cloned()
+            .unwrap_or_else(|| panic!("no asset {path}: {list}"))
+    };
+    let plank = asset("models/plank.glb");
+    assert_eq!(
+        plank["skeleton"],
+        json!({
+            "skins": [{"name": "PlankSkin", "joints": 2, "root": "Armature", "depth": 1, "refused": null}],
+            "joints": 2,
+            "root": "Armature",
+            "depth": 1,
+            "names": ["joint_a", "joint_b"],
+            "influences": 2,
+            "bind_is_rest": true,
+            "warnings": [],
+        }),
+        "{plank}"
+    );
+    assert_eq!(
+        plank["animations"],
+        json!([{"name": "nod", "duration_s": 1.5, "channels": 1, "joints": 1}]),
+        "{plank}"
+    );
+    // Measured in the bind pose, which is the rest pose here: the raw positions (single
+    // precision, as the file gives them).
+    let max = plank["bounds"]["max"].as_array().unwrap();
+    assert_eq!(plank["bounds"]["min"], json!([0.0, 0.0, 0.0]), "{plank}");
+    for (got, want) in max.iter().zip([2.0f64, 0.2, 0.1]) {
+        assert!((got.as_f64().unwrap() - want).abs() < 1e-6, "{plank}");
+    }
+    assert_eq!(plank["triangles"], 12);
+    assert_eq!(plank["warnings"], json!([]), "{plank}");
+    // A model without skins has no skeleton and no animations.
+    let crate_ = asset("models/crate.glb");
+    assert_eq!(crate_["skeleton"], json!(null), "{crate_}");
+    assert_eq!(crate_["animations"], json!([]), "{crate_}");
+    // The socket under the joint says so, and `attachment.list` shows it once an entity
+    // shows the model.
+    let sockets = h
+        .session()
+        .current_world()
+        .model_sockets("models/plank.glb")
+        .cloned()
+        .expect("the sockets are measured");
+    assert_eq!(sockets["hand"].joint.as_deref(), Some("joint_b"));
+    let added = ok(
+        &mut h,
+        "entity.add",
+        json!({"name": "Plank", "position": [0, 0, 0], "components": [
+            {"type": "model", "asset": "models/plank.glb"}]}),
+    );
+    let id = added["id"].clone();
+    let tree = ok(&mut h, "attachment.list", json!({"entity": id}));
+    assert_eq!(tree["entities"][0]["sockets"], json!(["hand"]));
+    assert_eq!(
+        tree["entities"][0]["under_joint"],
+        json!({"hand": "joint_b"})
+    );
 }
 
 #[test]
