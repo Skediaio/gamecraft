@@ -110,7 +110,7 @@ on one input (`AltLeft` hold and `AltLeft` double tap) are not a conflict.
 For each action, the top layer that has it gives its **whole list** of bindings:
 
 1. **The defaults** of the engine (the table above).
-2. **A pack's `controls.json`**: a game sets its own (Salvo: R reloads, Ctrl and the wheel
+2. **A pack's `controls.json`**: a game sets its own (R reloads, Ctrl and the wheel
    adjust the stance, Q and E lean). When a project is opened (`project.open`) or a world file
    with a pack (`file.open`), the `controls.json` of every pack in load order is read; a later
    pack's list of an action replaces an earlier one's. A file with an error adds nothing and is

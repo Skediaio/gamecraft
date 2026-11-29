@@ -205,8 +205,8 @@ fn soldiers() -> (World, [EntityId; 3]) {
     };
     let ids = [
         add("Player", [0.0, 0.0, 0.0]),
-        add("Reuben", [5.0, 0.0, 0.0]),
-        add("Caleb", [10.0, 0.0, 0.0]),
+        add("Second", [5.0, 0.0, 0.0]),
+        add("Third", [10.0, 0.0, 0.0]),
     ];
     (w, ids)
 }
@@ -463,8 +463,8 @@ fn a_shot_kicks_the_weapon_and_the_camera_and_springs_back() {
 
 /// A character group's instance list leaves the hidden character's own body out, so an
 /// entry's place among the group's ids is not its place in the list (`fix/rows-of`). Three
-/// characters of one group, the first hidden: Reuben's reload is 100 ms in (his slide all the
-/// way out) and Caleb's 50 ms (half way). Each is posed by his own play at his own time (the
+/// characters of one group, the first hidden: Second's reload is 100 ms in (his slide all the
+/// way out) and Third's 50 ms (half way). Each is posed by his own play at his own time (the
 /// picture of each is the one where he alone plays), and the hidden player's own clip, which
 /// his body does not show, poses nobody.
 #[test]
@@ -474,7 +474,7 @@ fn each_character_is_posed_by_his_own_play_beside_a_hidden_one() {
     };
     let mut r = WorldRenderer::new(device, queue);
     r.provide_asset(ASSET, rifle());
-    let (w, [player, reuben, caleb]) = soldiers();
+    let (w, [player, second, third]) = soldiers();
     r.set_hidden_character(Some(player));
     assert_eq!(r.sync(&w, None), vec![format!("Model `{ASSET}`: {DRY}")]);
     // In front of each, 3 m away, at the height of the slide on his body (1.15 m): his
@@ -498,29 +498,29 @@ fn each_character_is_posed_by_his_own_play_beside_a_hidden_one() {
         }));
     };
 
-    // Both play, each at his own time: each slide is out, Reuben's all the way.
-    play(&mut r, reuben, "reload", 10.0 - 0.1);
-    play(&mut r, caleb, "reload", 10.0 - 0.05);
+    // Both play, each at his own time: each slide is out, Second's all the way.
+    play(&mut r, second, "reload", 10.0 - 0.1);
+    play(&mut r, third, "reload", 10.0 - 0.05);
     let both = |r: &mut WorldRenderer| (picture(r, on_reuben, 10.0), picture(r, on_caleb, 10.0));
     let (both_reuben, both_caleb) = both(&mut r);
     assert!(
         differing(&both_reuben, &rest_reuben) > 20,
-        "Reuben's own play poses Reuben"
+        "Second's own play poses Second"
     );
     assert!(
         differing(&both_caleb, &rest_caleb) > 20,
-        "Caleb's own play poses Caleb"
+        "Third's own play poses Third"
     );
     // Each by his own play at his own time, not by the other's: the same pictures as where
     // he alone plays.
     r.playback_mut_for_test().clear();
-    play(&mut r, reuben, "reload", 10.0 - 0.1);
+    play(&mut r, second, "reload", 10.0 - 0.1);
     assert_eq!(
         differing(&picture(&mut r, on_reuben, 10.0), &both_reuben),
         0
     );
     r.playback_mut_for_test().clear();
-    play(&mut r, caleb, "reload", 10.0 - 0.05);
+    play(&mut r, third, "reload", 10.0 - 0.05);
     assert_eq!(differing(&picture(&mut r, on_caleb, 10.0), &both_caleb), 0);
     // The player's own clip, near its top 24 ms in: his body is not drawn, and it poses
     // nobody else.
@@ -529,12 +529,12 @@ fn each_character_is_posed_by_his_own_play_beside_a_hidden_one() {
     assert_eq!(
         differing(&picture(&mut r, on_reuben, 10.0), &rest_reuben),
         0,
-        "the hidden player's clip does not reach Reuben"
+        "the hidden player's clip does not reach Second"
     );
     assert_eq!(
         differing(&picture(&mut r, on_caleb, 10.0), &rest_caleb),
         0,
-        "the hidden player's clip does not reach Caleb"
+        "the hidden player's clip does not reach Third"
     );
     // Over, all is at rest again.
     r.playback_mut_for_test().clear();

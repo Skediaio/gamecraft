@@ -6044,7 +6044,7 @@ mod tests {
     fn a_character_group_lists_each_entry_where_the_instance_list_has_it() {
         let mut world = World::new("squad", 1);
         let mut ids = Vec::new();
-        for (name, x) in [("Player", 0.0), ("Reuben", 5.0), ("Caleb", 10.0)] {
+        for (name, x) in [("Player", 0.0), ("Second", 5.0), ("Third", 10.0)] {
             ids.push(
                 world
                     .add_entity(EntityDraft {
@@ -6084,7 +6084,7 @@ mod tests {
             [Some(0), Some(1), Some(2), None]
         );
 
-        // The player's body hidden: out of the list; Reuben and Caleb sit one place lower.
+        // The player's body hidden: out of the list; Second and Third sit one place lower.
         let (instances, left_out) = bodies.placed_in(&world, Some(ids[0]));
         assert_eq!(instances, [poses[1], poses[2]]);
         assert_eq!(left_out, [0]);
@@ -6092,7 +6092,7 @@ mod tests {
             found(&mut bodies, &left_out),
             [None, Some(0), Some(1), None]
         );
-        // Hidden in the middle: only Caleb sits lower.
+        // Hidden in the middle: only Third sits lower.
         let (instances, left_out) = bodies.placed_in(&world, Some(ids[1]));
         assert_eq!(instances, [poses[0], poses[2]]);
         assert_eq!(left_out, [1]);
@@ -6115,7 +6115,7 @@ mod tests {
         );
 
         // What the hidden one carries stays in the list: the player's body goes, his rifle
-        // stays, and only Reuben sits lower.
+        // stays, and only Second sits lower.
         let mut carried = group(
             &[ids[0], ids[0], ids[1]],
             &[&[], &["socket_rifle"], &[]],
@@ -6125,7 +6125,7 @@ mod tests {
         assert_eq!(
             instances,
             [poses[0], poses[1]],
-            "the rifle (no socket measured: on the entity's frame), then Reuben"
+            "the rifle (no socket measured: on the entity's frame), then Second"
         );
         assert_eq!(left_out, [0]);
         assert_eq!(
