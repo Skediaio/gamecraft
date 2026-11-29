@@ -946,3 +946,108 @@ fn a_capped_world_says_so_once_and_steps_the_bodies_it_has() {
         sim.problems()
     );
 }
+
+/// The edge of a world: a body whose pose is further from the origin than this is taken out.
+const EDGE_M: f64 = gamecraft_world::limits::MAX_COORDINATE_M;
+
+/// Puts the body `id` just inside the edge of the world along x, at the height it has.
+fn to_the_edge(sim: &mut Sim, id: EntityId) {
+    let here = pos(sim, id);
+    sim.teleport_body(id, Some([EDGE_M - 0.5, here[1], 0.0]), None)
+        .unwrap();
+}
+
+/// Makes the body `id` leave the world in the next tick: just inside the edge of it, and
+/// flying out at the most a body is given (400 m/s is 6.7 m in a tick).
+fn out_of_the_world(sim: &mut Sim, id: EntityId) {
+    to_the_edge(sim, id);
+    sim.set_body_velocity(id, [400.0, 0.0, 0.0], [0.0; 3])
+        .unwrap();
+}
+
+#[test]
+fn a_lost_body_is_a_fixed_collider_from_that_tick_on_whatever_take_over_follows() {
+    // A slab with a body and, above it, a cube with a body: both fall. The slab is sent out
+    // of the world: it is taken out for good, and its entity stays where it was last put, in
+    // the air. Without the component the slab is what it is: a solid shape, so a fixed
+    // collider there from that tick on, and the cube lands on it.
+    //
+    // From there the same change, taken over as what it touched and whole, must leave the
+    // same state. Before the fix only the whole take-over gave the slab its collider: the
+    // cube fell through it in one simulation and landed on it in the other, and the hashes
+    // split.
+    fn scene() -> (Sim, EntityId, EntityId, EntityId) {
+        let mut world = flat_world(GROUND);
+        let slab = body_box(
+            &mut world,
+            "Slab",
+            [4.0, 1.0, 4.0],
+            [0.0, GROUND + 6.0, 0.0],
+            [0.0; 3],
+            Body::of_mass(10.0),
+        );
+        let cube = body_box(
+            &mut world,
+            "Cube",
+            [1.0; 3],
+            [0.0, GROUND + 10.0, 0.0],
+            [0.0; 3],
+            Body::of_mass(1.0),
+        );
+        let wall = common::add_shape(
+            &mut world,
+            ShapeKind::Box,
+            [3.0, 1.0, 3.0],
+            [-6.0, GROUND, -6.0],
+            0.0,
+            true,
+        );
+        let mut sim = Sim::new(world).unwrap();
+        sim.step(5);
+        (sim, slab, cube, wall)
+    }
+    let (mut listed, slab, cube, wall) = scene();
+    let (mut whole, _, _, _) = scene();
+    agree(&listed, &whole, "tick 5");
+    let mut after_the_loss = Vec::new();
+    for sim in [&mut listed, &mut whole] {
+        // Both just inside the edge of the world, the slab under the cube; the slab flies out.
+        out_of_the_world(sim, slab);
+        to_the_edge(sim, cube);
+        sim.step(1);
+        assert!(sim.rigid_body(slab).is_none(), "the slab left the world");
+        assert!(sim.world().entity(slab).unwrap().body().is_none());
+        assert!(sim.rigid_body(cube).is_some(), "the cube stays");
+        assert!(
+            sim.problems().iter().any(|p| p.contains("taken out")),
+            "{:?}",
+            sim.problems()
+        );
+        after_the_loss.push(sim.physics().kind(slab));
+    }
+    let left_at = listed.world().entity(slab).unwrap().position;
+    assert!(left_at[1] > GROUND + 5.0, "in the air: {left_at:?}");
+    // The same change: the wall moves.
+    let mut next = listed.world().clone();
+    next.entity_mut(wall).unwrap().position[0] += 1.0;
+    listed.replace_world(next.clone()).unwrap();
+    whole.replace_world_whole(next).unwrap();
+    agree(&listed, &whole, "a wall moved after the loss");
+    listed.step(300);
+    whole.step(300);
+    agree(&listed, &whole, "300 ticks after the change");
+    for sim in [&listed, &whole] {
+        assert!(
+            sim.rigid_body(cube).unwrap().sleeping,
+            "the cube came to rest"
+        );
+        let b = base(sim, cube);
+        assert!(
+            (b[1] - left_at[1] - 1.0).abs() < 0.02,
+            "the cube rests on the slab (its top is 1 m above its base, at {}): it is at {b:?}",
+            left_at[1]
+        );
+    }
+    // The slab had its fixed collider from the tick it was lost in, in both.
+    assert_eq!(after_the_loss, [Some(gamecraft_sim::Kind::Fixed); 2]);
+}

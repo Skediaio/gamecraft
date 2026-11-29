@@ -378,7 +378,11 @@ ticks (the test of `take_over` with bodies).
   did, and a large terrain (a field of 2049 samples on a side is 36 MB as the library's
   collider) is built only for a world that drops something on it. They are made the moment the
   first body exists and taken out when the last is gone; afterwards a change renews those of
-  the entities it touched, and a new ground makes the terrain again.
+  the entities it touched, and a new ground makes the terrain again. A body that is taken
+  out in a tick is, from that tick on, what its entity is without the component: a solid
+  shape or model is a fixed collider where the entity was left, made at once. (Review fix,
+  2026-11-29: before, only a whole take-over made it, so the listed and the whole take-over
+  of the next change left different fixed colliders, and the state hashes split.)
 - A `model` component with the `box` collider is its asset's bounding box; with `mesh` it is one
   box per `*_collider` node or per mesh part, as today. M4 adds `trimesh`: the host hands over
   the triangles of the `*_collider` nodes as derived data (`World::set_model_meshes`), as it
@@ -473,7 +477,9 @@ poses are checked: a body whose pose is not finite is removed with an error in `
 written into the world. The last-resort guard around command dispatch stays where it is.
 **As built (2026-11-29):** a pose that is not a finite place within the world's coordinate
 limit (±1e6 m) takes the body out for good: of the physics, of the simulation's lists and of
-its entity's components, which keeps its last pose; the sentence is in `problems`. A body that
+its entity's components, which keeps its last pose; the sentence is in `problems`. From that
+tick on the entity is what it is without the component: a solid shape or model is a fixed
+collider, made at once, so the listed and the whole take-over of the next change agree. A body
 cannot be built when the world is taken over (a model without bounds, a world over the cap) is
 left out with a sentence, not a refusal of the take-over: the host may hand the bounds over
 later, and the body is made then.

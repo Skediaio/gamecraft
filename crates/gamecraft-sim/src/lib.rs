@@ -2091,13 +2091,19 @@ impl Sim {
     }
 
     /// Takes the body of entity `id` out for good: of the physics, of the lists and of its
-    /// entity's components. Its entity keeps its last pose.
+    /// entity's components. Its entity keeps its last pose, and is from now on what it is
+    /// without the component: a solid shape or model is a fixed collider there, made at once
+    /// while the fixed colliders exist, so the world of the next tick is what any take-over
+    /// would make of it, listed or whole.
     fn lose_body(&mut self, id: EntityId) {
         self.physics.remove(id);
         self.written.remove(&id);
         self.rigids.retain(|rigid| *rigid != id);
         if let Some(entity) = self.world.entity_mut(id) {
             entity.remove_component("body");
+        }
+        if self.statics_made {
+            self.add_static(id);
         }
         self.problem(format!(
             "entity {id}'s rigid body is no longer at a finite place within the world and was \
