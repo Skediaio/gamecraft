@@ -623,8 +623,13 @@ terrain. Needs skinning in VisionCraft's renderer.
 Begun 2026-11-29 out of turn: glTF skins are read by `gamecraft-project` (joints, inverse bind
 matrices, joints and weights per vertex), a skinned mesh is measured in its bind pose, a socket
 under a joint says so, and `asset.list` shows a model's skeleton and animations
-(`design/characters.md`). Nothing skinned is posed or drawn yet; the pose maths is next, and
-drawing waits for skinning in VisionCraft's renderer.
+(`design/characters.md`). The pose maths (`design/animation.md`, *The pose of a skeleton*) is
+pure on the CPU and proven against the simulation's posture at every notch: a skeleton and its
+palette, blending, a two-bone solver and the stance pose (scaled to the character, the head
+where the simulation says, feet planted, a lean, a look). Nothing skinned is posed or drawn
+yet: drawing waits for skinning in VisionCraft's renderer. **Open:** VisionCraft's skinning;
+drawing skinned meshes; the renderer evaluating the pose per frame; clips, the locomotion
+graph, gear, the first-person body, the levels and `anim.*`.
 
 ## M7: Navigation and AI
 
@@ -661,9 +666,9 @@ Pulled forward on 2026-11-28 (the owner wants controls as rich as a military sim
   limited pace; `sim.input` takes `stance`, `stance_adjust`, `lean`, `lean_adjust`,
   `head_yaw_deg` and `head_pitch_deg`; the eye, the muzzle, the hit volume, the speed and the
   steadiness of a shot follow; `gm.order` gives behaviours a stance; hashed only when a character
-  is not at the default. **Open:** the model's visible crouch and prone pose (the instance is
-  placed by position and facing only), a lean stopped by a wall, a lying body's length as a
-  collider.
+  is not at the default. **Open:** the model's visible crouch and prone pose (the pose maths is
+  built, see M6; nothing is drawn until VisionCraft skins), a lean stopped by a wall, a lying
+  body's length as a collider.
 - ~~**Vegetation hides, movement shows**~~: done 2026-11-28 (`design/ballistics.md`, *Cover in
   vegetation`). The leaves of every plant along a line of sight take visibility away by
   Beer-Lambert (densities per kind of plant in `species.list`); the seer's own bush leaves the

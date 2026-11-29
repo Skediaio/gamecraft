@@ -30,3 +30,5 @@ pollster = { workspace = true }
 [dev-dependencies]
 # The GLB documents a test reads and builds for the texture store (tests/models.rs).
 serde_json = { workspace = true }
+# The stance pose's oracles are checked against the simulation's own posture (tests/stance_pose.rs).
+gamecraft-sim = { workspace = true }

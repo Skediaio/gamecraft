@@ -55,6 +55,97 @@ Decisions in `decisions.md` (*Weapon animation without a skeleton*).
 - At most 256 clips play at once; a later shot of the same clip on the same entity replaces
   the play. A world that is closed leaves nothing playing.
 
+## The pose of a skeleton
+
+The maths behind a skinned character's pose, built 2026-11-29 (`gamecraft-render/src/pose.rs`,
+M6): on the CPU, proven against the simulation's posture, not drawn until VisionCraft skins.
+Decisions in `decisions.md` (*The stance pose is fitted to the simulation, and a lean rolls
+about the ground under the pelvis*). This section moves to `design/characters.md` when that page
+starts.
+
+A skinned model is drawn through a **palette**: one matrix per joint, where the joint stands in
+the posed model times its inverse bind matrix, so that a vertex follows the joints it is bound
+to and turns about them. GameCraft computes the pose and VisionCraft will only apply it. All of
+it is for the picture: nothing reaches a document, a hash or the simulation.
+
+### The file
+
+- A character's file holds one-key clips for its stance: `pose_stand`, `pose_crouch` and
+  `pose_prone`, each authored for the notch a stance asked for by name (upright 1, 0.55 and
+  0.2: standing tall, the middle crouch, prone up on the elbows) and optionally
+  `pose_prone_flat` for the lowest notch (0.1). Any other stance clip comes with its upright
+  share, read by the host. A clip puts the feet on the ground at the model's origin, the body
+  facing -Z and the eyes on the horizon.
+- Without `pose_stand` the rest pose stands in for it. Without the three the file has no
+  stance clips and the model is drawn as it always was, by position and facing. What a file
+  lacks is said once at load, and so is a notch at whose upright share the head ends more than
+  0.2 m from where the simulation puts it (`Skeleton::stance_report`, for the reader of skins
+  to put in `asset.list`).
+- The joints a stance needs are known by role: the pelvis, the shoulder line, the head, the
+  eyes and the legs (hip, knee, ankle), with the centre and the radius of the head in the bind
+  pose (the model's stand height) and the limits of the head's turn and of the body's roll (by
+  default the simulation's own numbers). The reader that reads skins fills them by name; the
+  names are the pack's to declare (the open decision on a game's own assets).
+
+### The maths
+
+Each frame, from the posture the host hands over as plain numbers (`Motion`: the upright share,
+the lean, the head's yaw and pitch, the simulation's `reach`, the character's height and eye
+height), in this order:
+
+1. **Blend.** The key poses left and right of the upright share are blended: translations and
+   scales on the line, rotations along the arc. The feet are planted where the two keys had
+   their ankles, on the line between them: legs blended joint by joint swing through the
+   ground between lying and crouching.
+2. **How far the body lies**, read off the pelvis of the blended pose (0 upright, 1 flat): it
+   fades the rules for a lying body in and out with the pose, so that nothing jumps where the
+   simulation's `reach` begins.
+3. **Lean.** The body rolls about the forward axis through the ground under the pelvis by the
+   angle that moves the shoulder line 0.35 m sideways (at most 60 % of the shoulders' height,
+   so a lying body hardly leans), and the head rolls back to level. The pelvis shifts and the
+   legs angle, as a person leaning does. Standing tall at a full lean the head ends 8 cm lower,
+   where straight legs cannot make it up, and the body 3 cm lower, to plant the foot of the
+   raised hip; at every other notch the height of the head is kept. The simulation's eye does
+   not drop.
+4. **Look.** The head turns about the model's up for the yaw and about its right for the
+   pitch, within its limits.
+5. **Shift.** The top of the head (a sphere: its centre carried by the head's joint, plus its
+   radius) is brought to `upright × height_m` over the feet: up as far as the legs reach from
+   their planted feet, down as far as they fold, and no further down as the body lies (a lying
+   body rests as it was authored). A body whose legs are over-extended, as a lean leaves the
+   raised hip, comes down until both feet are planted. Along the facing the eyes go to `reach`
+   ahead, where the simulation's eye and the head end of its hit capsule are, in proportion to
+   how far the body lies.
+6. **Plant.** Each leg is solved, by the law of cosines and with the knee towards the body's
+   front, back to the ankle its clip planted, the sole as it was; a knee that would go through
+   the ground bends the other way.
+
+The model is scaled so that its stand height is the character's `height_m`. The scale and the
+shift are one matrix that multiplies the palette; the instance matrix stays what it is. The
+palette is `f32` with `libm`: the same inputs give the same bits, and it is never hashed.
+
+### Checked
+
+`tests/stance_pose.rs`, on a mannequin built in code: at each of the nine notches the top of
+the head is `upright × height_m` over the feet within 3 cm, for the default character and for
+a smaller one the model is scaled to, with the feet planted and nothing under the ground; prone,
+the eyes are within 0.3 m of the simulation's; a lean moves the shoulders 0.35 m and the feet
+stay; the head looks within 2 degrees of what was asked and stops at its limits; the same
+inputs give the same bits; a run that poses every tick hashes as one that never does. Counts
+(build server, a debug build): 113 µs per stance pose and palette of 104 joints, 6 656 palette
+bytes per character; a hundred characters near the camera are 0.7 MiB a frame.
+
+### Not yet
+
+- Drawing it: palettes per instance in VisionCraft's vertex stage, and the renderer evaluating
+  the stance pose per character per frame (the plan's stages 2 and 3, and the rest of 4).
+- A model component's own `scale` would multiply the character's height in the picture: the
+  renderer part decides which of the two wins.
+- The simulation puts a prone body's head end 1.2 m ahead of its feet for the default
+  character, shorter than a lying body: the visible feet end about 0.2 m behind the hit
+  capsule's foot end. The eyes of a crouch are 0.27 m ahead of the feet the simulation counts
+  them over.
+
 ## Open
 
 - Only the window hands the shots over. `view.render` and the MCP server have no way to start

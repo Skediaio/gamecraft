@@ -55,6 +55,9 @@
 //! - **Combat**: tracers (overlay streaks), impact puffs (small emissive spheres), downed
 //!   characters lying on their side and a first-person crosshair; the caller hands over plain
 //!   data ([`Effects`]), never the simulation.
+//! - **Poses** ([`pose`]): the maths of a skinned character's pose, pure on the CPU: a
+//!   skeleton and its palette, blending, a two-bone solver and the stance pose that fits a
+//!   rig to the simulation's posture. Nothing is drawn with it until VisionCraft skins.
 //!
 //! No VisionCraft type appears in this crate's public API: everything that touches the renderer
 //! lives in `renderer.rs` and `water.rs`, everything that touches the plant generator in
@@ -85,6 +88,7 @@ pub mod mesh;
 pub mod model;
 mod plants;
 pub mod playback;
+pub mod pose;
 mod renderer;
 pub mod reticle;
 pub mod road_surface;

@@ -114,9 +114,11 @@ be set with the entity commands as well). An agent that takes a character over d
 
 ## Not yet
 
-- The model's pose: a crouched or prone character is drawn standing. The instance is placed by
-  position and facing only; a crouch needs the character's rig to bend, or the capsule and visor
-  drawn shorter and the lying body drawn along the ground.
+- The model's pose in the picture. The maths that fits a character's rig to the posture (the
+  scale, the head's height over the feet, planted feet, the lean, the look) is built
+  (`animation.md`, *The pose of a skeleton*), but a crouched or prone character is still drawn
+  standing: the instance is placed by position and facing only, until VisionCraft skins and the
+  renderer evaluates the pose.
 - A lean is not stopped by a wall beside the character, and the head end of a lying body is not
   a collider for movement: only the circle under its feet is pushed out of solids.
 - A character that is down keeps the posture it had; it does not drop to the ground.
