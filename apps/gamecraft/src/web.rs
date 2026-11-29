@@ -18,6 +18,29 @@ pub fn set_title(title: &str) {
     }
 }
 
+/// Where the page keeps the user's own controls overrides (`docs/design/controls.md`).
+pub const CONTROLS_KEY: &str = "gamecraft.controls";
+
+/// What the page's local storage keeps under `key`: `None` when there is nothing, or no
+/// local storage (a private page that refuses it).
+pub fn local_storage_get(key: &str) -> Option<String> {
+    let storage = web_sys::window()?.local_storage().ok()??;
+    storage.get_item(key).ok().flatten()
+}
+
+/// Keeps `text` under `key` in the page's local storage; the error says why it could not.
+pub fn local_storage_set(key: &str, text: &str) -> Result<(), String> {
+    let storage = web_sys::window()
+        .and_then(|w| w.local_storage().ok().flatten())
+        .ok_or("this page has no local storage to keep the controls in")?;
+    storage.set_item(key, text).map_err(|e| {
+        format!(
+            "the page's local storage cannot keep the controls: {}",
+            describe(&e)
+        )
+    })
+}
+
 /// A parameter of the page's address (`?world=...`).
 pub fn query(name: &str) -> Option<String> {
     let search = web_sys::window()?.location().search().ok()?;

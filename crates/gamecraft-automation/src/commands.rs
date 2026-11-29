@@ -9,6 +9,8 @@
 use crate::docs::{CommandDoc, from_spec};
 use crate::fields::{Fields, describe, shorten};
 use crate::host::{CameraRequest, Eye, Host, PictureShadowFilter, RenderRequest};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::projects::PackAssets;
 use crate::{MAX_BATCH_STEPS, base64};
 use gamecraft_engine::spec::nearest;
 use gamecraft_engine::{CommandError, CommandSpec, ParamType as T, Session, param, spec};
@@ -226,6 +228,9 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
         specs.push(crate::heightmap::spec());
         specs
     };
+    // The controls are the host's everywhere, in the browser too.
+    let mut specs = specs;
+    specs.extend(crate::controls::specs());
     specs
 }
 
@@ -504,6 +509,9 @@ impl Host {
     fn run_host(&mut self, command: &str, p: &Fields) -> Result<Value, String> {
         match command {
             "edit.undo" | "edit.redo" => self.history(command),
+            "input.actions" | "input.bind" | "input.unbind" | "input.reset" | "input.conflicts" => {
+                crate::controls::run(self, command, p)
+            }
             "view.render" => self.view_render(p),
             "view.screenshot" => self.view_screenshot(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -970,6 +978,7 @@ impl Host {
         self.provided.clear();
         self.handed = None;
         self.pack = None;
+        self.clear_pack_controls();
         self.saved_revision = self.session.revision();
         Ok(json!({"name": name, "seed": seed}))
     }
@@ -1040,20 +1049,32 @@ impl Host {
                     "beside" => crate::projects::open_beside_assets(&self.access, &dir),
                     _ => crate::projects::open_pack_assets(&self.access, &dir),
                 };
-                let (catalog, root, packs) = opened.map_err(|e| {
+                let opened = opened.map_err(|e| {
                     format!("{e}; open the world without its pack with `pack: null`")
                 })?;
+                let PackAssets {
+                    catalog,
+                    root,
+                    ids: packs,
+                    controls,
+                    warnings,
+                } = opened;
+                self.controls.set_pack(controls);
                 let count = catalog.len();
                 world.set_model_bounds(crate::assets::bounds(&catalog));
                 world.set_model_parts(crate::assets::parts(&catalog));
                 world.set_model_sockets(crate::assets::sockets(&catalog));
                 world.set_model_holds(crate::assets::held(&catalog));
                 let dir_text = dir.display().to_string();
-                (
-                    json!({"path": dir_text, "id": root, "packs": packs, "found": found, "assets": count}),
-                    catalog,
-                    Some(dir),
-                )
+                let mut described = json!({
+                    "path": dir_text, "id": root, "packs": packs, "found": found, "assets": count,
+                });
+                if !warnings.is_empty()
+                    && let Some(object) = described.as_object_mut()
+                {
+                    object.insert("controls_warnings".into(), json!(warnings));
+                }
+                (described, catalog, Some(dir))
             }
             None => (Value::Null, std::collections::BTreeMap::new(), None),
         };
@@ -1071,6 +1092,9 @@ impl Host {
         self.assets = assets;
         self.provided.clear();
         self.handed = None;
+        if self.pack.is_none() {
+            self.clear_pack_controls();
+        }
         self.pack = pack_dir;
         self.saved_revision = self.session.revision();
         Ok(result)

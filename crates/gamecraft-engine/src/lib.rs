@@ -43,6 +43,7 @@ mod aim_cmds;
 mod attachment_cmds;
 mod catalog_cmds;
 mod combat_cmds;
+pub mod controls;
 mod entity_cmds;
 mod error;
 mod example;

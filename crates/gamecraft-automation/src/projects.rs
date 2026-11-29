@@ -429,6 +429,19 @@ fn read_pack(dir: &Path, budget: &mut u64, cap: u64, worlds: bool) -> Result<Pac
         assets: BTreeMap::new(),
     };
     read_pack_text(dir, cap, "pack.json", &mut source, budget)?;
+    // The pack's controls, when it has them (`crate::controls`): small, and read with the rest.
+    if dir
+        .join(gamecraft_engine::controls::CONTROLS_FILE)
+        .is_file()
+    {
+        read_pack_text(
+            dir,
+            cap.min(gamecraft_engine::controls::MAX_CONTROLS_BYTES as u64),
+            gamecraft_engine::controls::CONTROLS_FILE,
+            &mut source,
+            budget,
+        )?;
+    }
     read_pack_rest(dir, &mut source, budget, cap, worlds)?;
     Ok(source)
 }
@@ -706,19 +719,38 @@ pub fn common_ancestor(a: &Path, b: &Path) -> PathBuf {
     }
 }
 
+/// What opening a pack's assets gives: the host's catalog, the root pack's id, the ids of the
+/// packs in load order, and the controls layer their `controls.json` files make together
+/// ([`crate::controls::of_packs`]) with a warning per file that is not used.
+pub(crate) struct PackAssets {
+    /// The models measured, by asset path.
+    pub catalog: crate::assets::Catalog,
+    /// The root pack's id.
+    pub root: String,
+    /// The ids of the packs in load order.
+    pub ids: Vec<String>,
+    /// The `controls.json` files of the packs, merged.
+    pub controls: gamecraft_engine::controls::Layer,
+    /// The packs whose `controls.json` is not used, and why.
+    pub warnings: Vec<String>,
+}
+
 /// The assets of the pack in `dir` (resolved, inside the read root) and of every pack it
 /// depends on: the host's catalog, the models measured, as for an open project. Only the
-/// packs' manifests and assets are read. Returns the catalog, the root pack's id and the ids
-/// of the packs in load order.
-pub(crate) fn open_pack_assets(
-    access: &Access,
-    dir: &Path,
-) -> Result<(crate::assets::Catalog, String, Vec<String>), String> {
+/// packs' manifests, assets and controls are read ([`PackAssets`]).
+pub(crate) fn open_pack_assets(access: &Access, dir: &Path) -> Result<PackAssets, String> {
     let (root, packs) = read_packs(access, dir, false)?;
     let assets: BTreeMap<String, ProjectAsset> =
         gamecraft_project::pack_assets(&root, &packs).map_err(|e| e.to_string())?;
     let ids = packs.keys().cloned().collect();
-    Ok((crate::assets::catalog_of(&assets), root, ids))
+    let (controls, warnings) = crate::controls::of_packs(&packs);
+    Ok(PackAssets {
+        catalog: crate::assets::catalog_of(&assets),
+        root,
+        ids,
+        controls,
+        warnings,
+    })
 }
 
 /// The folder a world file in `folder` finds beside it: itself, when `assets/` in it was
@@ -735,10 +767,7 @@ pub(crate) fn beside_assets(folder: &Path) -> Option<PathBuf> {
 /// The `assets/` folder an export wrote beside a world file in `folder`, as the pack it stands
 /// for ([`EXPORT_PACK_ID`]: no worlds, no dependencies, every file through the licence gate):
 /// the catalog, the pack's id and its id in load order, as [`open_pack_assets`] gives them.
-pub(crate) fn open_beside_assets(
-    access: &Access,
-    folder: &Path,
-) -> Result<(crate::assets::Catalog, String, Vec<String>), String> {
+pub(crate) fn open_beside_assets(access: &Access, folder: &Path) -> Result<PackAssets, String> {
     let cap = access.max_world_bytes();
     let mut budget = cap.max(MAX_PROJECT_BYTES);
     let mut source = PackSource {
@@ -754,12 +783,14 @@ pub(crate) fn open_beside_assets(
     let packs = BTreeMap::from([(EXPORT_PACK_ID.to_string(), source)]);
     let assets =
         gamecraft_project::pack_assets(EXPORT_PACK_ID, &packs).map_err(|e| e.to_string())?;
-    let ids = vec![EXPORT_PACK_ID.to_string()];
-    Ok((
-        crate::assets::catalog_of(&assets),
-        EXPORT_PACK_ID.to_string(),
-        ids,
-    ))
+    let (controls, warnings) = crate::controls::of_packs(&packs);
+    Ok(PackAssets {
+        catalog: crate::assets::catalog_of(&assets),
+        root: EXPORT_PACK_ID.to_string(),
+        ids: vec![EXPORT_PACK_ID.to_string()],
+        controls,
+        warnings,
+    })
 }
 
 /// Reads the root pack in `dir` and every pack it depends on, directly or not; without
@@ -1344,6 +1375,8 @@ impl Host {
             &dir,
             true,
         )?;
+        // A new project's packs have no controls yet; whatever was open before is forgotten.
+        let _ = self.take_pack_controls(&packs);
         let (project, world) =
             Project::load(id, &packs, Some(world_name)).map_err(|e| e.to_string())?;
         let mut timings = serde_json::Map::new();
@@ -1379,10 +1412,13 @@ impl Host {
         let mut clock = crate::commands::Stopwatch::start();
         let mut timings = serde_json::Map::new();
         let (root, packs) = read_packs(&self.access, &dir, true)?;
+        // The controls of the packs, before anything else can fail: a bad file is a warning.
+        let mut warnings = self.take_pack_controls(&packs);
         timings.insert("packs".into(), lap(&mut clock));
         let (project, loaded) =
             Project::load_cells(&root, &packs, world, cells.as_ref()).map_err(|e| e.to_string())?;
         timings.insert("cells".into(), lap(&mut clock));
+        warnings.extend(project.warnings().iter().cloned());
         let result = json!({
             "cell_size_m": project.cell_size(),
             "cells": cells.map(|c| c.iter().map(|c| [c.x, c.z]).collect::<Vec<_>>()),
@@ -1392,7 +1428,7 @@ impl Host {
             "worlds": project.worlds(),
             "packs": project.packs().iter().map(|p| p.manifest.id.clone()).collect::<Vec<_>>(),
             "entities": loaded.entity_count(),
-            "warnings": project.warnings(),
+            "warnings": warnings,
         });
         let (index, terrain) =
             self.take_project(project, dir, loaded, false, &mut clock, &mut timings);
@@ -1617,10 +1653,17 @@ impl Host {
         let text = manifest.to_text().map_err(|e| e.to_string())?;
         write_whole(&manifest_path, text.as_bytes())?;
         let reopened = read_packs(&self.access, &dir, true).and_then(|(root, packs)| {
-            Project::load(&root, &packs, Some(&world)).map_err(|e| e.to_string())
+            // The controls of the packs as they are now (the new one may bring some).
+            let (controls, _) = crate::controls::of_packs(&packs);
+            Project::load(&root, &packs, Some(&world))
+                .map(|loaded| (loaded, controls))
+                .map_err(|e| e.to_string())
         });
         let (project, loaded) = match reopened {
-            Ok(done) => done,
+            Ok((done, controls)) => {
+                self.controls.set_pack(controls);
+                done
+            }
             Err(e) => {
                 write_whole(&manifest_path, old.as_bytes())?;
                 return Err(format!("{e}; pack.json is left as it was"));

@@ -1,25 +1,90 @@
-//! Keys and the mouse turned into an input record (`sim.input`), and the window's own keys.
+//! Keys, the mouse and a gamepad turned into an input record (`sim.input`) and the window's
+//! own actions, through the controls' action map (`gamecraft_engine::controls`).
 //!
-//! W and S walk forward and back, A and D strafe, Shift runs, Space jumps, E interacts; the
-//! mouse turns the character (the record's `yaw_deg`) and tilts the camera; the left button
-//! fires the character's launcher along that tilt (the record's `fire` and `pitch_deg`), the
-//! right button aims down the sights (the record's `aiming`). F1 toggles first and third person, F5 restarts the simulation, P pauses
-//! and Esc releases the pointer: those are [`Action`]s for the window, not input.
+//! The map says which input does what: the engine's defaults (W and S walk, A and D strafe,
+//! Shift runs, Space jumps, E interacts, the mouse turns the character and tilts the camera,
+//! its left button fires and its right button aims down the sights, F1 switches the view, F5
+//! restarts, P pauses and Esc releases the pointer), then a pack's `controls.json`, then the
+//! user's own overrides (`input.bind`).
+//! [`Controls`] feeds device events into a [`Resolver`] and reads the actions back: the ones
+//! that feed `sim.input` as an [`InputRecord`], the window's own (pause, restart, the view, the
+//! pointer) as [`Action`]s. A window hands it the host's map whenever that moves
+//! ([`Controls::set_map`]) and the time that passes ([`Controls::advance_ms`]); the triggers
+//! (hold, toggle, double tap, long press) need nothing else.
+//!
+//! The stance, the lean and the free look are actions whose buttons and axes the record turns
+//! into the fields the simulation knows ([`InputRecord`]): crouch and prone name the stance when
+//! they change, the stance buttons and axis give one notch a tick, the lean buttons and axis
+//! lean on, and while free look is held the look turns the head instead of the body.
 
 use gamecraft_engine::Session;
+use gamecraft_engine::controls::{ACTIONS, ActionMap, Input, Kind, Output, Resolver};
 use gamecraft_math::wrap_deg;
 use gamecraft_world::EntityId;
 use serde_json::{Value, json};
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::Arc;
 
-/// How far the view turns per pixel of mouse movement, degrees.
-pub const LOOK_DEG_PER_PIXEL: f64 = 0.12;
-/// How far the camera tilts up or down at most, degrees.
-pub const PITCH_LIMIT_DEG: f64 = 85.0;
-/// The largest mouse movement taken from one event, pixels: a browser can report a wild jump
-/// when the pointer locks, which must not spin the view.
-pub const MAX_LOOK_PIXELS: f64 = 400.0;
+pub use gamecraft_engine::controls::{LOOK_DEG_PER_PIXEL, MAX_LOOK_PIXELS, PITCH_LIMIT_DEG};
 
-/// A key the window knows, whatever device it came from.
+/// The actions the record holds in fields of its own (`forward` is `move_forward`, the look
+/// turns `yaw_deg` and `pitch_deg`, or the head's while `free_look` is on; the stance's and
+/// the lean's buttons and axes are turned into the simulation's fields); every other action
+/// that feeds `sim.input` is in [`InputRecord::extra`].
+const OWN_FIELDS: [&str; 18] = [
+    "move_forward",
+    "move_right",
+    "look_x",
+    "look_y",
+    "run",
+    "jump",
+    "interact",
+    "fire",
+    "aim",
+    "crouch",
+    "prone",
+    "stance_up",
+    "stance_down",
+    "stance_adjust",
+    "lean_left",
+    "lean_right",
+    "lean_adjust",
+    "free_look",
+];
+
+/// How far the head looks up or down, degrees, as the simulation allows it.
+pub use gamecraft_sim::MAX_PITCH_DEG as HEAD_PITCH_LIMIT_DEG;
+/// How far the head turns apart from the body, degrees, as the simulation allows it standing
+/// or crouched.
+pub use gamecraft_sim::stance::HEAD_YAW_LIMIT_DEG;
+/// Most stance steps that wait for their tick: more asked for at once are dropped.
+pub const MAX_STANCE_STEPS: i32 = 16;
+
+/// The buttons of the stance as they are on (or were tapped) now.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct StanceLevels {
+    crouch: bool,
+    prone: bool,
+    up: bool,
+    down: bool,
+}
+
+impl StanceLevels {
+    /// The stance they name: prone while it is held, else crouch, else standing.
+    const fn stance(self) -> &'static str {
+        if self.prone {
+            "prone"
+        } else if self.crouch {
+            "crouch"
+        } else {
+            "stand"
+        }
+    }
+}
+
+/// A key of the default map, named by what it does there: [`Key::input`] is the physical key.
+/// The window feeds every key as an [`Input`] ([`Game::input`]); these are for a test or a
+/// script that presses the usual keys by name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
     /// W: walk forward.
@@ -46,7 +111,26 @@ pub enum Key {
     Release,
 }
 
-/// What a window key asks of the window, on its press.
+impl Key {
+    /// The physical key, as the controls name it.
+    pub const fn input(self) -> Input {
+        match self {
+            Key::Forward => Input::KeyW,
+            Key::Back => Input::KeyS,
+            Key::Left => Input::KeyA,
+            Key::Right => Input::KeyD,
+            Key::Run => Input::ShiftLeft,
+            Key::Jump => Input::Space,
+            Key::Interact => Input::KeyE,
+            Key::ToggleView => Input::F1,
+            Key::Restart => Input::F5,
+            Key::Pause => Input::KeyP,
+            Key::Release => Input::Escape,
+        }
+    }
+}
+
+/// What a window action asks of the window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     /// Switch between first and third person.
@@ -59,8 +143,21 @@ pub enum Action {
     Release,
 }
 
+impl Action {
+    /// The window action of an action's id (`pause`); `None` for any other action.
+    pub fn of(id: &str) -> Option<Action> {
+        Some(match id {
+            "toggle_view" => Action::ToggleView,
+            "restart" => Action::Restart,
+            "pause" => Action::Pause,
+            "release" => Action::Release,
+            _ => return None,
+        })
+    }
+}
+
 /// What a character is asked to do: the fields of `sim.input`.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct InputRecord {
     /// -1 (back) to 1 (forward).
     pub forward: f64,
@@ -80,10 +177,33 @@ pub struct InputRecord {
     pub fire: bool,
     /// Aim down the sights while held.
     pub aiming: bool,
+    /// The stance the body goes to (`sim.input`'s `stance`: `stand`, `crouch` or `prone`), when
+    /// crouch or prone was pressed or let go since the tick before; `None` otherwise: the stance
+    /// asked for before stands, and a step ([`InputRecord::stance_adjust`]) moves it.
+    pub stance: Option<&'static str>,
+    /// One stance notch higher (1) or lower (-1) in this tick, as the stance buttons and the
+    /// stance axis asked; 0 for none. One notch a tick, however many were asked: the rest
+    /// follow in the ticks after.
+    pub stance_adjust: i8,
+    /// Leaning on from the set lean, -1 to the left, 1 to the right (the lean buttons and the
+    /// lean axis); 0, and the lean returns to the one set.
+    pub lean_adjust: i8,
+    /// Free look: where the head turns apart from the body while `free_look` is held,
+    /// counter-clockwise from the body's facing; 0 when it is not held.
+    pub head_yaw_deg: f64,
+    /// Free look: where the head looks, up from level, while `free_look` is held; 0 otherwise.
+    pub head_pitch_deg: f64,
+    /// The other actions of the map that feed `sim.input` (`reload`, ...) that are no field of
+    /// the record's own, by name: a button is true or false, an axis its value. They are
+    /// stored only when the engine's `sim.input` lists the field ([`InputRecord::send`]):
+    /// until it does, the engine does not know them.
+    pub extra: BTreeMap<&'static str, Value>,
 }
 
 impl InputRecord {
-    /// The parameters of `sim.input` for `entity`.
+    /// The parameters of `sim.input` for `entity`: the record's own fields. The extra
+    /// actions go with them only when the engine lists the field
+    /// ([`InputRecord::params_for`], [`InputRecord::send`]).
     pub fn params(&self, entity: EntityId) -> Value {
         json!({
             "entity": entity.0,
@@ -99,90 +219,156 @@ impl InputRecord {
         })
     }
 
-    /// Stores this record for `entity` through the session (`sim.input`).
+    /// The parameters of `sim.input` for `entity` with what the engine's spec lists and no
+    /// other: the stance, the lean and the free look (the fields the record's own that not
+    /// every engine knows), then the extra actions.
+    pub fn params_for(&self, entity: EntityId, listed: impl Fn(&str) -> bool) -> Value {
+        let mut params = self.params(entity);
+        if let Some(object) = params.as_object_mut() {
+            let mut gated: Vec<(&str, Value)> = vec![
+                ("stance_adjust", json!(self.stance_adjust)),
+                ("lean_adjust", json!(self.lean_adjust)),
+                ("head_yaw_deg", json!(self.head_yaw_deg)),
+                ("head_pitch_deg", json!(self.head_pitch_deg)),
+            ];
+            if let Some(stance) = self.stance {
+                gated.push(("stance", json!(stance)));
+            }
+            for (name, value) in gated {
+                if listed(name) {
+                    object.insert(name.to_string(), value);
+                }
+            }
+            for (name, value) in &self.extra {
+                if listed(name) {
+                    object.insert((*name).to_string(), value.clone());
+                }
+            }
+        }
+        params
+    }
+
+    /// Stores this record for `entity` through the session (`sim.input`), with the actions
+    /// its spec lists and no other.
     pub fn send(&self, session: &mut Session, entity: EntityId) -> Result<Value, String> {
-        session
-            .run("sim.input", &self.params(entity))
-            .map_err(|e| e.to_string())
+        let spec = session.spec("sim.input");
+        let params = self.params_for(entity, |name| spec.is_some_and(|s| s.param(name).is_some()));
+        session.run("sim.input", &params).map_err(|e| e.to_string())
     }
 }
 
-/// The keys held, the taps not yet seen by a tick, and where the mouse points.
-#[derive(Clone, Debug, Default, PartialEq)]
+/// The controls of a window: device events go in by their [`Input`], the actions come out.
+/// The map is the host's (the defaults, a pack's, the user's overrides), read again whenever
+/// it moves; the time is the window's, in milliseconds since it started.
+#[derive(Clone, Debug)]
 pub struct Controls {
-    forward: bool,
-    back: bool,
-    left: bool,
-    right: bool,
-    run: bool,
-    jump: bool,
-    interact: bool,
-    /// Jump and interact pressed since the last tick: a tap shorter than a tick still
-    /// reaches one.
-    jump_tapped: bool,
-    interact_tapped: bool,
-    /// The left mouse button is held.
-    fire: bool,
-    /// The right mouse button is held.
-    aim: bool,
+    map: Arc<ActionMap>,
+    resolver: Resolver,
+    now_ms: f64,
     yaw_deg: f64,
     pitch_deg: f64,
-    /// The gamepad's left stick, and whether it moved after the walking keys last changed
-    /// (the last device used owns the walking axes).
-    pad_forward: f64,
-    pad_right: f64,
-    pad_owns_walk: bool,
-    /// The gamepad's buttons, kept apart from the keys' so neither lets go of the other's.
-    pad_run: bool,
-    pad_jump: bool,
-    pad_interact: bool,
-    pad_fire: bool,
-    pad_aim: bool,
+    /// Where the head turns apart from the body while `free_look` is held
+    /// ([`InputRecord::head_yaw_deg`], [`InputRecord::head_pitch_deg`]); 0 once it is let go.
+    head_yaw_deg: f64,
+    head_pitch_deg: f64,
+    /// The stance steps asked for and not given yet, beyond the one of the tick they were
+    /// asked in (a wheel turned fast): one a tick more ([`InputRecord::stance_adjust`]).
+    stance_steps: i32,
+    /// The stance's buttons as they were when the tick before ran ([`StanceLevels`]): a step
+    /// is asked when `stance_up` or `stance_down` goes down, and the stance is named when
+    /// crouch or prone changes.
+    before: StanceLevels,
+    /// The window actions that fired and were not taken yet.
+    actions: VecDeque<Action>,
+}
+
+impl Default for Controls {
+    fn default() -> Controls {
+        Controls::new(0.0)
+    }
 }
 
 impl Controls {
-    /// No keys held, facing `yaw_deg`, looking level.
+    /// No key held, facing `yaw_deg`, looking level, with the engine's default map.
     pub fn new(yaw_deg: f64) -> Controls {
+        Controls::with_map(yaw_deg, Arc::new(ActionMap::defaults()))
+    }
+
+    /// As [`Controls::new`], with the map of a host (what its layers say).
+    pub fn with_map(yaw_deg: f64, map: Arc<ActionMap>) -> Controls {
         Controls {
+            resolver: Resolver::new(&map),
+            map,
+            now_ms: 0.0,
             yaw_deg: if yaw_deg.is_finite() {
                 wrap_deg(yaw_deg)
             } else {
                 0.0
             },
-            ..Controls::default()
+            pitch_deg: 0.0,
+            head_yaw_deg: 0.0,
+            head_pitch_deg: 0.0,
+            stance_steps: 0,
+            before: StanceLevels::default(),
+            actions: VecDeque::new(),
         }
     }
 
-    /// A key went down (`pressed`) or up. Returns the window's action for a window key's press.
-    pub fn key(&mut self, key: Key, pressed: bool) -> Option<Action> {
-        if pressed && matches!(key, Key::Forward | Key::Back | Key::Left | Key::Right) {
-            self.pad_owns_walk = false;
+    /// The revision of the map held: it differs from the host's when that moved
+    /// ([`Controls::set_map`]).
+    pub fn revision(&self) -> u64 {
+        self.map.revision()
+    }
+
+    /// Holds `map` from now on: a key held stays held, and nothing fires.
+    pub fn set_map(&mut self, map: Arc<ActionMap>) {
+        self.resolver.rebind(map.as_ref());
+        self.map = map;
+    }
+
+    /// `ms` milliseconds passed: the holds and the long presses that are due turn on, and
+    /// the window actions that fired are queued ([`Controls::take_actions`]).
+    pub fn advance_ms(&mut self, ms: f64) {
+        if ms.is_finite() && ms > 0.0 {
+            self.now_ms += ms;
         }
-        let held = match key {
-            Key::Forward => &mut self.forward,
-            Key::Back => &mut self.back,
-            Key::Left => &mut self.left,
-            Key::Right => &mut self.right,
-            Key::Run => &mut self.run,
-            Key::Jump => {
-                self.jump_tapped |= pressed;
-                &mut self.jump
-            }
-            Key::Interact => {
-                self.interact_tapped |= pressed;
-                &mut self.interact
-            }
-            Key::ToggleView => return pressed.then_some(Action::ToggleView),
-            Key::Restart => return pressed.then_some(Action::Restart),
-            Key::Pause => return pressed.then_some(Action::Pause),
-            Key::Release => return pressed.then_some(Action::Release),
-        };
-        *held = pressed;
-        None
+        self.resolver.advance(self.now_ms);
+        self.collect();
+    }
+
+    /// A button went down or up: a key, a mouse button or a pad button. The actions that
+    /// fired are taken by [`Controls::take_actions`].
+    pub fn input(&mut self, input: Input, pressed: bool) {
+        self.resolver.button(input, pressed, self.now_ms);
+        self.collect();
+    }
+
+    /// One notch of the wheel, up or down: with Ctrl held it adjusts the stance where
+    /// something binds that, and is free for another action otherwise.
+    pub fn wheel(&mut self, up: bool) {
+        self.resolver.wheel(
+            if up { Input::WheelUp } else { Input::WheelDown },
+            self.now_ms,
+        );
+        self.collect();
+    }
+
+    /// A pad stick's deflection, -1 to 1 (its dead zone taken out; at rest 0).
+    pub fn stick(&mut self, input: Input, value: f64) {
+        self.resolver.stick(input, value, self.now_ms);
+    }
+
+    /// A key of the default map went down or up; returns the first window action that fired
+    /// (the rest stay queued for [`Controls::take_actions`]).
+    pub fn key(&mut self, key: Key, pressed: bool) -> Option<Action> {
+        self.input(key.input(), pressed);
+        self.take_actions().into_iter().next()
     }
 
     /// The mouse moved by `dx`, `dy` pixels (right and down positive): right turns right
-    /// (clockwise seen from above), up looks up. The pitch stays within 85 degrees.
+    /// (clockwise seen from above), up looks up, as far as the `look_x` and `look_y` bindings
+    /// count it. The pitch stays within 85 degrees, and one event turns at most
+    /// [`MAX_LOOK_PIXELS`]' worth.
     pub fn look(&mut self, dx: f64, dy: f64) {
         let clean = |v: f64| {
             if v.is_finite() {
@@ -191,47 +377,81 @@ impl Controls {
                 0.0
             }
         };
-        self.yaw_deg = wrap_deg(self.yaw_deg - clean(dx) * LOOK_DEG_PER_PIXEL);
-        self.pitch_deg = (self.pitch_deg - clean(dy) * LOOK_DEG_PER_PIXEL)
-            .clamp(-PITCH_LIMIT_DEG, PITCH_LIMIT_DEG);
+        self.resolver.motion(Input::MouseX, clean(dx));
+        self.resolver.motion(Input::MouseY, clean(dy));
+        self.turn_view();
     }
 
-    /// The fire button (left mouse) went down or up.
-    pub fn set_fire(&mut self, held: bool) {
-        self.fire = held;
+    /// A pad's right stick turned the view by `dyaw_deg` (counter-clockwise positive) and
+    /// tilted it by `dpitch_deg` (up positive), as the look bindings count it.
+    pub fn pad_look(&mut self, dyaw_deg: f64, dpitch_deg: f64) {
+        if dyaw_deg.is_finite() {
+            self.resolver
+                .motion(Input::PadRightStickX, -dyaw_deg / LOOK_DEG_PER_PIXEL);
+        }
+        if dpitch_deg.is_finite() {
+            self.resolver
+                .motion(Input::PadRightStickY, -dpitch_deg / LOOK_DEG_PER_PIXEL);
+        }
+        self.turn_view();
     }
 
-    /// The aim button (right mouse) went down or up.
+    /// Applies what the look actions gathered since the last call.
+    fn turn_view(&mut self) {
+        let dx = self.resolver.take_relative("look_x");
+        let dy = self.resolver.take_relative("look_y");
+        if self.resolver.level("free_look") {
+            // The head turns apart from the body; the muzzle and the feet stay where they were.
+            self.head_yaw_deg = (self.head_yaw_deg - dx * LOOK_DEG_PER_PIXEL)
+                .clamp(-HEAD_YAW_LIMIT_DEG, HEAD_YAW_LIMIT_DEG);
+            self.head_pitch_deg = (self.head_pitch_deg - dy * LOOK_DEG_PER_PIXEL)
+                .clamp(-HEAD_PITCH_LIMIT_DEG, HEAD_PITCH_LIMIT_DEG);
+        } else {
+            self.yaw_deg = wrap_deg(self.yaw_deg - dx * LOOK_DEG_PER_PIXEL);
+            self.pitch_deg =
+                (self.pitch_deg - dy * LOOK_DEG_PER_PIXEL).clamp(-PITCH_LIMIT_DEG, PITCH_LIMIT_DEG);
+        }
+    }
+
+    /// The aim button (the right mouse button by default) went down or up: as the map binds
+    /// it, through the resolver like every button.
     pub fn set_aim(&mut self, held: bool) {
-        self.aim = held;
+        self.input(Input::MouseRight, held);
     }
 
-    /// The gamepad's left stick, already past its dead zone: `forward` and `right`, -1 to 1.
-    /// A stick off centre owns the walking axes until a walking key is pressed; at rest it
-    /// leaves them to the keys.
-    pub fn pad_move(&mut self, forward: f64, right: f64) {
-        let clean = |v: f64| {
-            if v.is_finite() {
-                v.clamp(-1.0, 1.0)
-            } else {
-                0.0
-            }
-        };
-        self.pad_forward = clean(forward);
-        self.pad_right = clean(right);
-        self.pad_owns_walk = self.pad_forward != 0.0 || self.pad_right != 0.0;
+    /// The stance's buttons as they are now.
+    fn stance_levels(&self) -> StanceLevels {
+        StanceLevels {
+            crouch: self.resolver.level("crouch"),
+            prone: self.resolver.level("prone"),
+            up: self.resolver.level("stance_up"),
+            down: self.resolver.level("stance_down"),
+        }
     }
 
-    /// The gamepad's buttons as they are held now. A jump or interact that just went down is a
-    /// tap, like a key's.
-    pub fn pad_buttons(&mut self, run: bool, jump: bool, interact: bool, fire: bool, aim: bool) {
-        self.jump_tapped |= jump && !self.pad_jump;
-        self.interact_tapped |= interact && !self.pad_interact;
-        self.pad_run = run;
-        self.pad_jump = jump;
-        self.pad_interact = interact;
-        self.pad_fire = fire;
-        self.pad_aim = aim;
+    /// The stance steps asked for and not given yet, within [`MAX_STANCE_STEPS`]: those still
+    /// waiting, a press of `stance_up` or `stance_down` since the tick before, and a whole
+    /// notch of the stance axis for each of its units since then.
+    fn stance_asked(&self) -> i32 {
+        let now = self.stance_levels();
+        let mut asked = self.stance_steps.saturating_add(
+            i32::from(now.up && !self.before.up) - i32::from(now.down && !self.before.down),
+        );
+        let axis = self.resolver.relative("stance_adjust");
+        if axis.is_finite() {
+            asked = asked.saturating_add((axis.round() as i32).clamp(-4, 4));
+        }
+        asked.clamp(-MAX_STANCE_STEPS, MAX_STANCE_STEPS)
+    }
+
+    /// The left mouse button went down or up (fire, unless the map says otherwise).
+    pub fn set_fire(&mut self, held: bool) {
+        self.input(Input::MouseLeft, held);
+    }
+
+    /// The pointer was released: the mouse's buttons are let go, the keys stay.
+    pub fn release_mouse(&mut self) {
+        self.resolver.release_mouse();
     }
 
     /// Turns the view by `dyaw_deg` (counter-clockwise positive) and tilts it by `dpitch_deg`
@@ -252,49 +472,127 @@ impl Controls {
         }
     }
 
-    /// The facing, degrees, 0 to 360.
+    /// The facing of the body, degrees, 0 to 360.
     pub fn yaw_deg(&self) -> f64 {
         self.yaw_deg
     }
 
-    /// The camera's tilt, degrees, up positive.
+    /// The body's tilt of the aim, degrees, up positive.
     pub fn pitch_deg(&self) -> f64 {
         self.pitch_deg
     }
 
-    /// The input record of the keys held and tapped and the facing.
-    pub fn record(&self) -> InputRecord {
-        let axis = |plus: bool, minus: bool| f64::from(u8::from(plus)) - f64::from(u8::from(minus));
-        let (forward, right) = if self.pad_owns_walk {
-            (self.pad_forward, self.pad_right)
-        } else {
-            (axis(self.forward, self.back), axis(self.right, self.left))
-        };
-        InputRecord {
-            forward,
-            right,
-            yaw_deg: self.yaw_deg,
-            run: self.run || self.pad_run,
-            jump: self.jump || self.pad_jump || self.jump_tapped,
-            interact: self.interact || self.pad_interact || self.interact_tapped,
-            pitch_deg: self.pitch_deg,
-            fire: self.fire || self.pad_fire,
-            aiming: self.aim || self.pad_aim,
+    /// Where the view looks, degrees counter-clockwise from north: the body's facing and,
+    /// while free look is held, the head's turn apart from it.
+    pub fn view_yaw_deg(&self) -> f64 {
+        wrap_deg(self.yaw_deg + self.head_yaw_deg)
+    }
+
+    /// Where the view looks, degrees up from level: the aim's tilt and, while free look is
+    /// held, the head's.
+    pub fn view_pitch_deg(&self) -> f64 {
+        (self.pitch_deg + self.head_pitch_deg).clamp(-PITCH_LIMIT_DEG, PITCH_LIMIT_DEG)
+    }
+
+    /// Where the head turns apart from the body while free look is held, degrees
+    /// counter-clockwise; 0 otherwise.
+    pub fn head_yaw_deg(&self) -> f64 {
+        self.head_yaw_deg
+    }
+
+    /// The window actions that fired since the last take, in order.
+    pub fn take_actions(&mut self) -> Vec<Action> {
+        self.actions.drain(..).collect()
+    }
+
+    /// Moves the window actions the resolver fired into the queue.
+    fn collect(&mut self) {
+        for id in self.resolver.take_fired() {
+            if let Some(action) = Action::of(id) {
+                self.actions.push_back(action);
+            }
         }
     }
 
-    /// A tick ran with the current record: taps have been seen.
-    pub fn ticked(&mut self) {
-        self.jump_tapped = false;
-        self.interact_tapped = false;
+    /// The input record of the actions on now (a tap that ended counts until the tick), the
+    /// look, and the relative axes' change since the last tick.
+    pub fn record(&self) -> InputRecord {
+        let extra = ACTIONS
+            .iter()
+            .filter(|a| a.output == Output::Input && !OWN_FIELDS.contains(&a.id))
+            .map(|a| {
+                let value = match a.kind {
+                    Kind::Button => Value::Bool(self.resolver.level(a.id)),
+                    Kind::Axis => json!(self.resolver.axis(a.id)),
+                    Kind::Relative => json!(self.resolver.relative(a.id)),
+                };
+                (a.id, value)
+            })
+            .collect();
+        // The stance: crouch and prone name it when they change from the tick before (prone
+        // while both are held). The lean: the axis where it is moved, else the buttons. One
+        // stance step a tick, from those asked for and those waiting.
+        let now = self.stance_levels();
+        let stance = now.stance();
+        let lean_axis = self.resolver.axis("lean_adjust");
+        let lean_adjust = if lean_axis.is_finite() && lean_axis != 0.0 {
+            if lean_axis > 0.0 { 1 } else { -1 }
+        } else {
+            i8::from(self.resolver.level("lean_right") && !self.resolver.level("lean_left"))
+                - i8::from(self.resolver.level("lean_left") && !self.resolver.level("lean_right"))
+        };
+        let asked = self.stance_asked();
+        InputRecord {
+            forward: self.resolver.axis("move_forward"),
+            right: self.resolver.axis("move_right"),
+            yaw_deg: self.yaw_deg,
+            run: self.resolver.level("run"),
+            jump: self.resolver.level("jump"),
+            interact: self.resolver.level("interact"),
+            pitch_deg: self.pitch_deg,
+            fire: self.resolver.level("fire"),
+            aiming: self.resolver.level("aim"),
+            stance: (stance != self.before.stance()).then_some(stance),
+            stance_adjust: match asked {
+                a if a > 0 => 1,
+                a if a < 0 => -1,
+                _ => 0,
+            },
+            lean_adjust,
+            head_yaw_deg: if self.resolver.level("free_look") {
+                self.head_yaw_deg
+            } else {
+                0.0
+            },
+            head_pitch_deg: if self.resolver.level("free_look") {
+                self.head_pitch_deg
+            } else {
+                0.0
+            },
+            extra,
+        }
     }
 
-    /// Lets go of every key (the window lost the focus and will not hear them come up).
+    /// A tick ran with the current record: the taps have been seen, the relative axes start
+    /// over (their change is the next tick's), one of the stance steps asked for is given and
+    /// the rest wait, the stance's buttons are those of this tick now (what they asked for was
+    /// in the record), and a head let go of free look looks forward again. A hold or a long
+    /// press that is due fires its window action here too.
+    pub fn ticked(&mut self) {
+        let asked = self.stance_asked();
+        self.stance_steps = asked - asked.signum();
+        self.before = self.stance_levels();
+        if !self.resolver.level("free_look") {
+            self.head_yaw_deg = 0.0;
+            self.head_pitch_deg = 0.0;
+        }
+        self.resolver.ticked();
+        self.collect();
+    }
+
+    /// Lets go of every input (the window lost the focus and will not hear them come up).
     pub fn release_all(&mut self) {
-        *self = Controls {
-            yaw_deg: self.yaw_deg,
-            pitch_deg: self.pitch_deg,
-            ..Controls::default()
-        };
+        self.resolver.release_all();
+        self.actions.clear();
     }
 }

@@ -1,0 +1,2891 @@
+//! Controls as data: actions, bindings, the layered map and the resolver.
+//!
+//! The window's keys were hard-coded. They are an *action map* now: named actions (buttons
+//! such as `fire` and `jump`, held axes such as `move_forward`, relative axes such as
+//! `look_x` and `stance_adjust`), each with a list of *bindings*: a device input ([`Input`]),
+//! optional modifiers ([`Modifiers`]), a trigger ([`Trigger`]) and, for an axis, a scale.
+//! Where a binding comes from is layered: the built-in defaults, then a pack's
+//! `controls.json`, then the user's own overrides ([`Source`]); for each action the top layer
+//! that has it wins. The [`Resolver`] turns device events and a time into the actions' levels,
+//! edges and values: a tap shorter than a tick still reaches one, a hold, a toggle, a double
+//! tap and a long press are told apart, and a binding with modifiers wins over the same input
+//! without them (Ctrl and the wheel adjust the stance; the plain wheel stays free).
+//!
+//! The host commands `input.actions`, `input.bind`, `input.unbind`, `input.reset` and
+//! `input.conflicts` (`gamecraft-automation`) read and change the map of a host; the file
+//! format is in `docs/design/controls.md`.
+//!
+//! Pure data and logic (layer L3): no device, no window, no file and no clock. A key is named
+//! as winit names the physical key (`KeyW`, `F1`, `ShiftLeft`), whatever the layout, and the
+//! window maps its device library's codes onto [`Input`]. Time is handed in milliseconds by
+//! the caller, which makes every trigger testable with a fake clock.
+
+use crate::spec::nearest;
+use serde_json::{Map, Value};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The name of the file a pack or a user keeps a layer in.
+pub const CONTROLS_FILE: &str = "controls.json";
+/// What a controls file says it is: `{"gamecraft_controls": 1, "bindings": {...}}`.
+pub const FILE_KEY: &str = "gamecraft_controls";
+/// The version of the controls file this reads and writes.
+pub const FILE_VERSION: u64 = 1;
+/// The key of the bindings in a controls file.
+pub const BINDINGS_KEY: &str = "bindings";
+/// The largest controls file read, bytes: a safety net, not a limit of the design.
+pub const MAX_CONTROLS_BYTES: usize = 1024 * 1024;
+/// Most bindings one action may have.
+pub const MAX_BINDINGS: usize = 16;
+
+/// How long a `hold` binding must be held before it turns on, milliseconds.
+pub const HOLD_MS: f64 = 200.0;
+/// The window of a `double_tap`: two presses this close together count, milliseconds.
+pub const DOUBLE_TAP_MS: f64 = 300.0;
+/// How long a `long_press` must be held before it fires once, milliseconds.
+pub const LONG_PRESS_MS: f64 = 500.0;
+/// How far the view turns per pixel of mouse movement, degrees: the unit the look actions
+/// convert a pad's stick into (the stick gives degrees, the mouse gives pixels).
+pub const LOOK_DEG_PER_PIXEL: f64 = 0.12;
+/// How far the camera tilts up or down at most, degrees.
+pub const PITCH_LIMIT_DEG: f64 = 85.0;
+/// The largest mouse movement taken from one event, pixels: a browser can report a wild jump
+/// when the pointer locks, which must not spin the view.
+pub const MAX_LOOK_PIXELS: f64 = 400.0;
+
+/// The device inputs, named as a file names them. The keys are winit's names of the physical
+/// keys (`KeyW`, `Digit1`, `F1`, `ShiftLeft`, `NumpadAdd`), the mouse has its buttons, its
+/// motion (`MouseX`, `MouseY`, pixels right and down), and the wheel's notches; a pad has its
+/// buttons (gilrs's names), its triggers as buttons and its sticks as axes.
+macro_rules! inputs {
+    ($($name:ident),* $(,)?) => {
+        /// A device input, named as a file names it.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub enum Input {
+            $(
+                #[doc = concat!("`", stringify!($name), "`.")]
+                $name,
+            )*
+        }
+
+        impl Input {
+            /// Every input, in the order of the file format's list.
+            pub const ALL: &'static [Input] = &[$(Input::$name),*];
+
+            /// Its name in files and commands.
+            pub const fn name(self) -> &'static str {
+                match self {
+                    $(Input::$name => stringify!($name),)*
+                }
+            }
+
+            /// The input of a name (the same case as [`Input::name`]).
+            pub fn parse(name: &str) -> Option<Input> {
+                match name {
+                    $(stringify!($name) => Some(Input::$name),)*
+                    _ => None,
+                }
+            }
+        }
+    };
+}
+
+inputs! {
+    Backquote, Backslash, BracketLeft, BracketRight, Comma, Digit0, Digit1, Digit2,
+    Digit3, Digit4, Digit5, Digit6, Digit7, Digit8, Digit9, Equal,
+    IntlBackslash, IntlRo, IntlYen, KeyA, KeyB, KeyC, KeyD, KeyE,
+    KeyF, KeyG, KeyH, KeyI, KeyJ, KeyK, KeyL, KeyM,
+    KeyN, KeyO, KeyP, KeyQ, KeyR, KeyS, KeyT, KeyU,
+    KeyV, KeyW, KeyX, KeyY, KeyZ, Minus, Period, Quote,
+    Semicolon, Slash, AltLeft, AltRight, Backspace, CapsLock, ContextMenu, ControlLeft,
+    ControlRight, Enter, SuperLeft, SuperRight, ShiftLeft, ShiftRight, Space, Tab,
+    Convert, KanaMode, Lang1, Lang2, Lang3, Lang4, Lang5, NonConvert,
+    Delete, End, Help, Home, Insert, PageDown, PageUp, ArrowDown,
+    ArrowLeft, ArrowRight, ArrowUp, NumLock, Numpad0, Numpad1, Numpad2, Numpad3,
+    Numpad4, Numpad5, Numpad6, Numpad7, Numpad8, Numpad9, NumpadAdd, NumpadBackspace,
+    NumpadClear, NumpadClearEntry, NumpadComma, NumpadDecimal, NumpadDivide, NumpadEnter, NumpadEqual, NumpadHash,
+    NumpadMemoryAdd, NumpadMemoryClear, NumpadMemoryRecall, NumpadMemoryStore, NumpadMemorySubtract, NumpadMultiply, NumpadParenLeft, NumpadParenRight,
+    NumpadStar, NumpadSubtract, Escape, Fn, FnLock, PrintScreen, ScrollLock, Pause,
+    BrowserBack, BrowserFavorites, BrowserForward, BrowserHome, BrowserRefresh, BrowserSearch, BrowserStop, Eject,
+    LaunchApp1, LaunchApp2, LaunchMail, MediaPlayPause, MediaSelect, MediaStop, MediaTrackNext, MediaTrackPrevious,
+    Power, Sleep, AudioVolumeDown, AudioVolumeMute, AudioVolumeUp, WakeUp, Meta, Hyper,
+    Turbo, Abort, Resume, Suspend, Again, Copy, Cut, Find,
+    Open, Paste, Props, Select, Undo, Hiragana, Katakana, F1,
+    F2, F3, F4, F5, F6, F7, F8, F9,
+    F10, F11, F12, F13, F14, F15, F16, F17,
+    F18, F19, F20, F21, F22, F23, F24, F25,
+    F26, F27, F28, F29, F30, F31, F32, F33,
+    F34, F35,
+    MouseLeft,
+    MouseRight,
+    MouseMiddle,
+    MouseBack,
+    MouseForward,
+    MouseX,
+    MouseY,
+    WheelUp,
+    WheelDown,
+    PadSouth,
+    PadEast,
+    PadNorth,
+    PadWest,
+    PadSelect,
+    PadStart,
+    PadMode,
+    PadLeftThumb,
+    PadRightThumb,
+    PadDpadUp,
+    PadDpadDown,
+    PadDpadLeft,
+    PadDpadRight,
+    PadLeftTrigger,
+    PadRightTrigger,
+    PadLeftTrigger2,
+    PadRightTrigger2,
+    PadLeftStickX,
+    PadLeftStickY,
+    PadRightStickX,
+    PadRightStickY,
+}
+
+/// Where an input comes from. The last device used owns the held axes of a group
+/// ([`Resolver::stick`]): a stick moved off centre takes them from the keys, and a key
+/// pressed takes them back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Device {
+    /// The keys.
+    Keyboard,
+    /// The mouse: its buttons, the wheel and its motion.
+    Mouse,
+    /// A gamepad.
+    Pad,
+}
+
+impl Device {
+    /// Its name, as the listing gives it.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Device::Keyboard => "keyboard",
+            Device::Mouse => "mouse",
+            Device::Pad => "pad",
+        }
+    }
+}
+
+/// What an input measures.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InputKind {
+    /// Down or up: a key, a mouse button, a pad button.
+    Button,
+    /// A stick's deflection, -1 to 1.
+    Stick,
+    /// A movement since the last event (the mouse), with no down and no up.
+    Motion,
+    /// One notch at a time: the wheel, which acts as a button that is down for one instant.
+    Wheel,
+}
+
+impl InputKind {
+    /// Its name, as an error gives it.
+    pub const fn name(self) -> &'static str {
+        match self {
+            InputKind::Button => "a button",
+            InputKind::Stick => "a stick",
+            InputKind::Motion => "the mouse's motion",
+            InputKind::Wheel => "the wheel",
+        }
+    }
+}
+
+/// A key that modifies another: held while that other is pressed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Modifier {
+    /// Either Control key.
+    Ctrl,
+    /// Either Shift key.
+    Shift,
+    /// Either Alt key.
+    Alt,
+}
+
+impl Modifier {
+    /// Its name in files and commands.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Modifier::Ctrl => "ctrl",
+            Modifier::Shift => "shift",
+            Modifier::Alt => "alt",
+        }
+    }
+
+    /// The modifier of a name, in any case.
+    pub fn parse(name: &str) -> Option<Modifier> {
+        match name.to_ascii_lowercase().as_str() {
+            "ctrl" | "control" => Some(Modifier::Ctrl),
+            "shift" => Some(Modifier::Shift),
+            "alt" | "option" => Some(Modifier::Alt),
+            _ => None,
+        }
+    }
+}
+
+/// Which modifiers a binding wants, or which are held.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Modifiers {
+    /// Either Control key.
+    pub ctrl: bool,
+    /// Either Shift key.
+    pub shift: bool,
+    /// Either Alt key.
+    pub alt: bool,
+}
+
+impl Modifiers {
+    /// None.
+    pub const NONE: Modifiers = Modifiers {
+        ctrl: false,
+        shift: false,
+        alt: false,
+    };
+
+    /// Only `modifier`.
+    pub const fn only(modifier: Modifier) -> Modifiers {
+        match modifier {
+            Modifier::Ctrl => Modifiers {
+                ctrl: true,
+                ..Modifiers::NONE
+            },
+            Modifier::Shift => Modifiers {
+                shift: true,
+                ..Modifiers::NONE
+            },
+            Modifier::Alt => Modifiers {
+                alt: true,
+                ..Modifiers::NONE
+            },
+        }
+    }
+
+    /// The modifiers of the keys in `held`.
+    pub fn of(held: &BTreeSet<Input>) -> Modifiers {
+        held.iter().fold(Modifiers::NONE, |mods, input| {
+            input.modifier().map_or(mods, |m| mods.with(m))
+        })
+    }
+
+    /// The same with `modifier` as well.
+    pub const fn with(self, modifier: Modifier) -> Modifiers {
+        match modifier {
+            Modifier::Ctrl => Modifiers { ctrl: true, ..self },
+            Modifier::Shift => Modifiers {
+                shift: true,
+                ..self
+            },
+            Modifier::Alt => Modifiers { alt: true, ..self },
+        }
+    }
+
+    /// Whether every modifier `wanted` is among these.
+    pub const fn contains(self, wanted: Modifiers) -> bool {
+        (!wanted.ctrl || self.ctrl) && (!wanted.shift || self.shift) && (!wanted.alt || self.alt)
+    }
+
+    /// How many modifiers.
+    pub const fn count(self) -> usize {
+        self.ctrl as usize + self.shift as usize + self.alt as usize
+    }
+
+    /// Their names, in a fixed order.
+    pub fn names(self) -> Vec<&'static str> {
+        let mut names = Vec::new();
+        if self.ctrl {
+            names.push(Modifier::Ctrl.name());
+        }
+        if self.shift {
+            names.push(Modifier::Shift.name());
+        }
+        if self.alt {
+            names.push(Modifier::Alt.name());
+        }
+        names
+    }
+
+    /// `ctrl+shift`, or the empty string for none.
+    pub fn describe(self) -> String {
+        self.names().join("+")
+    }
+}
+
+/// When a button binding acts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Trigger {
+    /// On while held; fires when pressed. The default.
+    Press,
+    /// Fires when let go; nothing while it is held.
+    Release,
+    /// On from [`HOLD_MS`] after the press until it is let go; a shorter press does nothing.
+    Hold,
+    /// Each press flips it on or off; fires when it turns on.
+    Toggle,
+    /// Two presses within [`DOUBLE_TAP_MS`] flip it on or off, as a toggle by a double tap.
+    DoubleTap,
+    /// Fires once after [`LONG_PRESS_MS`], for one tick, held on or not.
+    LongPress,
+}
+
+impl Trigger {
+    /// Every trigger, in the order the file format lists them.
+    pub const ALL: &'static [Trigger] = &[
+        Trigger::Press,
+        Trigger::Release,
+        Trigger::Hold,
+        Trigger::Toggle,
+        Trigger::DoubleTap,
+        Trigger::LongPress,
+    ];
+
+    /// Its name in files and commands.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Trigger::Press => "press",
+            Trigger::Release => "release",
+            Trigger::Hold => "hold",
+            Trigger::Toggle => "toggle",
+            Trigger::DoubleTap => "double_tap",
+            Trigger::LongPress => "long_press",
+        }
+    }
+
+    /// The trigger of a name; `None` and the nearest one for any other.
+    pub fn parse(name: &str) -> Result<Trigger, Option<&'static str>> {
+        for trigger in Trigger::ALL {
+            if trigger.name() == name {
+                return Ok(*trigger);
+            }
+        }
+        Err(nearest(name, Trigger::ALL.iter().map(|t| t.name())))
+    }
+}
+
+impl Input {
+    /// What the input measures.
+    pub const fn kind(self) -> InputKind {
+        match self {
+            Input::MouseX | Input::MouseY => InputKind::Motion,
+            Input::WheelUp | Input::WheelDown => InputKind::Wheel,
+            Input::PadLeftStickX
+            | Input::PadLeftStickY
+            | Input::PadRightStickX
+            | Input::PadRightStickY => InputKind::Stick,
+            _ => InputKind::Button,
+        }
+    }
+
+    /// Where it comes from.
+    pub const fn device(self) -> Device {
+        match self {
+            Input::MouseLeft
+            | Input::MouseRight
+            | Input::MouseMiddle
+            | Input::MouseBack
+            | Input::MouseForward
+            | Input::MouseX
+            | Input::MouseY
+            | Input::WheelUp
+            | Input::WheelDown => Device::Mouse,
+            Input::PadSouth
+            | Input::PadEast
+            | Input::PadNorth
+            | Input::PadWest
+            | Input::PadSelect
+            | Input::PadStart
+            | Input::PadMode
+            | Input::PadLeftThumb
+            | Input::PadRightThumb
+            | Input::PadDpadUp
+            | Input::PadDpadDown
+            | Input::PadDpadLeft
+            | Input::PadDpadRight
+            | Input::PadLeftTrigger
+            | Input::PadRightTrigger
+            | Input::PadLeftTrigger2
+            | Input::PadRightTrigger2
+            | Input::PadLeftStickX
+            | Input::PadLeftStickY
+            | Input::PadRightStickX
+            | Input::PadRightStickY => Device::Pad,
+            _ => Device::Keyboard,
+        }
+    }
+
+    /// The modifier this key is, if it is one.
+    pub const fn modifier(self) -> Option<Modifier> {
+        match self {
+            Input::ControlLeft | Input::ControlRight => Some(Modifier::Ctrl),
+            Input::ShiftLeft | Input::ShiftRight => Some(Modifier::Shift),
+            Input::AltLeft | Input::AltRight => Some(Modifier::Alt),
+            _ => None,
+        }
+    }
+
+    /// The input name nearest to an unknown one, for the error that refuses it.
+    pub fn nearest(name: &str) -> Option<&'static str> {
+        nearest(name, Input::ALL.iter().map(|i| i.name()))
+    }
+
+    /// `Space`, or `ctrl+WheelUp`: the binding's short form.
+    fn written(self, modifiers: Modifiers) -> String {
+        let mut text = modifiers.describe();
+        if !text.is_empty() {
+            text.push('+');
+        }
+        text.push_str(self.name());
+        text
+    }
+}
+
+/// One binding of an action: an input, the modifiers it wants, when it acts and how much it
+/// counts for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Binding {
+    /// The device input.
+    pub input: Input,
+    /// The keys that must be held with it.
+    pub modifiers: Modifiers,
+    /// When a button binding acts ([`Trigger::Press`] for an axis).
+    pub trigger: Trigger,
+    /// What an axis binding adds: +1 or -1 for a key, a factor for a stick, a step or a
+    /// sensitivity for a relative axis (1 for a button).
+    pub scale: f64,
+}
+
+impl Binding {
+    /// A plain press of `input`, counting for 1.
+    pub const fn press(input: Input) -> Binding {
+        Binding {
+            input,
+            modifiers: Modifiers::NONE,
+            trigger: Trigger::Press,
+            scale: 1.0,
+        }
+    }
+
+    /// A binding of `input` with `trigger`.
+    pub const fn trigger(input: Input, trigger: Trigger) -> Binding {
+        Binding {
+            trigger,
+            ..Binding::press(input)
+        }
+    }
+
+    /// A binding of `input` with `modifiers`.
+    pub const fn with(input: Input, modifiers: Modifiers) -> Binding {
+        Binding {
+            modifiers,
+            ..Binding::press(input)
+        }
+    }
+
+    /// An axis binding of `input` counting for `scale`.
+    pub const fn scaled(input: Input, scale: f64) -> Binding {
+        Binding {
+            scale,
+            ..Binding::press(input)
+        }
+    }
+
+    /// Whether the two bind the same input with the same modifiers, whatever their trigger
+    /// and scale: what `input.unbind` looks for.
+    pub fn same_key(&self, other: &Binding) -> bool {
+        self.input == other.input && self.modifiers == other.modifiers
+    }
+
+    /// The binding as a file writes it: the short form when it is a plain press (`KeyW`,
+    /// `ctrl+WheelUp`), else an object with what differs from a plain press.
+    pub fn to_json(&self) -> Value {
+        if self.trigger == Trigger::Press && self.scale == 1.0 {
+            return Value::String(self.input.written(self.modifiers));
+        }
+        self.describe(Source::Default, false)
+    }
+
+    /// The binding as an object: `input`, `modifiers` (their names), and `trigger` or `scale`
+    /// when the action makes something of them. With `source`, where it came from.
+    pub fn describe(&self, source: Source, with_source: bool) -> Value {
+        let mut object = Map::new();
+        object.insert("input".into(), Value::String(self.input.name().into()));
+        let modifiers: Vec<Value> = self
+            .modifiers
+            .names()
+            .into_iter()
+            .map(|n| Value::String(n.into()))
+            .collect();
+        object.insert("modifiers".into(), Value::Array(modifiers));
+        if self.trigger != Trigger::Press || with_source {
+            object.insert("trigger".into(), Value::String(self.trigger.name().into()));
+        }
+        if self.scale != 1.0 || with_source {
+            object.insert("scale".into(), Value::from(self.scale));
+        }
+        if with_source {
+            object.insert("source".into(), Value::String(source.name().into()));
+        }
+        Value::Object(object)
+    }
+
+    /// The binding of a file's entry or a command's parameter (the short form or the
+    /// object) for `action`. The error says what is wrong, not where: the caller puts the
+    /// entry's path in front.
+    pub fn parse(action: &Action, value: &Value) -> Result<Binding, String> {
+        let (input_name, modifiers, trigger, scale) = match value {
+            Value::String(text) => (text.as_str(), None, None, None),
+            Value::Object(object) => {
+                for key in object.keys() {
+                    if !matches!(key.as_str(), "input" | "modifiers" | "trigger" | "scale") {
+                        let names = ["input", "modifiers", "trigger", "scale"];
+                        return Err(match nearest(key, names.into_iter()) {
+                            Some(near) => format!(
+                                "unknown key `{key}`; did you mean `{near}`? A binding has \
+                                 input, modifiers, trigger and scale"
+                            ),
+                            None => format!(
+                                "unknown key `{key}`; a binding has input, modifiers, trigger \
+                                 and scale"
+                            ),
+                        });
+                    }
+                }
+                let input = object.get("input").and_then(Value::as_str).ok_or(
+                    "a binding is a string (\"KeyW\", \"ctrl+WheelUp\") or an object \
+                            with an `input`",
+                )?;
+                (
+                    input,
+                    object.get("modifiers"),
+                    object.get("trigger"),
+                    object.get("scale"),
+                )
+            }
+            other => {
+                return Err(format!(
+                    "a binding is a string (\"KeyW\", \"ctrl+WheelUp\") or an object, got {}",
+                    kind(other)
+                ));
+            }
+        };
+        let mut binding = parse_written(action, input_name)?;
+        if let Some(modifiers) = modifiers {
+            let list = modifiers.as_array().ok_or_else(|| {
+                format!(
+                    "`modifiers` is a list of names (ctrl, shift, alt), which has {}",
+                    kind(modifiers)
+                )
+            })?;
+            binding.modifiers = Modifiers::NONE;
+            let mut names = Vec::new();
+            for item in list {
+                let name = item.as_str().ok_or_else(|| {
+                    format!(
+                        "`modifiers` is a list of names (ctrl, shift, alt), which has {}",
+                        kind(item)
+                    )
+                })?;
+                match Modifier::parse(name) {
+                    Some(modifier) => binding.modifiers = binding.modifiers.with(modifier),
+                    None => names.push(name.to_string()),
+                }
+            }
+            if !names.is_empty() {
+                return Err(format!(
+                    "`modifiers` has {}; the modifiers are ctrl, shift and alt",
+                    names.join(", ")
+                ));
+            }
+        }
+        if let Some(trigger) = trigger.filter(|t| !t.is_null()) {
+            let name = trigger.as_str().ok_or_else(|| {
+                format!(
+                    "`trigger` is a name (press, release, ...), which has {}",
+                    kind(trigger)
+                )
+            })?;
+            let parsed = Trigger::parse(name).map_err(|near| match near {
+                Some(near) => format!(
+                    "`trigger` `{name}` is not known; did you mean `{near}`? The triggers are: \
+                     press, release, hold, toggle, double_tap, long_press"
+                ),
+                None => format!(
+                    "`trigger` `{name}` is not known; the triggers are: press, release, hold, \
+                     toggle, double_tap, long_press"
+                ),
+            })?;
+            binding.trigger = parsed;
+        }
+        if let Some(scale) = scale.filter(|s| !s.is_null()) {
+            let number = scale.as_f64().filter(|s| s.is_finite()).ok_or_else(|| {
+                format!(
+                    "`scale` is a number (1, -1, 0.5), which has {}",
+                    kind(scale)
+                )
+            })?;
+            binding.scale = number;
+        }
+        check_fits(action, &binding)?;
+        Ok(binding)
+    }
+}
+
+/// The kind of a JSON value, as the end of the sentence "..., which has ...".
+fn kind(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "a boolean",
+        Value::Number(_) => "a number",
+        Value::String(_) => "a string",
+        Value::Array(_) => "a list",
+        Value::Object(_) => "an object",
+    }
+}
+
+/// The short form of a binding for `action`: `KeyW`, `ctrl+WheelUp`. The last item is the
+/// input, the ones before it are modifiers; each unknown one names its nearest.
+fn parse_written(action: &Action, text: &str) -> Result<Binding, String> {
+    let parts: Vec<&str> = text.split('+').map(str::trim).collect();
+    let (input_name, modifier_names) = match parts.split_last() {
+        Some((input, modifiers)) => (*input, modifiers),
+        None => return Err("a binding is not empty; name an input, like `KeyW`".to_string()),
+    };
+    let input = Input::parse(input_name).ok_or_else(|| unknown_input(input_name))?;
+    let mut modifiers = Modifiers::NONE;
+    for name in modifier_names {
+        modifiers = modifiers.with(Modifier::parse(name).ok_or_else(|| {
+            format!(
+                "`{name}` is not a modifier; the modifiers are ctrl, shift and alt (as in \
+                 ctrl+shift+KeyW)"
+            )
+        })?);
+    }
+    check_fits(action, &Binding::with(input, modifiers))?;
+    Ok(Binding::with(input, modifiers))
+}
+
+/// `unknown input `x`; did you mean `y`?`
+fn unknown_input(name: &str) -> String {
+    match Input::nearest(name) {
+        Some(near) => format!("unknown input `{name}`; did you mean `{near}`?"),
+        None => format!(
+            "unknown input `{name}`; inputs are keys by their physical name (KeyW, Space, \
+             F1), mouse buttons (MouseLeft), the wheel (WheelUp, WheelDown) and pad buttons \
+             and sticks (PadSouth, PadLeftStickX)"
+        ),
+    }
+}
+
+/// Checks that `binding` fits `action`; the error names the action, the input and what fits.
+fn check_fits(action: &Action, binding: &Binding) -> Result<(), String> {
+    let fits = match action.kind {
+        Kind::Button => matches!(binding.input.kind(), InputKind::Button | InputKind::Wheel),
+        Kind::Axis => matches!(binding.input.kind(), InputKind::Button | InputKind::Stick),
+        Kind::Relative => matches!(
+            binding.input.kind(),
+            InputKind::Button | InputKind::Stick | InputKind::Motion | InputKind::Wheel
+        ),
+    };
+    if !fits {
+        return Err(format!(
+            "`{}` is {} and cannot be bound to `{}`, which is {}",
+            binding.input.name(),
+            binding.input.kind().name(),
+            action.id,
+            match action.kind {
+                Kind::Button => {
+                    "a button: bind a key, a mouse button, the wheel or a pad button"
+                }
+                Kind::Axis => "a held axis: bind a key (it gives -1 or 1) or a pad stick",
+                Kind::Relative => {
+                    "a relative axis: bind the wheel, a pad stick or the mouse's motion"
+                }
+            }
+        ));
+    }
+    if action.kind != Kind::Button && binding.trigger != Trigger::Press {
+        return Err(format!(
+            "`trigger` goes with a button's binding; `{}` is an axis",
+            action.id
+        ));
+    }
+    if action.kind == Kind::Button && binding.scale != 1.0 {
+        return Err(format!(
+            "`scale` goes with an axis's binding; `{}` is a button",
+            action.id
+        ));
+    }
+    if binding.scale != 1.0 && binding.scale.abs() < 1e-9 {
+        return Err(
+            "`scale` is 0, which adds nothing; give -1, 1 or a factor like 0.5".to_string(),
+        );
+    }
+    Ok(())
+}
+
+/// What an action is: a button (down or up), a held axis (-1 to 1) or a relative axis (a
+/// change per event, added up between two ticks).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// On or off.
+    Button,
+    /// A value from -1 to 1 while it is held.
+    Axis,
+    /// A change per event: the look, a notch of the wheel.
+    Relative,
+}
+
+impl Kind {
+    /// Its name, as the listing gives it.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Kind::Button => "button",
+            Kind::Axis => "axis",
+            Kind::Relative => "relative",
+        }
+    }
+}
+
+/// Who acts on an action.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Output {
+    /// A field of `sim.input` (when the engine lists it).
+    Input,
+    /// The window itself (pause, restart, the view, the pointer).
+    Window,
+}
+
+impl Output {
+    /// Its name, as the listing gives it.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Output::Input => "input",
+            Output::Window => "window",
+        }
+    }
+}
+
+/// The part of the listing an action is shown under.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Group {
+    /// Walking, running, jumping, the stance, leaning.
+    Movement,
+    /// The weapon.
+    Combat,
+    /// The camera and the view.
+    View,
+    /// The world's things and the window.
+    Interface,
+}
+
+impl Group {
+    /// Its name, as the listing gives it.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Group::Movement => "movement",
+            Group::Combat => "combat",
+            Group::View => "view",
+            Group::Interface => "interface",
+        }
+    }
+}
+
+/// An action a person or an agent can ask for by name.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Action {
+    /// Its id, as a file and a command name it.
+    pub id: &'static str,
+    /// What a menu would show.
+    pub label: &'static str,
+    /// The part of the listing it is shown under.
+    pub group: Group,
+    /// Button, held axis or relative axis.
+    pub kind: Kind,
+    /// Who acts on it.
+    pub output: Output,
+    /// Whether a tap shorter than a tick still counts for one tick ([`Resolver::level`]):
+    /// true of what a tap must do (`jump`, `interact`, `reload`), false of what is held
+    /// (`run`, `fire` follows the key at once).
+    pub tap: bool,
+    /// The built-in bindings.
+    pub defaults: &'static [Binding],
+}
+
+const fn action(
+    id: &'static str,
+    label: &'static str,
+    group: Group,
+    kind: Kind,
+    output: Output,
+    tap: bool,
+    defaults: &'static [Binding],
+) -> Action {
+    Action {
+        id,
+        label,
+        group,
+        kind,
+        output,
+        tap,
+        defaults,
+    }
+}
+
+/// Every action, in the order the listing shows them: by group, then as a person uses them.
+pub const ACTIONS: &[Action] = &[
+    action(
+        "move_forward",
+        "Walk forward",
+        Group::Movement,
+        Kind::Axis,
+        Output::Input,
+        false,
+        &[
+            Binding::scaled(Input::KeyW, 1.0),
+            Binding::scaled(Input::KeyS, -1.0),
+            Binding::scaled(Input::PadLeftStickY, 1.0),
+        ],
+    ),
+    action(
+        "move_right",
+        "Strafe right",
+        Group::Movement,
+        Kind::Axis,
+        Output::Input,
+        false,
+        &[
+            Binding::scaled(Input::KeyD, 1.0),
+            Binding::scaled(Input::KeyA, -1.0),
+            Binding::scaled(Input::PadLeftStickX, 1.0),
+        ],
+    ),
+    action(
+        "run",
+        "Run",
+        Group::Movement,
+        Kind::Button,
+        Output::Input,
+        false,
+        &[
+            Binding::press(Input::ShiftLeft),
+            Binding::press(Input::ShiftRight),
+            Binding::press(Input::PadLeftThumb),
+        ],
+    ),
+    action(
+        "jump",
+        "Jump",
+        Group::Movement,
+        Kind::Button,
+        Output::Input,
+        true,
+        &[
+            Binding::press(Input::Space),
+            Binding::press(Input::PadSouth),
+        ],
+    ),
+    action(
+        "crouch",
+        "Crouch",
+        Group::Movement,
+        Kind::Button,
+        Output::Input,
+        true,
+        &[],
+    ),
+    action(
+        "prone",
+        "Go prone",
+        Group::Movement,
+        Kind::Button,
+        Output::Input,
+        true,
+        &[],
+    ),
+    action(
+        "stance_up",
+        "Raise the stance one step",
+        Group::Movement,
+        Kind::Button,
+        Output::Input,
+        true,
+        &[],
+    ),
+    action(
+        "stance_down",
+        "Lower the stance one step",
+        Group::Movement,
+        Kind::Button,
+        Output::Input,
+        true,
+        &[],
+    ),
+    action(
+        "stance_adjust",
+        "Adjust the stance by a step (-1 down, 1 up)",
+        Group::Movement,
+        Kind::Relative,
+        Output::Input,
+        false,
+        &[],
+    ),
+    action(
+        "lean_left",
+        "Lean left",
+        Group::Movement,
+        Kind::Button,
+        Output::Input,
+        true,
+        &[],
+    ),
+    action(
+        "lean_right",
+        "Lean right",
+        Group::Movement,
+        Kind::Button,
+        Output::Input,
+        true,
+        &[],
+    ),
+    action(
+        "lean_adjust",
+        "Lean (-1 left, 1 right)",
+        Group::Movement,
+        Kind::Axis,
+        Output::Input,
+        false,
+        &[],
+    ),
+    action(
+        "fire",
+        "Fire",
+        Group::Combat,
+        Kind::Button,
+        Output::Input,
+        false,
+        &[
+            Binding::press(Input::MouseLeft),
+            Binding::press(Input::PadRightTrigger2),
+        ],
+    ),
+    action(
+        "aim",
+        "Aim down the sights",
+        Group::Combat,
+        Kind::Button,
+        Output::Input,
+        false,
+        &[
+            Binding::press(Input::MouseRight),
+            Binding::press(Input::PadLeftTrigger2),
+        ],
+    ),
+    action(
+        "reload",
+        "Reload",
+        Group::Combat,
+        Kind::Button,
+        Output::Input,
+        true,
+        &[],
+    ),
+    action(
+        "look_x",
+        "Look left and right (pixels right)",
+        Group::View,
+        Kind::Relative,
+        Output::Input,
+        false,
+        &[
+            Binding::scaled(Input::MouseX, 1.0),
+            Binding::scaled(Input::PadRightStickX, 1.0),
+        ],
+    ),
+    action(
+        "look_y",
+        "Look up and down (pixels down)",
+        Group::View,
+        Kind::Relative,
+        Output::Input,
+        false,
+        &[
+            Binding::scaled(Input::MouseY, 1.0),
+            Binding::scaled(Input::PadRightStickY, 1.0),
+        ],
+    ),
+    action(
+        "free_look",
+        "Free look: the mouse turns the head, not the body",
+        Group::View,
+        Kind::Button,
+        Output::Input,
+        false,
+        &[
+            Binding::trigger(Input::AltLeft, Trigger::Hold),
+            Binding::trigger(Input::AltLeft, Trigger::DoubleTap),
+            Binding::trigger(Input::AltRight, Trigger::Hold),
+            Binding::trigger(Input::AltRight, Trigger::DoubleTap),
+        ],
+    ),
+    action(
+        "toggle_view",
+        "First or third person",
+        Group::View,
+        Kind::Button,
+        Output::Window,
+        false,
+        &[Binding::press(Input::F1), Binding::press(Input::PadSelect)],
+    ),
+    action(
+        "interact",
+        "Interact",
+        Group::Interface,
+        Kind::Button,
+        Output::Input,
+        true,
+        &[Binding::press(Input::KeyE), Binding::press(Input::PadWest)],
+    ),
+    action(
+        "pause",
+        "Pause or resume",
+        Group::Interface,
+        Kind::Button,
+        Output::Window,
+        false,
+        &[Binding::press(Input::KeyP), Binding::press(Input::PadStart)],
+    ),
+    action(
+        "restart",
+        "Restart the simulation",
+        Group::Interface,
+        Kind::Button,
+        Output::Window,
+        false,
+        &[Binding::press(Input::F5)],
+    ),
+    action(
+        "release",
+        "Release the pointer",
+        Group::Interface,
+        Kind::Button,
+        Output::Window,
+        false,
+        &[Binding::press(Input::Escape)],
+    ),
+];
+
+/// The action of an id.
+pub fn action_of(id: &str) -> Option<&'static Action> {
+    ACTIONS.iter().find(|a| a.id == id)
+}
+
+/// The error of an unknown action id, with the nearest one.
+pub fn unknown_action(id: &str) -> String {
+    match nearest(id, ACTIONS.iter().map(|a| a.id)) {
+        Some(near) => format!("unknown action `{id}`; did you mean `{near}`?"),
+        None => format!(
+            "unknown action `{id}`; input.actions lists them: {}",
+            ACTIONS.iter().map(|a| a.id).collect::<Vec<_>>().join(", ")
+        ),
+    }
+}
+
+/// Where an action's bindings come from: the top layer that has the action.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// The engine's built-in bindings.
+    Default,
+    /// A pack's `controls.json`.
+    Pack,
+    /// The user's own overrides.
+    User,
+}
+
+impl Source {
+    /// Its name, as the listing gives it.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Source::Default => "default",
+            Source::Pack => "pack",
+            Source::User => "user",
+        }
+    }
+}
+
+/// One layer of the map: the actions it binds, each with its whole list of bindings (an
+/// empty list unbinds the action). A pack's or a user's `controls.json` is one.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Layer(BTreeMap<String, Vec<Binding>>);
+
+impl Layer {
+    /// No bindings: the layer leaves every action to the one below.
+    pub fn new() -> Layer {
+        Layer(BTreeMap::new())
+    }
+
+    /// The bindings the layer gives `action`, `None` when it does not have the action.
+    pub fn get(&self, action: &str) -> Option<&[Binding]> {
+        self.0.get(action).map(Vec::as_slice)
+    }
+
+    /// Whether the layer binds nothing.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// How many bindings the layer holds.
+    pub fn len(&self) -> usize {
+        self.0.values().map(Vec::len).sum()
+    }
+
+    /// Gives `action` exactly these bindings: an empty list binds it to nothing (the layer
+    /// has the action), which is not the same as forgetting it.
+    pub fn set(&mut self, action: &str, bindings: Vec<Binding>) {
+        self.0.insert(action.to_string(), bindings);
+    }
+
+    /// Forgets `action`: the layer below gives its bindings again.
+    pub fn remove(&mut self, action: &str) -> Option<Vec<Binding>> {
+        self.0.remove(action)
+    }
+
+    /// The actions the layer binds, each with its bindings, in id order.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &[Binding])> {
+        self.0
+            .iter()
+            .map(|(id, list)| (id.as_str(), list.as_slice()))
+    }
+
+    /// The layer of a controls file's text (`docs/design/controls.md`). A bad entry is an
+    /// error that names it: `bindings.jump[1]: unknown input ...`. Nothing is taken from a
+    /// file that has an error.
+    pub fn parse(text: &str) -> Result<Layer, String> {
+        let value: Value = serde_json::from_str(text)
+            .map_err(|e| format!("the controls file is not valid JSON: {e}"))?;
+        Layer::from_json(&value)
+    }
+
+    /// The layer of a controls file read as JSON; as [`Layer::parse`].
+    pub fn from_json(value: &Value) -> Result<Layer, String> {
+        let Value::Object(object) = value else {
+            return Err(format!(
+                "a controls file is an object ({{\"{FILE_KEY}\": 1, \"bindings\": {{...}}}}), \
+                 got {}",
+                kind(value)
+            ));
+        };
+        for key in object.keys() {
+            if !matches!(key.as_str(), FILE_KEY | BINDINGS_KEY) {
+                return Err(match nearest(key, [FILE_KEY, BINDINGS_KEY].into_iter()) {
+                    Some(near) => format!("unknown key `{key}`; did you mean `{near}`?"),
+                    None => format!(
+                        "unknown key `{key}`; a controls file has {FILE_KEY} and {BINDINGS_KEY}"
+                    ),
+                });
+            }
+        }
+        match object.get(FILE_KEY).and_then(Value::as_u64) {
+            Some(FILE_VERSION) => {}
+            _ => {
+                return Err(format!(
+                    "`{FILE_KEY}` must be {FILE_VERSION} (the version of the controls file \
+                     this reads)"
+                ));
+            }
+        }
+        let mut layer = Layer::new();
+        let empty = Map::new();
+        let bindings = match object.get(BINDINGS_KEY) {
+            None | Some(Value::Null) => &empty,
+            Some(Value::Object(map)) => map,
+            Some(other) => {
+                return Err(format!(
+                    "`{BINDINGS_KEY}` must be an object by action, got {}",
+                    kind(other)
+                ));
+            }
+        };
+        for (id, list) in bindings {
+            let action = action_of(id).ok_or_else(|| unknown_action(id))?;
+            let empty = Vec::new();
+            let list = match list {
+                Value::Array(list) => list,
+                Value::Null => &empty,
+                other => {
+                    return Err(format!(
+                        "`bindings.{id}` must be a list of bindings, got {}",
+                        kind(other)
+                    ));
+                }
+            };
+            if list.len() > MAX_BINDINGS {
+                return Err(format!(
+                    "`bindings.{id}` has {} bindings; at most {MAX_BINDINGS}",
+                    list.len()
+                ));
+            }
+            let mut parsed = Vec::with_capacity(list.len());
+            for (index, value) in list.iter().enumerate() {
+                let path = format!("bindings.{id}[{index}]");
+                let binding =
+                    Binding::parse(action, value).map_err(|why| format!("`{path}`: {why}"))?;
+                if parsed.contains(&binding) {
+                    return Err(format!(
+                        "`{path}`: `{id}` binds `{}` twice",
+                        binding.input.name()
+                    ));
+                }
+                parsed.push(binding);
+            }
+            layer.set(id, parsed);
+        }
+        Ok(layer)
+    }
+
+    /// The layer as a controls file: the same JSON as [`Layer::parse`] reads, in a stable
+    /// order, so two files of one layer diff clean.
+    pub fn to_json(&self) -> Value {
+        let mut bindings = Map::new();
+        for (id, list) in &self.0 {
+            let list: Vec<Value> = list.iter().map(Binding::to_json).collect();
+            bindings.insert(id.clone(), Value::Array(list));
+        }
+        serde_json::json!({
+            (FILE_KEY): FILE_VERSION,
+            (BINDINGS_KEY): bindings,
+        })
+    }
+
+    /// The layer as the text of a controls file.
+    pub fn to_text(&self) -> String {
+        serde_json::to_string_pretty(&self.to_json()).unwrap_or_default()
+    }
+}
+
+/// An action as `input.actions` lists it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Listed {
+    /// The action.
+    pub action: &'static Action,
+    /// Where its bindings come from.
+    pub source: Source,
+    /// Its bindings, each with its source (the same as the list's).
+    pub bindings: Vec<(Binding, Source)>,
+}
+
+impl Listed {
+    /// The listing as JSON: `{id, label, group, kind, output, source, bindings: [...]}`.
+    pub fn to_json(&self) -> Value {
+        serde_json::json!({
+            "id": self.action.id,
+            "label": self.action.label,
+            "group": self.action.group.name(),
+            "kind": self.action.kind.name(),
+            "output": self.action.output.name(),
+            "source": self.source.name(),
+            "bindings": self.bindings.iter().map(|(b, s)| b.describe(*s, true)).collect::<Vec<_>>(),
+        })
+    }
+}
+
+/// Two actions bound to the same input with the same modifiers: both act when it is pressed.
+/// Reported ([`ActionMap::conflicts`]), never resolved by overwriting one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Conflict {
+    /// The input.
+    pub input: Input,
+    /// The modifiers both want.
+    pub modifiers: Modifiers,
+    /// The actions bound to it, each with its source, in the listing's order.
+    pub actions: Vec<(&'static str, Source)>,
+}
+
+impl Conflict {
+    /// As `input.conflicts` gives it.
+    pub fn to_json(&self) -> Value {
+        serde_json::json!({
+            "input": self.input.written(self.modifiers),
+            "modifiers": self.modifiers.names(),
+            "actions": self.actions.iter().map(|(id, source)| serde_json::json!({
+                "action": id,
+                "source": source.name(),
+            })).collect::<Vec<_>>(),
+        })
+    }
+}
+
+/// What changing the map answered: the action as it is bound now, and what it conflicts with.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Change {
+    /// The action that was changed.
+    pub action: &'static Action,
+    /// Where its bindings come from now.
+    pub source: Source,
+    /// Whether anything changed.
+    pub changed: bool,
+    /// Its bindings now, each with its source.
+    pub bindings: Vec<(Binding, Source)>,
+    /// The conflicts of its bindings now.
+    pub conflicts: Vec<Conflict>,
+}
+
+impl Change {
+    /// As `input.bind`, `input.unbind` and `input.reset` give it.
+    pub fn to_json(&self) -> Value {
+        serde_json::json!({
+            "action": self.action.id,
+            "changed": self.changed,
+            "source": self.source.name(),
+            "bindings": self.bindings.iter().map(|(b, s)| b.describe(*s, true)).collect::<Vec<_>>(),
+            "conflicts": self.conflicts.iter().map(Conflict::to_json).collect::<Vec<_>>(),
+        })
+    }
+}
+
+/// The action map of a host: every action's bindings, layered. For each action the top
+/// layer that has it gives its whole list: the user's overrides, else a pack's
+/// `controls.json`, else the built-in defaults ([`ACTIONS`]). The first change to an action
+/// in the user layer starts from a copy of the list below it, so binding one key moves
+/// nothing else; `input.reset` gives the action back to the layers below.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ActionMap {
+    pack: Layer,
+    user: Layer,
+    /// Grows with every change: a window rebuilds what it holds from the map when it moves.
+    revision: u64,
+}
+
+impl Default for ActionMap {
+    fn default() -> ActionMap {
+        ActionMap::defaults()
+    }
+}
+
+impl ActionMap {
+    /// The built-in defaults, no pack and no user.
+    pub fn defaults() -> ActionMap {
+        ActionMap {
+            pack: Layer::new(),
+            user: Layer::new(),
+            revision: 0,
+        }
+    }
+
+    /// Grows with every change of the map.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// The pack layer: what the packs' `controls.json` files say, merged.
+    pub fn pack(&self) -> &Layer {
+        &self.pack
+    }
+
+    /// The user layer: the user's own overrides.
+    pub fn user(&self) -> &Layer {
+        &self.user
+    }
+
+    /// The pack layer becomes `pack` (what the open project's packs say).
+    pub fn set_pack(&mut self, pack: Layer) {
+        self.pack = pack;
+        self.revision = self.revision.saturating_add(1);
+    }
+
+    /// The user layer becomes `user` (the user's file, as it was read).
+    pub fn set_user(&mut self, user: Layer) {
+        self.user = user;
+        self.revision = self.revision.saturating_add(1);
+    }
+
+    /// The bindings of `action` and where they come from; `None` for no such action.
+    pub fn bindings(&self, action: &str) -> Option<(&[Binding], Source)> {
+        let id = action_of(action)?.id;
+        Some(self.bindings_of(id))
+    }
+
+    /// The bindings of a known action: the top layer that has it gives the whole list.
+    fn bindings_of(&self, id: &str) -> (&[Binding], Source) {
+        if let Some(list) = self.user.get(id) {
+            return (list, Source::User);
+        }
+        if let Some(list) = self.pack.get(id) {
+            return (list, Source::Pack);
+        }
+        (action_of(id).map_or(&[], |a| a.defaults), Source::Default)
+    }
+
+    /// Every action with its bindings and their source, in the listing's order.
+    pub fn listed(&self) -> Vec<Listed> {
+        ACTIONS
+            .iter()
+            .map(|action| {
+                let (bindings, source) = self.bindings_of(action.id);
+                Listed {
+                    action,
+                    source,
+                    bindings: bindings.iter().map(|b| (*b, source)).collect(),
+                }
+            })
+            .collect()
+    }
+
+    /// The conflicts of the map: every input with modifiers that two different actions are
+    /// bound to, in the listing's order.
+    pub fn conflicts(&self) -> Vec<Conflict> {
+        let mut by_key: BTreeMap<(Input, Modifiers), Vec<(&'static str, Source)>> = BTreeMap::new();
+        for listed in self.listed() {
+            for (binding, source) in listed.bindings {
+                by_key
+                    .entry((binding.input, binding.modifiers))
+                    .or_default()
+                    .push((listed.action.id, source));
+            }
+        }
+        by_key
+            .into_iter()
+            .filter_map(|((input, modifiers), actions)| {
+                let first = actions
+                    .first()
+                    .is_some_and(|(id, _)| actions.iter().any(|(other, _)| other != id));
+                first.then_some(Conflict {
+                    input,
+                    modifiers,
+                    actions,
+                })
+            })
+            .collect()
+    }
+
+    /// The conflicts that touch `id`.
+    fn conflicts_of(&self, id: &str) -> Vec<Conflict> {
+        self.conflicts()
+            .into_iter()
+            .filter(|c| c.actions.iter().any(|(a, _)| *a == id))
+            .collect()
+    }
+
+    /// The user's list for a known action: their own, or a copy of the list below it.
+    fn user_list(&self, id: &str) -> Vec<Binding> {
+        match self.user.get(id) {
+            Some(list) => list.to_vec(),
+            None => self.below(id).to_vec(),
+        }
+    }
+
+    /// The pack's bindings of a known action, else the defaults.
+    fn below(&self, id: &str) -> &[Binding] {
+        self.pack
+            .get(id)
+            .or_else(|| action_of(id).map(|a| a.defaults))
+            .unwrap_or(&[])
+    }
+
+    /// Binds `binding` to `action` in the user layer: added to its list, or with `replace`
+    /// the list itself. The list starts as a copy of the one below the first time the action
+    /// is touched. A binding that is already there changes nothing. The error names the
+    /// action, the binding and what is wrong with it.
+    pub fn bind(
+        &mut self,
+        action: &str,
+        binding: Binding,
+        replace: bool,
+    ) -> Result<Change, String> {
+        let a = action_of(action).ok_or_else(|| unknown_action(action))?;
+        check_fits(a, &binding)?;
+        let before = self.bindings_of(a.id).0.to_vec();
+        let mut list = self.user_list(a.id);
+        if replace {
+            list = vec![binding];
+        } else if !list.contains(&binding) {
+            if list.len() >= MAX_BINDINGS {
+                return Err(format!(
+                    "`{}` already has {} bindings, the most; unbind one first (input.unbind \
+                     {{action, binding}})",
+                    a.id,
+                    list.len()
+                ));
+            }
+            list.push(binding);
+        }
+        Ok(self.keep_user(a, list, before))
+    }
+
+    /// Takes bindings off `action` in the user layer: those of the same input and modifiers
+    /// ([`Binding::same_key`]), or every binding when `binding` is `None`. A binding it does
+    /// not have is an error that names the ones it has.
+    pub fn unbind(&mut self, action: &str, binding: Option<&Binding>) -> Result<Change, String> {
+        let a = action_of(action).ok_or_else(|| unknown_action(action))?;
+        let before = self.bindings_of(a.id).0.to_vec();
+        let mut list = self.user_list(a.id);
+        match binding {
+            Some(wanted) => {
+                let was = list.len();
+                list.retain(|b| !b.same_key(wanted));
+                if list.len() == was {
+                    return Err(format!(
+                        "`{}` has no binding of `{}`; {}",
+                        a.id,
+                        wanted.input.written(wanted.modifiers),
+                        describe_bindings(&before)
+                    ));
+                }
+            }
+            None => list.clear(),
+        }
+        Ok(self.keep_user(a, list, before))
+    }
+
+    /// Forgets the user layer's `action`, or the whole layer when `action` is `None`: the
+    /// layers below give their bindings again. Answers the actions that were reset, in the
+    /// listing's order. An unknown action is an error.
+    pub fn reset(&mut self, action: Option<&str>) -> Result<Vec<Change>, String> {
+        let ids: Vec<&'static Action> = match action {
+            Some(id) => vec![action_of(id).ok_or_else(|| unknown_action(id))?],
+            None => ACTIONS
+                .iter()
+                .filter(|a| self.user.get(a.id).is_some())
+                .collect(),
+        };
+        let reset: Vec<&'static Action> = ids
+            .into_iter()
+            .filter(|a| self.user.remove(a.id).is_some())
+            .collect();
+        if !reset.is_empty() {
+            self.revision = self.revision.saturating_add(1);
+        }
+        Ok(reset.into_iter().map(|a| self.change(a, true)).collect())
+    }
+
+    /// Puts `list` in the user layer when it differs from what the layers below give (else
+    /// the action is left to them), and answers the action as it is bound now.
+    fn keep_user(
+        &mut self,
+        a: &'static Action,
+        list: Vec<Binding>,
+        before: Vec<Binding>,
+    ) -> Change {
+        let changed = list != before;
+        if changed {
+            if list == self.below(a.id) {
+                self.user.remove(a.id);
+            } else {
+                self.user.set(a.id, list);
+            }
+            self.revision = self.revision.saturating_add(1);
+        }
+        self.change(a, changed)
+    }
+
+    /// The answer for `a` as it is bound now.
+    fn change(&self, a: &'static Action, changed: bool) -> Change {
+        let (bindings, source) = self.bindings_of(a.id);
+        Change {
+            action: a,
+            source,
+            changed,
+            bindings: bindings.iter().map(|b| (*b, source)).collect(),
+            conflicts: self.conflicts_of(a.id),
+        }
+    }
+}
+
+/// The bindings an error names: `` `Space`, `PadSouth` ``, or `none`.
+fn describe_bindings(bindings: &[Binding]) -> String {
+    if bindings.is_empty() {
+        return "it has no binding".to_string();
+    }
+    let written: Vec<String> = bindings
+        .iter()
+        .map(|b| format!("`{}`", b.input.written(b.modifiers)))
+        .collect();
+    format!("its bindings are {}", written.join(", "))
+}
+
+/// Turns device events and a time into actions: the levels and edges of the buttons, the
+/// values of the held axes and the pending changes of the relative ones. Held by a window
+/// next to its map ([`ActionMap`]); rebuilt when the map changes ([`Resolver::rebind`]).
+///
+/// A press of an input goes to the bindings of that input whose modifiers are all held, the
+/// ones with the most modifiers winning (so Ctrl and the wheel do one thing and the plain
+/// wheel another); when two actions tie, both act, and `input.conflicts` reports it. The
+/// release goes to the bindings that won the press, whatever is held by then. A button that
+/// turns on is *tapped* until the next tick ([`Resolver::ticked`]), so a tap shorter than a
+/// tick still reaches one. The time is the caller's, in milliseconds.
+#[derive(Clone, Debug)]
+pub struct Resolver {
+    /// The revision of the map this holds.
+    revision: u64,
+    /// Every effective binding, in the listing's order, with its action.
+    effective: Vec<(&'static Action, Binding)>,
+    /// For each input, the bindings that take it, and for each action those it has.
+    by_input: BTreeMap<Input, Vec<usize>>,
+    by_action: BTreeMap<&'static str, Vec<usize>>,
+    /// The state of each binding, by the same index as `effective`.
+    state: Vec<BindingState>,
+    /// The inputs held now.
+    held: BTreeSet<Input>,
+    /// For each input held, the bindings that won its press and take its release.
+    won: BTreeMap<Input, Vec<usize>>,
+    /// The last value of each stick.
+    sticks: BTreeMap<Input, f64>,
+    /// For each group, the device that owns its held axes: the last one that pressed a key
+    /// or moved a stick off centre there.
+    owner: BTreeMap<Group, Device>,
+    /// The change of each relative axis since it was last read.
+    pending: BTreeMap<&'static str, f64>,
+    /// The window actions that turned on since the last take, in order.
+    fired: Vec<&'static str>,
+    /// The last time the caller mentioned.
+    now_ms: f64,
+}
+
+/// What became of one binding.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct BindingState {
+    /// Whether the input is held.
+    held: bool,
+    /// When it was pressed.
+    since_ms: f64,
+    /// Whether it is on now.
+    on: bool,
+    /// On for one tick only (a release, a long press).
+    pulse: bool,
+    /// Turned on since the last tick: a tap shorter than a tick still counts.
+    tapped: bool,
+    /// A toggle's or a double tap's state.
+    latched: bool,
+    /// When the press before this one was, for a double tap.
+    last_tap_ms: Option<f64>,
+    /// Whether a long press fired for this hold.
+    long_fired: bool,
+}
+
+/// What a press or a release does to a binding.
+#[derive(Clone, Copy, PartialEq)]
+enum Outcome {
+    /// Nothing.
+    Nothing,
+    /// Turns on until further notice.
+    On,
+    /// Turns off.
+    Off,
+    /// Turns on for one tick.
+    Pulse,
+}
+
+/// A time as the resolver takes it: not a number counts as the last one it heard of.
+fn clean_time(now_ms: f64, last_ms: f64) -> f64 {
+    if now_ms.is_finite() { now_ms } else { last_ms }
+}
+
+/// A deflection as the resolver takes it: -1 to 1, and not a number is rest.
+fn clean_axis(value: f64) -> f64 {
+    if value.is_finite() {
+        value.clamp(-1.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+impl Resolver {
+    /// The resolver of `map`.
+    pub fn new(map: &ActionMap) -> Resolver {
+        let mut resolver = Resolver {
+            revision: map.revision(),
+            effective: Vec::new(),
+            by_input: BTreeMap::new(),
+            by_action: BTreeMap::new(),
+            state: Vec::new(),
+            held: BTreeSet::new(),
+            won: BTreeMap::new(),
+            sticks: BTreeMap::new(),
+            owner: BTreeMap::new(),
+            pending: BTreeMap::new(),
+            fired: Vec::new(),
+            now_ms: 0.0,
+        };
+        for listed in map.listed() {
+            for (binding, _) in listed.bindings {
+                let index = resolver.effective.len();
+                resolver.effective.push((listed.action, binding));
+                resolver.state.push(BindingState::default());
+                resolver
+                    .by_input
+                    .entry(binding.input)
+                    .or_default()
+                    .push(index);
+                resolver
+                    .by_action
+                    .entry(listed.action.id)
+                    .or_default()
+                    .push(index);
+            }
+        }
+        resolver
+    }
+
+    /// The revision of the map this holds.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Holds `map` from now on. The inputs held now count as bound to the new map, without
+    /// firing anything: a key held while its action is rebound stays held, and a toggle
+    /// starts over.
+    pub fn rebind(&mut self, map: &ActionMap) {
+        let held = std::mem::take(&mut self.held);
+        let sticks = std::mem::take(&mut self.sticks);
+        let owner = std::mem::take(&mut self.owner);
+        let now_ms = self.now_ms;
+        *self = Resolver::new(map);
+        self.sticks = sticks;
+        self.owner = owner;
+        self.now_ms = now_ms;
+        for input in &held {
+            let winners = self.winners(*input, Modifiers::of(&held));
+            self.won.insert(*input, winners.clone());
+            for index in winners {
+                self.press(index, now_ms, true);
+            }
+        }
+        self.held = held;
+    }
+
+    /// The bindings of `input` whose modifiers are all held, the ones with the most
+    /// modifiers only.
+    fn winners(&self, input: Input, held: Modifiers) -> Vec<usize> {
+        let empty = Vec::new();
+        let mut best: Vec<usize> = Vec::new();
+        let mut most = 0;
+        for &index in self.by_input.get(&input).unwrap_or(&empty) {
+            let wanted = match self.effective.get(index) {
+                Some((_, binding)) => binding.modifiers,
+                None => continue,
+            };
+            if !held.contains(wanted) {
+                continue;
+            }
+            match wanted.count().cmp(&most) {
+                std::cmp::Ordering::Greater => {
+                    most = wanted.count();
+                    best = vec![index];
+                }
+                std::cmp::Ordering::Equal => best.push(index),
+                std::cmp::Ordering::Less => {}
+            }
+        }
+        best
+    }
+
+    /// A button (a key, a mouse button, a pad button) went down or up at `now_ms`.
+    pub fn button(&mut self, input: Input, pressed: bool, now_ms: f64) {
+        if !matches!(input.kind(), InputKind::Button | InputKind::Wheel) {
+            return;
+        }
+        let now_ms = clean_time(now_ms, self.now_ms);
+        self.now_ms = self.now_ms.max(now_ms);
+        if pressed {
+            // A pad is read every frame and says "held" again: not a new press.
+            if !self.held.insert(input) {
+                return;
+            }
+            let winners = self.winners(input, Modifiers::of(&self.held));
+            for &index in &winners {
+                self.press(index, now_ms, false);
+            }
+            self.won.insert(input, winners);
+        } else {
+            self.held.remove(&input);
+            if let Some(winners) = self.won.remove(&input) {
+                for index in winners {
+                    self.release(index, now_ms);
+                }
+            }
+        }
+    }
+
+    /// One notch of the wheel at `now_ms`: a press and a release at the same instant, which
+    /// is one step for a relative axis and one tap for a button.
+    pub fn wheel(&mut self, input: Input, now_ms: f64) {
+        self.button(input, true, now_ms);
+        self.button(input, false, now_ms);
+    }
+
+    /// A stick's deflection, -1 to 1, at `now_ms` (the device's dead zone already taken out:
+    /// at rest it is 0; not a number is rest). A stick moved off centre takes the held axes
+    /// of its group for its device until a key bound to them is pressed.
+    pub fn stick(&mut self, input: Input, value: f64, now_ms: f64) {
+        if input.kind() != InputKind::Stick {
+            return;
+        }
+        self.now_ms = self.now_ms.max(clean_time(now_ms, self.now_ms));
+        let value = clean_axis(value);
+        self.sticks.insert(input, value);
+        if value != 0.0 {
+            self.take_axes(input, input.device());
+        }
+    }
+
+    /// Gives the held axes of every group that `input` is bound to a held axis of, to
+    /// `device`: the last device used owns them.
+    fn take_axes(&mut self, input: Input, device: Device) {
+        let empty = Vec::new();
+        let groups: Vec<Group> = self
+            .by_input
+            .get(&input)
+            .unwrap_or(&empty)
+            .iter()
+            .filter_map(|index| self.effective.get(*index))
+            .filter(|(action, _)| action.kind == Kind::Axis)
+            .map(|(action, _)| action.group)
+            .collect();
+        for group in groups {
+            self.owner.insert(group, device);
+        }
+    }
+
+    /// A relative input's change since the last call: the mouse's motion in pixels, or a
+    /// stick's look in pixels for this frame. Each binding of the input whose modifiers are
+    /// held adds `change` times its scale to its action.
+    pub fn motion(&mut self, input: Input, change: f64) {
+        if !change.is_finite() {
+            return;
+        }
+        for index in self.winners(input, Modifiers::of(&self.held)) {
+            let Some((action, binding)) = self.effective.get(index).copied() else {
+                continue;
+            };
+            if action.kind == Kind::Relative {
+                *self.pending.entry(action.id).or_insert(0.0) += change * binding.scale;
+            }
+        }
+    }
+
+    /// Time passed: the holds and the long presses that are due turn on or fire.
+    pub fn advance(&mut self, now_ms: f64) {
+        self.now_ms = self.now_ms.max(clean_time(now_ms, self.now_ms));
+        for index in 0..self.state.len() {
+            let Some(state) = self.state.get(index).copied() else {
+                continue;
+            };
+            if !state.held {
+                continue;
+            }
+            let Some((_, binding)) = self.effective.get(index).copied() else {
+                continue;
+            };
+            match binding.trigger {
+                Trigger::Hold if !state.on && self.now_ms - state.since_ms >= HOLD_MS => {
+                    self.turn_on(index, false)
+                }
+                Trigger::LongPress
+                    if !state.long_fired && self.now_ms - state.since_ms >= LONG_PRESS_MS =>
+                {
+                    if let Some(state) = self.state.get_mut(index) {
+                        state.long_fired = true;
+                    }
+                    self.pulse(index);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// What a press at `now_ms` does to the binding `index`.
+    fn press(&mut self, index: usize, now_ms: f64, quiet: bool) {
+        let Some((_, binding)) = self.effective.get(index).copied() else {
+            return;
+        };
+        let mut state = self.state.get(index).copied().unwrap_or_default();
+        state.held = true;
+        state.since_ms = now_ms;
+        let outcome = match binding.trigger {
+            Trigger::Press => Outcome::On,
+            Trigger::LongPress => {
+                state.long_fired = false;
+                Outcome::Nothing
+            }
+            Trigger::Release | Trigger::Hold => Outcome::Nothing,
+            Trigger::Toggle if quiet => Outcome::Nothing,
+            Trigger::Toggle => {
+                state.latched = !state.latched;
+                if state.latched {
+                    Outcome::On
+                } else {
+                    Outcome::Off
+                }
+            }
+            Trigger::DoubleTap if quiet => Outcome::Nothing,
+            Trigger::DoubleTap => match state.last_tap_ms.filter(|t| now_ms - t <= DOUBLE_TAP_MS) {
+                Some(_) => {
+                    state.last_tap_ms = None;
+                    state.latched = !state.latched;
+                    if state.latched {
+                        Outcome::On
+                    } else {
+                        Outcome::Off
+                    }
+                }
+                None => {
+                    state.last_tap_ms = Some(now_ms);
+                    Outcome::Nothing
+                }
+            },
+        };
+        if let Some(held) = self.state.get_mut(index) {
+            *held = state;
+        }
+        if !quiet && binding.input.kind() == InputKind::Button {
+            self.take_axes(binding.input, binding.input.device());
+        }
+        self.apply(index, outcome, quiet);
+    }
+
+    /// What a release at `now_ms` does to the binding `index`.
+    fn release(&mut self, index: usize, now_ms: f64) {
+        let _ = now_ms;
+        let Some((_, binding)) = self.effective.get(index).copied() else {
+            return;
+        };
+        let mut state = self.state.get(index).copied().unwrap_or_default();
+        state.held = false;
+        let outcome = match binding.trigger {
+            Trigger::Press | Trigger::Hold => Outcome::Off,
+            Trigger::Release => Outcome::Pulse,
+            Trigger::LongPress => {
+                state.long_fired = false;
+                Outcome::Nothing
+            }
+            Trigger::Toggle | Trigger::DoubleTap => Outcome::Nothing,
+        };
+        if let Some(held) = self.state.get_mut(index) {
+            *held = state;
+        }
+        self.apply(index, outcome, false);
+    }
+
+    /// Does `outcome` to the binding `index`; `quiet` fires nothing and taps nothing.
+    fn apply(&mut self, index: usize, outcome: Outcome, quiet: bool) {
+        match outcome {
+            Outcome::Nothing => {}
+            Outcome::On => self.turn_on(index, quiet),
+            Outcome::Off => self.turn_off(index),
+            Outcome::Pulse => {
+                self.turn_on(index, quiet);
+                if let Some(state) = self.state.get_mut(index) {
+                    state.pulse = true;
+                }
+            }
+        }
+    }
+
+    /// The binding turns on: tapped until the next tick, fired for the window, a step for
+    /// a relative axis.
+    fn turn_on(&mut self, index: usize, quiet: bool) {
+        let Some((action, binding)) = self.effective.get(index).copied() else {
+            return;
+        };
+        if let Some(state) = self.state.get_mut(index) {
+            state.on = true;
+            state.tapped = state.tapped || !quiet;
+        }
+        if quiet {
+            return;
+        }
+        if action.output == Output::Window {
+            self.fired.push(action.id);
+        }
+        if action.kind == Kind::Relative {
+            *self.pending.entry(action.id).or_insert(0.0) += binding.scale;
+        }
+    }
+
+    /// The binding turns off.
+    fn turn_off(&mut self, index: usize) {
+        if let Some(state) = self.state.get_mut(index) {
+            state.on = false;
+        }
+    }
+
+    /// The binding turns on for one tick.
+    fn pulse(&mut self, index: usize) {
+        self.turn_on(index, false);
+        if let Some(state) = self.state.get_mut(index) {
+            state.pulse = true;
+        }
+    }
+
+    /// Whether button `action` is on now; and, for an action whose [`Action::tap`] is set,
+    /// whether it was tapped since the last tick (a tap shorter than a tick still reaches one).
+    pub fn level(&self, action: &str) -> bool {
+        let Some(indices) = self.by_action.get(action) else {
+            return false;
+        };
+        let taps = indices
+            .first()
+            .and_then(|index| self.effective.get(*index))
+            .is_some_and(|(action, _)| action.tap);
+        indices
+            .iter()
+            .filter_map(|index| self.state.get(*index))
+            .any(|state| state.on || (taps && state.tapped))
+    }
+
+    /// The value of held axis `action`, -1 to 1: what the device that owns its group's axes
+    /// holds, every device's together until one takes them. A key counts while it is on, a
+    /// stick by its deflection; a tap shorter than a tick moves nothing (a button's does).
+    pub fn axis(&self, action: &str) -> f64 {
+        let Some(indices) = self.by_action.get(action) else {
+            return 0.0;
+        };
+        let group = indices
+            .first()
+            .and_then(|index| self.effective.get(*index))
+            .map_or(Group::Movement, |(a, _)| a.group);
+        let owner = self.owner.get(&group).copied();
+        let mut sum = 0.0;
+        for index in indices {
+            let Some((_, binding)) = self.effective.get(*index) else {
+                continue;
+            };
+            if owner.is_some_and(|device| binding.input.device() != device) {
+                continue;
+            }
+            let value = match binding.input.kind() {
+                // A held axis is what is held: a tap shorter than a tick moves nothing.
+                InputKind::Button => self
+                    .state
+                    .get(*index)
+                    .map_or(0.0, |state| f64::from(u8::from(state.on))),
+                InputKind::Stick => self.sticks.get(&binding.input).copied().unwrap_or(0.0),
+                _ => 0.0,
+            };
+            sum += value * binding.scale;
+        }
+        clean_axis(sum)
+    }
+
+    /// The change of relative axis `action` since the last tick (the wheel's steps), read
+    /// without starting it over: [`Resolver::ticked`] does.
+    pub fn relative(&self, action: &str) -> f64 {
+        self.pending.get(action).copied().unwrap_or(0.0)
+    }
+
+    /// The change of relative axis `action` since the last call (the look in pixels, the
+    /// wheel's steps), which starts over.
+    pub fn take_relative(&mut self, action: &str) -> f64 {
+        self.pending.remove(action).unwrap_or(0.0)
+    }
+
+    /// The window actions that turned on since the last call, in order.
+    pub fn take_fired(&mut self) -> Vec<&'static str> {
+        std::mem::take(&mut self.fired)
+    }
+
+    /// A tick ran with what was read: the taps have been seen, the relative axes' change
+    /// starts over, and a pulse is over.
+    pub fn ticked(&mut self) {
+        self.pending.clear();
+        for state in &mut self.state {
+            state.tapped = false;
+            if state.pulse {
+                state.pulse = false;
+                state.on = false;
+            }
+        }
+    }
+
+    /// Lets go of every input (the window lost the focus and will not hear them come up).
+    /// Nothing stays on, not a latch.
+    pub fn release_all(&mut self) {
+        self.state.clear();
+        self.state
+            .resize(self.effective.len(), BindingState::default());
+        self.held.clear();
+        self.won.clear();
+        self.sticks.clear();
+        self.owner.clear();
+        self.pending.clear();
+    }
+
+    /// The pointer was released: the mouse's buttons are let go ([`Resolver::release_device`]
+    /// of the mouse); the keys and the pad stay.
+    pub fn release_mouse(&mut self) {
+        self.release_device(Device::Mouse);
+    }
+
+    /// Lets go of the inputs of `device` alone, and puts its sticks at rest.
+    pub fn release_device(&mut self, device: Device) {
+        let now_ms = self.now_ms;
+        let inputs: Vec<Input> = self
+            .held
+            .iter()
+            .copied()
+            .chain(self.sticks.keys().copied())
+            .filter(|input| input.device() == device)
+            .collect();
+        for input in inputs {
+            if input.kind() == InputKind::Stick {
+                self.sticks.insert(input, 0.0);
+            } else {
+                self.button(input, false, now_ms);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn user(text: &str) -> ActionMap {
+        let mut map = ActionMap::defaults();
+        map.set_user(Layer::parse(text).unwrap());
+        map
+    }
+
+    fn close(a: f64, b: f64) -> bool {
+        (a - b).abs() < 1e-9
+    }
+
+    #[test]
+    fn ctrl_wheel_goes_to_the_stance_and_the_plain_wheel_stays_free() {
+        let map = user(
+            r#"{"gamecraft_controls": 1, "bindings": {
+                "stance_adjust": ["ctrl+WheelUp", {"input": "WheelDown", "modifiers": ["ctrl"], "scale": -1}],
+                "reload": ["WheelUp"]}}"#,
+        );
+        let mut r = Resolver::new(&map);
+        // Ctrl held: the notch is the stance's, and nothing reloads.
+        r.button(Input::ControlLeft, true, 0.0);
+        r.wheel(Input::WheelUp, 10.0);
+        assert!(close(r.take_relative("stance_adjust"), 1.0));
+        assert!(!r.level("reload"));
+        r.button(Input::ControlLeft, false, 20.0);
+        // Without Ctrl the plain wheel is free for reload, and the stance hears nothing.
+        r.wheel(Input::WheelUp, 30.0);
+        assert_eq!(r.take_relative("stance_adjust"), 0.0);
+        assert!(r.level("reload"), "one tap");
+        r.ticked();
+        assert!(!r.level("reload"));
+        // Either Control key, and one notch down lowers the stance.
+        r.button(Input::ControlRight, true, 40.0);
+        r.wheel(Input::WheelDown, 50.0);
+        assert!(close(r.take_relative("stance_adjust"), -1.0));
+        assert!(!r.level("reload"));
+        // Shift is not Ctrl: the plain binding acts.
+        r.button(Input::ControlRight, false, 60.0);
+        r.button(Input::ShiftLeft, true, 70.0);
+        r.wheel(Input::WheelUp, 80.0);
+        assert!(r.level("reload"));
+    }
+
+    #[test]
+    fn a_hold_turns_on_after_its_time_and_a_tap_does_nothing() {
+        // The default map: Alt held is free look.
+        let map = ActionMap::defaults();
+        let mut r = Resolver::new(&map);
+        r.button(Input::AltLeft, true, 1000.0);
+        assert!(!r.level("free_look"));
+        r.advance(1000.0 + HOLD_MS - 1.0);
+        assert!(!r.level("free_look"));
+        r.advance(1000.0 + HOLD_MS);
+        assert!(r.level("free_look"));
+        r.ticked();
+        assert!(r.level("free_look"), "held on, it stays on");
+        r.button(Input::AltLeft, false, 1400.0);
+        assert!(!r.level("free_look"));
+        // A tap shorter than the hold does nothing, not even for a tick.
+        r.button(Input::AltLeft, true, 2000.0);
+        r.button(Input::AltLeft, false, 2100.0);
+        r.advance(2300.0);
+        assert!(!r.level("free_look"));
+    }
+
+    #[test]
+    fn a_double_tap_toggles_within_its_window() {
+        // The default map: Alt double-tapped is free look too.
+        let map = ActionMap::defaults();
+        let mut r = Resolver::new(&map);
+        r.button(Input::AltLeft, true, 0.0);
+        r.button(Input::AltLeft, false, 50.0);
+        // Within 300 ms of the first press: latched on (the hold never completed).
+        r.button(Input::AltLeft, true, 250.0);
+        assert!(r.level("free_look"));
+        r.button(Input::AltLeft, false, 300.0);
+        r.ticked();
+        assert!(
+            r.level("free_look"),
+            "latched: the key is up and it stays on"
+        );
+        // A press long after is a first tap: nothing changes, and so is one that follows
+        // after more than the window.
+        r.button(Input::AltLeft, true, 1000.0);
+        r.button(Input::AltLeft, false, 1050.0);
+        assert!(r.level("free_look"));
+        r.button(Input::AltLeft, true, 1000.0 + DOUBLE_TAP_MS + 20.0);
+        assert!(r.level("free_look"));
+        r.button(Input::AltLeft, false, 1400.0);
+        // A quick pair flips it off; the other Alt key is its own latch.
+        r.button(Input::AltLeft, true, 3000.0);
+        r.button(Input::AltLeft, false, 3050.0);
+        r.button(Input::AltLeft, true, 3200.0);
+        assert!(!r.level("free_look"));
+        r.button(Input::AltRight, true, 5000.0);
+        r.button(Input::AltRight, false, 5050.0);
+        r.button(Input::AltRight, true, 5200.0);
+        assert!(r.level("free_look"));
+    }
+
+    #[test]
+    fn a_toggle_flips_on_each_press() {
+        let map = user(
+            r#"{"gamecraft_controls": 1, "bindings": {"crouch": [{"input": "KeyC", "trigger": "toggle"}]}}"#,
+        );
+        let mut r = Resolver::new(&map);
+        r.button(Input::KeyC, true, 0.0);
+        assert!(r.level("crouch"));
+        r.button(Input::KeyC, false, 100.0);
+        r.ticked();
+        assert!(r.level("crouch"), "still crouched after the key is let go");
+        r.button(Input::KeyC, true, 200.0);
+        assert!(!r.level("crouch"));
+        r.button(Input::KeyC, false, 300.0);
+        r.button(Input::KeyC, true, 400.0);
+        assert!(r.level("crouch"));
+    }
+
+    #[test]
+    fn a_long_press_fires_once_after_half_a_second() {
+        let map = user(
+            r#"{"gamecraft_controls": 1, "bindings": {"interact": [{"input": "KeyE", "trigger": "long_press"}]}}"#,
+        );
+        let mut r = Resolver::new(&map);
+        r.button(Input::KeyE, true, 0.0);
+        assert!(!r.level("interact"));
+        r.advance(LONG_PRESS_MS - 1.0);
+        assert!(!r.level("interact"));
+        r.advance(LONG_PRESS_MS);
+        assert!(r.level("interact"), "one tick of interact");
+        r.ticked();
+        assert!(!r.level("interact"), "held on, it does not repeat");
+        r.advance(2000.0);
+        assert!(!r.level("interact"));
+        r.button(Input::KeyE, false, 2100.0);
+        r.button(Input::KeyE, true, 2200.0);
+        r.advance(2200.0 + LONG_PRESS_MS);
+        assert!(r.level("interact"), "pressed again: it fires again");
+    }
+
+    #[test]
+    fn a_release_binding_fires_when_let_go() {
+        let map = user(
+            r#"{"gamecraft_controls": 1, "bindings": {"restart": [{"input": "F5", "trigger": "release"}]}}"#,
+        );
+        let mut r = Resolver::new(&map);
+        r.button(Input::F5, true, 0.0);
+        assert!(r.take_fired().is_empty());
+        r.button(Input::F5, false, 900.0);
+        assert_eq!(r.take_fired(), ["restart"]);
+        // A window action fires on its edge only: held, it does not repeat.
+        r.button(Input::F5, true, 1000.0);
+        assert!(r.take_fired().is_empty());
+    }
+
+    #[test]
+    fn a_tap_shorter_than_a_tick_still_reaches_one() {
+        let map = ActionMap::defaults();
+        let mut r = Resolver::new(&map);
+        r.button(Input::Space, true, 0.0);
+        r.button(Input::Space, false, 2.0);
+        assert!(r.level("jump"));
+        r.ticked();
+        assert!(!r.level("jump"));
+        // A key on a held axis does not: a tap shorter than a tick moves nothing, as ever.
+        r.button(Input::KeyW, true, 10.0);
+        r.button(Input::KeyW, false, 12.0);
+        assert_eq!(r.axis("move_forward"), 0.0);
+        r.button(Input::KeyW, true, 20.0);
+        assert!(close(r.axis("move_forward"), 1.0));
+        r.button(Input::KeyW, false, 22.0);
+        assert_eq!(r.axis("move_forward"), 0.0);
+    }
+
+    #[test]
+    fn fire_follows_the_key_at_once_and_jump_keeps_a_tap() {
+        // Today's behaviour, unchanged: a tap of jump reaches a tick, fire is what is held.
+        let map = ActionMap::defaults();
+        let mut r = Resolver::new(&map);
+        r.button(Input::MouseLeft, true, 0.0);
+        r.button(Input::MouseLeft, false, 2.0);
+        assert!(!r.level("fire"));
+        r.button(Input::ShiftLeft, true, 3.0);
+        r.button(Input::ShiftLeft, false, 4.0);
+        assert!(!r.level("run"));
+        r.button(Input::Space, true, 5.0);
+        r.button(Input::Space, false, 6.0);
+        assert!(r.level("jump"));
+        r.ticked();
+        assert!(!r.level("jump"));
+    }
+
+    #[test]
+    fn the_last_device_used_owns_the_walking_axes() {
+        let map = ActionMap::defaults();
+        let mut r = Resolver::new(&map);
+        r.button(Input::KeyW, true, 0.0);
+        assert!(close(r.axis("move_forward"), 1.0));
+        // The stick moved off centre: it owns both walking axes.
+        r.stick(Input::PadLeftStickX, 1.0, 10.0);
+        assert_eq!(r.axis("move_forward"), 0.0);
+        assert!(close(r.axis("move_right"), 1.0));
+        // A walking key pressed takes them back.
+        r.button(Input::KeyS, true, 20.0);
+        assert_eq!(r.axis("move_forward"), 0.0);
+        r.button(Input::KeyS, false, 30.0);
+        r.button(Input::KeyW, false, 40.0);
+        r.button(Input::KeyW, true, 50.0);
+        assert!(close(r.axis("move_forward"), 1.0) && r.axis("move_right") == 0.0);
+        // The stick at rest does not take them from a held key.
+        r.stick(Input::PadLeftStickX, 0.0, 60.0);
+        assert!(close(r.axis("move_forward"), 1.0));
+        // Moved again it owns them again, both axes at once.
+        r.stick(Input::PadLeftStickY, -1.0, 70.0);
+        assert!(close(r.axis("move_forward"), -1.0));
+        assert_eq!(r.axis("move_right"), 0.0);
+        // A key pressed while the stick owns takes them back, with every key that is held.
+        r.button(Input::KeyD, true, 80.0);
+        assert!(close(r.axis("move_forward"), 1.0) && close(r.axis("move_right"), 1.0));
+        // Not a number from the stick counts as rest.
+        r.stick(Input::PadLeftStickY, f64::NAN, 90.0);
+        r.button(Input::KeyD, false, 95.0);
+        assert!(close(r.axis("move_right"), 0.0));
+    }
+
+    #[test]
+    fn a_conflict_is_reported_not_overwritten() {
+        let mut map = ActionMap::defaults();
+        // E interacts by default: leaning right on E is the user's choice, and is reported.
+        let change = map
+            .bind("lean_right", Binding::press(Input::KeyE), false)
+            .unwrap();
+        assert!(change.changed);
+        assert_eq!(change.conflicts.len(), 1);
+        let conflict = &change.conflicts[0];
+        assert_eq!(conflict.input, Input::KeyE);
+        assert_eq!(
+            conflict.actions,
+            [("lean_right", Source::User), ("interact", Source::Default)]
+        );
+        // Both are still bound: neither overwrote the other, and both act.
+        assert_eq!(map.conflicts(), change.conflicts);
+        let mut r = Resolver::new(&map);
+        r.button(Input::KeyE, true, 0.0);
+        assert!(r.level("interact") && r.level("lean_right"));
+        // Resolving it: interact moves to F, as its only binding.
+        let change = map
+            .bind("interact", Binding::press(Input::KeyF), true)
+            .unwrap();
+        assert!(change.conflicts.is_empty());
+        assert!(map.conflicts().is_empty());
+        assert_eq!(
+            map.bindings("interact"),
+            Some((&[Binding::press(Input::KeyF)][..], Source::User))
+        );
+    }
+
+    #[test]
+    fn the_layers_are_defaults_then_pack_then_user() {
+        let mut map = ActionMap::defaults();
+        assert_eq!(
+            map.bindings("jump"),
+            Some((
+                &[
+                    Binding::press(Input::Space),
+                    Binding::press(Input::PadSouth)
+                ][..],
+                Source::Default
+            ))
+        );
+        assert!(map.listed().iter().all(|l| l.source == Source::Default));
+        let before = map.revision();
+        // A pack sets its own: R reloads, and jump is Space alone.
+        map.set_pack(
+            Layer::parse(
+                r#"{"gamecraft_controls": 1, "bindings": {"reload": ["KeyR"], "jump": ["Space"]}}"#,
+            )
+            .unwrap(),
+        );
+        assert!(map.revision() > before);
+        assert_eq!(
+            map.bindings("reload"),
+            Some((&[Binding::press(Input::KeyR)][..], Source::Pack))
+        );
+        // The user binds reload to T: R (the pack's) stays, T is added.
+        let change = map
+            .bind("reload", Binding::press(Input::KeyT), false)
+            .unwrap();
+        assert!(change.changed);
+        assert_eq!(change.source, Source::User);
+        assert_eq!(
+            map.bindings("reload"),
+            Some((
+                &[Binding::press(Input::KeyR), Binding::press(Input::KeyT)][..],
+                Source::User
+            ))
+        );
+        // An action the user never touched still comes from the pack, and one the pack
+        // never touched from the defaults.
+        assert_eq!(
+            map.bindings("jump"),
+            Some((&[Binding::press(Input::Space)][..], Source::Pack))
+        );
+        assert_eq!(
+            map.bindings("fire"),
+            Some((
+                &[
+                    Binding::press(Input::MouseLeft),
+                    Binding::press(Input::PadRightTrigger2)
+                ][..],
+                Source::Default
+            ))
+        );
+        // Binding the same again changes nothing.
+        let before = map.revision();
+        assert!(
+            !map.bind("reload", Binding::press(Input::KeyT), false)
+                .unwrap()
+                .changed
+        );
+        assert_eq!(map.revision(), before);
+        // Replace: the user's list is that binding alone.
+        map.bind("reload", Binding::press(Input::KeyY), true)
+            .unwrap();
+        assert_eq!(
+            map.bindings("reload"),
+            Some((&[Binding::press(Input::KeyY)][..], Source::User))
+        );
+        // Unbind one: the others stay.
+        map.bind("reload", Binding::press(Input::KeyU), false)
+            .unwrap();
+        let change = map
+            .unbind("reload", Some(&Binding::press(Input::KeyY)))
+            .unwrap();
+        assert!(change.changed);
+        assert_eq!(
+            map.bindings("reload"),
+            Some((&[Binding::press(Input::KeyU)][..], Source::User))
+        );
+        // Unbind all: the action has no binding, which is the user's choice too.
+        map.unbind("reload", None).unwrap();
+        assert_eq!(map.bindings("reload"), Some((&[][..], Source::User)));
+        // Reset: the pack's R again; reset all clears the user's layer.
+        map.reset(Some("reload")).unwrap();
+        assert_eq!(
+            map.bindings("reload"),
+            Some((&[Binding::press(Input::KeyR)][..], Source::Pack))
+        );
+        assert!(map.user().is_empty(), "reload was the user's only one");
+        let before = map.revision();
+        assert!(map.reset(None).unwrap().is_empty());
+        assert_eq!(map.revision(), before, "nothing to reset moves nothing");
+        assert!(before > 0, "a reset moves the revision: a window sees it");
+        assert_eq!(
+            map.bindings("reload"),
+            Some((&[Binding::press(Input::KeyR)][..], Source::Pack))
+        );
+    }
+
+    #[test]
+    fn the_default_map_is_todays_keys() {
+        let defaults = ActionMap::defaults();
+        for (id, input) in [
+            ("move_forward", Input::KeyW),
+            ("move_forward", Input::KeyS),
+            ("move_right", Input::KeyD),
+            ("move_right", Input::KeyA),
+            ("run", Input::ShiftLeft),
+            ("run", Input::ShiftRight),
+            ("jump", Input::Space),
+            ("interact", Input::KeyE),
+            ("fire", Input::MouseLeft),
+            ("toggle_view", Input::F1),
+            ("restart", Input::F5),
+            ("pause", Input::KeyP),
+            ("release", Input::Escape),
+            ("run", Input::PadLeftThumb),
+            ("aim", Input::MouseRight),
+            ("aim", Input::PadLeftTrigger2),
+            ("move_forward", Input::PadLeftStickY),
+            ("move_right", Input::PadLeftStickX),
+            ("jump", Input::PadSouth),
+            ("interact", Input::PadWest),
+            ("fire", Input::PadRightTrigger2),
+            ("look_x", Input::MouseX),
+            ("look_y", Input::MouseY),
+            ("look_x", Input::PadRightStickX),
+            ("look_y", Input::PadRightStickY),
+            ("pause", Input::PadStart),
+            ("toggle_view", Input::PadSelect),
+        ] {
+            let (bindings, _) = defaults.bindings(id).unwrap();
+            assert!(
+                bindings.iter().any(|b| b.input == input
+                    && b.modifiers == Modifiers::NONE
+                    && b.trigger == Trigger::Press),
+                "{id} {input:?}"
+            );
+        }
+        // The pad's left trigger aims, as the right mouse button does; it no longer runs.
+        let (run, _) = defaults.bindings("run").unwrap();
+        assert!(!run.iter().any(|b| b.input == Input::PadLeftTrigger2));
+        // W walks forward and S back, D right and A left.
+        let map = ActionMap::defaults();
+        let mut r = Resolver::new(&map);
+        r.button(Input::KeyS, true, 0.0);
+        assert!(close(r.axis("move_forward"), -1.0));
+        r.button(Input::KeyA, true, 1.0);
+        assert!(close(r.axis("move_right"), -1.0));
+        // The mouse turns the view as it moves: right is +x and down is +y, in pixels, and
+        // a stick's look arrives as a change too.
+        r.motion(Input::MouseX, 12.5);
+        r.motion(Input::MouseY, -3.0);
+        assert!(close(r.take_relative("look_x"), 12.5));
+        assert!(close(r.take_relative("look_y"), -3.0));
+        assert_eq!(r.take_relative("look_x"), 0.0, "read once");
+        r.motion(Input::PadRightStickY, 10.0);
+        assert!(close(r.take_relative("look_y"), 10.0));
+        // Free look is Alt held or Alt double-tapped, on either Alt key.
+        assert_eq!(map.bindings("free_look").unwrap().0.len(), 4);
+        // The window's own keys act on their press, once.
+        r.button(Input::KeyP, true, 2.0);
+        assert_eq!(r.take_fired(), ["pause"]);
+        r.button(Input::KeyP, false, 3.0);
+        assert!(r.take_fired().is_empty());
+        r.button(Input::F1, true, 4.0);
+        r.button(Input::Escape, true, 5.0);
+        assert_eq!(r.take_fired(), ["toggle_view", "release"]);
+        // No default binding is a conflict, and every action is listed.
+        assert!(map.conflicts().is_empty());
+        assert_eq!(map.listed().len(), ACTIONS.len());
+        assert_eq!(Input::ALL.len(), 224, "194 keys, 7 mouse, 2 wheel, 21 pad");
+    }
+
+    #[test]
+    fn a_bad_file_names_its_entry() {
+        let bad = |text: &str| Layer::parse(text).unwrap_err();
+        assert!(
+            bad(r#"{"gamecraft_controls": 1, "bindings": {"jmp": ["Space"]}}"#)
+                .contains("unknown action `jmp`; did you mean `jump`?")
+        );
+        assert!(
+            bad(r#"{"gamecraft_controls": 1, "bindings": {"jump": ["Spce"]}}"#)
+                .contains("unknown input `Spce`; did you mean `Space`?")
+        );
+        assert!(
+            bad(r#"{"gamecraft_controls": 1, "bindings": {"jump": ["Space", {"input": "KeyX", "trigger": "tap"}]}}"#)
+                .contains("`bindings.jump[1]`: `trigger` `tap` is not known")
+        );
+        assert!(
+            bad(r#"{"gamecraft_controls": 1, "bindings": {"jump": ["Space", {"input": "PadLeftStickX"}]}}"#)
+                .contains("`bindings.jump[1]`: `PadLeftStickX` is a stick and cannot be bound to `jump`")
+        );
+        assert!(
+            bad(
+                r#"{"gamecraft_controls": 1, "bindings": {"move_forward": [{"input": "MouseX"}]}}"#
+            )
+            .contains("cannot be bound to `move_forward`, which is a held axis")
+        );
+        assert!(
+            bad(r#"{"gamecraft_controls": 1, "bindings": {"jump": [{"input": "Space", "scale": 2}]}}"#)
+                .contains("`bindings.jump[0]`: `scale` goes with an axis's binding")
+        );
+        assert!(
+            bad(r#"{"gamecraft_controls": 1, "bindings": {"move_forward": [{"input": "KeyW", "trigger": "hold"}]}}"#)
+                .contains("`bindings.move_forward[0]`: `trigger` goes with a button's binding")
+        );
+        assert!(
+            bad(r#"{"gamecraft_controls": 1, "bindings": {"jump": ["Space", "Space"]}}"#)
+                .contains("`bindings.jump[1]`: `jump` binds `Space` twice")
+        );
+        assert!(
+            bad(r#"{"gamecraft_controls": 1, "bindings": {"jump": ["Space", {"input": "KeyX", "modifers": ["ctrl"]}]}}"#)
+                .contains("`bindings.jump[1]`: unknown key `modifers`; did you mean `modifiers`?")
+        );
+        assert!(
+            bad(r#"{"gamecraft_controls": 1, "bindings": {"jump": [{"input": "KeyX", "modifiers": ["super"]}]}}"#)
+                .contains("`bindings.jump[0]`: `modifiers` has super; the modifiers are ctrl, shift and alt")
+        );
+        assert!(
+            bad(r#"{"gamecraft_controls": 1, "bindings": {"jump": [{"input": "KeyX", "modifiers": "ctrl"}]}}"#)
+                .contains("`modifiers` is a list of names (ctrl, shift, alt), which has a string")
+        );
+        assert!(
+            bad(r#"{"gamecraft_controls": 1, "bindings": {"jump": "Space"}}"#)
+                .contains("`bindings.jump` must be a list of bindings, got a string")
+        );
+        assert!(
+            bad(r#"{"gamecraft_controls": 2, "bindings": {}}"#)
+                .contains("`gamecraft_controls` must be 1")
+        );
+        assert!(
+            bad(r#"{"gamecraft_controls": 1, "binding": {}}"#)
+                .contains("unknown key `binding`; did you mean `bindings`?")
+        );
+        assert!(bad("not json").contains("not valid JSON"));
+        // Nothing is taken from a file with an error.
+        assert!(
+            Layer::parse(
+                r#"{"gamecraft_controls": 1, "bindings": {"reload": ["KeyR"], "jmp": []}}"#
+            )
+            .is_err()
+        );
+        // A file that is only the header is an empty layer.
+        assert!(
+            Layer::parse(r#"{"gamecraft_controls": 1}"#)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn the_overrides_file_round_trips() {
+        let text = r#"{"gamecraft_controls": 1, "bindings": {
+            "reload": ["KeyR"],
+            "stance_adjust": ["ctrl+WheelUp", {"input": "WheelDown", "modifiers": ["ctrl"], "scale": -1}],
+            "interact": [],
+            "crouch": [{"input": "KeyC", "trigger": "toggle"}]
+        }}"#;
+        let layer = Layer::parse(text).unwrap();
+        assert_eq!(
+            layer.get("reload"),
+            Some(&[Binding::press(Input::KeyR)][..])
+        );
+        assert_eq!(layer.get("interact"), Some(&[][..]));
+        assert_eq!(layer.get("jump"), None);
+        assert_eq!(layer.len(), 4);
+        let written = layer.to_text();
+        assert_eq!(Layer::parse(&written).unwrap(), layer);
+        // The text is the same each time, in a stable order, and short where it can be.
+        assert_eq!(written, layer.to_text());
+        assert!(
+            written.contains("\n    \"reload\": [\n      \"KeyR\"\n    ],"),
+            "{written}"
+        );
+        assert!(written.contains("\"ctrl+WheelUp\""), "{written}");
+        assert!(written.contains("\"scale\": -1.0"), "{written}");
+        // The commands write the same file: what the user bound is what is kept.
+        let mut map = ActionMap::defaults();
+        let stance = layer.get("stance_adjust").unwrap();
+        map.bind("reload", Binding::press(Input::KeyR), false)
+            .unwrap();
+        map.bind("stance_adjust", stance[0], false).unwrap();
+        map.bind("stance_adjust", stance[1], false).unwrap();
+        map.bind("crouch", layer.get("crouch").unwrap()[0], false)
+            .unwrap();
+        map.unbind("interact", None).unwrap();
+        assert_eq!(map.user().to_text(), written);
+    }
+
+    #[test]
+    fn a_binding_that_does_not_fit_its_action_is_refused_by_the_commands_too() {
+        let mut map = ActionMap::defaults();
+        let e = map
+            .bind("jump", Binding::scaled(Input::PadLeftStickX, 1.0), false)
+            .unwrap_err();
+        assert!(e.contains("`jump`") && e.contains("`PadLeftStickX`"), "{e}");
+        // The wheel is a button that is down for an instant: it may be bound to a button.
+        assert!(
+            map.bind("reload", Binding::press(Input::WheelUp), false)
+                .is_ok()
+        );
+        let e = map
+            .bind("jmp", Binding::press(Input::KeyW), false)
+            .unwrap_err();
+        assert!(
+            e.contains("unknown action `jmp`; did you mean `jump`?"),
+            "{e}"
+        );
+        let e = map
+            .unbind("reload", Some(&Binding::press(Input::KeyR)))
+            .unwrap_err();
+        assert!(e.contains("`reload` has no binding of `KeyR`"), "{e}");
+        let e = map.reset(Some("x")).unwrap_err();
+        assert!(e.contains("unknown action `x`"), "{e}");
+        let e = map
+            .bind("move_forward", Binding::scaled(Input::KeyI, 0.0), false)
+            .unwrap_err();
+        assert!(e.contains("`scale` is 0"), "{e}");
+        // Unbinding everything of an action that has nothing changes nothing.
+        assert!(
+            !ActionMap::defaults()
+                .unbind("reload", None)
+                .unwrap()
+                .changed
+        );
+    }
+
+    #[test]
+    fn the_binding_with_modifiers_wins_and_its_release_finds_it() {
+        let map = user(
+            r#"{"gamecraft_controls": 1, "bindings": {"jump": ["Space", {"input": "KeyJ", "modifiers": ["shift"], "trigger": "hold"}]}}"#,
+        );
+        let mut r = Resolver::new(&map);
+        // Shift is run by itself (the default binding), and Shift+J is the hold on jump.
+        r.button(Input::ShiftLeft, true, 0.0);
+        assert!(r.level("run"));
+        r.ticked();
+        r.button(Input::KeyJ, true, 10.0);
+        // With Shift held the plain J has no binding: nothing until the hold completes.
+        assert!(!r.level("jump"));
+        r.advance(10.0 + HOLD_MS);
+        assert!(r.level("jump"));
+        // Let go of Shift first, then J: the release still reaches the binding that won.
+        r.ticked();
+        r.button(Input::ShiftLeft, false, 300.0);
+        assert!(!r.level("run"));
+        r.button(Input::KeyJ, false, 400.0);
+        assert!(!r.level("jump"), "off when its key comes up, Shift or not");
+        // Without Shift, J does nothing at all.
+        r.button(Input::KeyJ, true, 500.0);
+        r.advance(1000.0);
+        assert!(!r.level("jump"));
+    }
+
+    #[test]
+    fn letting_go_of_everything_stops_every_action_but_no_latch() {
+        let map = user(
+            r#"{"gamecraft_controls": 1, "bindings": {"crouch": [{"input": "KeyC", "trigger": "toggle"}]}}"#,
+        );
+        let mut r = Resolver::new(&map);
+        r.button(Input::KeyC, true, 0.0);
+        r.button(Input::KeyW, true, 5.0);
+        assert!(r.level("crouch") && r.axis("move_forward") == 1.0);
+        // The window lost the keyboard: every key is let go, and a latch does not survive.
+        r.release_all();
+        assert!(!r.level("crouch") && r.axis("move_forward") == 0.0);
+        r.button(Input::KeyW, false, 10.0);
+        assert_eq!(r.axis("move_forward"), 0.0);
+        // A new map while a key is held: the key still counts, and fires nothing.
+        r.button(Input::KeyP, true, 20.0);
+        assert_eq!(r.take_fired(), ["pause"]);
+        let mut map2 = ActionMap::defaults();
+        map2.bind("move_forward", Binding::scaled(Input::KeyI, 1.0), false)
+            .unwrap();
+        r.rebind(&map2);
+        assert_eq!(r.revision(), map2.revision());
+        assert!(r.take_fired().is_empty(), "the rebind fires nothing");
+        r.button(Input::KeyP, false, 30.0);
+        r.button(Input::KeyW, true, 40.0);
+        assert!(close(r.axis("move_forward"), 1.0), "W is still bound");
+        r.button(Input::KeyW, false, 50.0);
+        assert_eq!(
+            r.axis("move_forward"),
+            0.0,
+            "let go: off at once, a held axis"
+        );
+        r.ticked();
+        r.button(Input::KeyI, true, 60.0);
+        assert!(close(r.axis("move_forward"), 1.0), "and I is bound too now");
+    }
+
+    #[test]
+    fn a_button_held_and_read_again_is_not_pressed_again() {
+        // A pad is read every frame: a button still down from the frame before is no press.
+        let map = ActionMap::defaults();
+        let mut r = Resolver::new(&map);
+        r.button(Input::PadStart, true, 0.0);
+        assert_eq!(r.take_fired(), ["pause"]);
+        r.button(Input::PadStart, true, 16.0);
+        r.button(Input::PadStart, true, 33.0);
+        assert!(r.take_fired().is_empty());
+        // Held for long: the hold's edge comes once too.
+        r.button(Input::AltRight, true, 0.0);
+        r.button(Input::AltRight, true, 300.0);
+        r.advance(300.0);
+        assert!(r.level("free_look"));
+        r.button(Input::AltRight, true, 400.0);
+        r.advance(400.0);
+        r.ticked();
+        assert!(r.level("free_look"), "still held, still on");
+    }
+
+    #[test]
+    fn the_pointer_release_lets_go_of_the_mouse_alone() {
+        let map = ActionMap::defaults();
+        let mut r = Resolver::new(&map);
+        r.button(Input::KeyW, true, 0.0);
+        r.button(Input::MouseLeft, true, 1.0);
+        assert!(r.level("fire") && r.axis("move_forward") == 1.0);
+        r.ticked();
+        r.release_mouse();
+        assert!(!r.level("fire") && r.axis("move_forward") == 1.0);
+        r.button(Input::MouseLeft, false, 2.0);
+        assert!(!r.level("fire"));
+        // The right button is not bound by default: it does nothing, and is no error.
+        r.button(Input::MouseRight, true, 3.0);
+        r.button(Input::MouseRight, false, 4.0);
+        assert!(r.take_fired().is_empty());
+        // Inputs that are not buttons do nothing there.
+        r.button(Input::MouseX, true, 5.0);
+        r.stick(Input::KeyW, 1.0, 6.0);
+        assert!(close(r.axis("move_forward"), 1.0));
+    }
+
+    #[test]
+    fn the_listing_says_where_each_binding_comes_from() {
+        let mut map = ActionMap::defaults();
+        map.set_pack(
+            Layer::parse(r#"{"gamecraft_controls": 1, "bindings": {"reload": ["KeyR"]}}"#).unwrap(),
+        );
+        map.bind("reload", Binding::press(Input::KeyT), false)
+            .unwrap();
+        let listed = map.listed();
+        assert_eq!(listed.len(), ACTIONS.len());
+        assert_eq!(listed[0].action.id, "move_forward");
+        let reload = listed.iter().find(|l| l.action.id == "reload").unwrap();
+        assert_eq!(reload.source, Source::User);
+        let sources: Vec<(Input, Source)> =
+            reload.bindings.iter().map(|(b, s)| (b.input, *s)).collect();
+        // The list is the user's now: both say where the list comes from.
+        assert_eq!(
+            sources,
+            [(Input::KeyR, Source::User), (Input::KeyT, Source::User)]
+        );
+        let json = reload.to_json();
+        assert_eq!(json["source"], "user");
+        assert_eq!(json["bindings"][1]["input"], "KeyT");
+        assert_eq!(json["bindings"][1]["source"], "user");
+        assert_eq!(json["group"], "combat");
+        assert_eq!(json["kind"], "button");
+        assert_eq!(json["output"], "input");
+        let release = listed.iter().find(|l| l.action.id == "release").unwrap();
+        assert_eq!(release.to_json()["output"], "window");
+        let stance = listed
+            .iter()
+            .find(|l| l.action.id == "stance_adjust")
+            .unwrap();
+        assert_eq!(stance.to_json()["kind"], "relative");
+        assert_eq!(stance.to_json()["bindings"], serde_json::json!([]));
+        // The short form and the object say the same.
+        let b = Binding::with(Input::WheelUp, Modifiers::only(Modifier::Ctrl));
+        assert_eq!(b.to_json(), "ctrl+WheelUp");
+        assert_eq!(
+            Binding::trigger(Input::AltLeft, Trigger::Hold).to_json(),
+            serde_json::json!({"input": "AltLeft", "modifiers": [], "trigger": "hold"})
+        );
+        assert_eq!(
+            Binding::scaled(Input::KeyS, -1.0).to_json(),
+            serde_json::json!({"input": "KeyS", "modifiers": [], "scale": -1.0})
+        );
+        assert_eq!(
+            Binding::press(Input::Space).describe(Source::Default, true),
+            serde_json::json!({"input": "Space", "modifiers": [], "trigger": "press", "scale": 1.0, "source": "default"})
+        );
+    }
+}

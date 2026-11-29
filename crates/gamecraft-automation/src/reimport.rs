@@ -504,9 +504,10 @@ impl Host {
         }
         // The catalog from the files as they are now, through the licence gate: it says so
         // when the run left the pack in a state that does not open.
-        self.assets = projects::open_pack_assets(&self.access, &dir)
-            .map_err(|e| format!("the files are written but the pack does not open: {e}"))?
-            .0;
+        let opened = projects::open_pack_assets(&self.access, &dir)
+            .map_err(|e| format!("the files are written but the pack does not open: {e}"))?;
+        self.controls.set_pack(opened.controls);
+        self.assets = opened.catalog;
         for model in run.models.iter().filter(|m| m.unchanged.is_none()) {
             self.provided.remove(&model.path);
         }

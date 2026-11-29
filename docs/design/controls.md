@@ -1,0 +1,177 @@
+# Controls as data: actions, bindings, layered defaults
+
+The controls are data. A person or an agent asks for an *action* by name (`jump`, `fire`,
+`move_forward`, `stance_adjust`), and an *action map* says which device input does it: the
+engine's built-in defaults, a pack's `controls.json`, and the user's own overrides, in that
+order. The same commands read and change the map for the window, for the controls menu that
+M10 will draw, and for an agent. Decided 2026-11-28 (`decisions.md`, *Controls are data*).
+
+## Actions
+
+An action is a **button** (on or off: `jump`, `fire`), a **held axis** (a value from -1 to 1
+while it is held: `move_forward`) or a **relative axis** (a change per event, added up between
+two ticks: `look_x`, `stance_adjust`). Each has a label, a group, and says who acts on it:
+`input` (a field of `sim.input`) or `window` (the window itself: pause, restart, the view, the
+pointer). `input.actions` lists them all with their bindings.
+
+The actions are the engine's: a pack or a user binds them but cannot invent one (an unknown
+name is an error that names the nearest). The actions marked *not yet in `sim.input`* are in
+the map already and passed to `sim.input` only once the engine lists the field; until then the
+engine does not know them, and nothing else moves.
+
+**From the actions to the simulation's fields.** The simulation's input has fields of its own
+for most actions (`forward`, `run`, `fire`, `aiming`, ...), and the window turns the stance, the
+lean and the free look into theirs (`gamecraft-app`'s `input.rs`): crouch and prone name the
+stance (`stance`: `crouch`, `prone`, `stand` once both are let go; prone while both are held)
+in the one record after they changed; a press of `stance_up` or `stance_down` and every whole
+notch of `stance_adjust` are a stance step (`stance_adjust`: one notch a tick, however many
+were asked for at once, the rest follow in the ticks after); `lean_left`, `lean_right` and
+`lean_adjust` lean on (`lean_adjust`: -1 left, 1 right, 0 back to the lean set); while
+`free_look` is held the look turns the head (`head_yaw_deg`, `head_pitch_deg`), not the body,
+and the view follows the head. These go with a record only when the engine's `sim.input` lists
+the field.
+
+| Action | Kind | Acts on | Group | Default bindings |
+|---|---|---|---|---|
+| `move_forward` | held axis | `sim.input` (`forward`) | Movement | `KeyW` +1, `KeyS` -1, `PadLeftStickY` +1 |
+| `move_right` | held axis | `sim.input` (`right`) | Movement | `KeyD` +1, `KeyA` -1, `PadLeftStickX` +1 |
+| `run` | button | `sim.input` (`run`) | Movement | `ShiftLeft`, `ShiftRight`, `PadLeftThumb` |
+| `jump` | button | `sim.input` (`jump`) | Movement | `Space`, `PadSouth` |
+| `crouch` | button | `sim.input` (`stance`) | Movement | none |
+| `prone` | button | `sim.input` (`stance`) | Movement | none |
+| `stance_up` | button | `sim.input` (`stance_adjust`) | Movement | none |
+| `stance_down` | button | `sim.input` (`stance_adjust`) | Movement | none |
+| `stance_adjust` | relative axis | `sim.input` (`stance_adjust`) | Movement | none |
+| `lean_left` | button | `sim.input` (`lean_adjust`) | Movement | none |
+| `lean_right` | button | `sim.input` (`lean_adjust`) | Movement | none |
+| `lean_adjust` | held axis | `sim.input` (`lean_adjust`) | Movement | none |
+| `fire` | button | `sim.input` (`fire`) | Combat | `MouseLeft`, `PadRightTrigger2` |
+| `aim` | button | `sim.input` (`aiming`) | Combat | `MouseRight`, `PadLeftTrigger2` |
+| `reload` | button | not yet in `sim.input` | Combat | none |
+| `look_x` | relative axis (pixels right) | `sim.input` (`yaw_deg`) | View | `MouseX` 1, `PadRightStickX` 1 |
+| `look_y` | relative axis (pixels down) | `sim.input` (`pitch_deg`) | View | `MouseY` 1, `PadRightStickY` 1 |
+| `free_look` | button | `sim.input` (`head_yaw_deg`, `head_pitch_deg`) | View | `AltLeft` hold, `AltLeft` double tap, `AltRight` hold, `AltRight` double tap |
+| `toggle_view` | button | window | View | `F1`, `PadSelect` |
+| `interact` | button | `sim.input` (`interact`) | Interface | `KeyE`, `PadWest` |
+| `pause` | button | window | Interface | `KeyP`, `PadStart` |
+| `restart` | button | window | Interface | `F5` |
+| `release` | button | window | Interface | `Escape` |
+
+The defaults are the window's keys of before, unchanged, so nothing moves for anybody.
+
+## Inputs
+
+A device input is named as a file names it, the same whoever reads the key:
+
+- **Keys** by their physical name, as winit names them: `KeyW`, `Digit1`, `F1`, `ShiftLeft`,
+  `Space`, `Escape`, `ArrowUp`, `NumpadAdd`. Physical, so a keyboard layout never changes
+  what a key does. An unknown name is an error with the nearest one.
+- **The mouse**: `MouseLeft`, `MouseRight`, `MouseMiddle`, `MouseBack`, `MouseForward`, the
+  wheel's notches `WheelUp` and `WheelDown`, and its motion `MouseX`, `MouseY` (pixels, right
+  and down positive).
+- **A gamepad** (gilrs's names): `PadSouth`, `PadEast`, `PadNorth`, `PadWest`, `PadSelect`,
+  `PadStart`, `PadMode`, `PadLeftThumb`, `PadRightThumb`, the bumpers `PadLeftTrigger` and
+  `PadRightTrigger`, the triggers `PadLeftTrigger2` and `PadRightTrigger2` (pressed past a
+  threshold), the direction pad `PadDpadUp` to `PadDpadRight`, and the sticks `PadLeftStickX`,
+  `PadLeftStickY`, `PadRightStickX`, `PadRightStickY` (-1 to 1, right and up positive).
+
+## Bindings
+
+A binding is an input, the modifiers it wants, a trigger and, for an axis, a scale:
+
+- **Modifiers**: `ctrl`, `shift`, `alt` (either key). A binding with modifiers wins over the
+  same input without them, so Ctrl and the wheel adjust the stance and the plain wheel stays
+  free for another action. A binding's modifiers must all be held; extra ones held do it no
+  harm (Shift+W still walks). The release of a key goes to the binding that won its press,
+  whatever is held by then.
+- **Triggers** (buttons only): `press` (the default: on while held, fires when pressed),
+  `release` (fires when let go), `hold` (on from 200 ms after the press until it is let go; a
+  shorter tap does nothing), `toggle` (each press flips it on or off), `double_tap` (two
+  presses within 300 ms flip it on or off), `long_press` (fires once after 500 ms, for one
+  tick, held on or not).
+- **Scale** (axes only): what the binding adds. A key gives -1 or +1, a stick its deflection
+  times the scale, the wheel one step per notch, the mouse its pixels. A relative axis takes
+  the wheel, the mouse's motion and a stick; a held axis takes keys and sticks; a button takes
+  keys, mouse buttons, the wheel and pad buttons.
+
+A button that turns on is *tapped* until the next tick, so a tap shorter than a tick (at 60
+ticks per second) still reaches one, for the actions a tap must do (`jump`, `interact`,
+`reload`, the stance and leaning); what is held follows the key at once (`run`, `fire`). A
+held axis is what is held: a tap of a walking key moves nothing. The last device used owns a
+group's held axes: a stick moved off centre takes the walking axes from the keys, a walking
+key pressed takes them back, and a stick at rest leaves them to the keys.
+
+When two actions are bound to the same input with the same modifiers, **both act** when it is
+pressed: `input.conflicts` reports it, and nothing is overwritten. Two bindings of one action
+on one input (`AltLeft` hold and `AltLeft` double tap) are not a conflict.
+
+## The layers
+
+For each action, the top layer that has it gives its **whole list** of bindings:
+
+1. **The defaults** of the engine (the table above).
+2. **A pack's `controls.json`**: a game sets its own (Salvo: R reloads, Ctrl and the wheel
+   adjust the stance, Q and E lean). When a project is opened (`project.open`) or a world file
+   with a pack (`file.open`), the `controls.json` of every pack in load order is read; a later
+   pack's list of an action replaces an earlier one's. A file with an error adds nothing and is
+   a warning in the answer that names the pack and the entry.
+3. **The user's own overrides**: what `input.bind`, `input.unbind` and `input.reset` change.
+   The first time an action is touched, its list starts as a copy of the one below, so binding
+   one key moves nothing else; `input.reset` gives the action back to the layers below. A list
+   the user touched is theirs as a whole: a later pack that changes it does not reach them for
+   that action until they reset it.
+
+Natively the window keeps the user's layer in the config folder:
+`$XDG_CONFIG_HOME/gamecraft/controls.json` (else `$HOME/.config/...`; `%APPDATA%\gamecraft\`
+on Windows). In the browser the page keeps it in its local storage, under
+`gamecraft.controls`. A file that cannot be used is told once, and the defaults stand for it.
+
+## The file
+
+A controls file (a pack's or the user's) is JSON with a stable order, so it diffs clean:
+
+```json
+{
+  "gamecraft_controls": 1,
+  "bindings": {
+    "reload": ["KeyR"],
+    "stance_adjust": ["ctrl+WheelUp", {"input": "WheelDown", "modifiers": ["ctrl"], "scale": -1}],
+    "lean_left": [{"input": "KeyQ", "trigger": "hold"}],
+    "interact": []
+  }
+}
+```
+
+- `gamecraft_controls` is the version of the file (1).
+- `bindings` is by action; each is a list of bindings, and `[]` binds the action to nothing.
+- A binding is the **short form**, a string whose last item is the input and the ones before it
+  are modifiers (`KeyR`, `ctrl+WheelUp`), or an **object** `{input, modifiers: [names],
+  trigger, scale}` with what differs from a plain press. A file is written in the short form
+  wherever it can be.
+
+Every entry is checked before anything is taken from a file; an error names it:
+`bindings.jump[1]: unknown input \`Spce\`; did you mean \`Space\`?`,
+`bindings.jmp: unknown action \`jmp\`; did you mean \`jump\`?`,
+`bindings.crouch[0]: \`trigger\` \`tap\` is not known; did you mean \`double_tap\`?`.
+
+## The commands
+
+`input.actions`, `input.bind {action, binding, replace?}`, `input.unbind {action, binding?}`,
+`input.reset {action?}` and `input.conflicts` are host commands (`control-protocol.md`, *The
+host's commands*): the map is the host's, not the document's, so it is never written into a
+world, never hashed and never in a journal. An agent drives them over a window's control
+channel (`gamecraft --stdin` or `--control`), and the window's keys follow at once. In the
+browser nothing changes the map until the controls menu exists (M10); the page keeps what it
+is given.
+
+## Where the code is
+
+- `gamecraft-engine/src/controls.rs` (layer L3, pure data and logic): the actions, the inputs,
+  the bindings, the layers, the file, the conflicts, and the `Resolver` that turns device
+  events and a time into levels, edges and values. No device, no window, no file and no clock:
+  the window maps its device library's codes onto `Input`, and time is handed in by the caller,
+  which makes every trigger testable with a fake clock.
+- `gamecraft-automation/src/controls.rs` (L4): the `input.*` commands, the pack's layer when a
+  project or a world file is opened, and the user's file.
+- `apps/gamecraft/src/input.rs` (the window): `Controls` feeds keys, mouse and pad into the
+  resolver and reads the record and the window's actions back.

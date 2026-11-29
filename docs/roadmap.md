@@ -598,10 +598,29 @@ Pulled forward in part (2026-11-28, play tests):
 
 - ~~**The first-person weapon is held, follows the look, and aims down its sights**~~: done
   2026-11-28 (`design/held-weapon.md`): what a character carries is drawn relative to the eye
-  (a model declares its hold in its file; stated defaults), at the hip and, while the right
-  mouse button or the pad's left trigger is held, on its sight line; `sim.input {aiming}`
-  narrows the dispersion and is the only part the simulation hears. Open: a visible pose of
+  (a model declares its hold in its file; stated defaults), at the hip and, while the `aim`
+  action is held (the right mouse button or the pad's left trigger by default), on its sight
+  line; `sim.input {aiming}` narrows the dispersion and is the only part the simulation hears.
+  Open: a visible pose of
   the arms, a magnifying optic's field of view, a second hold for a sidearm.
+
+Begun 2026-11-28 out of turn, at the owner's request: **the controls are data**
+(`design/controls.md`, `decisions.md`). Named actions (buttons, held axes, relative axes) with
+bindings (a device input by its physical name, modifiers, a trigger, a scale), layered as the
+engine's defaults, a pack's `controls.json` and the user's own overrides; a resolver tells a
+hold, a toggle, a double tap and a long press apart, and Ctrl and the wheel adjust the stance
+while the plain wheel stays free. The host commands `input.actions`, `input.bind`,
+`input.unbind`, `input.reset` and `input.conflicts` read and change the map; the window's
+`Controls` reads it instead of matching keys. Wired into the integration branch 2026-11-29:
+`aim` is an action (the right mouse button and the pad's left trigger, which no longer runs),
+and the window turns the stance's, the lean's and the free look's actions into the fields
+`sim.input` has (`stance`, `stance_adjust`, `lean_adjust`, `head_yaw_deg`, `head_pitch_deg`;
+`design/controls.md`, *From the actions to the simulation's fields*). Open:
+
+- the controls menu, drawn in the window and operated through the same commands;
+- `reload`: no field of `sim.input` yet, so the window holds its value and passes none on;
+- in the browser, a pack's `controls.json` beside a fetched world (today only a project or a
+  world file with a pack brings one), and something that changes the map there (the menu).
 
 ## M11: Mods and distribution
 

@@ -9,9 +9,12 @@
 //!
 //! - [`rpc`]: `{"id", "method", "params"}` in, `{"id", "ok", "result" | "error"}` out.
 //! - [`mcp`]: the Model Context Protocol (JSON-RPC 2.0, one message per line).
+//! - [`controls`]: the host's action map (controls as data: actions, bindings, layered as the
+//!   defaults, a pack's `controls.json` and the user's own overrides) and the `input.*`
+//!   commands that read and change it (`docs/design/controls.md`).
 //! - [`Host`]: what both run: the engine's commands plus the host's own (`file.*`,
-//!   `project.*`, `pack.*`, `asset.*`, `terrain.import`, `edit.*`, `view.render`), one
-//!   namespace and one listing
+//!   `project.*`, `pack.*`, `asset.*`, `terrain.import`, `edit.*`, `view.render`, `input.*`),
+//!   one namespace and one listing
 //!   ([`Host::command_docs`]), and batches. A world file finds the pack its models come from
 //!   ([`find_pack_above`]: the nearest `pack.json` above it, the pack `file.open` names, the
 //!   host's [`Host::with_pack`], or last the `assets/` folder an export wrote beside it with
@@ -28,6 +31,7 @@
 #[cfg(not(target_arch = "wasm32"))]
 mod assets;
 mod commands;
+pub mod controls;
 pub mod docs;
 mod fields;
 #[cfg(not(target_arch = "wasm32"))]
@@ -47,6 +51,8 @@ pub mod socket;
 #[cfg(not(target_arch = "wasm32"))]
 mod terrain_cache;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub use controls::{config_dir, user_controls_file};
 pub use docs::{CommandDoc, ParamDoc};
 pub use host::{
     Access, CameraRequest, DEFAULT_MAX_WORLD_BYTES, Frame, Host, Indexer, PictureShadowFilter,

@@ -19,6 +19,7 @@ use crate::pose::{Pose, Poses};
 use crate::rig::{self, ViewMode};
 use gamecraft_automation::{Access, Host, rpc};
 use gamecraft_engine::Session;
+use gamecraft_engine::controls::{Input, Layer};
 use gamecraft_render::effects::IMPACT_LIFE_S;
 use gamecraft_render::held::{Aim, Held, Sway, fov_deg};
 use gamecraft_render::{Camera, Effects, Impact, Shot, Tracer};
@@ -26,6 +27,7 @@ use gamecraft_sim::{DT, Posture, Sim};
 use gamecraft_world::{Character, Entity, EntityId, HeightField, World};
 use serde_json::{Value, json};
 use std::fmt;
+use std::sync::Arc;
 use web_time::Instant;
 
 /// How long the start of a game took, in milliseconds ([`Game::start_timings`],
@@ -193,6 +195,15 @@ fn same_name(name: &str, wanted: &str) -> bool {
 
 /// The character the camera follows in `world` by `follow`: the first character in id order,
 /// or the first one of that name. One walk; `None` when there is none.
+/// Milliseconds of a frame's `frame_s` seconds (not a number or negative is nothing).
+fn frame_s_to_ms(frame_s: f64) -> f64 {
+    if frame_s.is_finite() && frame_s > 0.0 {
+        frame_s * 1000.0
+    } else {
+        0.0
+    }
+}
+
 fn first_character(world: &World, follow: &Follow) -> Option<EntityId> {
     world
         .entities()
@@ -340,6 +351,11 @@ pub struct Game {
     searches: u64,
     /// How long the start took, for [`Game::open_line`].
     start: StartTimings,
+    /// The revision of the host's controls when the user's overrides were last kept
+    /// ([`Game::keep_controls`]).
+    controls_saved: u64,
+    /// Whether the window keeps the user's overrides when they change ([`Game::persist_controls`]).
+    keeps_controls: bool,
     /// The characters of the world shown while nothing plays, and the view revision they were
     /// listed at: while playing they are the simulation's bodies and nothing is cached.
     stopped_characters: (Option<u64>, Vec<EntityId>),
@@ -520,7 +536,13 @@ impl Game {
                 sim_start_ms: 0.0,
             },
             stopped_characters: (None, Vec::new()),
+            controls_saved: 0,
+            keeps_controls: false,
         };
+        // The controls hold the host's map as it stands (the defaults and the pack's came with
+        // the host; the user's own are loaded by the window, see [`Game::load_user_controls`]).
+        game.controls_saved = game.host.controls().revision();
+        game.refresh_controls();
         // The window steps every frame and replays nothing: the journal's hash after each tick
         // would walk every entity of the world, so it records ticks only.
         game.session_mut().set_journal_hashes(false);
@@ -672,16 +694,112 @@ impl Game {
         self.paused
     }
 
-    /// A key went down or up. Window keys act here (F1, F5, P); the action is returned so the
-    /// window can do its part (Esc releases the pointer).
+    /// A key of the default map went down or up; [`Game::input`] by the key's input.
     pub fn key(&mut self, key: Key, pressed: bool) -> Option<Action> {
-        let action = self.controls.key(key, pressed);
-        self.act(action);
-        action
+        self.input(key.input(), pressed)
     }
 
-    /// A gamepad snapshot for a frame of `dt_s` seconds: sticks and buttons go into the same
-    /// controls as the keys (start pauses, select switches the view).
+    /// A button went down or up: a key, a mouse button or a pad button, by the controls'
+    /// input (`KeyR`, `MouseLeft`, `PadSouth`). What it does is the controls' map (the
+    /// defaults, a pack's `controls.json`, the user's overrides). The window's actions act
+    /// here (pause, restart, the view); `Some(Action::Release)` says the pointer is released.
+    pub fn input(&mut self, input: Input, pressed: bool) -> Option<Action> {
+        self.refresh_controls();
+        self.controls.input(input, pressed);
+        self.acted()
+    }
+
+    /// One notch of the mouse wheel, up or down: with Ctrl it adjusts the stance where
+    /// something binds that, and is free for another action otherwise.
+    pub fn wheel(&mut self, up: bool) -> Option<Action> {
+        self.refresh_controls();
+        self.controls.wheel(up);
+        self.acted()
+    }
+
+    /// Does what the window actions that fired ask of the game itself; whether one of them
+    /// releases the pointer.
+    fn acted(&mut self) -> Option<Action> {
+        let mut release = false;
+        for action in self.controls.take_actions() {
+            release |= action == Action::Release;
+            self.act(Some(action));
+        }
+        release.then_some(Action::Release)
+    }
+
+    /// Gives the controls the host's map when it moved (`input.bind` over a control line): a
+    /// key held stays held and nothing fires.
+    fn refresh_controls(&mut self) {
+        if self.controls.revision() != self.host.controls().revision() {
+            let map = Arc::new(self.host.controls().clone());
+            self.controls.set_map(map);
+        }
+    }
+
+    /// Keeps the user's own overrides when they changed: natively in the config folder, in
+    /// the browser in the page's local storage. What cannot be kept is told once.
+    fn keep_controls(&mut self) {
+        let revision = self.host.controls().revision();
+        if revision == self.controls_saved || !self.keeps_controls {
+            return;
+        }
+        self.controls_saved = revision;
+        #[cfg(not(target_arch = "wasm32"))]
+        match self.host.save_user_controls() {
+            Ok(_) => {}
+            Err(e) => self.error(format!(
+                "the controls are changed for this session only: {e}"
+            )),
+        }
+        #[cfg(target_arch = "wasm32")]
+        if let Err(e) =
+            crate::web::local_storage_set(crate::web::CONTROLS_KEY, &self.host.user_controls_text())
+        {
+            self.error(e);
+        }
+    }
+
+    /// Natively, the user's own overrides of the controls from their file in the config
+    /// folder (`docs/design/controls.md`): the window calls it once at its start. A file that
+    /// cannot be used is told once, and the defaults stand for it. In the browser the page
+    /// hands them over itself ([`Game::read_user_controls`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn load_user_controls(&mut self) {
+        if let Some(warning) = self.host.load_user_controls() {
+            self.told.push(format!("GameCraft: {warning}"));
+        }
+        self.controls_saved = self.host.controls().revision();
+        self.refresh_controls();
+    }
+
+    /// From now on the window keeps the user's own overrides whenever they change
+    /// ([`Game::keep_controls`]): natively in the config folder, in the browser in the page's
+    /// local storage. A game that is not a window (a test, a tool) keeps nothing.
+    pub fn persist_controls(&mut self, on: bool) {
+        self.keeps_controls = on;
+    }
+
+    /// The user's own overrides as the text of a controls file: what the page's local storage
+    /// kept. A file that cannot be used is told, and the defaults stand.
+    pub fn read_user_controls(&mut self, text: Option<String>) {
+        let Some(text) = text else {
+            return;
+        };
+        match Layer::parse(&text) {
+            Ok(layer) => self.host.controls_mut().set_user(layer),
+            Err(why) => self.told.push(format!(
+                "GameCraft: the controls kept by this page are not used, and the defaults \
+                 are: {why}"
+            )),
+        }
+        self.controls_saved = self.host.controls().revision();
+        self.refresh_controls();
+    }
+
+    /// A gamepad snapshot for a frame of `dt_s` seconds: every stick and button goes into the
+    /// same controls as the keys, and the map says what each does (by default start pauses
+    /// and select switches the view).
     pub fn pad(&mut self, state: &PadState, dt_s: f64) {
         for action in self.pad.update(state, dt_s, &mut self.controls) {
             self.act(Some(action));
@@ -747,7 +865,7 @@ impl Game {
         self.controls.look(dx, dy);
     }
 
-    /// The fire button (left mouse) went down or up; the launcher fires while it is held.
+    /// The left mouse button went down or up (fire, unless the map says otherwise).
     pub fn fire(&mut self, held: bool) {
         self.controls.set_fire(held);
     }
@@ -794,8 +912,8 @@ impl Game {
         }
         self.aim.advance(self.clock_s);
         self.lag_deg = self.sway.lag_deg(
-            self.controls.yaw_deg(),
-            self.controls.pitch_deg(),
+            self.controls.view_yaw_deg(),
+            self.controls.view_pitch_deg(),
             self.clock_s,
         );
     }
@@ -803,6 +921,11 @@ impl Game {
     /// The window lost the keyboard: every key is let go.
     pub fn release_keys(&mut self) {
         self.controls.release_all();
+    }
+
+    /// The pointer was released: the mouse's buttons are let go, the keys stay.
+    pub fn release_mouse(&mut self) {
+        self.controls.release_mouse();
     }
 
     /// A frame of `frame_s` seconds passed: honours the world's view rule as it stands now,
@@ -814,6 +937,11 @@ impl Game {
             self.clock_s += frame_s;
         }
         self.held_motion();
+        self.refresh_controls();
+        // The time of the controls: a hold or a long press that is due turns on.
+        self.controls.advance_ms(frame_s_to_ms(frame_s));
+        self.acted();
+        self.keep_controls();
         if !self.session().is_playing() || self.paused {
             self.step.reset();
             self.refresh_player();
@@ -1000,13 +1128,15 @@ impl Game {
             yaw_deg: entity.rotation_y_deg,
             posture: Posture::default(),
         });
+        // Where the view looks: the body's facing and tilt, with the head's while free look is
+        // held (the body and the muzzle stay; the simulation's head follows within a tick).
         let (yaw, pitch) = (
-            self.controls.yaw_deg(),
-            self.controls.pitch_deg() + kick_deg,
+            self.controls.view_yaw_deg(),
+            self.controls.view_pitch_deg() + kick_deg,
         );
-        // The eye by the posture (stance, lean, lying), turned to where the player looks: the
-        // body follows within a tick.
-        let eye = rig::eye(&pose, character, yaw);
+        // The eye by the posture (stance, lean, lying), turned to where the body looks: it
+        // follows the mouse within a tick.
+        let eye = rig::eye(&pose, character, self.controls.yaw_deg());
         match self.view {
             ViewMode::FirstPerson => rig::first_person_at(eye, yaw, pitch),
             ViewMode::ThirdPerson => rig::third_person_at(eye, yaw, pitch, heights),
@@ -1219,7 +1349,11 @@ impl Game {
             return;
         };
         let record = self.controls.record();
-        if self.sent == Some((player, record)) {
+        if self
+            .sent
+            .as_ref()
+            .is_some_and(|(id, sent)| *id == player && *sent == record)
+        {
             return;
         }
         match record.send(self.host.session_mut(), player) {

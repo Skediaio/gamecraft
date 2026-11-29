@@ -1,0 +1,416 @@
+//! The host's controls: its action map ([`ActionMap`]), the `input.*` commands that read and
+//! change it, the layer a pack's `controls.json` adds when a project or a world file with a
+//! pack is opened, and where the user's own overrides are kept (`docs/design/controls.md`).
+//!
+//! The map is the host's, not the document's: it says how a person at this host plays, so it is
+//! never written into a world, never hashed and never in a journal. A window reads it every
+//! frame and keeps the user's layer in the config folder (natively; the browser keeps it in its
+//! local storage) whenever it changes.
+
+use crate::commands::{host_spec, strip_owner};
+use crate::fields::Fields;
+use crate::host::Host;
+use gamecraft_engine::ParamType as T;
+use gamecraft_engine::controls::{Action, ActionMap, Binding, Change, Conflict, Listed};
+use serde_json::{Value, json};
+use std::path::PathBuf;
+
+// The browser has no files: no packs read from folders, and no user's file (the page keeps
+// the user's layer in its local storage).
+#[cfg(not(target_arch = "wasm32"))]
+use gamecraft_engine::controls::{CONTROLS_FILE, Layer, MAX_CONTROLS_BYTES, action_of};
+#[cfg(not(target_arch = "wasm32"))]
+use gamecraft_project::PackSource;
+#[cfg(not(target_arch = "wasm32"))]
+use std::collections::BTreeMap;
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::Path;
+
+/// The folder the user's overrides are kept in, below the config folder.
+#[cfg(not(target_arch = "wasm32"))]
+const USER_DIR: &str = "gamecraft";
+
+/// The specs of the host's `input.*` commands, in the shape of the engine's.
+pub(crate) fn specs() -> Vec<gamecraft_engine::CommandSpec> {
+    vec![
+        host_spec(
+            "input.actions",
+            "Input Actions",
+            "Lists every action of the controls with its bindings and where each comes from: \
+             the engine's defaults, a pack's controls.json or the user's own overrides \
+             (input.bind, input.unbind, input.reset). An action is a button (`jump`, `fire`) or \
+             an axis (`move_forward`, `look_x`), has a label and a group, and feeds `sim.input` \
+             or the window; a binding is a device input with optional modifiers, a trigger and, \
+             for an axis, a scale. For each action the top layer that has it gives its whole \
+             list.",
+            vec![],
+            "{revision, actions: [{id, label, group, kind: \"button\" | \"axis\" | \"relative\", \
+             output: \"input\" | \"window\", source: \"default\" | \"pack\" | \"user\", bindings: \
+             [{input, modifiers: [names], trigger, scale, source}]}]}",
+            json!({}),
+        ),
+        host_spec(
+            "input.bind",
+            "Bind Input",
+            "Binds a device input to an action in the user's own overrides: added to the \
+             action's bindings, or with `replace` as its only one. The list starts as a copy of \
+             what the layers below give the first time the action is touched, so one binding \
+             moves nothing else; a binding that is already there changes nothing. The same \
+             input with the same modifiers on another action is a conflict: it is reported in \
+             the answer and by input.conflicts, never overwritten.",
+            vec![
+                param_action("The action's id (input.actions lists them).", true),
+                gamecraft_engine::param(
+                    "binding",
+                    T::Any,
+                    "`KeyW`, `ctrl+WheelUp` (the last item is the input, the ones before it are \
+                     modifiers: ctrl, shift, alt), or an object {input, modifiers: [names], \
+                     trigger: press | release | hold | toggle | double_tap | long_press, \
+                     scale}: a trigger is for a button, a scale (1, -1, 0.5) for an axis.",
+                )
+                .required(),
+                gamecraft_engine::param(
+                    "replace",
+                    T::Boolean,
+                    "Make it the action's only binding.",
+                )
+                .default(json!(false)),
+            ],
+            "{action, changed, source, bindings: [{input, modifiers, trigger, scale, source}], \
+             conflicts: [{input, modifiers, actions: [{action, source}]}]}",
+            json!({"action": "reload", "binding": "KeyR"}),
+        ),
+        host_spec(
+            "input.unbind",
+            "Unbind Input",
+            "Takes a binding off an action in the user's own overrides: those of the same input \
+             and modifiers, or every binding of the action when `binding` is left out. A \
+             binding the action does not have is an error naming the ones it has.",
+            vec![
+                param_action("The action's id (input.actions lists them).", true),
+                gamecraft_engine::param(
+                    "binding",
+                    T::Any,
+                    "The binding to take off, as input.bind takes it; only its input and its \
+                     modifiers count. Left out: every binding of the action.",
+                ),
+            ],
+            "{action, changed, source, bindings: [{input, modifiers, trigger, scale, source}], \
+             conflicts: [{input, modifiers, actions: [{action, source}]}]}",
+            json!({"action": "interact", "binding": "KeyE"}),
+        ),
+        host_spec(
+            "input.reset",
+            "Reset Input",
+            "Forgets the user's own overrides of `action`, or of every action when it is left \
+             out: the pack's or the default bindings give them again.",
+            vec![param_action(
+                "The action's id; left out, every action.",
+                false,
+            )],
+            "{reset: [ids], actions: [{action, source, bindings: [{input, modifiers, trigger, \
+             scale, source}], conflicts}]}",
+            json!({"action": "interact"}),
+        ),
+        host_spec(
+            "input.conflicts",
+            "Input Conflicts",
+            "Lists every device input, with its modifiers, that two actions are bound to: both \
+             act when it is pressed. input.bind and input.unbind report the conflicts of their \
+             action.",
+            vec![],
+            "{conflicts: [{input, modifiers, actions: [{action, source}]}]}",
+            json!({}),
+        ),
+    ]
+}
+
+/// The `action` parameter of the `input.*` commands.
+fn param_action(doc: &str, required: bool) -> gamecraft_engine::ParamSpec {
+    let param = gamecraft_engine::param("action", T::String, doc);
+    if required { param.required() } else { param }
+}
+
+/// Runs one of them; `spec.check` and [`Fields::new`] have run.
+pub(crate) fn run(host: &mut Host, command: &str, p: &Fields) -> Result<Value, String> {
+    match command {
+        "input.actions" => Ok(json!({
+            "revision": host.controls().revision(),
+            "actions": host
+                .controls()
+                .listed()
+                .iter()
+                .map(Listed::to_json)
+                .collect::<Vec<_>>(),
+        })),
+        "input.conflicts" => Ok(json!({
+            "conflicts": host
+                .controls()
+                .conflicts()
+                .iter()
+                .map(Conflict::to_json)
+                .collect::<Vec<_>>(),
+        })),
+        "input.bind" => {
+            let action = action_param(p)?;
+            let replace = p.bool("replace").map_err(strip_owner)?.unwrap_or(false);
+            let binding = binding_param(action, p, true)?.ok_or_else(|| p.missing("binding"))?;
+            host.controls_mut()
+                .bind(action.id, binding, replace)
+                .map(|change| change.to_json())
+        }
+        "input.unbind" => {
+            let action = action_param(p)?;
+            let binding = binding_param(action, p, false)?;
+            host.controls_mut()
+                .unbind(action.id, binding.as_ref())
+                .map(|change| change.to_json())
+        }
+        "input.reset" => {
+            let action = p.str("action").map_err(strip_owner)?;
+            let changes = host.controls_mut().reset(action)?;
+            Ok(json!({
+                "reset": changes.iter().map(|c: &Change| c.action.id).collect::<Vec<_>>(),
+                "actions": changes.iter().map(Change::to_json).collect::<Vec<_>>(),
+            }))
+        }
+        other => Err(format!("`{other}` is not a host command (a bug)")),
+    }
+}
+
+/// The action `p` names, or the error with the nearest id.
+#[cfg(not(target_arch = "wasm32"))]
+fn action_param(p: &Fields) -> Result<&'static Action, String> {
+    let id = p.required_str("action").map_err(strip_owner)?;
+    action_of(id).ok_or_else(|| gamecraft_engine::controls::unknown_action(id))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn action_param(_p: &Fields) -> Result<&'static Action, String> {
+    // The browser has no control lines and no menu yet: nothing reaches this; the map is read
+    // through input.actions when something does.
+    Err("no action was named".to_string())
+}
+
+/// The `binding` parameter for `action`: the short form or the object, checked against the
+/// action. `None` when it is left out, an error when `required`.
+#[cfg(not(target_arch = "wasm32"))]
+fn binding_param(
+    action: &'static Action,
+    p: &Fields,
+    required: bool,
+) -> Result<Option<Binding>, String> {
+    let Some(value) = p.get("binding") else {
+        return if required {
+            Err(p.missing("binding"))
+        } else {
+            Ok(None)
+        };
+    };
+    Binding::parse(action, value)
+        .map(Some)
+        .map_err(|why| format!("`binding`: {why}"))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn binding_param(
+    _action: &'static Action,
+    _p: &Fields,
+    _required: bool,
+) -> Result<Option<Binding>, String> {
+    Ok(None)
+}
+
+impl Host {
+    /// The host's action map: every action with its bindings, layered.
+    pub fn controls(&self) -> &ActionMap {
+        &self.controls
+    }
+
+    /// The action map, to change.
+    pub fn controls_mut(&mut self) -> &mut ActionMap {
+        &mut self.controls
+    }
+
+    /// The user's own overrides as the text of a controls file ([`ActionMap::user`]).
+    pub fn user_controls_text(&self) -> String {
+        self.controls.user().to_text()
+    }
+
+    /// Natively, the user's overrides from their file in the config folder
+    /// ([`config_dir`]): a warning when the file is there and cannot be used (nothing is taken
+    /// from a file with an error) or cannot be read, `None` when all is well or there is none.
+    /// In the browser there is no file: the page keeps them in its local storage.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn load_user_controls(&mut self) -> Option<String> {
+        let path = config_dir().map(|dir| user_controls_file(&dir))?;
+        self.read_user_controls(&path)
+    }
+
+    /// The user's overrides from the file `path`, as [`Host::load_user_controls`] reads them.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn read_user_controls(&mut self, path: &Path) -> Option<String> {
+        match read_small(path) {
+            Err(why) => Some(why),
+            Ok(None) => None,
+            Ok(Some(text)) => match Layer::parse(&text) {
+                Ok(layer) => {
+                    self.controls.set_user(layer);
+                    None
+                }
+                Err(why) => Some(format!(
+                    "the controls file {} is not used, and the defaults are: {why}",
+                    path.display()
+                )),
+            },
+        }
+    }
+
+    /// Natively, writes the user's own overrides to their file in the config folder
+    /// ([`config_dir`]) through a temporary file and a rename: the path written, or `None` where
+    /// there is no config folder to keep them (and in the browser). An empty layer removes the
+    /// file.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn save_user_controls(&self) -> Result<Option<PathBuf>, String> {
+        let Some(path) = config_dir().map(|dir| user_controls_file(&dir)) else {
+            return Ok(None);
+        };
+        self.write_user_controls(&path)?;
+        Ok(Some(path))
+    }
+
+    /// Writes the user's own overrides to `path`, as [`Host::save_user_controls`] does.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn write_user_controls(&self, path: &Path) -> Result<(), String> {
+        if self.controls.user().is_empty() {
+            if path.exists() {
+                return std::fs::remove_file(path).map_err(|e| {
+                    format!(
+                        "the controls file {} cannot be removed: {e}",
+                        path.display()
+                    )
+                });
+            }
+            return Ok(());
+        }
+        let parent = path
+            .parent()
+            .ok_or_else(|| format!("the controls file {} has no folder", path.display()))?;
+        std::fs::create_dir_all(parent).map_err(|e| {
+            format!(
+                "the folder {} for the controls cannot be made: {e}",
+                parent.display()
+            )
+        })?;
+        crate::files::write_whole(path, self.user_controls_text().as_bytes()).map_err(|e| {
+            format!(
+                "the controls file {} cannot be written: {e}",
+                path.display()
+            )
+        })
+    }
+
+    /// In the browser there is no file to read: the page hands the user's layer over itself.
+    #[cfg(target_arch = "wasm32")]
+    pub fn load_user_controls(&mut self) -> Option<String> {
+        None
+    }
+
+    /// In the browser there is no file to write: the page keeps the user's layer in its local
+    /// storage.
+    #[cfg(target_arch = "wasm32")]
+    pub fn save_user_controls(&self) -> Result<Option<PathBuf>, String> {
+        Ok(None)
+    }
+
+    /// The pack layer becomes what the `controls.json` files of `packs` say (a later pack's
+    /// list of an action replaces an earlier one's); the warnings name the files not used.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn take_pack_controls(
+        &mut self,
+        packs: &BTreeMap<String, PackSource>,
+    ) -> Vec<String> {
+        let (layer, warnings) = of_packs(packs);
+        self.controls.set_pack(layer);
+        warnings
+    }
+
+    /// Forgets the pack layer (a world without a pack is opened).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn clear_pack_controls(&mut self) {
+        self.controls.set_pack(Layer::new());
+    }
+}
+
+/// The `controls.json` of every pack in `packs` (as the project's reader read them), merged
+/// into one layer: a later pack's list of an action replaces an earlier one's. A file that is
+/// not a valid controls file adds nothing and is a warning naming its pack.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn of_packs(packs: &BTreeMap<String, PackSource>) -> (Layer, Vec<String>) {
+    let mut merged = Layer::new();
+    let mut warnings = Vec::new();
+    for (id, source) in packs {
+        let Some(text) = source.files.get(CONTROLS_FILE) else {
+            continue;
+        };
+        match Layer::parse(text) {
+            Ok(layer) => {
+                for (action, bindings) in layer.iter() {
+                    merged.set(action, bindings.to_vec());
+                }
+            }
+            Err(why) => warnings.push(format!(
+                "the pack `{id}` has a {CONTROLS_FILE} that is not used, and the defaults are \
+                 for it: {why}"
+            )),
+        }
+    }
+    (merged, warnings)
+}
+
+/// The user's config folder: `XDG_CONFIG_HOME` when it names an absolute path, else
+/// `$HOME/.config` (Windows: `%APPDATA%`); `None` when neither is set.
+#[cfg(all(not(target_arch = "wasm32"), not(windows)))]
+pub fn config_dir() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("XDG_CONFIG_HOME") {
+        let path = PathBuf::from(dir);
+        if path.is_absolute() {
+            return Some(path);
+        }
+    }
+    let home = std::env::var_os("HOME")?;
+    Some(PathBuf::from(home).join(".config"))
+}
+
+/// The user's config folder on Windows: `%APPDATA%`; `None` when it is not set or relative.
+#[cfg(all(not(target_arch = "wasm32"), windows))]
+pub fn config_dir() -> Option<PathBuf> {
+    std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+}
+
+/// The user's controls file inside the config folder: `gamecraft/controls.json`.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn user_controls_file(config_dir: &Path) -> PathBuf {
+    config_dir.join(USER_DIR).join(CONTROLS_FILE)
+}
+
+/// The text of a small file: `None` when there is none; an error when it cannot be read or is
+/// larger than [`MAX_CONTROLS_BYTES`].
+#[cfg(not(target_arch = "wasm32"))]
+fn read_small(path: &Path) -> Result<Option<String>, String> {
+    let unreadable =
+        |e: std::io::Error| format!("the controls file {} cannot be read: {e}", path.display());
+    let Ok(metadata) = std::fs::metadata(path) else {
+        return Ok(None);
+    };
+    let size = usize::try_from(metadata.len()).unwrap_or(usize::MAX);
+    if size > MAX_CONTROLS_BYTES {
+        return Err(format!(
+            "the controls file {} is {size} bytes, over the {MAX_CONTROLS_BYTES} read",
+            path.display()
+        ));
+    }
+    std::fs::read_to_string(path).map(Some).map_err(unreadable)
+}
