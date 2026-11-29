@@ -153,8 +153,10 @@ is bit-identical: the example world played for 600 ticks with every kind of inpu
 final hashes are the golden hashes of the CLI tests), `query.aim` solutions in still air and in
 wind, a 4 km noise terrain with layers, paint rules and sculpting (heights in bands of 128 rows,
 layer weights, interpolated heights and normals), two `entity.scatter` calls with the
-document they leave, and the navigation mesh of a built world (the hash of every tile and five
-`nav.path` answers). A difference fails with the scenario and its first differing tick or band.
+document they leave, the navigation mesh of a built world (the hash of every tile and five
+`nav.path` answers), and a launcher's sight and zero (the elevation it is solved to, as its
+bits; shots at screens; a zeroed guard's fight, every second). A difference fails with the
+scenario and its first differing tick or band.
 Not covered yet: rendering (pictures may differ between GPUs; they are not part of the state),
 threads (the simulation has none), and browsers other than Node's V8 (wasm floating point is
 specified exactly, apart from NaN bit patterns, which the simulation never stores).

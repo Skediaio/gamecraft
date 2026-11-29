@@ -6,7 +6,7 @@ use crate::params::Params;
 use crate::play_cmds::posture_of;
 use crate::session::{Handler, Registration, Session};
 use crate::spec::{CommandSpec, ParamType as T, param, spec};
-use gamecraft_sim::aim::{AIM_TOLERANCE_M, aim_point_at, solve};
+use gamecraft_sim::aim::{AIM_TOLERANCE_M, Zero, aim_point_at, solve};
 use gamecraft_sim::combat::muzzle;
 use gamecraft_world::{EntityId, World};
 use serde_json::{Value, json};
@@ -23,9 +23,11 @@ fn aim_spec() -> CommandSpec {
         "Aim",
         &format!(
             "The firing solution of the launcher of `from` (or of `launcher`, fired from \
-             `from`'s muzzle: a character's eyes) at a point or an entity (a character's chest, \
-             a shape's middle) in the current world, in its air and wind: the yaw and pitch to \
-             give sim.fire or sim.input. It flies trial shots with the simulation's own flight \
+             `from`'s bore: a character's eyes, sight_height_m lower with a sight) at a point or \
+             an entity (a character's chest, a shape's middle) in the current world, in its air \
+             and wind: the yaw and pitch to give sim.fire or sim.input (the sight line's: with \
+             a zero the bore is raised over it by the elevation of the zero, already allowed \
+             for). It flies trial shots with the simulation's own flight \
              model and corrects the aim until one passes within {AIM_TOLERANCE_M} m of the \
              target, at most 40 trials; the low, direct solution only (pitch at most 45 \
              degrees). `reachable` is false when the target is beyond the projectile's flight. \
@@ -47,7 +49,7 @@ fn aim_spec() -> CommandSpec {
             ),
         ],
         "{yaw_deg, pitch_deg, time_of_flight_s, drop_m, drift_m, reachable, miss_m (null when \
-         every trial fell short), from: [x, y, z] (the muzzle), target: [x, y, z]}",
+         every trial fell short), from: [x, y, z] (the bore), target: [x, y, z]}",
         json!({"from": "Scout", "to": [0, 1, -60]}),
     )
     .query()
@@ -120,9 +122,15 @@ fn aim(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
     let to = target(session, &p, world, from_id)?;
     let muzzle = muzzle(from, launcher, &posture_of(session, from_id));
     let s = solve(world, session.current_heights(), muzzle, launcher, to);
+    // The solution is the bore's; a launcher with a zero raises its bore over the look it is
+    // given, so that much comes off the pitch.
+    let elevation = match session.live() {
+        Some(sim) => sim.zero_elevation_deg(launcher),
+        None => Zero::of(launcher).map_or(0.0, Zero::elevation_deg),
+    };
     Ok(json!({
         "yaw_deg": s.yaw_deg,
-        "pitch_deg": s.pitch_deg,
+        "pitch_deg": s.pitch_deg - elevation,
         "time_of_flight_s": s.time_of_flight_s,
         "drop_m": s.drop_m,
         "drift_m": s.drift_m,

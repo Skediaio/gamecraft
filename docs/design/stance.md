@@ -62,7 +62,7 @@ same pace, never jumps.
 
 | | Value |
 |---|---|
-| **Eye and muzzle** | over the feet by the upright share of `eye_height_m`; a character fires from its eyes |
+| **Eye and muzzle** | over the feet by the upright share of `eye_height_m`; a character aims from its eyes, and its bore is `launcher.sight_height_m` below them with a sight (`ballistics.md`, *The sight*) |
 | **Collider** the solids push and the ground catches | a circle of `radius_m` under a body the upright share of `height_m` tall: a low box is a step for every stance, a table 1.4 m up lets a prone body through and stops a standing one |
 | **Hit volume** | a capsule from the feet to the head: standing, the capsule every world had (feet to `height_m`, `radius_m` wide); crouched, as tall as the collider; prone, lying along the facing from the feet to a head end `height_m - 2 * radius_m` (1.2 m) ahead, as thin as half its own height (radius 0.18 m) |
 | **Speed** | the share in the ladder table, of the walking speed; `run` counts standing only (so prone crawls at 0.40 m/s, crouched a character moves at 0.96 m/s, run or not) |

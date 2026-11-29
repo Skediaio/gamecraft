@@ -37,8 +37,32 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "terrain-4km",
             "scatter",
             "navigation",
+            "zeroed-shot",
         ]
     );
+}
+
+#[test]
+fn the_zeroed_shot_scenario_hashes_its_elevation_its_hits_and_its_ticks() {
+    let o = outcome("zeroed-shot");
+    assert_eq!(
+        labels(&o),
+        [
+            "tick 0",
+            "elevation",
+            "query.aim",
+            "hit at 100 m",
+            "hit at 200 m",
+            "hit at 300 m",
+            "hit at 400 m",
+            // 56 ticks after the start: the four shots flew to their screens first.
+            "tick 116",
+            "tick 176",
+            "tick 236",
+            "guard's first hit",
+        ]
+    );
+    assert!(o.hashes.iter().all(|(_, h)| h.len() == 16));
 }
 
 #[test]

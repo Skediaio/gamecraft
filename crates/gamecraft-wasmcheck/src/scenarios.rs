@@ -391,6 +391,166 @@ pub fn navigation(hashes: &mut Hashes) -> Result<(), String> {
     Ok(())
 }
 
+/// The tick and state hash of a playing session, recorded as its checkpoint (as [`Play`]
+/// does).
+fn checkpoint(session: &Session, hashes: &mut Hashes) -> Result<(), String> {
+    let sim = session
+        .live()
+        .ok_or_else(|| "the simulation stopped during the play".to_owned())?;
+    hashes.push((format!("tick {}", sim.tick()), hex(sim.state_hash())));
+    Ok(())
+}
+
+/// The first `hit` event of the steps of one `sim.step` answer, as JSON; `None` without one.
+fn first_hit(answer: &Value) -> Option<&Value> {
+    answer.get("events")?.as_array()?.iter().find(is_hit)
+}
+
+/// Whether an event of a `sim.step` answer is a `hit`.
+fn is_hit(event: &&Value) -> bool {
+    event.get("event").is_some_and(|e| e == "hit")
+}
+
+/// A launcher with a sight and a far zero (`docs/design/ballistics.md`, *The sight*) on a flat
+/// range: the elevation of its zero (as JSON, so every bit of it counts), `query.aim`'s
+/// answer for a target, shots at a level look hitting screens 100 to 400 m away, and a guard
+/// with the same zeroed launcher firing at an enemy 100 m north, hashed every second for three
+/// seconds, with the point its first shot hit.
+pub fn zeroed(hashes: &mut Hashes) -> Result<(), String> {
+    let mut session = Session::new(World::new("zeroed", 21));
+    run(
+        &mut session,
+        "terrain.set",
+        &json!({"kind": "flat", "size_m": 512, "cell_m": 4}),
+    )?;
+    run(
+        &mut session,
+        "environment.set",
+        &json!({"wind_speed_mps": 0}),
+    )?;
+    // The 5.56 mm M855 from a 508 mm barrel, a sight 6.5 cm over the bore, zeroed at 300 m.
+    let round = json!({
+        "type": "launcher", "muzzle_velocity_mps": 922, "mass_kg": 0.004,
+        "ballistic_coefficient": 135, "dispersion_mrad": 0, "rate_s": 0.1, "magazine": 30,
+        "muzzle_height_m": 1.5, "max_flight_s": 60,
+        "sight_height_m": 0.065, "zero_m": 300
+    });
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Post", "at": [0, 0], "components": [round.clone()]}),
+    )?;
+    for range in [100, 200, 300, 400] {
+        run(
+            &mut session,
+            "entity.add",
+            &json!({
+                "name": format!("Screen {range}"),
+                "position": [0, 15, -(f64::from(range) + 0.005)],
+                "components": [{"type": "shape", "kind": "box", "size": [40, 30, 0.01], "solid": true}],
+            }),
+        )?;
+    }
+    // The guard's: the same round and zero, with a soldier's spread.
+    let mut rifle = round.clone();
+    if let Some(fields) = rifle.as_object_mut() {
+        fields.insert("dispersion_mrad".into(), json!(0.5));
+    }
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Guard", "at": [100, 0], "components": [
+            {"type": "character"}, {"type": "health"}, rifle,
+            {"type": "behaviour", "mode": "guard", "team": "red", "reaction_s": 0.5}
+        ]}),
+    )?;
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Enemy", "at": [100, -100], "components": [
+            {"type": "character"}, {"type": "health", "max": 1000, "current": 1000},
+            {"type": "tags", "tags": ["team:blue"]}
+        ]}),
+    )?;
+    let named = |name: &str| {
+        session
+            .document()
+            .entities()
+            .find(|e| e.name == name)
+            .map(|e| e.id.0)
+            .ok_or_else(|| format!("no entity named {name}"))
+    };
+    let post = named("Post")?;
+    let enemy = named("Enemy")?;
+    let mut play = Session::new(session.document().clone());
+    run(&mut play, "sim.start", &json!({}))?;
+    checkpoint(&play, hashes)?;
+    // The elevation of the zero.
+    let elevation = play
+        .live()
+        .ok_or_else(|| "the simulation stopped during the play".to_owned())?
+        .world()
+        .entity(gamecraft_world::EntityId(post))
+        .and_then(|e| e.launcher())
+        .ok_or_else(|| "the Post has no launcher".to_owned())?
+        .clone();
+    let elevation = play
+        .live()
+        .ok_or_else(|| "the simulation stopped during the play".to_owned())?
+        .zero_elevation_deg(&elevation);
+    hashes.push((
+        "elevation".to_owned(),
+        hash_text(&json!(elevation).to_string()),
+    ));
+    let answer = run(
+        &mut play,
+        "query.aim",
+        &json!({"from": "Post", "to": [0, 1.5, -250]}),
+    )?;
+    hashes.push(("query.aim".to_owned(), hash_text(&answer.to_string())));
+    for range in [100, 200, 300, 400] {
+        run(
+            &mut play,
+            "sim.fire",
+            &json!({"entity": "Post", "yaw_deg": 0, "pitch_deg": 0}),
+        )?;
+        let mut point = None;
+        for _ in 0..90 {
+            let answer = run(&mut play, "sim.step", &json!({"ticks": 1, "hash": false}))?;
+            if let Some(hit) = first_hit(&answer) {
+                point = hit.get("point").cloned();
+                break;
+            }
+        }
+        let point =
+            point.ok_or_else(|| format!("the shot at the screen {range} m away hit nothing"))?;
+        hashes.push((format!("hit at {range} m"), hash_text(&point.to_string())));
+    }
+    let mut first = None;
+    for _ in 0..3 {
+        let answer = run(&mut play, "sim.step", &json!({"ticks": 60}))?;
+        if first.is_none() {
+            first = answer
+                .get("events")
+                .and_then(Value::as_array)
+                .and_then(|events| {
+                    events.iter().find(|e| {
+                        e.get("event").is_some_and(|kind| kind == "hit")
+                            && e.get("target").is_some_and(|target| target == enemy)
+                    })
+                })
+                .and_then(|e| e.get("point").cloned());
+        }
+        checkpoint(&play, hashes)?;
+    }
+    let first = first.ok_or_else(|| "the guard never hit the enemy".to_owned())?;
+    hashes.push((
+        "guard's first hit".to_owned(),
+        hash_text(&first.to_string()),
+    ));
+    Ok(())
+}
+
 /// Two scatters on the example world, one over the whole terrain with a minimum distance and
 /// a slope limit, one in a circle with a clearing: each answer, then the document's text.
 pub fn scatter(hashes: &mut Hashes) -> Result<(), String> {

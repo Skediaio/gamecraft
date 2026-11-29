@@ -24,6 +24,8 @@ fn armed_world() -> World {
                 muzzle_height_m: 1.4,
                 max_flight_s: 6.0,
                 sound_range_m: 800.0,
+                sight_height_m: Some(0.065),
+                zero_m: Some(300.0),
             }),
             Component::Health(Health {
                 max: 120.0,
@@ -63,10 +65,14 @@ fn combat_components_and_air_round_trip() {
     let text = w.to_json().unwrap();
     assert!(text.contains("\"temperature_c\": -10.0"), "{text}");
     assert!(text.contains("\"sea_level_m\": 1200.0"), "{text}");
+    assert!(text.contains("\"sight_height_m\": 0.065"), "{text}");
+    assert!(text.contains("\"zero_m\": 300.0"), "{text}");
     let back = World::from_json(&text).unwrap();
     assert_eq!(back, w);
     let e = back.entities().next().unwrap();
     assert_eq!(e.launcher().unwrap().magazine, 5);
+    assert_eq!(e.launcher().unwrap().sight_height_m, Some(0.065));
+    assert_eq!(e.launcher().unwrap().zero_m, Some(300.0));
     assert_eq!(e.health().unwrap().current, 80.0);
     assert_eq!(e.behaviour().unwrap().team, "red");
 }
@@ -94,6 +100,47 @@ fn defaults_of_the_new_parts() {
     assert!(b.route.is_empty());
     for kind in ["launcher", "health", "behaviour"] {
         assert!(Component::KINDS.contains(&kind), "{kind}");
+    }
+}
+
+/// A launcher's sight and zero are written only when set: a launcher without them prints back
+/// as it did, each field reads the same again, and each on its own is a valid sight.
+#[test]
+fn a_sight_and_its_zero_are_written_only_when_set() {
+    let bare: Component =
+        serde_json::from_str(r#"{"type": "launcher", "muzzle_velocity_mps": 900}"#).unwrap();
+    let text = serde_json::to_string(&bare).unwrap();
+    assert!(text.contains("\"muzzle_velocity_mps\":900.0"), "{text}");
+    assert!(
+        !text.contains("sight_height_m") && !text.contains("zero_m"),
+        "{text}"
+    );
+    for (fields, names) in [
+        (r#", "sight_height_m": 0.065"#, vec!["sight_height_m"]),
+        (r#", "zero_m": 300"#, vec!["zero_m"]),
+        (
+            r#", "sight_height_m": 0.029, "zero_m": 250.5"#,
+            vec!["sight_height_m", "zero_m"],
+        ),
+        (
+            r#", "sight_height_m": 0, "zero_m": 1"#,
+            vec!["sight_height_m", "zero_m"],
+        ),
+    ] {
+        let c: Component =
+            serde_json::from_str(&format!(r#"{{"type": "launcher"{fields}}}"#)).unwrap();
+        let Component::Launcher(l) = &c else { panic!() };
+        assert_eq!(
+            l.sight_height_m.is_some(),
+            names.contains(&"sight_height_m")
+        );
+        assert_eq!(l.zero_m.is_some(), names.contains(&"zero_m"));
+        let text = serde_json::to_string(&c).unwrap();
+        let back: Component = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, c, "{text}");
+        for name in names {
+            assert!(text.contains(&format!("\"{name}\":")), "{text}");
+        }
     }
 }
 
@@ -135,6 +182,17 @@ fn bad_values_name_the_field() {
     assert!(msg.contains("launcher.magazine"), "{msg}");
     let msg = set_launcher(&|l| l.rate_s = -1.0);
     assert!(msg.contains("launcher.rate_s"), "{msg}");
+    let msg = set_launcher(&|l| l.sight_height_m = Some(-1.0));
+    assert!(msg.contains("launcher.sight_height_m"), "{msg}");
+    let msg = set_launcher(&|l| l.sight_height_m = Some(f64::NAN));
+    assert!(msg.contains("launcher.sight_height_m"), "{msg}");
+    let msg = set_launcher(&|l| l.zero_m = Some(0.0));
+    assert!(
+        msg.contains("launcher.zero_m") && msg.contains("above 0"),
+        "{msg}"
+    );
+    let msg = set_launcher(&|l| l.zero_m = Some(5000.0));
+    assert!(msg.contains("launcher.zero_m"), "{msg}");
 
     let set_health = |h: Health| {
         edit(&move |w: &mut World| {

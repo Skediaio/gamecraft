@@ -61,9 +61,10 @@
 //!    behaviours decided and before anybody moves, characters in id order get the `yaw_deg`
 //!    that faces the point, or the entity's [`aim::aim_point`] (a character's chest), from
 //!    where they stand; with [`Face::Entity`] `pitch` and a launcher, also the `pitch_deg`
-//!    that allows for the drop in a vacuum from the muzzle
+//!    that allows for the drop in a vacuum from the bore
 //!    ([`behaviour::aim_pitch_deg`], as behaviours aim; [`aim::solve`] gives the exact
-//!    solution against drag and wind). A point under the character's feet, or an entity that
+//!    solution against drag and wind), less the elevation of the launcher's zero (`aim` docs,
+//!    *The elevation of a zero*). A point under the character's feet, or an entity that
 //!    no longer exists, leaves the facing as it was. A character that is down does not turn.
 //! 2. **Wanted horizontal velocity.** `yaw_forward(yaw) * forward + right * right`, the
 //!    `(forward, right)` pair clamped to the unit disc, times `run_speed_mps` when running
@@ -125,7 +126,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use gamecraft_math::{StateHasher, wrap_deg};
-use gamecraft_world::{Entity, EntityId, HeightField, World};
+use gamecraft_world::{Entity, EntityId, HeightField, Launcher, World};
 pub use index::SpatialIndex;
 use serde::{Deserialize, Serialize};
 
@@ -195,6 +196,10 @@ const HASH_MARK_TIMERS: u64 = 0x7135_7135_7135_7135;
 const HASH_MARK_STANCE: u64 = 0x57A6_CE5E_57A6_CE5E;
 /// Marks the inputs holding `aiming` in the state hash.
 const HASH_MARK_AIMING: u64 = 0xA161_6169_6D69_6E67;
+/// Most elevations of a zero kept at once ([`Sim::zero_elevation_deg`]), one per distinct
+/// round, sight height and zero range: a script that keeps changing a zero by hand solves
+/// instead of growing this without end.
+pub const ZERO_CACHE_MAX_ENTRIES: usize = 256;
 
 /// Where a timer's countdown stands ([`Sim::start_timer`], [`Sim::stop_timer`]). Not in the
 /// document: a stopped simulation keeps none of it.
@@ -437,6 +442,10 @@ pub struct Sim {
     sounds: Vec<(EntityId, [f64; 3])>,
     /// The countdown of every timer that was started and not stopped since, by id.
     timers: BTreeMap<String, TimerRun>,
+    /// The elevation of every zero solved so far, by the numbers it was solved from
+    /// ([`aim::Zero::key`]): derived data, kept from the first shot that needed it, never
+    /// hashed.
+    zeros: BTreeMap<aim::ZeroKey, f64>,
 }
 
 impl Sim {
@@ -479,6 +488,7 @@ impl Sim {
             taken_over: BTreeSet::new(),
             sounds: Vec::new(),
             timers: BTreeMap::new(),
+            zeros: BTreeMap::new(),
         };
         if let (Some(terrain), Some(field)) = (&world.terrain, heights) {
             // Taken over as built: the empty world's terrain differs, so replace_world would
@@ -684,6 +694,15 @@ impl Sim {
         let Some(face) = input.face else {
             return;
         };
+        if matches!(face, Face::Entity { pitch: true, .. }) {
+            // Before `me` is borrowed: the elevation of the launcher's zero is solved and kept.
+            let zero = self
+                .world
+                .entity(id)
+                .and_then(Entity::launcher)
+                .and_then(aim::Zero::of);
+            self.cached_elevation(zero);
+        }
         let Some(me) = self.world.entity(id) else {
             return;
         };
@@ -703,7 +722,10 @@ impl Sim {
         }
         if pitch && let Some(launcher) = me.launcher() {
             let from = combat::muzzle(me, launcher, &self.posture_or_default(id));
-            turned.pitch_deg = behaviour::aim_pitch_deg(from, to, launcher.muzzle_velocity_mps);
+            // The allowance is the bore's; a zero already raises the bore over the look.
+            let elevation = self.zero_elevation_deg(launcher);
+            turned.pitch_deg =
+                behaviour::aim_pitch_deg(from, to, launcher.muzzle_velocity_mps) - elevation;
         }
         if turned != input {
             self.inputs.insert(id, turned);
@@ -830,8 +852,9 @@ impl Sim {
     }
 
     /// Where the eyes of the character `id` are, world metres: over its feet by its stance,
-    /// ahead of them when it lies, and sideways with its lean ([`Posture::eye`]). The muzzle
-    /// of its launcher is the same point. `None` when it is not a character.
+    /// ahead of them when it lies, and sideways with its lean ([`Posture::eye`]). Its
+    /// launcher's sight line passes through them; its bore is the same point, `sight_height_m`
+    /// lower with a sight. `None` when it is not a character.
     pub fn eye(&self, id: EntityId) -> Option<[f64; 3]> {
         let entity = self.world.entity(id)?;
         let character = entity.character()?;
@@ -850,6 +873,36 @@ impl Sim {
             entity.rotation_y_deg,
             &self.posture_or_default(id),
         ))
+    }
+
+    /// The elevation of the zero of `launcher`, degrees: how far its bore is raised over the
+    /// look so that its shot crosses the sight line at `zero_m` in still standard air
+    /// ([`aim::zero_elevation_deg`]); 0 without a `zero_m`. Solved the first time these
+    /// numbers are asked for and kept from then on ([`aim::Zero`]); derived data, never part
+    /// of the state hash.
+    pub fn zero_elevation_deg(&self, launcher: &Launcher) -> f64 {
+        aim::Zero::of(launcher).map_or(0.0, |zero| {
+            self.zeros
+                .get(&zero.key())
+                .copied()
+                .unwrap_or_else(|| zero.elevation_deg())
+        })
+    }
+
+    /// [`Sim::zero_elevation_deg`] from the numbers of a zero (`None`: nothing to raise),
+    /// solved and kept when it is not kept yet.
+    fn cached_elevation(&mut self, zero: Option<aim::Zero>) -> f64 {
+        let Some(zero) = zero else {
+            return 0.0;
+        };
+        if let Some(elevation) = self.zeros.get(&zero.key()) {
+            return *elevation;
+        }
+        let elevation = zero.elevation_deg();
+        if self.zeros.len() < ZERO_CACHE_MAX_ENTRIES {
+            self.zeros.insert(zero.key(), elevation);
+        }
+        elevation
     }
 
     /// The running world as its shots meet it.
@@ -943,6 +996,13 @@ impl Sim {
         yaw_deg: Option<f64>,
         pitch_deg: Option<f64>,
     ) -> Result<u64, SimError> {
+        // Before the entity is borrowed: the elevation of its zero is solved and kept.
+        let zero = self
+            .world
+            .entity(id)
+            .and_then(Entity::launcher)
+            .and_then(aim::Zero::of);
+        let elevation_deg = self.cached_elevation(zero);
         let entity = self.world.entity(id).ok_or(SimError::NoEntity(id))?;
         let launcher = entity.launcher().ok_or(SimError::NoLauncher(id))?;
         if entity.is_down() {
@@ -1004,6 +1064,7 @@ impl Sim {
                 id: projectile_id,
                 spread: self.spread(id),
                 aiming: false,
+                elevation_deg,
             },
         );
         let Some((projectile, heard, fired)) = fired else {
@@ -1051,10 +1112,21 @@ impl Sim {
     fn think(&mut self) {
         let sounds = std::mem::take(&mut self.sounds);
         let mut decided = Vec::new();
-        for (&id, brain) in &self.brains {
+        let ids: Vec<EntityId> = self.brains.keys().copied().collect();
+        for id in ids {
             if self.taken_over.contains(&id) {
                 continue;
             }
+            // Before `me` is borrowed: the elevation of its zero is solved and kept.
+            let zero = self
+                .world
+                .entity(id)
+                .and_then(Entity::launcher)
+                .and_then(aim::Zero::of);
+            let elevation_deg = self.cached_elevation(zero);
+            let Some(brain) = self.brains.get(&id) else {
+                continue;
+            };
             let Some(me) = self.world.entity(id) else {
                 continue;
             };
@@ -1077,6 +1149,8 @@ impl Sim {
                 me,
                 behaviour,
                 muzzle_velocity_mps: me.launcher().map(|l| l.muzzle_velocity_mps),
+                sight_height_m: me.launcher().and_then(|l| l.sight_height_m).unwrap_or(0.0),
+                elevation_deg,
                 shots: self.magazines.get(&id).map_or(0, |m| m.shots),
                 heard,
                 bodies: &self.bodies,
@@ -1101,6 +1175,16 @@ impl Sim {
         let mut events = Vec::new();
         let ids: Vec<EntityId> = self.magazines.keys().copied().collect();
         for id in ids {
+            let Some(zero) = self
+                .world
+                .entity(id)
+                .and_then(Entity::launcher)
+                .map(aim::Zero::of)
+            else {
+                continue;
+            };
+            // Before the entity is borrowed: the elevation of its zero is solved and kept.
+            let elevation_deg = self.cached_elevation(zero);
             let Some(entity) = self.world.entity(id) else {
                 continue;
             };
@@ -1134,6 +1218,7 @@ impl Sim {
                         id: self.next_projectile,
                         spread,
                         aiming: i.aiming,
+                        elevation_deg,
                     },
                 )
             {
@@ -1593,7 +1678,8 @@ impl Sim {
     /// the projectiles in flight, the launchers' magazines, every health, the behaviours'
     /// states, the inputs' aim and fire, the agents' take-overs, the shots heard but not yet
     /// acted on, and the timers that were started and not stopped since. Events waiting to be
-    /// taken are not part of it. Equal histories give equal hashes on every platform.
+    /// taken and the elevations of zeros ([`Sim::zero_elevation_deg`], derived data) are not
+    /// part of it. Equal histories give equal hashes on every platform.
     pub fn state_hash(&self) -> u64 {
         let mut hasher = StateHasher::new();
         hasher.write_u64(self.tick);

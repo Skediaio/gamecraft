@@ -4,7 +4,8 @@
 //! A fixed set of deterministic scenarios, each giving a list of labelled hashes: the example
 //! world played for 600 ticks with scripted input, the Lantern and Skirmish prototypes played
 //! through to the end, `query.aim` solutions, a 4 km noise terrain's height field, a
-//! scatter and the navigation mesh of a built world. `cargo xtask wasm-hash` runs them natively (the binary of this crate) and as
+//! scatter, the navigation mesh of a built world and a launcher's sight and zero (the
+//! elevation it is solved to, bit for bit). `cargo xtask wasm-hash` runs them natively (the binary of this crate) and as
 //! WebAssembly in Node (the export [`wasm_hash_report`], built with wasm-bindgen) and compares
 //! every hash. The plays are hashed every 60 ticks, so a difference names the first second
 //! in which the two targets part.
@@ -68,6 +69,10 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "navigation",
         run: scenarios::navigation,
+    },
+    Scenario {
+        name: "zeroed-shot",
+        run: scenarios::zeroed,
     },
 ];
 

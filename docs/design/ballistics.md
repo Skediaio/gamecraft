@@ -9,8 +9,9 @@ names no weapon (AGENTS.md rule 16).
 A projectile is a point mass flown by the simulation, not an entity of the document: it lives
 only while playing, it is part of the state hash, and `sim.state` lists the ones in flight.
 
-- **Launcher** component on any entity: `launcher {muzzle_velocity_mps, mass_kg, ballistic_coefficient (G7, kg/m2 form: mass / (form factor x reference area)), dispersion_mrad, rate_s, magazine, reload_s, damage_per_joule, muzzle_height_m}`.
-  A pack fills it in for a rifle, a bow, a thrown stone or a mortar. Firing is an input
+- **Launcher** component on any entity: `launcher {muzzle_velocity_mps, mass_kg, ballistic_coefficient (G7, kg/m2 form: mass / (form factor x reference area)), dispersion_mrad, rate_s, magazine, reload_s, damage_per_joule, muzzle_height_m, sight_height_m?, zero_m?}`.
+  A pack fills it in for a rifle, a bow, a thrown stone or a mortar; the last two are its sight
+  (below). Firing is an input
   (`sim.input {fire: true}`, held fires at `rate_s`) or a command for anything that is not a
   character (`sim.fire {entity, yaw_deg, pitch_deg}`). Dispersion is drawn from the world's
   seeded random stream forked by the launcher's entity id and shot number, so it is
@@ -31,6 +32,67 @@ only while playing, it is part of the state hash, and `sim.state` lists the ones
   event `{projectile, shooter, target?, point, normal, speed_mps, energy_j}`; a projectile that
   falls below the ground, leaves the terrain by more than its size or flies longer than
   `max_flight_s` ends without one.
+
+Oracles of the flight (`crates/gamecraft-sim/tests/ballistics.rs`): in a vacuum (density 0) the
+flight is the closed-form parabola; with drag and no wind the drop and the time of flight at
+100 m steps match a published G7 table for one documented reference projectile within tolerances
+stated in the test; the M855 round falls below 2,500 and 1,900 ft/s where a published trade study
+says (within 5 m); the drop of a level bore at 300 m is 67.5 cm for the M855 at 922 m/s and
+115 cm for the 7.62x39 M43 at 718 m/s; a crosswind drifts the shot downwind, more at longer
+range; a shot fired straight up comes down; same seed, same hash.
+
+## The sight: its height over the bore and its zero
+
+A real launcher's sight line does not run along its bore: it passes a few centimetres over it,
+and it is set, zeroed, so that the shot crosses it again at a chosen range, the far zero. The
+launcher carries both as data (`decisions.md`, 2026-11-29). Each field acts on its own, and each
+left out leaves that part of the shot as it was, so every world without them keeps its text,
+its hashes and its hits:
+
+| Field | Meaning | Typical |
+|---|---|---|
+| `sight_height_m` | Height of the sight line over the bore, 0 to 1 m: the shot leaves this far below the point the launcher aims from (a character's eyes; anything else: `muzzle_height_m` up). Left out: the bore is that point | 0.065 for a rifle's iron sights or a red dot on its rail; 0.029 for a red dot 2.9 cm over the bore |
+| `zero_m` | The far zero, above 0 and at most 2000 m: the range at which the shot crosses the sight line again in still standard air (15 C at sea level, no wind). Left out: the bore follows the look, raised by nothing | 300 (the battlesight zero of the M16 and M4 series) |
+
+**The geometry.** The look (an input's `yaw_deg` and `pitch_deg`, or `sim.fire`'s) is the sight
+line: a ray from the aim point. The bore is the aim point lowered by `sight_height_m`, and it
+points along the look raised by the elevation of the zero. So a player who puts the reticle on
+a target at `zero_m` hits it with no allowance to make; nearer, the shot passes a little high,
+farther a little low. With the M855 round (922 m/s, G7 135 kg/m2), a sight 6.5 cm over the bore
+and a 300 m zero:
+
+| Range | 25 m | 50 m | 100 m | 150 m | 200 m | 300 m | 400 m | 500 m |
+|---|---|---|---|---|---|---|---|---|
+| Path over the sight line, cm | -0.7 | +4 | +12 | +16 | +16 | 0 | -41 | -115 |
+
+The near zero comes for free (a centimetre at 25 m); a point target at 500 m needs about 2 mils
+of hold-over. Without the fields the same shot is 67 cm low at 300 m: the bore was the sight
+line.
+
+**The elevation** belongs to the round and the sight, not to the weather. It is solved once per
+launcher, in still standard air, from the four numbers it depends on (muzzle velocity, ballistic
+coefficient, sight height, zero range): trial flights of the simulation's own substep
+(`gamecraft_sim::aim::zero_elevation_deg`), the first one the vacuum's allowance, until one
+passes within 2 mm of the sight line at the zero range (0.07 mrad there; the 2 cm of `query.aim`
+would leave 27 cm at 400 m). For the M855 at 300 m it is 8.5 minutes of arc; for the M43, 13.9.
+The simulation keeps it by those numbers (`aim::Zero`, at most `ZERO_CACHE_MAX_ENTRIES`
+entries): derived data, never hashed, and a simulation that solved it and one that did not give
+the same state hash. A zero the round cannot reach, even at the steepest pitch searched (45
+degrees), raises nothing. A change of temperature, altitude or wind moves the point of impact
+as it does outdoors: the elevation is set, the flight is not.
+
+**Who aims.** Every pitch given to a launcher is a look, so whatever computes a pitch for the
+*bore* takes the elevation back off before it is given as one: a behaviour's allowance for the
+drop (the vacuum allowance from the bore, less the elevation: half a centimetre under a chest at
+100 m, as without a zero, where a double allowance passes 24 cm over it), the held facing
+`face_entity` with `face_pitch` (`sim.input`), and `query.aim`, which solves from the bore in
+the current air and wind and answers the sight line's pitch.
+
+**The picture.** A first-person view draws an optic's sight line through the eye
+(`held-weapon.md`); the simulation knows only `sight_height_m`. A pack that draws a weapon with
+an optic states the height of that optic over the bore (Salvo's carbine: 0.029 from its muzzle
+socket to the lens of its red dot), or the picture and the hit disagree by the difference. Until
+a host hands the measured height to the session, the document is the only source.
 
 Oracles: in a vacuum (density 0) the flight is the closed-form parabola; with drag and no
 wind the drop and the time of flight at 100 m steps match a published G7 table for one
@@ -89,3 +151,23 @@ Enough for enemies that patrol and react; navigation proper is M7.
   shooter's own motion is not added to the projectile.
 - The ray maths lives in `gamecraft-sim/src/ray.rs`, shared by projectiles, sight and the
   engine's `query.raycast` and `query.line_of_sight`.
+
+## As built: the sight (2026-11-29)
+
+- `launcher.sight_height_m` (0 to 1) and `launcher.zero_m` (above 0 and at most 2000) are
+  written only when set; `component.list` documents them. A bad value names its field.
+- The bore is `gamecraft_sim::combat::muzzle`: the aim point, lowered by the sight height. The
+  `heard` event's point and the flash's point (`sim.step`'s `shots`) are the bore's too.
+- The elevation is `gamecraft_sim::aim::zero_elevation_deg`: bracketed trial flights, to
+  `ZERO_TOLERANCE_M` (2 mm), bounded like `query.aim` by 40 trials and 2,000,000 substeps. A
+  short trial with nothing known to cross widens the pitch (doubled and 0.25 degrees); one with
+  something known to cross bisects; a trial that crosses above the sight line is corrected by
+  the angle it is high. Not solved to the tolerance, the closest crossing stands; none, 0.
+- Tests (`crates/gamecraft-sim/tests/zeroing.rs`): the path over the sight line against
+  computed values (12 cm high at 100 m, 16 at 150 to 200 m, 0 at 300 m within 2 mm, 41 cm low
+  at 400 m, 1.15 m at 500 m; the M43 24, 29 and 75 cm), the bore at the aim point less the sight
+  height, the elevation (8.5 and 8.1 minutes of arc; 0 beyond reach and for nonsense), a
+  behaviour and a held facing hitting as close as without a zero, the elevation never hashed,
+  and a new zero on a running world taking effect at the next shot. The `zeroed-shot` scenario
+  of `gamecraft-wasmcheck` hashes the elevation itself, bit for bit, natively and in the
+  browser.

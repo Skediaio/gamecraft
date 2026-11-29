@@ -95,7 +95,12 @@ shoots over a quarter of the crouched cone), and both are exactly 1 for a charac
 still at the hip, so its shot is the one it was before either existed. It
 is part of the state hash only while true, so a world and a script that never send it keep
 every hash. The shot itself leaves along the look (the input's `yaw_deg` and `pitch_deg`) from
-the simulation's muzzle, wherever the weapon is drawn.
+the simulation's bore, wherever the weapon is drawn: the eye, or `launcher.sight_height_m`
+below it when the launcher declares a sight, raised over the look by the elevation of its
+`zero_m` (`ballistics.md`, *The sight*). The simulation reads that height from the document,
+never from the model: a pack that draws a weapon with an optic states the height of the optic's
+lens or sight node over the bore (0.029 m for a carbine whose red dot sits 2.9 cm over it), or
+the dot and the hit disagree by the difference.
 
 ## The input
 

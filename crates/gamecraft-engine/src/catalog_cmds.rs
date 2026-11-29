@@ -595,7 +595,7 @@ const LAUNCHER_FIELDS: &[Field] = &[
         "muzzle_velocity_mps",
         "number",
         Some("mps"),
-        "Speed of the projectile leaving the muzzle, above 0 and at most 3000.",
+        "Speed of the projectile leaving the muzzle (the bore), above 0 and at most 3000.",
     ),
     field(
         "mass_kg",
@@ -645,8 +645,9 @@ const LAUNCHER_FIELDS: &[Field] = &[
         "muzzle_height_m",
         "number",
         Some("m"),
-        "Muzzle height above the entity's position, 0 to 10000; a character fires from its \
-         eyes instead.",
+        "Height above the entity's position of the point its shots are aimed from (its sight \
+         line), 0 to 10000; a character aims from its eyes instead. The bore is \
+         sight_height_m below it.",
     ),
     field(
         "max_flight_s",
@@ -659,6 +660,23 @@ const LAUNCHER_FIELDS: &[Field] = &[
         "number",
         Some("m"),
         "Characters within this distance of the muzzle hear a shot (`heard`), 0 to 100000.",
+    ),
+    field(
+        "sight_height_m",
+        "number",
+        Some("m"),
+        "Height of the sight line over the bore, 0 to 1: the shot leaves this far below the \
+         point the launcher aims from (a character's eyes). Left out: no sight. Written only \
+         when set.",
+    ),
+    field(
+        "zero_m",
+        "number",
+        Some("m"),
+        "The far zero, above 0 and at most 2000: with sight_height_m, the range at which the \
+         shot crosses the sight line again in still standard air; the bore is raised over the \
+         aim by the elevation that does it (solved once per launcher). Beyond what the round \
+         reaches it raises nothing. Left out: no elevation. Written only when set.",
     ),
 ];
 
@@ -809,7 +827,7 @@ const KINDS: &[Kind] = &[
                   gravity, G7 drag, air density and wind, and hit terrain, shapes and characters.",
         fields: LAUNCHER_FIELDS,
         minimal: || json!({"type": "launcher"}),
-        example: || json!({"type": "launcher", "muzzle_velocity_mps": 790, "mass_kg": 0.0109, "ballistic_coefficient": 200, "dispersion_mrad": 0.3, "rate_s": 1.2, "magazine": 5, "reload_s": 3}),
+        example: || json!({"type": "launcher", "muzzle_velocity_mps": 790, "mass_kg": 0.0109, "ballistic_coefficient": 200, "dispersion_mrad": 0.3, "rate_s": 1.2, "magazine": 5, "reload_s": 3, "sight_height_m": 0.065, "zero_m": 300}),
     },
     Kind {
         kind: "health",

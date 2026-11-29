@@ -9,7 +9,8 @@ use crate::limits::{
     AIM_ERROR_MAX_MRAD, BALLISTIC_COEFFICIENT_MAX, BEHAVIOUR_RANGE_MAX_M, BEHAVIOUR_TIME_MAX_S,
     DAMAGE_PER_JOULE_MAX, DISPERSION_MAX_MRAD, HEALTH_MAX, LAUNCHER_TIME_MAX_S, MAGAZINE_MAX,
     MAX_COORDINATE_M, MAX_FLIGHT_MAX_S, MAX_NAME_CHARS, MAX_ROUTE_POINTS, MUZZLE_VELOCITY_MAX_MPS,
-    PROJECTILE_MASS_MAX_KG, SHAPE_SIZE_MAX_M, SOUND_RANGE_MAX_M,
+    PROJECTILE_MASS_MAX_KG, SHAPE_SIZE_MAX_M, SIGHT_HEIGHT_MAX_M, SOUND_RANGE_MAX_M,
+    ZERO_RANGE_MAX_M,
 };
 use serde::{Deserialize, Serialize};
 
@@ -53,8 +54,9 @@ pub struct Launcher {
     pub reload_s: f64,
     /// Damage per joule of the projectile's kinetic energy at the hit, 0 to 1e6. Default 0.05.
     pub damage_per_joule: f64,
-    /// Height of the muzzle above the entity's position, metres, 0 to 10000. A character fires
-    /// from its eyes (`eye_height_m`) instead. Default 1.5.
+    /// Height above the entity's position of the point its shots are aimed from, its sight
+    /// line, metres, 0 to 10000. A character aims from its eyes (`eye_height_m`) instead. The
+    /// bore, where the projectile leaves, is `sight_height_m` below it. Default 1.5.
     pub muzzle_height_m: f64,
     /// Longest flight of a projectile, seconds, above 0 and at most 600; it ends without a hit
     /// after that. Default 10.
@@ -62,6 +64,20 @@ pub struct Launcher {
     /// Distance from the muzzle within which characters hear a shot, metres, 0 to 100000.
     /// Default 500.
     pub sound_range_m: f64,
+    /// Height of the sight line over the bore, metres, 0 to 1: the projectile leaves this far
+    /// below the point the launcher aims from (a character's eyes), as the bore of a rifle
+    /// lies below its sights (`docs/design/ballistics.md`, *The sight*). Left out: the bore is
+    /// that point itself, as it always was. Each of this and `zero_m` acts on its own. Written
+    /// only when set. Default none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sight_height_m: Option<f64>,
+    /// The far zero, metres, above 0 and at most 2000: the range at which the shot crosses the
+    /// sight line again in still standard air (15 C, sea level), reached by raising the bore
+    /// over the aim by the elevation solved for this launcher's round, sight height and zero.
+    /// Left out: the bore follows the aim (raised by nothing). A zero beyond what the round
+    /// reaches raises nothing. Written only when set. Default none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zero_m: Option<f64>,
 }
 
 impl Default for Launcher {
@@ -78,6 +94,8 @@ impl Default for Launcher {
             muzzle_height_m: 1.5,
             max_flight_s: 10.0,
             sound_range_m: 500.0,
+            sight_height_m: None,
+            zero_m: None,
         }
     }
 }
@@ -160,7 +178,20 @@ impl Launcher {
             0.0,
             SOUND_RANGE_MAX_M,
             " metres",
-        )
+        )?;
+        if let Some(height) = self.sight_height_m {
+            ctx.range(
+                "launcher.sight_height_m",
+                height,
+                0.0,
+                SIGHT_HEIGHT_MAX_M,
+                " metres",
+            )?;
+        }
+        if let Some(zero) = self.zero_m {
+            above_zero(ctx, "launcher.zero_m", zero, ZERO_RANGE_MAX_M, " metres")?;
+        }
+        Ok(())
     }
 }
 
