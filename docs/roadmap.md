@@ -1,15 +1,24 @@
 # Roadmap
 
-What is planned, in order. Updated 2026-11-29. Nothing here is a promise of a date. A milestone
+What is planned, in order. Updated 2026-11-30. Nothing here is a promise of a date. A milestone
 is done when its *Done when* holds and `cargo xtask ci` is green; one with something to see is
 done when it also runs in Chromium on WebGPU.
 
 The order follows the three promises of `AGENTS.md`: first a world an agent can build and play
 (M0, M1), then a running game that can be steered (M2), then size, depth and mods.
 
+GameCraft is a general engine, in the way Unity and Unreal are: any kind of game can be built
+from a pack, from a small arcade game to a large military sandbox. The features such a sandbox
+needs (a game master in the window, stance, ballistics, navigation AI, vehicles) are optional
+extensions a game turns on; a game that does not turn them on pays nothing for them
+(*Extensions*, below; `decisions.md`).
+
 ## Current focus
 
-**Prototype P1 (Lantern)**: scenarios are being built. Then M1, so a person can walk in it too.
+**The large military sandbox built on GameCraft comes first**: its play tests decide the next
+engine steps (M4 physics, M5 ballistics, M6 the canonical skeleton and skinning, M7 steering,
+M10 controls), and its fixes go into each showcase release. Beside it, at low priority, the
+*Versatile engine* track proves the engine's range with small public example games.
 
 ## M0: Foundation (done 2026-11-18)
 
@@ -586,8 +595,29 @@ rolled wall stops a walker where it stands); the children of an instance follow 
 upright entity takes the code paths it always did, to the bit: no pinned hash moved, and
 `cargo xtask wasm-hash` is bit-identical for all seven scenarios. A character stands upright
 (a tilt on it is refused). The scatter lays its copies on a slope (`entity.scatter {align:
-"slope"}`, 2026-11-28). Not yet: the solids of a tipped cylinder are its box. Next: step 3,
-static colliders through the adapter.
+"slope"}`, 2026-11-28). Not yet: the solids of a tipped cylinder are its box.
+
+Steps 3 and 4, static colliders and dynamic bodies (`body.add`, impulses, velocities, the step
+in the tick, the state hash, replay), are built (2026-11-29, `design/physics.md`); their review
+fixes are being made, and they are merged with the next integration branch. Next: step 5,
+characters and bodies (standing on a crate, pushing one), then queries and joints.
+
+Step 8, vehicles, is wider than the wheels of `design/physics.md`. It also covers what a player
+needs from one, so that a game can make its vehicles drivable without engine code of its own:
+
+- the `vehicle` component: wheels with radius, suspension, drive and steering, a mass and a
+  centre of mass, and a top speed;
+- seats with roles (driver, gunner, passenger), entering and leaving by an action, a seated
+  character carried with the vehicle and hit inside it;
+- `steer`, `throttle` and `brake` in `sim.input`, and the controls for them in the controls file;
+- a camera for each seat: the driver's view, a gunner's optic, a view from behind where the
+  world's `view` rule allows it;
+- AI and game-master orders that drive (`gm.order` with a vehicle), after M7's steering;
+- oracles: a straight line at a known speed, a turn of a computed radius, a stop within a
+  braking distance, a vehicle that climbs a stated slope and not a steeper one.
+
+Vehicles follow the *Extensions* pattern: their own crate, a cargo feature, and a rule the game
+turns on.
 
 ## M5: Gameplay and scripts
 
@@ -643,7 +673,14 @@ under a joint says so, and `asset.list` shows a model's skeleton and animations
 pure on the CPU and proven against the simulation's posture at every notch: a skeleton and its
 palette, blending, a two-bone solver and the stance pose (scaled to the character, the head
 where the simulation says, feet planted, a lean, a look). Nothing skinned is posed or drawn
-yet: drawing waits for skinning in VisionCraft's renderer. **Open:** VisionCraft's skinning;
+yet: drawing waits for skinning in VisionCraft's renderer (its item v14, after its v0.1.1).
+
+Being built since 2026-11-29: the **canonical skeleton**, one human skeleton every character
+and every piece of gear is made for (74 joints, the common mannequin joint names, an A-pose,
+facing -Z with Y up), with a base body on it. Gear (helmets, vests, uniforms) is modelled
+against that body and skinned to the same joints, so it follows any pose the body takes.
+
+**Open:** VisionCraft's skinning;
 drawing skinned meshes; the renderer evaluating the pose per frame; clips, the locomotion
 graph, gear, the first-person body, the levels and `anim.*`.
 
@@ -655,15 +692,17 @@ driven by an agent outside the engine through the same input records as a player
 tile, `nav.build`, `nav.path` and `nav.info`; and characters that walk it: `gm.order {path:
 "nav"}` and a behaviour's `path` make a patrol plan its way over the mesh from where it stands,
 round walls and through gates, planned again when an edit touches the way, holding and saying
-why when there is no way (the same day). Done 2026-11-29: steering towards what moves (a
-behaviour with `path: "nav"` that engages out of range, searches or returning has its way
-planned between the ticks, at most four a tick, again when the goal moved 3 m or it was pushed
-off the way; it holds and says why when there is no way) and local avoidance (characters that
-steer give way: right of way to who does not steer, then the lower id; they never walk through
-each other and pass a doorway in order; nobody else is ever moved, so no hash moves where
-nobody steers on the mesh). Open: off-mesh links (what they need: `design/navigation.md`,
-*What is not here yet*); a patrol pushed off its way by a moving obstacle; avoidance for a
-patrol and a player's character.
+why when there is no way (the same day). Steering towards what moves and local avoidance
+between characters are built (2026-11-29) and merged (2026-11-30): steering towards what
+moves (a behaviour with `path: "nav"` that engages out of range, searches or returning has
+its way planned between the ticks, at most four a tick, again when the goal moved 3 m or it
+was pushed off the way; it holds and says why when there is no way) and local avoidance
+(characters that steer give way: right of way to who does not steer, then the lower id; they
+never walk through each other and pass a doorway in order; nobody else is ever moved, so no
+hash moves where nobody steers on the mesh). Open: off-mesh links (what they need:
+`design/navigation.md`, *What is not here yet*); a patrol pushed off its way by a moving
+obstacle; avoidance for a patrol and a player's character; AI teams that act together
+(squads with a leader, bounding overwatch, shared knowledge of threats).
 
 ## M8: Audio
 
@@ -786,3 +825,48 @@ and a newer one is refused naming both versions and the engine (`design/formats.
 `decisions.md`). No state hash moved. Open under M11: a version key for the other readers
 (layer files, terrain edits, the bake record, the journal, controls), on the same framework,
 and one for prefab files when their layout changes.
+
+Next under M11 (2026-11-29): every release ships an **AppImage** of the window app beside the
+plain binaries, one file to double-click on a Linux desktop, which also runs the command-line
+tool (`GameCraft-<tag>-x86_64.AppImage cli <args>`). It needs a Vulkan driver from the system
+and bundles no GPU driver. The packaging is a Rust command, `cargo xtask appimage`, and the
+release workflow only calls it, so a local run and CI build the same file. Project tooling in
+general lives in `xtask`, not in scripts in other languages.
+
+## Extensions: optional features a game turns on
+
+Decided 2026-11-29. A feature that only some games need is an extension:
+
+1. its own crate (`crates/gamecraft-<feature>`), at the layer its dependencies put it, which
+   nothing below the app may depend on;
+2. a cargo feature on the app that compiles it in (default on), so the app also builds and runs
+   without it;
+3. a rule in the world document that turns it on while playing (default off), so a game that
+   does not ask for it shows nothing of it.
+
+The pattern is written in `architecture.md` with the first extension.
+
+- **Game-master mode in the window** (`gamecraft-gm`, next): the same `gm.*` commands as M2,
+  now with the mouse and keys. A key switches between playing and directing; a free camera flies
+  over the map; click and drag to select characters, right-click to send them (over the
+  navigation mesh), keys for hold, patrol and formation; a list of the pack's prefabs with a
+  ghost under the mouse to place one; take over a character and play it; a small text HUD. Every
+  action is the existing command, so the journal records and replays it.
+- **Vehicles** (M4 step 8): their own crate, as above.
+- **Later**, from an extensions design: move the features that exist today into extensions in
+  the same way: the `gm.*` commands, stance, ballistics and wounds, navigation AI.
+
+## Versatile engine: small games that show the range
+
+Decided 2026-11-29. GameCraft's repository is public, so beside the large sandbox it carries
+small example games under `examples/` that show what else it builds. Each step ships one such
+example as its proof. Low priority: one slot at most, and only when no engine work for the
+sandbox waits.
+
+1. **Pack scripts**: functions, state and handlers a pack brings, deterministic and replayed
+   by the journal (expressions first, being built). Proof: **Snake** as a pack.
+2. **Cameras as data**, orthographic included: a top-down or side view described by the world.
+3. **Interface from scripts**: a HUD, a score, menus (with M10).
+4. **2D**: sprites and tile maps. Proof: **Tetris** as a pack.
+5. **Audio playback** in the window (with M8).
+6. **An editor**, and the game-master mode as an extension (above).
