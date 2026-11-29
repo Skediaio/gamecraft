@@ -20,8 +20,9 @@
 //!
 //! A cell's content is hashed; a rebuild draws a cell's merged mesh again only when its hash,
 //! its assets or its take-over distance changed, and keeps the rest as they were uploaded.
-//! Nothing of this reaches a simulation: the renderer keeps it in memory (the cooked cache of
-//! a project is the place for a copy on disk, not built yet).
+//! Nothing of this reaches a simulation: the renderer keeps it in memory, and a host that has a
+//! folder keeps a copy of each level in the cooked cache of the project and hands it back at the
+//! next open, keyed by what the level is merged from (`renderer::far_cache`).
 
 use crate::mesh::MeshData;
 use gamecraft_math::StateHasher;

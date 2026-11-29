@@ -132,6 +132,11 @@ heightmap from the `terrain/heightmap/` beside it, the same files the page fetch
 Without the tiles the world is shown without a simulation, and one line names the missing
 tile; the simulation's own error says why nothing plays.
 
+A project the window opened keeps the merged meshes of its far levels in the project's folder
+(`worlds/<world>/far-levels/cache/`, derived data, git-ignored): the first frame merges them once
+and keeps them, a later open loads each while the cell and the model files are the same, so the
+scene is built sooner. Nothing else is written there. Delete the folder at will.
+
 ### An agent drives the window: `--stdin`
 
 ```sh

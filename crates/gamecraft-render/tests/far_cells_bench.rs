@@ -6,7 +6,9 @@
 //! and submission of the frame's command buffer. It also prints the memory the device's
 //! allocator holds before the sync, after it and after the frames: everything, and the buffers
 //! of meshes, which without a terrain are the far levels' merged meshes (a block's are made the
-//! first frame it takes over, not at the sync). Run it in release:
+//! first frame it takes over, not at the sync). Last, the window's path again with the cooked
+//! far levels of a folder the host keeps them in: cold (every level merged and kept), then warm
+//! (every level loaded), with what became of them. Run it in release:
 //!
 //! `cargo test --release -p gamecraft-render --test far_cells_bench -- --ignored --nocapture`
 //!
@@ -21,7 +23,9 @@
     clippy::disallowed_methods
 )]
 
-use gamecraft_render::{Camera, PictureRequest, Quality, WorldRenderer, headless_gpu};
+use gamecraft_render::{
+    Camera, FarLevelFiles, PictureRequest, Quality, WorldRenderer, headless_gpu,
+};
 use gamecraft_world::{Component, EntityDraft, Shape, ShapeKind, World};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::Instant;
@@ -42,6 +46,24 @@ const CAMERA: Camera = Camera {
 };
 
 static SERIAL: Mutex<()> = Mutex::new(());
+
+/// A folder of cooked far levels as a host keeps it: a file per level, by its name.
+struct Folder(std::path::PathBuf);
+
+impl FarLevelFiles for Folder {
+    fn load(&mut self, name: &str) -> Option<Vec<u8>> {
+        std::fs::read(self.0.join(name)).ok()
+    }
+
+    fn store(&mut self, name: &str, bytes: &[u8]) {
+        std::fs::create_dir_all(&self.0).unwrap();
+        std::fs::write(self.0.join(name), bytes).unwrap();
+    }
+
+    fn writable(&self) -> bool {
+        true
+    }
+}
 
 fn gpu() -> Option<(MutexGuard<'static, ()>, wgpu::Device, wgpu::Queue)> {
     static GPU: OnceLock<Result<(wgpu::Device, wgpu::Queue), String>> = OnceLock::new();
@@ -298,4 +320,66 @@ fn a_town_of_300k_shapes_seen_from_a_corner() {
         merged[0], draws[0], worst.1, worst.0
     );
     memory("after the live frames");
+    drop(r);
+    // The window's path with the cooked far levels of a folder: cold (every level merged and
+    // kept there), then warm (every level loaded from it). Each is a new renderer and a new
+    // sync, as the next open of the project is.
+    let cache =
+        std::env::temp_dir().join(format!("gamecraft-far-cells-bench-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache);
+    for kept in ["cold", "warm"] {
+        let mut r = WorldRenderer::new(device.clone(), queue.clone());
+        r.set_quality(Quality::High);
+        r.resize(64, 36);
+        r.set_far_level_cache(Some(Box::new(Folder(cache.clone()))));
+        let t = Instant::now();
+        let problems = r.sync(&world, None);
+        let sync_ms = t.elapsed().as_secs_f64() * 1e3;
+        println!(
+            "the cooked far levels, {kept}: the sync of {n} shapes took {sync_ms:.0} ms, {} problems, \
+             {} ({:.1} MB on disk)",
+            problems.len(),
+            r.far_level_cache_stats().line(),
+            bytes_of(&cache) as f64 / 1e6
+        );
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let t = Instant::now();
+        r.draw(&overhead, 0.0, &small, &mut encoder).unwrap();
+        let first_ms = t.elapsed().as_secs_f64() * 1e3;
+        queue.submit([encoder.finish()]);
+        let mut quiet = 0;
+        let mut frames = 1;
+        while quiet < QUIET_FRAMES && frames < 600 {
+            let mut encoder = device.create_command_encoder(&Default::default());
+            let t = Instant::now();
+            r.draw(&overhead, 0.0, &small, &mut encoder).unwrap();
+            let draw_ms = t.elapsed().as_secs_f64() * 1e3;
+            queue.submit([encoder.finish()]);
+            frames += 1;
+            // A frame with nothing to merge or load draws like the one before it.
+            quiet = if draw_ms < 30.0 { quiet + 1 } else { 0 };
+        }
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        println!(
+            "the cooked far levels, {kept}: the first frame drew in {first_ms:.1} ms; \
+             {} blocks made; {frames} frames until five quick ones in a row; {}",
+            r.horizon_merged(),
+            r.far_level_cache_stats().line()
+        );
+        memory(&format!("after the {kept} frames"));
+    }
+    let _ = std::fs::remove_dir_all(&cache);
+}
+
+/// The bytes of the files of a folder, together.
+fn bytes_of(dir: &std::path::Path) -> u64 {
+    std::fs::read_dir(dir)
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter_map(|e| e.metadata().ok())
+                .map(|m| m.len())
+                .sum()
+        })
+        .unwrap_or(0)
 }

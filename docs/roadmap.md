@@ -303,7 +303,10 @@ from the engine, as mechanisms with no game in them, in the order they are sched
    over, not at the sync (2026-11-27). 2026-11-27: VisionCraft's stage 1 is pinned
    (`cf8993a`): the parts of an item draw without binds between them, and a far level casts only
    into the cascades that end at or beyond where it takes over (`set_item_shadow_cascades`;
-   `decisions.md`). Open: a copy in the project's cooked cache, plants merged too, VisionCraft
+   `decisions.md`). 2026-11-29: a copy of each level in the project's cache
+   (`worlds/<world>/far-levels/cache/`), loaded at the next open while its key matches (what the
+   level is merged from, and the model files' bytes); the picture is the same cold and warm
+   (`decisions.md`). Open: plants merged too, VisionCraft
    refreshing the cascades itself when an item's first cascade is set (today every live frame
    draws every cascade again, because the shadow distance is set each frame).
 3. ~~**Terrain from a DEM at full resolution:**~~ Done 2026-11-25: a heightmap in tiles of 128 cells

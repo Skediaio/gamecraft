@@ -3,8 +3,62 @@
 
 use crate::game::Game;
 use crate::rig::ViewMode;
-use gamecraft_render::{Quality, RenderError, ShadowFilter, WorldRenderer};
+use gamecraft_render::{FarLevelFiles, Quality, RenderError, ShadowFilter, WorldRenderer};
+use std::path::PathBuf;
 use web_time::Instant;
+
+#[cfg(not(target_arch = "wasm32"))]
+mod far_levels {
+    /// The cooked far levels of the open project as the window keeps them: the folder the
+    /// game named (`crate::game::Game::far_level_cache`), its files read and written whole.
+    pub(super) struct Folder {
+        pub cache: std::path::PathBuf,
+        pub writable: bool,
+    }
+
+    impl super::FarLevelFiles for Folder {
+        fn load(&mut self, name: &str) -> Option<Vec<u8>> {
+            gamecraft_automation::far_cache::load(&self.cache, name)
+        }
+
+        fn store(&mut self, name: &str, bytes: &[u8]) {
+            if let Err(e) = gamecraft_automation::far_cache::store(&self.cache, name, bytes) {
+                eprintln!("GameCraft: a cooked far level was not kept: {e}");
+            }
+        }
+
+        fn writable(&self) -> bool {
+            self.writable
+        }
+    }
+}
+
+/// The game's folder of cooked far levels as the renderer takes it: natively a folder of files;
+/// in the browser nothing (there is no folder: every far level is merged).
+#[cfg(not(target_arch = "wasm32"))]
+fn far_level_files(cache: Option<(PathBuf, bool)>) -> Option<Box<dyn FarLevelFiles>> {
+    cache.map(|(cache, writable)| {
+        Box::new(far_levels::Folder { cache, writable }) as Box<dyn FarLevelFiles>
+    })
+}
+
+#[cfg(target_arch = "wasm32")]
+fn far_level_files(cache: Option<(PathBuf, bool)>) -> Option<Box<dyn FarLevelFiles>> {
+    let _ = cache;
+    None
+}
+
+/// The folder of cooked far levels of the game's project ([`Game::far_level_cache`]):
+/// natively the open project's, in the browser none.
+#[cfg(not(target_arch = "wasm32"))]
+fn far_level_cache(game: &Game) -> Option<(PathBuf, bool)> {
+    game.far_level_cache()
+}
+
+#[cfg(target_arch = "wasm32")]
+fn far_level_cache(_game: &Game) -> Option<(PathBuf, bool)> {
+    None
+}
 
 /// The renderer of a game's frames on one device.
 pub struct GameView {
@@ -13,6 +67,9 @@ pub struct GameView {
     problems: Vec<String>,
     /// The last frame's scene (checked or built, and uploaded) and its draw, milliseconds.
     timings: (f64, f64),
+    /// The folder of cooked far levels the renderer was last given
+    /// ([`far_level_cache`]); compared with the game's before every frame.
+    far_cache: Option<(PathBuf, bool)>,
 }
 
 impl GameView {
@@ -34,7 +91,14 @@ impl GameView {
             renderer,
             problems: Vec::new(),
             timings: (0.0, 0.0),
+            far_cache: None,
         }
+    }
+
+    /// What became of the cooked far levels of the project since the view was given their
+    /// folder (`gamecraft_render::WorldRenderer::far_level_cache_stats`).
+    pub fn far_level_cache_stats(&self) -> gamecraft_render::FarCacheStats {
+        self.renderer.far_level_cache_stats()
     }
 
     /// The last frame's scene sync (the scene checked against the world, built when something
@@ -66,6 +130,14 @@ impl GameView {
         encoder: &mut wgpu::CommandEncoder,
     ) -> Result<Vec<String>, RenderError> {
         let world = game.display_world();
+        // The cooked far levels of the open project: another folder (a project opened
+        // through the control channel) is given to the renderer before the scene is built.
+        let far_cache = far_level_cache(game);
+        if far_cache != self.far_cache {
+            self.far_cache = far_cache.clone();
+            self.renderer
+                .set_far_level_cache(far_level_files(far_cache));
+        }
         let clock = Instant::now();
         self.renderer.set_hidden_character(game.hidden_character());
         self.renderer.set_followed_character(game.player());

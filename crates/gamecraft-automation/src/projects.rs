@@ -1422,6 +1422,8 @@ impl Host {
             Project::load_cells(&root, &packs, world, cells.as_ref()).map_err(|e| e.to_string())?;
         timings.insert("cells".into(), lap(&mut clock));
         warnings.extend(project.warnings().iter().cloned());
+        let far_levels_dir = crate::far_cache::cache_dir(&dir, project.world());
+        let far_writable = crate::far_cache::may_write(&self.access, &dir);
         let result = json!({
             "cell_size_m": project.cell_size(),
             "cells": cells.map(|c| c.iter().map(|c| [c.x, c.z]).collect::<Vec<_>>()),
@@ -1432,6 +1434,15 @@ impl Host {
             "packs": project.packs().iter().map(|p| p.manifest.id.clone()).collect::<Vec<_>>(),
             "entities": loaded.entity_count(),
             "warnings": warnings,
+            // The cooked far levels of the world (`docs/design/projects.md`): the folder, how
+            // many files it holds and whether this host keeps them. The renderer reads them
+            // when it builds the scene, after the open: `view.render`'s `stats.far_levels`
+            // says what it loaded.
+            "far_levels": {
+                "cache": far_levels_dir.display().to_string(),
+                "writable": far_writable,
+                "files": crate::far_cache::files(&far_levels_dir),
+            },
         });
         let (index, terrain) =
             self.take_project(project, dir, loaded, false, &mut clock, &mut timings);

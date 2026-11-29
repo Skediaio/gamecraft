@@ -111,6 +111,7 @@ pub use playback::{
     FLASH_LIFE_S, Flash, MAX_FLASHES, MAX_PLAYS, Play, Playback, Shot, recoil_offset, recoil_share,
 };
 pub use renderer::WorldRenderer;
+pub use renderer::far_cache::{FarCacheStats, FarLevelFiles};
 #[cfg(not(target_arch = "wasm32"))]
 pub use renderer::headless_gpu;
 pub use reticle::{Dot, dot, radius_px};

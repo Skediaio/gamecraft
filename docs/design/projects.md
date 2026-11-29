@@ -101,8 +101,9 @@ command names (`entity.add {layer}`), or to the world's default layer.
   in `timings_ms` (2026-11-26): `packs` (the files read), `cells` (the cells resolved into one
   world), `assets` (the models read and measured), `heightmap` (the sample tiles),
   `terrain` (the tile cache read or built), `document`, `index` and `total`; a phase a project
-  does not have is null. The window prints the same phases in one line when it opens a project,
-  then the parts of its first frame.
+  does not have is null. `far_levels: {cache, writable, files}` names the folder of the cooked
+  far levels, whether this host keeps them and how many files it holds (2026-11-29). The window
+  prints the same phases in one line when it opens a project, then the parts of its first frame.
 - How a project is read (2026-11-29): each layer file is read once. A first pass finds the
   lines by skipping their JSON text; every line that is a plain entity with an id a file may
   have is read straight into its typed form, and no JSON value is made of an entity. Any other
@@ -283,9 +284,11 @@ default layer. `entity.add`, `entity.set` (with the entity's children), `prefab.
   horizon: one item per block of 4 by 4 cells, whose merged meshes draw where the block is
   farther than 2 km instead of its cells'. They are made the first frame the block takes over
   (2026-11-27; `decisions.md`, *A block's merged meshes are made the first frame it takes
-  over*): until then the block's cells' merged meshes draw on, the same triangles. In memory
-  only: not yet in the project's cooked cache. What they drew is in `view.render`'s
-  `stats.hlod` (`{cells, drawn, triangles}`).
+  over*): until then the block's cells' merged meshes draw on, the same triangles. A host that has
+  a folder keeps each level in the project's far-level cache (below) and the renderer loads it
+  at the next open while its key matches (2026-11-29; `decisions.md`, *The far levels of a project
+  are cooked to its cache*). What they drew is in `view.render`'s `stats.hlod` (`{cells, drawn,
+  triangles}`) and what became of the cache in its `stats.far_levels`.
 - **`entity.remove_many {ids}`** removes a set with its children in one pass, checked once:
   per entity `entity.remove` walks the world once, which a layer of a hundred thousand cannot
   afford.
@@ -364,6 +367,19 @@ renderer.
   tiles, builds the missing, stale or broken ones (a truncated file, another key, a NaN, weights
   that do not sum to 255) and writes them when the folder is in the write root; `project.save`
   writes the tiles whose key changed. Its answer says how many tiles came from the cache.
+- **The far-level cache** is binary and derived too: `worlds/<world>/far-levels/cache/` in the
+  root pack's folder with a `.gitignore` of `*`, `cell_<x>_<z>.bin` per cell of 128 m and
+  `block_<x>_<z>.bin` per block of the horizon level, the merged meshes of the far levels of the
+  world as it stands. Each file names its level and a key: a hash of what the level is merged
+  from (its entities as placed, and the bytes of the model files). The renderer asks for a
+  level's file just before it would merge the level (the cells' at the first scene, a block's the
+  first frame beyond the horizon) and loads it when the key matches; otherwise it merges the level
+  and hands the file to the host, which keeps it when the project's folder is in the write root,
+  the host owns its files, or a window opened the folder itself. A missing or stale file is no
+  event; a damaged one (not whole: another version, lengths that do not fit, a number that is not
+  finite) is merged again and said of. `project.open` answers `far_levels: {cache, writable,
+  files}` and `view.render`'s `stats.far_levels` says `{loaded, merged, written, damaged}`. In the
+  browser nothing is kept. `docs/decisions.md` has the format.
 - **Size.** The sample limit stays 2049 per side, which is what a 4 km terrain at 2 m and an 8
   km terrain at 4 m need (the limit already allowed both; nothing was lifted). Measured on the
   build server (one thread): a 4096 m terrain at 2 m (2049 x 2049, 256 tiles) with noise, a
