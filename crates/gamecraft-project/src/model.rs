@@ -18,7 +18,8 @@
 //!
 //! **Reticles** ([`ModelSummary::reticles`]): the nodes that declare one in
 //! `extras.gamecraft.reticle` ([`crate::reticle`]), read in the walk that measures the
-//! sockets; what is broken in a declaration is a warning too.
+//! sockets; what is broken in a declaration is a warning too. The lens of
+//! [`ModelSummary::held`] is the centre of the first of them.
 //!
 //! Read with the `gltf` crate's parser (no import feature: the bytes are given). The bounding box
 //! is computed in `f64` with plain multiplications and additions over the node transforms the
@@ -77,7 +78,8 @@ pub struct ModelSummary {
     pub reticles: Vec<crate::reticle::Reticle>,
     /// What the model declares for the first person ([`gamecraft_world::held`]): the hold of
     /// its file (`extras.gamecraft.hold` on a node), `None` when it declares none, and the
-    /// centre of the lens of an optic that declares a reticle.
+    /// centre of its lens: that of the first of [`Self::reticles`], `None` for a model that
+    /// declares no reticle that can be drawn.
     pub held: gamecraft_world::HeldModel,
 }
 
@@ -300,7 +302,7 @@ pub fn inspect(
         Ok(root) => {
             let mut warnings = Vec::new();
             let declared = crate::lod::declared(doc, &root, &mut warnings)?;
-            let held = crate::lod::held(doc, &root, &mut warnings)?;
+            let held = crate::lod::held(doc, &root, &declared.reticles, &mut warnings)?;
             let mut plan = crate::lod::Plan::of_json(doc, &root);
             plan.warnings.extend(warnings);
             (plan, declared, held)

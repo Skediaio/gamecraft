@@ -327,8 +327,9 @@ pub struct Carried {
     /// How it is held: what its file declares, else the defaults.
     pub hold: Hold,
     /// The sight point, metres in the weapon's own axes: the centre of the lens of the first
-    /// optic mounted on the weapon that declares one, else the weapon's declared sight node,
-    /// else the default height over its origin.
+    /// optic mounted on the weapon that has one (the host measured it from the optic's first
+    /// reticle that can be drawn), else the weapon's declared sight node, else the default
+    /// height over its origin.
     pub sight_m: [f64; 3],
     /// The muzzle, metres in the weapon's own axes: the `muzzle` socket of the weapon or of
     /// the last model mounted along its muzzles, else the front of its box; `None` when

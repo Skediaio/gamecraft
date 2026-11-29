@@ -25,7 +25,9 @@
 //!
 //! An optic declares its lens with a node carrying `extras.gamecraft.reticle` (the collimated
 //! reticle of `docs/design/attachments.md`): the node's origin is the centre of the lens, and
-//! the line through it along the optic's forward is the sight line the weapon is aimed on.
+//! the line through it along the optic's forward is the sight line the weapon is aimed on. Of
+//! several such nodes the first whose reticle can be drawn is the lens; a reticle that cannot
+//! be drawn is none.
 //!
 //! All of this is derived data, measured by the host ([`HeldModel`]) and handed over with the
 //! sockets ([`crate::World::set_model_holds`]): it is in no file of a world, it changes no
@@ -111,8 +113,9 @@ pub struct HeldModel {
     /// How the model is held, when its file says (`extras.gamecraft.hold`); `None` leaves
     /// every number at its default.
     pub hold: Option<Hold>,
-    /// The centre of its lens, metres in its own axes: the origin of its node that declares
-    /// `extras.gamecraft.reticle`. `None` for a model that is not an optic with a lens.
+    /// The centre of its lens, metres in its own axes: the origin of the node of the first
+    /// reticle the host lists for the model (a reticle that cannot be drawn is none).
+    /// `None` for a model that is not an optic with a lens.
     pub lens_m: Option<[f64; 3]>,
 }
 

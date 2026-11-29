@@ -421,9 +421,11 @@ drops the earlier layer of its name).
 - An optic's dot is its model's to declare: a node at the centre of the lens
   (`extras.gamecraft.reticle`) says the dot's radius in minutes of arc, its colour and brightness,
   and the lens's clear radius; `asset.list` shows a model's `reticles`, with what is broken in a
-  declaration among its `warnings`. The renderer draws the dot through the lens, on the sight's
-  line, for an eye within it, so a world whose optics draw their dot needs no crosshair
-  (`view.set {crosshair: false}`; `docs/design/attachments.md`, *A reticle*).
+  declaration among its `warnings`. The first of them is the optic's lens, `lens_m` of its
+  `held`: a held weapon is aimed on it (`docs/design/held-weapon.md`). The renderer draws the
+  dot through the lens, on the sight's line, for an eye within it, so a world whose optics draw
+  their dot needs no crosshair (`view.set {crosshair: false}`;
+  `docs/design/attachments.md`, *A reticle*).
 - `project.export {path}` writes the resolved world as one `.gamecraft` file, the format for
   tests and exchange; its answer names the pack that has the world's models (`pack`), the files
   it needs of one (`needs`) and the models none has (`missing`). The file draws its models when it

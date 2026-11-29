@@ -38,8 +38,9 @@ default; a key that is not known is said too.
 along the model's forward (-Z). The sight point is:
 
 1. the centre of the lens of the first optic mounted on the weapon (anywhere below it, in the
-   file's order) that declares a reticle: the origin of its node carrying
-   `extras.gamecraft.reticle` (*Attachments*, *A reticle*);
+   file's order) that has one: the centre of the first of its reticles that can be drawn, the
+   origin of its node carrying `extras.gamecraft.reticle` (*Attachments*, *A reticle*). A
+   reticle that cannot be drawn is no lens, and its warning is the only message;
 2. else the weapon's declared `sight` node;
 3. else its origin raised by **0.07 m** (`DEFAULT_SIGHT_M`): the bore with a stated height,
    where the iron sights of most rifles meet the eye.
@@ -48,7 +49,10 @@ The weapon is the first model mounted on the character's own model, in the order
 all that is mounted on the character is drawn on the same frame. The host measures all of this
 with the sockets (`gamecraft_project::inspect`, `World::set_model_holds`): derived data, in no
 file of a world, in no state hash. `asset.list` says of a model its `held` (`hold` and
-`lens_m`, or null for each).
+`lens_m`, or null for each); its `lens_m` is the `position` of the first of its `reticles`, so
+there is one reader of the lens node (2026-11-29: until then the hold's reader took the lens
+from any node with a `reticle` object, and the two disagreed on a model with several reticles
+or one that cannot be drawn).
 
 ## Where it is drawn
 
