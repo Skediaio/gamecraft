@@ -17,7 +17,7 @@ use gamecraft_render::model;
 use gamecraft_render::{
     Camera, Picture, PictureRequest, Play, Playback, Quality, Shot, WorldRenderer, headless_gpu,
 };
-use gamecraft_world::{Component, Emissive, EntityDraft, EntityId, Model, World};
+use gamecraft_world::{Character, Component, Emissive, EntityDraft, EntityId, Model, World};
 use serde_json::json;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
@@ -183,6 +183,32 @@ fn world() -> (World, EntityId, EntityId) {
     let a = add("Rifle A", [0.0, 0.0, 0.0]);
     let b = add("Rifle B", [5.0, 0.0, 0.0]);
     (w, a, b)
+}
+
+/// Three characters whose model is the animated rifle ([`rifle`]), five metres apart along
+/// x: the first is the player, whose own body a first-person view leaves out of the picture.
+fn soldiers() -> (World, [EntityId; 3]) {
+    let mut w = World::new("squad", 1);
+    w.environment.wind_speed_mps = 0.0;
+    w.environment.cloud_cover = 0.0;
+    let mut add = |name: &str, at: [f64; 3]| {
+        w.add_entity(EntityDraft {
+            name: name.into(),
+            position: at,
+            components: vec![
+                Component::Character(Character::default()),
+                Component::Model(Model::of(ASSET)),
+            ],
+            ..EntityDraft::default()
+        })
+        .unwrap()
+    };
+    let ids = [
+        add("Player", [0.0, 0.0, 0.0]),
+        add("Reuben", [5.0, 0.0, 0.0]),
+        add("Caleb", [10.0, 0.0, 0.0]),
+    ];
+    (w, ids)
 }
 
 /// A close view of what stands at `at`, from its front right.
@@ -433,6 +459,88 @@ fn a_shot_kicks_the_weapon_and_the_camera_and_springs_back() {
         0,
         "the other rifle"
     );
+}
+
+/// A character group's instance list leaves the hidden character's own body out, so an
+/// entry's place among the group's ids is not its place in the list (`fix/rows-of`). Three
+/// characters of one group, the first hidden: Reuben's reload is 100 ms in (his slide all the
+/// way out) and Caleb's 50 ms (half way). Each is posed by his own play at his own time (the
+/// picture of each is the one where he alone plays), and the hidden player's own clip, which
+/// his body does not show, poses nobody.
+#[test]
+fn each_character_is_posed_by_his_own_play_beside_a_hidden_one() {
+    let Some((_guard, device, queue)) = gpu() else {
+        return;
+    };
+    let mut r = WorldRenderer::new(device, queue);
+    r.provide_asset(ASSET, rifle());
+    let (w, [player, reuben, caleb]) = soldiers();
+    r.set_hidden_character(Some(player));
+    assert_eq!(r.sync(&w, None), vec![format!("Model `{ASSET}`: {DRY}")]);
+    // In front of each, 3 m away, at the height of the slide on his body (1.15 m): his
+    // neighbour is out of the view, his neighbour's shadow too.
+    let face = |x: f64| Camera {
+        position: [x, 1.15, 3.0],
+        target: [x, 1.15, 0.0],
+        fov_y_deg: 60.0,
+    };
+    let (on_reuben, on_caleb) = (face(5.0), face(10.0));
+    let (rest_reuben, rest_caleb) = (
+        picture(&mut r, on_reuben, 0.0),
+        picture(&mut r, on_caleb, 0.0),
+    );
+    let play = |r: &mut WorldRenderer, entity: EntityId, clip: &str, start_s: f64| {
+        assert!(r.playback_mut_for_test().play(Play {
+            entity,
+            clip: clip.into(),
+            start_s,
+            looped: false,
+        }));
+    };
+
+    // Both play, each at his own time: each slide is out, Reuben's all the way.
+    play(&mut r, reuben, "reload", 10.0 - 0.1);
+    play(&mut r, caleb, "reload", 10.0 - 0.05);
+    let both = |r: &mut WorldRenderer| (picture(r, on_reuben, 10.0), picture(r, on_caleb, 10.0));
+    let (both_reuben, both_caleb) = both(&mut r);
+    assert!(
+        differing(&both_reuben, &rest_reuben) > 20,
+        "Reuben's own play poses Reuben"
+    );
+    assert!(
+        differing(&both_caleb, &rest_caleb) > 20,
+        "Caleb's own play poses Caleb"
+    );
+    // Each by his own play at his own time, not by the other's: the same pictures as where
+    // he alone plays.
+    r.playback_mut_for_test().clear();
+    play(&mut r, reuben, "reload", 10.0 - 0.1);
+    assert_eq!(
+        differing(&picture(&mut r, on_reuben, 10.0), &both_reuben),
+        0
+    );
+    r.playback_mut_for_test().clear();
+    play(&mut r, caleb, "reload", 10.0 - 0.05);
+    assert_eq!(differing(&picture(&mut r, on_caleb, 10.0), &both_caleb), 0);
+    // The player's own clip, near its top 24 ms in: his body is not drawn, and it poses
+    // nobody else.
+    r.playback_mut_for_test().clear();
+    play(&mut r, player, "fire", 10.0 - 0.024);
+    assert_eq!(
+        differing(&picture(&mut r, on_reuben, 10.0), &rest_reuben),
+        0,
+        "the hidden player's clip does not reach Reuben"
+    );
+    assert_eq!(
+        differing(&picture(&mut r, on_caleb, 10.0), &rest_caleb),
+        0,
+        "the hidden player's clip does not reach Caleb"
+    );
+    // Over, all is at rest again.
+    r.playback_mut_for_test().clear();
+    let (after_reuben, after_caleb) = both(&mut r);
+    assert_eq!(differing(&after_reuben, &rest_reuben), 0);
+    assert_eq!(differing(&after_caleb, &rest_caleb), 0);
 }
 
 // ------------------------------------------------------------------ the file, on the CPU
