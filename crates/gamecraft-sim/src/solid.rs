@@ -366,7 +366,9 @@ impl Solid {
                 let touching = tipped.nearest(p).0;
                 tipped.column(p).or_else(|| tipped.column(touching))?
             }
-            upright => (self.bottom, self.top),
+            Footprint::Rect { .. } | Footprint::Circle { .. } | Footprint::Ball { .. } => {
+                (self.bottom, self.top)
+            }
         };
         let overlaps = bottom < head && top > feet;
         let is_wall = top > feet + STEP_HEIGHT_M;
@@ -1019,6 +1021,8 @@ mod tests {
             center: [0.0, (bottom + top) / 2.0, 0.0],
             half: [1.0, (top - bottom) / 2.0, 1.0],
             yaw_deg: 0.0,
+            pitch_deg: 0.0,
+            roll_deg: 0.0,
         })
         .unwrap()
     }

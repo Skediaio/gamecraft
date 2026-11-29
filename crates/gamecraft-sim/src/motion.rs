@@ -437,7 +437,7 @@ impl Surroundings<'_> {
         if grounded {
             if ground < y - STEP_HEIGHT_M {
                 grounded = false;
-            } else if !(ground < y && self.on_a_ledge([x, z], y, ground, character)) {
+            } else if !(ground < y && self.on_a_ledge([x, z], y, ground, character, &posture)) {
                 y = ground;
             }
         } else if y <= ground {
