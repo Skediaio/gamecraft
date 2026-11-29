@@ -39,6 +39,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "road-flatten",
             "navigation",
             "walk-the-mesh",
+            "steer-the-mesh",
             "physics-600-ticks",
             "scatter-slope",
             "zeroed-shot",
@@ -202,6 +203,16 @@ fn the_walk_scenario_hashes_every_order_and_every_second() {
         labels(&o)[84..90].to_vec()
     );
     assert_eq!(o.hashes.last().unwrap().0, "tick 8580");
+    assert!(o.hashes.iter().all(|(_, h)| h.len() == 16));
+}
+
+#[test]
+fn the_steer_scenario_hashes_every_second_of_its_fight() {
+    let o = outcome("steer-the-mesh");
+    // 20 seconds of play, a hash at every second from tick 0.
+    assert_eq!(o.hashes.len(), 21, "{:?}", labels(&o));
+    assert_eq!(labels(&o)[0], "tick 0");
+    assert_eq!(o.hashes.last().unwrap().0, "tick 1200");
     assert!(o.hashes.iter().all(|(_, h)| h.len() == 16));
 }
 

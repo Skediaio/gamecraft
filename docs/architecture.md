@@ -167,6 +167,8 @@ in one go from the saved document, then a character walked for a second in both 
 navigation mesh of a built world (the hash of every tile and five
 `nav.path` answers), characters walking that mesh (`gm.order {path: "nav"}`: a squad round
 a wall, a wall dropped on a scout's way, a patrol through a gate; every order's answer and the
+state hash at every second), characters steering towards what moves on it (`steer-the-mesh`:
+two pairs of riflemen closing on each other through a gate, giving way to their mates; the
 state hash at every second), and a launcher's sight and zero (`zeroed-shot`: the elevation it is
 solved to, as its bits; shots at screens; a zeroed guard's fight, every second). The physics
 scene (`physics-600-ticks`) is compared the same way: the

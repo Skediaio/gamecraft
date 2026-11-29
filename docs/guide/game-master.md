@@ -95,7 +95,11 @@ where the character stands. Without terrain there is nothing to plan over: the a
 {"command": "gm.order", "params": {"entity": "tag:enemy", "order": "move", "point": [40, -60], "path": "nav"}}
 ```
 
-Fighting, searching and returning still go in a straight line; steering is the next step.
+With `path: "nav"` on any order (hold and guard too) they also steer over the mesh when they
+fight, search or return: a fighter closes on its enemy round walls and through gates, a
+searcher goes to the last place it saw its enemy or heard the shot, and everybody walks home
+the same way. They give way to each other on the way (at a doorway the lower id goes first),
+and with no way they hold; `gm.overview` says why in `steer.blocked`.
 
 ## Ten moves for the Skirmish
 

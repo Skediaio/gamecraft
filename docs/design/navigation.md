@@ -2,8 +2,9 @@
 
 Where a character can walk, how that is worked out from the world, and how a path is found and
 answered, and who walks it. Status: built 2026-11-28 (roadmap M3 open item 4); characters
-walk it since the same day (M7). Decision in `decisions.md` (*A navigation mesh of integer
-voxels, built in the engine*).
+walk it since the same day, steer towards what moves on it and give way to each other since
+2026-11-29 (M7). Decision in `decisions.md` (*A navigation mesh of integer voxels, built in
+the engine*, and *Steering towards what moves*).
 
 ## The shape of it
 
@@ -167,11 +168,78 @@ walks and hashes as it did) or `nav`. `gm.order {path: "nav"}` sets it for `patr
 - The replay of a journal runs the same commands over the same worlds, so the plans are the
   same; `gamecraft-wasmcheck`'s `walk-the-mesh` scenario proves it across targets.
 
-Not from here: fighting, searching and returning go in a straight line (steering, the next
-step of M7); a character pushed off its way by a moving obstacle; local avoidance. A character
-on a box, a ledge or a wall top cannot walk off it over the mesh (a step down of more than
-`max_climb_m` is not a way, and there are no off-mesh links yet): such an order holds and says
-why; order `path: "straight"` to have it walk off as before.
+A patrol pushed off its way by something that moves (another character) goes on to its next
+corner; only an edit plans its way again. A character on a box, a ledge or a wall top cannot
+walk off it over the mesh (a step down of more than `max_climb_m` is not a way, and there are
+no off-mesh links yet): such an order holds and says why; order `path: "straight"` to have it
+walk off as before.
+
+## Steering towards what moves
+
+A patrol's route is planned once. An enemy moves while a fighter closes on it, a last known
+position is another place every time, and the way home starts wherever the character happens
+to be: those are **steered**, since 2026-11-29, by the same rule, the engine plans and the
+simulation walks, a tick at a time (`gamecraft-engine/src/steer.rs`,
+`gamecraft_sim::steer`). A behaviour with `path: "nav"` (any order of `gm.order` takes it
+now: a guard or a squad holding a post steers too) steers in three states: **engaging** an
+enemy it sees but is out of range of, **searching** (on its way to where it last saw an enemy
+or heard a shot) and **returning** (on its way back to its route or post). A fighter in
+range, a searcher turning on the spot, a patrol and a guard on their feet walk as before.
+
+- **The simulation asks, the engine answers.** Each tick a steering character without a way
+  for where it heads is in `Sim::wanted` with its goal (the enemy's position, the search
+  point, home). After the tick (`sim.step`) and after every World command, the engine plans
+  the asked ways from where each character stands, with its own agent, and hands them over
+  (`Sim::set_steer`): the goal and the corners, the first where the character stood.
+- **At most 4 ways a tick, the lowest ids first** (`MAX_PLANS_PER_TICK`): a plan costs what
+  the tiles it enters cost to build (below). The others go on as they did this tick and are
+  the first served next tick.
+- **Planned again** when the goal moved more than **3 m** (`REPLAN_GOAL_M`: the enemy went
+  on) or the character is more than **1 m** off the corners it still has to walk
+  (`CORRIDOR_M`: pushed aside by a crowd or a solid), and, by the engine, when an edit made a
+  tile under the way stale. Until the new way comes, the old one takes the character as far as
+  it leads (or holds it); past the last corner the rest is walked straight, which is never
+  far.
+- **No way**: the character holds where it is and `gm.overview` says why in `steer.blocked`
+  (the reason of `nav.path`); the way is planned again when the goal moved or an edit
+  happened. Without ground there is nothing to plan over and the character walks straight. A
+  simulation on its own is handed nothing and walks straight, as a behaviour without the mesh
+  does.
+- **In the state hash**, under its own mark and only when there is any: a world where nobody
+  steers on the mesh keeps its file text and its hashes, to the bit.
+
+`gamecraft-wasmcheck`'s `steer-the-mesh` scenario (two pairs of riflemen closing on each
+other through a gate) proves the plans the same natively and in the browser; a journal replays
+them (`tests/steer.rs` of the engine).
+
+## Local avoidance
+
+Characters walk through each other, as in M0, with one exception: a character that **steers**
+this tick (above: it walks a way towards what moves, `path: "nav"`) gives way, and is the only
+one ever moved by another character (`gamecraft_sim::avoid`). So a patrol on its route, a
+guard at its post, a character an agent drives and a fighter standing to fire walk exactly as
+before, and a world where nobody steers hashes as it did. Deterministic: the characters are
+looked at in id order with `f64` `+`, `-`, `*`, `/` and `sqrt`.
+
+Between two whose discs conflict, one has the **right of way**: one that does not steer always
+does, and of two that steer the one with the lower id. The other gives way:
+
+1. **Look ahead 1.5 s** (`AVOID_HORIZON_S`). For each character with the right of way on the
+   same layer: where would the two come closest if both went on as they are about to this
+   tick, and when. Nearer than their radii plus **0.2 m** (`AVOID_CLEARANCE_M`): the yielder
+   steps aside, towards the side the other is not on, or to its own right when the other is
+   dead ahead, by the sideways speed that clears it by then (at most its own), keeping its
+   speed. The enemy a fighter closes on is never given way to: it is where the fighter goes.
+2. **Give way** when even stepping fully aside would not clear the other in time: the yielder
+   stops advancing and steps aside at its speed. So two that meet head-on in a corridor pass
+   each other, and at a doorway the one with the lower id goes through first while the others
+   wait beside the opening (`tests/steer.rs`: four through one doorway, from both sides, in
+   under twenty seconds). A passage narrower than the two discs lets no two pass: the yielder
+   is pushed back ahead of the other until there is room.
+3. **Never through each other.** After it moved, the yielder's disc is pushed out of the discs
+   with the right of way where they are and where they are about to step, and out of the
+   solids again (up to four rounds): never into a wall, and apart to within a centimetre
+   unless a wall and a crowd squeeze them together.
 
 ## Asking
 
@@ -214,10 +282,23 @@ neighbour), the first thing to tighten when a large world asks for all its tiles
 
 ## What is not here yet
 
-- Fighting, searching and returning walk in a straight line, pushed by the simulation's solids:
-  steering towards a moving enemy over the mesh is the next step of M7.
 - Jumping down a ledge, ladders, swimming, doors that open: a surface is reached only by walking
-  (steps of at most `max_climb_m`).
+  (steps of at most `max_climb_m`). Off-mesh links would need five things: a **link** in the
+  raster (a directed edge from the polygon at an edge or at a `nav_link` component to the
+  polygon it lands on, with its kind: a jump down at most so far, a ladder, a vault, each
+  walkable for the agent or not); the link as a **one-way portal of no width** in the search
+  (`path::across` gives portals between rectangles: a link would be another, with a cost and
+  its kind, which the funnel passes without a corner); the tile's **bytes and hash** covering
+  its links; the **walk** carrying the kind per corner, so the behaviour writes the matching
+  input (hold `jump` at the edge, climb at a ladder's speed, wait at its top) and the
+  simulation carries the character across (a fall, a climb); and a `steer-the-mesh`-like
+  scenario with pinned hashes. A squad that jumps a fence together also needs the landing
+  checked for characters, which avoidance does not foresee.
+- A patrol pushed off its way by something that moves is planned again only when an edit
+  touches the way; asking for a new way when it is off its corners, as a steering character
+  does, would cost a plan per patrol after every crowd.
+- Avoidance only for characters that steer: a patrol, a guard and a player's character walk
+  through others as before, and are never moved by one.
 - A tipped box as the sloped surface it is: the raster takes the upright span around it, so a
   ramp is planned round, not over.
 - Merging rectangles into larger convex polygons (Hertel–Mehlhorn), which would cut the polygon
