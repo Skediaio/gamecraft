@@ -146,7 +146,7 @@ fn start(session: &mut Session, _p: Params<'_>) -> Result<Value, CommandError> {
     needs_ground(session.document(), "a simulation can start")?;
     let world = session.document().clone();
     let mut sim =
-        Sim::with_heights(world.clone(), session.document_heights_shared()).map_err(failed)?;
+        Sim::with_ground(world.clone(), session.document_ground_shared()).map_err(failed)?;
     sim.set_plant_sizes(session.plant_sizes());
     let ids: Vec<u64> = sim.bodies().map(|(id, _)| id.0).collect();
     session.start_live(sim, world);

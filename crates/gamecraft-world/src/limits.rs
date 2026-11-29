@@ -217,6 +217,24 @@ pub const ROAD_WEAR_STRENGTH_MAX: f64 = 1.0;
 pub const ROAD_WEAR_SCALE_MIN_M: f64 = 0.05;
 /// Largest patch of a road's wear, metres.
 pub const ROAD_WEAR_SCALE_MAX_M: f64 = 1000.0;
+/// Smallest shoulder of a road that flattens the ground, metres (`road.flatten.shoulder_m`):
+/// how far beyond each edge the ground blends back to the terrain. 0: a step at the edge.
+pub const ROAD_SHOULDER_MIN_M: f64 = 0.0;
+/// Largest shoulder of a road that flattens the ground, metres.
+pub const ROAD_SHOULDER_MAX_M: f64 = 1000.0;
+/// Largest `max_cut_m` of a road that flattens the ground, metres: the most the ground may be
+/// raised or lowered under it. 0 leaves the ground as it is.
+pub const ROAD_CUT_MAX_M: f64 = 1000.0;
+/// Metres between the stations of a flattening road's profile: where its centre line's ground
+/// is read before it is smoothed along the road.
+pub const ROAD_FLATTEN_STEP_M: f64 = 4.0;
+/// How many stations each way a flattening road's profile is smoothed over (a triangular mean:
+/// `16 m` each way at the step above).
+pub const ROAD_FLATTEN_SMOOTH_STATIONS: usize = 4;
+/// Most work one flattening road may take to level the ground: the terrain samples under its
+/// segments' boxes (with the shoulder), plus its profile's stations. About a second of work;
+/// like [`ROAD_DRAPE_WORK_MAX`] it is checked before anything is built.
+pub const ROAD_FLATTEN_WORK_MAX: u64 = 1 << 24;
 
 /// Most points of a `water` outline (the renderer tests them per pixel, as its own sea's).
 pub const WATER_POINTS_MAX: usize = 64;

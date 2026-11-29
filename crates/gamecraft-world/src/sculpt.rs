@@ -634,12 +634,12 @@ impl Rect {
     }
 
     /// Index of (`c`, `r`) in a row-major buffer over this rectangle.
-    fn index(&self, c: usize, r: usize) -> usize {
+    pub(crate) fn index(&self, c: usize, r: usize) -> usize {
         (r - self.r0) * self.width() + (c - self.c0)
     }
 
     /// Every sample, row by row.
-    fn samples(&self) -> impl Iterator<Item = (usize, usize)> + use<> {
+    pub(crate) fn samples(&self) -> impl Iterator<Item = (usize, usize)> + use<> {
         let (c0, c1) = (self.c0, self.c1);
         (self.r0..=self.r1).flat_map(move |r| (c0..=c1).map(move |c| (c, r)))
     }

@@ -2727,10 +2727,13 @@ impl WorldRenderer {
         problems.extend(hidden_problems);
         problems.append(&mut self.hlod_notes.clone());
         self.scene = scene_box(world, heights, &self.models);
+        // Without a host's field the ground is built here: the terrain's own, then the roads
+        // that flatten it (`World::build_ground`).
         let field: Option<Cow<'_, HeightField>> = match (heights, &world.terrain) {
             (Some(h), _) => Some(Cow::Borrowed(h)),
-            (None, Some(terrain)) => match terrain.build() {
-                Ok(h) => Some(Cow::Owned(h)),
+            (None, Some(_)) => match world.build_ground().map(|g| g.map(|g| (*g.field).clone())) {
+                Ok(Some(h)) => Some(Cow::Owned(h)),
+                Ok(None) => None,
                 Err(e) => {
                     problems.push(format!("The terrain is not drawn: {e}"));
                     None

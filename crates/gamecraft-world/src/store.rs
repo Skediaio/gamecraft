@@ -28,6 +28,22 @@ const MAX_BRANCH_LEVELS: u32 = 12;
 thread_local! {
     /// Walks over a store's entries on this thread.
     static ENTITY_WALKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Entries two stores' diffs looked at on this thread ([`EntityMap::changes`]).
+    static ENTITY_DIFFS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many entries the diffs between two entity stores of a world looked at on this thread
+/// since it started (`World::changes_since`: every entry it reports, and every pair
+/// of entries it compares that are not the same one, counts once): a measure for tests that
+/// assert a change is found in work in proportion to what changed and not to the number of
+/// entities (AGENTS.md rule 18). It never affects a world and is not part of any state.
+pub fn entity_diffs() -> u64 {
+    ENTITY_DIFFS.with(std::cell::Cell::get)
+}
+
+/// Counts `n` entries a diff looked at.
+fn counted(n: u64) {
+    ENTITY_DIFFS.with(|diffs| diffs.set(diffs.get().saturating_add(n)));
 }
 
 /// How many times the entities of a world were walked on this thread since it started
@@ -215,14 +231,17 @@ impl EntityMap {
     }
 }
 
-/// Every key below `node` (a node at `level` whose lowest key is `base`), in key order.
+/// Every key below `node` (a node at `level` whose lowest key is `base`), in key order. Each
+/// is an entry the diff reports ([`entity_diffs`]).
 fn keys(node: &Arc<Node>, level: u32, base: u64) -> Vec<EntityId> {
-    Iter {
+    let keys: Vec<EntityId> = Iter {
         stack: vec![(&**node, 0, base, level)],
         remaining: None,
     }
     .map(|(k, _)| k)
-    .collect()
+    .collect();
+    counted(keys.len() as u64);
+    keys
 }
 
 fn get_mut_in(node: &mut Arc<Node>, key: u64, level: u32) -> Option<&mut Entity> {
@@ -360,8 +379,14 @@ fn diff(
                 for (i, (c, d)) in x.iter().zip(y.iter()).enumerate() {
                     match (c, d) {
                         (Some(e), Some(f)) if Arc::ptr_eq(e, f) => {}
-                        (Some(_), _) => out.changed.push(EntityId(key_of(base, i, 0))),
-                        (None, Some(_)) => out.removed.push(EntityId(key_of(base, i, 0))),
+                        (Some(_), _) => {
+                            counted(1);
+                            out.changed.push(EntityId(key_of(base, i, 0)));
+                        }
+                        (None, Some(_)) => {
+                            counted(1);
+                            out.removed.push(EntityId(key_of(base, i, 0)));
+                        }
                         (None, None) => {}
                     }
                 }

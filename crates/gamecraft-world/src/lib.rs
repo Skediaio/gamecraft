@@ -18,7 +18,10 @@
 //!
 //! A `road` component is a centre line with a width lying on the terrain; its surface is
 //! derived ([`Road::drape`]): the footprint clipped against the terrain's triangles and lifted
-//! a few centimetres, so it follows the ground exactly ([`road`]).
+//! a few centimetres, so it follows the ground exactly ([`road`]). A road with `flatten` levels
+//! the ground under it, as a layer derived over the terrain's own field ([`flatten`]):
+//! [`World::build_ground`] is the ground of a world, terrain and roads together
+//! ([`ground`]).
 //!
 //! A `model` component names a glTF asset of a pack; the asset's bounding box is derived data
 //! that the host computes and hands over with [`World::set_model_bounds`] ([`ModelBounds`]).
@@ -54,7 +57,9 @@ pub mod decal;
 mod entity;
 mod environment;
 mod error;
+pub mod flatten;
 mod grid_heights;
+pub mod ground;
 pub mod heightmap;
 mod instance;
 pub mod limits;
@@ -91,7 +96,9 @@ pub use decal::{Decal, DecalBlend, TEXTURE_STORE_DIR};
 pub use entity::{Entity, EntityDraft, EntityId, MAX_LAYER_CHARS, is_layer_name};
 pub use environment::{Environment, STANDARD_TEMPERATURE_C, SunPosition};
 pub use error::WorldError;
+pub use flatten::{FlattenStats, Flattener};
 pub use grid_heights::GridHeights;
+pub use ground::Ground;
 pub use heightmap::{
     Heightmap, TILE_CELLS as HEIGHTMAP_TILE_CELLS, TILE_SAMPLES as HEIGHTMAP_TILE_SAMPLES,
 };
@@ -102,8 +109,8 @@ pub use model::{
 };
 pub use prefab::{GroundBox, Prefab, PrefabChild, Spawn, Spawned, components_box, prefab_box};
 pub use road::{
-    DrapeStats, DrapedPolygon, Retiered, Road, RoadEnds, RoadMaterial, RoadMesh, RoadUv, RoadWear,
-    free_road_tier, raycast_roads, retier_roads,
+    DrapeStats, DrapedPolygon, Retiered, Road, RoadEnds, RoadFlatten, RoadMaterial, RoadMesh,
+    RoadUv, RoadWear, free_road_tier, raycast_roads, retier_roads,
 };
 pub use scale::Scale;
 pub use scenario::{
@@ -111,7 +118,7 @@ pub use scenario::{
     VarValue, When,
 };
 pub use sculpt::{PaintRule, TerrainEdit, TerrainLayer, is_terrain_layer_name};
-pub use store::entity_walks;
+pub use store::{entity_diffs, entity_walks};
 pub use terrain::{HeightField, Rebuilt, Shared, Terrain, TerrainSource};
 pub use text::{Still, Text};
 pub use tiles::CachedBuild;

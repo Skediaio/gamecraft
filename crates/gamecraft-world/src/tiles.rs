@@ -67,7 +67,7 @@ pub(crate) fn tile_rect(grid: &Grid, [x, z]: [usize; 2]) -> Rect {
 
 /// The tiles that hold the samples of `rect` (a sample on a shared border counts for the tile
 /// it starts).
-fn tiles_of(grid: &Grid, rect: &Rect, out: &mut BTreeSet<[usize; 2]>) {
+pub(crate) fn tiles_of(grid: &Grid, rect: &Rect, out: &mut BTreeSet<[usize; 2]>) {
     let [nx, nz] = tile_count(grid);
     let (x0, x1) = (
         (rect.c0 / TERRAIN_TILE_CELLS).min(nx - 1),

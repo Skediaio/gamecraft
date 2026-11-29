@@ -20,7 +20,7 @@ use crate::walk;
 use gamecraft_sim::Sim;
 use gamecraft_sim::SpatialIndex;
 use gamecraft_world::{
-    HeightField, Heightmap, ModelBounds, ModelBox, Socket, Terrain, World, WorldError,
+    Ground, HeightField, Heightmap, ModelBounds, ModelBox, Socket, World, WorldError,
 };
 use serde_json::Value;
 use std::cell::RefCell;
@@ -35,16 +35,19 @@ pub const UNDO_LIMIT: usize = 100;
 /// reads one), so an answer's `ms` is null until a host gives one.
 pub type Clock = fn() -> f64;
 
-/// The world a World command edits: a copy of the target world, and the ground of the world
-/// it was copied from.
+/// The world a World command edits: a copy of the target world, the world it was copied from
+/// and the ground of that world.
 pub struct Edit<'a> {
     /// The copy; the handler changes it. The session validates it afterwards.
     pub world: World,
-    /// The height field of the world before the command (`None` without terrain).
-    heights: Option<&'a HeightField>,
-    /// A height field the handler built for the new terrain, so the session need not build
-    /// it again.
-    pub(crate) built: Option<HeightField>,
+    /// The world `world` was copied from, before the command.
+    pub(crate) before: &'a World,
+    /// The ground of the world before the command (`None` without terrain); its fields are
+    /// shared with the session's.
+    ground: Option<Ground>,
+    /// The ground the handler built for the new world, so the session need not build it
+    /// again.
+    pub(crate) built: Option<Ground>,
     /// Whether the world is a running one, which has no history.
     playing: bool,
     /// What the handler asks to run once the command succeeded and the document or the
@@ -63,7 +66,7 @@ impl Edit<'_> {
                  terrain.set"
             )));
         }
-        let Some(field) = self.heights else {
+        let Some(field) = self.ground.as_ref().map(|g| g.field.as_ref()) else {
             if self
                 .world
                 .terrain
@@ -92,12 +95,13 @@ impl Edit<'_> {
     /// The ground height at `x`, `z`, `None` where there is none.
     pub fn ground_or_none(&self, x: f64, z: f64) -> Option<f64> {
         self.world.terrain.as_ref()?;
-        self.heights?.height_at(x, z)
+        self.ground.as_ref()?.field.height_at(x, z)
     }
 
-    /// The height field of the world before the command (`None` without terrain).
-    pub fn heights(&self) -> Option<&HeightField> {
-        self.heights
+    /// The ground of the world before the command, to rebuild from in place
+    /// (`gamecraft_world::World::rebuild_ground`); `None` without terrain.
+    pub(crate) fn ground_before(&self) -> Option<&Ground> {
+        self.ground.as_ref()
     }
 
     /// Whether the command edits a running world: its changes cannot be undone, since a
@@ -205,22 +209,41 @@ struct Command {
     handler: Handler,
 }
 
-/// The height field of the document, with the terrain it was built from.
+/// The ground of a world, with the world it was built from. The ground follows from the
+/// terrain and the roads that flatten it (`gamecraft_world::ground`), so the world it was
+/// built from stands for both: a copy shares the world's entities, and comparing is work in
+/// proportion to what changed.
 #[derive(Clone)]
 struct HeightCache {
-    terrain: Option<Terrain>,
-    field: Option<Arc<HeightField>>,
+    from: Option<World>,
+    ground: Option<Ground>,
 }
 
 impl HeightCache {
+    /// The ground of `world`, built (`None` without a terrain, or when it cannot be built).
     fn for_world(world: &World) -> HeightCache {
+        HeightCache::with_ground(world, world.build_ground().ok().flatten())
+    }
+
+    /// `ground` as the ground of `world`.
+    fn with_ground(world: &World, ground: Option<Ground>) -> HeightCache {
         HeightCache {
-            terrain: world.terrain.clone(),
-            field: world
-                .terrain
-                .as_ref()
-                .and_then(|t| t.build().ok())
-                .map(Arc::new),
+            from: world.terrain.as_ref().map(|_| world.clone()),
+            ground,
+        }
+    }
+
+    /// The height field of the ground.
+    fn field(&self) -> Option<&HeightField> {
+        self.ground.as_ref().map(|g| g.field.as_ref())
+    }
+
+    /// Whether the field is the ground of `world`: that world follows from the same terrain
+    /// and the same flattening roads as the one it was built from.
+    fn is_ground_of(&self, world: &World) -> bool {
+        match &self.from {
+            Some(from) => from.same_ground(world),
+            None => world.terrain.is_none(),
         }
     }
 }
@@ -533,12 +556,13 @@ impl Session {
         }
     }
 
-    /// The height field of [`Session::current_world`], `None` without terrain. Derived and
-    /// cached: rebuilt only when the terrain changes.
+    /// The height field of [`Session::current_world`], `None` without terrain: the terrain's
+    /// with every road that flattens it applied. Derived and cached: rebuilt only when the
+    /// ground changes.
     pub fn current_heights(&self) -> Option<&HeightField> {
         match &self.live {
             Some(sim) => sim.heights(),
-            None => self.heights.field.as_deref(),
+            None => self.heights.field(),
         }
     }
 
@@ -607,12 +631,13 @@ impl Session {
     }
 
     fn run_world(&mut self, f: WorldFn, params: Params<'_>) -> Result<Value, CommandError> {
-        // `edit` borrows the session (the ground of the world before the command) and is
+        // `edit` borrows the session (the world and the ground before the command) and is
         // dropped inside this block, before the session is changed.
         let (mut result, world, built, after) = {
             let mut edit = Edit {
                 world: self.current_world().clone(),
-                heights: self.current_heights(),
+                before: self.current_world(),
+                ground: self.current_ground(),
                 built: None,
                 playing: self.live.is_some(),
                 after: None,
@@ -622,7 +647,8 @@ impl Session {
                 world,
                 built,
                 after,
-                heights: _,
+                before: _,
+                ground: _,
                 playing: _,
             } = edit;
             (result, world, built, after)
@@ -665,8 +691,12 @@ impl Session {
     }
 
     /// Makes `world` the document as one undo step (joined into the transaction while one
-    /// runs). `built` is its height field when the caller has one.
-    pub(crate) fn set_document(&mut self, world: World, built: Option<HeightField>) {
+    /// runs). `built` is its ground when the caller has one.
+    pub(crate) fn set_document(&mut self, world: World, built: Option<Ground>) {
+        // Whether the ground changed, asked of the document this one step changes: work in
+        // proportion to what this command changed, never to what changed since the ground was
+        // last built.
+        let ground_changed = !self.document.same_ground(&world);
         let previous = std::mem::replace(&mut self.document, world);
         if !self.in_transaction {
             self.push_undo(previous);
@@ -674,7 +704,7 @@ impl Session {
         }
         self.revision += 1;
         self.view_revision += 1;
-        self.refresh_heights(built);
+        self.refresh_heights(built, ground_changed);
     }
 
     fn push_undo(&mut self, world: World) {
@@ -684,43 +714,53 @@ impl Session {
         }
     }
 
-    /// Rebuilds the document's height field when its terrain changed: takes `built` when the
-    /// handler made it, else rebuilds the tiles the change touches (a whole build for another
-    /// grid or source).
-    fn refresh_heights(&mut self, built: Option<HeightField>) {
-        if self.heights.terrain == self.document.terrain {
+    /// Rebuilds the document's height field when its ground changed (the terrain, or a road
+    /// that flattens it), which the caller found out by comparing the document of the step
+    /// before with this one: takes `built` when the handler made it, else rebuilds what the
+    /// change touches from the ground it kept (a whole build for another grid or source, or
+    /// without a ground before). A ground a host handed over for this very document is kept.
+    fn refresh_heights(&mut self, built: Option<Ground>, ground_changed: bool) {
+        if !ground_changed || self.heights.is_ground_of(&self.document) {
             return;
         }
-        let rebuilt = match (
-            &self.document.terrain,
-            &self.heights.terrain,
-            &self.heights.field,
-        ) {
-            (Some(terrain), _, _) if built.is_some() => built.map(|f| (terrain, f)),
-            (Some(terrain), Some(old), Some(field)) => {
-                terrain.rebuild(old, field).ok().map(|r| (terrain, r.field))
-            }
-            _ => None,
+        let document = &self.document;
+        let ground = match (&self.heights.from, &self.heights.ground) {
+            (_, _) if built.is_some() => built,
+            (Some(old), Some(before)) => document.rebuild_ground(old, before).ok().flatten(),
+            _ => document.build_ground().ok().flatten(),
         };
-        self.heights = match rebuilt {
-            Some((terrain, field)) => HeightCache {
-                terrain: Some(terrain.clone()),
-                field: Some(Arc::new(field)),
-            },
-            None => HeightCache::for_world(&self.document),
-        };
+        self.heights = HeightCache::with_ground(document, ground);
     }
 
-    /// The height field of the document (not of a running world), shared: what `sim.start`
-    /// hands the simulation so it does not build the terrain again.
-    pub(crate) fn document_heights_shared(&self) -> Option<Arc<HeightField>> {
-        self.heights.field.clone()
+    /// The ground of the document (not of a running world), shared: what `sim.start` hands
+    /// the simulation so it does not build the terrain again. `None` without terrain.
+    pub(crate) fn document_ground_shared(&self) -> Option<Ground> {
+        self.heights.ground.clone()
     }
 
-    /// The height field of the document (not of a running world), `None` without terrain.
-    /// A host writes the document's terrain tile cache from it.
+    /// The ground of [`Session::current_world`], `None` without terrain: the height field and
+    /// the terrain's own field, shared.
+    pub(crate) fn current_ground(&self) -> Option<Ground> {
+        match &self.live {
+            Some(sim) => sim.ground(),
+            None => self.heights.ground.clone(),
+        }
+    }
+
+    /// The height field of the document (not of a running world), `None` without terrain: the
+    /// terrain's with every road that flattens it applied.
     pub fn document_heights(&self) -> Option<&HeightField> {
-        self.heights.field.as_deref()
+        self.heights.field()
+    }
+
+    /// The height field of the document's terrain on its own, before any road flattens it
+    /// (`gamecraft_world::Terrain::build`; the same as [`Session::document_heights`] when no
+    /// road does): what a host writes the terrain tile cache from. `None` without a terrain.
+    pub fn document_natural_heights(&self) -> Option<&HeightField> {
+        self.heights
+            .ground
+            .as_ref()
+            .map(|g| g.natural.as_deref().unwrap_or(&g.field))
     }
 
     /// The running simulation, to change.
@@ -823,11 +863,12 @@ impl Session {
         let Some(previous) = self.undo.pop_back() else {
             return Err(failed("undo: there is nothing to undo"));
         };
+        let ground_changed = !self.document.same_ground(&previous);
         let current = std::mem::replace(&mut self.document, previous);
         self.redo.push(current);
         self.revision += 1;
         self.view_revision += 1;
-        self.refresh_heights(None);
+        self.refresh_heights(None, ground_changed);
         Ok(())
     }
 
@@ -838,11 +879,12 @@ impl Session {
         let Some(next) = self.redo.pop() else {
             return Err(failed("redo: there is nothing to redo"));
         };
+        let ground_changed = !self.document.same_ground(&next);
         let current = std::mem::replace(&mut self.document, next);
         self.push_undo(current);
         self.revision += 1;
         self.view_revision += 1;
-        self.refresh_heights(None);
+        self.refresh_heights(None, ground_changed);
         Ok(())
     }
 
@@ -904,13 +946,15 @@ impl Session {
     }
 
     /// [`Session::replace_document`] with the height field of `world`'s terrain, which the
-    /// host built (from a tile cache): it must be what the terrain builds to, and is ignored
-    /// when the world has no terrain.
+    /// host built (from a tile cache): it must be what the terrain builds to on its own
+    /// (`gamecraft_world::Terrain::build`, before roads flatten it), and is ignored when the
+    /// world has no
+    /// terrain. The roads that flatten the ground are applied over it here.
     pub fn replace_document_with_heights(&mut self, world: World, heights: HeightField) {
-        self.heights = HeightCache {
-            terrain: world.terrain.clone(),
-            field: world.terrain.as_ref().map(|_| Arc::new(heights)),
-        };
+        let ground = Ground::over(&world, heights)
+            .ok()
+            .or_else(|| world.build_ground().ok().flatten());
+        self.heights = HeightCache::with_ground(&world, ground);
         self.replace_document(world);
     }
 
@@ -977,6 +1021,7 @@ impl Session {
     /// A host opened a file or started a new world: stops any simulation, makes `world` the
     /// document and clears the history (inside a transaction: when it succeeds).
     pub fn replace_document(&mut self, world: World) {
+        let ground_changed = !self.document.same_ground(&world);
         self.live = None;
         self.play = PlayLog::default();
         self.document = world;
@@ -988,7 +1033,7 @@ impl Session {
         }
         self.revision += 1;
         self.view_revision += 1;
-        self.refresh_heights(None);
+        self.refresh_heights(None, ground_changed);
     }
 
     /// Runs `f`, which may run any commands; all or nothing.

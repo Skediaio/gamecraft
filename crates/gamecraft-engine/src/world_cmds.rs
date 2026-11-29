@@ -283,16 +283,21 @@ fn terrain_set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError
         edits: kept.edits,
     };
     terrain.validate().map_err(|e| bad(e.to_string()))?;
-    let field = terrain.build().map_err(failed)?;
-    let (lo, hi) = field.height_range();
+    edit.world.terrain = Some(terrain);
+    // Built here for the answer, roads that flatten it included; the session takes it over.
+    let ground = edit
+        .world
+        .build_ground()
+        .map_err(failed)?
+        .ok_or_else(|| failed("the world has no terrain after terrain.set (a bug)"))?;
+    let (lo, hi) = ground.field.height_range();
     let result = json!({
-        "cols": field.cols(),
-        "rows": field.rows(),
+        "cols": ground.field.cols(),
+        "rows": ground.field.rows(),
         "min_height_m": f64::from(lo),
         "max_height_m": f64::from(hi),
     });
-    edit.world.terrain = Some(terrain);
-    edit.built = Some(field);
+    edit.built = Some(ground);
     Ok(result)
 }
 

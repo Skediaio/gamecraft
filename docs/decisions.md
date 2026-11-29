@@ -8,6 +8,45 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-11-28: A road can level the ground under it, as a layer derived over the terrain's own field
+
+A road lay on the terrain as it was: across a slope its surface was a ledge, and on rough ground
+it followed every bump, where every engine with a road tool levels the ground across the road's
+width and blends back over a shoulder. Decisions:
+
+- **An option of the road, off by default.** `road.flatten = {shoulder_m, max_cut_m?}` on the
+  component (`road.add`, `road.set`; `null` takes it away). Left out it is not written, so no
+  document, file text or hash changes. Chosen over terrain edits generated from the road (a
+  `ramp` per segment): those would be results kept in the document, would follow a moved road
+  only through a script, and a ramp has no cross-section.
+- **One ground, two recipes.** The terrain builds its own field as before (`Terrain::build`);
+  the roads that flatten are applied over it, in a fixed order, into the same height field
+  (`World::build_ground`; `gamecraft-world/src/flatten.rs`, `ground.rs`). The simulation, the
+  queries, the draped road surface and the renderer all read that one field, so they agree.
+  Nothing of it is stored.
+- **What one road does.** Its centre line is read every 4 m on the terrain's own ground and
+  smoothed along the road (a triangular mean over 16 m each way, the ground mirrored beyond the
+  ends, so a road that climbs keeps its slope to its end and two roads that meet end to end
+  meet at one height). Across, the ground is exactly that height inside the footprint and blends
+  back to the terrain over `shoulder_m` with a smoothstep; `max_cut_m` caps how far any sample
+  moves. `+ - * /` and `sqrt` only: the same bits natively and in wasm.
+- **Junctions by the tier.** The roads are applied from the lower tier to the higher, in id
+  order on a tie: the road that draws on top also sets the ground, and its shoulder blends from
+  what the roads below it made. Chosen over blending the profiles (kinks where three roads meet)
+  and over junction patches (which need a road graph).
+- **Rebuilds stay exact, tile by tile.** A session and a simulation keep the terrain's own field
+  beside the ground, and only while a road flattens (`gamecraft_world::Ground`). A profile reads
+  it at the centre line's stations wherever they are, so an edit makes dirty only the tiles the
+  terrain's change touches and the zones of the roads that went and came, never a whole network
+  of connected roads; a partial rebuild is bit for bit the whole build, which the state hash
+  needs. A project's tile cache stays the terrain's own and a host levels a loaded field with
+  `Ground::over`. A bake bakes the terrain's own field: the levelled ground would be levelled
+  twice.
+- **The work is capped where the grid is known.** A road may level at most
+  `ROAD_FLATTEN_WORK_MAX` samples over its segments on the terrain's grid; `World::validate`
+  refuses more, so a command that would make one changes nothing. An entity alone cannot know
+  the grid.
+
 ### 2026-11-28: Releases are tags; the pipeline re-runs the gate
 
 A release of GameCraft is an annotated tag `vMAJOR.MINOR.PATCH`; `vMAJOR.MINOR.PATCH-<label>.<n>`

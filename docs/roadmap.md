@@ -169,9 +169,13 @@ the terrain's triangles, junctions ordered by a tier so no two surfaces are copl
 terrain chunk, hit by rays, lines of sight and projectiles with the road's id (`road.add`,
 `road.set`; `decisions.md`, *Roads are a component*); since 2026-11-27 drawn with a `material`
 (images of the pack in tiles) and `wear` (`decisions.md`, *A road's material is images of the
-pack in tiles*). Open: streaming cells near the player in
-the renderer and the simulation, derived children in layer files, cooking projects, flattening
-the terrain under a road.
+pack in tiles*). Flattening under a road (2026-11-28): a road with `flatten` levels the ground
+across its width and blends back over a shoulder, a layer derived over the terrain's own field
+and rebuilt tile by tile, bit for bit the whole build (`road.add`, `road.set {flatten}`;
+`decisions.md`, *A road can level the ground under it*). Open: streaming cells near the player in
+the renderer and the simulation, derived children in layer files, cooking projects. Open after
+the flattening: junction patches where three or more roads meet, cut and fill balanced along a
+road, a retaining wall at a deep cut, and the shoulder painted as dirt by the flattening itself.
 
 
 Worlds of real size, made of reusable parts, by anyone.
@@ -189,7 +193,7 @@ Worlds of real size, made of reusable parts, by anyone.
   that the engine assumes no genre.
 - Generators as document entries: forests and scatter by area, density and slope; roads and
   rivers along splines that shape the terrain (roads that lie on the terrain: done 2026-11-23;
-  shaping the terrain under them is open).
+a road levels the ground under it with `flatten`: done 2026-11-28; rivers are open).
 - Terrain: sculpting as edits over the source, painted material layers, tiles streamed and
   refined by distance, positions relative to the camera.
 - Water: sea level, lakes, rivers, through VisionCraft's water: the sea and lakes as `water`

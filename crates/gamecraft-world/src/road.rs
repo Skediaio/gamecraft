@@ -48,10 +48,11 @@
 
 use crate::error::Ctx;
 use crate::limits::{
-    MAX_COORDINATE_M, ROAD_DRAPE_WORK_MAX, ROAD_LIFT_MAX_M, ROAD_LIFT_MIN_M, ROAD_POINT_GAP_MIN_M,
-    ROAD_POINTS_MAX, ROAD_POINTS_MIN, ROAD_TIER_MAX, ROAD_TIER_STEP_M, ROAD_TILE_ALONG_M,
-    ROAD_TILE_MAX_M, ROAD_TILE_MIN_M, ROAD_WEAR_SCALE_MAX_M, ROAD_WEAR_SCALE_MIN_M,
-    ROAD_WEAR_STRENGTH_MAX, ROAD_WIDTH_MAX_M, ROAD_WIDTH_MIN_M,
+    MAX_COORDINATE_M, ROAD_CUT_MAX_M, ROAD_DRAPE_WORK_MAX, ROAD_LIFT_MAX_M, ROAD_LIFT_MIN_M,
+    ROAD_POINT_GAP_MIN_M, ROAD_POINTS_MAX, ROAD_POINTS_MIN, ROAD_SHOULDER_MAX_M,
+    ROAD_SHOULDER_MIN_M, ROAD_TIER_MAX, ROAD_TIER_STEP_M, ROAD_TILE_ALONG_M, ROAD_TILE_MAX_M,
+    ROAD_TILE_MIN_M, ROAD_WEAR_SCALE_MAX_M, ROAD_WEAR_SCALE_MIN_M, ROAD_WEAR_STRENGTH_MAX,
+    ROAD_WIDTH_MAX_M, ROAD_WIDTH_MIN_M,
 };
 use crate::{
     Entity, EntityId, HeightField, MAX_ASSET_PATH_CHARS, World, WorldError, is_image_path,
@@ -198,6 +199,22 @@ impl RoadUv {
     }
 }
 
+/// How a road levels the ground under it ([`Road::flatten`]): the ground takes the height of
+/// the road's centre line, smoothed along the road, and blends back to the terrain over a
+/// shoulder (`crate::flatten`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoadFlatten {
+    /// How far beyond each edge of the road the ground blends back to the terrain, metres, 0
+    /// to 1000. 0: a step at the edge.
+    pub shoulder_m: f64,
+    /// The most the ground may be raised or lowered, metres, 0 to 1000; where the road's
+    /// height is further away the ground keeps a slope. Left out: no limit. Not written when
+    /// left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_cut_m: Option<f64>,
+}
+
 /// A road: a centre line with a width, lying on the terrain.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -233,6 +250,10 @@ pub struct Road {
     /// Wear along the wheel tracks; left out, none. Not written when left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wear: Option<RoadWear>,
+    /// Level the ground under the road: left out, the road lies on the terrain as it is. Not
+    /// written when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flatten: Option<RoadFlatten>,
 }
 
 impl Road {
@@ -248,6 +269,7 @@ impl Road {
             ends: RoadEnds::Round,
             material: None,
             wear: None,
+            flatten: None,
         }
     }
 
@@ -335,6 +357,32 @@ impl Road {
             ));
         }
         self.validate_material(ctx)?;
+        self.validate_flatten(ctx)?;
+        Ok(())
+    }
+
+    /// The shoulder and the cut limit; the work of flattening depends on the terrain's grid and
+    /// is checked with the world (`gamecraft_world::World::validate`).
+    fn validate_flatten(&self, ctx: Ctx) -> Result<(), WorldError> {
+        let Some(f) = &self.flatten else {
+            return Ok(());
+        };
+        ctx.range(
+            "road.flatten.shoulder_m",
+            f.shoulder_m,
+            ROAD_SHOULDER_MIN_M,
+            ROAD_SHOULDER_MAX_M,
+            " metres",
+        )?;
+        if let Some(cut) = f.max_cut_m {
+            ctx.range(
+                "road.flatten.max_cut_m",
+                cut,
+                0.0,
+                ROAD_CUT_MAX_M,
+                " metres",
+            )?;
+        }
         Ok(())
     }
 
@@ -461,6 +509,34 @@ impl Road {
         self.nodes(e).into_iter().map(|n| n.at).collect()
     }
 
+    /// The centre line on `e` as segments: each with its unit direction, its length and the
+    /// distance along the centre line from its start to its ends. A point pair less than a
+    /// hair apart (a zero direction) gives no segment.
+    pub(crate) fn segments(&self, e: &Entity) -> Vec<Segment> {
+        let nodes = self.nodes(e);
+        nodes
+            .windows(2)
+            .scan(0.0, |s, w| {
+                let &[a, b] = w else { return Some(None) };
+                let d = sub(b.at, a.at);
+                let seg = unit(d).map(|u| Segment {
+                    a: Node { s: *s, ..a },
+                    b: Node {
+                        s: *s + length(d),
+                        ..b
+                    },
+                    u,
+                    len: length(d),
+                });
+                if let Some(seg) = &seg {
+                    *s = seg.b.s;
+                }
+                Some(seg)
+            })
+            .flatten()
+            .collect()
+    }
+
     /// The length of the centre line of the road on `e`, metres.
     pub fn length_m(&self, e: &Entity) -> f64 {
         self.nodes(e)
@@ -522,28 +598,7 @@ impl Road {
     /// The centre line on `e` and its pieces: [`Self::footprint`] with how each piece maps
     /// to the road's coordinates, segments kept apart from the round pieces.
     fn layout(&self, e: &Entity) -> Layout {
-        let nodes = self.nodes(e);
-        let segments: Vec<Segment> = nodes
-            .windows(2)
-            .scan(0.0, |s, w| {
-                let &[a, b] = w else { return Some(None) };
-                let d = sub(b.at, a.at);
-                let seg = unit(d).map(|u| Segment {
-                    a: Node { s: *s, ..a },
-                    b: Node {
-                        s: *s + length(d),
-                        ..b
-                    },
-                    u,
-                    len: length(d),
-                });
-                if let Some(seg) = &seg {
-                    *s = seg.b.s;
-                }
-                Some(seg)
-            })
-            .flatten()
-            .collect();
+        let segments = self.segments(e);
         let mut pieces = Vec::with_capacity(segments.len() * 2 + 2);
         for (k, s) in segments.iter().enumerate() {
             let n = perp(s.u);
@@ -1251,19 +1306,19 @@ struct Layout {
 /// A point of the centre line in world `[x, z]` with half the width there and the distance
 /// along the centre line from its start.
 #[derive(Clone, Copy, Debug)]
-struct Node {
-    at: [f64; 2],
-    half: f64,
-    s: f64,
+pub(crate) struct Node {
+    pub(crate) at: [f64; 2],
+    pub(crate) half: f64,
+    pub(crate) s: f64,
 }
 
 /// A segment of the centre line with its unit direction and length.
 #[derive(Clone, Copy, Debug)]
-struct Segment {
-    a: Node,
-    b: Node,
-    u: [f64; 2],
-    len: f64,
+pub(crate) struct Segment {
+    pub(crate) a: Node,
+    pub(crate) b: Node,
+    pub(crate) u: [f64; 2],
+    pub(crate) len: f64,
 }
 
 /// A world `[x, z]` box: `(min, max)`.
