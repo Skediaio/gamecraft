@@ -112,7 +112,9 @@ true}` makes it the document, as one undo step.
 - **Movement in M0.** A character walks at `walk_speed_mps` (runs at `run_speed_mps`) at once,
   without inertia; gravity pulls it down, it lands on the terrain and on the tops of low solid
   boxes and cylinders, it steps up at most 0.35 m, and it does not climb slopes steeper than its
-  `max_slope_deg`. Solid shapes push it out; plants and other characters do not block it.
+  `max_slope_deg`. A solid that holds it back lets it step up onto a step its capsule's edge
+  meets when the whole capsule fits there. Solid shapes push it out; plants and other
+  characters do not block it.
 
 ## Scenarios
 
