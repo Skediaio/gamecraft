@@ -1877,6 +1877,54 @@ mod tests {
         assert!(physics.pose(one_too_many).is_err(), "{e}");
     }
 
+    #[test]
+    fn the_terrain_is_one_body_of_the_cap() {
+        // The cap holds bodies, fixed and dynamic together, and the terrain is one of them.
+        let mut physics = Physics::new();
+        physics.set_terrain(&terrain(3)).expect("a terrain");
+        for n in 0..MAX_BODIES - 1 {
+            let id = EntityId(n as u64);
+            let position = [n as f64 * 10.0, 20.0, 0.0];
+            physics
+                .add_dynamic_ball(id, upright(position), 0.5, 1.0, Velocity::ZERO, material())
+                .unwrap_or_else(|e| panic!("body {n} is within the cap: {e}"));
+        }
+        assert!(
+            !physics.has_room(),
+            "the terrain is the {MAX_BODIES}th body"
+        );
+        let one_too_many = EntityId((MAX_BODIES - 1) as u64);
+        let e = physics
+            .add_dynamic_ball(
+                one_too_many,
+                upright([0.0, 20.0, 0.0]),
+                0.5,
+                1.0,
+                Velocity::ZERO,
+                material(),
+            )
+            .expect_err("one body too many, the terrain counted");
+        let e = e.to_string();
+        assert!(
+            e.contains(&MAX_BODIES.to_string()) && e.contains(&one_too_many.to_string()),
+            "{e}"
+        );
+        // The terrain out: room for exactly one.
+        physics.remove_terrain();
+        assert!(physics.has_room());
+        physics
+            .add_dynamic_ball(
+                one_too_many,
+                upright([0.0, 20.0, 0.0]),
+                0.5,
+                1.0,
+                Velocity::ZERO,
+                material(),
+            )
+            .expect("room for one without the terrain");
+        assert!(!physics.has_room());
+    }
+
     /// Six boxes of different sizes and turns, pushed and spun, and a ball, over a floor:
     /// a small scene with contacts from the first second.
     fn small_scene() -> Physics {
