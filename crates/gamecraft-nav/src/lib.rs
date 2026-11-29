@@ -265,58 +265,93 @@ pub fn solids_of(world: &World, entity: &gamecraft_world::Entity, out: &mut Vec<
         let [sx, sy, sz] = s.times(shape.size);
         let round = s.middle() * shape.size[0];
         let [px, py, pz] = entity.position;
-        let (footprint, height, standable) = match shape.kind {
-            ShapeKind::Box => {
-                let (sin, cos) = deg_to_rad(entity.rotation_y_deg).psin_cos();
-                (
-                    solid::Footprint::Rect {
+        // A shape tipped by a pitch or a roll stands where the simulation meets it, by its
+        // corners turned about the entity's position; the raster has prisms, so it is the
+        // upright prism around that box ([`tipped_solid`]).
+        let orientation = entity.orientation();
+        if !orientation.is_upright() && matches!(shape.kind, ShapeKind::Box | ShapeKind::Cylinder) {
+            let across = if shape.kind == ShapeKind::Box {
+                [sx, sz]
+            } else {
+                [round, round]
+            };
+            if let Some(solid) = tipped_solid(entity.position, orientation, move |i| {
+                let sign = |bit: usize| if i & bit == 0 { -0.5 } else { 0.5 };
+                [
+                    sign(1) * across[0],
+                    if i & 2 == 0 { 0.0 } else { sy },
+                    sign(4) * across[1],
+                ]
+            }) {
+                out.push(solid);
+            }
+        } else {
+            let (footprint, height, standable) = match shape.kind {
+                ShapeKind::Box => {
+                    let (sin, cos) = deg_to_rad(entity.rotation_y_deg).psin_cos();
+                    (
+                        solid::Footprint::Rect {
+                            cx: px,
+                            cz: pz,
+                            hx: sx / 2.0,
+                            hz: sz / 2.0,
+                            sin,
+                            cos,
+                        },
+                        sy,
+                        true,
+                    )
+                }
+                ShapeKind::Cylinder => (
+                    solid::Footprint::Circle {
                         cx: px,
                         cz: pz,
-                        hx: sx / 2.0,
-                        hz: sz / 2.0,
-                        sin,
-                        cos,
+                        r: round / 2.0,
                     },
                     sy,
                     true,
-                )
-            }
-            ShapeKind::Cylinder => (
-                solid::Footprint::Circle {
-                    cx: px,
-                    cz: pz,
-                    r: round / 2.0,
-                },
-                sy,
-                true,
-            ),
-            ShapeKind::Sphere => (
-                solid::Footprint::Circle {
-                    cx: px,
-                    cz: pz,
-                    r: round / 2.0,
-                },
-                round,
-                false,
-            ),
-        };
-        out.push(Solid {
-            footprint,
-            bottom: py,
-            top: py + height,
-            standable,
-        });
+                ),
+                ShapeKind::Sphere => (
+                    solid::Footprint::Circle {
+                        cx: px,
+                        cz: pz,
+                        r: round / 2.0,
+                    },
+                    round,
+                    false,
+                ),
+            };
+            out.push(Solid {
+                footprint,
+                bottom: py,
+                top: py + height,
+                standable,
+            });
+        }
     }
     let solid_model = entity.model().is_some_and(|m| m.solid) && !is_character;
     if solid_model {
         world.model_boxes(entity, &mut |b: ModelBox| {
+            // An upright box is the prism it always was, to the bit; a tipped one stands where
+            // the simulation meets it, by its corners turned about its centre.
+            let orientation = b.orientation();
             let ModelBox {
                 center,
                 half,
                 yaw_deg,
+                ..
             } = b;
             let [cx, cy, cz] = center;
             let [hx, hy, hz] = half;
+            if !orientation.is_upright() {
+                if let Some(solid) = tipped_solid(center, orientation, move |i| {
+                    let sign = |bit: usize| if i & bit == 0 { -1.0 } else { 1.0 };
+                    [sign(1) * hx, sign(2) * hy, sign(4) * hz]
+                }) {
+                    out.push(solid);
+                }
+                return;
+            }
             let (sin, cos) = deg_to_rad(yaw_deg).psin_cos();
             out.push(Solid {
                 footprint: solid::Footprint::Rect {
@@ -333,6 +368,48 @@ pub fn solids_of(world: &World, entity: &gamecraft_world::Entity, out: &mut Vec<
             });
         });
     }
+}
+
+/// The solid of a box tipped by a pitch or a roll, for the raster: the upright prism around the
+/// eight corners of the box, each `corner(i)` turned by `orientation` about `at` (the entity's
+/// position for a shape, the box's centre for a model's collider box). It contains the tipped
+/// box everywhere, so no way is planned through it; a ramp the simulation walks up is a block
+/// to the mesh, which plans round it (`design/navigation.md`, *Open*). `None` for a corner that
+/// is not finite.
+fn tipped_solid(
+    at: [f64; 3],
+    orientation: gamecraft_math::Orientation,
+    corner: impl Fn(usize) -> [f64; 3],
+) -> Option<Solid> {
+    let mut lo = at;
+    let mut hi = at;
+    for i in 0..8 {
+        let [x, y, z] = orientation.turn(corner(i));
+        let turned = [at[0] + x, at[1] + y, at[2] + z];
+        for ((low, high), t) in lo.iter_mut().zip(hi.iter_mut()).zip(turned) {
+            *low = low.min(t);
+            *high = high.max(t);
+        }
+    }
+    let finite = lo.iter().chain(hi.iter()).all(|v| v.is_finite());
+    if !finite {
+        return None;
+    }
+    let [lx, ly, lz] = lo;
+    let [ux, uy, uz] = hi;
+    Some(Solid {
+        footprint: solid::Footprint::Rect {
+            cx: (lx + ux) / 2.0,
+            cz: (lz + uz) / 2.0,
+            hx: (ux - lx) / 2.0,
+            hz: (uz - lz) / 2.0,
+            sin: 0.0,
+            cos: 1.0,
+        },
+        bottom: ly,
+        top: uy,
+        standable: true,
+    })
 }
 
 /// The smallest box around a solid's footprint on the ground plane, `(min [x, z], max [x, z])`.

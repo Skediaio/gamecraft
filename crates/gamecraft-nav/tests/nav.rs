@@ -10,6 +10,7 @@
     clippy::indexing_slicing
 )]
 
+use gamecraft_math::Portable;
 use gamecraft_nav::path::{Found, PathResult, Place, TileSet, find_path};
 use gamecraft_nav::raster::TileInput;
 use gamecraft_nav::tile::{EAST, TileMesh, opposite};
@@ -587,4 +588,125 @@ fn solids_of_an_entity_follow_the_simulation() {
     assert!((lo[0] - 7.0).abs() < 1e-9 && (hi[0] - 13.0).abs() < 1e-9);
     assert!((lo[1] - -5.0).abs() < 1e-9 && (hi[1] - -3.0).abs() < 1e-9);
     assert!(solid.footprint.contains(12.5, -4.0) && !solid.footprint.contains(10.0, -2.0));
+}
+
+/// A solid box named `name` of `size` with its base centre on (`x`, `y`, `z`), tipped by a pitch
+/// and a roll about that point.
+fn tipped_box(
+    world: &mut World,
+    name: &str,
+    x: f64,
+    y: f64,
+    z: f64,
+    size: [f64; 3],
+    pitch_deg: f64,
+    roll_deg: f64,
+) -> EntityId {
+    world
+        .add_entity(EntityDraft {
+            name: name.into(),
+            position: [x, y, z],
+            pitch_deg,
+            roll_deg,
+            components: vec![Component::Shape(Shape {
+                kind: ShapeKind::Box,
+                size,
+                solid: true,
+                ..Shape::default()
+            })],
+            ..EntityDraft::default()
+        })
+        .unwrap()
+}
+
+#[test]
+fn a_tipped_box_is_the_prism_around_where_it_lies() {
+    let (mut world, _field) = flat(64.0);
+    // 2 x 4 x 6 (x, y, z), its base centre 1 m up, pitched 90 degrees: it lies along +Z from
+    // the base centre, so it runs from y = -2 to 4 and from z = -4 to 0, 2 m wide.
+    let id = tipped_box(
+        &mut world,
+        "Pitched",
+        10.0,
+        1.0,
+        -4.0,
+        [2.0, 4.0, 6.0],
+        90.0,
+        0.0,
+    );
+    let entity = world.entity(id).unwrap();
+    let mut solids = Vec::new();
+    solids_of(&world, entity, &mut solids);
+    assert_eq!(solids.len(), 1);
+    let solid = solids.first().unwrap();
+    assert!(solid.standable);
+    assert!(
+        (solid.bottom - -2.0).abs() < 1e-9 && (solid.top - 4.0).abs() < 1e-9,
+        "{solid:?}"
+    );
+    let (lo, hi) = gamecraft_nav::solid_bounds(solid);
+    assert!(
+        (lo[0] - 9.0).abs() < 1e-9 && (hi[0] - 11.0).abs() < 1e-9,
+        "{lo:?} {hi:?}"
+    );
+    assert!(
+        (lo[1] - -4.0).abs() < 1e-9 && (hi[1] - 0.0).abs() < 1e-9,
+        "{lo:?} {hi:?}"
+    );
+    // Rolled 45 degrees about its base centre: it leans to its left (-X), its top edge out to
+    // x = -(4 sin 45 + 1 cos 45), its low corner as far under the ground; its +X side runs
+    // from x = cos 45 to 4 cos 45 + sin 45.
+    let id = tipped_box(
+        &mut world,
+        "Rolled",
+        -10.0,
+        0.0,
+        4.0,
+        [2.0, 4.0, 6.0],
+        0.0,
+        45.0,
+    );
+    let entity = world.entity(id).unwrap();
+    let mut solids = Vec::new();
+    solids_of(&world, entity, &mut solids);
+    assert_eq!(solids.len(), 1);
+    let solid = solids.first().unwrap();
+    let (sin, cos) = gamecraft_math::deg_to_rad(45.0).psin_cos();
+    let reach = 4.0 * sin + cos;
+    let (lo, hi) = gamecraft_nav::solid_bounds(solid);
+    assert!((lo[0] - (-10.0 - reach)).abs() < 1e-9, "{lo:?}");
+    assert!((hi[0] - (-10.0 + cos)).abs() < 1e-9, "{hi:?}");
+    assert!(
+        (lo[1] - 1.0).abs() < 1e-9 && (hi[1] - 7.0).abs() < 1e-9,
+        "{lo:?} {hi:?}"
+    );
+    assert!((solid.bottom - -sin).abs() < 1e-9, "{solid:?}");
+    assert!((solid.top - (4.0 * cos + sin)).abs() < 1e-9, "{solid:?}");
+    // A world where nothing is tilted gives the solids it gave before the tilt was read.
+    let id = box_(
+        &mut world,
+        "Upright",
+        0.0,
+        0.0,
+        -20.0,
+        [2.0, 4.0, 6.0],
+        30.0,
+    );
+    let entity = world.entity(id).unwrap();
+    let mut solids = Vec::new();
+    solids_of(&world, entity, &mut solids);
+    let solid = solids.first().unwrap();
+    let (sin, cos) = gamecraft_math::deg_to_rad(30.0).psin_cos();
+    assert_eq!(
+        solid.footprint,
+        gamecraft_nav::solid::Footprint::Rect {
+            cx: 0.0,
+            cz: -20.0,
+            hx: 1.0,
+            hz: 3.0,
+            sin,
+            cos,
+        }
+    );
+    assert!((solid.bottom - 0.0).abs() < 1e-12 && (solid.top - 4.0).abs() < 1e-12);
 }

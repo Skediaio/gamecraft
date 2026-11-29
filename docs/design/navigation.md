@@ -82,6 +82,10 @@ Per voxel column, in the order of height:
 - **Solid models** (`model` with `solid: true`): one span per box of its collider, as the
   simulation collides with them (`World::model_boxes`): the asset's bounding box, or with the
   `mesh` collider each part of its own geometry.
+- **A tipped box** (a shape's or a model's, with a `pitch_deg` or a `roll_deg`): the upright span
+  around its eight corners, turned as the simulation turns them. It contains the box everywhere,
+  so no way is planned through it; a ramp the simulation walks up is a block to the mesh, which
+  plans round it (*What is not here yet*).
 - **Water** (`water` components): the highest surface over the column; its depth over a surface
   decides whether that surface is walkable.
 - **Characters** never block (they move; the simulation pushes them).
@@ -208,5 +212,8 @@ neighbour), the first thing to tighten when a large world asks for all its tiles
   steering towards a moving enemy over the mesh is the next step of M7.
 - Jumping down a ledge, ladders, swimming, doors that open: a surface is reached only by walking
   (steps of at most `max_climb_m`).
+- A tipped box as the sloped surface it is: the raster takes the upright span around it, so a
+  ramp is planned round, not over. A road that starts or stops flattening the ground marks no
+  tile stale either.
 - Merging rectangles into larger convex polygons (Hertel–Mehlhorn), which would cut the polygon
   count of organic boundaries; off-mesh links (a jump, a ladder); a mesh kept in a project.

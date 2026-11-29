@@ -87,18 +87,21 @@ impl Solids {
     pub(crate) fn renew(&mut self, world: &World, ids: &[EntityId]) {
         let mut solids = Vec::with_capacity(self.solids.len());
         let mut owners = Vec::with_capacity(self.owners.len());
-        let mut i = 0;
+        // The solids as they stand, taken out whole: each that stays is moved, not copied
+        // (a tipped box owns what it holds).
+        let mut old = std::mem::take(&mut self.solids)
+            .into_iter()
+            .zip(std::mem::take(&mut self.owners))
+            .peekable();
         for &id in ids {
-            while self.owners.get(i).is_some_and(|&owner| owner < id) {
-                if let (Some(solid), Some(owner)) = (self.solids.get(i), self.owners.get(i)) {
-                    solids.push(*solid);
-                    owners.push(*owner);
+            while old.peek().is_some_and(|(_, owner)| *owner < id) {
+                if let Some((solid, owner)) = old.next() {
+                    solids.push(solid);
+                    owners.push(owner);
                 }
-                i += 1;
             }
-            while self.owners.get(i) == Some(&id) {
-                i += 1;
-            }
+            // The solids the entity had go out; its own come in below.
+            while old.peek().is_some_and(|(_, owner)| *owner == id) && old.next().is_some() {}
             if let Some(entity) = world.entity(id) {
                 let mut now = Solids::default();
                 now.add(world, entity);
@@ -106,10 +109,9 @@ impl Solids {
                 owners.extend(now.owners);
             }
         }
-        while let (Some(solid), Some(owner)) = (self.solids.get(i), self.owners.get(i)) {
-            solids.push(*solid);
-            owners.push(*owner);
-            i += 1;
+        for (solid, owner) in old {
+            solids.push(solid);
+            owners.push(owner);
         }
         self.solids = solids;
         self.owners = owners;

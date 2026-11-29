@@ -509,6 +509,8 @@ fn what_cannot_be_listed_is_taken_over_whole_the_same() {
                     center: [0.0, 0.5, 0.0],
                     half: [0.5, 0.5, 0.5],
                     yaw_deg: 0.0,
+                    pitch_deg: 0.0,
+                    roll_deg: 0.0,
                 }],
             )]));
         },
