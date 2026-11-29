@@ -36,7 +36,8 @@ use gamecraft_world::{
 };
 use glam::{Mat4, Vec3};
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::hash::{BuildHasherDefault, Hasher};
 use visioncraft_render as vc;
 
 pub(crate) mod far_cache;
@@ -543,18 +544,62 @@ fn colour_material(
     id
 }
 
+/// A hasher for maps by entity id ([`IdMap`]): the id mixed, so that ids handed out in a row
+/// (as a generated town's are) spread over the buckets instead of piling up in a few, and
+/// with nothing random, so a plan is the same at every run. The maps are asked by id only:
+/// nothing is listed from them, so their order is nobody's business.
+#[derive(Default)]
+struct IdHasher(u64);
+
+impl Hasher for IdHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0 ^ u64::from(b)).wrapping_mul(0x100_0000_01b3);
+        }
+    }
+
+    fn write_u64(&mut self, id: u64) {
+        // The finaliser of splitmix64 (Steele, Lea and Flood, 2014), public domain.
+        let mut z = id.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        self.0 = z ^ (z >> 31);
+    }
+}
+
+/// A map by entity id: one step to an entry, where a tree of a quarter million entities walks
+/// five nodes for every question (a plan of a town asked one three times per entity).
+type IdMap<T> = HashMap<EntityId, T, BuildHasherDefault<IdHasher>>;
+
 /// What the far levels of detail need before anything is built: every static entity's own
 /// end (the distance its item is culled at) and, per cell, its plan. A hidden shape or model
 /// (`visible: false`) takes no part.
 struct HlodPlan {
     /// Per entity, the end of its own item: a model's as resolved for it, a shape's
     /// [`NEAR_MIN_M`] when its cell has a merged mesh and infinite when it has none.
-    ends: BTreeMap<EntityId, f64>,
+    ends: IdMap<f64>,
     /// The cells with a merged mesh, and the entities in each.
     cells: BTreeMap<Cell, (CellPlan, Vec<EntityId>)>,
     /// The blocks of the horizon level with merged meshes (those with at least one cell that
     /// has some), and the entities in each.
     blocks: BTreeMap<Cell, (CellPlan, Vec<EntityId>)>,
+}
+
+/// A cell of the ground while the plan is made: what is gathered about it in one walk of the
+/// entities, looked up once per entity ([`HlodPlan::of`]).
+struct CellWork {
+    /// The hash of its content.
+    content: Content,
+    /// The vertices its entities' unit meshes and coarsest levels hold.
+    vertices: usize,
+    /// Its entities, in the order of the walk.
+    members: Vec<EntityId>,
+    /// The largest draw distance of its own items.
+    near: f64,
 }
 
 impl HlodPlan {
@@ -573,22 +618,27 @@ impl HlodPlan {
         );
         // A model entity's own end: resolved once per asset, set of distances and scale.
         let mut resolved: BTreeMap<(String, u64, Vec<u64>, Option<u64>), f64> = BTreeMap::new();
-        let mut ends: BTreeMap<EntityId, f64> = BTreeMap::new();
         let sockets = world.all_model_sockets();
-        let mut contents: BTreeMap<Cell, Content> = BTreeMap::new();
-        let mut vertices: BTreeMap<Cell, usize> = BTreeMap::new();
-        let mut counts: BTreeMap<Cell, usize> = BTreeMap::new();
-        let mut members: BTreeMap<Cell, Vec<EntityId>> = BTreeMap::new();
-        let mut near: BTreeMap<Cell, f64> = BTreeMap::new();
+        let mut cells: BTreeMap<Cell, CellWork> = BTreeMap::new();
+        let mut ends: IdMap<f64> = IdMap::default();
         for e in world.entities() {
             // Characters move: their items follow them; they take no part.
             if e.character().is_some() {
                 continue;
             }
             let cell = Cell::of(e.position[0], e.position[2]);
-            let content = contents
-                .entry(cell)
-                .or_insert_with(|| Content::new(cell, assets_revision));
+            let work = cells.entry(cell).or_insert_with(|| CellWork {
+                content: Content::new(cell, assets_revision),
+                vertices: 0,
+                members: Vec::new(),
+                near: NEAR_MIN_M,
+            });
+            let CellWork {
+                content,
+                vertices,
+                members,
+                near,
+            } = work;
             let (end, count) = if let Some(m) = e.visible_model() {
                 let Some(Ok(model)) = resident.get(&m.asset) else {
                     continue;
@@ -641,13 +691,12 @@ impl HlodPlan {
                 continue;
             };
             ends.insert(e.id, end);
-            *vertices.entry(cell).or_default() += count;
-            members.entry(cell).or_default().push(e.id);
+            *vertices += count;
+            members.push(e.id);
             // What never ends by distance (a shape of a cell over the vertex cap) does not
             // put the take-over off.
-            let n = near.entry(cell).or_insert(NEAR_MIN_M);
             if end.is_finite() {
-                *n = n.max(end);
+                *near = near.max(end);
             }
         }
         let mut plan = HlodPlan {
@@ -655,12 +704,19 @@ impl HlodPlan {
             cells: BTreeMap::new(),
             blocks: BTreeMap::new(),
         };
-        for (cell, members) in members {
-            let (Some(&count), Some(&near_m), Some(content)) =
-                (vertices.get(&cell), near.get(&cell), contents.remove(&cell))
-            else {
+        let mut counts: BTreeMap<Cell, usize> = BTreeMap::new();
+        for (cell, work) in cells {
+            let CellWork {
+                content,
+                vertices: count,
+                near,
+                members,
+            } = work;
+            if members.is_empty() {
                 continue;
-            };
+            }
+            // Never under the minimum: a cell's own items never end before it.
+            let near_m = near.max(NEAR_MIN_M);
             if count > hlod::MAX_CELL_VERTICES {
                 problems.push(format!(
                     "Cell ({}, {}) has no far level: its shapes and models hold more than {} \
@@ -681,7 +737,6 @@ impl HlodPlan {
                 continue;
             }
             let hash = content.finish();
-            let near_m = near_m.max(NEAR_MIN_M);
             // Every member's own item ends where the merged mesh takes over (plus the margin
             // `until_of`, where the item is built).
             for &id in &members {

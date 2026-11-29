@@ -162,16 +162,40 @@ pub fn road_meshes(world: &World, field: Option<&HeightField>) -> RoadMeshes {
         ));
         return out;
     };
-    let mut groups: BTreeMap<(usize, usize, RoadLook), MeshData> = BTreeMap::new();
+    // The mesh of each (chunk, look), each at its own place, its key looked up once: a road's
+    // polygons come in order along it, so the mesh written last is nearly always the next
+    // one's too, and is asked for its key before the map is. The same polygons go to the same
+    // meshes in the same order as when every one looked its mesh up.
+    let mut meshes: Vec<MeshData> = Vec::new();
+    let mut places: BTreeMap<(usize, usize, RoadLook), usize> = BTreeMap::new();
+    let mut last: Option<((usize, usize), RoadLook, usize)> = None;
     for (e, road) in roads {
         let look = RoadLook::of(road);
         let mut emit = &mut |p: &gamecraft_world::DrapedPolygon<'_>| {
-            let key = (
+            let chunk = (
                 p.row / mesh::TERRAIN_CHUNK_CELLS,
                 p.col / mesh::TERRAIN_CHUNK_CELLS,
-                look.clone(),
             );
-            let m = groups.entry(key).or_default();
+            let kept = last
+                .as_ref()
+                .filter(|(at, of, _)| *at == chunk && *of == look)
+                .map(|(_, _, place)| *place);
+            let place = match kept {
+                Some(place) => place,
+                None => {
+                    let place = *places
+                        .entry((chunk.0, chunk.1, look.clone()))
+                        .or_insert_with(|| {
+                            meshes.push(MeshData::default());
+                            meshes.len() - 1
+                        });
+                    last = Some((chunk, look.clone(), place));
+                    place
+                }
+            };
+            let Some(m) = meshes.get_mut(place) else {
+                return;
+            };
             let Ok(base) = u32::try_from(m.positions.len()) else {
                 return;
             };
@@ -209,15 +233,19 @@ pub fn road_meshes(world: &World, field: Option<&HeightField>) -> RoadMeshes {
             )),
         }
     }
-    out.chunks = groups
-        .into_iter()
-        .filter(|(_, m)| !m.indices.is_empty())
-        .map(|((row, col, look), mesh)| RoadChunk {
-            chunk: [col, row],
-            look,
-            mesh,
-        })
-        .collect();
+    for ((row, col, look), place) in places {
+        // A mesh without triangles (pieces of less than three points) is no chunk.
+        let Some(mesh) = meshes.get_mut(place).map(std::mem::take) else {
+            continue;
+        };
+        if !mesh.indices.is_empty() {
+            out.chunks.push(RoadChunk {
+                chunk: [col, row],
+                look,
+                mesh,
+            });
+        }
+    }
     out
 }
 

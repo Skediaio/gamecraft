@@ -852,6 +852,8 @@ impl Road {
             ..DrapeStats::default()
         };
         let (mut a, mut b) = (Vec::new(), Vec::new());
+        // The piece in the coordinates of the cell at hand, made again for every cell.
+        let mut local = Vec::new();
         let mut positions = Vec::new();
         let mut normals = Vec::new();
         let mut uvs = Vec::new();
@@ -861,12 +863,18 @@ impl Road {
             };
             for row in r0..=r1 {
                 for col in c0..=c1 {
+                    let (fc, fr) = (col as f64, row as f64);
+                    local.clear();
+                    local.extend(grid.iter().map(|&[u, v]| [u - fc, v - fr]));
+                    // A cell of the piece's box that the piece does not cover, or only touches:
+                    // every polygon clipped there would have no area, so none is emitted (as
+                    // before) and nothing is sampled or clipped.
+                    if !over_cell(&local) {
+                        continue;
+                    }
                     let Some(corners) = Corners::of(field, col, row) else {
                         continue;
                     };
-                    let (fc, fr) = (col as f64, row as f64);
-                    let local: Vec<[f64; 2]> =
-                        grid.iter().map(|&[u, v]| [u - fc, v - fr]).collect();
                     for lower in [true, false] {
                         // The triangle with (col + 1, row) or the one with (col, row + 1).
                         let planes: [[f64; 3]; 3] = if lower {
@@ -874,7 +882,8 @@ impl Road {
                         } else {
                             [[1.0, 0.0, 0.0], [0.0, -1.0, 1.0], [-1.0, 1.0, 0.0]]
                         };
-                        a.clone_from(&local);
+                        a.clear();
+                        a.extend_from_slice(&local);
                         for plane in planes {
                             clip(&a, plane, &mut b);
                             std::mem::swap(&mut a, &mut b);
@@ -1520,6 +1529,51 @@ fn convex_overlap(a: &[[f64; 2]], b: &[[f64; 2]]) -> bool {
             if a1 < b0 || b1 < a0 {
                 return false;
             }
+        }
+    }
+    true
+}
+
+/// Whether the ring has area over the cell it lies in the coordinates of (the cell is the unit
+/// square from `(0, 0)` to `(1, 1)`): false when the two are apart or only touch, or the ring
+/// has fewer than three points. Sought along both sides of the cell and every edge of the
+/// ring, as a line that separates two shapes always lies among those (the separating axis
+/// test; a ring that is not convex is never said to be apart when it is not). A ring that only
+/// touches the cell clips to polygons without area, which the drape leaves out anyway: saying
+/// so here saves their sampling and clipping.
+pub(crate) fn over_cell(ring: &[[f64; 2]]) -> bool {
+    let Some(&first) = ring.first() else {
+        return false;
+    };
+    if ring.len() < 3 {
+        return false;
+    }
+    let (mut lo, mut hi) = (first, first);
+    for p in ring {
+        lo = [lo[0].min(p[0]), lo[1].min(p[1])];
+        hi = [hi[0].max(p[0]), hi[1].max(p[1])];
+    }
+    if hi[0] <= 0.0 || lo[0] >= 1.0 || hi[1] <= 0.0 || lo[1] >= 1.0 {
+        return false;
+    }
+    for (a, b) in edges(ring) {
+        let axis = perp(sub(b, a));
+        if axis == [0.0, 0.0] {
+            continue;
+        }
+        let (mut rlo, mut rhi) = (f64::INFINITY, f64::NEG_INFINITY);
+        for p in ring {
+            let d = dot(*p, axis);
+            rlo = rlo.min(d);
+            rhi = rhi.max(d);
+        }
+        // The cell's projection: over its four corners, the smallest and the largest.
+        let (clo, chi) = (
+            axis[0].min(0.0) + axis[1].min(0.0),
+            axis[0].max(0.0) + axis[1].max(0.0),
+        );
+        if rhi <= clo || chi <= rlo {
+            return false;
         }
     }
     true
