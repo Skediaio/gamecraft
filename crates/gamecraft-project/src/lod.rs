@@ -75,6 +75,9 @@ const SETTINGS_KEY: &str = "gamecraft";
 const COVERAGE_KEY: &str = "MSFT_screencoverage";
 /// The key, in a socket node's `extras.gamecraft`, of the nodes a mount on it hides.
 const HIDES_KEY: &str = "hides";
+/// The key, in a collider node's `extras.gamecraft`, of the material its part is made of
+/// ([`node_material`]).
+pub(crate) const MATERIAL_KEY: &str = "material";
 /// Most digits of the level number in a name.
 const MAX_LEVEL_DIGITS: usize = 6;
 
@@ -1294,8 +1297,9 @@ fn read_hides(
         return;
     };
     for (key, value) in fields {
-        // A reticle is read on every node, a socket's included.
-        if key == crate::reticle::RETICLE_KEY {
+        // A reticle is read on every node, a socket's included, and so is the material of a
+        // part (a socket node may be a collider node).
+        if key == crate::reticle::RETICLE_KEY || key == MATERIAL_KEY {
             continue;
         }
         if key != HIDES_KEY {
@@ -1343,6 +1347,47 @@ fn read_hides(
                 MAX_HIDDEN_NODES + beyond.len(),
                 beyond.join(", ")
             ));
+        }
+    }
+}
+
+/// What the node `index` of a file declares in `extras.gamecraft.material`: the name of the
+/// material its collision part is made of, `None` when it declares none. `nodes` is the file's
+/// `nodes` as JSON. What is broken in a declaration (`extras.gamecraft` is not an object, or
+/// the material is not a string) is a sentence in `broken`, naming the node, and the part has
+/// no material.
+pub(crate) fn node_material(
+    nodes: Option<&Vec<Value>>,
+    index: usize,
+    broken: &mut Vec<String>,
+) -> Option<String> {
+    let node = nodes.and_then(|n| n.get(index));
+    let name = node
+        .and_then(|n| n.get("name"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let settings = node
+        .and_then(|n| n.get("extras"))
+        .and_then(|e| e.get(SETTINGS_KEY));
+    let settings = settings?;
+    let Some(fields) = settings.as_object() else {
+        broken.push(format!(
+            "node {index} (`{name}`): extras.{SETTINGS_KEY} is {}, not an object with \
+             `{MATERIAL_KEY}`; that part has no material",
+            short(settings)
+        ));
+        return None;
+    };
+    match fields.get(MATERIAL_KEY) {
+        None => None,
+        Some(Value::String(material)) => Some(material.clone()),
+        Some(other) => {
+            broken.push(format!(
+                "node {index} (`{name}`): extras.{SETTINGS_KEY}.{MATERIAL_KEY} is {}, not the \
+                 name of a material; that part has no material",
+                short(other)
+            ));
+            None
         }
     }
 }

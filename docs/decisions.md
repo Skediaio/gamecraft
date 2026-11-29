@@ -8,6 +8,56 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-11-29: A round goes through a material by its energy per front; the ground and a body stop it
+
+Realism first (the owner: "as real as possible"): until now the first thing a round met ended its
+flight, so a board of drywall stopped a rifle round like concrete. Wanted: what a wall, a door, a
+car door and a sandbag do to a round, with numbers a pack can tune. Decisions (M5 step 2,
+`design/ballistics.md`, *Materials*; the research of 2026-11-29, `rb-ballistics-research.md` §5):
+
+- **One number does the work: a penetration resistance in megapascals.** The energy a round
+  leaves behind per metre of its path and per square millimetre of its front, the strength term
+  of the classic penetration equations taken alone. `e = E * k / A` against `R * s`: four
+  multiplications and two comparisons, no transcendental function, the same bits on every
+  platform. Chosen over per-class tables ("penetration power against class", as Squad and Tarkov
+  do: cheap but opaque, and they cannot say that a car door is not cover while a sandbag is) and
+  over Poncelet with its inertial term (better for soil and tissue, but it needs `exp` and `ln`:
+  the extension to take if the sand numbers feel wrong in play, with a density as its second
+  field; a material's `density_kg_m3` is carried for it and for what a pack weighs, and nothing
+  reads it yet).
+- **A per-round `penetrator` for hard materials.** Against steel, mass per front says more than
+  energy per front: the light 5.56 does no better against plate than the heavier 7.62 although it
+  carries more energy per front. One factor per round, 1 for a lead-core ball round, fitted to
+  what is published about steel plate. A pack may later give the factor per material.
+- **Energy is the wrong currency for tissue.** In gelatin two rounds of equal energy per front
+  stop at 0.23 m and 0.60 m. A body is not a material here: a round stops in a character as it
+  always did. M5 step 3 gives bodies hit zones, plates as materials on the same currency and a
+  round's own depth in tissue.
+- **Materials are document data, not a field on every shape.** A `materials` table by name; a
+  `material` component on an entity (chosen over a field of `shape` and `model`: one declaration
+  covers both, and `entity.set_component` changes what a wall is made of on a running world);
+  `extras.gamecraft.material` on a collider node of a model asset, handed over with the parts
+  (as their boxes are); `material` on the terrain. A world that names none writes the text it
+  always did and keeps its hash: the table is skipped when empty, the fields are written only
+  when set, and the round's `turns` and the parts' materials enter the hashes under marks of
+  their own, only when there are any. A name the world does not have is an error that lists the
+  ones it has (a typo in a layer file), except on an asset's node, which is not the document's
+  to check: there the round stops as no material would and the event says the name.
+- **The chord is the path through the solid.** The ray that finds the hit also says where it
+  leaves (`Cut`): a box met at 45 degrees costs 1.41 times its thickness, a sphere or cylinder
+  by its two roots. The round goes on from the exit in the same substep, with the length it had
+  left. At most 128 surfaces in one substep and 256 in a flight, the next stops it: a bound, not
+  a loop, and a round's casts are capped whatever a pack makes its layers.
+- **Ricochet by the angle between path and surface, deflection and upset after a layer.** Below
+  a material's angle the round keeps its speed along the surface and a fifth of the rest, turned
+  by a seeded cone; the scatter is mirrored so it never turns back into the surface. A round
+  that went through a layer is turned by `deflect_mrad_per_m` times the path (at most 10
+  degrees) and tumbles from then on with 0.4 of its ballistic coefficient (a tuning value; the
+  usual guess). The draws are forked by a label, the round's id and its number of turns.
+- **No command for the table yet.** The table comes with a world's layers or a prefab and
+  `world.inspect` lists it; `material.set` and `material.remove` are a small follow-up, with the
+  check that no surface names a material still in use.
+
 ### 2026-11-28: A red dot is a collimated reticle drawn on the sight's axis; no screen crosshair is needed
 
 Found while playing (2026-11-28): a realism-first game switches the screen crosshair off

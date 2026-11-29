@@ -25,6 +25,8 @@ use crate::SimError;
 const HASH_MARK_MODELS: u64 = 0x30DE_130D_E130_DE13;
 /// Marks the collision parts of the model assets that collide as their own geometry.
 const HASH_MARK_PARTS: u64 = 0x9A47_09A4_709A_4709;
+/// Marks what the collision parts of the assets are made of in the static hash.
+const HASH_MARK_PART_MATERIALS: u64 = 0x4DA7_4DA7_4DA7_4DA7;
 
 /// The entity as the static hash sees it: a character at the origin (wherever it stands: its
 /// position is hashed per tick), a model without the distances at which it changes level of
@@ -219,6 +221,32 @@ impl Still {
                 for part in parts {
                     for v in part.center.iter().chain(&part.half) {
                         hasher.write_f64(*v);
+                    }
+                }
+            }
+        }
+        // What those parts are made of: written only when a part names a material, so a world
+        // whose models say none hashes as it did before materials.
+        let made: Vec<(&str, &[Option<String>])> = self
+            .meshed
+            .iter()
+            .filter_map(|(_, asset)| {
+                world
+                    .model_part_materials(asset)
+                    .map(|m| (asset.as_str(), m))
+            })
+            .collect();
+        if made.iter().any(|(_, m)| m.iter().any(Option::is_some)) {
+            hasher.write_u64(HASH_MARK_PART_MATERIALS);
+            for (asset, materials) in made {
+                hasher.write_str(asset);
+                for material in materials {
+                    match material {
+                        Some(name) => {
+                            hasher.write_bool(true);
+                            hasher.write_str(name);
+                        }
+                        None => hasher.write_bool(false),
                     }
                 }
             }

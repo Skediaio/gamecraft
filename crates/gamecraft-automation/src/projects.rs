@@ -1095,7 +1095,10 @@ impl Host {
         let assets = crate::assets::catalog(&project);
         let mut world = world;
         world.set_model_bounds(crate::assets::bounds(&assets));
-        world.set_model_parts(crate::assets::parts(&assets));
+        world.set_model_parts(
+            crate::assets::parts(&assets),
+            crate::assets::part_materials(&assets),
+        );
         world.set_model_sockets(crate::assets::sockets(&assets));
         world.set_model_holds(crate::assets::held(&assets));
         timings.insert("assets".into(), lap(clock));

@@ -4,7 +4,8 @@ use crate::attachments::{Socket, Sockets};
 use crate::error::Ctx;
 use crate::held::{HeldModel, HeldModels};
 use crate::instance::{ChildEdit, Lookup, Pending, Written, mark_written, place_derived};
-use crate::limits::{MAX_ENTITIES, MAX_HIERARCHY_DEPTH, MAX_PREFABS};
+use crate::limits::{MAX_ENTITIES, MAX_HIERARCHY_DEPTH, MAX_MATERIALS, MAX_PREFABS};
+use crate::material::{Material, unknown_material};
 use crate::model::{MAX_MODEL_PARTS, ModelCollider};
 use crate::prefab::{check_components, place_child, relative};
 use crate::store::EntityMap;
@@ -83,6 +84,11 @@ pub struct World {
     /// with [`World::put_prefab`] and [`World::remove_prefab`], which keep the instances in
     /// step.
     pub prefabs: Vec<Prefab>,
+    /// The materials of the world, by name: what its surfaces are made of where a projectile
+    /// meets them, and how hard each is to go through ([`crate::material`]). Named by a
+    /// `material` component, by the terrain and by the collider nodes of model assets. Empty:
+    /// every surface stops every round, and the file writes none.
+    pub materials: BTreeMap<String, Material>,
     /// Shared between copies of the world: copying a world, or changing one entity of a
     /// copy, costs O(log n), not O(n) (`store.rs`).
     pub(crate) entities: EntityMap,
@@ -94,6 +100,11 @@ pub struct World {
     /// boxes in the asset's own axes, derived from the assets by the host, never written to the
     /// file.
     model_parts: BTreeMap<String, Vec<ModelBox>>,
+    /// What each collision part of a model asset is made of, by asset path and in the order of
+    /// the parts: the name its node declares in `extras.gamecraft.material`, derived from the
+    /// asset by the host, never written to the file. Handed over with the parts
+    /// ([[`World::set_model_parts`]]).
+    model_part_materials: BTreeMap<String, Vec<Option<String>>>,
     /// The sockets of model assets the host measured (glTF nodes `socket_<name>`): by asset
     /// path, then by name. Derived data, never written to the file.
     model_sockets: BTreeMap<String, BTreeMap<String, Socket>>,
@@ -144,6 +155,10 @@ struct WorldFile {
     /// Absent in files of engines without timers, which write none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     timers: Vec<Timer>,
+    /// Absent when the world has none, so a world without materials writes the text it always
+    /// did.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    materials: BTreeMap<String, Material>,
 }
 
 fn default_scale() -> Scale {
@@ -328,10 +343,12 @@ impl World {
             timers: Vec::new(),
             triggers: Vec::new(),
             prefabs: Vec::new(),
+            materials: BTreeMap::new(),
             entities: EntityMap::default(),
             next_entity_id: EntityId(1),
             model_bounds: BTreeMap::new(),
             model_parts: BTreeMap::new(),
+            model_part_materials: BTreeMap::new(),
             model_sockets: BTreeMap::new(),
             model_holds: BTreeMap::new(),
         }
@@ -366,11 +383,21 @@ impl World {
         &self.model_parts
     }
 
-    /// Replaces the derived collision parts of the model assets (by asset path). Derived data:
-    /// it is not written to the file and does not change the document's text. An empty list,
-    /// one with a part that is not finite or with a half extent below 0, or one longer than
-    /// [`MAX_MODEL_PARTS`], is left out (the model then collides with nothing as `mesh`).
-    pub fn set_model_parts(&mut self, parts: BTreeMap<String, Vec<ModelBox>>) {
+    /// Replaces the derived collision parts of the model assets (by asset path), with what
+    /// each part is made of: `materials` gives, per asset, a material's name per part in the
+    /// order of the parts, as the part's node declares in `extras.gamecraft.material` (a part
+    /// without one has `None`, and so has every part of an asset left out of `materials`).
+    /// Derived data: neither is written to the file and neither changes the document's text.
+    /// An empty list, one with a part that is not finite or with a half extent below 0, or one
+    /// longer than [`MAX_MODEL_PARTS`], is left out (the model then collides with nothing as
+    /// `mesh`). A material list for an asset without parts is dropped, and one longer than the
+    /// asset's parts is cut to them. The parts replace those the world had, and so do their
+    /// materials: hand both together.
+    pub fn set_model_parts(
+        &mut self,
+        parts: BTreeMap<String, Vec<ModelBox>>,
+        materials: BTreeMap<String, Vec<Option<String>>>,
+    ) {
         self.model_parts = parts
             .into_iter()
             .filter(|(_, list)| !list.is_empty() && list.len() <= MAX_MODEL_PARTS)
@@ -381,6 +408,27 @@ impl World {
                 })
             })
             .collect();
+        self.model_part_materials = materials
+            .into_iter()
+            .filter_map(|(asset, list)| {
+                let count = self.model_parts.get(&asset)?.len();
+                let kept: Vec<Option<String>> = list.into_iter().take(count).collect();
+                // A list that names no material is not kept: nothing reads it.
+                kept.iter().any(Option::is_some).then_some((asset, kept))
+            })
+            .collect();
+    }
+
+    /// What each collision part of the model asset `asset` is made of, in the order of the
+    /// parts: the name its node declares in `extras.gamecraft.material`, `None` where it
+    /// declares none. `None` when the host gave none, or the asset has no parts.
+    pub fn model_part_materials(&self, asset: &str) -> Option<&[Option<String>]> {
+        self.model_part_materials.get(asset).map(Vec::as_slice)
+    }
+
+    /// The materials of the collision parts of every model asset the host gave, by asset path.
+    pub fn all_model_part_materials(&self) -> &BTreeMap<String, Vec<Option<String>>> {
+        &self.model_part_materials
     }
 
     /// The boxes the collider of `entity`'s model meets: the bounding box for `box`; every
@@ -388,19 +436,33 @@ impl World {
     /// over); nothing for `none` or without a model. Each usable box goes to `visit`; how many
     /// were given is returned.
     pub fn model_boxes(&self, entity: &Entity, visit: &mut impl FnMut(ModelBox)) -> usize {
+        self.model_boxes_with_materials(entity, &mut |b, _| visit(b))
+    }
+
+    /// [`World::model_boxes`], and with each box the material its part is made of: the name
+    /// the part's node declares in `extras.gamecraft.material` ([`World::set_model_parts`]),
+    /// `None` for the bounding box and for a part that declares none. A name the world's
+    /// `materials` does not have is given as it is.
+    pub fn model_boxes_with_materials<'m>(
+        &'m self,
+        entity: &Entity,
+        visit: &mut impl FnMut(ModelBox, Option<&'m str>),
+    ) -> usize {
         let Some(model) = entity.model() else {
             return 0;
         };
         match model.collider {
             ModelCollider::None => 0,
             ModelCollider::Mesh if self.model_parts.contains_key(&model.asset) => {
+                let materials = self.model_part_materials.get(&model.asset);
                 let Some(parts) = self.model_parts.get(&model.asset) else {
                     return 0;
                 };
                 let mut given = 0;
-                for part in parts {
+                for (i, part) in parts.iter().enumerate() {
                     if let Some(b) = ModelBox::part(entity, part.center, part.half) {
-                        visit(b);
+                        let material = materials.and_then(|m| m.get(i)).and_then(Option::as_deref);
+                        visit(b, material);
                         given += 1;
                     }
                 }
@@ -408,12 +470,24 @@ impl World {
             }
             _ => match self.model_box(entity) {
                 Some(b) => {
-                    visit(b);
+                    visit(b, None);
                     1
                 }
                 None => 0,
             },
         }
+    }
+
+    /// The name of the material the ground is made of, as the terrain names it; `None` without
+    /// a terrain or without a material. Whether the world has that material is
+    /// [`World::material`]'s to say.
+    pub fn ground_material_name(&self) -> Option<&str> {
+        self.terrain.as_ref().and_then(|t| t.material.as_deref())
+    }
+
+    /// The material of the world's `materials` with this name.
+    pub fn material(&self, name: &str) -> Option<&Material> {
+        self.materials.get(name)
     }
 
     /// The sockets of the model asset `asset`, as the host measured them; `None` when the host
@@ -980,8 +1054,9 @@ impl World {
     /// Checks every invariant of the document and reports the first violation, naming the
     /// entity (if any), the field, the value and what is allowed: the world name, the
     /// terrain, the environment, the view, the entity count, `next_entity_id`, every entity (in id
-    /// order) with its components, and the scenario: variables, objectives, timers and
-    /// triggers.
+    /// order) with its components, the scenario: variables, objectives, timers and
+    /// triggers, and the materials: each one's fields, and that every surface that names one
+    /// (a `material` component, the terrain) names one that exists.
     pub fn validate(&self) -> Result<(), WorldError> {
         self.check(None).map(drop)
     }
@@ -992,8 +1067,9 @@ impl World {
     /// differs, and, when entities were removed, the entities that refer to one of them (the
     /// chain of parents above them passes through it), found with a walk over the entities per
     /// level of the deepest chain. Every entity is checked as by `validate` when the change
-    /// could make an entity it did not touch invalid in any other way: a prefab changed, an
-    /// entity got another parent, `next_entity_id` went down. Returns how many entities it
+    /// could make an entity it did not touch invalid in any other way: a prefab changed, a
+    /// material came, went or changed, an entity got another parent, `next_entity_id` went
+    /// down. Returns how many entities it
     /// checked, a measure of the work (AGENTS.md rule 18).
     ///
     /// When `before` is not valid, an error of `validate` may go unreported; the session
@@ -1031,7 +1107,11 @@ impl World {
     /// The keys of the entities that differ from `before`'s, when they are all that needs
     /// checking (see [`World::validate_change`]); `None` when every entity must be.
     fn changed_entities(&self, before: &World) -> Option<Changes> {
-        if self.prefabs != before.prefabs || self.next_entity_id < before.next_entity_id {
+        // A material that came, went or changed can leave any entity's reference dangling.
+        if self.prefabs != before.prefabs
+            || self.materials != before.materials
+            || self.next_entity_id < before.next_entity_id
+        {
             return None;
         }
         let changes = self.entities.changes(&before.entities)?;
@@ -1054,6 +1134,7 @@ impl World {
         {
             terrain.validate()?;
         }
+        self.check_materials()?;
         self.environment.validate()?;
         self.view.validate()?;
         if self.entities.len() > MAX_ENTITIES {
@@ -1113,6 +1194,45 @@ impl World {
         Ok(checked)
     }
 
+    /// The materials table: at most [`MAX_MATERIALS`], every name a plain name, every
+    /// material's fields in range, and the ground's material one of them. (What an entity's
+    /// `material` component names is checked with the entity.)
+    fn check_materials(&self) -> Result<(), WorldError> {
+        let ctx = Ctx::WORLD;
+        if self.materials.len() > MAX_MATERIALS {
+            return Err(ctx.invalid(
+                "materials",
+                format!("a table of {}", self.materials.len()),
+                format!("a world defines at most {MAX_MATERIALS} materials"),
+            ));
+        }
+        for (name, material) in &self.materials {
+            if !crate::material::is_material_name(name) {
+                return Err(ctx.invalid(
+                    "materials",
+                    name,
+                    format!(
+                        "a material's name is 1 to {} ASCII letters, digits, `-` and `_`, such \
+                         as \"concrete_block\"",
+                        crate::limits::MAX_MATERIAL_NAME_CHARS
+                    ),
+                ));
+            }
+            material.validate(ctx, &format!("materials.{name}"))?;
+        }
+        if let Some(name) = self.terrain.as_ref().and_then(|t| t.material.as_deref())
+            && !self.materials.contains_key(name)
+        {
+            return Err(unknown_material(
+                ctx,
+                "terrain.material",
+                name,
+                self.materials.keys().cloned(),
+            ));
+        }
+        Ok(())
+    }
+
     /// The entities still in the world whose chain of parents passes through one of `gone`
     /// (in id order): the only entities a removal can leave invalid, checked as by
     /// [`World::validate_change`]. A walk over the entities per level: the children of a
@@ -1164,6 +1284,16 @@ impl World {
             });
         }
         entity.validate()?;
+        if let Some(made_of) = entity.made_of()
+            && !self.materials.contains_key(&made_of.material)
+        {
+            return Err(unknown_material(
+                ectx,
+                "components.material",
+                &made_of.material,
+                self.materials.keys().cloned(),
+            ));
+        }
         if let Some(id) = &entity.prefab {
             let prefab = prefabs
                 .get(id.as_str())
@@ -1306,6 +1436,7 @@ impl World {
             objectives: self.objectives.clone(),
             triggers: self.triggers.clone(),
             timers: self.timers.clone(),
+            materials: self.materials.clone(),
         };
         serde_json::to_string_pretty(&file).map_err(|e| WorldError::Serialize {
             message: e.to_string(),
@@ -1450,10 +1581,12 @@ impl World {
             timers: file.timers,
             triggers: file.triggers,
             prefabs: file.prefabs,
+            materials: file.materials,
             entities: entities.into_iter().collect(),
             next_entity_id,
             model_bounds: BTreeMap::new(),
             model_parts: BTreeMap::new(),
+            model_part_materials: BTreeMap::new(),
             model_sockets: BTreeMap::new(),
             model_holds: BTreeMap::new(),
         };

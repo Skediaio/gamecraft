@@ -1,6 +1,6 @@
 # Roadmap
 
-What is planned, in order. Updated 2026-11-28. Nothing here is a promise of a date. A milestone
+What is planned, in order. Updated 2026-11-29. Nothing here is a promise of a date. A milestone
 is done when its *Done when* holds and `cargo xtask ci` is green; one with something to see is
 done when it also runs in Chromium on WebGPU.
 
@@ -494,6 +494,23 @@ decision (`decisions.md`).
 Game rules as data and code that a pack can bring: inventories, damage, equipment, the game
 mode. The scripting model is an open decision (`decisions.md`). With it, the first "military"
 pack: weapons, ballistics, damage.
+
+Pulled forward on 2026-11-29 for the play tests (realism first; the ballistics research of that
+day):
+
+- **Step 1, zeroing**: a launcher's `sight_height_m` and `zero_m`, the bore under the sight line:
+  another branch.
+- ~~**Step 2, materials, penetration and ricochet**~~: done 2026-11-29
+  (`design/ballistics.md`, *Materials*). A `materials` table in the world document, a `material`
+  component, the ground's `material` and `extras.gamecraft.material` on a model's collider nodes;
+  a launcher's `diameter_mm` and `penetrator`; a round goes through a layer by its energy per
+  front, stops in it with a depth, bounces off a grazing surface, is turned and tumbles after a
+  layer; `penetrate` and `ricochet` events and triggers on them; a wasmcheck scenario. **Open:**
+  `material.set` and `material.remove` while playing; a hole and dust in the renderer where a
+  round went through.
+- **Step 3, bodies**: hit zones, plates as materials, a round's own depth in tissue.
+- **Step 4**: characters in a cell list for projectiles (the one walk per substep that remains),
+  and the work counters of a shot.
 
 ## M6: Characters and animation
 

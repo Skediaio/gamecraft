@@ -37,6 +37,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "terrain-4km",
             "scatter",
             "navigation",
+            "penetration-burst",
         ]
     );
 }
@@ -114,6 +115,18 @@ fn the_navigation_scenario_hashes_its_tiles_and_its_paths() {
             "round the wall, a wide agent",
             "onto the crate",
         ]
+    );
+    assert!(o.hashes.iter().all(|(_, h)| h.len() == 16));
+}
+
+#[test]
+fn the_penetration_burst_is_hashed_every_second_and_its_events_are_listed() {
+    let o = outcome("penetration-burst");
+    assert_eq!(
+        labels(&o),
+        ["tick 0", "tick 60", "tick 120", "17 events"],
+        "{:?}",
+        labels(&o)
     );
     assert!(o.hashes.iter().all(|(_, h)| h.len() == 16));
 }

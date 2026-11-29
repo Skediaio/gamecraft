@@ -184,7 +184,7 @@ pub async fn load_assets(world: &mut World) -> Vec<(String, Vec<u8>)> {
         console(&format!("The model {asset} is not loaded: {why}"));
     }
     world.set_model_bounds(loaded.bounds);
-    world.set_model_parts(loaded.parts);
+    world.set_model_parts(loaded.parts, loaded.materials);
     world.set_model_sockets(loaded.sockets);
     loaded.files
 }

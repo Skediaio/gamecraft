@@ -4,7 +4,7 @@ use crate::error::Ctx;
 use crate::limits::MAX_COORDINATE_M;
 use crate::{
     Behaviour, Cable, Camera, Character, Component, Decal, Health, Interactable, Launcher, Light,
-    Model, Plant, Road, Scale, Shape, Water, WorldError, Zone,
+    MadeOf, Model, Plant, Road, Scale, Shape, Water, WorldError, Zone,
 };
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -31,11 +31,17 @@ pub const MAX_LAYER_CHARS: usize = 64;
 /// Whether `layer` is a valid layer name: 1 to [`MAX_LAYER_CHARS`] ASCII letters, digits, `-`
 /// and `_`, so that `layers/<layer>.json` is a file inside its world's folder.
 pub fn is_layer_name(layer: &str) -> bool {
-    !layer.is_empty()
-        && layer.len() <= MAX_LAYER_CHARS
-        && layer
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    is_plain_name(layer, MAX_LAYER_CHARS)
+}
+
+/// Whether `name` is a plain name of 1 to `max` characters: ASCII letters, digits, `-` and `_`
+/// (the rule of a layer name and of a material name).
+pub(crate) fn is_plain_name(name: &str, max: usize) -> bool {
+    !name.is_empty() && name.len() <= max && name.bytes().all(is_name_byte)
+}
+
+fn is_name_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'-' || b == b'_'
 }
 
 /// `layer` must be a valid layer name ([`is_layer_name`]).
@@ -337,6 +343,15 @@ impl Entity {
     pub fn decal_mut(&mut self) -> Option<&mut Decal> {
         self.components.iter_mut().find_map(|c| match c {
             Component::Decal(c) => Some(c),
+            _ => None,
+        })
+    }
+
+    /// The `material` component, if any: what the entity's surfaces are made of where a
+    /// projectile meets them.
+    pub fn made_of(&self) -> Option<&MadeOf> {
+        self.components.iter().find_map(|c| match c {
+            Component::Material(m) => Some(m),
             _ => None,
         })
     }

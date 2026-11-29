@@ -4,7 +4,7 @@ use crate::{hash_text, hex};
 use gamecraft_engine::{Session, example_world};
 use gamecraft_math::StateHasher;
 use gamecraft_sim::TICK_HZ;
-use gamecraft_world::{Terrain, World};
+use gamecraft_world::{Component, EntityDraft, Launcher, MadeOf, Shape, ShapeKind, Terrain, World};
 use serde_json::{Value, json};
 
 /// A play is hashed every this many ticks (one second).
@@ -388,6 +388,163 @@ pub fn navigation(hashes: &mut Hashes) -> Result<(), String> {
         let answer = run(&mut session, "nav.path", &Value::Object(params))?;
         hashes.push((label.to_owned(), hash_text(&answer.to_string())));
     }
+    Ok(())
+}
+
+/// A burst through walls and a round off a plate, in a world with materials
+/// (`docs/design/ballistics.md`): four rounds of a 5.56 through a board of drywall and a
+/// wooden door into a concrete block behind them, and one round at a grazing angle on a sheet
+/// of steel that skips off and is still flying when the scenario ends. The hash of every second
+/// for two seconds, then the text of every event: the draws that turn a round are seeded, so
+/// both targets must part with the same bits.
+pub fn penetration(hashes: &mut Hashes) -> Result<(), String> {
+    let mut world = World::new("Penetration", 29);
+    world.terrain = Some(
+        serde_json::from_value(json!({
+            "size_m": 512, "cell_m": 4, "source": {"kind": "flat", "height_m": 0}
+        }))
+        .map_err(|e| format!("the terrain does not parse: {e}"))?,
+    );
+    world.environment.wind_speed_mps = 0.0;
+    let material = |resistance_mpa: f64, hard: bool, ricochet_deg: f64, deflect_mrad_per_m: f64| {
+        gamecraft_world::Material {
+            resistance_mpa,
+            hard,
+            ricochet_deg,
+            deflect_mrad_per_m,
+            density_kg_m3: None,
+        }
+    };
+    for (name, m) in [
+        ("drywall", material(270.0, false, 0.0, 300.0)),
+        ("wood", material(60.0, false, 5.0, 400.0)),
+        ("sheet_steel", material(5400.0, true, 20.0, 0.0)),
+        ("concrete_block", material(450.0, true, 20.0, 250.0)),
+    ] {
+        world.materials.insert(name.to_string(), m);
+    }
+    let add = |world: &mut World, name: &str, at: [f64; 3], size: [f64; 3], made_of: &str| {
+        world
+            .add_entity(EntityDraft {
+                name: name.to_string(),
+                position: at,
+                components: vec![
+                    Component::Shape(Shape {
+                        kind: ShapeKind::Box,
+                        size,
+                        ..Shape::default()
+                    }),
+                    Component::Material(MadeOf {
+                        material: made_of.to_string(),
+                    }),
+                ],
+                ..EntityDraft::default()
+            })
+            .map_err(|e| format!("{name} is not placed: {e}"))
+    };
+    add(
+        &mut world,
+        "Wall",
+        [0.0, 0.0, -10.006],
+        [6.0, 3.0, 0.012],
+        "drywall",
+    )?;
+    add(
+        &mut world,
+        "Door",
+        [0.0, 0.0, -14.1],
+        [6.0, 3.0, 0.2],
+        "wood",
+    )?;
+    add(
+        &mut world,
+        "Block",
+        [0.0, 0.0, -16.1],
+        [6.0, 3.0, 0.2],
+        "concrete_block",
+    )?;
+    add(
+        &mut world,
+        "Plate",
+        [0.0, 0.0, -10.0],
+        [200.0, 3.0, 0.001],
+        "sheet_steel",
+    )?;
+    let gun = |world: &mut World, name: &str, at: [f64; 3]| {
+        world
+            .add_entity(EntityDraft {
+                name: name.to_string(),
+                position: at,
+                components: vec![Component::Launcher(Launcher {
+                    muzzle_velocity_mps: 922.0,
+                    mass_kg: 0.00402,
+                    ballistic_coefficient: 135.0,
+                    dispersion_mrad: 0.4,
+                    rate_s: 0.1,
+                    magazine: 30,
+                    sound_range_m: 0.0,
+                    diameter_mm: Some(5.7),
+                    penetrator: 0.6,
+                    ..Launcher::default()
+                })],
+                ..EntityDraft::default()
+            })
+            .map_err(|e| format!("{name} is not placed: {e}"))
+    };
+    let rifle = gun(&mut world, "Rifle", [0.0, 0.0, 0.0])?;
+    let skimmer = gun(&mut world, "Skimmer", [-60.0, 0.0, -9.0])?;
+    world
+        .validate()
+        .map_err(|e| format!("the world is not valid: {e}"))?;
+    let mut play = Play::start(world, hashes)?;
+    let mut events: Vec<String> = Vec::new();
+    for tick in 1..=119_u64 {
+        if [1, 8, 15, 22].contains(&tick) {
+            run(
+                &mut play.session,
+                "sim.fire",
+                &json!({"entity": rifle, "yaw_deg": 0.2 * ((tick / 7) % 2) as f64, "pitch_deg": 0.05}),
+            )?;
+        }
+        if tick == 40 {
+            // East, turned a degree towards the plate: it meets it at a grazing angle.
+            run(
+                &mut play.session,
+                "sim.fire",
+                &json!({"entity": skimmer, "yaw_deg": 279.0}),
+            )?;
+        }
+        let answer = run(
+            &mut play.session,
+            "sim.step",
+            &json!({"ticks": 1, "hash": false}),
+        )?;
+        for event in answer
+            .get("events")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            events.push(event.to_string());
+        }
+        if tick % CHECKPOINT_TICKS == 0 {
+            play.checkpoint()?;
+        }
+    }
+    play.play_to(120)?;
+    // A round went through walls, one skipped off the plate, and the last of the burst lies in
+    // the block: said, so a platform that parts names where.
+    if !events.iter().any(|e| e.contains("\"event\":\"penetrate\"")) {
+        return Err("no round went through the wall".to_string());
+    }
+    if !events.iter().any(|e| e.contains("\"event\":\"ricochet\"")) {
+        return Err("no round skipped off the plate".to_string());
+    }
+    let mut all = StateHasher::new();
+    for event in &events {
+        all.write_str(event);
+    }
+    hashes.push((format!("{} events", events.len()), hex(all.finish())));
     Ok(())
 }
 

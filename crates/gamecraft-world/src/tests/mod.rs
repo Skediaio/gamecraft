@@ -11,6 +11,7 @@ mod document;
 mod fuzz;
 mod instance;
 mod layer;
+mod materials;
 mod model;
 mod prefab;
 mod road;

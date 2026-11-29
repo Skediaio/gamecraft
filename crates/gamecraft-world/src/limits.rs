@@ -169,6 +169,21 @@ pub const DAMAGE_PER_JOULE_MAX: f64 = 1e6;
 pub const MAX_FLIGHT_MAX_S: f64 = 600.0;
 /// Largest range at which a shot is heard, metres.
 pub const SOUND_RANGE_MAX_M: f64 = 100_000.0;
+/// Widest projectile of a `launcher` (`diameter_mm`), millimetres.
+pub const PROJECTILE_DIAMETER_MAX_MM: f64 = 1000.0;
+/// Largest penetrator of a `launcher`.
+pub const PENETRATOR_MAX: f64 = 100.0;
+/// Most materials a world defines.
+pub const MAX_MATERIALS: usize = 256;
+/// Longest name of a material, characters (the rule of a layer name: ASCII letters, digits,
+/// `-` and `_`).
+pub const MAX_MATERIAL_NAME_CHARS: usize = 64;
+/// Largest penetration resistance of a material, megapascals.
+pub const MATERIAL_RESISTANCE_MAX_MPA: f64 = 1e6;
+/// Largest density of a material, kilograms per cubic metre.
+pub const MATERIAL_DENSITY_MAX_KG_M3: f64 = 30_000.0;
+/// Largest deflection of a material, milliradians per metre of a round's path through it.
+pub const MATERIAL_DEFLECT_MAX_MRAD_PER_M: f64 = 10_000.0;
 /// Most health (and armour) of a `health` component.
 pub const HEALTH_MAX: f64 = 1e9;
 /// Most points of a `behaviour`'s route.

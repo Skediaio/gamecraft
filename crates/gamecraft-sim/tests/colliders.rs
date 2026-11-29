@@ -63,7 +63,10 @@ fn house(
     let mut world = flat_world(0.0);
     world.set_model_bounds(BTreeMap::from([(HOUSE.to_string(), bounds())]));
     if let Some(parts) = parts {
-        world.set_model_parts(BTreeMap::from([(HOUSE.to_string(), parts)]));
+        world.set_model_parts(
+            BTreeMap::from([(HOUSE.to_string(), parts)]),
+            BTreeMap::new(),
+        );
     }
     world
         .add_entity(EntityDraft {

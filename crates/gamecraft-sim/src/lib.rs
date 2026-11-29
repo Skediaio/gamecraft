@@ -136,6 +136,7 @@ pub mod combat;
 mod events;
 pub mod index;
 mod motion;
+pub mod penetrate;
 pub mod perception;
 pub mod ray;
 mod solid;
@@ -195,6 +196,8 @@ const HASH_MARK_TIMERS: u64 = 0x7135_7135_7135_7135;
 const HASH_MARK_STANCE: u64 = 0x57A6_CE5E_57A6_CE5E;
 /// Marks the inputs holding `aiming` in the state hash.
 const HASH_MARK_AIMING: u64 = 0xA161_6169_6D69_6E67;
+/// Marks the surfaces that turned the projectiles in flight in the state hash.
+const HASH_MARK_TURNS: u64 = 0x7A59_5A5E_7A59_5A5E;
 
 /// Where a timer's countdown stands ([`Sim::start_timer`], [`Sim::stop_timer`]). Not in the
 /// document: a stopped simulation keeps none of it.
@@ -401,6 +404,9 @@ pub struct Sim {
     healths: Vec<EntityId>,
     /// How many solids the steps have tested so far: the work ([`Sim::solid_tests`]).
     solid_tests: u64,
+    /// How many layers of material projectiles have gone through so far: the work
+    /// ([`Sim::layers_crossed`]).
+    layers_crossed: u64,
     /// How many entities the last take-over looked at: the work ([`Sim::takeover_reads`]).
     takeover_reads: usize,
     /// What the static hash is taken of, kept from one take-over to the next (`still`):
@@ -463,6 +469,7 @@ impl Sim {
             characters: Vec::new(),
             healths: Vec::new(),
             solid_tests: 0,
+            layers_crossed: 0,
             takeover_reads: 0,
             still: None,
             watch: events::Watch::default(),
@@ -902,6 +909,13 @@ impl Sim {
         self.solid_tests
     }
 
+    /// How many layers of material projectiles have gone through so far ([`penetrate`]): a
+    /// count of the work of a world with materials (AGENTS.md rule 18). Each layer is one
+    /// more cast through the index.
+    pub fn layers_crossed(&self) -> u64 {
+        self.layers_crossed
+    }
+
     /// How many entities the last take-over ([`Sim::replace_world`]) looked at one by one:
     /// what it checked, hashed and gathered its lists and solids from. A whole take-over
     /// reads them all; one for the entities a change touched reads those, and the entities a
@@ -1156,26 +1170,30 @@ impl Sim {
         events
     }
 
-    /// The projectiles fly one tick.
+    /// The projectiles fly one tick: their events, those that went through a layer counted.
     fn fly(&mut self) -> Vec<EventKind> {
         let mut events = Vec::new();
         let heights = self.heights.clone();
         let mut flying = std::mem::take(&mut self.projectiles);
         flying.retain_mut(|p| {
-            match combat::fly(
+            let (mine, flies) = combat::fly(
                 &mut self.world,
                 heights.as_deref(),
                 &self.index,
                 &self.characters,
                 &self.bodies,
                 p,
-            ) {
-                Some(hit) => {
-                    events.extend(hit);
-                    false
-                }
-                None => true,
-            }
+            );
+            self.layers_crossed = self.layers_crossed.saturating_add(
+                u64::try_from(
+                    mine.iter()
+                        .filter(|e| matches!(e, EventKind::Penetrate { .. }))
+                        .count(),
+                )
+                .unwrap_or(u64::MAX),
+            );
+            events.extend(mine);
+            flies
         });
         self.projectiles = flying;
         events
@@ -1884,6 +1902,20 @@ impl Sim {
             hasher.write_u64(id.0);
             for v in p {
                 hasher.write_f64(*v);
+            }
+        }
+        // Written only for rounds a surface turned: a world without materials hashes as before.
+        let turned: Vec<(u64, u32)> = self
+            .projectiles
+            .iter()
+            .filter(|p| p.turns > 0)
+            .map(|p| (p.id, p.turns))
+            .collect();
+        if !turned.is_empty() {
+            hasher.write_u64(HASH_MARK_TURNS);
+            for (id, turns) in turned {
+                hasher.write_u64(id);
+                hasher.write_u32(turns);
             }
         }
     }

@@ -228,8 +228,10 @@ fn step_spec() -> CommandSpec {
          scenario's triggers run for the events of that tick; variables changed by commands \
          since the last step fire their triggers first. The answer lists the events and the \
          triggers that fired (at most 1000 of each; `events_omitted` and `fired_omitted` count \
-         the rest). Projectiles fly, hit (`hit` events), take health (`down` at 0) and are \
-         heard (`heard`); behaviours decide; started timers run down (`timer` events). Refused \
+         the rest). Projectiles fly, hit (`hit` events), go through what they can (`penetrate`) \
+         or bounce off a surface they meet at a grazing angle (`ricochet`; design/ballistics.md), \
+         take health (`down` at 0) and are heard (`heard`); behaviours decide; started timers \
+         run down (`timer` events). Refused \
          while the terrain names a heightmap that has no samples yet: there is no ground to \
          stand on.",
         vec![
@@ -240,7 +242,8 @@ fn step_spec() -> CommandSpec {
         &format!(
             "{{tick, time_s, hash?, characters: {CHARACTERS_DOC}, projectiles: [{PROJECTILE_DOC}], \
              events: [{{tick, event, who?, zone?, target?, at_s?, name?, timer?, projectile?, \
-             shooter?, point?, normal?, speed_mps?, energy_j?}}], fired: [{{trigger, tick, \
+             shooter?, point?, normal?, speed_mps?, energy_j?, material?, depth_m?, exit?, \
+             thickness_m?, entry_speed_mps?, entry_energy_j?}}], fired: [{{trigger, tick, \
              event, ok, error?}}]}}"
         ),
         json!({"seconds": 0.5}),

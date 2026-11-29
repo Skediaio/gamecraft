@@ -800,3 +800,101 @@ fn the_id_of_a_removed_entity_of_the_root_pack_is_free_again() {
         "{main}"
     );
 }
+
+#[test]
+fn materials_are_a_field_of_world_json_merged_by_name_across_packs() {
+    // The game names drywall; the mod adds the ground's material and touches nothing else.
+    let game = pack(
+        "game",
+        &[
+            (
+                "pack.json",
+                r#"{"gamecraft_pack": 1, "id": "game", "worlds": ["w"]}"#,
+            ),
+            (
+                "worlds/w/world.json",
+                r#"{"gamecraft_world": 1, "materials": {"drywall": {"resistance_mpa": 270}}}"#,
+            ),
+            (
+                "worlds/w/layers/main.json",
+                r#"{"gamecraft_layer": 1, "entities": [
+                    {"id": "wall", "name": "Wall", "position": [0, 0, -5], "components": [
+                        {"type": "shape", "kind": "box", "size": [4, 3, 0.1]},
+                        {"type": "material", "material": "drywall"}]} ]}"#,
+            ),
+        ],
+    );
+    let module = pack(
+        "mod",
+        &[
+            (
+                "pack.json",
+                r#"{"gamecraft_pack": 1, "id": "mod", "depends": [{"id": "game"}], "worlds": ["w"]}"#,
+            ),
+            (
+                "worlds/w/world.json",
+                r#"{"gamecraft_world": 1, "materials": {"earth": {"resistance_mpa": 100}}}"#,
+            ),
+        ],
+    );
+    let all = packs(vec![("game", game), ("mod", module)]);
+    let (project, mut world) = Project::load("mod", &all, None).unwrap();
+    assert_eq!(world.materials.len(), 2, "both packs' materials");
+    assert_eq!(
+        world.material("drywall").map(|m| m.resistance_mpa),
+        Some(270.0)
+    );
+    assert_eq!(
+        world.material("earth").map(|m| m.resistance_mpa),
+        Some(100.0)
+    );
+    let wall = world.entity(world.find("Wall").unwrap()).unwrap();
+    assert_eq!(wall.made_of().map(|m| m.material.as_str()), Some("drywall"));
+    assert_eq!(project.provenance().world_fields["materials"], "mod");
+    // An unchanged save writes nothing: the hand-written files stay as they are.
+    assert!(project.plan_save(&world).unwrap().plan.is_empty());
+    // A material added by command: the mod's file keeps its own material and gains the new one,
+    // as the patch from what the dependencies give to the current world.
+    world.materials.insert(
+        "wood".into(),
+        gamecraft_world::Material {
+            resistance_mpa: 60.0,
+            hard: false,
+            ricochet_deg: 5.0,
+            deflect_mrad_per_m: 400.0,
+            density_kg_m3: None,
+        },
+    );
+    let saving = project.plan_save(&world).unwrap();
+    let text = &saving.plan.writes["worlds/w/world.json"];
+    let patch: serde_json::Value = serde_json::from_str(text).unwrap();
+    assert_eq!(
+        patch,
+        json!({"gamecraft_world": 1, "materials": {
+            "earth": {"resistance_mpa": 100.0},
+            "wood": {"resistance_mpa": 60.0, "ricochet_deg": 5.0, "deflect_mrad_per_m": 400.0}}}),
+        "{text}"
+    );
+    // An unknown field is still refused, and the sentence lists the materials.
+    let bad = packs(vec![(
+        "game",
+        pack(
+            "game",
+            &[
+                (
+                    "pack.json",
+                    r#"{"gamecraft_pack": 1, "id": "game", "worlds": ["w"]}"#,
+                ),
+                (
+                    "worlds/w/world.json",
+                    r#"{"gamecraft_world": 1, "material": {}}"#,
+                ),
+            ],
+        ),
+    )]);
+    let e = Project::load("game", &bad, None).unwrap_err().to_string();
+    assert!(
+        e.contains("unknown field `material`") && e.contains("timers, materials"),
+        "{e}"
+    );
+}

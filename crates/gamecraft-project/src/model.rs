@@ -16,6 +16,11 @@
 //! either, and the bounding box is the collider. That is said ([`Collider::note`], among
 //! [`ModelSummary::warnings`]), naming the nodes and how to put them in the scene.
 //!
+//! **What a part is made of** ([`Collider::materials`]): the name the part's node declares in
+//! `extras.gamecraft.material`, an entry of a world's `materials`
+//! (`gamecraft_world::Material`), for what a projectile does there. A declaration that is
+//! broken is a sentence in the note, and that part has no material.
+//!
 //! **Reticles** ([`ModelSummary::reticles`]): the nodes that declare one in
 //! `extras.gamecraft.reticle` ([`crate::reticle`]), read in the walk that measures the
 //! sockets; what is broken in a declaration is a warning too.
@@ -28,6 +33,7 @@
 use crate::lod::{self, colliders, levels_of};
 pub use crate::lod::{COLLIDER_SUFFIXES, is_collider_name};
 use gamecraft_world::{ModelBounds, ModelBox, is_asset_path};
+use serde_json::Value;
 use std::collections::BTreeMap;
 
 /// Deepest chain of nodes followed below a scene's roots.
@@ -113,6 +119,10 @@ pub struct Collider {
     /// turned in the file gets the smallest box around it there). One part for a model with
     /// one mesh: its bounding box, the collider every model had before.
     pub parts: Vec<ModelBox>,
+    /// What each part is made of, in the order of the parts: the name its node declares in
+    /// `extras.gamecraft.material` (an entry of a world's `materials`), `None` where it
+    /// declares none. As long as `parts`.
+    pub materials: Vec<Option<String>>,
     /// What is not as the file meant it, as sentences; `None` when nothing is: why the parts
     /// are the bounding box (too many collision meshes, or no collider node in the scene), and
     /// which collider nodes of the file the scene does not reach, so are not read.
@@ -125,6 +135,7 @@ impl Collider {
         Collider {
             source: ColliderSource::Box,
             parts: vec![box_of(bounds.min, bounds.max)],
+            materials: vec![None],
             note,
         }
     }
@@ -292,19 +303,21 @@ pub fn inspect(
 ) -> Result<ModelSummary, String> {
     let (document, blob) = open(bytes)?;
     let doc = &document;
-    // The JSON chunk is read once, for the levels, the sockets, the reticles and the hold.
+    // The JSON chunk is read once, for the levels, the sockets, the reticles, the hold and
+    // the materials of the collision parts.
     let json = split_glb(bytes)?.0;
-    let (plan, declared, held) = match serde_json::from_slice::<serde_json::Value>(json) {
+    let parsed = serde_json::from_slice::<serde_json::Value>(json);
+    let (plan, declared, held) = match &parsed {
         Ok(root) => {
             let mut warnings = Vec::new();
-            let declared = crate::lod::declared(doc, &root, &mut warnings)?;
-            let held = crate::lod::held(doc, &root, &mut warnings)?;
-            let mut plan = crate::lod::Plan::of_json(doc, &root);
+            let declared = crate::lod::declared(doc, root, &mut warnings)?;
+            let held = crate::lod::held(doc, root, &mut warnings)?;
+            let mut plan = crate::lod::Plan::of_json(doc, root);
             plan.warnings.extend(warnings);
             (plan, declared, held)
         }
         Err(e) => (
-            crate::lod::Plan::unreadable(&e),
+            crate::lod::Plan::unreadable(e),
             crate::lod::Declared::default(),
             Default::default(),
         ),
@@ -441,17 +454,29 @@ pub fn inspect(
     if !bounds.is_valid() {
         return Err("the model's vertices are not finite numbers".into());
     }
-    // A node's mesh is a part when its vertices gave a usable box.
-    let parts: Vec<ModelBox> = part_lo
-        .iter()
-        .filter_map(|(node, lo)| Some((lo, part_hi.get(node)?)))
-        .filter(|(lo, hi)| {
-            lo.iter()
-                .zip(hi.iter())
-                .all(|(l, h)| l.is_finite() && h.is_finite() && l <= h)
-        })
-        .map(|(lo, hi)| box_of(*lo, *hi))
-        .collect();
+    // A node's mesh is a part when its vertices gave a usable box; what it is made of is
+    // what the node declares in `extras.gamecraft.material`.
+    let nodes = parsed
+        .as_ref()
+        .ok()
+        .and_then(|root| root.get("nodes"))
+        .and_then(Value::as_array);
+    let (mut parts, mut materials, mut broken): (Vec<ModelBox>, Vec<Option<String>>, Vec<String>) =
+        (Vec::new(), Vec::new(), Vec::new());
+    for (node, lo) in &part_lo {
+        let Some(hi) = part_hi.get(node) else {
+            continue;
+        };
+        if !lo
+            .iter()
+            .zip(hi.iter())
+            .all(|(l, h)| l.is_finite() && h.is_finite() && l <= h)
+        {
+            continue;
+        }
+        parts.push(box_of(*lo, *hi));
+        materials.push(crate::lod::node_material(nodes, *node, &mut broken));
+    }
     // A collider node outside the scene is not read quietly: said, with how to fix the file.
     let outside = outside_scene_note(doc, &plan);
     let collider = if parts.len() > MAX_MODEL_PARTS {
@@ -478,7 +503,11 @@ pub fn inspect(
                 ColliderSource::Meshes
             },
             parts,
-            note: outside,
+            materials,
+            note: sentences(vec![
+                (!broken.is_empty()).then(|| broken.join("; ")),
+                outside,
+            ]),
         }
     };
     Ok(ModelSummary {

@@ -11,6 +11,7 @@ use crate::limits::{
     MAX_SLOPE_MAX_DEG, MAX_SLOPE_MIN_DEG, MAX_TAGS, MAX_TEXT_CHARS, SHAPE_SIZE_MAX_M,
     SHAPE_SIZE_MIN_M,
 };
+use crate::material::MadeOf;
 use crate::model::Model;
 use crate::road::Road;
 use crate::water::Water;
@@ -55,11 +56,13 @@ pub enum Component {
     Cable(Cable),
     /// A flat image lying on a surface: a stain, a poster. Decoration only.
     Decal(Decal),
+    /// What the entity's surfaces are made of where a projectile meets them.
+    Material(MadeOf),
 }
 
 impl Component {
     /// Every component type name, in the order the engine lists them.
-    pub const KINDS: [&'static str; 16] = [
+    pub const KINDS: [&'static str; 17] = [
         "shape",
         "plant",
         "character",
@@ -76,11 +79,12 @@ impl Component {
         "camera",
         "cable",
         "decal",
+        "material",
     ];
 
     /// The type name of this component (`shape`, `plant`, `character`, `zone`,
     /// `interactable`, `light`, `tags`, `launcher`, `health`, `behaviour`, `model`, `road`,
-    /// `water`, `camera`, `cable` or `decal`), as in JSON.
+    /// `water`, `camera`, `cable`, `decal` or `material`), as in JSON.
     pub fn kind(&self) -> &'static str {
         match self {
             Component::Shape(_) => "shape",
@@ -99,6 +103,7 @@ impl Component {
             Component::Camera(_) => "camera",
             Component::Cable(_) => "cable",
             Component::Decal(_) => "decal",
+            Component::Material(_) => "material",
         }
     }
 
@@ -121,6 +126,7 @@ impl Component {
             Component::Camera(c) => c.validate(ctx),
             Component::Cable(c) => c.validate(ctx),
             Component::Decal(d) => d.validate(ctx),
+            Component::Material(m) => m.validate(ctx),
         }
     }
 }

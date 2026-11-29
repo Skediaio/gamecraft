@@ -22,9 +22,9 @@ fn inspect_spec() -> CommandSpec {
         "world.inspect",
         "Inspect World",
         "Describes the current world (the running world while playing): name, seed, terrain, \
-         environment and sun, the view it is played in, the prefabs, the scenario's variables, \
-         objectives and trigger count (scenario.inspect has the triggers), and its entities in \
-         id order, a page at a time.",
+         environment and sun, the view it is played in, the materials, the prefabs, the \
+         scenario's variables, objectives and trigger count (scenario.inspect has the \
+         triggers), and its entities in id order, a page at a time.",
         vec![
             param(
                 "entities",
@@ -37,7 +37,10 @@ fn inspect_spec() -> CommandSpec {
         ],
         "{name, seed, revision, playing, tick (null when not playing), terrain: null | \
          {size_m, cell_m, source, layers: [names], paint_rules, edits (counts; terrain.edits \
-         lists them), cols, rows, min_height_m, max_height_m}, environment, sun: \
+         lists them), cols, rows, min_height_m, max_height_m, material? (the ground's, when it \
+         names one)}, materials?: {name: {resistance_mpa, hard, ricochet_deg, \
+         deflect_mrad_per_m, density_kg_m3}} (the world's table, when it has one, every field; \
+         design/ballistics.md), environment, sun: \
          {azimuth_deg, elevation_deg, direction, above_horizon}, view: {start, third_person, \
          crosshair}, entity_count, vars: {name: value}, objectives: [{id, title, status, \
          hidden}], trigger_count, prefabs: [{id, name, components, children, instances, \
@@ -49,6 +52,17 @@ fn inspect_spec() -> CommandSpec {
         json!({"limit": 10}),
     )
     .query()
+}
+
+/// A material with every field, as `world.inspect` lists it.
+fn material_json(m: &gamecraft_world::Material) -> Value {
+    json!({
+        "resistance_mpa": m.resistance_mpa,
+        "hard": m.hard,
+        "ricochet_deg": m.ricochet_deg,
+        "deflect_mrad_per_m": m.deflect_mrad_per_m,
+        "density_kg_m3": m.density_kg_m3,
+    })
 }
 
 fn inspect(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
@@ -73,6 +87,9 @@ fn inspect(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
             v.insert("layers".into(), json!(layers));
             v.insert("paint_rules".into(), json!(t.paint_rules.len()));
             v.insert("edits".into(), json!(t.edits.len()));
+            if let Some(material) = &t.material {
+                v.insert("material".into(), json!(material));
+            }
             if let Some(field) = session.current_heights() {
                 let (lo, hi) = field.height_range();
                 v.insert("cols".into(), json!(field.cols()));
@@ -114,6 +131,14 @@ fn inspect(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
         .map(|prefab| crate::prefab_cmds::prefab_json(world, prefab))
         .collect::<Result<Vec<_>, _>>()?;
     out.insert("prefabs".into(), Value::Array(prefabs));
+    if !world.materials.is_empty() {
+        let mut materials = Map::new();
+        for (name, m) in &world.materials {
+            // Every field, whatever the file leaves out as the default: an agent reads this.
+            materials.insert(name.clone(), material_json(m));
+        }
+        out.insert("materials".into(), Value::Object(materials));
+    }
     if list {
         let skip = usize::try_from(offset).unwrap_or(usize::MAX);
         let take = usize::try_from(limit).unwrap_or(0);

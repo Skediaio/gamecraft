@@ -503,14 +503,17 @@ fn what_cannot_be_listed_is_taken_over_whole_the_same() {
         &mut listed,
         &mut whole,
         |w| {
-            w.set_model_parts(BTreeMap::from([(
-                "models/crate.glb".to_string(),
-                vec![gamecraft_world::ModelBox {
-                    center: [0.0, 0.5, 0.0],
-                    half: [0.5, 0.5, 0.5],
-                    yaw_deg: 0.0,
-                }],
-            )]));
+            w.set_model_parts(
+                BTreeMap::from([(
+                    "models/crate.glb".to_string(),
+                    vec![gamecraft_world::ModelBox {
+                        center: [0.0, 0.5, 0.0],
+                        half: [0.5, 0.5, 0.5],
+                        yaw_deg: 0.0,
+                    }],
+                )]),
+                BTreeMap::new(),
+            );
         },
         "the parts of the model",
     );

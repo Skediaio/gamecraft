@@ -307,6 +307,26 @@ pub enum When {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target: Option<EntityRef>,
     },
+    /// A projectile went through a solid layer of a material and flies on. `who` is the
+    /// shooter, `target` the entity it went through.
+    Penetrate {
+        /// Only this shooter, or shooters with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        who: Option<EntityRef>,
+        /// Only this entity, or entities with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<EntityRef>,
+    },
+    /// A projectile bounced off a surface it met at a grazing angle. `who` is the shooter,
+    /// `target` the entity it bounced off (the ground has none).
+    Ricochet {
+        /// Only this shooter, or shooters with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        who: Option<EntityRef>,
+        /// Only this entity, or entities with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<EntityRef>,
+    },
 }
 
 impl When {
@@ -323,6 +343,8 @@ impl When {
             When::Hit { .. } => "hit",
             When::Down { .. } => "down",
             When::Heard { .. } => "heard",
+            When::Penetrate { .. } => "penetrate",
+            When::Ricochet { .. } => "ricochet",
         }
     }
 
@@ -336,6 +358,8 @@ impl When {
                 | When::Hit { .. }
                 | When::Down { .. }
                 | When::Heard { .. }
+                | When::Penetrate { .. }
+                | When::Ricochet { .. }
         )
     }
 
@@ -356,7 +380,9 @@ impl When {
             When::Interact { target, who }
             | When::Hit { who, target }
             | When::Down { who, target }
-            | When::Heard { who, target } => {
+            | When::Heard { who, target }
+            | When::Penetrate { who, target }
+            | When::Ricochet { who, target } => {
                 if let Some(target) = target {
                     target.validate(ctx, &field("target"))?;
                 }

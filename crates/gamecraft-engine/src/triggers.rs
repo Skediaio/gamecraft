@@ -213,6 +213,8 @@ impl Happening {
             | (Happening::Sim(EventKind::Hit { .. }), When::Hit { .. })
             | (Happening::Sim(EventKind::Down { .. }), When::Down { .. })
             | (Happening::Sim(EventKind::Heard { .. }), When::Heard { .. })
+            | (Happening::Sim(EventKind::Penetrate { .. }), When::Penetrate { .. })
+            | (Happening::Sim(EventKind::Ricochet { .. }), When::Ricochet { .. })
             | (Happening::Start, When::Start) => true,
             (Happening::Sim(EventKind::Timer { timer }), When::Timer { timer: t }) => timer == t,
             (Happening::Sim(EventKind::Time { at_s }), When::Time { at_s: t }) => at_s == t,
@@ -432,7 +434,9 @@ fn matches(world: &World, when: &When, happening: &Happening) -> Result<Option<P
         When::Interact { target, who }
         | When::Hit { who, target }
         | When::Down { who, target }
-        | When::Heard { who, target } => (target.as_ref(), who.as_ref(), "target"),
+        | When::Heard { who, target }
+        | When::Penetrate { who, target }
+        | When::Ricochet { who, target } => (target.as_ref(), who.as_ref(), "target"),
         _ => return Ok(Some((who, subject))),
     };
     if !passes(world, subject, wanted, field)? || !passes(world, who, filter, "who")? {

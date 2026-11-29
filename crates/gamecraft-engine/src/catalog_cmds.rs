@@ -660,6 +660,24 @@ const LAUNCHER_FIELDS: &[Field] = &[
         Some("m"),
         "Characters within this distance of the muzzle hear a shot (`heard`), 0 to 100000.",
     ),
+    field(
+        "diameter_mm",
+        "number",
+        Some("mm"),
+        "The round's diameter: the front it meets a material with, above 0 and at most 1000. \
+         With it the round goes through what its energy lets it and bounces off a surface it \
+         meets at a grazing angle (design/ballistics.md); without it it stops at the first \
+         thing it meets.",
+    ),
+    field(
+        "penetrator",
+        "number",
+        None,
+        "How well the round gets through hard materials (steel, concrete), where mass per front \
+         says more than energy: 0 to 100, 1 a lead-core ball round, 0.6 a light round with a \
+         steel tip, 1.9 a steel-core round, 3 an armour-piercing core. Soft materials take \
+         energy only. Default 1.",
+    ),
 ];
 
 const HEALTH_FIELDS: &[Field] = &[
@@ -744,6 +762,14 @@ const BEHAVIOUR_FIELDS: &[Field] = &[
     ),
 ];
 
+const MATERIAL_FIELDS: &[Field] = &[field(
+    "material",
+    "string",
+    None,
+    "Required. The name of a material of the world's `materials` (an entry that must exist), \
+         such as \"concrete_block\".",
+)];
+
 const KINDS: &[Kind] = &[
     Kind {
         kind: "shape",
@@ -809,7 +835,7 @@ const KINDS: &[Kind] = &[
                   gravity, G7 drag, air density and wind, and hit terrain, shapes and characters.",
         fields: LAUNCHER_FIELDS,
         minimal: || json!({"type": "launcher"}),
-        example: || json!({"type": "launcher", "muzzle_velocity_mps": 790, "mass_kg": 0.0109, "ballistic_coefficient": 200, "dispersion_mrad": 0.3, "rate_s": 1.2, "magazine": 5, "reload_s": 3}),
+        example: || json!({"type": "launcher", "muzzle_velocity_mps": 790, "mass_kg": 0.0109, "ballistic_coefficient": 200, "dispersion_mrad": 0.3, "rate_s": 1.2, "magazine": 5, "reload_s": 3, "diameter_mm": 5.7, "penetrator": 0.6}),
     },
     Kind {
         kind: "health",
@@ -893,6 +919,17 @@ const KINDS: &[Kind] = &[
         fields: DECAL_FIELDS,
         minimal: || json!({"type": "decal", "image": "decals/dirt.png", "size_m": [2, 1]}),
         example: || json!({"type": "decal", "image": "decals/poster.png", "size_m": [0.6, 0.9], "offset": [0, 1.6, 0.51], "normal": [0, 0, 1], "rotation_deg": 90, "tint": [0.5, 0.25, 1], "opacity": 0.8, "blend": "cutout"}),
+    },
+    Kind {
+        kind: "material",
+        summary: "What the entity's surfaces are made of where a projectile meets them: its \
+                  shape, and its model's collider where a part of the asset names none. It names \
+                  an entry of the world's `materials`, which says how hard it is to go through \
+                  and whether it bounces a round off at a grazing angle. Without it, and on a \
+                  round without a diameter, a surface stops every round.",
+        fields: MATERIAL_FIELDS,
+        minimal: || json!({"type": "material", "material": "concrete_block"}),
+        example: || json!({"type": "material", "material": "concrete_block"}),
     },
 ];
 

@@ -50,6 +50,7 @@ fn noise_terrain() -> Terrain {
             },
         ]
         .into(),
+        material: None,
     }
 }
 

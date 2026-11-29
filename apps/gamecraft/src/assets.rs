@@ -24,6 +24,9 @@ pub struct Loaded {
     pub bounds: BTreeMap<String, ModelBounds>,
     /// The collision parts of each model loaded (its `mesh` collider).
     pub parts: BTreeMap<String, Vec<ModelBox>>,
+    /// What each collision part of each model loaded is made of, in the order of the parts:
+    /// the name its node declares in `extras.gamecraft.material`.
+    pub materials: BTreeMap<String, Vec<Option<String>>>,
     /// The sockets of each model loaded, where attachments mount.
     pub sockets: BTreeMap<String, BTreeMap<String, Socket>>,
 }
@@ -93,6 +96,8 @@ where
         match measure(&asset, &bytes, &fetched) {
             Ok(summary) => {
                 out.bounds.insert(asset.clone(), summary.bounds);
+                out.materials
+                    .insert(asset.clone(), summary.collider.materials);
                 out.parts.insert(asset.clone(), summary.collider.parts);
                 out.sockets.insert(asset.clone(), summary.sockets);
                 used.extend(files);
