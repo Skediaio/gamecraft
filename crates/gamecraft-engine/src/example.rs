@@ -67,6 +67,8 @@ fn build() -> Result<World, WorldError> {
             falloff: 0.5,
         }]
         .into(),
+        // The example world names no material: its file text is the one it always had.
+        material: None,
     };
     let field = terrain.build()?;
     world.terrain = Some(terrain);

@@ -457,10 +457,23 @@ Fighting is three components and two commands; they name no weapon, a pack fills
   hit a point or an entity in the current air and wind (`reachable`, `time_of_flight_s`,
   `drop_m`, `drift_m`); `sim.input {face_entity}` keeps a character facing a target with the
   pitch for the drop.
-- **Hits.** A projectile hits the terrain, any shape (solid or not) and characters (a capsule
-  from feet to head): a `hit` event `{projectile, shooter, target, point, normal, speed_mps,
-  energy_j}`; `target` is null for the terrain. `sim.step` and `sim.state` list the
-  `projectiles` in flight.
+- **Hits.** A projectile hits the terrain, any shape (solid or not), the collider boxes of
+  models and characters (a capsule from feet to head): a `hit` event `{projectile, shooter,
+  target, point, normal, speed_mps, energy_j, material?, depth_m?}`; `target` is null for the
+  terrain. `sim.step` and `sim.state` list the `projectiles` in flight, with each round's
+  `energy_j` and how many surfaces have `turns` it.
+- **Materials.** A world's `materials` table says how hard each material is to go through
+  (`resistance_mpa`), whether it bounces a round off at a grazing angle (`ricochet_deg`) and how
+  much it turns one that goes through (`deflect_mrad_per_m`). A `material` component on an
+  entity names one for its shape and its model's collider (a collider node of the asset can name
+  one of its own in `extras.gamecraft.material`), `terrain.set {material}` for the ground, and a
+  launcher's `diameter_mm` and `penetrator` say what its round is. A round with a diameter goes
+  through what its energy lets it: a `penetrate` event `{projectile, shooter, target, point,
+  exit, normal, material, thickness_m, entry_speed_mps, entry_energy_j, speed_mps, energy_j}`;
+  one that meets a surface at a grazing angle bounces off: a `ricochet` event; one that runs out
+  of energy stops in the layer: a `hit` with its `depth_m`. Nothing names a material: every
+  round stops at the first thing it meets. `world.inspect` lists the table
+  (`design/ballistics.md`, *Materials*).
 - **`health`** `{max, current, armor}`: a hit takes `energy_j * damage_per_joule - armor`. At 0
   a `down` event `{who: shooter, target}`; a character that is down stops and takes no input.
 - **Hearing.** A shot gives a `heard` event `{who: listener, target: shooter, point}` to every
@@ -486,7 +499,8 @@ Fighting is three components and two commands; they name no weapon, a pack fills
   `search_s`, then returns. Its state is in `sim.step`, `sim.state` and `entity.get`
   (`behaviour: {state, target?, ...}`). It writes the same inputs a player does: send it
   `sim.input` and you play it, until `sim.release {entity}`.
-- **Scenarios** react with triggers on `hit`, `down` and `heard`; `who` and `target` filter by
+- **Scenarios** react with triggers on `hit`, `penetrate`, `ricochet`, `down` and `heard`; `who`
+  and `target` filter by
   entity or `"tag:<tag>"`. "When the last enemy is down": a trigger on `{"event": "down",
   "target": "tag:enemy"}` that adds 1 to a variable, and one on that variable reaching the count
   that sets the objective done.

@@ -42,6 +42,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "physics-600-ticks",
             "scatter-slope",
             "zeroed-shot",
+            "penetration-burst",
         ]
     );
 }
@@ -202,6 +203,18 @@ fn the_walk_scenario_hashes_every_order_and_every_second() {
         labels(&o)[84..90].to_vec()
     );
     assert_eq!(o.hashes.last().unwrap().0, "tick 8580");
+    assert!(o.hashes.iter().all(|(_, h)| h.len() == 16));
+}
+
+#[test]
+fn the_penetration_burst_is_hashed_every_second_and_its_events_are_listed() {
+    let o = outcome("penetration-burst");
+    assert_eq!(
+        labels(&o),
+        ["tick 0", "tick 60", "tick 120", "17 events"],
+        "{:?}",
+        labels(&o)
+    );
     assert!(o.hashes.iter().all(|(_, h)| h.len() == 16));
 }
 

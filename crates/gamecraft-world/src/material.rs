@@ -1,0 +1,178 @@
+//! Materials: what the surfaces of a world are made of where a projectile meets them, and how
+//! hard each is to go through (`docs/design/ballistics.md`).
+//!
+//! A world's `materials` ([`World::materials`]) is a table by name. The engine defines the
+//! fields of a [`Material`]; a pack gives the names and the numbers, and a world without a table
+//! writes none, so its file text is what it always was. What is made of what:
+//!
+//! - a `material` component on an entity ([`MadeOf`]): its shape, and its model's collider where
+//!   a part of the asset names none of its own;
+//! - `extras.gamecraft.material` on a `*_collider` node (or a mesh) of a model asset, which the
+//!   host reads and hands to the world in the order of the asset's parts
+//!   ([`World::set_model_parts`]);
+//! - the `material` of the terrain.
+//!
+//! A surface that names no material stops every round there, as every surface did before
+//! materials existed.
+
+use crate::WorldError;
+use crate::entity::is_plain_name;
+use crate::error::Ctx;
+use crate::limits::{
+    MATERIAL_DEFLECT_MAX_MRAD_PER_M, MATERIAL_DENSITY_MAX_KG_M3, MATERIAL_RESISTANCE_MAX_MPA,
+    MAX_MATERIAL_NAME_CHARS,
+};
+use serde::{Deserialize, Serialize};
+
+fn is_zero(v: &f64) -> bool {
+    *v == 0.0
+}
+
+/// Whether `name` can name a material: 1 to [`MAX_MATERIAL_NAME_CHARS`] ASCII letters, digits,
+/// `-` and `_` (the rule of a layer name), so the same name serves in a file, in the `extras`
+/// of a glTF node and in a command.
+pub fn is_material_name(name: &str) -> bool {
+    is_plain_name(name, MAX_MATERIAL_NAME_CHARS)
+}
+
+/// `value` must be finite, above 0 and at most `max`.
+fn above_zero(ctx: Ctx, field: String, value: f64, max: f64, unit: &str) -> Result<(), WorldError> {
+    if value.is_finite() && value > 0.0 && value <= max {
+        Ok(())
+    } else {
+        Err(ctx.invalid(
+            field,
+            value,
+            format!("it must be a finite number above 0 and at most {max}{unit}"),
+        ))
+    }
+}
+
+/// A class of material, as a pack names and numbers it: how hard it is for a round to go
+/// through, whether it bounces one off at a grazing angle, and how much a round that goes
+/// through is turned.
+///
+/// One number does the work of penetration, the *penetration resistance* `resistance_mpa`: the
+/// energy a round leaves behind per metre of its path through the material and per square
+/// millimetre of its front (a megapascal is a joule per cubic millimetre, so megapascals are
+/// joules per square millimetre per metre of path). A round goes through a layer when its
+/// energy at the entry, times its `penetrator` for a hard material and over its front, exceeds
+/// `resistance_mpa` times the length of its path through the layer; it leaves with what is
+/// left, or stops where it runs out (`docs/design/ballistics.md`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Material {
+    /// Penetration resistance `R`, megapascals, above 0 and at most [`MATERIAL_RESISTANCE_MAX_MPA`].
+    /// Drywall 270, wood 60, sheet steel 5400, a hollow concrete block 450, packed sand 100:
+    /// a pack's own numbers, tuned in play.
+    pub resistance_mpa: f64,
+    /// Whether a round's `penetrator` counts against it (steel, concrete, masonry: there mass
+    /// per front area says more than energy). Soft materials take energy only. Default false;
+    /// written only when true.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hard: bool,
+    /// A round that meets the surface at an angle below this, between its path and the
+    /// surface, bounces off instead of going in: a grazing angle in degrees, 0 to 90. Default 0
+    /// (it never bounces a round); written only when it is not 0.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub ricochet_deg: f64,
+    /// How much a round that goes through is turned: the half-angle of the cone it leaves in,
+    /// milliradians per metre of its path through the material (drywall 300, concrete block
+    /// 250, sand 500), 0 to [`MATERIAL_DEFLECT_MAX_MRAD_PER_M`]. Default 0; written only when it
+    /// is not 0.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub deflect_mrad_per_m: f64,
+    /// Its density, kilograms per cubic metre, above 0 and at most
+    /// [`MATERIAL_DENSITY_MAX_KG_M3`]: what a pack weighs things by (a sandbag, a plate). The
+    /// simulation does not read it. Left out: not said. Not written when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub density_kg_m3: Option<f64>,
+}
+
+impl Material {
+    /// Checks the fields' ranges; `at` is where the material sits in the document
+    /// (`materials.drywall`), so an error names `materials.drywall.resistance_mpa`.
+    pub(crate) fn validate(&self, ctx: Ctx, at: &str) -> Result<(), WorldError> {
+        above_zero(
+            ctx,
+            format!("{at}.resistance_mpa"),
+            self.resistance_mpa,
+            MATERIAL_RESISTANCE_MAX_MPA,
+            " megapascals",
+        )?;
+        ctx.range(
+            format!("{at}.ricochet_deg"),
+            self.ricochet_deg,
+            0.0,
+            90.0,
+            " degrees",
+        )?;
+        ctx.range(
+            format!("{at}.deflect_mrad_per_m"),
+            self.deflect_mrad_per_m,
+            0.0,
+            MATERIAL_DEFLECT_MAX_MRAD_PER_M,
+            " milliradians per metre",
+        )?;
+        if let Some(density) = self.density_kg_m3 {
+            above_zero(
+                ctx,
+                format!("{at}.density_kg_m3"),
+                density,
+                MATERIAL_DENSITY_MAX_KG_M3,
+                " kilograms per cubic metre",
+            )?;
+        }
+        Ok(())
+    }
+}
+
+/// The `material` component: what the surfaces of an entity are made of where a projectile
+/// meets them. It names an entry of the world's `materials` ([`World::materials`]), which must
+/// exist. It covers the entity's shape and its model's collider: the bounding box, and each
+/// part of the asset's own geometry that names none in `extras.gamecraft.material`. On an
+/// entity without a shape or a model it does nothing.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MadeOf {
+    /// The name of a material of the world's `materials` ([`is_material_name`]).
+    pub material: String,
+}
+
+impl MadeOf {
+    pub(crate) fn validate(&self, ctx: Ctx) -> Result<(), WorldError> {
+        if is_material_name(&self.material) {
+            Ok(())
+        } else {
+            Err(ctx.invalid(
+                "components.material",
+                &self.material,
+                format!(
+                    "it must name a material: 1 to {MAX_MATERIAL_NAME_CHARS} ASCII letters, \
+                     digits, `-` and `_`, such as \"concrete_block\"; the name is an entry of \
+                     the world's `materials`"
+                ),
+            ))
+        }
+    }
+}
+
+/// The sentence of a surface that names a material the world does not have: it lists the first
+/// ten names the world does have.
+pub(crate) fn unknown_material(
+    ctx: Ctx,
+    field: &str,
+    name: &str,
+    known: impl IntoIterator<Item = String>,
+) -> WorldError {
+    let names: Vec<String> = known.into_iter().take(10).collect();
+    let expected = if names.is_empty() {
+        "no material has that name; the world's `materials` is empty".to_string()
+    } else {
+        format!(
+            "no material has that name; the materials are: {}",
+            names.join(", ")
+        )
+    };
+    ctx.invalid(field, name, expected)
+}

@@ -144,6 +144,18 @@ pub(crate) fn parts(catalog: &Catalog) -> BTreeMap<String, Vec<ModelBox>> {
         .collect()
 }
 
+/// What each collision part of the catalog's models is made of, per asset in the order of the
+/// parts: the name its node declares in `extras.gamecraft.material`.
+pub(crate) fn part_materials(catalog: &Catalog) -> BTreeMap<String, Vec<Option<String>>> {
+    catalog
+        .iter()
+        .filter_map(|(path, a)| match &a.summary {
+            Some(Ok(s)) => Some((path.clone(), s.collider.materials.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
 /// The sockets of the catalog's models that could be read: where attachments mount.
 pub(crate) fn sockets(catalog: &Catalog) -> BTreeMap<String, BTreeMap<String, Socket>> {
     catalog
@@ -239,6 +251,8 @@ fn collider_json(s: &ModelSummary) -> Value {
             .iter()
             .map(|b| json!({"center": b.center, "half": b.half}))
             .collect::<Vec<_>>(),
+        // What each box is made of, as its node names in `extras.gamecraft.material`.
+        "materials": s.collider.materials,
         "note": s.collider.note,
     })
 }
@@ -1134,8 +1148,10 @@ impl Host {
         self.handed = None;
         let all = bounds(&self.assets);
         self.session.set_model_bounds(all);
-        self.session
-            .set_model_parts(crate::assets::parts(&self.assets));
+        self.session.set_model_parts(
+            crate::assets::parts(&self.assets),
+            crate::assets::part_materials(&self.assets),
+        );
         self.session
             .set_model_sockets(crate::assets::sockets(&self.assets));
         self.session

@@ -13,6 +13,10 @@
 //!
 //! **A ray that starts inside a shape** (or on its surface) hits it at distance 0, with the
 //! normal pointing back along the ray (`-direction`): the ray is blocked where it starts.
+//!
+//! For what goes through a solid (a projectile through a wall, `combat` docs) the `cut_*`
+//! functions also say where the ray leaves it ([`Cut`]), and [`strike_in`] says what the
+//! surface it met is made of ([`Strike`]).
 
 use crate::index::SpatialIndex;
 use gamecraft_math::Orientation;
@@ -27,6 +31,41 @@ pub struct RayHit {
     pub distance_m: f64,
     /// Unit outward normal of the surface at the hit, world axes.
     pub normal: [f64; 3],
+}
+
+/// Where a ray enters and leaves a solid: for what goes through it (a projectile through a
+/// wall). The path through the solid is `exit.distance_m - hit.distance_m` long along the ray.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Cut {
+    /// The entry: where along the ray, and the outward normal of the surface there (the hit a
+    /// query reports).
+    pub hit: RayHit,
+    /// The exit: where along the ray it leaves the solid again, and the outward normal of the
+    /// face it leaves through. At least as far as the entry; the same point for a ray that
+    /// starts on the surface and leaves, or when the exit cannot be measured.
+    pub exit: RayHit,
+}
+
+impl Cut {
+    /// The cut of an entry and an exit; an exit that is not ahead of the entry is the entry.
+    fn new(hit: RayHit, exit: RayHit) -> Cut {
+        if exit.distance_m >= hit.distance_m {
+            Cut { hit, exit }
+        } else {
+            Cut {
+                hit,
+                exit: RayHit {
+                    distance_m: hit.distance_m,
+                    normal: hit.normal,
+                },
+            }
+        }
+    }
+
+    /// The length of the path through the solid, metres.
+    pub fn chord_m(&self) -> f64 {
+        self.exit.distance_m - self.hit.distance_m
+    }
 }
 
 fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
@@ -85,7 +124,7 @@ fn inside(direction: [f64; 3]) -> Option<RayHit> {
 
 /// A ray from `origin` along `direction` (any non-zero length) against a box of half-extents
 /// `half` centred on `center` and turned `yaw_deg` about +Y (counter-clockwise seen from
-/// above): [`ray_box_oriented`] with a yaw only.
+/// above): [`cut_box`] without the exit.
 pub fn ray_box(
     origin: [f64; 3],
     direction: [f64; 3],
@@ -108,6 +147,33 @@ pub fn ray_box_oriented(
     half: [f64; 3],
     orientation: Orientation,
 ) -> Option<RayHit> {
+    cut_box_oriented(origin, direction, center, half, orientation).map(|cut| cut.hit)
+}
+
+/// A ray against the same box turned `yaw_deg` about +Y only: [`cut_box_oriented`] with
+/// [`Orientation::yaw`].
+pub fn cut_box(
+    origin: [f64; 3],
+    direction: [f64; 3],
+    center: [f64; 3],
+    half: [f64; 3],
+    yaw_deg: f64,
+) -> Option<Cut> {
+    cut_box_oriented(origin, direction, center, half, Orientation::yaw(yaw_deg))
+}
+
+/// A ray against the same box turned like an entity by `orientation` (yaw, pitch, roll), with
+/// where it leaves it again. The ray is turned into the box's own frame by the inverse of its
+/// turn and cut by the three slabs: the last slab it enters is the entry, with its face's
+/// outward normal; the first slab it leaves is the exit, with that face's outward normal. A
+/// ray that starts inside (or on the surface) enters at distance 0.
+pub fn cut_box_oriented(
+    origin: [f64; 3],
+    direction: [f64; 3],
+    center: [f64; 3],
+    half: [f64; 3],
+    orientation: Orientation,
+) -> Option<Cut> {
     let dir = normalize(direction)?;
     // Local from world is the inverse of the turn; world from local the turn itself.
     let to_local = |v: [f64; 3]| orientation.unturn(v);
@@ -117,6 +183,7 @@ pub fn ray_box_oriented(
     let mut t_near = f64::NEG_INFINITY;
     let mut t_far = f64::INFINITY;
     let mut entry: Option<(usize, f64)> = None;
+    let mut leaving: Option<(usize, f64)> = None;
     for (axis, ((o, d), h)) in o.into_iter().zip(d).zip(half).enumerate() {
         if d == 0.0 {
             if o < -h || o > h {
@@ -126,7 +193,8 @@ pub fn ray_box_oriented(
         }
         let t1 = (-h - o) / d;
         let t2 = (h - o) / d;
-        // Entering through the -h face (normal -axis) when moving towards +, else the +h face.
+        // Entering through the -h face (normal -axis) when moving towards +, else the +h face;
+        // leaving through the other one.
         let (ta, tb, sign) = if t1 <= t2 {
             (t1, t2, -1.0)
         } else {
@@ -136,34 +204,52 @@ pub fn ray_box_oriented(
             t_near = ta;
             entry = Some((axis, sign));
         }
-        t_far = t_far.min(tb);
+        if tb < t_far {
+            t_far = tb;
+            leaving = Some((axis, -sign));
+        }
     }
     if t_near.is_nan() || t_far.is_nan() || t_near > t_far || t_far < 0.0 {
         return None;
     }
-    let Some((axis, sign)) = entry else {
-        // Every direction component is zero in the box frame: cannot happen for a unit ray,
-        // but an origin inside every slab is inside the box.
-        return inside(dir);
-    };
-    if t_near <= 0.0 {
-        return inside(dir);
-    }
-    let local = match axis {
+    let face = |local: [f64; 3]| to_world(local);
+    let outward = |axis: usize, sign: f64| match axis {
         0 => [sign, 0.0, 0.0],
         1 => [0.0, sign, 0.0],
         _ => [0.0, 0.0, sign],
     };
-    finish(t_near, to_world(local))
+    let exit = leaving.and_then(|(axis, sign)| finish(t_far, face(outward(axis, sign))));
+    let Some((axis, sign)) = entry else {
+        // Every direction component is zero in the box frame: cannot happen for a unit ray,
+        // but an origin inside every slab is inside the box.
+        let hit = inside(dir)?;
+        return Some(Cut::new(hit, exit.unwrap_or(hit)));
+    };
+    if t_near <= 0.0 {
+        let hit = inside(dir)?;
+        return Some(Cut::new(hit, exit.unwrap_or(hit)));
+    }
+    Some(Cut::new(finish(t_near, face(outward(axis, sign)))?, exit?))
 }
 
-/// A ray against a sphere of `radius` around `center`.
+/// A ray against a sphere of `radius` around `center`: [`cut_sphere`] without the exit.
 pub fn ray_sphere(
     origin: [f64; 3],
     direction: [f64; 3],
     center: [f64; 3],
     radius: f64,
 ) -> Option<RayHit> {
+    cut_sphere(origin, direction, center, radius).map(|cut| cut.hit)
+}
+
+/// A ray against the same sphere, with where it leaves it again: the far root of the same
+/// quadratic. A ray that starts inside enters at distance 0.
+pub fn cut_sphere(
+    origin: [f64; 3],
+    direction: [f64; 3],
+    center: [f64; 3],
+    radius: f64,
+) -> Option<Cut> {
     let dir = normalize(direction)?;
     if !(radius.is_finite() && radius > 0.0) {
         return None;
@@ -172,7 +258,12 @@ pub fn ray_sphere(
     let b = dot(oc, dir);
     let c = dot(oc, oc) - radius * radius;
     if c <= 0.0 {
-        return inside(dir);
+        let hit = inside(dir)?;
+        let far = -b + (b * b - c).sqrt();
+        return Some(Cut::new(
+            hit,
+            exit_at(origin, dir, far, center).unwrap_or(hit),
+        ));
     }
     if b > 0.0 {
         // Outside and moving away.
@@ -184,11 +275,22 @@ pub fn ray_sphere(
     }
     let t = -b - disc.sqrt();
     let normal = normalize(sub(along(origin, dir, t), center))?;
-    finish(t, normal)
+    let hit = finish(t, normal)?;
+    let far = -b + disc.sqrt();
+    Some(Cut::new(
+        hit,
+        exit_at(origin, dir, far, center).unwrap_or(hit),
+    ))
+}
+
+/// The exit through a sphere's surface: the point `far` along the ray, with the normal there.
+fn exit_at(origin: [f64; 3], dir: [f64; 3], far: f64, center: [f64; 3]) -> Option<RayHit> {
+    let normal = normalize(sub(along(origin, dir, far), center))?;
+    finish(far, normal)
 }
 
 /// A ray against an upright cylinder of `radius` and `height` whose bottom cap is centred on
-/// `base`, with flat caps.
+/// `base`, with flat caps: [`cut_cylinder`] without the exit.
 pub fn ray_cylinder(
     origin: [f64; 3],
     direction: [f64; 3],
@@ -196,6 +298,20 @@ pub fn ray_cylinder(
     radius: f64,
     height: f64,
 ) -> Option<RayHit> {
+    cut_cylinder(origin, direction, base, radius, height).map(|cut| cut.hit)
+}
+
+/// A ray against the same cylinder, with where it leaves it again. The cylinder is convex, so
+/// the ray is inside it over one stretch of its length: the nearest crossing of its surface
+/// (the side or a cap) is the entry and the farthest the exit. A ray that starts inside enters
+/// at distance 0.
+pub fn cut_cylinder(
+    origin: [f64; 3],
+    direction: [f64; 3],
+    base: [f64; 3],
+    radius: f64,
+    height: f64,
+) -> Option<Cut> {
     let dir = normalize(direction)?;
     if !(radius.is_finite() && radius > 0.0 && height.is_finite() && height > 0.0) {
         return None;
@@ -204,16 +320,55 @@ pub fn ray_cylinder(
     let [dx, dy, dz] = dir;
     let r2 = radius * radius;
     if ox * ox + oz * oz <= r2 && (0.0..=height).contains(&oy) {
-        return inside(dir);
+        let hit = inside(dir)?;
+        let mut far: Option<RayHit> = None;
+        let mut consider = |t: f64, normal: [f64; 3]| {
+            if let Some(crossing) = finish(t, normal)
+                && far
+                    .as_ref()
+                    .is_none_or(|f| crossing.distance_m > f.distance_m)
+            {
+                far = Some(crossing);
+            }
+        };
+        crossings([ox, oy, oz], [dx, dy, dz], r2, height, &mut consider);
+        return Some(Cut::new(hit, far.unwrap_or(hit)));
     }
-    let mut best: Option<RayHit> = None;
+    let mut entry: Option<RayHit> = None;
+    let mut exit: Option<RayHit> = None;
     let mut consider = |t: f64, normal: [f64; 3]| {
-        if let Some(hit) = finish(t, normal)
-            && best.is_none_or(|b| hit.distance_m < b.distance_m)
-        {
-            best = Some(hit);
+        if let Some(crossing) = finish(t, normal) {
+            if entry
+                .as_ref()
+                .is_none_or(|e| crossing.distance_m < e.distance_m)
+            {
+                entry = Some(crossing);
+            }
+            if exit
+                .as_ref()
+                .is_none_or(|e| crossing.distance_m > e.distance_m)
+            {
+                exit = Some(crossing);
+            }
         }
     };
+    crossings([ox, oy, oz], [dx, dy, dz], r2, height, &mut consider);
+    Some(Cut::new(entry?, exit?))
+}
+
+/// Every crossing of the surface of an upright cylinder of `radius` squared `r2` and `height`
+/// standing on the origin, by the ray from `(ox, oy, oz)` along `(dx, dy, dz)`: the side's two
+/// roots where they lie between the caps, then the two cap planes where they lie inside the
+/// disc. Each goes to `consider` with the outward normal there.
+fn crossings(
+    o: [f64; 3],
+    d: [f64; 3],
+    r2: f64,
+    height: f64,
+    consider: &mut impl FnMut(f64, [f64; 3]),
+) {
+    let [ox, oy, oz] = o;
+    let [dx, dy, dz] = d;
     // The side: |(o + t d).xz| = r.
     let a = dx * dx + dz * dz;
     if a > 0.0 {
@@ -221,12 +376,14 @@ pub fn ray_cylinder(
         let c = ox * ox + oz * oz - r2;
         let disc = b * b - a * c;
         if disc >= 0.0 {
-            let t = (-b - disc.sqrt()) / a;
-            let y = oy + t * dy;
-            if t >= 0.0 && (0.0..=height).contains(&y) {
-                let (px, pz) = (ox + t * dx, oz + t * dz);
-                if let Some(n) = normalize([px, 0.0, pz]) {
-                    consider(t, n);
+            let root = disc.sqrt();
+            for t in [(-b - root) / a, (-b + root) / a] {
+                let y = oy + t * dy;
+                if t >= 0.0 && (0.0..=height).contains(&y) {
+                    let (px, pz) = (ox + t * dx, oz + t * dz);
+                    if let Some(n) = normalize([px, 0.0, pz]) {
+                        consider(t, n);
+                    }
                 }
             }
         }
@@ -241,7 +398,6 @@ pub fn ray_cylinder(
             }
         }
     }
-    best
 }
 
 /// A ray against a capped cylinder of `radius` and `height` whose bottom cap is centred on
@@ -255,19 +411,37 @@ pub fn ray_cylinder_oriented(
     height: f64,
     orientation: Orientation,
 ) -> Option<RayHit> {
+    cut_cylinder_oriented(origin, direction, base, radius, height, orientation).map(|cut| cut.hit)
+}
+
+/// A ray against the same cylinder turned like an entity by `orientation`, with where it
+/// leaves it again: [`cut_cylinder`] with only a yaw. The ray is cut in the cylinder's own
+/// frame, where it stands upright on the origin; the distances are the same there (the turn
+/// keeps lengths), and the normals come back in world axes.
+pub fn cut_cylinder_oriented(
+    origin: [f64; 3],
+    direction: [f64; 3],
+    base: [f64; 3],
+    radius: f64,
+    height: f64,
+    orientation: Orientation,
+) -> Option<Cut> {
     if orientation.is_upright() {
-        return ray_cylinder(origin, direction, base, radius, height);
+        return cut_cylinder(origin, direction, base, radius, height);
     }
     let dir = normalize(direction)?;
     // The ray in the cylinder's own frame, where it stands upright on the origin.
-    let hit = ray_cylinder(
+    let cut = cut_cylinder(
         orientation.unturn(sub(origin, base)),
         orientation.unturn(dir),
         [0.0; 3],
         radius,
         height,
     )?;
-    finish(hit.distance_m, orientation.turn(hit.normal))
+    Some(Cut::new(
+        finish(cut.hit.distance_m, orientation.turn(cut.hit.normal))?,
+        finish(cut.exit.distance_m, orientation.turn(cut.exit.normal))?,
+    ))
 }
 
 /// A ray against a capsule: the points within `radius` of the segment from `a` to `b`. A ray
@@ -343,6 +517,11 @@ pub fn ray_capsule(
 /// its pitch and roll when it is tilted). A sphere or a cylinder, which has one width, takes
 /// the middle of the three scales for it (and the y scale for a cylinder's height).
 pub fn ray_shape(origin: [f64; 3], dir: [f64; 3], e: &Entity, shape: &Shape) -> Option<RayHit> {
+    cut_shape(origin, dir, e, shape).map(|cut| cut.hit)
+}
+
+/// A ray against one entity's shape ([`ray_shape`]), with where it leaves the solid again.
+pub fn cut_shape(origin: [f64; 3], dir: [f64; 3], e: &Entity, shape: &Shape) -> Option<Cut> {
     let [px, py, pz] = e.position;
     let [sx, sy, sz] = e.scale.times(shape.size);
     let round = e.scale.middle() * shape.size[0];
@@ -351,29 +530,30 @@ pub fn ray_shape(origin: [f64; 3], dir: [f64; 3], e: &Entity, shape: &Shape) -> 
         // The middle of the shape, turned with it, is where it is centred.
         let middle = |local: [f64; 3]| add(e.position, orientation.turn(local));
         return match shape.kind {
-            ShapeKind::Box => ray_box_oriented(
+            ShapeKind::Box => cut_box_oriented(
                 origin,
                 dir,
                 middle([0.0, sy / 2.0, 0.0]),
                 [sx / 2.0, sy / 2.0, sz / 2.0],
                 orientation,
             ),
-            ShapeKind::Sphere => ray_sphere(origin, dir, middle([0.0, sy / 2.0, 0.0]), round / 2.0),
+            // A sphere is the same turned: only where it is moves.
+            ShapeKind::Sphere => cut_sphere(origin, dir, middle([0.0, sy / 2.0, 0.0]), round / 2.0),
             ShapeKind::Cylinder => {
-                ray_cylinder_oriented(origin, dir, e.position, round / 2.0, sy, orientation)
+                cut_cylinder_oriented(origin, dir, e.position, round / 2.0, sy, orientation)
             }
         };
     }
     match shape.kind {
-        ShapeKind::Box => ray_box(
+        ShapeKind::Box => cut_box(
             origin,
             dir,
             [px, py + sy / 2.0, pz],
             [sx / 2.0, sy / 2.0, sz / 2.0],
             e.rotation_y_deg,
         ),
-        ShapeKind::Sphere => ray_sphere(origin, dir, [px, py + sy / 2.0, pz], round / 2.0),
-        ShapeKind::Cylinder => ray_cylinder(origin, dir, e.position, round / 2.0, sy),
+        ShapeKind::Sphere => cut_sphere(origin, dir, [px, py + sy / 2.0, pz], round / 2.0),
+        ShapeKind::Cylinder => cut_cylinder(origin, dir, e.position, round / 2.0, sy),
     }
 }
 
@@ -411,14 +591,38 @@ pub struct Found {
     pub entity: Option<EntityId>,
 }
 
+/// What a ray met, as a projectile needs to know it: the hit ([`Found`]), where the ray leaves
+/// the solid it entered ([`Cut::exit`]; `None` for the terrain, a road's surface and a
+/// character's capsule, which have no far side to go through), and the name of the material the
+/// surface is made of, as the surface names it (`None` when it names none).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Strike<'w> {
+    /// Where along the ray, the surface's normal, and whose surface.
+    pub found: Found,
+    /// Where along the ray it leaves the solid, and the outward normal of the face it leaves
+    /// through.
+    pub exit: Option<RayHit>,
+    /// The material the surface is made of, as it names it; whether the world has that material
+    /// is for the caller to look up.
+    pub material: Option<&'w str>,
+}
+
+impl Strike<'_> {
+    /// The hit a query reports.
+    pub fn into_found(self) -> Found {
+        self.found
+    }
+}
+
 /// The nearest hit within `max_m` of a ray with a unit `dir`, among the terrain (the
 /// triangles of `heights`) and `entities`: the surface of every `road` on it (the ground
 /// lifted by the road's offset over its footprint, exactly as drawn), and the `shape`, the
 /// plant ([`PlantCylinder`], for a plant `plants` gives one) and the model's collider boxes
 /// ([`World::model_boxes`]) of every entity, solid or not, except those `skip` names; on a tie
 /// the terrain, then the lowest id (an entity's shape before its plant before its model). A hit
-/// whose point is not finite is no hit. With how many entities were looked at: the work,
-/// counted.
+/// whose point is not finite is no hit. With what a projectile needs of the hit ([`Strike`]):
+/// the exit of the solid and the material the surface names, when it names one. With how many
+/// entities were looked at: the work, counted.
 fn cast_among<'w>(
     world: &'w World,
     heights: Option<&HeightField>,
@@ -427,19 +631,24 @@ fn cast_among<'w>(
     dir: [f64; 3],
     max_m: f64,
     rules: &Rules<'_>,
-) -> (Option<Found>, usize) {
-    let (mut best, mut tested): (Option<Found>, usize) = (None, 0);
+) -> (Option<Strike<'w>>, usize) {
+    let (mut best, mut tested): (Option<Strike<'w>>, usize) = (None, 0);
+    let ground = world.ground_material_name();
     if let Some(field) = heights
         && let Some(t) = field.raycast(origin, dir, max_m)
     {
         let [x, _, z] = along(origin, dir, t);
         let normal = field.normal_at(x, z).unwrap_or([0.0, 1.0, 0.0]);
-        best = Some(Found {
-            hit: RayHit {
-                distance_m: t,
-                normal,
+        best = Some(Strike {
+            found: Found {
+                hit: RayHit {
+                    distance_m: t,
+                    normal,
+                },
+                entity: None,
             },
-            entity: None,
+            exit: None,
+            material: ground,
         });
     }
     // Roads are gathered in the one pass over the entities and cast against together after.
@@ -459,33 +668,52 @@ fn cast_among<'w>(
         if e.shape().is_none() && plant.is_none() && e.model().is_none() {
             continue;
         }
-        let consider = |hit: Option<RayHit>, best: &mut Option<Found>| {
-            let Some(hit) = hit else { return };
+        // What the entity's own surfaces are made of, as its `material` component says.
+        let own = e.made_of().map(|m| m.material.as_str());
+        let consider = |met: Option<(RayHit, Option<RayHit>)>,
+                        material: Option<&'w str>,
+                        best: &mut Option<Strike<'w>>| {
+            let Some((hit, exit)) = met else { return };
             if hit.distance_m > max_m {
                 return;
             }
             // A walk in id order kept the first of equal distances: the lowest id. The
             // terrain's is kept over any entity's.
             let nearer = best.as_ref().is_none_or(|b| {
-                hit.distance_m < b.hit.distance_m
-                    || (hit.distance_m == b.hit.distance_m && b.entity.is_some_and(|id| e.id < id))
+                hit.distance_m < b.found.hit.distance_m
+                    || (hit.distance_m == b.found.hit.distance_m
+                        && b.found.entity.is_some_and(|id| e.id < id))
             });
             if nearer {
-                *best = Some(Found {
-                    hit,
-                    entity: Some(e.id),
+                *best = Some(Strike {
+                    found: Found {
+                        hit,
+                        entity: Some(e.id),
+                    },
+                    exit,
+                    material,
                 });
             }
         };
+        let cut = |cut: Option<Cut>| cut.map(|c| (c.hit, Some(c.exit)));
         consider(
-            e.shape().and_then(|shape| ray_shape(origin, dir, e, shape)),
+            cut(e.shape().and_then(|shape| cut_shape(origin, dir, e, shape))),
+            own,
             &mut best,
         );
-        consider(plant, &mut best);
-        // The model's collider: its bounding box, or each part of its own geometry.
-        world.model_boxes(e, &mut |b| {
+        consider(plant.map(|hit| (hit, None)), None, &mut best);
+        // The model's collider: its bounding box, or each part of its own geometry with what
+        // the part is made of (else what the entity is).
+        world.model_boxes_with_materials(e, &mut |b, part| {
             consider(
-                ray_box_oriented(origin, dir, b.center, b.half, b.orientation()),
+                cut(cut_box_oriented(
+                    origin,
+                    dir,
+                    b.center,
+                    b.half,
+                    b.orientation(),
+                )),
+                part.or(own),
                 &mut best,
             )
         });
@@ -494,22 +722,26 @@ fn cast_among<'w>(
         && !roads.is_empty()
         && let Some((t, id)) = raycast_roads(field, &roads, origin, dir, max_m)
         && best.is_none_or(|b| {
-            t < b.hit.distance_m
-                || (t == b.hit.distance_m && b.entity.is_some_and(|other| id < other))
+            t < b.found.hit.distance_m
+                || (t == b.found.hit.distance_m && b.found.entity.is_some_and(|other| id < other))
         })
     {
         let [x, _, z] = along(origin, dir, t);
-        best = Some(Found {
-            hit: RayHit {
-                distance_m: t,
-                normal: field.normal_at(x, z).unwrap_or([0.0, 1.0, 0.0]),
+        best = Some(Strike {
+            found: Found {
+                hit: RayHit {
+                    distance_m: t,
+                    normal: field.normal_at(x, z).unwrap_or([0.0, 1.0, 0.0]),
+                },
+                entity: Some(id),
             },
-            entity: Some(id),
+            exit: None,
+            material: ground,
         });
     }
     (
-        best.filter(|f| {
-            along(origin, dir, f.hit.distance_m)
+        best.filter(|s| {
+            along(origin, dir, s.found.hit.distance_m)
                 .iter()
                 .all(|c| c.is_finite())
         }),
@@ -518,14 +750,14 @@ fn cast_among<'w>(
 }
 
 /// [`cast_among`] over every entity of the world, and how many were looked at.
-fn cast_all(
-    world: &World,
+fn cast_all<'w>(
+    world: &'w World,
     heights: Option<&HeightField>,
     origin: [f64; 3],
     dir: [f64; 3],
     max_m: f64,
     rules: &Rules<'_>,
-) -> (Option<Found>, usize) {
+) -> (Option<Strike<'w>>, usize) {
     cast_among(world, heights, world.entities(), origin, dir, max_m, rules)
 }
 
@@ -540,7 +772,7 @@ pub fn cast(
     max_m: f64,
     skip: impl Fn(EntityId) -> bool,
 ) -> Option<Found> {
-    cast_all(
+    let (found, _) = cast_all(
         world,
         heights,
         origin,
@@ -550,8 +782,8 @@ pub fn cast(
             skip: &skip,
             plants: &no_plants,
         },
-    )
-    .0
+    );
+    found.map(Strike::into_found)
 }
 
 /// [`cast`] through a [`SpatialIndex`]: only the entities whose footprint the ray's ground
@@ -579,6 +811,33 @@ pub fn cast_counted(
     max_m: f64,
     skip: impl Fn(EntityId) -> bool,
 ) -> (Option<Found>, usize) {
+    let (found, tested) = cast_among_indexed(
+        world,
+        heights,
+        index,
+        origin,
+        dir,
+        max_m,
+        &Rules {
+            skip: &skip,
+            plants: &no_plants,
+        },
+    );
+    (found.map(Strike::into_found), tested)
+}
+
+/// [`cast_in`] for a projectile: the same nearest hit, with where the ray leaves the solid it
+/// entered and the material the surface names ([`Strike`]), so a round can go through it or
+/// bounce off it.
+pub fn strike_in<'w>(
+    world: &'w World,
+    heights: Option<&HeightField>,
+    index: Option<&SpatialIndex>,
+    origin: [f64; 3],
+    dir: [f64; 3],
+    max_m: f64,
+    skip: impl Fn(EntityId) -> bool,
+) -> Option<Strike<'w>> {
     cast_among_indexed(
         world,
         heights,
@@ -591,19 +850,20 @@ pub fn cast_counted(
             plants: &no_plants,
         },
     )
+    .0
 }
 
 /// [`cast_counted`] with the entities `rules` names skipped and the plants `rules` says hit,
 /// through a [`SpatialIndex`] when that is cheaper than every entity.
-fn cast_among_indexed(
-    world: &World,
+fn cast_among_indexed<'w>(
+    world: &'w World,
     heights: Option<&HeightField>,
     index: Option<&SpatialIndex>,
     origin: [f64; 3],
     dir: [f64; 3],
     max_m: f64,
     rules: &Rules<'_>,
-) -> (Option<Found>, usize) {
+) -> (Option<Strike<'w>>, usize) {
     match index.and_then(|i| i.ray_candidates(origin, dir, max_m)) {
         Some(ids) => cast_among(
             world,
@@ -629,7 +889,7 @@ pub fn cast_counted_with_plants(
     max_m: f64,
     plants: &impl Fn(&Entity) -> Option<PlantCylinder>,
 ) -> (Option<Found>, usize) {
-    cast_among_indexed(
+    let (found, tested) = cast_among_indexed(
         world,
         heights,
         index,
@@ -640,7 +900,8 @@ pub fn cast_counted_with_plants(
             skip: &nobody,
             plants,
         },
-    )
+    );
+    (found.map(Strike::into_found), tested)
 }
 
 /// A hit this close to the far end of a line of sight does not block it (the ground or the
@@ -759,7 +1020,8 @@ fn line_of_sight_in_rule(
     }
     let reach = distance - LINE_OF_SIGHT_END_TOLERANCE_M;
     let (blocked_by, tested) = if reach > 0.0 {
-        cast_among_indexed(world, heights, index, from, dir, reach, rules)
+        let (found, tested) = cast_among_indexed(world, heights, index, from, dir, reach, rules);
+        (found.map(Strike::into_found), tested)
     } else {
         // Shorter than the tolerance: only a start inside a shape blocks.
         let (found, tested) = cast_among_indexed(
@@ -772,7 +1034,9 @@ fn line_of_sight_in_rule(
             rules,
         );
         (
-            found.filter(|f| f.hit.distance_m == 0.0 && f.entity.is_some()),
+            found
+                .map(Strike::into_found)
+                .filter(|f| f.hit.distance_m == 0.0 && f.entity.is_some()),
             tested,
         )
     };

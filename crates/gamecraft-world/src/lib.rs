@@ -41,6 +41,10 @@
 //! A `decal` component is a flat image lying on a surface: decoration that takes no part in the
 //! simulation ([`decal`]).
 //!
+//! A `material` component says what an entity's surfaces are made of where a projectile meets
+//! them, and the world's `materials` table says how hard each is to go through
+//! ([`material`]).
+//!
 //! The document's text can be had in pieces, one per entity, and kept up to date for the
 //! entities a change touched ([`Text`]); [`World::changes_since`] says which entities those
 //! are.
@@ -66,6 +70,7 @@ pub mod heightmap;
 pub mod held;
 mod instance;
 pub mod limits;
+mod material;
 mod model;
 mod prefab;
 pub mod road;
@@ -109,6 +114,7 @@ pub use held::{
     DEFAULT_EYE_RELIEF_M, DEFAULT_HIP_DEG, DEFAULT_HIP_M, DEFAULT_SIGHT_M, EYE_RELIEF_MAX_M,
     EYE_RELIEF_MIN_M, HeldModel, HeldModels, Hold, MAX_HIP_DEG, MAX_HOLD_OFFSET_M,
 };
+pub use material::{MadeOf, Material, is_material_name};
 pub use model::{
     EMISSIVE_STRENGTH_MAX, Emissive, IMAGE_EXTENSIONS, MAX_ASSET_PATH_CHARS, MAX_MODEL_LOD_LEVELS,
     MODEL_EXTENSIONS, Model, ModelBounds, ModelBox, ModelCollider, is_asset_path, is_image_path,

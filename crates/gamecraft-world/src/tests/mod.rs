@@ -12,6 +12,7 @@ mod flatten;
 mod fuzz;
 mod instance;
 mod layer;
+mod materials;
 mod model;
 mod orientation;
 mod prefab;

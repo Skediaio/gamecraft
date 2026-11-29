@@ -76,7 +76,18 @@ fn cube_corners() -> Vec<[f32; 3]> {
 /// scene's roots are `nodes`: `[0, 1, 2, 3, 4, 5]` shows the colliders too, `[0, 1, 2]` leaves
 /// them outside the scene.
 fn facade(nodes: &[usize]) -> Vec<u8> {
+    facade_made_of(nodes, [None, None, None])
+}
+
+/// [`facade`] with what each collider node's `extras.gamecraft.material` says its part is made
+/// of (in the order `left_collider`, `right-collider`, `Lintel_COLLIDER`).
+fn facade_made_of(nodes: &[usize], made_of: [Option<&str>; 3]) -> Vec<u8> {
     let cube = |name: &str, t: [f64; 3], s: [f64; 3]| json!({"name": name, "mesh": 0, "translation": t, "scale": s});
+    let collider = |name: &str, t: [f64; 3], s: [f64; 3], material: Option<&str>| match material {
+        Some(m) => json!({"name": name, "mesh": 0, "translation": t, "scale": s,
+                          "extras": {"gamecraft": {"material": m}}}),
+        None => cube(name, t, s),
+    };
     let mut bin: Vec<u8> = Vec::new();
     for p in cube_corners() {
         for v in p {
@@ -92,9 +103,9 @@ fn facade(nodes: &[usize]) -> Vec<u8> {
             cube("Left", [-4.0, 0.0, -0.15], [3.0, 4.0, 0.3]),
             cube("Right", [1.0, 0.0, -0.15], [3.0, 4.0, 0.3]),
             cube("Lintel", [-1.0, 2.5, -0.15], [2.0, 1.5, 0.3]),
-            cube("left_collider", [-4.0, 0.0, -0.15], [3.0, 4.0, 0.3]),
-            cube("right-collider", [1.0, 0.0, -0.15], [3.0, 4.0, 0.3]),
-            cube("Lintel_COLLIDER", [-1.0, 2.5, -0.15], [2.0, 1.5, 0.3]),
+            collider("left_collider", [-4.0, 0.0, -0.15], [3.0, 4.0, 0.3], made_of[0]),
+            collider("right-collider", [1.0, 0.0, -0.15], [3.0, 4.0, 0.3], made_of[1]),
+            collider("Lintel_COLLIDER", [-1.0, 2.5, -0.15], [2.0, 1.5, 0.3], made_of[2]),
         ],
         "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}],
         "buffers": [{"byteLength": bin.len()}],
@@ -312,4 +323,52 @@ fn a_world_file_in_the_pack_gets_the_parts_and_the_box_collider_stays_a_wall() {
         "the bounding box stops at the facade"
     );
     let _ = dir;
+}
+
+#[test]
+fn collider_nodes_say_what_their_parts_are_made_of_and_the_session_gets_it() {
+    let (_dir, mut h) = with_model(
+        "colliders-materials",
+        "shed",
+        &facade_made_of(
+            &[0, 1, 2, 3, 4, 5],
+            [Some("mud_brick"), None, Some("concrete_block")],
+        ),
+    );
+    let list = ok(&mut h, "asset.list", json!({}));
+    let shed = asset(&list, "models/shed.glb");
+    let collider = &shed["collider"];
+    assert_eq!(collider["source"], "colliders", "{collider}");
+    assert_eq!(collider["parts"], 3);
+    // Listed in the order of the boxes, null where a node says nothing.
+    assert_eq!(
+        collider["materials"],
+        json!(["mud_brick", null, "concrete_block"]),
+        "{collider}"
+    );
+    assert_eq!(collider["boxes"].as_array().unwrap().len(), 3);
+    // Handed to the session with the parts, in their order.
+    let parts = h
+        .session()
+        .document()
+        .model_part_materials("models/shed.glb")
+        .unwrap();
+    assert_eq!(
+        parts,
+        &[
+            Some("mud_brick".to_string()),
+            None,
+            Some("concrete_block".to_string())
+        ][..]
+    );
+    // A node that says it wrongly: a warning that names the node, and no material there.
+    let (_dir, mut h) = with_model(
+        "colliders-material-broken",
+        "barn",
+        &facade_made_of(&[0, 1, 2, 3, 4, 5], [None, None, None]),
+    );
+    let list = ok(&mut h, "asset.list", json!({}));
+    let barn = asset(&list, "models/barn.glb");
+    assert_eq!(barn["collider"]["materials"], json!([null, null, null]));
+    assert_eq!(barn["warnings"], json!([]), "{barn}");
 }

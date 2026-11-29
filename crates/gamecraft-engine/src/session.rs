@@ -990,18 +990,25 @@ impl Session {
     }
 
     /// Hands over the collision parts of the model assets (by asset path), which the host
-    /// derived from the assets' bytes for the `mesh` collider: they replace those of the
+    /// derived from the assets' bytes for the `mesh` collider, and what each part is made of
+    /// (per asset, a material's name per part, from the nodes' `extras.gamecraft.material`;
+    /// [`gamecraft_world::World::set_model_parts`]): they replace those of the
     /// document, of every world in the history and of the running world, where a solid model
-    /// collides with its own geometry from the next tick. Derived data: neither revision
-    /// changes and nothing is undone by it.
-    pub fn set_model_parts(&mut self, parts: BTreeMap<String, Vec<ModelBox>>) {
-        self.document.set_model_parts(parts.clone());
+    /// collides with its own geometry and a projectile meets what it is made of from the next
+    /// tick. Derived data: neither revision changes and nothing is undone by it.
+    pub fn set_model_parts(
+        &mut self,
+        parts: BTreeMap<String, Vec<ModelBox>>,
+        materials: BTreeMap<String, Vec<Option<String>>>,
+    ) {
+        self.document
+            .set_model_parts(parts.clone(), materials.clone());
         for world in self.undo.iter_mut().chain(self.redo.iter_mut()) {
-            world.set_model_parts(parts.clone());
+            world.set_model_parts(parts.clone(), materials.clone());
         }
         if let Some(sim) = self.live.as_mut() {
             let mut running = sim.world().clone();
-            running.set_model_parts(parts);
+            running.set_model_parts(parts, materials);
             // The running world was valid and only its derived data changed, so this cannot
             // fail; if it did, the simulation would keep the parts it had.
             let _ = sim.replace_world(running);

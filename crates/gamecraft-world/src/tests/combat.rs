@@ -26,6 +26,8 @@ fn armed_world() -> World {
                 sound_range_m: 800.0,
                 sight_height_m: Some(0.065),
                 zero_m: Some(300.0),
+                diameter_mm: None,
+                penetrator: 1.0,
             }),
             Component::Health(Health {
                 max: 120.0,

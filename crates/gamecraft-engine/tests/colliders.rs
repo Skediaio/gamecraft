@@ -124,7 +124,10 @@ fn a_mesh_collider_walks_through_the_doorway_and_a_ray_passes_the_opening() {
         "through the wall: no parts yet"
     );
     // The host hands the parts over: from the next tick the walls stop the walker.
-    s.set_model_parts(BTreeMap::from([(HOUSE.to_string(), facade_parts())]));
+    s.set_model_parts(
+        BTreeMap::from([(HOUSE.to_string(), facade_parts())]),
+        BTreeMap::new(),
+    );
     s.run("sim.input", &json!({"entity": "Wall", "yaw_deg": 180}))
         .unwrap();
     s.run("sim.step", &json!({"ticks": 5})).unwrap();
@@ -154,7 +157,10 @@ fn a_mesh_collider_walks_through_the_doorway_and_a_ray_passes_the_opening() {
     // While editing too (the document's index).
     let mut edit = house();
     edit.set_model_bounds(BTreeMap::from([(HOUSE.to_string(), bounds())]));
-    edit.set_model_parts(BTreeMap::from([(HOUSE.to_string(), facade_parts())]));
+    edit.set_model_parts(
+        BTreeMap::from([(HOUSE.to_string(), facade_parts())]),
+        BTreeMap::new(),
+    );
     assert_eq!(
         ray(&mut edit, [0.0, 1.0, 6.0], [0.0, 0.0, -1.0])["hit"],
         false
@@ -225,7 +231,10 @@ fn the_collider_is_the_component_s_and_the_file_and_the_list_say_it() {
     );
     // Parts are derived data: setting them changes no revision and is not undone.
     let rev = s.revision();
-    s.set_model_parts(BTreeMap::from([(HOUSE.to_string(), facade_parts())]));
+    s.set_model_parts(
+        BTreeMap::from([(HOUSE.to_string(), facade_parts())]),
+        BTreeMap::new(),
+    );
     assert_eq!(s.revision(), rev);
     assert_eq!(s.document().to_json().unwrap(), text);
     assert_eq!(
@@ -233,16 +242,19 @@ fn the_collider_is_the_component_s_and_the_file_and_the_list_say_it() {
         Some(3)
     );
     // A part that is not finite is not taken.
-    s.set_model_parts(BTreeMap::from([(
-        HOUSE.to_string(),
-        vec![ModelBox {
-            center: [f64::NAN, 0.0, 0.0],
-            half: [1.0; 3],
-            yaw_deg: 0.0,
-            pitch_deg: 0.0,
-            roll_deg: 0.0,
-        }],
-    )]));
+    s.set_model_parts(
+        BTreeMap::from([(
+            HOUSE.to_string(),
+            vec![ModelBox {
+                center: [f64::NAN, 0.0, 0.0],
+                half: [1.0; 3],
+                yaw_deg: 0.0,
+                pitch_deg: 0.0,
+                roll_deg: 0.0,
+            }],
+        )]),
+        BTreeMap::new(),
+    );
     assert_eq!(s.document().model_parts(HOUSE), None);
 }
 

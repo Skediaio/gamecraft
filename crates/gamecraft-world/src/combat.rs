@@ -9,10 +9,20 @@ use crate::limits::{
     AIM_ERROR_MAX_MRAD, BALLISTIC_COEFFICIENT_MAX, BEHAVIOUR_RANGE_MAX_M, BEHAVIOUR_TIME_MAX_S,
     DAMAGE_PER_JOULE_MAX, DISPERSION_MAX_MRAD, HEALTH_MAX, LAUNCHER_TIME_MAX_S, MAGAZINE_MAX,
     MAX_COORDINATE_M, MAX_FLIGHT_MAX_S, MAX_NAME_CHARS, MAX_ROUTE_POINTS, MUZZLE_VELOCITY_MAX_MPS,
-    PROJECTILE_MASS_MAX_KG, SHAPE_SIZE_MAX_M, SIGHT_HEIGHT_MAX_M, SOUND_RANGE_MAX_M,
-    ZERO_RANGE_MAX_M,
+    PENETRATOR_MAX, PROJECTILE_DIAMETER_MAX_MM, PROJECTILE_MASS_MAX_KG, SHAPE_SIZE_MAX_M,
+    SIGHT_HEIGHT_MAX_M, SOUND_RANGE_MAX_M, ZERO_RANGE_MAX_M,
 };
 use serde::{Deserialize, Serialize};
+
+/// The default of [`Launcher::penetrator`]: a plain lead-core ball round.
+fn one() -> f64 {
+    1.0
+}
+
+/// Bit equality: only the exact default is left out.
+fn is_one(v: &f64) -> bool {
+    v.to_bits() == 1.0f64.to_bits()
+}
 
 /// `value` must be finite, above 0 and at most `max`.
 fn above_zero(ctx: Ctx, field: &str, value: f64, max: f64, unit: &str) -> Result<(), WorldError> {
@@ -78,6 +88,20 @@ pub struct Launcher {
     /// reaches raises nothing. Written only when set. Default none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub zero_m: Option<f64>,
+    /// Diameter of the projectile, millimetres, above 0 and at most 1000: the front it meets a
+    /// material with (`docs/design/ballistics.md`). A round with it goes through what its
+    /// energy lets it, and bounces off a surface it meets at a grazing angle; without it the
+    /// round stops at the first thing it meets, as every round did before materials. Left out:
+    /// not said. Not written when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diameter_mm: Option<f64>,
+    /// How well the round gets through hard materials (steel, concrete, masonry), where mass
+    /// per front area says more than energy: a factor its energy counts with there, 0 to 100.
+    /// 1 is a lead-core ball round; a light round with a steel tip 0.6, a steel-core round 1.9,
+    /// an armour-piercing core 3. Soft materials take energy only. Default 1; written only when
+    /// it is not 1.
+    #[serde(default = "one", skip_serializing_if = "is_one")]
+    pub penetrator: f64,
 }
 
 impl Default for Launcher {
@@ -96,6 +120,8 @@ impl Default for Launcher {
             sound_range_m: 500.0,
             sight_height_m: None,
             zero_m: None,
+            diameter_mm: None,
+            penetrator: 1.0,
         }
     }
 }
@@ -191,7 +217,22 @@ impl Launcher {
         if let Some(zero) = self.zero_m {
             above_zero(ctx, "launcher.zero_m", zero, ZERO_RANGE_MAX_M, " metres")?;
         }
-        Ok(())
+        if let Some(diameter) = self.diameter_mm {
+            above_zero(
+                ctx,
+                "launcher.diameter_mm",
+                diameter,
+                PROJECTILE_DIAMETER_MAX_MM,
+                " millimetres",
+            )?;
+        }
+        ctx.range(
+            "launcher.penetrator",
+            self.penetrator,
+            0.0,
+            PENETRATOR_MAX,
+            "",
+        )
     }
 }
 

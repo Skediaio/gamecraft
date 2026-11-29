@@ -1069,7 +1069,10 @@ impl Host {
                 self.controls.set_pack(controls);
                 let count = catalog.len();
                 world.set_model_bounds(crate::assets::bounds(&catalog));
-                world.set_model_parts(crate::assets::parts(&catalog));
+                world.set_model_parts(
+                    crate::assets::parts(&catalog),
+                    crate::assets::part_materials(&catalog),
+                );
                 world.set_model_sockets(crate::assets::sockets(&catalog));
                 world.set_model_holds(crate::assets::held(&catalog));
                 let dir_text = dir.display().to_string();

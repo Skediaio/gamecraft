@@ -1,0 +1,370 @@
+//! Materials: the world's `materials` table, the `material` component, the ground's material,
+//! a launcher's `diameter_mm` and `penetrator`, and what the collision parts of model assets are
+//! made of.
+
+use super::EXAMPLE_PRETTY;
+use crate::{
+    Component, EntityDraft, Launcher, MadeOf, Material, Model, ModelBox, ModelCollider, Terrain,
+    World,
+};
+use std::collections::BTreeMap;
+
+fn drywall() -> Material {
+    Material {
+        resistance_mpa: 270.0,
+        hard: false,
+        ricochet_deg: 0.0,
+        deflect_mrad_per_m: 300.0,
+        density_kg_m3: None,
+    }
+}
+
+fn steel() -> Material {
+    Material {
+        resistance_mpa: 5400.0,
+        hard: true,
+        ricochet_deg: 20.0,
+        deflect_mrad_per_m: 100.0,
+        density_kg_m3: Some(7850.0),
+    }
+}
+
+fn wall_world() -> World {
+    let mut w = World::new("Materials", 3);
+    w.materials.insert("drywall".into(), drywall());
+    w.materials.insert("sheet_steel".into(), steel());
+    w.add_entity(EntityDraft {
+        name: "Wall".into(),
+        position: [0.0, 0.0, -5.0],
+        components: vec![
+            Component::Shape(crate::Shape {
+                kind: crate::ShapeKind::Box,
+                size: [4.0, 2.5, 0.2],
+                ..crate::Shape::default()
+            }),
+            Component::Material(MadeOf {
+                material: "drywall".into(),
+            }),
+        ],
+        ..EntityDraft::default()
+    })
+    .unwrap();
+    w
+}
+
+fn invalid(w: &World) -> String {
+    w.validate().unwrap_err().to_string()
+}
+
+#[test]
+fn a_world_without_materials_writes_what_it_did_and_one_with_them_round_trips() {
+    // Nothing names a material: no key, the text is the one it always was.
+    assert!(!EXAMPLE_PRETTY.contains("materials"));
+    assert!(!EXAMPLE_PRETTY.contains("diameter_mm"));
+    assert!(!EXAMPLE_PRETTY.contains("penetrator"));
+    let w = wall_world();
+    w.validate().unwrap();
+    let text = w.to_json().unwrap();
+    assert!(
+        text.contains("\"type\": \"material\"") && text.contains("\"material\": \"drywall\""),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            r#""materials": {
+    "drywall": {
+      "resistance_mpa": 270.0,
+      "deflect_mrad_per_m": 300.0
+    },
+    "sheet_steel": {
+      "resistance_mpa": 5400.0,
+      "hard": true,
+      "ricochet_deg": 20.0,
+      "deflect_mrad_per_m": 100.0,
+      "density_kg_m3": 7850.0
+    }
+  }"#
+        ),
+        "{text}"
+    );
+    // The table is written after the entities and the scenario, at the end.
+    assert!(text.find("\"materials\"").unwrap() > text.find("\"entities\"").unwrap());
+    let back = World::from_json(&text).unwrap();
+    assert_eq!(back, w);
+    assert_eq!(back.material("sheet_steel"), Some(&steel()));
+    assert_eq!(
+        back.entities().next().unwrap().made_of().unwrap().material,
+        "drywall"
+    );
+    // An empty table is not written either.
+    let empty = World::from_json(&World::new("e", 1).to_json().unwrap()).unwrap();
+    assert!(empty.materials.is_empty());
+    assert_eq!(
+        empty.to_json().unwrap(),
+        World::new("e", 1).to_json().unwrap()
+    );
+}
+
+#[test]
+fn a_material_reads_with_its_defaults() {
+    let m: Material = serde_json::from_str(r#"{"resistance_mpa": 100}"#).unwrap();
+    assert_eq!(
+        m,
+        Material {
+            resistance_mpa: 100.0,
+            hard: false,
+            ricochet_deg: 0.0,
+            deflect_mrad_per_m: 0.0,
+            density_kg_m3: None,
+        }
+    );
+    // Only what is not the default is written.
+    assert_eq!(
+        serde_json::to_string(&m).unwrap(),
+        r#"{"resistance_mpa":100.0}"#
+    );
+    assert!(serde_json::from_str::<Material>(r#"{"resistance_mpa": 100, "density": 1}"#).is_err());
+    assert!(serde_json::from_str::<Material>(r#"{}"#).is_err());
+    assert!(serde_json::from_str::<Component>(r#"{"type": "material"}"#).is_err());
+    assert!(
+        serde_json::from_str::<Component>(r#"{"type": "material", "material": "x", "name": "x"}"#)
+            .is_err()
+    );
+    assert!(Component::KINDS.contains(&"material"));
+}
+
+#[test]
+fn bad_materials_name_the_field() {
+    let msg = |f: &dyn Fn(&mut World)| {
+        let mut w = wall_world();
+        f(&mut w);
+        invalid(&w)
+    };
+    let m = msg(&|w| w.materials.get_mut("drywall").unwrap().resistance_mpa = 0.0);
+    assert!(m.contains("materials.drywall.resistance_mpa"), "{m}");
+    let m = msg(&|w| w.materials.get_mut("drywall").unwrap().ricochet_deg = 91.0);
+    assert!(m.contains("materials.drywall.ricochet_deg"), "{m}");
+    let m = msg(&|w| w.materials.get_mut("drywall").unwrap().deflect_mrad_per_m = -1.0);
+    assert!(m.contains("materials.drywall.deflect_mrad_per_m"), "{m}");
+    let m = msg(&|w| {
+        w.materials.get_mut("sheet_steel").unwrap().density_kg_m3 = Some(0.0);
+    });
+    assert!(m.contains("materials.sheet_steel.density_kg_m3"), "{m}");
+    let m = msg(&|w| {
+        w.materials.insert("not a name".into(), drywall());
+    });
+    assert!(m.contains("materials") && m.contains("not a name"), "{m}");
+    let m = msg(&|w| {
+        for i in 0..256 {
+            w.materials.insert(format!("m{i}"), drywall());
+        }
+    });
+    assert!(m.contains("materials") && m.contains("256"), "{m}");
+    // A file's problems are said where serde sees them.
+    let e = World::from_json(r#"{"gamecraft": 1, "materials": {"sand": {"resistance_mpa": -5}}}"#)
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("materials.sand.resistance_mpa"), "{e}");
+    let e = World::from_json(r#"{"gamecraft": 1, "materials": {"sand": {"R": 5}}}"#)
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("R") || e.contains("materials"), "{e}");
+}
+
+#[test]
+fn a_surface_must_name_a_material_the_world_has() {
+    let mut w = wall_world();
+    let wall = w.entities().next().unwrap().id;
+    // A component that names nothing there is, with what there is.
+    w.entity_mut(wall)
+        .unwrap()
+        .set_component(Component::Material(MadeOf {
+            material: "mud_brik".into(),
+        }));
+    let m = invalid(&w);
+    assert!(
+        m.contains("components.material")
+            && m.contains("mud_brik")
+            && m.contains("drywall, sheet_steel"),
+        "{m}"
+    );
+    // An empty table says so.
+    let mut e = wall_world();
+    e.materials.clear();
+    let m = invalid(&e);
+    assert!(m.contains("`materials` is empty"), "{m}");
+    // The ground's material too.
+    let mut t = wall_world();
+    t.terrain = Some(Terrain {
+        material: Some("earth".into()),
+        ..Terrain::default()
+    });
+    let m = invalid(&t);
+    assert!(m.contains("terrain.material") && m.contains("earth"), "{m}");
+    t.terrain.as_mut().unwrap().material = Some("sheet_steel".into());
+    t.validate().unwrap();
+    let text = t.to_json().unwrap();
+    assert!(text.contains("\"material\": \"sheet_steel\""), "{text}");
+    assert_eq!(World::from_json(&text).unwrap(), t);
+    // A material that is not a plain name is refused by the component's own check.
+    let c: Component =
+        serde_json::from_str(r#"{"type": "material", "material": "concrete block"}"#).unwrap();
+    let e = c
+        .validate(crate::error::Ctx::WORLD)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains("components.material") && e.contains("concrete block"),
+        "{e}"
+    );
+    assert!(crate::is_material_name("concrete_block") && !crate::is_material_name("a b"));
+}
+
+#[test]
+fn a_changed_table_rechecks_every_surface() {
+    let before = wall_world();
+    let mut after = before.clone();
+    after.materials.remove("drywall");
+    // No entity changed, yet the wall's reference is dangling now: so every entity is looked
+    // at, not only the changed ones.
+    assert!(after.changes_since(&before).is_none());
+    let m = after.validate_change(&before).unwrap_err().to_string();
+    assert!(
+        m.contains("components.material") && m.contains("drywall"),
+        "{m}"
+    );
+    // A material that changed its numbers leaves the references standing.
+    let mut after = before.clone();
+    after.materials.get_mut("drywall").unwrap().hard = true;
+    after.validate_change(&before).unwrap();
+}
+
+#[test]
+fn a_launcher_says_its_rounds_front_and_penetrator_only_when_set() {
+    let l: Launcher = serde_json::from_str(r#"{}"#).unwrap();
+    assert_eq!(l, Launcher::default());
+    assert_eq!((l.diameter_mm, l.penetrator), (None, 1.0));
+    let text = serde_json::to_string(&l).unwrap();
+    assert!(
+        !text.contains("diameter_mm") && !text.contains("penetrator"),
+        "{text}"
+    );
+    let l: Launcher = serde_json::from_str(r#"{"diameter_mm": 5.7, "penetrator": 0.6}"#).unwrap();
+    assert_eq!((l.diameter_mm, Some(l.penetrator)), (Some(5.7), Some(0.6)));
+    assert_eq!(
+        serde_json::to_string(&l).unwrap(),
+        r#"{"muzzle_velocity_mps":800.0,"mass_kg":0.01,"ballistic_coefficient":200.0,"dispersion_mrad":0.5,"rate_s":0.1,"magazine":10,"reload_s":2.5,"damage_per_joule":0.05,"muzzle_height_m":1.5,"max_flight_s":10.0,"sound_range_m":500.0,"diameter_mm":5.7,"penetrator":0.6}"#
+    );
+    // A penetrator of exactly 1 is the default and is not written.
+    let l: Launcher = serde_json::from_str(r#"{"penetrator": 1.0}"#).unwrap();
+    assert!(!serde_json::to_string(&l).unwrap().contains("penetrator"));
+    for (json, field) in [
+        (r#"{"diameter_mm": 0}"#, "launcher.diameter_mm"),
+        (r#"{"diameter_mm": -1}"#, "launcher.diameter_mm"),
+        (r#"{"penetrator": -0.1}"#, "launcher.penetrator"),
+    ] {
+        let l: Launcher = serde_json::from_str(json).unwrap();
+        let e = l
+            .validate(crate::error::Ctx::WORLD)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains(field), "{e}");
+    }
+    assert!(serde_json::from_str::<Launcher>(r#"{"diametre_mm": 5}"#).is_err());
+}
+
+fn house() -> Model {
+    let mut m = Model::of("models/house.glb");
+    m.collider = ModelCollider::Mesh;
+    m
+}
+
+fn parts() -> Vec<ModelBox> {
+    vec![
+        ModelBox {
+            center: [0.0, 1.0, 0.0],
+            half: [0.1, 1.0, 2.0],
+            yaw_deg: 0.0,
+        },
+        ModelBox {
+            center: [1.0, 1.0, 0.0],
+            half: [0.1, 1.0, 2.0],
+            yaw_deg: 0.0,
+        },
+    ]
+}
+
+#[test]
+fn the_parts_carry_what_they_are_made_of() {
+    let mut w = World::new("parts", 1);
+    w.add_entity(EntityDraft {
+        name: "House".into(),
+        components: vec![Component::Model(house())],
+        ..EntityDraft::default()
+    })
+    .unwrap();
+    // Only parts: every box is made of nothing the node named.
+    w.set_model_parts(
+        BTreeMap::from([("models/house.glb".to_string(), parts())]),
+        BTreeMap::new(),
+    );
+    assert_eq!(w.model_part_materials("models/house.glb"), None);
+    // Parts with their materials: kept with them, in their order.
+    let materials = BTreeMap::from([(
+        "models/house.glb".to_string(),
+        vec![Some("mud_brick".into()), None, Some("one too many".into())],
+    )]);
+    w.set_model_parts(
+        BTreeMap::from([("models/house.glb".to_string(), parts())]),
+        materials.clone(),
+    );
+    assert_eq!(
+        w.model_part_materials("models/house.glb"),
+        Some(&[Some("mud_brick".to_string()), None][..])
+    );
+    assert_eq!(w.all_model_part_materials().len(), 1);
+    let mut given: Vec<(ModelBox, Option<String>)> = Vec::new();
+    let count = w.model_boxes_with_materials(w.entities().next().unwrap(), &mut |b, m| {
+        given.push((b, m.map(str::to_owned)));
+    });
+    assert_eq!(count, 2);
+    // Each box with what its part is made of: the first names a material, the second none.
+    let made: Vec<Option<&str>> = given.iter().map(|(_, m)| m.as_deref()).collect();
+    assert_eq!(made, vec![Some("mud_brick"), None]);
+    // The same boxes as without the materials.
+    let mut plain = Vec::new();
+    w.model_boxes(w.entities().next().unwrap(), &mut |b| plain.push(b));
+    assert_eq!(plain, given.iter().map(|(b, _)| *b).collect::<Vec<_>>());
+    // A list that names no material is not kept; a list for an asset without parts is dropped.
+    w.set_model_parts(
+        BTreeMap::from([("models/house.glb".to_string(), parts())]),
+        BTreeMap::from([
+            ("models/house.glb".to_string(), vec![None, None]),
+            ("models/other.glb".to_string(), vec![Some("wood".into())]),
+        ]),
+    );
+    assert_eq!(w.all_model_part_materials().len(), 0);
+    // The bounding box collider hands one box made of nothing the node named.
+    let mut w = World::new("box", 1);
+    let mut m = Model::of("models/crate.glb");
+    m.collider = ModelCollider::Box;
+    w.add_entity(EntityDraft {
+        name: "Crate".into(),
+        components: vec![Component::Model(m)],
+        ..EntityDraft::default()
+    })
+    .unwrap();
+    w.set_model_bounds(BTreeMap::from([(
+        "models/crate.glb".to_string(),
+        crate::ModelBounds {
+            min: [-0.5, 0.0, -0.5],
+            max: [0.5, 1.0, 0.5],
+        },
+    )]));
+    let mut seen = Vec::new();
+    assert_eq!(
+        w.model_boxes_with_materials(w.entities().next().unwrap(), &mut |_, m| seen.push(m)),
+        1
+    );
+    assert_eq!(seen, vec![None]);
+}

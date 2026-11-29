@@ -1,6 +1,6 @@
 # Roadmap
 
-What is planned, in order. Updated 2026-11-28. Nothing here is a promise of a date. A milestone
+What is planned, in order. Updated 2026-11-29. Nothing here is a promise of a date. A milestone
 is done when its *Done when* holds and `cargo xtask ci` is green; one with something to see is
 done when it also runs in Chromium on WebGPU.
 
@@ -544,10 +544,27 @@ Game rules as data and code that a pack can bring: inventories, damage, equipmen
 mode. The scripting model is an open decision (`decisions.md`). With it, the first "military"
 pack: weapons, ballistics, damage.
 
+Pulled forward on 2026-11-29 for the play tests (realism first; the ballistics research of that
+day):
+
+- ~~**Step 1, zeroing**~~: done 2026-11-29 (`design/ballistics.md`, *The sight*): a launcher's
+  `sight_height_m` and `zero_m`, the bore under the sight line, raised by the elevation of the
+  zero; behaviours and `query.aim` told about it.
+- ~~**Step 2, materials, penetration and ricochet**~~: done 2026-11-29
+  (`design/ballistics.md`, *Materials*). A `materials` table in the world document, a `material`
+  component, the ground's `material` and `extras.gamecraft.material` on a model's collider nodes;
+  a launcher's `diameter_mm` and `penetrator`; a round goes through a layer by its energy per
+  front, stops in it with a depth, bounces off a grazing surface, is turned and tumbles after a
+  layer; `penetrate` and `ricochet` events and triggers on them; a wasmcheck scenario. **Open:**
+  `material.set` and `material.remove` while playing; a hole and dust in the renderer where a
+  round went through.
+- **Step 3, bodies**: hit zones, plates as materials, a round's own depth in tissue.
+- **Step 4**: characters in a cell list for projectiles (the one walk per substep that remains),
+  and the work counters of a shot.
+
 Begun 2026-11-29 out of turn, from the ballistics research: a launcher's sight height and far
 zero (`design/ballistics.md`, *The sight*): the bore below the sight line, raised by the
-elevation of the zero, behaviours and `query.aim` told about it. Open after it: penetration,
-ricochet and materials; hit zones, plates and tissue.
+elevation of the zero, behaviours and `query.aim` told about it.
 
 ## M6: Characters and animation
 

@@ -155,8 +155,16 @@ fn terrain_set_spec() -> CommandSpec {
                  exactly cols * rows finite numbers.",
             )
             .unit("m"),
+            param(
+                "material",
+                T::String,
+                "What the ground is made of where a projectile meets it: the name of a \
+                 material of the world's `materials` (design/ballistics.md). The ground stops \
+                 every round, and bounces one off at a grazing angle when the material says so. \
+                 Left out: what it was; null: none.",
+            ),
         ],
-        "{cols, rows, min_height_m, max_height_m}",
+        "{cols, rows, min_height_m, max_height_m, material}",
         json!({"kind": "noise", "size_m": 128, "cell_m": 2, "relief_m": 20, "seed": 3}),
     )
 }
@@ -250,6 +258,7 @@ fn terrain_set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError
                 layers: kept.layers,
                 paint_rules: kept.paint_rules,
                 edits: kept.edits,
+                material: kept.material,
             };
             terrain.validate().map_err(|e| bad(e.to_string()))?;
             edit.world.terrain = Some(terrain);
@@ -272,8 +281,14 @@ fn terrain_set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError
             roughness: p.f64("roughness")?.unwrap_or(0.5),
         },
     };
-    // The layers, rules and edits are in world coordinates: they stay.
+    // The layers, rules and edits are in world coordinates: they stay, and so does what the
+    // ground is made of unless the command names another material or clears it.
     let kept = edit.world.terrain.take().unwrap_or_default();
+    let material = if p.is_null("material") {
+        None
+    } else {
+        p.str("material")?.map(str::to_owned).or(kept.material)
+    };
     let terrain = Terrain {
         size_m: p.f64("size_m")?.unwrap_or(256.0),
         cell_m: p.f64("cell_m")?.unwrap_or(2.0),
@@ -281,6 +296,7 @@ fn terrain_set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError
         layers: kept.layers,
         paint_rules: kept.paint_rules,
         edits: kept.edits,
+        material: material.clone(),
     };
     terrain.validate().map_err(|e| bad(e.to_string()))?;
     edit.world.terrain = Some(terrain);
@@ -291,12 +307,15 @@ fn terrain_set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError
         .map_err(failed)?
         .ok_or_else(|| failed("the world has no terrain after terrain.set (a bug)"))?;
     let (lo, hi) = ground.field.height_range();
-    let result = json!({
-        "cols": ground.field.cols(),
-        "rows": ground.field.rows(),
-        "min_height_m": f64::from(lo),
-        "max_height_m": f64::from(hi),
-    });
+    let mut result = serde_json::Map::new();
+    result.insert("cols".into(), json!(ground.field.cols()));
+    result.insert("rows".into(), json!(ground.field.rows()));
+    result.insert("min_height_m".into(), json!(f64::from(lo)));
+    result.insert("max_height_m".into(), json!(f64::from(hi)));
+    if let Some(material) = material {
+        result.insert("material".into(), json!(material));
+    }
+    let result = Value::Object(result);
     edit.built = Some(ground);
     Ok(result)
 }

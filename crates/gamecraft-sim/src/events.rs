@@ -1,8 +1,9 @@
 //! Scenario events: characters entering and leaving zones, interacting with interactables,
-//! simulated time reaching a `time` trigger's `at_s`, and timers running down to zero. Pure
-//! functions of the world after a tick, so every platform detects the same events in the same
-//! order. What the detection needs of the world ([`Watch`]) is gathered when the world is
-//! taken over, never per tick.
+//! simulated time reaching a `time` trigger's `at_s`, timers running down to zero, and the
+//! events the projectiles' flight produces (`hit`, `down`, `heard`, `penetrate` and `ricochet`;
+//! the combat module writes those). Pure functions of the world after a tick, so every platform
+//! detects the same events in the same order. What the detection needs of the world
+//! ([`Watch`]) is gathered when the world is taken over, never per tick.
 
 use std::collections::BTreeSet;
 
@@ -70,6 +71,63 @@ pub enum EventKind {
         speed_mps: f64,
         /// Its kinetic energy at the hit, joules.
         energy_j: f64,
+        /// The material the surface is made of, as it names it; left out when it names none.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        material: Option<String>,
+        /// How far the round went into the material before it stopped, metres; left out when
+        /// the surface has no far side (the ground) or the round was not one that goes through
+        /// materials.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        depth_m: Option<f64>,
+    },
+    /// A projectile went through a solid layer and flies on: `who` fired it, `target` is the
+    /// entity whose shape or collider it went through.
+    Penetrate {
+        /// The projectile's number.
+        projectile: u64,
+        /// The entity whose launcher fired it (`$who`).
+        shooter: EntityId,
+        /// The entity it went through (`$target`).
+        target: EntityId,
+        /// Where it went in, world metres.
+        point: [f64; 3],
+        /// Where it came out, world metres.
+        exit: [f64; 3],
+        /// The surface's outward normal at the entry.
+        normal: [f64; 3],
+        /// The material it went through, as the surface names it.
+        material: String,
+        /// The length of its path through the layer, metres.
+        thickness_m: f64,
+        /// Its speed and energy going in, metres per second and joules.
+        entry_speed_mps: f64,
+        entry_energy_j: f64,
+        /// Its speed and energy coming out (before any later layer), metres per second and
+        /// joules.
+        speed_mps: f64,
+        energy_j: f64,
+    },
+    /// A projectile bounced off a surface it met at a grazing angle and flies on: `who` fired
+    /// it, `target` is the entity it bounced off (`None` for the ground).
+    Ricochet {
+        /// The projectile's number.
+        projectile: u64,
+        /// The entity whose launcher fired it (`$who`).
+        shooter: EntityId,
+        /// The entity it bounced off (`$target`); `None` for the terrain.
+        target: Option<EntityId>,
+        /// Where it met the surface, world metres.
+        point: [f64; 3],
+        /// The surface's outward normal there.
+        normal: [f64; 3],
+        /// The material the surface is made of, as it names it.
+        material: String,
+        /// Its speed and energy coming in, metres per second and joules.
+        entry_speed_mps: f64,
+        entry_energy_j: f64,
+        /// Its speed and energy after the bounce, metres per second and joules.
+        speed_mps: f64,
+        energy_j: f64,
     },
     /// A hit used up the health of `target`; `who` fired it.
     Down {
@@ -111,6 +169,8 @@ impl EventKind {
             EventKind::Hit { .. } => "hit",
             EventKind::Down { .. } => "down",
             EventKind::Heard { .. } => "heard",
+            EventKind::Penetrate { .. } => "penetrate",
+            EventKind::Ricochet { .. } => "ricochet",
         }
     }
 
@@ -122,7 +182,9 @@ impl EventKind {
             | EventKind::Interact { who, .. }
             | EventKind::Down { who, .. }
             | EventKind::Heard { who, .. } => Some(*who),
-            EventKind::Hit { shooter, .. } => Some(*shooter),
+            EventKind::Hit { shooter, .. }
+            | EventKind::Penetrate { shooter, .. }
+            | EventKind::Ricochet { shooter, .. } => Some(*shooter),
             EventKind::Time { .. } | EventKind::Timer { .. } => None,
         }
     }
@@ -135,7 +197,8 @@ impl EventKind {
             EventKind::Interact { target, .. }
             | EventKind::Down { target, .. }
             | EventKind::Heard { target, .. } => Some(*target),
-            EventKind::Hit { target, .. } => *target,
+            EventKind::Penetrate { target, .. } => Some(*target),
+            EventKind::Hit { target, .. } | EventKind::Ricochet { target, .. } => *target,
             EventKind::Time { .. } | EventKind::Timer { .. } => None,
         }
     }

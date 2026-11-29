@@ -62,6 +62,8 @@ fn world() -> (World, EntityId) {
                     sound_range_m: 400.0,
                     sight_height_m: None,
                     zero_m: None,
+                    diameter_mm: None,
+                    penetrator: 1.0,
                 }),
             ],
             ..EntityDraft::default()

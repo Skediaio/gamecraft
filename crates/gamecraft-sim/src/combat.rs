@@ -25,8 +25,10 @@
 //!   against the terrain, every entity's shape (solid or not) and the capsules of the
 //!   characters near it (feet to head by its posture, `radius_m`; lying along the ground when
 //!   prone), found through the cells of the tick ([`crate::cells`]) or, by
-//!   [`Cast::Walk`], over every character: the nearest hit ends the flight with a `hit`
-//!   event. The
+//!   [`Cast::Walk`], over every character; the nearest hit ends the flight with a `hit`
+//!   event, unless the surface is made of a material and the round goes through it or bounces
+//!   off it ([`crate::penetrate`]: `penetrate` and `ricochet` events, then the same substep
+//!   goes on). The
 //!   shooter's own capsule and shape are left out for its first [`SELF_HIT_GRACE_S`]. A flight
 //!   also ends, without a hit, after the launcher's `max_flight_s`, below the terrain, farther
 //!   outside the terrain than its size, below [`crate::FALL_FLOOR_M`] without terrain, or
@@ -45,7 +47,8 @@ use std::collections::BTreeMap;
 use crate::ballistics::{Flight, SUBSTEP_S, advance, air_at};
 use crate::cells::{Capsule, CharacterCells};
 use crate::index::SpatialIndex;
-use crate::ray::{self, RayHit};
+use crate::penetrate;
+use crate::ray::{self, Strike};
 use crate::{Body, EventKind, FALL_FLOOR_M, PROJECTILE_SUBSTEPS, Posture};
 
 /// The label of the dispersion's random stream (forked from the world seed).
@@ -81,6 +84,15 @@ pub struct Projectile {
     pub damage_per_joule: f64,
     /// Longest flight, seconds (from the launcher).
     pub max_flight_s: f64,
+    /// The round's diameter, millimetres (from the launcher): the front it meets a material
+    /// with. `None`: the round stops at the first thing it meets.
+    pub diameter_mm: Option<f64>,
+    /// How well it gets through hard materials (from the launcher).
+    pub penetrator: f64,
+    /// How many surfaces have turned it so far (it went through them or bounced off them): the
+    /// first took its stability, and each numbers its random draws. Part of the state hash
+    /// once it is not 0.
+    pub turns: u32,
 }
 
 /// The state of one launcher that is not in the document.
@@ -268,13 +280,18 @@ pub(crate) fn launch(world: &World, launcher: &Launcher, shot: &Shot) -> Project
         ballistic_coefficient: launcher.ballistic_coefficient,
         damage_per_joule: launcher.damage_per_joule,
         max_flight_s: launcher.max_flight_s,
+        diameter_mm: launcher.diameter_mm,
+        penetrator: launcher.penetrator,
+        turns: 0,
     }
 }
 
-/// The running world as a shot is fired and heard: its entities, who is a character (few,
-/// and they move every tick) and where each posture puts its eyes.
+/// The running world as a shot meets it: its entities, who is a character (few, and they move
+/// every tick), its ground and what a ray can meet.
 pub(crate) struct Field<'a> {
     pub(crate) world: &'a World,
+    pub(crate) heights: Option<&'a HeightField>,
+    pub(crate) index: &'a SpatialIndex,
     /// The characters of the running world, in id order.
     pub(crate) characters: &'a [EntityId],
     /// The bodies of those characters: where each posture puts its eyes and its hit volume.
@@ -363,20 +380,14 @@ fn heard(field: &Field, shooter: EntityId, point: [f64; 3], range_m: f64) -> Vec
     out
 }
 
-/// What a substep's segment hit first.
-struct Impact {
-    hit: RayHit,
-    target: Option<EntityId>,
-}
-
 /// The nearest hit along the segment from `from` with unit `dir` and length `len`: terrain,
-/// shapes and character capsules, leaving out `skip`. The characters are found through
-/// `cast`, with `near` as scratch. Counts the characters whose capsule was tested in `tests`.
+/// shapes, collider boxes and character capsules, leaving out `skip`; with what a round needs
+/// of it ([`Strike`]: the exit of the solid, the material the surface names). The characters
+/// are found through `cast`, with `near` as scratch. Counts the characters whose capsule was
+/// tested in `tests`.
 #[allow(clippy::too_many_arguments)]
-fn impact<'a>(
-    world: &World,
-    heights: Option<&HeightField>,
-    index: &SpatialIndex,
+pub(crate) fn impact<'a>(
+    field: &Field<'a>,
     cast: &Cast<'a>,
     from: [f64; 3],
     dir: [f64; 3],
@@ -384,14 +395,17 @@ fn impact<'a>(
     skip: Option<EntityId>,
     near: &mut Vec<&'a Capsule>,
     tests: &mut u64,
-) -> Option<Impact> {
-    let mut best = ray::cast_in(world, heights, Some(index), from, dir, len, |id| {
-        Some(id) == skip
-    })
-    .map(|f| Impact {
-        hit: f.hit,
-        target: f.entity,
-    });
+) -> Option<Strike<'a>> {
+    let world = field.world;
+    let mut best = ray::strike_in(
+        world,
+        field.heights,
+        Some(field.index),
+        from,
+        dir,
+        len,
+        |id| Some(id) == skip,
+    );
     // The characters' capsules, in id order. The walk over every character of before, and
     // the same walk over the ones near the segment: the same test, and the same choice, so
     // the same hit. A capsule never displaces what stands at the same distance (a walk in id
@@ -407,11 +421,15 @@ fn impact<'a>(
         if hit.distance_m <= len
             && best
                 .as_ref()
-                .is_none_or(|b| hit.distance_m < b.hit.distance_m)
+                .is_none_or(|b| hit.distance_m < b.found.hit.distance_m)
         {
-            best = Some(Impact {
-                hit,
-                target: Some(id),
+            best = Some(Strike {
+                found: ray::Found {
+                    hit,
+                    entity: Some(id),
+                },
+                exit: None,
+                material: None,
             });
         }
     };
@@ -478,18 +496,23 @@ pub fn substep(
     advance(flight, ballistic_coefficient, &air)
 }
 
-/// Flies one projectile one tick. `Some(events)` (a `hit`, maybe a `down`) when it hit
-/// something, `Some(empty)` when its flight ended without a hit, `None` while it flies on.
+/// Flies one projectile one tick. The events of its flight, and whether it still flies: the
+/// `penetrate` and `ricochet` events of the surfaces it passed, and, when its flight ended,
+/// the `hit` (with the material it stopped in and how deep, when it did) and maybe a `down`.
 /// Damage is written into `world`. The characters are found through `cast`; the ones whose
 /// capsule the substeps tested are counted in `tests`.
-pub(crate) fn fly(
-    world: &mut World,
-    heights: Option<&HeightField>,
-    index: &SpatialIndex,
-    cast: &Cast,
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn fly<'a>(
+    world: &'a mut World,
+    heights: Option<&'a HeightField>,
+    index: &'a SpatialIndex,
+    characters: &'a [EntityId],
+    bodies: &'a BTreeMap<EntityId, Body>,
+    cast: &Cast<'a>,
     tests: &mut u64,
     p: &mut Projectile,
-) -> Option<Vec<EventKind>> {
+) -> (Vec<EventKind>, bool) {
+    let mut events = Vec::new();
     let mut near = Vec::new();
     for _ in 0..PROJECTILE_SUBSTEPS {
         let next = substep(
@@ -504,61 +527,57 @@ pub(crate) fn fly(
         if !(next.position.iter().all(|c| c.is_finite())
             && next.velocity.iter().all(|c| c.is_finite()))
         {
-            return Some(Vec::new());
+            return (events, false);
         }
-        let delta = [
-            next.position[0] - p.position[0],
-            next.position[1] - p.position[1],
-            next.position[2] - p.position[2],
-        ];
-        let len = (delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]).sqrt();
-        let skip = (p.age_s < SELF_HIT_GRACE_S).then_some(p.shooter);
-        if let Some(dir) = ray::normalize(delta)
-            && let Some(found) = impact(
-                world, heights, index, cast, p.position, dir, len, skip, &mut near, tests,
-            )
-        {
-            let k = if len > 0.0 {
-                (found.hit.distance_m / len).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            let speed_at = |v: [f64; 3]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
-            let speed = speed_at(p.velocity) + k * (speed_at(next.velocity) - speed_at(p.velocity));
-            let energy_j = 0.5 * p.mass_kg * speed * speed;
-            let point = ray::along(p.position, dir, found.hit.distance_m);
-            let mut events = vec![EventKind::Hit {
-                projectile: p.id,
-                shooter: p.shooter,
-                target: found.target,
-                point,
-                normal: found.hit.normal,
-                speed_mps: speed,
-                energy_j,
-            }];
-            if let Some(target) = found.target
-                && let Some(health) = world.entity_mut(target).and_then(Entity::health_mut)
-                && !health.is_down()
-            {
-                let damage = (energy_j * p.damage_per_joule - health.armor).max(0.0);
-                if damage.is_finite() {
-                    health.current = (health.current - damage).max(0.0);
-                }
-                if health.is_down() {
-                    events.push(EventKind::Down {
-                        who: p.shooter,
-                        target,
-                    });
-                }
+        let Some(struck) = penetrate::segment(
+            &Field {
+                world,
+                heights,
+                index,
+                characters,
+                bodies,
+            },
+            cast,
+            p,
+            next.position,
+            next.velocity,
+            &mut near,
+            tests,
+            &mut events,
+        ) else {
+            p.age_s += SUBSTEP_S;
+            if p.age_s >= p.max_flight_s || gone(heights, p.position) {
+                return (events, false);
             }
-            return Some(events);
+            continue;
+        };
+        events.push(EventKind::Hit {
+            projectile: p.id,
+            shooter: p.shooter,
+            target: struck.target,
+            point: struck.point,
+            normal: struck.normal,
+            speed_mps: struck.speed_mps,
+            energy_j: struck.energy_j,
+            material: struck.material,
+            depth_m: struck.depth_m,
+        });
+        if let Some(target) = struck.target
+            && let Some(health) = world.entity_mut(target).and_then(Entity::health_mut)
+            && !health.is_down()
+        {
+            let damage = (struck.energy_j * p.damage_per_joule - health.armor).max(0.0);
+            if damage.is_finite() {
+                health.current = (health.current - damage).max(0.0);
+            }
+            if health.is_down() {
+                events.push(EventKind::Down {
+                    who: p.shooter,
+                    target,
+                });
+            }
         }
-        p.position = next.position;
-        p.velocity = next.velocity;
-        p.age_s += SUBSTEP_S;
-        if p.age_s >= p.max_flight_s || gone(heights, p.position) {
-            return Some(Vec::new());
-        }
+        return (events, false);
     }
-    None
+    (events, true)
 }

@@ -159,6 +159,7 @@ pub mod combat;
 mod events;
 pub mod index;
 mod motion;
+pub mod penetrate;
 pub mod perception;
 pub mod physics;
 pub mod ray;
@@ -227,6 +228,8 @@ const HASH_MARK_AIMING: u64 = 0xA161_6169_6D69_6E67;
 /// round, sight height and zero range: a script that keeps changing a zero by hand solves
 /// instead of growing this without end.
 pub const ZERO_CACHE_MAX_ENTRIES: usize = 256;
+/// Marks the surfaces that turned the projectiles in flight in the state hash.
+const HASH_MARK_TURNS: u64 = 0x7A59_5A5E_7A59_5A5E;
 
 /// Where a timer's countdown stands ([`Sim::start_timer`], [`Sim::stop_timer`]). Not in the
 /// document: a stopped simulation keeps none of it.
@@ -480,6 +483,9 @@ pub struct Sim {
     /// How many characters the substeps of projectiles have tested for a hit so far: the
     /// work of the flight ([`Sim::character_tests`]).
     character_tests: u64,
+    /// How many layers of material projectiles have gone through so far: the work
+    /// ([`Sim::layers_crossed`]).
+    layers_crossed: u64,
     /// How many entities the last take-over looked at: the work ([`Sim::takeover_reads`]).
     takeover_reads: usize,
     /// What the static hash is taken of, kept from one take-over to the next (`still`):
@@ -569,6 +575,7 @@ impl Sim {
             healths: Vec::new(),
             solid_tests: 0,
             character_tests: 0,
+            layers_crossed: 0,
             takeover_reads: 0,
             still: None,
             watch: events::Watch::default(),
@@ -1053,6 +1060,8 @@ impl Sim {
     fn field(&self) -> combat::Field<'_> {
         combat::Field {
             world: &self.world,
+            heights: self.heights.as_deref(),
+            index: &self.index,
             characters: &self.characters,
             bodies: &self.bodies,
         }
@@ -1116,6 +1125,13 @@ impl Sim {
     /// two.
     pub fn set_character_lookup(&mut self, lookup: CharacterLookup) {
         self.character_lookup = lookup;
+    }
+
+    /// How many layers of material projectiles have gone through so far ([`penetrate`]): a
+    /// count of the work of a world with materials (AGENTS.md rule 18). Each layer is one
+    /// more cast through the index.
+    pub fn layers_crossed(&self) -> u64 {
+        self.layers_crossed
     }
 
     /// How many entities the last take-over ([`Sim::replace_world`]) looked at one by one:
@@ -1410,7 +1426,7 @@ impl Sim {
         events
     }
 
-    /// The projectiles fly one tick.
+    /// The projectiles fly one tick: their events, those that went through a layer counted.
     fn fly(&mut self) -> Vec<EventKind> {
         let mut events = Vec::new();
         if self.projectiles.is_empty() {
@@ -1433,20 +1449,26 @@ impl Sim {
         let mut flying = std::mem::take(&mut self.projectiles);
         let mut tests = 0u64;
         flying.retain_mut(|p| {
-            match combat::fly(
+            let (mine, flies) = combat::fly(
                 &mut self.world,
                 heights.as_deref(),
                 &self.index,
+                &self.characters,
+                &self.bodies,
                 &cast,
                 &mut tests,
                 p,
-            ) {
-                Some(hit) => {
-                    events.extend(hit);
-                    false
-                }
-                None => true,
-            }
+            );
+            self.layers_crossed = self.layers_crossed.saturating_add(
+                u64::try_from(
+                    mine.iter()
+                        .filter(|e| matches!(e, EventKind::Penetrate { .. }))
+                        .count(),
+                )
+                .unwrap_or(u64::MAX),
+            );
+            events.extend(mine);
+            flies
         });
         self.projectiles = flying;
         self.character_tests = self.character_tests.saturating_add(tests);
@@ -2219,6 +2241,20 @@ impl Sim {
             }
             hasher.write_u64(walk.next as u64);
             hasher.write_u64(walk.corner as u64);
+        }
+        // Written only for rounds a surface turned: a world without materials hashes as before.
+        let turned: Vec<(u64, u32)> = self
+            .projectiles
+            .iter()
+            .filter(|p| p.turns > 0)
+            .map(|p| (p.id, p.turns))
+            .collect();
+        if !turned.is_empty() {
+            hasher.write_u64(HASH_MARK_TURNS);
+            for (id, turns) in turned {
+                hasher.write_u64(id);
+                hasher.write_u32(turns);
+            }
         }
     }
 }

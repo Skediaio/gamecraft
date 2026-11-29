@@ -116,6 +116,12 @@ pub struct Terrain {
     /// Sculpt and paint edits, applied in order over the source.
     #[serde(default, skip_serializing_if = "Shared::is_empty")]
     pub edits: Shared<TerrainEdit>,
+    /// What its ground is made of where a projectile meets it: the name of a material of the
+    /// world's `materials` ([`crate::Material`]). The ground has no far side to go through: a
+    /// round stops in it, and at a grazing angle it bounces off it when the material says so.
+    /// Left out: the ground stops every round. Not written when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material: Option<String>,
 }
 
 fn default_relief_m() -> f64 {
@@ -229,6 +235,7 @@ impl Terrain {
             layers: Vec::new().into(),
             paint_rules: Vec::new().into(),
             edits: Vec::new().into(),
+            material: None,
         }
     }
 
@@ -252,6 +259,19 @@ impl Terrain {
             min: [-half, -half],
         };
         sculpt::validate(&self.layers, &self.paint_rules, &self.edits, &grid)?;
+        if let Some(name) = &self.material
+            && !crate::material::is_material_name(name)
+        {
+            return Err(Ctx::WORLD.invalid(
+                "terrain.material",
+                name,
+                format!(
+                    "it must name a material: 1 to {} ASCII letters, digits, `-` and `_`, such \
+                     as \"sand\"; the name is an entry of the world's `materials`",
+                    crate::limits::MAX_MATERIAL_NAME_CHARS
+                ),
+            ));
+        }
         Ok(grid)
     }
 

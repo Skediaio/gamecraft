@@ -23,7 +23,8 @@ pub(crate) const SPECS: &[Registration] = &[
 ];
 
 /// The notation of a projectile in flight.
-pub(crate) const PROJECTILE_DOC: &str = "{id, shooter, position, velocity, speed_mps, age_s}";
+pub(crate) const PROJECTILE_DOC: &str = "{id, shooter, position, velocity, speed_mps, age_s, \
+    energy_j, turns}";
 /// The notation of a behaviour's state.
 pub(crate) const BEHAVIOUR_DOC: &str = "{state: \"idle\" | \"patrol\" | \"guard\" | \"alert\" | \
     \"engage\" | \"search\" | \"return\", target?, wait_s?, point?, left_s?, waypoint, \
@@ -41,13 +42,18 @@ pub(crate) fn projectiles_json(sim: &Sim) -> Vec<Value> {
         .iter()
         .map(|p| {
             let [vx, vy, vz] = p.velocity;
+            let speed = (vx * vx + vy * vy + vz * vz).sqrt();
             json!({
                 "id": p.id,
                 "shooter": p.shooter.0,
                 "position": p.position,
                 "velocity": p.velocity,
-                "speed_mps": (vx * vx + vy * vy + vz * vz).sqrt(),
+                "speed_mps": speed,
                 "age_s": p.age_s,
+                "energy_j": 0.5 * p.mass_kg * speed * speed,
+                // How many surfaces (layers it went through, ones it bounced off) have turned
+                // it: it flies on tumbled from the first (design/ballistics.md).
+                "turns": p.turns,
             })
         })
         .collect()

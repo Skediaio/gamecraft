@@ -11,7 +11,7 @@ use serde_json::{Map, Value};
 pub const WORLD_FORMAT: u32 = 1;
 
 /// The keys a `world.json` may hold, in the order they are written.
-pub(crate) const WORLD_KEYS: [&str; 13] = [
+pub(crate) const WORLD_KEYS: [&str; 14] = [
     "gamecraft_world",
     "name",
     "seed",
@@ -25,6 +25,7 @@ pub(crate) const WORLD_KEYS: [&str; 13] = [
     "objectives",
     "triggers",
     "timers",
+    "materials",
 ];
 
 /// The keys that belong to the project, not to the [`World`]: the default layer, the order
@@ -192,5 +193,13 @@ pub(crate) fn world_fields(world: &World) -> Result<Map<String, Value>, ProjectE
         to(serde_json::to_value(&world.triggers))?,
     );
     map.insert("timers".into(), to(serde_json::to_value(&world.timers))?);
+    // The materials are written only where the world has some, so a world without keeps its
+    // file; a pack's `world.json` adds to a pack below's table, merged by name.
+    if !world.materials.is_empty() {
+        map.insert(
+            "materials".into(),
+            to(serde_json::to_value(&world.materials))?,
+        );
+    }
     Ok(map)
 }

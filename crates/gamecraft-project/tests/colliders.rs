@@ -374,3 +374,54 @@ fn both_suffixes_are_collider_in_any_case() {
         assert!(!is_collider_name(name), "{name}");
     }
 }
+
+#[test]
+fn collider_nodes_say_what_their_parts_are_made_of() {
+    // Nothing says: every part is made of nothing the file names, as long as the parts.
+    let plain = facade_with_colliders().inspect().unwrap();
+    assert_eq!(plain.collider.materials, vec![None, None, None]);
+    assert!(plain.warnings().is_empty(), "{:?}", plain.warnings());
+    // The two sides of mud brick, the lintel left alone.
+    let mut m = facade_with_colliders();
+    m.nodes[1].extras = serde_json::json!({"gamecraft": {"material": "mud_brick"}});
+    m.nodes[2].extras = serde_json::json!({"gamecraft": {"material": "mud_brick", "hides": ["x"]}});
+    let s = m.inspect().unwrap();
+    assert_eq!(
+        s.collider.materials,
+        vec![
+            Some("mud_brick".to_string()),
+            Some("mud_brick".to_string()),
+            None
+        ]
+    );
+    assert!(s.collider.note.is_none(), "{:?}", s.collider.note);
+    // Said wrongly: a sentence names the node, and that part has no material.
+    let mut m = facade_with_colliders();
+    m.nodes[1].extras = serde_json::json!({"gamecraft": {"material": 7}});
+    m.nodes[2].extras = serde_json::json!({"gamecraft": "mud_brick"});
+    let s = m.inspect().unwrap();
+    assert_eq!(s.collider.materials, vec![None, None, None]);
+    let note = s.collider.note.as_deref().unwrap_or_default();
+    assert!(
+        note.contains("node 1 (`left_collider`)")
+            && note.contains("extras.gamecraft.material is 7"),
+        "{note}"
+    );
+    assert!(
+        note.contains("node 2 (`right-collider`)") && note.contains("not an object"),
+        "{note}"
+    );
+    assert!(s.warnings().iter().any(|w| w == note), "{:?}", s.warnings());
+    // Without collider nodes every mesh of the finest level is a part, and says so too.
+    let mut m = facade();
+    m.nodes[0].extras = serde_json::json!({"gamecraft": {"material": "wood"}});
+    let s = m.inspect().unwrap();
+    assert_eq!(s.collider.source, ColliderSource::Meshes);
+    assert_eq!(
+        s.collider.materials,
+        vec![Some("wood".to_string()), None, None]
+    );
+    // The bounding box as the collider: one part, made of nothing the file names.
+    let crate_ = inspect(CRATE, &|_: &str| None).unwrap();
+    assert_eq!(crate_.collider.materials, vec![None]);
+}

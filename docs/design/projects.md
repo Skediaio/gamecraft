@@ -13,7 +13,7 @@ skirmish/                      a pack (a game is a pack too)
   pack.json                    the manifest
   worlds/
     village/
-      world.json               terrain recipe, environment, view, scenario (vars, objectives, triggers, timers)
+      world.json               terrain recipe, environment, view, scenario (vars, objectives, triggers, timers), materials
       layers/
         terrain-features.json  one layer: a list of entities
         village.json
@@ -164,8 +164,9 @@ What the files are, where it differs from the method above or adds to it:
   across its layers). A new entity gets an id from its name when saved (`Oak 3` -> `oak-3`,
   `-2`, `-3`, ... when taken).
 - **`world.json`** is `{"gamecraft_world": 1, ...}` with the world's fields (`name`, `seed`,
-  `terrain`, `environment`, `view`, `vars`, `objectives`, `triggers`, `timers`; the name defaults to the
-  folder)
+  `terrain`, `environment`, `view`, `vars`, `objectives`, `triggers`, `timers`, `materials`; the name
+  defaults to the folder; the materials are written only where the world has some, so a pack's
+  file adds to a pack below's table by name: `design/ballistics.md`, *Materials*)
   and two of the project: `default_layer` (default `main`) and `layers`, the order the layers
   load in (those not listed follow by name). Packs merge it as a JSON merge patch (RFC 7386);
   a save writes the root pack's `world.json` as the patch from what the dependencies give to the
