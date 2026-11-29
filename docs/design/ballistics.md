@@ -91,8 +91,8 @@ the current air and wind and answers the sight line's pitch.
 
 **The picture.** A first-person view draws an optic's sight line through the eye
 (`held-weapon.md`); the simulation knows only `sight_height_m`. A pack that draws a weapon with
-an optic states the height of that optic over the bore (Salvo's carbine: 0.029 from its muzzle
-socket to the lens of its red dot), or the picture and the hit disagree by the difference. Until
+an optic states the height of that optic over the bore (a carbine whose red dot sits 0.029 m
+over the socket of its muzzle, say), or the picture and the hit disagree by the difference. Until
 a host hands the measured height to the session, the document is the only source.
 
 Oracles: in a vacuum (density 0) the flight is the closed-form parabola; with drag and no
