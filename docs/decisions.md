@@ -11,8 +11,11 @@ developer as a recommendation.
 ### 2026-11-29: The far levels of a project are cooked to its cache
 
 The merged meshes of the far levels (a cell's, a block's of the horizon level; *A far cell is one
-item*) were built in memory at every open: for the play test's 525 000 entities that was most of
-the first scene's cost. They are derived data, so a host that has a folder keeps each level as a
+item*) were built in memory at every open: a share of the first scene's cost, not most of it (in
+release on a software adapter, on a generated project of 300 000 entities the first scene is
+9.4 s cold and 8.1 to 8.6 s warm with the cache; on the bench town of 300 000 boxes 2.5 to 3.4 s
+and 2.1 s: the rest is the uploads, the near items, the roads and the terrain, not the merge).
+They are derived data, so a host that has a folder keeps each level as a
 file and the renderer loads it instead of merging again (`gamecraft-render/src/renderer/far_cache.rs`
 for the format and the key, `gamecraft-automation/src/far_cache.rs` for the folder).
 
