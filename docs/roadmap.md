@@ -643,6 +643,10 @@ Found in the owner's first-person play test (2026-11-29), in order of priority:
   bore as before. Drawing only, unless the simulation must refuse the shot (decide then).
 - **The held weapon when prone**: the hold of a lying character puts the weapon on the shoulder
   at the eye's height, never into the ground in front of it.
+- **Space stands up from prone or crouch**, as in military simulators, instead of jumping.
+- **The eye never enters a wall**: a lean (and a raised stance) stops where the head would
+  touch a solid, with a margin of at least the camera's near distance (today the view can look
+  through a wall at its end).
 - **Reload**: a `reload` field of `sim.input`, a magazine's state in the launcher, the time it
   takes, and an animation of the view model (with M6's clips).
 
