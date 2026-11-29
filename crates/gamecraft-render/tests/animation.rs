@@ -484,10 +484,10 @@ fn each_character_is_posed_by_his_own_play_beside_a_hidden_one() {
         target: [x, 1.15, 0.0],
         fov_y_deg: 60.0,
     };
-    let (on_reuben, on_caleb) = (face(5.0), face(10.0));
-    let (rest_reuben, rest_caleb) = (
-        picture(&mut r, on_reuben, 0.0),
-        picture(&mut r, on_caleb, 0.0),
+    let (on_second, on_third) = (face(5.0), face(10.0));
+    let (rest_second, rest_third) = (
+        picture(&mut r, on_second, 0.0),
+        picture(&mut r, on_third, 0.0),
     );
     let play = |r: &mut WorldRenderer, entity: EntityId, clip: &str, start_s: f64| {
         assert!(r.playback_mut_for_test().play(Play {
@@ -501,14 +501,14 @@ fn each_character_is_posed_by_his_own_play_beside_a_hidden_one() {
     // Both play, each at his own time: each slide is out, Second's all the way.
     play(&mut r, second, "reload", 10.0 - 0.1);
     play(&mut r, third, "reload", 10.0 - 0.05);
-    let both = |r: &mut WorldRenderer| (picture(r, on_reuben, 10.0), picture(r, on_caleb, 10.0));
-    let (both_reuben, both_caleb) = both(&mut r);
+    let both = |r: &mut WorldRenderer| (picture(r, on_second, 10.0), picture(r, on_third, 10.0));
+    let (both_second, both_third) = both(&mut r);
     assert!(
-        differing(&both_reuben, &rest_reuben) > 20,
+        differing(&both_second, &rest_second) > 20,
         "Second's own play poses Second"
     );
     assert!(
-        differing(&both_caleb, &rest_caleb) > 20,
+        differing(&both_third, &rest_third) > 20,
         "Third's own play poses Third"
     );
     // Each by his own play at his own time, not by the other's: the same pictures as where
@@ -516,31 +516,31 @@ fn each_character_is_posed_by_his_own_play_beside_a_hidden_one() {
     r.playback_mut_for_test().clear();
     play(&mut r, second, "reload", 10.0 - 0.1);
     assert_eq!(
-        differing(&picture(&mut r, on_reuben, 10.0), &both_reuben),
+        differing(&picture(&mut r, on_second, 10.0), &both_second),
         0
     );
     r.playback_mut_for_test().clear();
     play(&mut r, third, "reload", 10.0 - 0.05);
-    assert_eq!(differing(&picture(&mut r, on_caleb, 10.0), &both_caleb), 0);
+    assert_eq!(differing(&picture(&mut r, on_third, 10.0), &both_third), 0);
     // The player's own clip, near its top 24 ms in: his body is not drawn, and it poses
     // nobody else.
     r.playback_mut_for_test().clear();
     play(&mut r, player, "fire", 10.0 - 0.024);
     assert_eq!(
-        differing(&picture(&mut r, on_reuben, 10.0), &rest_reuben),
+        differing(&picture(&mut r, on_second, 10.0), &rest_second),
         0,
         "the hidden player's clip does not reach Second"
     );
     assert_eq!(
-        differing(&picture(&mut r, on_caleb, 10.0), &rest_caleb),
+        differing(&picture(&mut r, on_third, 10.0), &rest_third),
         0,
         "the hidden player's clip does not reach Third"
     );
     // Over, all is at rest again.
     r.playback_mut_for_test().clear();
-    let (after_reuben, after_caleb) = both(&mut r);
-    assert_eq!(differing(&after_reuben, &rest_reuben), 0);
-    assert_eq!(differing(&after_caleb, &rest_caleb), 0);
+    let (after_second, after_third) = both(&mut r);
+    assert_eq!(differing(&after_second, &rest_second), 0);
+    assert_eq!(differing(&after_third, &rest_third), 0);
 }
 
 // ------------------------------------------------------------------ the file, on the CPU
