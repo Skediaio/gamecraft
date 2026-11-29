@@ -39,6 +39,8 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use visioncraft_render as vc;
 
+pub(crate) mod far_cache;
+
 /// The output format: sRGB-encoded RGBA8.
 const OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 /// The size of the renderer's live targets until [`WorldRenderer::resize`]. Pictures are
@@ -1357,6 +1359,9 @@ pub struct WorldRenderer {
     setup_problems: Vec<String>,
     /// Asset files the host handed over, by path inside a pack's `assets/` folder.
     asset_files: BTreeMap<String, Vec<u8>>,
+    /// The cooked far levels of the open project ([`far_cache`]): the host's folder when it
+    /// has one, and what became of the levels.
+    far_cache: far_cache::FarCache,
     /// [`WorldRenderer::provide_asset`] calls so far.
     assets_revision: u64,
     /// The models uploaded, by asset path, kept from one rebuild to the next; or why one
@@ -1698,6 +1703,7 @@ impl WorldRenderer {
             problems: setup_problems.clone(),
             setup_problems,
             asset_files: BTreeMap::new(),
+            far_cache: far_cache::FarCache::new(),
             assets_revision: 0,
             models: BTreeMap::new(),
             surfaces: BTreeMap::new(),
@@ -1832,6 +1838,7 @@ impl WorldRenderer {
         problems.extend(self.light_problem.iter().cloned());
         problems.extend(self.water_problems.iter().cloned());
         problems.extend(self.cable_problems.iter().cloned());
+        problems.extend(self.far_cache.notes());
         problems
     }
 
@@ -2048,6 +2055,21 @@ impl WorldRenderer {
         self.rebuilds
     }
 
+    /// Names the folder where the host keeps the cooked far levels of the open project
+    /// ([`far_cache`]): from then on a far level (a cell's at the sync, a block's the first
+    /// frame it takes over) is loaded from its file when that matches the level, and merged
+    /// and kept otherwise. `None` (the default, and the browser) merges every level and keeps
+    /// nothing. The asset files handed over so far are the assets a file is keyed by, and the
+    /// counts of [`WorldRenderer::far_level_cache_stats`] start again.
+    pub fn set_far_level_cache(&mut self, files: Option<Box<dyn far_cache::FarLevelFiles>>) {
+        self.far_cache.attach(files, &self.asset_files);
+    }
+
+    /// What became of the cooked far levels since the host named its folder.
+    pub fn far_level_cache_stats(&self) -> far_cache::FarCacheStats {
+        self.far_cache.stats
+    }
+
     /// Hands over the bytes of an asset file, by its path inside a pack's `assets/` folder
     /// (`models/crate.glb`; a `.gltf`'s buffers under their own paths beside it; the textures
     /// of the pack's store as `textures/<content-hash>.<ext>`, whatever model refers to them).
@@ -2062,6 +2084,9 @@ impl WorldRenderer {
             return;
         }
         self.asset_files.insert(path.to_string(), bytes);
+        if let Some(bytes) = self.asset_files.get(path) {
+            self.far_cache.file(path, bytes);
+        }
         self.assets_revision += 1;
         let stale: Vec<String> = self
             .models
@@ -3139,6 +3164,7 @@ impl WorldRenderer {
             colors: &mut self.colour_materials,
             build,
             cascades: self.cascades,
+            cache: &mut self.far_cache,
         };
         scene.roads(world, field.as_deref(), &self.surfaces);
         match field.as_deref() {
@@ -3268,7 +3294,7 @@ impl WorldRenderer {
         let Some(pending) = block.pending.take() else {
             return;
         };
-        let meshes = merge(&pending.placed, models);
+        let meshes = self.far_cache.meshes(cell, true, &pending.placed, models);
         let old = block.item.take();
         if meshes.over {
             problems.push(format!(
@@ -4582,6 +4608,9 @@ struct Scene<'a> {
     /// The sun's shadow cascades of the last frame, when a frame was drawn: a far item made
     /// now is told at once from which cascade it casts, before its first frame.
     cascades: Option<shadows::Cascades>,
+    /// The cooked far levels of the project ([`far_cache`]): a cell's merged meshes come from
+    /// its file when the host keeps them and it matches.
+    cache: &'a mut far_cache::FarCache,
 }
 
 impl Scene<'_> {
@@ -4841,7 +4870,7 @@ impl Scene<'_> {
                 kept.insert(*cell, waiting);
                 continue;
             }
-            let meshes = cell_meshes(members, world, resident);
+            let meshes = self.cache.cell(*cell, members, world, resident);
             if meshes.over {
                 self.problems.push(format!(
                     "Cell ({}, {}) has no far level: its shapes and models hold more than {} \
