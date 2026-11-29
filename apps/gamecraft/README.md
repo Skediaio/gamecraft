@@ -118,6 +118,11 @@ GameCraft opened the world `Centre` (300301 entities) in 7157 ms (the files read
 GameCraft: the first frame 11800 ms after the window started to open: model files 100 ms, the scene 7527 ms (built and uploaded), drawn in 59 ms
 ```
 
+A project the window opened keeps the merged meshes of its far levels in the project's folder
+(`worlds/<world>/far-levels/cache/`, derived data, git-ignored): the first frame merges them once
+and keeps them, a later open loads each while the cell and the model files are the same, so the
+scene is built sooner. Nothing else is written there. Delete the folder at will.
+
 ### An agent drives the window: `--stdin`
 
 ```sh

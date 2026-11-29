@@ -237,6 +237,15 @@ pub trait Pictures {
     fn provide_asset(&mut self, path: &str, bytes: Vec<u8>) {
         let _ = (path, bytes);
     }
+
+    /// Names where the cooked far levels of the open project are kept: the folder
+    /// (`gamecraft_automation::far_cache::cache_dir` of the root pack and the world) and whether the
+    /// host may keep files in it; `None` for a world that is no project. Called before every
+    /// [`Pictures::render`] of a project, as the assets are handed over. A renderer applies
+    /// it as `gamecraft_render::WorldRenderer::set_far_level_cache`. The default keeps nothing.
+    fn set_far_level_cache(&mut self, cache: Option<&Path>, writable: bool) {
+        let _ = (cache, writable);
+    }
 }
 
 impl CameraRequest {
@@ -405,6 +414,19 @@ impl Host {
     pub fn with_indexer(self, indexer: Box<dyn Indexer>) -> Host {
         drop(indexer);
         self
+    }
+
+    /// Where the cooked far levels of the open project are kept ([`crate::far_cache`]): the
+    /// cache folder in the root pack's folder, and whether this host may keep files in it
+    /// (the folder is inside the write root, or the host owns its files). `None` without an
+    /// open project. For a window that draws for itself, as [`Host::hand_over_assets`] is.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn far_level_cache(&self) -> Option<(PathBuf, bool)> {
+        let open = self.project.as_ref()?;
+        Some((
+            crate::far_cache::cache_dir(&open.dir, open.project.world()),
+            crate::far_cache::may_write(&self.access, &open.dir),
+        ))
     }
 
     /// The open project and its folder, if the document came from one.

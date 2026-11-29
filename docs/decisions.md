@@ -8,6 +8,56 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-11-29: The far levels of a project are cooked to its cache
+
+The merged meshes of the far levels (a cell's, a block's of the horizon level; *A far cell is one
+item*) were built in memory at every open: for the play test's 525 000 entities that was most of
+the first scene's cost. They are derived data, so a host that has a folder keeps each level as a
+file and the renderer loads it instead of merging again (`gamecraft-render/src/renderer/far_cache.rs`
+for the format and the key, `gamecraft-automation/src/far_cache.rs` for the folder).
+
+- **The folder** is `worlds/<world>/far-levels/cache/` in the root pack's folder, beside the
+  terrain tile cache, with a `.gitignore` of `*`: `cell_<x>_<z>.bin` for a cell of 128 m and
+  `block_<x>_<z>.bin` for a block of 4 by 4 cells (its coordinates on the grid of blocks). Files
+  are kept when the project's folder is inside the write root or the host owns its files (the
+  command line, unless `GAMECRAFT_NO_CACHE=1`), and by a window that opened the project folder
+  itself (`gamecraft PROJECT`): it owns the project, while its automation writes nothing else
+  there. A world file (no project) and the browser keep nothing. Deleting the folder loses
+  nothing: the levels are merged again.
+- **The key of a level is a hash of what it is merged from**: every entity of the level as it is
+  placed for the merge (a shape's matrix, kind and colour; a model's matrix, asset and the nodes
+  its mounts hide) and a hash of the bytes of every model file handed over. An edit in the cell,
+  another colour, a reimported model or another set of hidden nodes is another key: the file is
+  ignored and the level merged again and kept again. Chosen over the content hash of `hlod.rs`:
+  that one mixes in the assets revision, a count of one run, and is made before anything is
+  placed; the placed sources are exactly what the merge reads, so nothing can change a merged
+  mesh without changing the key. The take-over distance is no part of it: it says when the meshes
+  draw, not what they are.
+- **A file is used only when it is whole**: its magic, its format version, the level it names
+  and its key, its lengths against its bytes, finite numbers and indices that point at its
+  vertices. A missing file or one of another content is no event (an edit makes it so); a damaged
+  one is merged again and said of among the renderer's problems. There is no checksum over the
+  meshes: the host writes a file whole (a temporary file and a rename), and a bit that rots in a
+  position shows in one far cell until that cell's content changes. A file over 1 GB is neither
+  read nor kept.
+- **A model's part is named by its asset and the material's place among that model's materials**
+  (one per prim of its file): the renderer's material ids are of one run.
+- **Nothing is read that no frame needs.** The renderer asks for a level's file just before it
+  would merge it: the cells' at the sync, a block's the first frame it takes over, as the lazy
+  merging stands; a cached block is simply made sooner. Nothing reaches a simulation, and the
+  picture is the same without the cache, cold and warm, byte for byte
+  (`gamecraft-render/tests/far_cache.rs`).
+- **The format** is little-endian: the 8 bytes `GCFARLVL`, the format version (u32, now 1), the
+  kind (u8: 0 a cell, 1 a block), x and z (i64), the key (u64), the number of parts (u32), then
+  each part: its kind (u8: 0 a colour, then its bits as three u32; 1 a model's material, then the
+  asset's byte length (u32) and name, and the material's place (u32)), its vertices and indices
+  (u32), and the positions, normals, texture coordinates and indices as f32 and u32. A file of
+  another version is not read. Plain arrays, no serde: the cooked world's postcard is for data
+  that describes itself; this is the GPU's own layout, read straight into vectors.
+- `project.open` answers `far_levels: {cache, writable, files}` and `view.render`'s
+  `stats.far_levels` says `{loaded, merged, written, damaged}`: what became of them. A window
+  does not say it in a line; its first frame's time is the sum.
+
 ### 2026-11-28: Controls are data: actions, bindings, layered defaults
 
 The owner asked for controls as rich as a military simulator's, all rebindable (M10, pulled
@@ -1497,8 +1547,9 @@ block within it, for the same reason.
 - **Built again only where something changed.** A cell's content is hashed (its entities' ids,
   poses, shapes or models, and the assets revision); a rebuild makes a cell's merged mesh again only
   when its hash, its assets or its take-over distance changed, and keeps the rest as uploaded. The
-  meshes stay in memory: a copy in the cooked cache of a project, keyed by the same hash, is where
-  most engines put it and is not built yet (open).
+  meshes are in memory, and a copy of each is in the cooked cache of the project when a host has a
+  folder for it, keyed by a hash of what the level is merged from and loaded at the next open
+  (2026-11-29, *The far levels of a project are cooked to its cache*).
 - Not merged: plants (items per species, seed and growth; a district's trees matter as much as its
   buildings), roads and terrain; a cell over 4 M vertices keeps its own items and says so.
 

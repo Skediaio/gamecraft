@@ -322,6 +322,13 @@ derived data, ignored by git), and later opens of the unchanged file read that i
 text, about twice as fast for a large world. Edit the text and the cache is ignored and made
 again. Delete the folder at will; `GAMECRAFT_NO_CACHE=1` stops the command line from writing it.
 
+A project keeps two more derived caches inside its own folder, both git-ignored: the terrain's
+tiles (`worlds/<world>/terrain/cache/`) and the cooked far levels
+(`worlds/<world>/far-levels/cache/`), the merged meshes of the distant cells of the world as it
+stands. A picture of a project merges each far level once and keeps it; the next open loads it
+while the cell (and the model files) are the same. `view.render`'s `stats.far_levels` says how
+many were loaded and how many merged. Delete a cache folder at will: its content is built again.
+
 ## An example: a small valley
 
 A world with a hilly terrain, a stand of oaks and a character, built with `run`:

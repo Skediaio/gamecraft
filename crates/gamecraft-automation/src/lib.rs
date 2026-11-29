@@ -33,6 +33,8 @@ mod assets;
 mod commands;
 pub mod controls;
 pub mod docs;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod far_cache;
 mod fields;
 #[cfg(not(target_arch = "wasm32"))]
 mod files;

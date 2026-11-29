@@ -615,10 +615,16 @@ impl Host {
         }
     }
 
-    /// [`Host::hand_over_assets`] to the host's pictures, if it has any.
+    /// [`Host::hand_over_assets`] to the host's pictures, if it has any, and where the cooked
+    /// far levels of the open project are kept.
     pub(crate) fn provide_assets(&mut self) {
         if let Some(mut pictures) = self.pictures.take() {
             self.hand_over_assets(&mut |path, bytes| pictures.provide_asset(path, bytes));
+            let (folder, writable) = match self.far_level_cache() {
+                Some((dir, writable)) => (Some(dir), writable),
+                None => (None, false),
+            };
+            pictures.set_far_level_cache(folder.as_deref(), writable);
             self.pictures = Some(pictures);
         }
     }

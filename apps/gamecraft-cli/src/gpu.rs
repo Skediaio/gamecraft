@@ -3,10 +3,12 @@
 
 use gamecraft_automation::{CameraRequest, Pictures, RenderRequest, Rendered};
 use gamecraft_render::{
-    Camera, PictureRequest, RenderError, ShadowFilter, WorldRenderer, encode_png, headless_gpu,
+    Camera, FarLevelFiles, PictureRequest, RenderError, ShadowFilter, WorldRenderer, encode_png,
+    headless_gpu,
 };
 use gamecraft_world::{EntityId, HeightField, World};
 use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
 
 /// The host's [`Pictures`]. Without an adapter every picture is an error that says so.
 #[derive(Default)]
@@ -14,12 +16,40 @@ pub struct GpuPictures {
     gpu: Option<Result<Gpu, String>>,
     /// Asset files handed over before the device was opened, for the renderer it gets.
     pending: Vec<(String, Vec<u8>)>,
+    /// Where the host keeps the cooked far levels of the open project, and whether it may
+    /// write there; given to the renderer when it changes.
+    far_cache: Option<(PathBuf, bool)>,
+}
+
+/// The cooked far levels of the open project as the command line keeps them: the folder the
+/// host named (`gamecraft_automation::far_cache::cache_dir`), its files read and written whole.
+struct FarLevelFolder {
+    cache: PathBuf,
+    writable: bool,
+}
+
+impl FarLevelFiles for FarLevelFolder {
+    fn load(&mut self, name: &str) -> Option<Vec<u8>> {
+        gamecraft_automation::far_cache::load(&self.cache, name)
+    }
+
+    fn store(&mut self, name: &str, bytes: &[u8]) {
+        if let Err(e) = gamecraft_automation::far_cache::store(&self.cache, name, bytes) {
+            eprintln!("GameCraft: a cooked far level was not kept: {e}");
+        }
+    }
+
+    fn writable(&self) -> bool {
+        self.writable
+    }
 }
 
 struct Gpu {
     renderer: WorldRenderer,
     /// The `view_revision` the renderer's scene was last synced to.
     synced: Option<u64>,
+    /// The folder of cooked far levels the renderer was last given.
+    far_cache: Option<(PathBuf, bool)>,
     /// The character the last picture's camera followed.
     followed: Option<EntityId>,
     /// The character the last picture left out (followed in first person).
@@ -35,6 +65,7 @@ fn open_gpu() -> Result<Gpu, String> {
         Ok((device, queue)) => Ok(Gpu {
             renderer: WorldRenderer::new(device, queue),
             synced: None,
+            far_cache: None,
             followed: None,
             hidden: None,
             assets_given: false,
@@ -60,6 +91,10 @@ impl Pictures for GpuPictures {
         }
     }
 
+    fn set_far_level_cache(&mut self, cache: Option<&Path>, writable: bool) {
+        self.far_cache = cache.map(|dir| (dir.to_path_buf(), writable));
+    }
+
     fn render(
         &mut self,
         world: &World,
@@ -73,6 +108,17 @@ impl Pictures for GpuPictures {
         };
         for (path, bytes) in self.pending.drain(..) {
             gpu.renderer.provide_asset(&path, bytes);
+        }
+        // Another project, or the first picture of one: its folder of cooked far levels.
+        if gpu.far_cache != self.far_cache {
+            gpu.far_cache = self.far_cache.clone();
+            let files = gpu.far_cache.as_ref().map(|(cache, writable)| {
+                Box::new(FarLevelFolder {
+                    cache: cache.clone(),
+                    writable: *writable,
+                }) as Box<dyn FarLevelFiles>
+            });
+            gpu.renderer.set_far_level_cache(files);
         }
         // Files handed over since the last sync are part of the scene from this picture on,
         // even when the world did not change.
@@ -104,8 +150,13 @@ impl Pictures for GpuPictures {
             },
             None => camera,
         };
+        // The scene is built (or checked against the world) here: how long that took is said
+        // with the picture, as the window says of its first frame.
+        let mut scene_ms = None;
         if gpu.synced != Some(view_revision) || refollowed || rehidden || assets_changed {
+            let clock = std::time::Instant::now();
             gpu.renderer.sync(world, heights);
+            scene_ms = Some(clock.elapsed().as_secs_f64() * 1000.0);
             gpu.synced = Some(view_revision);
         }
         // The picture's own sun shadow filter, over the highest quality's.
@@ -129,10 +180,20 @@ impl Pictures for GpuPictures {
             .map_err(|e| e.to_string())?;
         let png =
             encode_png(&picture.rgba, picture.width, picture.height).map_err(|e| e.to_string())?;
+        let stats = gpu.renderer.far_level_cache_stats();
+        let far_levels = json!({
+            "loaded": stats.loaded,
+            "merged": stats.merged,
+            "written": stats.written,
+            "damaged": stats.damaged,
+        });
         Ok(Rendered {
             png,
             info: json!({
                 "renderer": "gpu",
+                // Milliseconds of the scene's sync before the picture (built, or checked and
+                // kept); null when the scene stood as it was.
+                "scene_ms": scene_ms,
                 "camera": {
                     "position": camera.position,
                     "target": camera.target,
@@ -148,6 +209,10 @@ impl Pictures for GpuPictures {
                         "drawn": picture.stats.hlod.drawn,
                         "triangles": picture.stats.hlod.triangles,
                     },
+                    // The cooked far levels of the project since it was opened: loaded from
+                    // their files, merged (no file, or one of another content or damaged),
+                    // kept for the next open, and damaged.
+                    "far_levels": far_levels,
                     "water": picture.stats.water.iter().map(|w| {
                         json!({
                             "entity": w.entity.0,

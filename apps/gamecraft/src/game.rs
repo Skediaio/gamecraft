@@ -359,6 +359,10 @@ pub struct Game {
     /// The characters of the world shown while nothing plays, and the view revision they were
     /// listed at: while playing they are the simulation's bodies and nothing is cached.
     stopped_characters: (Option<u64>, Vec<EntityId>),
+    /// Whether the window opened the project folder itself ([`Game::from_project`]): then the
+    /// cooked far levels of the project are kept in it ([`Game::far_level_cache`]), while the
+    /// window's automation writes nothing else there.
+    owns_project: bool,
 }
 
 /// The postures of the characters a running simulation keeps, for the poses shown between
@@ -503,6 +507,8 @@ impl Game {
         follow: Follow,
         asked: Option<ViewMode>,
     ) -> Game {
+        // A game that opened a project (`from_project`) owns its folder.
+        let owns_project = project.is_some();
         let mut game = Game {
             host,
             controls: Controls::default(),
@@ -536,6 +542,7 @@ impl Game {
                 sim_start_ms: 0.0,
             },
             stopped_characters: (None, Vec::new()),
+            owns_project,
             controls_saved: 0,
             keeps_controls: false,
         };
@@ -553,6 +560,17 @@ impl Game {
     /// How long the start of this game took.
     pub fn start_timings(&self) -> &StartTimings {
         &self.start
+    }
+
+    /// Where the cooked far levels of the open project are kept ([`Host::far_level_cache`]):
+    /// the cache folder in the project's root pack, and whether this window may keep files in
+    /// it: the host may (the folder is in its write root), or the window opened the folder
+    /// itself and owns it. `None` for a world that is no project, and in the browser.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn far_level_cache(&self) -> Option<(std::path::PathBuf, bool)> {
+        self.host
+            .far_level_cache()
+            .map(|(cache, writable)| (cache, writable || self.owns_project))
     }
 
     /// One stderr line for the window: how long the open and the start of the simulation took,
