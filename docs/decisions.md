@@ -8,6 +8,35 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-11-29: A character held back steps up onto the step its circle meets, and keeps that edge
+
+A two-storey house of a real-place map failed its walk at five of six places along a street.
+The first floor's slab stood one capsule radius beyond the face of the last tread but one:
+three risers above the tread the walker stood on, so a wall from there, and two risers above
+the next tread, so a step from there. The walker was lifted onto a step only once its centre
+was over it, so the slab held it exactly at the next tread's face, and the rounding of each
+placement decided whether it climbed. Decisions:
+
+- **The step-up is tried when a solid holds a grounded character back.** The push out of the
+  solids comes first, as before. When it moved the character and the circle at the place the
+  character wanted to go meets a step (a box or a cylinder above its feet and at most
+  `STEP_HEIGHT_M` above them, whose body the character overlaps where it stands), the character
+  is lifted onto the lowest of them. As the step-up of the engines that sweep a capsule: tried
+  when the move is blocked (`design/physics.md`, *Characters stay ours*).
+- **The clearance is the whole capsule's, after the lift.** A step counts only when no solid
+  pushes the circle once the character stands on it. A ceiling over the step, or the solid that
+  held the character when it is still a wall from up there, refuses the lift: the character
+  stays where the push left it.
+- **A character is not lowered off the top its circle still rests on into what pushes below.**
+  The ground under the centre is what it was; it would lower the stepped-up character back to
+  the tread it came from while its circle is on the step's edge and a solid is in the way below.
+  It stays on that edge until its circle leaves it or the ground under its centre comes up to it.
+- **Why not lift a character as soon as its circle meets any step.** That is nearer to a swept
+  capsule, but every walk onto a low box would start up to a radius earlier and walk beside a
+  kerb would climb it, and every pinned hash of such a walk would move. Here only a character
+  that was held back changes its course: a world without such a step keeps its hashes
+  (`gamecraft-sim`, `tests/stair.rs`).
+
 ### 2026-11-29: GameCraft pins VisionCraft by release tag
 
 `visioncraft-render` and `visioncraft-flora` are pinned to one release tag of VisionCraft in the

@@ -102,13 +102,23 @@
 //!    than [`STEP_HEIGHT_M`] above the feet pushes the character's circle (`radius_m`) out of
 //!    its footprint: circle against rotated rectangle for a box, circle against circle for a
 //!    cylinder or a sphere (the sphere's widest circle within the overlap). Up to
-//!    [`MAX_PUSH_ITERATIONS`] rounds; two coinciding centres push along +X.
+//!    [`MAX_PUSH_ITERATIONS`] rounds; two coinciding centres push along +X. A grounded
+//!    character that a solid holds back from where it wanted to go **steps up**: when its
+//!    circle there meets a step (a box or a cylinder whose top is above its feet and at most
+//!    [`STEP_HEIGHT_M`] above them, and whose body the character overlaps where it stands),
+//!    it is lifted onto the lowest of them on which the whole capsule fits, as no solid pushes
+//!    its circle there once it stands on it. So a slab above a stair, a wall from the tread
+//!    the walker stands on and a step from the next one, no longer holds it at that next
+//!    tread's face. Otherwise the character stays where the solid pushed it.
 //! 7. **Ground.** The ground under the character's centre is the highest of the terrain and
 //!    the tops of the solid boxes and cylinders whose footprint contains the centre and whose
 //!    top is at most [`STEP_HEIGHT_M`] above the feet (so a low box is a step to stand on). A
 //!    falling character whose feet reach the ground lands (`vy = 0`, grounded). A grounded
 //!    character follows the ground up, and down by at most [`STEP_HEIGHT_M`] per tick; a
-//!    larger drop makes it fall from the next tick on.
+//!    larger drop makes it fall from the next tick on. It is not lowered off the top its
+//!    circle still rests on (a box's or a cylinder's top at its feet) when a solid would push
+//!    it at the lower level: it stays on that edge until its circle leaves it or the ground
+//!    under its centre comes up to it.
 //! 8. **The edge of the world.** With a terrain, the centre stays inside the terrain square.
 //!    Without any ground beneath, a character falls to [`FALL_FLOOR_M`] and rests there.
 //!    Positions also stay within the world document's coordinate limit, and no non-finite

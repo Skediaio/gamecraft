@@ -355,7 +355,9 @@ The M0 movement is GameCraft's own, deterministic in f64, with closed-form oracl
 A dynamic body becomes a moving solid for it: after each step, the body's collider is a solid in
 the spatial index at its current pose. The existing rules then hold unchanged for a box at rest
 or in motion under a yaw: the circle of a character is pushed out of its footprint, a low box is
-a step to stand on, a high one a wall. Three small additions close the gap:
+a step to stand on, a high one a wall. A character that a high box holds back steps up onto a
+low one its circle meets, when its whole capsule fits there, and is not lowered from that edge
+into what pushes below (2026-11-29, `decisions.md`). Three small additions close the gap:
 
 - ~~a tipped box: its footprint is the convex hull of its corners projected on the ground plane,
   and the push is circle against convex polygon (a generalisation of `solid.rs`'s

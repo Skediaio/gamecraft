@@ -127,7 +127,9 @@ true}` makes it the document, as one undo step.
 - **Movement in M0.** A character walks at `walk_speed_mps` (runs at `run_speed_mps`) at once,
   without inertia; gravity pulls it down, it lands on the terrain and on the tops of low solid
   boxes and cylinders, it steps up at most 0.35 m, and it does not climb slopes steeper than its
-  `max_slope_deg`. Solid shapes push it out; plants and other characters do not block it.
+  `max_slope_deg`. A solid that holds it back lets it step up onto a step its capsule's edge
+  meets when the whole capsule fits there. Solid shapes push it out; plants and other
+  characters do not block it.
 - **Posture.** A character stands, crouches or lies, with nine notches of height from flat on
   the ground to standing tall; it leans and looks with its head apart from its body
   (`design/stance.md`). It takes time (a crouch 0.38 s, the ground 1.15 s, a lean 0.25 s), so it

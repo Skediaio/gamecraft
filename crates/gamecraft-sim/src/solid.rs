@@ -14,6 +14,11 @@ const MIN_PUSH_DISTANCE_M: f64 = 1e-12;
 /// as the ceiling that stopped it, metres.
 const CEILING_TOLERANCE_M: f64 = 0.01;
 
+/// How far above or below a top, metres, a character's feet may be and still rest on it when
+/// its circle overlaps that top ([`Solid::is_ledge`]). The simulation puts feet on a top
+/// exactly, so this only tells a top from any other height.
+const ON_THE_TOP_M: f64 = 1e-9;
+
 /// The horizontal outline of a solid, in its own frame.
 #[derive(Clone, Debug, PartialEq)]
 enum Footprint {
@@ -326,6 +331,20 @@ impl Solid {
         inside.then_some(self.top)
     }
 
+    /// Whether a character standing with its feet at `feet` and its head at `head` overlaps
+    /// this solid's body: its top is above the feet and its bottom below the head.
+    fn spans(&self, feet: f64, head: f64) -> bool {
+        self.bottom < head && self.top > feet
+    }
+
+    /// Whether a character may stand on this solid: it has a flat top and a footprint.
+    fn standable(&self) -> bool {
+        matches!(
+            self.footprint,
+            Footprint::Rect { .. } | Footprint::Circle { .. }
+        )
+    }
+
     /// Where a character's circle (centre `p` as x, z, `radius`) standing with its feet at
     /// `feet` and `height` tall must go to leave this solid's footprint, or `None` when the
     /// solid does not block it: no vertical overlap, a top within [`STEP_HEIGHT_M`] of the
@@ -340,20 +359,58 @@ impl Solid {
         height: f64,
     ) -> Option<[f64; 2]> {
         let head = feet + height;
-        let (bottom, top, out) = match &self.footprint {
+        let (bottom, top) = match &self.footprint {
+            // The box under the circle, or where the circle touches it when its centre
+            // is outside the outline.
             Footprint::Tilted(tipped) => {
-                let out = tipped.push_out_of(p, radius)?;
-                // The box under the circle, or where the circle touches it when its centre
-                // is outside the outline.
                 let touching = tipped.nearest(p).0;
-                let (bottom, top) = tipped.column(p).or_else(|| tipped.column(touching))?;
-                (bottom, top, out)
+                tipped.column(p).or_else(|| tipped.column(touching))?
             }
+            upright => (self.bottom, self.top),
+        };
+        let overlaps = bottom < head && top > feet;
+        let is_wall = top > feet + STEP_HEIGHT_M;
+        if !overlaps || !is_wall {
+            return None;
+        }
+        self.footprint_push(p, radius, feet, head)
+    }
+
+    /// The top of this solid as a step the circle at `p` meets, a character standing with its
+    /// feet at `feet` and `height` tall: a box's or a cylinder's that is above the feet and at
+    /// most [`STEP_HEIGHT_M`] above them, whose body the character overlaps and whose footprint
+    /// its circle does. `None` otherwise (a wall, the top the character stands on, a sphere, or
+    /// no overlap).
+    pub(crate) fn step_top(&self, p: [f64; 2], radius: f64, feet: f64, height: f64) -> Option<f64> {
+        let head = feet + height;
+        let step = self.top > feet && self.top <= feet + STEP_HEIGHT_M;
+        (self.standable()
+            && step
+            && self.spans(feet, head)
+            && self.footprint_push(p, radius, feet, head).is_some())
+        .then_some(self.top)
+    }
+
+    /// Whether the circle at `p` rests on this solid's top at `feet`: a box's or a cylinder's
+    /// top at the feet ([`ON_THE_TOP_M`]) whose footprint the circle overlaps.
+    pub(crate) fn is_ledge(&self, p: [f64; 2], radius: f64, feet: f64) -> bool {
+        (self.top - feet).abs() <= ON_THE_TOP_M
+            && self.standable()
+            && self.footprint_push(p, radius, feet, feet).is_some()
+    }
+
+    /// Where the circle (centre `p` as x, z, `radius`) leaves this solid's footprint when it
+    /// overlaps it, for a character from `feet` to `head` (a ball blocks with its widest
+    /// circle between the two, a tipped box by the outline of the box as it lies): `None`
+    /// when the circle does not overlap the footprint.
+    fn footprint_push(&self, p: [f64; 2], radius: f64, feet: f64, head: f64) -> Option<[f64; 2]> {
+        let out = match &self.footprint {
+            Footprint::Tilted(tipped) => tipped.push_out_of(p, radius)?,
             upright => {
                 let [cx, cz] = self.centre;
                 let [px, pz] = p;
                 let (dx, dz) = (px - cx, pz - cz);
-                let out = match upright {
+                match upright {
                     Footprint::Rect {
                         half_x,
                         half_z,
@@ -375,15 +432,9 @@ impl Solid {
                         [cx + wx, cz + wz]
                     }
                     Footprint::Tilted(_) => return None,
-                };
-                (self.bottom, self.top, out)
+                }
             }
         };
-        let overlaps = bottom < head && top > feet;
-        let is_wall = top > feet + STEP_HEIGHT_M;
-        if !overlaps || !is_wall {
-            return None;
-        }
         out.iter().all(|v| v.is_finite()).then_some(out)
     }
 
@@ -959,5 +1010,47 @@ mod tests {
         let (fx, fz) = Solid::to_world(s, c, 0.0, -1.0);
         let f = gamecraft_math::yaw_forward(30.0);
         assert!((fx - f.x).abs() < 1e-12 && (fz - f.z).abs() < 1e-12);
+    }
+
+    /// An axis-aligned box of half extents 1 m and 1 m about the origin, from `bottom` to
+    /// `top`.
+    fn slab(bottom: f64, top: f64) -> Solid {
+        Solid::from_box(&ModelBox {
+            center: [0.0, (bottom + top) / 2.0, 0.0],
+            half: [1.0, (top - bottom) / 2.0, 1.0],
+            yaw_deg: 0.0,
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn a_step_is_a_top_above_the_feet_within_the_step_height_that_the_circle_meets() {
+        let step = slab(0.125, 0.25);
+        // A circle of 0.3 m at the face: its edge reaches 0.1 m into the footprint.
+        assert_eq!(step.step_top([0.0, 1.2], 0.3, 0.0, 1.8), Some(0.25));
+        // The top the character stands on, a wall, a rise over the step height, a circle that
+        // misses it: no step.
+        assert_eq!(step.step_top([0.0, 1.2], 0.3, 0.25, 1.8), None);
+        assert_eq!(slab(0.0, 3.0).step_top([0.0, 1.2], 0.3, 0.0, 1.8), None);
+        assert_eq!(slab(0.0, 0.375).step_top([0.0, 1.2], 0.3, 0.0, 1.8), None);
+        assert_eq!(step.step_top([0.0, 1.5], 0.3, 0.0, 1.8), None);
+        // A body above the head of a character 0.125 m tall is not met.
+        assert_eq!(
+            slab(0.1875, 0.25).step_top([0.0, 1.2], 0.3, 0.0, 0.125),
+            None
+        );
+        assert_eq!(
+            slab(0.1875, 0.25).step_top([0.0, 1.2], 0.3, 0.0, 1.8),
+            Some(0.25)
+        );
+    }
+
+    #[test]
+    fn a_ledge_is_the_top_under_the_circle_at_the_feet() {
+        let step = slab(0.125, 0.25);
+        assert!(step.is_ledge([0.0, 1.2], 0.3, 0.25));
+        // Not at another height, and not when the circle has left the top.
+        assert!(!step.is_ledge([0.0, 1.2], 0.3, 0.2));
+        assert!(!step.is_ledge([0.0, 1.5], 0.3, 0.25));
     }
 }

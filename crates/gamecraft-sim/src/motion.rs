@@ -24,6 +24,9 @@ const PUSH_REACH_MARGIN_M: f64 = 1.0;
 /// Most times a push pass starts again with a square grown as far as the character was carried
 /// before every solid is looked at.
 const MAX_REACHES: usize = 4;
+/// Most steps a held character tries to step up onto in a tick, from the lowest up: a cap on
+/// the work a clutter of low solids around it can ask for.
+const MAX_STEP_TRIES: usize = 8;
 
 /// What a character moves through: the terrain, the solids of the running world, the index
 /// that says which of them are around a place, and a count of the solids tested.
@@ -142,6 +145,62 @@ impl Surroundings<'_> {
     /// there, in the order a walk over every solid would meet them.
     fn around(&self, x: f64, z: f64, reach: f64) -> Vec<&Solid> {
         self.solids.of_ids(&self.index.near([x, z], reach))
+    }
+
+    /// Counts that `n` solids were looked at: the work, counted (AGENTS.md rule 18).
+    fn count(&self, n: usize) {
+        self.tests.set(
+            self.tests
+                .get()
+                .saturating_add(u64::try_from(n).unwrap_or(u64::MAX)),
+        );
+    }
+
+    /// The top a grounded character steps up onto when a solid holds it back from `wanted`
+    /// with its feet at `feet`: of the steps its circle meets there ([`Solid::step_top`]), the
+    /// lowest on which the whole capsule fits, its body as its posture shapes it, as no solid
+    /// pushes the circle at `wanted` once the character stands on it: the first step of the
+    /// stair, as a walker takes them. The [`MAX_STEP_TRIES`] lowest are tried. `None` when
+    /// there is no such step or none fits.
+    fn step_up(
+        &self,
+        wanted: [f64; 2],
+        feet: f64,
+        character: &Character,
+        posture: &Posture,
+    ) -> Option<f64> {
+        let around = self.around(wanted[0], wanted[1], character.radius_m);
+        self.count(around.len());
+        let mut tops: Vec<f64> = around
+            .into_iter()
+            .filter_map(|solid| {
+                solid.step_top(wanted, character.radius_m, feet, character.height_m)
+            })
+            .collect();
+        tops.sort_by(|a, b| a.total_cmp(b));
+        tops.dedup();
+        tops.into_iter()
+            .take(MAX_STEP_TRIES)
+            .find(|&top| self.push_out(wanted, top, character, posture) == wanted)
+    }
+
+    /// Whether a character at (`x`, `z`) with its feet at `feet` is not lowered to `lower`:
+    /// its circle still rests on a top at `feet` ([`Solid::is_ledge`]) and a solid would push
+    /// it there once it stands at `lower`.
+    fn on_a_ledge(
+        &self,
+        p: [f64; 2],
+        feet: f64,
+        lower: f64,
+        character: &Character,
+        posture: &Posture,
+    ) -> bool {
+        let around = self.around(p[0], p[1], character.radius_m);
+        self.count(around.len());
+        around
+            .iter()
+            .any(|solid| solid.is_ledge(p, character.radius_m, feet))
+            && self.push_out(p, lower, character, posture) != p
     }
 
     /// The ground under `x`, `z` for feet that can reach up to `reach`: the highest of the
@@ -339,8 +398,8 @@ impl Surroundings<'_> {
             y = y0 + vy * DT;
         }
 
-        // Horizontal: the wanted step, deep water, the slope limit, the solids, the edge of
-        // the world.
+        // Horizontal: the wanted step, deep water, the slope limit, the solids, a step up onto
+        // what the circle meets when a solid holds the character back, the edge of the world.
         let (mut x, mut z) = self.clamp_horizontal(x0 + vx * DT, z0 + vz * DT);
         if self.deep_water(x0, z0, y0, x, z, y) {
             (x, z) = (x0, z0);
@@ -348,13 +407,23 @@ impl Surroundings<'_> {
         if grounded && self.slope_blocks((x0, z0), (x, z), y, character.max_slope_deg) {
             (x, z) = (x0, z0);
         }
-        let [mut x, mut z] = self.push_out([x, z], y, character, &posture);
-        (x, z) = self.clamp_horizontal(x, z);
+        let wanted = [x, z];
+        let mut place = self.push_out(wanted, y, character, &posture);
+        if grounded
+            && wanted != [x0, z0]
+            && place != wanted
+            && let Some(top) = self.step_up(wanted, y, character, &posture)
+        {
+            y = top;
+            place = wanted;
+        }
+        let (x, z) = self.clamp_horizontal(place[0], place[1]);
 
         // Ground: follow it, land on it, or leave it. A lying body's head end is ahead of its
         // feet: the ground under it counts too, less the eye's height over the feet and the
         // clearance the eye keeps, so the head is not buried in a slope (the feet come off
-        // their own ground by no more than that).
+        // their own ground by no more than that). A grounded character is not lowered off the
+        // top its circle still rests on into what would push it below.
         let under = self.ground(x, z, y0.max(y) + STEP_HEIGHT_M);
         let reach = posture.reach(character);
         let ground = if reach > 0.0 {
@@ -366,10 +435,10 @@ impl Surroundings<'_> {
             under
         };
         if grounded {
-            if ground >= y - STEP_HEIGHT_M {
-                y = ground;
-            } else {
+            if ground < y - STEP_HEIGHT_M {
                 grounded = false;
+            } else if !(ground < y && self.on_a_ledge([x, z], y, ground, character)) {
+                y = ground;
             }
         } else if y <= ground {
             y = ground;
