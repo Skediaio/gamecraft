@@ -32,10 +32,11 @@ use gamecraft_project::{
 };
 use gamecraft_world::attachments::visit_assets;
 use gamecraft_world::{
-    EntityId, IMAGE_EXTENSIONS, ModelBounds, ModelBox, Socket, World, is_image_path, is_model_path,
+    Entity, EntityId, IMAGE_EXTENSIONS, ModelBounds, ModelBox, Socket, World, is_image_path,
+    is_model_path,
 };
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -641,6 +642,13 @@ impl Host {
     /// before every frame; `view.render` does it for the host's [`crate::Pictures`]. A file
     /// that cannot be read is left out: the renderer then draws its stand-in and says why.
     /// Nothing without an open project or a world file's pack.
+    ///
+    /// After the first hand-over only the entities that changed since the last one are
+    /// looked at, each for everything it shows: its own model and every attachment's on it,
+    /// at any depth ([`visit_assets`]). A model that only an attachment names is handed over
+    /// by nobody else, so one mounted, swapped or nested after a picture gets its file at the
+    /// next picture. (Found on showcase.8: the first walk of the world had the attachments'
+    /// models, the walk of the changed entities only the entities' own.)
     pub fn hand_over_assets(&mut self, give: &mut dyn FnMut(&str, Vec<u8>)) {
         let world = self.session.current_world();
         // Only what changed since the last hand-over can name a model not handed over yet: a
@@ -650,12 +658,18 @@ impl Host {
             .as_ref()
             .and_then(|before| world.changed_entities_since(before))
         {
-            Some(changed) => changed
-                .into_iter()
-                .filter_map(|id| world.entity(id)?.model().map(|m| m.asset.clone()))
-                .collect::<std::collections::BTreeSet<String>>()
-                .into_iter()
-                .collect(),
+            Some(changed) => {
+                let mut assets = BTreeSet::new();
+                for id in changed {
+                    if let Some(m) = world.entity(id).and_then(Entity::model) {
+                        assets.insert(m.asset.clone());
+                        visit_assets(m, &mut |asset| {
+                            assets.insert(asset.to_string());
+                        });
+                    }
+                }
+                assets.into_iter().collect()
+            }
             None => used(world).into_keys().collect(),
         };
         self.handed = Some(world.clone());

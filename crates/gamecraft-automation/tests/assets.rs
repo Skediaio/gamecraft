@@ -226,9 +226,12 @@ fn opening_a_pack_with_an_asset_without_a_record_is_refused() {
     );
 }
 
+/// The asset files a renderer was handed: a path inside `assets/` and its size, per hand-over.
+type Handed = Rc<RefCell<Vec<(String, usize)>>>;
+
 /// Remembers which asset files it was handed.
 struct Keeper {
-    given: Rc<RefCell<Vec<(String, usize)>>>,
+    given: Handed,
 }
 
 impl Pictures for Keeper {
@@ -287,11 +290,12 @@ fn with_node(bytes: &[u8], name: &str) -> Vec<u8> {
     glb(&serde_json::to_vec(&doc).unwrap(), &bin)
 }
 
-/// A project with a rifle whose model has the socket `top` (its node `socket_top`), and a
-/// sight for it; nothing is mounted yet.
+/// A project with a rifle whose model has the socket `top` (its node `socket_top`), a sight for
+/// it with a socket of its own (`eye`, its node `socket_eye`) and a lens for that; nothing is
+/// mounted yet.
 fn rifle_and_sight(tag: &str) -> (TempDir, Host) {
     let (dir, mut h) = project(tag);
-    let (wood, _) = demo_images();
+    let (wood, wood2) = demo_images();
     fs::write(
         dir.path().join("downloads/rifle.glb"),
         with_node(&glb_with_image(&wood, "rifle"), "socket_top"),
@@ -299,11 +303,17 @@ fn rifle_and_sight(tag: &str) -> (TempDir, Host) {
     .unwrap();
     fs::write(
         dir.path().join("downloads/sight.glb"),
-        glb_with_image(&wood, "sight"),
+        with_node(&glb_with_image(&wood, "sight"), "socket_eye"),
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("downloads/lens.glb"),
+        glb_with_image(&wood2, "lens"),
     )
     .unwrap();
     import(&mut h, "downloads/rifle.glb", "models/rifle.glb");
     import(&mut h, "downloads/sight.glb", "models/sight.glb");
+    import(&mut h, "downloads/lens.glb", "models/lens.glb");
     ok(
         &mut h,
         "entity.add",
@@ -356,6 +366,124 @@ fn the_renderer_is_handed_the_files_of_an_attachment_s_model() {
             "{name} once: {got:?}"
         );
     }
+}
+
+/// The models (`.glb`, `.gltf`) among the asset files the renderer was handed since the
+/// `mark`th hand-over, by path inside `assets/`, each once, in order. The images of the store
+/// are handed over with their models; the models are what these tests are about.
+fn handed_since(given: &[(String, usize)], mark: usize) -> Vec<String> {
+    let mut out: Vec<String> = given
+        .iter()
+        .skip(mark)
+        .map(|(p, _)| p.clone())
+        .filter(|p| p.ends_with(".glb") || p.ends_with(".gltf"))
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// `rifle_and_sight` with pictures that remember the asset files they are handed, after one
+/// picture: the rifle's file was handed over and nothing else (nothing is mounted yet).
+fn pictured(tag: &str) -> (TempDir, Host, Handed) {
+    let (dir, h) = rifle_and_sight(tag);
+    let given = Rc::new(RefCell::new(Vec::new()));
+    let mut h = h.with_pictures(Box::new(Keeper {
+        given: given.clone(),
+    }));
+    ok(&mut h, "view.render", json!({"width": 32, "height": 32}));
+    assert_eq!(
+        handed_since(&given.borrow(), 0),
+        vec!["models/rifle.glb".to_string()],
+        "nothing is mounted: only the rifle's file is handed over"
+    );
+    (dir, h, given)
+}
+
+/// One picture; the asset files the renderer was handed for it.
+fn one_picture(h: &mut Host, given: &Handed) -> Vec<String> {
+    let before = given.borrow().len();
+    ok(h, "view.render", json!({"width": 32, "height": 32}));
+    handed_since(&given.borrow(), before)
+}
+
+/// Found on showcase.8 by a game's probe: a model only an attachment names was handed over
+/// when it was mounted before the first picture, and never when it was mounted after one. The
+/// hand-over after a picture looks at the entities that changed since the last one, and it
+/// looked at their own models only.
+#[test]
+fn an_attachment_mounted_after_a_picture_is_handed_over_at_the_next_one() {
+    let (_dir, mut h, given) = pictured("assets-provide-mounted-later");
+    ok(
+        &mut h,
+        "attachment.add",
+        json!({"entity": "Rifle", "socket": "top", "asset": "models/sight.glb"}),
+    );
+    assert_eq!(
+        one_picture(&mut h, &given),
+        vec!["models/sight.glb".to_string()],
+        "the sight was mounted since the last picture: its file is handed over now, by {:?}",
+        given.borrow()
+    );
+    // Nothing changed since: nothing is handed over again.
+    assert!(
+        one_picture(&mut h, &given).is_empty(),
+        "{:?}",
+        given.borrow()
+    );
+}
+
+/// The attachment of an attachment too: what the root entity shows since the change, at every
+/// depth.
+#[test]
+fn an_attachment_mounted_on_an_attachment_after_a_picture_is_handed_over() {
+    let (_dir, mut h, given) = pictured("assets-provide-nested-later");
+    ok(
+        &mut h,
+        "attachment.add",
+        json!({"entity": "Rifle", "socket": "top", "asset": "models/sight.glb"}),
+    );
+    assert_eq!(
+        one_picture(&mut h, &given),
+        vec!["models/sight.glb".to_string()]
+    );
+    ok(
+        &mut h,
+        "attachment.add",
+        json!({"entity": "Rifle", "path": ["top"], "socket": "eye", "asset": "models/lens.glb"}),
+    );
+    assert_eq!(
+        one_picture(&mut h, &given),
+        vec!["models/lens.glb".to_string()],
+        "the lens on the sight on the rifle: its file is handed over, by {:?}",
+        given.borrow()
+    );
+}
+
+/// What `attachment.set` puts in the place of another model after a picture.
+#[test]
+fn a_model_an_attachment_set_puts_after_a_picture_is_handed_over() {
+    let (_dir, mut h, given) = pictured("assets-provide-set-later");
+    ok(
+        &mut h,
+        "attachment.add",
+        json!({"entity": "Rifle", "socket": "top", "asset": "models/sight.glb"}),
+    );
+    assert_eq!(
+        one_picture(&mut h, &given),
+        vec!["models/sight.glb".to_string()]
+    );
+    ok(
+        &mut h,
+        "attachment.set",
+        json!({"entity": "Rifle", "path": ["top"], "asset": "models/lens.glb"}),
+    );
+    assert_eq!(
+        one_picture(&mut h, &given),
+        vec!["models/lens.glb".to_string()],
+        "the lens took the sight's place since the last picture: its file is handed over, by {:?}",
+        given.borrow()
+    );
 }
 
 #[test]

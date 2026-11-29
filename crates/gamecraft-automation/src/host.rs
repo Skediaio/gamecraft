@@ -325,7 +325,8 @@ pub struct Host {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) provided: std::collections::BTreeSet<String>,
     /// The world shown when the models' files were last handed over: the next hand-over looks
-    /// only at the entities that differ from it (`None`: at every entity). Reset wherever
+    /// only at the entities that differ from it, at everything each of them shows (its own
+    /// model and its attachments'), or at every entity when that is `None`. Reset wherever
     /// `provided` is, since a changed catalog may now provide what was missing.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) handed: Option<gamecraft_world::World>,

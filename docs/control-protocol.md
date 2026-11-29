@@ -388,9 +388,10 @@ when it names one, and `materials` is the world's table with every field, when i
   above the file and none given, or the pack has no such file) and what to do (`--pack DIR`,
   `file.open` `pack`, or `asset.import`). A road whose material's image no pack provides, or
   that cannot be read, is drawn in its flat colour with a problem line naming the image. The
-  models mounted as attachments are handed over and named as the entities' own are: one no pack
-  provides is a stand-in on its socket. Without a renderer the answer is an error that says a
-  renderer is needed.
+  models mounted as attachments are handed over and named as the entities' own are, from the
+  first picture on and again when one is mounted after a picture: a model no pack provides is
+  a stand-in on its socket. Without a renderer the answer is an error that says a renderer is
+  needed.
 - **Dirty.** The host knows whether the document changed since it was opened, saved or
   started (`Host::is_dirty`).
 - **Controls** (`docs/design/controls.md`). The controls are data: named actions, bindings
