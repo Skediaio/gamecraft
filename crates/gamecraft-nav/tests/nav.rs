@@ -590,24 +590,21 @@ fn solids_of_an_entity_follow_the_simulation() {
     assert!(solid.footprint.contains(12.5, -4.0) && !solid.footprint.contains(10.0, -2.0));
 }
 
-/// A solid box named `name` of `size` with its base centre on (`x`, `y`, `z`), tipped by a pitch
-/// and a roll about that point.
+/// A solid box named `name` of `size` with its base centre at `at`, tipped by `tilt`, its
+/// pitch and its roll in degrees, about that point.
 fn tipped_box(
     world: &mut World,
     name: &str,
-    x: f64,
-    y: f64,
-    z: f64,
+    at: [f64; 3],
     size: [f64; 3],
-    pitch_deg: f64,
-    roll_deg: f64,
+    tilt: [f64; 2],
 ) -> EntityId {
     world
         .add_entity(EntityDraft {
             name: name.into(),
-            position: [x, y, z],
-            pitch_deg,
-            roll_deg,
+            position: at,
+            pitch_deg: tilt[0],
+            roll_deg: tilt[1],
             components: vec![Component::Shape(Shape {
                 kind: ShapeKind::Box,
                 size,
@@ -627,12 +624,9 @@ fn a_tipped_box_is_the_prism_around_where_it_lies() {
     let id = tipped_box(
         &mut world,
         "Pitched",
-        10.0,
-        1.0,
-        -4.0,
+        [10.0, 1.0, -4.0],
         [2.0, 4.0, 6.0],
-        90.0,
-        0.0,
+        [90.0, 0.0],
     );
     let entity = world.entity(id).unwrap();
     let mut solids = Vec::new();
@@ -659,12 +653,9 @@ fn a_tipped_box_is_the_prism_around_where_it_lies() {
     let id = tipped_box(
         &mut world,
         "Rolled",
-        -10.0,
-        0.0,
-        4.0,
+        [-10.0, 0.0, 4.0],
         [2.0, 4.0, 6.0],
-        0.0,
-        45.0,
+        [0.0, 45.0],
     );
     let entity = world.entity(id).unwrap();
     let mut solids = Vec::new();

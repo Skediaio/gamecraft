@@ -599,9 +599,7 @@ impl Tilted {
     /// point of its outline when the centre is outside it. A wall (the column from the feet
     /// up by more than a step) is no ceiling, nor is what the head as it is already touches.
     fn ceiling(&self, p: [f64; 2], radius: f64, feet: f64, now: f64, wanted: f64) -> Option<f64> {
-        if self.push_out_of(p, radius).is_none() {
-            return None;
-        }
+        self.push_out_of(p, radius)?;
         let q = if inside(self.outline()?, p) {
             p
         } else {
