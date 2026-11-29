@@ -285,11 +285,15 @@ fn parts() -> Vec<ModelBox> {
             center: [0.0, 1.0, 0.0],
             half: [0.1, 1.0, 2.0],
             yaw_deg: 0.0,
+            pitch_deg: 0.0,
+            roll_deg: 0.0,
         },
         ModelBox {
             center: [1.0, 1.0, 0.0],
             half: [0.1, 1.0, 2.0],
             yaw_deg: 0.0,
+            pitch_deg: 0.0,
+            roll_deg: 0.0,
         },
     ]
 }

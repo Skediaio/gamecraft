@@ -10,6 +10,7 @@
     clippy::indexing_slicing
 )]
 
+use gamecraft_math::Portable;
 use gamecraft_sim::{Event, EventKind, Sim};
 use gamecraft_world::{
     Component, EntityDraft, EntityId, Launcher, MadeOf, Material, Model, ModelBox, ModelCollider,
@@ -32,6 +33,8 @@ fn m855() -> Launcher {
         muzzle_height_m: 1.5,
         max_flight_s: 10.0,
         sound_range_m: 0.0,
+        sight_height_m: None,
+        zero_m: None,
         diameter_mm: Some(5.7),
         penetrator: 0.6,
     }
@@ -243,6 +246,90 @@ fn a_556_round_goes_through_drywall_keeps_most_of_its_speed_and_hits_what_is_beh
     );
     assert_eq!(hit_material, None);
     assert_eq!(depth_m, None);
+    assert_eq!(names(&events), ["penetrate", "hit"]);
+    assert_eq!(sim.layers_crossed(), 1);
+}
+
+#[test]
+fn a_round_goes_through_a_wall_tipped_towards_it_by_the_chord_it_cuts() {
+    let mut w = range();
+    let gun = add_gun(&mut w, [0.0, 0.0, 0.0], m855());
+    // A board of drywall leaning back 20 degrees, its centre where the bore's line crosses it
+    // 10 m north: the round cuts a chord of 12 mm over the cosine of 20 degrees.
+    let tilt = gamecraft_math::Orientation {
+        yaw_deg: 0.0,
+        pitch_deg: 20.0,
+        roll_deg: 0.0,
+    };
+    let centre = [0.0, 1.5, -10.0];
+    let up_the_board = tilt.turn([0.0, 1.5, 0.0]);
+    let position = [
+        centre[0] - up_the_board[0],
+        centre[1] - up_the_board[1],
+        centre[2] - up_the_board[2],
+    ];
+    let wall = w
+        .add_entity(EntityDraft {
+            name: "Wall".into(),
+            position,
+            pitch_deg: 20.0,
+            components: vec![
+                Component::Shape(Shape {
+                    kind: ShapeKind::Box,
+                    size: [60.0, 3.0, 0.012],
+                    solid: true,
+                    ..Shape::default()
+                }),
+                Component::Material(MadeOf {
+                    material: "drywall".into(),
+                }),
+            ],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let target = add_target(&mut w, [0.0, 0.0, -20.0]);
+    let (sim, events) = shoot(w, gun, 0.0, 0.0);
+    let EventKind::Penetrate {
+        target: through,
+        point,
+        exit,
+        normal,
+        thickness_m,
+        ..
+    } = one(&events, "penetrate")
+    else {
+        panic!("{:?}", names(&events))
+    };
+    assert_eq!(through, wall);
+    let chord = 0.012 / gamecraft_math::deg_to_rad(20.0).pcos();
+    assert!(
+        (thickness_m - chord).abs() < 2e-4,
+        "{thickness_m} against {chord}"
+    );
+    // The face it met is the board's: its normal is the board's own, turned as the board is.
+    let board_normal = tilt.turn([0.0, 0.0, 1.0]);
+    let facing = if normal[2] * board_normal[2] >= 0.0 {
+        1.0
+    } else {
+        -1.0
+    };
+    for a in 0..3 {
+        assert!(
+            (normal[a] - facing * board_normal[a]).abs() < 1e-9,
+            "{normal:?} against {board_normal:?}"
+        );
+    }
+    // In near the board's centre, out the chord further along the flight.
+    assert!((point[2] + 10.0).abs() < 1e-2, "{point:?}");
+    let along = [exit[0] - point[0], exit[1] - point[1], exit[2] - point[2]];
+    let flown = (along[0] * along[0] + along[1] * along[1] + along[2] * along[2]).sqrt();
+    assert!((flown - chord).abs() < 2e-4, "{flown} against {chord}");
+    assert!(along[2] < 0.0, "{along:?}");
+    // And it hits the one behind, as through an upright board.
+    let EventKind::Hit { target: hit, .. } = one(&events, "hit") else {
+        panic!("{:?}", names(&events))
+    };
+    assert_eq!(hit, Some(target));
     assert_eq!(names(&events), ["penetrate", "hit"]);
     assert_eq!(sim.layers_crossed(), 1);
 }
@@ -470,6 +557,8 @@ fn a_round_without_a_diameter_stops_at_any_wall_and_one_without_a_material_too()
                 center: [0.0, 1.5, 0.0],
                 half: [2.0, 1.5, 0.1],
                 yaw_deg: 0.0,
+                pitch_deg: 0.0,
+                roll_deg: 0.0,
             }],
         )]),
         BTreeMap::from([(
@@ -514,11 +603,15 @@ fn the_parts_of_a_model_are_made_of_what_their_nodes_say_else_of_the_entity() {
                     center: [-1.0, 1.5, 0.0],
                     half: [1.0, 1.5, 0.1],
                     yaw_deg: 0.0,
+                    pitch_deg: 0.0,
+                    roll_deg: 0.0,
                 },
                 ModelBox {
                     center: [1.0, 1.5, 0.0],
                     half: [1.0, 1.5, 0.1],
                     yaw_deg: 0.0,
+                    pitch_deg: 0.0,
+                    roll_deg: 0.0,
                 },
             ],
         )]),

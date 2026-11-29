@@ -1107,6 +1107,111 @@ mod tests {
     }
 
     #[test]
+    fn a_box_with_only_a_yaw_is_cut_the_same_oriented_and_by_the_yaw() {
+        let (center, half) = ([1.0, 0.5, -2.0], [2.0, 1.0, 0.5]);
+        let rays = [
+            ([0.0, 0.5, 9.0], [0.0, 0.0, -1.0]),
+            ([5.0, 0.5, -2.0], [-1.0, 0.0, 0.0]),
+            ([1.1, 0.5, -2.0], [1.0, 0.0, 0.0]),
+            ([1.2, 10.0, -1.9], [0.0, -3.0, 0.0]),
+            ([1.0, 0.5, -9.0], [0.0, 0.0, 1.0]),
+        ];
+        for (origin, direction) in rays {
+            for yaw in [0.0, 30.0, 45.0, 90.0, 213.5, -760.0] {
+                let by_yaw = cut_box(origin, direction, center, half, yaw);
+                let oriented =
+                    cut_box_oriented(origin, direction, center, half, Orientation::yaw(yaw));
+                assert_eq!(by_yaw, oriented, "{origin:?} {direction:?} yaw {yaw}");
+                assert_eq!(
+                    ray_box(origin, direction, center, half, yaw),
+                    oriented.map(|cut| cut.hit)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_tipped_box_is_cut_through_its_own_thickness_with_its_exit() {
+        // A slab 6 m long in z and 1 m thick in y, tipped 90 degrees about x: it stands 4 m
+        // tall in y, as its length does, and is 1 m deep in z.
+        let (half, center) = ([3.0, 0.5, 2.0], [0.0; 3]);
+        let tipped = Orientation {
+            yaw_deg: 10.0,
+            pitch_deg: 90.0,
+            roll_deg: 0.0,
+        };
+        let (origin, up) = ([0.0, -5.0, 0.0], [0.0, 1.0, 0.0]);
+        let cut = cut_box_oriented(origin, up, center, half, tipped).unwrap();
+        // In at its foot (3 m on) and out at its top (7 m on): the 4 m of its length, not the
+        // 1 m of the slab untilted.
+        assert!(
+            close(cut.hit.distance_m, 3.0) && close3(cut.hit.normal, [0.0, -1.0, 0.0]),
+            "{cut:?}"
+        );
+        assert!(
+            close(cut.exit.distance_m, 7.0) && close3(cut.exit.normal, [0.0, 1.0, 0.0]),
+            "{cut:?}"
+        );
+        let flat = cut_box_oriented(origin, up, center, half, Orientation::yaw(10.0)).unwrap();
+        assert!(
+            close(flat.hit.distance_m, 4.5) && close(flat.exit.distance_m, 5.5),
+            "{flat:?}"
+        );
+        // The entry and the exit lie on the tipped box's surface: in its own frame one
+        // coordinate is at a half extent and the others within theirs.
+        for hit in [cut.hit, cut.exit] {
+            let local = tipped.unturn(sub(along(origin, up, hit.distance_m), center));
+            let on_face = (0..3).any(|a| close(local[a].abs(), half[a]));
+            let inside = (0..3).all(|a| local[a].abs() <= half[a] + 1e-9);
+            assert!(on_face && inside, "{local:?}");
+        }
+        assert_eq!(
+            ray_box_oriented(origin, up, center, half, tipped),
+            Some(cut.hit)
+        );
+        // A ray from inside leaves through the top: in at 0, out 2 m on.
+        let cut = cut_box_oriented([0.0, 0.0, 0.0], up, center, half, tipped).unwrap();
+        assert!(
+            close(cut.hit.distance_m, 0.0) && close(cut.exit.distance_m, 2.0),
+            "{cut:?}"
+        );
+    }
+
+    #[test]
+    fn a_tipped_cylinder_is_cut_through_its_side_with_its_exit() {
+        // A cylinder 2 m tall tipped 90 degrees about x lies along z: a ray up through the
+        // middle of its axis crosses its side, 1 m of it (its diameter).
+        let (base, radius, height) = ([0.0; 3], 0.5, 2.0);
+        let tipped = Orientation {
+            yaw_deg: 0.0,
+            pitch_deg: 90.0,
+            roll_deg: 0.0,
+        };
+        let middle = tipped.turn([0.0, height / 2.0, 0.0]);
+        let origin = [middle[0], middle[1] - 5.0, middle[2]];
+        let up = [0.0, 1.0, 0.0];
+        let cut = cut_cylinder_oriented(origin, up, base, radius, height, tipped).unwrap();
+        assert!(
+            close(cut.hit.distance_m, 4.5) && close3(cut.hit.normal, [0.0, -1.0, 0.0]),
+            "{cut:?}"
+        );
+        assert!(
+            close(cut.exit.distance_m, 5.5) && close3(cut.exit.normal, [0.0, 1.0, 0.0]),
+            "{cut:?}"
+        );
+        assert_eq!(
+            ray_cylinder_oriented(origin, up, base, radius, height, tipped),
+            Some(cut.hit)
+        );
+        // With only a yaw it is the upright cut: in through the base, out through the top.
+        let origin = [0.0, -5.0, 0.0];
+        let yawed = cut_cylinder_oriented(origin, up, base, radius, height, Orientation::yaw(20.0));
+        assert_eq!(yawed, cut_cylinder(origin, up, base, radius, height));
+        let yawed = yawed.unwrap();
+        assert!(close(yawed.hit.distance_m, 5.0) && close(yawed.exit.distance_m, 7.0));
+    }
+
+    #[test]
     fn inside_is_distance_zero_against_the_ray() {
         let h = ray_box([0.1, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0; 3], [1.0; 3], 30.0).unwrap();
         assert_eq!(h.distance_m, 0.0);

@@ -36,6 +36,8 @@ fn m855() -> Launcher {
         sound_range_m: 800.0,
         sight_height_m: None,
         zero_m: None,
+        diameter_mm: None,
+        penetrator: 1.0,
     }
 }
 
