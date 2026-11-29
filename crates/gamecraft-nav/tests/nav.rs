@@ -575,6 +575,98 @@ fn tiles_link_across_their_borders_and_sides_pair_up() {
 }
 
 #[test]
+fn a_border_links_its_edges_by_place_not_by_rectangle() {
+    // Tiles of 16 m, 64 columns. North of the line z = 0, in tile [0, -1]: a block leaves the
+    // ground under it walkable only in the last three rows, west of a wall that runs down to the
+    // line; east of that wall the ground is open from the first row on, the same run in every
+    // row. So the rectangle east of the wall, made in the first row, has the lower index and
+    // touches the south border east of the rectangle of the band. South of the line, in tile
+    // [0, 0], the wall goes on from the line and splits the ground in two. The borders were
+    // listed by rectangle, and the sweep that pairs two of them had passed the west edge of
+    // the south tile by the time it came to the band of the north one: the way from the band
+    // to the ground south of the line went round through the tiles west of both instead of
+    // over the line (found on a large map, 2026-11-29: the first route point of a patrol was
+    // shut in by a tile line).
+    let (mut world, field) = flat(32.0);
+    box_(&mut world, "Block", 3.5, 0.0, -8.5, [7.0, 3.0, 15.0], 0.0);
+    box_(
+        &mut world,
+        "Wall north",
+        7.5,
+        0.0,
+        -8.0,
+        [1.0, 3.0, 16.0],
+        0.0,
+    );
+    box_(
+        &mut world,
+        "Wall south",
+        7.5,
+        0.0,
+        8.0,
+        [1.0, 3.0, 16.0],
+        0.0,
+    );
+    let agent = Agent::new();
+    let mut set = build(&world, &field, 16.0, agent);
+    let north = set.meshes.get(&[0, -1]).unwrap().clone();
+    let south = set.meshes.get(&[0, 0]).unwrap().clone();
+    // North: the roofs (the block's, and the wall's down to the line), the open ground east
+    // of the wall from the first row on, and the band under the block.
+    assert_eq!(north.rects.len(), 4, "{:?}", north.rects);
+    let (east, band) = (1usize, 3usize);
+    assert!(
+        north.rects[east].r0 < 61 && north.rects[east].r1 == 63,
+        "{:?}",
+        north.rects
+    );
+    assert!(
+        north.rects[band].r0 == 61 && north.rects[band].r1 == 63,
+        "{:?}",
+        north.rects
+    );
+    assert!(
+        north.rects[east].c0 > north.rects[band].c1,
+        "the lower index lies east: {:?}",
+        north.rects
+    );
+    let south_border = &north.border[gamecraft_nav::tile::SOUTH];
+    assert_eq!(south_border.len(), 3, "{south_border:?}");
+    assert!(
+        south_border.windows(2).all(|w| w[0].lo <= w[1].lo),
+        "a border is listed by place: {south_border:?}"
+    );
+    // South: the ground west of the wall, the wall's roof, the ground east of it.
+    assert_eq!(south.rects.len(), 3, "{:?}", south.rects);
+    let crossings = gamecraft_nav::path::across(
+        &north,
+        gamecraft_nav::tile::SOUTH,
+        &south,
+        agent.key().unwrap().climb_mm,
+    );
+    assert_eq!(crossings.len(), 3, "{crossings:?}");
+    assert!(
+        crossings
+            .iter()
+            .any(|(a, b, _)| *a == band as u32 && *b == 0),
+        "the band joins the west of the south tile: {crossings:?}"
+    );
+    // Over the line: a step, not a way round through the tiles west of both.
+    let found = path(&mut set, agent, place(3.5, -0.25), place(3.5, 0.125));
+    assert!(
+        found.length_m < 0.6,
+        "{} {:?}",
+        found.length_m,
+        corners(&found)
+    );
+    let pts = corners(&found);
+    assert!(
+        pts.iter().all(|p| p[0] < 5.0 && p[2].abs() < 0.3),
+        "{pts:?}"
+    );
+}
+
+#[test]
 fn solids_of_an_entity_follow_the_simulation() {
     let (mut world, _field) = flat(64.0);
     let id = box_(&mut world, "Turned", 10.0, 1.0, -4.0, [2.0, 3.0, 6.0], 90.0);

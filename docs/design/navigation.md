@@ -60,7 +60,14 @@ covers x from `tx * TILE_M` to `(tx + 1) * TILE_M`, the same for z. `nav.build {
 chooses 16, 32 (the first size), 64 or 128. A tile's voxels are the world's voxels: tile
 borders fall on voxel borders, so two tiles see the same heights and solids along their common
 line, and their portals meet exactly. A place that falls in the voxel between two tiles' polygons
-snaps half a voxel to the nearer one.
+snaps half a voxel to the nearer one. Each border lists the edges of its rectangles by place on
+the border. Until 2026-11-29 the list was ordered by rectangle, and the sweep that pairs a
+border with the one across the line had passed the edge it needed by the time it came to a
+rectangle of a lower index further along: such a pair got no portal, with both sides walkable,
+and a way between them went round through other tiles or was not found at all (the first route
+point of a patrol on a large map was shut in by a tile line that way). A region is kept by its
+ground inside one tile (2 m²): a way narrower than that in a tile is dropped there, though it
+goes on in the next.
 
 **A project's cells** (`design/projects.md`: `cell_size_m`, 16 m to 16 km, 512 usual) hold
 whole tiles when the cell size is a multiple of the tile size, which every power of two from the
@@ -229,3 +236,5 @@ neighbour), the first thing to tighten when a large world asks for all its tiles
   ramp is planned round, not over.
 - Merging rectangles into larger convex polygons (Hertel–Mehlhorn), which would cut the polygon
   count of organic boundaries; off-mesh links (a jump, a ladder); a mesh kept in a project.
+- A region counted over the tiles it crosses: one with less than 2 m² inside a tile is dropped
+  there, so a band of one row along a tile's edge ends at the tile (found 2026-11-29).
