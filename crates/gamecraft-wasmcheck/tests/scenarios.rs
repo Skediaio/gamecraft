@@ -132,7 +132,7 @@ const EXPR_HASHES: [&str; 23] = [
     "54fd46bf77152692", // tick 540
     "1e0ec72dbfad2fe6", // tick 600
     "1797badf3f23ccfc", // warned
-    "ecc24113be58acc4", // vars and messages
+    "7f1f2f08fa3a7cca", // vars and messages
 ];
 
 #[test]

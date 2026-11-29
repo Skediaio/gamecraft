@@ -962,16 +962,16 @@ pub fn expressions(hashes: &mut Hashes) -> Result<(), String> {
     let warned = warned.ok_or_else(|| "the hit never reached the target's trigger".to_owned())?;
     let text = warned.to_string();
     play.hashes.push(("warned".to_owned(), hash_text(&text)));
-    let state = run(&mut play.session, "sim.state", &json!({"hash": false}))?;
-    let vars_messages = state
+    let inspect = run(&mut play.session, "scenario.inspect", &json!({}))?;
+    let vars = inspect
         .get("vars")
         .cloned()
-        .ok_or("sim.state lists no vars")?;
-    let messages = state
+        .ok_or("scenario.inspect lists no vars")?;
+    let messages = inspect
         .get("messages")
         .cloned()
-        .ok_or("sim.state lists no messages")?;
-    let text = json!([vars_messages, messages]).to_string();
+        .ok_or("scenario.inspect lists no messages")?;
+    let text = json!([vars, messages]).to_string();
     play.hashes
         .push(("vars and messages".to_owned(), hash_text(&text)));
     Ok(())
