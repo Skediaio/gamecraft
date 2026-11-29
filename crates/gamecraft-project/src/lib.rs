@@ -31,7 +31,10 @@
 //! at) are found there by the same walk for the host and the renderer. The images the models share are the pack's
 //! **texture store** ([`textures`]): an import extracts them into `assets/textures/<hash>.<ext>`.
 //! A model's **collision parts** ([`model::Collider`]): the boxes a `mesh` collider collides as,
-//! from the file's `*_collider` nodes or from its meshes, measured by the same walk.
+//! from the file's `*_collider` nodes or from its meshes, measured by the same walk. Its
+//! **skins** ([`skin`]): the joints of every skin with their inverse bind matrices, read by the
+//! same function for the host and the renderer; a skinned primitive is measured in the bind
+//! pose.
 //!
 //! Pure: no files, no clock. The host reads and writes the files (`gamecraft-automation`).
 
@@ -51,6 +54,7 @@ mod paths;
 mod project;
 mod resolve;
 pub mod reticle;
+pub mod skin;
 mod terrain;
 mod text;
 pub mod textures;
@@ -71,7 +75,8 @@ pub use layer::LAYER_FORMAT;
 pub use lod::{
     DRAW_COVERAGE, Levels, LodDistances, LodOverride, LodSource, MIN_MODEL_SIZE_M,
     REFERENCE_FOV_Y_DEG, REFERENCE_HEIGHT_PX, SWITCH_COVERAGE, check_coverage, coarser_check,
-    extend_bounds, follows_scale, from_coverage, levels_of, lod_name, rule, size_across,
+    extend_bounds, extend_with, follows_scale, from_coverage, levels_of, lod_name, rule,
+    size_across,
 };
 pub use manifest::{Dependency, MAX_PACKS, Manifest, PACK_FORMAT, dependency_order};
 pub use model::{
@@ -88,5 +93,6 @@ pub use project::{
     manifests, pack_assets,
 };
 pub use reticle::Reticle;
+pub use skin::{AnimationSummary, INFLUENCES, MAX_JOINTS, SkeletonSummary, SkinSummary};
 pub use terrain::TERRAIN_EDITS_FORMAT;
 pub use textures::{TEXTURES_DIR, content_hash, is_texture};

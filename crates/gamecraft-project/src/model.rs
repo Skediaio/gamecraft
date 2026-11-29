@@ -20,6 +20,13 @@
 //! `extras.gamecraft.reticle` ([`crate::reticle`]), read in the walk that measures the
 //! sockets; what is broken in a declaration is a warning too.
 //!
+//! **Skins** ([`ModelSummary::skeleton`], [`crate::skin`]): a primitive that a node with a
+//! skin shows is measured in the bind pose (the transform of its node is not applied, as the
+//! glTF skinning rule says), so the bounding box and the box of a `mesh` collider are those
+//! of the skinned mesh as it stands when nothing moves. A skin that cannot be read is
+//! refused with a sentence and its primitives are measured as rigid ones. A model without
+//! skins is measured exactly as before.
+//!
 //! Read with the `gltf` crate's parser (no import feature: the bytes are given). The bounding box
 //! is computed in `f64` with plain multiplications and additions over the node transforms the
 //! file gives, so it is the same bits on every platform: the simulation's state hash depends on
@@ -79,6 +86,13 @@ pub struct ModelSummary {
     /// its file (`extras.gamecraft.hold` on a node), `None` when it declares none, and the
     /// centre of the lens of an optic that declares a reticle.
     pub held: gamecraft_world::HeldModel,
+    /// What the file says of the model's skins: the joints, their root and names, the
+    /// influences, and what is wrong with them; `None` for a file without skins.
+    pub skeleton: Option<crate::skin::SkeletonSummary>,
+    /// The node animations of the file ([`crate::skin::read_animations`]): the name, the
+    /// duration and the channels of each, and how many joints it moves. Empty for a file
+    /// without.
+    pub animations: Vec<crate::skin::AnimationSummary>,
 }
 
 /// Where a model's collision parts come from.
@@ -158,14 +172,15 @@ impl ModelSummary {
     }
 
     /// Everything that is wrong with the model's file, as sentences an agent can act on: what
-    /// is broken in its levels ([`Self::lod`], `asset.list`'s `lod_warnings`) and what is not
-    /// as its collision geometry was meant (the note of [`Self::collider`]). The model is drawn
-    /// and collides all the same.
+    /// is broken in its levels ([`Self::lod`], `asset.list`'s `lod_warnings`), what is not as
+    /// its collision geometry was meant (the note of [`Self::collider`]) and what is wrong
+    /// with its skins ([`Self::skeleton`]). The model is drawn and collides all the same.
     pub fn warnings(&self) -> Vec<String> {
         self.lod
             .warnings
             .iter()
             .chain(self.collider.note.iter())
+            .chain(self.skeleton.iter().flat_map(|s| s.warnings.iter()))
             .cloned()
             .collect()
     }
@@ -358,7 +373,40 @@ pub fn inspect(
     let from_colliders = !plan.colliders.is_empty();
     let mut part_lo: BTreeMap<usize, [f64; 3]> = BTreeMap::new();
     let mut part_hi: BTreeMap<usize, [f64; 3]> = BTreeMap::new();
-    for visit in crate::lod::walk(doc, &plan)? {
+    // The skins, read once over every primitive the walks reach ([`crate::skin`]): a skinned
+    // primitive is measured in the bind pose.
+    let has_skins = doc.skins().next().is_some();
+    let visits = crate::lod::walk(doc, &plan)?;
+    let collider_visits = if from_colliders || has_skins {
+        colliders(doc, &plan)?
+    } else {
+        Vec::new()
+    };
+    let skeleton = has_skins.then(|| {
+        let all: Vec<lod::Visit<'_>> = visits
+            .iter()
+            .cloned()
+            .chain(collider_visits.iter().cloned())
+            .collect();
+        crate::skin::read(doc, &all, &data)
+    });
+    // Grows a box over the vertices of a primitive: where the bind pose puts them when it is
+    // skinned, where its node puts them otherwise.
+    let measure = |node: usize,
+                   p: &gltf::Primitive,
+                   world: &[f64; 16],
+                   positions: &[[f32; 3]],
+                   lo: &mut [f64; 3],
+                   hi: &mut [f64; 3]| {
+        match skeleton
+            .as_ref()
+            .and_then(|s| s.points_of(node, p.index(), positions))
+        {
+            Some(points) => lod::extend_with(points, lo, hi),
+            None => lod::extend_bounds(world, positions, lo, hi),
+        }
+    };
+    for visit in visits {
         let p = visit.primitive;
         let count_of = |n: u64| match p.mode() {
             gltf::mesh::Mode::Triangles => n / 3,
@@ -403,20 +451,20 @@ pub fn inspect(
                 level_hi.get_mut(k),
             ) {
                 *slot = slot.saturating_add(drawn);
-                crate::lod::extend_bounds(&visit.world, &positions, lo, hi);
+                measure(visit.node, &p, &visit.world, &positions, lo, hi);
             }
         }
         // Without collider nodes every mesh of the finest level is a part.
         if !from_colliders && visit.drawn_at & 1 == 1 {
             let lo = part_lo.entry(visit.node).or_insert([f64::INFINITY; 3]);
             let hi = part_hi.entry(visit.node).or_insert([f64::NEG_INFINITY; 3]);
-            lod::extend_bounds(&visit.world, &positions, lo, hi);
+            measure(visit.node, &p, &visit.world, &positions, lo, hi);
         }
-    }
+    } // A collider node with a skin is measured in the bind pose too.
     if from_colliders {
-        for visit in colliders(doc, &plan)? {
-            let p = visit.primitive;
-            check_primitive(&p)?;
+        for visit in &collider_visits {
+            let p = &visit.primitive;
+            check_primitive(p)?;
             let r = p.reader(data);
             let Some(positions) = r.read_positions() else {
                 continue;
@@ -424,7 +472,7 @@ pub fn inspect(
             let positions: Vec<[f32; 3]> = positions.collect();
             let lo = part_lo.entry(visit.node).or_insert([f64::INFINITY; 3]);
             let hi = part_hi.entry(visit.node).or_insert([f64::NEG_INFINITY; 3]);
-            lod::extend_bounds(&visit.world, &positions, lo, hi);
+            measure(visit.node, p, &visit.world, &positions, lo, hi);
         }
     }
     let lod = plan.finish(&level_triangles);
@@ -496,6 +544,8 @@ pub fn inspect(
         nodes: crate::lod::node_names(doc),
         reticles: declared.reticles,
         held,
+        skeleton: skeleton.map(|s| s.summary(doc)),
+        animations: crate::skin::read_animations(doc, &data),
     })
 }
 
@@ -746,7 +796,9 @@ pub fn check_accessor(
 }
 
 /// Checks the accessors of a primitive that a reader of positions, normals, the first texture
-/// coordinates and indices reads ([`check_accessor`]).
+/// coordinates and indices reads ([`check_accessor`]). The joints and weights of a skin are
+/// checked apart, by [`crate::skin::check_attributes`]: a broken skin refuses the skin, not
+/// the model.
 pub fn check_primitive(p: &gltf::Primitive) -> Result<(), String> {
     use gltf::Semantic;
     use gltf::accessor::{DataType as D, Dimensions as V};

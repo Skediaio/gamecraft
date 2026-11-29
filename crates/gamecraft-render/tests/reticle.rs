@@ -563,6 +563,8 @@ fn walker() -> (World, gamecraft_world::HeightField, EntityId) {
                     position: OPTIC,
                     rotation: [0.0, 0.0, 0.0, 1.0],
                     hides: Vec::new(),
+                    joint: None,
+                    local: Default::default(),
                     covers: Vec::new(),
                 },
             )]

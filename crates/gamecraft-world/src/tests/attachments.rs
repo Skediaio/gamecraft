@@ -18,6 +18,8 @@ fn socket(position: [f64; 3], rotation: [f64; 4]) -> Socket {
         position,
         rotation,
         hides: Vec::new(),
+        joint: None,
+        local: Default::default(),
         covers: Vec::new(),
     }
 }
@@ -475,6 +477,8 @@ fn hiding(position: [f64; 3], rotation: [f64; 4], names: &[&str]) -> Socket {
         position,
         rotation,
         hides: names.iter().map(|n| n.to_string()).collect(),
+        joint: None,
+        local: Default::default(),
         covers: Vec::new(),
     }
 }
