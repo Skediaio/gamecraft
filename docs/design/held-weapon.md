@@ -2,10 +2,12 @@
 
 What a character carries, seen from its own eyes: in the first person the weapon mounted on
 the character's model is drawn relative to the eye, at the hip by default and aimed down its
-sights while the aim button is held. Status: built 2026-11-28 (roadmap M10, pulled forward by
-a play test: the rifle sat right in front of the eye, never turned with the look, and could not
-be held at the hip nor aimed). Decisions in `decisions.md` (*A first-person view holds what the
-character carries relative to the eye*).
+sights while the aim button is held, and kept out of the walls and off the ground. Status:
+built 2026-11-28 (roadmap M10, pulled forward by a play test: the rifle sat right in front of
+the eye, never turned with the look, and could not be held at the hip nor aimed); kept out of
+what is in front of the eye on 2026-11-29, from the owner's play test (*Out of the walls and
+off the ground*). Decisions in `decisions.md` (*A first-person view holds what the character
+carries relative to the eye*).
 
 ## The recipe
 
@@ -61,11 +63,17 @@ model has when nothing turns it. The weapon's frame is
 (`gamecraft_render::held::root_frame`):
 
 1. the view's frame, turned by the lag of the look (below);
-2. then the bob (below), a shift in the view's axes;
-3. then the weapon between its hip pose (a translation by `hip_m` and the turn `hip_deg`) and
-   its aimed pose (a translation that puts the sight point on the view's axis, the eye relief
-   in front of the eye: nothing turns, since the sight line is the model's forward), by the
-   aim's share: the translation straight, the turn along the arc.
+2. then the weapon's origin between its hip pose (a translation by `hip_m`) and its aimed pose
+   (a translation that puts the sight point on the view's axis, the eye relief in front of the
+   eye), by the aim's share. A body that lies rests the weapon higher: the hip pose's height
+   gives way to the sight's, so that the sight line is level with the eye, by the share the
+   body lies (below);
+3. then the bob (below), a shift in the view's axes, and what keeps the weapon out of a solid
+   in front of the eye, a draw-back towards the eye (below);
+4. then the weapon's own turn between `hip_deg` and nothing (the sight line is the model's
+   forward), by the aim's share, along the arc, and what is left of the way into a solid: a
+   turn up about the weapon's origin (below). The whole of it is lifted off the ground under
+   the muzzle when the body lies (below), straight up in the world.
 
 What is mounted on the weapon is drawn on its own sockets as before, on that frame. A shot's
 kick moves the whole weapon (2 degrees up, 5 cm back, the spring of *Animation*), and its
@@ -90,6 +98,7 @@ All of it is for the picture only: the simulation never hears of it.
 | the field of view while aimed | `AIM_FOV_SHARE` 0.88 of the view's (70 degrees become 61.6): a red dot magnifies nothing. Data per optic later |
 | the lag behind a fast turn | the weapon's look hangs `SWAY_LAG_S` 0.05 s behind the view's (100 degrees a second: 5 degrees), at most `SWAY_MAX_DEG` 5 degrees, back with a time constant of `SWAY_SETTLE_S` 0.1 s; a clock that jumps more than 0.25 s swings nothing |
 | the bob of walking | `BOB_M` 12 mm at `WALK_SPEED_MPS` 1.6 m/s (a swing to each step and a lift on each footfall), the walk's steps following at its speed over `BOB_STRIDE_M` 0.75 m (2.13 a second); faster, at most `BOB_RUN_SHARE` 1.25 times the walk's bob, however fast, and the steps at the walk's cadence times the ratio of the speed to it, to the `BOB_CADENCE_POWER` 0.3 (a runner's cadence is 1.4 times a walker's: 3 steps a second at the default 5 m/s, where the stride grows to 1.67 m); and `BOB_AIM_SHARE` 0.3 of it while aimed. The camera itself does not bob or roll |
+| the move out of a solid | below: a time constant of `OBSTRUCT_IN_S` 0.05 s into it and `OBSTRUCT_OUT_S` 0.15 s out of it |
 
 The bob's numbers come from a play test (2026-11-29): with the bob proportional to the speed,
 up to twice, and its rate the speed over the stride, running swung the weapon twice as far and
@@ -100,6 +109,51 @@ The window owns the aim and the lag over its own clock (one that goes on while t
 is paused, so nothing jumps when it resumes); a picture (`view.render`) is settled: fully at
 the hip or fully aimed, still.
 
+## Out of the walls and off the ground
+
+Built 2026-11-29 from the owner's play test: walking into a wall drew the optic and the
+receiver through its face, and lying on the ground split the weapon, the lower part of it
+under the terrain. `gamecraft_render::obstruct` is the maths; the window casts the ray.
+
+**The obstruction.** Each frame the window casts a ray from the eye along the weapon's axis
+(`gamecraft_sim::ray::cast_in`: the simulation's own cast, through its shape index, read from
+the window and never written) as far as the muzzle and its clearance. The solids are the
+simulation's: the terrain, a road's surface, a solid `shape` and a solid model's collider boxes;
+the player's own entity and what is not solid (a trigger's box, a pane, a body) are passed
+over. When the muzzle would go into one, the weapon is drawn back towards the eye by
+`BACK_SHARE` 0.5 of the way in, never nearer the eye than `MIN_REACH_M` 0.3 m, and turned up
+about its own origin by what is left, at most `MAX_RAISE_DEG` 80 degrees, until the muzzle is
+`CLEARANCE_M` 0.05 m in front of the solid: the muzzle comes up, the hands stay. A weapon
+whose muzzle is not known (no `muzzle` socket and no measured bounds) is not kept out of
+anything. The muzzle is asked for, never the stock: the rear of a long weapon may still touch.
+
+**The move.** The weapon goes there smoothly: the draw-back and the turn follow with a time
+constant of `OBSTRUCT_IN_S` 0.05 s when more is in the way and `OBSTRUCT_OUT_S` 0.15 s when
+the way clears (about twenty frames at sixty a second, into a wall); a clock that jumps (a
+restart, a pause) puts it where it has to be at once. The solid still counts while it is less
+than `HYSTERESIS_M` 0.05 m beyond the muzzle's clearance, so that neither the weapon nor the
+aim flaps when the muzzle rests against an edge.
+
+**The aim.** While a solid is there the window does not hold `aiming`: the view leaves the
+sights (the weapon goes back to the hip over its stated time) and the simulation does not
+narrow the dispersion. That is acceptable. The window is the player's hands for the input
+record, it is an input the player could give anyway (nobody aims down the sights with a
+weapon raised against a wall), and it is the only thing the simulation hears of any of this:
+a script or an agent that sends `aiming` itself still aims. The shot leaves from the bore as
+before, and the flash shows at the drawn muzzle.
+
+**Lying.** A body lying on the ground (up to the crouch: 1 from prone's highest notch down, 0
+from the crouch's lowest notch up, by share in between as the body goes down and comes up)
+rests its weapon at the height of its sight: the hip pose's height gives way to the sight's,
+so that the sight line is level with the eye, where a standing body carries the weapon 20 cm
+under it and the lower part of a rifle would be under the ground. The muzzle stays
+`GROUND_CLEARANCE_M` 0.02 m over the ground under it (the heightmap's height at the muzzle's
+place): lacking that, the whole weapon is lifted straight up. The crouch carries the weapon as
+standing does; its eye is high enough.
+
+Nothing is cast while nothing plays (the index is the simulation's): in a stopped world the
+weapon is held as the picture's pose says.
+
 ## The simulation
 
 Nothing of the picture reaches the simulation except one input field: `sim.input {aiming: true}`
@@ -109,7 +163,8 @@ share is taken of what the posture's spread leaves (`stance.md`: a crouched char
 shoots over a quarter of the crouched cone), and both are exactly 1 for a character standing
 still at the hip, so its shot is the one it was before either existed. It
 is part of the state hash only while true, so a world and a script that never send it keep
-every hash. The shot itself leaves along the look (the input's `yaw_deg` and `pitch_deg`) from
+every hash. While the weapon is kept out of a solid the window sends `aiming: false`, whatever
+the button (*Out of the walls and off the ground*). The shot itself leaves along the look (the input's `yaw_deg` and `pitch_deg`) from
 the simulation's bore, wherever the weapon is drawn: the eye, or `launcher.sight_height_m`
 below it when the launcher declares a sight, raised over the look by the elevation of its
 `zero_m` (`ballistics.md`, *The sight*). The simulation reads that height from the document,
@@ -127,12 +182,17 @@ other action.
 
 `view.render` with `follow: {view: "first_person"}` draws what the followed character carries
 as the window does: at the hip, or aimed when the character's stored input holds `aiming` (the
-answer's camera then has the narrowed field of view).
+answer's camera then has the narrowed field of view). A picture has no solids index: nothing
+keeps the weapon out of a wall in it (below).
 
 ## Open
 
-- A visible crouch, lean or pose of the arms: the weapon is placed by the eye and the look
-  only.
+- A visible lean or pose of the arms: the weapon is placed by the eye, the look and (lying)
+  the height of its sight, nothing else.
+- `view.render` does not keep the weapon out of a wall: a picture has no solids index. The
+  window does.
+- A pack's model whose muzzle is not known (no `muzzle` socket, no measured bounds) is not
+  kept out of anything: the window casts to no reach.
 - The field of view and the eye relief per optic: both are stated constants until a pack needs
   an optic that magnifies.
 - Several things mounted on one character's model are all drawn on the one held frame: a

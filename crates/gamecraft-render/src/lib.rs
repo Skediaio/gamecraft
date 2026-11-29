@@ -86,6 +86,7 @@ pub mod keyframes;
 mod light;
 pub mod mesh;
 pub mod model;
+pub mod obstruct;
 mod plants;
 pub mod playback;
 pub mod pose;
@@ -111,6 +112,7 @@ pub use held::{
 };
 pub use image::encode_png;
 pub use light::wind_towards;
+pub use obstruct::{Ahead, Obstruct, Obstruction, lift, target};
 pub use playback::{
     FLASH_LIFE_S, Flash, MAX_FLASHES, MAX_PLAYS, Play, Playback, Shot, recoil_offset, recoil_share,
 };

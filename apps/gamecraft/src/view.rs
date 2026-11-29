@@ -141,8 +141,6 @@ impl GameView {
         let clock = Instant::now();
         self.renderer.set_hidden_character(game.hidden_character());
         self.renderer.set_followed_character(game.player());
-        // What the player carries, held to the eye while the view is through them.
-        self.renderer.set_held(game.held());
         let problems = self.renderer.sync(&world, game.heights());
         let scene_ms = clock.elapsed().as_secs_f64() * 1000.0;
         let clock = Instant::now();
@@ -170,6 +168,9 @@ impl GameView {
                 self.renderer.recoil_deg(player, game.time_s())
             });
         let camera = game.camera_kicked(f64::from(width) / f64::from(height), kick);
+        // What the player carries, held to the eye while the view is through them, kept out
+        // of the walls and off the ground: a ray from the camera along the weapon.
+        self.renderer.set_held(game.held_from(&camera));
         self.renderer
             .draw(&camera, game.time_s(), target, encoder)?;
         self.timings = (scene_ms, clock.elapsed().as_secs_f64() * 1000.0);

@@ -5,6 +5,8 @@
 use crate::pose::Pose;
 use gamecraft_math::{DVec3, deg_to_rad, yaw_forward};
 use gamecraft_render::Camera;
+use gamecraft_sim::Posture;
+use gamecraft_sim::stance::Stance;
 pub use gamecraft_world::ViewMode;
 use gamecraft_world::{Character, HeightField};
 
@@ -37,6 +39,24 @@ fn direction(yaw_deg: f64, pitch_deg: f64) -> DVec3 {
 /// The side is taken from `yaw_deg` (where the player looks: the body follows within a tick).
 pub fn eye(pose: &Pose, character: &Character, yaw_deg: f64) -> DVec3 {
     DVec3::from_array(pose.posture.eye(pose.position, yaw_deg, character))
+}
+
+/// How far the body in `posture` lies, for what it carries: 1 from prone's highest notch down
+/// (up on the elbows, and flat), where in the first person the weapon rests at the height of
+/// its sight instead of 20 cm under the eye, where it would sink into the ground; 0 from the
+/// crouch's lowest notch up, where the hip carries it as standing does; by share in between,
+/// as the body goes down and comes up.
+pub fn lying(posture: &Posture) -> f64 {
+    let (prone, crouch) = (
+        Stance::Prone.upright_of_notch(1),
+        Stance::Crouch.upright_of_notch(0),
+    );
+    match (prone, crouch) {
+        (Some(low), Some(high)) if high > low && posture.upright.is_finite() => {
+            ((high - posture.upright) / (high - low)).clamp(0.0, 1.0)
+        }
+        _ => 0.0,
+    }
 }
 
 /// From the eyes of a character at `pose`, `eye_height_m` over its base (a standing body:
@@ -175,5 +195,43 @@ mod tests {
         assert!(close(e, DVec3::new(2.2, 2.33, 3.35)), "{e}");
         let camera = first_person_at(eye(&lying, &character, 0.0), 0.0, 0.0);
         assert!((camera.position[2] - 1.8).abs() < 1e-9);
+    }
+
+    #[test]
+    fn the_body_lies_from_prone_down_and_stands_from_the_crouch_up() {
+        assert_eq!(lying(&Posture::default()), 0.0);
+        for (upright, wanted) in [
+            (1.0, 0.0),
+            (0.80, 0.0),
+            (0.65, 0.0),
+            (0.45, 0.0),
+            (0.325, 0.5),
+            (0.20, 1.0),
+            (0.10, 1.0),
+        ] {
+            let posture = Posture {
+                upright,
+                ..Posture::default()
+            };
+            assert!(
+                (lying(&posture) - wanted).abs() < 1e-9,
+                "{upright}: {}",
+                lying(&posture)
+            );
+        }
+        // On the way down, by share: 0.3 upright is 0.6 of the way from the crouch's lowest
+        // notch to prone's highest.
+        let posture = Posture {
+            upright: 0.3,
+            ..Posture::default()
+        };
+        assert!(lying(&posture) > 0.5 && lying(&posture) < 1.0);
+        assert_eq!(
+            lying(&Posture {
+                upright: f64::NAN,
+                ..Posture::default()
+            }),
+            0.0
+        );
     }
 }

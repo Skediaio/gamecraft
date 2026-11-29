@@ -20,10 +20,14 @@ use crate::rig::{self, ViewMode};
 use gamecraft_automation::{Access, Host, rpc};
 use gamecraft_engine::Session;
 use gamecraft_engine::controls::{Input, Layer};
+use gamecraft_math::DVec3;
 use gamecraft_render::effects::IMPACT_LIFE_S;
-use gamecraft_render::held::{Aim, Held, Sway, fov_deg};
+use gamecraft_render::held::{Aim, Carried, Held, Sway, fov_deg};
+use gamecraft_render::obstruct::{self, Ahead, Obstruction};
 use gamecraft_render::{Camera, Effects, Impact, Shot, Tracer};
+use gamecraft_sim::ray;
 use gamecraft_sim::{DT, Posture, Sim};
+use gamecraft_world::held::Hold;
 use gamecraft_world::{Character, Entity, EntityId, HeightField, World};
 use serde_json::{Value, json};
 use std::fmt;
@@ -283,6 +287,17 @@ fn resolve(start: &Start, world: &World) -> Result<(Follow, Option<ViewMode>), S
     Ok((follow, start.view))
 }
 
+/// Whether `id` is one of the simulation's solids, as they are made for its collisions: a
+/// solid `shape`, or a `model` that is solid (its collider boxes), on an entity that is not a
+/// character. What a held weapon is kept out of; everything else a ray can hit (a trigger, a
+/// pane, a body) is no wall to it.
+fn solid(world: &World, id: EntityId) -> bool {
+    world.entity(id).is_some_and(|e| {
+        e.character().is_none()
+            && (e.shape().is_some_and(|s| s.solid) || e.model().is_some_and(|m| m.solid))
+    })
+}
+
 /// How much of its flight a tracer shows behind its head, seconds: at 800 m/s about 32 m.
 pub const TRACER_STREAK_S: f64 = 0.04;
 
@@ -311,6 +326,12 @@ pub struct Game {
     sway: Sway,
     lag_deg: [f64; 2],
     aiming_asked: Option<bool>,
+    /// Where the held weapon is kept out of the solids in front of the eye, on its way to
+    /// where they make it go ([`Game::held_from`]).
+    obstruction: Obstruction,
+    /// Whether a solid was in front of the eye at the last frame drawn: the aim is let go
+    /// while so ([`Game::obstructed`]).
+    obstructed: bool,
     /// Seconds of frames so far: the clock of the held weapon's motions (the simulation's
     /// stops when it is paused; this one goes on, so nothing jumps when it resumes).
     clock_s: f64,
@@ -538,6 +559,8 @@ impl Game {
             sway: Sway::STILL,
             lag_deg: [0.0; 2],
             aiming_asked: None,
+            obstruction: Obstruction::OPEN,
+            obstructed: false,
             clock_s: 0.0,
             asked_view: asked,
             follow,
@@ -915,17 +938,136 @@ impl Game {
     }
 
     /// How the first-person view holds the player's weapon this frame ([`Held`]): `None` in
-    /// the third person and without a player, so nothing is held.
+    /// the third person and without a player, so nothing is held. A body that lies rests its
+    /// weapon at the height of its sight. Nothing is kept out of the weapon's way here: that
+    /// needs the eye ([`Game::held_from`]).
     pub fn held(&self) -> Option<Held> {
         if self.view != ViewMode::FirstPerson || self.player().is_none() {
             return None;
         }
-        Some(Held::at(
-            self.aim.amount(),
-            self.lag_deg,
-            self.player_speed_mps(),
-            self.time_s(),
-        ))
+        let lying = self
+            .player()
+            .and_then(|id| self.poses.at(id, self.step.alpha()))
+            .map_or(0.0, |pose| rig::lying(&pose.posture));
+        Some(
+            Held::at(
+                self.aim.amount(),
+                self.lag_deg,
+                self.player_speed_mps(),
+                self.time_s(),
+            )
+            .lying(lying),
+        )
+    }
+
+    /// [`Game::held`] as the view through `camera` holds it: kept out of what is in front of
+    /// the eye ([`gamecraft_render::obstruct`]). A ray goes from the eye along the weapon's
+    /// axis against the solids the simulation knows (its shape index, read here and never
+    /// written: nothing of this is in a state hash; without a running simulation nothing is
+    /// cast), and where the muzzle would go into one the weapon is drawn back and turned up;
+    /// where it would go under the ground, it is lifted. Smoothly, on the window's clock.
+    /// While a solid is there (and until it has receded a little) the weapon counts as
+    /// obstructed from the frame after ([`Game::obstructed`]): the aim is let go then. `None`
+    /// as [`Game::held`].
+    pub fn held_from(&mut self, camera: &Camera) -> Option<Held> {
+        let Some(base) = self.held() else {
+            self.obstruction.reset();
+            self.obstructed = false;
+            return None;
+        };
+        let eye = DVec3::from_array(camera.position);
+        let forward = DVec3::from_array(camera.target) - eye;
+        let (carried, ahead) = self.ahead(&base, eye, forward);
+        let mut clear = self.obstruction.follow(ahead.target, self.clock_s);
+        // A solid met is still met until it has receded a little beyond the muzzle's
+        // clearance: the aim is not taken and given back at an edge.
+        let hysteresis_m = if self.obstructed {
+            obstruct::HYSTERESIS_M
+        } else {
+            0.0
+        };
+        self.obstructed = ahead.is_met(hysteresis_m);
+        if let Some(carried) = &carried {
+            let sight = Hold {
+                sight_m: carried.sight_m,
+                ..carried.hold
+            };
+            let ground = self.ground();
+            clear.lift_m = obstruct::lift(
+                eye,
+                forward,
+                base.clear_of(clear),
+                &sight,
+                carried.muzzle_m,
+                &ground,
+            );
+        }
+        Some(base.clear_of(clear))
+    }
+
+    /// Whether a solid is in front of the player's eye where its weapon would go (and until
+    /// it has receded a little, [`gamecraft_render::obstruct::HYSTERESIS_M`]): the weapon is
+    /// then drawn back and raised, the aim is let go, and the simulation does not hear
+    /// `aiming`.
+    pub fn obstructed(&self) -> bool {
+        self.obstructed
+    }
+
+    /// What the player carries, and what lies ahead of it in front of `eye` looking along
+    /// `forward`: the weapon held as `base`, a cast against the running world's solids
+    /// ([`Game::solid_cast`]). Nothing carried, nothing is kept out of the way; nothing
+    /// playing, the cast is `None`'s and nothing lies ahead.
+    fn ahead(&self, base: &Held, eye: DVec3, forward: DVec3) -> (Option<Carried>, Ahead) {
+        let Some(carried) = self.carried() else {
+            return (None, Ahead::OPEN);
+        };
+        let Some(cast) = self.solid_cast() else {
+            return (Some(carried), Ahead::OPEN);
+        };
+        let sight = Hold {
+            sight_m: carried.sight_m,
+            ..carried.hold
+        };
+        let ahead = obstruct::target(eye, forward, base, &sight, carried.muzzle_m, &cast);
+        (Some(carried), ahead)
+    }
+
+    /// What the player carries, as the host measured it ([`gamecraft_render::held::carried`])
+    /// in the world shown.
+    fn carried(&self) -> Option<Carried> {
+        let world = self.session().current_world();
+        let entity = world.entity(self.player()?)?;
+        gamecraft_render::held::carried(world, entity)
+    }
+
+    /// A ray cast in the running world as the engine's queries cast one: from a point along a
+    /// direction, up to `reach` metres, to the first of the terrain, a road's surface, a
+    /// solid's shape and a solid model's collider boxes ([`ray::cast_in`]), saying how far it
+    /// is. The player's own entity and what is not solid ([`solid`]) are passed over. `None`
+    /// while nothing plays: the index is the simulation's.
+    fn solid_cast(&self) -> Option<impl Fn(DVec3, DVec3, f64) -> Option<f64> + '_> {
+        let sim = self.session().live()?;
+        let (world, heights, index) = (sim.world(), sim.heights(), sim.index());
+        let player = self.player()?;
+        Some(move |from: DVec3, along: DVec3, reach: f64| {
+            let direction = ray::normalize(along.to_array())?;
+            ray::cast_in(
+                world,
+                heights,
+                Some(index),
+                from.to_array(),
+                direction,
+                reach,
+                |id| id == player || !solid(world, id),
+            )
+            .map(|found| found.hit.distance_m)
+        })
+    }
+
+    /// The height of the ground under (x, z) in the world shown, where there is any.
+    fn ground(&self) -> impl Fn(f64, f64) -> Option<f64> + '_ {
+        let heights = self.session().current_heights();
+        move |x, z| heights.and_then(|h| h.height_at(x, z))
     }
 
     /// How fast the player walks, metres a second over the ground (0 while it stands, and
@@ -942,7 +1084,8 @@ impl Game {
     /// Brings the held weapon's motions to this frame: the aim moves towards what the button
     /// asks from the moment it asked, and the weapon's look hangs behind the view's turn.
     fn held_motion(&mut self) {
-        let aiming = self.controls.record().aiming;
+        // Against a solid the player does not aim: the view leaves the sights.
+        let aiming = self.controls.record().aiming && !self.obstructed;
         if self.aiming_asked != Some(aiming) {
             self.aim.hold(aiming, self.clock_s);
             self.aiming_asked = Some(aiming);
@@ -1367,6 +1510,8 @@ impl Game {
         self.sway.reset();
         self.lag_deg = [0.0; 2];
         self.aiming_asked = None;
+        self.obstruction.reset();
+        self.obstructed = false;
         let ids = self.character_ids();
         let postures = postures(self.host.session().live());
         self.poses = Poses::new(self.host.session().current_world(), ids, &postures);
@@ -1385,7 +1530,13 @@ impl Game {
         let Some(player) = self.player() else {
             return;
         };
-        let record = self.controls.record();
+        let mut record = self.controls.record();
+        // Against a solid the character does not aim, whatever the button: an input the
+        // player could give anyway, and the only thing the simulation hears of the weapon's
+        // obstruction.
+        if self.obstructed {
+            record.aiming = false;
+        }
         if self
             .sent
             .as_ref()

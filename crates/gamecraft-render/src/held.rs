@@ -14,13 +14,18 @@
 //! ([`gamecraft_world::Hold`], which its file declares) says where its origin sits at the hip
 //! and how it is turned there. Aimed, the model is moved so that its sight point lies on the
 //! view's axis, the eye relief in front of the eye: its forward (-Z) is then the look's, so
-//! nothing turns.
+//! nothing turns. A body that lies rests the weapon at the height of its sight
+//! ([`Held::lying`]), and what keeps it out of the solids in front of the eye and off the
+//! ground draws it back and turns it up about its origin ([`crate::obstruct`],
+//! [`Held::obstruct`]).
 //!
 //! **The motions**, all stated numbers: the aim moves over [`AIM_TIME_S`] and narrows the
 //! field of view to [`AIM_FOV_SHARE`] of it; the weapon's look hangs a little behind a fast
 //! turn of the view ([`Sway`]) and comes back when the turn stops; walking bobs it
-//! ([`bob_m`]), less while aimed; a shot's kick is the renderer's own.
+//! ([`bob_m`]), less while aimed; out of a wall it comes in [`crate::obstruct`]'s time; a
+//! shot's kick is the renderer's own.
 
+use crate::obstruct::Obstruct;
 use gamecraft_math::{
     DMat4, DQuat, DVec3, deg_to_rad, rad_to_deg, wrap_deg, wrap_deg_signed, yaw_forward, yaw_of,
 };
@@ -201,6 +206,13 @@ pub struct Held {
     pub lag_deg: [f64; 2],
     /// The bob, metres in the view's axes: `[right, up]`.
     pub bob_m: [f64; 2],
+    /// How far the body lies, 0 (standing) to 1 (prone): lying, the weapon rests at the
+    /// height of its sight instead of 20 cm under the eye (below).
+    pub lying: f64,
+    /// What keeps the weapon out of the solids in front of the eye and off the ground under
+    /// its muzzle ([`crate::obstruct`]): the window's, from its ray against the simulation's
+    /// solids; a pose that does not carry it holds the weapon where it is.
+    pub obstruct: Obstruct,
 }
 
 impl Held {
@@ -209,6 +221,8 @@ impl Held {
         aim: 0.0,
         lag_deg: [0.0; 2],
         bob_m: [0.0; 2],
+        lying: 0.0,
+        obstruct: Obstruct::NONE,
     };
 
     /// Where a picture takes it: fully at the hip, or fully aimed (`aiming`), still.
@@ -220,13 +234,27 @@ impl Held {
     }
 
     /// The weapon's frame from its state: the aim, the sway's lag and the bob of walking at
-    /// `speed_mps` on the clock `time_s`.
+    /// `speed_mps` on the clock `time_s`. Standing, and nothing in the way.
     pub fn at(aim: f64, lag_deg: [f64; 2], speed_mps: f64, time_s: f64) -> Held {
         Held {
             aim,
             lag_deg,
             bob_m: bob_m(speed_mps, aim, time_s),
+            ..Held::HIP
         }
+    }
+
+    /// The same, with the body lying by `share` (0 standing, 1 prone; clamped).
+    pub fn lying(self, share: f64) -> Held {
+        Held {
+            lying: share,
+            ..self
+        }
+    }
+
+    /// The same, kept out of what is in front of the eye by `obstruct` ([`crate::obstruct`]).
+    pub fn clear_of(self, obstruct: Obstruct) -> Held {
+        Held { obstruct, ..self }
     }
 }
 
@@ -285,17 +313,25 @@ pub fn view_frame(eye: DVec3, forward: DVec3, lag_deg: [f64; 2]) -> Option<DMat4
 }
 
 /// Where a held model's origin is drawn, relative to `eye` looking along `forward`: the view's
-/// frame, the bob, and the model between its hip offset and its aimed one by `held.aim`.
-/// `hold` is the model's hold. `None` for numbers that are not finite ([`view_frame`] too).
+/// frame, the bob, and the model between its hip offset and its aimed one by `held.aim`; a
+/// body that lies rests it at the height of its sight (`held.lying`); what keeps it out of a
+/// solid in front of the eye draws it back and turns it up about its origin, and lifts it off
+/// the ground (`held.obstruct`, [`crate::obstruct`]). `hold` is the model's hold. `None` for
+/// numbers that are not finite ([`view_frame`] too).
 pub fn root_frame(eye: DVec3, forward: DVec3, held: Held, hold: &Hold) -> Option<DMat4> {
     let [lag_pitch, lag_yaw] = held.lag_deg;
     let [bob_right, bob_up] = held.bob_m;
+    let obstruct = held.obstruct;
     let numbers = [
         held.aim,
+        held.lying,
         lag_pitch,
         lag_yaw,
         bob_right,
         bob_up,
+        obstruct.back_m,
+        obstruct.raise_deg,
+        obstruct.lift_m,
         hold.eye_relief_m,
     ];
     let clean = eye.is_finite()
@@ -318,15 +354,24 @@ pub fn root_frame(eye: DVec3, forward: DVec3, held: Held, hold: &Hold) -> Option
         deg_to_rad(hip_roll),
     );
     let [hip_x, hip_y, hip_z] = hold.hip_m;
-    let hip = DVec3::new(hip_x, hip_y, hip_z);
     let [sx, sy, sz] = hold.sight_m;
+    // Lying, the weapon rests with its sight line level with the eye: the hip pose's height
+    // gives way to the sight's, by the share the body lies.
+    let lying = held.lying.clamp(0.0, 1.0);
+    let hip = DVec3::new(hip_x, hip_y + (-sy - hip_y) * lying, hip_z);
     let aimed = DVec3::new(-sx, -sy, -(hold.eye_relief_m + sz));
     let aim = held.aim.clamp(0.0, 1.0);
     let turn = turn.slerp(DQuat::IDENTITY, aim);
     let at = hip.lerp(aimed, aim);
+    // The weapon's origin: at the hip or the sights, the bob aside, drawn back towards the
+    // eye; about it the weapon is raised, and the whole of it is lifted off the ground.
+    let origin = at + DVec3::new(bob_right, bob_up, obstruct.back_m);
     Some(
-        view * DMat4::from_translation(DVec3::new(bob_right, bob_up, 0.0))
-            * DMat4::from_rotation_translation(turn, at),
+        DMat4::from_translation(DVec3::Y * obstruct.lift_m)
+            * view
+            * DMat4::from_translation(origin)
+            * DMat4::from_rotation_x(deg_to_rad(obstruct.raise_deg))
+            * DMat4::from_rotation_translation(turn, DVec3::ZERO),
     )
 }
 
