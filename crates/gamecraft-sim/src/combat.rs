@@ -397,16 +397,16 @@ fn heard(field: &Field, shooter: EntityId, point: [f64; 3], range_m: f64) -> Vec
 /// are found through `cast`, with `near` as scratch. Counts the characters whose capsule was
 /// tested in `tests`.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn impact<'a>(
-    field: &Field<'a>,
-    cast: &Cast<'a>,
+pub(crate) fn impact<'f, 'c>(
+    field: &Field<'f>,
+    cast: &Cast<'c>,
     from: [f64; 3],
     dir: [f64; 3],
     len: f64,
     skip: Option<EntityId>,
-    near: &mut Vec<&'a Capsule>,
+    near: &mut Vec<&'c Capsule>,
     tests: &mut u64,
-) -> Option<Strike<'a>> {
+) -> Option<Strike<'f>> {
     let world = field.world;
     let mut best = ray::strike_in(
         world,
@@ -516,13 +516,13 @@ pub fn substep(
 /// limb's function). `bodies` are the characters' (their postures). The characters are found
 /// through `cast`; the ones whose capsule the substeps tested are counted in `tests`.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn fly<'a>(
-    world: &'a mut World,
-    heights: Option<&'a HeightField>,
-    index: &'a SpatialIndex,
-    characters: &'a [EntityId],
-    bodies: &'a mut BTreeMap<EntityId, Body>,
-    cast: &Cast<'a>,
+pub(crate) fn fly(
+    world: &mut World,
+    heights: Option<&HeightField>,
+    index: &SpatialIndex,
+    characters: &[EntityId],
+    bodies: &mut BTreeMap<EntityId, Body>,
+    cast: &Cast<'_>,
     tests: &mut u64,
     p: &mut Projectile,
 ) -> (Vec<EventKind>, bool) {

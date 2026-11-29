@@ -247,13 +247,13 @@ fn speed_of(v: [f64; 3]) -> f64 {
 /// the segment. With nothing on the segment it is exactly where the flight model puts it, as
 /// every round always was.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn segment<'a>(
-    field: &Field<'a>,
-    cast: &Cast<'a>,
+pub(crate) fn segment<'c>(
+    field: &Field<'_>,
+    cast: &Cast<'c>,
     p: &mut Projectile,
     end: [f64; 3],
     end_velocity: [f64; 3],
-    near: &mut Vec<&'a Capsule>,
+    near: &mut Vec<&'c Capsule>,
     tests: &mut u64,
     events: &mut Vec<EventKind>,
     wounds: &mut Vec<Wound>,
