@@ -9,7 +9,7 @@ change.
 
 | Where | Origin | Licence |
 |---|---|---|
-| root `Cargo.toml` | `visioncraft-render` and `visioncraft-flora` as git dependencies, pinned to one rev | MIT |
+| root `Cargo.toml` | `visioncraft-render` and `visioncraft-flora` as git dependencies, pinned to one release tag | MIT |
 | `AGENTS.md`, `docs/` | The rules and the shape of the documents follow VisionCraft's `AGENTS.md` | MIT |
 | `crates/gamecraft-engine/src/spec.rs` | Ported from `crates/visioncraft-core/src/spec.rs` (command specs, parameter checks, nearest name) and the params notation of `crates/visioncraft-automation/src/docs.rs` | MIT |
 | `crates/gamecraft-automation/src/{lib,lines,fields,docs,rpc,mcp,host,commands}.rs`, `src/files.rs` | Ported from the files of the same names in `crates/visioncraft-automation/src/` (which come in part from 3DCraft's `craft3d-automation`, MIT); `files.rs` from `Access::resolve` in `host.rs`; the tests `protocol.rs`, `mcp.rs`, `docs.rs` likewise | MIT |
