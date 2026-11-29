@@ -507,6 +507,36 @@ from the engine, as mechanisms with no game in them, in the order they are sched
     lens when the player aims is the held weapon (M10, done the same day). Open: the dot added
     to the light of the scene instead of blended, and cut to the lens's silhouette (both wait
     for VisionCraft's overlay).
+20. ~~**The first scene of a large project, measured per phase and cut**~~ done 2026-11-29. On
+    the probe project of item 16 with its far levels cached (300 301 entities, 50 000 prefab
+    houses of five boxes, 300 roads of 8 km, a flat 8 km at 4 m; release, the build server, a
+    software adapter, `gamecraft-cli serve`, one `view.render` of 64 by 36), with temporary
+    clocks around the phases of the scene's sync (`view.render`'s `scene_ms`): of 10 s (8.1 to
+    8.6 s on a quiet machine) the roads take 5.5 (the drape of 2 400 km of road over 2.6 million
+    visits of terrain cells 2.9; the upload of their 992 chunk meshes 2.1), the far levels 1.5
+    (the upload of their 11 746 meshes 0.56; placing the 250 000 entities 0.26; reading the
+    4 172 files 0.2; decoding them 0.17), the terrain 1.3 (1 025 chunk uploads 0.85; their
+    meshes built on the CPU 0.4), and about 1.4 s of per-entity work (the scene's key 0.3, the
+    shapes' items 0.23 to 0.35, the plan 0.23, fifteen walks of the entities 0.35, the blocks'
+    placing 0.1, the scene's box 0.09). Cut with the same picture and the same hashes: a
+    road's drape skips the terrain cells its pieces only touch (a quarter of those it visited:
+    a separating-axis test says so before anything is sampled or clipped), a road's polygons
+    join the chunk mesh written last without a lookup per polygon, and the far levels' plan
+    keeps one map per cell and a hash map by entity id instead of five trees. Both versions
+    side by side in one process: the drape 3.0 to 2.8 s, the plan 0.22 to 0.16 s. End to end,
+    the old and the new binary alternating on a loaded machine, ten undisturbed pairs: 11.4
+    to 8.9 s at the median, the new one faster in all ten. Open, in order of what it would
+    give: (1) VisionCraft's mesh arena starts at 65 536 vertices and doubles, copying all it
+    holds at every doubling: 2.0 to 2.8 s of the scene (measured with it starting at 33 million
+    in a scratch copy; its `pack_mesh`'s byte-wise appends are nothing, measured); reserve it
+    or grow it without copying (a VisionCraft change). (2) Each static entity is placed twice
+    for the far levels (0.36 s) after the plan's walk had it at hand. (3) `far_cache::load`
+    resolves the whole path of every file (0.2 s). (4) Fifteen walks of the entities (0.35 s):
+    one. (5) The drape's polygons keep their own vertices (3.6 million for 5.65 million
+    triangles). (6) A camera at street level gets every far level and terrain chunk of the map
+    at its first scene: loaded per frame by distance, as the horizon blocks are merged.
+    Outside `scene_ms`, `WorldRenderer::new` compiles VisionCraft's pipelines: 40 to 76 s on
+    the software adapter, most of the time to a first picture there.
 
 ## M4: Physics
 
