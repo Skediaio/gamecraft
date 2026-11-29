@@ -243,6 +243,95 @@ fn the_same_road_gives_the_same_mesh_bytes() {
     assert_eq!(a.stats, b.stats);
 }
 
+/// A piece of a road is over a terrain cell only when it has area there: beside it, or only
+/// touching its border or a corner, it is not; a sliver over the border is (the drape clips
+/// it and keeps what has area, as it always did).
+#[test]
+fn a_piece_is_over_a_cell_only_with_area_over_it() {
+    let square = |lo: f64, hi: f64| vec![[lo, lo], [hi, lo], [hi, hi], [lo, hi]];
+    let over_cell = |ring: &[[f64; 2]]| crate::road::over_cell(ring);
+    assert!(over_cell(&square(0.2, 0.8)), "inside");
+    assert!(over_cell(&square(-0.5, 0.5)), "over a side");
+    assert!(over_cell(&square(-2.0, 2.0)), "around the cell");
+    assert!(
+        over_cell(&[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]]),
+        "a triangle in a corner"
+    );
+    assert!(over_cell(&square(-1.5, 1e-9)), "a sliver over a side");
+    assert!(!over_cell(&square(1.0, 1.5)), "touching along a side");
+    assert!(
+        !over_cell(&square(-1.5, -1.0)),
+        "touching along the other side"
+    );
+    assert!(!over_cell(&square(1.0, 1.0)), "touching in a corner");
+    assert!(
+        !over_cell(
+            &square(0.2, 0.8)
+                .iter()
+                .map(|p| [p[0], 1.0])
+                .collect::<Vec<_>>()
+        ),
+        "a line on a side"
+    );
+    assert!(!over_cell(&[]), "nothing");
+    assert!(!over_cell(&[[0.5, 0.5]]), "a point inside: no area");
+    assert!(
+        !over_cell(&[[0.2, 0.2], [0.8, 0.8]]),
+        "a line inside: no area"
+    );
+}
+
+/// A road whose edges lie exactly on the borders of the terrain's cells gets polygons over
+/// the cells between them only: the cells it merely touches are left without one, and every
+/// polygon kept has area. The drape skips those cells before sampling or clipping them; the
+/// polygons are those of the same road clipped everywhere.
+#[test]
+fn a_road_on_the_borders_of_cells_draws_the_cells_it_touches_in_nothing() {
+    // Flat, 2 m cells: a 4 m road from x = 2 to x = 6 lies on the cells' borders exactly.
+    let terrain = Terrain::new(64.0, 2.0, TerrainSource::Flat { height_m: 5.0 });
+    let road = Road {
+        width_m: 4.0,
+        ..Road::new(vec![[4.0, -20.0], [4.0, 20.0]])
+    };
+    let (world, field, ids) = world_with(terrain, vec![road]);
+    let (e, r) = road_of(&world, ids[0]);
+    let mut area = 0.0;
+    let mut polygons = 0;
+    r.drape(e, &field, &mut |p| {
+        polygons += 1;
+        // Twice the area of the fan, in the plane of the ground.
+        let twice: f64 = p
+            .positions
+            .windows(2)
+            .skip(1)
+            .map(|w| {
+                let ([ax, _, az], [bx, _, bz], [cx, _, cz]) = (p.positions[0], w[0], w[1]);
+                (bz - az) * (cx - ax) - (bx - ax) * (cz - az)
+            })
+            .sum();
+        assert!(
+            twice.abs() > 1e-9,
+            "a polygon without area: {:?}",
+            p.positions
+        );
+        area += twice.abs() / 2.0;
+        for at in p.positions {
+            assert!(at[0] >= 2.0 && at[0] <= 6.0, "{at:?}: outside the road");
+        }
+    })
+    .unwrap();
+    // 40 m of road 4 m wide, and at each end a half disc of radius 2 m as a polygon of
+    // steps of at most 22.5 degrees: the area of the discs or a little less.
+    let discs = std::f64::consts::PI * 4.0;
+    let polygon_ends = 16.0 * 0.382_683_432_365_089_8;
+    assert!(polygons > 20, "{polygons} polygons");
+    assert!(
+        area > 160.0 + polygon_ends - 1e-6 && area < 160.0 + discs + 1e-6,
+        "{area}: 160 m of road and two ends from {} to {discs}",
+        160.0 + polygon_ends
+    );
+}
+
 #[test]
 fn crossing_roads_get_different_tiers_and_are_never_coplanar() {
     let a = Road::new(vec![[-50.0, 0.0], [50.0, 3.0]]);
