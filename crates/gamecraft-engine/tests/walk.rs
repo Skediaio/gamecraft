@@ -1,8 +1,8 @@
 //! Characters walk the navigation mesh (`docs/design/navigation.md`): `gm.order {path: "nav"}`
 //! plans the route over the mesh and the simulation follows its corners. A squad walks round a
-//! wall, a patrol goes through a gate, a closed courtyard holds the character and the order
-//! and `gm.overview` say why, a wall dropped on a route replans it, and the journal replays
-//! it all to the same hash.
+//! wall, a patrol goes through a gate, two patrols walk round a wall sunk into the ground, a
+//! closed courtyard holds the character and the order and `gm.overview` say why, a wall
+//! dropped on a route replans it, and the journal replays it all to the same hash.
 
 // Test code: clippy.toml allows these inside #[test] functions only, not in the helpers of an
 // integration test crate.
@@ -241,6 +241,103 @@ fn a_patrol_walks_through_a_gate() {
     let scout = walk_of(&s, "Scout");
     assert_eq!(scout.stretches().len(), 3);
     assert_eq!(scout.point(), 1, "out again, heading for the far point");
+}
+
+/// The state hash at the end of `a_patrol_walks_round_a_wall_sunk_into_the_ground`: the two
+/// walks, the wall and the simulation are the same on every platform.
+const PINNED_SUNK: &str = "011892e49e92aa5a";
+
+/// A solid box of `size` with its base at y = `y`, centred on (`x`, `z`).
+fn wall_at(s: &mut Session, name: &str, x: f64, y: f64, z: f64, size: [f64; 3]) {
+    s.run(
+        "entity.add",
+        &json!({
+            "name": name,
+            "position": [x, y, z],
+            "components": [{"type": "shape", "kind": "box", "size": size, "solid": true}],
+        }),
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_patrol_walks_round_a_wall_sunk_into_the_ground() {
+    // A wall across the patrol's way, from z = -10 to 20 at x = 0, its base 5 cm under the
+    // ground: as a wall laid out along a slope is at its upper end. The simulation holds a
+    // character back with it. Until 2026-11-29 the mesh gave the ground under it room: on a
+    // large map the way of one of two patrols was planned through such a wall, and the patrol,
+    // pushed back by the solid every tick, stood still for good with nothing to say
+    // (`blocked: null`). Two patrols, each the other way: both go round the wall's south end.
+    let mut s = flat(128.0);
+    wall_at(&mut s, "Wall", 0.0, -0.05, 5.0, [1.0, 3.05, 30.0]);
+    soldier(&mut s, "Scout", [-10.0, 0.0]);
+    soldier(&mut s, "Mate", [10.0, -2.0]);
+    s.run("sim.start", &json!({})).unwrap();
+    let routes = [
+        ("Scout", json!([[-10, 0], [10, 0]])),
+        ("Mate", json!([[10, -2], [-10, -2]])),
+    ];
+    for (name, route) in &routes {
+        let answer = s
+            .run(
+                "gm.order",
+                &json!({"entity": name, "order": "patrol", "route": route, "path": "nav"}),
+            )
+            .unwrap();
+        let walk = &answer["ordered"][0]["walk"];
+        assert_eq!(walk["ok"], true, "{answer}");
+        assert!(
+            walk["corners"].as_u64().unwrap() >= 3,
+            "the way leads round the wall, not through it: {answer}"
+        );
+        assert!(walk["length_m"].as_f64().unwrap() > 28.0, "{answer}");
+    }
+    // Each reaches the far point of its route and comes home, never in the wall's reach (the
+    // faster one may be out again by then).
+    let way = [
+        ("Scout", [-10.0, 0.0], [10.0, 0.0]),
+        ("Mate", [10.0, -2.0], [-10.0, -2.0]),
+    ];
+    let mut seen: [Vec<char>; 2] = [Vec::new(), Vec::new()];
+    for _ in 0..120 {
+        step(&mut s, 1);
+        for (i, (name, home, point)) in way.iter().enumerate() {
+            let p = position(&s, name);
+            if seen[i].len() >= 2 {
+                continue;
+            }
+            assert!(
+                clearance(p, 0.0, 5.0, [1.0, 3.05, 30.0]) >= 0.25,
+                "{name} is in the wall's reach: {p:?}"
+            );
+            if seen[i].last() != Some(&'E') && far(p, *point) <= 1.0 {
+                seen[i].push('E');
+            } else if seen[i].last() == Some(&'E') && far(p, *home) <= 1.0 {
+                seen[i].push('W');
+            }
+        }
+        if seen.iter().all(|v| v.len() >= 2) {
+            break;
+        }
+    }
+    assert_eq!(seen, [vec!['E', 'W'], vec!['E', 'W']]);
+    let o = s.run("gm.overview", &json!({})).unwrap();
+    for (name, _) in &routes {
+        let c = o["characters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == *name)
+            .unwrap();
+        assert_eq!(c["state"], "patrol", "{c}");
+        assert_eq!(c["walk"]["blocked"], Value::Null, "{c}");
+        assert!(
+            walk_of(&s, name).target().is_some(),
+            "{name} still has a way to go"
+        );
+    }
+    let state = s.run("sim.state", &json!({})).unwrap();
+    assert_eq!(state["hash"], PINNED_SUNK);
 }
 
 #[test]

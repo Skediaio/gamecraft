@@ -165,15 +165,18 @@ impl Link {
 }
 
 /// An edge of a rectangle on the border of its tile: the part from `lo` to `hi` (in voxels of
-/// the world) along that border.
+/// the world) along that border. Ordered by where it starts, then where it ends, then its
+/// rectangle: a border is listed by place, as the sweep that pairs it with the border across
+/// moves forward over both (a list by rectangle skipped pairs: found on a large map,
+/// 2026-11-29).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct BorderEdge {
-    /// The rectangle.
-    pub rect: u32,
     /// Where the edge starts along the border.
     pub lo: i64,
     /// Where it ends.
     pub hi: i64,
+    /// The rectangle.
+    pub rect: u32,
 }
 
 /// The mesh of one tile for one agent.
@@ -192,7 +195,7 @@ pub struct TileMesh {
     /// The portals between them, by line, then position.
     pub links: Vec<Link>,
     /// The edges on each border of the tile ([`WEST`], [`EAST`], [`NORTH`], [`SOUTH`]), by
-    /// position.
+    /// place on the border, then by rectangle.
     pub border: [Vec<BorderEdge>; 4],
     /// The walkable columns of the tile.
     pub cells: u32,

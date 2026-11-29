@@ -336,8 +336,15 @@ from the engine, as mechanisms with no game in them, in the order they are sched
    touches dirty and a path builds the tiles it enters. The agent (radius, height, climb, slope,
    depth) is data given with each command; the same tile gives the same hash everywhere.
    Characters walk it since 2026-11-28 (`gm.order {path: "nav"}`, `design/navigation.md`, *Who
-   walks the mesh*). Open: steering towards what moves (M7); merging rectangles into larger
-   polygons; a copy of the mesh in a project; jumping down and ladders.
+   walks the mesh*). A solid with its base under the ground (a wall laid out along a slope) was
+   invisible to the mesh until 2026-11-29, when a patrol on a large map stood against one for
+   good: the raster counts every span that crosses a surface. The same day: a tile border
+   listed its edges by rectangle, and the pairing with the border across the line skipped
+   pairs, so walkable ground on both sides of a tile line had no way between them; the edges
+   are listed by place. Open: steering towards what moves (M7), and with it a character held
+   back by something the mesh does not know, which now holds without saying why; merging
+   rectangles into larger polygons; a region counted over the tiles it crosses; a copy of the
+   mesh in a project; jumping down and ladders.
 5. **A generic geodata importer** (optional): a DEM and an OpenStreetMap extract to a pack
    (frame, terrain, roads, building footprints, water, licence records); rules of a place stay in
    the game.

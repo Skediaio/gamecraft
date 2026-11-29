@@ -10,8 +10,10 @@
 //! 2. **Spans.** Every solid whose footprint holds the centre of a column gives a span from its
 //!    bottom to its top there.
 //! 3. **Surfaces.** The ground and the top of every box or cylinder is a surface to stand on
-//!    when the lowest span above it leaves the agent's height, and the water over it is no
-//!    deeper than it wades.
+//!    when the lowest span not buried under it leaves the agent's height from where it starts,
+//!    and the water over it is no deeper than it wades. A span that crosses a surface (a solid
+//!    whose base is under the ground and whose top is above it) is not buried: it takes the
+//!    ground under it, as a wall standing on the ground does.
 //! 4. **Erosion.** A distance field over the surfaces (half a voxel a step, from every surface
 //!    next to a column it cannot step to); a surface closer than the agent's radius is dropped.
 //! 5. **Regions.** What remains is grouped, four neighbours at a time, where their heights
@@ -357,9 +359,13 @@ pub fn rasterise(input: &TileInput<'_>, solids: &[Solid]) -> Result<Raster, NavE
             if h == NO_HEIGHT {
                 continue;
             }
-            // The lowest span that starts at or above this surface.
+            // The lowest span not buried under this surface: one that ends at or below it
+            // lies inside the ground (or under a top) and is no obstacle. One that crosses the
+            // surface, as a wall with its base a little under the ground, counts from where it
+            // starts: the ground under it has no room, as under a wall standing on the ground
+            // (the simulation holds a character back with either).
             while let Some(s) = spans.get(next)
-                && i64::from(s.bottom) < i64::from(h)
+                && i64::from(s.top) <= i64::from(h)
             {
                 next += 1;
             }
@@ -652,5 +658,81 @@ mod tests {
             );
             assert_eq!(raster.spans, 48, "{tile:?}: {}", raster.spans);
         }
+    }
+
+    #[test]
+    fn a_solid_sunk_into_the_ground_blocks_like_one_standing_on_it() {
+        let (_, field) = flat(40.0);
+        let raster_of = |y: f64, size: [f64; 3]| {
+            let mut world = World::new("raster", 1);
+            world
+                .add_entity(EntityDraft {
+                    position: [8.0, y, 8.0],
+                    components: vec![Component::Shape(Shape {
+                        kind: ShapeKind::Box,
+                        size,
+                        solid: true,
+                        ..Shape::default()
+                    })],
+                    ..EntityDraft::default()
+                })
+                .unwrap();
+            let ids: Vec<EntityId> = world.entities().map(|e| e.id).collect();
+            let input = input(&world, &field, [0, 0], &ids);
+            rasterise(&input, &solids(&input)).unwrap()
+        };
+        // A wall 3 m tall, too thin to stand on: standing on the ground, and with its base
+        // 5 cm under the ground (a wall laid out along a slope, at its upper end). In both the
+        // ground under it has no room, and the columns one can walk are the same. Found on a
+        // large map (2026-11-29): the sunk wall gave the ground under it room, so the way was
+        // planned through it and the character, held back by the solid, stood still for good.
+        let standing = raster_of(0.0, [4.0, 3.0, 0.4]);
+        let sunk = raster_of(-0.05, [4.0, 3.05, 0.4]);
+        // 16 columns along x, 2 along z: the tile's padded raster holds the whole wall.
+        assert_eq!(standing.spans, 32, "{}", standing.spans);
+        // Nobody walks the wall's columns: not the ground under it, nor its thin top. A cell's
+        // column is 0.25 m from the tile's edge, its centre 0.125 m on: x from 6 to 10 is
+        // columns 24 to 39, z from 7.8 to 8.2 rows 31 and 32.
+        let in_wall = |c: &Cell| (24..=39).contains(&c.i) && (31..=32).contains(&c.j);
+        assert!(
+            standing.cells.iter().all(|c| !in_wall(c)),
+            "{} walkable columns in the wall",
+            standing.cells.iter().filter(|c| in_wall(c)).count()
+        );
+        assert!(standing.regions == 1, "{}", standing.regions);
+        assert_eq!(
+            (sunk.spans, sunk.surfaces, sunk.regions, sunk.cells.len()),
+            (
+                standing.spans,
+                standing.surfaces,
+                standing.regions,
+                standing.cells.len()
+            ),
+            "a wall sunk into the ground is still a wall (spans, surfaces, regions, cells)"
+        );
+        assert_eq!(sunk.cells, standing.cells, "the same columns one can walk");
+        // A kerb 30 cm high, a step onto: its top is the surface to stand on and the ground
+        // under it is not. Sunk 5 cm, with 5 cm more to stand on, it is the same step.
+        let kerb = raster_of(0.0, [4.0, 0.3, 4.0]);
+        let kerb_sunk = raster_of(-0.05, [4.0, 0.35, 4.0]);
+        assert!(
+            kerb.cells.iter().any(|c| c.h == 300),
+            "the kerb's top is walked on: {} cells of 300 mm",
+            kerb.cells.iter().filter(|c| c.h == 300).count()
+        );
+        assert_eq!(
+            (
+                kerb_sunk.spans,
+                kerb_sunk.surfaces,
+                kerb_sunk.regions,
+                kerb_sunk.cells.len()
+            ),
+            (kerb.spans, kerb.surfaces, kerb.regions, kerb.cells.len()),
+            "a kerb sunk into the ground is still a step (spans, surfaces, regions, cells)"
+        );
+        assert_eq!(
+            kerb_sunk.cells, kerb.cells,
+            "the same columns one can step on"
+        );
     }
 }

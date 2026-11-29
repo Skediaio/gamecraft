@@ -43,6 +43,20 @@ fn wall(s: &mut Session, name: &str, x: f64, z: f64, size: [f64; 3]) {
     .unwrap();
 }
 
+/// A solid box of `size` with its base at y = `y`, centred on (`x`, `z`). A wall laid out
+/// along a slope has its base a little under the ground at its upper end.
+fn wall_at(s: &mut Session, name: &str, x: f64, y: f64, z: f64, size: [f64; 3]) {
+    s.run(
+        "entity.add",
+        &json!({
+            "name": name,
+            "position": [x, y, z],
+            "components": [{"type": "shape", "kind": "box", "size": size, "solid": true}],
+        }),
+    )
+    .unwrap();
+}
+
 /// The tiles `nav.info` lists as dirty.
 fn dirty(s: &mut Session) -> Vec<[i64; 2]> {
     let info = s.run("nav.info", &json!({})).unwrap();
@@ -250,6 +264,57 @@ fn a_path_goes_round_a_wall_and_keeps_the_agent_s_reach() {
         .run("nav.path", &json!({"from": "Scout", "to": [10, 0]}))
         .unwrap();
     assert_eq!(r["ok"], true, "{r}");
+}
+
+#[test]
+fn a_wall_sunk_into_the_ground_is_walked_round() {
+    // A wall from z = -10 to 20 at x = 0 with its base 5 cm under the ground, as a wall laid
+    // out along a slope is at its upper end. The simulation holds a character back with it,
+    // so the mesh keeps the way round it (2026-11-29: it gave the ground under it room, a way
+    // was planned through the wall on a large map, and the patrol stood against it for good).
+    let mut s = flat(128.0);
+    wall_at(&mut s, "Wall", 0.0, -0.05, 5.0, [1.0, 3.05, 30.0]);
+    let answer = s
+        .run("nav.path", &json!({"from": [-10, 0], "to": [10, 0]}))
+        .unwrap();
+    assert_eq!(answer["ok"], true, "{answer}");
+    let pts = points(&answer);
+    assert!(pts.len() >= 3, "round an end, not through: {answer}");
+    assert!(answer["length_m"].as_f64().unwrap() > 28.0, "{answer}");
+    for p in &pts {
+        assert!(
+            clearance(*p, 0.0, 5.0, [1.0, 3.05, 30.0]) >= 0.29,
+            "in the wall's reach: {p:?}"
+        );
+    }
+    // The same wall standing on the ground gives the same way.
+    let mut on_ground = flat(128.0);
+    wall(&mut on_ground, "Wall", 0.0, 5.0, [1.0, 3.0, 30.0]);
+    let same = on_ground
+        .run("nav.path", &json!({"from": [-10, 0], "to": [10, 0]}))
+        .unwrap();
+    assert_eq!(same["points"], answer["points"], "{same}");
+    // A kerb 30 cm high sunk the same way, from z = -15 to 15 at x = 40: a step, not a wall.
+    // The way is straight, and where it crosses the kerb one stands on its top.
+    wall_at(&mut s, "Kerb", 40.0, -0.05, 0.0, [1.0, 0.35, 30.0]);
+    let over = s
+        .run("nav.path", &json!({"from": [30, 0], "to": [50, 0]}))
+        .unwrap();
+    assert_eq!(over["ok"], true, "{over}");
+    assert_eq!(over["corners"], 2, "straight over the step: {over}");
+    assert!(
+        (over["length_m"].as_f64().unwrap() - 20.0).abs() < 1e-9,
+        "{over}"
+    );
+    let on_top = s
+        .run("nav.path", &json!({"from": [40, 0], "to": [40, 0]}))
+        .unwrap();
+    assert_eq!(
+        on_top["from"]["position"][1],
+        json!(0.3),
+        "the kerb's top is what one stands on: {on_top}"
+    );
+    assert_eq!(on_top["ok"], true, "{on_top}");
 }
 
 #[test]

@@ -60,7 +60,14 @@ covers x from `tx * TILE_M` to `(tx + 1) * TILE_M`, the same for z. `nav.build {
 chooses 16, 32 (the first size), 64 or 128. A tile's voxels are the world's voxels: tile
 borders fall on voxel borders, so two tiles see the same heights and solids along their common
 line, and their portals meet exactly. A place that falls in the voxel between two tiles' polygons
-snaps half a voxel to the nearer one.
+snaps half a voxel to the nearer one. Each border lists the edges of its rectangles by place on
+the border. Until 2026-11-29 the list was ordered by rectangle, and the sweep that pairs a
+border with the one across the line had passed the edge it needed by the time it came to a
+rectangle of a lower index further along: such a pair got no portal, with both sides walkable,
+and a way between them went round through other tiles or was not found at all (the first route
+point of a patrol on a large map was shut in by a tile line that way). A region is kept by its
+ground inside one tile (2 m²): a way narrower than that in a tile is dropped there, though it
+goes on in the next.
 
 **A project's cells** (`design/projects.md`: `cell_size_m`, 16 m to 16 km, 512 usual) hold
 whole tiles when the cell size is a multiple of the tile size, which every power of two from the
@@ -90,9 +97,16 @@ Per voxel column, in the order of height:
   decides whether that surface is walkable.
 - **Characters** never block (they move; the simulation pushes them).
 
-A surface is walkable when the next span above it starts at least `height_m` higher (room to
-stand): the ground under a table is not walkable, the top of the table is. Roads and plants are
-not obstacles: a road lies on the ground and plants do not collide.
+A surface is walkable when the lowest span not buried under it starts at least `height_m` higher
+(room to stand): the ground under a table is not walkable, the top of the table is. A span that
+ends at or below a surface lies inside the ground and is no obstacle; one that crosses the
+surface is not buried: a wall with its base a little under the ground, as a wall laid out along
+a slope is at its upper end, takes the ground under it as a wall standing on the ground does
+(the simulation holds a character back with either), and a kerb sunk the same way is still a
+step onto its top. Until 2026-11-29 every span that *started* under a surface was skipped, so
+such a wall was invisible: on a large map the way of a patrol was planned through one, and the
+patrol, pushed back by the solid every tick, stood against it for good (`walk.blocked: null`).
+Roads and plants are not obstacles: a road lies on the ground and plants do not collide.
 
 ## Deterministic, bit for bit
 
@@ -222,3 +236,5 @@ neighbour), the first thing to tighten when a large world asks for all its tiles
   ramp is planned round, not over.
 - Merging rectangles into larger convex polygons (Hertel–Mehlhorn), which would cut the polygon
   count of organic boundaries; off-mesh links (a jump, a ladder); a mesh kept in a project.
+- A region counted over the tiles it crosses: one with less than 2 m² inside a tile is dropped
+  there, so a band of one row along a tile's edge ends at the tile (found 2026-11-29).
