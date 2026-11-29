@@ -52,6 +52,11 @@ pub const BOB_M: f64 = 0.012;
 pub const BOB_AIM_SHARE: f64 = 0.3;
 /// A step of walking, metres: the bob beats at the speed divided by this.
 pub const BOB_STRIDE_M: f64 = 0.75;
+/// How far the weapon drops out of the view while it is lowered (the character is on a
+/// vault: both hands on the wall), metres down at the hip.
+pub const LOWER_M: f64 = 0.2;
+/// How far the muzzle drops while the weapon is lowered, degrees.
+pub const LOWER_DEG: f64 = 40.0;
 
 /// How far the weapon has moved from the hip to the sights, 0 to 1, over time: the aim button
 /// held or let go starts a move from wherever it is, and the rest of the way takes
@@ -193,14 +198,20 @@ pub struct Held {
     pub lag_deg: [f64; 2],
     /// The bob, metres in the view's axes: `[right, up]`.
     pub bob_m: [f64; 2],
+    /// How far the weapon is lowered out of the view, 0 to 1: the character's hands are
+    /// busy (it is on a vault), so the weapon drops [`LOWER_M`] and its muzzle comes down
+    /// [`LOWER_DEG`]. Nothing of the simulation says it: the window lowers while the
+    /// character's body is on a vault.
+    pub lower: f64,
 }
 
 impl Held {
-    /// At the hip, still.
+    /// At the hip, still, held up.
     pub const HIP: Held = Held {
         aim: 0.0,
         lag_deg: [0.0; 2],
         bob_m: [0.0; 2],
+        lower: 0.0,
     };
 
     /// Where a picture takes it: fully at the hip, or fully aimed (`aiming`), still.
@@ -212,12 +223,13 @@ impl Held {
     }
 
     /// The weapon's frame from its state: the aim, the sway's lag and the bob of walking at
-    /// `speed_mps` on the clock `time_s`.
+    /// `speed_mps` on the clock `time_s`, held up.
     pub fn at(aim: f64, lag_deg: [f64; 2], speed_mps: f64, time_s: f64) -> Held {
         Held {
             aim,
             lag_deg,
             bob_m: bob_m(speed_mps, aim, time_s),
+            lower: 0.0,
         }
     }
 }
@@ -283,6 +295,7 @@ pub fn root_frame(eye: DVec3, forward: DVec3, held: Held, hold: &Hold) -> Option
         lag_yaw,
         bob_right,
         bob_up,
+        held.lower,
         hold.eye_relief_m,
     ];
     let clean = eye.is_finite()
@@ -311,6 +324,10 @@ pub fn root_frame(eye: DVec3, forward: DVec3, held: Held, hold: &Hold) -> Option
     let aim = held.aim.clamp(0.0, 1.0);
     let turn = turn.slerp(DQuat::IDENTITY, aim);
     let at = hip.lerp(aimed, aim);
+    // Lowered: the weapon drops and its muzzle comes down, about the view's x axis.
+    let lower = held.lower.clamp(0.0, 1.0);
+    let turn = turn * DQuat::from_rotation_x(-deg_to_rad(LOWER_DEG) * lower);
+    let at = at - DVec3::Y * (LOWER_M * lower);
     Some(
         view * DMat4::from_translation(DVec3::new(bob_right, bob_up, 0.0))
             * DMat4::from_rotation_translation(turn, at),
@@ -454,6 +471,38 @@ mod tests {
         let ahead = -frame.z_axis.truncate();
         let pitch = rad_to_deg(ahead.y.asin());
         (yaw_of(ahead.x, ahead.z).unwrap_or(0.0), pitch)
+    }
+
+    #[test]
+    fn a_lowered_weapon_drops_and_its_muzzle_comes_down() {
+        let level = Hold {
+            hip_deg: [0.0; 3],
+            ..Hold::default()
+        };
+        let up = root_frame(EYE, look(0.0, 0.0), Held::HIP, &level).unwrap();
+        let lowered =
+            |lower: f64| root_frame(EYE, look(0.0, 0.0), Held { lower, ..Held::HIP }, &level);
+        let down = lowered(1.0).unwrap();
+        assert!(
+            (up.w_axis.y - down.w_axis.y - LOWER_M).abs() < 1e-9,
+            "the weapon drops {} m: {} against {}",
+            LOWER_M,
+            up.w_axis.y,
+            down.w_axis.y
+        );
+        let (_, up_pitch) = pointing(up);
+        let (_, down_pitch) = pointing(down);
+        assert!(
+            (up_pitch - down_pitch - LOWER_DEG).abs() < 1e-9,
+            "its muzzle comes down {LOWER_DEG} degrees: {down_pitch}"
+        );
+        // Half way is half of each; beyond the whole is no further; not a number draws nothing.
+        let half = lowered(0.5).unwrap();
+        assert!((up.w_axis.y - half.w_axis.y - 0.5 * LOWER_M).abs() < 1e-9);
+        let over = lowered(7.0).unwrap();
+        assert!((up.w_axis.y - over.w_axis.y - LOWER_M).abs() < 1e-9);
+        assert!(lowered(f64::NAN).is_none());
+        assert_eq!(Held::at(0.0, [0.0; 2], 0.0, 0.0).lower, 0.0);
     }
 
     #[test]

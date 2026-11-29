@@ -889,6 +889,15 @@ pub const ACTIONS: &[Action] = &[
         ],
     ),
     action(
+        "vault",
+        "Vault over or climb onto the obstacle ahead",
+        Group::Movement,
+        Kind::Button,
+        Output::Input,
+        true,
+        &[Binding::press(Input::KeyV)],
+    ),
+    action(
         "crouch",
         "Crouch",
         Group::Movement,
@@ -2087,6 +2096,29 @@ impl Resolver {
         std::mem::take(&mut self.fired)
     }
 
+    /// Puts button `action` off when it is latched on by a `toggle` or a `double_tap`
+    /// binding, whatever its key: the next press of such a binding turns it on again. A plain
+    /// press binding follows its key and is left alone. The window's way of clearing a
+    /// toggled crouch or prone when a jump stands the character up. An action without a
+    /// binding changes nothing.
+    pub fn unlatch(&mut self, action: &str) {
+        let Some(indices) = self.by_action.get(action).cloned() else {
+            return;
+        };
+        for index in indices {
+            let latched = self
+                .effective
+                .get(index)
+                .is_some_and(|(_, b)| matches!(b.trigger, Trigger::Toggle | Trigger::DoubleTap));
+            if let Some(state) = self.state.get_mut(index)
+                && latched
+            {
+                state.latched = false;
+                state.on = false;
+            }
+        }
+    }
+
     /// A tick ran with what was read: the taps have been seen, the relative axes' change
     /// starts over, and a pulse is over.
     pub fn ticked(&mut self) {
@@ -2512,6 +2544,7 @@ mod tests {
             ("run", Input::ShiftLeft),
             ("run", Input::ShiftRight),
             ("jump", Input::Space),
+            ("vault", Input::KeyV),
             ("interact", Input::KeyE),
             ("fire", Input::MouseLeft),
             ("toggle_view", Input::F1),

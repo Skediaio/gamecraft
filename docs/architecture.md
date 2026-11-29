@@ -168,7 +168,9 @@ navigation mesh of a built world (the hash of every tile and five
 `nav.path` answers), characters walking that mesh (`gm.order {path: "nav"}`: a squad round
 a wall, a wall dropped on a scout's way, a patrol through a gate; every order's answer and the
 state hash at every second), and a launcher's sight and zero (`zeroed-shot`: the elevation it is
-solved to, as its bits; shots at screens; a zeroed guard's fight, every second). The physics
+solved to, as its bits; shots at screens; a zeroed guard's fight, every second), and a vault
+over a wall and onto a block (`vault-wall`: the press, the event, the hash every ten ticks,
+where it lands). The physics
 scene (`physics-600-ticks`) is compared the same way: the
 scene of the physics spike, 200 rigid bodies onto a bumpy triangle-mesh ground for 600 ticks,
 through the simulation's physics adapter, the state of every dynamic body hashed every 60

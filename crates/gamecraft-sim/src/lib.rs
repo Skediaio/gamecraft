@@ -130,7 +130,13 @@
 //!    a limited rate. The posture sets this tick's speed (a crouch is slower, prone crawls,
 //!    neither runs nor jumps), the height of the collider the solids push, the eye (and so
 //!    the muzzle and what the character sees) and how steadily it shoots. A body rises only
-//!    as far as the ceiling above it allows.
+//!    as far as the ceiling above it allows, and a lean or a rise stops where the eye would
+//!    come within [`stance::EYE_CLEARANCE_M`] of what is solid (a wall beside the character,
+//!    the ground).
+//! 10. **Vault.** A press of `vault` ([`vault`] docs) finds the obstacle along the facing
+//!     and starts a move along a fixed path over or onto it: the feet rise, the body crosses,
+//!     and it lands whole. Until it lands the body is off the ground, takes no walking or
+//!     jumping, fires nothing and stands up as it goes.
 //!
 //! What M0 leaves out: characters do not collide with each other (a shape on a character's
 //! own entity is ignored as an obstacle); a character's entity `scale` does not change its
@@ -163,6 +169,7 @@ pub mod ray;
 mod solid;
 pub mod stance;
 mod still;
+pub mod vault;
 pub mod vegetation;
 pub mod walk;
 pub mod water;
@@ -171,6 +178,7 @@ pub use behaviour::{Brain, BrainState};
 pub use combat::{Fired, Magazine, Projectile};
 pub use events::{Event, EventKind};
 pub use stance::{Posture, Stance};
+pub use vault::{Vault, VaultKind};
 pub use vegetation::PlantSpecies;
 pub use walk::{MAX_WALK_CORNERS, MAX_WALK_REASON_CHARS, Stretch, Walk};
 pub use water::{WADE_FREE_DEPTH_M, WADE_MAX_DEPTH_M, WADE_SLOWEST_SHARE, refused, wade_share};
@@ -221,6 +229,8 @@ const HASH_MARK_TIMERS: u64 = 0x7135_7135_7135_7135;
 const HASH_MARK_STANCE: u64 = 0x57A6_CE5E_57A6_CE5E;
 /// Marks the inputs holding `aiming` in the state hash.
 const HASH_MARK_AIMING: u64 = 0xA161_6169_6D69_6E67;
+/// Marks the vaults in progress in the state hash.
+const HASH_MARK_VAULT: u64 = 0x7A17_007A_17C0_7A17;
 /// Most elevations of a zero kept at once ([`Sim::zero_elevation_deg`]), one per distinct
 /// round, sight height and zero range: a script that keeps changing a zero by hand solves
 /// instead of growing this without end.
@@ -306,6 +316,11 @@ pub struct Input {
     pub head_yaw_deg: f64,
     /// Where the head looks, degrees up from level, -89 to 89 (clamped). Default 0.
     pub head_pitch_deg: f64,
+    /// A press: the character vaults over or climbs onto the obstacle along its facing
+    /// ([`vault`] docs). True for the tick it is tried, whether or not a vault started: it is
+    /// cleared then, so a press held on does nothing more until it is true again. Default
+    /// false; a world that never presses keeps its hash.
+    pub vault: bool,
 }
 
 impl Default for Input {
@@ -330,6 +345,7 @@ impl Default for Input {
             lean_adjust: 0,
             head_yaw_deg: 0.0,
             head_pitch_deg: 0.0,
+            vault: false,
         }
     }
 }
@@ -344,6 +360,9 @@ pub struct Body {
     pub grounded: bool,
     /// How upright the body is, how far it leans and where the head looks ([`stance`] docs).
     pub posture: Posture,
+    /// The vault in progress, from the tick a press of `vault` starts it to the tick its feet
+    /// land ([`vault`] docs); `None` while the character walks, stands or falls.
+    pub vaulting: Option<Vault>,
 }
 
 /// Why the simulation refused something. `Display` gives a sentence an agent can act on.
@@ -957,6 +976,11 @@ impl Sim {
         self.bodies.get(&id).map(|body| &body.posture)
     }
 
+    /// The vault the character `id` is on, `None` when it is not vaulting (or no character).
+    pub fn vault(&self, id: EntityId) -> Option<Vault> {
+        self.bodies.get(&id).and_then(|body| body.vaulting)
+    }
+
     /// The posture of `entity` as the simulation knows it: its body's when it is a character
     /// of the running world, the default (standing tall) for anything else.
     pub(crate) fn posture_or_default(&self, id: EntityId) -> Posture {
@@ -1321,8 +1345,11 @@ impl Sim {
             let input = self.inputs.get(&id).copied();
             let posture = self.posture_or_default(id);
             let spread = self.spread(id);
+            // A body on a vault fires nothing and aims at nothing.
+            let vaulting = self.bodies.get(&id).is_some_and(|b| b.vaulting.is_some());
             let wants = entity.character().is_some()
                 && !entity.is_down()
+                && !vaulting
                 && input.is_some_and(|i| i.fire)
                 && self.projectiles.len() < combat::MAX_PROJECTILES;
             if wants
@@ -1340,7 +1367,7 @@ impl Sim {
                         number: 0,
                         id: self.next_projectile,
                         spread,
-                        aiming: i.aiming,
+                        aiming: i.aiming && !vaulting,
                         elevation_deg,
                     },
                 )
@@ -1418,6 +1445,7 @@ impl Sim {
             self.think();
             self.turn_all();
             self.adjust_stances();
+            self.stand_to_jump();
             // The characters move; the index of what can be met is theirs to keep current.
             let tests = Cell::new(0u64);
             let around = Surroundings {
@@ -1427,6 +1455,7 @@ impl Sim {
                 tests: &tests,
                 water: &self.water,
             };
+            let mut vaults: Vec<EventKind> = Vec::new();
             for &id in &ids {
                 let Some(entity) = self.world.entity(id) else {
                     continue;
@@ -1434,18 +1463,44 @@ impl Sim {
                 let Some(character) = entity.character() else {
                     continue;
                 };
-                let state = State {
+                let mut state = State {
                     position: entity.position,
                     rotation_y_deg: entity.rotation_y_deg,
                     body: self.bodies.get(&id).copied().unwrap_or_default(),
                 };
-                // A character that is down takes no input.
+                // A character that is down takes no input; a vault it was on ends where it
+                // stands, and it falls from there.
                 let input = if entity.is_down() {
+                    state.body.vaulting = None;
                     None
                 } else {
-                    self.inputs.get(&id)
+                    self.inputs.get(&id).copied()
                 };
-                let next = around.step(state, character, input);
+                if let Some(i) = input
+                    && i.vault
+                {
+                    // The press is spent on this tick, a vault or none: held on, it does
+                    // nothing until it is true again.
+                    if let Some(stored) = self.inputs.get_mut(&id) {
+                        stored.vault = false;
+                    }
+                    let lying = state.body.posture.stance() == Stance::Prone;
+                    if state.body.vaulting.is_none()
+                        && state.body.grounded
+                        && !lying
+                        && let Some((obstacle, vault)) =
+                            around.find_vault(&state, character, i.yaw_deg)
+                    {
+                        vaults.push(EventKind::Vault {
+                            who: id,
+                            target: obstacle,
+                            kind: vault.kind,
+                            height_m: vault.height_m(),
+                        });
+                        state.body.vaulting = Some(vault);
+                    }
+                }
+                let next = around.step(state, character, input.as_ref());
                 if let Some(entity) = self.world.entity_mut(id) {
                     entity.position = next.position;
                     entity.rotation_y_deg = next.rotation_y_deg;
@@ -1458,6 +1513,9 @@ impl Sim {
             self.tick = self.tick.saturating_add(1);
             self.detect(&ids);
             let tick = self.tick;
+            for kind in vaults {
+                self.push_event(tick, kind);
+            }
             for kind in combat {
                 self.note_sound(&kind);
                 self.push_event(tick, kind);
@@ -1496,6 +1554,33 @@ impl Sim {
                 input.stance_height = height;
             }
         }
+    }
+
+    /// `jump` held while the stance asked for is not standing asks for standing tall instead,
+    /// by the path `stance: "stand"` takes: the stored `stance` and `stance_height` become the
+    /// standing ones. So a crouched or prone character that is told to jump straightens up at
+    /// its own pace, and the jump itself waits for a body that stands: this tick's does
+    /// nothing (the owner's play test: Space did nothing for a character on the ground). A
+    /// character that is down takes no input; one on a vault is not asked for anything.
+    fn stand_to_jump(&mut self) {
+        let standing: Vec<EntityId> = self
+            .inputs
+            .iter()
+            .filter(|(id, i)| i.jump && i.stance != Stance::Stand && !self.is_vaulting(**id))
+            .filter(|(id, _)| self.world.entity(**id).is_some_and(|e| !e.is_down()))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in standing {
+            if let Some(input) = self.inputs.get_mut(&id) {
+                input.stance = Stance::Stand;
+                input.stance_height = Stance::Stand.default_height();
+            }
+        }
+    }
+
+    /// Whether the character `id` is on a vault.
+    fn is_vaulting(&self, id: EntityId) -> bool {
+        self.bodies.get(&id).is_some_and(|b| b.vaulting.is_some())
     }
 
     /// Detects the events of the tick that just ended (see the crate docs) and updates zone
@@ -1829,8 +1914,9 @@ impl Sim {
     /// and, when there are any,
     /// the projectiles in flight, the launchers' magazines, every health, the behaviours'
     /// states, the inputs' aim and fire, the agents' take-overs, the shots heard but not yet
-    /// acted on, the timers that were started and not stopped since, and the routes of corners
-    /// handed to the behaviours ([`walk`]). Events waiting to be taken and the elevations of
+    /// acted on, the timers that were started and not stopped since, the routes of corners
+    /// handed to the behaviours ([`walk`]), and the vaults in progress ([`vault`]). Events
+    /// waiting to be taken and the elevations of
     /// zeros ([`Sim::zero_elevation_deg`], derived data) are not part of it. Equal histories
     /// give equal hashes on every platform.
     pub fn state_hash(&self) -> u64 {
@@ -1912,7 +1998,51 @@ impl Sim {
         self.hash_timers(&mut hasher);
         self.hash_stance(&mut hasher);
         self.hash_aiming(&mut hasher);
+        self.hash_vault(&mut hasher);
         hasher.finish()
+    }
+
+    /// The characters on a vault, in id order, with the whole of their path, written only
+    /// while there are any: a world where nobody vaults hashes as it did before. The press
+    /// itself is spent on its tick and is not hashed: it decided nothing that the vault in
+    /// progress does not say.
+    fn hash_vault(&self, hasher: &mut StateHasher) {
+        let vaulting: Vec<(EntityId, Vault)> = self
+            .bodies
+            .iter()
+            .filter_map(|(id, body)| body.vaulting.map(|v| (*id, v)))
+            .collect();
+        if vaulting.is_empty() {
+            return;
+        }
+        hasher.write_u64(HASH_MARK_VAULT);
+        hasher.write_u64(vaulting.len() as u64);
+        for (id, v) in vaulting {
+            hasher.write_u64(id.0);
+            for w in [v.from, v.to] {
+                for x in w {
+                    hasher.write_f64(x);
+                }
+            }
+            for x in [
+                v.along[0],
+                v.along[1],
+                v.length_m,
+                v.takeoff_end_m,
+                v.fall_start_m,
+                v.peak_y,
+                v.top_y,
+            ] {
+                hasher.write_f64(x);
+            }
+            hasher.write_u64(match v.kind {
+                VaultKind::Over => 0,
+                VaultKind::Onto => 1,
+            });
+            hasher.write_u64(u64::from(v.takeoff_ticks));
+            hasher.write_u64(u64::from(v.ticks));
+            hasher.write_u64(u64::from(v.done));
+        }
     }
 
     /// The posture of every character that is not at the default, and the stance, lean and

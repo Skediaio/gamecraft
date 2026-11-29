@@ -2233,6 +2233,43 @@ with a 5.56 mm round. What was built: `design/ballistics.md`, *The sight*.
 - **Not yet:** the measured height handed over by the host; penetration, ricochet and
   materials; hit zones, plates and tissue (the research's steps 2 and 3).
 
+### 2026-11-29: A vault is a press and a fixed path, the eye keeps clear of what is solid, and jump stands a body up
+
+The owner's play test of the stance work: a character should get over a wall it could step
+over with its hands, leaning at a wall's end looked through the wall, and Space did nothing
+for a character on the ground (`design/vault.md`, `design/stance.md`). All of it is state of
+the simulation; nothing of it is in the document.
+
+- **A press, spent on its tick.** `sim.input {vault: true}` is tried by the tick that sees it
+  and cleared then, vault or none, so nothing stays in the state hash of a refused press and
+  an agent gives `true` again for another. Chosen over a held field with an edge: the window
+  already taps a button for one tick, and a held press would need per-character state only to
+  say it was seen.
+- **Over it when there is standing room within 1.5 m beyond, else onto its top; refused prone,
+  in the air, by a top more than 1.3 m up or by anything standing in the way up to it.** A
+  crouch may vault: the body stands up as it goes, since that is what a player behind cover
+  asks for. Higher walls wait for a ledge grab, which is not built.
+- **The path has a take-off and a crossing, in the maths crate's own cosine.** The feet rise to
+  0.25 m over the top while the body moves no further than the obstacle's near side, then the
+  body crosses at an even pace and the feet come down. Chosen over one symmetric arc because a
+  wall touched must still be cleared without the eye entering it, and over physics because the
+  move must be the same bits on every platform and end exactly on its landing. The time grows
+  with the height, 0.6 s to 1.2 s.
+- **Hashed only while it lasts.** The vault in progress is written under its own mark; a world
+  where nobody vaults keeps its hash.
+- **The eye keeps 0.12 m from what is solid, beyond the first picture's near plane (0.1 m).**
+  Only solids the collider does not already govern count (a ceiling over the circle stops the
+  head within a centimetre, the eye lower still), so the stance hashes and the ceiling tests
+  stay where they were. A posture's step is taken only if the eye can go on from there to the
+  whole of what is asked for, rising first or leaning first, and a lean is backed off when
+  nothing goes on: a greedy limit wedged a body under a shelf that was asked to crouch and to
+  lean at once. The margin is a named constant of the simulation because L2 cannot read the
+  renderer's; a test of the window keeps the one at least the other.
+- **`jump` while the stance asked for is crouched or prone asks for standing tall, by the path
+  `stance: "stand"` takes.** In the simulation, so every host gets it; the jump itself waits
+  for a body that stands. The window also mutes the key until it is let go and turns a toggled
+  crouch or prone off, so for a player the press stands up and never jumps.
+
 ## Open
 
 ### Physics: own or an existing library (blocks M4)

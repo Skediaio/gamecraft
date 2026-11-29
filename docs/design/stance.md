@@ -66,12 +66,47 @@ same pace, never jumps.
 | **Collider** the solids push and the ground catches | a circle of `radius_m` under a body the upright share of `height_m` tall: a low box is a step for every stance, a table 1.4 m up lets a prone body through and stops a standing one |
 | **Hit volume** | a capsule from the feet to the head: standing, the capsule every world had (feet to `height_m`, `radius_m` wide); crouched, as tall as the collider; prone, lying along the facing from the feet to a head end `height_m - 2 * radius_m` (1.2 m) ahead, as thin as half its own height (radius 0.18 m) |
 | **Speed** | the share in the ladder table, of the walking speed; `run` counts standing only (so prone crawls at 0.40 m/s, crouched a character moves at 0.96 m/s, run or not) |
-| **Jump** | standing only |
+| **Jump** | standing only. Pressed while the stance asked for is crouched or prone, it asks for standing tall instead, by the path `stance: "stand"` takes: the character straightens up at its own pace and that press does not jump (below) |
 | **Dispersion** | the still shot's multiple in the table, times `1 + 0.5 * min(speed / walk_speed, 2)`: walking x1.5, running x2 (a prone or crouched character that moves is worse than one that holds still) |
 | **Free look** | the head turns +-100 degrees from the facing standing or crouched, +-60 prone, and +-89 degrees up and down; the eye, the camera and what the character *sees* follow the head; the body, the feet and the muzzle do not |
-| **Lean** | the eye, the shoulders (the top of the hit capsule) and the muzzle move 0.35 m sideways at a full lean; the feet and the collider stay where they are |
+| **Lean** | the eye, the shoulders (the top of the hit capsule) and the muzzle move 0.35 m sideways at a full lean; the feet and the collider stay where they are. A lean stops where the eye would come within 12 cm of a solid or the ground (below) |
 | **Prone on a slope** | the body lies level: the ground under its head end counts too, less the eye's height over the feet and a clearance of 0.05 m, so the head is never buried and the feet come off their own ground by no more than that |
 | **A low ceiling** | a body rises only as far as the lowest solid above it lets: the head stops under it (within a centimetre, so it keeps counting) and rises on when there is room; a ceiling never pushes a body down |
+
+## The eye keeps clear of what is solid
+
+A wall beside a character does not touch its circle until the character walks into it, and
+the eye of a leaning character moves up to 0.35 m sideways, 5 cm beyond that circle. So a
+lean could put the eye inside a wall, and a first-person picture looked through it (the
+owner's play test: leaning at a wall's end on a roof). Built 2026-11-29: every tick a
+character's posture moves, the eye it would put is tried, and the posture takes the largest
+eighth of its step that keeps the eye at least [`EYE_CLEARANCE_M`] (0.12 m) from every solid
+around the head and from the ground under it. So:
+
+- a lean stops short of a wall 0.3 m to the side at about half its range (the eye 12.5 cm
+  from the wall), and stays there; away from the wall the same lean is the whole of it;
+- a body rises or lies down only as far as its head has room: crouched and leaning under a
+  shelf it stops with the eye 12 cm under the shelf, and stands tall once the lean is let
+  go;
+- a posture that does not move is not looked at, nor the default one (the eye of a character
+  standing tall over the centre of its circle is its radius from anything its body spans): a
+  world that never leans keeps its work and its hash. A head already in a solid (the game
+  master moved it there, or the solid appeared) is not pushed out: it may still move, and
+  the next move that frees it is allowed.
+
+The margin is at least the near plane of a picture through a character's eyes (the renderer's
+0.1 m; a test of the window compares the two), so the near plane never cuts into a wall.
+Nothing is hashed beyond the posture itself, which the state hash already writes when it is
+not the default. The shoulders (the hit volume) still lean into a wall: only the eye stops.
+
+## Jump while crouched or prone stands up
+
+`jump` held while the stance asked for is not standing (`stance` is `crouch` or `prone`) asks
+for standing tall instead, as `stance: "stand"` does: the stored `stance` becomes `stand` at
+its full height, and the body straightens up at its own pace. That press does not jump: the
+jump waits for a body that stands, as it always did. Space held on jumps once the body stands,
+like any held jump; the window mutes the key until it is let go, so for a player a press
+stands up and never jumps (below, and `controls.md`).
 
 ## The inputs
 
@@ -116,6 +151,7 @@ be set with the entity commands as well). An agent that takes a character over d
 - The model's pose: a crouched or prone character is drawn standing. The instance is placed by
   position and facing only; a crouch needs the character's rig to bend, or the capsule and visor
   drawn shorter and the lying body drawn along the ground.
-- A lean is not stopped by a wall beside the character, and the head end of a lying body is not
-  a collider for movement: only the circle under its feet is pushed out of solids.
+- The shoulders of a leaning body (its hit volume) are not stopped by a wall beside it, and
+  the head end of a lying body is not a collider for movement: only the circle under its
+  feet is pushed out of solids. The eye keeps its margin (above).
 - A character that is down keeps the posture it had; it does not drop to the ground.

@@ -1,15 +1,16 @@
 //! One tick of one character: posture, facing, wanted velocity, jump and gravity, slope
-//! limit, solids, ground. Pure functions of their arguments, so every platform gives the
-//! same bits.
+//! limit, solids, ground, a vault in progress, and where a lean and a rise stop at what is
+//! solid. Pure functions of their arguments, so every platform gives the same bits.
 
 use gamecraft_math::{Portable, deg_to_rad, yaw_forward};
 use gamecraft_world::limits::MAX_COORDINATE_M;
-use gamecraft_world::{Character, HeightField};
+use gamecraft_world::{Character, EntityId, HeightField};
 use std::cell::Cell;
 
 use crate::index::SpatialIndex;
 use crate::solid::{Solid, Solids};
-use crate::stance::Posture;
+use crate::stance::{self, EYE_CLEARANCE_M, Posture, Stance};
+use crate::vault::{self, Vault, VaultKind};
 use crate::water::{Waters, refused, wade_share};
 use crate::{Body, DT, FALL_FLOOR_M, GRAVITY_MPS2, Input, MAX_PUSH_ITERATIONS, STEP_HEIGHT_M};
 
@@ -27,6 +28,13 @@ const MAX_REACHES: usize = 4;
 /// Most steps a held character tries to step up onto in a tick, from the lowest up: a cap on
 /// the work a clutter of low solids around it can ask for.
 const MAX_STEP_TRIES: usize = 8;
+/// The shares of a posture's step that are tried, from the largest down, when the whole step
+/// would put the head in what is solid: the largest that keeps the eye clear is taken, or
+/// none. Eighths, so a lean stopped by a wall settles within an eighth of a tick's lean of
+/// the wall (0.6 cm) and stays there.
+const HEAD_STOP_SHARES: [f64; 8] = [0.875, 0.75, 0.625, 0.5, 0.375, 0.25, 0.125, 0.0];
+/// How many samples a posture's way is checked at for the eye: quarters.
+const PATH_SAMPLES: usize = 4;
 
 /// What a character moves through: the terrain, the solids of the running world, the index
 /// that says which of them are around a place, and a count of the solids tested.
@@ -53,6 +61,23 @@ pub(crate) struct State {
     pub(crate) rotation_y_deg: f64,
     /// The body.
     pub(crate) body: Body,
+}
+
+/// Where a character's body is while its posture moves this tick, for the look that keeps
+/// its eye out of what is solid: where it stands, its feet, where it faces, and the top of
+/// its collider as the body is now.
+#[derive(Clone, Copy)]
+struct Head<'a> {
+    /// The centre of its circle, x and z.
+    p: [f64; 2],
+    /// Its feet.
+    feet: f64,
+    /// Where it faces this tick.
+    yaw_deg: f64,
+    /// The top of the collider as the body stands now, world metres.
+    head_y: f64,
+    /// The character.
+    character: &'a Character,
 }
 
 /// `(forward, right)` scaled down onto the unit disc when longer than 1. Finite input stays
@@ -351,12 +376,448 @@ impl Surroundings<'_> {
         ceiling.map(|bottom| ((bottom - feet) / character.height_m).clamp(0.0, 1.0))
     }
 
+    /// The solids within `reach` of (`x`, `z`) that belong to the entities the index finds
+    /// there, each with its entity: what [`Surroundings::around`] gives, with the owner.
+    fn around_owned(&self, x: f64, z: f64, reach: f64) -> Vec<(EntityId, &Solid)> {
+        self.solids.owned_by(&self.index.near([x, z], reach))
+    }
+
+    /// Whether the eye of the character whose body is [`Head`], in the posture `posture`,
+    /// keeps [`EYE_CLEARANCE_M`] from what is solid: every solid around the head
+    /// ([`Solid::head_blocked`]) that is not a ceiling the collider already governs (over the
+    /// body and within its circle: [`Solid::over`]; the head stops under it within a
+    /// centimetre, the eye below that), and the ground under the eye (a bank, a roof's slope).
+    fn eye_clear(&self, head: &Head<'_>, posture: &Posture) -> bool {
+        let eye = posture.eye(
+            [head.p[0], head.feet, head.p[1]],
+            head.yaw_deg,
+            head.character,
+        );
+        if !eye.iter().all(|v| v.is_finite()) {
+            return false;
+        }
+        let at = [eye[0], eye[2]];
+        let around = self.around(at[0], at[1], EYE_CLEARANCE_M);
+        self.count(around.len());
+        if around.iter().any(|solid| {
+            !solid.over(head.p, head.character.radius_m, head.head_y)
+                && solid.head_blocked(at, eye[1], EYE_CLEARANCE_M)
+        }) {
+            return false;
+        }
+        // The ground under the eye: on a slope or on a roof the head must not go into it.
+        self.terrain(at[0], at[1])
+            .is_none_or(|ground| ground <= eye[1] - EYE_CLEARANCE_M)
+    }
+
+    /// Whether the eye of the character whose body is [`Head`] goes clear from the posture
+    /// `from` straight to the posture `to`: at quarters of the way and at `to`.
+    fn eye_clear_along(&self, head: &Head<'_>, from: &Posture, to: &Posture) -> bool {
+        (1..=PATH_SAMPLES).all(|k| {
+            let posture = Posture::between(from, to, k as f64 / PATH_SAMPLES as f64);
+            posture == *from || self.eye_clear(head, &posture)
+        })
+    }
+
+    /// Whether nothing solid is anywhere near the way the eye of the character whose body is
+    /// [`Head`] goes from the posture `now` to the posture `target` (the whole of what is
+    /// asked for): no solid around the box spanned by the two eyes, grown by the clearance,
+    /// and the ground below both and the middle. Then the way needs no look.
+    fn nothing_near_the_eye(&self, head: &Head<'_>, now: &Posture, target: &Posture) -> bool {
+        let eye = |posture: &Posture| {
+            posture.eye(
+                [head.p[0], head.feet, head.p[1]],
+                head.yaw_deg,
+                head.character,
+            )
+        };
+        let eyes = [eye(now), eye(target)];
+        if eyes.iter().flatten().any(|v| !v.is_finite()) {
+            return false;
+        }
+        let (cx, cz) = (
+            0.5 * (eyes[0][0] + eyes[1][0]),
+            0.5 * (eyes[0][2] + eyes[1][2]),
+        );
+        let reach = 0.5
+            * (eyes[0][0] - eyes[1][0])
+                .abs()
+                .max(0.5 * (eyes[0][2] - eyes[1][2]).abs())
+            + EYE_CLEARANCE_M;
+        let middle = eye(&Posture::between(now, target, 0.5));
+        let ground_low = |at: [f64; 3]| {
+            self.terrain(at[0], at[2])
+                .is_none_or(|ground| ground <= at[1] - EYE_CLEARANCE_M)
+        };
+        self.around(cx, cz, reach).is_empty()
+            && ground_low(eyes[0])
+            && ground_low(eyes[1])
+            && ground_low(middle)
+    }
+
+    /// Whether a posture `at` can go on to the whole of what is asked for (the body `target`
+    /// upright and `target_lean`ed, the head where `head_posture` looks) without the eye of
+    /// the character whose body is [`Head`] entering what is solid: straight on, or with the
+    /// rise or the lie-down first and the lean after, or the other way round
+    /// ([`Surroundings::eye_clear_along`]).
+    fn eye_can_go_on(
+        &self,
+        head: &Head<'_>,
+        at: &Posture,
+        target_upright: f64,
+        target_lean: f64,
+        head_posture: &Posture,
+    ) -> bool {
+        let whole = Posture {
+            upright: target_upright,
+            lean: target_lean,
+            head_yaw_deg: head_posture.head_yaw_deg,
+            head_pitch_deg: head_posture.head_pitch_deg,
+        };
+        let risen = Posture {
+            lean: at.lean,
+            ..whole
+        };
+        let leant = Posture {
+            upright: at.upright,
+            ..whole
+        };
+        let way = |from: &Posture, to: &Posture| from == to || self.eye_clear_along(head, from, to);
+        (way(at, &risen) && way(&risen, &whole)) || (way(at, &leant) && way(&leant, &whole))
+    }
+
+    /// The posture a character whose body is [`Head`] takes this tick when its head must keep
+    /// out of what is solid.
+    ///
+    /// The posture it asks for (`wanted`, one tick's step towards the body `target_upright`
+    /// and `target_lean`) is taken when its eye is clear there and can go on from there to
+    /// the whole of what is asked for; when nothing is near the eye's way that is one look.
+    /// An eye already in a solid may move (it may still get out). Otherwise the step is taken
+    /// apart into how upright the body is and the lean with the head (which move nothing
+    /// else), and the first of these is taken that is clear and can go on: the whole step,
+    /// the lean alone, the rise alone, then shares of them (eighths, largest first: a lean
+    /// stops short of a wall and settles there). So a body asked to crouch and to lean under
+    /// a shelf goes on crouching with its lean held, where the lean alone would wedge it
+    /// under the shelf; a body asked to lie down facing a wall too near goes down only as
+    /// far as its head has room. When nothing can go on, the lean is taken a step back
+    /// towards upright if from there it can, and failing that the largest clear step is taken
+    /// as it is. A posture that does not move, or that is the default, is not looked at: the
+    /// eye of a character standing tall over the centre of its circle is its radius from
+    /// anything its body spans. The near plane of a picture through its eyes never cuts into
+    /// what is solid.
+    fn head_stopped(
+        &self,
+        head: &Head<'_>,
+        now: Posture,
+        wanted: Posture,
+        target_upright: f64,
+        target_lean: f64,
+    ) -> Posture {
+        if wanted == now || wanted.is_default() {
+            return wanted;
+        }
+        let clear = |posture: &Posture| self.eye_clear(head, posture);
+        if !clear(&now) {
+            return wanted;
+        }
+        let whole = Posture {
+            upright: target_upright,
+            lean: target_lean,
+            head_yaw_deg: wanted.head_yaw_deg,
+            head_pitch_deg: wanted.head_pitch_deg,
+        };
+        if self.nothing_near_the_eye(head, &now, &whole) {
+            return wanted;
+        }
+        let can_go_on = |posture: &Posture| {
+            self.eye_can_go_on(head, posture, target_upright, target_lean, &wanted)
+        };
+        // This tick's step in its two halves: the lean and the head, and how upright the body
+        // is.
+        let rest = Posture {
+            upright: now.upright,
+            ..wanted
+        };
+        let rise = Posture {
+            upright: wanted.upright,
+            ..now
+        };
+        let sides = [rest, rise];
+        let forward = std::iter::once((wanted, 1.0))
+            .chain(sides.iter().map(|side| (*side, 1.0)))
+            .chain(HEAD_STOP_SHARES.into_iter().flat_map(|share| {
+                sides
+                    .iter()
+                    .map(move |side| (*side, share))
+                    .chain(std::iter::once((wanted, share)))
+            }))
+            .map(|(side, share)| Posture::between(&now, &side, share))
+            .filter(|candidate| *candidate != now)
+            .collect::<Vec<Posture>>();
+        for candidate in &forward {
+            if clear(candidate) && can_go_on(candidate) {
+                return *candidate;
+            }
+        }
+        // Nothing goes on from here: back the lean off towards upright (with this tick's
+        // rise, where that is clear too), as little as lets the way go on.
+        let lean_step = stance::LEAN_RATE_PER_S * DT;
+        for share in HEAD_STOP_SHARES {
+            let backed = Posture {
+                lean: stance::move_towards(now.lean, 0.0, lean_step * (1.0 - share)),
+                ..rise
+            };
+            if backed != now && clear(&backed) && can_go_on(&backed) {
+                return backed;
+            }
+        }
+        // No way forward or back that goes on: the largest clear step, as far as it goes.
+        for candidate in &forward {
+            if clear(candidate) {
+                return *candidate;
+            }
+        }
+        now
+    }
+
+    /// Whether the standing circle of `character` with its feet at `feet` is free all the way
+    /// along the line from `from` (x, z) along the unit `dir`, from `from_s` to `to_s` metres:
+    /// nothing pushes it at steps of [`vault::LAND_STEP_M`] in between, nor at the end.
+    fn clear_along(
+        &self,
+        from: [f64; 2],
+        dir: [f64; 2],
+        from_s: f64,
+        to_s: f64,
+        feet: f64,
+        character: &Character,
+    ) -> bool {
+        let standing = Posture::default();
+        let free = |s: f64| {
+            let p = [from[0] + dir[0] * s, from[1] + dir[1] * s];
+            p.iter().all(|v| v.is_finite()) && self.push_out(p, feet, character, &standing) == p
+        };
+        let mut s = from_s + vault::LAND_STEP_M;
+        while s < to_s - 1e-9 {
+            if !free(s) {
+                return false;
+            }
+            s += vault::LAND_STEP_M;
+        }
+        free(to_s)
+    }
+
+    /// The vault a press of `vault` starts for a character standing on the ground at `state`
+    /// and facing `yaw_deg` (`vault` docs), with the entity the obstacle it found is on.
+    ///
+    /// The obstacle is the nearest solid whose footprint, grown by the character's circle,
+    /// the facing enters within [`vault::REACH_M`], whose top is more than a step above the
+    /// feet and whose body the standing character spans. Nothing else may stand in the way up
+    /// to it (a higher wall, a tipped box: the standing circle must walk the approach freely),
+    /// and its top may be at most [`vault::MAX_HEIGHT_M`]: a higher wall is refused. **Over**
+    /// it when the body a vault lifts fits whole, with room above it, over the obstacle's
+    /// middle, the way on from its far side is free at its top, and the nearest place within
+    /// [`vault::ROOM_BEYOND_M`] beyond it is free to stand on (ground level with it or
+    /// lower, no cliff); else **onto** it when its top can be walked, the way across it is
+    /// free and the character fits whole on it. `None` when there is no such obstacle or
+    /// nowhere to land.
+    pub(crate) fn find_vault(
+        &self,
+        state: &State,
+        character: &Character,
+        yaw_deg: f64,
+    ) -> Option<(EntityId, Vault)> {
+        let [x0, y0, z0] = state.position;
+        let radius = character.radius_m;
+        let facing = yaw_forward(yaw_deg);
+        let dir = [facing.x, facing.z];
+        if !(dir[0].is_finite() && dir[1].is_finite() && y0.is_finite()) {
+            return None;
+        }
+        let around = self.around_owned(x0, z0, radius + vault::REACH_M);
+        self.count(around.len());
+        // (entry, entity, solid, where the circle meets it, where it leaves it): the nearest
+        // entry so far.
+        let mut found: Option<(f64, EntityId, &Solid, f64, f64)> = None;
+        for (owner, solid) in &around {
+            let Some((bottom, top)) = solid.span() else {
+                continue;
+            };
+            let Some((enter, leave)) = solid.along([x0, z0], dir, radius) else {
+                continue;
+            };
+            let near = enter.max(0.0);
+            let wall = top > y0 + STEP_HEIGHT_M && bottom < y0 + character.height_m;
+            if !wall || near > vault::REACH_M {
+                continue;
+            }
+            if found.as_ref().is_none_or(|(best, ..)| near < *best) {
+                found = Some((near, *owner, solid, near, leave));
+            }
+        }
+        let (_, owner, solid, d_in, d_out) = found?;
+        let top = solid.span().map_or(0.0, |(_, top)| top);
+        // A higher wall, and whatever else stands on the approach, refuse.
+        if top > y0 + vault::MAX_HEIGHT_M
+            || !self.clear_along([x0, z0], dir, 0.0, d_in, y0, character)
+        {
+            return None;
+        }
+        let standing = Posture::default();
+        let at = |s: f64| [x0 + dir[0] * s, z0 + dir[1] * s];
+        // Whole over its middle: the body a vault lifts (the feet a clearance and a hump over
+        // the top) fits there, with room above it.
+        let lifted = character.height_m + vault::CLEARANCE_M + vault::HUMP_M;
+        let middle = at(0.5 * (d_in + d_out));
+        let clears = self.push_out(middle, top, character, &standing) == middle
+            && self.room(middle, top, character, lifted, lifted).is_none();
+        // Over it: the nearest place beyond the far side, a circle's radius and steps of
+        // [`vault::LAND_STEP_M`] on, where the character stands whole, with the way on from
+        // the far side free at the obstacle's top.
+        let mut over: Option<(f64, f64)> = None;
+        if clears {
+            let steps = ((vault::ROOM_BEYOND_M - radius) / vault::LAND_STEP_M).floor();
+            for k in 0..=steps.max(0.0) as u32 {
+                let s = d_out + radius + f64::from(k) * vault::LAND_STEP_M;
+                let p = at(s);
+                let ground = self.ground(p[0], p[1], y0 + STEP_HEIGHT_M);
+                let landable = ground.is_finite()
+                    && ground > 0.5 * FALL_FLOOR_M
+                    && ground >= y0 - vault::ROOM_BEYOND_M
+                    && ground <= top + 1e-9;
+                if landable
+                    && self.clear_along([x0, z0], dir, d_out, s, top, character)
+                    && self.push_out(p, ground, character, &standing) == p
+                    && self
+                        .room(p, ground, character, character.height_m, character.height_m)
+                        .is_none()
+                {
+                    over = Some((s, ground));
+                    break;
+                }
+            }
+        }
+        let (kind, d_end, y1) = match over {
+            Some((s, ground)) => (VaultKind::Over, s, ground),
+            None => {
+                // Onto it: its top walked, the way across it free, a circle's radius and a
+                // clearance in from the near side, or the middle of a top narrower than that.
+                if !solid.standable() {
+                    return None;
+                }
+                let s = (d_in + radius + vault::CLEARANCE_M).min(0.5 * (d_in + d_out));
+                let p = at(s);
+                if s <= d_in
+                    || !self.clear_along([x0, z0], dir, d_in, s, top, character)
+                    || self.push_out(p, top, character, &standing) != p
+                    || self
+                        .room(p, top, character, character.height_m, character.height_m)
+                        .is_some()
+                {
+                    return None;
+                }
+                (VaultKind::Onto, s, top)
+            }
+        };
+        let takeoff_end = d_in.min(d_end);
+        // The feet fall once the body is past the obstacle, or over the last half of the way
+        // across its top.
+        let fall_start = match kind {
+            VaultKind::Over => d_out,
+            VaultKind::Onto => d_end - 0.5 * (d_end - takeoff_end),
+        };
+        let vault = Vault::new(
+            state.position,
+            dir,
+            [x0 + dir[0] * d_end, y1, z0 + dir[1] * d_end],
+            top,
+            kind,
+            takeoff_end,
+            fall_start,
+        )?;
+        Some((owner, vault))
+    }
+
+    /// One tick of a vault in progress ([`Body::vaulting`]): the feet one tick further along
+    /// the path, pushed out of whatever stands at the landing when they land; off the ground
+    /// until then. The facing is the input's; what the input says about walking, running or
+    /// jumping goes for nothing while the body is on its way. The body's velocity is the step
+    /// it took. A path that gives nothing finite ends where the body stands.
+    fn vaulted(
+        &self,
+        state: State,
+        rotation_y_deg: f64,
+        mut body: Body,
+        character: &Character,
+    ) -> State {
+        let [x0, y0, z0] = state.position;
+        let Some(mut vault) = body.vaulting else {
+            return State {
+                position: state.position,
+                rotation_y_deg,
+                body,
+            };
+        };
+        // The move ends where the body stands: it falls from there.
+        let abort = |body: &mut Body| {
+            body.vaulting = None;
+            body.grounded = false;
+            body.velocity = [0.0; 3];
+        };
+        vault.done = vault.done.saturating_add(1);
+        let Some([px, py, pz]) = vault.point_at(vault.done) else {
+            abort(&mut body);
+            return State {
+                position: state.position,
+                rotation_y_deg,
+                body,
+            };
+        };
+        let (mut x, mut y, mut z) = (px, py, pz);
+        if vault.is_done() {
+            let q = self.push_out([x, z], y, character, &body.posture);
+            (x, z) = (q[0], q[1]);
+            body.vaulting = None;
+            body.grounded = true;
+        } else {
+            body.vaulting = Some(vault);
+            body.grounded = false;
+        }
+        let (x, z) = self.clamp_horizontal(x, z);
+        if y > MAX_COORDINATE_M {
+            y = MAX_COORDINATE_M;
+        }
+        y = y.max(-MAX_COORDINATE_M);
+        let velocity = [(x - x0) / DT, (y - y0) / DT, (z - z0) / DT];
+        if !(x.is_finite()
+            && y.is_finite()
+            && z.is_finite()
+            && velocity.iter().all(|v| v.is_finite()))
+        {
+            abort(&mut body);
+            return State {
+                position: state.position,
+                rotation_y_deg,
+                body,
+            };
+        }
+        body.velocity = velocity;
+        State {
+            position: [x, y, z],
+            rotation_y_deg,
+            body,
+        }
+    }
+
     /// Advances one character one tick.
     pub(crate) fn step(&self, state: State, character: &Character, input: Option<&Input>) -> State {
         let [x0, y0, z0] = state.position;
         // The posture first: it sets this tick's height, speed and what the character may do.
-        // A character without an input (one that is down) keeps the posture it has.
+        // A character without an input (one that is down) keeps the posture it has. The eye
+        // the posture puts must stay out of what is solid, from where the body faces this
+        // tick.
         let mut body = state.body;
+        let yaw = input.map_or(state.rotation_y_deg, |i| i.yaw_deg);
         if let Some(i) = input {
             let wanted = i.stance.upright_at(i.stance_height);
             let room = if wanted > body.posture.upright {
@@ -370,7 +831,37 @@ impl Surroundings<'_> {
             } else {
                 None
             };
-            body.posture.step(i, room, DT);
+            // A vaulting body stands up as it goes, whatever stance it is asked for.
+            let asked = if body.vaulting.is_some() {
+                Input {
+                    stance: Stance::Stand,
+                    stance_height: 1.0,
+                    ..*i
+                }
+            } else {
+                *i
+            };
+            // What is asked for, as far as a ceiling allows: where the posture is bound for.
+            let target_upright = match room {
+                Some(room) if room < wanted => room.max(body.posture.upright),
+                _ => wanted,
+            };
+            let mut next = body.posture;
+            next.step(&asked, room, DT);
+            let head = Head {
+                p: [x0, z0],
+                feet: y0,
+                yaw_deg: yaw,
+                head_y: y0 + body.posture.collider_height(character),
+                character,
+            };
+            body.posture = self.head_stopped(
+                &head,
+                body.posture,
+                next,
+                target_upright,
+                Posture::lean_target(&asked),
+            );
         }
         let posture = body.posture;
         let (rotation_y_deg, (vx, vz), jump) = match input {
@@ -381,6 +872,10 @@ impl Surroundings<'_> {
             ),
             None => (state.rotation_y_deg, (0.0, 0.0), false),
         };
+        // A vault in progress: the feet follow the path, whatever the input asks of them.
+        if body.vaulting.is_some() {
+            return self.vaulted(state, rotation_y_deg, body, character);
+        }
         let (vx, vz) = self.wading(x0, z0, y0, vx, vz);
         let mut grounded = state.body.grounded;
         let mut vy = state.body.velocity[1];
@@ -462,6 +957,7 @@ impl Surroundings<'_> {
                 velocity: [vx, vy, vz],
                 grounded,
                 posture,
+                vaulting: None,
             },
         };
         let finite = next.position.iter().all(|v| v.is_finite())

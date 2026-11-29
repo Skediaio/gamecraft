@@ -130,6 +130,22 @@ impl Solids {
         &self.solids
     }
 
+    /// The solids of the entities `ids`, each with the entity it is on, in the order they
+    /// have in [`Solids::all`]: what a walk over every solid would meet among them.
+    pub(crate) fn owned_by(&self, ids: &[EntityId]) -> Vec<(EntityId, &Solid)> {
+        let mut out = Vec::with_capacity(ids.len());
+        for &id in ids {
+            let from = self.owners.partition_point(|&o| o < id);
+            let to = self.owners.partition_point(|&o| o <= id);
+            let solids = self.solids.get(from..to).into_iter().flatten();
+            let owners = self.owners.get(from..to).into_iter().flatten();
+            for (solid, owner) in solids.zip(owners) {
+                out.push((*owner, solid));
+            }
+        }
+        out
+    }
+
     /// The solids of the entities `ids` (sorted, each once), in the order they have in
     /// [`Solids::all`]: what a walk over every solid would meet among them, in that order.
     pub(crate) fn of_ids<'a>(&'a self, ids: &[EntityId]) -> Vec<&'a Solid> {
@@ -331,14 +347,24 @@ impl Solid {
         inside.then_some(self.top)
     }
 
-    /// Whether a character standing with its feet at `feet` and its head at `head` overlaps
+    /// The bottom and the top of this solid, world metres; `None` for a tipped box, which
+    /// is as tall as the box is where one stands.
+    pub(crate) fn span(&self) -> Option<(f64, f64)> {
+        matches!(
+            self.footprint,
+            Footprint::Rect { .. } | Footprint::Circle { .. } | Footprint::Ball { .. }
+        )
+        .then_some((self.bottom, self.top))
+    }
+
+    /// Where a character standing with its feet at `feet` and its head at `head` overlaps
     /// this solid's body: its top is above the feet and its bottom below the head.
     fn spans(&self, feet: f64, head: f64) -> bool {
         self.bottom < head && self.top > feet
     }
 
     /// Whether a character may stand on this solid: it has a flat top and a footprint.
-    fn standable(&self) -> bool {
+    pub(crate) fn standable(&self) -> bool {
         matches!(
             self.footprint,
             Footprint::Rect { .. } | Footprint::Circle { .. }
@@ -467,6 +493,96 @@ impl Solid {
             Footprint::Tilted(tipped) => return tipped.push_out_of(p, radius).is_some(),
         };
         dist.is_finite() && dist <= reach
+    }
+
+    /// Where the line from `from` (x, z) along the horizontal unit direction `dir` (x, z)
+    /// enters and leaves this solid's footprint grown by `radius` (a circle of that radius
+    /// slid along the line): the distances from `from`, negative when it starts inside. The
+    /// entry is at most the exit, and the exit is ahead (`from` is not past it all). `None`
+    /// for a tipped box or a ball, a line that misses, or one that starts past it.
+    pub(crate) fn along(&self, from: [f64; 2], dir: [f64; 2], radius: f64) -> Option<(f64, f64)> {
+        let [cx, cz] = self.centre;
+        let (ox, oz) = (from[0] - cx, from[1] - cz);
+        let (near, far) = match &self.footprint {
+            Footprint::Rect {
+                half_x,
+                half_z,
+                sin,
+                cos,
+            } => {
+                let (lx, lz) = Self::to_local(*sin, *cos, ox, oz);
+                let (dx, dz) = Self::to_local(*sin, *cos, dir[0], dir[1]);
+                let (mut near, mut far) = (f64::NEG_INFINITY, f64::INFINITY);
+                for (o, d, half) in [(lx, dx, *half_x + radius), (lz, dz, *half_z + radius)] {
+                    if d.abs() <= 1e-12 {
+                        // Parallel to these two sides: inside their strip or a miss.
+                        if o.abs() > half {
+                            return None;
+                        }
+                        continue;
+                    }
+                    let (a, b) = ((-half - o) / d, (half - o) / d);
+                    near = near.max(a.min(b));
+                    far = far.min(a.max(b));
+                }
+                (near, far)
+            }
+            Footprint::Circle { radius: r } => {
+                let reach = *r + radius;
+                let b = 2.0 * (ox * dir[0] + oz * dir[1]);
+                let c = ox * ox + oz * oz - reach * reach;
+                let disc = b * b - 4.0 * c;
+                if disc.is_nan() || disc < 0.0 {
+                    return None;
+                }
+                let root = disc.sqrt();
+                ((-b - root) / 2.0, (-b + root) / 2.0)
+            }
+            Footprint::Ball { .. } | Footprint::Tilted(_) => return None,
+        };
+        let hit = near.is_finite() && far.is_finite() && near <= far && far > 0.0;
+        hit.then_some((near, far))
+    }
+
+    /// Whether a head at `eye` (x, z), `eye_y` up, would be inside this solid or within
+    /// `radius` of it: the solid spans that height, give or take the radius, and its
+    /// footprint comes that close to the eye (a tipped box by the box under the eye, or
+    /// under the nearest point of its outline). What stops a lean and a rise
+    /// ([`crate::stance::EYE_CLEARANCE_M`]).
+    pub(crate) fn head_blocked(&self, eye: [f64; 2], eye_y: f64, radius: f64) -> bool {
+        let spans = |low: f64, high: f64| low < eye_y + radius && high > eye_y - radius;
+        match &self.footprint {
+            Footprint::Tilted(tipped) => {
+                if tipped.push_out_of(eye, radius).is_none() {
+                    return false;
+                }
+                let over = match tipped.outline() {
+                    Some(hull) if inside(hull, eye) => eye,
+                    _ => tipped.nearest(eye).0,
+                };
+                tipped
+                    .column(over)
+                    .is_some_and(|(low, high)| spans(low, high))
+            }
+            Footprint::Rect { .. } | Footprint::Circle { .. } | Footprint::Ball { .. } => {
+                spans(self.bottom, self.top) && self.meets_circle(eye, radius)
+            }
+        }
+    }
+
+    /// Whether this solid is a ceiling over a character whose circle (`p`, `radius`) it
+    /// comes within: its whole body lies at or above `head_y`, the top of the character's
+    /// collider as it stands. The collider's own look stops a rise under it (the head within
+    /// a centimetre of it, the eye lower still), so the eye's look leaves it be. A tipped
+    /// box is never one.
+    pub(crate) fn over(&self, p: [f64; 2], radius: f64, head_y: f64) -> bool {
+        self.bottom.is_finite()
+            && matches!(
+                self.footprint,
+                Footprint::Rect { .. } | Footprint::Circle { .. } | Footprint::Ball { .. }
+            )
+            && self.bottom >= head_y
+            && self.meets_circle(p, radius)
     }
 
     /// The bottom of this solid when it is a ceiling to a character whose circle (`p`,

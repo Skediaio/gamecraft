@@ -84,6 +84,7 @@ All of it is for the picture only: the simulation never hears of it.
 | the field of view while aimed | `AIM_FOV_SHARE` 0.88 of the view's (70 degrees become 61.6): a red dot magnifies nothing. Data per optic later |
 | the lag behind a fast turn | the weapon's look hangs `SWAY_LAG_S` 0.05 s behind the view's (100 degrees a second: 5 degrees), at most `SWAY_MAX_DEG` 5 degrees, back with a time constant of `SWAY_SETTLE_S` 0.1 s; a clock that jumps more than 0.25 s swings nothing |
 | the bob of walking | `BOB_M` 12 mm at `WALK_SPEED_MPS` 1.6 m/s (a swing to each step and a lift on each footfall, the step `BOB_STRIDE_M` 0.75 m), with the speed up to twice, and `BOB_AIM_SHARE` 0.3 of it while aimed |
+| lowered while the character vaults | while the player's body is on a vault ([`vault.md`](vault.md)) the weapon drops `LOWER_M` 0.2 m and its muzzle comes down `LOWER_DEG` 40 degrees, over `AIM_TIME_S`, off the sights whatever the aim button says, and comes back when it lands (2026-11-29) |
 
 The window owns the aim and the lag over its own clock (one that goes on while the simulation
 is paused, so nothing jumps when it resumes); a picture (`view.render`) is settled: fully at

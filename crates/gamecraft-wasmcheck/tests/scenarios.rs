@@ -42,8 +42,21 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "physics-600-ticks",
             "scatter-slope",
             "zeroed-shot",
+            "vault-wall",
         ]
     );
+}
+
+#[test]
+fn the_vault_scenario_hashes_its_presses_its_ticks_and_its_landings() {
+    let o = outcome("vault-wall");
+    let expected: Vec<String> = ["Scout", "Climber", "Refused"]
+        .iter()
+        .map(|name| format!("press {name}"))
+        .chain((0..8).map(|step| format!("tick {}", 12 + step * 10)))
+        .chain(["kinds".to_owned(), "landed".to_owned()])
+        .collect();
+    assert_eq!(labels(&o), expected);
 }
 
 #[test]

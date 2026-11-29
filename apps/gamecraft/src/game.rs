@@ -311,6 +311,10 @@ pub struct Game {
     sway: Sway,
     lag_deg: [f64; 2],
     aiming_asked: Option<bool>,
+    /// How far the player's weapon is lowered out of the view (the player is on a vault),
+    /// and what asked at the frame before.
+    lower: Aim,
+    lowering_asked: Option<bool>,
     /// Seconds of frames so far: the clock of the held weapon's motions (the simulation's
     /// stops when it is paused; this one goes on, so nothing jumps when it resumes).
     clock_s: f64,
@@ -529,6 +533,8 @@ impl Game {
             sway: Sway::STILL,
             lag_deg: [0.0; 2],
             aiming_asked: None,
+            lower: Aim::HIP,
+            lowering_asked: None,
             clock_s: 0.0,
             asked_view: asked,
             follow,
@@ -898,12 +904,21 @@ impl Game {
         if self.view != ViewMode::FirstPerson || self.player().is_none() {
             return None;
         }
-        Some(Held::at(
-            self.aim.amount(),
-            self.lag_deg,
-            self.player_speed_mps(),
-            self.time_s(),
-        ))
+        let lowered = self.lower.amount();
+        // Lowered, the weapon is off the sights too, wherever the aim button is.
+        let aim = self.aim.amount() * (1.0 - lowered);
+        Some(Held {
+            lower: lowered,
+            ..Held::at(aim, self.lag_deg, self.player_speed_mps(), self.time_s())
+        })
+    }
+
+    /// Whether the player's body is on a vault ([`gamecraft_sim::Sim::vault`]): the window
+    /// lowers what it holds until it lands.
+    fn player_vaulting(&self) -> bool {
+        self.player()
+            .and_then(|id| self.session().live().and_then(|sim| sim.vault(id)))
+            .is_some()
     }
 
     /// How fast the player walks, metres a second over the ground (0 while it stands, and
@@ -920,11 +935,17 @@ impl Game {
     /// Brings the held weapon's motions to this frame: the aim moves towards what the button
     /// asks from the moment it asked, and the weapon's look hangs behind the view's turn.
     fn held_motion(&mut self) {
-        let aiming = self.controls.record().aiming;
+        let vaulting = self.player_vaulting();
+        let aiming = self.controls.record().aiming && !vaulting;
         if self.aiming_asked != Some(aiming) {
             self.aim.hold(aiming, self.clock_s);
             self.aiming_asked = Some(aiming);
         }
+        if self.lowering_asked != Some(vaulting) {
+            self.lower.hold(vaulting, self.clock_s);
+            self.lowering_asked = Some(vaulting);
+        }
+        self.lower.advance(self.clock_s);
         self.aim.advance(self.clock_s);
         self.lag_deg = self.sway.lag_deg(
             self.controls.view_yaw_deg(),
@@ -1345,6 +1366,8 @@ impl Game {
         self.sway.reset();
         self.lag_deg = [0.0; 2];
         self.aiming_asked = None;
+        self.lower = Aim::HIP;
+        self.lowering_asked = None;
         let ids = self.character_ids();
         let postures = postures(self.host.session().live());
         self.poses = Poses::new(self.host.session().current_world(), ids, &postures);

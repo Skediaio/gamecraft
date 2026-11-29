@@ -18,6 +18,9 @@
 //! maths crate's own trigonometry and inverse trigonometry: its scenario hashes the three
 //! angles of every copy as the document writes them.
 //!
+//! The vault (`vault-wall`) walks the arc of a move over a wall and onto a block through the
+//! commands, hashing every ten ticks.
+//!
 //! Everything here is pure: the prototype worlds and playthroughs are included at compile
 //! time, so the WebAssembly module needs no file system.
 
@@ -98,6 +101,10 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "zeroed-shot",
         run: scenarios::zeroed,
+    },
+    Scenario {
+        name: "vault-wall",
+        run: scenarios::vault,
     },
 ];
 

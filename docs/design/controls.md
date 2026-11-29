@@ -23,12 +23,17 @@ engine does not know them, and nothing else moves.
 for most actions (`forward`, `run`, `fire`, `aiming`, ...), and the window turns the stance, the
 lean and the free look into theirs (`gamecraft-app`'s `input.rs`): crouch and prone name the
 stance (`stance`: `crouch`, `prone`, `stand` once both are let go; prone while both are held)
-in the one record after they changed; a press of `stance_up` or `stance_down` and every whole
+in the one record after they changed; a press of `jump` while crouch or prone is on names the
+stance `stand` in that record and is no jump (the character straightens up; a toggled crouch
+or prone is turned off with it, so one press crouches again; the key held on says no jump
+until it is let go); a press of `stance_up` or `stance_down` and every whole
 notch of `stance_adjust` are a stance step (`stance_adjust`: one notch a tick, however many
 were asked for at once, the rest follow in the ticks after); `lean_left`, `lean_right` and
 `lean_adjust` lean on (`lean_adjust`: -1 left, 1 right, 0 back to the lean set); while
 `free_look` is held the look turns the head (`head_yaw_deg`, `head_pitch_deg`), not the body,
-and the view follows the head. These go with a record only when the engine's `sim.input` lists
+and the view follows the head. `vault` is a tap of one tick in the record's `extra` (as
+`reload` is held there) and goes with a record when the engine's `sim.input` lists the field
+(it does: `design/vault.md`). These go with a record only when the engine's `sim.input` lists
 the field.
 
 | Action | Kind | Acts on | Group | Default bindings |
@@ -36,7 +41,8 @@ the field.
 | `move_forward` | held axis | `sim.input` (`forward`) | Movement | `KeyW` +1, `KeyS` -1, `PadLeftStickY` +1 |
 | `move_right` | held axis | `sim.input` (`right`) | Movement | `KeyD` +1, `KeyA` -1, `PadLeftStickX` +1 |
 | `run` | button | `sim.input` (`run`) | Movement | `ShiftLeft`, `ShiftRight`, `PadLeftThumb` |
-| `jump` | button | `sim.input` (`jump`) | Movement | `Space`, `PadSouth` |
+| `jump` | button | `sim.input` (`jump`) | Movement | `Space`, `PadSouth`; pressed while crouch or prone is on it stands the character up instead |
+| `vault` | button | `sim.input` (`vault`) | Movement | `KeyV` |
 | `crouch` | button | `sim.input` (`stance`) | Movement | none |
 | `prone` | button | `sim.input` (`stance`) | Movement | none |
 | `stance_up` | button | `sim.input` (`stance_adjust`) | Movement | none |

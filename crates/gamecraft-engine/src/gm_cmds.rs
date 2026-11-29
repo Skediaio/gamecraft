@@ -128,7 +128,7 @@ fn overview_spec() -> CommandSpec {
              there is one (`walk`: the route point it heads for, the corner it walks to, how \
              many the stretch has, and why it holds when the way is blocked); every team with \
              its characters alive and down; the objectives; the timers with how long they have \
-             left; the last 50 events (enter, leave, interact, hit, down, heard, time, timer, var, \
+             left; the last 50 events (enter, leave, interact, hit, down, heard, vault, time, timer, var, \
              start) with their ticks; the messages showing; the weather with how far one \
              sees; the variables. Numbers are rounded to centimetres, entities named by id \
              (`names` gives the name of every id an event mentions). `near` and `team` narrow \

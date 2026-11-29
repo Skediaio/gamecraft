@@ -45,14 +45,29 @@ const CHARACTERS_DOC: &str = "[{id, name, position, rotation_y_deg, pitch_deg (a
     water_depth_m: number | null (the water it stands in), health: {max, current, armor, down} | \
     null, behaviour: {state, ...} | null, magazine: {left, shots, ready_in_s, reloading} | \
     null, stance: \"stand\" | \"crouch\" | \"prone\", stance_height: 0 to 1, lean: -1 to 1, \
-    head_yaw_deg, head_pitch_deg, eye: [x, y, z]}";
+    head_yaw_deg, head_pitch_deg, eye: [x, y, z], vault: {kind, height_m, ticks, done, from, to} | null (the move it is on, from the press to the landing)}";
 
 const INPUT_DOC: &str = "{entity, forward, right, yaw_deg, pitch_deg, run, jump, interact, fire, \
     aiming, face: [x, z] | null, face_entity: id | null, face_pitch, stance, stance_height, \
-    stance_adjust, lean, lean_adjust, head_yaw_deg, head_pitch_deg}";
+    stance_adjust, lean, lean_adjust, head_yaw_deg, head_pitch_deg, vault}";
 
 /// The stances `sim.input` and `gm.order` take by name.
 pub(crate) const STANCES: [&str; 3] = ["stand", "crouch", "prone"];
+
+/// The vault of a character as `sim.state` shows it: `null` when it is on none.
+fn vault_json(vault: Option<gamecraft_sim::Vault>) -> Value {
+    match vault {
+        Some(v) => json!({
+            "kind": v.kind.name(),
+            "height_m": v.height_m(),
+            "ticks": v.ticks,
+            "done": v.done,
+            "from": v.from,
+            "to": v.to,
+        }),
+        None => Value::Null,
+    }
+}
 
 /// The posture of the character `id` as the running simulation knows it: its body's while it
 /// plays, the default (standing tall) otherwise or for anything that is not a character.
@@ -94,6 +109,7 @@ fn characters(sim: &Sim) -> Vec<Value> {
                 "head_yaw_deg": body.posture.head_yaw_deg,
                 "head_pitch_deg": body.posture.head_pitch_deg,
                 "eye": sim.eye(e.id),
+                "vault": vault_json(body.vaulting),
             }))
         })
         .collect()
@@ -237,7 +253,7 @@ fn step_spec() -> CommandSpec {
          since the last step fire their triggers first. The answer lists the events and the \
          triggers that fired (at most 1000 of each; `events_omitted` and `fired_omitted` count \
          the rest). Projectiles fly, hit (`hit` events), take health (`down` at 0) and are \
-         heard (`heard`); behaviours decide; started timers run down (`timer` events). Refused \
+         heard (`heard`); a press of `vault` starts a move over or onto an obstacle (`vault` events); behaviours decide; started timers run down (`timer` events). Refused \
          while the terrain names a heightmap that has no samples yet: there is no ground to \
          stand on.",
         vec![
@@ -361,7 +377,12 @@ fn input_spec() -> CommandSpec {
          behaviour is taken over: its behaviour stops deciding until sim.release. A character \
          that is down takes no input. The posture goes where `stance`, `stance_adjust`, `lean`, \
          `lean_adjust`, `head_yaw_deg` and `head_pitch_deg` ask, at its own pace: a crouch in \
-         about 0.4 s, the ground in 1.2 s, a lean in 0.25 s (design/stance.md).",
+         about 0.4 s, the ground in 1.2 s, a lean in 0.25 s (design/stance.md). A lean and a \
+         rise stop where the eye would come within 12 cm of a wall or the ground. `jump` while \
+         the stance asked for is not standing asks for standing tall instead: the character \
+         straightens up, and that press does not jump. `vault` is a press: the character \
+         vaults over or climbs onto the obstacle along its facing, in 0.6 to 1.2 s by its \
+         height (design/vault.md).",
         vec![
             param("entity", T::Entity, "The character: its id or name.").required(),
             param(
@@ -471,6 +492,17 @@ fn input_spec() -> CommandSpec {
                 "Free look: where the head looks, up from level, -89 to 89.",
             )
             .unit("deg"),
+            param(
+                "vault",
+                T::Boolean,
+                "True for one tick: the character vaults over the obstacle along its facing \
+                 (a wall whose top is 0.35 to 1.3 m above its feet, within 0.8 m of it) when \
+                 there is standing room within 1.5 m beyond, or climbs onto it when its top \
+                 can be walked and there is none. The tick that tries it clears the field, \
+                 vault or none: true again for another. Refused prone, in the air and by a \
+                 higher wall; while it lasts the character cannot fire or aim \
+                 (design/vault.md).",
+            ),
         ],
         &format!("{INPUT_DOC}: the stored input"),
         json!({"entity": "Scout", "forward": 1, "face": [0, -60], "run": true}),
@@ -506,6 +538,7 @@ fn input_json(id: u64, i: &Input) -> Value {
         "lean_adjust": i.lean_adjust,
         "head_yaw_deg": i.head_yaw_deg,
         "head_pitch_deg": i.head_pitch_deg,
+        "vault": i.vault,
     })
 }
 
@@ -652,6 +685,9 @@ fn input(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
             )));
         }
         record.head_pitch_deg = v;
+    }
+    if let Some(v) = p.bool("vault")? {
+        record.vault = v;
     }
     sim.set_input(id, record).map_err(failed)?;
     let stored = sim.input(id).copied().unwrap_or(record);

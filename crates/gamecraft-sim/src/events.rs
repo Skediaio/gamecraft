@@ -1,7 +1,7 @@
 //! Scenario events: characters entering and leaving zones, interacting with interactables,
-//! simulated time reaching a `time` trigger's `at_s`, and timers running down to zero. Pure
-//! functions of the world after a tick, so every platform detects the same events in the same
-//! order. What the detection needs of the world ([`Watch`]) is gathered when the world is
+//! simulated time reaching a `time` trigger's `at_s`, timers running down to zero, and a
+//! character starting a vault. Pure functions of the world after a tick, so every platform
+//! detects the same events in the same order. What the detection needs of the world ([`Watch`]) is gathered when the world is
 //! taken over, never per tick.
 
 use std::collections::BTreeSet;
@@ -10,7 +10,7 @@ use gamecraft_math::{Portable, deg_to_rad, yaw_forward};
 use gamecraft_world::{Entity, EntityId, When, World, ZoneShape};
 use serde::Serialize;
 
-use crate::Posture;
+use crate::{Posture, VaultKind};
 
 /// Cosine of the widest angle, 45 degrees, between a character's facing and the direction to
 /// something it interacts with.
@@ -87,6 +87,18 @@ pub enum EventKind {
         /// The muzzle, world metres.
         point: [f64; 3],
     },
+    /// The character `who` started a vault over or onto the solid `target`: the entity the
+    /// obstacle it found is on. The move ends when the character lands.
+    Vault {
+        /// The character (`$who`).
+        who: EntityId,
+        /// The obstacle (`$target`).
+        target: EntityId,
+        /// Over it, or onto it.
+        kind: VaultKind,
+        /// How far the obstacle's top is above the feet where the move started, metres.
+        height_m: f64,
+    },
 }
 
 /// An event and the tick it happened in.
@@ -111,6 +123,7 @@ impl EventKind {
             EventKind::Hit { .. } => "hit",
             EventKind::Down { .. } => "down",
             EventKind::Heard { .. } => "heard",
+            EventKind::Vault { .. } => "vault",
         }
     }
 
@@ -121,7 +134,8 @@ impl EventKind {
             | EventKind::Leave { who, .. }
             | EventKind::Interact { who, .. }
             | EventKind::Down { who, .. }
-            | EventKind::Heard { who, .. } => Some(*who),
+            | EventKind::Heard { who, .. }
+            | EventKind::Vault { who, .. } => Some(*who),
             EventKind::Hit { shooter, .. } => Some(*shooter),
             EventKind::Time { .. } | EventKind::Timer { .. } => None,
         }
@@ -134,7 +148,8 @@ impl EventKind {
             EventKind::Enter { zone, .. } | EventKind::Leave { zone, .. } => Some(*zone),
             EventKind::Interact { target, .. }
             | EventKind::Down { target, .. }
-            | EventKind::Heard { target, .. } => Some(*target),
+            | EventKind::Heard { target, .. }
+            | EventKind::Vault { target, .. } => Some(*target),
             EventKind::Hit { target, .. } => *target,
             EventKind::Time { .. } | EventKind::Timer { .. } => None,
         }

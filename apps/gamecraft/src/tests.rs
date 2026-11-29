@@ -330,6 +330,112 @@ fn a_hold_a_toggle_and_the_ctrl_wheel_read_through_the_map() {
 }
 
 #[test]
+fn a_press_of_jump_stands_a_crouched_character_up_and_never_jumps_from_that_hold() {
+    // Crouch held by a key and prone on a toggle, as a pack or a user may bind them.
+    let mut map = ActionMap::defaults();
+    map.set_user(
+        Layer::parse(
+            r#"{"gamecraft_controls": 1, "bindings": {
+                "crouch": ["KeyC"],
+                "prone": [{"input": "KeyZ", "trigger": "toggle"}]}}"#,
+        )
+        .unwrap(),
+    );
+    let mut c = Controls::with_map(0.0, Arc::new(map));
+    // Crouched by the held key.
+    c.input(Input::KeyC, true);
+    assert_eq!(c.record().stance, Some("crouch"));
+    c.ticked();
+    // Space pressed: the stance is named standing in that record, and it is no jump.
+    c.input(Input::Space, true);
+    let r = c.record();
+    assert_eq!((r.stance, r.jump), (Some("stand"), false));
+    c.ticked();
+    // Held on: no jump, and the crouch key held on names nothing more.
+    assert!((c.record().stance, c.record().jump) == (None, false));
+    c.ticked();
+    assert!((c.record().stance, c.record().jump) == (None, false));
+    // Let go of both: the hold is forgotten, and the next press is a jump.
+    c.input(Input::Space, false);
+    c.input(Input::KeyC, false);
+    c.ticked();
+    c.ticked();
+    c.input(Input::Space, true);
+    assert!((c.record().stance, c.record().jump) == (None, true));
+    c.input(Input::Space, false);
+    c.ticked();
+    // Prone toggled on: a press of jump stands up and turns the toggle off, so one press
+    // lies down again.
+    c.input(Input::KeyZ, true);
+    c.input(Input::KeyZ, false);
+    assert_eq!(c.record().stance, Some("prone"));
+    c.ticked();
+    c.input(Input::Space, true);
+    assert_eq!((c.record().stance, c.record().jump), (Some("stand"), false));
+    c.ticked();
+    c.input(Input::Space, false);
+    c.ticked();
+    assert_eq!(
+        c.record().stance,
+        None,
+        "the toggle is off: nothing is asked"
+    );
+    c.input(Input::KeyZ, true);
+    c.input(Input::KeyZ, false);
+    assert_eq!(
+        c.record().stance,
+        Some("prone"),
+        "one press lies down again"
+    );
+}
+
+#[test]
+fn a_tap_of_vault_is_one_tick_of_the_record_and_goes_to_sim_input() {
+    let mut c = Controls::new(0.0);
+    assert_eq!(c.record().extra["vault"], json!(false));
+    c.input(Input::KeyV, true);
+    c.input(Input::KeyV, false);
+    assert_eq!(
+        c.record().extra["vault"],
+        json!(true),
+        "a tap shorter than a tick"
+    );
+    let all = c.record().params_for(EntityId(1), |name| name == "vault");
+    assert_eq!(all["vault"], json!(true));
+    let none = c.record().params_for(EntityId(1), |_| false);
+    assert!(none.get("vault").is_none(), "only what the engine lists");
+    c.ticked();
+    assert_eq!(c.record().extra["vault"], json!(false), "one tick");
+    // Through the engine: the field is listed and stored.
+    let mut world = World::new("vault", 1);
+    let id = world
+        .add_entity(EntityDraft {
+            name: "hero".to_string(),
+            position: [0.0; 3],
+            components: vec![Component::Character(Character::default())],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let mut session = gamecraft_engine::Session::new(world);
+    session.run("sim.start", &json!({})).unwrap();
+    c.input(Input::KeyV, true);
+    c.input(Input::KeyV, false);
+    let stored = c.record().send(&mut session, id).unwrap();
+    assert_eq!(stored["vault"], json!(true));
+}
+
+#[test]
+fn the_eye_keeps_more_than_the_near_plane_of_a_picture_from_what_is_solid() {
+    const {
+        assert!(
+            gamecraft_sim::stance::EYE_CLEARANCE_M > gamecraft_render::NEAR_EYE_M,
+            "a leaning or rising eye stays beyond the near plane"
+        );
+    };
+    assert_eq!(gamecraft_render::NEAR_EYE_M, 0.1);
+}
+
+#[test]
 fn the_aim_button_runs_through_the_map_and_the_left_trigger_no_longer_runs() {
     let mut c = Controls::new(0.0);
     // The right mouse button and the pad's left trigger aim; the stick's click runs.
