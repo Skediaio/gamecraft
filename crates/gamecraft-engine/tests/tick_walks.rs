@@ -32,7 +32,6 @@ use gamecraft_world::{
     Shape, ShapeKind, Spawn, Terrain, TerrainSource, World, Zone, ZoneShape,
 };
 use serde_json::json;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// The side of the town, metres.
@@ -456,9 +455,9 @@ fn timings_on_three_hundred_thousand_entities() {
         index.cells()
     );
     drop(index);
-    let heights = world.terrain.clone().unwrap().build().unwrap();
+    let ground = world.build_ground().unwrap();
     let t = Instant::now();
-    let sim = Sim::with_heights(world.clone(), Some(Arc::new(heights.clone()))).unwrap();
+    let sim = Sim::with_ground(world.clone(), ground.clone()).unwrap();
     println!("  Sim::new, all of it: {:.0} ms", ms(t.elapsed()));
     drop(sim);
 
@@ -590,7 +589,7 @@ fn timings_on_three_hundred_thousand_entities() {
     );
 
     // The simulation on its own: the same ticks, and the hash on its own.
-    let mut sim = Sim::with_heights(world, Some(Arc::new(heights))).unwrap();
+    let mut sim = Sim::with_ground(world, ground).unwrap();
     for id in &walkers {
         sim.set_input(
             *id,
