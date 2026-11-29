@@ -1307,7 +1307,8 @@ pub struct WorldRenderer {
     /// is held.
     held_groups: Vec<usize>,
     /// The muzzle of the held weapon in the world at the last frame placed: where its flash
-    /// shows.
+    /// shows; `None` when nothing is held or its muzzle is not known, and the flash of the
+    /// hidden character then has no quad.
     held_muzzle: Option<[f64; 3]>,
     /// The box of everything with a place that the last build draws, the models' own boxes
     /// included; the near and far planes of a camera outside it come from it.
@@ -2210,7 +2211,7 @@ impl WorldRenderer {
         let (view, proj, eye) = self.aim(camera, aspect, time_s, self.lod_scale, cascades);
         self.place_held(camera, time_s);
         self.pose(time_s);
-        self.show_flashes(time_s, view);
+        self.show_flashes(time_s, view, eye);
         self.place_far_cells(eye, self.lod_scale, false);
         self.place_reticle_dots(camera, aspect, self.size.1, time_s);
         self.renderer.set_camera(view, proj, eye);
@@ -2419,7 +2420,9 @@ impl WorldRenderer {
     /// A launcher's shot, as the simulation reports it: from `at_s` on the clock every model
     /// of `entity` that has a clip named for the shot plays it (its own model and its
     /// attachments; `fire`, `reload` or `dry`), a shot kicks what fired it
-    /// ([`Self::recoil_deg`]) and lights a muzzle flash at `muzzle`. Nothing changes for a
+    /// ([`Self::recoil_deg`]) and lights a muzzle flash at `muzzle`; when `entity` is the
+    /// hidden character of a view through its eyes, its flash shows at its held weapon's
+    /// muzzle instead, small, and with no muzzle known its light alone. Nothing changes for a
     /// model without the clip. The frames from `at_s` on show it until the clip ends, and a
     /// picture at `at_s` shows the same as a live frame then.
     pub fn shot(&mut self, entity: EntityId, shot: Shot, at_s: f64, muzzle: [f64; 3]) {
@@ -2469,6 +2472,9 @@ impl WorldRenderer {
     /// body would be, as [`Self::move_characters`] put them.
     fn place_held(&mut self, camera: &Camera, time_s: f64) {
         self.held_groups.clear();
+        // Nothing held from here on: the muzzle of what was held the frame before is not
+        // where a flash of this frame shows.
+        self.held_muzzle = None;
         let Some(held) = self.held else {
             return;
         };
@@ -2616,9 +2622,13 @@ impl WorldRenderer {
         }
     }
 
-    /// The flashes that show at `time_s` from `view`: their lights beside the world's (set
-    /// again when they change), and a glowing quad at each muzzle, turned to the camera.
-    fn show_flashes(&mut self, time_s: f64, view: Mat4) {
+    /// The flashes that show at `time_s` from `view`, taken by `eye`: their lights beside
+    /// the world's (set again when they change), and a glowing quad at each muzzle, turned to
+    /// the camera. The flash of the held weapon is at that weapon's muzzle, wherever it is
+    /// held this frame, and small as the engine's quad looks from
+    /// [`playback::FLASH_HELD_DISTANCE_M`] ([`playback::Flash::quad_m`]); with no muzzle
+    /// known it is where the simulation named it and has no quad, its light only.
+    fn show_flashes(&mut self, time_s: f64, view: Mat4, eye: Vec3) {
         let showing: Vec<&playback::Flash> = self
             .playback
             .flashes()
@@ -2627,15 +2637,25 @@ impl WorldRenderer {
             .collect();
         let mut lights: Vec<vc::Light> = self.spots.iter().map(vc_light).collect();
         let (hidden, muzzle) = (self.hidden, self.held_muzzle);
-        // A flash of the held weapon shows at the weapon's muzzle, wherever it is held.
-        let at = |f: &playback::Flash| {
-            f.held.filter(|e| Some(*e) == hidden).and(muzzle).map_or(
-                DVec3::from_array(f.position.map(f64::from)).as_vec3(),
-                |m| DVec3::from_array(m).as_vec3(),
-            )
-        };
-        lights.extend(showing.iter().map(|f| vc::Light {
-            position: at(f),
+        // Where each showing flash is, and how wide its quad is (`None`: no quad). A flash of
+        // the held weapon shows at the weapon's muzzle when it is known, and is small there;
+        // without a muzzle it is at the point the simulation named and has no quad at all.
+        let placed: Vec<(DVec3, Option<f32>)> = showing
+            .iter()
+            .map(|f| {
+                let named = DVec3::from_array(f.position.map(f64::from));
+                let own = f.held.filter(|e| Some(*e) == hidden);
+                match own.and(muzzle) {
+                    Some(m) => {
+                        let m = DVec3::from_array(m);
+                        (m, f.quad_m(true, (m.as_vec3() - eye).length()))
+                    }
+                    None => (named, f.quad_m(own.is_some(), 0.0)),
+                }
+            })
+            .collect();
+        lights.extend(showing.iter().zip(&placed).map(|(f, (at, _))| vc::Light {
+            position: at.as_vec3(),
             kind: vc::LightKind::Point,
             color: Vec3::from_array(f.color),
             intensity: f.lumens,
@@ -2653,14 +2673,15 @@ impl WorldRenderer {
         let (right, up) = (axes.x_axis.truncate(), axes.y_axis.truncate());
         let instances: Vec<Mat4> = showing
             .iter()
-            .map(|f| {
-                let (s, p) = (f.size_m, at(f));
-                Mat4::from_cols(
+            .zip(placed.iter().copied())
+            .filter_map(|(_, (at, width))| {
+                let s = width?;
+                Some(Mat4::from_cols(
                     (right * s).extend(0.0),
                     (up * s).extend(0.0),
                     right.cross(up).extend(0.0),
-                    p.extend(1.0),
-                )
+                    at.as_vec3().extend(1.0),
+                ))
             })
             .collect();
         if instances != self.flash_instances && instances.iter().all(|m| m.is_finite()) {
@@ -2764,7 +2785,7 @@ impl WorldRenderer {
         );
         self.place_held(&request.camera, request.time_s);
         self.pose(request.time_s);
-        self.show_flashes(request.time_s, view);
+        self.show_flashes(request.time_s, view, eye);
         // A picture is settled: every far cell by its distance alone, at the highest quality.
         self.place_far_cells(eye, 1.0, true);
         self.place_reticle_dots(&request.camera, aspect, height, request.time_s);

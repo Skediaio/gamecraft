@@ -52,7 +52,9 @@ pub struct Flash {
     pub size_m: f32,
     /// The character whose held weapon fired it, when that weapon is drawn in the first
     /// person: the flash then shows at the weapon's muzzle, wherever it is held, and not at
-    /// `position` (where the simulation's muzzle is). `None` for every other flash.
+    /// `position` (where the simulation's muzzle is), and its quad is small
+    /// ([`Self::quad_m`]); with no muzzle known, only its light shows, at `position`. `None`
+    /// for every other flash.
     pub held: Option<EntityId>,
 }
 
@@ -80,6 +82,22 @@ impl Flash {
         let frame = ((t - self.start_s) * 60.0 + 1e-6).floor();
         (0.0..2.0).contains(&frame)
     }
+
+    /// The width of the flash's glowing quad in a picture: its own `size_m` (the engine's,
+    /// 0.35 m) for every flash but the held weapon's own ([`Self::held`], `own`), which the
+    /// eye sees from behind however many centimetres ahead its muzzle is: that one spans what
+    /// the engine's quad spans at [`FLASH_HELD_DISTANCE_M`]. `distance_m` is how far that
+    /// muzzle is from the eye; `None` when it is not known or not finite, and then no quad is
+    /// drawn at all (the light still is).
+    pub fn quad_m(&self, own: bool, distance_m: f32) -> Option<f32> {
+        if !own {
+            return Some(self.size_m);
+        }
+        if !(distance_m.is_finite() && distance_m > 0.0) {
+            return None;
+        }
+        Some(self.size_m * (distance_m / FLASH_HELD_DISTANCE_M).min(1.0))
+    }
 }
 
 /// The colour, flux, reach and width of a muzzle flash.
@@ -87,6 +105,10 @@ pub const FLASH_COLOR: [f32; 3] = [1.0, 0.72, 0.36];
 pub const FLASH_LUMENS: f32 = 6_000.0;
 pub const FLASH_RANGE_M: f32 = 12.0;
 pub const FLASH_SIZE_M: f32 = 0.35;
+/// How far away the flash of the held weapon looks, metres: seen from behind, its quad spans
+/// what [`FLASH_SIZE_M`] spans at this distance (5 degrees), so it is a small flash at the
+/// muzzle and not a square in the eye.
+pub const FLASH_HELD_DISTANCE_M: f32 = 4.0;
 
 /// How far a shot kicks what fired it: the muzzle rises this many degrees and the weapon
 /// slides back this many metres, at the top of the kick.
@@ -342,6 +364,33 @@ mod tests {
             100.0,
             "the earliest ends went"
         );
+    }
+
+    /// The quad of a flash is the engine's, 0.35 m, at any distance; the flash of the held
+    /// weapon spans what that quad spans at `FLASH_HELD_DISTANCE_M`, however close its muzzle
+    /// is: 54 mm at 0.62 m, twice as wide twice as far, never wider than the engine's. Without
+    /// a distance (no muzzle known, or one that is not finite) there is no quad: the light
+    /// stays.
+    #[test]
+    fn the_quad_of_the_held_weapon_s_flash_is_small_and_needs_its_muzzle() {
+        let f = Flash::muzzle(0.0, [0.0; 3]);
+        assert_eq!(f.quad_m(false, 0.3), Some(FLASH_SIZE_M));
+        assert_eq!(f.quad_m(false, 50.0), Some(FLASH_SIZE_M));
+        let near = f.quad_m(true, 0.62).expect("the muzzle is known");
+        let expected = FLASH_SIZE_M * 0.62 / FLASH_HELD_DISTANCE_M;
+        assert!((near - expected).abs() < 1e-6, "{near} against {expected}");
+        let far = f.quad_m(true, 1.24).expect("known");
+        assert!(
+            (far - 2.0 * near).abs() < 1e-6,
+            "{far} against twice {near}"
+        );
+        // Never wider than the engine's own.
+        assert_eq!(f.quad_m(true, FLASH_HELD_DISTANCE_M), Some(FLASH_SIZE_M));
+        assert_eq!(f.quad_m(true, 40.0), Some(FLASH_SIZE_M));
+        // No muzzle: no quad.
+        for none in [f32::NAN, 0.0, -0.5, f32::INFINITY] {
+            assert_eq!(f.quad_m(true, none), None, "{none}");
+        }
     }
 
     /// A play of the same clip on the same entity replaces the one before; what ended is

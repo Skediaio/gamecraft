@@ -711,6 +711,10 @@ Pulled forward in part (2026-11-28, play tests):
   (a model declares its hold in its file; stated defaults), at the hip and, while the `aim`
   action is held (the right mouse button or the pad's left trigger by default), on its sight
   line; `sim.input {aiming}` narrows the dispersion and is the only part the simulation hears.
+  From the next play test (2026-11-29): the shooter's own muzzle flash is a small flash at the
+  held weapon's muzzle (the engine's quad 62 cm from the eye filled the view behind the
+  optic), and running bobs the weapon by a quarter more than walking at 1.4 times its cadence
+  (it swung twice as far, three times as fast); the camera itself does not bob.
   Open: a visible pose of
   the arms, a magnifying optic's field of view, a second hold for a sidearm.
 

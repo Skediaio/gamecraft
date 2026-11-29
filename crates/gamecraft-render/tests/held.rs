@@ -6,7 +6,9 @@
 //! optic's reticle is where the weapon is held: on the middle of the view when it is aimed,
 //! nowhere at the hip or when the eye hangs out of the lens. A reticle that cannot be drawn is
 //! no lens: the weapon is then aimed on its own sight line, and with two reticles of which the
-//! first cannot be drawn the lens is the second's. The pictures are written to
+//! first cannot be drawn the lens is the second's. A shot fired in the first person shows a
+//! small flash at the held weapon's muzzle, never a square in the eye, while every other
+//! flash is the engine's quad. The pictures are written to
 //! `out/render-held-*.png`. The GPU tests skip without an adapter (and fail with
 //! `GAMECRAFT_REQUIRE_GPU=1`). The models are built in the test.
 
@@ -18,11 +20,18 @@
     clippy::disallowed_methods
 )]
 
-use gamecraft_render::held::{AIM_FOV_SHARE, Held, fov_deg};
-use gamecraft_render::{Camera, Picture, PictureRequest, WorldRenderer, encode_png, headless_gpu};
+use gamecraft_math::{DVec3, deg_to_rad};
+use gamecraft_render::held::{
+    AIM_FOV_SHARE, Held, carried as what_it_carries, fov_deg, root_frame,
+};
+use gamecraft_render::{
+    Camera, Picture, PictureRequest, Shot, WorldRenderer, encode_png, headless_gpu,
+};
 use gamecraft_world::attachments::{Attachment, Socket};
-use gamecraft_world::held::HeldModels;
-use gamecraft_world::{Component, EntityDraft, Model, Terrain, TerrainSource, World};
+use gamecraft_world::held::{HeldModels, Hold};
+use gamecraft_world::{
+    Character, Component, EntityDraft, EntityId, Model, Terrain, TerrainSource, World,
+};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard, OnceLock};
@@ -936,4 +945,297 @@ fn a_refused_reticle_is_no_lens_and_the_weapon_is_aimed_on_its_own_sight_line() 
             pixel(&two, x, y)
         );
     }
+}
+/// Where a point of the world falls in a picture that `camera` takes over WIDTH x HEIGHT:
+/// pixels from the top left corner.
+fn projected(camera: &Camera, p: [f64; 3]) -> (f64, f64) {
+    let eye = DVec3::from_array(camera.position);
+    let forward = (DVec3::from_array(camera.target) - eye).normalize();
+    let right = forward.cross(DVec3::Y).normalize();
+    let up = right.cross(forward);
+    let d = DVec3::from_array(p) - eye;
+    let (ahead, side, above) = (d.dot(forward), d.dot(right), d.dot(up));
+    let tan_v = deg_to_rad(camera.fov_y_deg / 2.0).tan();
+    let tan_h = tan_v * f64::from(WIDTH) / f64::from(HEIGHT);
+    (
+        (side / ahead / tan_h + 1.0) * 0.5 * f64::from(WIDTH),
+        (1.0 - above / ahead / tan_v) * 0.5 * f64::from(HEIGHT),
+    )
+}
+
+/// A world with the character the view follows, its first.
+struct Scene {
+    world: World,
+    hf: gamecraft_world::HeightField,
+    walker: EntityId,
+}
+
+/// How a picture of a scene is taken: through the walker's eyes (its body left out, the
+/// weapon `held` in its hands), or from outside it.
+enum View {
+    Eyes(Held),
+    Outside,
+}
+
+/// The scene of `weapon`, with `add` done to its world before the renderer sees it.
+fn followed(weapon: Weapon, add: impl FnOnce(&mut World)) -> Scene {
+    let (mut world, hf) = world(weapon);
+    let walker = world.entities().next().unwrap().id;
+    add(&mut world);
+    Scene { world, hf, walker }
+}
+
+/// Where the muzzle of what the scene's walker carries is in the world: the frame the
+/// renderer holds the weapon on for a view through its eyes ([`root_frame`] on what it
+/// carries), aimed or at the hip, still.
+fn held_muzzle(scene: &Scene, aiming: bool) -> [f64; 3] {
+    let entity = scene.world.entity(scene.walker).unwrap();
+    let carried = what_it_carries(&scene.world, entity).expect("it carries a weapon");
+    let sight = Hold {
+        sight_m: carried.sight_m,
+        ..carried.hold
+    };
+    let view = camera(aiming);
+    let eye = DVec3::from_array(view.position);
+    let ahead = DVec3::from_array(view.target) - eye;
+    let root = root_frame(eye, ahead, Held::settled(aiming), &sight).unwrap();
+    root.transform_point3(DVec3::from_array(carried.muzzle_m.unwrap()))
+        .to_array()
+}
+
+/// A picture of the scene through `camera` at `time_s`, as `view` says: a sync comes first,
+/// then `prepare` on the renderer (a shot to show).
+fn picture_of(
+    r: &mut WorldRenderer,
+    scene: &Scene,
+    view: &View,
+    camera: Camera,
+    time_s: f64,
+    prepare: impl FnOnce(&mut WorldRenderer),
+) -> Picture {
+    let Scene { world, hf, walker } = scene;
+    r.set_followed_character(Some(*walker));
+    let (hidden, held) = match view {
+        View::Eyes(held) => (Some(*walker), Some(*held)),
+        View::Outside => (None, None),
+    };
+    r.set_hidden_character(hidden);
+    let problems = r.sync(world, Some(hf));
+    assert!(problems.is_empty(), "{problems:?}");
+    r.set_held(held);
+    prepare(r);
+    r.render(&PictureRequest {
+        width: WIDTH,
+        height: HEIGHT,
+        camera,
+        time_s,
+        shadow_filter: None,
+        exposure: None,
+    })
+    .unwrap()
+}
+
+/// A flash tone-maps to near white; the darkest channel of a pixel that is a flash's.
+const FLASH_MIN: f64 = 0.6;
+/// How much a pixel of a flash differs from what the same picture shows without it.
+const FLASH_CHANGE: f64 = 0.2;
+
+/// Whether the pixel at (`x`, `y`) of `p` is a flash's: near white, and not what `rest`
+/// shows there. Nothing else in the test's world is both.
+fn flash_pixel(p: &Picture, rest: &Picture, x: u32, y: u32) -> bool {
+    let (c, r) = (pixel(p, x, y), pixel(rest, x, y));
+    c.iter().all(|v| *v > FLASH_MIN) && c.iter().zip(r).any(|(a, b)| (a - b).abs() > FLASH_CHANGE)
+}
+
+/// The flash's pixels of `p` against `rest` in the rectangle, and where their centre lies
+/// (pixels from the top left corner): `None` when there is none.
+fn flash_pixels(
+    p: &Picture,
+    rest: &Picture,
+    x0: u32,
+    y0: u32,
+    x1: u32,
+    y1: u32,
+) -> Option<(f64, f64, u32)> {
+    let (mut n, mut sx, mut sy) = (0u32, 0f64, 0f64);
+    for y in y0..y1 {
+        for x in x0..x1 {
+            if flash_pixel(p, rest, x, y) {
+                n += 1;
+                sx += f64::from(x);
+                sy += f64::from(y);
+            }
+        }
+    }
+    (n > 0).then(|| (sx / f64::from(n), sy / f64::from(n), n))
+}
+
+/// The other character: 10 m ahead and 3 m to the right, facing the first, with the rifle.
+fn opponent(world: &mut World) -> EntityId {
+    world
+        .add_entity(EntityDraft {
+            name: "Other".into(),
+            position: [3.0, 0.0, -10.0],
+            rotation_y_deg: 180.0,
+            components: vec![
+                Component::Character(Character::default()),
+                Component::Model(Model {
+                    attachments: vec![Attachment::new("rifle", "models/rifle.glb")],
+                    ..Model::of("models/soldier.glb")
+                }),
+            ],
+            ..EntityDraft::default()
+        })
+        .unwrap()
+}
+
+/// A shot fired in the first person, aimed through the optic: the flash of the view's own
+/// weapon is a small flash at the weapon's muzzle, 6.5 cm under the sight line and 62 cm
+/// ahead, as the engine's quad looks from 4 m; there the weapon itself hides it (the optic
+/// and the receiver are in front of it), and the middle of the view about the optic is as it
+/// was without the shot, where before the engine's quad of 0.35 m, 62 cm from the eye, filled
+/// everything about the optic. At the hip the muzzle is in view, lower right, and the flash
+/// is a small square about it. In the third person the same shot is the engine's quad where
+/// the simulation puts the muzzle, and so is another character's flash 10 m ahead. A
+/// character whose muzzle is not known shows no quad at all in the first person, whatever
+/// was held the frame before: at night, its light alone.
+#[test]
+fn the_flash_of_the_held_weapon_is_small_at_its_muzzle_and_another_s_shows_at_a_distance() {
+    let Some((_guard, mut r)) = renderer() else {
+        return;
+    };
+    r.resize(WIDTH, HEIGHT);
+    for (path, bytes) in FILES {
+        r.provide_asset(path, bytes());
+    }
+    let (cx, cy) = (WIDTH / 2, HEIGHT / 2);
+    let weapon = Weapon::Rifle { optic: true };
+    // The muzzle the simulation names for a character: its eye, lowered by the sight height.
+    let bore = [0.0, 1.62, 0.0];
+    let whole = |p: &Picture, rest: &Picture| flash_pixels(p, rest, 0, 0, WIDTH, HEIGHT);
+    let (aimed, hip, outside) = (
+        View::Eyes(Held::settled(true)),
+        View::Eyes(Held::HIP),
+        View::Outside,
+    );
+
+    // Aimed through the optic. Where the muzzle of the held weapon is: 31 pixels under the
+    // middle of the view, the optic's window 14 pixels out on every side of it.
+    let scene = followed(weapon, |_| {});
+    let at = projected(&camera(true), held_muzzle(&scene, true));
+    println!("aimed: the muzzle projects to {at:?}");
+    assert!(
+        (at.0 - f64::from(cx)).abs() <= 1.0 && (at.1 - f64::from(cy) - 31.0).abs() <= 2.0,
+        "the muzzle of the held weapon: {at:?} against ({cx}, {})",
+        cy + 31
+    );
+    // A flash shows for two frames: every shot here is fired a second after the one before,
+    // and its picture is taken with it, so what the shots before left does not show then.
+    let rest = picture_of(&mut r, &scene, &aimed, camera(true), 0.0, |_| {});
+    let firing = picture_of(&mut r, &scene, &aimed, camera(true), 1.0, |r| {
+        r.shot(scene.walker, Shot::Fire, 1.0, bore)
+    });
+    save("render-held-fire-aim.png", &firing);
+    let middle = flash_pixels(&firing, &rest, cx - 60, cy - 60, cx + 61, cy + 61);
+    let all = whole(&firing, &rest);
+    println!("aimed: the middle of the view holds {middle:?}; the picture {all:?}");
+    assert!(
+        middle.is_none_or(|(_, _, n)| n <= 8),
+        "the middle of the view about the optic is as it was without the shot: {middle:?}"
+    );
+    assert!(
+        all.is_none_or(|(_, _, n)| n <= 1200),
+        "a small flash, not a square in the eye: {all:?}"
+    );
+
+    // At the hip: the weapon is lower right, its muzzle in view, and the flash is about it.
+    let at = projected(&camera(false), held_muzzle(&scene, false));
+    let rest = picture_of(&mut r, &scene, &hip, camera(false), 2.0, |_| {});
+    let firing = picture_of(&mut r, &scene, &hip, camera(false), 3.0, |r| {
+        r.shot(scene.walker, Shot::Fire, 3.0, bore)
+    });
+    save("render-held-fire-hip.png", &firing);
+    let all = whole(&firing, &rest);
+    println!("at the hip: the muzzle projects to {at:?}; the flash {all:?}");
+    let (x, y, n) = all.expect("the flash of the held weapon shows at the hip");
+    assert!(
+        (x - at.0).abs() <= 4.0 && (at.1 - 20.0..=at.1 + 4.0).contains(&y),
+        "about the muzzle: ({x}, {y}) against {at:?}"
+    );
+    assert!((80..=1500).contains(&n), "a small flash: {n} pixels");
+
+    // The third person: the engine's quad, where the simulation puts the muzzle.
+    let from_the_side = Camera {
+        position: [3.0, 2.5, 1.0],
+        target: [0.0, 1.4, -0.3],
+        fov_y_deg: 70.0,
+    };
+    let muzzle = [0.0, 1.55, -0.6];
+    let at = projected(&from_the_side, muzzle);
+    let rest = picture_of(&mut r, &scene, &outside, from_the_side, 4.0, |_| {});
+    let firing = picture_of(&mut r, &scene, &outside, from_the_side, 5.0, |r| {
+        r.shot(scene.walker, Shot::Fire, 5.0, muzzle)
+    });
+    save("render-held-fire-outside.png", &firing);
+    let all = whole(&firing, &rest);
+    println!("third person: the muzzle projects to {at:?}; the flash {all:?}");
+    let (x, y, n) = all.expect("the engine's quad shows from outside");
+    assert!(
+        (x - at.0).abs() <= 3.0 && (y - at.1).abs() <= 3.0 && n >= 300,
+        "the engine's quad at the muzzle: ({x}, {y}, {n}) against {at:?}"
+    );
+
+    // Another character's flash, 10 m ahead: the engine's quad there, seen through the
+    // first person's own sight.
+    let scene = followed(weapon, |world| {
+        opponent(world);
+    });
+    let other = scene
+        .world
+        .entities()
+        .find(|e| e.name == "Other")
+        .unwrap()
+        .id;
+    let muzzle = [3.0, 1.3, -9.7];
+    let at = projected(&camera(true), muzzle);
+    let rest = picture_of(&mut r, &scene, &aimed, camera(true), 6.0, |_| {});
+    let firing = picture_of(&mut r, &scene, &aimed, camera(true), 7.0, |r| {
+        r.shot(other, Shot::Fire, 7.0, muzzle)
+    });
+    save("render-held-fire-other.png", &firing);
+    let all = whole(&firing, &rest);
+    println!("the other: the muzzle projects to {at:?}; the flash {all:?}");
+    let (x, y, n) = all.expect("another character's flash shows");
+    assert!(
+        (x - at.0).abs() <= 3.0 && (y - at.1).abs() <= 3.0 && (60..=400).contains(&n),
+        "the engine's quad 10 m ahead: ({x}, {y}, {n}) against {at:?}"
+    );
+
+    // A character whose muzzle is not known (it carries nothing): no quad in the first
+    // person, whatever was held the frame before.
+    let scene = followed(Weapon::None, |_| {});
+    let rest = picture_of(&mut r, &scene, &hip, camera(false), 8.0, |_| {});
+    let firing = picture_of(&mut r, &scene, &hip, camera(false), 9.0, |r| {
+        r.shot(scene.walker, Shot::Fire, 9.0, bore)
+    });
+    save("render-held-fire-no-muzzle.png", &firing);
+    let all = whole(&firing, &rest);
+    println!("no muzzle: the flash {all:?}");
+    assert!(all.is_none(), "no quad without a muzzle: {all:?}");
+
+    // At night its light is seen: the ground about the character, for the flash's two frames.
+    let mut scene = followed(Weapon::None, |_| {});
+    scene.world.environment.time_of_day_h = 2.0;
+    let rest = picture_of(&mut r, &scene, &hip, camera(false), 10.0, |_| {});
+    let firing = picture_of(&mut r, &scene, &hip, camera(false), 11.0, |r| {
+        r.shot(scene.walker, Shot::Fire, 11.0, bore)
+    });
+    save("render-held-fire-light-night.png", &firing);
+    save("render-held-fire-night-rest.png", &rest);
+    let lit = changed(&firing, &rest, 0, 0, WIDTH, HEIGHT);
+    println!("at night: {lit} pixels lit");
+    assert!(
+        lit > 300,
+        "the light of the flash shows at night: {lit} pixels"
+    );
 }
