@@ -179,7 +179,6 @@ pub struct Document {
     /// did.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub materials: BTreeMap<String, Material>,
-    timers: Vec<Timer>,
     /// Absent when the world hears as every world did before, so it writes the text it
     /// always wrote.
     #[serde(default, skip_serializing_if = "Option::is_none")]
