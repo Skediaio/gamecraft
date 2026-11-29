@@ -1,30 +1,36 @@
-//! `cargo xtask layers | wasm | wasm-hash | ci`: the workspace's own checks.
+//! `cargo xtask layers | wasm | wasm-hash | ci | release-check`: the workspace's own checks.
 
 mod layers;
+mod release_check;
 mod wasm_hash;
 
 use std::collections::BTreeMap;
 use std::process::{Command, ExitCode};
 
-const USAGE: &str = "usage: cargo xtask <layers|wasm|wasm-hash|ci>
-  layers     check the layer table, forbidden dependencies and workspace lints
-  wasm       cargo check --target wasm32-unknown-unknown for layers L0 to L4
-  wasm-hash  the determinism scenarios natively and as wasm in Node, every hash compared
-             (needs Node and the wasm-bindgen CLI 0.2.129, on PATH or in GAMECRAFT_WASM_BINDGEN)
-  ci         fmt, clippy, tests, layers and wasm, stopping at the first failure";
+const USAGE: &str = "usage: cargo xtask <layers|wasm|wasm-hash|ci|release-check>
+  layers        check the layer table, forbidden dependencies and workspace lints
+  wasm          cargo check --target wasm32-unknown-unknown for layers L0 to L4
+  wasm-hash     the determinism scenarios natively and as wasm in Node, every hash compared
+                (needs Node and the wasm-bindgen CLI 0.2.129, on PATH or in GAMECRAFT_WASM_BINDGEN)
+  ci            fmt, clippy, tests, layers and wasm, stopping at the first failure
+  release-check <tag> [--main-ref <ref>]
+                check a release tag against the manifest of its commit and print the release
+                notes (docs/releasing.md); with --main-ref, a release tag's commit must be on
+                that full ref (refs/remotes/origin/main), a pre-release's may be on any branch";
 
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
     let command = args.next();
-    if args.next().is_some() {
-        eprintln!("{USAGE}");
-        return ExitCode::from(2);
-    }
-    let result = match command.as_deref() {
-        Some("layers") => run_layers(),
-        Some("wasm") => run_wasm(),
-        Some("wasm-hash") => wasm_hash::run(&cargo()),
-        Some("ci") => run_ci(),
+    let extra = args.next().map(|arg| (arg, args));
+    let result = match (command.as_deref(), extra) {
+        (Some("layers"), None) => run_layers(),
+        (Some("wasm"), None) => run_wasm(),
+        (Some("wasm-hash"), None) => wasm_hash::run(&cargo()),
+        (Some("ci"), None) => run_ci(),
+        // The only command with arguments of its own.
+        (Some("release-check"), Some((first, rest))) => {
+            release_check::main(std::iter::once(first).chain(rest))
+        }
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);

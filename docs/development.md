@@ -17,7 +17,10 @@ The VisionCraft crates are fetched by Cargo from <https://github.com/Skediaio/vi
 cargo xtask ci        # fmt, clippy, tests, layers, wasm: the gate
 cargo xtask layers    # the layering and dependency rules of AGENTS.md
 cargo xtask wasm      # cargo check for wasm32-unknown-unknown, layers L0 to L4
+cargo xtask release-check v0.1.0   # a release tag against the manifest, with its notes
 ```
+
+Releases are tags: `docs/releasing.md`.
 
 While iterating, run less: `cargo test -p <crate>`, `cargo test -p <crate> --test <file>`,
 `cargo clippy -p <crate> --all-targets -- -D warnings`.

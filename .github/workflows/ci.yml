@@ -4,6 +4,18 @@ on:
   push:
     branches: [main]
   pull_request:
+  # The release pipeline runs this same gate on a tagged commit (release.yml), there on the
+  # tag's ref and without the build caches: a release is built from a clean checkout.
+  workflow_call:
+    inputs:
+      ref:
+        description: The branch, tag or SHA to check out; empty is the ref of the event
+        type: string
+        default: ""
+      no_cache:
+        description: Skip the build caches
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -11,16 +23,22 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
 
+# Every action is pinned to the commit its version tag resolves to (docs/releasing.md).
 jobs:
   check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          ref: ${{ inputs.ref || '' }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
           components: rustfmt, clippy
           targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: inputs.no_cache != true
       # mesa-vulkan-drivers gives the renderer tests a software Vulkan adapter (lavapipe);
       # without it wgpu falls back to GL on llvmpipe, which rejects the shaders.
       - name: Software Vulkan adapter (wgpu)
@@ -39,17 +57,23 @@ jobs:
       # The CLI must be the version of the `wasm-bindgen` crate the workspace pins.
       WASM_BINDGEN_VERSION: 0.2.129
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          ref: ${{ inputs.ref || '' }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
           targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-node@v4
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: inputs.no_cache != true
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 26
       - name: Cache the wasm-bindgen CLI
         id: wasm-bindgen-cache
-        uses: actions/cache@v4
+        if: inputs.no_cache != true
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.wasm-bindgen
           key: wasm-bindgen-cli-${{ env.WASM_BINDGEN_VERSION }}-${{ runner.os }}
@@ -62,7 +86,10 @@ jobs:
   deny:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: EmbarkStudios/cargo-deny-action@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.ref || '' }}
+          persist-credentials: false
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
           command: check

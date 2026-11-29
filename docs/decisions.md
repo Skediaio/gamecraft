@@ -8,6 +8,29 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-11-28: Releases are tags; the pipeline re-runs the gate
+
+A release of GameCraft is an annotated tag `vMAJOR.MINOR.PATCH`; `vMAJOR.MINOR.PATCH-<label>.<n>`
+is a pre-release. The tag equals `[workspace.package] version`, or is a pre-release of that
+version (`v0.1.0-showcase.8` of `0.1.0`). The `release` workflow runs on the pushed tag:
+`cargo xtask release-check` matches the tag to the manifest of the tagged commit and writes the
+notes from the Conventional Commits since the previous `v*` tag, the gate of the `ci` workflow
+runs again on that commit and without build caches, the binaries are built with a
+`SHA256SUMS`, and one GitHub release is published only when all of that passed. A release tag
+must be on `main`; a pre-release may be on any branch (`docs/releasing.md`).
+
+**Why.** A tag is what another project can pin and a person can find again; a binary built
+from a branch is neither. The gate that ran on a branch does not prove the tagged commit: the
+tag may sit on a merge that no run checked. Running `ci.yml` again, as a reusable workflow
+rather than a copy of its steps, keeps one definition of the gate. The tag equals the
+manifest's version so that `gamecraft-cli --version`, the MCP server and the release's name
+agree. Below 1.0 a MINOR bump may break and a PATCH never does.
+
+**What follows.** The manifest's version is set and committed before a release is tagged.
+Creating or pushing a tag and publishing a release are outward actions, each with the owner's
+go; a dry run of the workflow (a dispatch with `dry_run`) builds and packages without
+publishing. Every action the workflows use is pinned to a commit.
+
 ### 2026-11-28: Image paths are lowercase, as model paths are
 
 Recorded when the owner accepted the doubtful resolutions of the merges into
