@@ -6,6 +6,9 @@
 //!   battle (characters standing, crouching, lying, leaning and walking; rounds fired at
 //!   them) the hits, the `down` events and the state hash of every tick are the walk's, to
 //!   the bit. It runs with every test.
+//! - [`zoned_soldiers_are_hit_the_same_through_the_cells_and_by_the_walk`] is the same oracle
+//!   over bodies with hit zones and rounds with a depth in tissue: the narrow phase after the
+//!   capsule the cells offered, a round leaving a body into the next.
 //! - [`rounds_over_a_crowd_test_a_fraction_of_a_character_per_substep`] is the work oracle
 //!   (AGENTS.md rule 18): with [`ROUNDS`] rounds over a thousand characters a substep tests
 //!   less than one character on average, where the walk tested a thousand.
@@ -30,7 +33,8 @@ use gamecraft_math::{Portable, Rng, rad_to_deg};
 use gamecraft_sim::aim;
 use gamecraft_sim::{CharacterLookup, EventKind, Input, PROJECTILE_SUBSTEPS, Sim, Stance};
 use gamecraft_world::{
-    Character, Component, EntityDraft, EntityId, Health, Launcher, Terrain, TerrainSource, World,
+    Character, Component, EntityDraft, EntityId, Health, HitZones, Launcher, Terrain,
+    TerrainSource, World,
 };
 use std::time::{Duration, Instant};
 
@@ -63,8 +67,9 @@ fn gun() -> Launcher {
 }
 
 /// A flat world with `count` characters at random places and facings in the square of
-/// [`CROWD_HALF_M`], without wind; with health when `health`.
-fn crowd(count: usize, seed: u64, health: bool) -> World {
+/// [`CROWD_HALF_M`], without wind; with health when `health`, with hit zones (the defaults)
+/// when `zoned`.
+fn crowd(count: usize, seed: u64, health: bool, zoned: bool) -> World {
     let mut world = World::new("rounds over a crowd", 2026);
     world.terrain = Some(Terrain {
         size_m: SIZE_M,
@@ -84,12 +89,17 @@ fn crowd(count: usize, seed: u64, health: bool) -> World {
                     rng.range(-CROWD_HALF_M, CROWD_HALF_M),
                 ],
                 rotation_y_deg: rng.range(0.0, 360.0),
-                components: match health {
-                    true => vec![
+                components: match (health, zoned) {
+                    (true, true) => vec![
+                        Component::Character(Character::default()),
+                        Component::Health(Health::default()),
+                        Component::HitZones(HitZones::default()),
+                    ],
+                    (true, false) => vec![
                         Component::Character(Character::default()),
                         Component::Health(Health::default()),
                     ],
-                    false => vec![Component::Character(Character::default())],
+                    (false, _) => vec![Component::Character(Character::default())],
                 },
                 ..EntityDraft::default()
             })
@@ -98,9 +108,18 @@ fn crowd(count: usize, seed: u64, health: bool) -> World {
     world
 }
 
+/// A gunner's launcher for a battle over bodies with hit zones: [`gun`], with a round that
+/// goes 25 cm through tissue, so it may leave a body and go on into what is behind.
+fn gun_through() -> Launcher {
+    Launcher {
+        tissue_depth_m: Some(0.25),
+        ..gun()
+    }
+}
+
 /// [`ROUNDS`] gunners in a row at `z = GUNS_Z_M`, spread over the crowd's width: characters
-/// with a launcher, standing still. Their ids.
-fn add_guns(world: &mut World) -> Vec<EntityId> {
+/// with a launcher, standing still ([`gun_through`] when `zoned`). Their ids.
+fn add_guns(world: &mut World, zoned: bool) -> Vec<EntityId> {
     (0..ROUNDS)
         .map(|i| {
             let x = -CROWD_HALF_M + 2.0 * CROWD_HALF_M * (i as f64 + 0.5) / ROUNDS as f64;
@@ -110,7 +129,7 @@ fn add_guns(world: &mut World) -> Vec<EntityId> {
                     position: [x, 0.0, GUNS_Z_M],
                     components: vec![
                         Component::Character(Character::default()),
-                        Component::Launcher(gun()),
+                        Component::Launcher(if zoned { gun_through() } else { gun() }),
                     ],
                     ..EntityDraft::default()
                 })
@@ -182,15 +201,41 @@ fn combat_events(sim: &mut Sim) -> Vec<String> {
                 normal,
                 speed_mps,
                 energy_j,
+                material,
+                depth_m,
+                zone,
+                plate,
             } => Some(format!(
-                "{} hit {projectile} {shooter:?} {target:?} {:?} {:?} {:x} {:x}",
+                "{} hit {projectile} {shooter:?} {target:?} {:?} {:?} {:x} {:x} {material:?} \
+                 {:?} {zone:?} {plate:?}",
                 e.tick,
                 point.map(f64::to_bits),
                 normal.map(f64::to_bits),
                 speed_mps.to_bits(),
-                energy_j.to_bits()
+                energy_j.to_bits(),
+                depth_m.map(f64::to_bits),
             )),
-            EventKind::Down { who, target } => Some(format!("{} down {who:?} {target:?}", e.tick)),
+            EventKind::Down { who, target, zone } => {
+                Some(format!("{} down {who:?} {target:?} {zone:?}", e.tick))
+            }
+            EventKind::Penetrate {
+                target,
+                point,
+                exit,
+                material,
+                zone,
+                ..
+            } => Some(format!(
+                "{} penetrate {target:?} {:?} {:?} {material:?} {zone:?}",
+                e.tick,
+                point.map(f64::to_bits),
+                exit.map(f64::to_bits),
+            )),
+            EventKind::Ricochet { target, point, .. } => Some(format!(
+                "{} ricochet {target:?} {:?}",
+                e.tick,
+                point.map(f64::to_bits),
+            )),
             _ => None,
         })
         .collect()
@@ -205,8 +250,8 @@ fn per_tick(ticks: u32, elapsed: Duration) -> f64 {
 /// through `lookup`: the time of a tick without any, the time of a tick with them, how many
 /// stay in flight, and how many characters their substeps test.
 fn timed(characters: usize, seed: u64, lookup: CharacterLookup) {
-    let mut world = crowd(characters, seed, false);
-    let guns = add_guns(&mut world);
+    let mut world = crowd(characters, seed, false, false);
+    let guns = add_guns(&mut world, false);
     let mut sim = Sim::new(world).unwrap();
     sim.set_character_lookup(lookup);
     // One tick for the bodies to find the ground, then the tick without rounds.
@@ -258,12 +303,19 @@ fn play(sim: &mut Sim, ticks: u32) -> (Vec<String>, Vec<u64>) {
     (events, hashes)
 }
 
-/// A battle of `count` characters that stand, crouch, lean and walk, each with health, and
-/// [`ROUNDS`] rounds fired at them from their gunners; what the rounds did over `ticks`, with
-/// the hash of every tick, finding the characters through `lookup`.
-fn battle(count: usize, seed: u64, ticks: u32, lookup: CharacterLookup) -> (Vec<String>, Vec<u64>) {
-    let mut world = crowd(count, seed, true);
-    let guns = add_guns(&mut world);
+/// A battle of `count` characters that stand, crouch, lean and walk, each with health (and
+/// hit zones when `zoned`), and [`ROUNDS`] rounds fired at them from their gunners; what the
+/// rounds did over `ticks`, with the hash of every tick, finding the characters through
+/// `lookup`.
+fn battle(
+    count: usize,
+    seed: u64,
+    ticks: u32,
+    lookup: CharacterLookup,
+    zoned: bool,
+) -> (Vec<String>, Vec<u64>) {
+    let mut world = crowd(count, seed, true, zoned);
+    let guns = add_guns(&mut world, zoned);
     let mut sim = Sim::new(world).unwrap();
     sim.set_character_lookup(lookup);
     // A third stands, a third crouches, a third lies down; all lean some way; every other
@@ -299,13 +351,35 @@ fn battle(count: usize, seed: u64, ticks: u32, lookup: CharacterLookup) -> (Vec<
 /// gives, to the bit, and the same state hash every tick.
 #[test]
 fn rounds_hit_the_same_through_the_cells_and_by_the_walk() {
-    let (cells, cells_hashes) = battle(300, 5, 90, CharacterLookup::Cells);
-    let (walk, walk_hashes) = battle(300, 5, 90, CharacterLookup::Walk);
+    let (cells, cells_hashes) = battle(300, 5, 90, CharacterLookup::Cells, false);
+    let (walk, walk_hashes) = battle(300, 5, 90, CharacterLookup::Walk, false);
     let hits = cells.iter().filter(|e| e.contains(" hit ")).count();
     let downs = cells.iter().filter(|e| e.contains(" down ")).count();
     assert!(
         hits > 100 && downs > 20,
         "the battle happened: {hits} hits, {downs} down"
+    );
+    assert_eq!(cells, walk, "the same hits, to the bit");
+    assert_eq!(cells_hashes, walk_hashes, "the same hash every tick");
+}
+
+/// The oracle over bodies with hit zones: the narrow phase reads the posture of the body whose
+/// capsule the cells or the walk offered, and a round with a depth in tissue may leave a body
+/// and go on into the next; both ways give the same events, to the bit, and the same hash every
+/// tick.
+#[test]
+fn zoned_soldiers_are_hit_the_same_through_the_cells_and_by_the_walk() {
+    let (cells, cells_hashes) = battle(300, 7, 90, CharacterLookup::Cells, true);
+    let (walk, walk_hashes) = battle(300, 7, 90, CharacterLookup::Walk, true);
+    let hits = cells.iter().filter(|e| e.contains(" hit ")).count();
+    let downs = cells.iter().filter(|e| e.contains(" down ")).count();
+    let zoned = cells
+        .iter()
+        .filter(|e| e.contains(" hit ") && e.contains("Some(\""))
+        .count();
+    assert!(
+        hits > 50 && downs > 10 && zoned > 20,
+        "the battle happened: {hits} hits ({zoned} in a zone), {downs} down"
     );
     assert_eq!(cells, walk, "the same hits, to the bit");
     assert_eq!(cells_hashes, walk_hashes, "the same hash every tick");
@@ -317,7 +391,7 @@ fn rounds_hit_the_same_through_the_cells_and_by_the_walk() {
 #[test]
 fn a_shooter_does_not_hit_itself_while_the_grace_lasts() {
     for lookup in [CharacterLookup::Cells, CharacterLookup::Walk] {
-        let mut world = crowd(0, 1, false);
+        let mut world = crowd(0, 1, false, false);
         world
             .add_entity(EntityDraft {
                 name: "bystander".into(),
