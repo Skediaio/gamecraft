@@ -1,4 +1,4 @@
-//! Oracles of the projectile flight: the vacuum parabola, a published G7 trajectory table, the
+//! Oracles of the projectile flight: the vacuum parabola, published G7 trajectory tables, the
 //! standard atmosphere, wind and air density (`docs/design/ballistics.md`).
 
 #![allow(
@@ -13,7 +13,7 @@ use gamecraft_sim::ballistics::{
     speed_of_sound_mps, wind_at,
 };
 use gamecraft_sim::{DT, GRAVITY_MPS2, PROJECTILE_SUBSTEPS};
-use gamecraft_world::Environment;
+use gamecraft_world::{Environment, STANDARD_TEMPERATURE_C};
 
 #[test]
 fn substeps_cut_the_tick() {
@@ -169,6 +169,53 @@ const MPS_PER_FPS: f64 = 0.3048;
 /// G7 ballistic coefficient lb/in2 to the kg/m2 form of the launcher: 703.0696 * 4 / pi.
 const BC_LB_IN2_TO_KG_M2: f64 = 703.069_6 * 4.0 / core::f64::consts::PI;
 
+/// A still standard atmosphere (15 C at sea level, no wind).
+fn standard_air() -> Environment {
+    Environment {
+        wind_speed_mps: 0.0,
+        temperature_c: STANDARD_TEMPERATURE_C,
+        sea_level_m: 0.0,
+        ..Environment::default()
+    }
+}
+
+/// A level shot of `mv` m/s with a G7 coefficient of `bc` kg/m2 from the origin, flown with
+/// the engine's substep until it is `range_m` downrange (north): where it is then, how fast
+/// it still moves and how long it took, interpolated linearly inside the substep.
+fn level_shot_at(mv: f64, bc: f64, range_m: f64) -> ([f64; 3], f64, f64) {
+    let env = standard_air();
+    let mut f = Flight {
+        position: [0.0, 0.0, 0.0],
+        velocity: [0.0, 0.0, -mv],
+    };
+    let mut t = 0.0;
+    assert!(
+        mv.is_finite() && mv > 0.0,
+        "a shot needs a muzzle velocity: {mv}"
+    );
+    loop {
+        let air = air_at(&env, None, f.position);
+        let next = advance(f, bc, &air);
+        if -next.position[2] >= range_m {
+            let k = (range_m + f.position[2]) / (f.position[2] - next.position[2]);
+            let speed = |v: [f64; 3]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+            let at = [
+                f.position[0] + k * (next.position[0] - f.position[0]),
+                f.position[1] + k * (next.position[1] - f.position[1]),
+                f.position[2] + k * (next.position[2] - f.position[2]),
+            ];
+            return (
+                at,
+                speed(f.velocity) + k * (speed(next.velocity) - speed(f.velocity)),
+                t + k * SUBSTEP_S,
+            );
+        }
+        f = next;
+        t += SUBSTEP_S;
+        assert!(t < 60.0, "the shot never reached {range_m} m");
+    }
+}
+
 #[test]
 fn drag_matches_a_published_g7_table() {
     use gamecraft_math::{Portable, deg_to_rad};
@@ -234,5 +281,80 @@ fn drag_matches_a_published_g7_table() {
             t += SUBSTEP_S;
             assert!(t < 5.0, "the reference shot never reached {} yd", row.yards);
         }
+    }
+}
+
+/// Where a level shot first falls below `speed_mps`: the distance downrange, metres.
+fn falls_below(mv: f64, bc: f64, speed_mps: f64) -> f64 {
+    let env = standard_air();
+    let mut f = Flight {
+        position: [0.0, 0.0, 0.0],
+        velocity: [0.0, 0.0, -mv],
+    };
+    let mut t = 0.0;
+    let speed = |v: [f64; 3]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    loop {
+        let next = advance(f, bc, &air_at(&env, None, f.position));
+        if speed(next.velocity) < speed_mps {
+            let k = (speed(f.velocity) - speed_mps) / (speed(f.velocity) - speed(next.velocity));
+            return -(f.position[2] + k * (next.position[2] - f.position[2]));
+        }
+        f = next;
+        t += SUBSTEP_S;
+        assert!(t < 60.0, "the shot never falls below {speed_mps} m/s");
+    }
+}
+
+/// The velocity of the 5.56 mm M855 along its path, against the published trade study between
+/// 14.5 and 20 inch barrels (The Firearm Blog, 2016-11-23, *Long Barrel, or Short? The
+/// Effectiveness Trade-Off Between 14.5" and 20" Barrels*,
+/// <https://www.thefirearmblog.com/blog/2016/11/23/long-barrel-short-fragmentation-threshold-trade-off-14-5-20-barrels/>):
+/// with a G7 coefficient of 0.151 lb/in2 it lists, for four muzzle velocities, the range at
+/// which the bullet is still going 2,500 ft/s, and where only 1,900 ft/s. Those are the
+/// velocities between which it fragments; the engine's flight must put them within 5 m of
+/// where the study does. (Seen when written: within 1.3 m.)
+#[test]
+fn m855_falls_below_two_speeds_where_published() {
+    let bc = 0.151 * BC_LB_IN2_TO_KG_M2;
+    for (mv_fps, below_2500_at_m, below_1900_at_m) in [
+        (3150.0, Some(190.0), Some(391.0)),
+        (2950.0, None, Some(335.0)),
+        (2920.0, Some(125.0), Some(326.0)),
+        (2720.0, None, Some(268.0)),
+    ] {
+        let mv = mv_fps * MPS_PER_FPS;
+        for (fps, published) in [(2500.0, below_2500_at_m), (1900.0, below_1900_at_m)] {
+            let Some(published) = published else {
+                continue;
+            };
+            let at = falls_below(mv, bc, fps * MPS_PER_FPS);
+            println!("{mv_fps} ft/s: below {fps} ft/s at {at:.1} m (published {published})");
+            assert!(
+                (at - published).abs() <= 5.0,
+                "{mv_fps} ft/s: below {fps} ft/s at {at:.1} m, published {published}"
+            );
+        }
+    }
+}
+
+/// The drop of a level bore at 300 m in still standard air, from a published point-mass
+/// computation for the two service rounds the zeroing tests use (`docs/design/ballistics.md`,
+/// *Flight*): 67.5 cm for the 5.56 mm M855 at 922 m/s and 115 cm for the 7.62x39 M43 at
+/// 718 m/s. The margins are twenty times the integrator's error (0.001 cm against a
+/// fourth-order Runge-Kutta).
+#[test]
+fn the_drop_at_300_m_of_two_service_rounds() {
+    for (name, mv, bc, want_m, tolerance_m) in [
+        ("M855", 922.0, 135.0, 0.675, 0.02),
+        ("M43", 718.0, 136.0, 1.150, 0.03),
+    ] {
+        let (at, speed, time_s) = level_shot_at(mv, bc, 300.0);
+        let drop = -at[1];
+        println!("{name}: drop {drop:.4} m at 300 m, {speed:.1} m/s after {time_s:.3} s");
+        assert!(
+            (drop - want_m).abs() <= tolerance_m,
+            "{name}: drop {drop:.3} m at 300 m, computed {want_m}"
+        );
+        assert!(at[0].abs() < 1e-9 && speed > 300.0 && (0.3..0.7).contains(&time_s));
     }
 }
