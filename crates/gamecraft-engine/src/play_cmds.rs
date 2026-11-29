@@ -302,6 +302,9 @@ fn step(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         }
         triggers::run_pending(session, tick);
         triggers::expire_messages(session, tick);
+        // The ways towards what moves, asked for by this tick's decisions, are planned over
+        // the mesh for the next one.
+        crate::steer::sync(session);
     }
     let report = triggers::take_report(session);
     let sim = running(session)?;

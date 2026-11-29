@@ -64,6 +64,7 @@ mod scenario_cmds;
 mod session;
 mod span;
 pub mod spec;
+mod steer;
 mod terrain_bake_cmds;
 mod terrain_cmds;
 mod timer_cmds;
