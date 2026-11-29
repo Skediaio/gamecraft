@@ -1,5 +1,5 @@
-//! The browser's side: the page's query, fetching a world, the console and the page's status
-//! card (`index.html`).
+//! The browser's side: the page's query, fetching a world with its models and the tiles of
+//! its heightmap, the console and the page's status card (`index.html`).
 
 use gamecraft_engine::example_world;
 use gamecraft_world::World;
@@ -68,6 +68,13 @@ pub fn fail(title: &str, detail: &str) {
 /// Hides the page's status card: the game runs.
 pub fn ready() {
     call("gcHide", &[]);
+}
+
+/// Keeps the page's status card over the running game, saying that the world has no ground
+/// and why (`detail`: the tile's file and what is wrong with it). The game runs as the window
+/// does natively without the samples: nothing stands until the tiles are beside the file.
+pub fn ground_missing(detail: &str) {
+    call("gcGround", &[detail]);
 }
 
 /// Waits for the page's WebGPU check (`window.__gcReady`); its error says what is missing.
@@ -187,6 +194,37 @@ pub async fn load_assets(world: &mut World) -> Vec<(String, Vec<u8>)> {
     world.set_model_parts(loaded.parts);
     world.set_model_sockets(loaded.sockets);
     loaded.files
+}
+
+/// Fetches the tiles of the heightmap the terrain of `world` names, beside the world file
+/// (under its `terrain/heightmap/`, where `project.export` with `with_assets` writes them;
+/// [`crate::heightmap::load`]), and hands the samples to the world, so `sim.start` has
+/// ground: a world without a heightmap fetches nothing. A tile that cannot be fetched or
+/// read is told on the console, naming its file. Returns why the ground is missing when it
+/// is (the page's status says it, [`ground_missing`]); `None` when the world has its ground
+/// or needs none.
+pub async fn load_heightmap(world: &mut World) -> Option<String> {
+    // `None` without `?world=`: the example world names no heightmap.
+    let base = crate::heightmap::world_folder(&query("world")?);
+    let base = base.as_str();
+    let name = world.name.clone();
+    let ground = crate::heightmap::load(world, |file: String| async move {
+        fetch_bytes(&format!("{base}{file}")).await
+    })
+    .await;
+    for (file, why) in &ground.failed {
+        console(&format!(
+            "The heightmap tile {base}{file} is not loaded: {why}"
+        ));
+    }
+    // A tile that was fetched but is not one, or samples of another heightmap than the
+    // document names: one sentence with what is wrong (it names the file).
+    if ground.failed.is_empty()
+        && let Some(problem) = &ground.problem
+    {
+        console(&format!("The world `{name}` has no ground: {problem}"));
+    }
+    ground.problem
 }
 
 /// The world of `?world=<url>`, else the example world.

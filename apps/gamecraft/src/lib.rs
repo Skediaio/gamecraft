@@ -31,6 +31,7 @@ pub mod clock;
 pub mod control;
 pub mod game;
 pub mod gamepads;
+pub mod heightmap;
 pub mod input;
 pub mod notices;
 pub mod pad;

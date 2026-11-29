@@ -22,6 +22,9 @@ pub const TILE_BYTES: usize = TILE_HEADER_BYTES + TILE_SAMPLES * 4;
 
 /// The name of the heightmap's folder in a world's `terrain/` folder.
 pub const HEIGHTMAP_DIR: &str = "heightmap";
+/// The heightmap's folder as a path, with `/`: in a project under `worlds/<world>/`, beside
+/// the file of an exported world ([`tile_path`]), and where a page looks for it.
+pub const TILES_DIR: &str = "terrain/heightmap";
 
 /// The file name of tile `(tx, tz)`.
 pub fn tile_file_name(tx: i32, tz: i32) -> String {
@@ -99,6 +102,51 @@ pub fn decode_tile(bytes: &[u8]) -> Result<Tile, String> {
         place: (tx, tz),
         samples: Arc::from(samples),
     })
+}
+
+/// The path of tile `(tx, tz)` under a world's folder, with `/`: as a project keeps it
+/// beside `world.json`, and as an export keeps it beside the world file:
+/// `terrain/heightmap/tile_<tx>_<tz>.bin`.
+pub fn tile_path(tx: i32, tz: i32) -> String {
+    format!("{TILES_DIR}/{}", tile_file_name(tx, tz))
+}
+
+/// The heightmap the terrain `terrain` names, its tiles read through `file`: the bytes of
+/// the file of tile `(tx, tz)`, or a sentence saying why it cannot be had (naming the tile
+/// and its file). Every tile is decoded as [`decode_tile`] does, and together they must be
+/// what the document names, as [`gamecraft_world::Terrain::set_heightmap`] checks (the same
+/// `cols`, `rows` and content). One reader for every host: a project's folder natively, the
+/// folder beside a world file in the browser. An error, never a panic.
+pub fn read_tiles(
+    terrain: &gamecraft_world::Terrain,
+    mut file: impl FnMut((i32, i32)) -> Result<Vec<u8>, String>,
+) -> Result<Heightmap, String> {
+    let gamecraft_world::TerrainSource::Heightmap { cols, rows, .. } = &terrain.source else {
+        return Err("the terrain's source is not a heightmap".into());
+    };
+    let (tx, tz) = Heightmap::tiles_of(*cols, *rows);
+    let mut tiles = BTreeMap::new();
+    for tz_i in 0..tz {
+        for tx_i in 0..tx {
+            let (px, pz) = (tx_i as i32, tz_i as i32);
+            let bytes = file((px, pz))?;
+            let named =
+                |what: String| format!("tile ({px}, {pz}) (`{}`): {what}", tile_file_name(px, pz));
+            let tile = decode_tile(&bytes).map_err(named)?;
+            if tile.place != (px, pz) {
+                return Err(named(format!(
+                    "the file holds tile ({}, {})",
+                    tile.place.0, tile.place.1
+                )));
+            }
+            tiles.insert((px, pz), tile.samples);
+        }
+    }
+    let map = Heightmap::from_tiles(*cols, *rows, tiles)?;
+    // What the document names, exactly: the terrain checks.
+    let mut copy = terrain.clone();
+    copy.set_heightmap(map.clone()).map_err(|e| e.to_string())?;
+    Ok(map)
 }
 
 /// The tiles of the heightmap, by place, each as the bytes of its file.
@@ -508,6 +556,93 @@ mod tests {
             scale_m,
             offset_m,
         )
+    }
+
+    /// A terrain naming the heightmap `map` and holding no samples yet, as a document read
+    /// from its file.
+    fn naming(map: &Heightmap) -> gamecraft_world::Terrain {
+        gamecraft_world::Terrain::new(
+            1024.0,
+            2.0,
+            gamecraft_world::TerrainSource::Heightmap {
+                cols: map.cols(),
+                rows: map.rows(),
+                content: Heightmap::content_text(map.content_hash()),
+                tiles: Heightmap::new(),
+            },
+        )
+    }
+
+    #[test]
+    fn tiles_read_through_a_file_closure_are_the_heightmap_the_document_names() {
+        let map = Heightmap::from_samples(200, 130, |c, r| c as f64 + r as f64 / 10.0).unwrap();
+        let terrain = naming(&map);
+        assert!(terrain.needs_samples());
+        let files = encode_tiles(&map);
+        let mut asked = Vec::new();
+        let read = read_tiles(&terrain, |place| {
+            asked.push(place);
+            files
+                .get(&place)
+                .cloned()
+                .ok_or_else(|| format!("tile {place:?} is missing"))
+        })
+        .unwrap();
+        // Every tile asked for once, row-major from (0, 0); the same samples and hash as
+        // the document names, and a terrain takes them as a host hands them over.
+        assert_eq!(asked, [(0, 0), (1, 0), (0, 1), (1, 1)]);
+        assert_eq!(read.content_hash(), map.content_hash());
+        for r in [0, 1, 64, 129] {
+            for c in [0, 128, 199] {
+                assert_eq!(read.sample(c, r), map.sample(c, r), "({c}, {r})");
+            }
+        }
+        let mut handed = terrain.clone();
+        handed.set_heightmap(read).unwrap();
+        assert!(!handed.needs_samples());
+    }
+
+    #[test]
+    fn read_tiles_names_the_file_of_a_missing_or_bad_tile() {
+        let map = Heightmap::from_samples(200, 129, |c, r| c as f64 + r as f64 / 100.0).unwrap();
+        let terrain = naming(&map);
+        let files = encode_tiles(&map);
+        assert_eq!(tile_path(1, 0), "terrain/heightmap/tile_1_0.bin");
+        // Missing: what the file closure says, as it says it.
+        let e = read_tiles(&terrain, |_| {
+            Err("tile (0, 0) is missing from `maps/heightmap`".to_string())
+        })
+        .unwrap_err();
+        assert_eq!(e, "tile (0, 0) is missing from `maps/heightmap`");
+        // Not a tile: named with its file.
+        let mut bad = files[&(0, 0)].clone();
+        bad[0] = b'X';
+        let e = read_tiles(&terrain, |_| Ok(bad.clone())).unwrap_err();
+        assert!(
+            e.starts_with("tile (0, 0) (`tile_0_0.bin`): ") && e.contains("GCHEIGHT1"),
+            "{e}"
+        );
+        // Another tile's file in a tile's place.
+        let e = read_tiles(&terrain, |place| {
+            Ok(files.get(&((place.0 + 1) % 2, place.1)).cloned().unwrap())
+        })
+        .unwrap_err();
+        assert!(
+            e.starts_with("tile (0, 0) (`tile_0_0.bin`): the file holds tile (1, 0)"),
+            "{e}"
+        );
+        // Samples of another heightmap than the document names.
+        let other = Heightmap::from_samples(200, 129, |c, _| 5.0 + c as f64).unwrap();
+        let e = read_tiles(&terrain, |place| Ok(encode_tiles(&other)[&place].clone())).unwrap_err();
+        assert!(e.contains("terrain.source.content"), "{e}");
+        // A terrain whose source is no heightmap asks for no tile.
+        let flat = gamecraft_world::Terrain::new(
+            64.0,
+            1.0,
+            gamecraft_world::TerrainSource::Flat { height_m: 2.0 },
+        );
+        let e = read_tiles(&flat, |_| panic!("no tile is asked for")).unwrap_err();
+        assert!(e.contains("not a heightmap"), "{e}");
     }
 
     #[test]

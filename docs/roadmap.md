@@ -310,7 +310,13 @@ from the engine, as mechanisms with no game in them, in the order they are sched
    32-bit float heights, uncompressed, LZW or Deflate, in strips or tiles, read by a decoder of
    our own at the raster's true scale when it states its sample spacing; a geographic CRS and
    no-data samples are refused (`decisions.md`). Baking a world's edits into its heightmap: done
-   2026-11-27 (`terrain.bake`, the CLI's `project bake-terrain`; `decisions.md`).
+   2026-11-27 (`terrain.bake`, the CLI's `project bake-terrain`; `decisions.md`). In the browser
+   2026-11-28 (a skirmish tried there had no ground and `sim.start` refused): `project.export`
+   with `with_assets` copies the tiles into `terrain/heightmap/` beside the exported file, and
+   the page fetches them there through the same reader as a project (`read_tiles`) before the
+   simulation starts; a bad tile names its file on the console and on the page's card. Open: a
+   world file opened natively (`file.open`, `gamecraft FILE`) reads no tiles beside a file, only
+   a project's folder does.
 4. ~~**A navigation mesh per cell**, built from solids and terrain, rebuilt for the cells an edit
    touches~~ done 2026-11-28, the querying by the simulation open: `gamecraft-nav` (L2) builds
    a navigation mesh per tile of 32 m (16 to 128), in integers, from the terrain, solid shapes,

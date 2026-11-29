@@ -147,6 +147,29 @@ the canvas to look around with the mouse; the keys are the same as natively, and
 to the browser's console. When the browser offers no WebGPU, the page says so and how to turn
 it on.
 
+**What the page loads beside the world file.** A world file keeps its models and its ground
+as a project does, in files beside it, and the page fetches them itself before the game starts:
+
+- `assets/`: the files of the world's models, as `project.export` with `with_assets: true`
+  writes them (`gamecraft-cli`; `docs/control-protocol.md`). A model that cannot be fetched is
+  told on the console and drawn as its stand-in.
+- `terrain/heightmap/tile_<tx>_<tz>.bin`: the samples of the terrain's heightmap, which the
+  document names but does not keep (real ground imported with `terrain.import`, or baked with
+  `terrain.bake`). The page fetches every tile the terrain declares at that path relative to
+  the `?world=` file, decodes them with the reader of a project
+  (`gamecraft_project::read_tiles`) and hands them to the world before `sim.start`, so the
+  browser has the ground the window has from a project. A tile that is missing or bad is told
+  on the console with its file, the page's card says the ground is missing, and the world is
+  shown without a simulation (nothing stands on a heightmap without its samples). A world
+  without a heightmap fetches nothing.
+
+**What a web deployment serves:** the build (`index.html`, the JS shim and the wasm: Trunk
+builds the page and nothing else; no step of the engine's own puts a world into `dist/`) and,
+for each world, the files `project.export {path, with_assets: true}` wrote: the `.gamecraft`
+file, its `assets/` folder (the `.gamecraft-export` marker included) and its
+`terrain/heightmap/` folder when the terrain is a heightmap. Keep their paths relative to each
+other and point `?world=` at the file (the smoke test below serves such a folder).
+
 Chrome, Edge and Brave on Windows, macOS, ChromeOS and Android work when up to date. On Linux,
 Chromium-based browsers may need `chrome://flags/#enable-unsafe-webgpu` and
 `chrome://flags/#enable-vulkan` (and `#ignore-gpu-blocklist`); `chrome://gpu` should say

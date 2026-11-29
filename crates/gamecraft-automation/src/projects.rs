@@ -256,11 +256,13 @@ pub(crate) fn project_specs() -> Vec<CommandSpec> {
              has them (open the file with --pack DIR, or keep it inside that pack, to draw \
              them), `needs` the files it needs of a pack and `missing` the models no pack has. \
              With `with_assets` those files are also copied, at the same paths, into an assets/ \
-             folder beside the file, licence records included: opened there, the file draws its \
-             models from it (render FILE, run FILE and the window need no pack then). Replacing \
-             an existing file needs `overwrite`; it also lets the export replace the asset files \
-             of its own earlier export (the folder holds a .gamecraft-export marker), never \
-             those of any other folder.",
+             folder beside the file, licence records included, and the tiles of the world's \
+             heightmap into terrain/heightmap/ beside it: opened there, the file draws its \
+             models from it (render FILE, run FILE and the window need no pack then), and the \
+             window's page in the browser takes its ground from the tiles. Replacing an \
+             existing file needs `overwrite`; it also lets the export replace the files of its \
+             own earlier export (the folder holds a .gamecraft-export marker), never those of \
+             any other folder.",
             vec![
                 param(
                     "path",
@@ -272,14 +274,18 @@ pub(crate) fn project_specs() -> Vec<CommandSpec> {
                 param(
                     "with_assets",
                     T::Boolean,
-                    "Copy the files the world's models need into assets/ beside the file, so it \
-                     draws them without a pack.",
+                    "Copy what the world needs beside the file, so it draws and plays without a \
+                     pack: the files its models need into assets/, and the tiles of its heightmap \
+                     into terrain/heightmap/. Refused while the terrain names a heightmap whose \
+                     samples are not loaded (the file would have no ground: project.open says \
+                     what is wrong with them).",
                 )
                 .default(json!(false)),
             ],
             "{path, bytes, entities, pack: {path, id, packs}, needs: [files inside the pack's \
              folder], missing: [assets no pack has], assets: null | {dir, files: [the paths in \
-             that folder, as `needs`], written: [paths written now]}}",
+             that folder, as `needs`], written: [paths written now]}, heightmap: null | {dir, \
+             files, written}}",
             json!({"path": "skirmish.gamecraft", "with_assets": true}),
         ),
         host_spec(
@@ -875,16 +881,96 @@ fn write_plan(dir: &Path, saving: &Saving) -> Result<(Vec<String>, Vec<String>),
     Ok((written, removed))
 }
 
-/// Checks the copy of each file of `sources` (a path inside a pack's folder, and that
-/// folder) into the `assets/` folder beside the world file `target`, before anything is
-/// written. A file that exists with the same bytes is left alone. One that exists with other
-/// bytes is replaced only with `overwrite`, and only in an export's own folder (it holds
-/// [`EXPORT_MARKER`]): a pack's or a hand-made folder is never written over. Returns the
-/// folder beside the file and whether its `assets/` is an export's own.
-fn check_asset_copies(
+/// A file to copy beside an exported world file, by the path it has there
+/// ([`check_copies`], [`copy_beside`]).
+enum Beside<'a> {
+    /// A file of a pack, at the same path inside the folder `from` of that pack.
+    Pack(&'a Path),
+    /// Bytes the document holds: a tile of the heightmap it names ([`heightmap_tiles`]).
+    Held(Vec<u8>),
+}
+
+impl Beside<'_> {
+    /// Its size in bytes.
+    fn len(&self, relative: &str) -> Result<u64, String> {
+        match self {
+            Beside::Pack(from) => fs::metadata(from.join(relative))
+                .map(|m| m.len())
+                .map_err(|e| {
+                    format!(
+                        "cannot read `{relative}` in the pack `{}`: {e}",
+                        from.display()
+                    )
+                }),
+            Beside::Held(bytes) => Ok(bytes.len() as u64),
+        }
+    }
+
+    /// Whether the bytes `existing` are this file's.
+    fn matches(&self, relative: &str, existing: &[u8]) -> bool {
+        match self {
+            Beside::Pack(from) => fs::read(from.join(relative)).is_ok_and(|b| b == existing),
+            Beside::Held(bytes) => bytes == existing,
+        }
+    }
+
+    /// Its bytes, a pack's file read as every pack's file is.
+    fn read(&self, relative: &str) -> Result<Vec<u8>, String> {
+        match self {
+            Beside::Pack(from) => crate::assets::read_pack_file(from, relative),
+            Beside::Held(bytes) => Ok(bytes.clone()),
+        }
+    }
+}
+
+/// Files as an export carries them beside the world file: the path they have there, and
+/// their bytes.
+type Carried = Vec<(String, Vec<u8>)>;
+
+/// The tiles of the heightmap the terrain of the world `world` names, as files to copy
+/// beside an exported world file ([`Beside::Held`]: their paths there,
+/// [`gamecraft_project::tile_path`], and their bytes, by their places); `None` for a terrain
+/// of another kind or none. An error for a heightmap whose samples the document does not
+/// hold (a file never keeps them): the exported file would have no ground. The samples must
+/// be the ones the document names (a terrain checks): tiles of another heightmap beside the
+/// file would leave it without ground.
+fn heightmap_tiles(world: &gamecraft_world::World) -> Option<Result<Carried, String>> {
+    let terrain = world.terrain.as_ref()?;
+    let gamecraft_world::TerrainSource::Heightmap { cols, rows, .. } = &terrain.source else {
+        return None;
+    };
+    let Some(map) = terrain.heightmap().filter(|m| !m.is_empty()) else {
+        return Some(Err(format!(
+            "the terrain names a heightmap of {cols} x {rows} samples whose samples the \
+             document does not hold, so the file has no ground; project.open says what is wrong \
+             with the project's tiles (terrain.heightmap.error), terrain.import makes them \
+             again"
+        )));
+    };
+    let mut named = terrain.clone();
+    Some(
+        named
+            .set_heightmap(map.clone())
+            .map_err(|e| format!("the heightmap's samples are not exported: {e}"))
+            .map(|()| {
+                gamecraft_project::encode_tiles(map)
+                    .into_iter()
+                    .map(|((tx, tz), bytes)| (gamecraft_project::tile_path(tx, tz), bytes))
+                    .collect()
+            }),
+    )
+}
+
+/// Checks the copy of each file of `sources` into the folder beside the world file `target`
+/// (a model's file into its `assets/` folder, a heightmap tile into `terrain/heightmap/`),
+/// before anything is written. A file that exists with the same bytes is left alone. One that
+/// exists with other bytes is replaced only with `overwrite`, and only in an export's own
+/// folder (it holds [`EXPORT_MARKER`]): a pack's or a hand-made folder is never written over.
+/// Returns the folder beside the file and whether its `assets/` is an export's own.
+fn check_copies(
     target: &Path,
     overwrite: bool,
-    sources: &BTreeMap<String, PathBuf>,
+    sources: &BTreeMap<String, Beside>,
 ) -> Result<(PathBuf, bool), String> {
     let folder = target
         .parent()
@@ -904,21 +990,16 @@ fn check_asset_copies(
         .join(gamecraft_project::ASSETS_DIR)
         .join(EXPORT_MARKER)
         .is_file();
-    for (relative, from) in sources {
+    for (relative, source) in sources {
         let to = folder.join(relative);
         if fs::symlink_metadata(&to).is_ok_and(|m| m.file_type().is_symlink()) {
             return Err(format!(
-                "`{}` beside the exported file is a link; the assets are written in place, not \
+                "`{}` beside the exported file is a link; the files are written in place, not \
                  through links",
                 shown(&to)
             ));
         }
-        let source = fs::metadata(from.join(relative)).map_err(|e| {
-            format!(
-                "cannot read `{relative}` in the pack `{}`: {e}",
-                from.display()
-            )
-        })?;
+        let len = source.len(relative)?;
         let existing = match fs::metadata(&to) {
             Err(_) => None,
             Ok(m) if m.is_file() => Some(m),
@@ -931,11 +1012,7 @@ fn check_asset_copies(
             }
         };
         let same = existing.as_ref().is_some_and(|m| {
-            m.len() == source.len()
-                && fs::read(&to)
-                    .ok()
-                    .zip(fs::read(from.join(relative)).ok())
-                    .is_some_and(|(a, b)| a == b)
+            m.len() == len && fs::read(&to).is_ok_and(|old| source.matches(relative, &old))
         });
         if same || existing.is_none() {
             continue;
@@ -965,14 +1042,15 @@ const EXPORT_MARKER_TEXT: &str = "The assets beside a world file, written by pro
     with_assets.\nKeep this folder beside the .gamecraft file: opened, the file draws its models \
     from it.\n";
 
-/// Copies the files of `sources` into the `assets/` folder beside the world file in `folder`
-/// (made when missing): a file that is there with the same bytes is left alone, each other is
-/// read from its pack and written whole; the marker is written into a new folder and into an
-/// export's own (`ours`). Returns the paths written, in order.
-fn copy_assets(
+/// Copies the files of `sources` into the folder beside the world file in `folder` (made
+/// when missing: its `assets/`, with the marker, and `terrain/heightmap/` for the tiles): a
+/// file that is there with the same bytes is left alone, each other is read from its pack or
+/// taken from the document and written whole; the marker is written into a new folder and
+/// into an export's own (`ours`). Returns the paths written, in order.
+fn copy_beside(
     folder: &Path,
     ours: bool,
-    sources: &BTreeMap<String, PathBuf>,
+    sources: &BTreeMap<String, Beside>,
 ) -> Result<Vec<String>, String> {
     let dir = folder.join(gamecraft_project::ASSETS_DIR);
     let new = !dir.exists();
@@ -982,7 +1060,7 @@ fn copy_assets(
         fs::create_dir_all(&dir)
             .map_err(|e| format!("cannot create the folder `{}`: {e}", dir.display()))?;
     }
-    for (relative, from) in sources {
+    for (relative, source) in sources {
         let to = folder.join(relative);
         if let Some(parent) = to.parent() {
             fs::create_dir_all(parent)
@@ -997,7 +1075,7 @@ fn copy_assets(
                 ));
             }
         }
-        let bytes = crate::assets::read_pack_file(from, relative)?;
+        let bytes = source.read(relative)?;
         if fs::read(&to).is_ok_and(|existing| existing == bytes) {
             continue;
         }
@@ -1411,27 +1489,61 @@ impl Host {
             .map_err(|e| format!("the document cannot be written: {e}"))?;
         // What the exported world needs to draw its models: the files, inside a pack's
         // folder, and the pack that has them now.
-        let (sources, missing) =
+        let (pack_files, missing) =
             crate::assets::needed_sources(self.session.document(), &self.assets);
-        let needs: Vec<String> = sources.keys().cloned().collect();
-        // With `with_assets`, the files are copied beside the world file; checked first, so
-        // an error leaves nothing written.
+        let needs: Vec<String> = pack_files.keys().cloned().collect();
+        // With `with_assets`, all of it is copied beside the world file, checked first, so an
+        // error leaves nothing written: the models' files into `assets/`, and the tiles of
+        // the heightmap into `terrain/heightmap/`, where the window's page looks for them.
+        let tiles = match with_assets {
+            true => heightmap_tiles(self.session.document()).transpose()?,
+            false => None,
+        };
+        let sources: BTreeMap<String, Beside> = pack_files
+            .iter()
+            .map(|(path, from)| (path.clone(), Beside::Pack(from)))
+            .chain(
+                tiles
+                    .iter()
+                    .flatten()
+                    .map(|(path, bytes)| (path.clone(), Beside::Held(bytes.clone()))),
+            )
+            .collect();
         let copies = match with_assets {
-            true => Some(check_asset_copies(&target, overwrite, &sources)?),
+            true => Some(check_copies(&target, overwrite, &sources)?),
             false => None,
         };
         let written = match &copies {
-            Some((folder, ours)) => copy_assets(folder, *ours, &sources)?,
+            Some((folder, ours)) => copy_beside(folder, *ours, &sources)?,
             None => Vec::new(),
         };
         write_whole(&target, text.as_bytes())?;
-        let assets = copies.map(|(folder, _)| {
+        let tile_paths: BTreeSet<&str> = tiles
+            .iter()
+            .flatten()
+            .map(|(path, _)| path.as_str())
+            .collect();
+        let files = |tiles: bool| -> Vec<&String> {
+            written
+                .iter()
+                .filter(|path| tile_paths.contains(path.as_str()) == tiles)
+                .collect()
+        };
+        let assets = copies.as_ref().map(|(folder, _)| {
             json!({
                 "dir": folder.join(gamecraft_project::ASSETS_DIR).display().to_string(),
                 "files": needs,
-                "written": written,
+                "written": files(false),
             })
         });
+        let heightmap = match (copies.as_ref(), tiles.as_ref()) {
+            (Some((folder, _)), Some(tiles)) => Some(json!({
+                "dir": folder.join(gamecraft_project::TILES_DIR).display().to_string(),
+                "files": tiles.iter().map(|(path, _)| path).collect::<Vec<&String>>(),
+                "written": files(true),
+            })),
+            _ => None,
+        };
         let packs: Vec<String> = open
             .project
             .packs()
@@ -1448,6 +1560,7 @@ impl Host {
             "needs": needs,
             "missing": missing,
             "assets": assets,
+            "heightmap": heightmap,
         }))
     }
 

@@ -206,7 +206,16 @@ impl Gpu {
 
 /// What the browser's start-up hands the window once it is done.
 #[cfg(target_arch = "wasm32")]
-type Pending = std::rc::Rc<std::cell::RefCell<Option<Result<(Game, Gpu), String>>>>;
+struct Started {
+    game: Game,
+    gpu: Gpu,
+    /// Why the world has no ground, when its heightmap's tiles could not be loaded: the page
+    /// says it ([`crate::web::ground_missing`]).
+    ground: Option<String>,
+}
+
+#[cfg(target_arch = "wasm32")]
+type Pending = std::rc::Rc<std::cell::RefCell<Option<Result<Started, String>>>>;
 
 /// The window application.
 struct App {
@@ -397,10 +406,14 @@ impl App {
             return;
         };
         match result {
-            Ok((game, gpu)) => {
+            Ok(Started { game, gpu, ground }) => {
                 self.game = Some(game);
                 self.gpu = Some(gpu);
                 crate::web::ready();
+                // Over the running game: nothing stands without the ground.
+                if let Some(why) = ground {
+                    crate::web::ground_missing(&why);
+                }
             }
             Err(why) => {
                 tell(&why);
@@ -465,10 +478,12 @@ impl ApplicationHandler for App {
                     crate::web::wait_for_webgpu().await?;
                     let mut world = crate::web::load_world().await?;
                     let files = crate::web::load_assets(&mut world).await;
+                    // Before the game starts: the simulation needs the ground.
+                    let ground = crate::web::load_heightmap(&mut world).await;
                     let gpu = Gpu::new(window.clone(), quality, shadow_filter).await?;
                     let mut game = Game::new(world);
                     game.provide_assets(files);
-                    Ok((game, gpu))
+                    Ok(Started { game, gpu, ground })
                 }
                 .await;
                 *pending.borrow_mut() = Some(started);
@@ -763,10 +778,17 @@ pub fn run_web() {
         None => Quality::default(),
     };
     // `?shadow_filter=pcss&shadow_radius=0.1`: the sun's shadow filter, over the quality's.
+    // A name that is not known, or a radius that does not go with it, is told on the console
+    // and the quality's own filter stays.
     let shadow_filter = crate::web::query("shadow_filter").and_then(|name| {
         let radius = crate::web::query("shadow_radius").and_then(|r| r.parse::<f64>().ok());
         ShadowFilter::parse(&name, radius)
-            .map_err(|e| tell(&e))
+            .map_err(|e| {
+                tell(
+                    &e.replace("`shadow_filter`", "?shadow_filter")
+                        .replace("`shadow_radius_m`", "?shadow_radius"),
+                );
+            })
             .ok()
     });
     match EventLoop::new() {

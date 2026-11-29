@@ -1139,7 +1139,14 @@ from.
   copied into `assets/` beside the file, at the same paths, and a `.gamecraft-export` marker
   makes that folder an export's own: opened, the file takes its models from it as from a pack
   (id `export`), through the same licence gate, last after the pack given, the host's and the
-  one above. Until 2026-11-27 this carried nothing, because copying a pack's files beside a
+  one above. The same flag carries the ground (2026-11-28, after a skirmish in the browser
+  found a world without any): the tiles of the world's heightmap are copied into
+  `terrain/heightmap/` beside the file, at the paths a project has under `worlds/<world>/`,
+  and the window's page reads them there with the reader of a project (`read_tiles`: one
+  reader, so the browser cannot get other samples than the window) before the simulation
+  starts. The samples are not a pack's files and no licence question: the bytes are the
+  document's own. A world file opened natively still reads none beside it: only a project's
+  folder does (open). Until 2026-11-27 this carried nothing, because copying a pack's files beside a
   loose world file would make a second, half-pack on disk that the licence gate does not know;
   the folder is now known to the gate (it is read as a pack), written only on request and read
   only when marked, which answers that. An export writes over files only in its own folder
