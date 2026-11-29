@@ -59,7 +59,8 @@ no `ik_*` helpers.
 
 Why an A-pose and not a T-pose: the MakeHuman mesh is made and weighted in it, and putting it
 in a T-pose would bake the skinning's artefacts into the mesh every garment is made on; the
-shoulders deform least between arms down and a rifle up; and many game rigs use it today. A source in a T-pose (VRM's) retargets by its rest pose, not by its names.
+shoulders deform least between arms down and a rifle up; and many game rigs use it today. A
+source in a T-pose (VRM's) retargets by its rest pose, not by its names.
 
 Why identity rotations: a gear maker and a retargeting script read every joint's frame as the
 model's frame, with no bone roll to get wrong between tools.
