@@ -60,6 +60,8 @@ fn world() -> (World, EntityId) {
                     muzzle_height_m: 1.6,
                     max_flight_s: 10.0,
                     sound_range_m: 400.0,
+                    sight_height_m: None,
+                    zero_m: None,
                 }),
             ],
             ..EntityDraft::default()

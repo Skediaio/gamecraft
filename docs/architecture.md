@@ -165,9 +165,11 @@ and on flat ground (`scatter-slope`: the three angles of every copy, which go th
 crate's own trigonometry), a road that levels the ground under it (rebuilt edit by edit and built
 in one go from the saved document, then a character walked for a second in both sessions), the
 navigation mesh of a built world (the hash of every tile and five
-`nav.path` answers), and characters walking that mesh (`gm.order {path: "nav"}`: a squad round
+`nav.path` answers), characters walking that mesh (`gm.order {path: "nav"}`: a squad round
 a wall, a wall dropped on a scout's way, a patrol through a gate; every order's answer and the
-state hash at every second). The physics scene (`physics-600-ticks`) is compared the same way: the
+state hash at every second), and a launcher's sight and zero (`zeroed-shot`: the elevation it is
+solved to, as its bits; shots at screens; a zeroed guard's fight, every second). The physics
+scene (`physics-600-ticks`) is compared the same way: the
 scene of the physics spike, 200 rigid bodies onto a bumpy triangle-mesh ground for 600 ticks,
 through the simulation's physics adapter, the state of every dynamic body hashed every 60
 ticks; its native hashes are pinned by the test of `gamecraft-wasmcheck` and move only when the

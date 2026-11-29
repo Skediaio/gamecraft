@@ -5,7 +5,8 @@
 //! world played for 600 ticks with scripted input, the Lantern and Skirmish prototypes played
 //! through to the end, `query.aim` solutions, a 4 km noise terrain's height field, a
 //! scatter, a road that levels the ground under it, the navigation mesh of a built world and
-//! characters walking it, and the scene of the physics spike: 200 rigid bodies stepped
+//! characters walking it, a launcher's sight and zero (the elevation it is solved to, bit for
+//! bit), and the scene of the physics spike: 200 rigid bodies stepped
 //! through the simulation's physics adapter (`gamecraft_sim::physics`), the oracle that the
 //! physics library gives the same bits on every target. `cargo xtask wasm-hash` runs them
 //! natively (the binary of this crate) and as
@@ -93,6 +94,10 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "scatter-slope",
         run: scenarios::scatter_slope,
+    },
+    Scenario {
+        name: "zeroed-shot",
+        run: scenarios::zeroed,
     },
 ];
 

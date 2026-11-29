@@ -2194,6 +2194,45 @@ crosshair, so aiming happens through the sight. What was built: `design/held-wea
 - **`aiming` is hashed only while true**: every script and world that never sends it keeps its
   hashes. Hip fire is four times as wide as aimed fire.
 
+### 2026-11-29: A launcher's sight height and zero are two fields of its own
+
+From the ballistics research for M5: the flight was already a point mass with the G7 table,
+validated against published tables, but a shot left along the look from the eye: no bore under
+the sight and no zero, so a player who put the reticle on a target 300 m away printed 67 cm low
+with a 5.56 mm round. What was built: `design/ballistics.md`, *The sight*.
+
+- **Two optional fields, each on its own.** `launcher.sight_height_m` (0 to 1 m) lowers the
+  bore under the point the launcher aims from; `launcher.zero_m` (above 0, at most 2000 m)
+  raises it over the look by the elevation that makes the shot cross the sight line at that
+  range in still standard air. Left out, each leaves its part of the shot as it was, bit for
+  bit, and is not written: every existing document, hash and hit stayed (the golden tests and
+  the prototypes' playthroughs). Chosen over one `zero` object with the sight height inside it:
+  a sight without a zero (the bore lowered, not raised) and a zero without a sight height (the
+  bore on the sight line, raised) are both coherent, and a field refused at 0 (`zero_m` is)
+  cannot double as the unset default.
+- **The elevation is a property of the round and the sight, solved once, and never hashed.**
+  Four numbers (muzzle velocity, coefficient, sight height, zero range) give it, by trial
+  flights of the simulation's own substep in still standard air to within 2 mm at the zero
+  range. It is kept by those numbers as derived data, so asking for it changes no hash and a
+  game master's `entity.set_component` with a new zero takes effect at the next shot. Chosen
+  over solving in the current air: a real zero is set once, in some weather, and the flight
+  (which does use the current air) then misses as it would outdoors. A zero beyond what the
+  round reaches raises nothing, rather than the steepest pitch: no rifle should fire at 45
+  degrees because a pack asked for the moon.
+- **The simulation reads the height from the document, never from the model.** The first-person
+  view draws the optic's sight line from the model's lens or sight node (2026-11-28); the
+  simulation gets a number a pack states, so it still depends on no model file. A pack whose
+  drawn optic sits at another height than it states misses by the difference: its own to fix,
+  and a later step lets the host hand the measured height over as it hands sockets.
+- **Who computes a pitch for the bore takes the elevation back off.** Behaviours, the held
+  entity facing and `query.aim` solve for the bore and answer a look; otherwise a zero would be
+  a double allowance (24 cm over a chest at 100 m for a 300 m zero). The behaviours keep their
+  allowance for the drop in a vacuum (15 to 30 cm short at 300 m): moving them to `query.aim`'s
+  exact solve changes every input they write, so it moves every pinned hash of a fight and
+  belongs to a milestone that re-pins.
+- **Not yet:** the measured height handed over by the host; penetration, ricochet and
+  materials; hit zones, plates and tissue (the research's steps 2 and 3).
+
 ## Open
 
 ### Physics: own or an existing library (blocks M4)

@@ -169,6 +169,10 @@ pub const DAMAGE_PER_JOULE_MAX: f64 = 1e6;
 pub const MAX_FLIGHT_MAX_S: f64 = 600.0;
 /// Largest range at which a shot is heard, metres.
 pub const SOUND_RANGE_MAX_M: f64 = 100_000.0;
+/// Largest height of a launcher's sight line over its bore (`sight_height_m`), metres.
+pub const SIGHT_HEIGHT_MAX_M: f64 = 1.0;
+/// Largest far zero of a launcher (`zero_m`), metres.
+pub const ZERO_RANGE_MAX_M: f64 = 2000.0;
 /// Most health (and armour) of a `health` component.
 pub const HEALTH_MAX: f64 = 1e9;
 /// Most points of a `behaviour`'s route.

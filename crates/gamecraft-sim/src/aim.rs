@@ -24,10 +24,22 @@
 //! even at that pitch is out of reach. Obstacles are not considered (the line of fire may
 //! cross a hill or a wall), and neither is the dispersion of the launcher nor the motion of
 //! the target.
+//!
+//! # The elevation of a zero
+//!
+//! A launcher with a sight and a far zero ([`Zero`]) raises its bore over the aim by a fixed
+//! angle, the elevation at which its path crosses its sight line again at `zero_m`. That
+//! angle is a property of the round, the sight height and the zero range in still standard
+//! air, so [`zero_elevation_deg`] solves it once, apart from any world: the same trial
+//! flights, from the bore (`sight_height_m` under the sight line) at a sight line that is
+//! level, until one passes within [`ZERO_TOLERANCE_M`] of the sight line at the zero range.
+//! Every shot of that launcher then leaves along the aim raised by it. Whoever computes a
+//! pitch for the bore (a behaviour's allowance for the drop, [`solve`]) has the elevation to
+//! take back off before it is given as an aim.
 
 use gamecraft_math::{Portable, rad_to_deg, wrap_deg};
-use gamecraft_world::limits::MAX_COORDINATE_M;
-use gamecraft_world::{Entity, HeightField, Launcher, World};
+use gamecraft_world::limits::{MAX_COORDINATE_M, MAX_FLIGHT_MAX_S};
+use gamecraft_world::{Entity, Environment, HeightField, Launcher, World};
 use serde::Serialize;
 
 use crate::Posture;
@@ -47,6 +59,168 @@ pub const MAX_AIM_PITCH_DEG: f64 = 45.0;
 const MIN_AIM_PITCH_DEG: f64 = -crate::MAX_PITCH_DEG;
 /// Below this horizontal distance, metres, a target is straight above or below the muzzle.
 const MIN_RANGE_M: f64 = 1e-6;
+/// A zero is solved until a trial passes this close to the sight line at the zero range,
+/// metres (0.07 mrad at 300 m: [`AIM_TOLERANCE_M`] there would leave 27 cm at 400 m).
+pub const ZERO_TOLERANCE_M: f64 = 0.002;
+/// By which the search for a zero's elevation widens it when a trial falls short, degrees:
+/// doubled and this added, so a rifle's elevation (about 0.14 degrees) is bracketed in two
+/// trials and a slow round's climb to the steepest pitch takes a dozen.
+const ZERO_STEP_DEG: f64 = 0.25;
+
+/// The zero of a launcher: the four numbers its elevation is solved from. Two launchers with
+/// the same numbers share one elevation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Zero {
+    /// Muzzle velocity, metres per second.
+    pub muzzle_velocity_mps: f64,
+    /// G7 ballistic coefficient, kg/m2.
+    pub ballistic_coefficient: f64,
+    /// Height of the sight line over the bore, metres (0 without a sight).
+    pub sight_height_m: f64,
+    /// The far zero, metres.
+    pub zero_m: f64,
+}
+
+impl Zero {
+    /// The zero of `launcher`: `None` when it has no `zero_m`, so its bore is raised by
+    /// nothing.
+    pub fn of(launcher: &Launcher) -> Option<Zero> {
+        launcher.zero_m.map(|zero_m| Zero {
+            muzzle_velocity_mps: launcher.muzzle_velocity_mps,
+            ballistic_coefficient: launcher.ballistic_coefficient,
+            sight_height_m: launcher.sight_height_m.unwrap_or(0.0),
+            zero_m,
+        })
+    }
+
+    /// This zero as a simulation keeps it ([`crate::Sim::zero_elevation_deg`]): the bits of
+    /// its numbers, which order totally (an `f64` does not).
+    pub fn key(self) -> ZeroKey {
+        ZeroKey([
+            self.muzzle_velocity_mps.to_bits(),
+            self.ballistic_coefficient.to_bits(),
+            self.sight_height_m.to_bits(),
+            self.zero_m.to_bits(),
+        ])
+    }
+
+    /// The elevation of this zero in degrees: [`zero_elevation_deg`] on its numbers.
+    pub fn elevation_deg(self) -> f64 {
+        zero_elevation_deg(
+            self.muzzle_velocity_mps,
+            self.ballistic_coefficient,
+            self.sight_height_m,
+            self.zero_m,
+        )
+    }
+}
+
+/// A [`Zero`] as the key it is kept by: its numbers' bits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ZeroKey([u64; 4]);
+
+/// The elevation of the zero: how far, in degrees, the bore is raised over the sight line so
+/// that a shot of `muzzle_velocity_mps` with a G7 coefficient of `ballistic_coefficient`
+/// (kg/m2), leaving a bore `sight_height_m` under a level sight line, crosses that sight line
+/// `zero_m` downrange, in still standard air (15 C at sea level, no wind, flat ground). Solved
+/// by trial flights with the simulation's own substep until one passes within
+/// [`ZERO_TOLERANCE_M`] of the sight line at the zero range (see the module docs); bounded by
+/// [`MAX_AIM_ITERATIONS`] trials and [`MAX_AIM_SUBSTEPS`] substeps, as [`solve`].
+///
+/// The low elevation only is searched, from the vacuum's guess upwards: a zero the round
+/// cannot reach, even at the steepest pitch searched ([`MAX_AIM_PITCH_DEG`]), raises nothing
+/// (0), and so does one within a few per cent of the round's longest range, whose low
+/// elevation lies steeper than that. Numbers that are not finite or a `zero_m` that is not
+/// above 0 give 0 too: the bore then follows the aim. Never fails and never gives a NaN.
+pub fn zero_elevation_deg(
+    muzzle_velocity_mps: f64,
+    ballistic_coefficient: f64,
+    sight_height_m: f64,
+    zero_m: f64,
+) -> f64 {
+    let numbers = [
+        muzzle_velocity_mps,
+        ballistic_coefficient,
+        sight_height_m,
+        zero_m,
+    ];
+    if !numbers.iter().all(|v| v.is_finite()) || zero_m <= MIN_RANGE_M {
+        return 0.0;
+    }
+    // Still standard air, and a trial that ends only when it falls below the sight line.
+    let env = Environment {
+        wind_speed_mps: 0.0,
+        ..Environment::default()
+    };
+    let launcher = Launcher {
+        muzzle_velocity_mps,
+        ballistic_coefficient,
+        max_flight_s: MAX_FLIGHT_MAX_S,
+        ..Launcher::default()
+    };
+    // The sight line level through the origin, the bore under it, the zero due north.
+    let bore = [0.0, -sight_height_m, 0.0];
+    let target = [0.0, 0.0, -zero_m];
+    let line = Line {
+        from: bore,
+        target,
+        along: [0.0, -1.0],
+        right: [1.0, 0.0],
+        range: zero_m,
+    };
+    let gun = Gun {
+        env: &env,
+        heights: None,
+        launcher: &launcher,
+    };
+    // Level, the bore lies under the sight line and only falls: short. The first guess allows
+    // for the drop in a vacuum, which drag always makes too small. A short trial with nothing
+    // known to cross widens the pitch; one with something known to cross bisects. A trial that
+    // crosses the zero range above the sight line is corrected by the angle it is high.
+    let mut low = 0.0;
+    let mut high: Option<f64> = None;
+    let mut pitch = aim_pitch_deg(bore, target, muzzle_velocity_mps).clamp(0.0, MAX_AIM_PITCH_DEG);
+    let mut budget = MAX_AIM_SUBSTEPS;
+    let mut best: Option<(f64, f64)> = None;
+    for _ in 0..MAX_AIM_ITERATIONS {
+        match gun.trial(&line, 0.0, pitch, ZERO_TOLERANCE_M, &mut budget) {
+            Trial::Spent => break,
+            Trial::Short => {
+                low = pitch;
+                if pitch >= MAX_AIM_PITCH_DEG {
+                    break;
+                }
+                pitch = match high {
+                    Some(high) => 0.5 * (low + high),
+                    None => (2.0 * pitch + ZERO_STEP_DEG).min(MAX_AIM_PITCH_DEG),
+                };
+            }
+            Trial::Crossed { point, .. } => {
+                let dy = point[1] - target[1];
+                if dy.abs() <= ZERO_TOLERANCE_M {
+                    return pitch;
+                }
+                if best.is_none_or(|(_, miss)| dy.abs() < miss) {
+                    best = Some((pitch, dy.abs()));
+                }
+                if dy > 0.0 {
+                    high = Some(high.map_or(pitch, |h| h.min(pitch)));
+                } else {
+                    low = low.max(pitch);
+                }
+                let corrected = pitch - rad_to_deg(dy.patan2(zero_m));
+                pitch = match high {
+                    Some(high) if corrected > low && corrected < high => corrected,
+                    Some(high) => 0.5 * (low + high),
+                    None => corrected,
+                };
+            }
+        }
+    }
+    // Not solved to the tolerance: the closest crossing is the best there is, and none (a
+    // zero beyond the round's reach) raises nothing.
+    best.map_or(0.0, |(pitch, _)| pitch)
+}
 
 /// A firing solution.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -122,17 +296,25 @@ impl Line {
     }
 }
 
-/// What [`solve`] needs of the world and the launcher.
+/// What trial flights need: the air and wind, the ground under them and the launcher.
 struct Gun<'a> {
-    world: &'a World,
+    env: &'a Environment,
     heights: Option<&'a HeightField>,
     launcher: &'a Launcher,
 }
 
 impl Gun<'_> {
     /// Flies one trial shot along `yaw_deg` and `pitch_deg` until it crosses the target's
-    /// plane or falls short.
-    fn trial(&self, line: &Line, yaw_deg: f64, pitch_deg: f64, budget: &mut u64) -> Trial {
+    /// plane or falls short: below the target by more than `tolerance_m`, out of the world or
+    /// past the launcher's longest flight.
+    fn trial(
+        &self,
+        line: &Line,
+        yaw_deg: f64,
+        pitch_deg: f64,
+        tolerance_m: f64,
+        budget: &mut u64,
+    ) -> Trial {
         let [dx, dy, dz] = aim_direction(yaw_deg, pitch_deg);
         let v = self.launcher.muzzle_velocity_mps;
         let mut flight = Flight {
@@ -147,7 +329,7 @@ impl Gun<'_> {
             }
             *budget -= 1;
             let next = substep(
-                &self.world.environment,
+                self.env,
                 self.heights,
                 flight,
                 self.launcher.ballistic_coefficient,
@@ -179,7 +361,7 @@ impl Gun<'_> {
             let [vx, vy, vz] = flight.velocity;
             let onwards = vx * line.along[0] + vz * line.along[1];
             // Falling below the target it never rises again: drag never outweighs gravity.
-            let below = vy < 0.0 && flight.position[1] < line.target[1] - AIM_TOLERANCE_M;
+            let below = vy < 0.0 && flight.position[1] < line.target[1] - tolerance_m;
             if age >= self.launcher.max_flight_s || below || onwards <= 0.0 {
                 return Trial::Short;
             }
@@ -232,7 +414,7 @@ pub fn solve(
         range,
     };
     let gun = Gun {
-        world,
+        env: &world.environment,
         heights,
         launcher,
     };
@@ -243,7 +425,7 @@ pub fn solve(
     let mut budget = MAX_AIM_SUBSTEPS;
     let mut best: Option<Best> = None;
     for _ in 0..MAX_AIM_ITERATIONS {
-        match gun.trial(&line, yaw, pitch, &mut budget) {
+        match gun.trial(&line, yaw, pitch, AIM_TOLERANCE_M, &mut budget) {
             Trial::Spent => break,
             Trial::Short => {
                 low = low.max(pitch);

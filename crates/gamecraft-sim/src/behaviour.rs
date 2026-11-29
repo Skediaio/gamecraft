@@ -9,7 +9,8 @@
 //!   tie). A character's team is its behaviour's `team`, or the name in a tag `team:<name>`.
 //! - **Alert.** On first seeing an enemy it stands, turns to it and waits `reaction_s`; then it
 //!   **engages**: within `engage_range_m` it stands, aims at the enemy's chest (allowing for
-//!   the drop of its launcher's projectile over the distance, as in a vacuum) with an aim error
+//!   the drop of its launcher's projectile over the distance, as in a vacuum, from its bore,
+//!   less the elevation of the launcher's zero, which is that allowance already) with an aim error
 //!   drawn per shot from a uniform cone of `aim_error_mrad` (the world's seeded stream forked
 //!   by [`LABEL_AIM`], its id and its launcher's shot number) and holds `fire`; farther away it
 //!   runs towards it.
@@ -25,6 +26,11 @@
 //! engine handed it a route of corners over the navigation mesh ([`crate::walk`]): then it
 //! walks the corners and holds at a stretch that has no way. Fighting, searching and returning
 //! always go in a straight line.
+//!
+//! A launcher with a sight and a zero (`aim` docs, *The elevation of a zero*) changes where
+//! the allowance is taken from: the bore lies `sight_height_m` under the eye and is raised
+//! over the look by the elevation of the zero, so the behaviour aims the bore as it always
+//! did and gives that pitch less the elevation.
 //!
 //! A behaviour keeps standing unless it is told otherwise: a tag `stance:<name>` on the
 //! character (`crouch`, `prone`; `gm.order` sets it) is the stance every input it writes asks
@@ -222,6 +228,12 @@ pub(crate) struct Mind<'a> {
     pub(crate) behaviour: &'a Behaviour,
     /// The muzzle velocity of its launcher, `None` without one.
     pub(crate) muzzle_velocity_mps: Option<f64>,
+    /// The height of its launcher's sight line over its bore, metres (0 without a sight): its
+    /// bore is that far under its eye.
+    pub(crate) sight_height_m: f64,
+    /// How far the zero of its launcher raises its bore over the aim, degrees (0 without
+    /// one): what its aim for the bore takes back off before it is given as a look.
+    pub(crate) elevation_deg: f64,
     /// Its launcher's shot number.
     pub(crate) shots: u64,
     /// The muzzle of the last shot it heard since its last decision.
@@ -308,6 +320,16 @@ impl Mind<'_> {
         })
     }
 
+    /// Where its launcher fires from: its eye, `sight_height_m` lower with a sight.
+    fn bore(&self) -> [f64; 3] {
+        let eye = self.eye();
+        if self.sight_height_m > 0.0 {
+            [eye[0], eye[1] - self.sight_height_m, eye[2]]
+        } else {
+            eye
+        }
+    }
+
     /// Where it goes back to: its route's next point, or its post.
     fn home(&self, brain: &Brain) -> [f64; 3] {
         match (
@@ -341,11 +363,14 @@ impl Mind<'_> {
     }
 
     /// Faces and aims at `target`; with `fire`, also holds the trigger with the aim error.
+    /// The pitch is a look: what the bore needs to reach the chest, less the elevation its
+    /// launcher's zero already raises it by.
     fn aim(&self, target: &Entity, fire: bool) -> Input {
-        let eye = self.eye();
+        let bore = self.bore();
         let chest = chest(target, self.posture(target.id));
-        let yaw = yaw_towards(eye, chest).unwrap_or(self.me.rotation_y_deg);
-        let pitch = aim_pitch_deg(eye, chest, self.muzzle_velocity_mps.unwrap_or(0.0));
+        let yaw = yaw_towards(bore, chest).unwrap_or(self.me.rotation_y_deg);
+        let pitch = aim_pitch_deg(bore, chest, self.muzzle_velocity_mps.unwrap_or(0.0))
+            - self.elevation_deg;
         let (yaw, pitch) = if fire {
             let mut rng = Rng::new(self.world.seed)
                 .fork(LABEL_AIM)

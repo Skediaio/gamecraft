@@ -3,9 +3,12 @@
 //! - **Firing.** A launcher fires when its character's input holds `fire` (every `rate_s`
 //!   while held) or by [`crate::Sim::fire`]. A shot needs the launcher ready: `rate_s` after
 //!   the last shot, and after the last shot of a magazine `reload_s` (or `rate_s` when longer)
-//!   before a full magazine. The muzzle is at a character's eyes
-//!   (where its stance and lean put them: [`crate::Posture::eye`]), or `muzzle_height_m` above
-//!   any other entity's position. The direction is the yaw and pitch asked for, turned by the
+//!   before a full magazine. The muzzle, the bore, is where the launcher aims from: a
+//!   character's eyes (where its stance and lean put them: [`crate::Posture::eye`]), or
+//!   `muzzle_height_m` above any other entity's position, lowered by `sight_height_m` when
+//!   the launcher has a sight. The direction is the yaw and pitch asked for, the sight line,
+//!   raised over it by the elevation of the launcher's zero when it has one
+//!   ([`crate::aim::zero_elevation_deg`]: [`Shot::elevation_deg`]), turned by the
 //!   dispersion: a uniform draw in a cone of `dispersion_mrad`, times how badly the shooter
 //!   shoots ([`crate::Posture::spread`]: crouched and prone steadier, moving worse) and,
 //!   while the character's input holds `aiming` (aiming down its sights), in
@@ -169,13 +172,25 @@ pub fn aim_direction(yaw_deg: f64, pitch_deg: f64) -> [f64; 3] {
     [f.x * cos_p, sin_p, f.z * cos_p]
 }
 
-/// Where an entity's launcher fires from: a character's eyes, where its posture puts them
-/// ([`Posture::eye`]), or `muzzle_height_m` above any other entity's position.
+/// Where an entity's launcher fires from, its bore: the point it aims from, a character's
+/// eyes where its posture puts them ([`Posture::eye`]) or `muzzle_height_m` above any other
+/// entity's position, `sight_height_m` lower when the launcher has a sight. The look
+/// ([`Shot::pitch_deg`]) is the direction of the sight line from that point.
 pub fn muzzle(entity: &Entity, launcher: &Launcher, posture: &Posture) -> [f64; 3] {
     let [x, y, z] = entity.position;
-    match entity.character() {
+    let sight = match entity.character() {
         Some(c) => posture.eye(entity.position, entity.rotation_y_deg, c),
         None => [x, y + launcher.muzzle_height_m, z],
+    };
+    lower_to_bore(sight, launcher)
+}
+
+/// The bore under the point `sight` a launcher aims from: `sight_height_m` lower when the
+/// launcher has a sight above 0, `sight` itself otherwise, bit for bit.
+pub(crate) fn lower_to_bore(sight: [f64; 3], launcher: &Launcher) -> [f64; 3] {
+    match launcher.sight_height_m {
+        Some(height) if height > 0.0 => [sight[0], sight[1] - height, sight[2]],
+        _ => sight,
     }
 }
 
@@ -210,6 +225,9 @@ pub(crate) struct Shot {
     /// The shooter aims down its sights: the cone of dispersion is
     /// [`crate::AIM_DISPERSION_SHARE`] of what the spread left.
     pub(crate) aiming: bool,
+    /// How far the bore is raised over the look, degrees: the elevation of the launcher's zero
+    /// ([`crate::Sim::zero_elevation_deg`]), 0 without one.
+    pub(crate) elevation_deg: f64,
 }
 
 /// The projectile of `shot` from `launcher`.
@@ -228,7 +246,13 @@ pub(crate) fn launch(world: &World, launcher: &Launcher, shot: &Shot) -> Project
     };
     let (dy, dp) = cone_offset(&mut rng, launcher.dispersion_mrad * shot.spread * aim_share);
     let yaw = shot.yaw_deg + dy.to_degrees();
-    let pitch = shot.pitch_deg + dp.to_degrees();
+    // The bore over the look; without a zero the pitch is the look's own bits.
+    let look = if shot.elevation_deg == 0.0 {
+        shot.pitch_deg
+    } else {
+        shot.pitch_deg + shot.elevation_deg
+    };
+    let pitch = look + dp.to_degrees();
     let [dx, up, dz] = aim_direction(yaw, pitch);
     let v = launcher.muzzle_velocity_mps;
     Projectile {
@@ -267,9 +291,9 @@ impl<'a> Field<'a> {
 
 /// Fires `launcher` of `shooter` if it is ready: the projectile, the `heard` events of its
 /// sound and what the launcher did ([`Fired`]); the magazine counts the shot. `shot` says
-/// where it leaves, along what aim, with what spread and whether its shooter aims down its
-/// sights; its `number` is replaced by the magazine's shot number, which numbers the
-/// dispersion's draw. `None` when it is not ready.
+/// where it leaves (its bore), along what aim, with what spread, whether its shooter aims
+/// down its sights and how far its zero raises the bore; its `number` is replaced by the
+/// magazine's shot number, which numbers the dispersion's draw. `None` when it is not ready.
 pub(crate) fn try_fire(
     field: &Field,
     shooter: &Entity,
