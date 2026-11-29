@@ -667,7 +667,17 @@ const LAUNCHER_FIELDS: &[Field] = &[
         "sound_range_m",
         "number",
         Some("m"),
-        "Characters within this distance of the muzzle hear a shot (`heard`), 0 to 100000.",
+        "Characters within this distance of the muzzle hear a shot (`heard`), 0 to 100000, in a \
+         world without `sound` settings (sound.set).",
+    ),
+    field(
+        "sound_db",
+        "number",
+        Some("dB"),
+        "Sound pressure level of a shot at 1 m from the muzzle, 0 to 200; a suppressor is a \
+         mount's `silences_db` (attachment.add). Heard by this level, the distance, the air and \
+         the solids between in a world with `sound` settings. Left out: 160, a rifle of about \
+         5.56 to 7.62 mm (design/sound.md). Written only when set.",
     ),
     field(
         "sight_height_m",
@@ -842,7 +852,7 @@ const KINDS: &[Kind] = &[
                   gravity, G7 drag, air density and wind, and hit terrain, shapes and characters.",
         fields: LAUNCHER_FIELDS,
         minimal: || json!({"type": "launcher"}),
-        example: || json!({"type": "launcher", "muzzle_velocity_mps": 790, "mass_kg": 0.0109, "ballistic_coefficient": 200, "dispersion_mrad": 0.3, "rate_s": 1.2, "magazine": 5, "reload_s": 3, "sight_height_m": 0.065, "zero_m": 300}),
+        example: || json!({"type": "launcher", "muzzle_velocity_mps": 790, "mass_kg": 0.0109, "ballistic_coefficient": 200, "dispersion_mrad": 0.3, "rate_s": 1.2, "magazine": 5, "reload_s": 3, "sight_height_m": 0.065, "zero_m": 300, "sound_db": 160}),
     },
     Kind {
         kind: "health",

@@ -36,6 +36,7 @@ fn rifle(dispersion_mrad: f64) -> Launcher {
         sound_range_m: 400.0,
         sight_height_m: None,
         zero_m: None,
+        sound_db: None,
     }
 }
 

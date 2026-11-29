@@ -11,6 +11,7 @@ use gamecraft_world::{Entity, EntityId, When, World, ZoneShape};
 use serde::Serialize;
 
 use crate::Posture;
+use crate::sound::SoundKind;
 
 /// Cosine of the widest angle, 45 degrees, between a character's facing and the direction to
 /// something it interacts with.
@@ -78,14 +79,23 @@ pub enum EventKind {
         /// The entity that went down (`$target`).
         target: EntityId,
     },
-    /// The character `who` heard a shot of `target`.
+    /// The character `who` heard a sound of `target`: a shot of the shooter, or (in a world
+    /// with `sound` settings) a step of the character that made it or the impact of the
+    /// shooter's projectile ([`crate::sound`]).
     Heard {
         /// The character that heard it (`$who`).
         who: EntityId,
-        /// The shooter (`$target`).
+        /// The shooter (`$target`); for a step, the character that stepped.
         target: EntityId,
-        /// The muzzle, world metres.
+        /// Where the sound started: the muzzle, the step, the impact. World metres.
         point: [f64; 3],
+        /// What sounded (`shot`, `footstep`, `impact`). Absent in a world without `sound`
+        /// settings, where only a shot is heard, within the launcher's `sound_range_m`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kind: Option<SoundKind>,
+        /// The level at the listener's ear, decibels. Absent as `kind` is.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        level_db: Option<f64>,
     },
 }
 
@@ -128,7 +138,7 @@ impl EventKind {
     }
 
     /// The entity the event is about (`$target`): the zone, the interacted entity, the entity
-    /// hit or downed, or the shooter heard.
+    /// hit or downed, or the one whose sound was heard.
     pub fn target(&self) -> Option<EntityId> {
         match self {
             EventKind::Enter { zone, .. } | EventKind::Leave { zone, .. } => Some(*zone),

@@ -22,8 +22,9 @@ fn inspect_spec() -> CommandSpec {
         "world.inspect",
         "Inspect World",
         "Describes the current world (the running world while playing): name, seed, terrain, \
-         environment and sun, the view it is played in, the prefabs, the scenario's variables, \
-         objectives and trigger count (scenario.inspect has the triggers), and its entities in \
+         environment and sun, the view it is played in, its sound settings (sound.set), the \
+         prefabs, the scenario's variables, objectives and trigger count (scenario.inspect has \
+         the triggers), and its entities in \
          id order, a page at a time.",
         vec![
             param(
@@ -39,7 +40,8 @@ fn inspect_spec() -> CommandSpec {
          {size_m, cell_m, source, layers: [names], paint_rules, edits (counts; terrain.edits \
          lists them), cols, rows, min_height_m, max_height_m}, environment, sun: \
          {azimuth_deg, elevation_deg, direction, above_horizon}, view: {start, third_person, \
-         crosshair}, entity_count, vars: {name: value}, objectives: [{id, title, status, \
+         crosshair}, sound: null | {threshold_db, air_db_per_km, solid_db, footstep: {stride_m, \
+         walk_db, run_db, crouch_db, prone_db}, impact_db}, entity_count, vars: {name: value}, objectives: [{id, title, status, \
          hidden}], trigger_count, prefabs: [{id, name, components, children, instances, \
          instance_count}], entities: [{id, name, \
          position, rotation_y_deg, pitch_deg? and roll_deg? (only when they are not 0, as in \
@@ -94,6 +96,7 @@ fn inspect(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
         "terrain": terrain,
         "environment": crate::world_cmds::environment_json(&world.environment)?,
         "view": crate::view_cmds::view_json(&world.view),
+        "sound": crate::sound_cmds::sound_of(world),
         "sun": {
             "azimuth_deg": sun.azimuth_deg,
             "elevation_deg": sun.elevation_deg,

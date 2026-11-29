@@ -430,7 +430,8 @@ from the engine, as mechanisms with no game in them, in the order they are sched
     following its entity between ticks. `attachment.add`, `.set`, `.remove` (refuses while the
     attachment holds any, or `cascade`) and `.list` (`design/attachments.md`). The simulation
     treats an attachment as part of its root entity. Open: a collider and a mass of its own, what
-    an attachment changes (a suppressor's sound range), attachments in the far levels of a cell.
+    else an attachment changes (a suppressor's `silences_db` is built, 2026-11-29:
+    `design/sound.md`), attachments in the far levels of a cell.
     A socket declares the nodes a mount on it hides (2026-11-27, after a game asked for it): its
     glTF node's `extras.gamecraft.hides`; left out at every level of detail and in the far
     levels, drawn again when the mount comes off. `asset.list` names a model's nodes (`nodes`)
@@ -569,6 +570,15 @@ and returning still walk straight), local avoidance, off-mesh links.
 
 Positional sound, ambience that follows weather and place, with a description an agent can read
 of what is audible where.
+
+Step 1, sound as simulation data, built 2026-11-29 (`design/sound.md`): a world with `sound`
+settings (`sound.set`) hears by level at the ear, a shot by its launcher's `sound_db` less what
+its mounts silence, a step by speed and stance, an impact at a stated level; spherical
+spreading, the air's loss per kilometre and a loss per solid between, through the spatial
+index; `heard` events with the kind and the level, `sound.audible` at a point, deterministic
+natively and in wasm. A world without settings keeps the rule of `sound_range_m`. Open:
+playback in the window (a dependency), surfaces and materials, bands, ambience that follows
+weather and place.
 
 ## M9: Many players
 

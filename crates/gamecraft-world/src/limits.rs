@@ -169,6 +169,22 @@ pub const DAMAGE_PER_JOULE_MAX: f64 = 1e6;
 pub const MAX_FLIGHT_MAX_S: f64 = 600.0;
 /// Largest range at which a shot is heard, metres.
 pub const SOUND_RANGE_MAX_M: f64 = 100_000.0;
+/// Largest sound pressure level in a world with `sound`: of a launcher's shot at 1 m
+/// (`sound_db`), of a step, of an impact and of the hearing threshold, decibels. A shot
+/// measured at the muzzle of a rifle is about 160; the loudest ever measured, under a rocket
+/// launch, about 200.
+pub const LEVEL_MAX_DB: f64 = 200.0;
+/// Most a mount takes off the sound of a shot (`silences_db`), decibels: the best suppressors
+/// take 30 to 40.
+pub const SILENCING_MAX_DB: f64 = 60.0;
+/// Largest loss of one solid to sound (`sound.solid_db`), decibels: a heavy wall.
+pub const SOLID_DB_MAX: f64 = 100.0;
+/// Largest air absorption (`sound.air_db_per_km`), decibels per kilometre.
+pub const AIR_DB_PER_KM_MAX: f64 = 1000.0;
+/// Shortest stride between two steps (`sound.stride_m`), metres.
+pub const STRIDE_MIN_M: f64 = 0.05;
+/// Longest stride between two steps (`sound.stride_m`), metres.
+pub const STRIDE_MAX_M: f64 = 10.0;
 /// Largest height of a launcher's sight line over its bore (`sight_height_m`), metres.
 pub const SIGHT_HEIGHT_MAX_M: f64 = 1.0;
 /// Largest far zero of a launcher (`zero_m`), metres.

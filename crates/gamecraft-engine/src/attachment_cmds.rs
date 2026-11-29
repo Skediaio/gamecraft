@@ -36,7 +36,7 @@ use gamecraft_world::attachments::{
     Placed, SOCKET_PREFIX, hidden_nodes, in_the_way, is_socket_name, list_sockets, place, walk,
 };
 use gamecraft_world::{Component, EntityId, Model, Socket, is_model_path};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 /// The commands of this module.
 pub(crate) const SPECS: &[Registration] = &[
@@ -97,6 +97,33 @@ const DRAW_DISTANCE_DOC: &str = "How far the attachment is drawn from the camera
 const DRAW_DISTANCE_SET_DOC: &str = "Its new draw distance, as attachment.add takes it. \
      Unchanged when left out.";
 
+const SILENCES_DOC: &str = "How much quieter this mount makes a shot of the launcher of the \
+     entity it is mounted on, decibels at 1 m (a suppressor on a muzzle): 0 to 60, taken off \
+     the launcher's `sound_db` for every attachment of the entity that has one. Only a world \
+     with `sound` settings hears a shot by level (sound.set); left out: nothing.";
+const SILENCES_SET_DOC: &str = "Its new silencing, as attachment.add takes it. Unchanged when \
+     left out; 0 silences nothing.";
+
+fn silences_param(doc: &'static str) -> crate::spec::ParamSpec {
+    param("silences_db", T::Number, doc)
+}
+
+/// `silences_db` as given: 0 to 60 decibels; `None` when left out.
+fn silences_of(p: Params<'_>) -> Result<Option<f64>, CommandError> {
+    let Some(decibels) = p.f64("silences_db")? else {
+        return Ok(None);
+    };
+    if !(decibels.is_finite()
+        && (0.0..=gamecraft_world::limits::SILENCING_MAX_DB).contains(&decibels))
+    {
+        return Err(bad(format!(
+            "`silences_db` is {decibels}; it must be from 0 to {} decibels",
+            gamecraft_world::limits::SILENCING_MAX_DB
+        )));
+    }
+    Ok(Some(decibels))
+}
+
 fn draw_distance_param(doc: &'static str, default: bool) -> crate::spec::ParamSpec {
     let p = param("draw_distance", T::String, doc).allowed(&["own", "root"]);
     // attachment.add mounts with `own` when it is left out; attachment.set leaves it as it is.
@@ -112,6 +139,12 @@ fn path_param(required: bool) -> crate::spec::ParamSpec {
     }
 }
 
+/// The object of a `json!` object literal (it is always one; anything else gives an empty
+/// object, which nothing then fills).
+fn object_of(value: Value) -> Map<String, Value> {
+    value.as_object().cloned().unwrap_or_default()
+}
+
 fn placed_json(
     entity: EntityId,
     path: &[String],
@@ -120,7 +153,7 @@ fn placed_json(
     hides: &[String],
     covers: &[String],
 ) -> Value {
-    json!({
+    let mut object = object_of(json!({
         "entity": entity.0,
         "path": path,
         "socket": attachment.socket,
@@ -132,12 +165,16 @@ fn placed_json(
         "world_scale": placed.scale,
         "hides": hides,
         "covers": covers,
-    })
+    }));
+    if let Some(decibels) = attachment.silences_db {
+        object.insert("silences_db".into(), json!(decibels));
+    }
+    Value::Object(object)
 }
 
 const PLACED: &str = "{entity, path: [socket, ...], socket, asset, scale, draw_distance: \"own\" \
-     | \"root\", position, rotation ([x, y, z, w]), world_scale: [x, y, z] | null, hides: [names], \
-     covers: [names]}: \
+     | \"root\", silences_db? (when the mount silences a shot), position, rotation \
+     ([x, y, z, w]), world_scale: [x, y, z] | null, hides: [names], covers: [names]}: \
      where the attachment landed (world_scale is null when the entity is scaled per axis and a \
      socket of the chain turns by another angle than a right angle: the frame is skewed then, \
      and has no single scale along its own axes), the nodes of the model it is mounted on \
@@ -204,6 +241,7 @@ fn add_spec() -> CommandSpec {
             asset_param(),
             scale_param(),
             draw_distance_param(DRAW_DISTANCE_DOC, true),
+            silences_param(SILENCES_DOC),
         ],
         PLACED,
         json!({"entity": "Rifle", "socket": "rail_left", "asset": "models/torch.glb"}),
@@ -230,6 +268,7 @@ fn set_spec() -> CommandSpec {
             .required(),
             param("scale", T::Number, SCALE_SET_DOC),
             draw_distance_param(DRAW_DISTANCE_SET_DOC, false),
+            silences_param(SILENCES_SET_DOC),
         ],
         PLACED,
         json!({"entity": "Rifle", "path": ["rail_top", "top"], "asset": "models/suppressor.glb"}),
@@ -469,6 +508,7 @@ fn add(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
     }
     let scale = scale_of(p)?.unwrap_or(1.0);
     let draw_distance = draw_distance_of(p)?.unwrap_or_default();
+    let silences_db = silences_of(p)?;
     let (model, chain) = chain(edit, id, &path)?;
     if path.len() >= MAX_ATTACHMENT_DEPTH {
         return Err(failed(format!(
@@ -524,6 +564,7 @@ fn add(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
         scale,
         attachments: Vec::new(),
         draw_distance,
+        silences_db,
     };
     let mut edited = model_of(edit, id)?;
     // The list of what is mounted on the attachment at `path`, or the model's own list.
@@ -649,6 +690,7 @@ fn set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
         })?;
     let scale = scale_of(p)?;
     let draw_distance = draw_distance_of(p)?;
+    let silences_db = silences_of(p)?;
     let (_, chain) = chain(edit, id, &path)?;
     let socket = chain
         .last()
@@ -711,6 +753,9 @@ fn set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
     }
     if let Some(draw_distance) = draw_distance {
         target.draw_distance = draw_distance;
+    }
+    if let Some(decibels) = silences_db {
+        target.silences_db = Some(decibels);
     }
     let entity = edit
         .world
@@ -778,7 +823,7 @@ fn tree(
             path.push(a.socket.clone());
             let placed = place(entity, model, sockets, &path);
             let hidden = hidden_nodes(model, sockets, &path);
-            json!({
+            let mut entry = object_of(json!({
                 "path": path,
                 "socket": a.socket,
                 "asset": a.asset,
@@ -792,7 +837,11 @@ fn tree(
                 "hides": hides_of(sockets, parent, &a.socket),
                 "covers": covers_of(sockets, parent, &a.socket),
                 "attachments": tree(entity, model, sockets, &path, &a.attachments),
-            })
+            }));
+            if let Some(decibels) = a.silences_db {
+                entry.insert("silences_db".into(), json!(decibels));
+            }
+            Value::Object(entry)
         })
         .collect::<Vec<_>>()
         .into()

@@ -118,11 +118,13 @@ Enough for enemies that patrol and react; navigation proper is M7.
   the leaves along the line; a moving target is seen farther, and for a while after its shot a
   shooter is seen whatever the leaves (*Cover in vegetation*, below).
 - **Hearing**: a shot produces a `heard` event for every character within a range that falls
-  with distance.
+  with distance. In a world with `sound` settings the range is not a number but follows from
+  the shot's level, the distance, the air and the solids between (`sound.md`).
 - **Behaviour** component: `behaviour {mode: "idle" | "patrol" | "guard", route: [[x, z], ...], team, engage_range_m, aim_error_mrad, reaction_s}`.
   A small state machine run by the simulation: patrol walks the route; on seeing a character
   of another team it turns, waits its reaction time and fires at it with its aim error; on
-  hearing a shot it turns towards the sound and searches there; it returns to its route when
+  hearing a shot it turns towards the sound and searches there (and, in a world with `sound`
+  settings, hearing the steps of another team: `sound.md`); it returns to its route when
   it has seen nothing for a while. Its decisions are made from the same input records a player
   uses, so an agent can take over any enemy by sending input.
 
@@ -194,7 +196,8 @@ a hit, not the leaves along its way.
 
 - Penetration of thin shapes, ricochets, materials (later, with physics, M4).
 - Animation of aiming and firing (M6).
-- Sound of shots (M8).
+- Sound of shots (M8): the simulation side is built (2026-11-29, `sound.md`: levels,
+  propagation and who hears, without playback).
 
 ## As built (2026-11-18)
 
@@ -203,7 +206,9 @@ a hit, not the leaves along its way.
   figure times 895.2 gives this formula's value with the reference-area constant folded in).
   Against a published reference trajectory (.308, 168 gr, G7 BC 0.223, 2750 ft/s) the time of
   flight is within 0.5 %, the velocity within 1 % and the path within 6 in at 1000 yd.
-- The launcher also carries `max_flight_s` and `sound_range_m`; the behaviour also carries
+- The launcher also carries `max_flight_s`, `sound_range_m` (the rule of a world without
+  `sound` settings) and, since 2026-11-29, `sound_db` (the level at 1 m in one with them:
+  `sound.md`); the behaviour also carries
   `view_range_m`, `fov_deg` and `search_s`.
 - Event roles: for `hit` and `down`, `who` is the shooter and `target` the one hit; for
   `heard`, `who` is the listener and `target` the shooter.

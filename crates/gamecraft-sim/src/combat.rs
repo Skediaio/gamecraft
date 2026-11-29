@@ -15,8 +15,11 @@
 //!   [`crate::AIM_DISPERSION_SHARE`] of what is left (the same draw in a narrower cone), from
 //!   the world's seeded stream forked by [`LABEL_DISPERSION`], the launcher's entity id and
 //!   its shot number. The shooter's own motion is not added.
-//! - **Hearing.** Every character but the shooter whose eyes are within `sound_range_m` of the
-//!   muzzle, and that is not down, hears the shot: a `heard` event.
+//! - **Hearing.** In a world without `sound` settings: every character but the shooter whose
+//!   eyes are within `sound_range_m` of the muzzle, and that is not down, hears the shot: a
+//!   `heard` event ([`heard_within`]). In a world with them the shot is a sound of a level
+//!   at 1 m ([`crate::sound::shot_level_db`]) heard by that level at the ear
+//!   ([`crate::sound`]).
 //! - **Revealing.** The shot shows the shooter: for [`crate::perception::REVEAL_S`] it is seen
 //!   within [`crate::perception::REVEAL_RANGE_M`] where the line is clear, whatever the light
 //!   and the leaves.
@@ -289,8 +292,9 @@ impl<'a> Field<'a> {
     }
 }
 
-/// Fires `launcher` of `shooter` if it is ready: the projectile, the `heard` events of its
-/// sound and what the launcher did ([`Fired`]); the magazine counts the shot. `shot` says
+/// Fires `launcher` of `shooter` if it is ready: the projectile and what the launcher did
+/// ([`Fired`]); the magazine counts the shot. The sound of the shot is the simulation's to
+/// spread ([`crate::sound`]). `shot` says
 /// where it leaves (its bore), along what aim, with what spread, whether its shooter aims
 /// down its sights and how far its zero raises the bore; its `number` is replaced by the
 /// magazine's shot number, which numbers the dispersion's draw. `None` when it is not ready.
@@ -300,26 +304,27 @@ pub(crate) fn try_fire(
     launcher: &Launcher,
     magazine: &mut Magazine,
     mut shot: Shot,
-) -> Option<(Projectile, Vec<EventKind>, Fired)> {
+) -> Option<(Projectile, Fired)> {
     if !magazine.ready() {
         return None;
     }
     let world = field.world;
     shot.number = magazine.shots;
     shot.shooter = shooter.id;
-    let from = shot.from;
     let projectile = launch(world, launcher, &shot);
     let fired = magazine.shoot(launcher);
-    Some((
-        projectile,
-        heard(field, shooter.id, from, launcher.sound_range_m),
-        fired,
-    ))
+    Some((projectile, fired))
 }
 
-/// The `heard` events of a shot from `point` by `shooter`: every character but the shooter,
-/// not down, whose eyes (by its posture) are within `range_m`, in id order.
-fn heard(field: &Field, shooter: EntityId, point: [f64; 3], range_m: f64) -> Vec<EventKind> {
+/// The `heard` events of a shot from `point` by `shooter` in a world without `sound`
+/// settings: every character but the shooter, not down, whose eyes (by its posture) are
+/// within `range_m`, in id order.
+pub(crate) fn heard_within(
+    field: &Field,
+    shooter: EntityId,
+    point: [f64; 3],
+    range_m: f64,
+) -> Vec<EventKind> {
     let mut out = Vec::new();
     let world = field.world;
     for &id in field.characters {
@@ -341,6 +346,8 @@ fn heard(field: &Field, shooter: EntityId, point: [f64; 3], range_m: f64) -> Vec
                 who: e.id,
                 target: shooter,
                 point,
+                kind: None,
+                level_db: None,
             });
         }
     }

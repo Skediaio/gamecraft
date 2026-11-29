@@ -44,6 +44,12 @@
 //! in id order). A shot of [`Sim::fire`] (between two ticks) is heard at once. An input that
 //! holds `aiming` fires down the sights: the same draw in a quarter of the cone.
 //!
+//! In a world with `sound` settings every sound is heard by level at the ear ([`sound`]): the
+//! `heard` of the shots, then each `hit` and its `down` followed by the `heard` of the impact,
+//! then the `heard` of the steps taken in the tick, in id order of who stepped. A world
+//! without them hears a shot within the launcher's `sound_range_m`, as it always did, and
+//! nothing else sounds.
+//!
 //! Perception (what a character sees) is described in [`perception`]; the ray maths it shares
 //! with the engine's queries is [`ray`]; the leaves of the plants along the line shorten the
 //! range ([`vegetation`]), a moving target is seen farther and a shot reveals its shooter for
@@ -161,6 +167,7 @@ pub mod perception;
 pub mod physics;
 pub mod ray;
 mod solid;
+pub mod sound;
 pub mod stance;
 mod still;
 pub mod vegetation;
@@ -170,6 +177,7 @@ pub mod water;
 pub use behaviour::{Brain, BrainState};
 pub use combat::{Fired, Magazine, Projectile};
 pub use events::{Event, EventKind};
+pub use sound::{Audible, SoundKind, SoundSource};
 pub use stance::{Posture, Stance};
 pub use vegetation::PlantSpecies;
 pub use walk::{MAX_WALK_CORNERS, MAX_WALK_REASON_CHARS, Stretch, Walk};
@@ -221,6 +229,9 @@ const HASH_MARK_TIMERS: u64 = 0x7135_7135_7135_7135;
 const HASH_MARK_STANCE: u64 = 0x57A6_CE5E_57A6_CE5E;
 /// Marks the inputs holding `aiming` in the state hash.
 const HASH_MARK_AIMING: u64 = 0xA161_6169_6D69_6E67;
+/// Marks how far each character has gone since its last step in the state hash (a world with
+/// `sound` settings only).
+const HASH_MARK_SOUND: u64 = 0x50A1_5D5E_90A7_5E17;
 /// Most elevations of a zero kept at once ([`Sim::zero_elevation_deg`]), one per distinct
 /// round, sight height and zero range: a script that keeps changing a zero by hand solves
 /// instead of growing this without end.
@@ -492,8 +503,19 @@ pub struct Sim {
     walks: BTreeMap<EntityId, Walk>,
     /// Characters with a behaviour whose input an agent took over.
     taken_over: BTreeSet<EntityId>,
-    /// Shots heard since the listeners last decided: (listener, muzzle), in order.
+    /// Sounds heard since the listeners last decided: (listener, where it started), in order.
     sounds: Vec<(EntityId, [f64; 3])>,
+    /// How far each character on the ground has gone since its last step, metres, in a world
+    /// with `sound` settings ([`sound`]); empty otherwise.
+    strides: BTreeMap<EntityId, f64>,
+    /// The sounds of the last [`sound::AUDIBLE_TICKS`] ([`Sim::audible`]), in the order they
+    /// started. Not in the state hash: they follow from what was started, which a journal
+    /// replays.
+    recent: Vec<SoundSource>,
+    /// Sounds started since the last tick began: the cap of [`sound::MAX_SOURCES_PER_TICK`].
+    started: usize,
+    /// Sounds left out because more than [`sound::MAX_SOURCES_PER_TICK`] started in a tick.
+    sounds_dropped: u64,
     /// The shooters a shot reveals ([`perception::REVEAL_S`]), each until the first tick it no
     /// longer does. Not in the state hash: it follows from the shots, which a journal replays.
     revealed: BTreeMap<EntityId, u64>,
@@ -559,6 +581,10 @@ impl Sim {
             walks: BTreeMap::new(),
             taken_over: BTreeSet::new(),
             sounds: Vec::new(),
+            strides: BTreeMap::new(),
+            recent: Vec::new(),
+            started: 0,
+            sounds_dropped: 0,
             revealed: BTreeMap::new(),
             timers: BTreeMap::new(),
             zeros: BTreeMap::new(),
@@ -1103,6 +1129,28 @@ impl Sim {
         !self.water.is_empty()
     }
 
+    /// The sounds of the last [`sound::AUDIBLE_TICKS`] that a listener at `at` would notice
+    /// now, in the order they started, within `radius_m` of `at` when it is given: where
+    /// each comes from (distance and direction, degrees counter-clockwise from north),
+    /// its level at `at` and how many solids the line from it crosses
+    /// ([`sound`]). Empty in a world without `sound` settings, which hears shots by
+    /// `sound_range_m` only, and before anything sounded.
+    pub fn audible(&self, at: [f64; 3], radius_m: Option<f64>) -> Vec<Audible> {
+        match self.world.sound.as_ref() {
+            Some(settings) if !self.recent.is_empty() => {
+                sound::audible_at(&self.field(), settings, &self.recent, at, radius_m)
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Sounds left out since the start because more than
+    /// [`sound::MAX_SOURCES_PER_TICK`] started in a tick (the shots first, then the
+    /// impacts, then the steps). 0 in a world without `sound` settings.
+    pub fn sounds_dropped(&self) -> u64 {
+        self.sounds_dropped
+    }
+
     /// Fires the launcher of `id` now, between two ticks: along `yaw_deg` (default: the
     /// entity's rotation) and `pitch_deg` (default: a character's input pitch, else 0; -90 to
     /// 90), with its dispersion. The projectile flies from the next tick; the shot is heard at
@@ -1168,6 +1216,8 @@ impl Sim {
         }
         let projectile_id = self.next_projectile;
         let posture = self.posture_or_default(id);
+        let point = combat::muzzle(entity, launcher, &posture);
+        let source = self.shot_source(entity, launcher, point);
         let fired = combat::try_fire(
             &self.field(),
             entity,
@@ -1175,7 +1225,7 @@ impl Sim {
             &mut magazine,
             combat::Shot {
                 shooter: id,
-                from: combat::muzzle(entity, launcher, &posture),
+                from: point,
                 yaw_deg: wrap_deg(yaw),
                 pitch_deg: pitch,
                 number: 0,
@@ -1185,36 +1235,106 @@ impl Sim {
                 elevation_deg,
             },
         );
-        let Some((projectile, heard, fired)) = fired else {
+        let Some((projectile, fired)) = fired else {
             return Err(SimError::NotReady(format!(
                 "the launcher of entity {id} is not ready"
             )));
         };
-        self.record(
-            id,
-            self.tick,
-            fired,
-            combat::muzzle(entity, launcher, &posture),
-        );
+        self.record(id, self.tick, fired, point);
         self.magazines.insert(id, magazine);
         self.next_projectile = self.next_projectile.saturating_add(1);
         self.projectiles.push(projectile);
         self.reveal(id);
         let tick = self.tick;
-        for kind in heard {
+        for kind in self.start(Some(id), point, source) {
             self.note_sound(&kind);
             self.push_event(tick, kind);
         }
         Ok(projectile_id)
     }
 
-    /// Keeps a `heard` event for its listener's next decision.
+    /// The sound of a shot of `launcher` on `entity` starting at `point`: `None` in a world
+    /// without `sound` settings, which hears a shot within `sound_range_m`.
+    fn shot_source(
+        &self,
+        entity: &Entity,
+        launcher: &Launcher,
+        point: [f64; 3],
+    ) -> Option<SoundSource> {
+        self.world.sound.as_ref().map(|_| SoundSource {
+            kind: SoundKind::Shot,
+            source: entity.id,
+            point,
+            level_db: sound::shot_level_db(entity, launcher),
+            tick: self.tick,
+        })
+    }
+
+    /// Starts the sound `source` of the tick that is being stepped or was stepped last, when
+    /// the cap of [`sound::MAX_SOURCES_PER_TICK`] allows: it is kept for [`Sim::audible`]
+    /// and its `heard` events are those of the world's rule. `None` (a world without `sound`
+    /// settings): `shooter` is a launcher that fired, and the `heard` events are the ones its
+    /// shot has within its `sound_range_m`; nothing sounds for a step or an impact.
+    fn start(
+        &mut self,
+        shooter: Option<EntityId>,
+        point: [f64; 3],
+        source: Option<SoundSource>,
+    ) -> Vec<EventKind> {
+        let Some(source) = source else {
+            let Some(shooter) = shooter else {
+                return Vec::new();
+            };
+            let range_m = self
+                .world
+                .entity(shooter)
+                .and_then(Entity::launcher)
+                .map_or(0.0, |l| l.sound_range_m);
+            return combat::heard_within(&self.field(), shooter, point, range_m);
+        };
+        if self.started >= sound::MAX_SOURCES_PER_TICK {
+            self.sounds_dropped = self.sounds_dropped.saturating_add(1);
+            return Vec::new();
+        }
+        self.started += 1;
+        self.recent.push(source);
+        match self.world.sound.as_ref() {
+            Some(settings) => sound::heard(&self.field(), &source, settings),
+            None => Vec::new(),
+        }
+    }
+
+    /// Keeps a `heard` event for its listener's next decision: a shot, as always; a step of a
+    /// character of another team, or of none (its own team's steps it lets pass); never an
+    /// impact, which is the shot's consequence and was heard or not.
     fn note_sound(&mut self, kind: &EventKind) {
-        if let EventKind::Heard { who, point, .. } = kind
+        if let EventKind::Heard {
+            who,
+            target,
+            point,
+            kind,
+            ..
+        } = kind
             && self.brains.contains_key(who)
             && self.sounds.len() < MAX_PENDING_EVENTS
+            && match kind {
+                Some(SoundKind::Impact) => false,
+                Some(SoundKind::Footstep) => !self.same_team(*who, *target),
+                _ => true,
+            }
         {
             self.sounds.push((*who, *point));
+        }
+    }
+
+    /// Whether two characters are on the same, set, team ([`behaviour::team_of`]).
+    fn same_team(&self, a: EntityId, b: EntityId) -> bool {
+        match (self.world.entity(a), self.world.entity(b)) {
+            (Some(a), Some(b)) => match (behaviour::team_of(a), behaviour::team_of(b)) {
+                (Some(x), Some(y)) => x == y,
+                _ => false,
+            },
+            _ => false,
         }
     }
 
@@ -1327,7 +1447,7 @@ impl Sim {
                 && self.projectiles.len() < combat::MAX_PROJECTILES;
             if wants
                 && let Some(i) = input
-                && let Some((projectile, heard, fired)) = combat::try_fire(
+                && let Some((projectile, fired)) = combat::try_fire(
                     &self.field(),
                     entity,
                     launcher,
@@ -1345,12 +1465,13 @@ impl Sim {
                     },
                 )
             {
+                let point = combat::muzzle(entity, launcher, &posture);
+                let source = self.shot_source(entity, launcher, point);
                 self.next_projectile = self.next_projectile.saturating_add(1);
                 self.projectiles.push(projectile);
-                events.extend(heard);
-                let point = combat::muzzle(entity, launcher, &posture);
                 self.record(id, self.tick.saturating_add(1), fired, point);
                 self.reveal(id);
+                events.extend(self.start(Some(id), point, source));
             } else if wants && magazine.left == 0 {
                 // Pulled on an empty magazine: said once per pull, while it lasts.
                 if self.dry_pulled.insert(id) {
@@ -1419,6 +1540,7 @@ impl Sim {
             self.turn_all();
             self.adjust_stances();
             // The characters move; the index of what can be met is theirs to keep current.
+            self.started = 0;
             let tests = Cell::new(0u64);
             let around = Surroundings {
                 heights: self.heights.as_deref(),
@@ -1453,16 +1575,118 @@ impl Sim {
                 self.bodies.insert(id, next.body);
             }
             self.solid_tests = self.solid_tests.saturating_add(tests.get());
-            let mut combat = self.shoot();
-            combat.extend(self.fly());
+            // The sounds of the tick: the shots, then each impact where it hit, then the steps
+            // taken this tick (gathered first, started last, so the cap counts the shots and
+            // the impacts before them).
+            let steps = self.footsteps();
+            let shots = self.shoot();
+            let hits = self.fly();
             self.tick = self.tick.saturating_add(1);
             self.detect(&ids);
             let tick = self.tick;
-            for kind in combat {
+            for kind in self.sounds_of(steps, shots, hits) {
                 self.note_sound(&kind);
                 self.push_event(tick, kind);
             }
+            self.recent
+                .retain(|s| s.tick.saturating_add(sound::AUDIBLE_TICKS) > self.tick);
         }
+    }
+
+    /// The steps taken in the tick that just moved the characters, in id order of who took
+    /// them (a world with `sound` settings; nothing otherwise): a character on the ground
+    /// that went, at the speed it goes, past another stride since its last step. How far it
+    /// has gone since then is kept per character ([`Sim::strides`]) and is part of the state
+    /// hash. The characters have moved: a step is where the character stands now.
+    fn footsteps(&mut self) -> Vec<SoundSource> {
+        let Some(settings) = self.world.sound.clone() else {
+            return Vec::new();
+        };
+        let stride = settings.footstep.stride_m;
+        let tick = self.tick.saturating_add(1);
+        let mut out = Vec::new();
+        let ids: Vec<EntityId> = self.bodies.keys().copied().collect();
+        for id in ids {
+            let Some(body) = self.bodies.get(&id).copied() else {
+                continue;
+            };
+            let Some(entity) = self.world.entity(id) else {
+                continue;
+            };
+            let Some(character) = entity.character() else {
+                continue;
+            };
+            let [vx, _, vz] = body.velocity;
+            let speed = (vx * vx + vz * vz).sqrt();
+            if !body.grounded {
+                continue;
+            }
+            let Some(level_db) =
+                sound::footstep_level_db(&settings, &body.posture, speed, character)
+            else {
+                continue;
+            };
+            let gone = self.strides.get(&id).copied().unwrap_or(0.0) + speed * DT;
+            if gone < stride {
+                self.strides.insert(id, gone);
+                continue;
+            }
+            // One step a tick, however far the way was (a character carried along).
+            let steps = (gone / stride).floor();
+            let left = if steps.is_finite() && steps >= 1.0 {
+                gone - steps * stride
+            } else {
+                0.0
+            };
+            self.strides.insert(id, left);
+            out.push(SoundSource {
+                kind: SoundKind::Footstep,
+                source: id,
+                point: entity.position,
+                level_db,
+                tick,
+            });
+        }
+        out
+    }
+
+    /// The events of the sounds of the tick that just ended: those of the shots (as they
+    /// were heard), then each `hit` and what follows it with the `heard` of its impact's
+    /// sound, then the `heard` of the steps. The cap on sounds counts them in that order.
+    fn sounds_of(
+        &mut self,
+        steps: Vec<SoundSource>,
+        shots: Vec<EventKind>,
+        hits: Vec<EventKind>,
+    ) -> Vec<EventKind> {
+        let mut out = shots;
+        for kind in hits {
+            let impact = match &kind {
+                EventKind::Hit {
+                    shooter,
+                    point,
+                    normal,
+                    ..
+                } => self.world.sound.as_ref().map(|settings| SoundSource {
+                    kind: SoundKind::Impact,
+                    source: *shooter,
+                    point: ray::along(*point, *normal, sound::IMPACT_OFF_SURFACE_M),
+                    level_db: settings.impact_db,
+                    tick: self.tick,
+                }),
+                _ => None,
+            };
+            out.push(kind);
+            if let Some(source) = impact {
+                let point = source.point;
+                out.extend(self.start(None, point, Some(source)));
+            }
+        }
+        for source in steps {
+            let point = source.point;
+            out.extend(self.start(None, point, Some(source)));
+        }
+        out
     }
 
     /// Moves the notch every input with `stance_adjust` set asks for, one step along the
@@ -1790,6 +2014,12 @@ impl Sim {
         };
         self.taken_over.retain(|id| self.brains.contains_key(id));
         self.sounds.retain(|(id, _)| self.brains.contains_key(id));
+        // How far characters have gone towards their next step is for a world that hears
+        // steps, and for the characters it still has.
+        if world.sound.is_none() {
+            self.strides.clear();
+        }
+        self.strides.retain(|id, _| self.bodies.contains_key(id));
         self.revealed.retain(|id, _| world.entity(*id).is_some());
         self.watch.times = events::Watch::times_of_triggers(&world);
         // A timer the new world no longer has loses its countdown; one it keeps, runs on to
@@ -1912,7 +2142,22 @@ impl Sim {
         self.hash_timers(&mut hasher);
         self.hash_stance(&mut hasher);
         self.hash_aiming(&mut hasher);
+        self.hash_sound(&mut hasher);
         hasher.finish()
+    }
+
+    /// How far each character has gone since its last step ([`Sim::footsteps`]), in id order,
+    /// written only in a world with `sound` settings, so every other world hashes as it did.
+    fn hash_sound(&self, hasher: &mut StateHasher) {
+        if self.world.sound.is_none() {
+            return;
+        }
+        hasher.write_u64(HASH_MARK_SOUND);
+        hasher.write_u64(self.strides.len() as u64);
+        for (id, gone) in &self.strides {
+            hasher.write_u64(id.0);
+            hasher.write_f64(*gone);
+        }
     }
 
     /// The posture of every character that is not at the default, and the stance, lean and
