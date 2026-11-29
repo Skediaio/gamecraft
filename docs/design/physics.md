@@ -391,8 +391,14 @@ ticks (the test of `take_over` with bodies).
 - Water, plants and lights are no colliders, as they are no solids today.
 - Every count is capped by validation (a world of a million bodies is an error that names the
   limit, not an afternoon of stepping). **As built:** a solid beyond the library world's cap
-  (`MAX_BODIES`, 65 536 colliders and bodies together) is left out with one sentence in
-  `problems` that names the limit; the dynamic bodies come first.
+  (`MAX_BODIES`, 65 536 colliders and bodies together, the terrain with them) is left out with
+  one sentence in `problems` that names the limit and the first entity refused; the dynamic
+  bodies come first. **The rule for what was left out (review fix, 2026-11-29):** a solid
+  without a collider waits and is tried again at every take-over, as what the change touched
+  or whole, in id order, so room freed anywhere (a body lost in a tick, a change that removes
+  bodies or solids) goes to the first of them in both paths alike. One refused again as it was
+  is not said twice; one refused for the first time is said once. Before, only a whole
+  take-over tried again.
 
 ### Characters stay ours
 
@@ -480,9 +486,18 @@ limit (±1e6 m) takes the body out for good: of the physics, of the simulation's
 its entity's components, which keeps its last pose; the sentence is in `problems`. From that
 tick on the entity is what it is without the component: a solid shape or model is a fixed
 collider, made at once, so the listed and the whole take-over of the next change agree. A body
-cannot be built when the world is taken over (a model without bounds, a world over the cap) is
-left out with a sentence, not a refusal of the take-over: the host may hand the bounds over
-later, and the body is made then.
+that cannot be built when the world is taken over (a model without bounds, a world over the
+cap) is left out with a sentence, not a refusal of the take-over: the host may hand the
+bounds over later, and the body is made then. **The rule for retries (review fix,
+2026-11-29):** a body that could not be built is tried again at every take-over, as what the
+change touched or whole, whether or not its entity was touched (room may have been freed in a
+tick, by a body that left the world, or by a change elsewhere); the same rule holds for a
+solid left without a collider (*Colliders from shapes and models*). One whose entity and model
+box are the very same fails as it did, to the sentence said when it was first tried: it is not
+said twice and not counted again; one that fails anew is said. Before, a listed take-over
+tried again only the entities it touched, so after room was freed the two paths gave the same
+world different bodies and colliders, and the whole one counted the dropped sentences again at
+every change.
 
 ## Migration plan for M4
 

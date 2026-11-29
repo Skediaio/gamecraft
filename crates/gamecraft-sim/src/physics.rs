@@ -1002,9 +1002,7 @@ impl Physics {
             )));
         }
         if !self.has_room() {
-            return Err(SimError::BadInput(format!(
-                "the physics world already holds {MAX_BODIES} bodies, the most it holds, so entity {id} cannot get one; give fewer bodies"
-            )));
+            return Err(too_full(id));
         }
         Ok(())
     }
@@ -1045,6 +1043,14 @@ fn velocity_of(body: &RigidBody) -> Velocity {
         linear: [linear.x, linear.y, linear.z],
         angular: [angular.x, angular.y, angular.z],
     }
+}
+
+/// The sentence for a world too full for entity `id` to get a body: the simulation says it
+/// once for a fixed collider left out, and keeps the rest for a world with fewer colliders.
+pub(crate) fn too_full(id: EntityId) -> SimError {
+    SimError::BadInput(format!(
+        "the physics world already holds {MAX_BODIES} bodies, the most it holds, so entity {id} cannot get one; give fewer bodies"
+    ))
 }
 
 /// The sentence for what only a dynamic body takes.

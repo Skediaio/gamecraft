@@ -573,6 +573,9 @@ pub struct Sim {
     statics: Vec<EntityId>,
     /// Whether the fixed colliders of the world were made.
     statics_made: bool,
+    /// The entities that may be solids the physics had no room for ([`Waiting`]), in id
+    /// order: tried again at every take-over ([`Sim::sync_statics`]).
+    waiting: Vec<Waiting>,
     /// The height field the terrain collider was made from.
     terrain_of: Option<Arc<HeightField>>,
     /// The pose of each rigid body as it was last written into its entity.
@@ -644,6 +647,7 @@ impl Sim {
             rigids: Vec::new(),
             statics: Vec::new(),
             statics_made: false,
+            waiting: Vec::new(),
             terrain_of: None,
             written: BTreeMap::new(),
             problems: Vec::new(),
@@ -2076,6 +2080,7 @@ impl Sim {
             self.physics.remove_statics();
             self.statics.clear();
             self.statics_made = false;
+            self.waiting.clear();
             self.terrain_of = None;
         }
     }
@@ -2103,7 +2108,7 @@ impl Sim {
             entity.remove_component("body");
         }
         if self.statics_made {
-            self.add_static(id);
+            self.static_now(id);
         }
         self.problem(format!(
             "entity {id}'s rigid body is no longer at a finite place within the world and was \
@@ -2143,8 +2148,9 @@ impl Sim {
     }
 
     /// The dynamic bodies of the world: in id order, each kept when it goes on flying and
-    /// made again otherwise, at rest where the world puts it; then out what is a body in the
-    /// physics but no longer one of the world.
+    /// made again otherwise, at rest where the world puts it; a body that could not be built
+    /// is tried again at every take-over, as what the change touched or whole; then out what
+    /// is a body in the physics but no longer one of the world.
     fn sync_rigids(&mut self, before: &World, touched: Option<&[EntityId]>) {
         let ids = std::mem::take(&mut self.rigids);
         let mut kept = Vec::with_capacity(ids.len());
@@ -2153,24 +2159,28 @@ impl Sim {
                 continue;
             };
             let built = self.physics.is_dynamic(id) == Some(true);
-            // A change that did not touch the entity leaves its body be: one that flies goes
-            // on, one that could not be built stays left out until something changes.
+            // A change that did not touch the entity leaves a body that was built alone: it
+            // goes on flying.
             if let Some(touched) = touched
                 && !sorted_has(touched, id)
+                && built
             {
                 kept.push(id);
                 continue;
             }
-            // After a whole take-over a body goes on only if its entity and the box of its
-            // model are the very ones it was built from.
-            let goes_on = built
-                && touched.is_none()
-                && before.entity(id) == Some(entity)
-                && self.same_box(before, entity);
+            // Whether the entity is the very one of the world before, the box of its model
+            // too: what a body goes on flying on after a whole take-over, and what a body
+            // that could not be built is tried again as.
+            let unchanged = before.entity(id) == Some(entity) && self.same_box(before, entity);
+            let goes_on = built && touched.is_none() && unchanged;
             if goes_on {
                 kept.push(id);
                 continue;
             }
+            // Tried again: a body that could not be built, as what it was. Room may have been
+            // freed since, by a body that left the world in a tick. It fails as it did, to the
+            // same sentence, which was said when it was first tried: not said twice.
+            let again = !built && unchanged;
             self.physics.remove(id);
             self.written.remove(&id);
             let made = colliders::dynamic(&self.world, entity).and_then(|spec| {
@@ -2193,7 +2203,13 @@ impl Sim {
                     self.written.insert(id, pose);
                     kept.push(id);
                 }
-                Err(why) => self.problem(why.to_string()),
+                // Left out, it stays among the bodies: it is tried again at the next take-over.
+                Err(why) => {
+                    if !again {
+                        self.problem(why.to_string());
+                    }
+                    kept.push(id);
+                }
             }
         }
         self.rigids = kept;
@@ -2242,9 +2258,12 @@ impl Sim {
     }
 
     /// The fixed colliders: out those of the entities the change touched, or (after a whole
-    /// take-over) whose entity or asset is not the very one they were built from; in every
-    /// solid entity without one. All of them the first time, and after a whole take-over;
-    /// the entities the change touched otherwise.
+    /// take-over) whose entity or asset is not the very ones they were built from; then in
+    /// every entity that is solid and has none, in id order, until the physics has no room
+    /// left. From there the entities wait ([`Sim::waiting`]) and are tried again at the next
+    /// take-over. All the entities the first time and after a whole take-over; the entities
+    /// the change touched and those that waited otherwise, which are together every solid
+    /// entity without a collider, so both paths make the same colliders in the same order.
     fn sync_statics(&mut self, before: &World, touched: Option<&[EntityId]>) {
         let renewed: Vec<EntityId> = match touched {
             Some(touched) => self
@@ -2268,20 +2287,15 @@ impl Sim {
             }
         }
         self.statics.retain(|id| !sorted_has(&renewed, *id));
+        // What waited is tried again below; what waits after this is written there.
+        let waited = std::mem::take(&mut self.waiting);
         if !self.statics_made || touched.is_none() {
             self.statics_made = true;
             let ids: Vec<EntityId> = self.world.entities().map(|e| e.id).collect();
-            for id in ids {
-                if !self.add_static(id) {
-                    return;
-                }
-            }
+            self.make_statics(&ids, &waited);
         } else if let Some(touched) = touched {
-            for &id in touched {
-                if !self.add_static(id) {
-                    return;
-                }
-            }
+            let order = merged_ids(touched.to_vec(), waited.iter().map(|w| w.id).collect());
+            self.make_statics(&order, &waited);
         }
     }
 
@@ -2301,19 +2315,76 @@ impl Sim {
         })
     }
 
+    /// Gives every entity of `order` (in id order) the fixed collider it has as a solid
+    /// without one, and stops where the physics has no room left: from there the entities
+    /// wait for the next take-over, and the one refused now is said once, unless it was
+    /// refused before (`waited`, what waited at the take-over before). What is no longer
+    /// solid, or gone, simply drops out. The dynamic bodies come first: they were made in
+    /// [`Sim::sync_rigids`].
+    fn make_statics(&mut self, order: &[EntityId], waited: &[Waiting]) {
+        for (n, &id) in order.iter().enumerate() {
+            let refused_before = waited_tried(waited, id);
+            if let Err(why) = self.try_static(id) {
+                // No room: this one and the rest wait, tried again at every take-over.
+                self.waiting = order
+                    .get(n..)
+                    .unwrap_or(&[])
+                    .iter()
+                    .enumerate()
+                    .map(|(k, &id)| Waiting {
+                        id,
+                        tried: k == 0 || waited_tried(waited, id),
+                    })
+                    .collect();
+                if !refused_before {
+                    self.problem(why);
+                }
+                return;
+            }
+        }
+    }
+
+    /// Gives entity `id` its fixed collider between two ticks, as a solid without a body
+    /// is: made now when the physics has room. Refused for want of room, it waits for the
+    /// next take-over, said once now unless it was refused before.
+    fn static_now(&mut self, id: EntityId) {
+        let refused_before = waited_tried(&self.waiting, id);
+        match self.try_static(id) {
+            Ok(()) => self.waiting.retain(|waiting| waiting.id != id),
+            Err(why) => {
+                let at = self.waiting.partition_point(|w| w.id < id);
+                let waiting = Waiting { id, tried: true };
+                if self.waiting.get(at).is_some_and(|w| w.id == id) {
+                    if let Some(slot) = self.waiting.get_mut(at) {
+                        *slot = waiting;
+                    }
+                } else {
+                    self.waiting.insert(at, waiting);
+                }
+                if !refused_before {
+                    self.problem(why);
+                }
+            }
+        }
+    }
+
     /// Gives entity `id` its fixed collider when it is solid and has none, keeping `statics`
-    /// in id order. Whether to go on: when the physics has no room left, one sentence says
-    /// so and the rest is left for a world with fewer colliders.
-    fn add_static(&mut self, id: EntityId) -> bool {
+    /// in id order; nothing to do for anything else. A collider refused for another reason
+    /// is a problem, said once. `Err` (the sentence) when the physics has no room left: then
+    /// nothing is made and nothing is said here.
+    fn try_static(&mut self, id: EntityId) -> Result<(), String> {
         if sorted_has(&self.statics, id) {
-            return true;
+            return Ok(());
         }
         let Some(entity) = self.world.entity(id) else {
-            return true;
+            return Ok(());
         };
         let Some(fixed) = colliders::fixed(&self.world, entity) else {
-            return true;
+            return Ok(());
         };
+        if !self.physics.has_room() {
+            return Err(physics::too_full(id).to_string());
+        }
         let material = Material {
             friction: colliders::FIXED_FRICTION,
             restitution: 0.0,
@@ -2325,17 +2396,10 @@ impl Sim {
             colliders::Fixed::Boxes(boxes) => self.physics.add_fixed_cuboids(id, &boxes, material),
         };
         match made {
-            Ok(()) => {
-                insert_sorted(&mut self.statics, id);
-            }
-            Err(why) => {
-                self.problem(why.to_string());
-                if !self.physics.has_room() {
-                    return false;
-                }
-            }
+            Ok(()) => insert_sorted(&mut self.statics, id),
+            Err(why) => self.problem(why.to_string()),
         }
-        true
+        Ok(())
     }
 
     /// A hash of everything that moves or decides what moves next: the tick, the running world,
@@ -2740,6 +2804,32 @@ fn gather(
         brain.adapt(behaviour);
         brains.insert(entity.id, brain);
     }
+}
+
+/// An entity that may be a solid the physics had no room for: refused for want of room
+/// (`tried`), or never tried after that one. It is tried again at the next take-over, in id
+/// order with the entities the change touched ([`Sim::make_statics`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Waiting {
+    /// The entity.
+    id: EntityId,
+    /// Whether its collider was refused for want of room (then that was said once).
+    tried: bool,
+}
+
+/// Whether the sorted list of waiting entities holds `id` as one whose collider was refused.
+fn waited_tried(list: &[Waiting], id: EntityId) -> bool {
+    list.binary_search_by(|waiting| waiting.id.cmp(&id))
+        .is_ok_and(|at| list.get(at).is_some_and(|waiting| waiting.tried))
+}
+
+/// Two lists of ids in id order, each without a double, as one list in id order without
+/// doubles.
+fn merged_ids(mut a: Vec<EntityId>, mut b: Vec<EntityId>) -> Vec<EntityId> {
+    a.append(&mut b);
+    a.sort_unstable();
+    a.dedup();
+    a
 }
 
 /// A character that is not at the default posture, or whose input asks for another: what

@@ -1051,3 +1051,243 @@ fn a_lost_body_is_a_fixed_collider_from_that_tick_on_whatever_take_over_follows(
     // The slab had its fixed collider from the tick it was lost in, in both.
     assert_eq!(after_the_loss, [Some(gamecraft_sim::Kind::Fixed); 2]);
 }
+
+/// A box of 1 m with a body whose shape is no solid: once the body is lost, nothing of the
+/// entity collides, so it takes none of the room it had in the physics.
+fn loose_cube(world: &mut World, name: &str, position: [f64; 3]) -> EntityId {
+    world
+        .add_entity(EntityDraft {
+            name: name.into(),
+            position,
+            components: vec![
+                Component::Shape(Shape {
+                    kind: ShapeKind::Box,
+                    size: [1.0; 3],
+                    solid: false,
+                    ..Shape::default()
+                }),
+                Component::Body(Body::of_mass(1.0)),
+            ],
+            ..EntityDraft::default()
+        })
+        .unwrap()
+}
+
+/// The bodies added to a full world: more than the problem list keeps, so some sentences
+/// are counted and not kept.
+const LATE_BODIES: usize = gamecraft_sim::MAX_PROBLEMS + 5;
+
+#[test]
+fn a_body_that_could_not_be_built_is_tried_again_at_every_take_over() {
+    // A world at the physics' cap: two bodies are built, the terrain and the solids fill
+    // the world (eight solids are left out, the first said once), and the bodies added while
+    // it is full cannot be built. The rule: a body that could not be built is tried again at
+    // every take-over, as what the change touched or whole, and what fails again as before
+    // is not said twice. Before the fix a listed take-over forgot a body it could not build,
+    // so only a whole one tried again, and said the dropped ones again.
+    let mut world = flat_world(GROUND);
+    let first = loose_cube(&mut world, "First", [0.0, GROUND, 0.0]);
+    // A second body: with it the fixed colliders stay while the first one is gone.
+    let second = loose_cube(&mut world, "Second", [5.0, GROUND, 5.0]);
+    for n in 0..gamecraft_sim::physics::MAX_BODIES + 5 {
+        let x = (n % 200) as f64 * 2.0;
+        let z = (n / 200) as f64 * 2.0;
+        common::add_shape(
+            &mut world,
+            ShapeKind::Box,
+            [0.5; 3],
+            [x, GROUND - 50.0, z],
+            0.0,
+            true,
+        );
+    }
+    let make = || {
+        let mut sim = Sim::new(world.clone()).unwrap();
+        assert!(sim.rigid_body(first).is_some(), "the bodies come first");
+        assert!(sim.rigid_body(second).is_some());
+        assert!(!sim.physics().has_room(), "the world is full");
+        // Bodies added while the world is full: none can be built, each said once.
+        let mut next = sim.world().clone();
+        let mut late = Vec::new();
+        for n in 0..LATE_BODIES {
+            late.push(body_box(
+                &mut next,
+                "Late",
+                [1.0; 3],
+                [
+                    50.0 + (n % 16) as f64 * 2.0,
+                    GROUND,
+                    50.0 + (n / 16) as f64 * 2.0,
+                ],
+                [0.0; 3],
+                Body::of_mass(1.0),
+            ));
+        }
+        sim.replace_world(next).unwrap();
+        (sim, late)
+    };
+    let (mut listed, late) = make();
+    let (mut whole, _) = make();
+    agree(&listed, &whole, "the world is full");
+    let said = |sim: &Sim| (sim.problems().len(), sim.problems_dropped());
+    // One sentence for the solids (the first left out was said at the start; the seven
+    // others wait unsaid) and 105 for the bodies: six more than the list keeps, and counted.
+    let full = (
+        gamecraft_sim::MAX_PROBLEMS,
+        (1 + LATE_BODIES - gamecraft_sim::MAX_PROBLEMS) as u64,
+    );
+    assert_eq!(said(&listed), full, "{:?}", listed.problems());
+    for sim in [&listed, &whole] {
+        assert!(late.iter().all(|id| sim.rigid_body(*id).is_none()));
+    }
+    // A change that touches none of them: nothing is built, and nothing is said again.
+    let mut next = listed.world().clone();
+    common::add_shape(
+        &mut next,
+        ShapeKind::Sphere,
+        [1.0; 3],
+        [30.0, GROUND, 30.0],
+        0.0,
+        false,
+    );
+    listed.replace_world(next.clone()).unwrap();
+    whole.replace_world_whole(next).unwrap();
+    agree(&listed, &whole, "a shape added while the world is full");
+    assert_eq!(said(&listed), full, "as what it touched: not said twice");
+    assert_eq!(said(&whole), full, "whole: not said twice");
+    // Room is freed outside a take-over: the first body leaves the world in a tick. The
+    // second one keeps the fixed colliders, and the sentence of the loss is counted: the
+    // list is full.
+    for sim in [&mut listed, &mut whole] {
+        out_of_the_world(sim, first);
+        sim.step(1);
+        assert!(sim.rigid_body(first).is_none(), "the first body left");
+        assert!(sim.rigid_body(second).is_some());
+        assert!(sim.physics().has_terrain(), "the statics stay");
+        assert!(sim.physics().has_room(), "{:?}", sim.problems());
+    }
+    let after_the_loss = (full.0, full.1 + 1);
+    // The same change: the first of them in id order is built, in both; the others are
+    // tried again and left out without a word.
+    let mut next = listed.world().clone();
+    common::add_shape(
+        &mut next,
+        ShapeKind::Sphere,
+        [1.0; 3],
+        [40.0, GROUND, 40.0],
+        0.0,
+        false,
+    );
+    listed.replace_world(next.clone()).unwrap();
+    whole.replace_world_whole(next).unwrap();
+    agree(&listed, &whole, "room was freed in a tick");
+    for sim in [&listed, &whole] {
+        assert!(
+            sim.rigid_body(late[0]).is_some(),
+            "the first in id order is built; {:?}",
+            sim.problems()
+        );
+        assert!(late[1..].iter().all(|id| sim.rigid_body(*id).is_none()));
+        assert!(!sim.physics().has_room(), "full again");
+        assert_eq!(said(sim), after_the_loss, "nothing is said again");
+    }
+    listed.step(30);
+    whole.step(30);
+    agree(&listed, &whole, "30 ticks after");
+}
+
+/// A world over the physics' cap with three bodies and a pile of solids.
+fn over_the_cap() -> (World, Vec<EntityId>) {
+    let mut world = flat_world(GROUND);
+    let mut bodies = Vec::new();
+    for x in [-9.0, -6.0, 6.0] {
+        bodies.push(body_box(
+            &mut world,
+            "Cube",
+            [1.0; 3],
+            [x, GROUND, x],
+            [0.0; 3],
+            Body::of_mass(1.0),
+        ));
+    }
+    for n in 0..gamecraft_sim::physics::MAX_BODIES + 5 {
+        let x = (n % 200) as f64 * 2.0;
+        let z = (n / 200) as f64 * 2.0;
+        common::add_shape(
+            &mut world,
+            ShapeKind::Box,
+            [0.5; 3],
+            [x, GROUND - 50.0, z],
+            0.0,
+            true,
+        );
+    }
+    (world, bodies)
+}
+
+#[test]
+fn a_solid_left_out_for_want_of_room_is_tried_again_at_every_take_over() {
+    // The solids beyond the cap wait, and the first of them is said once. Room that a change
+    // frees (two bodies removed) goes to the first of them in id order, in the listed
+    // take-over and in the whole one alike, and the next one is refused, said once. Before
+    // the fix only the whole take-over tried again: the two paths left different fixed
+    // colliders, and the whole one said the dropped sentences again at every change.
+    let (world, bodies) = over_the_cap();
+    let mut listed = Sim::new(world.clone()).unwrap();
+    let mut whole = Sim::new(world).unwrap();
+    let mut first = EntityId(0);
+    for sim in [&listed, &whole] {
+        assert!(!sim.physics().has_room(), "the world is full");
+        let made = sim.physics().fixed_ids().count() as u64;
+        first = EntityId(bodies.len() as u64 + made + 1);
+        assert_eq!(sim.problems().len(), 1, "{:?}", sim.problems());
+        assert!(
+            sim.problems()[0].contains(&format!("entity {first}")),
+            "{}",
+            sim.problems()[0]
+        );
+        assert!(!sim.physics().fixed_ids().any(|id| id == first));
+    }
+    // A change that touches none of them: nothing is made, nothing is said again.
+    let mut next = listed.world().clone();
+    common::add_shape(
+        &mut next,
+        ShapeKind::Sphere,
+        [1.0; 3],
+        [30.0, GROUND, 30.0],
+        0.0,
+        false,
+    );
+    listed.replace_world(next.clone()).unwrap();
+    whole.replace_world_whole(next).unwrap();
+    agree(&listed, &whole, "a shape added while the world is full");
+    for sim in [&listed, &whole] {
+        assert_eq!(sim.problems().len(), 1, "{:?}", sim.problems());
+        assert_eq!(sim.problems_dropped(), 0);
+    }
+    // Room that the change frees: the first two waiting solids get their colliders, the
+    // third is refused and said once.
+    let mut next = listed.world().clone();
+    next.remove_entities(&bodies[1..]);
+    listed.replace_world(next.clone()).unwrap();
+    whole.replace_world_whole(next).unwrap();
+    agree(&listed, &whole, "two bodies removed from a full world");
+    let second = EntityId(first.0 + 1);
+    let third = EntityId(first.0 + 2);
+    for sim in [&listed, &whole] {
+        assert!(!sim.physics().has_room(), "full again");
+        assert!(sim.physics().fixed_ids().any(|id| id == first));
+        assert!(sim.physics().fixed_ids().any(|id| id == second));
+        assert!(!sim.physics().fixed_ids().any(|id| id == third));
+        assert_eq!(sim.problems().len(), 2, "{:?}", sim.problems());
+        assert!(
+            sim.problems()[1].contains(&format!("entity {third}")),
+            "{}",
+            sim.problems()[1]
+        );
+        assert_eq!(sim.problems_dropped(), 0);
+    }
+    listed.step(30);
+    whole.step(30);
+    agree(&listed, &whole, "30 ticks after");
+}
