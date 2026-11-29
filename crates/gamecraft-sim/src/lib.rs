@@ -38,7 +38,8 @@
 //! Every tick runs, in this order: the behaviours decide ([`behaviour`] docs: they write the
 //! input of their characters), the characters move (a character that is down takes no input),
 //! the launchers fire (inputs holding `fire`; [`combat`] docs), and the projectiles fly
-//! ([`ballistics`] for the flight, [`combat`] for hits, damage and `down`). Then the events
+//! ([`ballistics`] for the flight, [`combat`] for hits, damage and `down`; the characters a
+//! segment may hit are found through the cells of the tick, [`cells`]). Then the events
 //! above are detected. The events of a tick are the scenario events above, then `heard`,
 //! `hit` and `down` in the order they happened (shots in id order of the shooter, projectiles
 //! in id order). A shot of [`Sim::fire`] (between two ticks) is heard at once. An input that
@@ -153,6 +154,7 @@ use serde::{Deserialize, Serialize};
 pub mod aim;
 pub mod ballistics;
 pub mod behaviour;
+pub mod cells;
 pub mod combat;
 mod events;
 pub mod index;
@@ -427,6 +429,19 @@ pub struct Shots {
     pub point: [f64; 3],
 }
 
+/// How the substeps of projectiles find the characters they may hit. The two give the same
+/// hits, so no state hash depends on which is used.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CharacterLookup {
+    /// Through the cells of the tick ([`cells`]): the characters near each segment.
+    #[default]
+    Cells,
+    /// By a walk over every character of the running world: what the flight did before the
+    /// cells, kept as the reference they are checked against. It costs what it did (with
+    /// 200 rounds in flight, 1600 walks over every character per tick).
+    Walk,
+}
+
 /// A running world.
 #[derive(Clone, Debug)]
 pub struct Sim {
@@ -451,12 +466,20 @@ pub struct Sim {
     /// The characters of the running world, in id order: they move every tick. The same
     /// entities as [`Sim::bodies`] names, as a list.
     characters: Vec<EntityId>,
+    /// The characters by cell for the projectiles of a tick that flies any
+    /// ([`cells`]): made again from the bodies after they moved, once per tick.
+    character_cells: cells::CharacterCells,
+    /// How projectiles find the characters they may hit ([`Sim::character_lookup`]).
+    character_lookup: CharacterLookup,
     /// The entities of the running world with a `health` component, in id order: what
     /// [`Sim::state_hash`] reads of the world besides the characters, so it never walks
     /// the world.
     healths: Vec<EntityId>,
     /// How many solids the steps have tested so far: the work ([`Sim::solid_tests`]).
     solid_tests: u64,
+    /// How many characters the substeps of projectiles have tested for a hit so far: the
+    /// work of the flight ([`Sim::character_tests`]).
+    character_tests: u64,
     /// How many entities the last take-over looked at: the work ([`Sim::takeover_reads`]).
     takeover_reads: usize,
     /// What the static hash is taken of, kept from one take-over to the next (`still`):
@@ -541,8 +564,11 @@ impl Sim {
             plants,
             water: water::Waters::default(),
             characters: Vec::new(),
+            character_cells: cells::CharacterCells::default(),
+            character_lookup: CharacterLookup::default(),
             healths: Vec::new(),
             solid_tests: 0,
+            character_tests: 0,
             takeover_reads: 0,
             still: None,
             watch: events::Watch::default(),
@@ -1027,8 +1053,6 @@ impl Sim {
     fn field(&self) -> combat::Field<'_> {
         combat::Field {
             world: &self.world,
-            heights: self.heights.as_deref(),
-            index: &self.index,
             characters: &self.characters,
             bodies: &self.bodies,
         }
@@ -1071,6 +1095,27 @@ impl Sim {
     /// collision (AGENTS.md rule 18).
     pub fn solid_tests(&self) -> u64 {
         self.solid_tests
+    }
+
+    /// How many characters the substeps of projectiles have tested for a hit so far: a count
+    /// of the work of the flight (AGENTS.md rule 18). Each substep of each projectile tests
+    /// the capsules of the characters it is offered: through the cells ([`cells`]) the ones
+    /// near its segment, by the walk every character.
+    pub fn character_tests(&self) -> u64 {
+        self.character_tests
+    }
+
+    /// How projectiles find the characters they may hit ([`CharacterLookup`]): through the
+    /// cells of the tick unless [`Sim::set_character_lookup`] said otherwise.
+    pub fn character_lookup(&self) -> CharacterLookup {
+        self.character_lookup
+    }
+
+    /// How projectiles find the characters they may hit from the next tick on. The hits are
+    /// the same either way, so no state hash changes: it is for the tests that compare the
+    /// two.
+    pub fn set_character_lookup(&mut self, lookup: CharacterLookup) {
+        self.character_lookup = lookup;
     }
 
     /// How many entities the last take-over ([`Sim::replace_world`]) looked at one by one:
@@ -1368,15 +1413,32 @@ impl Sim {
     /// The projectiles fly one tick.
     fn fly(&mut self) -> Vec<EventKind> {
         let mut events = Vec::new();
+        if self.projectiles.is_empty() {
+            return events;
+        }
+        let cast = match self.character_lookup {
+            CharacterLookup::Walk => combat::Cast::Walk {
+                characters: &self.characters,
+                bodies: &self.bodies,
+            },
+            // The characters moved before this, and nothing moves them again until the next
+            // tick: their cells are made once, for every substep of every projectile.
+            CharacterLookup::Cells => {
+                self.character_cells
+                    .rebuild(&self.world, &self.characters, &self.bodies);
+                combat::Cast::Cells(&self.character_cells)
+            }
+        };
         let heights = self.heights.clone();
         let mut flying = std::mem::take(&mut self.projectiles);
+        let mut tests = 0u64;
         flying.retain_mut(|p| {
             match combat::fly(
                 &mut self.world,
                 heights.as_deref(),
                 &self.index,
-                &self.characters,
-                &self.bodies,
+                &cast,
+                &mut tests,
                 p,
             ) {
                 Some(hit) => {
@@ -1387,6 +1449,7 @@ impl Sim {
             }
         });
         self.projectiles = flying;
+        self.character_tests = self.character_tests.saturating_add(tests);
         events
     }
 
