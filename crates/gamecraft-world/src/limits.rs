@@ -177,6 +177,20 @@ pub const ZERO_RANGE_MAX_M: f64 = 2000.0;
 pub const PROJECTILE_DIAMETER_MAX_MM: f64 = 1000.0;
 /// Largest penetrator of a `launcher`.
 pub const PENETRATOR_MAX: f64 = 100.0;
+/// Deepest a round goes through tissue (`launcher.tissue_depth_m`), metres.
+pub const TISSUE_DEPTH_MAX_M: f64 = 5.0;
+/// Most zones of a body: the defaults and what a `hit_zones` component adds.
+pub const MAX_ZONES: usize = 32;
+/// Longest name of a hit zone, characters (ASCII letters, digits, `-` and `_`).
+pub const MAX_ZONE_NAME_CHARS: usize = 32;
+/// Largest damage multiplier of a hit zone (`damage`).
+pub const ZONE_DAMAGE_MAX: f64 = 100.0;
+/// Largest energy threshold of a hit zone (`down_above_j`), joules.
+pub const ZONE_DOWN_ABOVE_MAX_J: f64 = 1e9;
+/// Most plates a character wears (`plates`).
+pub const MAX_PLATES: usize = 16;
+/// Thickest plate (`thickness_m`), metres.
+pub const PLATE_THICKNESS_MAX_M: f64 = 0.2;
 /// Most materials a world defines.
 pub const MAX_MATERIALS: usize = 256;
 /// Longest name of a material, characters (the rule of a layer name: ASCII letters, digits,

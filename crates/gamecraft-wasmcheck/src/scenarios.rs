@@ -911,6 +911,241 @@ pub fn penetration(hashes: &mut Hashes) -> Result<(), String> {
     Ok(())
 }
 
+/// Soldiers with hit zones, a vest and a helmet (`docs/design/ballistics.md`, *Bodies*): a
+/// round through one soldier's leg into the next one's, one through a helmet into a head, one
+/// a plate stops, one into the head of a soldier lying down, and a soldier whose arm a round
+/// disables shooting wide. The hash of every second for four seconds, then the text of every
+/// event: the shot's draw is seeded, so both targets must part with the same bits.
+pub fn hit_zones(hashes: &mut Hashes) -> Result<(), String> {
+    let mut world = World::new("Hit zones", 31);
+    world.terrain = Some(
+        serde_json::from_value(json!({
+            "size_m": 512, "cell_m": 4, "source": {"kind": "flat", "height_m": 0}
+        }))
+        .map_err(|e| format!("the terrain does not parse: {e}"))?,
+    );
+    world.environment.wind_speed_mps = 0.0;
+    let material = |resistance_mpa: f64, hard: bool, ricochet_deg: f64, deflect_mrad_per_m: f64| {
+        gamecraft_world::Material {
+            resistance_mpa,
+            hard,
+            ricochet_deg,
+            deflect_mrad_per_m,
+            density_kg_m3: None,
+        }
+    };
+    for (name, m) in [
+        ("sheet_steel", material(5400.0, true, 20.0, 100.0)),
+        ("ceramic_plate", material(5000.0, true, 25.0, 60.0)),
+    ] {
+        world.materials.insert(name.to_string(), m);
+    }
+    let gun = |world: &mut World, name: &str, at: [f64; 3], muzzle_height_m: f64, depth: f64| {
+        world
+            .add_entity(EntityDraft {
+                name: name.to_string(),
+                position: at,
+                components: vec![Component::Launcher(Launcher {
+                    muzzle_velocity_mps: 922.0,
+                    mass_kg: 0.00402,
+                    ballistic_coefficient: 135.0,
+                    dispersion_mrad: 0.0,
+                    rate_s: 0.1,
+                    magazine: 30,
+                    sound_range_m: 0.0,
+                    diameter_mm: Some(5.7),
+                    penetrator: 0.6,
+                    tissue_depth_m: Some(depth),
+                    muzzle_height_m,
+                    ..Launcher::default()
+                })],
+                ..EntityDraft::default()
+            })
+            .map_err(|e| format!("{name} is not placed: {e}"))
+    };
+    // The two in line face the gun, so the right leg is west of the line.
+    let leg = gun(&mut world, "Leg", [-0.105, 0.0, 0.0], 0.4, 0.3)?;
+    let head = gun(&mut world, "Head", [0.0, 0.0, 0.0], 1.674, 0.2)?;
+    let chest = gun(&mut world, "Chest", [0.0, 0.0, 0.0], 1.4, 0.25)?;
+    let north = gun(&mut world, "North", [5.0, 0.0, -30.0], 0.18, 0.2)?;
+    let east = gun(&mut world, "East", [13.216, 0.0, 0.0], 1.1, 0.05)?;
+    let soldier = |world: &mut World,
+                   name: &str,
+                   at: [f64; 3],
+                   facing: f64,
+                   plates: Option<Vec<gamecraft_world::Plate>>| {
+        let mut components = vec![
+            Component::Character(gamecraft_world::Character::default()),
+            Component::Health(gamecraft_world::Health::default()),
+            Component::HitZones(gamecraft_world::HitZones::default()),
+        ];
+        if let Some(plates) = plates {
+            components.push(Component::Plates(gamecraft_world::Plates { plates }));
+        }
+        world
+            .add_entity(EntityDraft {
+                name: name.to_string(),
+                position: at,
+                rotation_y_deg: facing,
+                components,
+                ..EntityDraft::default()
+            })
+            .map_err(|e| format!("{name} is not placed: {e}"))
+    };
+    let plate = |zone: &str, facing: gamecraft_world::PlateFacing, material: &str, t: f64| {
+        gamecraft_world::Plate {
+            zone: zone.to_string(),
+            facing,
+            material: material.to_string(),
+            thickness_m: t,
+        }
+    };
+    soldier(
+        &mut world,
+        "First",
+        [0.0, 0.0, -10.0],
+        180.0,
+        Some(vec![
+            plate(
+                "thorax",
+                gamecraft_world::PlateFacing::Front,
+                "ceramic_plate",
+                0.02,
+            ),
+            plate(
+                "head",
+                gamecraft_world::PlateFacing::All,
+                "sheet_steel",
+                0.0015,
+            ),
+        ]),
+    )?;
+    soldier(&mut world, "Second", [0.0, 0.0, -12.0], 180.0, None)?;
+    let lying = soldier(&mut world, "Lying", [5.0, 0.0, -10.0], 0.0, None)?;
+    let shooter = soldier(&mut world, "Shooter", [10.0, 0.0, 0.0], 0.0, None)?;
+    world
+        .entity_mut(shooter)
+        .ok_or("the shooter is not there")?
+        .set_component(Component::Launcher(Launcher {
+            dispersion_mrad: 1.0,
+            rate_s: 0.1,
+            magazine: 30,
+            sound_range_m: 0.0,
+            ..Launcher::default()
+        }));
+    world
+        .validate()
+        .map_err(|e| format!("the world is not valid: {e}"))?;
+    let mut play = Play::start(world, hashes)?;
+    let mut events: Vec<String> = Vec::new();
+    for tick in 1..=240_u64 {
+        match tick {
+            1 => {
+                run(
+                    &mut play.session,
+                    "sim.input",
+                    &json!({"entity": lying, "stance": "prone"}),
+                )?;
+            }
+            30 => {
+                // Through the first one's leg, 6 cm into the second one's.
+                run(&mut play.session, "sim.fire", &json!({"entity": leg}))?;
+            }
+            61 => {
+                // Through the thin helmet, into the head.
+                run(&mut play.session, "sim.fire", &json!({"entity": head}))?;
+            }
+            91 => {
+                // The ceramic plate stops it.
+                run(&mut play.session, "sim.fire", &json!({"entity": chest}))?;
+            }
+            121 => {
+                // Into the head of the one lying face down, from the north.
+                run(
+                    &mut play.session,
+                    "sim.fire",
+                    &json!({"entity": north, "yaw_deg": 180}),
+                )?;
+            }
+            150 => {
+                // The shooter's right arm.
+                run(
+                    &mut play.session,
+                    "sim.fire",
+                    &json!({"entity": east, "yaw_deg": 90}),
+                )?;
+            }
+            180 | 192 => {
+                // It shoots all the same, aiming (which its arm no longer lets it).
+                run(
+                    &mut play.session,
+                    "sim.input",
+                    &json!({"entity": shooter, "fire": true, "aiming": true}),
+                )?;
+            }
+            204 => {
+                run(
+                    &mut play.session,
+                    "sim.input",
+                    &json!({"entity": shooter, "fire": false}),
+                )?;
+            }
+            _ => {}
+        }
+        let answer = run(
+            &mut play.session,
+            "sim.step",
+            &json!({"ticks": 1, "hash": false}),
+        )?;
+        for event in answer
+            .get("events")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            events.push(event.to_string());
+        }
+        if tick % CHECKPOINT_TICKS == 0 {
+            play.checkpoint()?;
+        }
+    }
+    // A round went through a body into the next, a plate stopped one, a limb was wounded and
+    // the wounded shot went wide: said, so a platform that parts names where.
+    if !events
+        .iter()
+        .any(|e| e.contains("\"event\":\"penetrate\"") && e.contains("\"zone\":\"leg_right\""))
+    {
+        return Err("no round went through a leg into the next body".to_string());
+    }
+    if !events
+        .iter()
+        .any(|e| e.contains("\"event\":\"hit\"") && e.contains("\"plate\":\"ceramic_plate\""))
+    {
+        return Err("no plate stopped a round".to_string());
+    }
+    let state = run(&mut play.session, "sim.state", &json!({"hash": false}))?;
+    let limbs = state
+        .get("characters")
+        .and_then(Value::as_array)
+        .and_then(|cs| {
+            cs.iter()
+                .find(|c| c["name"] == "Shooter")
+                .and_then(|c| c.get("limbs"))
+                .cloned()
+        })
+        .ok_or("the shooter's limbs are not listed")?;
+    if limbs.get("arm_right").and_then(Value::as_f64) != Some(0.0) {
+        return Err(format!("the shooter's arm is not disabled: {limbs}"));
+    }
+    let mut all = StateHasher::new();
+    for event in &events {
+        all.write_str(event);
+    }
+    hashes.push((format!("{} events", events.len()), hex(all.finish())));
+    hashes.push(("limbs".to_owned(), hash_text(&limbs.to_string())));
+    Ok(())
+}
+
 /// Two scatters on the example world, one over the whole terrain with a minimum distance and
 /// a slope limit, one in a circle with a clearing: each answer, then the document's text.
 pub fn scatter(hashes: &mut Hashes) -> Result<(), String> {

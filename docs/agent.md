@@ -459,8 +459,8 @@ Fighting is three components and two commands; they name no weapon, a pack fills
   pitch for the drop.
 - **Hits.** A projectile hits the terrain, any shape (solid or not), the collider boxes of
   models and characters (a capsule from feet to head): a `hit` event `{projectile, shooter,
-  target, point, normal, speed_mps, energy_j, material?, depth_m?}`; `target` is null for the
-  terrain. `sim.step` and `sim.state` list the `projectiles` in flight, with each round's
+  target, point, normal, speed_mps, energy_j, material?, depth_m?, zone?, plate?}`; `target` is
+  null for the terrain. `sim.step` and `sim.state` list the `projectiles` in flight, with each round's
   `energy_j` and how many surfaces have `turns` it.
 - **Materials.** A world's `materials` table says how hard each material is to go through
   (`resistance_mpa`), whether it bounces a round off at a grazing angle (`ricochet_deg`) and how
@@ -474,8 +474,21 @@ Fighting is three components and two commands; they name no weapon, a pack fills
   of energy stops in the layer: a `hit` with its `depth_m`. Nothing names a material: every
   round stops at the first thing it meets. `world.inspect` lists the table
   (`design/ballistics.md`, *Materials*).
-- **`health`** `{max, current, armor}`: a hit takes `energy_j * damage_per_joule - armor`. At 0
-  a `down` event `{who: shooter, target}`; a character that is down stops and takes no input.
+- **Bodies** (`design/ballistics.md`, *Bodies*). Give a character a `hit_zones` component
+  (`{"type": "hit_zones"}` for the defaults: `head`, `thorax`, `abdomen`, `pelvis`, the arms and
+  the legs) and a round asks which `zone` it entered, where the character's posture puts it (a
+  prone one presents its head to a low round from the front). A `plates` component
+  (`{"zone": "thorax", "facing": "front", "material": "ceramic_plate", "thickness_m": 0.02}`,
+  a helmet `facing: "all"`) stops a round by its material's numbers (`hit` with `plate`: the body
+  takes a tenth), lets it through or bounces it off. `launcher.tissue_depth_m` (0.25 for a 5.56
+  with a steel tip) lets a round go through a limb or a body into what is behind: a `penetrate`
+  event per zone passed. Each zone has a share of the damage (`damage`, 4 for the head) and may
+  down at once above an energy (`down_above_j`); a limb's zone lowers that limb's function
+  (`sim.state` lists `limbs`): a wounded arm shoots wide and cannot aim, a wounded leg slows.
+- **`health`** `{max, current, armor}`: a hit takes `energy_j * damage_per_joule - armor` (times
+  the zone's share where the character has hit zones). At 0
+  a `down` event `{who: shooter, target, zone?}`; a character that is down stops and takes no
+  input.
 - **Hearing.** A shot gives a `heard` event `{who: listener, target: shooter, point}` to every
   character within the launcher's `sound_range_m`.
 - **Seeing.** A character sees another within its view range, its field of view and a clear

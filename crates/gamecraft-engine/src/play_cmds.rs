@@ -9,7 +9,9 @@ use crate::session::{Handler, Registration, Session};
 use crate::spec::{CommandSpec, ParamType as T, param, spec};
 use crate::triggers::{self, Happening};
 use gamecraft_sim::stance::{HEAD_YAW_LIMIT_DEG, HEAD_YAW_LIMIT_PRONE_DEG};
-use gamecraft_sim::{Face, Input, MAX_PITCH_DEG, MAX_STEP_TICKS, Posture, Sim, Stance, TICK_HZ};
+use gamecraft_sim::{
+    Face, Input, Limbs, MAX_PITCH_DEG, MAX_STEP_TICKS, Posture, Sim, Stance, TICK_HZ,
+};
 use gamecraft_world::{EntityId, Terrain, World};
 use serde_json::{Map, Value, json};
 
@@ -45,7 +47,8 @@ const CHARACTERS_DOC: &str = "[{id, name, position, rotation_y_deg, pitch_deg (a
     water_depth_m: number | null (the water it stands in), health: {max, current, armor, down} | \
     null, behaviour: {state, ...} | null, magazine: {left, shots, ready_in_s, reloading} | \
     null, stance: \"stand\" | \"crouch\" | \"prone\", stance_height: 0 to 1, lean: -1 to 1, \
-    head_yaw_deg, head_pitch_deg, eye: [x, y, z]}";
+    head_yaw_deg, head_pitch_deg, eye: [x, y, z], limbs?: {arm_left, arm_right, leg_left, \
+    leg_right}}";
 
 const INPUT_DOC: &str = "{entity, forward, right, yaw_deg, pitch_deg, run, jump, interact, fire, \
     aiming, face: [x, z] | null, face_entity: id | null, face_pitch, stance, stance_height, \
@@ -75,7 +78,7 @@ fn characters(sim: &Sim) -> Vec<Value> {
     sim.bodies()
         .filter_map(|(id, body)| {
             let e = sim.world().entity(id).filter(|e| e.character().is_some())?;
-            Some(json!({
+            let mut listed = json!({
                 "id": e.id.0,
                 "name": e.name,
                 "position": e.position,
@@ -94,9 +97,27 @@ fn characters(sim: &Sim) -> Vec<Value> {
                 "head_yaw_deg": body.posture.head_yaw_deg,
                 "head_pitch_deg": body.posture.head_pitch_deg,
                 "eye": sim.eye(e.id),
-            }))
+            });
+            // Only while a limb is wounded: a sound body lists none.
+            if body.limbs.wounded()
+                && let Value::Object(fields) = &mut listed
+            {
+                fields.insert("limbs".to_owned(), limbs_json(body.limbs));
+            }
+            Some(listed)
         })
         .collect()
+}
+
+/// `{arm_left, arm_right, leg_left, leg_right}`: how much function each limb has left, 1
+/// sound to 0 disabled.
+fn limbs_json(limbs: Limbs) -> Value {
+    json!({
+        "arm_left": limbs.arm_left,
+        "arm_right": limbs.arm_right,
+        "leg_left": limbs.leg_left,
+        "leg_right": limbs.leg_right,
+    })
 }
 
 /// The `hash` parameter shared by `sim.step` and `sim.state`.
@@ -238,8 +259,10 @@ fn step_spec() -> CommandSpec {
          triggers that fired (at most 1000 of each; `events_omitted` and `fired_omitted` count \
          the rest). Projectiles fly, hit (`hit` events), go through what they can (`penetrate`) \
          or bounce off a surface they meet at a grazing angle (`ricochet`; design/ballistics.md), \
-         take health (`down` at 0) and are heard (`heard`); behaviours decide; started timers \
-         run down (`timer` events). Refused \
+         take health (`down` at 0) and are heard (`heard`); in a character with hit zones a \
+         round asks which `zone` it entered, meets the `plate` over it first and takes the \
+         zone's share of the damage (design/ballistics.md, Bodies); behaviours decide; started \
+         timers run down (`timer` events). Refused \
          while the terrain names a heightmap that has no samples yet: there is no ground to \
          stand on.",
         vec![
@@ -249,10 +272,10 @@ fn step_spec() -> CommandSpec {
         ],
         &format!(
             "{{tick, time_s, hash?, characters: {CHARACTERS_DOC}, projectiles: [{PROJECTILE_DOC}], \
-             events: [{{tick, event, who?, zone?, target?, at_s?, name?, timer?, projectile?, \
-             shooter?, point?, normal?, speed_mps?, energy_j?, material?, depth_m?, exit?, \
-             thickness_m?, entry_speed_mps?, entry_energy_j?}}], fired: [{{trigger, tick, \
-             event, ok, error?}}]}}"
+             events: [{{tick, event, who?, zone?, plate?, target?, at_s?, name?, timer?, \
+             projectile?, shooter?, point?, normal?, speed_mps?, energy_j?, material?, \
+             depth_m?, exit?, thickness_m?, entry_speed_mps?, entry_energy_j?}}], fired: \
+             [{{trigger, tick, event, ok, error?}}]}}"
         ),
         json!({"seconds": 0.5}),
     )

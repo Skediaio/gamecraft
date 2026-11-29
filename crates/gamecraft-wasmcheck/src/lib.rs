@@ -6,7 +6,8 @@
 //! through to the end, `query.aim` solutions, a 4 km noise terrain's height field, a
 //! scatter, a road that levels the ground under it, the navigation mesh of a built world and
 //! characters walking it, a burst through walls and off a plate (materials, penetration and
-//! ricochet), a launcher's sight and zero (the elevation it is solved to, bit for bit), and
+//! ricochet), soldiers with hit zones, plates and a round through one into the next, a
+//! launcher's sight and zero (the elevation it is solved to, bit for bit), and
 //! the scene of the physics spike: 200 rigid bodies stepped
 //! through the simulation's physics adapter (`gamecraft_sim::physics`), the oracle that the
 //! physics library gives the same bits on every target. `cargo xtask wasm-hash` runs them
@@ -103,6 +104,10 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "penetration-burst",
         run: scenarios::penetration,
+    },
+    Scenario {
+        name: "hit-zones",
+        run: scenarios::hit_zones,
     },
 ];
 

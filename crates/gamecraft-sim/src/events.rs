@@ -79,9 +79,20 @@ pub enum EventKind {
         /// materials.
         #[serde(skip_serializing_if = "Option::is_none")]
         depth_m: Option<f64>,
+        /// The zone of a character's body it hit, as the body names it (`head`); left out when
+        /// the target is not a character with hit zones (`crate::zones`).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        zone: Option<String>,
+        /// The plate it stopped in, by the material it is made of (`sheet_steel`); left out
+        /// when no plate was met. What such a hit costs the body is a stated share of its
+        /// damage ([`crate::zones::BLUNT_SHARE`]).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        plate: Option<String>,
     },
     /// A projectile went through a solid layer and flies on: `who` fired it, `target` is the
-    /// entity whose shape or collider it went through.
+    /// entity whose shape or collider it went through. Through a character's body it is one
+    /// event per zone it passed (`zone`, no material: a body is not a material) and one for a
+    /// plate it went through (`zone` under it, `material`).
     Penetrate {
         /// The projectile's number.
         projectile: u64,
@@ -95,8 +106,14 @@ pub enum EventKind {
         exit: [f64; 3],
         /// The surface's outward normal at the entry.
         normal: [f64; 3],
-        /// The material it went through, as the surface names it.
-        material: String,
+        /// The material it went through, as the surface names it; left out for a zone of a
+        /// character's body.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        material: Option<String>,
+        /// The zone of a character's body it went through (`arm_left`), or that a plate it went
+        /// through covers; left out for everything else.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        zone: Option<String>,
         /// The length of its path through the layer, metres.
         thickness_m: f64,
         /// Its speed and energy going in, metres per second and joules.
@@ -129,12 +146,17 @@ pub enum EventKind {
         speed_mps: f64,
         energy_j: f64,
     },
-    /// A hit used up the health of `target`; `who` fired it.
+    /// A hit used up the health of `target`, or downed it by the rule of the zone it hit
+    /// (`down_above_j`); `who` fired it.
     Down {
         /// The shooter (`$who`).
         who: EntityId,
         /// The entity that went down (`$target`).
         target: EntityId,
+        /// The zone of its body the hit that downed it was in (`head`); left out when it has
+        /// no hit zones.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        zone: Option<String>,
     },
     /// The character `who` heard a shot of `target`.
     Heard {

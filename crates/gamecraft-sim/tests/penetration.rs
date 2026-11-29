@@ -37,6 +37,7 @@ fn m855() -> Launcher {
         zero_m: None,
         diameter_mm: Some(5.7),
         penetrator: 0.6,
+        tissue_depth_m: None,
     }
 }
 
@@ -212,7 +213,7 @@ fn a_556_round_goes_through_drywall_keeps_most_of_its_speed_and_hits_what_is_beh
     assert!((point[2] + 10.0).abs() < 1e-4, "{point:?}");
     assert!((exit[2] + 10.012).abs() < 1e-4, "{exit:?}");
     assert_eq!(normal, [0.0, 0.0, 1.0]);
-    assert_eq!(material, "drywall");
+    assert_eq!(material.as_deref(), Some("drywall"));
     assert!((thickness_m - 0.012).abs() < 1e-4, "{thickness_m}");
     // At 10 m the round carries about 1660 J. The board costs 3.24 J/mm2 of its 65 per mm2 of
     // front: 95 % of the energy and 97.5 % of the speed are left.
@@ -432,7 +433,7 @@ fn a_shallow_angle_on_sheet_steel_bounces_and_a_steep_one_goes_in() {
     else {
         panic!("{:?}", names(&events))
     };
-    assert_eq!(material, "sheet_steel");
+    assert_eq!(material.as_deref(), Some("sheet_steel"));
     assert!((thickness_m - 0.001155).abs() < 2e-5, "{thickness_m}");
     // 6.2 J/mm2 of 40: it keeps 84 %.
     assert!(energy_j / entry_energy_j > 0.82 && energy_j / entry_energy_j < 0.88);
@@ -637,7 +638,7 @@ fn the_parts_of_a_model_are_made_of_what_their_nodes_say_else_of_the_entity() {
     let EventKind::Penetrate { material, .. } = one(&events, "penetrate") else {
         panic!("{:?}", names(&events))
     };
-    assert_eq!(material, "wood");
+    assert_eq!(material.as_deref(), Some("wood"));
 }
 
 #[test]

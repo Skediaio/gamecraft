@@ -35,6 +35,7 @@ fn rifle() -> Launcher {
         zero_m: None,
         diameter_mm: None,
         penetrator: 1.0,
+        tissue_depth_m: None,
     }
 }
 
@@ -279,7 +280,7 @@ fn a_hit_takes_health_by_the_energy_rule_and_downs_at_zero() {
     for _ in 0..600 {
         sim.step(1);
         for e in sim.take_events() {
-            if let EventKind::Down { who, target: t } = e.kind {
+            if let EventKind::Down { who, target: t, .. } = e.kind {
                 downs.push((who, t));
             }
         }

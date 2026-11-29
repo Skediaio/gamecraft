@@ -3,8 +3,8 @@
 use crate::error::Ctx;
 use crate::limits::MAX_COORDINATE_M;
 use crate::{
-    Behaviour, Cable, Camera, Character, Component, Decal, Health, Interactable, Launcher, Light,
-    MadeOf, Model, Plant, Road, Scale, Shape, Water, WorldError, Zone,
+    Behaviour, Cable, Camera, Character, Component, Decal, Health, HitZone, HitZones, Interactable,
+    Launcher, Light, MadeOf, Model, Plant, Plates, Road, Scale, Shape, Water, WorldError, Zone,
 };
 use gamecraft_math::{MAX_TILT_DEG, Orientation};
 use serde::{Deserialize, Serialize};
@@ -397,6 +397,42 @@ impl Entity {
         })
     }
 
+    /// The `hit_zones` component, if any: the zones of a character's body that differ from
+    /// the defaults. Whether the character has hit zones at all is [`Entity::has_zones`].
+    pub fn hit_zones(&self) -> Option<&HitZones> {
+        self.components.iter().find_map(|c| match c {
+            Component::HitZones(z) => Some(z),
+            _ => None,
+        })
+    }
+
+    /// The `plates` component, if any: the armour a character wears over zones of its body.
+    pub fn plates(&self) -> Option<&Plates> {
+        self.components.iter().find_map(|c| match c {
+            Component::Plates(p) => Some(p),
+            _ => None,
+        })
+    }
+
+    /// Whether a round that meets this character asks where it hit: it has a `hit_zones` or a
+    /// `plates` component (and a `character`). [`Entity::zones`] gives the zones.
+    pub fn has_zones(&self) -> bool {
+        self.character().is_some() && (self.hit_zones().is_some() || self.plates().is_some())
+    }
+
+    /// The zones of the character's body: what its `hit_zones` component says over the
+    /// defaults ([`HitZones::effective`]), or the defaults alone for a character without the
+    /// component. Empty for anything that is not a character.
+    pub fn zones(&self) -> Vec<HitZone> {
+        if self.character().is_none() {
+            return Vec::new();
+        }
+        match self.hit_zones() {
+            Some(z) => z.effective(),
+            None => HitZone::defaults().to_vec(),
+        }
+    }
+
     /// Whether the entity has a `health` component that is used up.
     pub fn is_down(&self) -> bool {
         self.health().is_some_and(Health::is_down)
@@ -496,6 +532,21 @@ impl Entity {
         }
         for c in &self.components {
             c.validate(ctx)?;
+        }
+        // Hit zones and plates belong to a character, and a plate covers one of its zones.
+        for kind in ["hit_zones", "plates"] {
+            if self.components.iter().any(|c| c.kind() == kind) && self.character().is_none() {
+                return Err(ctx.invalid(
+                    format!("components.{kind}"),
+                    "set",
+                    format!(
+                        "the `{kind}` component says where a round hits a character; add a \n                         `character` component first or remove it"
+                    ),
+                ));
+            }
+        }
+        if let Some(plates) = self.plates() {
+            plates.check_zones(ctx, &self.zones())?;
         }
         Ok(())
     }

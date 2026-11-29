@@ -28,6 +28,7 @@ fn armed_world() -> World {
                 zero_m: Some(300.0),
                 diameter_mm: None,
                 penetrator: 1.0,
+                tissue_depth_m: None,
             }),
             Component::Health(Health {
                 max: 120.0,

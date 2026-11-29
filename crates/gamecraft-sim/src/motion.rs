@@ -69,8 +69,14 @@ pub(crate) fn clamp_to_disc(forward: f64, right: f64) -> (f64, f64) {
 
 /// The horizontal velocity (x, z) an input asks of a character in the posture `posture`: its
 /// walking speed times the posture's share of it, or its running speed when it asks to run and
-/// may (standing only).
-fn wanted_velocity(input: &Input, character: &Character, posture: &Posture) -> (f64, f64) {
+/// may (standing only); and times `legs`, the share its legs still give (1 while they are
+/// sound).
+fn wanted_velocity(
+    input: &Input,
+    character: &Character,
+    posture: &Posture,
+    legs: f64,
+) -> (f64, f64) {
     let (forward, right) = clamp_to_disc(input.forward, input.right);
     let f = yaw_forward(input.yaw_deg);
     // The facing turned 90 degrees clockwise seen from above.
@@ -79,11 +85,12 @@ fn wanted_velocity(input: &Input, character: &Character, posture: &Posture) -> (
     // product with a finite speed stays finite.
     let dx = f.x * forward + rx * right;
     let dz = f.z * forward + rz * right;
+    let legs = if legs.is_finite() { legs } else { 1.0 };
     let speed = if input.run && posture.may_run() {
         character.run_speed_mps
     } else {
         character.walk_speed_mps * posture.speed_share()
-    };
+    } * legs.clamp(0.0, 1.0);
     let (vx, vz) = (dx * speed, dz * speed);
     if vx.is_finite() && vz.is_finite() {
         (vx, vz)
@@ -376,7 +383,7 @@ impl Surroundings<'_> {
         let (rotation_y_deg, (vx, vz), jump) = match input {
             Some(i) => (
                 i.yaw_deg,
-                wanted_velocity(i, character, &posture),
+                wanted_velocity(i, character, &posture, body.limbs.speed_share()),
                 i.jump && posture.may_run(),
             ),
             None => (state.rotation_y_deg, (0.0, 0.0), false),
@@ -462,6 +469,7 @@ impl Surroundings<'_> {
                 velocity: [vx, vy, vz],
                 grounded,
                 posture,
+                limbs: body.limbs,
             },
         };
         let finite = next.position.iter().all(|v| v.is_finite())
@@ -497,7 +505,7 @@ mod tests {
             right: 1.0,
             ..Input::default()
         };
-        let (vx, vz) = wanted_velocity(&input, &c, &Posture::default());
+        let (vx, vz) = wanted_velocity(&input, &c, &Posture::default(), 1.0);
         assert_eq!(
             (vx, vz.abs()),
             (c.walk_speed_mps, 0.0),
@@ -517,7 +525,7 @@ mod tests {
             yaw_deg: 45.0,
             ..Input::default()
         };
-        let (vx, vz) = wanted_velocity(&input, &c, &Posture::default());
+        let (vx, vz) = wanted_velocity(&input, &c, &Posture::default(), 1.0);
         assert!(vx.is_finite() && vz.is_finite());
     }
 
@@ -534,12 +542,18 @@ mod tests {
             upright: 0.2,
             ..Posture::default()
         };
-        let speed = |p: &Posture| {
-            let (vx, vz) = wanted_velocity(&input, &c, p);
+        let speed = |p: &Posture, legs: f64| {
+            let (vx, vz) = wanted_velocity(&input, &c, p, legs);
             (vx * vx + vz * vz).sqrt()
         };
-        assert_eq!(speed(&standing), c.run_speed_mps);
+        assert_eq!(speed(&standing, 1.0), c.run_speed_mps);
         // Prone at its top notch: a quarter of the walk, run or not.
-        assert!((speed(&lying) - 0.25 * c.walk_speed_mps).abs() < 1e-12);
+        assert!((speed(&lying, 1.0) - 0.25 * c.walk_speed_mps).abs() < 1e-12);
+        // Legs that give a quarter: a quarter of the speed; the share is clamped, and a share
+        // that is not a number is a sound pair of legs.
+        assert!((speed(&standing, 0.25) - 0.25 * c.run_speed_mps).abs() < 1e-12);
+        assert!((speed(&lying, 0.5) - 0.125 * c.walk_speed_mps).abs() < 1e-12);
+        assert_eq!(speed(&standing, f64::NAN), c.run_speed_mps);
+        assert_eq!(speed(&standing, 7.0), c.run_speed_mps);
     }
 }

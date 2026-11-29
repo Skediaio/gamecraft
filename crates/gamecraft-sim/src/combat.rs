@@ -36,6 +36,11 @@
 //! - **Damage.** A hit takes `energy_j * damage_per_joule - armor` (at least 0) from the
 //!   `health` of the entity hit, `energy_j` being `mass * speed^2 / 2` at the hit; the hit that
 //!   brings it to 0 produces a `down` event. A downed character takes no input and stops.
+//! - **Bodies with hit zones** ([`crate::zones`]). A character with a `hit_zones` or a `plates`
+//!   component is not one volume: the round meets the zones of its body where its posture puts
+//!   them, a plate over a zone first, and what each zone it passes costs it (its share of the
+//!   damage, its rule that downs at once, a limb's function) is written when the substep is
+//!   flown. A round that leaves such a body flies on into what is behind it.
 
 use gamecraft_math::{Portable, Rng, deg_to_rad, yaw_forward};
 use gamecraft_world::limits::MAX_COORDINATE_M;
@@ -49,6 +54,7 @@ use crate::cells::{Capsule, CharacterCells};
 use crate::index::SpatialIndex;
 use crate::penetrate;
 use crate::ray::{self, Strike};
+use crate::zones::Wound;
 use crate::{Body, EventKind, FALL_FLOOR_M, PROJECTILE_SUBSTEPS, Posture};
 
 /// The label of the dispersion's random stream (forked from the world seed).
@@ -89,6 +95,13 @@ pub struct Projectile {
     pub diameter_mm: Option<f64>,
     /// How well it gets through hard materials (from the launcher).
     pub penetrator: f64,
+    /// How far it goes through a body's tissue (from the launcher): `None`, it stops in the
+    /// first zone it enters.
+    pub tissue_depth_m: Option<f64>,
+    /// How much of that depth it has left once it has been through tissue (a round that leaves
+    /// a body goes into the next with what is left). Part of the state hash only once it is
+    /// less than [`Self::tissue_depth_m`].
+    pub tissue_left_m: Option<f64>,
     /// How many surfaces have turned it so far (it went through them or bounced off them): the
     /// first took its stability, and each numbers its random draws. Part of the state hash
     /// once it is not 0.
@@ -282,6 +295,8 @@ pub(crate) fn launch(world: &World, launcher: &Launcher, shot: &Shot) -> Project
         max_flight_s: launcher.max_flight_s,
         diameter_mm: launcher.diameter_mm,
         penetrator: launcher.penetrator,
+        tissue_depth_m: launcher.tissue_depth_m,
+        tissue_left_m: launcher.tissue_depth_m,
         turns: 0,
     }
 }
@@ -340,14 +355,10 @@ pub(crate) fn try_fire(
 pub(crate) enum Cast<'a> {
     /// Through the cells of the tick: the characters near the segment, in id order.
     Cells(&'a CharacterCells),
-    /// Every character of the running world, in id order: the reference the cells are
-    /// checked against, at a cost that grows with their number.
-    Walk {
-        /// The characters, in id order.
-        characters: &'a [EntityId],
-        /// Their bodies (their postures).
-        bodies: &'a BTreeMap<EntityId, Body>,
-    },
+    /// Every character of the running world ([`Field::characters`], its posture in
+    /// [`Field::bodies`]), in id order: the reference the cells are checked against, at a
+    /// cost that grows with their number.
+    Walk,
 }
 
 /// The `heard` events of a shot from `point` by `shooter`: every character but the shooter,
@@ -440,17 +451,19 @@ pub(crate) fn impact<'a>(
                 test(capsule.id, (capsule.a, capsule.b, capsule.radius));
             }
         }
-        Cast::Walk { characters, bodies } => {
+        Cast::Walk => {
             // The characters: few, and they move every tick.
-            for &id in *characters {
+            for &id in field.characters {
                 let Some(e) = world.entity(id) else {
                     continue;
                 };
                 let Some(c) = e.character() else {
                     continue;
                 };
-                let posture = bodies.get(&id).map_or_else(Posture::default, |b| b.posture);
-                test(e.id, posture.capsule(e.position, e.rotation_y_deg, c));
+                test(
+                    e.id,
+                    field.posture(id).capsule(e.position, e.rotation_y_deg, c),
+                );
             }
         }
     }
@@ -499,21 +512,23 @@ pub fn substep(
 /// Flies one projectile one tick. The events of its flight, and whether it still flies: the
 /// `penetrate` and `ricochet` events of the surfaces it passed, and, when its flight ended,
 /// the `hit` (with the material it stopped in and how deep, when it did) and maybe a `down`.
-/// Damage is written into `world`. The characters are found through `cast`; the ones whose
-/// capsule the substeps tested are counted in `tests`.
+/// Damage is written into `world`, and what a body with hit zones lost into its `bodies` (a
+/// limb's function). `bodies` are the characters' (their postures). The characters are found
+/// through `cast`; the ones whose capsule the substeps tested are counted in `tests`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn fly<'a>(
     world: &'a mut World,
     heights: Option<&'a HeightField>,
     index: &'a SpatialIndex,
     characters: &'a [EntityId],
-    bodies: &'a BTreeMap<EntityId, Body>,
+    bodies: &'a mut BTreeMap<EntityId, Body>,
     cast: &Cast<'a>,
     tests: &mut u64,
     p: &mut Projectile,
 ) -> (Vec<EventKind>, bool) {
     let mut events = Vec::new();
     let mut near = Vec::new();
+    let mut wounds = Vec::new();
     for _ in 0..PROJECTILE_SUBSTEPS {
         let next = substep(
             &world.environment,
@@ -529,13 +544,13 @@ pub(crate) fn fly<'a>(
         {
             return (events, false);
         }
-        let Some(struck) = penetrate::segment(
+        let Some(mut struck) = penetrate::segment(
             &Field {
                 world,
                 heights,
                 index,
                 characters,
-                bodies,
+                bodies: &*bodies,
             },
             cast,
             p,
@@ -544,13 +559,22 @@ pub(crate) fn fly<'a>(
             &mut near,
             tests,
             &mut events,
+            &mut wounds,
         ) else {
+            // A body it went through in this substep lost what it lost all the same.
+            for wound in wounds.drain(..) {
+                wound_body(world, bodies, p, wound, &mut events);
+            }
             p.age_s += SUBSTEP_S;
             if p.age_s >= p.max_flight_s || gone(heights, p.position) {
                 return (events, false);
             }
             continue;
         };
+        // What the bodies it went through lost comes first: it happened before this hit.
+        for wound in wounds.drain(..) {
+            wound_body(world, bodies, p, wound, &mut events);
+        }
         events.push(EventKind::Hit {
             projectile: p.id,
             shooter: p.shooter,
@@ -559,10 +583,15 @@ pub(crate) fn fly<'a>(
             normal: struck.normal,
             speed_mps: struck.speed_mps,
             energy_j: struck.energy_j,
-            material: struck.material,
+            material: struck.material.clone(),
             depth_m: struck.depth_m,
+            zone: struck.zone.clone(),
+            plate: struck.plate.clone(),
         });
-        if let Some(target) = struck.target
+        if let Some(wound) = struck.wound.take() {
+            // A body with hit zones: what its zones took.
+            wound_body(world, bodies, p, wound, &mut events);
+        } else if let Some(target) = struck.target
             && let Some(health) = world.entity_mut(target).and_then(Entity::health_mut)
             && !health.is_down()
         {
@@ -574,10 +603,55 @@ pub(crate) fn fly<'a>(
                 events.push(EventKind::Down {
                     who: p.shooter,
                     target,
+                    zone: None,
                 });
             }
         }
         return (events, false);
     }
     (events, true)
+}
+
+/// Writes what a round cost a character with hit zones (`wound`, from [`crate::zones`]): its
+/// health loses the energy each zone took times `damage_per_joule` and its share, less its
+/// `armor` (once); a zone whose rule it reached downs it whatever its health; a limb loses
+/// function. A character that is down already loses nothing more. The `down` event says the
+/// zone.
+fn wound_body(
+    world: &mut World,
+    bodies: &mut BTreeMap<EntityId, Body>,
+    p: &Projectile,
+    wound: Wound,
+    events: &mut Vec<EventKind>,
+) {
+    let target = wound.target;
+    for limb in gamecraft_world::Limb::ALL {
+        if let Some(lost) = wound.lost.get(limb.index()).copied()
+            && lost > 0.0
+            && let Some(body) = bodies.get_mut(&target)
+        {
+            body.limbs.wound(limb, lost);
+        }
+    }
+    let Some(health) = world.entity_mut(target).and_then(Entity::health_mut) else {
+        return;
+    };
+    if health.is_down() {
+        return;
+    }
+    let damage = (wound.damage * p.damage_per_joule - health.armor).max(0.0);
+    if damage.is_finite() {
+        health.current = (health.current - damage).max(0.0);
+    }
+    if wound.down.is_some() && !health.is_down() {
+        // The zone's rule: down at once, whatever is left.
+        health.current = 0.0;
+    }
+    if health.is_down() {
+        events.push(EventKind::Down {
+            who: p.shooter,
+            target,
+            zone: wound.zone,
+        });
+    }
 }

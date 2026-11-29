@@ -61,7 +61,12 @@ Since then: scenario data (zones, objectives, timers, triggers; `design/scenario
 (`design/ballistics.md`) with materials (a `materials` table of the document, a `material`
 component, the ground's `material` and what the collider nodes of a model asset are made of:
 what a round goes through, stops in or bounces off; `design/ballistics.md`, *Materials*), the
-posture of a character (stance, adjustable height, lean and free
+(`design/ballistics.md`) with materials (a `materials` table of the document, a `material`
+component, the ground's `material` and what the collider nodes of a model asset are made of:
+what a round goes through, stops in or bounces off; `design/ballistics.md`, *Materials*), hit
+zones of a character's body and the plates over them (`hit_zones` and `plates` components:
+where a round hits, what it costs there and what its armour does, by the round's own
+`tissue_depth_m`; `design/ballistics.md`, *Bodies*), the posture of a character (stance, adjustable height, lean and free
 look: state of the simulation, `design/stance.md`), cover in vegetation (the leaves of the
 plants along a line of sight as partial occluders, computed in the simulation's `vegetation`
 from the mature size, the crown base and the leaf density per kind that the engine's plant

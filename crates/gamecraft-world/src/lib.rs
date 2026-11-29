@@ -45,6 +45,9 @@
 //! them, and the world's `materials` table says how hard each is to go through
 //! ([`material`]).
 //!
+//! A `hit_zones` component and a `plates` component say where a round hits a character and
+//! what it costs there ([`body`]).
+//!
 //! The document's text can be had in pieces, one per entity, and kept up to date for the
 //! entities a change touched ([`Text`]); [`World::changes_since`] says which entities those
 //! are.
@@ -54,6 +57,7 @@
 
 pub mod attachments;
 mod bake;
+pub mod body;
 pub mod cable;
 pub mod camera;
 mod combat;
@@ -94,6 +98,7 @@ pub use attachments::{
     is_socket_name, list_sockets, place, socket_name_of, walk,
 };
 pub use bake::Baked;
+pub use body::{HitZone, HitZones, Limb, Plate, PlateFacing, Plates};
 pub use cable::{Cable, PlacedCable};
 pub use camera::{CAMERA_FOV_DEFAULT_DEG, Camera};
 pub use combat::{Behaviour, BehaviourMode, Health, Launcher, WalkStyle};

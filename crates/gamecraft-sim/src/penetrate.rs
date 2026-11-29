@@ -25,7 +25,8 @@
 //! - **The rest.** A round without a `diameter_mm`, a surface that names no material or one the
 //!   world does not have, and the ground (which has no far side): the round stops there, as
 //!   every round did before materials. A character's body is not a material: a round stops in
-//!   it ([`crate::combat`]).
+//!   it ([`crate::combat`]), unless the character has hit zones, and then
+//!   [`zones`](crate::zones) walks it through them (a plate is a layer like any other).
 //!
 //! Every draw comes from the world's seed, forked by a label, the round's id and its number of
 //! turns, so a replay gives the same flight on every platform. A round goes on from a surface
@@ -40,6 +41,7 @@ use crate::cells::Capsule;
 use crate::combat::{Cast, Field, Projectile, cone_offset, impact};
 use crate::events::EventKind;
 use crate::ray;
+use crate::zones::{self, Met, Wound};
 
 /// Share of its ballistic coefficient a round keeps after the first surface that turned it: it
 /// has lost its stability and tumbles, which multiplies its drag (a tuning value; the usual
@@ -184,7 +186,7 @@ pub(crate) fn turn(rng: &mut Rng, radius_mrad: f64, dir: [f64; 3]) -> [f64; 3] {
 
 /// `dir` as it is when it points out of the surface with outward unit `normal`; otherwise its
 /// mirror image across the surface: a bounced round does not turn back into what it left.
-fn away_from(dir: [f64; 3], normal: [f64; 3]) -> [f64; 3] {
+pub(crate) fn away_from(dir: [f64; 3], normal: [f64; 3]) -> [f64; 3] {
     let into = dot(dir, normal);
     if into >= 0.0 {
         return dir;
@@ -197,8 +199,9 @@ fn away_from(dir: [f64; 3], normal: [f64; 3]) -> [f64; 3] {
     ray::normalize(mirrored).unwrap_or(dir)
 }
 
-/// The round is turned by a surface: the first time it loses its stability.
-fn upset(p: &mut Projectile) {
+/// The round is turned by a surface (or went through a body): the first time it loses its
+/// stability.
+pub(crate) fn upset(p: &mut Projectile) {
     if p.turns == 0 {
         p.ballistic_coefficient *= TUMBLED_BC_SHARE;
     }
@@ -223,6 +226,13 @@ pub(crate) struct Struck {
     /// How far the round went into the material before it stopped, metres; `None` when it did
     /// not go in.
     pub(crate) depth_m: Option<f64>,
+    /// The zone of a character's body it stopped in; `None` for everything else.
+    pub(crate) zone: Option<String>,
+    /// The plate it stopped in, by its material; `None` when no plate was met.
+    pub(crate) plate: Option<String>,
+    /// What a body it went into lost; `None` for a surface, the ground and a character without
+    /// hit zones (whose damage is the one it always took).
+    pub(crate) wound: Option<Wound>,
 }
 
 fn speed_of(v: [f64; 3]) -> f64 {
@@ -232,9 +242,10 @@ fn speed_of(v: [f64; 3]) -> f64 {
 /// Flies one projectile over one substep: from where it is to where the flight model puts it
 /// (`end`, with `end_velocity`), meeting what lies on the segment. `Some` when its flight ends
 /// at a surface it could not pass ([`Struck`]), with the `penetrate` and `ricochet` events of
-/// the surfaces it did pass before it in `events`; `None` when it flies on, and then it is at
-/// the end of what is left of the segment. With nothing on the segment it is exactly where the
-/// flight model puts it, as every round always was.
+/// the surfaces it did pass before it in `events` and what those cost the bodies they went
+/// through in `wounds`; `None` when it flies on, and then it is at the end of what is left of
+/// the segment. With nothing on the segment it is exactly where the flight model puts it, as
+/// every round always was.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn segment<'a>(
     field: &Field<'a>,
@@ -245,6 +256,7 @@ pub(crate) fn segment<'a>(
     near: &mut Vec<&'a Capsule>,
     tests: &mut u64,
     events: &mut Vec<EventKind>,
+    wounds: &mut Vec<Wound>,
 ) -> Option<Struck> {
     let start = p.position;
     let delta = [end[0] - start[0], end[1] - start[1], end[2] - start[2]];
@@ -286,12 +298,50 @@ pub(crate) fn segment<'a>(
             energy_j,
             material: name.map(str::to_owned),
             depth_m,
+            zone: None,
+            plate: None,
+            wound: None,
         };
         // Too many surfaces in one substep, or in this round's flight: the next one stops it.
         if met > MAX_SURFACES_PER_SUBSTEP || p.turns >= MAX_SURFACES_PER_ROUND {
             return Some(struck(None));
         }
         let normal = hit.normal;
+        // A character with hit zones: the round walks through them ([`zones`]). It stops in
+        // one, or leaves the body and the same substep goes on from where it came out.
+        if let Some(id) = strike.found.entity
+            && let Some(entity) = field.world.entity(id)
+            && entity.has_zones()
+            && let Some(met_body) = zones::meet(
+                field,
+                p,
+                entity,
+                &field.posture(id),
+                pos,
+                dir,
+                speed,
+                events,
+            )
+        {
+            match met_body {
+                Met::Stops(struck) => return Some(struck),
+                Met::GoesOn {
+                    used,
+                    point,
+                    dir: on,
+                    speed: out,
+                    wound,
+                } => {
+                    wounds.push(wound);
+                    pos = point;
+                    dir = on;
+                    remaining = (remaining - used).max(0.0);
+                    here = out;
+                    there = out;
+                    continue;
+                }
+            }
+        }
         // A round that is not described for materials, or a surface that names none or one the
         // world does not have: it stops here.
         let (Some(name), Some(material), Some(front)) = (
@@ -361,7 +411,8 @@ pub(crate) fn segment<'a>(
                     point,
                     exit: exit_point,
                     normal,
-                    material: name.to_owned(),
+                    material: Some(name.to_owned()),
+                    zone: None,
                     thickness_m: chord,
                     entry_speed_mps: speed,
                     entry_energy_j: energy_j,
