@@ -98,7 +98,8 @@ pub use cable::{Cable, PlacedCable};
 pub use camera::{CAMERA_FOV_DEFAULT_DEG, Camera};
 pub use combat::{Behaviour, BehaviourMode, Health, Launcher, WalkStyle};
 pub use component::{
-    Character, Component, Interactable, Light, Plant, Shape, ShapeKind, Tags, Zone, ZoneShape,
+    Character, Component, Interactable, Light, Plant, Shape, ShapeCollider, ShapeKind, Tags, Zone,
+    ZoneShape,
 };
 pub use decal::{Decal, DecalBlend, TEXTURE_STORE_DIR};
 pub use entity::{Entity, EntityDraft, EntityId, MAX_LAYER_CHARS, is_layer_name};

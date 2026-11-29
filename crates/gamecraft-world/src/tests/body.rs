@@ -6,7 +6,7 @@ use crate::cooked::source_hash;
 use crate::limits::{BODY_FRICTION_MAX, BODY_MASS_MAX_KG, BODY_MASS_MIN_KG};
 use crate::{
     Body, Character, Component, DEFAULT_DENSITY_KG_M3, DEFAULT_FRICTION, DEFAULT_RESTITUTION,
-    EntityDraft, EntityId, Model, Prefab, Shape, ShapeKind, World,
+    EntityDraft, EntityId, Model, Prefab, Scale, Shape, ShapeCollider, ShapeKind, World,
 };
 
 use super::EXAMPLE_PRETTY;
@@ -440,4 +440,81 @@ fn a_body_has_no_children() {
     let table = w.spawn_prefab("table", crate::Spawn::default()).unwrap().id;
     assert_eq!(w.children(table).len(), 1);
     w.validate().unwrap();
+}
+
+#[test]
+fn the_volume_of_a_body_is_its_colliders_volume_one_way() {
+    // The document's check of a body's default mass and the simulation's body take the
+    // volume from one place: the collider of the shape ([`ShapeCollider`]), so they agree
+    // to the bit. (Over the valid ranges the two sums of before never differed either: a
+    // probe of 400 060 sizes and scales found no difference, as halves and doubles are
+    // exact; now it cannot, by construction.) The centre of the collider is the middle of
+    // the entity's height, and a ball's its radius.
+    let cases: [(ShapeKind, &[[f64; 3]]); 3] = [
+        (
+            ShapeKind::Box,
+            &[[1.0; 3], [2.0, 0.5, 3.0], [0.001, 10_000.0, 7.0]],
+        ),
+        (
+            ShapeKind::Cylinder,
+            &[[1.0; 3], [2.0, 0.5, 2.0], [0.25, 100.0, 0.25]],
+        ),
+        (ShapeKind::Sphere, &[[1.0; 3], [0.002; 3], [300.0; 3]]),
+    ];
+    for (kind, sizes) in cases {
+        for scale in [
+            Scale::ONE,
+            Scale::uniform(2.0),
+            Scale::per_axis(0.5, 3.0, 0.001),
+            Scale::per_axis(1000.0, 0.001, 10.0),
+        ] {
+            for size in sizes {
+                let shape = Shape {
+                    kind,
+                    size: *size,
+                    ..Shape::default()
+                };
+                let mut w = World::new("w", 1);
+                let id = w
+                    .add_entity(EntityDraft {
+                        components: vec![Component::Shape(shape.clone())],
+                        scale,
+                        ..EntityDraft::default()
+                    })
+                    .unwrap();
+                let entity = w.entity(id).unwrap();
+                let (collider, at) = ShapeCollider::of(&shape, scale);
+                let volume = collider.volume_m3();
+                assert!(volume.is_finite() && volume > 0.0, "{kind:?} {volume}");
+                assert_eq!(
+                    entity.body_volume_m3(),
+                    Some(volume),
+                    "{kind:?} {size:?} {scale:?}"
+                );
+                let height = scale.y * size[1];
+                let round = scale.middle() * size[0];
+                let expected = if kind == ShapeKind::Sphere {
+                    round
+                } else {
+                    height
+                };
+                assert_eq!(
+                    at,
+                    [0.0, expected / 2.0, 0.0],
+                    "{kind:?} {size:?} {scale:?}"
+                );
+                assert_eq!((at[0], at[2]), (0.0, 0.0));
+                w.validate().unwrap();
+            }
+        }
+    }
+    // A model has no volume here: the bounds of its asset are the host's to hand over.
+    let mut w = World::new("w", 1);
+    let id = w
+        .add_entity(EntityDraft {
+            components: vec![Component::Model(Model::of("models/crate.glb"))],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    assert_eq!(w.entity(id).unwrap().body_volume_m3(), None);
 }

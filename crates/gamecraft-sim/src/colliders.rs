@@ -9,7 +9,7 @@
 
 use crate::SimError;
 use crate::physics::{Material, Pose, Shape};
-use gamecraft_world::{Entity, ModelCollider, ShapeKind, World};
+use gamecraft_world::{Entity, ModelCollider, ShapeCollider, World};
 
 /// Coulomb friction of a fixed collider (a solid shape, a solid model's boxes): the physics
 /// library's own default, as the ground of the physics spike.
@@ -117,38 +117,25 @@ pub(crate) fn fixed(world: &World, entity: &Entity) -> Option<Fixed> {
 }
 
 /// The collider of an entity's `shape` component with the centre of that shape in the
-/// entity's frame (its base is the origin): sized by `size * scale`, a round shape as wide
-/// along z as along x.
+/// entity's frame (its base is the origin): the document's own collider of the shape
+/// ([`ShapeCollider`], which also gives a body its default mass), as the adapter's shape.
 fn shaped(entity: &Entity) -> Option<(Shape, [f64; 3])> {
     let shape = entity.shape()?;
-    let [sx, sy, sz] = entity.scale.times(shape.size);
-    Some(match shape.kind {
-        ShapeKind::Box => (
-            Shape::Cuboid {
-                half: [sx / 2.0, sy / 2.0, sz / 2.0],
+    let (collider, at) = ShapeCollider::of(shape, entity.scale);
+    Some((
+        match collider {
+            ShapeCollider::Cuboid { half } => Shape::Cuboid { half },
+            ShapeCollider::Ball { radius } => Shape::Ball { radius },
+            ShapeCollider::Cylinder {
+                half_height,
+                radius,
+            } => Shape::Cylinder {
+                half_height,
+                radius,
             },
-            [0.0, sy / 2.0, 0.0],
-        ),
-        ShapeKind::Cylinder => {
-            let round = entity.scale.middle() * shape.size[0];
-            (
-                Shape::Cylinder {
-                    half_height: sy / 2.0,
-                    radius: round / 2.0,
-                },
-                [0.0, sy / 2.0, 0.0],
-            )
-        }
-        ShapeKind::Sphere => {
-            let round = entity.scale.middle() * shape.size[0];
-            (
-                Shape::Ball {
-                    radius: round / 2.0,
-                },
-                [0.0, round / 2.0, 0.0],
-            )
-        }
-    })
+        },
+        at,
+    ))
 }
 
 /// The bounding box of an entity's `model` as a collider: its half extents and its centre,

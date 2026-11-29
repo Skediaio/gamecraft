@@ -200,16 +200,21 @@ pub enum Shape {
 }
 
 impl Shape {
-    /// Its volume, cubic metres: the library's own sums, in its order, so that a body of the
-    /// volume's mass is the body the physics spike stepped.
+    /// Its volume, cubic metres: the sums of [`gamecraft_world::ShapeCollider`], in its
+    /// order (the library's own), the one place a body's default mass comes from: the
+    /// document's check of that mass takes it from there too, so they agree to the bit.
     pub fn volume_m3(&self) -> f64 {
         match *self {
-            Shape::Cuboid { half } => cuboid_volume(half),
-            Shape::Ball { radius } => ball_volume(radius),
+            Shape::Cuboid { half } => gamecraft_world::ShapeCollider::Cuboid { half }.volume_m3(),
+            Shape::Ball { radius } => gamecraft_world::ShapeCollider::Ball { radius }.volume_m3(),
             Shape::Cylinder {
                 half_height,
                 radius,
-            } => core::f64::consts::PI * radius * radius * half_height * 2.0,
+            } => gamecraft_world::ShapeCollider::Cylinder {
+                half_height,
+                radius,
+            }
+            .volume_m3(),
         }
     }
 
@@ -1308,18 +1313,6 @@ fn within<const N: usize>(
         }
     }
     Ok(values)
-}
-
-/// The volume of a cuboid of half extents `half`, in cubic metres: the library's own sum, in
-/// its order, so that a body of the volume's mass is the body the physics spike stepped.
-fn cuboid_volume(half: [f64; 3]) -> f64 {
-    let [hx, hy, hz] = half;
-    hx * hy * hz * 8.0
-}
-
-/// The volume of a ball of `radius`, in cubic metres: the library's own sum, in its order.
-fn ball_volume(radius: f64) -> f64 {
-    core::f64::consts::PI * radius * radius * radius * 4.0 / 3.0
 }
 
 /// An array as the library's vector.

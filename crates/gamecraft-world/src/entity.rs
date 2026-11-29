@@ -4,7 +4,7 @@ use crate::error::Ctx;
 use crate::limits::{BODY_MASS_MAX_KG, BODY_MASS_MIN_KG, MAX_COORDINATE_M};
 use crate::{
     Behaviour, Body, Cable, Camera, Character, Component, Decal, Health, Interactable, Launcher,
-    Light, Model, Plant, Road, Scale, Shape, ShapeKind, Water, WorldError, Zone,
+    Light, Model, Plant, Road, Scale, Shape, ShapeCollider, Water, WorldError, Zone,
 };
 use gamecraft_math::{MAX_TILT_DEG, Orientation};
 use serde::{Deserialize, Serialize};
@@ -166,25 +166,13 @@ impl Entity {
         Ok(())
     }
 
-    /// The volume of the body's collider, cubic metres: its shape's (a box, a cylinder or a
-    /// sphere, times the entity's scale), or `None` for a model (the volume of its asset's
-    /// bounds is the host's to hand over) and for anything that cannot be a body.
+    /// The volume of the body's collider, cubic metres: that of its shape's collider
+    /// ([`ShapeCollider`], the very one the simulation builds the body from, sized and summed
+    /// the same way), or `None` for a model (the volume of its asset's bounds is the host's to
+    /// hand over) and for anything that cannot be a body.
     pub(crate) fn body_volume_m3(&self) -> Option<f64> {
         let shape = self.shape()?;
-        let [sx, sy, sz] = self.scale.times(shape.size);
-        Some(match shape.kind {
-            ShapeKind::Box => sx * sy * sz,
-            // As wide along z as along x, by the middle of the three scales.
-            ShapeKind::Cylinder => {
-                let radius = self.scale.middle() * shape.size[0] / 2.0;
-                core::f64::consts::PI * radius * radius * sy
-            }
-            // `size` is the sphere's diameter three times.
-            ShapeKind::Sphere => {
-                let radius = self.scale.middle() * shape.size[0] / 2.0;
-                core::f64::consts::PI * radius * radius * radius * 4.0 / 3.0
-            }
-        })
+        Some(ShapeCollider::of(shape, self.scale).0.volume_m3())
     }
 }
 
