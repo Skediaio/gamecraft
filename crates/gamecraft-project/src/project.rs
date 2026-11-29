@@ -285,9 +285,9 @@ impl Project {
                 })?,
         };
         let all: Vec<&Pack> = parsed.iter().collect();
-        let resolved = resolve(&all, &chosen)?;
+        let mut resolved = resolve(&all, &chosen)?;
         let default_layer = resolved.default_layer();
-        let world = build_world(&resolved, &chosen, &default_layer)?;
+        let world = build_world(&mut resolved, &chosen, &default_layer)?;
         let (deps, root_pack) = match all.split_last() {
             Some((last, deps)) => (deps, *last),
             None => return Err(ProjectError::new("the project has no packs")),
@@ -984,7 +984,7 @@ impl Project {
 /// dependencies without the root pack, whose `world.json` may name it): the entities of the
 /// dependencies are on the default layer exactly where a save puts them back.
 fn base_of(deps: &[&Pack], world: &str, default_layer: &str) -> Result<Base, ProjectError> {
-    let resolved = resolve(deps, world)?;
+    let mut resolved = resolve(deps, world)?;
     let mut base = Base {
         has_world: resolved.has_world,
         prefabs: resolved.prefabs.keys().cloned().collect(),
@@ -993,7 +993,7 @@ fn base_of(deps: &[&Pack], world: &str, default_layer: &str) -> Result<Base, Pro
     if !resolved.has_world {
         return Ok(base);
     }
-    let built = build_world(&resolved, world, default_layer)?;
+    let built = build_world(&mut resolved, world, default_layer)?;
     base.fields = world_fields(&built)?;
     base.edits = built
         .terrain
