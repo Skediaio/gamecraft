@@ -203,6 +203,7 @@ fn a_flattening_road_is_levelled_the_same_way_in_two_sessions() {
         "a rebuild in place is not the whole build"
     );
     assert_eq!(o.hashes[4].1, o.hashes[6].1, "the two sessions part");
+}
 
 #[test]
 fn the_scatter_on_a_slope_tilts_its_copies_and_flat_ground_does_not() {
