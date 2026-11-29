@@ -7,6 +7,8 @@
 //! pure data with serde:
 //! [`World::to_json`] and [`World::from_json`] read and write the `.gamecraft` file format,
 //! version [`FORMAT_VERSION`], with a stable field and entity order so documents diff and merge.
+//! The version lives in the file, not in the world: [`format`] reads it first, brings a
+//! document of an older version up step by step and refuses one of a newer version.
 //! [`World::validate`] checks every invariant and names the field, the value and the allowed
 //! range when one is broken.
 //!
@@ -60,6 +62,7 @@ mod entity;
 mod environment;
 mod error;
 pub mod flatten;
+pub mod format;
 mod grid_heights;
 pub mod ground;
 pub mod heightmap;
@@ -100,6 +103,7 @@ pub use entity::{Entity, EntityDraft, EntityId, MAX_LAYER_CHARS, is_layer_name};
 pub use environment::{Environment, STANDARD_TEMPERATURE_C, SunPosition};
 pub use error::WorldError;
 pub use flatten::{FlattenStats, Flattener};
+pub use format::ENGINE_VERSION;
 pub use grid_heights::GridHeights;
 pub use ground::Ground;
 pub use heightmap::{
@@ -131,4 +135,4 @@ pub use text::{Still, Text};
 pub use tiles::CachedBuild;
 pub use view::{View, ViewMode};
 pub use water::{Water, WaterArea, depth_at, inside_outline, surface_at, water_area, water_areas};
-pub use world::{Changes, FORMAT_VERSION, World};
+pub use world::{Changes, DOCUMENT_FORMAT, FORMAT_VERSION, World};

@@ -221,7 +221,12 @@ impl World {
             )));
         }
         if file.world_format != crate::FORMAT_VERSION {
-            return Err(cooked("made for another version of the world format"));
+            return Err(cooked(format!(
+                "made for version {} of the world document's format; this engine reads \
+                 version {}",
+                file.world_format,
+                crate::FORMAT_VERSION
+            )));
         }
         if file.source != source {
             return Err(cooked(

@@ -2,6 +2,7 @@
 
 use crate::attachments::{Socket, Sockets};
 use crate::error::Ctx;
+use crate::format::{Format, Read};
 use crate::held::{HeldModel, HeldModels};
 use crate::instance::{ChildEdit, Lookup, Pending, Written, mark_written, place_derived};
 use crate::limits::{MAX_ENTITIES, MAX_HIERARCHY_DEPTH, MAX_PREFABS};
@@ -45,11 +46,19 @@ impl Changes {
 /// The version of the `.gamecraft` file format this crate reads and writes.
 pub const FORMAT_VERSION: u32 = 1;
 
+/// The `.gamecraft` document's format: its version key, the version this engine writes
+/// ([`FORMAT_VERSION`]) and the steps from older versions. Every document ever written is
+/// version 1, so there are no steps: a new optional key does not move the version
+/// (`docs/design/formats.md`).
+pub const DOCUMENT_FORMAT: Format = Format {
+    kind: "the world document",
+    key: "gamecraft",
+    current: FORMAT_VERSION,
+    steps: &[],
+};
+
 /// Most candidates listed in a [`WorldError::NotFound`] or [`WorldError::Ambiguous`].
 const MAX_CANDIDATES: usize = 10;
-
-/// Longest excerpt of a wrong `gamecraft` value quoted in an error, in characters.
-const MAX_VERSION_EXCERPT_CHARS: usize = 40;
 
 /// A world: terrain recipe, environment, entities and the scenario. The source of truth of a
 /// game world.
@@ -107,6 +116,10 @@ pub struct World {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct WorldFile {
+    /// The format version. A document without the key is version 1, so the field takes that
+    /// when it is absent: the version was read before this layout ([`DOCUMENT_FORMAT`]), and
+    /// anything but the current version was refused or brought up by then.
+    #[serde(default = "format_version")]
     gamecraft: u32,
     #[serde(default)]
     name: String,
@@ -145,6 +158,11 @@ struct WorldFile {
     /// Absent in files of engines without timers, which write none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     timers: Vec<Timer>,
+}
+
+/// The format version of a document that does not say it: the first version.
+fn format_version() -> u32 {
+    FORMAT_VERSION
 }
 
 fn default_scale() -> Scale {
@@ -312,6 +330,15 @@ fn in_entity(e: WorldError, id: EntityId) -> WorldError {
 struct VersionProbe {
     #[serde(default)]
     gamecraft: Option<serde_json::Value>,
+}
+
+/// The error for text that is valid JSON but not an object, so not a document.
+fn not_an_object() -> WorldError {
+    WorldError::Json {
+        message: "a world document is a JSON object".to_string(),
+        line: 0,
+        column: 0,
+    }
 }
 
 /// An entity's placement: its base position, how it is turned and its scale.
@@ -1379,34 +1406,29 @@ impl World {
         Ok((lookup, written))
     }
 
-    /// Reads a `.gamecraft` document: parses it, checks the format version, rejects unknown
-    /// fields, duplicate entity ids and ids at or above `next_entity_id`, and validates the
-    /// result. Every problem is an error that says which; no input makes it panic (nesting
-    /// deeper than serde_json's recursion limit is an error too).
+    /// Reads a `.gamecraft` document: parses it, checks the format version first, then
+    /// rejects unknown fields, duplicate entity ids and ids at or above `next_entity_id`, and
+    /// validates the result. Every problem is an error that says which; no input makes it
+    /// panic (nesting deeper than serde_json's recursion limit is an error too).
+    ///
+    /// The version is read before anything else ([`DOCUMENT_FORMAT`]), so a document of
+    /// another version is reported as such, never as a list of unknown keys. A document
+    /// without its `gamecraft` key is version 1. One of an older version is brought up by the
+    /// format's steps, on read; one of a newer version is refused whole, naming both versions
+    /// and this engine's. A document of the current version is read in one pass.
     ///
     /// Optional fields take their defaults; without `next_entity_id` the next id is one more
     /// than the highest entity id.
     pub fn from_json(text: &str) -> Result<World, WorldError> {
         let probe: VersionProbe = serde_json::from_str(text)?;
-        match probe.gamecraft {
-            Some(serde_json::Value::Number(n)) if n.as_u64() == Some(u64::from(FORMAT_VERSION)) => {
-            }
-            Some(other) => {
-                return Err(WorldError::Version {
-                    found: other
-                        .to_string()
-                        .chars()
-                        .take(MAX_VERSION_EXCERPT_CHARS)
-                        .collect(),
-                });
-            }
-            None => {
-                return Err(WorldError::Version {
-                    found: "missing".to_string(),
-                });
-            }
-        }
-        World::from_file(serde_json::from_str(text)?)
+        let Read::Older(from) = DOCUMENT_FORMAT.check(probe.gamecraft.as_ref())? else {
+            return World::from_file(serde_json::from_str(text)?);
+        };
+        let serde_json::Value::Object(mut doc) = serde_json::from_str(text)? else {
+            return Err(not_an_object());
+        };
+        DOCUMENT_FORMAT.migrate(&mut doc, from)?;
+        World::from_file(serde_json::from_value(serde_json::Value::Object(doc))?)
     }
 
     /// [`World::from_json`] of a document that is already parsed as JSON (`serde_json::Value`):
@@ -1414,21 +1436,14 @@ impl World {
     /// assembles a document from many files (a project's cells) and need not write it as text
     /// to read it: a large world costs one conversion less.
     pub fn from_value(value: serde_json::Value) -> Result<World, WorldError> {
-        let version = value.get("gamecraft").and_then(serde_json::Value::as_u64);
-        if version != Some(u64::from(FORMAT_VERSION)) {
-            return Err(WorldError::Version {
-                found: value.get("gamecraft").map_or_else(
-                    || "missing".to_string(),
-                    |v| {
-                        v.to_string()
-                            .chars()
-                            .take(MAX_VERSION_EXCERPT_CHARS)
-                            .collect()
-                    },
-                ),
-            });
-        }
-        World::from_file(serde_json::from_value(value)?)
+        let Read::Older(from) = DOCUMENT_FORMAT.check(value.get("gamecraft"))? else {
+            return World::from_file(serde_json::from_value(value)?);
+        };
+        let serde_json::Value::Object(mut doc) = value else {
+            return Err(not_an_object());
+        };
+        DOCUMENT_FORMAT.migrate(&mut doc, from)?;
+        World::from_file(serde_json::from_value(serde_json::Value::Object(doc))?)
     }
 
     /// The world of a parsed document: its entities placed (the children of a prefab's

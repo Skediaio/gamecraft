@@ -169,7 +169,8 @@ What the files are, where it differs from the method above or adds to it:
   and two of the project: `default_layer` (default `main`) and `layers`, the order the layers
   load in (those not listed follow by name). Packs merge it as a JSON merge patch (RFC 7386);
   a save writes the root pack's `world.json` as the patch from what the dependencies give to the
-  current world, so a mod's file holds only what it changes.
+  current world, so a mod's file holds only what it changes. Its version key is read first; a
+  file without it is version 1, as in every document (`design/formats.md`).
 - **The view** (2026-11-27; `decisions.md`, *How a world is seen when it is played is a rule of
   the document*): `"view": {"start": "first_person" | "third_person", "third_person": bool,
   "crosshair": bool}` in `world.json` or a `.gamecraft` file, each key written only where it is
@@ -182,7 +183,8 @@ What the files are, where it differs from the method above or adds to it:
 - **Prefab files** are named after the prefab's id (`prefabs/<id>.json`, the id ASCII letters,
   digits, `-_.`); `{"id", "removed": true}` removes the prefab of an earlier pack.
 - **`pack.json`** takes `{"gamecraft_pack": 1, "id", "name", "version", "depends": [{"id",
-  "version"?, "path"?}], "worlds", "license"?, "authors"?}`. The search path: a dependency's
+  "version"?, "path"?}], "worlds", "license"?, "authors"?}` (the version key may be left out:
+  it is version 1, `design/formats.md`). The search path: a dependency's
   `path` relative to the pack that names it, else `packs/<id>` in the project. There are no
   built-in packs yet. Versions are not checked (*Open*).
 - **Runtime ids** follow the load order: packs in dependency order, layers in `layers` order,

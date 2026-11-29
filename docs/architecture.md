@@ -39,7 +39,8 @@ Dependencies point downwards only (`cargo xtask layers`).
 
 ## The world document
 
-A world is one JSON document (`.gamecraft`, format version 1, `gamecraft-world`):
+A world is one JSON document (`.gamecraft`, format version 1, `gamecraft-world`; its version
+is read first, an older document is brought up and a newer one refused: `design/formats.md`):
 
 - **`name`, `seed`.** Generators derive their random streams from the world seed and a label of
   their own, so a world is reproducible from its text.

@@ -9,6 +9,7 @@ mod cooked;
 mod decals;
 mod document;
 mod flatten;
+mod format;
 mod fuzz;
 mod instance;
 mod layer;

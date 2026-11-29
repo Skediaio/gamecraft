@@ -2,11 +2,24 @@
 
 use crate::ProjectError;
 use crate::paths::is_plain_name;
+use gamecraft_world::format::{Format, with_unknown_key_hint};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// The version of the `pack.json` format this crate reads and writes (`gamecraft_pack`).
 pub const PACK_FORMAT: u32 = 1;
+
+/// The `pack.json` format: its version key, the version this engine writes
+/// ([`PACK_FORMAT`]) and the steps from older versions. Every file ever written is version
+/// 1, so there are no steps; a file without the key is version 1 too
+/// (`docs/design/formats.md`).
+pub const MANIFEST_FORMAT: Format = Format {
+    kind: "a pack manifest",
+    key: "gamecraft_pack",
+    current: PACK_FORMAT,
+    steps: &[],
+};
+
 /// Most packs one project loads, itself and its dependencies together.
 pub const MAX_PACKS: usize = 64;
 
@@ -74,32 +87,31 @@ impl Manifest {
         }
     }
 
-    /// Reads and checks a `pack.json` (`file` names it in errors): the format version, a
-    /// plain id, plain world names, dependencies with plain ids, none twice and not itself.
+    /// Reads and checks a `pack.json` (`file` names it in errors): the format version
+    /// first (a file of another version is refused as such, never as a list of unknown
+    /// keys, and one without the key is version 1), then a plain id, plain world names,
+    /// dependencies with plain ids, none twice and not itself.
     pub fn parse(text: &str, file: &str) -> Result<Manifest, ProjectError> {
-        let probe: serde_json::Value = serde_json::from_str(text).map_err(|e| {
+        let mut probe: serde_json::Value = serde_json::from_str(text).map_err(|e| {
             ProjectError::in_file(
                 file,
                 format!("not valid JSON: {e}; a pack.json is an object"),
             )
         })?;
-        match probe
-            .get("gamecraft_pack")
-            .and_then(serde_json::Value::as_u64)
-        {
-            Some(v) if v == u64::from(PACK_FORMAT) => {}
-            _ => {
-                return Err(ProjectError::in_file(
-                    file,
-                    format!(
-                        "`gamecraft_pack` must be {PACK_FORMAT}, the version of the pack format \
-                         this engine reads"
-                    ),
-                ));
-            }
+        if let serde_json::Value::Object(map) = &mut probe {
+            MANIFEST_FORMAT
+                .read(map)
+                .map_err(|e| ProjectError::in_file(file, e))?;
         }
-        let manifest: Manifest = serde_json::from_value(probe)
-            .map_err(|e| ProjectError::in_file(file, format!("not a valid pack.json: {e}")))?;
+        let manifest: Manifest = serde_json::from_value(probe).map_err(|e| {
+            ProjectError::in_file(
+                file,
+                format!(
+                    "not a valid pack.json: {}",
+                    with_unknown_key_hint(e.to_string())
+                ),
+            )
+        })?;
         manifest.validate(file)?;
         Ok(manifest)
     }

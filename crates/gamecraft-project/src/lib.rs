@@ -73,7 +73,9 @@ pub use lod::{
     REFERENCE_FOV_Y_DEG, REFERENCE_HEIGHT_PX, SWITCH_COVERAGE, check_coverage, coarser_check,
     extend_bounds, follows_scale, from_coverage, levels_of, lod_name, rule, size_across,
 };
-pub use manifest::{Dependency, MAX_PACKS, Manifest, PACK_FORMAT, dependency_order};
+pub use manifest::{
+    Dependency, MANIFEST_FORMAT, MAX_PACKS, Manifest, PACK_FORMAT, dependency_order,
+};
 pub use model::{
     COLLIDER_SUFFIXES, Collider, ColliderSource, MAX_MODEL_PARTS, MAX_NAMED_COLLIDERS,
     ModelSummary, inspect, is_collider_name,

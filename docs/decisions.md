@@ -8,6 +8,47 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-11-29: Every document says its format version; an older one is brought up on read, a newer one refused
+
+M11 asks for "versioning and migration of the formats". The audit (`design/formats.md`) found
+that every text document already had a version key at 1, each with a check and a sentence of
+its own, and no way to bring an older file up: an engine refused every file that was not of
+its version, whatever its age. A pack baked by one build wrote a `timers` key into its
+`world.json` that the build of a week before refused on the unknown key.
+
+- **One framework** (`gamecraft-world/src/format.rs`): a `Format` names a document kind, its
+  version key, the version this engine writes and its steps, one pure function `vN -> vN+1`
+  each, run in order when a document is read and never when it is written, so a file is saved
+  in the current version only when the user saves it. The world document, `world.json` and
+  `pack.json` are on it; the other readers keep their own check, with the same outcome, and
+  move onto it when they next change.
+- **A file without the key is version 1.** Every file of version 1 without the key is valid as
+  it is, and refusing it gained nothing: an agent writing a pack by hand left a key out and was
+  told to add it. This engine always writes the key, and a file keeps its text until the user
+  saves it.
+- **A newer file is refused whole**, before any key is looked at, naming the version found, the
+  newest version this engine reads and this engine's own version (`GameCraft 0.1.0`, the
+  workspace version), so the sentence says that a newer engine wrote the file and what to do.
+  Never a crash, never a key dropped.
+- **A new optional key does not move the version.** That is what the engine did so far
+  (`derived_children`, `timers`, `view`, a model's `visible`: written only when used), and it
+  stays the rule, for the state hash: the hash is over the text this engine writes, and a world
+  that does not use a feature keeps its text and its hash. The cost is that an earlier engine
+  refuses such a file on the unknown key; from now on that error says that the key may come
+  from a newer engine, which is as clear as a version error and costs no hash. The version
+  moves when a document of the old layout would be *misread*: a key renamed, removed or given
+  another meaning. Then a step brings the old files up, and the state hashes are re-pinned:
+  the version line is in the hashed text, so they all move. That price keeps the version where
+  it is for an optional key.
+- **The version lives in the file, not in the world.** `World` has no version field, so no state
+  hash moves with this change: a world is the same, and hashes the same, read from a file with
+  the key, without it, compact, or brought up by a step (`gamecraft-sim/tests/format.rs`).
+- **Cooked files keep their own `COOKED_FORMAT`**: a cache is ignored when it does not fit,
+  never an error, and its check of the world's format now names both versions.
+
+No migration exists yet: every file ever written is version 1. The chain is tested with a
+test-only one (`gamecraft-world/src/tests/format.rs`).
+
 ### 2026-11-29: A character held back steps up onto the step its circle meets, and keeps that edge
 
 A two-storey house of a real-place map failed its walk at five of six places along a street.

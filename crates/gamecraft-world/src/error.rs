@@ -29,10 +29,11 @@ pub enum WorldError {
         /// One-based column of the problem (0 when unknown).
         column: usize,
     },
-    /// The `gamecraft` format version is missing or not one this engine reads.
+    /// The `gamecraft` format version is not one this engine reads, or the document cannot
+    /// be brought up from its version ([`crate::format`]).
     Version {
-        /// The value found, as JSON text (`missing` when absent).
-        found: String,
+        /// The sentence: it names both versions and this engine's.
+        message: String,
     },
     /// Two entities share an id.
     DuplicateEntityId {
@@ -147,13 +148,14 @@ impl fmt::Display for WorldError {
                 if *line > 0 && !message.contains(" at line ") {
                     write!(f, " (line {line}, column {column})")?;
                 }
+                // A key the document does not have is a misspelling, or came from a newer
+                // engine (`format.rs`).
+                if message.contains("unknown field `") {
+                    write!(f, "; {}", crate::format::UNKNOWN_KEY_HINT)?;
+                }
                 Ok(())
             }
-            WorldError::Version { found } => write!(
-                f,
-                "gamecraft (the format version) is {found}; this engine reads version {} only",
-                crate::FORMAT_VERSION
-            ),
+            WorldError::Version { message } => f.write_str(message),
             WorldError::DuplicateEntityId { id } => write!(
                 f,
                 "entities: id {id} is used by more than one entity; every entity needs its own id"
@@ -245,6 +247,14 @@ impl From<serde_json::Error> for WorldError {
             message: e.to_string(),
             line: e.line(),
             column: e.column(),
+        }
+    }
+}
+
+impl From<crate::format::VersionError> for WorldError {
+    fn from(e: crate::format::VersionError) -> Self {
+        WorldError::Version {
+            message: e.to_string(),
         }
     }
 }
