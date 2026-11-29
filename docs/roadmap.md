@@ -85,7 +85,7 @@ Done 2026-11-18: `apps/gamecraft`, the window on winit and wgpu, native and in t
 (Trunk), with a fixed-step loop and interpolated display, keyboard and mouse to input records,
 first- and third-person cameras, lights drawn, and `--stdin` so an agent drives the window a
 person watches; a headless Chromium smoke test walks in the browser. Gamepads since 2026-11-19 (in the browser always; natively behind the feature `native-gamepad`,
-which needs the system's libudev development files). The hash is proven equal natively and in wasm (`cargo xtask wasm-hash`, 12 scenarios, in CI)
+which needs the system's libudev development files). The hash is proven equal natively and in wasm (`cargo xtask wasm-hash`, 15 scenarios, in CI)
 since 2026-11-19. The control channel since 2026-11-28: `gamecraft --control PATH` (a Unix domain
 socket that takes the control protocol between two frames, as `--stdin` does, and wakes for a line
 when the window is hidden), `view.screenshot` (the window's frame, for any agent at the window) and
@@ -609,8 +609,12 @@ day):
   and `down` name the zone, `hit` names the plate; a wasmcheck scenario. A character without
   both components is hit as it always was. **Open:** a bleed-out and a way to heal; raising a
   limb's function; the visible pose of a wound (M6).
-- **Step 4**: characters in a cell list for projectiles (the one walk per substep that remains),
-  and the work counters of a shot.
+- ~~**Step 4**~~: done 2026-11-29 (`design/ballistics.md`, *As built*): the characters a
+  substep may hit come from the cells of the tick (`gamecraft_sim::cells`; `Sim::set_character_lookup`
+  keeps the walk over every character as the reference the battle oracles compare against), and
+  the work is counted (`Sim::character_tests`, `Sim::layers_crossed`). What still walks the
+  characters once per tick, not per substep: hearing (once per shot) and a behaviour's search
+  for an enemy.
 
 Begun 2026-11-29 out of turn, from the ballistics research: a launcher's sight height and far
 zero (`design/ballistics.md`, *The sight*): the bore below the sight line, raised by the
