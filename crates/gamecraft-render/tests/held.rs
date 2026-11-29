@@ -18,11 +18,15 @@
     clippy::disallowed_methods
 )]
 
+use gamecraft_math::DVec3;
 use gamecraft_render::held::{AIM_FOV_SHARE, Held, fov_deg};
+use gamecraft_render::obstruct::{Obstruction, target};
 use gamecraft_render::{Camera, Picture, PictureRequest, WorldRenderer, encode_png, headless_gpu};
 use gamecraft_world::attachments::{Attachment, Socket};
 use gamecraft_world::held::HeldModels;
-use gamecraft_world::{Component, EntityDraft, Model, Terrain, TerrainSource, World};
+use gamecraft_world::{
+    Component, EntityDraft, Model, Shape, ShapeKind, Terrain, TerrainSource, World,
+};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard, OnceLock};
@@ -703,6 +707,365 @@ fn a_first_person_picture_holds_the_rifle_at_the_hip_and_aims_it() {
     assert!(
         changed(&default, &free, cx - 8, cy - 20, cx + 8, cy - 1) == 0,
         "nothing over the middle"
+    );
+}
+
+/// A solid wall across the view with its face `face_m` in front of the character's eyes: 4 m
+/// wide, 3 m tall and 10 cm thick, the colour of sand.
+fn wall(face_m: f64) -> EntityDraft {
+    EntityDraft {
+        name: "Wall".into(),
+        position: [0.0, 0.0, -(face_m + 0.05)],
+        components: vec![Component::Shape(Shape {
+            visible: true,
+            kind: ShapeKind::Box,
+            size: [4.0, 3.0, 0.1],
+            color: [0.78, 0.7, 0.55],
+            solid: true,
+        })],
+        ..EntityDraft::default()
+    }
+}
+
+/// The world of `weapon` with a wall across the view, its face `face_m` in front of the eyes.
+fn walled(weapon: Weapon, face_m: f64) -> (World, gamecraft_world::HeightField) {
+    let (mut world, hf) = world(weapon);
+    world.add_entity(wall(face_m)).unwrap();
+    (world, hf)
+}
+
+/// A cast against the box between `lo` and `hi`, as the window's is against a solid: how far
+/// along the ray from `from` the box is entered, `None` when the ray misses it or the box is
+/// beyond `reach`.
+fn box_cast(lo: [f64; 3], hi: [f64; 3]) -> impl Fn(DVec3, DVec3, f64) -> Option<f64> {
+    move |from, dir, reach| {
+        let mut near: f64 = 0.0;
+        let mut far = reach;
+        for a in 0..3 {
+            let (o, d) = (from[a], dir[a]);
+            if d.abs() < 1e-12 {
+                if o < lo[a] || o > hi[a] {
+                    return None;
+                }
+            } else {
+                let (t1, t2) = ((lo[a] - o) / d, (hi[a] - o) / d);
+                near = near.max(t1.min(t2));
+                far = far.min(t1.max(t2));
+            }
+        }
+        (far >= near).then_some(near)
+    }
+}
+
+fn nothing(_: DVec3, _: DVec3, _: f64) -> Option<f64> {
+    None
+}
+
+/// Whether a pixel is the grey of the test's weapon, its sunlit top as well as its shaded
+/// side: neutral (the ground is green, the sky blue, the wall sand), darker than the pale
+/// grey-blue of a cloud's edge and the white of a cloud, lighter than the black of a bore.
+fn is_gun(c: [f64; 3]) -> bool {
+    let lo = c.iter().copied().fold(f64::INFINITY, f64::min);
+    let hi = c.iter().copied().fold(0.0_f64, f64::max);
+    hi - lo < 0.04 && (0.08..0.65).contains(&c[1])
+}
+
+/// How many pixels of a rectangle are the weapon's: what is drawn of it there, its shadow
+/// on what is behind it left out.
+fn gun_pixels(p: &Picture, x0: u32, y0: u32, x1: u32, y1: u32) -> u32 {
+    let mut n = 0;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            if is_gun(pixel(p, x, y)) {
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
+/// A wall 0.4 m in front of the eyes: the rifle at the hip would go into it with its barrel
+/// and the front of its receiver, and the wall's face cuts it there. The window casts a ray
+/// from the eye along the weapon and draws the weapon back and turns it up about its origin,
+/// smoothly over some twenty frames, until its muzzle is its clearance in front of the wall:
+/// the whole weapon is in front of the wall's face, rising from the right of the view into
+/// its upper half, the left of the view free of it. The muzzle in the world is where the
+/// renderer says it is. Writes `out/render-held-wall-*.png`.
+#[test]
+fn a_wall_in_front_of_the_muzzle_keeps_the_weapon_in_front_of_it() {
+    let Some((_guard, mut r)) = renderer() else {
+        return;
+    };
+    r.resize(WIDTH, HEIGHT);
+    for (path, bytes) in FILES {
+        r.provide_asset(path, bytes());
+    }
+    let (cx, cy) = (WIDTH / 2, HEIGHT / 2);
+    let face_m = 0.4;
+    let (world, hf) = walled(Weapon::Rifle { optic: true }, face_m);
+    let walker = world.entities().next().unwrap().id;
+    let carried = gamecraft_render::held::carried(&world, world.entity(walker).unwrap())
+        .expect("a weapon is carried");
+    let sight = gamecraft_world::held::Hold {
+        sight_m: carried.sight_m,
+        ..carried.hold
+    };
+    let camera = camera(false);
+    let eye = DVec3::from_array(camera.position);
+    let forward = DVec3::from_array(camera.target) - eye;
+    let cast = box_cast([-2.0, 0.0, -(face_m + 0.1)], [2.0, 3.0, -face_m]);
+    // The same cast in the open meets nothing; against the wall, the weapon is drawn back
+    // and raised.
+    let open = target(eye, forward, &Held::HIP, &sight, carried.muzzle_m, &nothing);
+    assert_eq!(open, gamecraft_render::obstruct::Ahead::OPEN);
+    let ahead = target(eye, forward, &Held::HIP, &sight, carried.muzzle_m, &cast);
+    assert!(ahead.is_met(0.0), "{ahead:?}");
+    assert!(
+        ahead.target.back_m > 0.1 && ahead.target.back_m < 0.3,
+        "{ahead:?}"
+    );
+    assert!(
+        ahead.target.raise_deg > 30.0 && ahead.target.raise_deg < 60.0,
+        "{ahead:?}"
+    );
+    // The window's frames, at sixty a second: on its way over a few frames, then there.
+    let mut state = Obstruction::OPEN;
+    let mut held = Held::HIP;
+    let mut frames = 0;
+    while frames < 300 {
+        frames += 1;
+        held.obstruct = state.follow(ahead.target, f64::from(frames) / 60.0);
+        if (held.obstruct.raise_deg - ahead.target.raise_deg).abs() < 0.05
+            && (held.obstruct.back_m - ahead.target.back_m).abs() < 1e-4
+        {
+            break;
+        }
+    }
+    assert!(
+        frames > 3 && frames < 90,
+        "smoothly, in a few frames: {frames}"
+    );
+
+    r.set_followed_character(Some(walker));
+    r.set_hidden_character(Some(walker));
+    r.sync(&world, Some(&hf));
+    r.set_held(None);
+    let free = shoot(&mut r, camera);
+    save("render-held-wall-free.png", &free);
+    // At the hip as held: the weapon goes into the wall, its muzzle 0.3 m behind the face,
+    // and the face cuts it: the upper half of the view is the wall alone.
+    r.set_held(Some(Held::HIP));
+    let poked = shoot(&mut r, camera);
+    save("render-held-wall-poked.png", &poked);
+    let muzzle = r.held_muzzle().expect("a muzzle was placed");
+    assert!(muzzle[2] < -(face_m + 0.25), "{muzzle:?}");
+    assert!(
+        changed(&poked, &free, 0, 0, WIDTH, cy) == 0,
+        "cut by the wall's face"
+    );
+    assert!(
+        changed(&poked, &free, cx, cy, WIDTH, HEIGHT) > 3000,
+        "drawn in the lower right"
+    );
+    // Kept out of it: the muzzle its clearance in front of the face, the weapon rising
+    // through the right of the view into its upper half (its shadow alone reaches the left
+    // half), the view not filled.
+    r.set_held(Some(held));
+    let kept = shoot(&mut r, camera);
+    save("render-held-wall-raised.png", &kept);
+    let muzzle = r.held_muzzle().expect("a muzzle was placed");
+    let clearance = gamecraft_render::obstruct::CLEARANCE_M;
+    assert!(muzzle[2] >= -face_m + clearance - 1e-3, "{muzzle:?}");
+    assert!(muzzle[2] <= -face_m + clearance + 0.02, "{muzzle:?}");
+    assert_eq!(
+        gun_pixels(&kept, 0, 0, cx, HEIGHT),
+        0,
+        "the left is free of the weapon"
+    );
+    assert!(
+        changed(&kept, &free, cx, 0, WIDTH, cy) > 200,
+        "raised into the upper right"
+    );
+    let drawn = changed(&kept, &free, 0, 0, WIDTH, HEIGHT);
+    assert!(
+        drawn * 5 < WIDTH * HEIGHT * 2,
+        "the view is not filled by the weapon and its shadow: {drawn} of {}",
+        WIDTH * HEIGHT
+    );
+    assert!(
+        gun_pixels(&kept, 0, 0, WIDTH, HEIGHT) * 4 < WIDTH * HEIGHT,
+        "the weapon covers under a quarter of the view: {}",
+        gun_pixels(&kept, 0, 0, WIDTH, HEIGHT)
+    );
+}
+
+/// The test rifle with a magazine 20 cm long hanging under its receiver, as a rifle's does:
+/// lying with the weapon 20 cm under the eye, it goes under the ground.
+fn rifle_magazine() -> Vec<u8> {
+    let mut parts = rifle_parts(json!({"hip_deg": [0.0, 2.0, 4.0], "sight": "rear_sight_point"}));
+    parts.push(Part::cube(
+        "magazine",
+        [0.0, -0.15, -0.03],
+        [0.03, 0.2, 0.06],
+        GUN,
+    ));
+    glb(&parts)
+}
+
+/// Through the eyes of a body lying on flat ground, 0.33 m up on its elbows, looking level:
+/// with the weapon at the height a standing body carries it, 20 cm under the eye, its
+/// magazine is under the ground, below the view, and only the top of the receiver and the
+/// optic are seen; resting at the height of its sight (as a lying body holds it), the optic
+/// stands on the horizon line of the ground and the receiver and the magazine under it are
+/// whole in the picture. Writes `out/render-held-prone-*.png`.
+#[test]
+fn lying_the_weapon_rests_over_the_ground_and_is_whole_in_the_picture() {
+    let Some((_guard, mut r)) = renderer() else {
+        return;
+    };
+    r.resize(WIDTH, HEIGHT);
+    let extra: [ModelFile; 1] = [("models/rifle_magazine.glb", rifle_magazine)];
+    for (path, bytes) in FILES.iter().chain(&extra) {
+        r.provide_asset(path, bytes());
+    }
+    // Measured as the host measures them, the rifle with the magazine included.
+    let mut sockets = BTreeMap::new();
+    let mut held = HeldModels::new();
+    for (path, bytes) in FILES.iter().chain(&extra) {
+        let summary = gamecraft_project::inspect(&bytes(), &|_: &str| None).unwrap();
+        assert!(summary.warnings().is_empty(), "{:?}", summary.warnings());
+        sockets.insert(path.to_string(), summary.sockets.clone());
+        if !summary.held.is_empty() {
+            held.insert(path.to_string(), summary.held);
+        }
+    }
+    let (mut world, hf) = flat();
+    world.set_model_sockets(sockets);
+    world.set_model_holds(held);
+    world
+        .add_entity(EntityDraft {
+            name: "Walker".into(),
+            position: [0.0, 0.0, 0.0],
+            components: vec![
+                Component::Character(gamecraft_world::Character {
+                    eye_height_m: 1.65,
+                    ..Default::default()
+                }),
+                Component::Model(Model {
+                    attachments: vec![Attachment {
+                        attachments: vec![Attachment::new("rail_top", "models/optic.glb")],
+                        ..Attachment::new("rifle", "models/rifle_magazine.glb")
+                    }],
+                    ..Model::of("models/soldier.glb")
+                }),
+            ],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let walker = world.entities().next().unwrap().id;
+    let carried = gamecraft_render::held::carried(&world, world.entity(walker).unwrap())
+        .expect("a weapon is carried");
+    let sight = gamecraft_world::held::Hold {
+        sight_m: carried.sight_m,
+        ..carried.hold
+    };
+    // On the elbows, looking level: the horizon line of the flat ground is the middle row.
+    let eye = DVec3::new(0.0, 0.33, 0.0);
+    let forward = DVec3::new(0.0, 0.0, -10.0);
+    let camera = Camera {
+        position: eye.to_array(),
+        target: (eye + forward).to_array(),
+        fov_y_deg: 70.0,
+    };
+    let aspect = f64::from(WIDTH) / f64::from(HEIGHT);
+    // A point of the weapon, in its own axes, on the picture: where the camera shows it.
+    let shown = |held: Held, at: [f64; 3]| {
+        let root = gamecraft_render::held::root_frame(eye, forward, held, &sight).unwrap();
+        camera.project(
+            root.transform_point3(DVec3::from_array(at)).to_array(),
+            aspect,
+        )
+    };
+    let lens = [0.0, 0.117, -0.081];
+    let magazine = [0.0, -0.14, -0.03];
+    // Carried 20 cm under the eye, the magazine's lower half is under the ground.
+    let root = gamecraft_render::held::root_frame(eye, forward, Held::HIP, &sight).unwrap();
+    let under = root.transform_point3(DVec3::from_array(magazine));
+    assert!(under.y < 0.0, "{under}");
+    // Resting at the height of its sight (the optic's lens): the lens is on the horizon line
+    // of the ground, the top of the optic over it, the receiver and the magazine under it
+    // and over the ground, all in the picture.
+    let lie = Held::HIP.lying(1.0);
+    let [lx, ly] = shown(lie, lens).expect("the lens is in the picture");
+    assert!(lx.abs() < 0.9 && ly.abs() < 0.03, "the lens at {lx}, {ly}");
+    let [_, top] = shown(lie, [0.0, 0.132, -0.042]).expect("the optic is in the picture");
+    assert!(
+        top > 0.05,
+        "the top of the optic over the horizon line: {top}"
+    );
+    let root = gamecraft_render::held::root_frame(eye, forward, lie, &sight).unwrap();
+    let over = root.transform_point3(DVec3::from_array(magazine));
+    assert!(over.y > 0.05, "{over}");
+    for at in [
+        [0.0, 0.087, -0.35],
+        [0.0, 0.017, -0.35],
+        [0.0, 0.132, -0.042],
+    ] {
+        let [x, y] = shown(lie, at).expect("in the picture");
+        assert!(x.abs() < 0.98 && y.abs() < 0.98, "{at:?} at {x}, {y}");
+    }
+
+    r.set_followed_character(Some(walker));
+    r.set_hidden_character(Some(walker));
+    r.sync(&world, Some(&hf));
+    r.set_held(None);
+    let free = shoot(&mut r, camera);
+    save("render-held-prone-free.png", &free);
+    r.set_held(Some(Held::HIP));
+    let sunk = shoot(&mut r, camera);
+    save("render-held-prone-sunk.png", &sunk);
+    r.set_held(Some(lie));
+    let resting = shoot(&mut r, camera);
+    save("render-held-prone-resting.png", &resting);
+
+    // The pixel a point of the weapon is seen at.
+    let pixel_at = |p: &Picture, at: Option<[f64; 2]>| {
+        let [x, y] = at.expect("in the picture");
+        let column = ((x + 1.0) * 0.5 * f64::from(WIDTH)).round();
+        let row = ((1.0 - y) * 0.5 * f64::from(HEIGHT)).round();
+        pixel(
+            p,
+            column.clamp(0.0, f64::from(WIDTH - 1)) as u32,
+            row.clamp(0.0, f64::from(HEIGHT - 1)) as u32,
+        )
+    };
+    // Under the ground in the standing hold, the magazine is not in the picture: it is below
+    // the view's lower edge (and under the ground where it would be seen).
+    assert!(
+        shown(Held::HIP, magazine).is_none_or(|[x, y]| x.abs() > 1.0 || y < -1.0),
+        "{:?}",
+        shown(Held::HIP, magazine)
+    );
+    // Resting: the same part of the magazine is drawn, dark, and so is the receiver's front
+    // and the optic.
+    for at in [magazine, [0.0, 0.087, -0.35], [0.0, 0.132, -0.042]] {
+        let c = pixel_at(&resting, shown(lie, at));
+        assert!(is_gun(c), "{at:?}: {c:?}");
+        assert!(
+            !close(c, pixel_at(&free, shown(lie, at)), 0.05),
+            "{at:?}: {c:?}"
+        );
+    }
+    // The optic stands over the horizon line: something of the weapon is drawn in the upper
+    // half, on the right; the left is free of it (its shadow may reach it).
+    assert!(
+        gun_pixels(&resting, WIDTH / 2, 0, WIDTH, HEIGHT / 2) > 40,
+        "over the horizon"
+    );
+    assert_eq!(
+        gun_pixels(&resting, 0, 0, WIDTH / 2, HEIGHT),
+        0,
+        "the left is free"
     );
 }
 

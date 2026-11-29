@@ -612,6 +612,16 @@ Pulled forward in part (2026-11-28, play tests):
   line; `sim.input {aiming}` narrows the dispersion and is the only part the simulation hears.
   Open: a visible pose of
   the arms, a magnifying optic's field of view, a second hold for a sidearm.
+- ~~**The held weapon stays out of the walls, and lies on the ground**~~: done 2026-11-29,
+  from the owner's play test (walking into a wall drew the optic and the receiver through its
+  face; lying split the weapon, its lower part under the terrain)
+  (`design/held-weapon.md`, *Out of the walls and off the ground*). Each frame the window
+  casts a ray from the eye along the weapon against the simulation's solids (read through its
+  index: nothing in a hash) and draws the weapon back and turns it up until its muzzle is its
+  clearance in front of the wall, smoothly; while a solid is there the aim is let go, an
+  input the player could give anyway. Lying, the weapon rests at the height of its sight and
+  its muzzle stays over the ground. Open: `view.render` has no solids index, so a picture is
+  not kept out of a wall.
 
 Begun 2026-11-28 out of turn, at the owner's request: **the controls are data**
 (`design/controls.md`, `decisions.md`). Named actions (buttons, held axes, relative axes) with
