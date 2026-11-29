@@ -13,11 +13,12 @@
 mod common;
 
 use common::{TempDir, err, host_in, ok};
-use gamecraft_automation::Host;
+use gamecraft_automation::{Host, Indexer, ProjectIndex};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 /// Every file under `dir` (but the index) with its text, by relative path.
 fn files(dir: &Path) -> BTreeMap<String, String> {
@@ -566,4 +567,309 @@ fn a_scatter_on_a_layer_is_saved_to_that_layers_file_and_reopens_on_it() {
     let sign = ok(&mut other, "entity.get", json!({"id": "Sign"}));
     // The default layer is no layer: an entity of the project's `main` answers null.
     assert_eq!(sign["layer"], Value::Null, "{sign}");
+}
+
+/// What the fake index below was asked, in order.
+#[derive(Clone, Debug, PartialEq)]
+enum Asked {
+    /// Whether its rows are current for the files' number (an open).
+    Current(u64),
+    /// Brought up to date, for the files' number or for no files.
+    Rebuild(Option<u64>),
+}
+
+/// A fake index that answers like `gamecraft-index` does: it says its rows are current for
+/// the number they were last made for, and remembers what it was asked.
+#[derive(Clone, Default)]
+struct Fake {
+    asked: Arc<Mutex<Vec<Asked>>>,
+    holds: Arc<Mutex<Option<u64>>>,
+}
+
+struct FakeIndexer(Fake);
+
+impl Indexer for FakeIndexer {
+    fn open(&mut self, project_dir: Option<&Path>) -> Result<Box<dyn ProjectIndex>, String> {
+        assert!(
+            project_dir.is_some(),
+            "the project folder is writable: on disk"
+        );
+        Ok(Box::new(FakeIndex(self.0.clone())))
+    }
+}
+
+struct FakeIndex(Fake);
+
+impl ProjectIndex for FakeIndex {
+    fn rebuild(
+        &mut self,
+        _world: &gamecraft_world::World,
+        _project: &gamecraft_project::Project,
+        content: Option<u64>,
+    ) -> Result<Value, String> {
+        self.0.asked.lock().unwrap().push(Asked::Rebuild(content));
+        *self.0.holds.lock().unwrap() = content;
+        Ok(json!({"entities": 4, "prefabs": 1, "written": 4, "removed": 0, "anew": true}))
+    }
+
+    fn query(&mut self, _sql: &str, _max_rows: usize) -> Result<Value, String> {
+        Ok(json!({"columns": ["n"], "rows": [[4]], "truncated": false}))
+    }
+
+    fn location(&self) -> Option<String> {
+        Some("fake-index.db".into())
+    }
+
+    fn is_current(&mut self, content: u64) -> Result<bool, String> {
+        self.0.asked.lock().unwrap().push(Asked::Current(content));
+        Ok(*self.0.holds.lock().unwrap() == Some(content))
+    }
+
+    fn take_warning(&mut self) -> Option<String> {
+        None
+    }
+}
+
+/// A host with the fake index, holding the game of [`game`] saved as the project `game/`.
+fn game_with_index(dir: &TempDir) -> (Host, Fake) {
+    let fake = Fake::default();
+    let mut h = host_in(dir).with_indexer(Box::new(FakeIndexer(fake.clone())));
+    ok(&mut h, "file.new", json!({"name": "Game", "seed": 3}));
+    ok(
+        &mut h,
+        "prefab.add",
+        json!({"id": "soldier", "components": [{"type": "tags", "tags": ["enemy"]}]}),
+    );
+    for (name, x) in [("Hut", 0), ("Barn", 10)] {
+        ok(
+            &mut h,
+            "entity.add",
+            json!({"name": name, "position": [x, 0, 0], "layer": "village"}),
+        );
+    }
+    ok(
+        &mut h,
+        "prefab.spawn",
+        json!({"prefab": "soldier", "position": [5, 0, 5], "name": "Guard", "layer": "enemies"}),
+    );
+    let made = ok(
+        &mut h,
+        "project.new",
+        json!({"path": "game", "id": "game", "name": "Game", "world": "village"}),
+    );
+    assert_eq!(made["index"]["rebuilt"], json!(true), "{made}");
+    (h, fake)
+}
+
+#[test]
+fn the_index_of_the_files_is_reused_and_the_sessions_changes_are_not_kept_as_the_files() {
+    let dir = TempDir::new("index-reuse");
+    let (mut h, fake) = game_with_index(&dir);
+    let asked = || fake.asked.lock().unwrap().clone();
+    let files = |n: usize| match asked().get(n) {
+        Some(Asked::Rebuild(Some(content))) => *content,
+        other => panic!("ask {n} is not a rebuild for the files: {other:?}"),
+    };
+    // A new project is built for its files (asked first whether they are current, as any
+    // open does; a new index holds nothing).
+    let made = files(1);
+    assert_eq!(
+        asked(),
+        vec![Asked::Current(made), Asked::Rebuild(Some(made))]
+    );
+    // Opened again with the same files: the rows are current, nothing is rebuilt, and a
+    // query right after asks for nothing more.
+    let warm = ok(&mut h, "project.open", json!({"path": "game"}));
+    assert_eq!(warm["index"]["rebuilt"], json!(false), "{warm}");
+    assert_eq!(warm["index"]["reused"], json!(true));
+    assert_eq!(warm["index"]["location"], json!("fake-index.db"));
+    assert_eq!(
+        asked(),
+        vec![
+            Asked::Current(made),
+            Asked::Rebuild(Some(made)),
+            Asked::Current(made)
+        ]
+    );
+    let answer = ok(
+        &mut h,
+        "project.query",
+        json!({"sql": "SELECT count(*) AS n"}),
+    );
+    assert_eq!(answer["rows"], json!([[4]]));
+    assert_eq!(answer["index"]["rebuilt"], json!(false));
+    assert_eq!(asked().len(), 3, "nothing more was asked");
+    // A command changes the world: the rows are brought up to date for the session's world,
+    // which is not the files'.
+    ok(
+        &mut h,
+        "entity.add",
+        json!({"name": "Tower", "position": [0, 0, 20]}),
+    );
+    let answer = ok(
+        &mut h,
+        "project.query",
+        json!({"sql": "SELECT count(*) AS n"}),
+    );
+    assert_eq!(answer["index"]["rebuilt"], json!(true));
+    assert_eq!(answer["index"]["reused"], json!(false));
+    assert_eq!(
+        asked(),
+        vec![
+            Asked::Current(made),
+            Asked::Rebuild(Some(made)),
+            Asked::Current(made),
+            Asked::Rebuild(None),
+        ]
+    );
+    // Again with the same world: nothing.
+    ok(
+        &mut h,
+        "project.query",
+        json!({"sql": "SELECT count(*) AS n"}),
+    );
+    assert_eq!(asked().len(), 4);
+    // Saved: the rows follow the saved string ids, still for no files (the number of the
+    // saved files is not known here).
+    ok(&mut h, "project.save", json!({}));
+    ok(
+        &mut h,
+        "project.query",
+        json!({"sql": "SELECT count(*) AS n"}),
+    );
+    assert_eq!(
+        asked(),
+        vec![
+            Asked::Current(made),
+            Asked::Rebuild(Some(made)),
+            Asked::Current(made),
+            Asked::Rebuild(None),
+            Asked::Rebuild(None),
+        ]
+    );
+    // Opened again, the files are others now: another number, not current, rebuilt for them.
+    let reopened = ok(&mut h, "project.open", json!({"path": "game"}));
+    assert_eq!(reopened["index"]["rebuilt"], json!(true));
+    assert_eq!(reopened["index"]["reused"], json!(false));
+    let log = asked();
+    assert_eq!(log.len(), 7, "{log:?}");
+    let (Asked::Current(later), Asked::Rebuild(Some(built))) = (&log[5], &log[6]) else {
+        panic!("{log:?}");
+    };
+    assert_ne!(*later, made, "the saved files are others");
+    assert_eq!(later, built);
+    // And current for them at the next open.
+    let again = ok(&mut h, "project.open", json!({"path": "game"}));
+    assert_eq!(again["index"]["reused"], json!(true), "{again}");
+    assert_eq!(asked()[7], Asked::Current(*later));
+    // A save that writes nothing changes no file: the rows stay the files'.
+    let saved = ok(&mut h, "project.save", json!({}));
+    assert_eq!(saved["unchanged"], json!(true), "{saved}");
+    ok(
+        &mut h,
+        "project.query",
+        json!({"sql": "SELECT count(*) AS n"}),
+    );
+    assert_eq!(asked().len(), 8, "nothing was asked again: {:?}", asked());
+    let after = ok(&mut h, "project.open", json!({"path": "game"}));
+    assert_eq!(after["index"]["reused"], json!(true), "{after}");
+}
+
+#[test]
+fn the_number_of_the_files_follows_their_content_the_world_and_the_cells() {
+    let dir = TempDir::new("index-content");
+    let (mut h, fake) = game_with_index(&dir);
+    let asked = || fake.asked.lock().unwrap().clone();
+    let Asked::Rebuild(Some(first)) = asked()[1].clone() else {
+        panic!("{:?}", asked());
+    };
+    // The same files with other times: the same number.
+    let root = dir.path().join("game");
+    for (relative, text) in files(&root) {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        std::fs::write(root.join(relative), text).unwrap();
+    }
+    let touched = ok(&mut h, "project.open", json!({"path": "game"}));
+    assert_eq!(touched["index"]["reused"], json!(true), "{touched}");
+    assert_eq!(
+        asked(),
+        vec![
+            Asked::Current(first),
+            Asked::Rebuild(Some(first)),
+            Asked::Current(first)
+        ]
+    );
+    // One byte of content in a layer file: another number, rebuilt for it, one entity
+    // differing.
+    let layer = root.join("worlds/village/layers/village.json");
+    let text = std::fs::read_to_string(&layer).unwrap();
+    assert!(text.contains("\"Barn\""), "{text}");
+    std::fs::write(&layer, text.replace("\"Barn\"", "\"Barn II\"")).unwrap();
+    let changed = ok(&mut h, "project.open", json!({"path": "game"}));
+    assert_eq!(changed["index"]["rebuilt"], json!(true), "{changed}");
+    let log = asked();
+    let (Asked::Current(second), Asked::Rebuild(Some(made))) = (log[3].clone(), log[4].clone())
+    else {
+        panic!("{log:?}");
+    };
+    assert_ne!(second, first);
+    assert_eq!(second, made);
+    // Only some cells (a layer that is one file loads whole, so the world is the same): the
+    // cells are part of what the rows describe.
+    let part = ok(
+        &mut h,
+        "project.open",
+        json!({"path": "game", "cells": [[0, 0]]}),
+    );
+    assert_eq!(part["index"]["rebuilt"], json!(true), "{part}");
+    let log = asked();
+    let (Asked::Current(cells), Asked::Rebuild(Some(made))) = (log[5].clone(), log[6].clone())
+    else {
+        panic!("{log:?}");
+    };
+    assert_ne!(cells, second);
+    assert_eq!(cells, made);
+    // Whole again: the number of before the cells.
+    let whole = ok(&mut h, "project.open", json!({"path": "game"}));
+    assert_eq!(whole["index"]["rebuilt"], json!(true), "{whole}");
+    assert_eq!(
+        asked()[7],
+        Asked::Current(second),
+        "not current: the cells were made"
+    );
+    assert_eq!(asked()[8], Asked::Rebuild(Some(second)));
+}
+
+/// An indexer whose index cannot be opened, as one is while another process holds its file.
+struct RefusingIndexer;
+
+impl Indexer for RefusingIndexer {
+    fn open(&mut self, project_dir: Option<&Path>) -> Result<Box<dyn ProjectIndex>, String> {
+        assert!(project_dir.is_some());
+        Err(
+            "the index cannot open: Locking error: Failed locking file. File is locked by \
+             another process"
+                .into(),
+        )
+    }
+}
+
+#[test]
+fn a_query_names_why_the_project_has_no_index() {
+    let dir = TempDir::new("index-refused");
+    let _ = game(&dir);
+    let mut h = host_in(&dir).with_indexer(Box::new(RefusingIndexer));
+    let opened = ok(&mut h, "project.open", json!({"path": "game"}));
+    assert!(
+        opened["index"]["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("locked by another process")),
+        "{opened}"
+    );
+    let e = err(&mut h, "project.query", json!({"sql": "SELECT 1"}));
+    assert!(
+        e.contains("could not be opened with the project")
+            && e.contains("locked by another process"),
+        "{e}"
+    );
 }

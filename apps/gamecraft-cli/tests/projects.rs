@@ -402,3 +402,299 @@ fn the_committed_layer_and_prefab_files_are_in_the_form_a_save_writes() {
     }
     assert_eq!(compared, 5, "three layers and two prefabs");
 }
+
+/// One `project query` through the binary: the project is opened first, so the rows were
+/// made or found current before the query ran.
+fn asked(project: &Path, sql: &str) -> Value {
+    let answer = json_of(&["project", "query", &text(project), sql]);
+    assert_eq!(
+        answer["index"]["rebuilt"],
+        json!(false),
+        "the open before the query made or found the rows: {answer}"
+    );
+    assert_eq!(answer["truncated"], json!(false), "{sql}: {answer}");
+    answer
+}
+
+/// The suite: every table of the index whole (counts, grouped) and, in pages of 1000 rows by
+/// entity id (the most one query answers), every row; one answer per query.
+fn suite(project: &Path) -> Vec<Value> {
+    let mut out = Vec::new();
+    for sql in [
+        "SELECT count(*) AS n, max(id) AS top, min(id) AS low FROM entities",
+        "SELECT count(*) AS n FROM entity_tags",
+        "SELECT count(*) AS n, sum(length(data)) AS bytes FROM entity_components",
+        "SELECT * FROM prefabs ORDER BY id",
+        "SELECT layer, pack, prefab, count(*) AS n FROM entities GROUP BY layer, pack, prefab ORDER BY layer, pack, prefab",
+        "SELECT tag, count(*) AS n FROM entity_tags GROUP BY tag ORDER BY tag",
+        "SELECT type, count(*) AS n FROM entity_components GROUP BY type ORDER BY type",
+    ] {
+        out.push(asked(project, sql));
+    }
+    let top = out[0]["rows"][0][1].as_u64().unwrap();
+    let low = out[0]["rows"][0][2].as_u64().unwrap();
+    let mut from = low.saturating_sub(1);
+    while from < top {
+        let to = from + 1000;
+        for sql in [
+            format!(
+                "SELECT id, key, name, layer, pack, prefab, parent, x, y, z, rotation_y_deg, \
+                 pitch_deg, roll_deg, scale, tags, components FROM entities WHERE id > {from} \
+                 AND id <= {to} ORDER BY id"
+            ),
+            format!(
+                "SELECT t.entity_id, t.tag FROM entity_tags t JOIN entities e ON e.id = \
+                 t.entity_id WHERE e.id > {from} AND e.id <= {to} ORDER BY t.entity_id, t.tag"
+            ),
+            format!(
+                "SELECT c.entity_id, c.type, c.data FROM entity_components c JOIN entities e ON \
+                 e.id = c.entity_id WHERE e.id > {from} AND e.id <= {to} ORDER BY c.entity_id, \
+                 c.type"
+            ),
+        ] {
+            out.push(asked(project, &sql));
+        }
+        from = to;
+    }
+    out
+}
+
+/// The file under `dir` whose text holds `needle`; it must be exactly one.
+fn file_holding(dir: &Path, needle: &str) -> PathBuf {
+    let mut found = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for entry in std::fs::read_dir(&d).unwrap() {
+            let path = entry.unwrap().path();
+            if path.ends_with(".gamecraft-index") {
+                continue;
+            }
+            if path.is_dir() {
+                stack.push(path);
+            } else if std::fs::read_to_string(&path).is_ok_and(|text| text.contains(needle)) {
+                found.push(path);
+            }
+        }
+    }
+    assert_eq!(found.len(), 1, "one file holds {needle:?}: {found:?}");
+    found[0].clone()
+}
+
+/// What `project open` answers about the index.
+fn opened(project: &Path) -> Value {
+    let answer = json_of(&["project", "open", &text(project)]);
+    assert!(answer["index"]["ms"].is_number(), "{answer}");
+    answer["index"].clone()
+}
+
+/// `rebuilt`, `reused`, `written`, `removed` and (when it rebuilt) `anew` of an index report.
+fn facts(index: &Value) -> (bool, bool, u64, u64, Option<bool>) {
+    let flag = |name: &str| {
+        assert!(index[name].is_boolean(), "`{name}` of {index}");
+        index[name] == json!(true)
+    };
+    // The counts are there when it rebuilt; a reused index wrote nothing.
+    let number = |name: &str| index.get(name).and_then(Value::as_u64).unwrap_or(0);
+    (
+        flag("rebuilt"),
+        flag("reused"),
+        number("written"),
+        number("removed"),
+        index.get("anew").map(|a| *a == json!(true)),
+    )
+}
+
+fn index_file(project: &Path) -> PathBuf {
+    project.join(".gamecraft-index").join("index.db")
+}
+
+/// The cold, the warm and the changed open of one project, with the suite as the oracle:
+/// `change` alters one entity in the files.
+fn kept_while_the_files_are_the_same(project: &Path, change: impl FnOnce()) {
+    let _ = std::fs::remove_dir_all(project.join(".gamecraft-index"));
+    let cold = opened(project);
+    let entities = cold["entities"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("{cold}"));
+    assert_eq!(
+        facts(&cold),
+        (true, false, entities, 0, Some(true)),
+        "{cold}"
+    );
+    let warm = opened(project);
+    assert_eq!(facts(&warm), (false, true, 0, 0, None), "{warm}");
+    let before = suite(project);
+    change();
+    let changed = opened(project);
+    assert_eq!(
+        facts(&changed),
+        (true, false, 1, 0, Some(false)),
+        "one entity differs, so its rows are written alone: {changed}"
+    );
+    let after = suite(project);
+    assert_ne!(before, after, "the change is in the answers");
+    // The oracle: an index made anew of the same files answers the same.
+    let _ = std::fs::remove_dir_all(project.join(".gamecraft-index"));
+    let anew = opened(project);
+    assert_eq!(
+        facts(&anew),
+        (true, false, entities, 0, Some(true)),
+        "{anew}"
+    );
+    assert_eq!(suite(project), after, "kept up to date reads as made anew");
+    // A file that is no database at all is removed and made anew, and says so.
+    std::fs::write(index_file(project), b"not a database\n").unwrap();
+    let repaired = opened(project);
+    assert_eq!(
+        facts(&repaired),
+        (true, false, entities, 0, Some(true)),
+        "{repaired}"
+    );
+    assert!(
+        repaired["warning"]
+            .as_str()
+            .is_some_and(|w| w.contains("could not be read") && w.contains("made anew")),
+        "{repaired}"
+    );
+    assert_eq!(suite(project), after);
+    // Current again at the next open, with no warning.
+    let again = opened(project);
+    assert_eq!(facts(&again), (false, true, 0, 0, None), "{again}");
+    assert!(again.get("warning").is_none(), "{again}");
+}
+
+#[test]
+fn the_index_of_the_skirmish_is_kept_while_the_files_are_the_same() {
+    let temp = copied("index-skirmish");
+    let project = temp.path("skirmish/project");
+    kept_while_the_files_are_the_same(&project, || {
+        let layer = file_holding(&project, "\"id\":\"barn\"");
+        let text = std::fs::read_to_string(&layer).unwrap();
+        std::fs::write(
+            &layer,
+            text.replace("\"name\":\"Barn\"", "\"name\":\"Barn II\""),
+        )
+        .unwrap();
+    });
+    // The night mod's index knows the game's files too: a change there is a change here,
+    // while the mod's own files are the same.
+    let mod_dir = temp.path("skirmish-night-mod");
+    let first = opened(&mod_dir);
+    assert!(facts(&first).0, "{first}");
+    assert_eq!(facts(&first).4, Some(true), "{first}");
+    let reused = opened(&mod_dir);
+    assert_eq!(facts(&reused), (false, true, 0, 0, None), "{reused}");
+    let layer = file_holding(&project, "\"id\":\"barn\"");
+    let text = std::fs::read_to_string(&layer).unwrap();
+    std::fs::write(
+        &layer,
+        text.replace("\"name\":\"Barn II\"", "\"name\":\"Barn\""),
+    )
+    .unwrap();
+    let changed = opened(&mod_dir);
+    assert_eq!(
+        facts(&changed),
+        (true, false, 1, 0, Some(false)),
+        "{changed}"
+    );
+}
+
+#[test]
+fn the_index_of_a_town_in_cells_is_kept_while_the_files_are_the_same() {
+    let temp = Temp::new("index-town");
+    let file = temp.write("town.gamecraft", &town(600).to_json().unwrap());
+    let project = temp.path("town");
+    let made = json_of(&[
+        "project",
+        "new",
+        &text(&project),
+        "--id",
+        "town",
+        "--name",
+        "Town",
+        "--from",
+        &text(&file),
+        "--cell-size-m",
+        "256",
+    ]);
+    assert_eq!(made["index"]["anew"], json!(true), "{made}");
+    kept_while_the_files_are_the_same(&project, || {
+        let layer = file_holding(&project, "\"House 2\"");
+        let text = std::fs::read_to_string(&layer).unwrap();
+        std::fs::write(&layer, text.replace("House 2\"", "House Two\"")).unwrap();
+    });
+}
+
+/// A town of `houses` houses (a prefab with four walls, its instances on two layers, tilted
+/// and scaled) and crates with tags, in cells: a row of every kind the index holds.
+fn town(houses: usize) -> World {
+    use gamecraft_world::{
+        Component, EntityDraft, Prefab, PrefabChild, Shape, ShapeKind, Spawn, Tags,
+    };
+    let mut world = World::new("Town", 7);
+    world
+        .put_prefab(Prefab {
+            id: "house".into(),
+            name: "House".into(),
+            components: Vec::new(),
+            children: (0..4)
+                .map(|i| PrefabChild {
+                    name: format!("Wall {i}"),
+                    offset: [5.0 * (i % 2) as f64, 0.0, 5.0 * (i / 2) as f64],
+                    rotation_y_deg: 90.0 * i as f64,
+                    prefab: None,
+                    components: vec![Component::Shape(Shape {
+                        visible: true,
+                        kind: ShapeKind::Box,
+                        size: [10.0, 3.0, 0.2],
+                        color: [0.5, 0.4, 0.3],
+                        solid: true,
+                    })],
+                })
+                .collect(),
+        })
+        .unwrap();
+    for i in 0..houses {
+        world
+            .spawn_prefab(
+                "house",
+                Spawn {
+                    name: Some(format!("House {i}")),
+                    position: [(i % 25) as f64 * 300.0, 0.0, (i / 25) as f64 * 300.0],
+                    rotation_y_deg: 45.0 * (i % 4) as f64,
+                    pitch_deg: if i % 7 == 0 { 5.0 } else { 0.0 },
+                    scale: gamecraft_world::Scale::uniform(1.0 + 0.1 * (i % 3) as f64),
+                    layer: Some(if i % 2 == 0 { "village" } else { "suburb" }.into()),
+                    ..Spawn::default()
+                },
+            )
+            .unwrap();
+    }
+    for i in 0..40 {
+        world
+            .add_entity(EntityDraft {
+                name: format!("Crate {i}"),
+                position: [
+                    (i % 8) as f64 * 700.0 + 13.0,
+                    0.5,
+                    (i / 8) as f64 * 700.0 + 17.0,
+                ],
+                components: vec![
+                    Component::Shape(Shape {
+                        visible: true,
+                        kind: ShapeKind::Box,
+                        size: [1.0, 1.0, 1.0],
+                        color: [0.3, 0.6, 0.2],
+                        solid: true,
+                    }),
+                    Component::Tags(Tags {
+                        tags: vec![format!("crate-{}", i % 4), "\"odd\"".into()],
+                    }),
+                ],
+                layer: Some("props".into()),
+                ..EntityDraft::default()
+            })
+            .unwrap();
+    }
+    world
+}

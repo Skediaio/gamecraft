@@ -8,6 +8,50 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-11-29: The project index is kept while it is current; its key is the content of the files
+
+- **An index on disk is not dropped at every open.** `project.open` of the generated town of
+  300 301 entities spent 8 s of its 15 s in rebuilding the index, which the open before it had
+  thrown away (`gamecraft-index`: `DROP TABLE`, then 300 000 inserts). The rows are derived, but
+  so is the world, and that is not made again from nothing when nothing changed.
+- **The key is the content, never the time or the size of a file.** The host hashes every file
+  it read for the project (each pack's `files` in path order), with the root pack, the world
+  and the cells it was loaded with, into one 64-bit number (`index_content` in
+  `gamecraft-automation`: FNV-1a, the engine's own content hash); `gamecraft_index::key` adds
+  the layout (`FORMAT`) and the engine's version. An index whose `meta.key` is that text is
+  current and is reused; anything else is brought up to date. A file rewritten with the same
+  content is no change; one byte anywhere is. Times can be kept by tools that copy a folder,
+  sizes match by chance, and a test that rewrites a file within a tick would pass or fail at
+  random: content is the only honest key.
+- **A rebuild writes what differs.** Each entity's row has a print (the `print` column of
+  `entities`: FNV-1a of everything the rows hold, beside them so that it costs no row of its
+  own, since every row written in order costs about 12 µs in Turso whatever it holds), so a
+  rebuild compares the world with the prints and writes the rows of the entities whose print
+  differs, removes those the world lost (together, through the `stale` table: one by one each
+  would search a whole table, for want of an index on `entity_id`) and keeps the rest. A row
+  written among others costs far more than one written in order, so past 2 000 entities, or
+  one in 16 of the index, the tables are made anew instead. The tables are made anew too when
+  the layout is another or the rows cannot be compared. A renamed entity in one cell is one
+  row written; the same world again is none.
+- **Rows are the files' only while the world shown is the one they loaded as.** A session that
+  changed the world, or plays it, has its index brought up to date for the world shown, with an
+  empty key: the next open does not take those rows for the files' and brings them up to date
+  with the files (the difference of one session's edits). After `project.save` the key is left
+  empty too: the number of the saved files is not computed there, and a reopened world may give
+  its entities other runtime ids than the session did.
+- **One process at a time, and a bad file is never an error.** A rebuild is one `BEGIN
+  IMMEDIATE` transaction and the prints are read inside it. Turso locks the file exclusively
+  from the moment a process opens it for writing (a non-blocking `fcntl` lock in its unix I/O),
+  so a second process on the same project answers that the index is locked and has none for
+  that command, as before this change: commands on one project run one after the other, or
+  share one `serve` session. Such an index is never taken for corrupt: only one that cannot be
+  opened or whose tables cannot be made is removed and made anew, and the open's
+  `index.warning` says so. The index is not simulation state: no pinned hash moves with it.
+- **When a row's content changes, `FORMAT` moves.** A layout or row change without it would
+  leave an older index current for files it answers differently about, since the version number
+  of the workspace does not move with every change. The old index (no `meta` table) is another
+  layout and is made anew.
+
 ### 2026-11-28: Controls are data: actions, bindings, layered defaults
 
 The owner asked for controls as rich as a military simulator's, all rebindable (M10, pulled

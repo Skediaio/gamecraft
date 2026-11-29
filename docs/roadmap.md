@@ -467,10 +467,13 @@ from the engine, as mechanisms with no game in them, in the order they are sched
     which the index 8.0 s and 8.4 s. What the 5.5 s of the cells phase is (a temporary profiling,
     the same runs): reading the files typed 1.0 s, the cells merged 0.2 s, the layering 1.0 s,
     the world placed and validated 1.1 s, the root pack's files normalised against the loaded
-    world (`own_of`) 1.1 s. Open, in order: the index, which is dropped and rebuilt in full at
-    every open (8 s here, as much as all the rest; a fingerprint of the files would let an
-    unchanged project keep it); `own_of` (could wait for the first save); the two more copies of
-    every entity between its line and its world (the cells merged and the layering, 0.4 s);
+    world (`own_of`) 1.1 s. The index is kept while it is current (done 2026-11-29: keyed by the
+    content of the files, reused by the next open of the same files, brought up to date by
+    writing only the rows that differ; on the same project and machine the index phase 7.2 s
+    became 0.1 s and the open 13.3 s became 5.8 s; numbers in `docs/design/projects.md`, *The
+    index*; the decision in `docs/decisions.md`). Open, in order: `own_of` (could wait for the
+    first save); the two more copies of every entity between its line and its world (the cells
+    merged and the layering, 0.4 s);
     the first scene build (7.5 s here, 19.5 s on the play test's project of 525 000 entities);
     the simulation's start (the state hash serialises the whole world once).
 17. ~~**The window follows the player of a project, and says whom**~~: done 2026-11-26 (a play
