@@ -28,6 +28,17 @@ While iterating, run less: `cargo test -p <crate>`, `cargo test -p <crate> --tes
 Tests that need a GPU skip themselves, with a line that says so, when no adapter is found. Set
 `GAMECRAFT_REQUIRE_GPU=1` to turn a missing adapter into a failure, as CI does.
 
+A test binary that needs the GPU makes one device for all of its tests and runs them one at a
+time: `gpu()` in `crates/gamecraft-render/tests/gpu.rs` and in
+`apps/gamecraft/tests/offscreen.rs` is the pattern; copy it into a new test file. A device per
+test, in the harness's parallel threads, is not safe on a software adapter. The offscreen tests,
+each on a device of its own, killed their test binary with a SIGSEGV two seconds in, on two
+runs of the release gate on GitHub's runner (lavapipe 26.0.8, four vCPUs), while the same binary
+passed on the build server and in an `ubuntu:26.04` container with that mesa, and passed on
+that runner when the three tests were started by hand. So it is a race between the threads
+that each make a device and a renderer, not a fault of one test: the first frame comes fifty
+seconds in on that runner, and the crash came at two.
+
 What things cost on a world of 300 000 entities is counted by tests that run with the rest:
 `gamecraft-sim`'s `at_scale` (rays, lines of sight, a tick with eight walkers),
 `gamecraft-engine`'s `window_cost.rs` (a window tick, by walks of the world) and `tick_walks.rs`

@@ -31,60 +31,29 @@ const WIDTH: u32 = 960;
 const HEIGHT: u32 = 540;
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
-/// One test at a time on the GPU: the three tests of this file each made their own device,
-/// and three software adapters in parallel threads crash GitHub's runner (a SIGSEGV two
-/// seconds in; lavapipe, mesa 26.0.8), where the same file passes on a hardware adapter. The
-/// render tests take the GPU the same way (`gamecraft-render/tests/gpu.rs`).
+/// One test at a time on the GPU, on one device ([`GPU`]). The three tests of this file each
+/// made their own device in their own thread, and on GitHub's runner, whose only adapter is
+/// lavapipe, that crashed the test binary (a SIGSEGV two seconds in; `docs/development.md`).
+/// The render tests take the GPU the same way (`gamecraft-render/tests/gpu.rs`).
 static SERIAL: Mutex<()> = Mutex::new(());
 
 /// The device and queue of this file's tests, made by the first test that needs them.
 static GPU: OnceLock<Result<(wgpu::Device, wgpu::Queue), String>> = OnceLock::new();
 
-// DIAGNOSTIC (removed in the next commit): `GAMECRAFT_TEST_GPU_MODE` says how the tests take
-// the GPU: `shared` (the default: one device, one test at a time), `shared-parallel` (one
-// device, the tests in parallel threads), `own-serial` (a device per test, one test at a
-// time) or `own` (a device per test, in parallel threads: how this file was).
-
-/// Diagnostic: a line at once on the real stderr, with the time since the first line and the
-/// thread: the harness captures `println!` and `eprintln!`, and loses them on a signal.
-fn trace(what: &str) {
-    use std::io::Write;
-    static START: OnceLock<std::time::Instant> = OnceLock::new();
-    let ms = START
-        .get_or_init(std::time::Instant::now)
-        .elapsed()
-        .as_millis();
-    let line = format!("[{ms} ms, {:?}] {what}\n", std::thread::current().id());
-    let _ = std::io::stderr().write_all(line.as_bytes());
-}
-
 /// The GPU for one test, after taking it for that test alone; `None` (one printed line) when
 /// there is no adapter and `GAMECRAFT_REQUIRE_GPU` is not 1.
-fn gpu() -> Option<(Option<MutexGuard<'static, ()>>, wgpu::Device, wgpu::Queue)> {
-    let mode = std::env::var("GAMECRAFT_TEST_GPU_MODE").unwrap_or_default();
-    let own = mode == "own" || mode == "own-serial";
-    let parallel = mode == "own" || mode == "shared-parallel";
-    trace(&format!("waiting for the GPU (mode {mode})"));
-    let one_at_a_time = (!parallel).then(|| SERIAL.lock().unwrap_or_else(|e| e.into_inner()));
-    trace("the GPU taken; the adapter");
-    let got = if own {
-        headless_gpu().map_err(|e| e.to_string())
-    } else {
-        GPU.get_or_init(|| headless_gpu().map_err(|e| e.to_string()))
-            .clone()
-    };
-    let (device, queue) = match got {
-        Ok(gpu) => gpu,
+fn gpu() -> Option<(MutexGuard<'static, ()>, wgpu::Device, wgpu::Queue)> {
+    let one_at_a_time = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    match GPU.get_or_init(|| headless_gpu().map_err(|e| e.to_string())) {
+        Ok((device, queue)) => Some((one_at_a_time, device.clone(), queue.clone())),
         Err(e) => {
             if std::env::var("GAMECRAFT_REQUIRE_GPU").as_deref() == Ok("1") {
                 panic!("GAMECRAFT_REQUIRE_GPU=1 but there is no GPU: {e}");
             }
             println!("skipping GPU test: {e}");
-            return None;
+            None
         }
-    };
-    trace("the device is made");
-    Some((one_at_a_time, device, queue))
+    }
 }
 
 fn target(device: &wgpu::Device) -> wgpu::Texture {
@@ -192,7 +161,6 @@ fn a_walk_through_the_example_valley_in_both_views() {
         None,
         (WIDTH, HEIGHT),
     );
-    trace("the view is made");
     let mut game = Game::new(example_world());
     let scout = game.player().unwrap();
     let start = game
@@ -208,7 +176,6 @@ fn a_walk_through_the_example_valley_in_both_views() {
         let problems = view.draw(game, &surface, &mut encoder).unwrap();
         assert!(problems.is_empty(), "{problems:?}");
         queue.submit([encoder.finish()]);
-        trace("a frame is submitted");
     };
 
     game.key(Key::Forward, true);
@@ -243,9 +210,7 @@ fn a_walk_through_the_example_valley_in_both_views() {
         println!("told: {line}");
     }
 
-    trace("reading the third-person picture back");
     let third = read_back(&device, &queue, &texture);
-    trace("read back");
     save("window-third.png", &third);
     let (mean, sd) = luminance_stats(&third);
     println!("third person: mean {mean:.1}, sd {sd:.1}");
@@ -264,9 +229,7 @@ fn a_walk_through_the_example_valley_in_both_views() {
         game.frame(DT);
         draw(&mut game, &mut view);
     }
-    trace("reading the first-person picture back");
     let first = read_back(&device, &queue, &texture);
-    trace("read back");
     save("window-first.png", &first);
     let (mean, sd) = luminance_stats(&first);
     println!("first person: mean {mean:.1}, sd {sd:.1}");
@@ -306,7 +269,6 @@ fn a_lantern_carried_at_night_lights_the_way() {
         None,
         (WIDTH, HEIGHT),
     );
-    trace("the view is made");
     let mut game = Game::new(world);
     game.key(Key::Forward, true);
     for _ in 0..60 {
@@ -314,16 +276,13 @@ fn a_lantern_carried_at_night_lights_the_way() {
         let mut encoder = device.create_command_encoder(&Default::default());
         view.draw(&mut game, &surface, &mut encoder).unwrap();
         queue.submit([encoder.finish()]);
-        trace("a frame is submitted");
     }
     assert_eq!(
         view.rebuild_count(),
         1,
         "the lantern moves without a rebuild"
     );
-    trace("reading the night picture back");
     let night = read_back(&device, &queue, &texture);
-    trace("read back");
     save("window-night.png", &night);
     // The lit ground round the character against the dark ground far off (the top of the
     // land, just under the horizon, at the left edge).
@@ -368,7 +327,6 @@ fn firing_in_first_person_shows_a_crosshair_and_tracers() {
         None,
         (WIDTH, HEIGHT),
     );
-    trace("the view is made");
     let mut game = Game::from_project(&path, &gamecraft::game::Start::default()).unwrap();
     game.key(Key::ToggleView, true);
     game.key(Key::ToggleView, false);
@@ -383,12 +341,9 @@ fn firing_in_first_person_shows_a_crosshair_and_tracers() {
         let problems = view.draw(&mut game, &surface, &mut encoder).unwrap();
         assert!(problems.is_empty(), "{problems:?}");
         queue.submit([encoder.finish()]);
-        trace("a frame is submitted");
     }
     assert!(flying >= 1, "the first shot is in the air");
-    trace("reading the picture back");
     let picture = read_back(&device, &queue, &texture);
-    trace("read back");
     save("window-fire.png", &picture);
     let (cx, cy) = (WIDTH as usize / 2, HEIGHT as usize / 2);
     for (dx, dy) in [(9, 0), (-9, 0), (0, 9), (0, -9)] {
