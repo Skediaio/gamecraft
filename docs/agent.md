@@ -127,7 +127,9 @@ true}` makes it the document, as one undo step.
 - **Movement in M0.** A character walks at `walk_speed_mps` (runs at `run_speed_mps`) at once,
   without inertia; gravity pulls it down, it lands on the terrain and on the tops of low solid
   boxes and cylinders, it steps up at most 0.35 m, and it does not climb slopes steeper than its
-  `max_slope_deg`. A solid that holds it back lets it step up onto a step its capsule's edge
+  `max_slope_deg`. A landing from a fall costs a character with `health` by its speed: nothing
+  up to 6 m/s (a jump, a 1.8 m drop), down from 11.5 m/s (a 6.7 m drop, two storeys) and all of
+  it from 16 m/s (`design/falls.md`). A solid that holds it back lets it step up onto a step its capsule's edge
   meets when the whole capsule fits there. Solid shapes push it out; plants and other
   characters do not block it.
 - **Posture.** A character stands, crouches or lies, with nine notches of height from flat on
@@ -462,7 +464,10 @@ Fighting is three components and two commands; they name no weapon, a pack fills
   energy_j}`; `target` is null for the terrain. `sim.step` and `sim.state` list the
   `projectiles` in flight.
 - **`health`** `{max, current, armor}`: a hit takes `energy_j * damage_per_joule - armor`. At 0
-  a `down` event `{who: shooter, target}`; a character that is down stops and takes no input.
+  a `down` event `{who: shooter, target}`; a character that is down stops and takes no input. A
+  landing from a fall faster than 6 m/s takes health by the speed alone (`armor` does not
+  count): a `fall` event `{who, speed_mps, damage}`, then `down` with `who` and `target` the
+  character when its health is used up.
 - **Hearing.** A shot gives a `heard` event `{who: listener, target: shooter, point}` to every
   character within the launcher's `sound_range_m`.
 - **Seeing.** A character sees another within its view range, its field of view and a clear

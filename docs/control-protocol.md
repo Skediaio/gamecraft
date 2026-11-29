@@ -223,7 +223,10 @@ is `{"var", "op": "==" | "!=" | "<" | "<=" | ">" | ">=", "value"}`, `{"all": [..
 "enter" | "leave", who, zone}`, `{tick, event: "interact", who, target}`, `{tick, event: "time",
 at_s}`, `{tick, event: "var", name}`, `{tick, event: "start"}`, `{tick, event: "hit", projectile,
 shooter, target (null for the terrain), point, normal, speed_mps, energy_j}`, `{tick, event:
-"down", who, target}`, `{tick, event: "heard", who, target, point}`. A trigger's commands run as one
+"down", who, target}`, `{tick, event: "heard", who, target, point}` and `{tick, event: "fall", who,
+speed_mps, damage}` (a landing from a fall that cost `who` health, `design/falls.md`; it gives
+`down` too when it used the health up, with `who` and `target` the same character). A trigger's
+commands run as one
 all-or-nothing transaction on the running world; a failure is reported (`fired` with `ok:
 false`, `trigger_errors`) and changes nothing. Triggers fired by triggers nest at most 32 deep.
 

@@ -42,8 +42,21 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "physics-600-ticks",
             "scatter-slope",
             "zeroed-shot",
+            "hurting-fall",
         ]
     );
+}
+
+#[test]
+fn the_hurting_fall_scenario_hashes_its_ticks_its_landings_and_its_health() {
+    let o = outcome("hurting-fall");
+    assert_eq!(
+        labels(&o),
+        [
+            "tick 0", "tick 60", "tick 120", "tick 180", "landings", "health"
+        ]
+    );
+    assert!(o.hashes.iter().all(|(_, h)| h.len() == 16));
 }
 
 #[test]

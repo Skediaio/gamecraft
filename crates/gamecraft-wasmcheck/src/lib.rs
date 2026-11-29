@@ -99,6 +99,10 @@ pub const SCENARIOS: &[Scenario] = &[
         name: "zeroed-shot",
         run: scenarios::zeroed,
     },
+    Scenario {
+        name: "hurting-fall",
+        run: scenarios::hurting_fall,
+    },
 ];
 
 /// Plays one scenario.

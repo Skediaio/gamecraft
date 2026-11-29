@@ -612,6 +612,12 @@ Pulled forward in part (2026-11-28, play tests):
   line; `sim.input {aiming}` narrows the dispersion and is the only part the simulation hears.
   Open: a visible pose of
   the arms, a magnifying optic's field of view, a second hold for a sidearm.
+- **A fall hurts** (the owner's play test of 2026-11-29: a jump off a building cost nothing):
+  done 2026-11-29 (`design/falls.md`). A character with `health` that lands faster than
+  6 m/s (a 1.8 m drop) loses health by the impact speed, is down at 11.5 m/s (a 6.7 m drop, two
+  storeys) and loses all of it from 16 m/s; a `fall` event, and `down` as a hit gives it. No
+  document field and no pinned hash moved. Open: hit zones (the legs), a trigger on `fall`,
+  water that softens a landing.
 
 Begun 2026-11-28 out of turn, at the owner's request: **the controls are data**
 (`design/controls.md`, `decisions.md`). Named actions (buttons, held axes, relative axes) with

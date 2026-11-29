@@ -753,6 +753,79 @@ pub fn zeroed(hashes: &mut Hashes) -> Result<(), String> {
     Ok(())
 }
 
+/// Falls (`docs/design/falls.md`): four soldiers dropped from 1.5 m, 4 m, 8 m and 20 m onto
+/// flat ground, hashed every second for three seconds, then the `fall` and `down` events of
+/// their landings and their health at the end, as JSON (so every bit of the damage counts).
+pub fn hurting_fall(hashes: &mut Hashes) -> Result<(), String> {
+    let mut session = Session::new(World::new("falls", 23));
+    run(
+        &mut session,
+        "terrain.set",
+        &json!({"kind": "flat", "size_m": 256, "cell_m": 4}),
+    )?;
+    for (index, (name, height)) in [
+        ("Table", 1.5),
+        ("Wall", 4.0),
+        ("Roof", 8.0),
+        ("Tower", 20.0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        run(
+            &mut session,
+            "entity.add",
+            &json!({
+                "name": name,
+                "position": [index as f64 * 10.0, height, 0.0],
+                "components": [{"type": "character"}, {"type": "health"}],
+            }),
+        )?;
+    }
+    let mut play = Session::new(session.document().clone());
+    run(&mut play, "sim.start", &json!({}))?;
+    checkpoint(&play, hashes)?;
+    let mut landings = Vec::new();
+    for _ in 0..3 {
+        let answer = run(&mut play, "sim.step", &json!({"ticks": 60}))?;
+        if let Some(events) = answer.get("events").and_then(Value::as_array) {
+            landings.extend(
+                events
+                    .iter()
+                    .filter(|e| {
+                        e.get("event")
+                            .is_some_and(|kind| kind == "fall" || kind == "down")
+                    })
+                    .cloned(),
+            );
+        }
+        checkpoint(&play, hashes)?;
+    }
+    if !landings
+        .iter()
+        .any(|e| e.get("event").is_some_and(|kind| kind == "fall"))
+    {
+        return Err("nobody was hurt by a fall".to_owned());
+    }
+    hashes.push((
+        "landings".to_owned(),
+        hash_text(&Value::Array(landings).to_string()),
+    ));
+    let world = &play
+        .live()
+        .ok_or_else(|| "the simulation stopped during the play".to_owned())?
+        .world();
+    let health: Vec<Value> = world
+        .entities()
+        .map(|e| json!([e.name, e.health().map(|h| h.current)]))
+        .collect();
+    hashes.push((
+        "health".to_owned(),
+        hash_text(&Value::Array(health).to_string()),
+    ));
+    Ok(())
+}
+
 /// Two scatters on the example world, one over the whole terrain with a minimum distance and
 /// a slope limit, one in a circle with a clearing: each answer, then the document's text.
 pub fn scatter(hashes: &mut Hashes) -> Result<(), String> {

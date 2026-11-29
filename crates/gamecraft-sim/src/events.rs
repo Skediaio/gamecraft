@@ -78,6 +78,17 @@ pub enum EventKind {
         /// The entity that went down (`$target`).
         target: EntityId,
     },
+    /// The character `who` landed after a fall, at `speed_mps` metres per second downwards,
+    /// and lost `damage` health ([`crate::falls`]). Faster than [`crate::FALL_SAFE_MPS`] only:
+    /// a landing nobody feels gives no event.
+    Fall {
+        /// The character that landed (`$who`).
+        who: EntityId,
+        /// Its vertical speed at the landing, metres per second downwards.
+        speed_mps: f64,
+        /// The health the landing took.
+        damage: f64,
+    },
     /// The character `who` heard a shot of `target`.
     Heard {
         /// The character that heard it (`$who`).
@@ -110,6 +121,7 @@ impl EventKind {
             EventKind::Timer { .. } => "timer",
             EventKind::Hit { .. } => "hit",
             EventKind::Down { .. } => "down",
+            EventKind::Fall { .. } => "fall",
             EventKind::Heard { .. } => "heard",
         }
     }
@@ -121,6 +133,7 @@ impl EventKind {
             | EventKind::Leave { who, .. }
             | EventKind::Interact { who, .. }
             | EventKind::Down { who, .. }
+            | EventKind::Fall { who, .. }
             | EventKind::Heard { who, .. } => Some(*who),
             EventKind::Hit { shooter, .. } => Some(*shooter),
             EventKind::Time { .. } | EventKind::Timer { .. } => None,
@@ -128,7 +141,8 @@ impl EventKind {
     }
 
     /// The entity the event is about (`$target`): the zone, the interacted entity, the entity
-    /// hit or downed, or the shooter heard.
+    /// hit or downed, or the shooter heard; `None` for time, timer and fall events (a fall is
+    /// about `who` alone).
     pub fn target(&self) -> Option<EntityId> {
         match self {
             EventKind::Enter { zone, .. } | EventKind::Leave { zone, .. } => Some(*zone),
@@ -136,7 +150,7 @@ impl EventKind {
             | EventKind::Down { target, .. }
             | EventKind::Heard { target, .. } => Some(*target),
             EventKind::Hit { target, .. } => *target,
-            EventKind::Time { .. } | EventKind::Timer { .. } => None,
+            EventKind::Time { .. } | EventKind::Timer { .. } | EventKind::Fall { .. } => None,
         }
     }
 }

@@ -55,6 +55,16 @@ pub(crate) struct State {
     pub(crate) body: Body,
 }
 
+/// A character after one tick ([`Surroundings::step`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Stepped {
+    /// Where the character is and how it moves.
+    pub(crate) state: State,
+    /// The landing of the tick: how fast, metres per second downwards, its feet reached the
+    /// ground after a fall. `None` while it stays on the ground or in the air.
+    pub(crate) landing_mps: Option<f64>,
+}
+
 /// `(forward, right)` scaled down onto the unit disc when longer than 1. Finite input stays
 /// finite.
 pub(crate) fn clamp_to_disc(forward: f64, right: f64) -> (f64, f64) {
@@ -351,8 +361,13 @@ impl Surroundings<'_> {
         ceiling.map(|bottom| ((bottom - feet) / character.height_m).clamp(0.0, 1.0))
     }
 
-    /// Advances one character one tick.
-    pub(crate) fn step(&self, state: State, character: &Character, input: Option<&Input>) -> State {
+    /// Advances one character one tick, and says how it landed when it did ([`Stepped`]).
+    pub(crate) fn step(
+        &self,
+        state: State,
+        character: &Character,
+        input: Option<&Input>,
+    ) -> Stepped {
         let [x0, y0, z0] = state.position;
         // The posture first: it sets this tick's height, speed and what the character may do.
         // A character without an input (one that is down) keeps the posture it has.
@@ -385,6 +400,7 @@ impl Surroundings<'_> {
         let mut grounded = state.body.grounded;
         let mut vy = state.body.velocity[1];
         let mut y = y0;
+        let mut landing_mps = None;
 
         // Vertical: jump, then gravity with semi-implicit Euler (velocity first).
         if grounded && jump {
@@ -443,6 +459,9 @@ impl Surroundings<'_> {
         } else if y <= ground {
             y = ground;
             if vy <= 0.0 {
+                // The landing of a fall: the speed its feet came down with at the end of
+                // this tick (`falls`).
+                landing_mps = Some(-vy);
                 vy = 0.0;
                 grounded = true;
             }
@@ -468,12 +487,18 @@ impl Surroundings<'_> {
             && next.body.velocity.iter().all(|v| v.is_finite())
             && next.rotation_y_deg.is_finite();
         if finite {
-            next
+            Stepped {
+                state: next,
+                landing_mps,
+            }
         } else {
             // Never write a non-finite number: stay, at rest.
-            State {
-                body: Body::default(),
-                ..state
+            Stepped {
+                state: State {
+                    body: Body::default(),
+                    ..state
+                },
+                landing_mps: None,
             }
         }
     }

@@ -36,13 +36,18 @@
 //! # Projectiles, health and behaviour
 //!
 //! Every tick runs, in this order: the behaviours decide ([`behaviour`] docs: they write the
-//! input of their characters), the characters move (a character that is down takes no input),
-//! the launchers fire (inputs holding `fire`; [`combat`] docs), and the projectiles fly
-//! ([`ballistics`] for the flight, [`combat`] for hits, damage and `down`). Then the events
-//! above are detected. The events of a tick are the scenario events above, then `heard`,
-//! `hit` and `down` in the order they happened (shots in id order of the shooter, projectiles
-//! in id order). A shot of [`Sim::fire`] (between two ticks) is heard at once. An input that
-//! holds `aiming` fires down the sights: the same draw in a quarter of the cone.
+//! input of their characters), the characters move (a character that is down takes no input;
+//! a landing from a fall costs health: [`falls`]), the launchers fire (inputs holding `fire`;
+//! [`combat`] docs), and the projectiles fly ([`ballistics`] for the flight, [`combat`] for
+//! hits, damage and `down`). Then the events above are detected. The events of a tick are the
+//! scenario events above, then the events of the landings that hurt (a `fall`, with the `down`
+//! of a fall that used up a health; in id order of the characters), then `heard`, `hit` and
+//! `down` in the order they happened (shots in id order of the shooter, projectiles in id
+//! order). A shot of [`Sim::fire`] (between two ticks) is heard at once. An input that holds
+//! `aiming` fires down the sights: the same draw in a quarter of the cone.
+//!
+//! A fall hurts ([`falls`]): a character with a `health` that lands faster than
+//! [`FALL_SAFE_MPS`] loses health, from [`FALL_FATAL_MPS`] all of it.
 //!
 //! Perception (what a character sees) is described in [`perception`]; the ray maths it shares
 //! with the engine's queries is [`ray`]; the leaves of the plants along the line shorten the
@@ -114,7 +119,9 @@
 //! 7. **Ground.** The ground under the character's centre is the highest of the terrain and
 //!    the tops of the solid boxes and cylinders whose footprint contains the centre and whose
 //!    top is at most [`STEP_HEIGHT_M`] above the feet (so a low box is a step to stand on). A
-//!    falling character whose feet reach the ground lands (`vy = 0`, grounded). A grounded
+//!    falling character whose feet reach the ground lands (`vy = 0`, grounded), at the speed
+//!    it had at the end of that tick; faster than [`FALL_SAFE_MPS`] the landing costs a
+//!    character with a `health` some of it ([`falls`]). A grounded
 //!    character follows the ground up, and down by at most [`STEP_HEIGHT_M`] per tick; a
 //!    larger drop makes it fall from the next tick on. It is not lowered off the top its
 //!    circle still rests on (a box's or a cylinder's top at its feet) when a solid would push
@@ -155,6 +162,7 @@ pub mod ballistics;
 pub mod behaviour;
 pub mod combat;
 mod events;
+pub mod falls;
 pub mod index;
 mod motion;
 pub mod perception;
@@ -170,12 +178,13 @@ pub mod water;
 pub use behaviour::{Brain, BrainState};
 pub use combat::{Fired, Magazine, Projectile};
 pub use events::{Event, EventKind};
+pub use falls::{FALL_DAMAGE_PER_MPS, FALL_DOWN_MPS, FALL_FATAL_MPS, FALL_SAFE_MPS};
 pub use stance::{Posture, Stance};
 pub use vegetation::PlantSpecies;
 pub use walk::{MAX_WALK_CORNERS, MAX_WALK_REASON_CHARS, Stretch, Walk};
 pub use water::{WADE_FREE_DEPTH_M, WADE_MAX_DEPTH_M, WADE_SLOWEST_SHARE, refused, wade_share};
 
-use motion::{State, Surroundings, clamp_to_disc};
+use motion::{State, Stepped, Surroundings, clamp_to_disc};
 
 /// Simulation ticks per second.
 pub const TICK_HZ: u32 = 60;
@@ -1427,6 +1436,8 @@ impl Sim {
                 tests: &tests,
                 water: &self.water,
             };
+            // Who landed from a fall in this tick, and how fast.
+            let mut landings: Vec<(EntityId, f64)> = Vec::new();
             for &id in &ids {
                 let Some(entity) = self.world.entity(id) else {
                     continue;
@@ -1445,15 +1456,24 @@ impl Sim {
                 } else {
                     self.inputs.get(&id)
                 };
-                let next = around.step(state, character, input);
+                let Stepped {
+                    state: next,
+                    landing_mps,
+                } = around.step(state, character, input);
                 if let Some(entity) = self.world.entity_mut(id) {
                     entity.position = next.position;
                     entity.rotation_y_deg = next.rotation_y_deg;
                 }
                 self.bodies.insert(id, next.body);
+                landings.extend(landing_mps.map(|speed_mps| (id, speed_mps)));
             }
             self.solid_tests = self.solid_tests.saturating_add(tests.get());
-            let mut combat = self.shoot();
+            // The landings hurt, in id order of the characters that landed; then the shots.
+            let mut combat = Vec::new();
+            for (id, speed_mps) in landings {
+                combat.extend(self.landed(id, speed_mps));
+            }
+            combat.extend(self.shoot());
             combat.extend(self.fly());
             self.tick = self.tick.saturating_add(1);
             self.detect(&ids);
@@ -1463,6 +1483,36 @@ impl Sim {
                 self.push_event(tick, kind);
             }
         }
+    }
+
+    /// The character `id` landed after a fall, at `speed_mps` downwards: what it costs its
+    /// health and the events of it ([`falls`]). Nothing for a character without a `health`,
+    /// one that is down already, or a landing nobody feels: no event either.
+    fn landed(&mut self, id: EntityId, speed_mps: f64) -> Vec<EventKind> {
+        let mut events = Vec::new();
+        let Some(health) = self.world.entity_mut(id).and_then(Entity::health_mut) else {
+            return events;
+        };
+        if health.is_down() {
+            return events;
+        }
+        let lost = falls::lost(health.current, speed_mps);
+        if lost <= 0.0 {
+            return events;
+        }
+        health.current = (health.current - lost).max(0.0);
+        events.push(EventKind::Fall {
+            who: id,
+            speed_mps,
+            damage: lost,
+        });
+        if health.is_down() {
+            events.push(EventKind::Down {
+                who: id,
+                target: id,
+            });
+        }
+        events
     }
 
     /// Moves the notch every input with `stance_adjust` set asks for, one step along the

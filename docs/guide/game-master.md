@@ -28,7 +28,8 @@ a script or another agent with `sim.input`, and you direct around it.
    whom it `sees`, whether an agent `taken_over` it), every team with its characters alive and
    down, the objectives, the timers with the time left, the last 50 events with their ticks (who
    entered which zone, who hit and
-   downed whom, who heard a shot), the messages showing, the weather with how far one sees
+   downed whom, who heard a shot, who was hurt by a fall: `design/falls.md`), the messages
+   showing, the weather with how far one sees
    (`visibility_m`, `light`) and the variables. Numbers are rounded to centimetres; `names`
    gives the name of every id an event mentions. `near: [x, z]` with `radius_m`, and `team`,
    narrow the characters listed when there are many.
