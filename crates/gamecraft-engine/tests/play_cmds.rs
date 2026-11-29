@@ -321,6 +321,12 @@ fn every_world_command_acts_on_the_running_world() {
             )
             .unwrap();
         }
+        if name == "body.remove" {
+            // Its example takes the body off the example world's crate, which has none
+            // (giving it one would change its hash): it gets one first.
+            s.run("body.add", &serde_json::json!({"entity": "Crate"}))
+                .unwrap();
+        }
         let doc = s.document().clone();
         let running = s.live().unwrap().world().clone();
         let (rev, view) = (s.revision(), s.view_revision());

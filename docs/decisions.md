@@ -8,6 +8,58 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-11-29: Rigid bodies stand on the entity's base, exist only where a body is, and are a problem when they cannot be built
+
+M4's steps 3 and 4 (`design/physics.md`): the static colliders and the dynamic bodies, built
+by a worker on 2026-11-29. The plan left how to build them open; these are the choices, each
+tested:
+
+- **The terrain is the library's height field with every cell cut along the engine's
+  diagonal.** The library cuts a cell along the other diagonal by default; one status bit per
+  cell makes it cut from sample (col, row) to (col + 1, row + 1), the two triangles the
+  renderer draws and `HeightField::height_at` answers for. So no triangle mesh is built: the
+  library's ground under a ray equals `query.ground_height` at three points of every cell of
+  the example world within 1e-6 m. The collider takes the library's `FIX_INTERNAL_EDGES` (a
+  box sliding over the cells does not catch on their edges) and the friction of the spike's
+  ground, 0.5. One collider covers the whole height field of the simulation today; a collider
+  per cell of a project comes when cells stream.
+- **The fixed colliders exist only while the world has a dynamic body, and a world without
+  one steps no physics.** A large terrain is 36 MB as the library's collider and a large world
+  has tens of thousands of solids; no world before M4's bodies should pay for them at every
+  `sim.start` (rule 18). They are made when the first body appears and dropped when the last
+  is gone; between, a change renews those of the entities it touched. The take-over of a
+  change gives the library the same operations in the same order as the whole take-over of
+  that change, so both leave bodies in the same state to the bit, ticks later included.
+- **A body's frame is its entity's: the position is the base, the collider sits above it.**
+  The pose the physics hands back is the entity's, written into the world as it is. It is
+  written only when it changed, so a body that never moves keeps the document's own numbers;
+  a pitch or a roll below `ANGLE_NOISE_DEG` (1e-9 degrees: solver noise on a face at rest)
+  is written as 0. The state hash takes the library's own quaternion, not the angles.
+- **A body is the entity's shape, or its model's bounding box; a body that cannot be built is
+  a problem, not a refusal.** A model whose asset the host has not measured becomes a body
+  once the bounds arrive (the take-over retries it); a world with more solids than the
+  library world's cap (65 536) says so once in `problems` and steps the bodies it has; a
+  body whose pose is not a finite place within the world is taken out for good and said. A
+  character cannot be a body (it stands upright), nor a prefab's child (it moves with its
+  parent); a body with children is allowed, as a walking character is, with the same known
+  limit (`agent.md`): its children stay where they were placed.
+- **`body.add` and `body.remove` are World commands on the component; the other three are
+  play commands that act at once.** The component (`mass_kg`?, `friction`?, `restitution`?,
+  written only when set) is document data, so adding it is one undo step while editing and a
+  take-over while playing, and the journal records it as any world command. `body.set_velocity`,
+  `body.impulse` and `body.teleport` change the body between two ticks, are recorded in the
+  journal, and wake it; an impulse is applied at once rather than kept for the next tick (no
+  pending state to hash), and is refused before anything changes when it would pass the caps
+  (400 m/s, a quarter turn in a tick), worked out with the library's own inverse mass and
+  inertia. Defaults: 500 kg/m3 for a mass left out (dry wood: a box of 1 m is 500 kg), friction
+  0.5, no bounce; a mass is 0.001 to 1e9 kg, a friction 0 to 2.
+- **Bodies and characters do not meet yet.** A body's shape is no solid to the characters and
+  no ray hits it, until step 5 makes a body a moving solid (the M0 solids are renewed at
+  take-overs only, so a body in them would stop a walker where it was); a character is no
+  collider to the physics. `query.raycast` does not reach bodies either (step 6).
+- **The parameter is `entity`**, as every play command names it (`sim.input`, `sim.fire`),
+  not `id` as the sketch in `design/physics.md` had it.
+
 ### 2026-11-29: A character held back steps up onto the step its circle meets, and keeps that edge
 
 A two-storey house of a real-place map failed its walk at five of six places along a street.

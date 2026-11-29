@@ -42,8 +42,48 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "physics-600-ticks",
             "scatter-slope",
             "zeroed-shot",
+            "bodies-600-ticks",
         ]
     );
+}
+
+/// The native hashes of the rigid-body scene, pinned on 2026-11-29: fourteen bodies thrown
+/// onto a noise terrain beside a wall, with the body commands between ticks, through the
+/// simulation itself (Rapier 0.36.1 in f64 with `enhanced-determinism`, behind the adapter).
+/// They move only when the Rapier version moves (the root `Cargo.toml`) or when the body
+/// commands, the colliders or the tick change on purpose: re-pin them then, natively and in
+/// CI's `wasm-hash` job.
+const BODIES_HASHES: [&str; 11] = [
+    "964367a272101e20",
+    "730922ede7c0366a",
+    "62ddb0d9e5d9ace0",
+    "d6084580100a6778",
+    "c9423d229d1a2eb2",
+    "6890accbcef800f5",
+    "84b06f445bfd3094",
+    "9773a98d49185dbc",
+    "0cebdbf6c6b7e192",
+    "2c66bdea9cb935be",
+    "8cd0a31253f0c4c8",
+];
+
+#[test]
+fn the_rigid_body_scene_hashes_are_pinned_and_every_body_came_to_rest() {
+    let o = outcome("bodies-600-ticks");
+    let mut labels = labels(&o);
+    assert_eq!(
+        labels.split_off(11),
+        ["bodies at the end", "still awake", "problems"],
+        "{labels:?}"
+    );
+    assert_eq!(o.hashes[13].1, "", "nothing went wrong: {:?}", o.hashes[13]);
+    let expected: Vec<String> = (0..=10).map(|i| format!("tick {}", i * 60)).collect();
+    assert_eq!(labels, expected);
+    let got: Vec<&str> = o.hashes[..11].iter().map(|(_, h)| h.as_str()).collect();
+    assert_eq!(got, BODIES_HASHES, "golden hash changed");
+    // Thrown minus one removed, plus the barrel. How many still roll after ten seconds is
+    // part of the hashes the targets compare (spheres and cylinders roll down a slope).
+    assert_eq!(o.hashes[11].1, "14", "{:?}", o.hashes[11]);
 }
 
 #[test]

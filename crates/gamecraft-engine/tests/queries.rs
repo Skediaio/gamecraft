@@ -735,7 +735,8 @@ fn component_list_describes_every_component_and_its_examples_parse() {
             "water",
             "camera",
             "cable",
-            "decal"
+            "decal",
+            "body"
         ]
     );
     for c in list {
@@ -746,12 +747,18 @@ fn component_list_describes_every_component_and_its_examples_parse() {
             }
             assert!(!f["doc"].as_str().unwrap().is_empty());
         }
-        // The example is a component entity.add accepts.
+        // The example is a component entity.add accepts. A `body` goes on an entity with a
+        // shape: that shape is what the physics moves.
         let example = c["example"].clone();
         assert_eq!(example["type"], c["type"]);
+        let mut components = Vec::new();
+        if c["type"] == json!("body") {
+            components.push(json!({"type": "shape", "kind": "box"}));
+        }
+        components.push(example);
         s.run(
             "entity.add",
-            &json!({"position": [0, 0, 0], "components": [example]}),
+            &json!({"position": [0, 0, 0], "components": components}),
         )
         .unwrap_or_else(|e| panic!("{c}: {e}"));
     }

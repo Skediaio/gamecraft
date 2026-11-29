@@ -41,6 +41,9 @@
 //! A `decal` component is a flat image lying on a surface: decoration that takes no part in the
 //! simulation ([`decal`]).
 //!
+//! A `body` component makes the entity's shape or model a rigid body while a simulation runs:
+//! the physics moves it, and every tick its pose is written back into the entity ([`Body`]).
+//!
 //! The document's text can be had in pieces, one per entity, and kept up to date for the
 //! entities a change touched ([`Text`]); [`World::changes_since`] says which entities those
 //! are.
@@ -50,6 +53,7 @@
 
 pub mod attachments;
 mod bake;
+pub mod body;
 pub mod cable;
 pub mod camera;
 mod combat;
@@ -89,6 +93,7 @@ pub use attachments::{
     is_socket_name, list_sockets, place, socket_name_of, walk,
 };
 pub use bake::Baked;
+pub use body::{Body, DEFAULT_DENSITY_KG_M3, DEFAULT_FRICTION, DEFAULT_RESTITUTION};
 pub use cable::{Cable, PlacedCable};
 pub use camera::{CAMERA_FOV_DEFAULT_DEG, Camera};
 pub use combat::{Behaviour, BehaviourMode, Health, Launcher, WalkStyle};

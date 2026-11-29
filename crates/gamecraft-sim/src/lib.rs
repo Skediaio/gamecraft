@@ -37,7 +37,9 @@
 //!
 //! Every tick runs, in this order: the behaviours decide ([`behaviour`] docs: they write the
 //! input of their characters), the characters move (a character that is down takes no input),
-//! the launchers fire (inputs holding `fire`; [`combat`] docs), and the projectiles fly
+//! the rigid bodies move (one step of the physics, then each body's pose is written into its
+//! entity; [`physics`], *Rigid bodies* below), the launchers fire (inputs holding `fire`;
+//! [`combat`] docs), and the projectiles fly
 //! ([`ballistics`] for the flight, [`combat`] for hits, damage and `down`). Then the events
 //! above are detected. The events of a tick are the scenario events above, then `heard`,
 //! `hit` and `down` in the order they happened (shots in id order of the shooter, projectiles
@@ -137,15 +139,36 @@
 //! size or speed; spheres block but are not ground to stand on; plants are no obstacles;
 //! there are no rigid bodies, inertia or friction.
 //!
-//! Rigid bodies are [`physics`]: the physics library behind an adapter. `Sim` does not step
-//! them yet; they follow the plan of `docs/design/physics.md`.
+//! # Rigid bodies (M4: entities a `body` component makes dynamic)
+//!
+//! An entity with a `body` component is a rigid body while the simulation runs: its `shape`
+//! (a box, a cylinder or a sphere), or without one its `model`'s bounding box, is a dynamic
+//! body of the physics behind [`physics`], at the entity's pose. Every tick, after the
+//! characters have moved, the physics steps once ([`DT`] in four substeps) and each body's
+//! position and three angles are written into its entity, so everything that reads entities
+//! sees bodies where they are ([`Sim::rigid_bodies`] lists them with their velocities). A
+//! body is moved by `body.set_velocity`, `body.impulse` and `body.teleport` between two
+//! ticks, and by a World command: a change that touches a body's entity starts it again at
+//! rest where the document puts it; the others go on flying.
+//!
+//! While the world has a dynamic body, the terrain and the solid shapes and models are fixed
+//! colliders of the physics, and bodies land on them; a world without one keeps none of
+//! that, and its tick has no physics at all. A body's shape is no solid to the characters
+//! (a ray neither) until step 5 of `docs/design/physics.md` makes a body a moving solid; a
+//! character is no collider to the physics.
+//! The state hash gains every dynamic body's pose, velocity and sleeping flag, written only
+//! when there is one, so a world without bodies hashes as before. What could not be done is
+//! in [`Sim::problems`]: a body that could not be built (a model whose asset was not measured
+//! yet, a world over the physics' cap) is left out until the next change, and a body whose
+//! pose leaves the world is taken out for good, its entity keeping its last pose.
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 
-use gamecraft_math::{StateHasher, wrap_deg};
+use gamecraft_math::{DQuat, Orientation, StateHasher, deg_to_rad, rad_to_deg, wrap_deg};
+use gamecraft_world::limits::MAX_COORDINATE_M;
 use gamecraft_world::{Entity, EntityId, Ground, HeightField, Launcher, World};
 pub use index::SpatialIndex;
 use serde::{Deserialize, Serialize};
@@ -153,6 +176,7 @@ use serde::{Deserialize, Serialize};
 pub mod aim;
 pub mod ballistics;
 pub mod behaviour;
+mod colliders;
 pub mod combat;
 mod events;
 pub mod index;
@@ -170,6 +194,7 @@ pub mod water;
 pub use behaviour::{Brain, BrainState};
 pub use combat::{Fired, Magazine, Projectile};
 pub use events::{Event, EventKind};
+pub use physics::{Dynamic, Impulse, Kind, Material, Pose, Shape, Velocity};
 pub use stance::{Posture, Stance};
 pub use vegetation::PlantSpecies;
 pub use walk::{MAX_WALK_CORNERS, MAX_WALK_REASON_CHARS, Stretch, Walk};
@@ -240,6 +265,36 @@ pub enum TimerRun {
 }
 /// Marks the routes handed to the behaviours in the state hash.
 const HASH_MARK_WALK: u64 = 0x7A1C_07A1_C07A_1C07;
+/// Marks the rigid bodies in the state hash.
+const HASH_MARK_RIGIDS: u64 = 0xB0D1_B0D1_B0D1_B0D1;
+
+/// An angle of a rigid body, degrees, below this is written into its entity as 0: the solver
+/// leaves a body resting on a face with a pitch or a roll of about a millionth of a degree
+/// (a micron over a metre), which is no tilt and would only dirty the document. The state
+/// hash takes the physics' own quaternion.
+pub const ANGLE_NOISE_DEG: f64 = 1.0e-4;
+
+/// Most problem sentences a simulation keeps ([`Sim::problems`]); later ones are counted
+/// ([`Sim::problems_dropped`]).
+pub const MAX_PROBLEMS: usize = 100;
+
+/// A rigid body of the running world as [`Sim::rigid_bodies`] lists it: where its entity is
+/// (its pose of the last tick or command), how fast it moves and whether it sleeps.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Rigid {
+    /// The entity.
+    pub id: EntityId,
+    /// Where its base is, metres.
+    pub position: [f64; 3],
+    /// How it is turned.
+    pub orientation: Orientation,
+    /// Metres per second, on the world axes.
+    pub velocity_mps: [f64; 3],
+    /// Degrees per second, on the world axes.
+    pub angular_velocity_dps: [f64; 3],
+    /// At rest, and not stepped until something touches it.
+    pub sleeping: bool,
+}
 
 /// What a character keeps facing, turned towards at the start of every tick (see the crate
 /// docs, *Facing*).
@@ -407,7 +462,11 @@ impl fmt::Display for SimError {
                  no route); a route of corners is for a patrol"
             ),
             Self::BadWalk(why) => write!(f, "bad walk: {why}"),
-            Self::NoBody(id) => write!(f, "entity {id} has no rigid body in the physics world"),
+            Self::NoBody(id) => write!(
+                f,
+                "entity {id} has no rigid body in the physics world; give it a `body` \
+                 component with body.add"
+            ),
         }
     }
 }
@@ -503,6 +562,25 @@ pub struct Sim {
     /// ([`aim::Zero::key`]): derived data, kept from the first shot that needed it, never
     /// hashed.
     zeros: BTreeMap<aim::ZeroKey, f64>,
+    /// The rigid bodies of the running world ([`physics`]): the library's sets behind the
+    /// entity ids of the world's `body` components. Derived and mutable: rebuilt from the
+    /// document at every start, thrown away at every stop, never saved.
+    physics: physics::Physics,
+    /// The entities of the running world with a `body` component, in id order.
+    rigids: Vec<EntityId>,
+    /// The entities with a fixed collider in the physics world, in id order: the solid
+    /// shapes and models, from the moment the world has a dynamic body.
+    statics: Vec<EntityId>,
+    /// Whether the fixed colliders of the world were made.
+    statics_made: bool,
+    /// The height field the terrain collider was made from.
+    terrain_of: Option<Arc<HeightField>>,
+    /// The pose of each rigid body as it was last written into its entity.
+    written: BTreeMap<EntityId, physics::Pose>,
+    /// What could not be done, as sentences an agent can act on.
+    problems: Vec<String>,
+    /// Problem sentences not kept because more than [`MAX_PROBLEMS`] came.
+    problems_dropped: u64,
 }
 
 impl Sim {
@@ -562,6 +640,14 @@ impl Sim {
             revealed: BTreeMap::new(),
             timers: BTreeMap::new(),
             zeros: BTreeMap::new(),
+            physics: physics::Physics::new(),
+            rigids: Vec::new(),
+            statics: Vec::new(),
+            statics_made: false,
+            terrain_of: None,
+            written: BTreeMap::new(),
+            problems: Vec::new(),
+            problems_dropped: 0,
         };
         if let (Some(terrain), Some(ground)) = (&world.terrain, ground) {
             // Taken over as built: the empty world's terrain differs, so replace_world would
@@ -576,7 +662,8 @@ impl Sim {
         Ok(sim)
     }
 
-    /// The running world: every character's `position` and `rotation_y_deg` are current.
+    /// The running world: every character's `position` and `rotation_y_deg` are current, and
+    /// so is every rigid body's pose.
     pub fn world(&self) -> &World {
         &self.world
     }
@@ -1453,6 +1540,7 @@ impl Sim {
                 self.bodies.insert(id, next.body);
             }
             self.solid_tests = self.solid_tests.saturating_add(tests.get());
+            self.step_rigids();
             let mut combat = self.shoot();
             combat.extend(self.fly());
             self.tick = self.tick.saturating_add(1);
@@ -1579,7 +1667,10 @@ impl Sim {
     /// and a behaviour that exist in both keep their state, new ones start fresh (a full
     /// magazine; the base state, with the entity's place as its post); a behaviour whose route
     /// changed walks to the new route's first point next, in a straight line until the engine
-    /// hands it a new route of corners ([`walk`]). On an error nothing changes.
+    /// hands it a new route of corners ([`walk`]). A rigid body the change touched starts
+    /// again at rest where the new world puts it; the others go on flying, and after a whole
+    /// take-over only those whose entity or asset is not the very one they were built from
+    /// do. On an error nothing changes.
     ///
     /// What it costs is what changed. The world is validated as a change of the running world
     /// (which is valid: it started from a world that passed and the steps keep it so), the
@@ -1694,6 +1785,7 @@ impl Sim {
                     std::mem::take(&mut self.brains),
                 );
                 self.characters.clear();
+                self.rigids.clear();
                 self.healths.clear();
                 self.watch = events::Watch::default();
                 self.solids = solid::Solids::default();
@@ -1712,6 +1804,7 @@ impl Sim {
                         &mut self.magazines,
                         &mut self.brains,
                         &mut self.characters,
+                        &mut self.rigids,
                         &mut self.healths,
                         &mut self.watch,
                         &self.world,
@@ -1752,6 +1845,7 @@ impl Sim {
                     );
                     for list in [
                         &mut self.characters,
+                        &mut self.rigids,
                         &mut self.healths,
                         &mut self.watch.zones,
                         &mut self.watch.interactables,
@@ -1768,6 +1862,7 @@ impl Sim {
                             &mut self.magazines,
                             &mut self.brains,
                             &mut self.characters,
+                            &mut self.rigids,
                             &mut self.healths,
                             &mut self.watch,
                             &self.world,
@@ -1819,18 +1914,434 @@ impl Sim {
             self.natural = ground.natural;
         }
         self.index = index;
+        // The physics world last: the rigid bodies from the world just taken over, then the
+        // fixed colliders, which exist while a body does. `running` is the world before.
+        let touched = changes.as_ref().map(gamecraft_world::Changes::touched);
+        self.sync_physics(&running, touched.as_deref());
         self.takeover_reads = read;
         Ok(())
     }
 
+    /// The rigid bodies of the running world, in id order: the entities with a `body`
+    /// component the physics holds. What `sim.state` lists and what whoever shows the
+    /// running world iterates to find its bodies.
+    pub fn rigid_bodies(&self) -> impl Iterator<Item = Rigid> + '_ {
+        self.rigids.iter().filter_map(|id| self.rigid_body(*id))
+    }
+
+    /// The rigid body of entity `id`, `None` when the physics holds none for it.
+    pub fn rigid_body(&self, id: EntityId) -> Option<Rigid> {
+        self.physics.is_dynamic(id)?;
+        let entity = self.world.entity(id)?;
+        let rigid = self.physics.rigid(id).ok()?;
+        Some(Rigid {
+            id,
+            position: entity.position,
+            orientation: entity.orientation(),
+            velocity_mps: rigid.velocity.linear,
+            angular_velocity_dps: degrees_per_second(rigid.velocity.angular),
+            sleeping: rigid.sleeping,
+        })
+    }
+
+    /// The physics world behind its adapter ([`physics`]): what the tests of the ground ask.
+    pub fn physics(&self) -> &physics::Physics {
+        &self.physics
+    }
+
+    /// What could not be done since the start, as sentences an agent can act on: a body
+    /// that could not be built, a solid the physics has no room for, a body that left the
+    /// world. Each is kept once, at most [`MAX_PROBLEMS`] of them, in order.
+    pub fn problems(&self) -> &[String] {
+        &self.problems
+    }
+
+    /// Problem sentences not kept because more than [`MAX_PROBLEMS`] came.
+    pub fn problems_dropped(&self) -> u64 {
+        self.problems_dropped
+    }
+
+    /// Gives the rigid body of entity `id` another velocity, metres per second and degrees
+    /// per second on the world axes, between two ticks; it wakes the body. A speed beyond
+    /// what a body is given is refused before anything changes, naming it.
+    pub fn set_body_velocity(
+        &mut self,
+        id: EntityId,
+        velocity_mps: [f64; 3],
+        angular_velocity_dps: [f64; 3],
+    ) -> Result<(), SimError> {
+        self.physics.set_velocity(
+            id,
+            Velocity {
+                linear: velocity_mps,
+                angular: radians_per_second(angular_velocity_dps),
+            },
+        )
+    }
+
+    /// Gives the rigid body of entity `id` an impulse between two ticks: newton-seconds and
+    /// a torque impulse in newton-metres-seconds on the world axes, at a world point when
+    /// one is given (the centre of mass otherwise). The velocity changes at once and the
+    /// body moves with it from the next tick. What would make the body faster, or turn it
+    /// quicker, than a body is given is refused before anything changes, naming it.
+    pub fn impulse_body(
+        &mut self,
+        id: EntityId,
+        impulse_ns: [f64; 3],
+        torque_nms: [f64; 3],
+        at: Option<[f64; 3]>,
+    ) -> Result<(), SimError> {
+        self.physics.apply_impulse(
+            id,
+            Impulse {
+                linear: impulse_ns,
+                torque: torque_nms,
+                at,
+            },
+        )
+    }
+
+    /// Puts the rigid body of entity `id` at once somewhere else between two ticks: at
+    /// `position` (its base) when given, turned like `orientation` when given; what is left
+    /// out stays. Its velocity stays and it wakes. The entity's pose is written now, with
+    /// the angles as they were given.
+    pub fn teleport_body(
+        &mut self,
+        id: EntityId,
+        position: Option<[f64; 3]>,
+        orientation: Option<Orientation>,
+    ) -> Result<(), SimError> {
+        let entity = self.world.entity(id).ok_or(SimError::NoEntity(id))?;
+        let position = position.unwrap_or(entity.position);
+        let turned = orientation.unwrap_or_else(|| entity.orientation());
+        if !turned.is_finite() {
+            return Err(SimError::BadInput(format!(
+                "the orientation of entity {id} is not three finite angles (yaw {}, pitch \
+                 {}, roll {}); give degrees",
+                turned.yaw_deg, turned.pitch_deg, turned.roll_deg
+            )));
+        }
+        let q = turned.quaternion();
+        let pose = Pose {
+            position,
+            rotation: [q.x, q.y, q.z, q.w],
+        };
+        self.physics.teleport(id, pose)?;
+        // The entity gets the angles as they were given, not read back from the quaternion.
+        if let Some(entity) = self.world.entity_mut(id) {
+            entity.position = position;
+            if let Some(orientation) = orientation {
+                entity.set_orientation(orientation);
+            }
+        }
+        self.written.insert(id, pose);
+        Ok(())
+    }
+
+    /// The rigid bodies move: one step of the physics, then every body's pose is written
+    /// into its entity ([`Sim::settle_rigids`]).
+    fn step_rigids(&mut self) {
+        if !self.physics.has_dynamic() {
+            return;
+        }
+        self.physics.step();
+        self.settle_rigids();
+    }
+
+    /// Writes every body's pose into its entity, and only when it changed since the one
+    /// before (a body at rest keeps the document's own angles). A body whose pose is not a
+    /// finite place within the world is taken out; nothing of it is written.
+    fn settle_rigids(&mut self) {
+        let ids: Vec<EntityId> = self.physics.dynamic_ids().collect();
+        for id in ids {
+            match self.physics.pose(id) {
+                Ok(pose) if in_the_world(&pose) => {
+                    if self.written.get(&id) != Some(&pose) {
+                        self.write_pose(id, pose);
+                    }
+                }
+                _ => self.lose_body(id),
+            }
+        }
+        // The last body gone in the tick: the fixed colliders go with it.
+        if !self.physics.has_dynamic() {
+            self.drop_statics();
+        }
+    }
+
+    /// Takes the fixed colliders out of the physics world: what a world without a dynamic
+    /// body keeps of its solids.
+    fn drop_statics(&mut self) {
+        if self.statics_made {
+            self.physics.remove_statics();
+            self.statics.clear();
+            self.statics_made = false;
+            self.terrain_of = None;
+        }
+    }
+
+    /// Writes `pose` into the entity of the body `id` and remembers it as written.
+    fn write_pose(&mut self, id: EntityId, pose: Pose) {
+        let orientation = read_angles(pose.rotation);
+        if let Some(entity) = self.world.entity_mut(id) {
+            entity.position = pose.position;
+            entity.set_orientation(orientation);
+        }
+        self.written.insert(id, pose);
+    }
+
+    /// Takes the body of entity `id` out for good: of the physics, of the lists and of its
+    /// entity's components. Its entity keeps its last pose.
+    fn lose_body(&mut self, id: EntityId) {
+        self.physics.remove(id);
+        self.written.remove(&id);
+        self.rigids.retain(|rigid| *rigid != id);
+        if let Some(entity) = self.world.entity_mut(id) {
+            entity.remove_component("body");
+        }
+        self.problem(format!(
+            "entity {id}'s rigid body is no longer at a finite place within the world and was \
+             taken out of the physics; its entity keeps its last pose and no longer has a \
+             `body` component"
+        ));
+    }
+
+    /// Keeps a problem sentence (once: the same thing gone wrong again after a change is
+    /// not said twice), or counts it when the list is full.
+    fn problem(&mut self, why: impl Into<String>) {
+        let why = why.into();
+        if self.problems.contains(&why) {
+            return;
+        }
+        if self.problems.len() < MAX_PROBLEMS {
+            self.problems.push(why);
+        } else {
+            self.problems_dropped = self.problems_dropped.saturating_add(1);
+        }
+    }
+
+    /// Brings the physics world ([`physics`]) up to date with the world just taken over,
+    /// `before` being the running world as it was: the rigid bodies first, in id order, then
+    /// the fixed colliders, which exist while a body does. The operations reach the library
+    /// in the same order for a change taken over as what it touched ([`touched`]) and for
+    /// the whole world, so both give the same state to the bit.
+    fn sync_physics(&mut self, before: &World, touched: Option<&[EntityId]>) {
+        self.sync_rigids(before, touched);
+        if !self.physics.has_dynamic() {
+            // Nothing steps and nothing collides: the fixed colliders are not kept.
+            self.drop_statics();
+            return;
+        }
+        self.sync_terrain();
+        self.sync_statics(before, touched);
+    }
+
+    /// The dynamic bodies of the world: in id order, each kept when it goes on flying and
+    /// made again otherwise, at rest where the world puts it; then out what is a body in the
+    /// physics but no longer one of the world.
+    fn sync_rigids(&mut self, before: &World, touched: Option<&[EntityId]>) {
+        let ids = std::mem::take(&mut self.rigids);
+        let mut kept = Vec::with_capacity(ids.len());
+        for id in ids {
+            let Some(entity) = self.world.entity(id) else {
+                continue;
+            };
+            let built = self.physics.is_dynamic(id) == Some(true);
+            // A change that did not touch the entity leaves its body be: one that flies goes
+            // on, one that could not be built stays left out until something changes.
+            if let Some(touched) = touched
+                && !sorted_has(touched, id)
+            {
+                kept.push(id);
+                continue;
+            }
+            // After a whole take-over a body goes on only if its entity and the box of its
+            // model are the very ones it was built from.
+            let goes_on = built
+                && touched.is_none()
+                && before.entity(id) == Some(entity)
+                && self.same_box(before, entity);
+            if goes_on {
+                kept.push(id);
+                continue;
+            }
+            self.physics.remove(id);
+            self.written.remove(&id);
+            let made = colliders::dynamic(&self.world, entity).and_then(|spec| {
+                self.physics
+                    .add_dynamic(
+                        id,
+                        spec.pose,
+                        spec.shape,
+                        spec.at,
+                        Dynamic {
+                            mass_kg: spec.mass_kg,
+                            velocity: Velocity::ZERO,
+                        },
+                        spec.material,
+                    )
+                    .map(|()| spec.pose)
+            });
+            match made {
+                Ok(pose) => {
+                    self.written.insert(id, pose);
+                    kept.push(id);
+                }
+                Err(why) => self.problem(why.to_string()),
+            }
+        }
+        self.rigids = kept;
+        let stray: Vec<EntityId> = self
+            .physics
+            .dynamic_ids()
+            .filter(|id| !sorted_has(&self.rigids, *id))
+            .collect();
+        for id in stray {
+            self.physics.remove(id);
+            self.written.remove(&id);
+        }
+    }
+
+    /// Whether the model of `entity` has the bounding box now that it had in `before`: what
+    /// a dynamic model is built from.
+    fn same_box(&self, before: &World, entity: &Entity) -> bool {
+        entity.model().is_none_or(|model| {
+            before.model_bounds(&model.asset) == self.world.model_bounds(&model.asset)
+        })
+    }
+
+    /// The terrain collider, made again when the ground is another height field than the one
+    /// it was made from.
+    fn sync_terrain(&mut self) {
+        match self.heights.clone() {
+            Some(field) => {
+                if self
+                    .terrain_of
+                    .as_ref()
+                    .is_some_and(|from| Arc::ptr_eq(from, &field))
+                {
+                    return;
+                }
+                if let Err(why) = self.physics.set_terrain(&field) {
+                    self.problem(why.to_string());
+                }
+                self.terrain_of = Some(field);
+            }
+            None => {
+                if self.terrain_of.take().is_some() {
+                    self.physics.remove_terrain();
+                }
+            }
+        }
+    }
+
+    /// The fixed colliders: out those of the entities the change touched, or (after a whole
+    /// take-over) whose entity or asset is not the very one they were built from; in every
+    /// solid entity without one. All of them the first time, and after a whole take-over;
+    /// the entities the change touched otherwise.
+    fn sync_statics(&mut self, before: &World, touched: Option<&[EntityId]>) {
+        let renewed: Vec<EntityId> = match touched {
+            Some(touched) => self
+                .statics
+                .iter()
+                .copied()
+                .filter(|id| sorted_has(touched, *id))
+                .collect(),
+            None => self
+                .statics
+                .iter()
+                .copied()
+                .filter(|id| self.static_changed(before, *id))
+                .collect(),
+        };
+        for id in &renewed {
+            // A body the change made of the entity took the collider's place already
+            // ([`Sim::sync_rigids`]); what is left to take out is the fixed collider.
+            if self.physics.kind(*id) != Some(Kind::Dynamic) {
+                self.physics.remove(*id);
+            }
+        }
+        self.statics.retain(|id| !sorted_has(&renewed, *id));
+        if !self.statics_made || touched.is_none() {
+            self.statics_made = true;
+            let ids: Vec<EntityId> = self.world.entities().map(|e| e.id).collect();
+            for id in ids {
+                if !self.add_static(id) {
+                    return;
+                }
+            }
+        } else if let Some(touched) = touched {
+            for &id in touched {
+                if !self.add_static(id) {
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Whether the fixed collider of entity `id` is out of date for the world just taken
+    /// over: its entity is not the very one of `before`, or the bounds or the parts of its
+    /// model's asset are not.
+    fn static_changed(&self, before: &World, id: EntityId) -> bool {
+        let Some(entity) = self.world.entity(id) else {
+            return true;
+        };
+        if before.entity(id) != Some(entity) {
+            return true;
+        }
+        entity.model().is_some_and(|model| {
+            before.model_bounds(&model.asset) != self.world.model_bounds(&model.asset)
+                || before.model_parts(&model.asset) != self.world.model_parts(&model.asset)
+        })
+    }
+
+    /// Gives entity `id` its fixed collider when it is solid and has none, keeping `statics`
+    /// in id order. Whether to go on: when the physics has no room left, one sentence says
+    /// so and the rest is left for a world with fewer colliders.
+    fn add_static(&mut self, id: EntityId) -> bool {
+        if sorted_has(&self.statics, id) {
+            return true;
+        }
+        let Some(entity) = self.world.entity(id) else {
+            return true;
+        };
+        let Some(fixed) = colliders::fixed(&self.world, entity) else {
+            return true;
+        };
+        let material = Material {
+            friction: colliders::FIXED_FRICTION,
+            restitution: 0.0,
+        };
+        let made = match fixed {
+            colliders::Fixed::Shape { pose, shape, at } => {
+                self.physics.add_fixed(id, pose, shape, at, material)
+            }
+            colliders::Fixed::Boxes(boxes) => self.physics.add_fixed_cuboids(id, &boxes, material),
+        };
+        match made {
+            Ok(()) => {
+                insert_sorted(&mut self.statics, id);
+            }
+            Err(why) => {
+                self.problem(why.to_string());
+                if !self.physics.has_room() {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
     /// A hash of everything that moves or decides what moves next: the tick, the running world,
     /// every character's body and input, in id order, and (when there are any) which
-    /// characters are inside which zones and which hold `interact`, the inputs' held facings;
-    /// and, when there are any,
+    /// characters are inside which zones and which hold `interact`, the inputs' held facings,
+    /// every rigid body's pose, velocity and sleeping flag in id order (from the physics'
+    /// own state, not the angles written into the entity); and, when there are any,
     /// the projectiles in flight, the launchers' magazines, every health, the behaviours'
     /// states, the inputs' aim and fire, the agents' take-overs, the shots heard but not yet
     /// acted on, the timers that were started and not stopped since, and the routes of corners
-    /// handed to the behaviours ([`walk`]). Events waiting to be taken and the elevations of
+    /// handed to the behaviours ([`walk`]). Events waiting to be taken, the problem sentences
+    /// ([`Sim::problems`]) and the elevations of
     /// zeros ([`Sim::zero_elevation_deg`], derived data) are not part of it. Equal histories
     /// give equal hashes on every platform.
     pub fn state_hash(&self) -> u64 {
@@ -1860,6 +2371,11 @@ impl Sim {
                 }
                 None => hasher.write_bool(false),
             }
+        }
+        // Written only when there is one, so a world without bodies hashes as before.
+        if self.physics.has_dynamic() {
+            hasher.write_u64(HASH_MARK_RIGIDS);
+            self.physics.write_state(&mut hasher);
         }
         // Written only when present, so a world without scenario state hashes as before.
         if !self.inside.is_empty() {
@@ -2163,7 +2679,8 @@ impl Sim {
 /// Gathers what the simulation keeps of `entity` of `world`, the world taken over, from what
 /// it kept of the entity before (`kept`: its body, input, magazine and brain; the entity as it
 /// was is in `old`): the lists in id order, a character's body and input, a launcher's
-/// magazine and a behaviour's brain. Called for the entities of `world` in id order, or for
+/// magazine, a behaviour's brain, and the list of the rigid bodies. Called for the entities of
+/// `world` in id order, or for
 /// the entities a change touched in id order; the lists come out the same.
 #[allow(clippy::too_many_arguments)]
 fn gather(
@@ -2172,6 +2689,7 @@ fn gather(
     magazines: &mut BTreeMap<EntityId, Magazine>,
     brains: &mut BTreeMap<EntityId, Brain>,
     characters: &mut Vec<EntityId>,
+    rigids: &mut Vec<EntityId>,
     healths: &mut Vec<EntityId>,
     watch: &mut events::Watch,
     old: &World,
@@ -2185,6 +2703,9 @@ fn gather(
         if let Some(input) = input {
             inputs.insert(entity.id, input);
         }
+    }
+    if entity.body().is_some() {
+        insert_sorted(rigids, entity.id);
     }
     if entity.health().is_some() {
         insert_sorted(healths, entity.id);
@@ -2228,5 +2749,162 @@ fn insert_sorted(list: &mut Vec<EntityId>, id: EntityId) {
     let at = list.partition_point(|&there| there < id);
     if list.get(at) != Some(&id) {
         list.insert(at, id);
+    }
+}
+
+/// Whether the sorted list of ids holds `id`.
+fn sorted_has(list: &[EntityId], id: EntityId) -> bool {
+    list.binary_search(&id).is_ok()
+}
+
+/// Whether a body's pose is a finite place within the world's coordinate limit.
+fn in_the_world(pose: &Pose) -> bool {
+    pose.is_finite() && pose.position.iter().all(|v| v.abs() <= MAX_COORDINATE_M)
+}
+
+/// The angles of a body's unit quaternion `(x, y, z, w)` as they are written into its
+/// entity: yaw in 0 to 360, pitch and roll in their ranges, with solver noise
+/// ([`ANGLE_NOISE_DEG`]) read as no tilt.
+fn read_angles(q: [f64; 4]) -> Orientation {
+    let [x, y, z, w] = q;
+    let angles = Orientation::of_quaternion(DQuat::from_xyzw(x, y, z, w));
+    Orientation {
+        yaw_deg: angles.yaw_deg,
+        pitch_deg: if angles.pitch_deg.abs() < ANGLE_NOISE_DEG {
+            0.0
+        } else {
+            angles.pitch_deg
+        },
+        roll_deg: if angles.roll_deg.abs() < ANGLE_NOISE_DEG {
+            0.0
+        } else {
+            angles.roll_deg
+        },
+    }
+}
+
+/// Degrees per second as radians per second, axis by axis.
+fn radians_per_second(dps: [f64; 3]) -> [f64; 3] {
+    dps.map(deg_to_rad)
+}
+
+/// Radians per second as degrees per second, axis by axis.
+fn degrees_per_second(radians: [f64; 3]) -> [f64; 3] {
+    radians.map(rad_to_deg)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gamecraft_math::Portable;
+    use gamecraft_world::{Body, Component, EntityDraft, Shape, Terrain, TerrainSource};
+
+    /// A flat world with a wall and one cube of a body standing on the ground.
+    fn with_cube() -> (Sim, EntityId) {
+        let mut world = World::new("cube", 7);
+        world.terrain = Some(Terrain {
+            size_m: 64.0,
+            cell_m: 2.0,
+            source: TerrainSource::Flat { height_m: 0.0 },
+            ..Terrain::default()
+        });
+        let cube = world
+            .add_entity(EntityDraft {
+                name: "Cube".into(),
+                position: [0.0, 0.0, 0.0],
+                components: vec![
+                    Component::Shape(Shape {
+                        kind: gamecraft_world::ShapeKind::Box,
+                        size: [1.0; 3],
+                        ..Shape::default()
+                    }),
+                    Component::Body(Body::of_mass(5.0)),
+                ],
+                ..EntityDraft::default()
+            })
+            .expect("a valid entity");
+        let wall = world
+            .add_entity(EntityDraft {
+                name: "Wall".into(),
+                position: [5.0, 0.0, 0.0],
+                components: vec![Component::Shape(Shape {
+                    kind: gamecraft_world::ShapeKind::Box,
+                    size: [1.0, 2.0, 4.0],
+                    ..Shape::default()
+                })],
+                ..EntityDraft::default()
+            })
+            .expect("a valid entity");
+        let _ = wall;
+        let mut sim = Sim::new(world).expect("a valid world");
+        sim.step(120);
+        (sim, cube)
+    }
+
+    #[test]
+    fn a_body_whose_pose_is_not_a_place_in_the_world_is_taken_out_and_nothing_of_it_is_written() {
+        for gone in [
+            [f64::NAN, 0.0, 0.0],
+            [0.0, f64::INFINITY, 0.0],
+            [MAX_COORDINATE_M * 2.0, 0.0, 0.0],
+        ] {
+            let (mut sim, cube) = with_cube();
+            let before = sim.world().entity(cube).expect("the cube").position;
+            assert!(before.iter().all(|v| v.is_finite()));
+            assert!(sim.rigid_body(cube).is_some());
+            // The library's state goes wrong, as a solver gone bad would leave it.
+            sim.physics.break_pose(cube, gone);
+            assert!(sim.physics.pose(cube).is_ok(), "the library still holds it");
+            sim.settle_rigids();
+            // Nothing of it reached the world; the body is out for good, and said.
+            let e = sim.world().entity(cube).expect("the entity stays");
+            assert_eq!(e.position, before);
+            assert!(e.body().is_none());
+            assert!(sim.rigid_body(cube).is_none());
+            assert!(!sim.physics.has_dynamic());
+            assert!(sim.rigid_bodies().next().is_none());
+            assert_eq!(sim.problems().len(), 1, "{:?}", sim.problems());
+            assert!(
+                sim.problems()[0].contains(&format!("entity {cube}")),
+                "{}",
+                sim.problems()[0]
+            );
+            sim.world()
+                .validate()
+                .expect("a valid document without the body");
+            // The world goes on: the wall is still a solid for characters, nothing steps,
+            // and the entity stays where it was.
+            let before = sim.world().entity(cube).expect("the entity stays").clone();
+            sim.step(30);
+            assert_eq!(sim.world().entity(cube).expect("the entity stays"), &before);
+            assert!(!sim.physics.has_dynamic());
+            assert!(!sim.physics.has_terrain());
+            assert_eq!(sim.problems().len(), 1);
+        }
+    }
+
+    #[test]
+    fn the_angles_of_a_body_are_read_without_solver_noise() {
+        let plain = read_angles([0.0, 0.0, 0.0, 1.0]);
+        assert_eq!(plain, Orientation::yaw(0.0));
+        // sin(15 degrees), cos(15 degrees): a yaw of 30 degrees comes back as 30.
+        let yawed = read_angles([0.0, 0.258_819_045_102_520_74, 0.0, 0.965_925_826_289_068_3]);
+        assert!((yawed.yaw_deg - 30.0).abs() < 1e-12, "{yawed:?}");
+        assert_eq!((yawed.pitch_deg, yawed.roll_deg), (0.0, 0.0));
+        // A pitch of a millionth of a degree is no tilt; a thousandth of one is a tilt.
+        let (s, c) = (deg_to_rad(1.0e-6) * 0.5).psin_cos();
+        let noise = read_angles([s, 0.0, 0.0, c]);
+        assert_eq!(noise.pitch_deg, 0.0, "{noise:?}");
+        let (s, c) = (deg_to_rad(1.0e-3) * 0.5).psin_cos();
+        let slight = read_angles([s, 0.0, 0.0, c]);
+        assert_eq!(slight.pitch_deg, 1.0e-3);
+        let (s, c) = (deg_to_rad(1.0) * 0.5).psin_cos();
+        let tilted = read_angles([s, 0.0, 0.0, c]);
+        assert_eq!(tilted.pitch_deg, 1.0);
+        assert!((radians_per_second([180.0, 0.0, 0.0])[0] - core::f64::consts::PI).abs() < 1e-15);
+        assert_eq!(
+            degrees_per_second([0.0, core::f64::consts::PI, 0.0])[1],
+            180.0
+        );
     }
 }

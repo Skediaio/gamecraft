@@ -5,8 +5,20 @@
 //! `gamecraft-render` names VisionCraft's renderer. Everything it offers is in the engine's
 //! terms: a body belongs to an [`EntityId`], a pose is metres and a unit quaternion, a step is
 //! a tick ([`DT`] in [`SUBSTEPS`] substeps), and a refusal is a [`SimError`] sentence. Nothing
-//! of the simulation uses it yet (step 1 of the migration plan in `design/physics.md`): the
-//! physics scenario of `gamecraft-wasmcheck` does, and the steps to come grow it.
+//! of the library shows in what this type offers, so a new version of it, or another library,
+//! changes this file only.
+//!
+//! # What it holds
+//!
+//! - **Dynamic bodies** ([`Physics::add_dynamic`]): a body for an entity, at the entity's pose
+//!   (its position is the entity's base, so [`Physics::pose`] hands back what the simulation
+//!   writes into the entity), with one collider placed at `at` in the body's own frame and a
+//!   mass met by the one density its shape needs.
+//! - **Fixed colliders** ([`Physics::add_fixed`], [`Physics::add_fixed_cuboids`]): the terrain
+//!   ([`Physics::set_terrain`], the very triangles of the engine's [`HeightField`]) and the
+//!   solid shapes and models of a world. They never move; dynamic bodies land on them.
+//! - **Grounds** ([`Physics::add_fixed_trimesh`]): a fixed triangle mesh that is nobody's
+//!   collider, the physics spike's ground.
 //!
 //! # The fence
 //!
@@ -15,26 +27,32 @@
 //! that is not finite spreads to whatever the body touches. So nothing reaches it unchecked:
 //!
 //! - every number is finite before it enters; a rotation is a unit quaternion; a size and a
-//!   mass are greater than 0; a speed is at most [`MAX_SPEED_MPS`] and [`MAX_ANGULAR_SPEED_RADPS`]
-//!   (the library clamps every substep to them, so a faster request is refused, not cut);
+//!   mass are within their ranges; a speed is at most [`MAX_SPEED_MPS`] and
+//!   [`MAX_ANGULAR_SPEED_RADPS`] (the library clamps every substep to them, so a faster
+//!   request is refused, not cut: an impulse too, before it is applied);
 //! - bodies are kept in a `BTreeMap` keyed by entity and found with `get`: an entity without
 //!   a body is [`SimError::NoBody`], never a panic;
 //! - a triangle mesh is checked before it is handed over (every triangle names three vertices
 //!   that exist), and a world holds at most [`MAX_MESH_TRIANGLES`] triangles in a mesh and
 //!   [`MAX_BODIES`] bodies, so nothing is allocated by a count nobody checked.
 //!
-//! What the fence does not do yet: a body whose state stops being finite is disabled by the
+//! What the fence does not do: a body whose state stops being finite is disabled by the
 //! library itself (its `Quarantine`), and [`Physics::pose`] returns what the library then
-//! keeps, finite or not. The step that copies poses into the world (step 4 of the plan) checks
-//! them there, as `Sim` never writes a non-finite number into a world.
+//! keeps, finite or not. The simulation checks the poses after every step before it writes
+//! them into the world, and takes such a body out.
 
 use std::collections::BTreeMap;
+use std::fmt;
 
 use gamecraft_math::StateHasher;
 use gamecraft_world::EntityId;
-use gamecraft_world::limits::MAX_COORDINATE_M;
+use gamecraft_world::HeightField;
+use gamecraft_world::limits::{BODY_MASS_MAX_KG, BODY_MASS_MIN_KG, MAX_COORDINATE_M};
 use rapier::dynamics::{RigidBody, RigidBodyBuilder, RigidBodyHandle};
-use rapier::geometry::{ColliderBuilder, ColliderHandle};
+use rapier::geometry::{
+    Array2, ColliderBuilder, ColliderHandle, HeightField as LibraryHeightField,
+    HeightFieldCellStatus, HeightFieldFlags, Ray, RayCast, SharedShape,
+};
 use rapier::math::{Rotation, Vector};
 use rapier::pipeline::PhysicsWorld;
 use rapier3d_f64 as rapier;
@@ -67,17 +85,41 @@ pub const MAX_ANGULAR_SPEED_RADPS: f64 = core::f64::consts::FRAC_PI_4 * TICK_HZ 
 /// quaternion.
 pub const MAX_ROTATION_NORM_ERROR: f64 = 1.0e-6;
 
+/// Most one impulse moves a body with, newton-seconds, either way on an axis.
+pub const MAX_IMPULSE_NS: f64 = 1.0e9;
+
+/// Most one torque impulse turns a body with, newton-metres-seconds, either way on an axis.
+pub const MAX_TORQUE_IMPULSE_NMS: f64 = 1.0e9;
+
+/// Coulomb friction of the terrain: the library's own default, as the ground of the physics
+/// spike.
+pub const TERRAIN_FRICTION: f64 = 0.5;
+
 /// The components of a vector, then a quaternion's `w`, for the sentences.
 const COMPONENTS: [&str; 4] = ["x", "y", "z", "w"];
 
 /// Where a body is and how it is turned: its position in metres on the world axes (Y up)
 /// and its rotation as a unit quaternion `(x, y, z, w)`.
+///
+/// A body created by [`Physics::add_dynamic`] stands at its entity's pose: the position is
+/// the entity's base and the collider sits at `at` above it, so the pose handed back is the
+/// entity's, written into the world as it is.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pose {
     /// The position, metres.
     pub position: [f64; 3],
     /// The unit rotation `(x, y, z, w)`; `(0, 0, 0, 1)` is no rotation.
     pub rotation: [f64; 4],
+}
+
+impl Pose {
+    /// Whether every number of the pose is finite.
+    pub fn is_finite(&self) -> bool {
+        self.position
+            .iter()
+            .chain(&self.rotation)
+            .all(|v| v.is_finite())
+    }
 }
 
 /// How fast a body moves: linear in metres per second and angular in radians per second, both
@@ -96,6 +138,34 @@ impl Velocity {
         linear: [0.0; 3],
         angular: [0.0; 3],
     };
+
+    /// Whether the body is at rest, to the bit.
+    pub fn is_zero(&self) -> bool {
+        self.linear.iter().chain(&self.angular).all(|v| *v == 0.0)
+    }
+}
+
+/// An impulse, the change of motion a blow gives: it changes the velocity at once. Applied at
+/// a point off the centre of mass it turns the body as well as moving it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Impulse {
+    /// Newton-seconds, on the world axes.
+    pub linear: [f64; 3],
+    /// A torque impulse, newton-metres-seconds, on the world axes.
+    pub torque: [f64; 3],
+    /// A world point the impulse is given at (its distance from the centre of mass turns the
+    /// body); the centre of mass when left out.
+    pub at: Option<[f64; 3]>,
+}
+
+/// What makes a body move as it does when it is made: its mass and the velocity it starts
+/// with.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Dynamic {
+    /// Kilograms.
+    pub mass_kg: f64,
+    /// Where it starts, metres and radians per second.
+    pub velocity: Velocity,
 }
 
 /// The surface of a collider: how it grips and how it bounces.
@@ -107,22 +177,151 @@ pub struct Material {
     pub restitution: f64,
 }
 
+/// What a collider is shaped like.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Shape {
+    /// A box: half its extents along its own x, y and z, metres.
+    Cuboid {
+        /// Half the extents, metres, each above 0.
+        half: [f64; 3],
+    },
+    /// A ball of this radius.
+    Ball {
+        /// The radius, metres, above 0.
+        radius: f64,
+    },
+    /// A cylinder standing on its own y axis.
+    Cylinder {
+        /// Half its height, metres, above 0.
+        half_height: f64,
+        /// Its radius, metres, above 0.
+        radius: f64,
+    },
+}
+
+impl Shape {
+    /// Its volume, cubic metres: the library's own sums, in its order, so that a body of the
+    /// volume's mass is the body the physics spike stepped.
+    pub fn volume_m3(&self) -> f64 {
+        match *self {
+            Shape::Cuboid { half } => cuboid_volume(half),
+            Shape::Ball { radius } => ball_volume(radius),
+            Shape::Cylinder {
+                half_height,
+                radius,
+            } => core::f64::consts::PI * radius * radius * half_height * 2.0,
+        }
+    }
+
+    /// The library's collider of this shape, at its own origin.
+    fn collider(&self) -> ColliderBuilder {
+        match *self {
+            Shape::Cuboid { half: [hx, hy, hz] } => ColliderBuilder::cuboid(hx, hy, hz),
+            Shape::Ball { radius } => ColliderBuilder::ball(radius),
+            Shape::Cylinder {
+                half_height,
+                radius,
+            } => ColliderBuilder::cylinder(half_height, radius),
+        }
+    }
+
+    /// The sizes of the shape, each checked: finite, within its range and above 0.
+    fn check(&self, id: EntityId) -> Result<(), SimError> {
+        match *self {
+            Shape::Cuboid { half } => check_half_extents(id, half).map(|_| ()),
+            Shape::Ball { radius } => check_radius(id, radius).map(|_| ()),
+            Shape::Cylinder {
+                half_height,
+                radius,
+            } => {
+                check_length(
+                    id,
+                    "half height",
+                    half_height,
+                    "half the cylinder's height in metres",
+                )?;
+                check_radius(id, radius).map(|_| ())
+            }
+        }
+    }
+}
+
+/// What an entity has in the physics world: a fixed collider or a dynamic body.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// Never moves: a solid shape, a solid model's box, the terrain.
+    Fixed,
+    /// Falls, tumbles, lands and sleeps.
+    Dynamic,
+}
+
+/// A dynamic body of the physics world as the simulation reads it back.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Rigid {
+    /// The entity.
+    pub id: EntityId,
+    /// Where its base is: the pose the simulation writes into the entity.
+    pub pose: Pose,
+    /// How fast it moves.
+    pub velocity: Velocity,
+    /// At rest, and not stepped until something touches it.
+    pub sleeping: bool,
+}
+
 /// A rigid-body world: the library's sets behind entity ids.
-///
-/// Bodies are created for an [`EntityId`], kept in a `BTreeMap` and read back by it. Nothing
-/// of the library shows in what this type offers, so a new version of it, or another library,
-/// changes this file only.
 pub struct Physics {
     world: PhysicsWorld,
     /// Every body, fixed and dynamic, by the entity it belongs to: id order when read.
     bodies: BTreeMap<EntityId, RigidBodyHandle>,
     /// Every ground, a fixed triangle mesh that is nobody's collider, by entity.
     grounds: BTreeMap<EntityId, ColliderHandle>,
+    /// The terrain, one fixed collider that is nobody's: the ground under everything.
+    terrain: Option<ColliderHandle>,
+    /// How many of `bodies` are dynamic.
+    dynamic: usize,
 }
 
 impl Default for Physics {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+impl fmt::Debug for Physics {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Physics")
+            .field("bodies", &self.bodies.len())
+            .field("dynamic", &self.dynamic)
+            .field("grounds", &self.grounds.len())
+            .field("terrain", &self.terrain.is_some())
+            .finish()
+    }
+}
+
+// The library's world is not `Clone` as a whole: its pipelines hold workspace that every step
+// makes again, and its joint sets are not cloned here (this adapter has no joints). Everything
+// the steps read is cloned field by field, so a copy steps exactly as its original.
+impl Clone for Physics {
+    fn clone(&self) -> Self {
+        let from = &self.world;
+        let mut world = PhysicsWorld::new();
+        world.gravity = from.gravity;
+        world.integration_parameters = from.integration_parameters;
+        world.islands = from.islands.clone();
+        world.broad_phase = from.broad_phase.clone();
+        world.narrow_phase = from.narrow_phase.clone();
+        world.bodies = from.bodies.clone();
+        world.colliders = from.colliders.clone();
+        world.multibody_joints = from.multibody_joints.clone();
+        world.soft_bodies = from.soft_bodies.clone();
+        world.ccd_solver = from.ccd_solver.clone();
+        Self {
+            world,
+            bodies: self.bodies.clone(),
+            grounds: self.grounds.clone(),
+            terrain: self.terrain,
+            dynamic: self.dynamic,
+        }
     }
 }
 
@@ -138,11 +337,13 @@ impl Physics {
             world,
             bodies: BTreeMap::new(),
             grounds: BTreeMap::new(),
+            terrain: None,
+            dynamic: 0,
         }
     }
 
-    /// A fixed cuboid for entity `id`: `half_extents` in metres, at `pose`. It never moves,
-    /// and dynamic bodies land on it and slide along it.
+    /// A fixed cuboid for entity `id`: `half_extents` in metres, centred on `pose`. It never
+    /// moves, and dynamic bodies land on it and slide along it.
     pub fn add_fixed_cuboid(
         &mut self,
         id: EntityId,
@@ -150,17 +351,65 @@ impl Physics {
         half_extents: [f64; 3],
         material: Material,
     ) -> Result<(), SimError> {
-        let half_extents = check_half_extents(id, half_extents)?;
-        let [hx, hy, hz] = half_extents;
-        let collider = ColliderBuilder::cuboid(hx, hy, hz);
-        self.add_shape(
+        self.add_fixed(
             id,
             pose,
-            collider,
-            cuboid_volume(half_extents),
-            None,
+            Shape::Cuboid { half: half_extents },
+            [0.0; 3],
             material,
         )
+    }
+
+    /// A fixed collider for entity `id`: `shape`, centred on `at` in the frame `pose` puts
+    /// (the entity's base, its own axes), never moving.
+    pub fn add_fixed(
+        &mut self,
+        id: EntityId,
+        pose: Pose,
+        shape: Shape,
+        at: [f64; 3],
+        material: Material,
+    ) -> Result<(), SimError> {
+        shape.check(id)?;
+        self.add_shape(id, pose, shape, at, None, material)
+    }
+
+    /// Fixed cuboids for entity `id`, one per box, each where its pose puts it on the world
+    /// axes (a model's collider boxes): together they never move. Nothing is inserted until
+    /// every box checked out.
+    pub fn add_fixed_cuboids(
+        &mut self,
+        id: EntityId,
+        boxes: &[(Pose, [f64; 3])],
+        material: Material,
+    ) -> Result<(), SimError> {
+        self.check_new(id)?;
+        if boxes.is_empty() {
+            return Err(SimError::BadInput(format!(
+                "entity {id} has no collider boxes; a fixed collider needs at least one"
+            )));
+        }
+        let material = check_material(id, material)?;
+        let mut colliders = Vec::with_capacity(boxes.len());
+        for (n, (pose, half)) in boxes.iter().enumerate() {
+            let half = check_half_extents(id, *half).map_err(|e| at_box(n, e))?;
+            let pose = check_pose(id, *pose).map_err(|e| at_box(n, e))?;
+            let [hx, hy, hz] = half;
+            let mut collider = ColliderBuilder::cuboid(hx, hy, hz)
+                .translation(vector(pose.position))
+                .friction(material.friction)
+                .restitution(material.restitution)
+                .build();
+            collider.set_rotation(rotation(pose.rotation));
+            colliders.push(collider);
+        }
+        // One fixed body at the origin of the world: each box is where its pose puts it.
+        let handle = self.world.insert_body(fixed_body(rest()));
+        for collider in colliders {
+            self.world.insert_collider(collider, Some(handle));
+        }
+        self.bodies.insert(id, handle);
+        Ok(())
     }
 
     /// A dynamic cuboid for entity `id`: `half_extents` in metres and a mass in kilograms,
@@ -177,15 +426,12 @@ impl Physics {
         velocity: Velocity,
         material: Material,
     ) -> Result<(), SimError> {
-        let half_extents = check_half_extents(id, half_extents)?;
-        let [hx, hy, hz] = half_extents;
-        let collider = ColliderBuilder::cuboid(hx, hy, hz);
-        self.add_shape(
+        self.add_dynamic(
             id,
             pose,
-            collider,
-            cuboid_volume(half_extents),
-            Some((mass_kg, velocity)),
+            Shape::Cuboid { half: half_extents },
+            [0.0; 3],
+            Dynamic { mass_kg, velocity },
             material,
         )
     }
@@ -201,14 +447,40 @@ impl Physics {
         velocity: Velocity,
         material: Material,
     ) -> Result<(), SimError> {
-        let radius = check_radius(id, radius)?;
-        let collider = ColliderBuilder::ball(radius);
+        self.add_dynamic(
+            id,
+            pose,
+            Shape::Ball { radius },
+            [0.0; 3],
+            Dynamic { mass_kg, velocity },
+            material,
+        )
+    }
+
+    /// A dynamic body for entity `id`: `shape`, centred on `at` in the frame `pose` puts (an
+    /// entity's base and its own axes), of `dynamic.mass_kg` kilograms, starting at `pose`
+    /// with `dynamic.velocity`. It falls, tumbles, lands and sleeps, and [`Physics::pose`]
+    /// hands back the
+    /// pose of that frame: the entity's.
+    ///
+    /// The body is homogeneous: its mass properties are those of its shape at the one
+    /// density that gives `mass_kg` (which the library meets to within an ulp).
+    pub fn add_dynamic(
+        &mut self,
+        id: EntityId,
+        pose: Pose,
+        shape: Shape,
+        at: [f64; 3],
+        dynamic: Dynamic,
+        material: Material,
+    ) -> Result<(), SimError> {
+        shape.check(id)?;
         self.add_shape(
             id,
             pose,
-            collider,
-            ball_volume(radius),
-            Some((mass_kg, velocity)),
+            shape,
+            at,
+            Some((dynamic.mass_kg, dynamic.velocity)),
             material,
         )
     }
@@ -282,9 +554,194 @@ impl Physics {
         Ok(())
     }
 
+    /// The terrain: one fixed collider with the very triangles of `field`, the engine's own
+    /// ground (each cell is split along the diagonal from sample (col, row) to sample (col +
+    /// 1, row + 1), as the renderer draws it and `HeightField::height_at` answers), standing
+    /// where the field stands. It replaces the terrain the world had. Dynamic bodies land on
+    /// the ground that is drawn and that a character's feet are on.
+    ///
+    /// Its contacts take the triangles' neighbours into account (the library's
+    /// `FIX_INTERNAL_EDGES`), so a box sliding over the cells does not catch on their edges.
+    pub fn set_terrain(&mut self, field: &HeightField) -> Result<(), SimError> {
+        let (rows, cols) = (field.rows(), field.cols());
+        if rows < 2 || cols < 2 {
+            return Err(SimError::BadInput(format!(
+                "the terrain has {cols} samples along x and {rows} along z; a ground needs at \
+                 least two on each side"
+            )));
+        }
+        let most = gamecraft_world::limits::TERRAIN_MAX_SAMPLES_PER_SIDE;
+        if rows > most || cols > most {
+            return Err(SimError::BadInput(format!(
+                "the terrain has {cols} samples along x and {rows} along z, and the most is \
+                 {most} on a side; a ground cannot be built from it"
+            )));
+        }
+        let cell = field.cell_m();
+        let heights = field.heights();
+        // The library keeps its samples column by column (a row along z, a column along x).
+        let mut data = Vec::with_capacity(rows.saturating_mul(cols));
+        for col in 0..cols {
+            for row in 0..rows {
+                let sample = heights.get(row.saturating_mul(cols).saturating_add(col));
+                let Some(sample) = sample else {
+                    return Err(SimError::BadInput(format!(
+                        "the terrain's height field has no sample ({col}, {row}); a ground \
+                         cannot be built from it"
+                    )));
+                };
+                if !sample.is_finite() {
+                    return Err(SimError::BadInput(format!(
+                        "sample ({col}, {row}) of the terrain's height field is not a finite \
+                         number ({sample}); a ground cannot be built from it"
+                    )));
+                }
+                data.push(f64::from(*sample));
+            }
+        }
+        let scale = Vector::new((cols - 1) as f64 * cell, 1.0, (rows - 1) as f64 * cell);
+        let mut shape = LibraryHeightField::with_flags(
+            Array2::new(rows, cols, data),
+            scale,
+            HeightFieldFlags::FIX_INTERNAL_EDGES,
+        );
+        for row in 0..rows - 1 {
+            for col in 0..cols - 1 {
+                shape.set_cell_status(row, col, HeightFieldCellStatus::ZIGZAG_SUBDIVISION);
+            }
+        }
+        let [x0, z0] = field.min();
+        let centre = Vector::new(x0 + scale.x * 0.5, 0.0, z0 + scale.z * 0.5);
+        let collider = ColliderBuilder::new(SharedShape::new(shape))
+            .translation(centre)
+            .friction(TERRAIN_FRICTION)
+            .restitution(0.0);
+        self.remove_terrain();
+        self.terrain = Some(self.world.insert_collider(collider, None));
+        Ok(())
+    }
+
+    /// Takes the terrain out of the world.
+    pub fn remove_terrain(&mut self) {
+        if let Some(handle) = self.terrain.take() {
+            self.world.remove_collider(handle);
+        }
+    }
+
+    /// Whether the world has a terrain.
+    pub fn has_terrain(&self) -> bool {
+        self.terrain.is_some()
+    }
+
+    /// Takes the body of entity `id` out of the world, fixed or dynamic, with its colliders.
+    /// Whether there was one.
+    pub fn remove(&mut self, id: EntityId) -> bool {
+        if let Some(handle) = self.bodies.remove(&id) {
+            let was_dynamic = self
+                .world
+                .bodies
+                .get(handle)
+                .is_some_and(RigidBody::is_dynamic);
+            self.world.remove_body(handle);
+            if was_dynamic {
+                self.dynamic = self.dynamic.saturating_sub(1);
+            }
+            return true;
+        }
+        if let Some(handle) = self.grounds.remove(&id) {
+            self.world.remove_collider(handle);
+            return true;
+        }
+        false
+    }
+
+    /// Takes every fixed collider out of the world, the terrain with them: what a world
+    /// without a dynamic body keeps of its solids. The dynamic bodies and the grounds handed
+    /// over by entity stay.
+    pub fn remove_statics(&mut self) {
+        let fixed: Vec<EntityId> = self.fixed_ids().collect();
+        for id in fixed {
+            self.remove(id);
+        }
+        self.remove_terrain();
+    }
+
+    /// Whether entity `id` may get one more body: the world is not full.
+    pub fn has_room(&self) -> bool {
+        self.bodies.len().saturating_add(self.grounds.len()) + usize::from(self.terrain.is_some())
+            < MAX_BODIES
+    }
+
+    /// What entity `id` has in the world, `None` when it has nothing.
+    pub fn kind(&self, id: EntityId) -> Option<Kind> {
+        let handle = self.bodies.get(&id)?;
+        let body = self.world.bodies.get(*handle)?;
+        Some(if body.is_dynamic() {
+            Kind::Dynamic
+        } else {
+            Kind::Fixed
+        })
+    }
+
+    /// Whether entity `id` has a dynamic body (`None` when it has none at all).
+    pub fn is_dynamic(&self, id: EntityId) -> Option<bool> {
+        self.kind(id).map(|k| k == Kind::Dynamic)
+    }
+
+    /// Whether the world holds a dynamic body: something the step moves.
+    pub fn has_dynamic(&self) -> bool {
+        self.dynamic > 0
+    }
+
+    /// How many dynamic bodies the world holds.
+    pub fn dynamic_count(&self) -> usize {
+        self.dynamic
+    }
+
+    /// The entities with a dynamic body, in id order.
+    pub fn dynamic_ids(&self) -> impl Iterator<Item = EntityId> + '_ {
+        self.bodies
+            .iter()
+            .filter(|(_, handle)| {
+                self.world
+                    .bodies
+                    .get(**handle)
+                    .is_some_and(RigidBody::is_dynamic)
+            })
+            .map(|(id, _)| *id)
+    }
+
+    /// The entities with a fixed collider, in id order.
+    pub fn fixed_ids(&self) -> impl Iterator<Item = EntityId> + '_ {
+        self.bodies
+            .iter()
+            .filter(|(_, handle)| {
+                self.world
+                    .bodies
+                    .get(**handle)
+                    .is_some_and(|body| !body.is_dynamic())
+            })
+            .map(|(id, _)| *id)
+    }
+
     /// Advances the world by one tick: [`DT`] seconds in [`SUBSTEPS`] substeps.
     pub fn step(&mut self) {
         self.world.step();
+    }
+
+    /// The dynamic body of entity `id`: its pose (the entity's), its velocity and whether it
+    /// sleeps.
+    pub fn rigid(&self, id: EntityId) -> Result<Rigid, SimError> {
+        let body = self.body(id)?;
+        if !body.is_dynamic() {
+            return Err(not_dynamic(id));
+        }
+        Ok(Rigid {
+            id,
+            pose: pose_of(body),
+            velocity: velocity_of(body),
+            sleeping: body.is_sleeping(),
+        })
     }
 
     /// Where entity `id`'s body is and how it is turned.
@@ -300,6 +757,164 @@ impl Physics {
     /// Whether entity `id`'s body sleeps: at rest, and not stepped until something touches it.
     pub fn is_sleeping(&self, id: EntityId) -> Result<bool, SimError> {
         Ok(self.body(id)?.is_sleeping())
+    }
+
+    /// Gives the dynamic body of entity `id` another velocity, waking it. A speed beyond what
+    /// a body is given is refused before anything changes.
+    pub fn set_velocity(&mut self, id: EntityId, velocity: Velocity) -> Result<(), SimError> {
+        let velocity = check_velocity(id, velocity)?;
+        let handle = self.dynamic_handle(id)?;
+        let Some(body) = self.world.bodies.get_mut(handle) else {
+            return Err(SimError::NoBody(id));
+        };
+        body.set_linvel(vector(velocity.linear), true);
+        body.set_angvel(vector(velocity.angular), true);
+        Ok(())
+    }
+
+    /// Gives the dynamic body of entity `id` an impulse now: what it would make of it is
+    /// worked out first, and an impulse that would make the body faster or turn it quicker
+    /// than a body is given is refused before anything changes.
+    pub fn apply_impulse(&mut self, id: EntityId, impulse: Impulse) -> Result<(), SimError> {
+        let linear = within(
+            id,
+            "impulse",
+            "newton-seconds",
+            impulse.linear,
+            MAX_IMPULSE_NS,
+            "give a smaller impulse",
+        )?;
+        let torque = within(
+            id,
+            "torque impulse",
+            "newton-metres-seconds",
+            impulse.torque,
+            MAX_TORQUE_IMPULSE_NMS,
+            "give a smaller torque impulse",
+        )?;
+        let at = impulse
+            .at
+            .map(|at| {
+                within(
+                    id,
+                    "the point the impulse is given at",
+                    "m",
+                    at,
+                    MAX_COORDINATE_M,
+                    "give a point within the world",
+                )
+            })
+            .transpose()?;
+        if linear == [0.0; 3] && torque == [0.0; 3] {
+            return Err(SimError::BadInput(format!(
+                "the impulse of entity {id} is 0 on every axis, so it does nothing; give an \
+                 impulse or a torque impulse that is not 0"
+            )));
+        }
+        let handle = self.dynamic_handle(id)?;
+        let Some(body) = self.world.bodies.get(handle) else {
+            return Err(SimError::NoBody(id));
+        };
+        // What the library will add to the velocity, by its own sums.
+        let mprops = body.mass_properties();
+        let mut after = velocity_of(body);
+        let push = vector(linear) * mprops.effective_inv_mass;
+        after.linear = [
+            after.linear[0] + push.x,
+            after.linear[1] + push.y,
+            after.linear[2] + push.z,
+        ];
+        let mut turn = torque;
+        if let Some(at) = at {
+            let arm = sub(
+                at,
+                [mprops.world_com.x, mprops.world_com.y, mprops.world_com.z],
+            );
+            let extra = cross(arm, linear);
+            turn = add(turn, extra);
+        }
+        let spin = mprops.effective_world_inv_inertia * vector(turn);
+        after.angular = [
+            after.angular[0] + spin.x,
+            after.angular[1] + spin.y,
+            after.angular[2] + spin.z,
+        ];
+        check_velocity(id, after)?;
+        let Some(body) = self.world.bodies.get_mut(handle) else {
+            return Err(SimError::NoBody(id));
+        };
+        match at {
+            Some(at) => {
+                body.apply_impulse_at_point(vector(linear), vector(at), true);
+                body.apply_torque_impulse(vector(torque), true);
+            }
+            None => {
+                body.apply_impulse(vector(linear), true);
+                body.apply_torque_impulse(vector(torque), true);
+            }
+        }
+        Ok(())
+    }
+
+    /// Puts the dynamic body of entity `id` at `pose` at once, waking it; its velocity stays.
+    pub fn teleport(&mut self, id: EntityId, pose: Pose) -> Result<(), SimError> {
+        let pose = check_pose(id, pose)?;
+        let handle = self.dynamic_handle(id)?;
+        let Some(body) = self.world.bodies.get_mut(handle) else {
+            return Err(SimError::NoBody(id));
+        };
+        body.set_translation(vector(pose.position), true);
+        body.set_rotation(rotation(pose.rotation), true);
+        Ok(())
+    }
+
+    /// Where a ray from `origin` along `direction` (of any length) first meets the terrain,
+    /// and how far that is in metres, within `max_m`; `None` without a terrain, for a miss, or
+    /// for bad input (a number that is not finite, a direction of 0, `max_m` not above 0).
+    /// The library's own test against the triangles of the terrain: what a body lands on.
+    pub fn ray_against_terrain(
+        &self,
+        origin: [f64; 3],
+        direction: [f64; 3],
+        max_m: f64,
+    ) -> Option<f64> {
+        let handle = self.terrain?;
+        if !origin.iter().chain(&direction).all(|v| v.is_finite()) || !max_m.is_finite() {
+            return None;
+        }
+        let length = (direction[0] * direction[0]
+            + direction[1] * direction[1]
+            + direction[2] * direction[2])
+            .sqrt();
+        if !(length.is_finite() && length > 0.0 && max_m > 0.0) {
+            return None;
+        }
+        let unit = [
+            direction[0] / length,
+            direction[1] / length,
+            direction[2] / length,
+        ];
+        let collider = self.world.colliders.get(handle)?;
+        let shape = collider.shape().as_heightfield()?;
+        shape.cast_ray(
+            collider.position(),
+            &Ray::new(vector(origin), vector(unit)),
+            max_m,
+            true,
+        )
+    }
+
+    /// Puts the dynamic body of entity `id` where the world cannot follow (`position`),
+    /// straight into the library's state, as a solver gone wrong would: for the tests of the
+    /// simulation's fence around the poses it writes.
+    #[cfg(test)]
+    pub(crate) fn break_pose(&mut self, id: EntityId, position: [f64; 3]) {
+        let Some(handle) = self.bodies.get(&id).copied() else {
+            return;
+        };
+        if let Some(body) = self.world.bodies.get_mut(handle) {
+            body.set_translation(vector(position), false);
+        }
     }
 
     /// Feeds the state of every dynamic body to `hasher`, in id order: its id, position,
@@ -327,22 +942,32 @@ impl Physics {
         }
     }
 
-    /// Checks everything about a new body, then inserts `collider` on a body for `id`: a
-    /// fixed one, or with `dynamic` a dynamic one of that mass, starting with that velocity.
-    /// Nothing is inserted until everything checked out.
+    /// Checks everything about a new body, then inserts `collider` at `at` on a body for
+    /// `id` at `pose`: a fixed one, or with `dynamic` a dynamic one of that mass, starting
+    /// with that velocity. Nothing is inserted until everything checked out.
     fn add_shape(
         &mut self,
         id: EntityId,
         pose: Pose,
-        collider: ColliderBuilder,
-        volume_m3: f64,
+        shape: Shape,
+        at: [f64; 3],
         dynamic: Option<(f64, Velocity)>,
         material: Material,
     ) -> Result<(), SimError> {
         self.check_new(id)?;
         let pose = check_pose(id, pose)?;
+        let at = within(
+            id,
+            "the collider's position in the body's frame",
+            "m",
+            at,
+            MAX_COORDINATE_M,
+            "give a smaller offset",
+        )?;
         let material = check_material(id, material)?;
-        let mut collider = collider
+        let mut collider = shape
+            .collider()
+            .translation(vector(at))
             .friction(material.friction)
             .restitution(material.restitution);
         let body = match dynamic {
@@ -350,10 +975,11 @@ impl Physics {
             Some((mass_kg, velocity)) => {
                 let mass_kg = check_mass(id, mass_kg)?;
                 let velocity = check_velocity(id, velocity)?;
-                let density = mass_kg / volume_m3;
+                let density = mass_kg / shape.volume_m3();
                 if !density.is_finite() {
                     return Err(SimError::BadInput(format!(
-                        "the mass of entity {id} over the volume of its shape is not a finite density ({mass_kg} kg over {volume_m3} m3); give a mass the shape can carry"
+                        "the mass of entity {id} over the volume of its shape is not a finite density ({mass_kg} kg over {} m3); give a mass the shape can carry",
+                        shape.volume_m3()
                     )));
                 }
                 collider = collider.density(density);
@@ -362,6 +988,9 @@ impl Physics {
         };
         let (handle, _) = self.world.insert(body, collider);
         self.bodies.insert(id, handle);
+        if dynamic.is_some() {
+            self.dynamic += 1;
+        }
         Ok(())
     }
 
@@ -372,7 +1001,7 @@ impl Physics {
                 "entity {id} already has a body in the physics world; give another entity"
             )));
         }
-        if self.bodies.len() + self.grounds.len() >= MAX_BODIES {
+        if !self.has_room() {
             return Err(SimError::BadInput(format!(
                 "the physics world already holds {MAX_BODIES} bodies, the most it holds, so entity {id} cannot get one; give fewer bodies"
             )));
@@ -384,6 +1013,17 @@ impl Physics {
     fn body(&self, id: EntityId) -> Result<&RigidBody, SimError> {
         let handle = self.bodies.get(&id).ok_or(SimError::NoBody(id))?;
         self.world.bodies.get(*handle).ok_or(SimError::NoBody(id))
+    }
+
+    /// The handle of entity `id`'s dynamic body; a fixed collider is not one an impulse, a
+    /// velocity or a teleport is for.
+    fn dynamic_handle(&self, id: EntityId) -> Result<RigidBodyHandle, SimError> {
+        let handle = self.bodies.get(&id).copied().ok_or(SimError::NoBody(id))?;
+        match self.kind(id) {
+            Some(Kind::Dynamic) => Ok(handle),
+            Some(Kind::Fixed) => Err(not_dynamic(id)),
+            None => Err(SimError::NoBody(id)),
+        }
     }
 }
 
@@ -404,6 +1044,22 @@ fn velocity_of(body: &RigidBody) -> Velocity {
     Velocity {
         linear: [linear.x, linear.y, linear.z],
         angular: [angular.x, angular.y, angular.z],
+    }
+}
+
+/// The sentence for what only a dynamic body takes.
+fn not_dynamic(id: EntityId) -> SimError {
+    SimError::BadInput(format!(
+        "entity {id} has a fixed collider in the physics world, not a rigid body; a velocity, \
+         an impulse or a teleport is for an entity with a `body` component"
+    ))
+}
+
+/// `e`, saying it is about box `n` of the entity.
+fn at_box(n: usize, e: SimError) -> SimError {
+    match e {
+        SimError::BadInput(why) => SimError::BadInput(format!("collider box {n}: {why}")),
+        other => other,
     }
 }
 
@@ -455,28 +1111,29 @@ fn check_half_extents(id: EntityId, half_extents: [f64; 3]) -> Result<[f64; 3], 
 /// The radius of a ball: a finite number of metres, greater than 0 and no larger than the
 /// world.
 fn check_radius(id: EntityId, radius: f64) -> Result<f64, SimError> {
-    if !radius.is_finite() {
-        return Err(not_finite(
-            id,
-            "radius",
-            radius,
-            "the ball's radius in metres",
-        ));
-    }
-    if radius <= 0.0 {
-        return Err(SimError::BadInput(format!(
-            "the radius of entity {id} is {radius} m, and it must be greater than 0; give the ball's radius in metres"
-        )));
-    }
-    if radius > MAX_COORDINATE_M {
-        return Err(SimError::BadInput(format!(
-            "the radius of entity {id} is {radius} m, and nothing in a world is larger than {MAX_COORDINATE_M} m; give a smaller ball"
-        )));
-    }
-    Ok(radius)
+    check_length(id, "radius", radius, "the ball's radius in metres")
 }
 
-/// The mass of a body: a finite number of kilograms, greater than 0.
+/// One length of a shape (`field`): a finite number of metres, greater than 0 and no larger
+/// than the world; `give` completes the sentence of one that is not.
+fn check_length(id: EntityId, field: &str, value: f64, give: &str) -> Result<f64, SimError> {
+    if !value.is_finite() {
+        return Err(not_finite(id, field, value, give));
+    }
+    if value <= 0.0 {
+        return Err(SimError::BadInput(format!(
+            "the {field} of entity {id} is {value} m, and it must be greater than 0; give {give}"
+        )));
+    }
+    if value > MAX_COORDINATE_M {
+        return Err(SimError::BadInput(format!(
+            "the {field} of entity {id} is {value} m, and nothing in a world is larger than {MAX_COORDINATE_M} m; give a smaller one"
+        )));
+    }
+    Ok(value)
+}
+
+/// The mass of a body: a finite number of kilograms within the range a body has.
 fn check_mass(id: EntityId, mass_kg: f64) -> Result<f64, SimError> {
     if !mass_kg.is_finite() {
         return Err(not_finite(
@@ -486,15 +1143,15 @@ fn check_mass(id: EntityId, mass_kg: f64) -> Result<f64, SimError> {
             "the body's mass in kilograms",
         ));
     }
-    if mass_kg <= 0.0 {
+    if !(BODY_MASS_MIN_KG..=BODY_MASS_MAX_KG).contains(&mass_kg) {
         return Err(SimError::BadInput(format!(
-            "the mass of entity {id} is {mass_kg} kg, and it must be greater than 0; give the body's mass in kilograms"
+            "the mass of entity {id} is {mass_kg} kg, and a body has from {BODY_MASS_MIN_KG} to {BODY_MASS_MAX_KG} kg; give the body's mass in kilograms within that range"
         )));
     }
     Ok(mass_kg)
 }
 
-/// The velocity a body may start with: every number finite, and neither speed above what the
+/// The velocity a body may be given: every number finite, and neither speed above what the
 /// library would clamp.
 fn check_velocity(id: EntityId, velocity: Velocity) -> Result<Velocity, SimError> {
     let linear = finite(id, "linear velocity", "metres per second", velocity.linear)?;
@@ -646,6 +1303,33 @@ fn vector(v: [f64; 3]) -> Vector {
 fn rotation(q: [f64; 4]) -> Rotation {
     let [x, y, z, w] = q;
     Rotation::from_xyzw(x, y, z, w)
+}
+
+/// `a + b`, component by component.
+fn add(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+
+/// `a - b`, component by component.
+fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+/// `a x b`.
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+/// The pose of nothing moved: at the origin, unturned.
+fn rest() -> Pose {
+    Pose {
+        position: [0.0; 3],
+        rotation: [0.0, 0.0, 0.0, 1.0],
+    }
 }
 
 /// A fixed body at `pose`.
@@ -1304,5 +1988,646 @@ mod tests {
         let before = hash(&physics);
         physics.step();
         assert_ne!(hash(&physics), before);
+    }
+
+    /// A noise terrain of 64 m in cells of 2 m, built as the engine builds it.
+    fn terrain(seed: u64) -> gamecraft_world::HeightField {
+        gamecraft_world::Terrain {
+            size_m: 64.0,
+            cell_m: 2.0,
+            source: gamecraft_world::TerrainSource::Noise {
+                seed,
+                relief_m: 6.0,
+                feature_m: 24.0,
+                octaves: 3,
+                roughness: 0.5,
+            },
+            ..gamecraft_world::Terrain::default()
+        }
+        .build()
+        .expect("the terrain builds")
+    }
+
+    #[test]
+    fn a_shape_has_its_volume_and_its_sizes_are_checked() {
+        let cuboid = Shape::Cuboid { half: [0.5; 3] };
+        let ball = Shape::Ball { radius: 0.5 };
+        let cylinder = Shape::Cylinder {
+            half_height: 0.5,
+            radius: 0.5,
+        };
+        assert_eq!(cuboid.volume_m3(), 1.0);
+        assert!((ball.volume_m3() - core::f64::consts::PI * 4.0 / 3.0 / 8.0).abs() < 1e-15);
+        assert!((cylinder.volume_m3() - core::f64::consts::PI * 0.25).abs() < 1e-15);
+        let mut physics = Physics::new();
+        let sentence = |r: Result<(), SimError>| match r {
+            Ok(()) => panic!("it was accepted"),
+            Err(e) => e.to_string(),
+        };
+        let above = upright([0.0, 5.0, 0.0]);
+        let e = sentence(physics.add_dynamic(
+            BOX,
+            above,
+            Shape::Cylinder {
+                half_height: 0.0,
+                radius: 0.5,
+            },
+            [0.0; 3],
+            Dynamic {
+                mass_kg: 1.0,
+                velocity: Velocity::ZERO,
+            },
+            material(),
+        ));
+        assert!(e.contains("half height"), "{e}");
+        let e = sentence(physics.add_dynamic(
+            BOX,
+            above,
+            Shape::Cylinder {
+                half_height: 0.5,
+                radius: f64::NAN,
+            },
+            [0.0; 3],
+            Dynamic {
+                mass_kg: 1.0,
+                velocity: Velocity::ZERO,
+            },
+            material(),
+        ));
+        assert!(e.contains("radius"), "{e}");
+        for mass in [
+            gamecraft_world::limits::BODY_MASS_MIN_KG / 2.0,
+            BODY_MASS_MAX_KG * 2.0,
+        ] {
+            let e = sentence(physics.add_dynamic(
+                BOX,
+                above,
+                cuboid,
+                [0.0; 3],
+                Dynamic {
+                    mass_kg: mass,
+                    velocity: Velocity::ZERO,
+                },
+                material(),
+            ));
+            assert!(e.contains("mass"), "{mass}: {e}");
+        }
+        let e = sentence(physics.add_dynamic(
+            BOX,
+            above,
+            cuboid,
+            [0.0, f64::MAX, 0.0],
+            Dynamic {
+                mass_kg: 1.0,
+                velocity: Velocity::ZERO,
+            },
+            material(),
+        ));
+        assert!(e.contains("collider's position"), "{e}");
+        // A mass below a gram is refused, a mass of a gram is a body.
+        physics
+            .add_dynamic(
+                BOX,
+                above,
+                cuboid,
+                [0.0; 3],
+                Dynamic {
+                    mass_kg: gamecraft_world::limits::BODY_MASS_MIN_KG,
+                    velocity: Velocity::ZERO,
+                },
+                material(),
+            )
+            .expect("a gram");
+        assert!(physics.has_dynamic());
+        assert_eq!(physics.dynamic_count(), 1);
+    }
+
+    /// A cylinder and a ball beside a cuboid: the three shapes of a `shape` component.
+    fn shapes() -> [Shape; 3] {
+        [
+            Shape::Cuboid { half: [0.5; 3] },
+            Shape::Cylinder {
+                half_height: 0.75,
+                radius: 0.4,
+            },
+            Shape::Ball { radius: 0.3 },
+        ]
+    }
+
+    #[test]
+    fn a_body_stands_at_its_entitys_base_and_reads_back_that_pose() {
+        let mut physics = Physics::new();
+        physics
+            .add_fixed_cuboid(FLOOR, upright([0.0, -0.5, 0.0]), FLOOR_HALF, material())
+            .expect("the floor");
+        for (n, (shape, top)) in shapes().into_iter().zip([1.0, 1.5, 0.6]).enumerate() {
+            let id = EntityId(10 + n as u64);
+            physics
+                .add_dynamic(
+                    id,
+                    upright([3.0 * n as f64, 0.0, 0.0]),
+                    shape,
+                    [0.0, top / 2.0, 0.0],
+                    Dynamic {
+                        mass_kg: 2.0,
+                        velocity: Velocity::ZERO,
+                    },
+                    material(),
+                )
+                .expect("a body");
+            // Its pose is its entity's: the base on the floor, the shape standing on it.
+            let pose = physics.pose(id).expect("the body");
+            assert_eq!(pose.position, [3.0 * n as f64, 0.0, 0.0]);
+            assert_eq!(pose.rotation, [0.0, 0.0, 0.0, 1.0]);
+            assert_eq!(physics.kind(id), Some(Kind::Dynamic));
+            assert_eq!(physics.is_dynamic(id), Some(true));
+        }
+        for _ in 0..120 {
+            physics.step();
+        }
+        for n in 0..3 {
+            let id = EntityId(10 + n as u64);
+            let base = physics.pose(id).expect("the body").position[1];
+            assert!(
+                base.abs() < 0.01,
+                "shape {n} rests with its base at {base}, not on the floor (0)"
+            );
+        }
+        // What a fixed collider is asked of a dynamic body is refused, and vice versa.
+        assert_eq!(physics.kind(FLOOR), Some(Kind::Fixed));
+        assert_eq!(physics.is_dynamic(FLOOR), Some(false));
+        let e = physics.set_velocity(FLOOR, Velocity::ZERO).unwrap_err();
+        assert!(e.to_string().contains("fixed collider"), "{e}");
+        let e = physics.rigid(FLOOR).expect_err("not a rigid body");
+        assert!(e.to_string().contains("fixed collider"), "{e}");
+        assert_eq!(
+            physics.rigid(EntityId(99)).err(),
+            Some(SimError::NoBody(EntityId(99)))
+        );
+    }
+
+    #[test]
+    fn the_terrain_is_the_engines_own_ground_under_a_ray() {
+        let field = terrain(7);
+        let mut physics = Physics::new();
+        assert!(!physics.has_terrain());
+        physics.set_terrain(&field).expect("the terrain");
+        assert!(physics.has_terrain());
+        // Within a stated tolerance: the library places a sample at a hair of rounding from
+        // where the engine's field has it.
+        const TOLERANCE_M: f64 = 1.0e-6;
+        let [x0, z0] = field.min();
+        let hi = field.height_range().1;
+        let top = f64::from(hi) + 10.0;
+        let (cols, rows) = (field.cols(), field.rows());
+        let mut worst = 0.0f64;
+        let mut asked = 0usize;
+        for row in 0..rows - 1 {
+            for col in 0..cols - 1 {
+                // The middle of the cell, and a point off the diagonal in each of its halves.
+                for (fu, fv) in [(0.5, 0.5), (0.8, 0.2), (0.2, 0.8), (0.0, 0.0), (1.0, 1.0)] {
+                    let x = x0 + (col as f64 + fu) * field.cell_m();
+                    let z = z0 + (row as f64 + fv) * field.cell_m();
+                    let expected = field.height_at(x, z).expect("inside the terrain");
+                    let hit = physics
+                        .ray_against_terrain([x, top, z], [0.0, -1.0, 0.0], 1000.0)
+                        .unwrap_or_else(|| panic!("no ground under ({x}, {z})"));
+                    let got = top - hit;
+                    worst = worst.max((got - expected).abs());
+                    asked += 1;
+                }
+            }
+        }
+        assert!(asked >= 5 * 32 * 32, "only {asked} points asked");
+        assert!(
+            worst <= TOLERANCE_M,
+            "the library's ground is {worst} m from the engine's"
+        );
+        // Outside the terrain, and for bad input, there is nothing.
+        assert_eq!(
+            physics.ray_against_terrain([500.0, top, 500.0], [0.0, -1.0, 0.0], 1000.0),
+            None
+        );
+        assert_eq!(
+            physics.ray_against_terrain([x0, top, z0], [0.0, 0.0, 0.0], 1000.0),
+            None
+        );
+        assert_eq!(
+            physics.ray_against_terrain([f64::NAN, top, z0], [0.0, -1.0, 0.0], 1000.0),
+            None
+        );
+        assert_eq!(
+            physics.ray_against_terrain([x0, top, z0], [0.0, -1.0, 0.0], f64::INFINITY),
+            None
+        );
+        // A ray that starts under a hill and goes up meets it from below too.
+        physics.remove_terrain();
+        assert!(!physics.has_terrain());
+        assert_eq!(
+            physics.ray_against_terrain([x0, top, z0], [0.0, -1.0, 0.0], 1000.0),
+            None
+        );
+    }
+
+    #[test]
+    fn a_box_falls_onto_the_terrain_and_comes_to_rest_on_it() {
+        // Flat ground 3 m up: a box on it rests with its base at 3 m, where the engine's
+        // field says the ground is.
+        let field = gamecraft_world::Terrain {
+            size_m: 64.0,
+            cell_m: 2.0,
+            source: gamecraft_world::TerrainSource::Flat { height_m: 3.0 },
+            ..gamecraft_world::Terrain::default()
+        }
+        .build()
+        .expect("the terrain builds");
+        let mut physics = Physics::new();
+        physics.set_terrain(&field).expect("the terrain");
+        let [x, z] = [12.3, -7.8];
+        let ground = field.height_at(x, z).expect("inside");
+        physics
+            .add_dynamic(
+                BOX,
+                upright([x, ground + 2.0, z]),
+                Shape::Cuboid { half: [0.5; 3] },
+                [0.0, 0.5, 0.0],
+                Dynamic {
+                    mass_kg: 10.0,
+                    velocity: Velocity::ZERO,
+                },
+                material(),
+            )
+            .expect("the box");
+        const WITHIN_TICKS: u64 = 300;
+        let mut slept_at = None;
+        for tick in 1..=WITHIN_TICKS {
+            physics.step();
+            if physics.is_sleeping(BOX).expect("the box") {
+                slept_at = Some(tick);
+                break;
+            }
+        }
+        let slept_at = slept_at.unwrap_or_else(|| {
+            panic!(
+                "still awake after {WITHIN_TICKS} ticks: {:?}",
+                physics.velocity(BOX)
+            )
+        });
+        assert!(slept_at >= 38, "asleep at tick {slept_at}");
+        let base = physics.pose(BOX).expect("the box").position[1];
+        // On the ground the engine reports under it, within a centimetre.
+        assert_eq!(ground, 3.0);
+        assert!(
+            (base - ground).abs() <= 0.01,
+            "the box rests at {base}; the ground under it is {ground}"
+        );
+    }
+
+    #[test]
+    fn several_boxes_are_one_fixed_collider_and_a_body_lands_on_them() {
+        let mut physics = Physics::new();
+        // A table: a top on two legs, each a box where its pose puts it on the world axes.
+        let top = Pose {
+            position: [0.0, 1.0, 0.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+        };
+        let legs = [
+            Pose {
+                position: [-0.8, 0.45, 0.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+            },
+            Pose {
+                position: [0.8, 0.45, 0.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+            },
+        ];
+        let table = EntityId(50);
+        let e = physics
+            .add_fixed_cuboids(table, &[], material())
+            .expect_err("no boxes");
+        assert!(e.to_string().contains("no collider boxes"), "{e}");
+        let e = physics
+            .add_fixed_cuboids(
+                table,
+                &[(top, [1.0, 0.05, 0.6]), (legs[0], [0.05, 0.0, 0.05])],
+                material(),
+            )
+            .expect_err("a flat leg");
+        let e = e.to_string();
+        assert!(
+            e.contains("collider box 1") && e.contains("half extents"),
+            "{e}"
+        );
+        assert_eq!(physics.kind(table), None, "nothing of it entered");
+        physics
+            .add_fixed_cuboids(
+                table,
+                &[
+                    (top, [1.0, 0.05, 0.6]),
+                    (legs[0], [0.05, 0.45, 0.05]),
+                    (legs[1], [0.05, 0.45, 0.05]),
+                ],
+                material(),
+            )
+            .expect("the table");
+        assert_eq!(physics.kind(table), Some(Kind::Fixed));
+        assert_eq!(physics.fixed_ids().collect::<Vec<_>>(), [table]);
+        assert!(!physics.has_dynamic());
+        assert_eq!(hash(&physics), StateHasher::new().finish());
+        // A box dropped over the table lands on its top, not on the floor there is none of:
+        // its base at 1.05, half a metre above where it would fall to.
+        physics
+            .add_dynamic(
+                BOX,
+                upright([0.0, 3.5, 0.0]),
+                Shape::Cuboid { half: [0.5; 3] },
+                [0.0, 0.5, 0.0],
+                Dynamic {
+                    mass_kg: 1.0,
+                    velocity: Velocity::ZERO,
+                },
+                material(),
+            )
+            .expect("the box");
+        for _ in 0..300 {
+            physics.step();
+        }
+        assert!(physics.is_sleeping(BOX).expect("the box"));
+        let base = physics.pose(BOX).expect("the box").position[1];
+        assert!(
+            (base - 1.05).abs() < 0.01,
+            "the box rests at {base}, not on 1.05"
+        );
+        // The table out: the box falls until nothing holds it.
+        assert!(physics.remove(table));
+        assert!(!physics.remove(table));
+        assert_eq!(physics.fixed_ids().count(), 0);
+        for _ in 0..60 {
+            physics.step();
+        }
+        // A second of falling: nearly 5 m below where the table held it.
+        assert!(physics.pose(BOX).expect("the box").position[1] < -3.0);
+        // The statics go together: the terrain and every fixed collider, the dynamic bodies
+        // and the grounds by entity stay.
+        physics.set_terrain(&terrain(3)).expect("a terrain");
+        physics
+            .add_fixed_cuboid(FLOOR, upright([0.0, -20.5, 0.0]), FLOOR_HALF, material())
+            .expect("the floor");
+        physics
+            .add_fixed_trimesh(
+                EntityId(51),
+                &[[30.0, 0.0, 30.0], [31.0, 0.0, 30.0], [30.0, 0.0, 31.0]],
+                &[[0, 1, 2]],
+                material(),
+            )
+            .expect("a ground");
+        physics.remove_statics();
+        assert!(!physics.has_terrain());
+        assert_eq!(physics.fixed_ids().count(), 0);
+        assert_eq!(physics.dynamic_count(), 1, "the dynamic body stayed");
+        assert!(physics.has_dynamic());
+        assert!(
+            physics.remove(EntityId(51)),
+            "the ground by entity stayed too"
+        );
+        assert!(physics.has_room());
+    }
+
+    #[test]
+    fn a_velocity_an_impulse_and_a_teleport_change_a_body_at_once_and_refuse_what_is_too_much() {
+        // Flat ground at y = 0: the box stays where it is put.
+        let field = gamecraft_world::Terrain {
+            size_m: 64.0,
+            cell_m: 2.0,
+            source: gamecraft_world::TerrainSource::Flat { height_m: 0.0 },
+            ..gamecraft_world::Terrain::default()
+        }
+        .build()
+        .expect("the terrain builds");
+        let mut physics = Physics::new();
+        physics.set_terrain(&field).expect("the terrain");
+        let at = [4.0, 0.0, 4.0];
+        let ground = field.height_at(at[0], at[2]).expect("inside");
+        physics
+            .add_dynamic(
+                BOX,
+                upright([at[0], ground + 0.5, at[2]]),
+                Shape::Cuboid { half: [0.5; 3] },
+                [0.0, 0.5, 0.0],
+                Dynamic {
+                    mass_kg: 4.0,
+                    velocity: Velocity::ZERO,
+                },
+                material(),
+            )
+            .expect("the box");
+        for _ in 0..240 {
+            physics.step();
+        }
+        assert!(physics.is_sleeping(BOX).expect("the box"), "at rest first");
+        let before = hash(&physics);
+        let sentence = |r: Result<(), SimError>| match r {
+            Ok(()) => panic!("it was accepted"),
+            Err(e) => e.to_string(),
+        };
+        // Refused, and nothing changes: the box stays asleep, bit for bit.
+        let e = sentence(physics.set_velocity(
+            BOX,
+            Velocity {
+                linear: [MAX_SPEED_MPS + 1.0, 0.0, 0.0],
+                angular: [0.0; 3],
+            },
+        ));
+        assert!(e.contains("linear velocity"), "{e}");
+        let e = sentence(physics.set_velocity(
+            BOX,
+            Velocity {
+                linear: [0.0; 3],
+                angular: [0.0, MAX_ANGULAR_SPEED_RADPS * 1.01, 0.0],
+            },
+        ));
+        assert!(e.contains("angular velocity"), "{e}");
+        let e = sentence(physics.apply_impulse(
+            BOX,
+            Impulse {
+                linear: [0.0; 3],
+                torque: [0.0; 3],
+                at: None,
+            },
+        ));
+        assert!(e.contains("does nothing"), "{e}");
+        let e = sentence(physics.apply_impulse(
+            BOX,
+            Impulse {
+                linear: [f64::NAN, 0.0, 0.0],
+                torque: [0.0; 3],
+                at: None,
+            },
+        ));
+        assert!(e.contains("impulse"), "{e}");
+        let e = sentence(physics.apply_impulse(
+            BOX,
+            Impulse {
+                linear: [MAX_IMPULSE_NS * 2.0, 0.0, 0.0],
+                torque: [0.0; 3],
+                at: None,
+            },
+        ));
+        assert!(
+            e.contains("impulse") && e.contains(&MAX_IMPULSE_NS.to_string()),
+            "{e}"
+        );
+        // A push of 4 N·s on 4 kg is 1 m/s; 1601 N·s would be 400.25 m/s.
+        let e = sentence(physics.apply_impulse(
+            BOX,
+            Impulse {
+                linear: [1601.0, 0.0, 0.0],
+                torque: [0.0; 3],
+                at: None,
+            },
+        ));
+        assert!(e.contains("linear velocity") && e.contains("400"), "{e}");
+        // An impulse off the centre turns the body: 800 N·s along x on a side face of the
+        // cube is 200 m/s, but its arm turns it at 600 rad/s: refused whole (no push either).
+        let e = sentence(physics.apply_impulse(
+            BOX,
+            Impulse {
+                linear: [800.0, 0.0, 0.0],
+                torque: [0.0; 3],
+                at: Some([at[0], ground + 0.5, at[2] + 0.5]),
+            },
+        ));
+        assert!(e.contains("angular velocity"), "{e}");
+        let e = sentence(physics.apply_impulse(
+            BOX,
+            Impulse {
+                linear: [1.0, 0.0, 0.0],
+                torque: [0.0; 3],
+                at: Some([f64::INFINITY, 0.0, 0.0]),
+            },
+        ));
+        assert!(e.contains("given at"), "{e}");
+        assert!(physics.is_sleeping(BOX).expect("the box"));
+        assert_eq!(hash(&physics), before, "a refused change changed the box");
+        // Given: a velocity wakes it and it moves; an impulse adds to that.
+        physics
+            .set_velocity(
+                BOX,
+                Velocity {
+                    linear: [2.0, 0.0, 0.0],
+                    angular: [0.0, 0.0, 1.0],
+                },
+            )
+            .expect("a velocity");
+        assert!(!physics.is_sleeping(BOX).expect("the box"));
+        assert_eq!(
+            physics.velocity(BOX).expect("the box"),
+            Velocity {
+                linear: [2.0, 0.0, 0.0],
+                angular: [0.0, 0.0, 1.0]
+            }
+        );
+        let rigid = physics.rigid(BOX).expect("the box");
+        assert_eq!(rigid.id, BOX);
+        let settled = rigid.pose.position;
+        assert!(
+            (settled[0] - at[0]).abs() < 0.02
+                && (settled[1] - ground).abs() < 0.01
+                && (settled[2] - at[2]).abs() < 0.02,
+            "the box settled with its base at {settled:?}, not on the ground near {at:?}"
+        );
+        // 4 N·s on 4 kg: exactly 1 m/s more along x, nothing else changed by the impulse
+        // itself (friction acts in the ticks). A torque impulse turns it about y.
+        let before = physics.velocity(BOX).expect("the box");
+        physics
+            .apply_impulse(
+                BOX,
+                Impulse {
+                    linear: [4.0, 0.0, 0.0],
+                    torque: [0.0, 4.0, 0.0],
+                    at: None,
+                },
+            )
+            .expect("a push");
+        let pushed = physics.velocity(BOX).expect("the box");
+        assert!(
+            (pushed.linear[0] - before.linear[0] - 1.0).abs() < 1e-9,
+            "{pushed:?}"
+        );
+        // 4 N·m·s about y on a 4 kg cube of 1 m (its inertia about y is 2/3 kg m2): 6 rad/s.
+        assert!(
+            (pushed.angular[1] - before.angular[1] - 6.0).abs() < 1e-6,
+            "{pushed:?}"
+        );
+        assert!(
+            (pushed.angular[0] - before.angular[0]).abs() < 1e-12,
+            "{pushed:?}"
+        );
+        assert!(
+            (pushed.angular[2] - before.angular[2]).abs() < 1e-12,
+            "{pushed:?}"
+        );
+        physics.step();
+        assert!(physics.pose(BOX).expect("the box").position[0] > at[0]);
+        let moved = physics.velocity(BOX).expect("the box");
+        // A teleport puts it somewhere else at once, keeping its velocity.
+        let far = [at[0] - 10.0, ground + 3.0, at[2]];
+        physics.teleport(BOX, upright(far)).expect("a teleport");
+        assert_eq!(physics.pose(BOX).expect("the box").position, far);
+        assert_eq!(physics.velocity(BOX).expect("the box"), moved);
+        let e = sentence(physics.teleport(
+            BOX,
+            Pose {
+                position: [f64::NAN, 0.0, 0.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+            },
+        ));
+        assert!(e.contains("position"), "{e}");
+        assert_eq!(physics.pose(BOX).expect("the box").position, far);
+        assert_eq!(
+            physics.set_velocity(FLOOR, Velocity::ZERO),
+            Err(SimError::NoBody(FLOOR))
+        );
+        assert_eq!(
+            physics.teleport(FLOOR, upright([0.0; 3])),
+            Err(SimError::NoBody(FLOOR))
+        );
+        assert_eq!(
+            physics.apply_impulse(
+                FLOOR,
+                Impulse {
+                    linear: [1.0, 0.0, 0.0],
+                    torque: [0.0; 3],
+                    at: None
+                }
+            ),
+            Err(SimError::NoBody(FLOOR))
+        );
+    }
+
+    #[test]
+    fn a_copy_of_the_world_steps_as_its_original() {
+        let mut original = small_scene();
+        original.set_terrain(&terrain(9)).expect("a terrain");
+        for _ in 0..90 {
+            original.step();
+        }
+        let mut copy = original.clone();
+        assert_eq!(
+            copy.fixed_ids().collect::<Vec<_>>(),
+            original.fixed_ids().collect::<Vec<_>>()
+        );
+        assert!(copy.has_terrain());
+        for _ in 0..120 {
+            original.step();
+            copy.step();
+        }
+        assert_eq!(hash(&copy), hash(&original));
+        assert_eq!(copy.pose(EntityId(12)), original.pose(EntityId(12)));
+        assert_eq!(
+            copy.is_sleeping(EntityId(20)),
+            original.is_sleeping(EntityId(20))
+        );
+        let _ = format!("{copy:?}");
     }
 }

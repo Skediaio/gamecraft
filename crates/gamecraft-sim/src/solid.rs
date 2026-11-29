@@ -147,7 +147,10 @@ impl Solid {
     /// The solid of an entity: a solid shape on an entity that is not a character.
     fn from_entity(entity: &Entity) -> Option<Solid> {
         let shape = entity.shape()?;
-        if !shape.solid || entity.character().is_some() {
+        // A body's shape is no solid to a character until step 5 of `design/physics.md`
+        // makes a body a moving solid: the solids are renewed at take-overs only, and would
+        // stop a walker where the body was.
+        if !shape.solid || entity.character().is_some() || entity.body().is_some() {
             return None;
         }
         // Scaled along the entity's own axes; a round shape, which has one width, takes the
@@ -199,7 +202,9 @@ impl Solid {
     /// per box of its collider ([`World::model_boxes`]: the asset's bounding box, or each part
     /// of its own geometry with the `mesh` collider), scaled and turned by the entity.
     pub(crate) fn from_model(world: &World, entity: &Entity) -> Vec<Solid> {
-        let solid = entity.model().is_some_and(|m| m.solid) && entity.character().is_none();
+        let solid = entity.model().is_some_and(|m| m.solid)
+            && entity.character().is_none()
+            && entity.body().is_none();
         let mut out: Vec<Solid> = Vec::new();
         if solid {
             world.model_boxes(entity, &mut |b| {

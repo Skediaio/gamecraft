@@ -261,3 +261,10 @@ pub const DECAL_SIZE_MAX_M: f64 = 1000.0;
 /// Shortest length of a `decal`'s `normal`: it is normalised when drawn, so only its direction
 /// counts.
 pub const DECAL_NORMAL_MIN: f64 = 1e-6;
+
+/// Least mass a rigid body has, kilograms: a gram.
+pub const BODY_MASS_MIN_KG: f64 = 0.001;
+/// Most mass a rigid body has, kilograms: a million tonnes, a loaded ship.
+pub const BODY_MASS_MAX_KG: f64 = 1.0e9;
+/// Most friction a rigid body's component names (rubber on dry concrete is about 1.2).
+pub const BODY_FRICTION_MAX: f64 = 2.0;

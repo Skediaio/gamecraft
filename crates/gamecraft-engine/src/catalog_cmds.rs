@@ -777,6 +777,31 @@ const BEHAVIOUR_FIELDS: &[Field] = &[
     ),
 ];
 
+const BODY_FIELDS: &[Field] = &[
+    field(
+        "mass_kg",
+        "number",
+        Some("kg"),
+        "The body's mass, 0.001 to 1e9 kilograms. Left out: the mass of its shape's volume at \
+         500 kg/m3 (dry wood: a box of 1 m is 500 kg, a cube of half a metre 62.5 kg). Written \
+         only when set.",
+    ),
+    field(
+        "friction",
+        "number",
+        None,
+        "Coulomb friction, 0 (no grip) to 2 (rubber on concrete is about 1.2). Left out: 0.5. \
+         Written only when set.",
+    ),
+    field(
+        "restitution",
+        "number",
+        None,
+        "Restitution, 0 (no bounce) to 1 (bounces back to where it fell from). Left out: 0. \
+         Written only when set.",
+    ),
+];
+
 const KINDS: &[Kind] = &[
     Kind {
         kind: "shape",
@@ -926,6 +951,18 @@ const KINDS: &[Kind] = &[
         fields: DECAL_FIELDS,
         minimal: || json!({"type": "decal", "image": "decals/dirt.png", "size_m": [2, 1]}),
         example: || json!({"type": "decal", "image": "decals/poster.png", "size_m": [0.6, 0.9], "offset": [0, 1.6, 0.51], "normal": [0, 0, 1], "rotation_deg": 90, "tint": [0.5, 0.25, 1], "opacity": 0.8, "blend": "cutout"}),
+    },
+    Kind {
+        kind: "body",
+        summary: "A rigid body: while a simulation runs the physics moves the entity's `shape` \
+                  (a box, a cylinder or a sphere) or, without one, its `model`'s bounding box. It \
+                  falls, tumbles, lands and sleeps, and every tick its position and three angles \
+                  are written back into the entity. body.add, body.set_velocity, body.impulse and \
+                  body.teleport drive it while playing. Not on a character (one stands upright) \
+                  nor on a prefab's child.",
+        fields: BODY_FIELDS,
+        minimal: || json!({"type": "body"}),
+        example: || json!({"type": "body", "mass_kg": 20, "friction": 0.7, "restitution": 0.1}),
     },
 ];
 

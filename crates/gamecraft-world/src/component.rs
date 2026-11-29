@@ -1,6 +1,7 @@
 //! Components: the typed pieces of data an entity carries.
 
 use crate::WorldError;
+use crate::body::Body;
 use crate::cable::Cable;
 use crate::camera::Camera;
 use crate::combat::{Behaviour, Health, Launcher};
@@ -55,11 +56,13 @@ pub enum Component {
     Cable(Cable),
     /// A flat image lying on a surface: a stain, a poster. Decoration only.
     Decal(Decal),
+    /// A rigid body the physics moves while playing.
+    Body(Body),
 }
 
 impl Component {
     /// Every component type name, in the order the engine lists them.
-    pub const KINDS: [&'static str; 16] = [
+    pub const KINDS: [&'static str; 17] = [
         "shape",
         "plant",
         "character",
@@ -76,11 +79,12 @@ impl Component {
         "camera",
         "cable",
         "decal",
+        "body",
     ];
 
     /// The type name of this component (`shape`, `plant`, `character`, `zone`,
     /// `interactable`, `light`, `tags`, `launcher`, `health`, `behaviour`, `model`, `road`,
-    /// `water`, `camera`, `cable` or `decal`), as in JSON.
+    /// `water`, `camera`, `cable`, `decal` or `body`), as in JSON.
     pub fn kind(&self) -> &'static str {
         match self {
             Component::Shape(_) => "shape",
@@ -99,6 +103,7 @@ impl Component {
             Component::Camera(_) => "camera",
             Component::Cable(_) => "cable",
             Component::Decal(_) => "decal",
+            Component::Body(_) => "body",
         }
     }
 
@@ -121,6 +126,7 @@ impl Component {
             Component::Camera(c) => c.validate(ctx),
             Component::Cable(c) => c.validate(ctx),
             Component::Decal(d) => d.validate(ctx),
+            Component::Body(b) => b.validate(ctx),
         }
     }
 }

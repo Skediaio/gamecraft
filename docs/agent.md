@@ -170,6 +170,14 @@ built, saved and changed with commands like everything else.
   below the line between the two ends (each an entity's position plus an offset in its frame;
   an entity left out is the cable's own) and follows an end's entity that moves. It collides
   with nothing and no ray hits it.
+- **Things that fall** are a `body` component: `body.add {entity: "Crate", mass_kg: 20}` makes
+  an entity's `shape` (or, without one, its `model`'s bounding box) a rigid body while playing:
+  it falls, lands and sleeps on the terrain and on solids, and every tick its position and
+  angles are written back into the entity. `body.impulse {entity, impulse_ns: [40, 0, 0]}`
+  pushes it, `body.set_velocity {entity, velocity_mps: [0, 0, 3]}` throws it,
+  `body.teleport {entity, position}` puts it elsewhere, `body.remove {entity}` stops it; each
+  acts between two ticks and is in the journal. A character cannot be a body, and a body is no
+  obstacle to a character yet (`design/physics.md`).
 - **Variables, objectives, messages.** `var.set {name, value | add}` keeps numbers, booleans and
   strings; `objective.add {id, title}` and `objective.set {id, status}` (`open`, `done`,
   `failed`) keep what the players are to achieve; `message.show {text, to?, seconds?}` puts a
@@ -528,7 +536,8 @@ Everything else is as above: the commands, the units, the errors and the hash.
   children follow `entity.set`, not the simulation: a character that walks leaves its children
   where they were.
 - Characters do not collide with each other; spheres block but cannot be stood on; plants are no
-  obstacles; there are no rigid bodies.
+  obstacles. Rigid bodies exist since M4 (`body.add`: an entity's shape falls, lands and
+  sleeps) but are no obstacle to characters yet, nor characters to them.
 - A running world has no history; its journal is how a directed session is kept and replayed.
 - `intent` is accepted and checked on commands and batches, but not recorded yet.
 - The control socket of the window is Unix only so far; a named pipe is planned for Windows.

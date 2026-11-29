@@ -1,11 +1,13 @@
 # Physics: rigid bodies for M4
 
 A proposal of 2026-11-28 for the open decision *Physics: own or an existing library*
-(`decisions.md`). The owner decided on 2026-11-28 (the list is at the end), and step 1 of the
-migration plan below is in the engine since that day: the dependency, the adapter
-`gamecraft-sim/src/physics.rs` and the oracle scenario of `gamecraft-wasmcheck`. Nothing of
-step 2 on is, and no command steps a body yet. The evidence remains the spike in
-`spikes/physics/`, outside the workspace, whose scene the oracle scenario repeats.
+(`decisions.md`). The owner decided on 2026-11-28 (the list is at the end), and steps 1 to 4
+of the migration plan below are in the engine: step 1 since that day (the dependency, the
+adapter `gamecraft-sim/src/physics.rs` and the oracle scenario of `gamecraft-wasmcheck`), step
+2 on 2026-11-28 (the orientation in the document) and steps 3 and 4 on 2026-11-29 (the static
+colliders and the dynamic bodies: the `body` component and the `body.*` commands). Steps 5 to
+10 are open. The evidence remains the spike in `spikes/physics/`, outside the workspace, whose
+scene the oracle scenario repeats.
 
 ## The recommendation
 
@@ -283,11 +285,21 @@ Every tick, after the step, the adapter copies each body's pose into the running
 its `position` and its orientation. Everything that reads entities, `entity.get`, `sim.state`,
 the renderer, the spatial index, rays and queries, then sees bodies where they are without
 knowing the library (rule 4). No command edits those copies directly: a body is moved by the
-physics commands (an impulse, a velocity, a teleport).
+physics commands (an impulse, a velocity, a teleport). **As built (2026-11-29):** a body's
+frame is its entity's (the position is the base and the collider sits at `at` above it), so
+the pose is copied as it is; a pose is written only when it differs from the one written
+before, so a body that never moves keeps the document's own numbers; the pitch and the roll
+are read back with solver noise below `ANGLE_NOISE_DEG` (1e-4 degrees: a micron over a
+metre) as 0, so a box resting on a face is written without a tilt of a millionth of a
+degree. A World command that touches a body's
+entity starts the body again at rest where the new world puts it; the other bodies go on
+flying (after a whole take-over, those whose entity and model bounds are the very ones they
+were built from).
 
 `sim.stop` with `keep` writes the poses into the document, and the velocities with them only if
 the owner wants a kept world to go on moving (the list at the end); with characters the kept
-world starts at rest, and that is the recommendation.
+world starts at rest, and that is the recommendation. **As built:** the kept world's bodies
+start at rest, as was decided.
 
 With `rapier3d` the library's scalar is f32 and the document keeps f64 (rule 8). The document
 hands a position to the library rounded to an f32 (a body starts where the document says, within
@@ -310,7 +322,7 @@ functions the library uses under `enhanced-determinism`, so a document gives the
 on every target; it is glTF's `[x, y, z, w]`, what VisionCraft takes. Step 4 reads the library's
 quaternion back into the three angles with `Orientation::of_quaternion` (yaw in 0 to 360, pitch
 in -90 to 90, roll in -180 to 180): a body that tumbles past a pitch of 90 degrees is written
-with the equivalent triple, which is the same rotation. A character has no pitch and no roll
+with the equivalent triple, which is the same rotation. (Done so, 2026-11-29.) A character has no pitch and no roll
 (refused by validation): it stands upright, and its state hash per tick stays what it was.
 
 ### The fixed step and the order of a tick
@@ -319,7 +331,9 @@ One step of the library per tick, `dt = DT`, with four substeps; a frame rate ne
 In `Sim::step`, after the behaviours decide and the characters have moved and before the
 launchers fire and the projectiles fly: the characters of tick *n* push the bodies of tick *n*,
 and a body moved in tick *n* is where the characters of tick *n + 1* meet it. The order is
-written down once and is the same in replay.
+written down once and is the same in replay. **As built (2026-11-29):** the step runs only
+while the world has a dynamic body; a world without one has no physics in its tick at all,
+and no collider in the library's world.
 
 ### The hash
 
@@ -329,7 +343,16 @@ body, so a world without physics hashes as before (the rule that carried every m
 far). Impulses and forces are consumed within their tick and are not state; a joint's limits and
 motor targets are document data. The library's caches (its broad phase, solver graph, warm-start
 impulses) are not hashed: given the same history they give the same results, and GameCraft never
-restores a library snapshot mid-run; it replays from tick 0.
+restores a library snapshot mid-run; it replays from tick 0. A copy of the simulation (what a
+trigger's transaction keeps to undo its commands, [`Sim::clone`]) copies the physics world
+field by field, caches and all, and steps as its original, to the bit. **As built
+(2026-11-29):** the
+bodies are written under their own mark after the characters, from the library's own state
+(`Physics::write_state`: the pose of the entity's frame, both velocities, the sleeping flag),
+and a body in the static text is at the origin and unturned, as a character is. The take-over
+of a change reaches the library with the same operations, in the same order, as the whole
+take-over of the same change, so both give the same state to the bit after any number of
+ticks (the test of `take_over` with bodies).
 
 ### Colliders from shapes and models
 
@@ -340,6 +363,22 @@ restores a library snapshot mid-run; it replays from tick 0.
   box lands on is the ground in the picture and under the character's feet. If the library's
   diagonal in a cell differs from the engine's two triangles, a triangle mesh of exactly those
   triangles replaces it: decided in step 3 of the plan, with a test that compares heights.
+  **Decided (2026-11-29): the library's own height field, every cell cut along the engine's
+  diagonal.** The library cuts a cell along the other diagonal by default; a status bit per
+  cell (`ZIGZAG_SUBDIVISION`) makes it cut each one from sample (col, row) to sample (col + 1,
+  row + 1), the engine's two triangles exactly, so no triangle mesh is needed: the library's
+  ground under a ray equals `query.ground_height` at the middle of every cell of the example
+  world and in each of its two triangles, within 1e-6 m (the placement of a sample rounds).
+  The collider takes the library's `FIX_INTERNAL_EDGES`, so a box sliding over the cells does
+  not catch on their edges, and the friction of the physics spike's ground, 0.5. One collider
+  covers the whole height field of the `Sim` (the engine has one field per world today); the
+  collider per cell of a project comes when cells stream.
+- **When the fixed colliders exist (2026-11-29):** only while the world has a dynamic body.
+  A world without one keeps none, so the tick of every world before this step costs what it
+  did, and a large terrain (a field of 2049 samples on a side is 36 MB as the library's
+  collider) is built only for a world that drops something on it. They are made the moment the
+  first body exists and taken out when the last is gone; afterwards a change renews those of
+  the entities it touched, and a new ground makes the terrain again.
 - A `model` component with the `box` collider is its asset's bounding box; with `mesh` it is one
   box per `*_collider` node or per mesh part, as today. M4 adds `trimesh`: the host hands over
   the triangles of the `*_collider` nodes as derived data (`World::set_model_meshes`), as it
@@ -347,7 +386,9 @@ restores a library snapshot mid-run; it replays from tick 0.
   convex hull of those parts instead: a triangle mesh has no volume to give a mass.
 - Water, plants and lights are no colliders, as they are no solids today.
 - Every count is capped by validation (a world of a million bodies is an error that names the
-  limit, not an afternoon of stepping).
+  limit, not an afternoon of stepping). **As built:** a solid beyond the library world's cap
+  (`MAX_BODIES`, 65 536 colliders and bodies together) is left out with one sentence in
+  `problems` that names the limit; the dynamic bodies come first.
 
 ### Characters stay ours
 
@@ -379,18 +420,43 @@ Every new behaviour is a command (rule 1), in a new module of the engine, each w
 example, a test of what it does, a test that bad parameters name the parameter and a line in
 `docs/control-protocol.md`:
 
-- `body.add {id, mass_kg?, lock_rotation?: [x, y, z], ccd?, gravity_scale?, damping?}`: the
-  entity's shape or model becomes a dynamic body at the next tick; `body.remove {id}`.
-- `body.set_velocity {id, velocity_mps?, angular_velocity_dps?}`, `body.impulse {id, impulse_ns?,
+- ~~`body.add {id, mass_kg?, lock_rotation?: [x, y, z], ccd?, gravity_scale?, damping?}`: the
+  entity's shape or model becomes a dynamic body at the next tick; `body.remove {id}`.~~ **Done
+  2026-11-29, as built:** `body.add {entity, mass_kg?, friction?, restitution?}` and
+  `body.remove {entity}` are World commands: they put the `body` component on the entity or take
+  it off, in the document (one undo step) and in the running world, where the take-over makes
+  the body between two ticks. The component is `{"type": "body", "mass_kg"?, "friction"?,
+  "restitution"?}`, each field written only when set, with stated defaults: the mass of the
+  shape's volume at 500 kg/m3 (dry wood: a box of 1 m is 500 kg), friction 0.5, restitution 0;
+  a `mass_kg` is 0.001 to 1e9, a friction 0 to 2. A body is the entity's `shape` (a box, a
+  cylinder, a sphere, as the characters see it) or, without one, its `model`'s bounding box
+  (whatever the model's collider; a model whose asset is not measured yet becomes a body once
+  the host hands the box over). A character cannot be a body, nor a prefab's child.
+  `lock_rotation`, `ccd`, `gravity_scale` and `damping` wait for a pack that needs them.
+- ~~`body.set_velocity {id, velocity_mps?, angular_velocity_dps?}`, `body.impulse {id, impulse_ns?,
   torque_nms?, at?}` (applied in the next tick), `body.teleport {id, position?, pitch_deg?,
-  yaw_deg?, roll_deg?}`, `body.wake {id}`.
+  yaw_deg?, roll_deg?}`, `body.wake {id}`.~~ **Done 2026-11-29, as built:** `body.set_velocity
+  {entity, velocity_mps?, angular_velocity_dps?}`, `body.impulse {entity, impulse_ns?,
+  torque_nms?, at?}` and `body.teleport {entity, position?, yaw_deg?, pitch_deg?, roll_deg?}`,
+  Play commands recorded in the journal. They act at once, between two ticks, and the body
+  moves with the change from the next tick: an impulse is not kept for the tick (there is
+  nothing pending in the state to hash). Each wakes the body, each keeps what a left-out field
+  was, and each is refused before anything changes when it would make the body faster than
+  400 m/s or turn it quicker than a quarter turn in a tick (2700 deg/s): the adapter works
+  the impulse out with the library's own sums (the inverse mass and the inverse inertia of
+  the body as it stands) before applying it. `body.wake` is not a command: every other one
+  wakes.
 - `joint.add {a, b, type: fixed | revolute | prismatic | spherical | rope, anchors?, limits_deg?,
   motor?: {target, max_force}}`, `joint.set`, `joint.remove {id}`.
 - `vehicle.add {id, wheels: [{position, radius_m, suspension_m, drive, steer}]}` with
   `steer` and `throttle` as fields of `sim.input` for the character that drives (rule 5).
 - `query.shape_cast {from, to, shape}` and `query.contacts {id}` beside `query.raycast`, all
   reaching bodies at the pose of the tick; `sim.state` lists each body's pose, velocity and
-  sleeping flag, and what touches it.
+  sleeping flag, and what touches it. **As built (2026-11-29):** `sim.start`, `sim.step` and
+  `sim.state` list `bodies` (id, name, position, the three angles, `velocity_mps`,
+  `angular_velocity_dps`, `sleeping`) and `problems` (what could not be done, each sentence
+  once, at most 100; `problems_omitted` counts the rest). What touches a body waits for
+  `query.contacts`.
 
 During play they act on the running world between two ticks (rule 6): the adapter inserts and
 removes at tick boundaries, in journal order. A body's contacts raise `hit` events as projectiles
@@ -405,6 +471,12 @@ looked up with `get`; every number is checked finite before it enters; speeds ar
 integration parameters (Rapier's default is 400 m/s) and by the adapter; and after each step the
 poses are checked: a body whose pose is not finite is removed with an error in `problems`, never
 written into the world. The last-resort guard around command dispatch stays where it is.
+**As built (2026-11-29):** a pose that is not a finite place within the world's coordinate
+limit (±1e6 m) takes the body out for good: of the physics, of the simulation's lists and of
+its entity's components, which keeps its last pose; the sentence is in `problems`. A body that
+cannot be built when the world is taken over (a model without bounds, a world over the cap) is
+left out with a sentence, not a refusal of the take-over: the host may hand the bounds over
+later, and the body is made then.
 
 ## Migration plan for M4
 
@@ -428,16 +500,31 @@ releasable. A world that uses nothing of a step keeps its file text and its hash
    orientation (a ray in the box's own frame, a tipped box by its corners for a walker and the
    spatial index); a file with only a yaw reads and hashes as before, and so does every pinned
    hash (`decisions.md`).
-3. **Static colliders.** At `sim.start`, the terrain, the solid shapes and the solid models
-   become colliders through the adapter. Nothing uses them yet: characters keep the M0 solids
-   and index, and the golden hashes do not move. A test compares the library's ground under a
-   ray with `query.ground_height` on the example world, cell by cell.
-4. **Dynamic bodies.** The `body` component; `body.add`, `body.remove`, `body.set_velocity`,
-   `body.impulse`, `body.teleport`; the step in the tick; the poses copied to the entities; the
-   state hash; `sim.state`; the journal replays it. Oracles: a box falls the closed-form
-   distance before it lands, a box dropped from 2 m comes to rest and sleeps within a stated
-   number of ticks, a pushed box slides and stops, the same seed gives the same hash natively
-   and in wasm.
+3. **Static colliders: done 2026-11-29.** The terrain, the solid shapes and the solid models
+   become colliders through the adapter, turned by the orientation of step 2: the terrain as
+   the library's height field cut along the engine's diagonal, the shapes as a cuboid, a
+   cylinder or a ball, a model as its boxes (its bounds, or each part of its own geometry with
+   the `mesh` collider). Characters keep the M0 solids and index (a body's shape is no solid
+   to them, nor to a ray, until step 5 makes a body a moving solid), and the golden hashes do
+   not move. A test compares the library's ground under a ray with `query.ground_height` on the
+   example world, cell by cell (three points a cell, within 1e-6 m). **What was chosen:** the
+   colliders exist only while the world has a dynamic body, and a world without one steps no
+   physics (*Colliders from shapes and models*, above); a world of more solids than the
+   library world's cap says so once in `problems`.
+4. **Dynamic bodies: done 2026-11-29.** The `body` component; `body.add`, `body.remove`,
+   `body.set_velocity`, `body.impulse`, `body.teleport`; the step in the tick; the poses
+   copied to the entities; the state hash; `sim.state`; the journal replays it. Oracles: a
+   cube falls the closed-form distance before it lands (within one substep of lead), a cube
+   dropped from 2 m comes to rest and sleeps within 300 ticks and not before tick 38, a cube
+   pushed at 4 m/s slides between 1.0 m and 2.5 m (Coulomb friction says 1.63 m) and sleeps,
+   the take-over of a change is the whole take-over to the bit with bodies after ticks, a
+   journal with every body command replays without divergence, and the scenario
+   `bodies-600-ticks` of `gamecraft-wasmcheck` gives the same hash natively and in wasm
+   (fourteen bodies thrown onto a terrain by the world's seed, the body commands between
+   ticks, hashed every 60 ticks; native hashes pinned). **What was chosen:** a body stands on
+   its entity's base; a body that cannot be built is a problem, not a refusal; impulses act at
+   once; a body's frame keeps the document's numbers until it moves (*Who owns the poses*,
+   *Commands*).
 5. **Characters and bodies.** Bodies as moving solids; the tipped footprint; carried by a body;
    pushing a body. Oracles: a character walks onto a low crate and stands on it; a walking
    character pushes a light crate a stated distance and a heavy one not at all; the M0 hashes

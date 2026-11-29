@@ -6,9 +6,12 @@
 //! through to the end, `query.aim` solutions, a 4 km noise terrain's height field, a
 //! scatter, a road that levels the ground under it, the navigation mesh of a built world and
 //! characters walking it, a launcher's sight and zero (the elevation it is solved to, bit for
-//! bit), and the scene of the physics spike: 200 rigid bodies stepped
+//! bit), the scene of the physics spike: 200 rigid bodies stepped
 //! through the simulation's physics adapter (`gamecraft_sim::physics`), the oracle that the
-//! physics library gives the same bits on every target. `cargo xtask wasm-hash` runs them
+//! physics library gives the same bits on every target, and rigid bodies through the simulation
+//! itself (`bodies-600-ticks`: entities a `body` component makes dynamic, thrown onto a
+//! terrain and driven by the body commands, hashed every 60 ticks). `cargo xtask wasm-hash`
+//! runs them
 //! natively (the binary of this crate) and as
 //! WebAssembly in Node (the export [`wasm_hash_report`], built with wasm-bindgen) and compares
 //! every hash. The plays are hashed every 60 ticks, so a difference names the first second
@@ -98,6 +101,10 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "zeroed-shot",
         run: scenarios::zeroed,
+    },
+    Scenario {
+        name: "bodies-600-ticks",
+        run: scenarios::bodies,
     },
 ];
 

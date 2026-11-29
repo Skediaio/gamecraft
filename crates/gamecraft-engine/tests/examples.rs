@@ -41,10 +41,32 @@ fn session_with_timer(playing: bool) -> Session {
     s
 }
 
+/// Commands whose example needs a body: the example world's crate has none (giving it one
+/// would change its hash), so they run on the example world with a `body` component on the
+/// crate added to the document before the session starts, which is no undo step.
+const NEEDS_BODY: &str = "body.";
+
+fn session_with_body(playing: bool) -> Session {
+    let mut world = example().document().clone();
+    world
+        .entity_mut(gamecraft_world::EntityId(1))
+        .unwrap()
+        .set_component(gamecraft_world::Component::Body(
+            gamecraft_world::Body::default(),
+        ));
+    let mut s = Session::new(world);
+    if playing {
+        s.run("sim.start", &serde_json::json!({})).unwrap();
+    }
+    s
+}
+
 fn session_for(name: &str, scope: Scope) -> Session {
     let needs_timer = name.starts_with(NEEDS_TIMER) && name != "timer.add";
     if needs_timer {
         session_with_timer(scope == Scope::Play)
+    } else if name.starts_with(NEEDS_BODY) {
+        session_with_body(scope == Scope::Play)
     } else if scope == Scope::Play && !RUN_WITHOUT_SIMULATION.contains(&name) {
         playing()
     } else if name.starts_with(NEEDS_SOCKETS) {

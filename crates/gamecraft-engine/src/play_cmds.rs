@@ -1,5 +1,6 @@
 //! Playing: `sim.start`, `sim.stop`, `sim.step`, `sim.input`, `sim.state`.
 
+use crate::body_cmds::{BODY_DOC, bodies_json, put_problems};
 use crate::combat_cmds::{
     PROJECTILE_DOC, behaviour_json, health_json, magazine_json, projectiles_json,
 };
@@ -152,10 +153,12 @@ fn start_spec() -> CommandSpec {
         "Starts a simulation on a copy of the document. World commands then change the running \
          world, not the document, until sim.stop. The triggers waiting for `start` run. A new \
          journal starts (journal.get): every command that changes the running world is \
-         recorded with its tick. Refused while the terrain names a heightmap that has no \
-         samples yet: there is no ground to stand on.",
+         recorded with its tick. The entities with a `body` component become the rigid bodies \
+         (body.add). Refused while the terrain names a heightmap that has no samples yet: \
+         there is no ground to stand on.",
         vec![],
-        "{tick: 0, hash, characters: [ids], events: [{tick, event: \"start\"}], fired: \
+        "{tick: 0, hash, characters: [ids], bodies: [ids], problems: [sentences], \
+         problems_omitted?, events: [{tick, event: \"start\"}], fired: \
          [{trigger, tick, event, ok, error?}]}",
         json!({}),
     )
@@ -177,6 +180,7 @@ fn start(session: &mut Session, _p: Params<'_>) -> Result<Value, CommandError> {
     )
     .map_err(failed)?;
     let ids: Vec<u64> = sim.bodies().map(|(id, _)| id.0).collect();
+    let rigid: Vec<u64> = sim.rigid_bodies().map(|b| b.id.0).collect();
     session.start_live(sim, world);
     triggers::begin_report(session);
     triggers::happen(session, 0, Happening::Start);
@@ -189,6 +193,8 @@ fn start(session: &mut Session, _p: Params<'_>) -> Result<Value, CommandError> {
     result.insert("tick".into(), json!(sim.tick()));
     result.insert("hash".into(), json!(hash(sim)));
     result.insert("characters".into(), json!(ids));
+    result.insert("bodies".into(), json!(rigid));
+    put_problems(&mut result, sim);
     report.into_answer(&mut result);
     Ok(Value::Object(result))
 }
@@ -237,7 +243,8 @@ fn step_spec() -> CommandSpec {
          since the last step fire their triggers first. The answer lists the events and the \
          triggers that fired (at most 1000 of each; `events_omitted` and `fired_omitted` count \
          the rest). Projectiles fly, hit (`hit` events), take health (`down` at 0) and are \
-         heard (`heard`); behaviours decide; started timers run down (`timer` events). Refused \
+         heard (`heard`); behaviours decide; started timers run down (`timer` events); the \
+         rigid bodies move, and each one's pose is written into its entity (`bodies`). Refused \
          while the terrain names a heightmap that has no samples yet: there is no ground to \
          stand on.",
         vec![
@@ -246,7 +253,8 @@ fn step_spec() -> CommandSpec {
             hash_param(),
         ],
         &format!(
-            "{{tick, time_s, hash?, characters: {CHARACTERS_DOC}, projectiles: [{PROJECTILE_DOC}], \
+            "{{tick, time_s, hash?, characters: {CHARACTERS_DOC}, bodies: [{BODY_DOC}], \
+             problems: [sentences], problems_omitted?, projectiles: [{PROJECTILE_DOC}], \
              events: [{{tick, event, who?, zone?, target?, at_s?, name?, timer?, projectile?, \
              shooter?, point?, normal?, speed_mps?, energy_j?}}], fired: [{{trigger, tick, \
              event, ok, error?}}]}}"
@@ -310,6 +318,8 @@ fn step(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     result.insert("time_s".into(), json!(sim.time_s()));
     put_hash(&mut result, sim, &p)?;
     result.insert("characters".into(), json!(characters(sim)));
+    result.insert("bodies".into(), json!(bodies_json(sim)));
+    put_problems(&mut result, sim);
     result.insert("projectiles".into(), json!(projectiles_json(sim)));
     result.insert("shots".into(), json!(shots_json(&shots)));
     report.into_answer(&mut result);
@@ -663,7 +673,9 @@ fn state_spec() -> CommandSpec {
         "sim.state",
         "Play State",
         "Whether a simulation runs and, if so, its tick, hash, characters (with health, \
-         behaviour, magazine, stance, lean, head and eye), projectiles in flight, stored \
+         behaviour, magazine, stance, lean, head and eye), the rigid bodies (pose, velocity, \
+         sleeping), what could not be done (`problems`: a body that could not be built), \
+         projectiles in flight, stored \
          inputs, objectives, timers \
          with how long they have left, the messages showing and the last 20 trigger errors. With `for`, the messages are those \
          that character sees: the ones for everyone, for it, or for a tag it has.",
@@ -678,7 +690,8 @@ fn state_spec() -> CommandSpec {
         ],
         &format!(
             "{{playing: false}} or {{playing: true, tick, time_s, hash?, characters: \
-             {CHARACTERS_DOC}, projectiles: [{PROJECTILE_DOC}], inputs: [{INPUT_DOC}], \
+             {CHARACTERS_DOC}, bodies: [{BODY_DOC}], problems: [sentences], problems_omitted?, \
+             projectiles: [{PROJECTILE_DOC}], inputs: [{INPUT_DOC}], \
              objectives: [{{id, title, status, hidden}}], timers: [{{id, duration_s, state, \
              remaining_s}}], messages: [{{text, to, recipients, shown_at_s, until_s}}], \
              trigger_errors: [{{trigger, tick, error}}]}}"
@@ -712,6 +725,7 @@ fn state(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         "tick": sim.tick(),
         "time_s": sim.time_s(),
         "characters": characters(sim),
+        "bodies": bodies_json(sim),
         "projectiles": projectiles_json(sim),
         "inputs": inputs,
         "objectives": serde_json::to_value(&sim.world().objectives).map_err(failed)?,
@@ -721,6 +735,7 @@ fn state(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     });
     if let (Some(map), Some(sim)) = (answer.as_object_mut(), session.live()) {
         put_hash(map, sim, &p)?;
+        put_problems(map, sim);
     }
     Ok(answer)
 }
