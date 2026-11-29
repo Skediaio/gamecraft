@@ -23,7 +23,11 @@ Decisions in `decisions.md` (*Weapon animation without a skeleton*).
   without channels is dropped the same way; nothing panics. A channel has at most 100 000 keys
   and a file at most 10 000 nodes for its animation to be read.
 - Only the entity that fired plays: other copies of the same model elsewhere stay at rest, and
-  every model of that entity plays (its own model and its attachments).
+  every model of that entity plays (its own model and its attachments). A character group's
+  copies are found through the place its instance list gives each entry, not through the
+  entry's place among the ids: the list leaves a hidden body out (a first-person view's own),
+  so the two differ from there on (fixed 2026-11-29, `fix/rows-of`). The hidden body's clip
+  poses nobody, and the characters after it in its group play their own, each at its own time.
 - The pose is a function of the clock the picture is drawn with: the frame's `time_s` for a
   live frame, the picture's for `view.render`. A picture at a time shows what a live frame
   shows then. A play starts at the time of its event, never "now".

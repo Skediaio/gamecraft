@@ -794,10 +794,52 @@ struct CharacterGroup {
     ids: Vec<EntityId>,
     /// For each of `ids`, the attachment shown (its path), or the entity's own model (empty).
     paths: Vec<Vec<String>>,
+    /// The instances the items draw, as last handed to the renderer: the entries of `ids`
+    /// the list keeps ([`CharacterGroup::placed_in`]), in their order.
     instances: Vec<Mat4>,
+    /// The entries of `ids`, by their place among them, that the list leaves out: a hidden
+    /// character's own body, or an entity the world no longer has. Every entry after one of
+    /// them sits lower in the list than among the ids ([`Self::listed_at`]). Written where
+    /// the list is; empty while the list has them all.
+    left_out: Vec<usize>,
     body: Body,
     /// Its row among [`Built::models`] when it draws a model.
     model: Option<usize>,
+}
+
+impl CharacterGroup {
+    /// The group's instance list for `world`: every entry the list keeps, each where it
+    /// stands now ([`on_frame`]); told apart are the entries it leaves out, by their place
+    /// among the ids. Left out is a hidden character's own model (which would fill a view
+    /// through its eyes from inside; what it carries stays) and an entity the world no longer
+    /// has.
+    fn placed_in(&self, world: &World, hidden: Option<EntityId>) -> (Vec<Mat4>, Vec<usize>) {
+        let mut instances = Vec::with_capacity(self.ids.len());
+        let mut left_out = Vec::new();
+        for (at, (id, path)) in self.ids.iter().zip(&self.paths).enumerate() {
+            if Some(*id) == hidden && path.is_empty() {
+                left_out.push(at);
+                continue;
+            }
+            let Some(e) = world.entity(*id) else {
+                left_out.push(at);
+                continue;
+            };
+            instances.push(on_frame(world, e, path, || character_pose(e, self.body)));
+        }
+        (instances, left_out)
+    }
+
+    /// Where the entry `at` of the ids sits in the instance list: its place among the ids less
+    /// the entries left out before it; `None` for one left out itself, or no entry of the
+    /// group. What poses an instance and what puts it back agree through this: the place
+    /// among the ids is not it.
+    fn listed_at(&self, at: usize) -> Option<usize> {
+        if at >= self.ids.len() || self.left_out.contains(&at) {
+            return None;
+        }
+        Some(at - self.left_out.iter().filter(|&&left| left < at).count())
+    }
 }
 
 /// One cable item: the cables it draws, in instance order ([`crate::cables::SEGMENTS`] each),
@@ -2118,7 +2160,11 @@ impl WorldRenderer {
         }
     }
 
-    /// Moves every character item's instances to where its characters are now.
+    /// Moves every character item's instances to where its characters are now: the list
+    /// each group draws is made again ([`CharacterGroup::placed_in`]), with the hidden
+    /// character's own body left out, and every entry is told where the list has it
+    /// ([`CharacterGroup::listed_at`]): a play, a kick and [`Self::place_held`] find an
+    /// instance through that, never through its place among the ids.
     fn move_characters(&mut self, world: &World) {
         // What the hidden character carries, and where each of its attachments sits relative
         // to its model's frame: what [`Self::place_held`] needs of the world between syncs.
@@ -2150,17 +2196,8 @@ impl WorldRenderer {
             characters, models, ..
         } = &mut self.built;
         for group in characters {
-            // A hidden character (a first-person view's own body) keeps its attachments: they
-            // are what the player holds.
-            let instances: Vec<Mat4> = group
-                .ids
-                .iter()
-                .zip(&group.paths)
-                .filter(|(id, path)| Some(**id) != hidden || !path.is_empty())
-                .filter_map(|(&id, path)| world.entity(id).map(|e| (e, path)))
-                .map(|(e, path)| on_frame(world, e, path, || character_pose(e, group.body)))
-                .collect();
-            if instances != group.instances {
+            let (instances, left_out) = group.placed_in(world, hidden);
+            if instances != group.instances || left_out != group.left_out {
                 // Every item of the row at rest again, each instance where the list has it
                 // now; what a play moved is put back from there.
                 let order = vc::Renderer::instance_order(&instances);
@@ -2172,10 +2209,19 @@ impl WorldRenderer {
                     item.order.clone_from(&order);
                 }
                 if let Some(row) = group.model.and_then(|i| models.get_mut(i)) {
+                    // The row counts the group: the entity of each instance, as the list has them.
+                    row.ids = group
+                        .ids
+                        .iter()
+                        .enumerate()
+                        .filter(|(at, _)| !left_out.contains(at))
+                        .map(|(_, id)| *id)
+                        .collect();
                     row.instances.clone_from(&instances);
                 }
                 group.instances = instances;
             }
+            group.left_out = left_out;
         }
     }
 
@@ -2269,11 +2315,7 @@ impl WorldRenderer {
                     .iter()
                     .find(|(p, _)| p == path)
                     .map(|(_, f)| *f)?;
-                Some((
-                    g,
-                    listed_at(group, at, Some(hidden))?,
-                    (root * frame).as_mat4() * kick,
-                ))
+                Some((g, group.listed_at(at)?, (root * frame).as_mat4() * kick))
             })
             .collect();
         let Self {
@@ -3398,28 +3440,9 @@ struct RowRef<'a> {
     asset: &'a str,
     items: &'a [RowItem],
     instances: &'a [Mat4],
+    /// Where the instance sits in the list: for an entry of a character group its place in
+    /// the list ([`CharacterGroup::listed_at`]), which is not always its place among the ids.
     at: usize,
-}
-
-/// Where the entry `at` of a character group's ids sits in the item's instance list: the
-/// hidden character's own body is left out of that list ([`WorldRenderer::move_characters`]),
-/// so the entries after it move up one. `None` for the one left out.
-fn listed_at(group: &CharacterGroup, at: usize, hidden: Option<EntityId>) -> Option<usize> {
-    let mut listed = 0usize;
-    for k in 0..=at {
-        let kept = group
-            .ids
-            .get(k)
-            .zip(group.paths.get(k))
-            .is_some_and(|(id, path)| Some(*id) != hidden || !path.is_empty());
-        if k == at {
-            return kept.then_some(listed);
-        }
-        if kept {
-            listed += 1;
-        }
-    }
-    None
 }
 
 impl Built {
@@ -3427,7 +3450,9 @@ impl Built {
     /// attachments (what it holds), and for a kick also the entity's own model when the
     /// entity is not a character (a mounted weapon); for a play every model of the entity,
     /// the character's own body included. Only rows with parts that move; the character's
-    /// attachments only when `carried` says so (they are kicked whole while held).
+    /// attachments only when `carried` says so (they are kicked whole while held). An entry
+    /// a group's list leaves out (a hidden character's own body) is nobody's row: it is not
+    /// drawn, so no play poses it and nobody else's is posed in its place.
     fn rows_of(
         &self,
         entity: EntityId,
@@ -3448,7 +3473,11 @@ impl Built {
                         && g.items.iter().any(|i| i.mover.is_some())
                         && (plays || !g.paths.get(at).is_none_or(|p| p.is_empty()))
                 })
-                .map(move |(at, _)| RowRef {
+                .filter_map(move |(at, _)| {
+                    // Its place in the list, not among the ids.
+                    g.listed_at(at)
+                })
+                .map(move |at| RowRef {
                     asset,
                     items: &g.items,
                     instances: &g.instances,
@@ -4994,6 +5023,7 @@ impl Scene<'_> {
                         ids,
                         paths: characters.iter().map(|s| s.path.clone()).collect(),
                         instances,
+                        left_out: Vec::new(),
                         body,
                         model: Some(self.built.models.len().saturating_sub(1)),
                     });
@@ -5025,6 +5055,7 @@ impl Scene<'_> {
                 ids: missing_characters.iter().map(|s| s.entity.id).collect(),
                 paths: missing_characters.iter().map(|s| s.path.clone()).collect(),
                 instances,
+                left_out: Vec::new(),
                 body,
                 model: None,
             });
@@ -5212,6 +5243,7 @@ impl Scene<'_> {
                     ids,
                     paths,
                     instances,
+                    left_out: Vec::new(),
                     body: Body::Capsule {
                         radius_m: character.radius_m,
                     },
@@ -5797,6 +5829,134 @@ mod tests {
         assert!(up.y.abs() < 1e-5, "the model's up lies flat: {up}");
     }
 
+    /// A group of three characters' entries as a sync builds it: their poses as built
+    /// (`poses`), every entry in the list at its place among the ids.
+    fn group(ids: &[EntityId], paths: &[&[&str]], poses: &[Mat4]) -> CharacterGroup {
+        CharacterGroup {
+            items: Vec::new(),
+            ids: ids.to_vec(),
+            paths: paths
+                .iter()
+                .map(|path| path.iter().map(|s| s.to_string()).collect())
+                .collect(),
+            instances: poses.to_vec(),
+            left_out: Vec::new(),
+            body: Body::Model { size: 1.0 },
+            model: None,
+        }
+    }
+
+    /// The list a character group draws is made with the entries it leaves out told apart
+    /// ([`CharacterGroup::placed_in`]) and each entry found through them
+    /// ([`CharacterGroup::listed_at`]): nothing hidden, each is where the ids have it; the
+    /// player's own body hidden (a first-person view), the entries after it sit one place
+    /// lower and each is found there; what the hidden one carries stays; an entity the world
+    /// no longer has is left out the same way. An entry's place among the ids is never taken
+    /// for its place in the list (`fix/rows-of`).
+    #[test]
+    fn a_character_group_lists_each_entry_where_the_instance_list_has_it() {
+        let mut world = World::new("squad", 1);
+        let mut ids = Vec::new();
+        for (name, x) in [("Player", 0.0), ("Reuben", 5.0), ("Caleb", 10.0)] {
+            ids.push(
+                world
+                    .add_entity(EntityDraft {
+                        name: name.into(),
+                        position: [x, 0.0, 0.0],
+                        components: vec![
+                            Component::Character(Character::default()),
+                            crate_model(1.0),
+                        ],
+                        ..EntityDraft::default()
+                    })
+                    .unwrap(),
+            );
+        }
+        let body = Body::Model { size: 1.0 };
+        let poses: Vec<Mat4> = ids
+            .iter()
+            .map(|id| character_pose(world.entity(*id).unwrap(), body))
+            .collect();
+        assert_ne!(poses[0], poses[1], "they stand apart");
+        let mut bodies = group(&ids, &[&[], &[], &[]], &poses);
+        // Where each entry is found once the group keeps what `placed_in` says; the fourth is
+        // no entry of the group.
+        let found = |group: &mut CharacterGroup, left_out: &[usize]| {
+            group.left_out = left_out.to_vec();
+            (0..4).map(|at| group.listed_at(at)).collect::<Vec<_>>()
+        };
+
+        // Nothing hidden: every entry, where the ids have it.
+        let (instances, left_out) = bodies.placed_in(&world, None);
+        assert_eq!(
+            (instances, left_out.clone()),
+            (poses.clone(), Vec::<usize>::new())
+        );
+        assert_eq!(
+            found(&mut bodies, &left_out),
+            [Some(0), Some(1), Some(2), None]
+        );
+
+        // The player's body hidden: out of the list; Reuben and Caleb sit one place lower.
+        let (instances, left_out) = bodies.placed_in(&world, Some(ids[0]));
+        assert_eq!(instances, [poses[1], poses[2]]);
+        assert_eq!(left_out, [0]);
+        assert_eq!(
+            found(&mut bodies, &left_out),
+            [None, Some(0), Some(1), None]
+        );
+        // Hidden in the middle: only Caleb sits lower.
+        let (instances, left_out) = bodies.placed_in(&world, Some(ids[1]));
+        assert_eq!(instances, [poses[0], poses[2]]);
+        assert_eq!(left_out, [1]);
+        assert_eq!(
+            found(&mut bodies, &left_out),
+            [Some(0), None, Some(1), None]
+        );
+        // Hidden, the last: nobody sits lower.
+        let (instances, left_out) = bodies.placed_in(&world, Some(ids[2]));
+        assert_eq!(instances, [poses[0], poses[1]]);
+        assert_eq!(left_out, [2]);
+        assert_eq!(
+            found(&mut bodies, &left_out),
+            [Some(0), Some(1), None, None]
+        );
+        // A character that is not in the group, hidden: every entry stays.
+        assert_eq!(
+            bodies.placed_in(&world, Some(EntityId(99))),
+            (poses.clone(), Vec::<usize>::new())
+        );
+
+        // What the hidden one carries stays in the list: the player's body goes, his rifle
+        // stays, and only Reuben sits lower.
+        let mut carried = group(
+            &[ids[0], ids[0], ids[1]],
+            &[&[], &["socket_rifle"], &[]],
+            &[poses[0], poses[0], poses[1]],
+        );
+        let (instances, left_out) = carried.placed_in(&world, Some(ids[0]));
+        assert_eq!(
+            instances,
+            [poses[0], poses[1]],
+            "the rifle (no socket measured: on the entity's frame), then Reuben"
+        );
+        assert_eq!(left_out, [0]);
+        assert_eq!(
+            found(&mut carried, &left_out),
+            [None, Some(0), Some(1), None]
+        );
+
+        // An entity the world no longer has is left out the same way.
+        let mut gone = world.clone();
+        gone.remove_entity(ids[1]).unwrap();
+        let (instances, left_out) = bodies.placed_in(&gone, None);
+        assert_eq!(instances, [poses[0], poses[2]]);
+        assert_eq!(left_out, [1]);
+        assert_eq!(
+            found(&mut bodies, &left_out),
+            [Some(0), None, Some(1), None]
+        );
+    }
     #[test]
     fn a_far_cell_is_merged_by_colour_and_keeps_no_empty_part() {
         let mut world = World::new("f", 1);
