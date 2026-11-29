@@ -1850,7 +1850,7 @@ fn the_window_follows_the_first_character_and_keeps_no_hashes() {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn an_adapter_without_the_indirect_feature_still_gives_a_device() {
-    use crate::app::{device_of, wanted_features};
+    use crate::app::{device_of, wanted_features, wanted_limits};
     use wgpu::Features;
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
@@ -1871,7 +1871,12 @@ fn an_adapter_without_the_indirect_feature_still_gives_a_device() {
     let without = wanted_features(has - Features::INDIRECT_FIRST_INSTANCE);
     assert!(!without.contains(Features::INDIRECT_FIRST_INSTANCE));
     assert_eq!(without, has & Features::TEXTURE_COMPRESSION_BC);
-    let (device, _queue) = pollster::block_on(device_of(&adapter, without)).unwrap();
+    let (device, _queue) = pollster::block_on(device_of(
+        &adapter,
+        without,
+        wanted_limits(adapter.limits()),
+    ))
+    .unwrap();
     assert!(
         !device
             .features()
@@ -1879,7 +1884,12 @@ fn an_adapter_without_the_indirect_feature_still_gives_a_device() {
     );
     drop(device);
     // With all it has: a device too, the feature on when the adapter has it.
-    let (device, _queue) = pollster::block_on(device_of(&adapter, wanted_features(has))).unwrap();
+    let (device, _queue) = pollster::block_on(device_of(
+        &adapter,
+        wanted_features(has),
+        wanted_limits(adapter.limits()),
+    ))
+    .unwrap();
     assert_eq!(
         device
             .features()
@@ -1890,6 +1900,65 @@ fn an_adapter_without_the_indirect_feature_still_gives_a_device() {
         device.features().contains(Features::TEXTURE_COMPRESSION_BC),
         has.contains(Features::TEXTURE_COMPRESSION_BC)
     );
+    // The device's limits are the ones asked of the adapter: its three buffer limits, the
+    // defaults for the rest. A device of wgpu's bare defaults refuses a buffer binding over
+    // 128 MiB whatever the adapter can do, which is how a large map's top view failed.
+    assert_eq!(device.limits(), wanted_limits(adapter.limits()));
+}
+
+/// The window asks an adapter for its three buffer limits and for nothing else: the rest of
+/// the request is wgpu's defaults, so the renderer is asked for what its layouts and textures
+/// were built against, whatever the machine.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_window_asks_the_adapter_for_its_buffer_limits_and_nothing_else() {
+    use crate::app::wanted_limits;
+    use wgpu::Limits;
+    let defaults = Limits::default();
+    // A desktop adapter: far larger buffers, and more of everything else too.
+    let desktop = Limits {
+        max_buffer_size: 1 << 34,
+        max_storage_buffer_binding_size: 1 << 32,
+        max_uniform_buffer_binding_size: 1 << 20,
+        max_texture_dimension_2d: 32768,
+        max_bind_groups: 8,
+        max_storage_buffers_per_shader_stage: 16,
+        ..defaults.clone()
+    };
+    let asked = wanted_limits(desktop.clone());
+    assert_eq!(
+        asked,
+        Limits {
+            max_buffer_size: 1 << 34,
+            max_storage_buffer_binding_size: 1 << 32,
+            max_uniform_buffer_binding_size: 1 << 20,
+            ..defaults.clone()
+        }
+    );
+    // The request stays within what the adapter has.
+    assert!(asked.check_limits(&desktop));
+    // An adapter at the defaults is asked for the defaults.
+    assert_eq!(wanted_limits(defaults.clone()), defaults);
+    // An adapter with less than a default (an old driver's 16 KiB uniform binding and 64 MiB
+    // storage binding) is asked for what it has, never for what it lacks: it still gives a
+    // device.
+    let small = Limits {
+        max_buffer_size: 64 << 20,
+        max_storage_buffer_binding_size: 64 << 20,
+        max_uniform_buffer_binding_size: 16 << 10,
+        ..defaults.clone()
+    };
+    let asked = wanted_limits(small.clone());
+    assert_eq!(
+        asked,
+        Limits {
+            max_buffer_size: 64 << 20,
+            max_storage_buffer_binding_size: 64 << 20,
+            max_uniform_buffer_binding_size: 16 << 10,
+            ..defaults
+        }
+    );
+    assert!(asked.check_limits(&small));
 }
 
 // ---- the view a world starts in, and whom the window follows ----

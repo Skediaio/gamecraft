@@ -8,6 +8,35 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-11-29: The window asks the adapter for its real buffer limits
+
+The top view of a real-place map of 528 000 entities failed on the showcase machine: `In
+Device::create_bind_group, label = 'gather': Buffer binding 2 range 268435456 exceeds
+max_*_buffer_binding_size limit 134217728`. The window asked for `..Default::default()`
+limits, which are wgpu's (a 128 MiB storage binding) on every adapter. The bind group is
+VisionCraft's, which binds its gather buffer in one range; its fix (binding in ranges) is asked
+from VisionCraft. GameCraft's part:
+
+- **The window asks the adapter for its real buffer limits.** `wanted_limits`
+  (`apps/gamecraft/src/app.rs`) starts from `wgpu::Limits::default()` and sets `max_buffer_size`,
+  `max_storage_buffer_binding_size` and `max_uniform_buffer_binding_size` to what the adapter
+  reports (`wgpu::Adapter::limits`), and nothing else. Each is taken as the adapter has it,
+  above the default or below: an adapter is asked for nothing it lacks, so it still gives a
+  device (the rule of `wanted_features`). The larger of the default and the adapter's value was
+  not taken: on an adapter below a default it asks for what the adapter lacks, and the window
+  gives no device, as before.
+- **Every other limit stays at the default.** The renderer's bind group layouts, its texture
+  sizes and its workgroup sizes are built against the defaults; limits followed per machine (8
+  bind groups on Vulkan, 32 768-pixel textures) would let a world pass on one and fail on the
+  next.
+- **In the browser nothing changes yet.** wgpu's WebGPU backend sends no `requiredLimits` to
+  `requestAdapter`, so the adapter reports the browser's default limits and the device keeps
+  them. Raising them there is a request to the adapter before the device, not taken here.
+- **The headless device is VisionCraft's.** `headless_gpu()` calls `vc::headless_device()`,
+  which takes no limits and asks for the defaults: a picture of a large world drawn offscreen
+  keeps the 128 MiB binding until that API takes limits (asked from VisionCraft with the bind
+  group).
+
 ### 2026-11-29: A character held back steps up onto the step its circle meets, and keeps that edge
 
 A two-storey house of a real-place map failed its walk at five of six places along a street.

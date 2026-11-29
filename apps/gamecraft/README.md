@@ -22,6 +22,14 @@ A release (a tag `v*`, `.github/workflows/release.yml`) ships the window next to
 `gamecraft-<tag>-x86_64-linux` with its `.sha256` (`sha256sum -c <file>.sha256`), built for
 Linux x86_64; it needs a Vulkan driver.
 
+**The device asks the adapter for its buffer limits.** The window's wgpu device is asked for
+wgpu's default limits with the three buffer limits (`maxBufferSize`,
+`maxStorageBufferBindingSize`, `maxUniformBufferBindingSize`) set to what the adapter reports,
+so a large world's buffers bind in one range where the adapter can hold them (a 256 MiB gather
+on a desktop GPU); every other limit stays at the default, and an adapter is asked for nothing
+it lacks (`docs/decisions.md`, 2026-11-29). In the browser the adapter reports the browser's
+default limits, so there the device keeps them.
+
 The first character in id order of the world shown is the player, or the character `--follow`
 names (matched without regard to case and spaces around; a name no character has is refused, and
 the sentence lists the characters). The window says on stderr whom it follows, before the first

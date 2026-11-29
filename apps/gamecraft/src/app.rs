@@ -77,15 +77,36 @@ pub(crate) fn wanted_features(has: wgpu::Features) -> wgpu::Features {
     has & (wgpu::Features::TEXTURE_COMPRESSION_BC | wgpu::Features::INDIRECT_FIRST_INSTANCE)
 }
 
-/// The adapter's device and queue, asked for `required` and nothing more.
+/// The limits the window asks of an adapter that reports `has` ([`wgpu::Adapter::limits`]):
+/// wgpu's defaults, with the three buffer limits set to what the adapter has, and nothing
+/// else. A device creates no buffer over `max_buffer_size`, and binds no range of one over
+/// the two binding sizes; the renderer binds a large world's gather in one range, so with
+/// wgpu's defaults (128 MiB for a storage binding, 64 KiB for a uniform one, 256 MiB for a
+/// buffer) it fails where the adapter could have drawn. Each of the three is taken as the
+/// adapter reports it, above the default or below: an adapter is asked for nothing it lacks,
+/// so it still gives a device. The other limits stay at the defaults, as the renderer's
+/// layouts and textures are built against them: followed per machine, a world would pass on
+/// one and fail on the next.
+pub(crate) fn wanted_limits(has: wgpu::Limits) -> wgpu::Limits {
+    wgpu::Limits {
+        max_buffer_size: has.max_buffer_size,
+        max_storage_buffer_binding_size: has.max_storage_buffer_binding_size,
+        max_uniform_buffer_binding_size: has.max_uniform_buffer_binding_size,
+        ..wgpu::Limits::default()
+    }
+}
+
+/// The adapter's device and queue, asked for `required` and `limits`, and nothing more.
 pub(crate) async fn device_of(
     adapter: &wgpu::Adapter,
     required: wgpu::Features,
+    limits: wgpu::Limits,
 ) -> Result<(wgpu::Device, wgpu::Queue), String> {
     adapter
         .request_device(&wgpu::DeviceDescriptor {
             label: Some("gamecraft"),
             required_features: required,
+            required_limits: limits,
             ..Default::default()
         })
         .await
@@ -121,7 +142,12 @@ impl Gpu {
             })
             .await
             .map_err(|e| format!("no graphics adapter can draw into the window: {e}"))?;
-        let (device, queue) = device_of(&adapter, wanted_features(adapter.features())).await?;
+        let (device, queue) = device_of(
+            &adapter,
+            wanted_features(adapter.features()),
+            wanted_limits(adapter.limits()),
+        )
+        .await?;
         // A GPU error is told, never a crash (wgpu's default handler panics).
         device.on_uncaptured_error(Arc::new(|e| tell(&format!("GPU error: {e}"))));
         let caps = surface.get_capabilities(&adapter);
