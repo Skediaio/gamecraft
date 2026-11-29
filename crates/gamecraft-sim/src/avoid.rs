@@ -1,0 +1,370 @@
+//! Characters that steer over the mesh give way to one another (`docs/design/navigation.md`,
+//! *Local avoidance*). Deterministic: the characters are looked at in id order, with `f64`
+//! `+`, `-`, `*`, `/` and `sqrt` only.
+//!
+//! Who avoids whom. A character **steers** this tick when its behaviour walks a way towards
+//! what moves with `path: "nav"` ([`crate::steer`]): closing on an enemy, going to a last
+//! known position, walking back to its route or post. Only such characters avoid; everything
+//! else (a patrol on its route, a guard at its post, a character an agent drives, a fighter
+//! standing to fire) walks exactly as before, and is never moved by this: a world where
+//! nobody steers hashes as it did.
+//!
+//! Between two characters whose discs conflict, one has the **right of way**: one that does
+//! not steer always does, and of two that steer the one with the lower id. The other gives
+//! way. The enemy a fighter closes on is never given way to: it is where the fighter is
+//! going, and the fighter stops at its range.
+//!
+//! 1. **Look ahead.** For each character with the right of way within the horizon
+//!    ([`AVOID_HORIZON_S`]), on the layer it stands on: where will the two be closest if both
+//!    go on as they are about to this tick, and when. If they would come nearer than their
+//!    radii plus [`AVOID_CLEARANCE_M`], the yielder steps aside: towards the side the other is
+//!    not on, or to its own right when the other is dead ahead. The sideways speed is what
+//!    clears the other by then, at most its own speed, and the course is bent by it, keeping
+//!    the speed.
+//! 2. **Give way.** When even stepping fully aside would not clear the other in time (the
+//!    sideways speed needed is more than its own), the yielder stops advancing and steps
+//!    aside at its speed, towards the side of the nearest threat to come. So two that meet
+//!    head-on in a corridor pass each other, and at a doorway the one with the lower id goes
+//!    through first while the others wait beside the opening. A passage too narrow for the
+//!    two discs lets no two characters pass: the yielder is pushed back ahead of the other
+//!    until there is room.
+//! 3. **Never through each other.** After the yielder moved, its disc is pushed out of the
+//!    discs with the right of way where they are and where they are about to step (as a solid
+//!    pushes a circle, [`out_of_disc`]), and out of the solids again, a few rounds: never into
+//!    a wall, and apart unless something squeezes them together.
+//!
+//! A character that gives way does not change its facing: its behaviour keeps looking where
+//! it looked, and the course it walks is this tick's velocity only ([`crate::Body::velocity`]).
+
+use std::collections::BTreeMap;
+
+use gamecraft_world::{EntityId, World};
+
+use crate::motion::wanted_velocity;
+use crate::{Body, DT, Input};
+
+/// How far ahead, seconds, a character that steers foresees a conflict with another.
+pub const AVOID_HORIZON_S: f64 = 1.5;
+/// The free gap, metres, a character that steers keeps between its disc and another's.
+pub const AVOID_CLEARANCE_M: f64 = 0.2;
+
+/// Another character on the ground plane: its disc where it is and where it is about to
+/// step, and its height, for the push that keeps two characters apart.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Disc {
+    /// x of its centre.
+    pub x: f64,
+    /// z of its centre.
+    pub z: f64,
+    /// x of its centre after the step it is about to take this tick.
+    pub next_x: f64,
+    /// z of its centre after that step.
+    pub next_z: f64,
+    /// Its feet.
+    pub feet: f64,
+    /// The top of its collider.
+    pub top: f64,
+    /// The radius of its disc.
+    pub radius: f64,
+}
+
+/// One character of the running world this tick.
+#[derive(Clone, Copy, Debug)]
+struct Mover {
+    id: EntityId,
+    disc: Disc,
+    /// The horizontal velocity its input asks for this tick, before anyone gives way.
+    vx: f64,
+    vz: f64,
+    /// Whether it steers this tick and so gives way.
+    avoids: bool,
+    /// The enemy it closes on, when it steers towards one: not given way to.
+    closes_on: Option<EntityId>,
+}
+
+/// The characters of the running world this tick, with the course each steering one walks.
+pub(crate) struct Crowd {
+    movers: Vec<Mover>,
+    /// The course (a unit vector on the ground plane) of each character that gives way.
+    courses: BTreeMap<EntityId, (f64, f64)>,
+}
+
+/// `p` pushed out of the disc of radius `r` at (`cx`, `cz`) as a solid pushes a character's
+/// circle: along the line of the centres to the distance at which they touch; two centres
+/// that coincide push along +x. `p` itself when they are apart or `p` is not finite.
+pub fn out_of_disc(p: [f64; 2], radius: f64, cx: f64, cz: f64, r: f64) -> [f64; 2] {
+    let (dx, dz) = (p[0] - cx, p[1] - cz);
+    let d2 = dx * dx + dz * dz;
+    let reach = radius + r;
+    // Apart (or not finite): itself. NaN compares false, as it should.
+    if d2 < reach * reach {
+        let d = d2.sqrt();
+        if d > 1e-9 {
+            [cx + dx / d * reach, cz + dz / d * reach]
+        } else {
+            [cx + reach, cz]
+        }
+    } else {
+        p
+    }
+}
+
+/// The course (a unit vector) the character at `me` walks when it gives way to the movers
+/// around it (the crate docs). `None` when it does not move this tick.
+fn course(me: &Mover, movers: &[Mover]) -> Option<(f64, f64)> {
+    let (vx, vz) = (me.vx, me.vz);
+    let speed = (vx * vx + vz * vz).sqrt();
+    if !(speed.is_finite() && speed > 0.0) {
+        return None;
+    }
+    // The right-hand side of its course: facing north (-z) it is east (+x).
+    let (rx, rz) = (-vz / speed, vx / speed);
+    let mut sideways = 0.0f64;
+    // The nearest threat it cannot clear in time: when it comes, and to which side it steps.
+    let mut give_way: Option<(f64, f64)> = None;
+    let own_reach = me.disc.radius + AVOID_CLEARANCE_M;
+    for other in movers {
+        if other.id == me.id || (other.avoids && other.id > me.id) || me.closes_on == Some(other.id)
+        {
+            // Itself, a steering character that gives way to this one, and the enemy it
+            // closes on.
+            continue;
+        }
+        let d = &other.disc;
+        // Another layer (a bridge over the street it walks in): no conflict.
+        if d.feet >= me.disc.top || me.disc.feet >= d.top {
+            continue;
+        }
+        let (px, pz) = (d.x - me.disc.x, d.z - me.disc.z);
+        let (wx, wz) = (vx - other.vx, vz - other.vz);
+        let w2 = wx * wx + wz * wz;
+        // Where the other is relative to this one `t` from now: `p - w t`; the closest
+        // they come is at `t = (p . w) / (w . w)`, positive while this one closes on it.
+        if w2 > 0.0 {
+            let t = (px * wx + pz * wz) / w2;
+            if t > 0.0 {
+                let tau = t.min(AVOID_HORIZON_S);
+                let (cx, cz) = (px - tau * wx, pz - tau * wz);
+                let miss = (cx * cx + cz * cz).sqrt();
+                let reach = own_reach + d.radius;
+                if miss < reach {
+                    // To the side the other is not on; dead ahead, to its own right.
+                    let hand = if px * rx + pz * rz > 0.0 { -1.0 } else { 1.0 };
+                    let need = (reach - miss) / tau;
+                    if need > speed {
+                        if give_way.is_none_or(|(t0, _)| tau < t0) {
+                            give_way = Some((tau, hand));
+                        }
+                    } else {
+                        sideways += hand * need;
+                    }
+                }
+            }
+        }
+    }
+    Some(match give_way {
+        Some((_, hand)) => (rx * hand, rz * hand),
+        None => {
+            let sideways = sideways.clamp(-speed, speed);
+            let (nx, nz) = (vx + rx * sideways, vz + rz * sideways);
+            let n = (nx * nx + nz * nz).sqrt();
+            if n.is_finite() && n > 0.0 {
+                (nx / n, nz / n)
+            } else {
+                (vx / speed, vz / speed)
+            }
+        }
+    })
+}
+
+impl Crowd {
+    /// The characters of the running world this tick, in id order, and the course of each
+    /// that steers (in `steering`: the behaviours that walk a way towards what moves, with
+    /// the enemy they close on, see the crate docs). `None` when nobody steers: nothing gives
+    /// way and nothing is pushed.
+    pub(crate) fn gather(
+        world: &World,
+        bodies: &BTreeMap<EntityId, Body>,
+        inputs: &BTreeMap<EntityId, Input>,
+        characters: &[EntityId],
+        steering: &BTreeMap<EntityId, Option<EntityId>>,
+    ) -> Option<Crowd> {
+        if steering.is_empty() {
+            return None;
+        }
+        let mut movers = Vec::with_capacity(characters.len());
+        for &id in characters {
+            let Some(entity) = world.entity(id) else {
+                continue;
+            };
+            let (Some(character), Some(body)) = (entity.character(), bodies.get(&id)) else {
+                continue;
+            };
+            let posture = body.posture;
+            let (vx, vz) = inputs
+                .get(&id)
+                .filter(|_| !entity.is_down())
+                .map_or((0.0, 0.0), |i| {
+                    wanted_velocity(i, character, &posture, None)
+                });
+            let [x, y, z] = entity.position;
+            movers.push(Mover {
+                id,
+                disc: Disc {
+                    x,
+                    z,
+                    next_x: x + vx * DT,
+                    next_z: z + vz * DT,
+                    feet: y,
+                    top: y + posture.collider_height(character),
+                    radius: character.radius_m,
+                },
+                vx,
+                vz,
+                avoids: steering.contains_key(&id),
+                closes_on: steering.get(&id).copied().flatten(),
+            });
+        }
+        let mut courses = BTreeMap::new();
+        for me in &movers {
+            if me.avoids
+                && let Some(walk) = course(me, &movers)
+            {
+                courses.insert(me.id, walk);
+            }
+        }
+        Some(Crowd { movers, courses })
+    }
+
+    /// The course (a unit vector on the ground plane) the character `id` walks this tick,
+    /// `None` when it keeps the course of its input.
+    pub(crate) fn course(&self, id: EntityId) -> Option<(f64, f64)> {
+        self.courses.get(&id).copied()
+    }
+
+    /// The characters with the right of way over the steering character `id` whose disc,
+    /// with its feet at `feet` and its collider `top` tall, can meet theirs where they are
+    /// and where they are about to step, in id order.
+    pub(crate) fn right_of_way(&self, id: EntityId, feet: f64, top: f64) -> Vec<Disc> {
+        self.movers
+            .iter()
+            .filter(|m| {
+                m.id != id && (!m.avoids || m.id < id) && m.disc.feet < top && feet < m.disc.top
+            })
+            .map(|m| m.disc)
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AVOID_CLEARANCE_M, Mover, course, out_of_disc};
+    use gamecraft_world::EntityId;
+
+    fn mover(id: u64, at: [f64; 2], velocity: [f64; 2], avoids: bool) -> Mover {
+        Mover {
+            id: EntityId(id),
+            disc: super::Disc {
+                x: at[0],
+                z: at[1],
+                next_x: at[0] + velocity[0] / 60.0,
+                next_z: at[1] + velocity[1] / 60.0,
+                feet: 0.0,
+                top: 1.8,
+                radius: 0.3,
+            },
+            vx: velocity[0],
+            vz: velocity[1],
+            avoids,
+            closes_on: None,
+        }
+    }
+
+    #[test]
+    fn a_disc_is_pushed_out_of_another_to_touching_distance() {
+        let p = out_of_disc([0.5, 0.0], 0.3, 0.0, 0.0, 0.3);
+        assert_eq!(p, [0.6, 0.0]);
+        assert_eq!(out_of_disc([1.0, 0.0], 0.3, 0.0, 0.0, 0.3), [1.0, 0.0]);
+        assert_eq!(out_of_disc([0.61, 0.0], 0.3, 0.0, 0.0, 0.3), [0.61, 0.0]);
+        assert_eq!(out_of_disc([0.0, 0.0], 0.3, 0.0, 0.0, 0.3), [0.6, 0.0]);
+        let p = out_of_disc([0.0, 0.1], 0.3, 0.0, 0.0, 0.3);
+        assert!(
+            (p[0] * p[0] + p[1] * p[1] - 0.36).abs() < 1e-12 && p[1] > 0.0,
+            "{p:?}"
+        );
+        let kept = out_of_disc([f64::NAN, 0.0], 0.3, 0.0, 0.0, 0.3);
+        assert!(kept[0].is_nan() && kept[1] == 0.0, "itself, not finite");
+    }
+
+    #[test]
+    fn two_that_meet_head_on_share_a_corridor_by_id() {
+        // Walking north (-z) into one walking south, dead ahead: the one with the higher id
+        // steps to its right (east); the other keeps its course.
+        let movers = [
+            mover(1, [0.0, -2.0], [0.0, 1.6], true),
+            mover(2, [0.0, 0.0], [0.0, -1.6], true),
+        ];
+        let (dx, dz) = course(&movers[1], &movers).unwrap();
+        assert!(dx > 0.0 && dz < 0.0, "bent to its right: {dx} {dz}");
+        let (dx, dz) = course(&movers[0], &movers).unwrap();
+        assert_eq!((dx, dz), (0.0, 1.0), "the lower id keeps its course");
+        // Closing on that one: it is where the fighter goes, not given way to.
+        let mut hunter = movers[1];
+        hunter.closes_on = Some(movers[0].id);
+        assert_eq!(course(&hunter, &movers), Some((0.0, -1.0)));
+        // The other a little to its right: it steps to its left.
+        let movers = [
+            mover(1, [0.1, -2.0], [0.0, 1.6], true),
+            mover(2, [0.0, 0.0], [0.0, -1.6], true),
+        ];
+        let (dx, dz) = course(&movers[1], &movers).unwrap();
+        assert!(dx < 0.0 && dz < 0.0, "bent to its left: {dx} {dz}");
+        // One that steers too but has the higher id gives way to this one: nothing to do.
+        let movers = [
+            mover(1, [0.0, 0.0], [0.0, -1.6], true),
+            mover(2, [0.0, -2.0], [0.0, 1.6], true),
+        ];
+        assert_eq!(course(&movers[0], &movers), Some((0.0, -1.0)));
+    }
+
+    #[test]
+    fn a_character_that_cannot_clear_in_time_stops_and_steps_aside() {
+        // A metre apart, closing at 10 m/s: a tenth of a second, and 0.8 m to gain: the one
+        // that steers stops and steps aside at its speed, to its right.
+        let movers = [
+            mover(1, [0.0, -1.0], [0.0, 5.0], false),
+            mover(2, [0.0, 0.0], [0.0, -5.0], true),
+        ];
+        assert_eq!(course(&movers[1], &movers), Some((1.0, 0.0)));
+        // Standing still: nothing to bend.
+        assert_eq!(course(&mover(1, [0.0, 0.0], [0.0, 0.0], true), &[]), None);
+    }
+
+    #[test]
+    fn a_standing_character_is_walked_round_and_a_parallel_one_ignored() {
+        // One standing two metres ahead, a little to the right of the course: bent to its
+        // left, by what clears it in the time left.
+        let movers = [
+            mover(1, [0.1, -2.0], [0.0, 0.0], false),
+            mover(2, [0.0, 0.0], [0.0, -1.6], true),
+        ];
+        let (dx, dz) = course(&movers[1], &movers).unwrap();
+        assert!(
+            dx < 0.0 && dx > -0.5 && dz < -0.9,
+            "a small bend to its left: {dx} {dz}"
+        );
+        // Walking the same way at the same speed, close ahead: nothing to avoid.
+        let movers = [
+            mover(1, [0.0, -0.7], [0.0, -1.6], false),
+            mover(2, [0.0, 0.0], [0.0, -1.6], true),
+        ];
+        assert_eq!(course(&movers[1], &movers), Some((0.0, -1.0)));
+        // On another layer: no conflict.
+        let mut above = mover(1, [0.0, -1.0], [0.0, 0.0], false);
+        above.disc.feet = 3.0;
+        above.disc.top = 4.8;
+        let movers = [above, mover(2, [0.0, 0.0], [0.0, -1.6], true)];
+        assert_eq!(course(&movers[1], &movers), Some((0.0, -1.0)));
+        assert!((0.3 + 0.3 + AVOID_CLEARANCE_M - 0.8).abs() < 1e-12);
+    }
+}

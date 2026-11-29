@@ -25,7 +25,11 @@
 //! How a patrol gets from one point of its route to the next is a straight line, unless the
 //! engine handed it a route of corners over the navigation mesh ([`crate::walk`]): then it
 //! walks the corners and holds at a stretch that has no way. Fighting, searching and returning
-//! always go in a straight line.
+//! go in a straight line too, unless the behaviour asks for the mesh (`path: "nav"`, as a
+//! patrol does) and the engine handed it a way towards its goal ([`crate::steer`]): then it
+//! walks that, round walls and through gates, asks for a new one when the goal moved or it
+//! was pushed off the way, holds when there is none, and gives way to other characters as it
+//! walks ([`crate::avoid`]).
 //!
 //! A launcher with a sight and a zero (`aim` docs, *The elevation of a zero*) changes where
 //! the allowance is taken from: the bore lies `sight_height_m` under the eye and is raised
@@ -38,7 +42,7 @@
 //! itself ([`crate::Sim::set_input`]).
 
 use gamecraft_math::{Portable, Rng, rad_to_deg, wrap_deg, yaw_of};
-use gamecraft_world::{Behaviour, BehaviourMode, Entity, EntityId, HeightField, World};
+use gamecraft_world::{Behaviour, BehaviourMode, Entity, EntityId, HeightField, WalkStyle, World};
 use serde::Serialize;
 
 use std::collections::BTreeMap;
@@ -46,6 +50,7 @@ use std::collections::BTreeMap;
 use crate::combat::cone_offset;
 use crate::index::SpatialIndex;
 use crate::perception::{self, sees};
+use crate::steer::Steer;
 use crate::vegetation::PlantSpecies;
 use crate::walk::Walk;
 use crate::{Body, DT, GRAVITY_MPS2, Input, Posture, Stance};
@@ -424,9 +429,62 @@ impl Mind<'_> {
         }
     }
 
-    /// One decision: updates `brain` and gives the input it writes. A patrol follows `walk`
-    /// when it has one for its route (`Sim::set_walk`).
-    pub(crate) fn decide(&self, brain: &mut Brain, walk: Option<&mut Walk>) -> Input {
+    /// An input that goes to `to` as the behaviour asks for the mesh ([`crate::steer`]): along
+    /// its steer when that is for the goal and still its way; held when the steer has no way;
+    /// else in a straight line. A steer for another place than `to`, or a way the character
+    /// was pushed off, still takes it as far as it leads (or holds it) and the goal is put in
+    /// `wanted`: the engine plans again from where the character stands.
+    fn head_for(
+        &self,
+        to: [f64; 3],
+        run: bool,
+        steer: Option<&mut Steer>,
+        wanted: &mut Option<[f64; 3]>,
+    ) -> Input {
+        let Some(steer) = steer else {
+            *wanted = Some(to);
+            return self.go(to, run);
+        };
+        if !steer.is_for(to) || steer.off_the_way(self.me.position[0], self.me.position[2]) {
+            *wanted = Some(to);
+        }
+        if steer.blocked().is_some() {
+            return self.stand(self.me.rotation_y_deg);
+        }
+        let here = self.me.position;
+        while let Some([x, z]) = steer.target() {
+            let corner = [x, here[1], z];
+            if horizontal(here, corner) > CORNER_M {
+                return self.go(corner, run);
+            }
+            steer.advance();
+        }
+        // Past the last corner: the rest of the way, never far, in a straight line.
+        self.go(to, run)
+    }
+
+    /// One decision: updates `brain` and gives the input it writes, with the way it asks the
+    /// engine for. A patrol follows `walk` when it has one for its route (`Sim::set_walk`);
+    /// one that fights, searches or returns follows `steer` when it has one for its goal
+    /// (`Sim::set_steer`).
+    pub(crate) fn decide(
+        &self,
+        brain: &mut Brain,
+        walk: Option<&mut Walk>,
+        steer: Option<&mut Steer>,
+    ) -> Decision {
+        let mut wanted = None;
+        let on_the_mesh = self.behaviour.path == WalkStyle::Nav;
+        let walking = |input: Input, closes_on: Option<EntityId>| {
+            let steering = on_the_mesh && (input.forward != 0.0 || input.right != 0.0);
+            (input, steering, closes_on)
+        };
+        let plain = |input: Input| Decision {
+            input,
+            wanted: None,
+            steering: false,
+            closes_on: None,
+        };
         let b = self.behaviour;
         let enemy = self.enemy();
         // Transitions.
@@ -479,58 +537,86 @@ impl Mind<'_> {
             }
         }
         // The input of the state.
-        match brain.state {
+        let (input, steering, closes_on) = match brain.state {
             BrainState::Alert { .. } => match enemy {
-                Some(t) => self.aim(t, false),
-                None => self.stand(self.me.rotation_y_deg),
+                Some(t) => (self.aim(t, false), false, None),
+                None => (self.stand(self.me.rotation_y_deg), false, None),
             },
             BrainState::Engage { .. } => match enemy {
                 Some(t) if horizontal(self.me.position, t.position) <= b.engage_range_m => {
-                    self.aim(t, true)
+                    (self.aim(t, true), false, None)
                 }
-                Some(t) => self.go(t.position, true),
-                None => self.stand(self.me.rotation_y_deg),
+                Some(t) => walking(
+                    self.head_for(t.position, true, steer, &mut wanted),
+                    Some(t.id),
+                ),
+                None => (self.stand(self.me.rotation_y_deg), false, None),
             },
             BrainState::Search { point: [x, z], .. } => {
                 let to = [x, self.me.position[1], z];
                 if horizontal(self.me.position, to) > ARRIVE_M {
-                    self.go(to, true)
+                    walking(self.head_for(to, true, steer, &mut wanted), None)
                 } else {
-                    self.stand(wrap_deg(
-                        self.me.rotation_y_deg + SEARCH_TURN_DEG_PER_S * DT,
-                    ))
+                    (
+                        self.stand(wrap_deg(
+                            self.me.rotation_y_deg + SEARCH_TURN_DEG_PER_S * DT,
+                        )),
+                        false,
+                        None,
+                    )
                 }
             }
             BrainState::Return => {
                 let home = self.home(brain);
                 if horizontal(self.me.position, home) > ARRIVE_M {
-                    self.go(home, false)
+                    walking(self.head_for(home, false, steer, &mut wanted), None)
                 } else {
                     brain.state = BrainState::base(b.mode);
-                    self.stand(self.me.rotation_y_deg)
+                    (self.stand(self.me.rotation_y_deg), false, None)
                 }
             }
             BrainState::Patrol => {
                 if let Some(walk) = walk.filter(|w| w.is_for(&b.route)) {
-                    return self.follow(brain, walk);
+                    return plain(self.follow(brain, walk));
                 }
                 let mut target = self.home(brain);
                 if horizontal(self.me.position, target) <= ARRIVE_M && !b.route.is_empty() {
                     brain.waypoint = (brain.waypoint + 1) % b.route.len();
                     target = self.home(brain);
                 }
-                self.go(target, false)
+                (self.go(target, false), false, None)
             }
             BrainState::Guard => {
                 if horizontal(self.me.position, brain.post) > ARRIVE_M {
-                    self.go(brain.post, false)
+                    (self.go(brain.post, false), false, None)
                 } else {
-                    self.stand(brain.post_yaw_deg)
+                    (self.stand(brain.post_yaw_deg), false, None)
                 }
             }
-            BrainState::Idle => self.stand(self.me.rotation_y_deg),
+            BrainState::Idle => (self.stand(self.me.rotation_y_deg), false, None),
+        };
+        Decision {
+            input,
+            wanted,
+            steering,
+            closes_on,
         }
     }
+}
+
+/// What one decision came to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Decision {
+    /// The input it writes.
+    pub input: Input,
+    /// The goal the engine is asked for a way to over the mesh ([`crate::steer`]): the
+    /// behaviour asks for the mesh, is on its way to it, and has no way for it.
+    pub wanted: Option<[f64; 3]>,
+    /// Whether the character steers this tick: it is on its way towards what moves over the
+    /// mesh, walking, so it gives way to other characters ([`crate::avoid`]).
+    pub steering: bool,
+    /// The enemy it closes on this tick, when it is: one it does not give way to.
+    pub closes_on: Option<EntityId>,
 }
 
 /// A character's chest where its posture puts it (its position without a character

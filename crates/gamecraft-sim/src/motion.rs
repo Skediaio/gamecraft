@@ -1,12 +1,13 @@
 //! One tick of one character: posture, facing, wanted velocity, jump and gravity, slope
-//! limit, solids, ground. Pure functions of their arguments, so every platform gives the
-//! same bits.
+//! limit, solids, other characters, ground. Pure functions of their arguments, so every
+//! platform gives the same bits.
 
 use gamecraft_math::{Portable, deg_to_rad, yaw_forward};
 use gamecraft_world::limits::MAX_COORDINATE_M;
 use gamecraft_world::{Character, HeightField};
 use std::cell::Cell;
 
+use crate::avoid::{Disc, out_of_disc};
 use crate::index::SpatialIndex;
 use crate::solid::{Solid, Solids};
 use crate::stance::Posture;
@@ -69,16 +70,25 @@ pub(crate) fn clamp_to_disc(forward: f64, right: f64) -> (f64, f64) {
 
 /// The horizontal velocity (x, z) an input asks of a character in the posture `posture`: its
 /// walking speed times the posture's share of it, or its running speed when it asks to run and
-/// may (standing only).
-fn wanted_velocity(input: &Input, character: &Character, posture: &Posture) -> (f64, f64) {
+/// may (standing only). With a `course` (a unit vector) the character walks along that instead
+/// of along its input, at the same speed: the way it gives way to another character
+/// ([`crate::avoid`]).
+pub(crate) fn wanted_velocity(
+    input: &Input,
+    character: &Character,
+    posture: &Posture,
+    course: Option<(f64, f64)>,
+) -> (f64, f64) {
     let (forward, right) = clamp_to_disc(input.forward, input.right);
     let f = yaw_forward(input.yaw_deg);
     // The facing turned 90 degrees clockwise seen from above.
     let (rx, rz) = (-f.z, f.x);
     // A unit-disc combination of two orthonormal vectors: each part is at most 1, so the
     // product with a finite speed stays finite.
-    let dx = f.x * forward + rx * right;
-    let dz = f.z * forward + rz * right;
+    let (dx, dz) = match course {
+        Some((cx, cz)) if cx.is_finite() && cz.is_finite() => (cx, cz),
+        _ => (f.x * forward + rx * right, f.z * forward + rz * right),
+    };
     let speed = if input.run && posture.may_run() {
         character.run_speed_mps
     } else {
@@ -351,8 +361,53 @@ impl Surroundings<'_> {
         ceiling.map(|bottom| ((bottom - feet) / character.height_m).clamp(0.0, 1.0))
     }
 
-    /// Advances one character one tick.
-    pub(crate) fn step(&self, state: State, character: &Character, input: Option<&Input>) -> State {
+    /// A character that steers this tick among the discs with the right of way over it
+    /// ([`crate::avoid`]): its circle at `start` pushed out of theirs, where they are and
+    /// where they are about to step, and out of the solids again, up to
+    /// [`MAX_PUSH_ITERATIONS`] rounds until nothing moves it. The solids come last, so it is
+    /// never left in a wall; a character squeezed between a wall and a crowd may be left
+    /// overlapping a disc.
+    fn among(
+        &self,
+        start: [f64; 2],
+        feet: f64,
+        character: &Character,
+        posture: &Posture,
+        discs: &[Disc],
+    ) -> [f64; 2] {
+        let mut p = start;
+        for _ in 0..MAX_PUSH_ITERATIONS {
+            let before = p;
+            for d in discs {
+                p = out_of_disc(p, character.radius_m, d.x, d.z, d.radius);
+                if (d.next_x, d.next_z) != (d.x, d.z) {
+                    p = out_of_disc(p, character.radius_m, d.next_x, d.next_z, d.radius);
+                }
+            }
+            // Nothing overlaps: the solids pushed already, in `step`.
+            if p == before {
+                break;
+            }
+            p = self.push_out(p, feet, character, posture);
+            if p == before {
+                break;
+            }
+        }
+        p
+    }
+
+    /// Advances one character one tick. `course` is the way it walks instead of along its
+    /// input, when it gives way this tick, and `discs` the characters with the right of way
+    /// over it that it is kept out of ([`crate::avoid`]); both empty for a character that
+    /// does not steer, which moves exactly as it did before either existed.
+    pub(crate) fn step(
+        &self,
+        state: State,
+        character: &Character,
+        input: Option<&Input>,
+        course: Option<(f64, f64)>,
+        discs: &[Disc],
+    ) -> State {
         let [x0, y0, z0] = state.position;
         // The posture first: it sets this tick's height, speed and what the character may do.
         // A character without an input (one that is down) keeps the posture it has.
@@ -376,7 +431,7 @@ impl Surroundings<'_> {
         let (rotation_y_deg, (vx, vz), jump) = match input {
             Some(i) => (
                 i.yaw_deg,
-                wanted_velocity(i, character, &posture),
+                wanted_velocity(i, character, &posture, course),
                 i.jump && posture.may_run(),
             ),
             None => (state.rotation_y_deg, (0.0, 0.0), false),
@@ -416,6 +471,10 @@ impl Surroundings<'_> {
         {
             y = top;
             place = wanted;
+        }
+        // Other characters: only one that steers is moved among them.
+        if !discs.is_empty() {
+            place = self.among(place, y, character, &posture, discs);
         }
         let (x, z) = self.clamp_horizontal(place[0], place[1]);
 
@@ -497,7 +556,7 @@ mod tests {
             right: 1.0,
             ..Input::default()
         };
-        let (vx, vz) = wanted_velocity(&input, &c, &Posture::default());
+        let (vx, vz) = wanted_velocity(&input, &c, &Posture::default(), None);
         assert_eq!(
             (vx, vz.abs()),
             (c.walk_speed_mps, 0.0),
@@ -517,7 +576,7 @@ mod tests {
             yaw_deg: 45.0,
             ..Input::default()
         };
-        let (vx, vz) = wanted_velocity(&input, &c, &Posture::default());
+        let (vx, vz) = wanted_velocity(&input, &c, &Posture::default(), None);
         assert!(vx.is_finite() && vz.is_finite());
     }
 
@@ -535,7 +594,7 @@ mod tests {
             ..Posture::default()
         };
         let speed = |p: &Posture| {
-            let (vx, vz) = wanted_velocity(&input, &c, p);
+            let (vx, vz) = wanted_velocity(&input, &c, p, None);
             (vx * vx + vz * vz).sqrt()
         };
         assert_eq!(speed(&standing), c.run_speed_mps);
