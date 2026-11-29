@@ -398,7 +398,10 @@ ticks (the test of `take_over` with bodies).
   or whole, in id order, so room freed anywhere (a body lost in a tick, a change that removes
   bodies or solids) goes to the first of them in both paths alike. One refused again as it was
   is not said twice; one refused for the first time is said once. Before, only a whole
-  take-over tried again.
+  take-over tried again. A change with no room to give does not walk the waiting list (a
+  world over the cap has thousands waiting): it costs what it touched
+  (`Sim::takeover_colliders` counts it, as `Sim::takeover_reads` does the rest); with room
+  the list is walked once, until the room is gone.
 
 ### Characters stay ours
 

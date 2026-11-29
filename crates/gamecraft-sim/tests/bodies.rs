@@ -1196,12 +1196,14 @@ fn a_body_that_could_not_be_built_is_tried_again_at_every_take_over() {
     agree(&listed, &whole, "30 ticks after");
 }
 
-/// A world over the physics' cap with three bodies and a pile of solids.
-fn over_the_cap() -> (World, Vec<EntityId>) {
+/// A world over the physics' cap: `bodies` cubes and `solids` solids (the cap leaves the
+/// rest without a collider), for the tests of what waits for room.
+fn capped(bodies: usize, solids: usize) -> (World, Vec<EntityId>) {
     let mut world = flat_world(GROUND);
-    let mut bodies = Vec::new();
-    for x in [-9.0, -6.0, 6.0] {
-        bodies.push(body_box(
+    let mut cubes = Vec::new();
+    for n in 0..bodies {
+        let x = -9.0 + 3.0 * n as f64;
+        cubes.push(body_box(
             &mut world,
             "Cube",
             [1.0; 3],
@@ -1210,7 +1212,7 @@ fn over_the_cap() -> (World, Vec<EntityId>) {
             Body::of_mass(1.0),
         ));
     }
-    for n in 0..gamecraft_sim::physics::MAX_BODIES + 5 {
+    for n in 0..solids {
         let x = (n % 200) as f64 * 2.0;
         let z = (n / 200) as f64 * 2.0;
         common::add_shape(
@@ -1222,7 +1224,86 @@ fn over_the_cap() -> (World, Vec<EntityId>) {
             true,
         );
     }
-    (world, bodies)
+    (world, cubes)
+}
+
+/// A world over the physics' cap with three bodies and a pile of solids.
+fn over_the_cap() -> (World, Vec<EntityId>) {
+    capped(3, gamecraft_sim::physics::MAX_BODIES + 5)
+}
+
+#[test]
+fn a_change_in_a_world_over_the_cap_does_not_walk_the_waiting_solids() {
+    // A change costs what it touched (AGENTS.md rule 18). In a world over the cap five
+    // thousand solids wait for room: a change that touches one entity must not walk them.
+    // (The first cut of the retry rule joined them into every change: twice their number
+    // a time.) With room they are walked, once, until the room is gone; a whole take-over
+    // walks every entity up to the first solid the full physics refuses.
+    const WAITING: usize = 5_000;
+    let (world, bodies) = capped(3, gamecraft_sim::physics::MAX_BODIES + WAITING - 7);
+    let mut sim = Sim::new(world).unwrap();
+    assert!(!sim.physics().has_room());
+    assert_eq!(sim.problems().len(), 1, "{:?}", sim.problems());
+    // A change that touches one entity, with nothing to gain: that one is looked at.
+    let mut next = sim.world().clone();
+    common::add_shape(
+        &mut next,
+        ShapeKind::Sphere,
+        [1.0; 3],
+        [30.0, GROUND, 30.0],
+        0.0,
+        false,
+    );
+    sim.replace_world(next).unwrap();
+    let reads = sim.takeover_colliders();
+    assert!(
+        reads <= 2,
+        "a change touched one entity and cost {reads} entity reads"
+    );
+    assert!(!sim.physics().has_room());
+    // The same world whole: the walk runs to the first solid without room and the rest waits.
+    let same = sim.world().clone();
+    sim.replace_world_whole(same).unwrap();
+    assert!(
+        sim.takeover_colliders() >= WAITING,
+        "{}",
+        sim.takeover_colliders()
+    );
+    assert_eq!(sim.problems().len(), 1, "said once still");
+    // Room again, by a change: two bodies removed give two solids their colliders, the
+    // first in id order, and the walk stops at the third: the waiting list is walked once.
+    let mut next = sim.world().clone();
+    next.remove_entities(&bodies[1..]);
+    sim.replace_world(next).unwrap();
+    assert!(!sim.physics().has_room(), "full again");
+    assert_eq!(sim.problems().len(), 2, "{:?}", sim.problems());
+    let made: Vec<EntityId> = sim
+        .physics()
+        .fixed_ids()
+        .filter(|id| id.0 >= gamecraft_sim::physics::MAX_BODIES as u64)
+        .collect();
+    assert_eq!(made.len(), 2, "{made:?}");
+    let reads = sim.takeover_colliders();
+    assert!(
+        (WAITING..2 * WAITING).contains(&reads),
+        "the waiting list is walked once: {reads}"
+    );
+    // And the next change, with nothing to gain again, costs what it touched.
+    let mut next = sim.world().clone();
+    common::add_shape(
+        &mut next,
+        ShapeKind::Sphere,
+        [1.0; 3],
+        [40.0, GROUND, 40.0],
+        0.0,
+        false,
+    );
+    sim.replace_world(next).unwrap();
+    assert!(
+        sim.takeover_colliders() <= 2,
+        "{}",
+        sim.takeover_colliders()
+    );
 }
 
 #[test]

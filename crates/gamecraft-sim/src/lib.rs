@@ -518,6 +518,9 @@ pub struct Sim {
     solid_tests: u64,
     /// How many entities the last take-over looked at: the work ([`Sim::takeover_reads`]).
     takeover_reads: usize,
+    /// How many entities the last take-over's fixed colliders cost: those it looked at to
+    /// give a collider and the waiting entries it carried ([`Sim::takeover_colliders`]).
+    collider_reads: usize,
     /// What the static hash is taken of, kept from one take-over to the next (`still`):
     /// the running world's text in pieces and the assets that collide. Shared while the
     /// simulation is only copied.
@@ -625,6 +628,7 @@ impl Sim {
             healths: Vec::new(),
             solid_tests: 0,
             takeover_reads: 0,
+            collider_reads: 0,
             still: None,
             watch: events::Watch::default(),
             inside: BTreeSet::new(),
@@ -1170,6 +1174,16 @@ impl Sim {
     /// removal left referring to a gone entity (AGENTS.md rule 18).
     pub fn takeover_reads(&self) -> usize {
         self.takeover_reads
+    }
+
+    /// How many entities the last take-over's making of fixed colliders looked at: the work
+    /// (AGENTS.md rule 18). Every entity it tried to give a collider, and every entry of the
+    /// list of solids waiting for room that it carried over or wrote again. A whole
+    /// take-over walks every entity up to the first solid the full physics refuses; a change
+    /// looks at the entities it touched, and at the waiting solids only when the physics has
+    /// room for one of them.
+    pub fn takeover_colliders(&self) -> usize {
+        self.collider_reads
     }
 
     /// How many pieces of the static hash's text the last take-over
@@ -2290,15 +2304,27 @@ impl Sim {
             }
         }
         self.statics.retain(|id| !sorted_has(&renewed, *id));
-        // What waited is tried again below; what waits after this is written there.
-        let waited = std::mem::take(&mut self.waiting);
-        if !self.statics_made || touched.is_none() {
+        self.collider_reads = 0;
+        if !self.statics_made || touched.is_none() || self.physics.has_room() {
             self.statics_made = true;
-            let ids: Vec<EntityId> = self.world.entities().map(|e| e.id).collect();
-            self.make_statics(&ids, &waited);
-        } else if let Some(touched) = touched {
-            let order = merged_ids(touched.to_vec(), waited.iter().map(|w| w.id).collect());
-            self.make_statics(&order, &waited);
+            // Every entity the first time and after a whole take-over; a change joins the
+            // entities it touched and those that waited when the physics has room for one.
+            let waited = std::mem::take(&mut self.waiting);
+            self.collider_reads = self.collider_reads.saturating_add(waited.len());
+            let order = match touched {
+                None => self.world.entities().map(|e| e.id).collect(),
+                Some(touched) => {
+                    merged_ids(touched.to_vec(), waited.iter().map(|w| w.id).collect())
+                }
+            };
+            self.make_statics(&order, true, waited);
+        } else {
+            // No room: nothing that waits can be made, and a world over the cap has many
+            // waiting. They are not walked; the entities the change touched are, and a solid
+            // among them refused now joins the waiting.
+            let order: Vec<EntityId> = touched.unwrap_or_default().to_vec();
+            let waited = std::mem::take(&mut self.waiting);
+            self.make_statics(&order, false, waited);
         }
     }
 
@@ -2321,29 +2347,29 @@ impl Sim {
     /// Gives every entity of `order` (in id order) the fixed collider it has as a solid
     /// without one, and stops where the physics has no room left: from there the entities
     /// wait for the next take-over, and the one refused now is said once, unless it was
-    /// refused before (`waited`, what waited at the take-over before). What is no longer
-    /// solid, or gone, simply drops out. The dynamic bodies come first: they were made in
-    /// [`Sim::sync_rigids`].
-    fn make_statics(&mut self, order: &[EntityId], waited: &[Waiting]) {
+    /// refused before (among what waited at the take-over before). What is no longer solid,
+    /// or gone, simply drops out. With `joined`, `order` holds every entity that waited:
+    /// what is not refused is made or drops out, so nothing waits after it; without, only
+    /// the entities a change touched are in `order`, and what waited waits on unless it is
+    /// refused now. `waited` is what waited at the take-over before. The dynamic bodies
+    /// come first: they were made in [`Sim::sync_rigids`].
+    fn make_statics(&mut self, order: &[EntityId], joined: bool, waited: Vec<Waiting>) {
         for (n, &id) in order.iter().enumerate() {
-            let refused_before = waited_tried(waited, id);
+            self.collider_reads = self.collider_reads.saturating_add(1);
+            let refused_before = waited_tried(&waited, id);
             if let Err(why) = self.try_static(id) {
                 // No room: this one and the rest wait, tried again at every take-over.
-                self.waiting = order
-                    .get(n..)
-                    .unwrap_or(&[])
-                    .iter()
-                    .enumerate()
-                    .map(|(k, &id)| Waiting {
-                        id,
-                        tried: k == 0 || waited_tried(waited, id),
-                    })
-                    .collect();
+                let rest = order.get(n..).unwrap_or(&[]);
+                self.collider_reads = self.collider_reads.saturating_add(rest.len());
+                self.waiting = waiting_from(waited, rest);
                 if !refused_before {
                     self.problem(why);
                 }
                 return;
             }
+        }
+        if !joined {
+            self.waiting = waited;
         }
     }
 
@@ -2824,6 +2850,29 @@ struct Waiting {
 fn waited_tried(list: &[Waiting], id: EntityId) -> bool {
     list.binary_search_by(|waiting| waiting.id.cmp(&id))
         .is_ok_and(|at| list.get(at).is_some_and(|waiting| waiting.tried))
+}
+
+/// What waits after a take-over that refused the first of `rest`: the entities of `rest`
+/// (in id order; its first was refused for want of room now, so it is one that was tried)
+/// joined with what waited before, each keeping its own flag. Both are in id order, so one
+/// pass joins them.
+fn waiting_from(waited: Vec<Waiting>, rest: &[EntityId]) -> Vec<Waiting> {
+    let mut out = Vec::with_capacity(waited.len().saturating_add(rest.len()));
+    let mut before = waited.into_iter().peekable();
+    for (n, &id) in rest.iter().enumerate() {
+        while before.peek().is_some_and(|waiting| waiting.id < id) {
+            if let Some(waiting) = before.next() {
+                out.push(waiting);
+            }
+        }
+        let tried = n == 0 || before.peek().is_some_and(|waiting| waiting.tried);
+        if before.peek().is_some_and(|waiting| waiting.id == id) {
+            before.next();
+        }
+        out.push(Waiting { id, tried });
+    }
+    out.extend(before);
+    out
 }
 
 /// Two lists of ids in id order, each without a double, as one list in id order without
