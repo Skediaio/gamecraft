@@ -5,10 +5,22 @@
 use crate::ProjectError;
 use crate::paths::is_plain_name;
 use gamecraft_world::World;
+use gamecraft_world::format::{Format, with_unknown_key_hint};
 use serde_json::{Map, Value};
 
 /// The version of the `world.json` format (`gamecraft_world`).
 pub const WORLD_FORMAT: u32 = 1;
+
+/// The `world.json` format: its version key, the version this engine writes
+/// ([`WORLD_FORMAT`]) and the steps from older versions. Every file ever written is version
+/// 1, so there are no steps; a file without the key is version 1 too
+/// (`docs/design/formats.md`).
+pub(crate) const WORLD_JSON_FORMAT: Format = Format {
+    kind: "a project's world.json",
+    key: "gamecraft_world",
+    current: WORLD_FORMAT,
+    steps: &[],
+};
 
 /// The keys a `world.json` may hold, in the order they are written.
 pub(crate) const WORLD_KEYS: [&str; 14] = [
@@ -40,20 +52,19 @@ pub(crate) fn parse_world(text: &str, file: &str) -> Result<Map<String, Value>, 
     let Value::Object(mut map) = value else {
         return Err(ProjectError::in_file(file, "a world.json is an object"));
     };
-    if map.get("gamecraft_world").and_then(Value::as_u64) != Some(u64::from(WORLD_FORMAT)) {
-        return Err(ProjectError::in_file(
-            file,
-            format!("`gamecraft_world` must be {WORLD_FORMAT}, the world format this engine reads"),
-        ));
-    }
+    // The version first, so a file of another version is refused as such, never as a list of
+    // unknown keys (`gamecraft_world::format`).
+    WORLD_JSON_FORMAT
+        .read(&mut map)
+        .map_err(|e| ProjectError::in_file(file, e))?;
     map.remove("gamecraft_world");
     if let Some(key) = map.keys().find(|k| !WORLD_KEYS.contains(&k.as_str())) {
         return Err(ProjectError::in_file(
             file,
-            format!(
+            with_unknown_key_hint(format!(
                 "unknown field `{key}`; a world.json holds {}",
                 WORLD_KEYS.join(", ")
-            ),
+            )),
         ));
     }
     match map.get("cell_size_m") {

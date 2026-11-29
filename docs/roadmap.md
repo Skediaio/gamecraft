@@ -726,3 +726,10 @@ and the window turns the stance's, the lean's and the free look's actions into t
 
 Packaging a game and its mods, a web export, versioning and migration of the formats; a place
 in the browser where a person describes a game and plays what an agent built.
+
+Versioning and migration of the formats is done (2026-11-29): every document says its format
+version, a file without the key is version 1, an older file is brought up step by step on read
+and a newer one is refused naming both versions and the engine (`design/formats.md`,
+`decisions.md`). No state hash moved. Open under M11: a version key for the other readers
+(layer files, terrain edits, the bake record, the journal, controls), on the same framework,
+and one for prefab files when their layout changes.

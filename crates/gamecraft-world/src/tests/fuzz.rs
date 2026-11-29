@@ -94,6 +94,73 @@ fn mutated_documents_never_panic() {
 }
 
 #[test]
+fn mutated_version_fields_never_panic() {
+    // Whatever the version key holds, whether it is there at all, twice, or renamed: a world
+    // or an error, never a panic, and a world that is accepted is valid and round-trips.
+    let values = [
+        "null",
+        "true",
+        "false",
+        "0",
+        "-1",
+        "1",
+        "2",
+        "7",
+        "255",
+        "4294967295",
+        "4294967296",
+        "18446744073709551615",
+        "18446744073709551616",
+        "-9223372036854775808",
+        "1.0",
+        "1.5",
+        "-0.0",
+        "1e300",
+        "1e-999",
+        "\"1\"",
+        "\"\"",
+        "\"two\"",
+        "\"\u{6E38}\u{620F}\"",
+        "[1]",
+        "[]",
+        "{}",
+        "{\"a\": 1}",
+        "\"012345678901234567890123456789012345678901234567890123456789\"",
+        "1e",
+        "1,",
+    ];
+    let mut texts: Vec<String> = values
+        .iter()
+        .map(|v| EXAMPLE_COMPACT.replacen("\"gamecraft\": 1", &format!("\"gamecraft\": {v}"), 1))
+        .collect();
+    texts.push(EXAMPLE_COMPACT.replacen("  \"gamecraft\": 1,\n", "", 1));
+    texts.push(EXAMPLE_COMPACT.replacen(
+        "\"gamecraft\": 1",
+        "\"gamecraft\": 1, \"gamecraft\": 2",
+        1,
+    ));
+    texts.push(EXAMPLE_COMPACT.replacen("\"gamecraft\"", "\"Gamecraft\"", 1));
+    let mut accepted = 0;
+    for text in &texts {
+        if let Ok(w) = World::from_json(text) {
+            accepted += 1;
+            w.validate().unwrap();
+            assert_eq!(World::from_json(&w.to_json().unwrap()).unwrap(), w);
+        }
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(text)
+            && let Ok(w) = World::from_value(value)
+        {
+            w.validate().unwrap();
+            assert_eq!(World::from_json(&w.to_json().unwrap()).unwrap(), w);
+        }
+    }
+    assert!(
+        accepted >= 2,
+        "version 1, with the key and without, is accepted"
+    );
+}
+
+#[test]
 fn truncations_never_panic() {
     for end in 0..EXAMPLE_PRETTY.len() {
         if let Some(prefix) = EXAMPLE_PRETTY.get(..end) {

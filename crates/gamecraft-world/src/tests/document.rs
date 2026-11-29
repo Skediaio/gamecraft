@@ -187,6 +187,95 @@ fn err(text: &str) -> String {
     }
 }
 
+/// The example document without the line that says its version.
+fn example_without_version() -> String {
+    let text = EXAMPLE_PRETTY.replace("  \"gamecraft\": 1,\n", "");
+    assert_ne!(text, EXAMPLE_PRETTY, "the version line was not removed");
+    text
+}
+
+#[test]
+fn a_file_without_a_version_reads_as_version_1() {
+    // The key is left out: the file is what version 1 says without it, and is not refused.
+    let text = example_without_version();
+    let w = World::from_json(&text).unwrap();
+    assert_eq!(w, example_world());
+    let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(World::from_value(value).unwrap(), w);
+    // Saved, it says the version this engine writes; nothing else of the text changes.
+    assert_eq!(w.to_json().unwrap(), EXAMPLE_PRETTY);
+}
+
+#[test]
+fn a_file_of_version_1_round_trips_byte_for_byte() {
+    // Pretty or compact, with the key or without: saved, a document of the current version is
+    // exactly the text this engine writes.
+    for text in [
+        EXAMPLE_PRETTY,
+        EXAMPLE_COMPACT,
+        example_without_version().as_str(),
+    ] {
+        let w = World::from_json(text).unwrap();
+        assert_eq!(w.to_json().unwrap(), EXAMPLE_PRETTY);
+    }
+    let w = full_world();
+    let text = w.to_json().unwrap();
+    assert_eq!(World::from_json(&text).unwrap().to_json().unwrap(), text);
+}
+
+#[test]
+fn a_newer_file_is_refused_naming_both_versions_and_the_engine() {
+    for text in [
+        r#"{"gamecraft": 2}"#.to_string(),
+        // Nothing of the file is read: the version is refused before any key is looked at.
+        r#"{"gamecraft": 2, "entities": [{"id": 1, "bogus": true}]}"#.to_string(),
+        EXAMPLE_PRETTY.replace("\"gamecraft\": 1", "\"gamecraft\": 30"),
+        example_without_version().replace("{\n", "{\n  \"gamecraft\": 99,\n"),
+    ] {
+        let e = World::from_json(&text).unwrap_err().to_string();
+        assert!(
+            e.contains("gamecraft (the format version of the world document) is"),
+            "{text}\n-> {e}"
+        );
+        assert!(e.contains("this engine reads version 1 only"), "{e}");
+        assert!(e.contains(ENGINE), "{e}");
+        assert!(e.contains("newer engine"), "{e}");
+        assert!(!e.contains("bogus"), "{e}");
+    }
+    let e = match World::from_value(serde_json::json!({"gamecraft": 5, "bogus": 1})) {
+        Ok(_) => panic!("accepted"),
+        Err(e) => e.to_string(),
+    };
+    assert!(
+        e.contains("is 5") && e.contains("version 1 only") && e.contains(ENGINE),
+        "{e}"
+    );
+}
+
+#[test]
+fn an_unknown_key_says_it_may_come_from_a_newer_engine() {
+    // Version 1 is a family of layouts that differ by optional keys (`decisions.md`): a key
+    // this engine does not know is a misspelling, or was written by a newer engine. The
+    // error says both, and still names the key and where it is.
+    for text in [
+        r#"{"gamecraft": 1, "teleporters": []}"#,
+        r#"{"gamecraft": 1, "entities": [{"id": 1, "teleporter": {}}]}"#,
+    ] {
+        let e = err(text);
+        assert!(e.contains("unknown field `teleporter"), "{e}");
+        assert!(e.contains("newer engine") && e.contains(ENGINE), "{e}");
+        assert!(e.contains("line "), "{e}");
+    }
+    let e = match World::from_value(serde_json::json!({"gamecraft": 1, "teleporters": []})) {
+        Ok(_) => panic!("accepted"),
+        Err(e) => e.to_string(),
+    };
+    assert!(
+        e.contains("unknown field `teleporters`") && e.contains("newer engine"),
+        "{e}"
+    );
+}
+
 #[test]
 fn unknown_fields_are_rejected_everywhere() {
     let cases = [
@@ -227,13 +316,15 @@ fn unknown_fields_are_rejected_everywhere() {
     }
 }
 
+/// This engine's version, as the refusals of a newer file name it.
+const ENGINE: &str = env!("CARGO_PKG_VERSION");
+
 #[test]
-fn wrong_or_missing_version_is_rejected() {
+fn a_wrong_version_is_rejected() {
     for (text, needle) in [
         (r#"{"gamecraft": 2}"#, "is 2"),
         (r#"{"gamecraft": 2, "new_thing": true}"#, "is 2"),
         (r#"{"gamecraft": "1"}"#, "is \"1\""),
-        (r#"{"name": "x"}"#, "missing"),
         (r#"{"gamecraft": 0}"#, "is 0"),
     ] {
         let e = err(text);
@@ -414,8 +505,9 @@ fn a_document_already_parsed_as_json_reads_as_its_text_does() {
     assert!(err(bad.clone()).contains("is 2"), "{}", err(bad.clone()));
     bad["gamecraft"] = serde_json::json!("1");
     assert!(err(bad.clone()).contains("is \"1\""));
+    // Without its key, the document is version 1: here, an empty world.
     bad.as_object_mut().unwrap().remove("gamecraft");
-    assert!(err(bad.clone()).contains("missing"));
+    assert_eq!(World::from_value(bad).unwrap(), World::new("", 0));
     let e = err(serde_json::json!({"gamecraft": 1, "colour": 3}));
     assert!(e.contains("colour") && !e.contains("line"), "{e}");
     let e = err(serde_json::json!({"gamecraft": 1, "entities": [{"id": 4}, {"id": 4}]}));
