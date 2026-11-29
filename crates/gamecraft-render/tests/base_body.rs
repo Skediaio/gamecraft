@@ -228,7 +228,11 @@ fn motion(p: &Posture, c: &Character) -> Motion {
 #[test]
 fn the_skin_is_accepted_with_every_canonical_joint() {
     let r = read();
-    let sk = r.summary.skeleton.as_ref().expect("the host sees a skeleton");
+    let sk = r
+        .summary
+        .skeleton
+        .as_ref()
+        .expect("the host sees a skeleton");
     assert_eq!(sk.skins.len(), 1);
     assert_eq!(sk.skins[0].refused, None);
     assert!(sk.joints <= MAX_JOINTS, "{} joints", sk.joints);
@@ -311,18 +315,25 @@ fn the_sockets_lie_under_their_joints() {
     for socket in ["head", "eyes", "chest", "back", "hip_l", "hip_r"] {
         let q = r.summary.sockets[socket].rotation;
         let q = Quat::from_xyzw(q[0] as f32, q[1] as f32, q[2] as f32, q[3] as f32);
-        assert!(q.angle_between(Quat::IDENTITY) < 1e-4, "`{socket}` is turned");
+        assert!(
+            q.angle_between(Quat::IDENTITY) < 1e-4,
+            "`{socket}` is turned"
+        );
     }
     // A rifle on `socket_hand_r` points along the hand, from the wrist to the middle knuckle.
     let sk = stance_skeleton(&r);
     let space = r.rig.rest_space();
-    let at = |name: &str| space[sk.joints[sk.joint(name).unwrap()].node].transform_point3(Vec3::ZERO);
+    let at =
+        |name: &str| space[sk.joints[sk.joint(name).unwrap()].node].transform_point3(Vec3::ZERO);
     for s in ["r", "l"] {
         let q = r.summary.sockets[format!("hand_{s}").as_str()].rotation;
         let q = Quat::from_xyzw(q[0] as f32, q[1] as f32, q[2] as f32, q[3] as f32);
         let bore = q * Vec3::NEG_Z;
         let along = (at(&format!("middle_01_{s}")) - at(&format!("hand_{s}"))).normalize();
-        assert!(bore.dot(along) > 0.99, "hand_{s}: bore {bore} along {along}");
+        assert!(
+            bore.dot(along) > 0.99,
+            "hand_{s}: bore {bore} along {along}"
+        );
     }
 }
 
@@ -349,7 +360,11 @@ fn the_stance_pose_holds_at_every_notch() {
     let r = read();
     let sk = stance_skeleton(&r);
     let clips = StanceClips::from_clips(&sk.rig, &r.clips, &[]);
-    assert_eq!(clips.missing(), &[] as &[&str], "the body has every stance clip");
+    assert_eq!(
+        clips.missing(),
+        &[] as &[&str],
+        "the body has every stance clip"
+    );
     for name in [POSE_STAND, POSE_CROUCH, POSE_PRONE, POSE_PRONE_FLAT] {
         assert!(r.clips.iter().any(|c| c.name == name), "no clip `{name}`");
     }
@@ -371,7 +386,11 @@ fn the_stance_pose_holds_at_every_notch() {
         let pose = sk.stance(&clips, m);
         println!(
             "upright {:.2} lean {:+.0}: head {:.3} m, eye {:.3} m, feet {:?}",
-            m.upright, m.lean, pose.report.head_miss_m, pose.report.eye_miss_m, pose.report.foot_miss_m
+            m.upright,
+            m.lean,
+            pose.report.head_miss_m,
+            pose.report.eye_miss_m,
+            pose.report.foot_miss_m
         );
         assert!(
             pose.palette(&sk).iter().all(|p| p.is_finite()),
