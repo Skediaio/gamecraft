@@ -1034,6 +1034,7 @@ dependencies = [
  "gamecraft-nav",
  "gamecraft-sim",
  "gamecraft-world",
+ "libm",
  "rhai",
  "serde",
  "serde_json",

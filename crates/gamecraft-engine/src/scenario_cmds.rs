@@ -370,9 +370,13 @@ const WHEN_DOC: &str = "The event: {\"event\": \"enter\"|\"leave\", \"zone\", \"
     \"who\"? (the listener), \"target\"? (the shooter)}. `zone`, `target` and `who` are entity \
     ids or names, or \"tag:<tag>\".";
 const IF_DOC: &str = "A condition over the variables: {\"var\", \"op\": \
-    \"==\"|\"!=\"|\"<\"|\"<=\"|\">\"|\">=\", \"value\"}, {\"all\": [...]} or {\"any\": [...]}.";
+    \"==\"|\"!=\"|\"<\"|\"<=\"|\">\"|\">=\", \"value\"}, {\"objective\", \"status\"}, {\"all\": [...]}, {\"any\": [...]} \
+    or {\"expr\": \"...\"}, the text of an expression that gives true or false \
+    (expr.check lists what one may use).";
 const DO_DOC: &str = "The commands to run, in order, as one transaction: [{\"command\", \
-    \"params\"?}], at most 64; world commands, message.show and timer.start and timer.stop. A parameter \
+    \"params\"?}], at most 64; world commands, message.show and timer.start and timer.stop. Where a \
+    parameter takes a number, a boolean or any value, {\"expr\": \"...\"} is the text of an \
+    expression evaluated when the step runs. A parameter \
     that takes an entity may be \"$who\" (the entity that caused the event) or \"$target\" (the zone or the target; \
     for hit, down and heard the event's `target`).";
 
@@ -475,12 +479,41 @@ fn check_steps(id: &str, when: &When, steps: &[Step]) -> Result<(), CommandError
                 scope.name()
             )));
         }
-        spec.check(&step.params)
-            .map_err(|why| bad(format!("{at}: bad parameters: {why}")))?;
         let Value::Object(params) = &step.params else {
             continue;
         };
+        // An expression stands for a value of the parameter's type: one of that type stands
+        // in while the spec checks the parameters.
+        let mut plain = Map::new();
         for (key, value) in params {
+            let Some(ty) = spec.param(key).map(|p| p.ty) else {
+                plain.insert(key.clone(), value.clone());
+                continue;
+            };
+            if crate::expr::expression(value).is_some() {
+                if !crate::expr::takes_expressions(ty) {
+                    return Err(bad(format!(
+                        "{at}: `{}` takes {}; an expression stands for a number, a boolean or a \
+                         text, in a parameter that takes one",
+                        excerpt(key),
+                        ty.describe()
+                    )));
+                }
+                if let Some(source) = crate::expr::expression(value) {
+                    let at = format!("{at}, `{}`", excerpt(key));
+                    crate::expr::check_parties(source, when, &at).map_err(bad)?;
+                }
+                plain.insert(key.clone(), crate::expr::placeholder(ty));
+                continue;
+            }
+            plain.insert(key.clone(), value.clone());
+        }
+        spec.check(&Value::Object(plain))
+            .map_err(|why| bad(format!("{at}: bad parameters: {why}")))?;
+        for (key, value) in params {
+            if crate::expr::expression(value).is_some() {
+                continue;
+            }
             let placeholder = match value.as_str() {
                 Some(WHO) => WHO,
                 Some(TARGET) => TARGET,
@@ -525,7 +558,8 @@ fn check_steps(id: &str, when: &When, steps: &[Step]) -> Result<(), CommandError
 fn check_trigger(trigger: &Trigger) -> Result<(), CommandError> {
     let copy = trigger.clone();
     probe(|w| w.triggers.push(copy))?;
-    check_steps(&trigger.id, &trigger.when, &trigger.actions)
+    check_steps(&trigger.id, &trigger.when, &trigger.actions)?;
+    crate::expr::check_trigger(trigger).map_err(bad)
 }
 
 fn trigger_json(t: &Trigger) -> Result<Value, CommandError> {

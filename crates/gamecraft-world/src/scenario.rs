@@ -4,14 +4,16 @@
 //! These are data, not code: a trigger names an event pattern ([`When`]), an optional
 //! [`Condition`] over the variables and objectives and a list of command [`Step`]s, exactly as an agent sends
 //! them. The world checks their shape only; entity references and commands are resolved and
-//! checked by whoever runs them (the engine), when they run. A [`Timer`] is a named countdown;
+//! checked by whoever runs them (the engine), when they run. A condition may also be the text
+//! of an expression ([`Condition::Expr`]): the world keeps its text, and the engine evaluates
+//! it against the running world (`gamecraft-engine`, `expr.rs`). A [`Timer`] is a named countdown;
 //! the simulation keeps how far it has run down.
 
 use crate::WorldError;
 use crate::error::Ctx;
 use crate::limits::{
-    MAX_CONDITION_DEPTH, MAX_CONDITION_ITEMS, MAX_NAME_CHARS, MAX_OBJECTIVES, MAX_TEXT_CHARS,
-    MAX_TIMERS, MAX_TRIGGER_STEPS, MAX_TRIGGERS, MAX_VARS, TIMER_DURATION_MAX_S,
+    MAX_CONDITION_DEPTH, MAX_CONDITION_ITEMS, MAX_EXPR_CHARS, MAX_NAME_CHARS, MAX_OBJECTIVES,
+    MAX_TEXT_CHARS, MAX_TIMERS, MAX_TRIGGER_STEPS, MAX_TRIGGERS, MAX_VARS, TIMER_DURATION_MAX_S,
     TRIGGER_TIME_MAX_S,
 };
 use serde::{Deserialize, Deserializer, Serialize};
@@ -424,12 +426,13 @@ impl CompareOp {
 
 /// A condition over the world's variables and objectives: `{var, op, value}`,
 /// `{objective, status}`, `{all: [...]}` or `{any: [...]}`, nested at most
-/// [`MAX_CONDITION_DEPTH`] deep.
+/// [`MAX_CONDITION_DEPTH`] deep, or `{expr, ...}`, the text of an expression.
 ///
 /// A comparison with a missing variable, or with a value of another type, is "not equal":
 /// `!=` holds, every other operator does not. `<`, `<=`, `>` and `>=` need two numbers. An
 /// objective condition holds when the objective exists and has that status. An empty `all`
-/// holds, an empty `any` does not.
+/// holds, an empty `any` does not. An expression is evaluated by the engine, against the
+/// running world: [`Condition::holds`] cannot, so it never holds here.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(try_from = "Value")]
 pub enum Condition {
@@ -442,6 +445,11 @@ pub enum Condition {
         /// What the variable is compared with.
         value: VarValue,
     },
+    /// `{"expr": "..."}`: the text of an expression of at most [`MAX_EXPR_CHARS`] characters
+    /// that must give `true` or `false` (`docs/design/scenarios.md`, *Expressions*). The
+    /// engine evaluates it when the event happens; a trigger is never added with one that does
+    /// not parse.
+    Expr(String),
     /// `{objective, status}`: the objective with this id has this status.
     Objective {
         /// The objective's id.
@@ -456,7 +464,7 @@ pub enum Condition {
 }
 
 const CONDITION_FORMS: &str = "a condition is {\"var\", \"op\", \"value\"}, {\"objective\", \
-     \"status\"}, {\"all\": [...]} or {\"any\": [...]}";
+     \"status\"}, {\"all\": [...]}, {\"any\": [...]} or {\"expr\": \"...\"}";
 
 impl Condition {
     /// Whether the condition holds for `vars` and `objectives`. A condition nested deeper than
@@ -475,6 +483,9 @@ impl Condition {
             return false;
         }
         match self {
+            // Needs the running world, which the engine has: it evaluates an expression
+            // itself and never asks here.
+            Condition::Expr(_) => false,
             Condition::Compare { var, op, value } => compare(vars.get(var), *op, value),
             Condition::Objective { objective, status } => objectives
                 .iter()
@@ -522,6 +533,21 @@ impl Condition {
                     Condition::Any(parsed)
                 });
             }
+        }
+        if let Some(source) = m.remove("expr") {
+            if let Some(extra) = m.keys().next() {
+                return Err(format!(
+                    "unknown field `{}` beside `expr`; {CONDITION_FORMS}",
+                    excerpt(extra)
+                ));
+            }
+            let Value::String(source) = source else {
+                return Err(format!(
+                    "`expr` must be the text of an expression (a string), got {}",
+                    kind_of(&source)
+                ));
+            };
+            return Ok(Condition::Expr(source));
         }
         if let Some(objective) = m.remove("objective") {
             return Condition::parse_objective(objective, m);
@@ -594,7 +620,7 @@ impl Condition {
             return depth;
         }
         match self {
-            Condition::Compare { .. } | Condition::Objective { .. } => depth,
+            Condition::Compare { .. } | Condition::Objective { .. } | Condition::Expr(_) => depth,
             Condition::All(items) | Condition::Any(items) => items
                 .iter()
                 .map(|c| c.depth_at(depth + 1))
@@ -617,6 +643,17 @@ impl Condition {
 
     fn validate_items(&self, ctx: Ctx, field: &str) -> Result<(), WorldError> {
         match self {
+            Condition::Expr(source) => {
+                let field = format!("{field}.expr");
+                if source.trim().is_empty() {
+                    return Err(ctx.invalid(
+                        field,
+                        "empty",
+                        "an expression holds at least one character other than a space",
+                    ));
+                }
+                ctx.text(&field, source, MAX_EXPR_CHARS)
+            }
             Condition::Compare { var, value, .. } => {
                 ctx.id(format!("{field}.var"), var)?;
                 value.validate(ctx, &format!("{field}.value"))
@@ -683,6 +720,11 @@ impl Serialize for Condition {
                 m.serialize_entry("value", value)?;
                 m.end()
             }
+            Condition::Expr(source) => {
+                let mut m = s.serialize_map(Some(1))?;
+                m.serialize_entry("expr", source)?;
+                m.end()
+            }
             Condition::Objective { objective, status } => {
                 let mut m = s.serialize_map(Some(2))?;
                 m.serialize_entry("objective", objective)?;
@@ -727,8 +769,8 @@ pub struct Trigger {
     pub id: String,
     /// The event it waits for.
     pub when: When,
-    /// A condition over the variables and objectives that must hold when the event happens.
-    /// Default none.
+    /// A condition over the variables and objectives, or the text of an expression, that must
+    /// hold when the event happens. Default none.
     #[serde(rename = "if", default, skip_serializing_if = "Option::is_none")]
     pub condition: Option<Condition>,
     /// The commands it runs, in order, as one all-or-nothing transaction; at most 64.
@@ -860,6 +902,18 @@ pub(crate) fn validate(
         t.validate(ctx, &format!("triggers[{i}] ({:?})", excerpt(&t.id)))?;
     }
     Ok(())
+}
+
+/// The kind of a JSON value, as the end of "got ...".
+fn kind_of(v: &Value) -> &'static str {
+    match v {
+        Value::Null => "null",
+        Value::Bool(_) => "a boolean",
+        Value::Number(_) => "a number",
+        Value::String(_) => "a string",
+        Value::Array(_) => "an array",
+        Value::Object(_) => "an object",
+    }
 }
 
 /// Longest excerpt of a name or value quoted in an error, in characters.

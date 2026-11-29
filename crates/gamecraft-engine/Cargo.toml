@@ -23,3 +23,8 @@ serde_json = { workspace = true }
 # VisionCraft (MIT): the built-in species, for `species.list` and for checking a plant's
 # species. Used in `src/plants.rs` only (AGENTS.md rule 13).
 visioncraft-flora = { workspace = true }
+
+[dev-dependencies]
+# The maths of an expression (`src/expr.rs`) are one call of libm each: its tests compare
+# with the crate directly.
+libm = { workspace = true }

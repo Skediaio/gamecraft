@@ -800,3 +800,70 @@ fn timers_are_validated_and_written_after_the_triggers() {
     let e = w.validate().unwrap_err().to_string();
     assert!(e.contains("when.timer") && e.contains("empty"), "{e}");
 }
+
+#[test]
+fn an_expression_condition_reads_and_writes_as_one_expr_field() {
+    let text = r#"{"gamecraft": 1, "triggers": [
+        {"id": "t1", "when": {"event": "start"}, "if": {"expr": "variable(\"n\") > 1 && $who != $target"}, "do": []},
+        {"id": "t2", "when": {"event": "start"}, "if": {"any": [{"var": "n", "op": ">", "value": 1}, {"expr": "1 == 1"}]}, "do": []}
+    ]}"#;
+    let w = World::from_json(text).unwrap();
+    assert_eq!(
+        w.triggers[0].condition,
+        Some(Condition::Expr(
+            "variable(\"n\") > 1 && $who != $target".into()
+        ))
+    );
+    assert!(
+        matches!(&w.triggers[1].condition, Some(Condition::Any(items)) if matches!(&items[1], Condition::Expr(s) if s == "1 == 1")),
+        "{:?}",
+        w.triggers[1].condition
+    );
+    // Written as it was read, and read back the same.
+    let json = w.to_json().unwrap();
+    assert!(
+        json.contains(r#""expr": "variable(\"n\") > 1 && $who != $target""#)
+            && json.contains("1 == 1"),
+        "{json}"
+    );
+    assert_eq!(World::from_json(&json).unwrap(), w);
+    // On its own the world cannot evaluate one: the engine does (it needs the running
+    // world), so here it never holds.
+    assert!(!Condition::Expr("true".into()).holds(&BTreeMap::new(), &[]));
+}
+
+#[test]
+fn an_expression_condition_is_refused_in_a_bad_shape_or_too_long() {
+    let trigger = |condition: &str| {
+        format!(
+            r#"{{"gamecraft": 1, "triggers": [{{"id": "a", "when": {{"event": "start"}}, "if": {condition}, "do": []}}]}}"#
+        )
+    };
+    let long = format!(
+        r#"{{"expr": "{}"}}"#,
+        "1 + ".repeat(crate::limits::MAX_EXPR_CHARS / 2)
+    );
+    let cases = [
+        (
+            trigger(r#"{"expr": 5}"#),
+            "`expr` must be the text of an expression (a string)",
+        ),
+        (
+            trigger(r#"{"expr": "1 == 1", "var": "n"}"#),
+            "unknown field `var`",
+        ),
+        (
+            trigger(r#"{"expr": ""}"#),
+            "triggers[0] (\"a\").if.expr is empty",
+        ),
+        (
+            trigger(r#"{"expr": "   "}"#),
+            "triggers[0] (\"a\").if.expr is empty",
+        ),
+        (trigger(&long), "it must be at most 2000 characters long"),
+    ];
+    for (text, needle) in cases {
+        let e = err(&text);
+        assert!(e.contains(needle), "{text}\n -> {e}");
+    }
+}
