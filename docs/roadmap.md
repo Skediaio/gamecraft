@@ -729,6 +729,27 @@ and the window turns the stance's, the lean's and the free look's actions into t
 - in the browser, a pack's `controls.json` beside a fetched world (today only a project or a
   world file with a pack brings one), and something that changes the map there (the menu).
 
+Found in the owner's first-person play test (2026-11-29), in order of priority:
+
+- **Vaulting and climbing over walls**: a movement action (Arma's `V`) that, in front of an
+  obstacle up to about chest height, lifts the character over or onto it at a limited pace, in
+  the simulation (hashed only when used), with its own speed and noise; behaviours may use it
+  later. Needs the obstacle's height along the facing from the colliders.
+- **The held weapon does not pass through walls**: when the muzzle of what the eye carries would
+  enter a solid within its length, the weapon is pulled back and raised (as military simulators
+  do) instead of drawn inside the wall; aiming is blocked while it is, and a shot leaves from the
+  bore as before. Drawing only, unless the simulation must refuse the shot (decide then).
+- **The held weapon when prone**: the hold of a lying character puts the weapon on the shoulder
+  at the eye's height, never into the ground in front of it.
+- **Space stands up from prone or crouch**, as in military simulators, instead of jumping.
+- **The eye never enters a wall**: a lean (and a raised stance) stops where the head would
+  touch a solid, with a margin of at least the camera's near distance (today the view can look
+  through a wall at its end).
+- **Fall damage**: a landing faster than a survivable speed costs health by the impact speed
+  (a jump from one storey hurts, from three storeys downs), legs first once hit zones exist.
+- **Reload**: a `reload` field of `sim.input`, a magazine's state in the launcher, the time it
+  takes, and an animation of the view model (with M6's clips).
+
 ## M11: Mods and distribution
 
 Packaging a game and its mods, a web export, versioning and migration of the formats; a place
