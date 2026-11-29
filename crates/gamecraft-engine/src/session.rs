@@ -17,6 +17,7 @@ use crate::params::Params;
 use crate::spec::{CommandSpec, Scope, nearest};
 use crate::triggers::PlayLog;
 use crate::walk;
+use gamecraft_sim::PlantSpecies;
 use gamecraft_sim::Sim;
 use gamecraft_sim::SpatialIndex;
 use gamecraft_world::{
@@ -300,10 +301,11 @@ pub struct Session {
     /// for is kept beside it: a copy shares its entities). `None` until then. While playing
     /// the simulation's own index is used.
     document_index: RefCell<Option<(World, SpatialIndex)>>,
-    /// The mature size of every species of the plant library: what the document's index is
-    /// built with, so the queries that hit plants (`plants: true`) find them. The engine
-    /// knows the library; the world does not.
-    plant_sizes: Arc<BTreeMap<String, [f64; 2]>>,
+    /// Every species of the plant library ([`gamecraft_sim::PlantSpecies`]): what the
+    /// document's index is built with, so the queries that hit plants (`plants: true`) find
+    /// them and a line of sight's visibility counts their leaves, and what a simulation is
+    /// given when it starts. The engine knows the library; the world does not.
+    plants: Arc<BTreeMap<String, PlantSpecies>>,
     /// The navigation mesh of the current world: the world it was made for, the tiles per
     /// agent (`gamecraft_nav::NavCache`) and the water areas. Brought up to date for the
     /// entities and the terrain an edit touched when a `nav.` command asks for it, as the
@@ -354,7 +356,7 @@ impl Session {
             validated: None,
             checked_entities: 0,
             document_index: RefCell::new(None),
-            plant_sizes: Arc::new(crate::plants::mature_sizes()),
+            plants: Arc::new(crate::plants::species_table()),
             nav: RefCell::new(None),
             clock: None,
         }
@@ -408,10 +410,10 @@ impl Session {
         }
     }
 
-    /// The mature size of every species of the plant library, for the index of a simulation
-    /// the session starts ([`gamecraft_sim::Sim::set_plant_sizes`]).
-    pub(crate) fn plant_sizes(&self) -> Arc<BTreeMap<String, [f64; 2]>> {
-        Arc::clone(&self.plant_sizes)
+    /// Every species of the plant library, for the simulation the session starts
+    /// ([`gamecraft_sim::Sim::set_plant_species`]).
+    pub(crate) fn plant_species(&self) -> Arc<BTreeMap<String, PlantSpecies>> {
+        Arc::clone(&self.plants)
     }
 
     /// Plans again the routes of characters that walk the navigation mesh, after the running
@@ -437,10 +439,7 @@ impl Session {
                     index.update(&base, &self.document);
                     index
                 }
-                None => SpatialIndex::build_with_plant_sizes(
-                    &self.document,
-                    Arc::clone(&self.plant_sizes),
-                ),
+                None => SpatialIndex::build_with_plants(&self.document, Arc::clone(&self.plants)),
             };
             *slot = Some((self.document.clone(), index));
         }

@@ -420,7 +420,10 @@ fn line_of_sight_clear_and_blocked() {
             &json!({"from": [3, 1, 3], "to": [3, 1, 3]}),
         )
         .unwrap();
-    assert_eq!(r, json!({"clear": true, "distance_m": 0.0}));
+    assert_eq!(
+        r,
+        json!({"clear": true, "distance_m": 0.0, "visibility": 1.0})
+    );
 }
 
 // ---------------------------------------------------------------------------------------------

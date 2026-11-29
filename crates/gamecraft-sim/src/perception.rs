@@ -2,38 +2,59 @@
 //!
 //! A character `a` sees `b` when
 //!
-//! 1. the distance from `a`'s eyes to `b`'s eyes is within `a`'s **effective range**,
+//! 1. the distance from `a`'s eyes to `b`'s eyes is within what `a` can see of `b`: its
+//!    **effective range**, times the visibility the plants along the line leave
+//!    ([`crate::vegetation`]) and how fast `b` moves; or, for [`REVEAL_S`] after a shot of
+//!    `b`, [`REVEAL_RANGE_M`] as far as the mist and the rain let one see, whatever the light
+//!    and the leaves;
 //! 2. `b` lies within `a`'s field of view (horizontally, around where `a`'s head looks: its
 //!    facing turned by its free look), and
-//! 3. the line from `a`'s eyes to `b`'s eyes, or to `b`'s chest, is clear: the same ray maths
-//!    as `query.line_of_sight` ([`crate::ray::line_of_sight`]), against the terrain and every
-//!    shape but those of `a` and `b` themselves.
+//! 3. the line from `a`'s eyes to `b`'s eyes, or to `b`'s chest, is clear of the terrain and
+//!    every shape but those of `a` and `b` themselves: the same ray maths as
+//!    `query.line_of_sight` ([`crate::ray::line_of_sight`]). The leaves are not a wall: they
+//!    shorten the range of 1, each line (eye, chest) for itself.
 //!
 //! `a`'s view range and field of view are its behaviour's `view_range_m` and `fov_deg`, or
 //! [`DEFAULT_VIEW_RANGE_M`] and [`DEFAULT_FOV_DEG`] without one. The effective range is
 //!
 //! ```text
-//! range = min(view_range * light, visibility)
+//! range = min(view_range * light, visibility_air)
 //! light = N + (1 - N) * clamp((e - E_night) / (E_day - E_night), 0, 1)
-//! visibility = 3.912 / (sigma_mist + sigma_rain)
+//! visibility_air = 3.912 / (sigma_mist + sigma_rain)
 //! sigma_mist = 3.912 * mist^2 / 120            (1/m; 120 m in a fog of 1)
 //! sigma_rain = 3.912 / (400 * (0.8 / rain)^1.5) (1/m; 290 m in a rain of 1)
 //! ```
 //!
 //! with `e` the sun's elevation, [`NIGHT_ELEVATION_DEG`] `E_night`, [`DAY_ELEVATION_DEG`]
-//! `E_day` and [`NIGHT_RANGE_FACTOR`] `N`. The visibility is Koschmieder's law over the very
-//! extinction coefficients the renderer gives its mist and rain fog (VisionCraft
+//! `E_day` and [`NIGHT_RANGE_FACTOR`] `N`. The visibility of the air is Koschmieder's law over
+//! the very extinction coefficients the renderer gives its mist and rain fog (VisionCraft
 //! `visioncraft-render/src/atmosphere.rs`, `mist_extinction` and `rain_extinction`, MIT), so
-//! what a player cannot see in the picture an enemy cannot see either. Cover in vegetation is
-//! not counted yet.
+//! what a player cannot see in the picture an enemy cannot see either.
+//!
+//! What is seen of `b` at that range:
+//!
+//! ```text
+//! seen when distance <= range * motion * exp(-sum of density * length inside the crowns)
+//! motion = 1 still; 1 + MOTION_RANGE * min(speed / walk, 2) when it moves
+//!        (1.5 times as far walking at its walking speed, twice running)
+//! ```
+//!
+//! the crowns and their densities in [`crate::vegetation`]; a line that starts inside a crown
+//! (the seer's own bush) does not count its first metre inside it. A shot reveals its shooter:
+//! for [`REVEAL_S`] it is seen within [`REVEAL_RANGE_M`] (no farther than the air lets one
+//! see) whatever the light and the leaves, where the line of 3 is clear. What is seen is
+//! computed from the world every time ([`Sight`]): nothing of it is in the state hash.
+
+use std::collections::BTreeMap;
 
 use gamecraft_math::{Portable, yaw_forward};
-use gamecraft_world::{Entity, Environment, HeightField, World};
+use gamecraft_world::{Entity, EntityId, Environment, HeightField, World};
 
-use crate::Posture;
 use crate::index::SpatialIndex;
 use crate::ray;
 use crate::stance::look_yaw_deg;
+use crate::vegetation::{self, PlantSpecies};
+use crate::{Body, Posture};
 
 /// View range of a character without a behaviour, metres.
 pub const DEFAULT_VIEW_RANGE_M: f64 = 300.0;
@@ -59,6 +80,20 @@ const DOWNPOUR_RAIN: f64 = 0.8;
 const RAIN_EXPONENT: f64 = 1.5;
 /// Below this horizontal distance, metres, a target counts as in view whatever the facing.
 const MIN_FACING_DISTANCE_M: f64 = 1e-9;
+/// How much faster movement lets a target be seen: the share of the range its speed adds at
+/// its walking speed, and twice that from its running speed on. So it is seen 1.5 times as far
+/// when it walks and twice as far when it runs, the shares by which it also shoots worse
+/// ([`crate::stance::MOTION_SPREAD`]). 1 when it is still.
+pub const MOTION_RANGE_FACTOR: f64 = 0.5;
+/// A target slower than this, metres per second, counts as still.
+pub const MOVING_SPEED_MPS: f64 = 0.05;
+/// How long a shot reveals its shooter: it is then seen within [`REVEAL_RANGE_M`], whatever
+/// the light and the leaves. Seconds.
+pub const REVEAL_S: f64 = 2.0;
+/// [`REVEAL_S`] in ticks.
+pub const REVEAL_TICKS: u64 = 120;
+/// How far a shot reveals its shooter, metres (as far as the mist and the rain let one see).
+pub const REVEAL_RANGE_M: f64 = 300.0;
 
 /// The extinction of mist and rain together, 1/m.
 fn extinction(env: &Environment) -> f64 {
@@ -108,23 +143,84 @@ fn eye_and_chest(e: &Entity, posture: &Posture) -> Option<([f64; 3], [f64; 3])> 
     ))
 }
 
-/// Whether `a` (with the posture `a_posture`) sees `b` (with `b_posture`): see the module
-/// docs. False when either is not a character.
-pub(crate) fn sees(
-    world: &World,
-    heights: Option<&HeightField>,
-    index: &SpatialIndex,
-    a: (&Entity, Posture),
-    b: (&Entity, Posture),
-) -> bool {
-    let (a, a_posture) = a;
-    let (b, b_posture) = b;
+/// Everything a sight test reads of a running world: the world, its ground, what a ray can
+/// meet and from where, the characters' bodies (postures and speeds), the plant species the
+/// engine handed over, and who a shot has revealed until when. Built by [`crate::Sim`] and by
+/// a behaviour's decision, so both see the same.
+pub(crate) struct Sight<'a> {
+    pub(crate) world: &'a World,
+    pub(crate) heights: Option<&'a HeightField>,
+    pub(crate) index: &'a SpatialIndex,
+    pub(crate) bodies: &'a BTreeMap<EntityId, Body>,
+    pub(crate) plants: &'a BTreeMap<String, PlantSpecies>,
+    /// The shooters a shot has revealed, each with the first tick it no longer does.
+    pub(crate) revealed: &'a BTreeMap<EntityId, u64>,
+    pub(crate) tick: u64,
+}
+
+/// The posture of the character `id`: its body's, the default without one.
+fn posture(s: &Sight, id: EntityId) -> Posture {
+    s.bodies
+        .get(&id)
+        .map_or_else(Posture::default, |b| b.posture)
+}
+
+/// How much farther a target is seen for moving: [`MOTION_RANGE_FACTOR`] over its speed
+/// relative to its walking speed (at most twice: running), 1 for a target that is still
+/// (slower than [`MOVING_SPEED_MPS`]), has no body or no known walking speed.
+pub fn motion_factor(speed_mps: f64, walk_speed_mps: f64) -> f64 {
+    if !(speed_mps.is_finite()
+        && speed_mps > MOVING_SPEED_MPS
+        && walk_speed_mps.is_finite()
+        && walk_speed_mps > 0.0)
+    {
+        return 1.0;
+    }
+    1.0 + MOTION_RANGE_FACTOR * (speed_mps / walk_speed_mps).clamp(0.0, 2.0)
+}
+
+/// The horizontal speed of the body of `id`, 0 without one.
+fn speed(s: &Sight, id: EntityId) -> f64 {
+    s.bodies.get(&id).map_or(0.0, |body| {
+        (body.velocity[0] * body.velocity[0] + body.velocity[2] * body.velocity[2]).sqrt()
+    })
+}
+
+/// Whether `b` is revealed by a shot at the tick of `s`: a shot of its launcher was fired
+/// less than [`REVEAL_S`] ago.
+fn revealed(s: &Sight, b: &Entity) -> bool {
+    s.revealed.get(&b.id).is_some_and(|until| *until > s.tick)
+}
+
+impl Sight<'_> {
+    /// The eyes of `a` and the eyes and chest of `b`; `None` when either is not a character.
+    fn points(&self, a: &Entity, b: &Entity) -> Option<([f64; 3], [f64; 3], [f64; 3])> {
+        let (Some((eye, _)), Some((their_eye, chest))) = (
+            eye_and_chest(a, &posture(self, a.id)),
+            eye_and_chest(b, &posture(self, b.id)),
+        ) else {
+            return None;
+        };
+        Some((eye, their_eye, chest))
+    }
+
+    /// Whether the line from `eye` to `to` is clear of the terrain and every shape but those
+    /// of `a` and `b`.
+    fn clear(&self, a: &Entity, b: &Entity, eye: [f64; 3], to: [f64; 3]) -> bool {
+        ray::line_of_sight_in(self.world, self.heights, Some(self.index), eye, to, |id| {
+            id == a.id || id == b.id
+        })
+        .is_some_and(|s| s.blocked_by.is_none())
+    }
+}
+
+/// Whether `a` sees `b` (see the module docs). False when either is not a character or they
+/// are the same.
+pub(crate) fn sees(s: &Sight, a: &Entity, b: &Entity) -> bool {
     if a.id == b.id {
         return false;
     }
-    let (Some((eye, _)), Some((their_eye, chest))) =
-        (eye_and_chest(a, &a_posture), eye_and_chest(b, &b_posture))
-    else {
+    let Some((eye, their_eye, chest)) = s.points(a, b) else {
         return false;
     };
     let (view, fov) = a
@@ -132,28 +228,76 @@ pub(crate) fn sees(
         .map_or((DEFAULT_VIEW_RANGE_M, DEFAULT_FOV_DEG), |bh| {
             (bh.view_range_m, bh.fov_deg)
         });
-    let range = effective_range_m(&world.environment, view);
+    let env = &s.world.environment;
+    let range = effective_range_m(env, view);
     let (dx, dy, dz) = (
         their_eye[0] - eye[0],
         their_eye[1] - eye[1],
         their_eye[2] - eye[2],
     );
     let distance = (dx * dx + dy * dy + dz * dz).sqrt();
-    if !(distance.is_finite() && distance <= range) {
+    let by_flash =
+        distance.is_finite() && distance <= REVEAL_RANGE_M.min(visibility_m(env)) && revealed(s, b);
+    let walk = b.character().map_or(0.0, |c| c.walk_speed_mps);
+    let seen_range = range * motion_factor(speed(s, b.id), walk);
+    if !(distance.is_finite() && (distance <= seen_range || by_flash)) {
         return false;
     }
     let horizontal = (dx * dx + dz * dz).sqrt();
     if horizontal > MIN_FACING_DISTANCE_M && fov < 360.0 {
-        let f = yaw_forward(look_yaw_deg(a.rotation_y_deg, &a_posture));
+        let f = yaw_forward(look_yaw_deg(a.rotation_y_deg, &posture(s, a.id)));
         let cos = (f.x * dx + f.z * dz) / horizontal;
         let half = (fov / 2.0).to_radians().pcos();
         if cos < half {
             return false;
         }
     }
-    let skip = |id| id == a.id || id == b.id;
     [their_eye, chest].into_iter().any(|to| {
-        ray::line_of_sight_in(world, heights, Some(index), eye, to, skip)
-            .is_some_and(|s| s.blocked_by.is_none())
+        s.clear(a, b, eye, to)
+            && (by_flash
+                || distance
+                    <= seen_range
+                        * vegetation::visibility(s.world, Some(s.index), s.plants, eye, to))
     })
+}
+
+/// The visibility the plants leave on the best of the two lines from `a`'s eyes to `b` (its
+/// eyes, its chest), 0 to 1: 1 with no leaf in the way ([`crate::vegetation`]). `None` when
+/// either is not a character. It says how far within `a`'s range `b` can be seen; it does
+/// not say whether the line is clear.
+pub(crate) fn visibility(s: &Sight, a: &Entity, b: &Entity) -> Option<f64> {
+    let (eye, their_eye, chest) = s.points(a, b)?;
+    Some(
+        [their_eye, chest]
+            .into_iter()
+            .map(|to| vegetation::visibility(s.world, Some(s.index), s.plants, eye, to))
+            .fold(0.0, f64::max),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reveal_ticks_are_reveal_seconds() {
+        assert_eq!(REVEAL_TICKS as f64, REVEAL_S * f64::from(crate::TICK_HZ));
+    }
+
+    #[test]
+    fn motion_is_still_walking_and_running() {
+        assert_eq!(motion_factor(0.0, 1.6), 1.0);
+        assert_eq!(motion_factor(0.04, 1.6), 1.0, "a creep is still");
+        assert_eq!(motion_factor(f64::NAN, 1.6), 1.0);
+        assert_eq!(motion_factor(1.6, 0.0), 1.0, "no walking speed: still");
+        assert!((motion_factor(1.6, 1.6) - 1.5).abs() < 1e-12);
+        assert!((motion_factor(2.4, 1.6) - 1.75).abs() < 1e-12);
+        assert_eq!(
+            motion_factor(5.0, 1.6),
+            2.0,
+            "running: never more than twice"
+        );
+        assert_eq!(motion_factor(1e300, 1.6), 2.0);
+        assert_eq!(motion_factor(1e300, 1e300), 1.5);
+    }
 }

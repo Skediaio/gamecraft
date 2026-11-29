@@ -220,6 +220,11 @@ three tools of its own; the full guide, with ten worked moves for the Skirmish, 
 - **`gm.sight {from}`**: who and what a character sees now, with distances, by the simulation's
   own perception (the rules enemies decide by).
 - **`gm.order {entity, order, route? | point?, formation?, spacing_m?, facing_deg?, path?}`**: `patrol`
+- **`gm.sight {from}`**: who and what a character sees now, with distances and each
+  character's `visibility` (the share the plants along the line leave of it, 1 in the open),
+  by the simulation's own perception (the rules enemies decide by), and `revealed` (whether
+  its own shot of the last two seconds shows it).
+- **`gm.order {entity, order, route? | point?, formation?, spacing_m?, facing_deg?}`**: `patrol`
   a route (or the one it has, from its first point), `move` to a point and stay, `hold` where it
   stands, `guard` its post. It changes only the mode and route of the behaviour and keeps the
   rest; `entity` is a character, `tag:<tag>` or a list, so one command moves a squad, in a
@@ -282,6 +287,11 @@ tier, length_m}`:
   lines of sight: a tree's, a conifer's or a palm's trunk (up to its crown), any other plant as
   the cylinder around it, and the answer's `plant` says which. Without the flag rays pass
   through plants.
+- Leaves are not a wall but they hide: `query.line_of_sight` also answers `visibility`, 0 to 1,
+  the share of a character's sight range the plants along the line leave (exp(-leaf density x
+  length inside their crowns); `species.list` gives each species' `leaf_density_per_m`). A
+  character in a bush sees out almost unhindered (the first metre inside its own bush is
+  free) and is seen only within that share of the enemy's range.
 - A road is one flat colour (`color`) until it has a `material`: `{base: "roads/asphalt.png",
   normal: "roads/asphalt_n.jpg", repeat_m: [4, 7], tint: [0.9, 0.9, 0.8]}`. `base` is a colour
   image and `normal` a normal map, each a file of the pack's `assets/` folder with its licence
@@ -451,6 +461,13 @@ Fighting is three components and two commands; they name no weapon, a pack fills
   below -12 degrees, linear up to 6 degrees above the horizon), and the extinction is the
   renderer's own for mist (`3.912 * mist^2 / 120` per metre) and rain (`3.912 / (400 * (0.8 /
   rain)^1.5)`), so a fog of 1 hides everything beyond 120 m.
+- **Cover.** The leaves of the plants along the line shorten that range (Beer-Lambert over
+  their crowns: a character half a metre inside a shrub is seen within about 14 % of it), a
+  target that moves is seen 1.5 times (walking) to 2 times (running) as far, and for two
+  seconds after its shot a shooter is seen within 300 m wherever the line is clear.
+  `gm.sight` gives the `visibility` of each character it sees and says `revealed`; put a
+  character in a bush with the bush's `species` from `species.list` and its density in mind
+  (`design/ballistics.md`, *Cover in vegetation*).
 - **`behaviour`** `{mode: idle | patrol | guard, route, team, view_range_m, fov_deg,
   engage_range_m, aim_error_mrad, reaction_s, search_s}` makes a character an enemy: it walks
   its route or holds its post; on seeing a character of another team (a behaviour's `team` or a

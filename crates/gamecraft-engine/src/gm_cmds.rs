@@ -74,19 +74,30 @@ fn round_mm(v: f64) -> f64 {
     if r == 0.0 { 0.0 } else { r }
 }
 
-/// `v` with every number that is not a whole number rounded to centimetres (two decimals).
+/// `v` with every number that is not a whole number rounded to centimetres (two decimals),
+/// but a `visibility` as it is: a share, not a distance.
 fn round_cm(v: Value) -> Value {
+    round_key(v, "")
+}
+
+fn round_key(v: Value, key: &str) -> Value {
     match v {
+        Value::Number(_) if key == "visibility" => v,
         Value::Number(n) if n.is_f64() => {
             let x = n.as_f64().unwrap_or(0.0);
             let r = (x * 100.0).round() / 100.0;
             // -0.0 reads as 0.
             json!(if r == 0.0 { 0.0 } else { r })
         }
-        Value::Array(items) => Value::Array(items.into_iter().map(round_cm).collect()),
-        Value::Object(map) => {
-            Value::Object(map.into_iter().map(|(k, v)| (k, round_cm(v))).collect())
-        }
+        Value::Array(items) => Value::Array(items.into_iter().map(|v| round_key(v, key)).collect()),
+        Value::Object(map) => Value::Object(
+            map.into_iter()
+                .map(|(k, v)| {
+                    let rounded = round_key(v, &k);
+                    (k, rounded)
+                })
+                .collect(),
+        ),
         other => other,
     }
 }
@@ -122,8 +133,10 @@ fn overview_spec() -> CommandSpec {
              sees; the variables. Numbers are rounded to centimetres, entities named by id \
              (`names` gives the name of every id an event mentions). `near` and `team` narrow \
              the characters listed (at most {MAX_OVERVIEW_CHARACTERS}); the teams always \
-             count everyone. While editing it describes the document, without states or \
-             sight."
+             count everyone. `revealed` says whether a shot of the character was fired less \
+             than two seconds ago: until then it is seen within 300 m where the line is clear, \
+             leaves or no leaves (design/ballistics.md, Perception). While editing it \
+             describes the document, without states or sight."
         ),
         vec![
             param(
@@ -271,6 +284,11 @@ fn character_json(session: &Session, sim: Option<&Sim>, e: &Entity) -> Value {
         "taken_over".into(),
         json!(sim.is_some_and(|s| s.is_taken_over(e.id))),
     );
+    // Revealed by a shot: seen within the flash's range for a while, leaves or no leaves.
+    m.insert(
+        "revealed".into(),
+        json!(sim.is_some_and(|s| s.is_revealed(e.id))),
+    );
     Value::Object(m)
 }
 
@@ -404,8 +422,13 @@ fn sight_spec() -> CommandSpec {
              {DEFAULT_VIEW_RANGE_M} m) shortened by night, mist and rain, its field of view \
              (a behaviour's `fov_deg`, else {DEFAULT_FOV_DEG} degrees) around where its head \
              looks (its facing turned by its free look: `looking_deg`), from the eye its stance \
-             and lean put it (`eye`), and a clear line of sight. `characters` are the characters \
-             it sees; `entities` the \
+             and lean put it (`eye`), and a clear line of sight. What it sees of a character is \
+             its range times what the leaves along the line leave of it (`visibility`, \
+             design/ballistics.md, Perception); a target that moves is seen farther (1.5 times \
+             as far walking, twice running), and one whose own shot was fired less than two \
+             seconds ago within 300 m, whatever the light and the leaves (`revealed` says \
+             whether the looker is so shown now). `characters` are the characters it sees, each \
+             with the `visibility` of its best line; `entities` the \
              shapes, zones, interactables and lights whose middle it sees by the same rules, \
              nearest first, at most {MAX_SIGHT_ENTITIES} (plants are left out). While editing \
              it looks at the document."
@@ -419,8 +442,8 @@ fn sight_spec() -> CommandSpec {
             .required(),
         ],
         "{from, name, eye: [x, y, z], facing_deg, looking_deg, range_m, fov_deg, light, \
-         visibility_m (null in clear air), characters: [{id, name, team, enemy, down, \
-         distance_m}], entities: \
+         visibility_m (null in clear air), revealed, characters: [{id, name, team, enemy, down, \
+         distance_m, visibility}], entities: \
          [{id, name, kind, distance_m}], entities_omitted?}",
         json!({"from": "Scout"}),
     )
@@ -449,8 +472,13 @@ fn sight(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
     let sim = match session.live() {
         Some(sim) => sim,
         None => {
-            built = Sim::with_ground(session.document().clone(), session.document_ground_shared())
-                .map_err(failed)?;
+            // The plants hide in the document as they do while playing.
+            built = Sim::with_plants(
+                session.document().clone(),
+                session.document_ground_shared(),
+                session.plant_species(),
+            )
+            .map_err(failed)?;
             &built
         }
     };
@@ -490,6 +518,8 @@ fn sight(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
                 "enemy": matches!((mine, theirs), (Some(a), Some(b)) if a != b),
                 "down": o.is_down(),
                 "distance_m": distance(me.position, o.position),
+                // Rounded to a ten-thousandth: the answer rounds numbers to centimetres.
+                "visibility": sim.visibility(id, o.id).map_or(1.0, |v| (v * 10_000.0).round() / 10_000.0),
             })
         })
         .collect();
@@ -542,6 +572,7 @@ fn sight(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
         "visibility_m".into(),
         json!(visibility.is_finite().then_some(visibility)),
     );
+    out.insert("revealed".into(), json!(sim.is_revealed(id)));
     out.insert("characters".into(), Value::Array(characters));
     out.insert("entities".into(), Value::Array(entities));
     if omitted > 0 {

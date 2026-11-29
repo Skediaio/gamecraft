@@ -46,7 +46,11 @@ fn species_spec() -> CommandSpec {
         "species.list",
         "List Species",
         "Lists the species of the plant library, the ids a `plant` component names, in the \
-         library's order; `total` counts all matches, also those beyond `limit`.",
+         library's order; `total` counts all matches, also those beyond `limit`. `crown_base_m` \
+         is where the leaves begin above the base of a mature plant (the top of its trunk; 0 \
+         for a bush or grass) and `leaf_density_per_m` how thick they are against a line of \
+         sight: the visibility left after `d` metres in the leaves is exp(-leaf_density_per_m \
+         * d), what a character's sight is scaled by (design/ballistics.md, Perception).",
         vec![
             param(
                 "filter",
@@ -57,7 +61,7 @@ fn species_spec() -> CommandSpec {
             param("limit", T::Integer, "Most species listed, 1 to 1000.").default(json!(100)),
         ],
         "{total, species: [{id, common_name, botanical_name, category, mature_height_m, \
-         mature_width_m, evergreen}]}",
+         mature_width_m, evergreen, crown_base_m, leaf_density_per_m}]}",
         json!({"filter": "oak", "category": "tree"}),
     )
     .query()
@@ -97,6 +101,8 @@ fn species(_session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
                 "mature_height_m": s.mature_height_m,
                 "mature_width_m": s.mature_width_m,
                 "evergreen": s.evergreen,
+                "crown_base_m": s.crown_base_m,
+                "leaf_density_per_m": s.leaf_density_per_m,
             })
         })
         .collect();

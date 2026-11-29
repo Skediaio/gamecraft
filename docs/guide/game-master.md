@@ -40,10 +40,14 @@ a script or another agent with `sim.input`, and you direct around it.
    good rhythm. Each step answers with its events and the triggers that fired, so you see what
    your move did. Then look again.
 
-`gm.sight {from}` tells who and what one character sees now, with the distance, using the
-simulation's own perception: the view range shortened by night, mist and rain, the field of
-view and a clear line of sight. Ask it before you place a sniper or a surprise: "would the
-player see this coming?"
+`gm.sight {from}` tells who and what one character sees now, with the distance and with how
+visible each character is (`visibility`: the share the leaves along the line leave of it, 1 in
+the open), using the simulation's own perception: the view range shortened by night, mist and
+rain and by the plants along the line, farther for a target that moves, the field of view and a
+clear line of sight; `revealed` says whether its own shot of the last two seconds shows it.
+Ask it before you place a sniper or a surprise: "would the player see this coming?" And ask it
+of the enemy with the player in a bush: a character half a metre inside a shrub sees out, and
+is seen only within a seventh of the enemy's range.
 
 Everything you send while the game runs goes into the session's journal with its tick and the
 state hash after it (`docs/design/journal.md`). `journal.save {path}` writes it, and

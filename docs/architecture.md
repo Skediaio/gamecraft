@@ -59,7 +59,10 @@ A world is one JSON document (`.gamecraft`, format version 1, `gamecraft-world`)
 
 Since then: scenario data (zones, objectives, timers, triggers; `design/scenarios.md`), combat
 (`design/ballistics.md`), the posture of a character (stance, adjustable height, lean and free
-look: state of the simulation, `design/stance.md`) and prefabs with overrides and children, which an entity refers to by
+look: state of the simulation, `design/stance.md`), cover in vegetation (the leaves of the
+plants along a line of sight as partial occluders, computed in the simulation's `vegetation`
+from the mature size, the crown base and the leaf density per kind that the engine's plant
+library adapter hands over: derived data, never in the document) and prefabs with overrides and children, which an entity refers to by
 `prefab` and a child to its `parent` (`design/journal.md`). Models (`model` components referring to glTF assets of a pack, whose bounding boxes the host
 measures and the world carries as derived data, so the simulation can collide without reading a
 file), terrain edits (sculpting and painting as an ordered list of recipes over the source),

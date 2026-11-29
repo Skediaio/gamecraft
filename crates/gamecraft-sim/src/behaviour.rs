@@ -39,7 +39,8 @@ use std::collections::BTreeMap;
 
 use crate::combat::cone_offset;
 use crate::index::SpatialIndex;
-use crate::perception::sees;
+use crate::perception::{self, sees};
+use crate::vegetation::PlantSpecies;
 use crate::walk::Walk;
 use crate::{Body, DT, GRAVITY_MPS2, Input, Posture, Stance};
 
@@ -227,9 +228,28 @@ pub(crate) struct Mind<'a> {
     pub(crate) heard: Option<[f64; 3]>,
     /// The bodies of the characters: the posture of each, for eyes, chests and what is seen.
     pub(crate) bodies: &'a BTreeMap<EntityId, Body>,
+    /// The plant species the engine handed over: the crowns that hide an enemy.
+    pub(crate) plants: &'a BTreeMap<String, PlantSpecies>,
+    /// The shooters a shot has revealed, each until the tick it is no longer.
+    pub(crate) revealed: &'a BTreeMap<EntityId, u64>,
+    /// The tick being decided.
+    pub(crate) tick: u64,
 }
 
 impl Mind<'_> {
+    /// The running world as its sight tests take it ([`perception::Sight`]).
+    fn sight(&self) -> perception::Sight<'_> {
+        perception::Sight {
+            world: self.world,
+            heights: self.heights,
+            index: self.index,
+            bodies: self.bodies,
+            plants: self.plants,
+            revealed: self.revealed,
+            tick: self.tick,
+        }
+    }
+
     /// The posture of a character of the running world (the default without a body).
     fn posture(&self, id: EntityId) -> Posture {
         self.bodies
@@ -270,13 +290,7 @@ impl Mind<'_> {
             if team_of(other).is_none_or(|t| t == mine) {
                 continue;
             }
-            if !sees(
-                self.world,
-                self.heights,
-                self.index,
-                (self.me, self.posture(self.me.id)),
-                (other, self.posture(other.id)),
-            ) {
+            if !sees(&self.sight(), self.me, other) {
                 continue;
             }
             let d = horizontal(self.me.position, other.position);

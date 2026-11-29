@@ -45,7 +45,9 @@
 //! holds `aiming` fires down the sights: the same draw in a quarter of the cone.
 //!
 //! Perception (what a character sees) is described in [`perception`]; the ray maths it shares
-//! with the engine's queries is [`ray`]. Water is [`water`]: a character whose feet are under
+//! with the engine's queries is [`ray`]; the leaves of the plants along the line shorten the
+//! range ([`vegetation`]), a moving target is seen farther and a shot reveals its shooter for
+//! a while. Water is [`water`]: a character whose feet are under
 //! the surface wades, slower by depth, and water deeper than [`water::WADE_MAX_DEPTH_M`] is
 //! refused.
 //!
@@ -150,6 +152,7 @@ pub mod ray;
 mod solid;
 pub mod stance;
 mod still;
+pub mod vegetation;
 pub mod walk;
 pub mod water;
 
@@ -157,6 +160,7 @@ pub use behaviour::{Brain, BrainState};
 pub use combat::{Fired, Magazine, Projectile};
 pub use events::{Event, EventKind};
 pub use stance::{Posture, Stance};
+pub use vegetation::PlantSpecies;
 pub use walk::{MAX_WALK_CORNERS, MAX_WALK_REASON_CHARS, Stretch, Walk};
 pub use water::{WADE_FREE_DEPTH_M, WADE_MAX_DEPTH_M, WADE_SLOWEST_SHARE, refused, wade_share};
 
@@ -423,9 +427,10 @@ pub struct Sim {
     /// what a ray or a character can meet ([`Sim::index`]).
     solids: solid::Solids,
     index: SpatialIndex,
-    /// The mature size of the plant species the engine handed over for the index
-    /// ([`Sim::set_plant_sizes`]); empty for a simulation on its own.
-    plant_sizes: Arc<BTreeMap<String, [f64; 2]>>,
+    /// The plant species the engine handed over ([`Sim::set_plant_species`]): what the index
+    /// holds the plants by and the crowns that hide a character ([`vegetation`]); empty for a
+    /// simulation on its own, which then sees through every plant.
+    plants: Arc<BTreeMap<String, PlantSpecies>>,
     /// The water areas of `world`, derived by [`Sim::replace_world`] ([`water`]).
     water: water::Waters,
     /// The characters of the running world, in id order: they move every tick. The same
@@ -474,6 +479,9 @@ pub struct Sim {
     taken_over: BTreeSet<EntityId>,
     /// Shots heard since the listeners last decided: (listener, muzzle), in order.
     sounds: Vec<(EntityId, [f64; 3])>,
+    /// The shooters a shot reveals ([`perception::REVEAL_S`]), each until the first tick it no
+    /// longer does. Not in the state hash: it follows from the shots, which a journal replays.
+    revealed: BTreeMap<EntityId, u64>,
     /// The countdown of every timer that was started and not stopped since, by id.
     timers: BTreeMap<String, TimerRun>,
 }
@@ -489,6 +497,19 @@ impl Sim {
     /// [`World::build_ground`] gives; a session keeps it for its document), so a large terrain
     /// is not built again.
     pub fn with_ground(world: World, ground: Option<Ground>) -> Result<Sim, SimError> {
+        Sim::with_plants(world, ground, Arc::default())
+    }
+
+    /// [`Sim::with_ground`] with the plant species handed over from the start
+    /// ([`Sim::set_plant_species`]), so that the index is built once, with the plants in it.
+    pub fn with_plants(
+        world: World,
+        ground: Option<Ground>,
+        plants: Arc<BTreeMap<String, PlantSpecies>>,
+    ) -> Result<Sim, SimError> {
+        // The index starts with the plants it was given, so that the take-over below enters
+        // them as members.
+        let index = SpatialIndex::build_with_plants(&World::new("", 0), Arc::clone(&plants));
         let mut sim = Sim {
             world: World::new("", 0),
             heights: None,
@@ -497,8 +518,8 @@ impl Sim {
             bodies: BTreeMap::new(),
             inputs: BTreeMap::new(),
             solids: solid::Solids::default(),
-            index: SpatialIndex::new(),
-            plant_sizes: Arc::default(),
+            index,
+            plants,
             water: water::Waters::default(),
             characters: Vec::new(),
             healths: Vec::new(),
@@ -519,6 +540,7 @@ impl Sim {
             walks: BTreeMap::new(),
             taken_over: BTreeSet::new(),
             sounds: Vec::new(),
+            revealed: BTreeMap::new(),
             timers: BTreeMap::new(),
         };
         if let (Some(terrain), Some(ground)) = (&world.terrain, ground) {
@@ -849,19 +871,53 @@ impl Sim {
         &self.projectiles
     }
 
+    /// The running world as its sight tests take it ([`perception::Sight`]).
+    fn sight(&self) -> perception::Sight<'_> {
+        perception::Sight {
+            world: &self.world,
+            heights: self.heights.as_deref(),
+            index: &self.index,
+            bodies: &self.bodies,
+            plants: &self.plants,
+            revealed: &self.revealed,
+            tick: self.tick,
+        }
+    }
+
     /// Whether character `a` sees character `b` now ([`perception`]). False when either is not
     /// a character of the running world.
     pub fn sees(&self, a: EntityId, b: EntityId) -> bool {
         match (self.world.entity(a), self.world.entity(b)) {
-            (Some(a), Some(b)) => perception::sees(
-                &self.world,
-                self.heights.as_deref(),
-                &self.index,
-                (a, self.posture_or_default(a.id)),
-                (b, self.posture_or_default(b.id)),
-            ),
+            (Some(a), Some(b)) => perception::sees(&self.sight(), a, b),
             _ => false,
         }
+    }
+
+    /// The visibility the plants leave on the best of the lines from the eyes of the character
+    /// `a` to those of the character `b` and to its chest, 0 to 1: 1 with no leaf in the way,
+    /// the share of `a`'s range within which `b` can then be seen
+    /// ([`vegetation::visibility`]). It does not say whether the line is clear: `None` when
+    /// either is not a character.
+    pub fn visibility(&self, a: EntityId, b: EntityId) -> Option<f64> {
+        match (self.world.entity(a), self.world.entity(b)) {
+            (Some(a), Some(b)) => perception::visibility(&self.sight(), a, b),
+            _ => None,
+        }
+    }
+
+    /// Whether a shot of the entity `id` was fired less than [`perception::REVEAL_S`] ago:
+    /// until then it is seen within [`perception::REVEAL_RANGE_M`] where the line is clear,
+    /// whatever the light and the leaves.
+    pub fn is_revealed(&self, id: EntityId) -> bool {
+        self.revealed
+            .get(&id)
+            .is_some_and(|until| *until > self.tick)
+    }
+
+    /// A shot of the launcher `id` reveals its shooter for [`perception::REVEAL_S`] from now.
+    fn reveal(&mut self, id: EntityId) {
+        let until = self.tick.saturating_add(perception::REVEAL_TICKS);
+        self.revealed.insert(id, until);
     }
 
     /// The posture of a character of the running world, `None` when it is not one.
@@ -937,15 +993,15 @@ impl Sim {
         &self.index
     }
 
-    /// Hands over the mature size of the plant library's species (by id, `[width, height]`
-    /// in metres), so that the index also holds the plants and a query with `plants: true`
-    /// finds them while playing ([`SpatialIndex::build_with_plant_sizes`]). The index is
-    /// built again; the simulation's own rays never hit plants, so no tick and no hash
-    /// changes.
-    pub fn set_plant_sizes(&mut self, plant_sizes: Arc<BTreeMap<String, [f64; 2]>>) {
-        self.plant_sizes = plant_sizes;
-        self.index =
-            SpatialIndex::build_with_plant_sizes(&self.world, Arc::clone(&self.plant_sizes));
+    /// Hands over the plant library's species (by id: their mature size, where their leaves
+    /// begin and how thick these are), so that the index also holds the plants, a query with
+    /// `plants: true` finds them while playing, and the crowns hide a character from another
+    /// ([`vegetation`]). The index is built again. The simulation's own rays never hit plants;
+    /// what a character sees may change from its next decision, and nothing of it is written
+    /// into the state hash.
+    pub fn set_plant_species(&mut self, plants: Arc<BTreeMap<String, PlantSpecies>>) {
+        self.plants = plants;
+        self.index = SpatialIndex::build_with_plants(&self.world, Arc::clone(&self.plants));
     }
 
     /// How many solids the steps have tested so far: a count of the work of character
@@ -1072,6 +1128,7 @@ impl Sim {
         self.magazines.insert(id, magazine);
         self.next_projectile = self.next_projectile.saturating_add(1);
         self.projectiles.push(projectile);
+        self.reveal(id);
         let tick = self.tick;
         for kind in heard {
             self.note_sound(&kind);
@@ -1132,6 +1189,9 @@ impl Sim {
                 shots: self.magazines.get(&id).map_or(0, |m| m.shots),
                 heard,
                 bodies: &self.bodies,
+                plants: &self.plants,
+                revealed: &self.revealed,
+                tick: self.tick,
             };
             let mut next = *brain;
             let walk = self.walks.get_mut(&id);
@@ -1195,6 +1255,7 @@ impl Sim {
                 events.extend(heard);
                 let point = combat::muzzle(entity, launcher, &posture);
                 self.record(id, self.tick.saturating_add(1), fired, point);
+                self.reveal(id);
             } else if wants && magazine.left == 0 {
                 // Pulled on an empty magazine: said once per pull, while it lasts.
                 if self.dry_pulled.insert(id) {
@@ -1257,6 +1318,8 @@ impl Sim {
     pub fn step(&mut self, ticks: u32) {
         let ids: Vec<EntityId> = self.bodies.keys().copied().collect();
         for _ in 0..ticks.min(MAX_STEP_TICKS) {
+            // A reveal ends with the tick it was counted to.
+            self.revealed.retain(|_, until| *until > self.tick);
             self.think();
             self.turn_all();
             self.adjust_stances();
@@ -1632,6 +1695,7 @@ impl Sim {
         };
         self.taken_over.retain(|id| self.brains.contains_key(id));
         self.sounds.retain(|(id, _)| self.brains.contains_key(id));
+        self.revealed.retain(|id, _| world.entity(*id).is_some());
         self.watch.times = events::Watch::times_of_triggers(&world);
         // A timer the new world no longer has loses its countdown; one it keeps, runs on to
         // the end it was given, whatever its duration now.

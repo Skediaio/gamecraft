@@ -8,7 +8,9 @@
 //! ([`plant_cylinder`]): its trunk where its species has one, else the cylinder around the whole
 //! plant. Characters are not hit yet. A ray that starts inside a shape hits it at distance 0.
 //! The ray maths is [`gamecraft_sim::ray`], the very code the simulation uses for projectiles
-//! and perception (which never hit plants).
+//! and perception (which never hit plants: a line of sight says beside `clear` how much the
+//! leaves along it leave visible, [`gamecraft_sim::vegetation`], as a character's sight counts
+//! it).
 //!
 //! `query.ground` is `query.ground_height` for many points at once, for the generator of a
 //! large map that needs the ground under a thousand piers: one call, however many points.
@@ -21,6 +23,7 @@ use crate::session::{Handler, Registration, Session};
 use crate::spec::{CommandSpec, ParamType as T, param, spec};
 use gamecraft_math::{Portable, rad_to_deg};
 use gamecraft_sim::ray::{self, Found, PlantCylinder, along, normalize};
+use gamecraft_sim::vegetation;
 use gamecraft_world::{Entity, WaterArea, depth_at, surface_at, water_areas};
 use serde_json::{Map, Value, json};
 
@@ -359,7 +362,13 @@ fn line_of_sight_spec() -> CommandSpec {
              with the hit rules of query.raycast (the terrain and every shape, solid or not; \
              with plants: true the plants too, as query.raycast hits them). \
              A hit within 1 mm of `to` does not block, so a point on the ground or on a shape \
-             can be seen. A `from` inside a shape is blocked at distance 0. {NOT_HIT}"
+             can be seen. A `from` inside a shape is blocked at distance 0. `visibility` is \
+             what the leaves of the plants along the line leave of it, 0 to 1, as a \
+             character's sight counts them (design/ballistics.md, Perception): 1 with none, \
+             exp(-sum of a plant's leaf density times the length inside its crown); a line \
+             that starts inside a crown does not count its first metre in it, so a character \
+             in a bush sees out. What a character sees is its range times this, farther for a \
+             moving target. {NOT_HIT}"
         ),
         vec![
             param("from", T::Point3, "Where the line starts (an eye, say).")
@@ -375,8 +384,9 @@ fn line_of_sight_spec() -> CommandSpec {
             )
             .default(json!(false)),
         ],
-        "{clear: bool, distance_m (from `from` to `to`), blocked_by (when not clear): {kind, \
-         entity, name (for an entity), plant (for a plant), point, distance_m}}",
+        "{clear: bool, distance_m (from `from` to `to`), visibility (0 to 1), blocked_by (when \
+         not clear): {kind, entity, name (for an entity), plant (for a plant), point, \
+         distance_m}}",
         json!({"from": [0, 3, 0], "to": [8, 3, -10]}),
     )
     .query()
@@ -386,32 +396,46 @@ fn line_of_sight(session: &Session, p: Params<'_>) -> Result<Value, CommandError
     let from = p.point3("from")?.ok_or_else(|| bad("missing `from`"))?;
     let to = p.point3("to")?.ok_or_else(|| bad("missing `to`"))?;
     let plants = p.bool("plants")?.unwrap_or(false);
-    let sight = session
-        .with_index(|index| {
-            let (world, heights) = (session.current_world(), session.current_heights());
-            if plants {
-                ray::line_of_sight_counted_with_plants(
-                    world,
-                    heights,
-                    Some(index),
-                    from,
-                    to,
-                    &plant_cylinder,
-                )
-                .0
-            } else {
-                ray::line_of_sight_in(world, heights, Some(index), from, to, |_| false)
-            }
-        })
-        .ok_or_else(|| {
-            bad(format!(
-                "`from` {from:?} and `to` {to:?} are too far apart to measure"
-            ))
-        })?;
+    // What the leaves leave of the line, as a character's sight counts it: whether it asks
+    // for plants to block or not.
+    let (sight, visibility) = session.with_index(|index| {
+        let (world, heights) = (session.current_world(), session.current_heights());
+        let sight = if plants {
+            ray::line_of_sight_counted_with_plants(
+                world,
+                heights,
+                Some(index),
+                from,
+                to,
+                &plant_cylinder,
+            )
+            .0
+        } else {
+            ray::line_of_sight_in(world, heights, Some(index), from, to, |_| false)
+        };
+        (
+            sight,
+            vegetation::visibility(world, Some(index), &session.plant_species(), from, to),
+        )
+    });
+    let sight = sight.ok_or_else(|| {
+        bad(format!(
+            "`from` {from:?} and `to` {to:?} are too far apart to measure"
+        ))
+    })?;
     let Some(found) = sight.blocked_by else {
-        return Ok(json!({"clear": true, "distance_m": sight.distance_m}));
+        return Ok(json!({
+            "clear": true,
+            "distance_m": sight.distance_m,
+            "visibility": visibility,
+        }));
     };
     let mut b = describe(session, &found, from, sight.direction);
     b.remove("normal");
-    Ok(json!({"clear": false, "distance_m": sight.distance_m, "blocked_by": Value::Object(b)}))
+    Ok(json!({
+        "clear": false,
+        "distance_m": sight.distance_m,
+        "visibility": visibility,
+        "blocked_by": Value::Object(b),
+    }))
 }

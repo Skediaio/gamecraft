@@ -583,6 +583,14 @@ Pulled forward on 2026-11-28 (the owner wants controls as rich as a military sim
   is not at the default. **Open:** the model's visible crouch and prone pose (the instance is
   placed by position and facing only), a lean stopped by a wall, a lying body's length as a
   collider.
+- ~~**Vegetation hides, movement shows**~~: done 2026-11-28 (`design/ballistics.md`, *Cover in
+  vegetation`). The leaves of every plant along a line of sight take visibility away by
+  Beer-Lambert (densities per kind of plant in `species.list`); the seer's own bush leaves the
+  first metre free, so a character in a bush sees out and is seen only near; a moving target is
+  seen 1.5 to 2 times as far, a prone one in grass less; a shot shows the shooter for two
+  seconds within 300 m. `query.line_of_sight` says `visibility`, `gm.sight` and `gm.overview`
+  say `revealed`. Nothing in the state hash. **Open:** a density per plant, the season (a
+  crown out of leaf), `query.raycast` reporting the leaves along its way.
 - **Controls as data** (actions, bindings, layered defaults; the window's keys and the gamepad):
   in progress, another branch.
 

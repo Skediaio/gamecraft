@@ -1,7 +1,8 @@
 # Projectiles, ballistics, damage and simple behaviour
 
 The mechanisms prototype P2 (a skirmish: a small map, one rifle, a few enemies) needs. Status:
-built 2026-11-18 (see *As built*). The rifle, its cartridge and the enemies are pack data; everything here
+built 2026-11-18 (see *As built*); cover in vegetation, the range a moving target is seen at
+and the flash of a shot were added 2026-11-28 (see *Cover in vegetation*). The rifle, its cartridge and the enemies are pack data; everything here
 names no weapon (AGENTS.md rule 16).
 
 ## Projectiles
@@ -48,11 +49,12 @@ from `current`. Reaching 0 produces a `down` event and the character stops takin
 
 Enough for enemies that patrol and react; navigation proper is M7.
 
-- **Seeing**: a character sees another when it is within `view_range_m`, within its field of
-  view, and `query.line_of_sight` from eye to eye (and to the chest) is clear. The range
-  shrinks with the light (night, sun elevation), with mist and rain (the same extinction the
-  renderer uses for its fog, so what a player cannot see in the picture an enemy cannot see
-  either) and with the target's cover in vegetation (later).
+- **Seeing**: a character sees another when it is within its range, within its field of view,
+  and `query.line_of_sight` from eye to eye (or to the chest) is clear. The range shrinks with
+  the light (night, sun elevation), with mist and rain (the same extinction the renderer uses
+  for its fog, so what a player cannot see in the picture an enemy cannot see either) and with
+  the leaves along the line; a moving target is seen farther, and for a while after its shot a
+  shooter is seen whatever the leaves (*Cover in vegetation*, below).
 - **Hearing**: a shot produces a `heard` event for every character within a range that falls
   with distance.
 - **Behaviour** component: `behaviour {mode: "idle" | "patrol" | "guard", route: [[x, z], ...], team, engage_range_m, aim_error_mrad, reaction_s}`.
@@ -61,6 +63,70 @@ Enough for enemies that patrol and react; navigation proper is M7.
   hearing a shot it turns towards the sound and searches there; it returns to its route when
   it has seen nothing for a while. Its decisions are made from the same input records a player
   uses, so an agent can take over any enemy by sending input.
+
+## Cover in vegetation, movement and the flash of a shot
+
+Built 2026-11-28 (`gamecraft-sim/src/vegetation.rs` and `perception.rs`; the numbers in the
+table below).
+
+A plant is no wall to a line of sight: its leaves take visibility away, as the mist does. The
+simulation takes every plant as a **crown**: an ellipsoid standing on the entity's position, as
+wide as the species' mature width and as tall as its mature height above the point where its
+leaves begin (the ground for a bush, grass and ground cover; the top of the trunk for a tree, a
+conifer or a palm), sized by the plant's growth and the entity's scale as the renderer sizes
+it. A trunk hides nobody: it is only what a ray hits with `plants: true`.
+
+Along the line from the seer's eye to the target's eye, and to its chest:
+
+```text
+visibility = exp(-sum over the crowns the line crosses of density * length inside)
+seen when distance <= range * motion * visibility        (the eye line or the chest line)
+motion = 1 still;  1 + 0.5 * min(speed / walk_speed, 2) when the target moves
+range = min(view_range * light, visibility of the air)   (as above)
+```
+
+- **The seer's own bush hides little of what it sees outward.** A line that starts inside a
+  crown does not count its first metre (`OWN_CROWN_FREE_M`) inside *that* crown. A character
+  half a metre inside a bush sees out as if it stood in the open, and is seen from outside only
+  within the share of the seer's range the half metre of leaves leaves. A line that starts
+  outside every crown counts every leaf: a hedge between two characters hides both ways.
+- **Movement shows.** A target faster than 0.05 m/s (`MOVING_SPEED_MPS`) is seen farther: 1.5
+  times as far at its walking speed and twice from its running speed on, linear in between
+  (`MOTION_RANGE_FACTOR`), the same shares by which it shoots worse when it moves.
+- **A prone target in grass is seen less** because the lines to its eyes (0.33 m up, ahead of
+  its feet) and to its chest lie in the tufts, where a standing character's lie above them:
+  geometry alone, so on bare ground the posture hides nothing.
+- **A shot shows the shooter.** For 2.0 s (`REVEAL_S`) after a shot of its launcher the shooter
+  is seen within 300 m (`REVEAL_RANGE_M`, and no farther than the mist and the rain let one
+  see) wherever the line is clear and the target is in the field of view: the flash, whatever
+  the light and the leaves. `gm.overview` and `gm.sight` say `revealed`. It is not in the state
+  hash: it follows from the shots, which the journal replays.
+
+How thick the leaves are, per metre, by kind of plant (`species.list` says it of every species,
+`leaf_density_per_m`, with where its crown begins, `crown_base_m`):
+
+| kind | density (1/m) | half the visibility gone after | what it hides |
+|---|---|---|---|
+| tree | 0.8 | 0.87 m | a crown from 3 m up: whoever is looked down on through it |
+| conifer | 1.5 | 0.46 m | a dense canopy; the mountain pine a cover 1.5 m high |
+| palm | 0.5 | 1.39 m | little: open fronds, high up |
+| shrub | 4 | 0.17 m | a character inside it or behind it |
+| hedge | 6 | 0.12 m | everyone behind it, both ways |
+| grass | 2 | 0.35 m | what lies in it: a prone character |
+| perennial | 1.5 | 0.46 m | a crouched or lying character in a border |
+| fern | 2 | 0.35 m | the same |
+| ground cover | 4 | 0.17 m | nothing that stands: it lies too low |
+| climber | 4 | 0.17 m | a character seen through a green wall |
+
+With the default view range of 300 m, by day: in the open a character is seen at 300 m; half a
+metre inside a shrub at 41 m (`exp(-2)` of the range); a metre inside at 5.5 m; behind a hedge
+0.6 m thick at 8 m; walking in the open at 450 m, running at 600 m (a patrol with a view range
+of 120 m: 180 m and 240 m). A simulation that was not handed the species (a `Sim` on its own)
+sees through every plant.
+
+Not yet: a density of a single plant (a sparse hedge) other than its kind's; the season (a
+deciduous crown out of leaf); what the wind does to the leaves; `query.raycast`, which reports
+a hit, not the leaves along its way.
 
 ## Open
 
@@ -82,7 +148,9 @@ Enough for enemies that patrol and react; navigation proper is M7.
 - A character's team is its behaviour's `team`, else a `team:<name>` tag; a character without a
   team is never engaged.
 - Sight range is `min(view_range * light, 3.912 / (mist + rain extinction))`, with light 0.15 at
-  night (sun at or below -12 degrees) and 1 by day (+6 degrees and above), linear between.
+  night (sun at or below -12 degrees) and 1 by day (+6 degrees and above), linear between;
+  since 2026-11-28 also times what the leaves along the line leave of it, and 1.5 to 2 times
+  for a target that moves (*Cover in vegetation*).
 - Wind is given at 10 m above the ground and follows a logarithmic profile with a roughness
   length of 0.03 m.
 - Every shape stops a shot, solid or not; a shooter cannot hit itself in the first 0.25 s; the
