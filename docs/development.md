@@ -55,19 +55,23 @@ export CARGO_TARGET_DIR=<scratch>/gamecraft-agent-<name>/target
 
 ## The VisionCraft dependency
 
-`visioncraft-render` and `visioncraft-flora` are git dependencies pinned to one rev in the root
-`Cargo.toml`. Only the crates named in rule 13 of `AGENTS.md` depend on them, and
-`cargo xtask layers` checks that.
+`visioncraft-render` and `visioncraft-flora` are git dependencies pinned to one release tag of
+VisionCraft in the root `Cargo.toml` (`tag = "v0.1.0"`; until 2026-11-29 a commit, `rev`). Only
+the crates named in rule 13 of `AGENTS.md` depend on them, and `cargo xtask layers` checks that.
 
 ### Updating VisionCraft
 
-1. Change the `rev` of both entries in the root `Cargo.toml` to the new commit, and run
-   `cargo update -p visioncraft-render -p visioncraft-flora`.
+1. Change the `tag` of both entries in the root `Cargo.toml` to the new release tag, and run
+   `cargo update -p visioncraft-render -p visioncraft-flora`. `Cargo.lock` then names the commit
+   the tag points at, so a `--locked` build stays on it even if the tag were moved; list what
+   else the lock changed, if anything.
 2. Run `cargo xtask ci`. What breaks is in `gamecraft-render` or in the engine's `plants`
    module, by construction.
 3. Render the worked example of `docs/agent.md` and look at the picture: a renderer change can
-   be valid code and a different image.
-4. Say in the commit which VisionCraft commit it moves to and what had to follow.
+   be valid code and a different image. Compare the pictures of the tests with those of the
+   previous tag, and change what a test expects only where the difference is one VisionCraft
+   made on purpose (name its commit).
+4. Say in the commit which VisionCraft release it moves to and what had to follow.
 
 `wgpu` and `glam` must stay on the versions VisionCraft's renderer uses, since its types cross
 the boundary; move them in the same change when VisionCraft moves.
@@ -90,5 +94,7 @@ cargo --config .cargo/config.local.toml test -p gamecraft-render
 ```
 
 Paths in that file are relative to the directory that holds `.cargo`. The change is finished
-when VisionCraft's side is on its `main` and the rev here points at it; a commit never depends on
-the local file.
+when VisionCraft has released what it needs and the tag here points at that release; a commit
+never depends on the local file. A branch that waits for the release may pin a commit (`rev`) of
+VisionCraft's integration branch meanwhile; what is merged into `main` pins a tag
+(`docs/decisions.md`, 2026-11-29).

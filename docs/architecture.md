@@ -176,7 +176,7 @@ specified exactly, apart from NaN bit patterns, which the simulation never store
 
 ## The VisionCraft boundary
 
-GameCraft uses two crates of VisionCraft as git dependencies pinned to one rev:
+GameCraft uses two crates of VisionCraft as git dependencies pinned to one release tag:
 `visioncraft-render` (the wgpu renderer: meshes, materials, instanced items, terrain chunks,
 physical sky, atmosphere, clouds, wind, water, shadows, post-processing) and `visioncraft-flora`
 (procedural, deterministic plants). Rule 13 keeps them behind `gamecraft-render` and the

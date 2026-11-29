@@ -8,6 +8,31 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-11-29: GameCraft pins VisionCraft by release tag
+
+`visioncraft-render` and `visioncraft-flora` are pinned to one release tag of VisionCraft in the
+root `Cargo.toml`, `tag = "v0.1.0"` (its first release), where they were pinned to a commit of
+its integration branch, `rev = "cf8993a"`, from 2026-11-18. One tag for both crates, moved on
+purpose, as the rev was (`docs/development.md`, *Updating VisionCraft*). The move to the first
+release is the occasion; the rule stands for the next ones.
+
+**Why.** A release has a name that a person finds again and GameCraft's release notes can
+cite (the release pipeline reads the pin from the manifest for them). A commit of an
+integration branch is neither. Reproducibility does not rest on the tag staying where it is:
+`Cargo.lock` records the commit the tag pointed at when the lock was written
+(`?tag=v0.1.0#2e435e64`), a `--locked` build uses that commit, and nothing moves until the pin
+is changed and the lock regenerated. Between two releases VisionCraft goes on changing on its
+branch: GameCraft takes the releases, not every commit, so each move is one gate and one
+comparison of the test pictures with those of the release before.
+
+**What follows.** A branch that needs a VisionCraft change which is not released yet may pin a
+commit (`rev`) of VisionCraft's integration branch meanwhile; what is merged into `main` pins a
+tag. The move to `v0.1.0` changed no line of Rust in GameCraft: every API change between the two
+revisions is additive (`TerrainLayer::detail` with `TerrainDetail`; five `PalmParams` fields,
+whose defaults keep every existing species as it was; `FlowerShape::Bunch`,
+`BarkPattern::LeafBases`; new species). What the lock changed besides the two crates is in the
+commit that moved the pin.
+
 ### 2026-11-28: Controls are data: actions, bindings, layered defaults
 
 The owner asked for controls as rich as a military simulator's, all rebindable (M10, pulled
@@ -1915,7 +1940,8 @@ A window comes second and is thin. Reason: the first user of the engine is an ag
 `visioncraft-render` and `visioncraft-flora` are used directly, pinned to one rev, and only the
 crates of rule 13 may touch them. Reason: it is the fastest start, and VisionCraft is changing
 quickly, so the surface that can break is kept to one adapter. Pulling the shared parts into a
-repository of their own waits until it is clear which parts the engine really uses.
+repository of their own waits until it is clear which parts the engine really uses. The pin is a
+release tag since 2026-11-29 (the first entry above); the adapter stays.
 
 ### 2026-11-18: Own world model, no engine framework, no ECS crate
 

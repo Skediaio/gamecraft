@@ -13,7 +13,7 @@ step 2 on is, and no command steps a body yet. The evidence remains the spike in
 
 - `rapier3d-f64` 0.36.1 (Apache-2.0), or `rapier3d` if the owner prefers f32 (*f32 or f64*,
   below), with its `enhanced-determinism` feature and without `parallel` and `simd8`. The version
-  is pinned exactly and moves on purpose, as VisionCraft's rev does.
+  is pinned exactly and moves on purpose, as VisionCraft's release tag does.
 - One adapter module, `gamecraft-sim/src/physics.rs`, the only file that names a Rapier type.
   It speaks the engine's terms (an entity's shape or model, a pose in metres and degrees, a
   tick), answers `SimError` sentences where the library would panic, and refuses what the library

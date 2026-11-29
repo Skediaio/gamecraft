@@ -179,8 +179,9 @@ a panic. Don't ship a feature by adding a panic path; fix a crash before buildin
 13. **VisionCraft stays behind an adapter.** Only `gamecraft-render` depends on
     `visioncraft-render`, and only `gamecraft-render` and `gamecraft-engine` (its `plants`
     module) depend on `visioncraft-flora`. No VisionCraft type appears in a public signature of
-    any other crate. VisionCraft is under active development: a new rev may change its API, and
-    then one adapter changes, not the engine. Same stack and versions where we overlap (wgpu,
+    any other crate. GameCraft pins a release tag of VisionCraft (`docs/decisions.md`, 2026-11-29).
+    VisionCraft is under active development: a new release may change its API, and then one
+    adapter changes, not the engine. Same stack and versions where we overlap (wgpu,
     glam, WGSL). A renderer feature the game needs is built in VisionCraft, not copied here.
 14. **Clean room.** Work only from public specifications, papers, textbooks and openly licensed
     code. Nothing from closed engines or games: no code, shaders, assets, file formats, UI
@@ -205,8 +206,8 @@ a panic. Don't ship a feature by adding a panic path; fix a crash before buildin
     `enhanced-determinism`), and only `gamecraft-sim/src/physics.rs` names the library; no other
     file does, and `cargo xtask layers` refuses the dependency anywhere else
     (`docs/design/physics.md`). The version moves on purpose, with the physics scenario of
-    `gamecraft-wasmcheck` re-pinned natively and compared with wasm in CI, as VisionCraft's rev
-    does.
+    `gamecraft-wasmcheck` re-pinned natively and compared with wasm in CI, as VisionCraft's
+    release tag does.
 
 ## 4. Picking work
 
