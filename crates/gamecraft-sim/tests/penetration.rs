@@ -38,6 +38,7 @@ fn m855() -> Launcher {
         diameter_mm: Some(5.7),
         penetrator: 0.6,
         tissue_depth_m: None,
+        sound_db: None,
     }
 }
 

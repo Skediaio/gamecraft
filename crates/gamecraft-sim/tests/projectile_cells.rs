@@ -192,7 +192,7 @@ fn fire(sim: &mut Sim, guns: &[EntityId], seed: u64, aimed: bool) {
 fn combat_events(sim: &mut Sim) -> Vec<String> {
     sim.take_events()
         .iter()
-        .filter_map(|e| match e.kind {
+        .filter_map(|e| match &e.kind {
             EventKind::Hit {
                 projectile,
                 shooter,
@@ -433,8 +433,8 @@ fn a_shooter_does_not_hit_itself_while_the_grace_lasts() {
 /// tests some.
 #[test]
 fn rounds_over_a_crowd_test_a_fraction_of_a_character_per_substep() {
-    let mut world = crowd(1000, 31, false);
-    let guns = add_guns(&mut world);
+    let mut world = crowd(1000, 31, false, false);
+    let guns = add_guns(&mut world, false);
     let mut sim = Sim::new(world).unwrap();
     sim.step(1);
     fire(&mut sim, &guns, 77, true);

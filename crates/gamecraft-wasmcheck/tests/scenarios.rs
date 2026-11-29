@@ -292,7 +292,6 @@ fn the_scatter_on_a_slope_tilts_its_copies_and_flat_ground_does_not() {
     assert_eq!(o.hashes[8].1, "300", "{:?}", o.hashes[8]);
     // A document read from its text is written the same.
     assert_eq!(o.hashes[5].1, o.hashes[6].1);
-    assert!(o.hashes.iter().all(|(_, h)| h.len() == 16));
 }
 
 #[test]

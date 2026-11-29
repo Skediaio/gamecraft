@@ -32,9 +32,12 @@ fn m855(depth: Option<f64>) -> Launcher {
         muzzle_height_m: 1.5,
         max_flight_s: 10.0,
         sound_range_m: 0.0,
+        sight_height_m: None,
+        zero_m: None,
         diameter_mm: Some(5.7),
         penetrator: 0.6,
         tissue_depth_m: depth,
+        sound_db: None,
     }
 }
 
