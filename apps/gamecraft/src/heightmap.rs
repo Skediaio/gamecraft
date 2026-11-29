@@ -3,12 +3,19 @@
 //! keeps them beside its world (`terrain/heightmap/`), each fetched once and decoded by the
 //! reader of a native host ([`gamecraft_project::read_tiles`]), then handed to the world, so
 //! the page has the ground the window has from a project and the simulation starts. How a
-//! file is fetched is the caller's (the browser fetches over HTTP); the loading itself is
-//! plain and is tested natively.
+//! file is fetched is the caller's (the browser fetches over HTTP, a few tiles in flight at a
+//! time through [`crate::limited`]); the loading itself is plain and is tested natively.
+//! Whatever order the answers come in, what is said of the tiles keeps their order.
 
 use gamecraft_world::{Heightmap, World};
 use std::collections::BTreeMap;
 use std::future::Future;
+
+/// How many tiles of a heightmap are in flight at once (asked for and not yet answered):
+/// eight of them share a slow link where one after another waits for each, and the next
+/// starts as one of them answers ([`crate::limited::map`]). A tile is about 66 KB; a
+/// 1025 x 1025 map has 64 of them (8 by 8), 1153 x 1153 has 81.
+pub const TILES_IN_FLIGHT: usize = 8;
 
 /// The folder of the world file at `url`, ending in `/` (nothing for a file in the page's
 /// own folder): the tiles of its heightmap are fetched under it, at the paths a project has
@@ -35,10 +42,12 @@ pub struct Ground {
 /// a tile's path beside the world file (`terrain/heightmap/tile_<tx>_<tz>.bin`; the caller
 /// prefixes the folder they are served from) or says why it cannot, and hands the samples to
 /// the world ([`World::set_heightmap`]): only what the document names is taken. A world whose
-/// terrain names no heightmap, or that already holds its samples, fetches nothing. A tile
-/// that cannot be fetched is in [`Ground::failed`], with its file. A tile that cannot be
-/// fetched or read leaves the ground missing ([`Ground::problem`] says which file and what is
-/// wrong with it): nothing panics and the world is as it was.
+/// terrain names no heightmap, or that already holds its samples, fetches nothing. The tiles
+/// are asked for in their order, [`TILES_IN_FLIGHT`] at a time, and every one is asked for;
+/// the answers may come in any order. A tile that cannot be fetched is in [`Ground::failed`]
+/// with its file, in tile order. A tile that cannot be fetched or read leaves the ground
+/// missing ([`Ground::problem`] says which file and what is wrong with it: the first bad tile
+/// by tile order): nothing panics and the world is as it was.
 pub async fn load<F, Fut>(world: &mut World, mut fetch: F) -> Ground
 where
     F: FnMut(String) -> Fut,
@@ -51,21 +60,27 @@ where
         return Ground::default();
     };
     let (tx, tz) = Heightmap::tiles_of(*cols, *rows);
-    // Every tile is fetched first (a fetch is awaited; the reader asks for a tile's bytes
-    // without awaiting), row-major from (0, 0); then all of them go through the one reader.
-    let mut fetched: BTreeMap<(i32, i32), Result<Vec<u8>, String>> = BTreeMap::new();
-    let mut failed = Vec::new();
-    for tz_i in 0..tz {
-        for tx_i in 0..tx {
-            let place = (tx_i as i32, tz_i as i32);
-            let file = gamecraft_project::tile_path(place.0, place.1);
-            let got = fetch(file.clone()).await;
-            if let Err(why) = &got {
-                failed.push((file, why.clone()));
-            }
-            fetched.insert(place, got);
-        }
-    }
+    // Every tile is fetched first (the reader asks for a tile's bytes without awaiting):
+    // row-major from (0, 0), a few in flight at a time, so each is asked for in tile order
+    // and the answers come in whatever order the link gives. Then all of them go through
+    // the one reader, which sees them in tile order.
+    let places: Vec<(i32, i32)> = (0..tz)
+        .flat_map(|tz_i| (0..tx).map(move |tx_i| (tx_i as i32, tz_i as i32)))
+        .collect();
+    let answers = crate::limited::map(places.clone(), TILES_IN_FLIGHT, |place| {
+        fetch(gamecraft_project::tile_path(place.0, place.1))
+    })
+    .await;
+    let fetched: BTreeMap<(i32, i32), Result<Vec<u8>, String>> =
+        places.iter().copied().zip(answers).collect();
+    // Each tile that could not be fetched, with its file: in tile order, not arrival order.
+    let failed = places
+        .iter()
+        .filter_map(|&place| {
+            let why = fetched.get(&place)?.as_ref().err()?;
+            Some((gamecraft_project::tile_path(place.0, place.1), why.clone()))
+        })
+        .collect();
     let mut ground = Ground {
         tiles: 0,
         problem: None,
@@ -100,6 +115,7 @@ where
 mod tests {
     use super::*;
     use crate::game::Game;
+    use crate::limited::slow::{Log, Slow, answered, asked, at, most_in_flight};
     use gamecraft_world::{Terrain, TerrainSource};
     use serde_json::json;
     use std::cell::RefCell;
@@ -325,6 +341,125 @@ mod tests {
             "{problem}"
         );
         assert!(world.heightmap().is_some_and(Heightmap::is_empty));
+    }
+
+    /// A wide map for the tests of fetching a few tiles at a time: 1026 x 2 samples are nine
+    /// tiles in a row (a tile holds 128 cells: 129 samples are one tile, 130 are two).
+    const WIDE_COLS: u32 = 1026;
+    const WIDE_TILES: usize = 9;
+
+    /// The nine tiles of the wide map as a page serves them, by tile; `None` is a tile the
+    /// page does not serve.
+    fn wide_tiles() -> (Heightmap, Vec<Option<Vec<u8>>>) {
+        // More tiles than are in flight at once, or nothing would wait for a place.
+        const { assert!(WIDE_TILES > TILES_IN_FLIGHT) };
+        let map = Heightmap::from_samples(WIDE_COLS, 2, sample).unwrap();
+        assert_eq!(Heightmap::tiles_of(map.cols(), map.rows()), (WIDE_TILES, 1));
+        let files: Vec<Option<Vec<u8>>> = gamecraft_project::encode_tiles(&map)
+            .into_values()
+            .map(Some)
+            .collect();
+        assert_eq!(files.len(), WIDE_TILES);
+        (map, files)
+    }
+
+    /// `fetch` for [`load`] over `files` (by tile, row-major from 0), each tile answering
+    /// `waits(tile)` polls after it was asked for, noted in `log`.
+    fn slow_page(
+        files: Vec<Option<Vec<u8>>>,
+        log: Log,
+        waits: impl Fn(usize) -> usize,
+    ) -> impl FnMut(String) -> Slow {
+        let mut tile = 0;
+        move |file: String| {
+            let answer = files
+                .get(tile)
+                .cloned()
+                .flatten()
+                .ok_or_else(|| format!("{file} answered 404 Not Found"));
+            let fetch = Slow::new(tile, waits(tile), answer, log.clone());
+            tile += 1;
+            fetch
+        }
+    }
+
+    #[test]
+    fn the_tiles_are_fetched_a_few_at_a_time_and_asked_for_in_tile_order() {
+        // A slow link: tile n answers n + 1 polls after it was asked for.
+        let (map, files) = wide_tiles();
+        let log: Log = Rc::new(RefCell::new(Vec::new()));
+        let mut world = naming(&map);
+        let ground = pollster::block_on(load(&mut world, slow_page(files, log.clone(), |n| n + 1)));
+        // The ground is the heightmap the document names, as it is one tile at a time.
+        assert_eq!(
+            ground,
+            Ground {
+                tiles: WIDE_TILES,
+                problem: None,
+                failed: Vec::new(),
+            }
+        );
+        assert_eq!(
+            world.heightmap().map(Heightmap::content_hash),
+            Some(map.content_hash())
+        );
+        assert!(Game::new(world).session().live().is_some(), "sim.start ran");
+        // Asked for in tile order, each once.
+        assert_eq!(asked(&log), (0..WIDE_TILES).collect::<Vec<_>>());
+        // At most TILES_IN_FLIGHT in flight (asked for and not answered), and that many at
+        // the busiest.
+        assert_eq!(most_in_flight(&log), TILES_IN_FLIGHT, "{:?}", log.borrow());
+        // The ninth tile waited for a free place: it is asked for once the first answered.
+        let (ninth, first) = (
+            at(&log, &format!("ask {}", WIDE_TILES - 1)),
+            at(&log, "answer 0"),
+        );
+        assert!(
+            matches!((ninth, first), (Some(n), Some(f)) if n > f),
+            "ninth asked at {ninth:?}, first answered at {first:?}: {:?}",
+            log.borrow()
+        );
+    }
+
+    #[test]
+    fn however_the_answers_arrive_the_failed_tiles_and_the_first_problem_are_in_tile_order() {
+        // Tile n answers 8 - n polls after it was asked for: the later the tile, the sooner its
+        // answer comes, so the answers do not arrive in tile order.
+        // Tile 5 is not served; tile 2 is served, but is not a tile. Both come before tile 0.
+        let (map, mut files) = wide_tiles();
+        files.get_mut(5).unwrap().take();
+        files[2] = Some(b"not a tile".to_vec());
+        let log: Log = Rc::new(RefCell::new(Vec::new()));
+        let mut world = naming(&map);
+        let ground = pollster::block_on(load(&mut world, slow_page(files, log.clone(), |n| 8 - n)));
+        // The answers did not arrive in tile order.
+        assert_ne!(
+            answered(&log),
+            (0..WIDE_TILES).collect::<Vec<_>>(),
+            "{:?}",
+            log.borrow()
+        );
+        // What is said keeps the tile order: each tile that could not be fetched, with its
+        // file; and the first bad tile by tile order is the problem (2 comes before 5),
+        // whatever arrived first. The ground is still missing.
+        assert_eq!(
+            ground.failed,
+            [(
+                "terrain/heightmap/tile_5_0.bin".to_string(),
+                "terrain/heightmap/tile_5_0.bin answered 404 Not Found".to_string(),
+            )]
+        );
+        let problem = ground.problem.as_deref().unwrap();
+        assert!(
+            problem.starts_with("tile (2, 0) (`tile_2_0.bin`): ") && problem.contains("GCHEIGHT1"),
+            "{problem}"
+        );
+        assert_eq!(ground.tiles, 0);
+        assert!(world.heightmap().is_some_and(Heightmap::is_empty));
+        assert!(
+            Game::new(world).session().live().is_none(),
+            "no ground, no simulation"
+        );
     }
 
     /// A folder of its own under the system's temporary folder, removed when dropped.

@@ -162,13 +162,15 @@ as a project does, in files beside it, and the page fetches them itself before t
 - `terrain/heightmap/tile_<tx>_<tz>.bin`: the samples of the terrain's heightmap, which the
   document names but does not keep (real ground imported with `terrain.import`, or baked with
   `terrain.bake`). The page fetches every tile the terrain declares at that path relative to
-  the `?world=` file, decodes them with the reader of a project
+  the `?world=` file, eight requests in flight at a time (a 1025 x 1025 map has 64 tiles of
+  about 66 KB), decodes them with the reader of a project
   (`gamecraft_project::read_tiles`) and hands them to the world before `sim.start`, so the
   browser has the ground the window has from a project. A tile that is missing or bad is told
-  on the console with its file, the page's card says the ground is missing, and the world is
-  shown without a simulation (nothing stands on a heightmap without its samples). A world
-  without a heightmap fetches nothing. Natively the window takes both from the same folder:
-  `file.open` reads the tiles beside the file.
+  on the console with its file, in tile order whatever order the answers came in, the page's
+  card says the ground is missing, and the world is shown without a simulation (nothing
+  stands on a heightmap without its samples). A world without a heightmap fetches nothing.
+  Natively the window takes both from the same folder: `file.open` reads the tiles beside
+  the file.
 
 **What a web deployment serves:** the build (`index.html`, the JS shim and the wasm: Trunk
 builds the page and nothing else; no step of the engine's own puts a world into `dist/`) and,
