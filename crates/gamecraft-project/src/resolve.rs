@@ -2,7 +2,7 @@
 
 use crate::ProjectError;
 use crate::fields::{PROJECT_KEYS, merge};
-use crate::layer::{Entry, LayerEntity};
+use crate::layer::{Entry, LayerEntity, LayerFiles};
 use crate::pack::{Pack, PrefabEntry};
 use crate::paths::layer_path;
 use gamecraft_world::{EntityFile, EntityId, Prefab, TerrainEdit, World, WorldError};
@@ -33,6 +33,10 @@ pub(crate) struct Resolved {
     pub prefabs: BTreeMap<String, (Prefab, String)>,
     /// The entities, in the order they were first defined.
     pub slots: Vec<Slot>,
+    /// Where each entity is among `slots`, by its string id: the index the layering kept
+    /// as it went, with the places of the entities that were taken away closed. Built once
+    /// here and read by whatever follows: the world's parent ids, the root pack's files.
+    pub ids: BTreeMap<String, usize>,
     /// Removals of ids no earlier pack defines.
     pub warnings: Vec<String>,
     /// The terrain edits of the last pack with a `terrain/edits.json`, and that file.
@@ -72,20 +76,20 @@ impl Resolved {
 
 /// The layer names of a world folder in load order: those `order` lists first, in its order,
 /// then the others by name.
-pub(crate) fn ordered<'a>(
-    names: impl Iterator<Item = &'a String>,
+pub(crate) fn ordered<'a, N: AsRef<str> + ?Sized + 'a>(
+    names: impl Iterator<Item = &'a N>,
     order: &[String],
 ) -> Vec<String> {
-    let names: Vec<&String> = names.collect();
+    let names: Vec<&str> = names.map(AsRef::as_ref).collect();
     let mut out: Vec<String> = order
         .iter()
-        .filter(|o| names.contains(o))
+        .filter(|o| names.contains(&o.as_str()))
         .cloned()
         .collect();
     let mut rest: Vec<String> = names
         .into_iter()
-        .filter(|n| !order.contains(n))
-        .cloned()
+        .filter(|n| !order.iter().any(|o| o == *n))
+        .map(str::to_string)
         .collect();
     rest.sort();
     out.extend(rest);
@@ -133,13 +137,20 @@ pub(crate) fn resolve(packs: &[&Pack], world: &str) -> Result<Resolved, ProjectE
         let Some(dir) = pack.worlds.get(world) else {
             continue;
         };
-        let mut seen: BTreeMap<&str, String> = BTreeMap::new();
-        for layer_name in ordered(dir.layers.keys(), &order) {
-            let Some(layer) = dir.layers.get(&layer_name) else {
+        let layers = LayerFiles::new(&dir.layers, &dir.cells);
+        // The removal lines read so far in this pack, by the id each removes: an id may have
+        // one line in a pack, and a removal line is one. (An entity line is known from the
+        // index: the entity is still there. An entity of this pack is never taken away
+        // before the pack's last layer: a removal of it would be a second line for its id,
+        // refused below, and a layer that replaces takes away the layers of that name of
+        // earlier packs only, a pack having one layer per name.)
+        let mut removed_here: BTreeMap<&str, String> = BTreeMap::new();
+        for layer_name in ordered(layers.names(), &order) {
+            let Some(lines) = layers.lines(&layer_name) else {
                 continue;
             };
             let file = pack.file(&layer_path(world, &layer_name));
-            if layer.replace {
+            if layers.replaces(&layer_name) == Some(true) {
                 for slot in &mut slots {
                     if slot.as_ref().is_some_and(|s| s.layer == layer_name)
                         && let Some(s) = slot.take()
@@ -148,9 +159,24 @@ pub(crate) fn resolve(packs: &[&Pack], world: &str) -> Result<Resolved, ProjectE
                     }
                 }
             }
-            for entry in &layer.entries {
+            for entry in lines {
                 let key = entry.key();
-                if let Some(earlier) = seen.insert(key, file.clone()) {
+                // Where the entity of this id is, if an earlier line defined one that is
+                // still there; looked up once, for the rule below and for the line itself.
+                let found = index.get(key).copied();
+                // An id is unique within its pack: this pack had a line for it before when
+                // its entity is still among the slots, or when that line removed it.
+                let earlier = match found {
+                    // Unreachable for a place the index names: a slot is there until it is
+                    // taken away, and then the index forgets it.
+                    Some(i) => slots
+                        .get(i)
+                        .and_then(|slot| slot.as_ref())
+                        .filter(|s| s.pack == pack.manifest.id)
+                        .map(|s| s.file.clone()),
+                    None => removed_here.get(key).cloned(),
+                };
+                if let Some(earlier) = earlier {
                     return Err(ProjectError::new(format!(
                         "the entity id `{key}` is used twice in the pack `{}`: in `{earlier}` \
                          and in `{file}`; an id is unique within its pack",
@@ -158,16 +184,20 @@ pub(crate) fn resolve(packs: &[&Pack], world: &str) -> Result<Resolved, ProjectE
                     )));
                 }
                 match entry {
-                    Entry::Removed(_) => match index.remove(key) {
-                        Some(i) => {
-                            if let Some(slot) = slots.get_mut(i) {
-                                *slot = None;
+                    Entry::Removed(_) => {
+                        match index.remove(key) {
+                            Some(i) => {
+                                // Unreachable for a place the index names (as above).
+                                if let Some(slot) = slots.get_mut(i) {
+                                    *slot = None;
+                                }
                             }
+                            None => r.warnings.push(format!(
+                                "`{file}` removes the entity `{key}`, which no earlier pack has"
+                            )),
                         }
-                        None => r.warnings.push(format!(
-                            "`{file}` removes the entity `{key}`, which no earlier pack has"
-                        )),
-                    },
+                        removed_here.insert(key, file.clone());
+                    }
                     Entry::Entity(e) => {
                         let slot = Slot {
                             key: key.to_string(),
@@ -176,7 +206,7 @@ pub(crate) fn resolve(packs: &[&Pack], world: &str) -> Result<Resolved, ProjectE
                             file: file.clone(),
                             entity: Some(e.clone()),
                         };
-                        match index.get(key).and_then(|i| slots.get_mut(*i)) {
+                        match found.and_then(|i| slots.get_mut(i)) {
                             Some(existing) => *existing = Some(slot),
                             None => {
                                 index.insert(key.to_string(), slots.len());
@@ -188,7 +218,27 @@ pub(crate) fn resolve(packs: &[&Pack], world: &str) -> Result<Resolved, ProjectE
             }
         }
     }
-    r.slots = slots.into_iter().flatten().collect();
+    // The entities that were taken away leave no place: the slots close over them, and the
+    // index follows.
+    let mut place = vec![0; slots.len()];
+    let mut kept = Vec::with_capacity(slots.len());
+    for (at, slot) in slots.into_iter().enumerate() {
+        let Some(slot) = slot else {
+            continue;
+        };
+        if let Some(to) = place.get_mut(at) {
+            *to = kept.len();
+        }
+        kept.push(slot);
+    }
+    for at in index.values_mut() {
+        // Unreachable for an index entry without its slot (as above).
+        if let Some(&to) = place.get(*at) {
+            *at = to;
+        }
+    }
+    r.slots = kept;
+    r.ids = index;
     Ok(r)
 }
 
@@ -227,32 +277,32 @@ fn typed_entities(
             gamecraft_world::limits::MAX_ENTITIES
         )));
     }
-    let ids: BTreeMap<&str, u64> = r
-        .slots
-        .iter()
-        .enumerate()
-        .map(|(i, s)| (s.key.as_str(), i as u64 + 1))
-        .collect();
-    let mut parents = Vec::with_capacity(r.slots.len());
-    for slot in &r.slots {
+    // The slot at place `i` gets the runtime id `i + 1`; the layering's index says where a
+    // string id is among the slots.
+    let Resolved { slots, ids, .. } = r;
+    let mut parents = Vec::with_capacity(slots.len());
+    for slot in slots.iter() {
         parents.push(
             match &slot.entity.as_ref().and_then(|e| e.parent.as_ref()) {
                 None => None,
-                Some(p) => Some(*ids.get(p.as_str()).ok_or_else(|| {
-                    ProjectError::in_file(
-                        &slot.file,
-                        format!(
-                            "the entity `{}` names the parent `{p}`, which no layer of the world \
-                         `{world_name}` defines",
-                            slot.key
-                        ),
-                    )
-                })?),
+                Some(p) => {
+                    let Some(&at) = ids.get(p.as_str()) else {
+                        return Err(ProjectError::in_file(
+                            &slot.file,
+                            format!(
+                                "the entity `{}` names the parent `{p}`, which no layer of the world \
+                                 `{world_name}` defines",
+                                slot.key
+                            ),
+                        ));
+                    };
+                    Some(at as u64 + 1)
+                }
             },
         );
     }
-    let mut entities = Vec::with_capacity(r.slots.len());
-    for (i, (slot, parent)) in r.slots.iter_mut().zip(parents).enumerate() {
+    let mut entities = Vec::with_capacity(slots.len());
+    for (i, (slot, parent)) in slots.iter_mut().zip(parents).enumerate() {
         let layer = (slot.layer != default_layer).then_some(slot.layer.as_str());
         match slot.entity.take() {
             Some(entity) => entities.push(entity.into_file(i as u64 + 1, parent, layer)),
@@ -664,6 +714,134 @@ mod tests {
         );
         no_terrain[1].1.remove("worlds/w/world.json");
         assert!(agree(&packs(&no_terrain), "w").is_none());
+    }
+
+    /// The refusal of `packs` for `world`, as text.
+    fn refusal(packs: &[(&str, &Files)], world: &str) -> String {
+        match resolved(packs, world) {
+            Err(e) => e.to_string(),
+            Ok((_, r)) => panic!("the files resolved: {} entities", r.slots.len()),
+        }
+    }
+
+    const MANIFEST: (&str, &str) = (
+        "pack.json",
+        r#"{"gamecraft_pack": 1, "id": "p", "name": "P", "worlds": ["w"]}"#,
+    );
+    const DEPENDENCY: (&str, &str) = (
+        "pack.json",
+        r#"{"gamecraft_pack": 1, "id": "d", "name": "D", "worlds": ["w"]}"#,
+    );
+    const LINE: &str = r#"{"gamecraft_layer": 1, "entities": [{"id": "x"}]}"#;
+    const REMOVAL: &str = r#"{"gamecraft_layer": 1, "entities": [{"id": "x", "removed": true}]}"#;
+
+    /// An id has one line in a pack, whatever the line is: a second entity line, a removal
+    /// of an entity the pack defined, two removals, a removal and an entity. The refusal names
+    /// the file of the first line and that of the second.
+    #[test]
+    fn an_id_has_one_line_in_a_pack_whatever_the_line() {
+        let twice = |first: &str, second: &str| {
+            format!(
+                "the entity id `x` is used twice in the pack `p`: in `packs/p/worlds/w/{first}` \
+                 and in `packs/p/worlds/w/{second}`; an id is unique within its pack"
+            )
+        };
+        assert_eq!(
+            refusal(
+                &[(
+                    "packs/p",
+                    &files(&[
+                        MANIFEST,
+                        ("worlds/w/layers/a.json", LINE),
+                        ("worlds/w/layers/b.json", REMOVAL)
+                    ])
+                )],
+                "w"
+            ),
+            twice("layers/a.json", "layers/b.json")
+        );
+        assert_eq!(
+            refusal(
+                &[(
+                    "packs/p",
+                    &files(&[
+                        MANIFEST,
+                        ("worlds/w/layers/c/0_0.json", REMOVAL),
+                        ("worlds/w/layers/c/1_0.json", REMOVAL),
+                    ]),
+                )],
+                "w"
+            ),
+            twice("layers/c.json", "layers/c.json"),
+            "a layer split into cells is one layer, named by its layer file"
+        );
+        assert_eq!(
+            refusal(
+                &[(
+                    "packs/p",
+                    &files(&[
+                        MANIFEST,
+                        ("worlds/w/layers/a.json", REMOVAL),
+                        ("worlds/w/layers/b.json", LINE)
+                    ])
+                )],
+                "w"
+            ),
+            twice("layers/a.json", "layers/b.json")
+        );
+        // The same through a dependency: its entity may be replaced, or removed, not both.
+        let dependency = files(&[DEPENDENCY, ("worlds/w/layers/main.json", LINE)]);
+        let root = |extra: (&str, &str)| {
+            files(&[
+                (
+                    "pack.json",
+                    r#"{"gamecraft_pack": 1, "id": "p", "name": "P", "worlds": ["w"], "depends": [{"id": "d"}]}"#,
+                ),
+                ("worlds/w/layers/a.json", REMOVAL),
+                extra,
+            ])
+        };
+        assert_eq!(
+            refusal(
+                &[
+                    ("packs/d", &dependency),
+                    ("packs/p", &root(("worlds/w/layers/b.json", LINE)))
+                ],
+                "w"
+            ),
+            twice("layers/a.json", "layers/b.json")
+        );
+        // Alone, each is fine: the dependency's entity replaced, or removed with one added.
+        let root = |a: &str| {
+            files(&[
+                (
+                    "pack.json",
+                    r#"{"gamecraft_pack": 1, "id": "p", "name": "P", "worlds": ["w"], "depends": [{"id": "d"}]}"#,
+                ),
+                ("worlds/w/layers/a.json", a),
+                (
+                    "worlds/w/layers/b.json",
+                    r#"{"gamecraft_layer": 1, "entities": [{"id": "y"}]}"#,
+                ),
+            ])
+        };
+        let (replaced, removed) = (
+            resolved(&[("packs/d", &dependency), ("packs/p", &root(LINE))], "w")
+                .unwrap()
+                .1,
+            resolved(
+                &[("packs/d", &dependency), ("packs/p", &root(REMOVAL))],
+                "w",
+            )
+            .unwrap()
+            .1,
+        );
+        assert_eq!(replaced.slots.len(), 2, "x from the root pack, then y");
+        assert_eq!(replaced.slots[0].pack, "p");
+        assert_eq!(replaced.ids.len(), 2);
+        assert_eq!(removed.slots.len(), 1, "x is gone, y stays");
+        assert_eq!(removed.ids.keys().collect::<Vec<_>>(), Vec::from(["y"]));
+        assert_eq!(removed.ids["y"], 0, "the place closed over x");
     }
 
     /// A town as the probe project was made: `lots` instances of a prefab with five children

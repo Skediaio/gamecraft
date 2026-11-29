@@ -102,8 +102,13 @@ removal, a wrong line) is read again as JSON values, so every refusal keeps its 
 packs are layered by id into slots (string id, pack, layer, file), and the world is assembled
 typed, as a `gamecraft_world::Document`: the small JSON of the merged `world.json` fields is read
 once and the entities are moved in; `World::from_document` places, checks and validates them as
-`from_json` does. The value-based reader stays as the reader of last resort and as the oracle:
-the same text read both ways must give the same world and the same refusals (`design/projects.md`).
+`from_json` does, putting each entity straight into the world's map of entities. The layering
+keeps one index of string ids for all that follows (the parents, the root pack's files), and a
+layer split into cells is read through its cells, never copied into one list. The root pack's
+files stay as they are: a line is made anew from the world only where the world says more than
+the line does, so a project the engine wrote is not normalised when it is opened. The
+value-based reader stays as the reader of last resort and as the oracle: the same text read
+both ways must give the same world and the same refusals (`design/projects.md`).
 
 **Play.** `sim.start` builds a `Sim` from a copy of the document: derived data first (the height
 field), then, in one pass over the entities, the lists the simulation keeps while the world runs

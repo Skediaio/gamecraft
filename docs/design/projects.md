@@ -114,6 +114,16 @@ command names (`entity.add {layer}`), or to the world's default layer.
   same files both ways, typed and through values, and require the same world, the same
   document text and the same refusals; a project opened by the host must keep the state hash
   it had through the value-based reader.
+- What an open keeps (2026-11-29): the root pack's files as they are on disk, line by line and
+  cell by cell, for a save to compare with. A line stays as its file holds it unless the world
+  says more than the line does: an entity whose line has no `components` (the world gives it
+  `[]`), an instance whose overrides are its prefab's own components or are not in the order of
+  those components. Only such a line is kept as the world holds the entity; an entity the
+  world no longer has (a replaced layer, a removal) stays as it was. The tests count the lines
+  made anew (none for a project the engine wrote) and compare what is kept with a reading that
+  made every line anew. The layering's index of string ids is built once and shared by the
+  parents and the root pack's files; an id has one line in a pack, whether that line is an
+  entity or a removal.
 - `project.save` writes only what changed, each change to the file it belongs to, in the
   owning pack; changes to things that came from a dependency go into the project's own pack as
   overrides (so editing a game you depend on produces a mod, never edits the game).

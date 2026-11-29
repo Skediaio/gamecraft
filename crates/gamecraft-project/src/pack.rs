@@ -43,8 +43,9 @@ pub(crate) enum PrefabEntry {
 pub(crate) struct WorldDir {
     /// `world.json` without its version, if the pack has one.
     pub fields: Option<Map<String, Value>>,
-    /// The layers by name; a layer split into cells is here as one, its cells' entries in
-    /// cell order.
+    /// The layers that are one file each (`layers/<layer>.json`), by name; a layer split into
+    /// cells is in `cells` only. Both are read together through [`LayerFiles`](
+    /// `crate::layer::LayerFiles`).
     pub layers: BTreeMap<String, Layer>,
     /// The layers split into cells, with each cell's file.
     pub cells: BTreeMap<String, BTreeMap<Cell, Layer>>,
@@ -154,8 +155,8 @@ pub(crate) fn parse_pack(
             }
         }
     }
-    for (name, dir) in &mut pack.worlds {
-        for (layer, cells) in &dir.cells {
+    for (name, dir) in &pack.worlds {
+        for layer in dir.cells.keys() {
             if dir.layers.contains_key(layer) {
                 return Err(ProjectError::in_file(
                     &pack.location,
@@ -166,11 +167,6 @@ pub(crate) fn parse_pack(
                     ),
                 ));
             }
-            let merged = Layer {
-                replace: cells.values().any(|c| c.replace),
-                entries: cells.values().flat_map(|c| c.entries.clone()).collect(),
-            };
-            dir.layers.insert(layer.clone(), merged);
         }
     }
     Ok(pack)

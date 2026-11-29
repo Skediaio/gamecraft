@@ -473,6 +473,31 @@ from the engine, as mechanisms with no game in them, in the order they are sched
     every entity between its line and its world (the cells merged and the layering, 0.4 s);
     the first scene build (7.5 s here, 19.5 s on the play test's project of 525 000 entities);
     the simulation's start (the state hash serialises the whole world once).
+    Done 2026-11-29, the rest of the cells phase, without changing a byte that is read, written
+    or hashed: a layer split into cells is read through its cells and no longer copied into one
+    list; the layering keeps its index of string ids for the parents and the root pack's files,
+    which each built their own; each line's id is looked up once; the root pack's lines are kept
+    as they are written and a line is made anew from the world only where the world says more
+    than the line does (a line without `components`, an instance whose overrides are its
+    prefab's own or in another order), so a project the engine wrote is not normalised at all;
+    `World::from_document` puts the entities straight into the world's map instead of into a
+    sorted map first; and every check makes the name of a field only when there is an error to
+    name it in (six formatted names per entity were made on the way in). Measured the same way
+    (the CLI, release, the build server under a load of 17 to 56, seven interleaved runs each):
+    the `cells` phase 4.8 s at the median before (4.4 s at the least), 2.4 s after (2.2 s at
+    the least); the whole open 12.8 s before, 10.2 s after, of which the index about 7 s either
+    way. Per sub-phase (a temporary profiling, two quiet runs each): the files read typed 1.0 s
+    (not changed); the cells merged 0.2 s, gone; the layering 0.9 s to 0.6 s (the id index
+    0.25 s and the copy of each line into its slot 0.2 s); the world placed and validated 1.2 s
+    to 0.5 s (the parents 0.1 s, the id index 0.3 s gone; `World::from_document` 0.7 s to
+    0.3 s: the insert into the entity map 0.08 s instead of a sorted map and a second walk,
+    the checks 0.4 s to 0.15 s); the provenance 0.15 s; `own_of` 1.3 s to 0.03 s. Open, in
+    order: the index (dropped and rebuilt in full at every open, 7 s here; a fingerprint of
+    the files would let an unchanged project keep it); the typed read of the files (1.0 s, in
+    serde_json); the layering's id index and the copy of each line into its slot (0.45 s: the
+    copy is what the world is built from while the root pack's lines are kept for a save);
+    the first scene build (7.5 s here, 19.5 s on the play test's project); the simulation's
+    start.
 17. ~~**The window follows the player of a project, and says whom**~~: done 2026-11-26 (a play
     test saw the framing view of a project that was believed to hold one character). The window
     frames the whole world only when the world it opened has no character, or the player's

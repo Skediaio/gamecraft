@@ -5,9 +5,9 @@ use crate::ProjectError;
 use crate::assets::{PackAsset, check_assets};
 use crate::cells::{Cell, cell_path, check_cell_size};
 use crate::fields::{PROJECT_KEYS, WORLD_FORMAT, WORLD_KEYS, diff, world_fields};
-use crate::layer::{Entry, Layer, LayerEntity};
+use crate::layer::{Entry, Layer, LayerEntity, LayerFiles};
 use crate::manifest::{Manifest, dependency_order};
-use crate::pack::{Pack, PackSource, manifest_of, parse_pack};
+use crate::pack::{Pack, PackSource, WorldDir, manifest_of, parse_pack};
 use crate::paths::{is_plain_name, is_prefab_file_id, layer_path, prefab_path, world_path};
 use crate::resolve::{Resolved, Slot, build_world, ordered, resolve};
 use crate::terrain::{edits_path, edits_text};
@@ -20,6 +20,14 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const DEFAULT_LAYER: &str = "main";
 /// Longest string id generated for a new entity before its number, in characters.
 const MAX_GENERATED_KEY_CHARS: usize = 48;
+
+// How many lines of the root pack's files `own_of` made anew from the world on this thread
+// (AGENTS.md rule 18: the work is counted): none for a project whose files are as the engine
+// writes them. Per thread, since tests run side by side.
+#[cfg(test)]
+thread_local! {
+    static NORMALISED_LINES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 /// Where an entity of the resolved world came from.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -111,14 +119,17 @@ struct Base {
     prefabs: BTreeSet<String>,
 }
 
-/// The root pack's own files of the world, as they are on disk (normalised).
+/// The root pack's own files of the world, as they are on disk (normalised: each line as a
+/// save would write it again).
 #[derive(Clone, Debug, Default)]
 struct Own {
     /// `world.json` without its version; `None` when the root pack has none.
     fields: Option<Map<String, Value>>,
+    /// The layers by name with the order of their lines: after a load, those that are one
+    /// file each (a layer split into cells is in `cells` only, and is read as one list of
+    /// lines in the order of its cells); after a save was planned, every layer.
     layers: BTreeMap<String, Layer>,
-    /// The layers that are split into cells, each cell's file (normalised); the other layers
-    /// of `layers` are one file each.
+    /// The layers that are split into cells, each cell's file.
     cells: BTreeMap<String, BTreeMap<Cell, Layer>>,
     prefab_files: BTreeSet<String>,
     /// `terrain/edits.json`; `None` when the root pack has none.
@@ -288,9 +299,8 @@ impl Project {
         let mut resolved = resolve(&all, &chosen)?;
         let default_layer = resolved.default_layer();
         let world = build_world(&mut resolved, &chosen, &default_layer)?;
-        let (deps, root_pack) = match all.split_last() {
-            Some((last, deps)) => (deps, *last),
-            None => return Err(ProjectError::new("the project has no packs")),
+        let Some((_, deps)) = all.split_last() else {
+            return Err(ProjectError::new("the project has no packs"));
         };
         let base = base_of(deps, &chosen, &default_layer)?;
         let mut project = Project {
@@ -320,7 +330,11 @@ impl Project {
                     .map(|p| (p.manifest.id.as_str(), p.location.as_str(), p.assets.iter())),
             ),
         };
-        project.own = project.own_of(root_pack, &world);
+        drop(all);
+        let Some(root) = parsed.last_mut() else {
+            return Err(ProjectError::new("the project has no packs"));
+        };
+        project.own = project.own_of(root, &resolved, &world);
         Ok((project, world))
     }
 
@@ -444,8 +458,12 @@ impl Project {
         e.layer.as_deref().unwrap_or(&self.default_layer)
     }
 
-    /// The root pack's files of the world as they are, normalised against the loaded world.
-    fn own_of(&self, root: &Pack, world: &World) -> Own {
+    /// The root pack's files of the world as they are on disk: each line as its file holds
+    /// it, except one the world says more than it does, which is as [`form`] writes it.
+    /// `r` is the layering: `ids` says where each string id is among the slots, and the slot
+    /// which pack defined it. The files leave `root` (their lines are moved into the answer):
+    /// this is the last read of the parsed packs.
+    fn own_of(&self, root: &mut Pack, r: &Resolved, world: &World) -> Own {
         let mut own = Own {
             fields: None,
             layers: BTreeMap::new(),
@@ -453,45 +471,73 @@ impl Project {
             prefab_files: root.prefabs.keys().cloned().collect(),
             edits: None,
         };
-        let by_key: BTreeMap<&str, EntityId> = self
-            .provenance
-            .entities
-            .iter()
-            .filter(|(_, s)| s.pack == self.root)
-            .map(|(id, s)| (s.key.as_str(), *id))
-            .collect();
-        let Some(dir) = root.worlds.get(&self.world) else {
+        let Some(dir) = root.worlds.remove(&self.world) else {
             return own;
         };
-        own.fields.clone_from(&dir.fields);
-        own.edits.clone_from(&dir.edits);
-        let normalised = |layer: &Layer| Layer {
-            replace: layer.replace,
-            entries: layer
-                .entries
-                .iter()
-                .map(|entry| match entry {
-                    Entry::Entity(raw) => by_key
-                        .get(raw.id.as_str())
-                        .and_then(|id| world.entity(*id))
-                        .map_or_else(
-                            || entry.clone(),
-                            |e| Entry::Entity(form(&self.provenance, world, e, &raw.id)),
-                        ),
-                    Entry::Removed(_) => entry.clone(),
-                })
-                .collect(),
-        };
-        for (name, layer) in &dir.layers {
-            own.layers.insert(name.clone(), normalised(layer));
+        let WorldDir {
+            fields,
+            layers,
+            cells,
+            edits,
+        } = dir;
+        own.fields = fields;
+        own.edits = edits;
+        for (name, layer) in layers {
+            own.layers.insert(name, self.as_on_disk(layer, r, world));
         }
-        for (name, cells) in &dir.cells {
+        for (name, cells) in cells {
             own.cells.insert(
-                name.clone(),
-                cells.iter().map(|(c, l)| (*c, normalised(l))).collect(),
+                name,
+                cells
+                    .into_iter()
+                    .map(|(cell, layer)| (cell, self.as_on_disk(layer, r, world)))
+                    .collect(),
             );
         }
         own
+    }
+
+    /// `layer`, a file of the root pack, as it is on disk: its lines moved as the file holds
+    /// them ([`Project::line_on_disk`]).
+    fn as_on_disk(&self, layer: Layer, r: &Resolved, world: &World) -> Layer {
+        Layer {
+            replace: layer.replace,
+            entries: layer
+                .entries
+                .into_iter()
+                .map(|entry| self.line_on_disk(entry, r, world))
+                .collect(),
+        }
+    }
+
+    /// The line `entry` of the root pack's files as it is on disk. A removal stays. An entity
+    /// the world no longer has (a replaced layer, a removal) stays as its file holds it. One
+    /// the world has stays as the file holds it when that line already is what a save writes
+    /// ([`settled`]); else it is as the world holds the entity ([`form`]). A line that is so
+    /// by itself needs no lookup: most lines of a project the engine wrote are.
+    fn line_on_disk(&self, entry: Entry, r: &Resolved, world: &World) -> Entry {
+        let Entry::Entity(raw) = entry else {
+            return entry;
+        };
+        if settled_by_line(&raw) {
+            return Entry::Entity(raw);
+        }
+        // The entity of the slot at place `i` is the one with the runtime id `i + 1`.
+        let entity = r
+            .ids
+            .get(raw.id.as_str())
+            .copied()
+            .filter(|&i| r.slots.get(i).is_some_and(|s| s.pack == self.root))
+            .map(|i| EntityId(i as u64 + 1))
+            .and_then(|id| world.entity(id));
+        match entity {
+            Some(e) if !settled(&raw, e, world) => {
+                #[cfg(test)]
+                NORMALISED_LINES.with(|n| n.set(n.get() + 1));
+                Entry::Entity(form(&self.provenance, world, e, &raw.id))
+            }
+            _ => Entry::Entity(raw),
+        }
     }
 
     /// Plans the save of `world`: the minimal set of file texts, each change in the file it
@@ -539,15 +585,17 @@ impl Project {
                 .filter(|(id, _)| world.entity(**id).is_some())
                 .map(|(_, s)| s.key.clone()),
         );
-        for layer in own.layers.values() {
-            used.extend(
-                layer
-                    .entries
-                    .iter()
-                    .map(|e| e.key())
-                    .filter(|key| !gone(key))
-                    .map(str::to_string),
-            );
+        let disk = LayerFiles::new(&own.layers, &own.cells);
+        for name in disk.names() {
+            let Some(lines) = disk.lines(name) else {
+                continue;
+            };
+            for entry in lines {
+                let key = entry.key();
+                if !gone(key) {
+                    used.insert(key.to_string());
+                }
+            }
         }
         let mut numbered: BTreeMap<String, u64> = BTreeMap::new();
         for e in world.entities() {
@@ -595,9 +643,14 @@ impl Project {
         }
         let mut layers: BTreeMap<String, Layer> = BTreeMap::new();
         let mut placed: BTreeSet<String> = BTreeSet::new();
-        for (name, layer) in &own.layers {
+        let mut names: Vec<&str> = disk.names().collect();
+        names.sort_unstable();
+        for name in names {
+            let (Some(replace), Some(lines)) = (disk.replaces(name), disk.lines(name)) else {
+                continue;
+            };
             let mut entries = Vec::new();
-            for entry in &layer.entries {
+            for entry in lines {
                 let key = entry.key();
                 match entry {
                     Entry::Removed(_) if !present.contains(key) => {
@@ -615,13 +668,7 @@ impl Project {
                     }
                 }
             }
-            layers.insert(
-                name.clone(),
-                Layer {
-                    replace: layer.replace,
-                    entries,
-                },
-            );
+            layers.insert(name.to_string(), Layer { replace, entries });
         }
         for e in world.entities() {
             let Some(source) = provenance.entities.get(&e.id) else {
@@ -643,7 +690,7 @@ impl Project {
             if present.contains(key) || placed.contains(key) {
                 continue;
             }
-            if own.layers.get(layer).is_some_and(|l| l.replace) {
+            if disk.replaces(layer) == Some(true) {
                 continue;
             }
             layers
@@ -893,8 +940,8 @@ impl Project {
         for e in world.entities() {
             *counts.entry(self.layer_of(e).to_string()).or_insert(0) += 1;
         }
-        for layer in self.own.layers.keys() {
-            counts.entry(layer.clone()).or_insert(0);
+        for layer in LayerFiles::new(&self.own.layers, &self.own.cells).names() {
+            counts.entry(layer.to_string()).or_insert(0);
         }
         for (layer, _) in self.base.entities.values() {
             counts.entry(layer.clone()).or_insert(0);
@@ -977,6 +1024,36 @@ impl Project {
             "warnings": self.warnings,
         }))
     }
+}
+
+/// Whether the line `raw` of the root pack's files is what a save writes again, whatever the
+/// world made of it: an entity of its own whose components are written out, or an instance
+/// without overrides. The world took the line's fields as they are (a tilt of `-0.0` is the 0
+/// the file leaves out). A line without `components` is not: the world gives the entity `[]`,
+/// and a save writes that.
+fn settled_by_line(raw: &LayerEntity) -> bool {
+    matches!(
+        (&raw.prefab, &raw.components, &raw.overrides),
+        (None, Some(_), None) | (Some(_), None, None)
+    )
+}
+
+/// Whether the line `raw` of the root pack's files is what a save writes again for `e`, the
+/// entity the world made of that line. The two differ only where the world says more than the
+/// line does ([`settled_by_line`]): an instance keeps only the overrides that change its
+/// prefab's components, in the order of those components.
+fn settled(raw: &LayerEntity, e: &Entity, world: &World) -> bool {
+    settled_by_line(raw)
+        || match (raw.prefab.as_deref(), &raw.overrides) {
+            (Some(id), Some(given)) => {
+                raw.components.is_none()
+                    && !given.is_empty()
+                    && world
+                        .prefab(id)
+                        .is_some_and(|prefab| prefab.overrides_of(&e.components) == *given)
+            }
+            _ => false,
+        }
 }
 
 /// What the dependencies alone resolve to for `world`, normalised through a world document.
@@ -1131,5 +1208,392 @@ fn list(items: &[String]) -> String {
         "none".to_string()
     } else {
         items.join(", ")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pack::parse_pack;
+    use gamecraft_world::{
+        Component, EntityDraft, Prefab, PrefabChild, Shape, Spawn, Tags, Terrain, TerrainSource,
+    };
+    use std::collections::BTreeMap;
+
+    type Files = BTreeMap<String, String>;
+
+    fn files(pairs: &[(&str, &str)]) -> Files {
+        pairs
+            .iter()
+            .map(|(p, t)| ((*p).to_string(), (*t).to_string()))
+            .collect()
+    }
+
+    fn source(location: &str, files: &Files) -> PackSource {
+        PackSource {
+            location: location.to_string(),
+            files: files.clone(),
+            assets: BTreeMap::new(),
+        }
+    }
+
+    const WALL: &str =
+        r#"{"type": "shape", "kind": "box", "size": [12, 6, 0.3], "color": [0.5, 0.5, 0.5]}"#;
+    const LIGHT: &str = r#"{"type": "light", "color": [1.0, 0.6, 0.2], "intensity_cd": 400, "range_m": 20, "on": false}"#;
+
+    fn layer(lines: &[String]) -> String {
+        format!(
+            "{{\"gamecraft_layer\": 1, \"entities\": [\n{}\n]}}",
+            lines.join(",\n")
+        )
+    }
+
+    /// A line of an instance of `tower` at `x`, with its wall right after it (a project writes
+    /// a prefab's children as lines of their own, under their instance).
+    fn tower(id: &str, x: usize, overrides: &str) -> Vec<String> {
+        let extra = if overrides.is_empty() {
+            String::new()
+        } else {
+            format!(r#", "overrides": {overrides}"#)
+        };
+        vec![
+            format!(
+                r#"{{"id": "{id}", "name": "Tower {id}", "position": [{x}, 0, 0], "prefab": "tower"{extra}}}"#
+            ),
+            format!(
+                r#"{{"id": "{id}-wall", "name": "Wall", "parent": "{id}", "position": [{x}, 0, -5], "components": [{WALL}]}}"#
+            ),
+        ]
+    }
+
+    /// A game written by hand, with lines as a person or another tool may write them and the
+    /// engine never would: an entity without `components`, an instance whose one override is
+    /// its prefab's own component, one with `overrides: []`, a scale of `[1, 1, 1]`, a tilt
+    /// of `-0.0`; beside lines as the engine writes them (instances with overrides that
+    /// change something, their children, an entity of the dependency replaced by the root
+    /// pack, removals, a layer that replaces the dependency's). With `celled`, every layer
+    /// of the root pack is split into cells of 256 m, each entity in the cell of its place
+    /// and every cell of the replacing layer saying `replace`; without, every layer is one
+    /// file. In both, a save of the unchanged world writes nothing.
+    fn hand_written(celled: bool) -> BTreeMap<String, PackSource> {
+        let cell_size = if celled {
+            r#""cell_size_m": 256.0, "#
+        } else {
+            ""
+        };
+        let dependency = files(&[
+            (
+                "pack.json",
+                r#"{"gamecraft_pack": 1, "id": "d", "name": "D", "worlds": ["w"]}"#,
+            ),
+            (
+                "worlds/w/world.json",
+                &format!(
+                    r#"{{"gamecraft_world": 1, "name": "W", "seed": 5, "default_layer": "main", "layers": ["extra", "main"], {cell_size}"terrain": {{"cell_m": 4.0, "size_m": 256.0, "source": {{"kind": "flat", "height_m": 2.0}}}}}}"#
+                ),
+            ),
+            (
+                "prefabs/tower.json",
+                r#"{"id": "tower", "name": "Tower", "components": [{"type": "tags", "tags": ["building"]}], "children": [{"name": "Wall", "offset": [0, 0, -5], "components": [{"type": "shape", "kind": "box", "size": [12, 6, 0.3]}]}]}"#,
+            ),
+            (
+                "worlds/w/layers/main.json",
+                &layer(&[
+                    r#"{"id": "dep-plain", "name": "Plain", "position": [0, 5, 0], "components": [{"type": "shape", "kind": "sphere"}]}"#.to_string(),
+                    r#"{"id": "dep-over", "name": "Old", "position": [40, 0, 0], "components": [{"type": "shape", "kind": "sphere"}]}"#.to_string(),
+                    r#"{"id": "dep-gone", "name": "Gone", "position": [50, 0, 0], "components": []}"#.to_string(),
+                ]),
+            ),
+            (
+                "worlds/w/layers/extra.json",
+                r#"{"gamecraft_layer": 1, "entities": [{"id": "dep-rock", "name": "Rock", "position": [100.5, 0, 3], "rotation_y_deg": 45, "components": [{"type": "shape", "kind": "sphere"}]}]}"#,
+            ),
+        ]);
+        let mut main = vec![r#"{"id": "bare", "name": "Bare", "position": [1, 2, 3]}"#.to_string()];
+        main.extend(tower("t1", 0, ""));
+        main.extend(tower("t2", 10, r#"[{"type": "tags", "tags": ["x"]}]"#));
+        main.extend(tower(
+            "t3",
+            20,
+            r#"[{"type": "tags", "tags": ["building"]}]"#,
+        ));
+        main.extend(tower("t4", 30, "[]"));
+        main.extend([
+            format!(r#"{{"id": "dep-over", "name": "Over", "position": [40, 0, 0], "components": [{LIGHT}]}}"#),
+            r#"{"id": "dep-gone", "removed": true}"#.to_string(),
+            r#"{"id": "tilt", "name": "Tilt", "pitch_deg": -0.0, "roll_deg": 5, "components": [{"type": "shape", "kind": "box", "size": [1, 1, 2]}]}"#.to_string(),
+            r#"{"id": "dep-rock", "removed": true}"#.to_string(),
+        ]);
+        let sign = r#"{"id": "sign", "name": "Sign", "position": [100, 0, 0], "scale": [1, 1, 1]}"#;
+        let lamp = format!(
+            r#"{{"id": "lamp", "name": "Lamp", "position": [300, 0, 0], "components": [{LIGHT}]}}"#
+        );
+        let root = if celled {
+            files(&[
+                (
+                    "pack.json",
+                    r#"{"gamecraft_pack": 1, "id": "p", "name": "P", "worlds": ["w"], "depends": [{"id": "d"}]}"#,
+                ),
+                // The root pack names the cell size itself: one it only inherits would be
+                // written to its own world.json by the first save.
+                (
+                    "worlds/w/world.json",
+                    r#"{"gamecraft_world": 1, "cell_size_m": 256.0}"#,
+                ),
+                ("worlds/w/layers/main/0_0.json", &layer(&main)),
+                (
+                    "worlds/w/layers/extra/0_0.json",
+                    &format!(r#"{{"gamecraft_layer": 1, "replace": true, "entities": [{sign}]}}"#),
+                ),
+                (
+                    "worlds/w/layers/extra/1_0.json",
+                    &format!(r#"{{"gamecraft_layer": 1, "replace": true, "entities": [{lamp}]}}"#),
+                ),
+            ])
+        } else {
+            files(&[
+                (
+                    "pack.json",
+                    r#"{"gamecraft_pack": 1, "id": "p", "name": "P", "worlds": ["w"], "depends": [{"id": "d"}]}"#,
+                ),
+                ("worlds/w/layers/main.json", &layer(&main)),
+                (
+                    "worlds/w/layers/extra.json",
+                    &format!(
+                        r#"{{"gamecraft_layer": 1, "replace": true, "entities": [{sign}, {lamp}]}}"#
+                    ),
+                ),
+            ])
+        };
+        BTreeMap::from([
+            ("d".to_string(), source("packs/d", &dependency)),
+            ("p".to_string(), source("packs/p", &root)),
+        ])
+    }
+
+    /// A small town as the engine writes it: instances of a prefab with children, some with
+    /// overrides, and plain entities with components, in cells.
+    fn written() -> (BTreeMap<String, PackSource>, World) {
+        let mut world = World::new("Probe", 3);
+        world.terrain = Some(Terrain {
+            size_m: 8192.0,
+            cell_m: 4.0,
+            source: TerrainSource::Flat { height_m: 10.0 },
+            ..Default::default()
+        });
+        world
+            .put_prefab(Prefab {
+                id: "house".into(),
+                name: "House".into(),
+                components: vec![Component::Tags(Tags {
+                    tags: vec!["building".into()],
+                })],
+                children: (0..3)
+                    .map(|i| PrefabChild {
+                        name: format!("Wall {i}"),
+                        offset: [8.0 * (i as f64 - 1.0), 0.0, 0.0],
+                        rotation_y_deg: 0.0,
+                        prefab: None,
+                        components: vec![Component::Shape(Shape {
+                            kind: gamecraft_world::ShapeKind::Box,
+                            size: [6.0, 4.0, 0.3],
+                            solid: true,
+                            ..Shape::default()
+                        })],
+                    })
+                    .collect(),
+            })
+            .unwrap();
+        for i in 0..200u32 {
+            world
+                .spawn_prefab(
+                    "house",
+                    Spawn {
+                        name: Some(format!("House {i}")),
+                        position: [f64::from(i) * 37.0, 10.0, f64::from(i % 9) * 53.0],
+                        rotation_y_deg: f64::from(i) * 1.5,
+                        overrides: if i % 4 == 0 {
+                            vec![Component::Tags(Tags {
+                                tags: vec!["ruin".into()],
+                            })]
+                        } else {
+                            Vec::new()
+                        },
+                        ..Spawn::default()
+                    },
+                )
+                .unwrap();
+        }
+        for i in 0..100u32 {
+            world
+                .add_entity(EntityDraft {
+                    name: format!("Block {i}"),
+                    position: [f64::from(i) * 91.0, 10.0, 700.0],
+                    pitch_deg: -0.0,
+                    components: vec![Component::Shape(Shape {
+                        kind: gamecraft_world::ShapeKind::Box,
+                        size: [4.0, 2.0, 4.0],
+                        solid: true,
+                        ..Shape::default()
+                    })],
+                    ..EntityDraft::default()
+                })
+                .unwrap();
+        }
+        let (mut project, saving) =
+            Project::create_cells("probe", "Probe", "main", &world, Some(256.0)).unwrap();
+        let packs = BTreeMap::from([(
+            "probe".to_string(),
+            PackSource {
+                location: "packs/probe".to_string(),
+                files: saving.plan.writes.clone(),
+                assets: BTreeMap::new(),
+            },
+        )]);
+        project.finish_save(saving);
+        (packs, world)
+    }
+
+    /// How `own_of` read the root pack's files before its lines were kept as they are: every
+    /// line made anew from the world, and a layer split into cells once more as one layer.
+    /// The reading of today is checked against this one.
+    fn own_as_before(project: &Project, root: &Pack, world: &World) -> Own {
+        let mut own = Own {
+            fields: None,
+            layers: BTreeMap::new(),
+            cells: BTreeMap::new(),
+            prefab_files: root.prefabs.keys().cloned().collect(),
+            edits: None,
+        };
+        let by_key: BTreeMap<&str, EntityId> = project
+            .provenance
+            .entities
+            .iter()
+            .filter(|(_, s)| s.pack == project.root)
+            .map(|(id, s)| (s.key.as_str(), *id))
+            .collect();
+        let Some(dir) = root.worlds.get(&project.world) else {
+            return own;
+        };
+        own.fields.clone_from(&dir.fields);
+        own.edits.clone_from(&dir.edits);
+        let normalised = |layer: &Layer| Layer {
+            replace: layer.replace,
+            entries: layer
+                .entries
+                .iter()
+                .map(|entry| match entry {
+                    Entry::Entity(raw) => by_key
+                        .get(raw.id.as_str())
+                        .and_then(|id| world.entity(*id))
+                        .map_or_else(
+                            || entry.clone(),
+                            |e| Entry::Entity(form(&project.provenance, world, e, &raw.id)),
+                        ),
+                    Entry::Removed(_) => entry.clone(),
+                })
+                .collect(),
+        };
+        for (name, layer) in &dir.layers {
+            own.layers.insert(
+                name.clone(),
+                Layer {
+                    replace: layer.replace,
+                    entries: layer.entries.clone(),
+                },
+            );
+        }
+        for (name, cells) in &dir.cells {
+            own.layers.insert(
+                name.clone(),
+                Layer {
+                    replace: cells.values().any(|c| c.replace),
+                    entries: cells
+                        .values()
+                        .flat_map(|c| c.entries.iter().cloned())
+                        .collect(),
+                },
+            );
+            own.cells.insert(
+                name.clone(),
+                cells.iter().map(|(c, l)| (*c, normalised(l))).collect(),
+            );
+        }
+        for (name, layer) in own.layers.clone() {
+            let normalised = normalised(&layer);
+            own.layers.insert(name, normalised);
+        }
+        own
+    }
+
+    /// `own` layer by layer, by name: whether the layer says `replace` and its lines in file
+    /// order (a layer split into cells as one list, its cells in order).
+    fn merged(own: &Own) -> BTreeMap<String, (bool, Vec<Entry>)> {
+        let mut out: BTreeMap<String, (bool, Vec<Entry>)> = BTreeMap::new();
+        for (name, layer) in &own.layers {
+            out.insert(name.clone(), (layer.replace, layer.entries.clone()));
+        }
+        for (name, cells) in &own.cells {
+            let entry = out
+                .entry(name.clone())
+                .or_insert_with(|| (false, Vec::new()));
+            for layer in cells.values() {
+                entry.0 |= layer.replace;
+                entry.1.extend(layer.entries.iter().cloned());
+            }
+        }
+        out
+    }
+
+    /// The root pack's files as `project` read them are what the reading of before gives,
+    /// and it made anew from the world exactly the lines that differ from it.
+    fn own_agrees(packs: &BTreeMap<String, PackSource>, root: &str, normalised: usize) {
+        NORMALISED_LINES.with(|n| n.set(0));
+        let (project, world) = Project::load(root, packs, None).unwrap();
+        assert_eq!(
+            NORMALISED_LINES.with(|n| n.get()),
+            normalised,
+            "lines made anew from the world"
+        );
+        let before = own_as_before(&project, &parse_pack(&packs[root], None).unwrap(), &world);
+        let after = &project.own;
+        let before_layers: BTreeMap<String, (bool, Vec<Entry>)> = before
+            .layers
+            .iter()
+            .map(|(name, layer)| (name.clone(), (layer.replace, layer.entries.clone())))
+            .collect();
+        assert_eq!(merged(after), before_layers, "the lines of each layer");
+        assert_eq!(after.cells, before.cells, "the cells of each layer");
+        assert_eq!(after.fields, before.fields);
+        assert_eq!(after.edits, before.edits);
+        assert_eq!(after.prefab_files, before.prefab_files);
+        // And a save of the world as it was loaded writes nothing, cell by cell.
+        let plan = project.plan_save(&world).unwrap().plan;
+        assert!(
+            plan.is_empty(),
+            "an unchanged save writes: {:?}, removes {:?}",
+            plan.writes.keys().collect::<Vec<_>>(),
+            plan.removes
+        );
+    }
+
+    #[test]
+    fn the_root_packs_lines_are_kept_unless_the_world_says_more_than_they_do() {
+        own_agrees(&hand_written(true), "p", 4);
+        own_agrees(&hand_written(false), "p", 4);
+    }
+
+    #[test]
+    fn a_project_as_the_engine_writes_it_makes_no_line_anew() {
+        let (packs, world) = written();
+        own_agrees(&packs, "probe", 0);
+        assert!(
+            packs["probe"]
+                .files
+                .keys()
+                .any(|path| path.contains("/layers/main/"))
+        );
+        let (_, loaded) = Project::load("probe", &packs, None).unwrap();
+        assert_eq!(loaded.entity_count(), world.entity_count());
     }
 }
