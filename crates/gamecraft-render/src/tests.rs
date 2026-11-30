@@ -1439,3 +1439,39 @@ fn the_planes_give_the_depth_resolution_the_depth_tests_rely_on() {
         "{at_2650:e} for {over:?}"
     );
 }
+
+#[test]
+fn the_depth_resolution_formula_is_the_real_projection_s_to_within_half_a_percent() {
+    // How far a gap moves the stored depth, in units of the last place of a `Depth32Float` next
+    // to 1 (`2^-24`), with the projection as the GPU gets it (`Camera::matrices`: glam's in
+    // f64, rounded to f32) and exact arithmetic from its entries: two surfaces are told apart
+    // from one unit on.
+    let units = |metres: f64, near: f64, gap: f64| {
+        let planes = crate::camera::Planes {
+            near,
+            far: 20_000.0,
+        };
+        let (_, proj, _) = plane_camera([0.0, 1.7, 0.0]).matrices(16.0 / 9.0, planes);
+        let depth = |d: f64| {
+            let z = -d;
+            (f64::from(proj.z_axis.z) * z + f64::from(proj.w_axis.z)) / -z
+        };
+        (depth(metres + gap) - depth(metres)) / 2.0_f64.powi(-24)
+    };
+    for metres in [1.0, 100.0, 1000.0, 5000.0] {
+        // The formula of `the_planes_give_the_depth_resolution_the_depth_tests_rely_on`, for
+        // a near plane of 10 cm: it moves the depth by one unit there, and by a tenth of one
+        // with a near plane of 1 cm: the nearer plane costs ten times the resolution.
+        let formula = 2.0_f64.powi(-24) * metres * metres / 0.1;
+        let wide = units(metres, 0.1, formula);
+        assert!(
+            wide > 0.995 && wide < 1.005,
+            "{metres} m, near 0.1: a gap of the formula moves the depth {wide:.4} units"
+        );
+        let narrow = units(metres, 0.01, formula);
+        assert!(
+            narrow > 0.0995 && narrow < 0.1005,
+            "{metres} m, near 0.01: a gap of the formula moves the depth {narrow:.4} units"
+        );
+    }
+}

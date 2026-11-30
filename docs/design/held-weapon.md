@@ -85,8 +85,12 @@ the engine's 0.35 m quad spans at `FLASH_HELD_DISTANCE_M` 4 m (5 degrees), as ev
 flash looks from there, and it is depth-tested like anything else, so the weapon's own body
 hides what of it lies behind the receiver (2026-11-29, from a play test: the engine's quad
 62 cm from the eye filled the view behind the optic). The near plane of a view through the
-eyes stays at 10 cm: the stock and the rear of a receiver behind it are simply not in the
-picture.
+eyes is 10 cm: the stock and the rear of a receiver behind it are simply not in the picture.
+So a hold's eye relief must leave what the model shows in the view beyond 10 cm: a real cheek
+weld (5 to 10 cm) is cut today. Measured 2026-11-30 (`decisions.md`): with VisionCraft's depth
+buffer a near plane of 1 cm would cost the far world ten times its depth resolution, so the
+1 cm waits for a reversed-Z buffer in VisionCraft; `crates/gamecraft-render/tests/held.rs`
+holds the picture of a rifle at a cheek weld that must change then (ignored until then).
 
 ## The motions
 
@@ -194,6 +198,10 @@ keeps the weapon out of a wall in it (below).
   window does.
 - A pack's model whose muzzle is not known (no `muzzle` socket, no measured bounds) is not
   kept out of anything: the window casts to no reach.
+  only.
+- **A cheek weld**: the eye relief a real hold declares (5 to 10 cm) is cut by the 10 cm near
+  plane of a view through the eyes until VisionCraft's depth buffer is reversed-Z; then the
+  near plane becomes 1 cm (`decisions.md`, 2026-11-30).
 - The field of view and the eye relief per optic: both are stated constants until a pack needs
   an optic that magnifies.
 - Several things mounted on one character's model are all drawn on the one held frame: a
