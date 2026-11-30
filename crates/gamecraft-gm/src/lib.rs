@@ -598,7 +598,8 @@ impl Gm {
             self.told_hud = Some(key);
             let text = self.hud.text();
             if !text.is_empty() {
-                self.tell(format!("Game master: {text}"));
+                // The panel's title names the mode ("Game master · ...").
+                self.tell(text);
             }
         }
     }
