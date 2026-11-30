@@ -18,11 +18,14 @@
     #gc-card small { display: block; margin-top: 10px; color: #8d99a8; word-break: break-word; font-family: ui-monospace, monospace; font-size: 12px; }
     #gc-card code { background: rgba(255,255,255,.1); padding: 1px 5px; border-radius: 4px; }
     #gc-keys { position: absolute; left: 12px; bottom: 10px; color: rgba(255,255,255,.75); font-size: 12px; text-shadow: 0 1px 2px #000; pointer-events: none; }
+    #gc-hud { position: absolute; left: 12px; top: 10px; margin: 0; max-width: min(680px, 70vw); padding: 8px 12px; background: rgba(12, 17, 25, .72); border: 1px solid rgba(255,255,255,.12); border-radius: 10px; color: #e8edf3; font: 13px/1.45 ui-monospace, monospace; white-space: pre-wrap; pointer-events: none; z-index: 5; }
+    #gc-hud[hidden] { display: none; }
   </style>
 </head>
 <body>
   <canvas id="gamecraft_canvas" tabindex="0"></canvas>
   <div id="gc-status"><div id="gc-card"><h1>Loading GameCraft…</h1></div></div>
+  <pre id="gc-hud" hidden></pre>
   <div id="gc-keys">Click to look around · W A S D walk · Shift run · Space jump · E interact · F1 view · F5 restart · P pause · Esc frees the mouse</div>
   <script>
     // All texts together so they can be translated.
@@ -54,6 +57,8 @@
       console.error(`${title}: ${detail}`);
     };
     window.gcHide = () => { status.hidden = true; document.getElementById('gamecraft_canvas').focus(); };
+    // Called by the wasm (src/web.rs): the game master's panel in the corner of the page, a line each; empty hides it.
+    window.gcHud = text => { const hud = document.getElementById('gc-hud'); hud.hidden = !text; hud.textContent = text; };
     // Called by the wasm (src/web.rs): the world runs without its ground, and the card stays over it, saying why.
     window.gcGround = detail => {
       status.hidden = false;

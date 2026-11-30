@@ -26,6 +26,10 @@ pub const LAYERS: &[(&str, u8)] = &[
     // The determinism check across targets (`cargo xtask wasm-hash`): a test harness that
     // plays the engine, so it sits above it, and it must build for wasm.
     ("gamecraft-wasmcheck", 4),
+    // An extension a game turns on (`docs/architecture.md`, *Extensions*): the game master's
+    // mode of the window, a cargo feature of the app and a rule of the world. Only the app
+    // depends on it.
+    ("gamecraft-gm", 4),
     ("gamecraft-cli", 5),
     ("gamecraft", 5),
 ];
@@ -37,6 +41,12 @@ pub const SAME_LAYER_ALLOWED: &[(&str, &str)] = &[];
 /// page (`apps/gamecraft/src/web.rs`) is compiled for wasm32 only, so no native build or
 /// test sees it. It broke twice without a gate noticing (2026-11-28).
 pub const WASM_APPS: &[&str] = &["gamecraft"];
+
+/// For each of those apps, the cargo feature selections it is checked with for wasm32 besides
+/// its defaults: an extension is a feature that is off by default in nothing but name, so the
+/// window must also build without any of them (`--no-default-features`), or turning one off
+/// breaks the page where no gate looks.
+pub const WASM_APP_FEATURES: &[(&str, &[&str])] = &[("gamecraft", &["--no-default-features"])];
 
 /// Highest layer that must build for wasm (`cargo xtask wasm`).
 pub const WASM_MAX_LAYER: u8 = 4;
@@ -306,13 +316,23 @@ mod tests {
                 &[],
             ),
             package(
+                "gamecraft-gm",
+                &["gamecraft-engine", "gamecraft-render"],
+                &[],
+            ),
+            package(
                 "gamecraft-cli",
                 &["gamecraft-render", "gamecraft-automation", "winit"],
                 &[],
             ),
             package(
                 "gamecraft",
-                &["gamecraft-render", "gamecraft-automation", "winit"],
+                &[
+                    "gamecraft-render",
+                    "gamecraft-automation",
+                    "gamecraft-gm",
+                    "winit",
+                ],
                 &[],
             ),
             package("xtask", &["serde_json"], &[]),
@@ -348,6 +368,36 @@ mod tests {
                 "`{name}` is not an app above L{WASM_MAX_LAYER}"
             );
         }
+    }
+
+    #[test]
+    fn an_extension_is_a_layer_four_crate_only_the_app_may_depend_on() {
+        assert_eq!(layer_of("gamecraft-gm"), Some(4));
+        // Another crate of layer 4 may not depend on it, nor anything below.
+        for (crate_name, deps) in [
+            (
+                "gamecraft-automation",
+                &["gamecraft-engine", "gamecraft-gm"][..],
+            ),
+            (
+                "gamecraft-render",
+                &["gamecraft-engine", "gamecraft-gm"][..],
+            ),
+            ("gamecraft-engine", &["gamecraft-sim", "gamecraft-gm"][..]),
+        ] {
+            let v = with(crate_name, deps, &[]);
+            assert!(
+                mentions(&v, &[crate_name, "gamecraft-gm"]),
+                "{crate_name}: {v:?}"
+            );
+        }
+        // The window may, and without it the workspace is clean too.
+        let v = with(
+            "gamecraft",
+            &["gamecraft-render", "gamecraft-automation", "winit"],
+            &[],
+        );
+        assert_eq!(v, Vec::<String>::new(), "{v:?}");
     }
 
     #[test]

@@ -23,6 +23,7 @@ fn strict() -> View {
         start: ViewMode::FirstPerson,
         third_person: false,
         crosshair: false,
+        game_master: false,
     }
 }
 
@@ -83,6 +84,7 @@ fn a_mod_changes_the_view_with_the_keys_it_names() {
         start: ViewMode::FirstPerson,
         third_person: false,
         crosshair: true,
+        game_master: false,
     };
     let (mut project, saving) = Project::create("game", "Game", "village", &world).unwrap();
     let game = pack_of("game", &saving.plan);
@@ -129,6 +131,7 @@ fn a_mod_changes_the_view_with_the_keys_it_names() {
         reloaded.view,
         View {
             crosshair: false,
+            game_master: false,
             ..View::default()
         }
     );
@@ -226,6 +229,7 @@ fn a_world_that_forbids_the_third_person_yet_starts_in_it_is_refused() {
             start: ViewMode::FirstPerson,
             third_person: false,
             crosshair: true,
+            game_master: false,
         }
     );
 }

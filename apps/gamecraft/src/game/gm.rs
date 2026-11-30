@@ -1,0 +1,349 @@
+//! The window's side of the game master's mode: the hook that keeps the window's own code
+//! thin. The mode itself (`gamecraft-gm`, an extension a game turns on with its `view` rule's
+//! `game_master`) keeps the state, the picking, the orders and the text; the game feeds it
+//! what the window gets (keys through the controls' map, the mouse, frame time) and does what
+//! it answers ([`Effect`]: follow and drive a character it took over, give it back, resume the
+//! window's own camera), and the view draws what it asks ([`Game::gm_markers`]). Nothing of
+//! the mode is simulation state: every order is a command on the session, so the journal has
+//! it. Without the cargo feature `game-master` the same hooks do nothing (`no_gm.rs`).
+
+use super::Game;
+use crate::input::InputRecord;
+use gamecraft_automation::Host;
+use gamecraft_engine::controls::Input;
+use gamecraft_gm::{Command, Ctx, Effect, Event, Flight, Gm, MODE, State, actions, install};
+use gamecraft_math::DVec3;
+use gamecraft_render::{Camera, Tracer};
+use gamecraft_world::{EntityId, World};
+
+/// A camera the mode reads nothing of: where a context is needed and the window's view is not
+/// (a frame, a mouse button). The mode puts its own camera up from the window's view only on
+/// a command ([`Game::gm_fired`]).
+const NO_VIEW: Camera = Camera {
+    position: [0.0; 3],
+    target: [0.0, 0.0, -1.0],
+    fov_y_deg: 60.0,
+};
+
+/// The mode as the game holds it: the mode's own state, and the character it plays.
+pub struct Mode {
+    /// The mode.
+    gm: Gm,
+    /// The character the mode took over: the window follows and drives it as its own while
+    /// it is played ([`Game::player`]).
+    driven: Option<EntityId>,
+}
+
+impl Mode {
+    /// The mode as the world's rule leaves it: playing, or off.
+    pub(super) fn new(host: &Host) -> Mode {
+        Mode {
+            gm: Gm::new(host.session().current_world().view.game_master),
+            driven: None,
+        }
+    }
+}
+
+impl Game {
+    /// Binds the mode's keys as the world's rule stands (the layer of the mode in the host's
+    /// action map, under the packs' and the user's): a world without the game master binds
+    /// nothing of its keys. The game calls it at each start; a rule that changes afterwards
+    /// is honoured at the next frame ([`Game::gm_begin`]).
+    pub(super) fn gm_install(&mut self) {
+        let on = self.host.session().current_world().view.game_master;
+        if self.host.controls().mode(MODE).is_some() != on {
+            install(self.host.controls_mut(), on);
+        }
+    }
+
+    /// A new start of the simulation: the mode plays again, the camera, the selection and the
+    /// character taken over are forgotten, and the rule is honoured as it stands.
+    pub(super) fn gm_restart(&mut self) {
+        self.gm.gm.restart();
+        self.gm.driven = None;
+        self.gm_sync_rule();
+    }
+
+    /// The start of a frame: the world's rule, then the frame of the mode (the camera flies as
+    /// the keys are held and stays over the ground, the panel is read now and then).
+    pub(super) fn gm_begin(&mut self, frame_s: f64) {
+        self.gm_sync_rule();
+        if !self.gm.gm.state().is_on() {
+            return;
+        }
+        let flight = Flight {
+            dt_s: frame_s,
+            // The camera reuses the walking keys: whoever moved the character flies it.
+            forward: self.controls.axis("move_forward"),
+            right: self.controls.axis("move_right"),
+            up: f64::from(self.controls.held(actions::UP))
+                - f64::from(self.controls.held(actions::DOWN)),
+            fast: self.controls.held("run"),
+        };
+        let effects = {
+            let session = self.host.session_mut();
+            let mut ctx = Ctx {
+                session,
+                view: NO_VIEW,
+            };
+            self.gm.gm.handle(Event::Frame(flight), &mut ctx)
+        };
+        self.gm_apply(effects);
+        self.gm_told();
+    }
+
+    /// Does what the mode's actions that fired ask: the keys of its layer, as the controls'
+    /// map binds them (F10, the orders, the list). Called where the window's own actions are,
+    /// after every input.
+    pub(super) fn gm_fired(&mut self) {
+        let fired = self.controls.take_mode_fired();
+        if fired.is_empty() {
+            return;
+        }
+        for id in fired {
+            let Some(command) = Command::of(id) else {
+                continue;
+            };
+            // The window's view: F10 starts the free camera where the window looked.
+            let view = self.camera(self.aspect.get());
+            let effects = {
+                let session = self.host.session_mut();
+                let mut ctx = Ctx { session, view };
+                self.gm.gm.handle(Event::Command(command), &mut ctx)
+            };
+            self.gm_apply(effects);
+        }
+        self.gm_told();
+    }
+
+    /// A mouse button or a Shift key went down or up: the mode keeps track of its own mouse (a
+    /// click selects, the right button looks and orders) and of Shift. Returns whether the
+    /// pointer became the mode's (the camera came up): the window frees it then.
+    pub(super) fn gm_input(&mut self, input: Input, pressed: bool) -> bool {
+        if !self.gm.gm.state().is_on() {
+            return false;
+        }
+        let was_free = self.gm.gm.pointer_is_free();
+        let effects = {
+            let session = self.host.session_mut();
+            let mut ctx = Ctx {
+                session,
+                view: NO_VIEW,
+            };
+            self.gm.gm.handle(Event::Button(input, pressed), &mut ctx)
+        };
+        self.gm_apply(effects);
+        self.gm_told();
+        self.gm.gm.pointer_is_free() && !was_free
+    }
+
+    /// One notch of the wheel: the camera's speed, or the choice in the list of prefabs.
+    pub(super) fn gm_wheel(&mut self, up: bool) {
+        if !self.gm.gm.state().is_camera() {
+            return;
+        }
+        let effects = {
+            let session = self.host.session_mut();
+            let mut ctx = Ctx {
+                session,
+                view: NO_VIEW,
+            };
+            self.gm.gm.handle(Event::Wheel(up), &mut ctx)
+        };
+        self.gm_apply(effects);
+        self.gm_told();
+    }
+
+    /// The mouse moved while the pointer is locked, by `dx`, `dy` pixels. Whether the mode's
+    /// camera took it (the right button is held in it): the player's view then does not turn.
+    pub(super) fn gm_look(&mut self, dx: f64, dy: f64) -> bool {
+        if !self.gm.gm.is_looking() {
+            return false;
+        }
+        let effects = {
+            let session = self.host.session_mut();
+            let mut ctx = Ctx {
+                session,
+                view: NO_VIEW,
+            };
+            self.gm.gm.handle(Event::Motion(dx, dy), &mut ctx)
+        };
+        self.gm_apply(effects);
+        true
+    }
+
+    /// Esc, as the window's `release` action fires it: what was being placed is called off.
+    pub(super) fn gm_cancel(&mut self) {
+        self.gm.gm.cancel(self.host.session().current_world());
+        self.gm_told();
+    }
+
+    /// The window lost the mouse or the focus: the buttons the mode tracks are let go.
+    pub(super) fn gm_release_mouse(&mut self) {
+        self.gm.gm.release_all();
+    }
+
+    /// The mode's free camera while it is up.
+    pub(super) fn gm_camera(&self) -> Option<Camera> {
+        self.gm.gm.camera()
+    }
+
+    /// The title of the mode's panel, when it has one: the window's title carries it.
+    pub(super) fn gm_title(&self) -> Option<&str> {
+        (!self.gm.gm.hud().title.is_empty()).then_some(self.gm.gm.hud().title.as_str())
+    }
+
+    /// The character the mode took over, if any: the window's player then.
+    pub(super) fn gm_driven(&self) -> Option<EntityId> {
+        self.gm.driven
+    }
+
+    /// The record the window's own character is given instead of the controls' while the free
+    /// camera is up and the keys fly it: standing still.
+    pub(super) fn gm_record(&self) -> Option<InputRecord> {
+        (self.gm.gm.state() == State::Camera).then(|| InputRecord::still(self.controls.yaw_deg()))
+    }
+
+    /// Does what the mode asks of the window.
+    fn gm_apply(&mut self, effects: Vec<Effect>) {
+        for effect in effects {
+            match effect {
+                Effect::TakeOver(id) => {
+                    self.gm.driven = Some(id);
+                    // Driven as the window's own from rest, facing where the character faces.
+                    self.sent = None;
+                    if let Some(entity) = self.host.session().current_world().entity(id) {
+                        self.controls.face(entity.rotation_y_deg);
+                    }
+                }
+                Effect::Released(id) => {
+                    if self.gm.driven == Some(id) {
+                        self.gm.driven = None;
+                    }
+                    self.sent = None;
+                }
+                Effect::Resume => {
+                    self.gm.driven = None;
+                    self.sent = None;
+                }
+            }
+        }
+    }
+
+    /// The lines the mode tells go to the window's console.
+    fn gm_told(&mut self) {
+        let lines = self.gm.gm.take_told();
+        if !lines.is_empty() {
+            self.told.extend(lines);
+        }
+    }
+
+    /// Honours the world's rule as it stands now (`view.set` over a control line, another world
+    /// opened): the mode is on or off from now, and its layer of the controls goes with that.
+    fn gm_sync_rule(&mut self) {
+        let on = self.host.session().current_world().view.game_master;
+        if on == self.gm.gm.state().is_on() {
+            return;
+        }
+        let effects = {
+            let session = self.host.session_mut();
+            let mut ctx = Ctx {
+                session,
+                view: NO_VIEW,
+            };
+            self.gm.gm.set_enabled(on, &mut ctx)
+        };
+        install(self.host.controls_mut(), on);
+        self.gm_apply(effects);
+        self.gm_told();
+    }
+
+    // ---- what the window and the view ask of the game ----
+
+    /// The game master's mode, when the window has it (the cargo feature `game-master`): its
+    /// state, its camera, its selection. For a test or a tool that reads along.
+    pub fn game_master(&self) -> Option<&Gm> {
+        Some(&self.gm.gm)
+    }
+
+    /// Puts the free camera at `position`, looking at `target`, where the camera is up: for a
+    /// test or a tool that wants it over the map instead of flying there. Nothing moves when
+    /// the camera is not up.
+    pub fn place_free_camera(&mut self, position: DVec3, target: DVec3) {
+        self.gm.gm.look_from(position, target);
+    }
+
+    /// The cursor is at (`x`, `y`) pixels from the window's top-left corner, in a window of
+    /// `width` by `height` pixels. The mode's camera state is the one state of the window
+    /// where the pointer is free: it clicks and drags the world there, and while the right
+    /// button is held the cursor's own motion turns the camera (on a platform that does not
+    /// lock the pointer).
+    pub fn cursor(&mut self, x: f64, y: f64, width: f64, height: f64) {
+        if !self.gm.gm.state().is_camera() {
+            return;
+        }
+        let effects = {
+            let session = self.host.session_mut();
+            let mut ctx = Ctx {
+                session,
+                view: NO_VIEW,
+            };
+            self.gm.gm.handle(
+                Event::Cursor {
+                    x,
+                    y,
+                    width,
+                    height,
+                },
+                &mut ctx,
+            )
+        };
+        self.gm_apply(effects);
+        self.gm_told();
+    }
+
+    /// Characters typed (the search of the list of prefabs, while it is open).
+    pub fn text(&mut self, text: &str) {
+        if !self.gm.gm.is_typing() {
+            return;
+        }
+        let effects = {
+            let session = self.host.session_mut();
+            let mut ctx = Ctx {
+                session,
+                view: NO_VIEW,
+            };
+            self.gm.gm.handle(Event::Text(text.to_string()), &mut ctx)
+        };
+        self.gm_apply(effects);
+        self.gm_told();
+    }
+
+    /// Whether the pointer is the mode's to click the world with (the free camera is up): the
+    /// window then does not lock it on a click.
+    pub fn pointer_is_free(&self) -> bool {
+        self.gm.gm.pointer_is_free()
+    }
+
+    /// Whether the mode looks with the mouse now (the right button is held in the free
+    /// camera): the platform that can keeps the cursor inside the window meanwhile, so a long
+    /// drag does not leave it.
+    pub fn pointer_confined(&self) -> bool {
+        self.gm.gm.is_looking()
+    }
+
+    /// The text of the mode's panel (its title first) for the page's corner, empty when the
+    /// mode shows nothing. The window has no text in its picture yet (the interface is M10):
+    /// a native window carries the title in its title bar and tells the rest on its console
+    /// when it changes.
+    pub fn hud_text(&self) -> String {
+        self.gm.gm.hud().text()
+    }
+
+    /// What the mode draws over the world, with the renderer's overlay lines: a ring round
+    /// each selected entity, the ghost of the prefab to place, the points of a patrol being
+    /// placed. `shown` is the world as the window shows it (the poses between two ticks).
+    pub fn gm_markers(&self, shown: &World) -> Vec<Tracer> {
+        self.gm.gm.markers(shown)
+    }
+}

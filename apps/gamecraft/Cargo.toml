@@ -22,6 +22,11 @@ gamecraft-project = { workspace = true }
 gamecraft-engine = { workspace = true }
 gamecraft-automation = { workspace = true }
 gamecraft-render = { workspace = true }
+# The game master's mode of the window (`crates/gamecraft-gm`), an extension a game turns on
+# with `view.game_master` (docs/architecture.md, Extensions): a cargo feature of the window,
+# on by default, so the window also builds and runs without it. A path dependency until the
+# workspace table lists the crate.
+gamecraft-gm = { path = "../../crates/gamecraft-gm", optional = true }
 wgpu = { workspace = true }
 winit = { workspace = true }
 serde_json = { workspace = true }
@@ -30,6 +35,9 @@ web-time = { workspace = true }
 # Natively gilrs needs libudev's development files on Linux (`libudev-dev`, `systemd-devel`),
 # so it is opt-in: `--features native-gamepad`. In the browser it uses the Gamepad API.
 [features]
+default = ["game-master"]
+# The game master's mode (`gamecraft-gm`); a world turns it on with `view.game_master`.
+game-master = ["dep:gamecraft-gm"]
 native-gamepad = ["dep:gilrs"]
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

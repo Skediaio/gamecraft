@@ -18,7 +18,13 @@ use serde_json::{Value, json};
 
 /// The view as `view.set` and `world.inspect` answer it: every field, spelled as a file does.
 fn shown(start: &str, third_person: bool, crosshair: bool) -> Value {
-    json!({"start": start, "third_person": third_person, "crosshair": crosshair})
+    shown_with(start, third_person, crosshair, false)
+}
+
+/// [`shown`] with the game master's switch too.
+fn shown_with(start: &str, third_person: bool, crosshair: bool, game_master: bool) -> Value {
+    json!({"start": start, "third_person": third_person, "crosshair": crosshair,
+           "game_master": game_master})
 }
 
 /// A realism-first game's rule: through the character's eyes only, no crosshair.
@@ -27,6 +33,7 @@ fn strict() -> View {
         start: ViewMode::FirstPerson,
         third_person: false,
         crosshair: false,
+        game_master: false,
     }
 }
 
@@ -155,6 +162,44 @@ fn view_set_refuses_what_is_not_a_view() {
 }
 
 #[test]
+fn the_game_master_is_off_by_default_and_the_rule_turns_it_on() {
+    let mut s = example();
+    assert!(!s.document().view.game_master);
+    assert!(
+        !s.document().to_json().unwrap().contains("game_master"),
+        "nothing is written for the default"
+    );
+    let r = s.run("view.set", &json!({"game_master": true})).unwrap();
+    assert_eq!(
+        r,
+        json!({"view": shown_with("third_person", true, true, true)}),
+        "{r}"
+    );
+    let text = s.document().to_json().unwrap();
+    assert!(
+        text.contains("\"view\": {\n    \"game_master\": true\n  }"),
+        "{text}"
+    );
+    refuse(
+        &mut s,
+        "view.set",
+        json!({"game_master": "yes"}),
+        &["`game_master` must be boolean"],
+    );
+    // On the running world as on the document; the document waits for `keep`.
+    let mut p = playing();
+    p.run("view.set", &json!({"game_master": true})).unwrap();
+    assert!(p.current_world().view.game_master);
+    assert!(!p.document().view.game_master);
+    let inspect = p.run("world.inspect", &json!({"entities": false})).unwrap();
+    assert_eq!(inspect["view"]["game_master"], json!(true));
+    // Off again: the view is the default, and the text has no view.
+    let r = s.run("view.set", &json!({"game_master": false})).unwrap();
+    assert_eq!(r, json!({"view": shown("third_person", true, true)}));
+    assert_eq!(s.document().view, View::default());
+}
+
+#[test]
 fn view_set_runs_on_the_running_world_and_leaves_the_document_until_kept() {
     let mut s = playing();
     let r = s
@@ -170,6 +215,7 @@ fn view_set_runs_on_the_running_world_and_leaves_the_document_until_kept() {
             start: ViewMode::FirstPerson,
             third_person: false,
             crosshair: true,
+            game_master: false,
         }
     );
     assert_eq!(s.document().view, View::default(), "the document waits");

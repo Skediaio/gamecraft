@@ -150,7 +150,11 @@ impl GameView {
             .cloned()
             .collect();
         self.problems = problems;
-        self.renderer.set_effects(&game.effects());
+        // What is in flight and what just hit, and what the game master's mode draws over the
+        // world (its rings and its ghost), with the same overlay lines.
+        let mut effects = game.effects();
+        effects.tracers.extend(game.gm_markers(&world));
+        self.renderer.set_effects(&effects);
         // What the launchers did in the steps: clips, kicks and flashes, on the clock drawn with.
         for shot in game.take_shots() {
             self.renderer

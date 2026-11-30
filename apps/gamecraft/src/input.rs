@@ -8,9 +8,11 @@
 //! user's own overrides (`input.bind`).
 //! [`Controls`] feeds device events into a [`Resolver`] and reads the actions back: the ones
 //! that feed `sim.input` as an [`InputRecord`], the window's own (pause, restart, the view, the
-//! pointer) as [`Action`]s. A window hands it the host's map whenever that moves
-//! ([`Controls::set_map`]) and the time that passes ([`Controls::advance_ms`]); the triggers
-//! (hold, toggle, double tap, long press) need nothing else.
+//! pointer) as [`Action`]s, and those of a mode of the window that is on (the game master's,
+//! `gamecraft-gm`) by id ([`Controls::take_mode_fired`], [`Controls::held`]). A window hands it
+//! the host's map whenever that moves ([`Controls::set_map`]) and the time that passes
+//! ([`Controls::advance_ms`]); the triggers (hold, toggle, double tap, long press) need nothing
+//! else.
 //!
 //! The stance, the lean and the free look are actions whose buttons and axes the record turns
 //! into the fields the simulation knows ([`InputRecord`]): crouch and prone name the stance when
@@ -18,7 +20,7 @@
 //! lean on, and while free look is held the look turns the head instead of the body.
 
 use gamecraft_engine::Session;
-use gamecraft_engine::controls::{ACTIONS, ActionMap, Input, Kind, Output, Resolver};
+use gamecraft_engine::controls::{ACTIONS, ActionMap, Input, Kind, Output, Resolver, action_of};
 use gamecraft_math::wrap_deg;
 use gamecraft_world::EntityId;
 use serde_json::{Value, json};
@@ -248,6 +250,48 @@ impl InputRecord {
         params
     }
 
+    /// The extra actions (those of `sim.input` that are no field of the record's own) with
+    /// the value `value` gives each: only stored when the engine's `sim.input` lists the field.
+    fn extras(value: impl Fn(&'static str, Kind) -> Value) -> BTreeMap<&'static str, Value> {
+        ACTIONS
+            .iter()
+            .filter(|a| a.output == Output::Input && !OWN_FIELDS.contains(&a.id))
+            .map(|a| (a.id, value(a.id, a.kind)))
+            .collect()
+    }
+
+    /// A character asked to do nothing: standing still, facing `yaw_deg`, looking level, every
+    /// button off and every axis at rest, the extra actions too. What the window sends its own
+    /// character when the game master's camera is up and the keys fly the camera instead:
+    /// `sim.input` holds until replaced, so what was asked before is taken back field by field
+    /// ([`InputRecord::params_for`]).
+    pub fn still(yaw_deg: f64) -> InputRecord {
+        InputRecord {
+            forward: 0.0,
+            right: 0.0,
+            yaw_deg: if yaw_deg.is_finite() {
+                wrap_deg(yaw_deg)
+            } else {
+                0.0
+            },
+            run: false,
+            jump: false,
+            interact: false,
+            pitch_deg: 0.0,
+            fire: false,
+            aiming: false,
+            stance: None,
+            stance_adjust: 0,
+            lean_adjust: 0,
+            head_yaw_deg: 0.0,
+            head_pitch_deg: 0.0,
+            extra: Self::extras(|_, kind| match kind {
+                Kind::Button => Value::Bool(false),
+                Kind::Axis | Kind::Relative => json!(0.0),
+            }),
+        }
+    }
+
     /// Stores this record for `entity` through the session (`sim.input`), with the actions
     /// its spec lists and no other.
     pub fn send(&self, session: &mut Session, entity: EntityId) -> Result<Value, String> {
@@ -280,6 +324,9 @@ pub struct Controls {
     before: StanceLevels,
     /// The window actions that fired and were not taken yet.
     actions: VecDeque<Action>,
+    /// The modes' actions that fired and were not taken yet
+    /// ([`Controls::take_mode_fired`]).
+    mode_fired: VecDeque<&'static str>,
 }
 
 impl Default for Controls {
@@ -311,6 +358,7 @@ impl Controls {
             stance_steps: 0,
             before: StanceLevels::default(),
             actions: VecDeque::new(),
+            mode_fired: VecDeque::new(),
         }
     }
 
@@ -505,11 +553,34 @@ impl Controls {
         self.actions.drain(..).collect()
     }
 
-    /// Moves the window actions the resolver fired into the queue.
+    /// The other actions of the window that fired since the last take, by id, in order: those
+    /// no window action of this file stands for, as the keys of a mode of the window that is
+    /// on (the game master's, `gamecraft-gm`). A mode reads them here and acts on them itself.
+    pub fn take_mode_fired(&mut self) -> Vec<&'static str> {
+        self.mode_fired.drain(..).collect()
+    }
+
+    /// Whether the button action `action` is on now: held, toggled on, or inside its hold
+    /// trigger. For an action the window acts on itself from frame to frame (a mode's rise
+    /// and descent); `false` for no such button.
+    pub fn held(&self, action: &str) -> bool {
+        self.resolver.level(action)
+    }
+
+    /// The value of the held axis `action`, -1 to 1, as held now (0 for no such axis): for
+    /// an axis the window reads itself from frame to frame (a mode's flight).
+    pub fn axis(&self, action: &str) -> f64 {
+        self.resolver.axis(action)
+    }
+
+    /// Moves the actions the resolver fired into the queues: the window's own
+    /// ([`Controls::take_actions`]) and the modes' ([`Controls::take_mode_fired`]).
     fn collect(&mut self) {
         for id in self.resolver.take_fired() {
             if let Some(action) = Action::of(id) {
                 self.actions.push_back(action);
+            } else if action_of(id).is_some_and(|a| a.output == Output::Window) {
+                self.mode_fired.push_back(id);
             }
         }
     }
@@ -517,18 +588,11 @@ impl Controls {
     /// The input record of the actions on now (a tap that ended counts until the tick), the
     /// look, and the relative axes' change since the last tick.
     pub fn record(&self) -> InputRecord {
-        let extra = ACTIONS
-            .iter()
-            .filter(|a| a.output == Output::Input && !OWN_FIELDS.contains(&a.id))
-            .map(|a| {
-                let value = match a.kind {
-                    Kind::Button => Value::Bool(self.resolver.level(a.id)),
-                    Kind::Axis => json!(self.resolver.axis(a.id)),
-                    Kind::Relative => json!(self.resolver.relative(a.id)),
-                };
-                (a.id, value)
-            })
-            .collect();
+        let extra = InputRecord::extras(|id, kind| match kind {
+            Kind::Button => Value::Bool(self.resolver.level(id)),
+            Kind::Axis => json!(self.resolver.axis(id)),
+            Kind::Relative => json!(self.resolver.relative(id)),
+        });
         // The stance: crouch and prone name it when they change from the tick before (prone
         // while both are held). The lean: the axis where it is moved, else the buttons. One
         // stance step a tick, from those asked for and those waiting.
@@ -594,5 +658,6 @@ impl Controls {
     pub fn release_all(&mut self) {
         self.resolver.release_all();
         self.actions.clear();
+        self.mode_fired.clear();
     }
 }

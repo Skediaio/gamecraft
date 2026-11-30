@@ -34,6 +34,7 @@ Dependencies point downwards only (`cargo xtask layers`).
 | L3 | `gamecraft-engine` | `Session`, `CommandSpec`, the commands, undo, edit and play, queries | serde, serde_json, visioncraft-flora (species list) |
 | L4 | `gamecraft-render` | the adapter: world in, VisionCraft renderer calls and pictures out | visioncraft-render, visioncraft-flora, wgpu, glam, png |
 | L4 | `gamecraft-automation` | `Host` (session, files, pictures), JSON lines, MCP | serde, serde_json |
+| L4 | `gamecraft-gm` | an extension: the game master's mode of the window (the free camera, the picking, the selection, the orders and spawns as commands, the panel's text); only the window depends on it, through its cargo feature `game-master` | none of its own |
 | L5 | `gamecraft-cli` | the command line; wires the renderer into the host | pollster |
 | L5 | `gamecraft` | the window, native and wasm: the game loop, input to input records, cameras | winit, wgpu |
 
@@ -241,6 +242,33 @@ before it enters and every refusal is a `SimError` sentence; a triangle mesh is 
 the library indexes it, and bodies, triangles and speeds have named caps. The plan is
 `design/physics.md`: step 1 (2026-11-28) brought the dependency, the adapter and the oracle; `Sim`
 does not step a body yet, no command exists and no document holds more than before.
+
+## Extensions: a feature a game turns on
+
+Decided 2026-11-29 (`decisions.md`, 2026-11-30 for the rule): a feature that only some games
+need, as Enfusion's are, is an **extension**, and a game that does not turn it on pays nothing
+for it. The pattern, with the game master's mode as the first one:
+
+1. **Its own crate**, `crates/gamecraft-<feature>`, at the layer its dependencies put it
+   (`gamecraft-gm` is L4: it uses the engine's session, commands and controls, and the
+   renderer's camera). Nothing below the window may depend on it: `cargo xtask layers` refuses
+   it, and a crate of the same layer may not either.
+2. **A cargo feature of the window app** that compiles it in, on by default
+   (`gamecraft`'s `game-master`). With `--no-default-features` the window builds and runs
+   without it, and `cargo xtask wasm` checks the page both ways
+   (`layers::WASM_APP_FEATURES`). The window's own code stays a thin hook: it routes input to
+   the crate while the mode is on, does what the crate answers, and draws what the crate asks
+   (`apps/gamecraft/src/game/gm.rs`; `game/no_gm.rs` is the same hooks doing nothing).
+3. **A rule of the world document** that turns it on while playing, off by default (the `view`
+   rule's `game_master`). A world that says nothing about it shows nothing of the feature: no
+   key is bound (the mode's keys are a layer of the controls that the window installs only while
+   the rule is on), nothing is drawn, and nothing is computed.
+
+An extension adds no rule of the simulation: everything the game master's mode does is a
+command that exists without it (`gm.order`, `prefab.spawn`, `entity.remove_many`,
+`sim.release`), so the journal records and replays a person's moves as an agent's. Where such
+commands live today (`gm.*` in the engine) stays as it is until a later step of the extensions
+design moves them (`roadmap.md`, *Extensions*).
 
 ## Structural debt
 

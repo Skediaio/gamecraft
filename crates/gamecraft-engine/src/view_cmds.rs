@@ -1,5 +1,7 @@
 //! How the world is seen when it is played in a window: `view.set`. The rule itself is the
-//! world's ([`gamecraft_world::View`]): the window honours it, a picture is free.
+//! world's ([`gamecraft_world::View`]): the window honours it, a picture is free. The game
+//! master's switch of the rule turns an extension on (`gamecraft-gm`); the commands that mode
+//! sends are the existing `gm.*` ones.
 
 use crate::error::{CommandError, bad};
 use crate::params::Params;
@@ -19,9 +21,10 @@ fn view_set_spec() -> CommandSpec {
         "view.set",
         "Set View",
         "Sets how the world is seen when it is played in a window: the view the window starts \
-         in, whether the third person may be chosen and whether the first person draws a \
-         crosshair; only the fields given change. A world that forbids the third person starts \
-         in the first person. A picture (view.render) is taken from anywhere, whatever this says.",
+         in, whether the third person may be chosen, whether the first person draws a crosshair \
+         and whether the window has the game master's mode; only the fields given change. A \
+         world that forbids the third person starts in the first person. A picture (view.render) \
+         is taken from anywhere, whatever this says.",
         vec![
             param(
                 "start",
@@ -42,8 +45,17 @@ fn view_set_spec() -> CommandSpec {
                 T::Boolean,
                 "Whether the first person draws a crosshair. Default true.",
             ),
+            param(
+                "game_master",
+                T::Boolean,
+                "Whether the window has the game master's mode (gamecraft-gm): a bound key then \
+                 switches between playing and directing the running world with a free camera, \
+                 the mouse selecting and ordering, and the gm.* commands (docs/guide/ \
+                 game-master.md). Default false: a world that says nothing about it has no game \
+                 master in its window. A window built without the extension ignores the switch.",
+            ),
         ],
-        "{view: {start, third_person, crosshair}}",
+        "{view: {start, third_person, crosshair, game_master}}",
         json!({"start": "first_person", "third_person": false}),
     )
 }
@@ -63,6 +75,9 @@ fn view_set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
     if let Some(drawn) = p.bool("crosshair")? {
         view.crosshair = drawn;
     }
+    if let Some(on) = p.bool("game_master")? {
+        view.game_master = on;
+    }
     view.validate().map_err(|e| bad(e.to_string()))?;
     edit.world.view = view;
     Ok(json!({ "view": view_json(&view) }))
@@ -74,5 +89,6 @@ pub(crate) fn view_json(view: &View) -> Value {
         "start": view.start.name(),
         "third_person": view.third_person,
         "crosshair": view.crosshair,
+        "game_master": view.game_master,
     })
 }

@@ -56,8 +56,32 @@ the field.
 | `pause` | button | window | Interface | `KeyP`, `PadStart` |
 | `restart` | button | window | Interface | `F5` |
 | `release` | button | window | Interface | `Escape` |
+| `game_master` | button | window (the game master's mode) | Game master | none; `F10` while the mode is on |
+| `gm_up`, `gm_down` | button | window (the game master's mode) | Game master | none; `KeyE`, `KeyQ` while the mode is on |
+| `gm_hold`, `gm_patrol`, `gm_formation` | button | window (the game master's mode) | Game master | none; `KeyH`, `KeyT`, `KeyF` while the mode is on |
+| `gm_take_over` | button | window (the game master's mode) | Game master | none; `KeyG` while the mode is on |
+| `gm_delete` | button | window (the game master's mode) | Game master | none; `Delete` while the mode is on |
+| `gm_place`, `gm_rotate`, `gm_confirm` | button | window (the game master's mode) | Game master | none; `Tab`, `KeyR`, `Enter` and `NumpadEnter` while the mode is on |
+| `gm_list_up`, `gm_list_down`, `gm_erase` | button | window (the game master's mode) | Game master | none; `ArrowUp`, `ArrowDown`, `Backspace` while the mode is on |
 
 The defaults are the window's keys of before, unchanged, so nothing moves for anybody.
+
+### A mode's layer
+
+A mode of the window that a world turns on (the game master's, `gamecraft-gm`, with the `view`
+rule's `game_master`) brings its own bindings, as a fourth layer **between a pack's and the
+defaults**: `ActionMap::set_mode` installs it while the rule is on and takes it off when the rule
+goes off, so a world without the mode binds nothing of its keys (`input.actions` lists its
+actions, bound to nothing). A pack's `controls.json` and the user's overrides sit over it as
+over the defaults, so a game and a player rebind the mode's keys like any other. The mode's
+actions are the engine's (the table above, group *game master*), output `window`: the window
+hands what fired of them to the mode (`Controls::take_mode_fired`) and reads their held levels
+itself (`gm_up`, `gm_down`: `Controls::held`). The free camera's flight is not bound there: it
+reuses `move_forward`, `move_right` and `run`. `KeyE` is `interact` by default, so with the mode
+on `input.conflicts` reports the two: both act, and nothing comes of `interact` while the
+window's own character stands parked. A mode installed again keeps its place among others; of two
+modes that bind the same action, the one installed later gives its list.
+
 
 ## Inputs
 
@@ -173,5 +197,7 @@ is given.
   which makes every trigger testable with a fake clock.
 - `gamecraft-automation/src/controls.rs` (L4): the `input.*` commands, the pack's layer when a
   project or a world file is opened, and the user's file.
+- `crates/gamecraft-gm/src/controls.rs` (L4, an extension): the game master's layer of bindings,
+  installed by the window while the world turns the mode on.
 - `apps/gamecraft/src/input.rs` (the window): `Controls` feeds keys, mouse and pad into the
   resolver and reads the record and the window's actions back.

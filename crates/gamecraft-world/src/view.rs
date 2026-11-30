@@ -1,7 +1,8 @@
 //! How a world is seen when it is played in a window ([`View`]): the view a window starts in,
-//! whether the third person may be chosen and whether the first person draws a crosshair. A
-//! game rule of the document, like the environment: a realism-first game starts in the first
-//! person and forbids the third, and a mod changes it with the keys of its `world.json`.
+//! whether the third person may be chosen, whether the first person draws a crosshair, and
+//! whether the game master's mode may be entered. A game rule of the document, like the
+//! environment: a realism-first game starts in the first person and forbids the third, a
+//! sandbox turns the game master on, and a mod changes it with the keys of its `world.json`.
 //!
 //! The window honours it and nothing else does: a picture (`view.render`, `gamecraft-cli
 //! render`) is taken from anywhere, whoever looks at the world.
@@ -13,7 +14,9 @@ use serde_json::Value;
 use std::fmt;
 
 /// The fields of a `view` object, as a file spells them.
-const KEYS: [&str; 3] = ["start", "third_person", "crosshair"];
+const KEYS: [&str; 4] = ["start", "third_person", "crosshair", "game_master"];
+/// What a wrong `view` object is told the keys are.
+const KEY_NAMES: &str = "`start`, `third_person`, `crosshair` and `game_master`";
 /// Longest excerpt of a wrong value quoted in an error, in characters.
 const MAX_EXCERPT_CHARS: usize = 40;
 
@@ -101,6 +104,12 @@ pub struct View {
     /// Whether the first person draws a crosshair. Default true.
     #[serde(skip_serializing_if = "is_true")]
     pub crosshair: bool,
+    /// Whether the window has the game master's mode (`gamecraft-gm`): a key then switches
+    /// between playing and directing the world with a free camera. An extension a game turns
+    /// on; default false, so a world that says nothing about it shows no game master at all
+    /// (`docs/decisions.md`, 2026-11-30).
+    #[serde(skip_serializing_if = "is_false")]
+    pub game_master: bool,
 }
 
 /// Whether `start` is the default starting view, which no file writes.
@@ -113,12 +122,18 @@ fn is_true(value: &bool) -> bool {
     *value
 }
 
+/// Whether `value` is `false`, the default of the game master switch, which no file writes.
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 impl Default for View {
     fn default() -> View {
         View {
             start: ViewMode::ThirdPerson,
             third_person: true,
             crosshair: true,
+            game_master: false,
         }
     }
 }
@@ -153,7 +168,8 @@ impl View {
     }
 
     /// The view of a `view` object as a file or a command gives it: an object whose keys are
-    /// `start`, `third_person` and `crosshair`, each left out being the default. A key that is
+    /// `start`, `third_person`, `crosshair` and `game_master`, each left out being the
+    /// default. A key that is
     /// `null` counts as left out too: that is how a project's `world.json` removes a key a pack
     /// it is layered over set (a JSON merge patch). The rule of [`View::validate`] is not
     /// checked here. The error names the field and what is allowed.
@@ -173,15 +189,13 @@ impl View {
         };
         let Value::Object(object) = value else {
             return Err(format!(
-                "it must be an object with the keys `start`, `third_person` and `crosshair`, \
-                 got {}",
+                "it must be an object with the keys {KEY_NAMES}, got {}",
                 excerpt(value)
             ));
         };
         if let Some(unknown) = object.keys().find(|k| !KEYS.contains(&k.as_str())) {
             return Err(format!(
-                "unknown field `{unknown}`; the keys are `start`, `third_person` and \
-                 `crosshair`"
+                "unknown field `{unknown}`; the keys are {KEY_NAMES}"
             ));
         }
         let mut view = View::default();
@@ -202,6 +216,7 @@ impl View {
         for (key, slot) in [
             ("third_person", &mut view.third_person),
             ("crosshair", &mut view.crosshair),
+            ("game_master", &mut view.game_master),
         ] {
             if let Some(value) = given(key) {
                 *slot = value.as_bool().ok_or_else(|| {

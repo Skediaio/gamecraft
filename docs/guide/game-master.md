@@ -196,6 +196,40 @@ More: a medic reaches the player (`entity.set_component {"id": "Player", "compon
 {"time_of_day_h": 6}`), a guard is called away (`gm.order {"entity": "Hill Sentry", "order":
 "move", "point": [60, -40]}`).
 
+## The window's game master: a person at the keyboard
+
+The same commands are on the mouse and the keys of the window, as an extension a world turns on
+with its `view` rule (`view.set {game_master: true}`; off by default, so a world that says
+nothing about it has no game master in its window and none of these keys bound). F10 switches
+between playing and directing:
+
+| Key or mouse | Does |
+|---|---|
+| F10 | play or direct. The free camera starts where the window looked; F10 again returns to your character |
+| W A S D, Q E, Shift | fly (forward, back, left, right; down, up; faster). The wheel changes the speed |
+| the right mouse button, dragged | look (the pointer stays free; the window keeps the cursor inside while you drag) |
+| a double-click | travel to what is under the cursor |
+| a click, Shift and a click | select a character or an entity; Shift adds it |
+| a drag of the left button | select everything in the box (Shift adds) |
+| the right mouse button, clicked on the ground | the selected characters move there (`gm.order`, order `move`; over the navigation mesh with `path: "nav"` where the world has ground) |
+| H | the selected characters hold where they stand |
+| T | a patrol: click the points on the ground, Enter (or T again) sends it, Esc calls it off |
+| F | the next formation of the next move or patrol (none, line, wedge, column) |
+| G | play the first selected character; G again gives it back to its behaviour (`sim.release`) |
+| Delete | remove the selected entities (`entity.remove_many`) |
+| Tab | the list of the world's prefabs: type to search, the arrows or the wheel choose, Enter takes one, and its ghost follows the cursor |
+| a click (with a ghost) | place it there (`prefab.spawn`); again and again; R turns it by 90 degrees; Tab or Esc stops |
+| P, F5, F1, Esc | pause, restart, the view, release: as always |
+
+A selected character's name, side, tags, health and order come from `gm.overview` (read again
+once a second) and stand in the panel: the window's title names the mode, the console (the
+browser's console, or stderr) prints the panel when the mode or the selection changes, and the
+page shows it in the corner of the canvas. A native window has no text in its picture yet (the
+interface is M10). Every move is the command of this guide, so the journal holds it and replays
+it: what a person directs with the mouse and what an agent directs with `gm.order` are the same
+journal entries. The keys are actions of the controls (`game_master`, `gm_hold`, ...): a pack's
+`controls.json` or `input.bind` rebinds them (`docs/design/controls.md`, *A mode's layer*).
+
 ## Fair and fun
 
 - **Telegraph.** Announce a threat before it bites (a message, a sound, a patrol that is seen
