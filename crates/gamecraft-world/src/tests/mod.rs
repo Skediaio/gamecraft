@@ -2,6 +2,7 @@
 
 mod attachments;
 mod bake;
+mod body;
 mod cable;
 mod camera;
 mod combat;

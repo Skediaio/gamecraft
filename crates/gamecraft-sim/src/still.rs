@@ -1,7 +1,8 @@
 //! What the static hash is taken of, kept from one take-over of the world to the next.
 //!
 //! The static hash (what [`Sim::state_hash`](crate::Sim::state_hash) writes after the tick) is
-//! the hash of the running world's text with every character at the origin, every model
+//! the hash of the running world's text with every character and every rigid body at the
+//! origin (a body's pose is hashed from the physics' own state), every model
 //! without its distances of detail and every road without its material and wear, then of the
 //! bounds and the parts of the assets that collide. A [`Still`] holds that text in pieces ([`gamecraft_world::Text`]) and which
 //! entities use which colliding asset, so that a World command on a running world costs what
@@ -29,24 +30,32 @@ const HASH_MARK_PARTS: u64 = 0x9A47_09A4_709A_4709;
 const HASH_MARK_PART_MATERIALS: u64 = 0x4DA7_4DA7_4DA7_4DA7;
 
 /// The entity as the static hash sees it: a character at the origin (wherever it stands: its
-/// position is hashed per tick), a model without the distances at which it changes level of
+/// position is hashed per tick), a rigid body at the origin and unturned (its pose is hashed
+/// from the physics' own state), a model without the distances at which it changes level of
 /// detail and stops being drawn, and a road without its material and wear (what only changes
 /// a picture).
 fn at_rest(e: &Entity) -> Cow<'_, Entity> {
     let character = e.character().is_some();
+    let rigid = e.body().is_some();
     let far = e
         .model()
         .is_some_and(|m| m.lod_distances_m.is_some() || m.draw_distance_m.is_some());
     let textured = e
         .road()
         .is_some_and(|r| r.material.is_some() || r.wear.is_some());
-    if !character && !far && !textured {
+    if !character && !rigid && !far && !textured {
         return Cow::Borrowed(e);
     }
     let mut still = e.clone();
     if character {
         still.position = [0.0; 3];
         still.rotation_y_deg = 0.0;
+    }
+    if rigid {
+        still.position = [0.0; 3];
+        still.rotation_y_deg = 0.0;
+        still.pitch_deg = 0.0;
+        still.roll_deg = 0.0;
     }
     if far && let Some(model) = e.model().cloned() {
         still.set_component(Component::Model(Model {

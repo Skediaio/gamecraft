@@ -94,7 +94,7 @@ Done 2026-11-18: `apps/gamecraft`, the window on winit and wgpu, native and in t
 (Trunk), with a fixed-step loop and interpolated display, keyboard and mouse to input records,
 first- and third-person cameras, lights drawn, and `--stdin` so an agent drives the window a
 person watches; a headless Chromium smoke test walks in the browser. Gamepads since 2026-11-19 (in the browser always; natively behind the feature `native-gamepad`,
-which needs the system's libudev development files). The hash is proven equal natively and in wasm (`cargo xtask wasm-hash`, 16 scenarios, in CI)
+which needs the system's libudev development files). The hash is proven equal natively and in wasm (`cargo xtask wasm-hash`, 17 scenarios, in CI)
 since 2026-11-19. The control channel since 2026-11-28: `gamecraft --control PATH` (a Unix domain
 socket that takes the control protocol between two frames, as `--stdin` does, and wakes for a line
 when the window is hidden), `view.screenshot` (the window's frame, for any agent at the window) and
@@ -627,10 +627,36 @@ upright entity takes the code paths it always did, to the bit: no pinned hash mo
 (a tilt on it is refused). The scatter lays its copies on a slope (`entity.scatter {align:
 "slope"}`, 2026-11-28). Not yet: the solids of a tipped cylinder are its box.
 
-Steps 3 and 4, static colliders and dynamic bodies (`body.add`, impulses, velocities, the step
-in the tick, the state hash, replay), are built (2026-11-29, `design/physics.md`); their review
-fixes are being made, and they are merged with the next integration branch. Next: step 5,
-characters and bodies (standing on a crate, pushing one), then queries and joints.
+Step 3, the static colliders, is done (2026-11-29). While a world has a dynamic body, the
+terrain, the solid shapes and the solid models are colliders of the physics behind the adapter,
+turned by the full orientation: the terrain as the library's height field with every cell cut
+along the engine's own diagonal (a status bit of the library; no triangle mesh is needed), so
+the library's ground under a ray equals `query.ground_height` at three points of every cell of
+the example world within 1e-6 m; a shape as a cuboid, a cylinder or a ball; a model as its
+boxes. Characters keep the M0 solids and index (a body's shape is no solid to them until
+step 5). A world without a body keeps none of it and
+steps no physics, so no world before this step pays anything, and no pinned hash moved.
+
+Step 4, the dynamic bodies, is done (2026-11-29). The `body` component
+(`mass_kg`?, `friction`?, `restitution`?, written only when set; defaults 500 kg/m3 of the
+shape's volume, 0.5, 0) makes an entity's shape, or its model's bounding box, a rigid body of
+the physics: one step a tick after the characters have moved, and each body's position and
+three angles written into its entity, only when they changed. `body.add` and `body.remove` are
+World commands on the component; `body.set_velocity`, `body.impulse` and `body.teleport` act
+between two ticks and are recorded in the journal, which replays them. The state hash gains
+every body's pose, velocity and sleeping flag, written only when there is a body.
+Oracles: a cube falls the closed-form distance, one dropped from 2 m sleeps within 300 ticks,
+one pushed at 4 m/s slides about the Coulomb distance and stops, a change taken over is the
+whole take-over to the bit with bodies after ticks, a journal with every body command replays,
+and `bodies-600-ticks` of `cargo xtask wasm-hash` (fourteen bodies thrown onto a terrain by
+the world's seed and driven by the body commands) is bit-identical
+natively and in wasm with its native hashes pinned. No pinned hash of a world without bodies
+moved. Not yet: a body's shape is no solid to characters and characters are no collider to
+bodies (step 5);
+`query.raycast` does not reach bodies (step 6); a world with more solids than the physics
+world's cap (65 536) leaves the rest out, named in `problems`. Both steps and their review
+fixes are merged (2026-11-30). Next: step 5, characters and bodies (standing on a crate,
+pushing one), then queries and joints.
 
 Step 8, vehicles, is wider than the wheels of `design/physics.md`. It also covers what a player
 needs from one, so that a game can make its vehicles drivable without engine code of its own:

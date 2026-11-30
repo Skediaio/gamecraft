@@ -822,6 +822,30 @@ const MATERIAL_FIELDS: &[Field] = &[field(
     "Required. The name of a material of the world's `materials` (an entry that must exist), \
          such as \"concrete_block\".",
 )];
+const BODY_FIELDS: &[Field] = &[
+    field(
+        "mass_kg",
+        "number",
+        Some("kg"),
+        "The body's mass, 0.001 to 1e9 kilograms. Left out: the mass of its shape's volume at \
+         500 kg/m3 (dry wood: a box of 1 m is 500 kg, a cube of half a metre 62.5 kg). Written \
+         only when set.",
+    ),
+    field(
+        "friction",
+        "number",
+        None,
+        "Coulomb friction, 0 (no grip) to 2 (rubber on concrete is about 1.2). Left out: 0.5. \
+         Written only when set.",
+    ),
+    field(
+        "restitution",
+        "number",
+        None,
+        "Restitution, 0 (no bounce) to 1 (bounces back to where it fell from). Left out: 0. \
+         Written only when set.",
+    ),
+];
 
 const KINDS: &[Kind] = &[
     Kind {
@@ -1007,6 +1031,18 @@ const KINDS: &[Kind] = &[
         fields: PLATES_FIELDS,
         minimal: || json!({"type": "plates"}),
         example: || json!({"type": "plates", "plates": [{"zone": "thorax", "facing": "front", "material": "sheet_steel", "thickness_m": 0.006}, {"zone": "thorax", "facing": "back", "material": "sheet_steel", "thickness_m": 0.006}, {"zone": "head", "facing": "all", "material": "sheet_steel", "thickness_m": 0.002}]}),
+    },
+    Kind {
+        kind: "body",
+        summary: "A rigid body: while a simulation runs the physics moves the entity's `shape` \
+                  (a box, a cylinder or a sphere) or, without one, its `model`'s bounding box. It \
+                  falls, tumbles, lands and sleeps, and every tick its position and three angles \
+                  are written back into the entity. body.add, body.set_velocity, body.impulse and \
+                  body.teleport drive it while playing. Not on a character (one stands upright), nor \
+                  on a prefab's child, nor on an entity with children.",
+        fields: BODY_FIELDS,
+        minimal: || json!({"type": "body"}),
+        example: || json!({"type": "body", "mass_kg": 20, "friction": 0.7, "restitution": 0.1}),
     },
 ];
 

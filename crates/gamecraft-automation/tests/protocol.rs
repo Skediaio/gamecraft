@@ -333,6 +333,22 @@ fn every_listed_example_runs() {
         {
             ok(&mut fresh, "sim.start", json!({}));
         }
+        // The body commands' examples need a body on the example world's crate (the
+        // example world has none: giving it one would change its hash), and the play
+        // ones a running simulation.
+        if id.starts_with("body.") {
+            let mut world = fresh.session().document().clone();
+            world
+                .entity_mut(gamecraft_world::EntityId(1))
+                .unwrap()
+                .set_component(gamecraft_world::Component::Body(
+                    gamecraft_world::Body::default(),
+                ));
+            fresh.session_mut().replace_document(world);
+            if matches!(id, "body.set_velocity" | "body.impulse" | "body.teleport") {
+                ok(&mut fresh, "sim.start", json!({}));
+            }
+        }
         // The attachment commands' examples name a model with measured sockets
         // and a mount on it (derived data a bare world lacks): the engine's test world.
         if id.starts_with("attachment.") {

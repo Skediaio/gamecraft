@@ -1066,6 +1066,25 @@ impl World {
             components: p.effective(&spawn.overrides),
         };
         root.validate()?;
+        // The instance would be a body above the prefab's children: refused here, where they
+        // are placed under it, as a document refuses a body on an entity with children.
+        if root.body().is_some()
+            && let Some(child) = p.children.first()
+        {
+            return Err(Ctx::entity(root_id).invalid(
+                "components",
+                "{\"type\": \"body\"}",
+                format!(
+                    "a rigid body is a free entity: the physics moves it, and its children \
+                     would not follow it; prefab \"{}\" places {} children under its instance \
+                     (the first is \"{}\"), which has a `body`: remove the `body` from the \
+                     prefab's components or from the `overrides`, or remove the children",
+                    p.id,
+                    p.children.len(),
+                    child.name
+                ),
+            ));
+        }
         let mut next = first.saturating_add(1);
         let mut placed = vec![root.clone()];
         crate::instance::spawn_children(&lookup, &root, &mut next, &mut placed, 1)?;
@@ -1286,6 +1305,7 @@ impl World {
                         crate::ground::check_flatten_work(entity, &grid)?;
                     }
                 }
+                self.check_bodies(keys.iter().filter_map(|key| self.entities.get(*key)))?;
                 keys.len()
             }
             None => {
@@ -1295,6 +1315,7 @@ impl World {
                         crate::ground::check_flatten_work(entity, grid)?;
                     }
                 }
+                self.check_bodies(self.entities.values())?;
                 self.entities.len()
             }
         };
@@ -1436,6 +1457,43 @@ impl World {
             }
         }
         self.check_parent(entity)?;
+        Ok(())
+    }
+
+    /// No entity with a `body` component has children: they would not follow the physics,
+    /// and a solid child would be a fixed collider inside the body. Of `checked` (every
+    /// entity of a full check, or those a change touched), a child below a body is refused at
+    /// once, and when one has a `body` the entities are walked once more by their `parent`
+    /// only, to find its children. The error names the body and says why.
+    fn check_bodies<'a>(
+        &self,
+        checked: impl Iterator<Item = &'a Entity>,
+    ) -> Result<(), WorldError> {
+        let mut bodies: Vec<EntityId> = Vec::new();
+        for entity in checked {
+            if let Some(parent) = entity.parent
+                && self
+                    .entities
+                    .get(parent)
+                    .is_some_and(|above| above.body().is_some())
+            {
+                return Err(body_with_children(parent, entity));
+            }
+            if entity.body().is_some() {
+                bodies.push(entity.id);
+            }
+        }
+        if bodies.is_empty() {
+            return Ok(());
+        }
+        bodies.sort_unstable();
+        for entity in self.entities.values() {
+            if let Some(parent) = entity.parent
+                && bodies.binary_search(&parent).is_ok()
+            {
+                return Err(body_with_children(parent, entity));
+            }
+        }
         Ok(())
     }
 
@@ -1731,6 +1789,20 @@ impl World {
 /// An entity as a candidate in an error: `id "name"`.
 fn describe(e: &Entity) -> String {
     format!("{} \"{}\"", e.id, e.name)
+}
+
+/// The error for a `body` on entity `parent`, which has `child` below it.
+fn body_with_children(parent: EntityId, child: &Entity) -> WorldError {
+    Ctx::entity(parent).invalid(
+        "components",
+        "{\"type\": \"body\"}",
+        format!(
+            "a rigid body is a free entity: the physics moves it, and its children would not \
+             follow it (entity {} is below it); remove the `body` component, or the child's \
+             `parent`",
+            child.id
+        ),
+    )
 }
 
 /// Two lists of ids in id order, each without a double, as one list in id order without

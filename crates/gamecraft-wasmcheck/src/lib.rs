@@ -11,7 +11,10 @@
 //! for bit), a world that hears by level (the `heard` events with their levels,
 //! `sound.audible` behind a wall), and the scene of the physics spike: 200 rigid bodies stepped
 //! through the simulation's physics adapter (`gamecraft_sim::physics`), the oracle that the
-//! physics library gives the same bits on every target. `cargo xtask wasm-hash` runs them
+//! physics library gives the same bits on every target, and rigid bodies through the simulation
+//! itself (`bodies-600-ticks`: entities a `body` component makes dynamic, thrown onto a
+//! terrain and driven by the body commands, hashed every 60 ticks). `cargo xtask wasm-hash`
+//! runs them
 //! natively (the binary of this crate) and as
 //! WebAssembly in Node (the export [`wasm_hash_report`], built with wasm-bindgen) and compares
 //! every hash. The plays are hashed every 60 ticks, so a difference names the first second
@@ -117,6 +120,10 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "sound-heard",
         run: scenarios::sound,
+    },
+    Scenario {
+        name: "bodies-600-ticks",
+        run: scenarios::bodies,
     },
 ];
 

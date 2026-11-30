@@ -185,6 +185,7 @@ const MODULES: &[&[Registration]] = &[
     crate::attachment_cmds::SPECS,
     crate::terrain_bake_cmds::SPECS,
     crate::nav_cmds::SPECS,
+    crate::body_cmds::SPECS,
 ];
 
 /// The spec and scope of the built-in command `name`, without a session (for checking the

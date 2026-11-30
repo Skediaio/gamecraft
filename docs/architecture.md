@@ -202,8 +202,10 @@ solved to, as its bits; shots at screens; a zeroed guard's fight, every second).
 scene (`physics-600-ticks`) is compared the same way: the
 scene of the physics spike, 200 rigid bodies onto a bumpy triangle-mesh ground for 600 ticks,
 through the simulation's physics adapter, the state of every dynamic body hashed every 60
-ticks; its native hashes are pinned by the test of `gamecraft-wasmcheck` and move only when the
-Rapier version moves. A difference fails with the scenario and its first differing tick or band.
+ticks, and rigid bodies through the simulation itself (`bodies-600-ticks`: entities a `body`
+component makes dynamic, thrown onto a terrain by the world's seed and driven by the body
+commands between ticks, the state hash every 60 ticks); their native hashes are pinned by the
+test of `gamecraft-wasmcheck` and move only when the Rapier version moves. A difference fails with the scenario and its first differing tick or band.
 Not covered yet: rendering (pictures may differ between GPUs; they are not part of the state),
 threads (the simulation has none), and browsers other than Node's V8 (wasm floating point is
 specified exactly, apart from NaN bit patterns, which the simulation never stores).
@@ -239,8 +241,14 @@ body belongs to an entity id (kept in a `BTreeMap`, found with `get`), a pose is
 unit quaternion, a step is a tick (`DT` in four substeps), every number is checked finite
 before it enters and every refusal is a `SimError` sentence; a triangle mesh is checked before
 the library indexes it, and bodies, triangles and speeds have named caps. The plan is
-`design/physics.md`: step 1 (2026-11-28) brought the dependency, the adapter and the oracle; `Sim`
-does not step a body yet, no command exists and no document holds more than before.
+`design/physics.md`: step 1 (2026-11-28) brought the dependency, the adapter and the oracle;
+steps 3 and 4 (2026-11-29) the colliders and the bodies. A `body` component makes an entity's
+shape, or its model's bounding box, a dynamic body: every tick with a body in the world the
+physics steps once after the characters have moved and each body's pose is written into its
+entity; while there is one, the terrain and the solid shapes and models are fixed colliders
+(the terrain as the library's height field, cut along the engine's own diagonal), and a world
+without one has no physics in its tick at all. The state hash covers the bodies from the
+library's own state, under their own mark, only when there is one.
 
 ## Structural debt
 

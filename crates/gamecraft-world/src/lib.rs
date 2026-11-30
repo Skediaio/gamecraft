@@ -49,6 +49,8 @@
 //!
 //! A `hit_zones` component and a `plates` component say where a round hits a character and
 //! what it costs there ([`body`]).
+//! A `body` component makes the entity's shape or model a rigid body while a simulation runs:
+//! the physics moves it, and every tick its pose is written back into the entity ([`Body`]).
 //!
 //! Sound is data too ([`Sound`]): a world says how sound travels, what may be heard and what a
 //! step and an impact sound like; a launcher says how loud its shot is, a mount how much it
@@ -107,12 +109,16 @@ pub use attachments::{
     is_node_name, is_socket_name, list_sockets, place, socket_name_of, walk,
 };
 pub use bake::Baked;
-pub use body::{HitZone, HitZones, Limb, Plate, PlateFacing, Plates};
+pub use body::{
+    Body, DEFAULT_DENSITY_KG_M3, DEFAULT_FRICTION, DEFAULT_RESTITUTION, HitZone, HitZones, Limb,
+    Plate, PlateFacing, Plates,
+};
 pub use cable::{Cable, PlacedCable};
 pub use camera::{CAMERA_FOV_DEFAULT_DEG, Camera};
 pub use combat::{Behaviour, BehaviourMode, Health, Launcher, WalkStyle};
 pub use component::{
-    Character, Component, Interactable, Light, Plant, Shape, ShapeKind, Tags, Zone, ZoneShape,
+    Character, Component, Interactable, Light, Plant, Shape, ShapeCollider, ShapeKind, Tags, Zone,
+    ZoneShape,
 };
 pub use decal::{Decal, DecalBlend, TEXTURE_STORE_DIR};
 pub use entity::{Entity, EntityDraft, EntityId, MAX_LAYER_CHARS, is_layer_name};

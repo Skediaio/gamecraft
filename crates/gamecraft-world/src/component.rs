@@ -1,7 +1,7 @@
 //! Components: the typed pieces of data an entity carries.
 
 use crate::WorldError;
-use crate::body::{HitZones, Plates};
+use crate::body::{Body, HitZones, Plates};
 use crate::cable::Cable;
 use crate::camera::Camera;
 use crate::combat::{Behaviour, Health, Launcher};
@@ -15,6 +15,7 @@ use crate::limits::{
 use crate::material::MadeOf;
 use crate::model::Model;
 use crate::road::Road;
+use crate::scale::Scale;
 use crate::water::Water;
 use serde::{Deserialize, Serialize};
 
@@ -63,11 +64,13 @@ pub enum Component {
     HitZones(HitZones),
     /// The armour a character wears over zones of its body: plates of materials.
     Plates(Plates),
+    /// A rigid body the physics moves while playing.
+    Body(Body),
 }
 
 impl Component {
     /// Every component type name, in the order the engine lists them.
-    pub const KINDS: [&'static str; 19] = [
+    pub const KINDS: [&'static str; 20] = [
         "shape",
         "plant",
         "character",
@@ -87,11 +90,13 @@ impl Component {
         "material",
         "hit_zones",
         "plates",
+        "body",
     ];
 
     /// The type name of this component (`shape`, `plant`, `character`, `zone`,
     /// `interactable`, `light`, `tags`, `launcher`, `health`, `behaviour`, `model`, `road`,
-    /// `water`, `camera`, `cable`, `decal`, `material`, `hit_zones` or `plates`), as in JSON.
+    /// `water`, `camera`, `cable`, `decal`, `material`, `hit_zones`, `plates` or `body`),
+    /// as in JSON.
     pub fn kind(&self) -> &'static str {
         match self {
             Component::Shape(_) => "shape",
@@ -113,6 +118,7 @@ impl Component {
             Component::Material(_) => "material",
             Component::HitZones(_) => "hit_zones",
             Component::Plates(_) => "plates",
+            Component::Body(_) => "body",
         }
     }
 
@@ -138,6 +144,7 @@ impl Component {
             Component::Material(m) => m.validate(ctx),
             Component::HitZones(z) => z.validate(ctx),
             Component::Plates(p) => p.validate(ctx),
+            Component::Body(b) => b.validate(ctx),
         }
     }
 }
@@ -218,6 +225,83 @@ impl Default for Shape {
             color: default_shape_color(),
             solid: true,
             visible: true,
+        }
+    }
+}
+
+/// The collider a [`Shape`] component gives its entity, in metres in the entity's frame
+/// (its base is the origin): one place for what the simulation's physics builds a body or a
+/// fixed collider from, and for the volume a body's default mass is worked out from, so the
+/// document's check and the simulation agree to the bit.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ShapeCollider {
+    /// A box: half its extents along the entity's own x, y and z.
+    Cuboid {
+        /// Half the extents, metres.
+        half: [f64; 3],
+    },
+    /// A ball.
+    Ball {
+        /// The radius, metres.
+        radius: f64,
+    },
+    /// A cylinder standing on the entity's own y axis.
+    Cylinder {
+        /// Half its height, metres.
+        half_height: f64,
+        /// Its radius, metres.
+        radius: f64,
+    },
+}
+
+impl ShapeCollider {
+    /// The collider of `shape` on an entity of `scale`, and the centre of that collider in
+    /// the entity's frame: sized by `size * scale`, a round shape as wide along z as along x
+    /// (by the middle of the three scales), as the solids the characters meet are. The same
+    /// products in the same order as before this type existed, so no hash moves.
+    pub fn of(shape: &Shape, scale: Scale) -> (ShapeCollider, [f64; 3]) {
+        let [sx, sy, sz] = scale.times(shape.size);
+        match shape.kind {
+            ShapeKind::Box => (
+                ShapeCollider::Cuboid {
+                    half: [sx / 2.0, sy / 2.0, sz / 2.0],
+                },
+                [0.0, sy / 2.0, 0.0],
+            ),
+            ShapeKind::Cylinder => {
+                let round = scale.middle() * shape.size[0];
+                (
+                    ShapeCollider::Cylinder {
+                        half_height: sy / 2.0,
+                        radius: round / 2.0,
+                    },
+                    [0.0, sy / 2.0, 0.0],
+                )
+            }
+            ShapeKind::Sphere => {
+                let round = scale.middle() * shape.size[0];
+                (
+                    ShapeCollider::Ball {
+                        radius: round / 2.0,
+                    },
+                    [0.0, round / 2.0, 0.0],
+                )
+            }
+        }
+    }
+
+    /// Its volume, cubic metres: the library's own sums, in its order, so that a body of the
+    /// volume's mass is the body the physics spike stepped.
+    pub fn volume_m3(&self) -> f64 {
+        match *self {
+            ShapeCollider::Cuboid { half: [hx, hy, hz] } => hx * hy * hz * 8.0,
+            ShapeCollider::Ball { radius } => {
+                core::f64::consts::PI * radius * radius * radius * 4.0 / 3.0
+            }
+            ShapeCollider::Cylinder {
+                half_height,
+                radius,
+            } => core::f64::consts::PI * radius * radius * half_height * 2.0,
         }
     }
 }

@@ -2,11 +2,12 @@
 
 use crate::{hash_text, hex, physics_scene};
 use gamecraft_engine::{Session, example_world};
-use gamecraft_math::StateHasher;
+use gamecraft_math::{Rng, StateHasher};
 use gamecraft_sim::TICK_HZ;
 use gamecraft_sim::physics::{Material, Physics, Pose, Velocity};
 use gamecraft_world::{
-    Component, EntityDraft, EntityId, Launcher, MadeOf, Shape, ShapeKind, Terrain, World,
+    Body, Component, EntityDraft, EntityId, Launcher, MadeOf, Shape, ShapeKind, Terrain,
+    TerrainSource, World,
 };
 use serde_json::{Value, json};
 
@@ -1508,4 +1509,229 @@ fn physics_world() -> Result<Physics, String> {
             .map_err(|e| format!("the physics scene's box {n} does not build: {e}"))?;
     }
     Ok(physics)
+}
+
+/// The seed of the rigid-body scene: the world's, and the stream that throws its bodies.
+const BODIES_SEED: u64 = 7;
+/// Bodies thrown onto the terrain by the seeded stream: boxes, balls and cylinders.
+const THROWN: u32 = 14;
+/// Ticks of the rigid-body scene: ten seconds.
+const BODIES_TICKS: u64 = 600;
+
+/// A dynamic body of the scene: a box, a ball or a cylinder with a `body` component, its base
+/// at `position`, turned by `angles`.
+fn thrown(
+    world: &mut World,
+    n: u32,
+    size: f64,
+    position: [f64; 3],
+    angles: [f64; 3],
+    body: Body,
+) -> Result<EntityId, String> {
+    let kind = match n % 3 {
+        0 => ShapeKind::Box,
+        1 => ShapeKind::Sphere,
+        _ => ShapeKind::Cylinder,
+    };
+    let size = if kind == ShapeKind::Box {
+        [size, size * 0.7, size * 1.3]
+    } else {
+        [size, size, size]
+    };
+    world
+        .add_entity(EntityDraft {
+            name: format!("Thrown {n}"),
+            position,
+            rotation_y_deg: angles[0],
+            pitch_deg: angles[1],
+            roll_deg: angles[2],
+            components: vec![
+                Component::Shape(Shape {
+                    kind,
+                    size,
+                    ..Shape::default()
+                }),
+                Component::Body(body),
+            ],
+            ..EntityDraft::default()
+        })
+        .map_err(|e| format!("the thrown body {n} is not a valid entity: {e}"))
+}
+
+/// Rigid bodies through the simulation itself: fourteen bodies thrown onto a noise terrain
+/// beside a solid wall, a character walking under them, and the body commands between ticks
+/// (an impulse at a corner, a velocity, a teleport, a body added and one removed, a body
+/// moved by hand), for 600 ticks; the state hash (every dynamic body's pose, velocity and
+/// sleeping flag, in id order) is recorded every 60 ticks.
+///
+/// This is the oracle that the whole path gives the same bits on every target: the world's
+/// seed places the bodies, the maths crate's trigonometry turns them, the library steps them
+/// and the simulation writes their poses back. `cargo xtask wasm-hash` and CI compare these
+/// hashes natively and in wasm; the native ones are pinned by the test of this crate.
+pub fn bodies(hashes: &mut Hashes) -> Result<(), String> {
+    let mut world = World::new("rigid bodies", BODIES_SEED);
+    world.terrain = Some(Terrain {
+        size_m: 256.0,
+        cell_m: 2.0,
+        source: TerrainSource::Noise {
+            seed: BODIES_SEED,
+            relief_m: 6.0,
+            feature_m: 40.0,
+            octaves: 3,
+            roughness: 0.5,
+        },
+        ..Terrain::default()
+    });
+    let ground = world
+        .build_ground()
+        .map_err(|e| format!("the terrain does not build: {e}"))?
+        .ok_or_else(|| "the terrain has no ground".to_owned())?
+        .field;
+    let on = |x: f64, z: f64| ground.height_at(x, z).unwrap_or(0.0);
+    // A solid wall the bodies may land against, and a character walking beneath them.
+    let wall = world
+        .add_entity(EntityDraft {
+            name: "Wall".into(),
+            position: [6.0, on(6.0, 0.0), 0.0],
+            components: vec![Component::Shape(Shape {
+                kind: ShapeKind::Box,
+                size: [1.0, 4.0, 12.0],
+                ..Shape::default()
+            })],
+            ..EntityDraft::default()
+        })
+        .map_err(|e| format!("the wall is not a valid entity: {e}"))?;
+    let walker = world
+        .add_entity(EntityDraft {
+            name: "Walker".into(),
+            position: [-10.0, on(-10.0, -3.0), -3.0],
+            components: vec![Component::Character(Default::default())],
+            ..EntityDraft::default()
+        })
+        .map_err(|e| format!("the walker is not a valid entity: {e}"))?;
+    // The first body is a designed one: a crate of 50 kg, yawed 30 degrees and tipped 10,
+    // that takes an impulse at a corner.
+    let crate_id = thrown(
+        &mut world,
+        0,
+        1.0,
+        [-3.0, on(-3.0, 2.0) + 6.0, 2.0],
+        [30.0, 10.0, 0.0],
+        Body {
+            mass_kg: Some(50.0),
+            friction: Some(0.7),
+            restitution: Some(0.1),
+        },
+    )?;
+    let mut rng = Rng::new(BODIES_SEED ^ 0xB0D1_B0D1_B0D1_B0D1);
+    let mut ids = vec![crate_id];
+    for n in 1..THROWN {
+        let x = rng.range(-24.0, 24.0);
+        let z = rng.range(-24.0, 24.0);
+        let size = rng.range(0.3, 1.2);
+        let mass_kg = rng.range(2.0, 80.0);
+        let angles = [
+            rng.range(0.0, 360.0),
+            rng.range(-40.0, 40.0),
+            rng.range(-40.0, 40.0),
+        ];
+        // Every other body takes its default mass: its volume at the default density.
+        let body = if n % 2 == 0 {
+            Body {
+                mass_kg: Some(mass_kg),
+                ..Body::default()
+            }
+        } else {
+            Body {
+                restitution: Some(0.3),
+                ..Body::default()
+            }
+        };
+        ids.push(thrown(
+            &mut world,
+            n,
+            size,
+            [x, on(x, z) + rng.range(2.0, 10.0), z],
+            angles,
+            body,
+        )?);
+    }
+    // The bodies the commands between the ticks act on.
+    let thrown_id = |n: usize| -> Result<EntityId, String> {
+        ids.get(n)
+            .copied()
+            .ok_or_else(|| format!("the scene has no thrown body {n}"))
+    };
+    let second = thrown_id(2)?;
+    let third = thrown_id(3)?;
+    let fifth = thrown_id(4)?;
+    let sixth = thrown_id(5)?;
+    // A barrel that is not a body yet: `body.add` makes it one at tick 210.
+    let barrel = world
+        .add_entity(EntityDraft {
+            name: "Barrel".into(),
+            position: [12.0, on(12.0, 12.0) + 1.0, 12.0],
+            components: vec![Component::Shape(Shape {
+                kind: ShapeKind::Cylinder,
+                size: [0.8, 1.2, 0.8],
+                ..Shape::default()
+            })],
+            ..EntityDraft::default()
+        })
+        .map_err(|e| format!("the barrel is not a valid entity: {e}"))?;
+    world
+        .validate()
+        .map_err(|e| format!("the scene is not a valid world: {e}"))?;
+    let mut play = Play::start(world, hashes)?;
+    run(
+        &mut play.session,
+        "sim.input",
+        &json!({"entity": walker, "forward": 1, "yaw_deg": 270}),
+    )?;
+    play.step(30)?;
+    run(
+        &mut play.session,
+        "body.impulse",
+        &json!({"entity": crate_id, "impulse_ns": [60, 0, 0], "at": [-2.5, on(-3.0, 2.0) + 6.5, 2.5]}),
+    )?;
+    play.step(60)?;
+    run(
+        &mut play.session,
+        "body.set_velocity",
+        &json!({"entity": second, "velocity_mps": [3, 0, 0], "angular_velocity_dps": [0, 360, 0]}),
+    )?;
+    play.step(60)?;
+    run(
+        &mut play.session,
+        "body.teleport",
+        &json!({"entity": third, "position": [0, on(0.0, 0.0) + 8.0, 0], "yaw_deg": 45, "pitch_deg": 15}),
+    )?;
+    play.step(60)?;
+    run(
+        &mut play.session,
+        "body.add",
+        &json!({"entity": barrel, "mass_kg": 30, "restitution": 0.4}),
+    )?;
+    play.step(60)?;
+    run(&mut play.session, "body.remove", &json!({"entity": fifth}))?;
+    play.step(60)?;
+    run(
+        &mut play.session,
+        "entity.set",
+        &json!({"id": sixth, "position": [-8.0, on(-8.0, -8.0) + 5.0, -8.0]}),
+    )?;
+    play.play_to(BODIES_TICKS)?;
+    // How many bodies the world holds, how many still roll, and that nothing went wrong.
+    let sim = play
+        .session
+        .live()
+        .ok_or_else(|| "the simulation stopped during the play".to_owned())?;
+    let bodies = sim.rigid_bodies().count();
+    hashes.push(("bodies at the end".to_owned(), bodies.to_string()));
+    let awake = sim.rigid_bodies().filter(|b| !b.sleeping).count();
+    hashes.push(("still awake".to_owned(), awake.to_string()));
+    let problems: Vec<String> = sim.problems().to_vec();
+    hashes.push(("problems".to_owned(), problems.join(" | ")));
+    let _ = wall;
+    Ok(())
 }

@@ -1,10 +1,11 @@
 //! Entities: named things in the world, each with a stable id and a set of components.
 
 use crate::error::Ctx;
-use crate::limits::MAX_COORDINATE_M;
+use crate::limits::{BODY_MASS_MAX_KG, BODY_MASS_MIN_KG, MAX_COORDINATE_M};
 use crate::{
-    Behaviour, Cable, Camera, Character, Component, Decal, Health, HitZone, HitZones, Interactable,
-    Launcher, Light, MadeOf, Model, Plant, Plates, Road, Scale, Shape, Water, WorldError, Zone,
+    Behaviour, Body, Cable, Camera, Character, Component, Decal, Health, HitZone, HitZones,
+    Interactable, Launcher, Light, MadeOf, Model, Plant, Plates, Road, Scale, Shape, ShapeCollider,
+    Water, WorldError, Zone,
 };
 use gamecraft_math::{MAX_TILT_DEG, Orientation};
 use serde::{Deserialize, Serialize};
@@ -120,6 +121,66 @@ pub struct Entity {
     /// components. Default none.
     #[serde(default)]
     pub components: Vec<Component>,
+}
+
+impl Entity {
+    /// The rules of a `body` component on this entity: it is no character (one stands upright
+    /// and moves by its input), no child of an instance (one moves with its parent), it has a
+    /// `shape` or a `model` to be the body of, and the mass it takes when none is given (its
+    /// shape's volume at the default density) is one a body can have. That it has no children
+    /// is the world's check ([`crate::World::validate`]): the children do not follow a body.
+    fn check_body(&self, ctx: Ctx, body: &Body) -> Result<(), WorldError> {
+        if self.character().is_some() {
+            return Err(ctx.invalid(
+                "components",
+                "{\"type\": \"body\"}",
+                "a character cannot be a rigid body: it stands upright and moves by its input; \
+                 put the `body` on an entity of its own",
+            ));
+        }
+        if self.parent.is_some() {
+            return Err(ctx.invalid(
+                "parent",
+                self.parent.map_or(0, |p| p.0),
+                "a rigid body is a free entity: it is moved by the physics, not by a parent; \
+                 remove the `body` component or the `parent`",
+            ));
+        }
+        if self.shape().is_none() && self.model().is_none() {
+            return Err(ctx.invalid(
+                "components",
+                "{\"type\": \"body\"}",
+                "a rigid body is the `shape` or the `model` of its entity; give the entity one \
+                 of the two",
+            ));
+        }
+        if body.mass_kg.is_none()
+            && let Some(volume) = self.body_volume_m3()
+        {
+            let mass = body.mass_kg(volume);
+            if !(BODY_MASS_MIN_KG..=BODY_MASS_MAX_KG).contains(&mass) {
+                return Err(ctx.invalid(
+                    "body.mass_kg",
+                    mass,
+                    format!(
+                        "the mass it takes when none is given (the volume of its shape, \
+                         {volume} m3, at the default density) is outside the range a body has; \
+                         give a mass from {BODY_MASS_MIN_KG} to {BODY_MASS_MAX_KG} kilograms"
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// The volume of the body's collider, cubic metres: that of its shape's collider
+    /// ([`ShapeCollider`], the very one the simulation builds the body from, sized and summed
+    /// the same way), or `None` for a model (the volume of its asset's bounds is the host's to
+    /// hand over) and for anything that cannot be a body.
+    pub(crate) fn body_volume_m3(&self) -> Option<f64> {
+        let shape = self.shape()?;
+        Some(ShapeCollider::of(shape, self.scale).0.volume_m3())
+    }
 }
 
 /// Everything needed to add an entity except its id, which the world allocates.
@@ -397,11 +458,27 @@ impl Entity {
         })
     }
 
+    /// The body component, if any: the entity is a rigid body while playing.
+    pub fn body(&self) -> Option<&Body> {
+        self.components.iter().find_map(|c| match c {
+            Component::Body(b) => Some(b),
+            _ => None,
+        })
+    }
+
     /// The `hit_zones` component, if any: the zones of a character's body that differ from
     /// the defaults. Whether the character has hit zones at all is [`Entity::has_zones`].
     pub fn hit_zones(&self) -> Option<&HitZones> {
         self.components.iter().find_map(|c| match c {
             Component::HitZones(z) => Some(z),
+            _ => None,
+        })
+    }
+
+    /// The body component, if any, to change.
+    pub fn body_mut(&mut self) -> Option<&mut Body> {
+        self.components.iter_mut().find_map(|c| match c {
+            Component::Body(b) => Some(b),
             _ => None,
         })
     }
@@ -515,6 +592,9 @@ impl Entity {
         self.scale.validate(ctx)?;
         if let Some(layer) = &self.layer {
             check_layer(ctx, layer)?;
+        }
+        if let Some(body) = self.body() {
+            self.check_body(ctx, body)?;
         }
         for (i, c) in self.components.iter().enumerate() {
             let kind = c.kind();
