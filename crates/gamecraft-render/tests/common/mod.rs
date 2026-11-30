@@ -350,3 +350,403 @@ pub fn bits(palette: &[Mat4]) -> Vec<[u32; 16]> {
         .map(|m| m.to_cols_array().map(|c| c.to_bits()))
         .collect()
 }
+
+// ---- Locomotion clips (M6, stage 5) -------------------------------------------------------
+// The mannequin walks, runs, crouches, crawls, turns in place, jumps and lands, all in place,
+// for the tests of the locomotion graph (`gamecraft_render::locomotion`). A cyclic clip is
+// built from a pose per share of its cycle, so its first key equals its last.
+
+use gamecraft_render::locomotion::{
+    CRAWL, CROUCH_IDLE, CROUCH_WALK, ClipInfo, DIRECTIONS, IDLE, JUMP, LAND, PRONE_IDLE, RUN,
+    TURN_LEFT, TURN_RIGHT, WALK,
+};
+use std::f32::consts::{PI, TAU};
+
+pub const SHOULDER_L: usize = 7;
+pub const SHOULDER_R: usize = 10;
+
+/// The speeds the locomotion clips were captured at, metres per second (`speed_mps`); a clip
+/// that is not named here does not say.
+pub const WALK_SPEED: f32 = 1.4;
+pub const RUN_SPEED: f32 = 4.0;
+pub const CROUCH_WALK_SPEED: f32 = 1.0;
+pub const CRAWL_SPEED: f32 = 0.4;
+/// Seconds per cycle of `walk`.
+pub const WALK_PERIOD: f32 = 1.0;
+
+/// A gait: how the limbs swing over a cycle.
+#[derive(Clone, Copy)]
+pub struct Gait {
+    /// Seconds per cycle.
+    pub period: f32,
+    /// How far a thigh swings, degrees.
+    pub swing_deg: f32,
+    /// How far the knee of the leg behind bends, degrees.
+    pub knee_deg: f32,
+    /// How far the arms counter-swing, degrees.
+    pub arm_deg: f32,
+    /// How far the hips drop when both feet are down, metres.
+    pub drop_m: f32,
+    /// How far the hips sway sideways, metres.
+    pub sway_m: f32,
+    /// Where the gait moves towards from the facing: 0 ahead, 90 to the left.
+    pub dir_deg: f32,
+}
+
+/// A clip of `frames` poses at `times` (seconds), linear between them.
+pub fn keyed(name: &str, times: &[f32], frames: &[Vec<Trs>]) -> Clip {
+    assert_eq!(times.len(), frames.len());
+    let mut channels = Vec::new();
+    for node in 0..frames[0].len() {
+        for path in [Path::Translation, Path::Rotation, Path::Scale] {
+            let value = |f: &Vec<Trs>| match path {
+                Path::Translation => f[node].translation.to_vec(),
+                Path::Rotation => f[node].rotation.to_vec(),
+                Path::Scale => f[node].scale.to_vec(),
+            };
+            channels.push(Channel {
+                node,
+                path,
+                interpolation: Interpolation::Linear,
+                times: times.to_vec(),
+                values: frames.iter().flat_map(value).collect(),
+            });
+        }
+    }
+    Clip {
+        name: name.into(),
+        duration: times[times.len() - 1],
+        channels,
+    }
+}
+
+/// A cyclic clip of `keys` intervals over `period` seconds from the pose at each share of the
+/// cycle.
+pub fn cycle(name: &str, period: f32, keys: usize, pose_at: impl Fn(f32) -> Vec<Trs>) -> Clip {
+    let times: Vec<f32> = (0..=keys)
+        .map(|k| period * k as f32 / keys as f32)
+        .collect();
+    // The last frame is the first, to the bit: a sine at the end of a cycle is not quite.
+    let mut frames: Vec<Vec<Trs>> = (0..keys).map(|k| pose_at(k as f32 / keys as f32)).collect();
+    let first = frames[0].clone();
+    frames.push(first);
+    keyed(name, &times, &frames)
+}
+
+/// Turns `node` by `q` on top of the pose it has.
+pub fn add_turn(locals: &mut [Trs], node: usize, q: Quat) {
+    let t = &mut locals[node];
+    t.rotation = (Quat::from_array(t.rotation) * q).to_array();
+}
+
+/// The locals of a one-key clip at time 0 (a stance clip).
+pub fn locals_of(clip: &Clip, rig: &Rig) -> Vec<Trs> {
+    gamecraft_render::pose::Pose::from_clip(rig, clip, 0.0).locals
+}
+
+/// A walk cycle towards `gait.dir_deg` from the stance `base`: the thighs swing about the
+/// horizontal axis that carries a hanging leg towards that direction, the knee of the leg
+/// behind bends (`knee_deg * (1 - u) / 2` for a thigh at `u` of its swing), the arms
+/// counter-swing, and the hips drop and sway. Both legs run the same cycle half a period
+/// apart. For a gait ahead, the ankles of the two legs cross exactly when `sin(phase)` is 0.
+pub fn gait_clip(name: &str, base: &[Trs], gait: &Gait) -> Clip {
+    let dir = gait.dir_deg.to_radians();
+    let towards = Vec3::new(-dir.psin(), 0.0, -dir.pcos());
+    let axis = Vec3::NEG_Y.cross(towards).normalize_or_zero();
+    cycle(name, gait.period, 8, |phase| {
+        let phi = phase * TAU;
+        let mut locals = base.to_vec();
+        for (thigh, shin, foot, shoulder, offset) in [
+            (THIGH_L, SHIN_L, FOOT_L, SHOULDER_L, 0.0),
+            (THIGH_R, SHIN_R, FOOT_R, SHOULDER_R, PI),
+        ] {
+            let u = (phi + offset).psin();
+            let thigh_deg = gait.swing_deg * u;
+            let shin_deg = -gait.knee_deg * (1.0 - u) / 2.0;
+            for (node, deg) in [
+                (thigh, thigh_deg),
+                (shin, shin_deg),
+                (foot, -(thigh_deg + shin_deg) * 0.8),
+                (shoulder, -gait.arm_deg * u),
+            ] {
+                add_turn(
+                    &mut locals,
+                    node,
+                    Quat::from_axis_angle(axis, deg.to_radians()),
+                );
+            }
+        }
+        locals[HIPS].translation[0] += gait.sway_m * phi.psin();
+        locals[HIPS].translation[1] -= gait.drop_m * (1.0 - (2.0 * phi).pcos()) / 2.0;
+        locals
+    })
+}
+
+/// `idle`: four seconds of breathing.
+pub fn idle() -> Clip {
+    cycle(IDLE, 4.0, 16, |phase| {
+        let phi = phase * TAU;
+        let mut locals = rest();
+        add_turn(
+            &mut locals,
+            CHEST,
+            Quat::from_rotation_x((1.5 * phi.psin()).to_radians()),
+        );
+        add_turn(
+            &mut locals,
+            HEAD,
+            Quat::from_rotation_y((2.0 * phi.pcos()).to_radians()),
+        );
+        add_turn(
+            &mut locals,
+            SHOULDER_L,
+            Quat::from_rotation_z((1.0 * (phi + PI).psin()).to_radians()),
+        );
+        add_turn(
+            &mut locals,
+            SHOULDER_R,
+            Quat::from_rotation_z((-(phi + PI).psin()).to_radians()),
+        );
+        locals[HIPS].translation[1] -= 0.005 * (1.0 - phi.pcos()) / 2.0;
+        locals
+    })
+}
+
+/// `walk` ahead, and a gait for the other seven directions.
+pub fn walk() -> Clip {
+    gait_clip(
+        WALK,
+        &rest(),
+        &Gait {
+            period: WALK_PERIOD,
+            swing_deg: 28.0,
+            knee_deg: 40.0,
+            arm_deg: 20.0,
+            drop_m: 0.02,
+            sway_m: 0.02,
+            dir_deg: 0.0,
+        },
+    )
+}
+
+pub fn walk_towards(suffix: &str, dir_deg: f32) -> Clip {
+    gait_clip(
+        &format!("{WALK}{suffix}"),
+        &rest(),
+        &Gait {
+            period: WALK_PERIOD,
+            swing_deg: 22.0,
+            knee_deg: 30.0,
+            arm_deg: 15.0,
+            drop_m: 0.015,
+            sway_m: 0.015,
+            dir_deg,
+        },
+    )
+}
+
+pub fn run() -> Clip {
+    gait_clip(
+        RUN,
+        &rest(),
+        &Gait {
+            period: 0.7,
+            swing_deg: 40.0,
+            knee_deg: 60.0,
+            arm_deg: 40.0,
+            drop_m: 0.03,
+            sway_m: 0.015,
+            dir_deg: 0.0,
+        },
+    )
+}
+
+/// `crouch_idle`: the crouched stance, breathing.
+pub fn crouch_idle() -> Clip {
+    let base = locals_of(&crouch(), &rig());
+    cycle(CROUCH_IDLE, 4.0, 8, |phase| {
+        let mut locals = base.clone();
+        add_turn(
+            &mut locals,
+            CHEST,
+            Quat::from_rotation_x((1.0 * (phase * TAU).psin()).to_radians()),
+        );
+        locals
+    })
+}
+
+pub fn crouch_walk() -> Clip {
+    gait_clip(
+        CROUCH_WALK,
+        &locals_of(&crouch(), &rig()),
+        &Gait {
+            period: 1.1,
+            swing_deg: 18.0,
+            knee_deg: 20.0,
+            arm_deg: 12.0,
+            drop_m: 0.01,
+            sway_m: 0.01,
+            dir_deg: 0.0,
+        },
+    )
+}
+
+/// `prone_idle`: lying, the head nodding.
+pub fn prone_idle() -> Clip {
+    let base = locals_of(&prone(false), &rig());
+    cycle(PRONE_IDLE, 4.0, 8, |phase| {
+        let mut locals = base.clone();
+        add_turn(
+            &mut locals,
+            HEAD,
+            Quat::from_rotation_x((2.0 * (phase * TAU).psin()).to_radians()),
+        );
+        locals
+    })
+}
+
+/// `crawl`: lying, the arms reaching and the legs kicking in turn, half a period apart.
+pub fn crawl() -> Clip {
+    let base = locals_of(&prone(false), &rig());
+    cycle(CRAWL, 1.6, 16, |phase| {
+        let phi = phase * TAU;
+        let mut locals = base.clone();
+        for (shoulder, shin, offset) in [(SHOULDER_L, SHIN_L, 0.0), (SHOULDER_R, SHIN_R, PI)] {
+            let u = (1.0 + (phi + offset).psin()) / 2.0;
+            add_turn(
+                &mut locals,
+                shoulder,
+                Quat::from_rotation_x((-60.0 * u).to_radians()),
+            );
+            add_turn(
+                &mut locals,
+                shin,
+                Quat::from_rotation_x((-30.0 * u).to_radians()),
+            );
+        }
+        locals[HIPS].translation[1] += 0.008 * (2.0 * phi).psin();
+        locals
+    })
+}
+
+/// `turn_l` (`sign` 1) and `turn_r` (`sign` -1): standing, the pelvis twisting and the
+/// weight shifting from foot to foot.
+pub fn turn_clip(name: &str, sign: f32) -> Clip {
+    cycle(name, 1.0, 8, |phase| {
+        let phi = phase * TAU;
+        let mut locals = rest();
+        add_turn(
+            &mut locals,
+            HIPS,
+            Quat::from_rotation_y((sign * 8.0 * phi.psin()).to_radians()),
+        );
+        add_turn(
+            &mut locals,
+            CHEST,
+            Quat::from_rotation_y((sign * -5.0 * phi.psin()).to_radians()),
+        );
+        locals[HIPS].translation[0] += -sign * 0.02 * phi.psin();
+        locals
+    })
+}
+
+/// Both legs pitched: the thigh by `thigh_deg` forward, the shin by `shin_deg`, the foot so
+/// that it stays level.
+fn bend_legs(locals: &mut [Trs], thigh_deg: f32, shin_deg: f32, foot_deg: f32) {
+    for (thigh, shin, foot) in [(THIGH_L, SHIN_L, FOOT_L), (THIGH_R, SHIN_R, FOOT_R)] {
+        add_turn(locals, thigh, Quat::from_rotation_x(thigh_deg.to_radians()));
+        add_turn(locals, shin, Quat::from_rotation_x(shin_deg.to_radians()));
+        add_turn(locals, foot, Quat::from_rotation_x(foot_deg.to_radians()));
+    }
+}
+
+/// `jump`: a crouch, a push, a tuck, and stretched out for the landing; played once.
+pub fn jump() -> Clip {
+    let frames: Vec<Vec<Trs>> = [
+        (0.0, 0.0, 0.0, 0.0),
+        (25.0, -50.0, 25.0, 0.12),
+        (-5.0, 0.0, 5.0, 0.0),
+        (60.0, -100.0, 40.0, 0.05),
+        (0.0, 0.0, 0.0, 0.0),
+    ]
+    .into_iter()
+    .map(|(thigh, shin, foot, drop)| {
+        let mut locals = rest();
+        bend_legs(&mut locals, thigh, shin, foot);
+        locals[HIPS].translation[1] -= drop;
+        locals
+    })
+    .collect();
+    keyed(JUMP, &[0.0, 0.15, 0.3, 0.6, 0.9], &frames)
+}
+
+/// `land`: the knees give and straighten; played once.
+pub fn land() -> Clip {
+    let frames: Vec<Vec<Trs>> = [(0.0, 0.0), (30.0, 0.15), (0.0, 0.0)]
+        .into_iter()
+        .map(|(thigh, drop)| {
+            let mut locals = rest();
+            bend_legs(&mut locals, thigh, -2.0 * thigh, thigh);
+            locals[HIPS].translation[1] -= drop;
+            locals
+        })
+        .collect();
+    keyed(LAND, &[0.0, 0.08, 0.3], &frames)
+}
+
+/// Every locomotion clip the mannequin's file holds.
+pub fn locomotion_clips() -> Vec<Clip> {
+    let mut clips = vec![
+        idle(),
+        walk(),
+        run(),
+        crouch_idle(),
+        crouch_walk(),
+        prone_idle(),
+        crawl(),
+        turn_clip(TURN_LEFT, 1.0),
+        turn_clip(TURN_RIGHT, -1.0),
+        jump(),
+        land(),
+    ];
+    for &(suffix, dir_deg) in DIRECTIONS.iter().skip(1) {
+        clips.push(walk_towards(suffix, dir_deg));
+    }
+    clips
+}
+
+/// What the file says of its clips in `extras.gamecraft`: the speed each gait was captured
+/// at. The variants of `walk` were captured with it.
+pub fn clip_infos(clips: &[Clip]) -> Vec<(String, ClipInfo)> {
+    let mut out = Vec::new();
+    for name in [WALK, RUN, CROUCH_WALK, CRAWL] {
+        let speed = match name {
+            WALK => WALK_SPEED,
+            RUN => RUN_SPEED,
+            CROUCH_WALK => CROUCH_WALK_SPEED,
+            _ => CRAWL_SPEED,
+        };
+        out.push((
+            name.to_string(),
+            ClipInfo {
+                speed_mps: Some(speed),
+                looped: None,
+            },
+        ));
+        if name == WALK {
+            for c in clips
+                .iter()
+                .filter(|c| c.name.starts_with(&format!("{WALK}_")))
+            {
+                out.push((
+                    c.name.clone(),
+                    ClipInfo {
+                        speed_mps: Some(speed),
+                        looped: None,
+                    },
+                ));
+            }
+        }
+    }
+    out
+}

@@ -52,6 +52,7 @@ fn motion(p: &Posture, c: &Character) -> Motion {
         head_yaw_deg: p.head_yaw_deg as f32,
         head_pitch_deg: p.head_pitch_deg as f32,
         reach_m: p.reach(c) as f32,
+        ..Motion::default()
     }
 }
 

@@ -734,11 +734,15 @@ mannequin joint names, an A-pose, facing -Z with Y up; `design/skeleton.md`, wit
 sockets, body regions and gear slots), is specified since 2026-11-29, and a base body made by
 a script uses it (`examples/characters/base-body.glb`, with its stance clips). Gear (helmets,
 vests, uniforms) is modelled against that body and skinned to the same joints, so it follows
-any pose the body takes. Nothing skinned is posed or drawn yet: drawing waits for skinning in
-VisionCraft's renderer (its item v14, after its v0.1.1). **Open:** VisionCraft's skinning;
-drawing skinned meshes; the renderer evaluating the pose per frame and filling the stance
-roles by the canonical names; clips, the locomotion graph, gear binding and slots, the
-first-person body, the levels and `anim.*`.
+any pose the body takes. Then the locomotion graph (`design/animation.md`, *Clips by name and
+the locomotion graph*), pure on the CPU too: a file's clips found by name with fallbacks,
+blends over eight directions, a crossfade between states, the playback rate from the clip's
+declared speed, and the posture of the stance pose on top (merged 2026-11-30). Nothing skinned
+is posed or drawn yet: drawing waits for skinning in VisionCraft's renderer (its item v14,
+after its v0.1.1). **Open:** VisionCraft's skinning; drawing skinned meshes; the renderer
+evaluating a pose per frame, keeping a locomotion state per character and filling the stance
+roles by the canonical names; gear binding and slots, the first-person body, the levels and
+`anim.*`.
 
 ## M7: Navigation and AI
 
@@ -901,7 +905,9 @@ plain binaries, one file to double-click on a Linux desktop, which also runs the
 tool (`GameCraft-<tag>-x86_64.AppImage cli <args>`). It needs a Vulkan driver from the system
 and bundles no GPU driver. The packaging is a Rust command, `cargo xtask appimage`, and the
 release workflow only calls it, so a local run and CI build the same file. Project tooling in
-general lives in `xtask`, not in scripts in other languages.
+general lives in `xtask`, not in scripts in other languages; the one exception is an offline asset
+generator that wraps a library only Python has (`tools/characters/base_body.py`, over Anny), whose
+output is committed and which neither the engine, the tests nor CI run.
 
 ## Extensions: optional features a game turns on
 

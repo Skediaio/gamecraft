@@ -57,7 +57,10 @@
 //!   data ([`Effects`]), never the simulation.
 //! - **Poses** ([`pose`]): the maths of a skinned character's pose, pure on the CPU: a
 //!   skeleton and its palette, blending, a two-bone solver and the stance pose that fits a
-//!   rig to the simulation's posture. Nothing is drawn with it until VisionCraft skins.
+//!   rig to the simulation's posture, and the locomotion graph over a file's clips
+//!   ([`locomotion`]): idle, walk, run, crouch, crawl, turns, a jump and a landing, blended
+//!   over the direction of travel and crossfaded between states. Nothing is drawn with it
+//!   until VisionCraft skins.
 //!
 //! No VisionCraft type appears in this crate's public API: everything that touches the renderer
 //! lives in `renderer.rs` and `water.rs`, everything that touches the plant generator in
@@ -84,6 +87,7 @@ pub mod hlod;
 pub mod image;
 pub mod keyframes;
 mod light;
+pub mod locomotion;
 pub mod mesh;
 pub mod model;
 pub mod obstruct;

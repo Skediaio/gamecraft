@@ -21,6 +21,9 @@
 //!   solved to the feet the clip planted, its body rolls about the ground under the pelvis for
 //!   a lean and its head turns, within the declared [`Limits`]. What could not be reached is
 //!   in the [`StanceReport`].
+//! - [`Skeleton::in_posture`]: the same posture (the lean, the look, a lying body's eyes at the
+//!   simulation's reach, the character's height) on a pose that came from a clip, as the
+//!   locomotion graph's clips do (`crate::locomotion`), planting and shifting nothing.
 //!
 //! Everything is `f32` `glam` with `libm`, as `keyframes` is, so the same inputs give the same
 //! palette on every platform. Nothing here is hashed, written to a document or fed back: the
@@ -128,6 +131,16 @@ impl Default for Limits {
     }
 }
 
+/// The nodes (indices into the rig) of the joints a posture acts on, each `None` when the
+/// file names no such joint.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Joints {
+    hips: Option<usize>,
+    chest: Option<usize>,
+    head: Option<usize>,
+    eye: Option<usize>,
+}
+
 /// The joints of one skin over a model's rig, and what a pose needs to know of them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Skeleton {
@@ -191,10 +204,25 @@ pub struct Motion {
     /// How far the simulation puts the body's head end ahead of its feet, metres: its
     /// `reach`, 0 upright.
     pub reach_m: f32,
+    /// How fast the character moves over the ground, metres per second; 0 when it stands
+    /// still. For the locomotion graph (`crate::locomotion`), as the three fields below.
+    pub speed_mps: f32,
+    /// Where it moves towards, apart from its facing: degrees counter-clockwise, 0 straight
+    /// ahead, 90 to its left, -90 to its right, 180 back. The body itself faces where the
+    /// simulation faces it.
+    pub move_dir_deg: f32,
+    /// How fast the facing turns, degrees per second; positive counter-clockwise, so positive
+    /// is a turn to the left.
+    pub turn_rate_deg: f32,
+    /// On the ground or on a solid, as the simulation has it (`Body::grounded`); false in the
+    /// air.
+    pub grounded: bool,
+    /// The simulation lets the character run and its input asks to: running is standing only.
+    pub run: bool,
 }
 
 impl Default for Motion {
-    /// A default character standing tall, its head straight.
+    /// A default character standing tall and still on the ground, its head straight.
     fn default() -> Self {
         Motion {
             height_m: 1.8,
@@ -204,6 +232,11 @@ impl Default for Motion {
             head_yaw_deg: 0.0,
             head_pitch_deg: 0.0,
             reach_m: 0.0,
+            speed_mps: 0.0,
+            move_dir_deg: 0.0,
+            turn_rate_deg: 0.0,
+            grounded: true,
+            run: false,
         }
     }
 }
@@ -211,8 +244,9 @@ impl Default for Motion {
 impl Motion {
     /// The same motion with every number made safe: what is not finite, or no length, is 0;
     /// the upright share and the lean are within their range; a non-finite upright share is
-    /// standing tall.
-    fn sane(self) -> Motion {
+    /// standing tall. Every pose is taken on a sane motion ([`Skeleton::stance`],
+    /// [`Skeleton::in_posture`], `locomotion`).
+    pub(crate) fn sane(self) -> Motion {
         let positive = |v: f32| if v.is_finite() && v > 0.0 { v } else { 0.0 };
         Motion {
             height_m: positive(self.height_m),
@@ -234,6 +268,15 @@ impl Motion {
             } else {
                 0.0
             },
+            speed_mps: if self.speed_mps.is_finite() {
+                self.speed_mps.abs()
+            } else {
+                0.0
+            },
+            move_dir_deg: finite_or_zero(self.move_dir_deg),
+            turn_rate_deg: finite_or_zero(self.turn_rate_deg),
+            grounded: self.grounded,
+            run: self.run,
         }
     }
 
@@ -317,6 +360,22 @@ fn matrix(mats: &[Mat4], i: usize) -> Mat4 {
 /// Where a node is in a list of model-space matrices.
 fn origin(mats: &[Mat4], node: usize) -> Vec3 {
     matrix(mats, node).transform_point3(Vec3::ZERO)
+}
+
+/// How far the body lies, read off the pelvis in `globals`: 0 upright, 1 flat on the ground
+/// (how far the pelvis has rolled off vertical). Without a pelvis the body is upright.
+fn lying(globals: &[Mat4], hips: Option<usize>) -> f32 {
+    hips.map_or(0.0, |h| {
+        (1.0 - matrix(globals, h).transform_vector3(Vec3::Y).y.abs()).clamp(0.0, 1.0)
+    })
+}
+
+/// How far along the facing a body is shifted so that, as it lies (`lying`), its eyes go to
+/// where the simulation's are: `reach_m` ahead. Without an eye joint, nothing.
+fn reach_shift(globals: &[Mat4], eye: Option<usize>, lying: f32, reach_m: f32, scale: f32) -> f32 {
+    eye.map_or(0.0, |eye| {
+        lying * (-reach_m / scale - origin(globals, eye).z)
+    })
 }
 
 impl Skeleton {
@@ -818,21 +877,11 @@ impl Skeleton {
             };
         }
         let mut report = StanceReport::default();
-        let stand = self.stand_height();
-        let height = if m.height_m > 0.0 { m.height_m } else { stand };
-        let scale = if stand.is_finite() && stand > 1e-3 && height.is_finite() && height > 0.0 {
-            height / stand
-        } else {
-            1.0
-        };
+        let (height, scale) = self.scale_for(m.height_m);
         let mut pose = clips.pose_at(&self.rig, m.upright);
         let mut globals = self.rig.space(&pose.locals);
-        let (hips, chest, head, eye) = (
-            self.node(self.roles.hips),
-            self.node(self.roles.chest),
-            self.node(self.roles.head),
-            self.node(self.roles.eye),
-        );
+        let joints = self.joints();
+        let (hips, head, eye) = (joints.hips, joints.head, joints.eye);
         // The legs' nodes, and their lengths as the clip bent them.
         let legs: Vec<[usize; 3]> = self
             .roles
@@ -892,62 +941,10 @@ impl Skeleton {
         // How far the body lies, read off the pelvis of the blended pose: 0 upright, 1 flat
         // on the ground. It fades the rules for a lying body in and out with the pose, so that
         // nothing jumps where the simulation's `reach` begins.
-        let lying = hips.map_or(0.0, |h| {
-            (1.0 - matrix(&globals, h).transform_vector3(Vec3::Y).y.abs()).clamp(0.0, 1.0)
-        });
+        let lying = lying(&globals, hips);
 
-        // The lean: the body rolls about the forward axis through the ground under the pelvis
-        // (the pelvis shifts and the legs angle, as a person leaning does); the head stays
-        // level. The shoulders move no more than a share of their height.
-        if m.lean != 0.0
-            && let (Some(hips), Some(chest)) = (hips, chest)
-        {
-            let at = origin(&globals, hips);
-            let pivot = Vec3::new(at.x, 0.0, at.z);
-            let arm = origin(&globals, chest).y.max(0.0);
-            let most = LEAN_SHARE_OF_HEIGHT * arm;
-            let shift = (m.lean * LEAN_SHIFT_M / scale).clamp(-most, most);
-            if arm.is_finite() && arm > 1e-3 && shift.is_finite() && pivot.is_finite() {
-                let (angle, limited) =
-                    clamp_rad((shift / arm).clamp(-1.0, 1.0).pasin(), self.limits.lean_deg);
-                report.lean_limited = limited;
-                // A roll about +Z by -angle turns +Y towards +X, the model's right, for a
-                // lean to the right.
-                let roll = Quat::from_rotation_z(-angle);
-                if rotate_node(&self.rig, &mut pose.locals, &globals, hips, pivot, roll) {
-                    globals = self.rig.space(&pose.locals);
-                    if let Some(head) = head {
-                        let at = origin(&globals, head);
-                        rotate_node(
-                            &self.rig,
-                            &mut pose.locals,
-                            &globals,
-                            head,
-                            at,
-                            roll.inverse(),
-                        );
-                        globals = self.rig.space(&pose.locals);
-                    }
-                }
-            }
-        }
-
-        // The look: the head turns about the model's up for the yaw, and about its right for
-        // the pitch.
-        if (m.head_yaw_deg != 0.0 || m.head_pitch_deg != 0.0)
-            && let Some(head) = head
-        {
-            let (yaw, yaw_limited) =
-                clamp_rad(m.head_yaw_deg.to_radians(), self.limits.head_yaw_deg);
-            let (pitch, pitch_limited) =
-                clamp_rad(m.head_pitch_deg.to_radians(), self.limits.head_pitch_deg);
-            report.head_limited = yaw_limited || pitch_limited;
-            let turn = Quat::from_rotation_y(yaw) * Quat::from_rotation_x(pitch);
-            let at = origin(&globals, head);
-            if rotate_node(&self.rig, &mut pose.locals, &globals, head, at, turn) {
-                globals = self.rig.space(&pose.locals);
-            }
-        }
+        self.lean(&mut pose, &mut globals, joints, m.lean, scale, &mut report);
+        self.look(&mut pose, &mut globals, head, &m, &mut report);
 
         // Up or down to the stance's height. The top of the head is carried by the head's
         // joint, or by the hips when the file names no head.
@@ -1023,22 +1020,180 @@ impl Skeleton {
         }
 
         // Along the facing: as the body lies down, its eyes go to where the simulation's are.
-        let dz = eye.map_or(0.0, |eye| {
-            lying * (-m.reach_m / scale - origin(&globals, eye).z)
-        });
+        let dz = reach_shift(&globals, eye, lying, m.reach_m, scale);
         let fit = Mat4::from_scale(Vec3::splat(scale))
             * Mat4::from_translation(Vec3::new(0.0, dy, if dz.is_finite() { dz } else { 0.0 }));
-        if let (Some(a), Some(c)) = (anchor, centre_local) {
-            let top = fit
-                .transform_point3(matrix(&globals, a).transform_point3(c))
-                .y
-                + self.head_radius * scale;
-            report.head_miss_m = (top - m.upright * height).abs();
-        }
-        if let Some(eye) = eye {
-            report.eye_miss_m = (fit.transform_point3(origin(&globals, eye)) - m.eye()).length();
-        }
+        let (head_miss_m, eye_miss_m) = self.misses(&globals, fit, scale, height, joints, &m);
+        report.head_miss_m = head_miss_m;
+        report.eye_miss_m = eye_miss_m;
         StancePose { pose, fit, report }
+    }
+
+    /// The model's scale for a character `height_m` tall (0 or not finite: the model's own
+    /// height): the height the character is drawn at, and the uniform scale that makes the
+    /// model's stand height it (1 when the model has no stand height to speak of).
+    fn scale_for(&self, height_m: f32) -> (f32, f32) {
+        let stand = self.stand_height();
+        let height = if height_m > 0.0 { height_m } else { stand };
+        let scale = if stand.is_finite() && stand > 1e-3 && height.is_finite() && height > 0.0 {
+            height / stand
+        } else {
+            1.0
+        };
+        (height, scale)
+    }
+
+    /// The nodes of the joints a posture acts on, each `None` when the file names no such
+    /// joint or the joint is beyond the rig.
+    fn joints(&self) -> Joints {
+        Joints {
+            hips: self.node(self.roles.hips),
+            chest: self.node(self.roles.chest),
+            head: self.node(self.roles.head),
+            eye: self.node(self.roles.eye),
+        }
+    }
+
+    /// A pose that came from a clip, drawn as the simulation has the body: everything the
+    /// stance pose does to a blended key pose ([`Skeleton::stance`]) except what a clip does
+    /// itself. The pose takes the lean (the body rolls about the ground under the pelvis, the
+    /// head stays level) and the look, within [`Limits`]; as the body lies, its eyes go to
+    /// the simulation's `reach` ahead; and the fit scales the model to the character's
+    /// `height_m`. Nothing is shifted up or down and no foot is planted: the clip's own feet
+    /// and height stand, as a locomotion clip's must (a walking leg cannot be pinned). How
+    /// far the clip's head and eyes then are from where the simulation has them is in the
+    /// report ([`StanceReport::head_miss_m`], [`StanceReport::eye_miss_m`]); nothing is
+    /// planted, so `foot_miss_m` is empty.
+    pub fn in_posture(&self, pose: &Pose, motion: &Motion) -> StancePose {
+        let m = motion.sane();
+        let (height, scale) = self.scale_for(m.height_m);
+        let mut pose = pose.clone();
+        let mut globals = self.rig.space(&pose.locals);
+        let joints = self.joints();
+        let lying = lying(&globals, joints.hips);
+        let mut report = StanceReport::default();
+        self.lean(&mut pose, &mut globals, joints, m.lean, scale, &mut report);
+        self.look(&mut pose, &mut globals, joints.head, &m, &mut report);
+        let dz = reach_shift(&globals, joints.eye, lying, m.reach_m, scale);
+        let fit = Mat4::from_scale(Vec3::splat(scale))
+            * Mat4::from_translation(Vec3::new(0.0, 0.0, if dz.is_finite() { dz } else { 0.0 }));
+        let (head_miss_m, eye_miss_m) = self.misses(&globals, fit, scale, height, joints, &m);
+        report.head_miss_m = head_miss_m;
+        report.eye_miss_m = eye_miss_m;
+        StancePose { pose, fit, report }
+    }
+
+    /// The lean of a posture on `pose`: the body rolls about the forward axis through the
+    /// ground under the pelvis (the pelvis shifts and the legs angle, as a person leaning
+    /// does) by the angle that moves the shoulder line `lean` times [`LEAN_SHIFT_M`]
+    /// sideways, no more than [`LEAN_SHARE_OF_HEIGHT`] of its height, and the head rolls back
+    /// to level. Nothing moves without a pelvis and a shoulder line, or for a lean of 0; the
+    /// report says when the roll was stopped by [`Limits::lean_deg`]. `globals` is kept in
+    /// step with `pose`.
+    fn lean(
+        &self,
+        pose: &mut Pose,
+        globals: &mut Vec<Mat4>,
+        joints: Joints,
+        lean: f32,
+        scale: f32,
+        report: &mut StanceReport,
+    ) {
+        let (hips, chest, head) = (joints.hips, joints.chest, joints.head);
+        if lean != 0.0
+            && let (Some(hips), Some(chest)) = (hips, chest)
+        {
+            let at = origin(globals, hips);
+            let pivot = Vec3::new(at.x, 0.0, at.z);
+            let arm = origin(globals, chest).y.max(0.0);
+            let most = LEAN_SHARE_OF_HEIGHT * arm;
+            let shift = (lean * LEAN_SHIFT_M / scale).clamp(-most, most);
+            if arm.is_finite() && arm > 1e-3 && shift.is_finite() && pivot.is_finite() {
+                let (angle, limited) =
+                    clamp_rad((shift / arm).clamp(-1.0, 1.0).pasin(), self.limits.lean_deg);
+                report.lean_limited = limited;
+                // A roll about +Z by -angle turns +Y towards +X, the model's right, for a
+                // lean to the right.
+                let roll = Quat::from_rotation_z(-angle);
+                if rotate_node(&self.rig, &mut pose.locals, globals, hips, pivot, roll) {
+                    *globals = self.rig.space(&pose.locals);
+                    if let Some(head) = head {
+                        let at = origin(globals, head);
+                        rotate_node(
+                            &self.rig,
+                            &mut pose.locals,
+                            globals,
+                            head,
+                            at,
+                            roll.inverse(),
+                        );
+                        *globals = self.rig.space(&pose.locals);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The look of a posture on `pose`: the head turns about the model's up for the yaw and
+    /// about its right for the pitch, within [`Limits`]; the report says when it was stopped
+    /// there. `globals` is kept in step with `pose`.
+    fn look(
+        &self,
+        pose: &mut Pose,
+        globals: &mut Vec<Mat4>,
+        head: Option<usize>,
+        m: &Motion,
+        report: &mut StanceReport,
+    ) {
+        if (m.head_yaw_deg != 0.0 || m.head_pitch_deg != 0.0)
+            && let Some(head) = head
+        {
+            let (yaw, yaw_limited) =
+                clamp_rad(m.head_yaw_deg.to_radians(), self.limits.head_yaw_deg);
+            let (pitch, pitch_limited) =
+                clamp_rad(m.head_pitch_deg.to_radians(), self.limits.head_pitch_deg);
+            report.head_limited = yaw_limited || pitch_limited;
+            let turn = Quat::from_rotation_y(yaw) * Quat::from_rotation_x(pitch);
+            let at = origin(globals, head);
+            if rotate_node(&self.rig, &mut pose.locals, globals, head, at, turn) {
+                *globals = self.rig.space(&pose.locals);
+            }
+        }
+    }
+
+    /// How far the posed body is from what the simulation says, for the report: the top of
+    /// the head (a sphere: its centre carried by the head's joint, or the hips without a
+    /// head, plus its radius) from `upright` times `height` over the feet, and the eye joint
+    /// from the simulation's eye ([`Motion::eye`]). 0 where there is no such joint.
+    fn misses(
+        &self,
+        globals: &[Mat4],
+        fit: Mat4,
+        scale: f32,
+        height: f32,
+        joints: Joints,
+        m: &Motion,
+    ) -> (f32, f32) {
+        let anchor = joints.head.or(joints.hips);
+        let centre_local = anchor.map(|a| {
+            matrix(&self.rig.rest_space(), a)
+                .inverse()
+                .transform_point3(self.head_centre)
+        });
+        let head_miss_m = match (anchor, centre_local) {
+            (Some(a), Some(c)) => {
+                let top = fit
+                    .transform_point3(matrix(globals, a).transform_point3(c))
+                    .y
+                    + self.head_radius * scale;
+                (top - m.upright * height).abs()
+            }
+            _ => 0.0,
+        };
+        let eye_miss_m = joints.eye.map_or(0.0, |eye| {
+            (fit.transform_point3(origin(globals, eye)) - m.eye()).length()
+        });
+        (head_miss_m, eye_miss_m)
     }
 
     /// Solves one leg (`[hip, knee, ankle]`, its nodes) under a vertical shift of `dy`
@@ -1561,6 +1716,11 @@ mod tests {
             head_yaw_deg: f32::NAN,
             head_pitch_deg: f32::NAN,
             reach_m: f32::NAN,
+            speed_mps: -1.5,
+            move_dir_deg: f32::NAN,
+            turn_rate_deg: f32::NEG_INFINITY,
+            grounded: false,
+            run: true,
         };
         assert_eq!(
             weird.sane(),
@@ -1572,6 +1732,11 @@ mod tests {
                 head_yaw_deg: 0.0,
                 head_pitch_deg: 0.0,
                 reach_m: 0.0,
+                speed_mps: 1.5,
+                move_dir_deg: 0.0,
+                turn_rate_deg: 0.0,
+                grounded: false,
+                run: true,
             }
         );
         assert_eq!(weird.sane().eye(), Vec3::new(0.0, 0.0, 0.0));
