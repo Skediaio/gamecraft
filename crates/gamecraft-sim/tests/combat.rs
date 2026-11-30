@@ -379,7 +379,11 @@ fn shots_are_heard_within_range() {
         .take_events()
         .into_iter()
         .filter_map(|e| match e.kind {
-            EventKind::Heard { who, target, .. } => Some((who, target)),
+            EventKind::Heard {
+                who: Some(who),
+                target,
+                ..
+            } => Some((who, target)),
             _ => None,
         })
         .collect();

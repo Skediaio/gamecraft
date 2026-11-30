@@ -443,6 +443,14 @@ fn matches(world: &World, when: &When, happening: &Happening) -> Result<Option<P
         return Ok(Some((None, None)));
     };
     let (who, subject) = (kind.who(), kind.target());
+    if matches!(
+        (when, kind),
+        (When::Heard { .. }, EventKind::Heard { who: None, .. })
+    ) {
+        // The host's ear (sim.listen) is no character of the scenario: a `heard` trigger
+        // waits for one of those.
+        return Ok(None);
+    }
     let (wanted, filter, field) = match when {
         When::Enter { zone, who } | When::Leave { zone, who } => (Some(zone), who.as_ref(), "zone"),
         When::Interact { target, who }

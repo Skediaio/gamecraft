@@ -1,7 +1,7 @@
 //! Sound as commands (`docs/design/sound.md`): `sound.set` on the document and on a running
 //! world (giving, changing and taking away the settings), `sound.audible` at a point of a
-//! running world, a mount's `silences_db`, and a journal of a world that hears by level
-//! replaying to the same hash.
+//! running world, a mount's `silences_db`, a journal of a world that hears by level
+//! replaying to the same hash, and the host's ear (`sim.listen`).
 
 #![allow(
     clippy::unwrap_used,
@@ -230,7 +230,8 @@ fn sound_audible_lists_what_a_point_hears() {
     run(&mut s, "sim.step", json!({"ticks": 60}));
     let r = run(&mut s, "sound.audible", json!({"at": at}));
     assert_eq!(r["sounds"], json!([]));
-    // The same rule the characters hear by: the step answer's `heard` events.
+    // The same rule the characters hear by: the step answers' `heard` events, once the
+    // blast has travelled the 100 m (0.29 s: the 18th tick after the shot).
     let near = named(&s, "Near");
     let far = named(&s, "Far");
     run(
@@ -238,22 +239,37 @@ fn sound_audible_lists_what_a_point_hears() {
         "sim.fire",
         json!({"entity": "Gun", "yaw_deg": 90, "pitch_deg": 80}),
     );
-    let r = run(&mut s, "sim.step", json!({"ticks": 1}));
-    let heard: Vec<&Value> = r["events"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|e| e["event"] == "heard")
-        .collect();
-    assert_eq!(heard.len(), 1, "{}", r["events"]);
+    let shot_tick = s.live().unwrap().tick();
+    let heard = hear(&mut s, 20);
+    assert_eq!(heard.len(), 1, "{heard:?}");
     assert_eq!(heard[0]["who"], near);
     assert_eq!(heard[0]["target"], gun);
-    assert_eq!(heard[0]["kind"], json!("shot"));
+    assert_eq!(heard[0]["kind"], json!("blast"));
     assert!((heard[0]["level_db"].as_f64().unwrap() - 119.0).abs() < 0.01);
+    assert_eq!(heard[0]["distance_band"], json!("middle"));
+    assert_eq!(heard[0]["arrive_tick"], json!(shot_tick + 18));
+    assert_eq!(heard[0]["tick"], json!(shot_tick + 18));
     assert!(
         !heard.iter().any(|e| e["who"] == far),
         "the one at 6 km does not hear it"
     );
+}
+
+/// The `heard` events of the next `ticks` ticks' answers, in order.
+fn hear(s: &mut Session, ticks: u64) -> Vec<Value> {
+    let mut heard = Vec::new();
+    for _ in 0..ticks {
+        let r = run(s, "sim.step", json!({"ticks": 1}));
+        heard.extend(
+            r["events"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|e| e["event"] == "heard")
+                .cloned(),
+        );
+    }
+    heard
 }
 
 #[test]
@@ -322,7 +338,8 @@ fn sound_settings_change_a_running_world_at_once() {
         "{}",
         r["events"]
     );
-    // By level, from the command on: the default 160 dB at 1 m is heard at 400 m.
+    // By level, from the command on: the default 160 dB at 1 m is heard at 400 m, as its
+    // blast, 1.17 s after the shot.
     run(&mut s, "sound.set", json!({}));
     assert!(s.live().unwrap().world().sound.is_some());
     run(
@@ -330,17 +347,16 @@ fn sound_settings_change_a_running_world_at_once() {
         "sim.fire",
         json!({"entity": "Gun", "yaw_deg": 90, "pitch_deg": 80}),
     );
-    let r = run(&mut s, "sim.step", json!({"ticks": 3}));
-    let heard: Vec<&Value> = r["events"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|e| e["event"] == "heard")
-        .collect();
-    assert_eq!(heard.len(), 1, "{}", r["events"]);
+    let heard = hear(&mut s, 80);
+    assert_eq!(heard.len(), 1, "{heard:?}");
     assert_eq!(heard[0]["who"], far);
     assert_eq!(heard[0]["target"], gun);
-    assert_eq!(heard[0]["kind"], json!("shot"));
+    assert_eq!(heard[0]["kind"], json!("blast"));
+    assert_eq!(
+        heard[0]["distance_band"],
+        json!("middle"),
+        "400 m is within 500"
+    );
     // Back to the rule of the range.
     run(&mut s, "sound.set", json!({"enabled": false}));
     run(
@@ -483,5 +499,99 @@ fn a_journal_of_a_world_that_hears_by_level_replays_to_the_same_hash() {
     assert_eq!(
         Some(replay.hash.clone()),
         journal.end.clone().map(|e| e.hash)
+    );
+}
+
+#[test]
+fn the_hosts_ear_hears_a_crack_and_a_blast_through_the_commands() {
+    let mut s = Session::new(gamecraft_world::World::new("range", 5));
+    run(
+        &mut s,
+        "terrain.set",
+        json!({"kind": "flat", "size_m": 2048, "cell_m": 32}),
+    );
+    run(&mut s, "sound.set", json!({}));
+    run(
+        &mut s,
+        "entity.add",
+        json!({"name": "Gun", "at": [0, 0], "components": [
+            {"type": "launcher", "muzzle_velocity_mps": 900, "ballistic_coefficient": 100000,
+             "dispersion_mrad": 0, "diameter_mm": 5.56, "rate_s": 0.05, "max_flight_s": 2}
+        ]}),
+    );
+    // A `heard` trigger without a `who` filter: it waits for a character, never for the ear.
+    run(
+        &mut s,
+        "trigger.add",
+        json!({"id": "ears", "when": {"event": "heard"},
+                "do": [{"command": "var.set", "params": {"name": "alarm", "value": true}}]}),
+    );
+    run(&mut s, "sim.start", json!({}));
+    run(&mut s, "sim.step", json!({"ticks": 1}));
+    let gun = named(&s, "Gun");
+    // Not a point: refused, naming `at`, and nothing changes.
+    refuse(&mut s, "sim.listen", json!({"at": [1, "a", 3]}), &["`at`"]);
+    let at = json!([5.0, 1.65, -600.0]);
+    let r = run(&mut s, "sim.listen", json!({"at": at}));
+    assert_eq!(r, json!({"at": at, "tick": 1}));
+    assert_eq!(s.live().unwrap().ear(), Some([5.0, 1.65, -600.0]));
+    // The round passes the ear 5 m away, at the height of the eyes.
+    run(
+        &mut s,
+        "sim.fire",
+        json!({"entity": "Gun", "yaw_deg": 0, "pitch_deg": 0.2223}),
+    );
+    let mut fired = Vec::new();
+    let mut heard = Vec::new();
+    for _ in 0..150 {
+        let r = run(&mut s, "sim.step", json!({"ticks": 1}));
+        heard.extend(
+            r["events"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|e| e["event"] == "heard")
+                .cloned(),
+        );
+        fired.extend(r["fired"].as_array().into_iter().flatten().cloned());
+    }
+    let kinds: Vec<&str> = heard.iter().map(|e| e["kind"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["crack", "blast"], "{heard:?}");
+    for e in &heard {
+        assert!(e.get("who").is_none(), "the ear is nobody's: {e}");
+        assert_eq!(e["target"], gun);
+        assert!(e["arrive_tick"].is_u64(), "{e}");
+        assert!(e["direction_deg"].is_number(), "{e}");
+    }
+    let miss = heard[0]["miss_m"].as_f64().unwrap();
+    assert!(miss > 4.9 && miss < 5.1, "{miss}");
+    assert!(heard[1].get("miss_m").is_none());
+    assert_eq!(heard[1]["distance_band"], json!("far"));
+    assert!(fired.is_empty(), "no trigger fires for the ear: {fired:?}");
+    // Left out, `at` takes the ear away, as null does.
+    let r = run(&mut s, "sim.listen", json!({"at": null}));
+    assert_eq!(r, json!({"at": null, "tick": 151}));
+    assert_eq!(s.live().unwrap().ear(), None);
+    // It is the host's, not the world's: no journal entry, no change of the hash.
+    assert!(
+        !s.journal()
+            .unwrap()
+            .entries
+            .iter()
+            .any(|e| e.command == "sim.listen")
+    );
+    let before = s.live().unwrap().state_hash();
+    run(&mut s, "sim.listen", json!({"at": [0.0, 1.65, 0.0]}));
+    assert_eq!(s.live().unwrap().state_hash(), before);
+}
+
+#[test]
+fn sim_listen_needs_a_simulation() {
+    let mut s = example();
+    refuse(
+        &mut s,
+        "sim.listen",
+        json!({"at": [0, 1.65, 0]}),
+        &["no simulation is running"],
     );
 }

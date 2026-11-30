@@ -1,4 +1,4 @@
-//! Playing: `sim.start`, `sim.stop`, `sim.step`, `sim.input`, `sim.state`.
+//! Playing: `sim.start`, `sim.stop`, `sim.step`, `sim.input`, `sim.listen`, `sim.state`.
 
 use crate::body_cmds::{BODY_DOC, bodies_json, put_problems};
 use crate::combat_cmds::{
@@ -38,6 +38,10 @@ pub(crate) const SPECS: &[Registration] = &[
     Registration {
         spec: state_spec,
         handler: Handler::Play(state),
+    },
+    Registration {
+        spec: listen_spec,
+        handler: Handler::Play(listen),
     },
 ];
 
@@ -765,6 +769,44 @@ fn input(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     sim.set_input(id, record).map_err(failed)?;
     let stored = sim.input(id).copied().unwrap_or(record);
     Ok(input_json(id.0, &stored))
+}
+
+fn listen_spec() -> CommandSpec {
+    spec(
+        "sim.listen",
+        "Listen",
+        "Puts the host's ear at `at`: a listener without a body that hears, as a character \
+         there would, what reaches it in a world with `sound` settings: `heard` events with \
+         no `who` (a shot's blast with its `distance_band`, the crack of a round passing \
+         within 50 m with its `miss_m`, steps and impacts), each with the tick it arrives \
+         (`arrive_tick`, `arrive_offset_s`), from how far and from where. A window plays \
+         what the ear hears while it follows nobody (design/sound.md). `at: null` takes the \
+         ear away. The ear is nobody's: nothing sounds from it, no behaviour acts on what it \
+         hears and no trigger fires for it; it is in no state hash and no journal. In a world \
+         without `sound` settings it is kept and hears nothing, as everybody does.",
+        vec![
+            param(
+                "at",
+                T::Point3,
+                "Where to listen from, a character's eye or anywhere else; null stops listening.",
+            )
+            .unit("m"),
+        ],
+        "{at: [x, y, z] | null, tick}",
+        json!({"at": [0, 1.65, -40]}),
+    )
+    .play()
+}
+
+fn listen(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
+    let sim = running(session)?;
+    let at = if p.is_null("at") {
+        None
+    } else {
+        p.point3("at")?
+    };
+    sim.listen(at).map_err(failed)?;
+    Ok(json!({ "at": at, "tick": sim.tick() }))
 }
 
 fn state_spec() -> CommandSpec {

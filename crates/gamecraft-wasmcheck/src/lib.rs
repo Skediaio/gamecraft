@@ -9,7 +9,9 @@
 //! a plate (materials, penetration and ricochet), soldiers with hit zones, plates and a round
 //! through one into the next, a launcher's sight and zero (the elevation it is solved to, bit
 //! for bit), a world that hears by level (the `heard` events with their levels,
-//! `sound.audible` behind a wall), and the scene of the physics spike: 200 rigid bodies stepped
+//! `sound.audible` behind a wall), a supersonic round's crack before its blast (at a
+//! character and at the host's ear, with the softer steps of a slower pace), and the scene of
+//! the physics spike: 200 rigid bodies stepped
 //! through the simulation's physics adapter (`gamecraft_sim::physics`), the oracle that the
 //! physics library gives the same bits on every target, and rigid bodies through the simulation
 //! itself (`bodies-600-ticks`: entities a `body` component makes dynamic, thrown onto a
@@ -141,6 +143,10 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "expressions",
         run: scenarios::expressions,
+    },
+    Scenario {
+        name: "sound-crack",
+        run: scenarios::sound_crack,
     },
 ];
 

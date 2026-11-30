@@ -1085,6 +1085,15 @@ pub const ACTIONS: &[Action] = &[
         &[Binding::press(Input::KeyP), Binding::press(Input::PadStart)],
     ),
     action(
+        "mute",
+        "Mute or unmute the sound",
+        Group::Interface,
+        Kind::Button,
+        Output::Window,
+        false,
+        &[Binding::press(Input::KeyM)],
+    ),
+    action(
         "restart",
         "Restart the simulation",
         Group::Interface,

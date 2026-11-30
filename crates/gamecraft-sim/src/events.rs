@@ -12,7 +12,7 @@ use gamecraft_math::{Portable, deg_to_rad, yaw_forward};
 use gamecraft_world::{Entity, EntityId, When, World, ZoneShape};
 use serde::Serialize;
 
-use crate::sound::SoundKind;
+use crate::sound::{DistanceBand, SoundKind};
 use crate::{Posture, VaultKind};
 
 /// Cosine of the widest angle, 45 degrees, between a character's facing and the direction to
@@ -173,21 +173,50 @@ pub enum EventKind {
     },
     /// The character `who` heard a sound of `target`: a shot of the shooter, or (in a world
     /// with `sound` settings) a step of the character that made it or the impact of the
-    /// shooter's projectile ([`crate::sound`]).
+    /// shooter's projectile ([`crate::sound`]). In a world without settings the event is given
+    /// out with the shot, as it always was; in a world with them it is given out when the
+    /// sound reaches the ear, and says when it arrived, from how far and from where. `who` is
+    /// absent for the host's ear, a listener without a body ([`crate::Sim::listen`]): its
+    /// events fire no trigger.
     Heard {
-        /// The character that heard it (`$who`).
-        who: EntityId,
+        /// The character that heard it (`$who`); for a step, the character that stepped.
+        /// `None` for the host's ear, which is nobody's.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        who: Option<EntityId>,
         /// The shooter (`$target`); for a step, the character that stepped.
         target: EntityId,
-        /// Where the sound started: the muzzle, the step, the impact. World metres.
+        /// Where the sound started: the muzzle, the step, the impact; for a crack, the point
+        /// of the round's path its shock wave came from. World metres.
         point: [f64; 3],
-        /// What sounded (`shot`, `footstep`, `impact`). Absent in a world without `sound`
-        /// settings, where only a shot is heard, within the launcher's `sound_range_m`.
+        /// What reached the ear (`shot` without settings; with them `blast`, `crack`,
+        /// `footstep`, `impact`). Absent in a world without `sound` settings, where only a shot
+        /// is heard, within the launcher's `sound_range_m`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         kind: Option<SoundKind>,
         /// The level at the listener's ear, decibels. Absent as `kind` is.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         level_db: Option<f64>,
+        /// The tick the sound reached the ear ([`crate::sound::Arrival`]): that of the event.
+        /// Absent as `kind` is.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        arrive_tick: Option<u64>,
+        /// How many seconds into `arrive_tick` the sound reached the ear, 0 to a tick: the
+        /// end of the tick when it is a whole tick.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        arrive_offset_s: Option<f64>,
+        /// How far the ear is from where the sound started (for a crack, from its point).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        distance_m: Option<f64>,
+        /// Where the sound is from the ear: degrees counter-clockwise from north (0 faces -Z,
+        /// 90 east), as a character's `rotation_y_deg`; absent at the point itself.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        direction_deg: Option<f64>,
+        /// How far a blast had to come, as a band (`near`, `middle`, `far`): a blast only.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        distance_band: Option<DistanceBand>,
+        /// How far the round passed from the ear at its closest, metres: a crack only.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        miss_m: Option<f64>,
     },
     /// The character `who` started a vault over or onto the solid `target`: the entity the
     /// obstacle it found is on. The move ends when the character lands.
@@ -240,8 +269,8 @@ impl EventKind {
             | EventKind::Interact { who, .. }
             | EventKind::Down { who, .. }
             | EventKind::Fall { who, .. }
-            | EventKind::Heard { who, .. }
             | EventKind::Vault { who, .. } => Some(*who),
+            EventKind::Heard { who, .. } => *who,
             EventKind::Hit { shooter, .. }
             | EventKind::Penetrate { shooter, .. }
             | EventKind::Ricochet { shooter, .. } => Some(*shooter),
