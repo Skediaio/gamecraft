@@ -87,7 +87,7 @@ pub fn row(entity: &Entity, overview: Option<&Value>) -> String {
             parts.push(order);
         }
         None if entity.character().is_some() => parts.push("character".into()),
-        None => parts.push(format!("entity {}", entity.id.0)),
+        None => {}
     }
     if !entity.tags().is_empty() {
         let tags: Vec<String> = entity.tags().iter().map(|t| format!("#{t}")).collect();

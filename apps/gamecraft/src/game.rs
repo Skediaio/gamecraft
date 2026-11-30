@@ -797,12 +797,15 @@ impl Game {
     /// input (`KeyR`, `MouseLeft`, `PadSouth`). What it does is the controls' map (the
     /// defaults, a pack's `controls.json`, the user's overrides). The window's actions act
     /// here (pause, restart, the view); `Some(Action::Release)` says the pointer is released.
-    /// With the game master's camera up the mouse is the mode's (it selects and orders).
+    /// With the game master's camera up the mouse is the mode's (it selects and orders): the
+    /// key that puts that camera up frees the pointer, and the window is told as by Esc.
     pub fn input(&mut self, input: Input, pressed: bool) -> Option<Action> {
+        let was_free = self.pointer_is_free();
         self.refresh_controls();
         self.controls.input(input, pressed);
         let release = self.acted();
-        self.gm_input(input, pressed)
+        self.gm_input(input, pressed);
+        (self.pointer_is_free() && !was_free)
             .then_some(Action::Release)
             .or(release)
     }

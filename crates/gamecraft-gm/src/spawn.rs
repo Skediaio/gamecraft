@@ -54,6 +54,7 @@ pub fn prefabs(world: &World, listed: &Value) -> Vec<Prefab> {
                 name: entry
                     .get("name")
                     .and_then(Value::as_str)
+                    .filter(|name| !name.is_empty())
                     .unwrap_or(&prefab.name)
                     .to_string(),
                 instances: entry
@@ -171,13 +172,13 @@ pub fn filter<'a>(list: &'a [Prefab], query: &str) -> Vec<&'a Prefab> {
 /// One typed character as a search takes it: a letter, digit or sign, not a control character;
 /// a search is at most [`MAX_QUERY_CHARS`] long.
 pub fn typed(query: &str, text: &str) -> String {
-    let mut out = String::new();
-    if query.chars().count() < MAX_QUERY_CHARS {
-        out.push_str(query);
-        for c in text.chars() {
-            if !c.is_control() && out.chars().count() < MAX_QUERY_CHARS {
-                out.push(c);
-            }
+    let mut out = query.to_string();
+    for c in text.chars() {
+        if out.chars().count() >= MAX_QUERY_CHARS {
+            break;
+        }
+        if !c.is_control() {
+            out.push(c);
         }
     }
     out
@@ -364,9 +365,10 @@ mod tests {
     #[test]
     fn the_search_narrows_the_list_by_every_word_of_id_or_name_in_any_case() {
         let world = world();
+        // The world has the soldier, the squad and the crate; the list names them otherwise.
         let listed = json!({"prefabs": [
-            {"id": "enemy-soldier", "name": "Enemy", "instances": []},
-            {"id": "walker", "name": "Walker", "instances": []},
+            {"id": "soldier", "name": "Enemy soldier", "instances": []},
+            {"id": "squad", "name": "Walker squad", "instances": []},
             {"id": "crate", "name": "Supply crate", "instances": []},
         ]});
         let list = prefabs(&world, &listed);
@@ -376,16 +378,39 @@ mod tests {
                 .map(|p| p.id.as_str())
                 .collect()
         };
-        assert_eq!(ids(""), ["enemy-soldier", "walker", "crate"]);
-        assert_eq!(ids("   "), ["enemy-soldier", "walker", "crate"]);
-        assert_eq!(ids("CR"), ["enemy-soldier", "crate"]);
-        assert_eq!(ids("walker"), ["walker"]);
+        assert_eq!(ids(""), ["soldier", "squad", "crate"]);
+        assert_eq!(ids("   "), ["soldier", "squad", "crate"]);
+        assert_eq!(ids("CR"), ["crate"]);
+        assert_eq!(
+            ids("SO"),
+            ["soldier"],
+            "an id's and a name's letters both count"
+        );
+        assert_eq!(ids("squad"), ["squad"]);
+        assert_eq!(
+            ids("ER"),
+            ["soldier", "squad"],
+            "in either field, in the list's order"
+        );
         assert_eq!(ids("supply CRATE"), ["crate"], "every word, in any field");
         assert_eq!(ids("crate supply"), ["crate"]);
+        assert_eq!(
+            ids("ER wa"),
+            ["squad"],
+            "the words may sit in different fields"
+        );
         assert_eq!(ids("enemy walker"), Vec::<&str>::new());
+        // An id the world no longer has is no line to place.
+        assert!(
+            prefabs(
+                &world,
+                &json!({"prefabs": [{"id": "gone", "name": "Gone"}]})
+            )
+            .is_empty()
+        );
         // Typed characters join the search; control characters do not; it is capped.
         assert_eq!(typed("en", "emy"), "enemy");
-        assert_eq!(typed("en", "m\u{1}y"), "emy");
+        assert_eq!(typed("en", "m\u{1}y"), "enmy");
         assert_eq!(
             typed("", "\u{7f}"),
             "",

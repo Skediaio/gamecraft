@@ -34,9 +34,7 @@ impl Game {
     pub(super) fn gm_fired(&mut self) {}
 
     /// Nothing.
-    pub(super) fn gm_input(&mut self, _input: Input, _pressed: bool) -> bool {
-        false
-    }
+    pub(super) fn gm_input(&mut self, _input: Input, _pressed: bool) {}
 
     /// Nothing.
     pub(super) fn gm_wheel(&mut self, _up: bool) {}

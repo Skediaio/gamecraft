@@ -251,8 +251,9 @@ for it. The pattern, with the game master's mode as the first one:
 
 1. **Its own crate**, `crates/gamecraft-<feature>`, at the layer its dependencies put it
    (`gamecraft-gm` is L4: it uses the engine's session, commands and controls, and the
-   renderer's camera). Nothing below the window may depend on it: `cargo xtask layers` refuses
-   it, and a crate of the same layer may not either.
+   renderer's camera; that dependency on a crate of its own layer is the one the layer table
+   allows, `layers::SAME_LAYER_ALLOWED`). Nothing below the window may depend on it, and no
+   crate of its layer either: `cargo xtask layers` refuses both.
 2. **A cargo feature of the window app** that compiles it in, on by default
    (`gamecraft`'s `game-master`). With `--no-default-features` the window builds and runs
    without it, and `cargo xtask wasm` checks the page both ways

@@ -117,13 +117,11 @@ impl Game {
     }
 
     /// A mouse button or a Shift key went down or up: the mode keeps track of its own mouse (a
-    /// click selects, the right button looks and orders) and of Shift. Returns whether the
-    /// pointer became the mode's (the camera came up): the window frees it then.
-    pub(super) fn gm_input(&mut self, input: Input, pressed: bool) -> bool {
+    /// click selects, the right button looks and orders) and of Shift.
+    pub(super) fn gm_input(&mut self, input: Input, pressed: bool) {
         if !self.gm.gm.state().is_on() {
-            return false;
+            return;
         }
-        let was_free = self.gm.gm.pointer_is_free();
         let effects = {
             let session = self.host.session_mut();
             let mut ctx = Ctx {
@@ -134,7 +132,6 @@ impl Game {
         };
         self.gm_apply(effects);
         self.gm_told();
-        self.gm.gm.pointer_is_free() && !was_free
     }
 
     /// One notch of the wheel: the camera's speed, or the choice in the list of prefabs.

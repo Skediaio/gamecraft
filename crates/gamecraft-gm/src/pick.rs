@@ -376,7 +376,7 @@ pub fn ground_over(
         let g = height(p);
         if p.y <= g {
             // Started at or below the ground: the ground over the eye.
-            let Some(lo) = above else {
+            let Some(mut lo) = above else {
                 return Some(DVec3::new(p.x, g, p.z));
             };
             let mut hi = t;
@@ -385,6 +385,8 @@ pub fn ground_over(
                 let m = ray.at(mid);
                 if m.y <= height(m) {
                     hi = mid;
+                } else {
+                    lo = mid;
                 }
             }
             let hit = ray.at(hi);
@@ -455,6 +457,17 @@ mod tests {
         }
         .build()
         .unwrap()
+    }
+
+    /// Whether the volume is the box around `centre` with `half` extents, to a billionth (a
+    /// turn's sine and cosine leave that much noise).
+    fn near_box(v: Volume, centre: [f64; 3], half: [f64; 3]) -> bool {
+        matches!(
+            v,
+            Volume::Box { centre: c, half: h }
+                if (c - DVec3::from_array(centre)).length() < 1e-9
+                    && (h - DVec3::from_array(half)).length() < 1e-9
+        )
     }
 
     /// A camera 20 m up over the origin, looking north and 30 degrees down, in a 1600 x 900
@@ -589,8 +602,9 @@ mod tests {
             let px = pixel(&camera, chest, size).unwrap();
             let picked = pick(&world, &ray(&camera, px, size).unwrap(), PICK_REACH_M).unwrap();
             assert_eq!(picked.id, id, "{}", world.entity(id).unwrap().name);
+            // The ray enters the capsule (0.3 m wide, 0.15 m of room) before its axis.
             assert!(
-                (picked.distance_m - (DVec3::new(0.0, 20.0, 0.0) - chest).length()).abs() < 0.5,
+                (picked.distance_m - (DVec3::new(0.0, 20.0, 0.0) - chest).length()).abs() < 1.0,
                 "{}",
                 picked.distance_m
             );
@@ -648,13 +662,16 @@ mod tests {
         // plant's crown, a tilted shape's largest extent.
         let mut plants = BTreeMap::new();
         let v = volume(&world, world.entity(east).unwrap(), &mut plants).unwrap();
-        assert_eq!(
-            v,
-            Volume::Cylinder {
-                base: DVec3::new(3.0, 0.0, -20.0),
-                radius: 0.45,
-                height: 1.8
-            }
+        // The capsule's own 0.3 m and 0.15 m of room for the click, 1.8 m tall.
+        assert!(
+            matches!(
+                v,
+                Volume::Cylinder { base, radius, height }
+                    if base == DVec3::new(3.0, 0.0, -20.0)
+                        && (radius - 0.45).abs() < 1e-9
+                        && height == 1.8
+            ),
+            "{v:?}"
         );
         assert_eq!(v.focus(), DVec3::new(3.0, 0.9, -20.0));
         let v = volume(&world, world.entity(crate_id).unwrap(), &mut plants).unwrap();
@@ -709,22 +726,15 @@ mod tests {
         tilted.rotation_y_deg = 90.0;
         let turned = world.add_entity(tilted).unwrap();
         let v = volume(&world, world.entity(turned).unwrap(), &mut plants).unwrap();
-        assert_eq!(
-            v,
-            Volume::Box {
-                centre: DVec3::new(0.0, 5.5, 60.0),
-                half: DVec3::splat(2.0)
-            }
+        assert!(
+            near_box(v, [0.0, 5.5, 60.0], [2.0, 2.0, 2.0]),
+            "tilted: the largest extent on every axis: {v:?}"
         );
         world.entity_mut(turned).unwrap().pitch_deg = 0.0;
         let v = volume(&world, world.entity(turned).unwrap(), &mut plants).unwrap();
-        assert_eq!(
-            v,
-            Volume::Box {
-                centre: DVec3::new(0.0, 5.5, 60.0),
-                half: DVec3::new(1.0, 0.5, 2.0)
-            },
-            "turned 90: the long side lies along z"
+        assert!(
+            near_box(v, [0.0, 5.5, 60.0], [1.0, 0.5, 2.0]),
+            "turned 90: the long side lies along z: {v:?}"
         );
         // A base that is not a number is nothing to click.
         world.entity_mut(east).unwrap().position = [f64::NAN, 0.0, 0.0];
@@ -831,9 +841,18 @@ mod tests {
         let hit = ground_over(&r, &slope, GROUND_REACH_M).unwrap();
         // 60 - 0.25 t = 50 + 0.5 t  =>  t = 13.333: x = 13.333, y = 56.667.
         assert!(
-            (hit.x - 40.0 / 3.0).abs() < 2e-3 && (hit.y - 170.0 / 3.0).abs() < 2e-3,
-            "{hit}"
+            (hit.x - 40.0 / 3.0).abs() < 1e-6 && (hit.y - 170.0 / 3.0).abs() < 1e-6,
+            "bisected to a millimetre: {hit}"
         );
+        // A slope met at a shallow angle, where the march's last step above was long: still
+        // the crossing, not the sample before it.
+        let shallow = |_: f64, _: f64| Some(0.0);
+        let r = Ray {
+            origin: DVec3::new(0.0, 3.0, 0.0),
+            dir: DVec3::new(1.0, -0.02, 0.0).normalize(),
+        };
+        let hit = ground_over(&r, &shallow, GROUND_REACH_M).unwrap();
+        assert!((hit.x - 150.0).abs() < 1e-6 && hit.y.abs() < 1e-9, "{hit}");
         // From below the ground: the point above the eye at once; not a number: nothing.
         let under = Ray {
             origin: DVec3::new(0.0, 0.0, 0.0),

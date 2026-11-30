@@ -588,10 +588,11 @@ impl ApplicationHandler for App {
                 }
                 let pressed = event.state == ElementState::Pressed;
                 // What the key types, for a search that is open (the game master's list).
-                if pressed && let Some(text) = event.text.as_ref().filter(|t| !t.is_empty()) {
-                    if let Some(game) = &mut self.game {
-                        game.text(text);
-                    }
+                if pressed
+                    && let Some(text) = event.text.as_ref().filter(|t| !t.is_empty())
+                    && let Some(game) = &mut self.game
+                {
+                    game.text(text);
                 }
                 let Some(input) = crate::keys::input_of(code) else {
                     return;

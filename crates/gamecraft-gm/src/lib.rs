@@ -387,7 +387,6 @@ impl Gm {
             if let State::TakenOver(id) = self.state {
                 self.release(ctx, id, &mut effects);
             }
-            self.state = State::Playing;
             self.leave(&mut effects, false);
             self.state = State::Off;
         }
@@ -801,6 +800,8 @@ impl Gm {
             State::Camera => self.leave(effects, true),
             State::TakenOver(id) => {
                 self.release(ctx, id, effects);
+                // Released: the camera is where it was, and leaving it resumes the window.
+                self.state = State::Camera;
                 self.leave(effects, true);
             }
         }
@@ -1680,7 +1681,8 @@ mod tests {
             .rev()
             .find(|(c, _)| c == "gm.order")
             .unwrap();
-        assert_eq!(order["entity"], json!([scout.0, sentry.0]));
+        // Sentry was chosen first: the command's list is the selection's order.
+        assert_eq!(order["entity"], json!([sentry.0, scout.0]));
         assert_eq!(order["order"], "move");
         assert_eq!(order["point"], json!([5.0, 4.0]));
         assert_eq!(order["path"], "nav");
@@ -1722,8 +1724,9 @@ mod tests {
         assert_eq!(orders[2]["formation"], "line");
         // Esc calls off what is being placed.
         key(&mut gm, &mut session, Command::Patrol);
+        assert!(gm.hud().text().contains("Patrol: click the points"));
         gm.cancel(session.current_world());
-        assert!(gm.hud().text().contains("free camera"));
+        assert!(!gm.hud().text().contains("Patrol:"), "{}", gm.hud().text());
         assert!(gm.take_told().iter().any(|l| l.contains("called off")));
     }
 
@@ -1772,6 +1775,29 @@ mod tests {
         );
         let _ = key(&mut gm, &mut session, Command::TakeOver);
         assert_eq!(gm.state(), State::TakenOver(scout));
+        // F10 while it is played gives it back and returns to the window's own character.
+        let _ = key(&mut gm, &mut session, Command::TakeOver);
+        click(
+            &mut gm,
+            &mut session,
+            Input::MouseLeft,
+            DVec3::new(0.0, 0.9, 0.0),
+        );
+        let _ = key(&mut gm, &mut session, Command::TakeOver);
+        assert_eq!(
+            key(&mut gm, &mut session, Command::Toggle),
+            [Effect::Released(scout), Effect::Resume]
+        );
+        assert_eq!(gm.state(), State::Playing);
+        let _ = key(&mut gm, &mut session, Command::Toggle);
+        click(
+            &mut gm,
+            &mut session,
+            Input::MouseLeft,
+            DVec3::new(0.0, 0.9, 0.0),
+        );
+        let _ = key(&mut gm, &mut session, Command::TakeOver);
+        assert_eq!(gm.state(), State::TakenOver(scout));
         session
             .run("entity.remove", &json!({ "id": scout.0 }))
             .unwrap();
@@ -1794,10 +1820,7 @@ mod tests {
             session: &mut session,
             view: view(),
         };
-        assert_eq!(
-            gm.set_enabled(false, &mut ctx),
-            [Effect::Released(sentry), Effect::Resume]
-        );
+        assert_eq!(gm.set_enabled(false, &mut ctx), [Effect::Released(sentry)]);
         assert_eq!(gm.state(), State::Off);
         assert!(gm.hud().is_empty());
         // Told the same again: nothing happens.
@@ -1808,9 +1831,20 @@ mod tests {
             "on again: playing, the camera is not put back up"
         );
         assert_eq!(gm.state(), State::Playing);
-        // A restart forgets the selection and plays again.
+        // From the camera, the rule going off resumes the window's own.
+        let _ = key(&mut gm, &mut session, Command::Toggle);
+        let mut ctx = Ctx {
+            session: &mut session,
+            view: view(),
+        };
+        assert_eq!(gm.set_enabled(false, &mut ctx), [Effect::Resume]);
+        assert_eq!(gm.state(), State::Off);
+        // A restart keeps the rule as it stands: off is off.
         gm.restart();
-        assert_eq!(gm.state(), State::Playing);
+        assert_eq!(gm.state(), State::Off);
+        assert!(gm.set_enabled(true, &mut ctx).is_empty());
+        gm.restart();
+        assert_eq!(gm.state(), State::Playing, "on again: a restart plays");
         assert!(gm.selection().is_empty());
     }
 
