@@ -628,11 +628,13 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
-                // Logical pixels, as winit reports the cursor; only their ratio matters.
+                // The cursor and the window in the same pixels (logical): the game wants their
+                // ratio, to send a ray through what the person points at.
                 if let (Some(game), Some(window)) = (&mut self.game, &self.window) {
                     let scale = window.scale_factor();
+                    let at = position.to_logical::<f64>(scale);
                     let size = window.inner_size().to_logical::<f64>(scale);
-                    game.cursor(position.x, position.y, size.width, size.height);
+                    game.cursor(at.x, at.y, size.width, size.height);
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
