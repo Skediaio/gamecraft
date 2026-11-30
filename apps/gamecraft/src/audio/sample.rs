@@ -1,0 +1,425 @@
+//! Sound samples: the decoded PCM of a WAV or an OGG Vorbis file a pack gives, and the ones
+//! the window makes itself when a pack gives none (`docs/design/sound.md`, *The samples a pack
+//! gives*). Decoding is pure Rust on every target: nothing here needs a device.
+
+use std::io::Cursor;
+
+/// Most channels a file may have; the first two are kept (a mono sample plays on both).
+const MAX_CHANNELS: u16 = 8;
+/// Sample rates a file may have, hertz.
+const RATE_HZ_RANGE: (u32, u32) = (1, 384_000);
+/// Most seconds of one sample: a longer file is cut there (a shot is a second or two).
+pub const MAX_SECONDS: f64 = 10.0;
+
+/// A decoded sample: one or two channels of `f32` samples in -1 to 1, at `rate_hz`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sample {
+    /// What it is named by (a pack's path, or `synth:blast`): for the console and the tests.
+    pub name: String,
+    /// Frames a second.
+    pub rate_hz: u32,
+    /// The channels, each as long as the sample.
+    pub channels: Vec<Vec<f32>>,
+}
+
+impl Sample {
+    /// Frames in the sample (the length of a channel).
+    pub fn frames(&self) -> usize {
+        self.channels.first().map_or(0, |channel| channel.len())
+    }
+
+    /// How long it is, seconds.
+    pub fn duration_s(&self) -> f64 {
+        if self.rate_hz == 0 {
+            return 0.0;
+        }
+        self.frames() as f64 / f64::from(self.rate_hz)
+    }
+
+    /// A mono sample of `rate_hz` hertz from `data`, named `name`.
+    pub fn mono(name: &str, rate_hz: u32, data: Vec<f32>) -> Sample {
+        Sample {
+            name: name.to_owned(),
+            rate_hz,
+            channels: vec![data],
+        }
+    }
+
+    /// The sample `index` frames in, on the left and the right; silence past the end. A
+    /// mono sample is the same on both; a stereo one its two channels.
+    pub fn at(&self, index: usize) -> (f32, f32) {
+        match self.channels.as_slice() {
+            [one] => {
+                let v = one.get(index).copied().unwrap_or(0.0);
+                (v, v)
+            }
+            [left, right, ..] => (
+                left.get(index).copied().unwrap_or(0.0),
+                right.get(index).copied().unwrap_or(0.0),
+            ),
+            [] => (0.0, 0.0),
+        }
+    }
+}
+
+/// Decodes the sample file `name` (its last bytes say which: `.wav` or `.ogg`) from `bytes`.
+/// The error says what is wrong with the file, naming it. A WAV may be PCM of 8, 16, 24 or
+/// 32 bits or IEEE floats of 32 or 64 bits, of up to [`MAX_CHANNELS`] channels; an OGG must
+/// carry Vorbis. The first two channels are kept and everything becomes `f32` in -1 to 1.
+pub fn decode(name: &str, bytes: &[u8]) -> Result<Sample, String> {
+    let lower = name.to_ascii_lowercase();
+    if lower.ends_with(".ogg") {
+        return ogg_vorbis(name, bytes);
+    }
+    if lower.ends_with(".wav") {
+        return wav(name, bytes);
+    }
+    let head = bytes.get(..4).unwrap_or_default();
+    if head == b"RIFF" {
+        return wav(name, bytes);
+    }
+    if head == b"OggS" {
+        return ogg_vorbis(name, bytes);
+    }
+    Err(format!(
+        "{name} is not a sound sample: give a .wav or an .ogg (Vorbis) file"
+    ))
+}
+
+/// Frames of at most [`MAX_SECONDS`] at `rate_hz`.
+fn max_frames(rate_hz: u32) -> usize {
+    (MAX_SECONDS * f64::from(rate_hz.max(1))) as usize
+}
+
+/// Reads little-endian numbers at an offset without panicking.
+struct At<'a> {
+    bytes: &'a [u8],
+    at: usize,
+}
+
+impl<'a> At<'a> {
+    fn u8(&mut self) -> Option<u8> {
+        let v = self.bytes.get(self.at).copied();
+        self.at = self.at.saturating_add(1);
+        v
+    }
+
+    fn u16(&mut self) -> Option<u16> {
+        let v = self
+            .bytes
+            .get(self.at..self.at.saturating_add(2))
+            .and_then(|b| b.try_into().ok())
+            .map(u16::from_le_bytes);
+        self.at = self.at.saturating_add(2);
+        v
+    }
+
+    fn u32(&mut self) -> Option<u32> {
+        let v = self
+            .bytes
+            .get(self.at..self.at.saturating_add(4))
+            .and_then(|b| b.try_into().ok())
+            .map(u32::from_le_bytes);
+        self.at = self.at.saturating_add(4);
+        v
+    }
+
+    /// `len` bytes here, then on.
+    fn take(&mut self, len: usize) -> Option<&'a [u8]> {
+        let end = self.at.checked_add(len)?;
+        let v = self.bytes.get(self.at..end);
+        self.at = end;
+        v
+    }
+}
+
+/// A WAV file: a RIFF chunk holding a `fmt ` chunk and a `data` chunk.
+fn wav(name: &str, bytes: &[u8]) -> Result<Sample, String> {
+    let wrong = |why: &str| format!("{name} is not a WAV file: {why}");
+    let mut at = At { bytes, at: 0 };
+    if at.take(4) != Some(b"RIFF") {
+        return Err(wrong("it does not start with RIFF"));
+    }
+    if at.u32().is_none() {
+        return Err(wrong("it ends before its size"));
+    }
+    if at.take(4) != Some(b"WAVE") {
+        return Err(wrong("it is not a WAVE"));
+    }
+    let mut format: Option<(u16, u16, u32, u16)> = None;
+    let mut data: Option<&[u8]> = None;
+    // Most chunks a file may have before the two are found.
+    for _ in 0..64 {
+        let Some(id) = at.take(4) else { break };
+        let Some(size) = at.u32() else { break };
+        let len = size as usize;
+        if id == b"fmt " {
+            let mut f = At {
+                bytes: at
+                    .take(len)
+                    .ok_or_else(|| wrong("its fmt chunk is cut short"))?,
+                at: 0,
+            };
+            let mut tag = f.u16().ok_or_else(|| wrong("its fmt chunk is too short"))?;
+            let channels = f.u16().unwrap_or(0);
+            let rate = f.u32().unwrap_or(0);
+            let _byte_rate = f.u32();
+            let _block_align = f.u16();
+            let bits = f.u16().unwrap_or(0);
+            if tag == 0xFFFE {
+                // Extensible: the sub-format's tag is the first two bytes of its GUID, 24
+                // bytes into the chunk.
+                let mut g = At {
+                    bytes: f.bytes,
+                    at: 24,
+                };
+                tag = g.u16().unwrap_or(0);
+            }
+            format = Some((tag, channels, rate, bits));
+        } else if id == b"data" {
+            data = Some(
+                at.take(len)
+                    .ok_or_else(|| wrong("its data chunk is cut short"))?,
+            );
+        } else if at.take(len).is_none() {
+            break;
+        }
+        // Chunks are padded to an even size.
+        if size % 2 == 1 {
+            at.take(1);
+        }
+        if format.is_some() && data.is_some() {
+            break;
+        }
+    }
+    let (tag, channels, rate, bits) = format.ok_or_else(|| wrong("it has no fmt chunk"))?;
+    let data = data.ok_or_else(|| wrong("it has no data chunk"))?;
+    if !(1..=MAX_CHANNELS).contains(&channels) {
+        return Err(wrong(&format!("it has {channels} channels")));
+    }
+    if !(RATE_HZ_RANGE.0..=RATE_HZ_RANGE.1).contains(&rate) {
+        return Err(wrong(&format!("its sample rate is {rate} hertz")));
+    }
+    let width = match (tag, bits) {
+        (1, 8) => 1,
+        (1, 16) => 2,
+        (1, 24) => 3,
+        (1, 32) | (3, 32) => 4,
+        (3, 64) => 8,
+        _ => {
+            return Err(wrong(&format!(
+                "it is format {tag} of {bits} bits, which is not read"
+            )));
+        }
+    };
+    let frames = (data.len() / usize::from(channels) / width).min(max_frames(rate));
+    let mut kept: Vec<Vec<f32>> = (0..channels.min(2))
+        .map(|_| Vec::with_capacity(frames))
+        .collect();
+    let sample_at = |frame: usize, channel: usize| -> f32 {
+        let i = (frame * usize::from(channels) + channel) * width;
+        let b = data.get(i..i + width).unwrap_or_default();
+        let mut r = At { bytes: b, at: 0 };
+        match (tag, bits) {
+            (1, 8) => f32::from(r.u8().unwrap_or(128)) / 128.0 - 1.0,
+            (1, 16) => f32::from(r.u16().unwrap_or(0) as i16) / 32768.0,
+            (1, 24) => {
+                let v = (r.u8().unwrap_or(0) as u32)
+                    | ((r.u8().unwrap_or(0) as u32) << 8)
+                    | ((r.u8().unwrap_or(0) as u32) << 16);
+                let signed = if v & 0x800_000 == 0 {
+                    v as i32
+                } else {
+                    (v as i32) - (1 << 24)
+                };
+                signed as f32 / 8_388_608.0
+            }
+            (1, 32) => (r.u32().unwrap_or(0) as i32) as f32 / 2_147_483_648.0,
+            (3, 32) => f32::from_bits(r.u32().unwrap_or(0)),
+            (3, 64) => f64::from_bits(
+                ((r.u32().unwrap_or(0) as u64) | ((r.u32().unwrap_or(0) as u64) << 32)) as u64,
+            ) as f32,
+            _ => 0.0,
+        }
+    };
+    for frame in 0..frames {
+        for (channel, out) in kept.iter_mut().enumerate() {
+            out.push(sample_at(frame, channel).clamp(-1.0, 1.0));
+        }
+    }
+    Ok(Sample {
+        name: name.to_owned(),
+        rate_hz: rate,
+        channels: kept,
+    })
+}
+
+/// An OGG Vorbis file.
+fn ogg_vorbis(name: &str, bytes: &[u8]) -> Result<Sample, String> {
+    let mut decoder = lewton::inside_ogg::OggStreamReader::new(Cursor::new(bytes))
+        .map_err(|e| format!("{name} is not an OGG Vorbis file: {e:?}"))?;
+    let (rate, channels) = (
+        decoder.ident_hdr.audio_sample_rate,
+        decoder.ident_hdr.audio_channels,
+    );
+    if channels == 0 || channels > MAX_CHANNELS as u8 {
+        return Err(format!("{name} has {channels} channels"));
+    }
+    if !(RATE_HZ_RANGE.0..=RATE_HZ_RANGE.1).contains(&rate) {
+        return Err(format!("{name} has a sample rate of {rate} hertz"));
+    }
+    let keep = usize::from(channels.min(2));
+    let mut kept: Vec<Vec<i16>> = (0..keep).map(|_| Vec::new()).collect();
+    let mut next_packet = || {
+        decoder
+            .read_dec_packet()
+            .map_err(|e| format!("{name} cannot be decoded: {e:?}"))
+    };
+    while let Some(packets) = next_packet()? {
+        for (channel, data) in packets.into_iter().enumerate().take(keep) {
+            if let Some(out) = kept.get_mut(channel) {
+                out.extend(data);
+            }
+        }
+        if kept.first().is_some_and(|c| c.len() >= max_frames(rate)) {
+            break;
+        }
+    }
+    Ok(Sample {
+        name: name.to_owned(),
+        rate_hz: rate,
+        channels: kept
+            .into_iter()
+            .map(|c| c.into_iter().map(|s| f32::from(s) / 32768.0).collect())
+            .collect(),
+    })
+}
+
+/// A WAV file of 16-bit stereo `frames` at `rate`, for the tests of the samples a pack gives.
+#[cfg(test)]
+pub(crate) fn test_wav(rate: u32, frames: &[(f64, f64)]) -> Vec<u8> {
+    let mut data = Vec::new();
+    for (l, r) in frames {
+        data.extend_from_slice(&((l * 32767.0) as i16).to_le_bytes());
+        data.extend_from_slice(&((r * 32767.0) as i16).to_le_bytes());
+    }
+    let block_align = 4u16;
+    let mut fmt = Vec::new();
+    fmt.extend_from_slice(&1u16.to_le_bytes());
+    fmt.extend_from_slice(&2u16.to_le_bytes());
+    fmt.extend_from_slice(&rate.to_le_bytes());
+    fmt.extend_from_slice(&(rate * u32::from(block_align)).to_le_bytes());
+    fmt.extend_from_slice(&block_align.to_le_bytes());
+    fmt.extend_from_slice(&16u16.to_le_bytes());
+    let mut out = b"RIFF".to_vec();
+    let size = 4 + 8 + fmt.len() + 8 + data.len();
+    out.extend_from_slice(&(size as u32).to_le_bytes());
+    out.extend_from_slice(b"WAVE");
+    out.extend_from_slice(b"fmt ");
+    out.extend_from_slice(&(fmt.len() as u32).to_le_bytes());
+    out.extend_from_slice(&fmt);
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    out.extend_from_slice(&data);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A WAV of `bits` bits, PCM (tag 1) or floats (tag 3), from `frames` of (left, right).
+    fn wav_bytes(tag: u16, bits: u16, rate: u32, frames: &[(f64, f64)]) -> Vec<u8> {
+        let bytes = usize::from(bits / 8);
+        let mut data = Vec::new();
+        for (l, r) in frames {
+            for v in [*l, *r] {
+                match (tag, bits) {
+                    (1, 16) => data.extend_from_slice(&((v * 32767.0) as i16).to_le_bytes()),
+                    (1, 8) => data.push(((v * 127.0) as i8) as u8 + 128),
+                    (1, 24) => {
+                        let x = (v * 8_388_607.0) as i32;
+                        data.extend_from_slice(&x.to_le_bytes()[..3]);
+                    }
+                    (3, 32) => data.extend_from_slice(&(v as f32).to_le_bytes()),
+                    (3, 64) => data.extend_from_slice(&v.to_le_bytes()),
+                    _ => {}
+                }
+            }
+        }
+        let block_align = (2 * bytes) as u16;
+        let mut fmt = Vec::new();
+        fmt.extend_from_slice(&tag.to_le_bytes());
+        fmt.extend_from_slice(&2u16.to_le_bytes());
+        fmt.extend_from_slice(&rate.to_le_bytes());
+        fmt.extend_from_slice(&(rate * u32::from(block_align)).to_le_bytes());
+        fmt.extend_from_slice(&block_align.to_le_bytes());
+        fmt.extend_from_slice(&bits.to_le_bytes());
+        let mut out = b"RIFF".to_vec();
+        let size = 4 + 8 + fmt.len() + 8 + data.len();
+        out.extend_from_slice(&(size as u32).to_le_bytes());
+        out.extend_from_slice(b"WAVE");
+        out.extend_from_slice(b"fmt ");
+        out.extend_from_slice(&(fmt.len() as u32).to_le_bytes());
+        out.extend_from_slice(&fmt);
+        out.extend_from_slice(b"data");
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&data);
+        out
+    }
+
+    #[test]
+    fn a_wav_is_decoded_whatever_its_width() {
+        let frames = [(0.5, -0.25), (0.0, 1.0), (-1.0, 0.125)];
+        for (tag, bits) in [(1u16, 16u16), (1, 24), (3, 32), (3, 64)] {
+            let bytes = wav_bytes(tag, bits, 44_100, &frames);
+            let s = decode("shot.wav", &bytes).unwrap();
+            assert_eq!(
+                (s.name.as_str(), s.rate_hz, s.channels.len()),
+                ("shot.wav", 44_100, 2)
+            );
+            assert_eq!(s.frames(), 3);
+            let (l, r) = s.at(0);
+            assert!((f64::from(l) - 0.5).abs() < 1e-3, "{tag}/{bits}: {l}");
+            assert!((f64::from(r) + 0.25).abs() < 1e-3, "{tag}/{bits}: {r}");
+            assert_eq!(s.at(3), (0.0, 0.0), "silence past the end");
+            assert!((s.duration_s() - 3.0 / 44_100.0).abs() < 1e-12);
+        }
+        // 8-bit PCM is unsigned around 128.
+        let s = decode("x.wav", &wav_bytes(1, 8, 8000, &[(0.0, 1.0)])).unwrap();
+        let (l, r) = s.at(0);
+        assert!(
+            l.abs() < 0.01 && (f64::from(r) - 1.0).abs() < 0.01,
+            "{l} {r}"
+        );
+    }
+
+    #[test]
+    fn a_broken_file_is_an_error_naming_it() {
+        assert!(decode("shot.wav", b"").unwrap_err().contains("shot.wav"));
+        assert!(decode("shot.wav", b"RIFF\0\0\0\0WAVE").is_err());
+        let bad = decode("shot.ogg", b"OggSgarbage").unwrap_err();
+        assert!(bad.contains("shot.ogg"), "{bad}");
+        assert!(decode("shot.txt", b"JUNK").unwrap_err().contains(".wav"));
+        assert!(
+            decode("shot.txt", b"OggS")
+                .unwrap_err()
+                .contains("shot.txt")
+        );
+        // A fmt without data.
+        let bytes = wav_bytes(1, 16, 1000, &[(0.0, 0.0)]);
+        let cut = &bytes[..bytes.len() - 12];
+        assert!(decode("c.wav", cut).unwrap_err().contains("data"));
+        assert!(decode("f.wav", &wav_bytes(1, 12, 1000, &[(0.0, 0.0)])).is_err());
+    }
+
+    #[test]
+    fn a_sample_of_one_channel_is_the_same_on_both() {
+        let s = Sample::mono("m", 1000, vec![0.25, -0.5]);
+        assert_eq!(s.at(0), (0.25, 0.25));
+        assert_eq!(s.at(1), (-0.5, -0.5));
+        assert_eq!(s.at(2), (0.0, 0.0));
+        assert_eq!(s.frames(), 2);
+        assert_eq!(Sample::mono("e", 0, vec![]).duration_s(), 0.0);
+    }
+}

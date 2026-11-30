@@ -79,7 +79,8 @@ pub use lod::{
     size_across,
 };
 pub use manifest::{
-    Dependency, MANIFEST_FORMAT, MAX_PACKS, Manifest, PACK_FORMAT, dependency_order,
+    BlastSamples, CrackAtMiss, CrackSamples, Dependency, MANIFEST_FORMAT, MAX_CRACK_SAMPLES,
+    MAX_PACKS, MAX_SOUND_ENTRIES, Manifest, PACK_FORMAT, Sounds, dependency_order,
 };
 pub use model::{
     COLLIDER_SUFFIXES, Collider, ColliderSource, MAX_MODEL_PARTS, MAX_NAMED_COLLIDERS,

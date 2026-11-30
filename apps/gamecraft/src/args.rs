@@ -1,6 +1,6 @@
 //! The native command line:
 //! `gamecraft [world.gamecraft] [--stdin] [--control PATH] [--quality low|medium|high]
-//! [--shadow-filter F] [--view first|third] [--follow NAME]`.
+//! [--shadow-filter F] [--view first|third] [--follow NAME] [--volume V] [--mute]`.
 
 use gamecraft_render::{Quality, ShadowFilter};
 use gamecraft_world::ViewMode;
@@ -11,6 +11,7 @@ pub const USAGE: &str = "\
 Usage: gamecraft [world.gamecraft | PROJECT] [--stdin] [--control PATH] [--quality low|medium|high]
                   [--view first|third] [--follow NAME] [--pack DIR]
                   [--shadow-filter hard|pcf4|pcf9|pcf16|pcss [--shadow-radius M]]
+                  [--volume 0..1] [--mute]
 
 Opens a window in which you walk a character of the world: the first character (by id), or the
 one --follow names. The window starts in the view the world names (its `view` setting), or in
@@ -38,17 +39,20 @@ engine's example valley opens.
                      forbids the third person (its `view` setting) refuses --view third
   --follow NAME      the character the camera follows, by its name (default: the first
                      character by id); a name no character has is refused
+  --volume <v>       how loud the window sounds what its listener hears, 0 to 1 (default 1);
+                     M mutes and unmutes while it runs
+  --mute             start muted
   --help             print this
   --version          print the version and stop, before a window opens
 
 Keys: W/S forward and back, A/D strafe, Shift run, Space jump, E interact, mouse look (click
 the window to lock the pointer, Esc releases it), F1 first or third person (where the world
-allows the third), F5 restart (in the starting view again), P pause.
+allows the third), F5 restart (in the starting view again), P pause, M mute.
 Gamepad: left stick walks, right stick looks, stick click or left trigger runs, south button
 jumps, west interacts, right trigger fires, start pauses, select switches the view.";
 
 /// The flags it knows, for the nearest name in an error.
-const FLAGS: [&str; 11] = [
+const FLAGS: [&str; 13] = [
     "--stdin",
     "--control",
     "--quality",
@@ -58,12 +62,14 @@ const FLAGS: [&str; 11] = [
     "--pack",
     "--shadow-filter",
     "--shadow-radius",
+    "--volume",
+    "--mute",
     "--help",
     "--version",
 ];
 
 /// What the command line asks for.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Args {
     /// The world file or project folder; `None` opens the example world.
     pub world: Option<PathBuf>,
@@ -86,10 +92,35 @@ pub struct Args {
     pub view: Option<ViewMode>,
     /// The character to follow by name (`--follow`); `None` is the first character by id.
     pub follow: Option<String>,
+    /// How loud the window sounds what its listener hears, 0 to 1. Default 1.
+    pub volume: f32,
+    /// Start muted.
+    pub mute: bool,
     /// Print the usage and stop.
     pub help: bool,
     /// Print the version and stop, before a window opens (`--version` or `-V`).
     pub version: bool,
+}
+
+impl Default for Args {
+    /// Nothing asked for: the example world, the medium quality, the sound at full volume.
+    fn default() -> Args {
+        Args {
+            world: None,
+            pack: None,
+            stdin: false,
+            control: None,
+            quality: Quality::default(),
+            shadow_filter: None,
+            invert_look: false,
+            view: None,
+            follow: None,
+            volume: 1.0,
+            mute: false,
+            help: false,
+            version: false,
+        }
+    }
 }
 
 /// Reads the arguments (without the program's name). The error names the argument and what is
@@ -102,6 +133,19 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
         match arg.as_str() {
             "--stdin" => out.stdin = true,
             "--invert-look" => out.invert_look = true,
+            "--mute" => out.mute = true,
+            "--volume" => {
+                let value = args.next().ok_or_else(|| {
+                    "--volume needs a value: 0 to 1, like --volume 0.5".to_string()
+                })?;
+                let volume: f32 = value
+                    .parse()
+                    .map_err(|_| format!("--volume {value} must be a number from 0 to 1"))?;
+                if !(0.0..=1.0).contains(&volume) {
+                    return Err(format!("--volume {value} must be from 0 to 1"));
+                }
+                out.volume = volume;
+            }
             "--control" => {
                 let value = args.next().ok_or_else(|| {
                     "--control needs a value: the path of the socket to listen on, for example                      /tmp/gamecraft.sock"
@@ -236,6 +280,25 @@ mod tests {
         for raw in [vec!["--help"], vec![], vec!["world.gamecraft"]] {
             let args = parse(raw.iter().map(|arg| (*arg).to_owned())).unwrap();
             assert!(!args.version, "{raw:?} asks for the version");
+        }
+    }
+
+    #[test]
+    fn the_sound_flags_are_read_and_refused_when_wrong() {
+        let args = parse(["--mute", "--volume", "0.25"].map(str::to_owned)).unwrap();
+        assert!(args.mute);
+        assert_eq!(args.volume, 0.25);
+        let args = parse(Vec::new()).unwrap();
+        assert_eq!(args.volume, 1.0);
+        assert!(!args.mute);
+        for raw in [
+            vec!["--volume"],
+            vec!["--volume", "loud"],
+            vec!["--volume", "1.5"],
+            vec!["--volume", "-1"],
+        ] {
+            let e = parse(raw.iter().map(|arg| (*arg).to_owned())).unwrap_err();
+            assert!(e.contains("--volume"), "{raw:?}: {e}");
         }
     }
 }

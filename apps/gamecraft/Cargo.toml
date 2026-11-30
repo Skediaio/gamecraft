@@ -34,11 +34,22 @@ web-time = { workspace = true }
 
 # Natively gilrs needs libudev's development files on Linux (`libudev-dev`, `systemd-devel`),
 # so it is opt-in: `--features native-gamepad`. In the browser it uses the Gamepad API.
+# The samples a pack gives (`src/audio`, docs/design/sound.md, *Playback*): OGG Vorbis decoded
+# in Rust on every target (lewton, MIT/Apache-2.0); WAV is read by the window itself.
+lewton = "0.10"
+# A speaker natively: cpal (Apache-2.0). On Linux it needs ALSA's development files to
+# compile (`alsa-lib-devel`), which the build server and the CI image lack, so it is opt-in
+# like the gamepad: `--features native-audio`. In the browser the window uses Web Audio
+# through web-sys and needs none of this. A direct version until the workspace table lists it.
+cpal = { version = "0.18", optional = true }
+
 [features]
 default = ["game-master"]
 # The game master's mode (`gamecraft-gm`); a world turns it on with `view.game_master`.
 game-master = ["dep:gamecraft-gm"]
 native-gamepad = ["dep:gilrs"]
+# Sound through the default output device natively (docs/decisions.md, *Sound output*).
+native-audio = ["dep:cpal"]
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 pollster = { workspace = true }
@@ -61,5 +72,16 @@ web-sys = { workspace = true, features = [
     "Storage",
     "UrlSearchParams",
     "Window",
+    # The browser's Web Audio for what the listener hears (`src/audio/backend.rs`).
+    "AudioContext",
+    "AudioBuffer",
+    "AudioBufferSourceNode",
+    "AudioDestinationNode",
+    "AudioNode",
+    "GainNode",
+    "StereoPannerNode",
+    "BaseAudioContext",
+    "AudioParam",
+    "AudioContextState",
 ] }
 console_error_panic_hook = { workspace = true }

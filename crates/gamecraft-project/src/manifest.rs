@@ -1,4 +1,5 @@
-//! `pack.json`, the manifest of a pack, and the order packs load in.
+//! `pack.json`, the manifest of a pack, and the order packs load in. The sound samples a pack
+//! gives are named in it (`Sounds`: `docs/design/sound.md`, *The samples a pack gives*).
 
 use crate::ProjectError;
 use crate::paths::is_plain_name;
@@ -51,8 +52,203 @@ pub struct Manifest {
     /// Who made it. Default none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub authors: Vec<String>,
+    /// The sound samples the pack gives, by path under its `assets/`. Default none: the
+    /// window then sounds its own samples.
+    #[serde(default, skip_serializing_if = "Sounds::is_empty")]
+    pub sounds: Sounds,
 }
 
+/// Most entries of each list of [`Sounds`].
+pub const MAX_SOUND_ENTRIES: usize = 64;
+/// Most miss distances a calibre's cracks name.
+pub const MAX_CRACK_SAMPLES: usize = 16;
+
+/// The sound samples a pack gives (`docs/design/sound.md`, *The samples a pack gives*): a
+/// blast per weapon at three distances, a crack per calibre at miss distances, a step and an
+/// impact. Every path is under the pack's `assets/` and names a `.wav` or an `.ogg` (Vorbis).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Sounds {
+    /// The muzzle blast of a launcher whose weapon is the model `model` (the asset of the
+    /// first model mounted on a character, or of a launcher that is no character), at up to
+    /// 50 m, 500 m and farther. An entry without a `model` is for every other launcher.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blast: Vec<BlastSamples>,
+    /// The crack of the rounds of a calibre (`diameter_mm`), at the miss distances given. An
+    /// entry without a calibre is for every other round.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub crack: Vec<CrackSamples>,
+    /// A step, whatever the surface.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<String>,
+    /// An impact, whatever the material.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub impact: Option<String>,
+}
+
+/// The blasts of one weapon: a sample for each distance band.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BlastSamples {
+    /// The weapon's model, a path under `assets/` as an entity's `model` names it. Left out:
+    /// the default of every launcher whose weapon has no entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Within 50 m of the muzzle.
+    pub near: String,
+    /// Within 500 m.
+    pub middle: String,
+    /// Farther.
+    pub far: String,
+}
+
+/// The cracks of one calibre: a sample at each of the miss distances given.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CrackSamples {
+    /// The calibre in millimetres, as a launcher's `diameter_mm`. Left out: the default of
+    /// every round whose calibre has no entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diameter_mm: Option<f64>,
+    /// The samples by the miss distance they were recorded at; the one nearest to a crack's
+    /// `miss_m` is played.
+    pub samples: Vec<CrackAtMiss>,
+}
+
+/// A crack sample and the miss distance it is for.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CrackAtMiss {
+    /// How far the round passed from the ear, metres, above 0.
+    pub miss_m: f64,
+    /// The sample, under `assets/`.
+    pub file: String,
+}
+
+impl Sounds {
+    /// Checks the samples: every path under `assets/` and a `.wav` or an `.ogg`, every
+    /// model under `assets/`, each list within its cap, and a miss distance above 0.
+    pub fn validate(&self) -> Result<(), String> {
+        for (i, blast) in self.blast.iter().enumerate() {
+            if self.blast.len() > MAX_SOUND_ENTRIES {
+                return Err(format!(
+                    "sounds.blast lists more than {MAX_SOUND_ENTRIES} weapons"
+                ));
+            }
+            if let Some(model) = &blast.model {
+                check_asset_path(model, &format!("sounds.blast[{i}].model"))?;
+            }
+            for band in ["near", "middle", "far"] {
+                let path = match band {
+                    "near" => &blast.near,
+                    "middle" => &blast.middle,
+                    _ => &blast.far,
+                };
+                check_sample_path(path, &format!("sounds.blast[{i}].{band}"))?;
+            }
+        }
+        for (i, crack) in self.crack.iter().enumerate() {
+            if self.crack.len() > MAX_SOUND_ENTRIES {
+                return Err(format!(
+                    "sounds.crack lists more than {MAX_SOUND_ENTRIES} calibres"
+                ));
+            }
+            if let Some(diameter) = crack.diameter_mm
+                && !(diameter.is_finite() && diameter > 0.0)
+            {
+                return Err(format!(
+                    "sounds.crack[{i}].diameter_mm is {diameter}; it must be a number of \
+                     millimetres above 0, or left out"
+                ));
+            }
+            if crack.samples.is_empty() {
+                return Err(format!(
+                    "sounds.crack[{i}].samples is empty: give a sample at a miss distance"
+                ));
+            }
+            if crack.samples.len() > MAX_CRACK_SAMPLES {
+                return Err(format!(
+                    "sounds.crack[{i}].samples lists more than {MAX_CRACK_SAMPLES} miss \
+                     distances"
+                ));
+            }
+            for (j, at) in crack.samples.iter().enumerate() {
+                if !(at.miss_m.is_finite() && at.miss_m > 0.0) {
+                    return Err(format!(
+                        "sounds.crack[{i}].samples[{j}].miss_m is {}; it must be a number of \
+                         metres above 0",
+                        at.miss_m
+                    ));
+                }
+                check_sample_path(&at.file, &format!("sounds.crack[{i}].samples[{j}].file"))?;
+            }
+        }
+        for (field, path) in [("sounds.step", &self.step), ("sounds.impact", &self.impact)] {
+            if let Some(path) = path {
+                check_sample_path(path, field)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Every file named, in the order of the manifest, each once.
+    pub fn paths(&self) -> Vec<&str> {
+        let mut out = Vec::new();
+        for blast in &self.blast {
+            out.extend([&blast.near, &blast.middle, &blast.far].map(String::as_str));
+        }
+        for crack in &self.crack {
+            out.extend(crack.samples.iter().map(|at| at.file.as_str()));
+        }
+        out.extend(self.step.as_deref());
+        out.extend(self.impact.as_deref());
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    /// Whether this names no sample at all, which no `pack.json` writes.
+    pub fn is_empty(&self) -> bool {
+        self.blast.is_empty()
+            && self.crack.is_empty()
+            && self.step.is_none()
+            && self.impact.is_none()
+    }
+}
+
+/// A path under a pack's `assets/`, as a manifest names one: it starts with `assets/`, climbs
+/// nowhere (`..`), has no backslash, no empty part and no trailing slash.
+fn check_asset_path(path: &str, field: &str) -> Result<(), String> {
+    let plain = "a path under the pack's assets/ folder, like assets/sounds/shot.wav";
+    let bad = |why: &str| Err(format!("{field} is {path:?}: {why}; it must be {plain}"));
+    if !path.starts_with("assets/") {
+        return bad("it does not start with assets/");
+    }
+    if path.contains('\\') || path.contains("//") || path.ends_with('/') {
+        return bad("it has a backslash, an empty part or a trailing slash");
+    }
+    if path
+        .split('/')
+        .any(|part| part.is_empty() || part == ".." || part == ".")
+    {
+        return bad("it climbs out of the pack or has an empty part");
+    }
+    Ok(())
+}
+
+/// A sample file under `assets/`: [`check_asset_path`], and a `.wav` or an `.ogg`.
+fn check_sample_path(path: &str, field: &str) -> Result<(), String> {
+    check_asset_path(path, field)?;
+    let lower = path.to_ascii_lowercase();
+    if !(lower.ends_with(".wav") || lower.ends_with(".ogg")) {
+        return Err(format!(
+            "{field} is {path:?}: a sample is a .wav or an .ogg (Vorbis) file"
+        ));
+    }
+    Ok(())
+}
+
+/// A pack another pack is layered over.
 /// A pack another pack is layered over.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -84,6 +280,7 @@ impl Manifest {
             worlds,
             license: None,
             authors: Vec::new(),
+            sounds: Sounds::default(),
         }
     }
 
@@ -159,6 +356,9 @@ impl Manifest {
                 ));
             }
         }
+        self.sounds
+            .validate()
+            .map_err(|what| ProjectError::in_file(file, what))?;
         Ok(())
     }
 

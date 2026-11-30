@@ -11,7 +11,12 @@
 //! The session is the source of truth (AGENTS.md rule 1): the game starts the simulation with
 //! `sim.start`, stores the player's input with `sim.input` whenever it changes and advances it
 //! with `sim.step`, one tick per call so the picture can be interpolated between the last two.
+//! What the listener hears (`heard` events of the followed character, or of the host's ear
+//! where the camera is while nobody is followed: `sim.listen`) is played by [`audio::Audio`]
+//! as the picture shows it arriving; none of it reaches the simulation.
 
+use crate::audio::Listener;
+use crate::audio::{Audio, Bank};
 use crate::clock::FixedStep;
 use crate::input::{Action, Controls, InputRecord, Key};
 use crate::notices::Notices;
@@ -21,7 +26,7 @@ use crate::rig::{self, ViewMode};
 use gamecraft_automation::{Access, Host, rpc};
 use gamecraft_engine::Session;
 use gamecraft_engine::controls::{Input, Layer};
-use gamecraft_math::DVec3;
+use gamecraft_math::{DVec3, yaw_of};
 use gamecraft_render::effects::IMPACT_LIFE_S;
 use gamecraft_render::held::{Aim, Carried, Held, Sway, fov_deg};
 use gamecraft_render::obstruct::{self, Ahead, Obstruction};
@@ -187,15 +192,32 @@ impl fmt::Display for Follows {
 }
 
 /// How a window asks a game to start: the view to open in and the character to follow, as
-/// `gamecraft --view first|third --follow NAME` gives them. What is left out is the world's
-/// own: its starting view ([`gamecraft_world::View`]) and its first character in id order.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// `gamecraft --view first|third --follow NAME` gives them, and the sound. What is left out
+/// is the world's own: its starting view ([`gamecraft_world::View`]) and its first character
+/// in id order; the sound at full volume.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Start {
     /// The view to start in, whatever view the world says it starts in.
     pub view: Option<ViewMode>,
     /// The name of the character the camera follows, matched as the engine matches names
     /// (without regard to case and spaces around); of several, the first by id.
     pub follow: Option<String>,
+    /// The master volume of the sound, 0 to 1. Default 1.
+    pub volume: f32,
+    /// Whether nothing sounds. Default false.
+    pub muted: bool,
+}
+
+impl Default for Start {
+    /// The world's own view and character, sound at full volume.
+    fn default() -> Start {
+        Start {
+            view: None,
+            follow: None,
+            volume: 1.0,
+            muted: false,
+        }
+    }
 }
 
 /// Most characters a refused `--follow` names.
@@ -416,6 +438,33 @@ pub struct Game {
     /// The width / height of the last picture asked for, for a camera the game needs between
     /// two frames (the free camera starting from the window's view).
     aspect: Cell<f64>,
+    /// What the listener hears, played as the picture shows it arriving
+    /// ([`audio`]). The window's own ([`Game::set_audio`]): nothing until it is set.
+    audio: Audio,
+    /// Where the host's ear was put last (`sim.listen`): nothing while a character is
+    /// followed, else the camera's position.
+    ear: Option<Option<[f64; 3]>>,
+    /// The `heard` events of the ticks run this frame, to play once the picture's time is
+    /// known.
+    heard: Vec<Value>,
+}
+
+/// The samples the pack in `dir` names in its `pack.json` (`sounds`), read from its files;
+/// the window's own when it names none, has no manifest or it cannot be read.
+#[cfg(not(target_arch = "wasm32"))]
+fn pack_sounds(dir: &std::path::Path) -> Bank {
+    let Ok(text) = std::fs::read_to_string(dir.join("pack.json")) else {
+        return Bank::own();
+    };
+    let Ok(manifest) = gamecraft_project::Manifest::parse(&text, "pack.json") else {
+        return Bank::own();
+    };
+    if manifest.sounds.is_empty() {
+        return Bank::own();
+    }
+    Bank::with_pack(&manifest.sounds, |path| {
+        std::fs::read(dir.join(path)).map_err(|e| format!("{path} cannot be read: {e}"))
+    })
 }
 
 /// The postures of the characters a running simulation keeps, for the poses shown between
@@ -435,6 +484,7 @@ impl Game {
             0.0,
             Follow::First,
             None,
+            &Start::default(),
         )
     }
 
@@ -449,6 +499,7 @@ impl Game {
             0.0,
             follow,
             asked,
+            start,
         ))
     }
 
@@ -475,13 +526,36 @@ impl Game {
         let clock = Instant::now();
         let opened = host.execute("project.open", &json!({"path": dir.display().to_string()}))?;
         let (follow, asked) = resolve(start, host.session().current_world())?;
-        Ok(Game::with_host(
+        let mut game = Game::with_host(
             host,
             opened.get("timings_ms").cloned(),
             clock.elapsed().as_secs_f64() * 1000.0,
             follow,
             asked,
-        ))
+            start,
+        );
+        game.sound_from_pack(Some(&dir));
+        Ok(game)
+    }
+
+    /// Gives the game its sound: the samples of the pack in `dir` (its `pack.json`, when it
+    /// names any) or the window's own, through this build's output; without one, the reason
+    /// is told and nothing is played.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn sound_from_pack(&mut self, dir: Option<&std::path::Path>) {
+        let bank = dir.map_or_else(Bank::own, pack_sounds);
+        // The console says where the sound goes; the notices are the game's.
+        match crate::audio::backend::make() {
+            Ok(backend) => {
+                let name = backend.name();
+                self.set_audio(Audio::new(bank, backend));
+                eprintln!("sound: through {name}");
+            }
+            Err(why) => {
+                self.set_audio(Audio::silent(bank));
+                eprintln!("sound: {why}");
+            }
+        }
     }
 
     /// A game of the world file `path` (natively), opened as `file.open` opens it: its models
@@ -551,7 +625,9 @@ impl Game {
             clock.elapsed().as_secs_f64() * 1000.0,
             follow,
             asked,
+            start,
         );
+        game.sound_from_pack(pack_dir.as_deref());
         // A world file whose ground could not be read beside it (a tile of its heightmap
         // missing or bad): told once, naming the tile; the simulation's own error follows.
         if let Some(error) = opened
@@ -568,12 +644,14 @@ impl Game {
     /// A game on `host`'s document, the simulation started: the camera follows `follow` and
     /// every start begins in the view `asked` names, else in the document's. `project` is what
     /// the open answered in `timings_ms`, `open_ms` how long the open took.
+    #[allow(clippy::too_many_arguments)]
     fn with_host(
         host: Host,
         project: Option<Value>,
         open_ms: f64,
         follow: Follow,
         asked: Option<ViewMode>,
+        start: &Start,
     ) -> Game {
         // A game that opened a project (`from_project`) owns its folder.
         #[cfg(not(target_arch = "wasm32"))]
@@ -623,7 +701,12 @@ impl Game {
             keeps_controls: false,
             gm,
             aspect: Cell::new(16.0 / 9.0),
+            audio: Audio::silent(Bank::own()),
+            ear: None,
+            heard: Vec::new(),
         };
+        game.audio.set_volume(start.volume);
+        game.audio.set_muted(start.muted);
         // The game master's keys are bound as the world's rule says, before the controls hold
         // the host's map (the defaults and the pack's came with the host; the user's own are
         // loaded by the window, see [`Game::load_user_controls`]).
@@ -806,6 +889,8 @@ impl Game {
     /// With the game master's camera up the mouse is the mode's (it selects and orders): the
     /// key that puts that camera up frees the pointer, and the window is told as by Esc.
     pub fn input(&mut self, input: Input, pressed: bool) -> Option<Action> {
+        // A browser lets its audio sound from the user's first press on.
+        self.audio.resume();
         let was_free = self.pointer_is_free();
         self.refresh_controls();
         self.controls.input(input, pressed);
@@ -942,6 +1027,9 @@ impl Game {
             }
             // Esc also calls off what the game master was placing.
             Some(Action::Release) => self.gm_cancel(),
+            Some(Action::Mute) => {
+                self.toggle_mute();
+            }
             None => {}
         }
     }
@@ -1218,6 +1306,7 @@ impl Game {
             return 0;
         }
         self.send_input();
+        self.place_ear();
         let ticks = self.step.advance(frame_s);
         let mut ran = 0;
         for _ in 0..ticks {
@@ -1230,6 +1319,7 @@ impl Game {
                 Ok(answer) => {
                     self.note_hits(&answer);
                     self.note_shots(&answer);
+                    self.note_heard(&answer);
                     // A trigger's action is a command: it may have changed who the player is.
                     if answer
                         .get("fired")
@@ -1260,10 +1350,167 @@ impl Game {
         }
         // The player first: what the scenario tells is told to whoever is followed now.
         self.refresh_player();
+        if ran > 0 {
+            self.play_heard();
+        }
         if ran > 0 || !self.noticed {
             self.read_notices();
         }
         ran
+    }
+
+    /// The window's sound ([`audio`]): the samples, the output and the volume. The game's own
+    /// sounds nothing until the window sets it; what a pack gave that could not be read is
+    /// told here ([`Game::take_notices`]).
+    pub fn set_audio(&mut self, audio: Audio) {
+        self.audio = audio;
+        for problem in self.audio.take_problems() {
+            self.told.push(problem);
+        }
+    }
+
+    /// The window's sound.
+    pub fn audio(&self) -> &Audio {
+        &self.audio
+    }
+
+    /// The window's sound, to change.
+    pub fn audio_mut(&mut self) -> &mut Audio {
+        &mut self.audio
+    }
+
+    /// M or the pack's own binding for `mute`: whether nothing sounds now.
+    pub fn toggle_mute(&mut self) -> bool {
+        let muted = self.audio.toggle_mute();
+        self.told
+            .push(if muted { "Muted" } else { "Sound on" }.to_owned());
+        muted
+    }
+
+    /// Where the window listens: the followed character's eye and the view's facing, else the
+    /// camera's position and where it looks.
+    fn listener(&self) -> Option<Listener> {
+        let session = self.session();
+        let world = session.current_world();
+        let alpha = self.step.alpha();
+        if let Some((entity, character)) = self
+            .player()
+            .and_then(|id| world.entity(id))
+            .and_then(|e| e.character().map(|c| (e, c)))
+        {
+            let pose = self.poses.at(entity.id, alpha).unwrap_or(Pose {
+                position: entity.position,
+                yaw_deg: entity.rotation_y_deg,
+                posture: Posture::default(),
+            });
+            let yaw = self.controls.view_yaw_deg();
+            return Some(Listener {
+                position: rig::eye(&pose, character, self.controls.yaw_deg()).to_array(),
+                yaw_deg: yaw,
+            });
+        }
+        let camera = match self.sight() {
+            Sight::Free(camera) => camera,
+            Sight::Frame(_) => self.camera(self.aspect.get()),
+            Sight::Follow { camera, .. } => camera,
+        };
+        let (dx, _, dz) = (
+            camera.target[0] - camera.position[0],
+            camera.target[1] - camera.position[1],
+            camera.target[2] - camera.position[2],
+        );
+        Some(Listener {
+            position: camera.position,
+            yaw_deg: yaw_of(dx, dz).unwrap_or(0.0),
+        })
+    }
+
+    /// Puts the host's ear where the camera is while nobody is followed (`sim.listen`), once
+    /// per place it moves to; takes it away while a character is followed, whose own `heard`
+    /// events the window plays.
+    fn place_ear(&mut self) {
+        let followed = self.player().is_some();
+        let wanted = if followed {
+            None
+        } else {
+            self.listener().map(|l| l.position)
+        };
+        let moved = match (wanted, self.ear) {
+            (None, None) => false,
+            (Some(_), None) | (None, Some(_)) => true,
+            (Some(a), Some(Some(b))) => a.iter().zip(b.iter()).any(|(x, y)| (x - y).abs() > 0.01),
+            (Some(_), Some(None)) => true,
+        };
+        if moved
+            && self.session().is_playing()
+            && let Err(e) = self
+                .session_mut()
+                .run("sim.listen", &json!({ "at": wanted }))
+        {
+            self.error(e.to_string());
+            return;
+        }
+        self.ear = Some(wanted);
+    }
+
+    /// The listener's position and where it looks, for the window's sound.
+    pub fn listener_pose(&self) -> Option<Listener> {
+        self.listener()
+    }
+
+    /// Keeps the `heard` events of a `sim.step` answer that are the listener's: the followed
+    /// character's, or the host's ear's (no `who`).
+    fn note_heard(&mut self, answer: &Value) {
+        let Some(events) = answer.get("events").and_then(Value::as_array) else {
+            return;
+        };
+        let player = self.player().map(|id| json!(id.0));
+        for e in events {
+            if e.get("event").and_then(Value::as_str) != Some("heard") {
+                continue;
+            }
+            let who = e.get("who");
+            match (player.as_ref(), who) {
+                (None, None) => self.heard.push(e.clone()),
+                (Some(id), Some(who)) if who == id => self.heard.push(e.clone()),
+                _ => {}
+            }
+        }
+    }
+
+    /// Plays what reached the listener in the ticks this frame ran, when the picture shows
+    /// it: the sound's clock is set to the picture's time first.
+    fn play_heard(&mut self) {
+        let heard = std::mem::take(&mut self.heard);
+        if heard.is_empty() {
+            return;
+        }
+        if let Some(listener) = self.listener() {
+            self.audio.set_listener(listener);
+        }
+        // The picture is between the last two ticks: a sound of the tick that just ended
+        // plays as the picture reaches the moment it arrived.
+        let picture_s = self.session().live().map_or(0.0, |sim| {
+            (sim.tick() as f64 - 1.0 + self.step.alpha()) * DT
+        });
+        self.audio.sync(picture_s);
+        // What each event's shooter fires, read from the running world before the sound is
+        // asked to play.
+        let world = self.session().current_world();
+        let shooters: Vec<Option<crate::audio::Shooter>> = heard
+            .iter()
+            .map(|event| {
+                event
+                    .get("target")
+                    .and_then(Value::as_u64)
+                    .map(EntityId)
+                    .and_then(|id| world.entity(id))
+                    .map(crate::audio::Shooter::of)
+            })
+            .collect();
+        for (event, shooter) in heard.iter().zip(shooters) {
+            self.audio.hear(event, shooter);
+        }
     }
 
     /// Runs one line of the control protocol (`gamecraft-cli serve`'s JSON lines) on the
