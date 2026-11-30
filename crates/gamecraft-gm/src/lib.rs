@@ -197,7 +197,10 @@ struct Ghost {
     prefab: usize,
     /// How far it is turned, degrees.
     yaw_deg: f64,
-    /// Where it stands, under the cursor: the ground point, when the cursor is over the ground.
+    /// Where it is drawn, under the cursor: the ground point as of the cursor's last move or
+    /// the last frame, whichever came last ([`Gm::ghost_follows_cursor`]); `None` while the
+    /// cursor is over the sky. The click places the prefab where the ground is under the
+    /// cursor then, not here.
     at: Option<DVec3>,
 }
 
@@ -529,6 +532,8 @@ impl Gm {
             self.camera
                 .stay_above(&|x, z| heights.and_then(|h| h.height_at(x, z)));
         }
+        // The ghost follows the cursor as the camera flies under it.
+        self.ghost_follows_cursor(ctx);
         let changed = self.selection.retain_existing(ctx.session.current_world());
         let due = self
             .panel_at_s
@@ -1176,9 +1181,11 @@ impl Gm {
             return;
         }
         if matches!(self.placing, Some(Placing::Ghost(_))) {
+            // Where the ground is under the cursor as of the click, not as of the cursor's
+            // last move: the camera may have flown since.
             let chosen = match &self.placing {
-                Some(Placing::Ghost(ghost)) => ghost
-                    .at
+                Some(Placing::Ghost(ghost)) => self
+                    .ground_under_cursor(ctx)
                     .filter(|_| click)
                     .zip(self.prefabs.get(ghost.prefab))
                     .map(|(at, prefab)| (at, ghost.yaw_deg, prefab.id.clone())),
@@ -1316,11 +1323,19 @@ impl Gm {
             self.moved_px += dx.abs() + dy.abs();
             self.camera.look(dx, dy);
         }
-        if matches!(self.placing, Some(Placing::Ghost(_))) {
-            let under = self.ground_under_cursor(ctx);
-            if let Some(Placing::Ghost(ghost)) = &mut self.placing {
-                ghost.at = under;
-            }
+        self.ghost_follows_cursor(ctx);
+    }
+
+    /// Puts the ghost of the prefab to place over the ground under the cursor, as the camera
+    /// stands now: the cursor's moves bring it there, and so does each frame while the camera
+    /// flies under a cursor that stays ([`Gm::frame`]).
+    fn ghost_follows_cursor(&mut self, ctx: &Ctx<'_>) {
+        if !matches!(self.placing, Some(Placing::Ghost(_))) {
+            return;
+        }
+        let under = self.ground_under_cursor(ctx);
+        if let Some(Placing::Ghost(ghost)) = &mut self.placing {
+            ghost.at = under;
         }
     }
 

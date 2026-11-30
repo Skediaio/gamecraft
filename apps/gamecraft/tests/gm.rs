@@ -13,6 +13,8 @@
 //!   character keeps the facing it had before, and a character without a behaviour of its own
 //!   stands still once it is given back (nothing else would stop its last input).
 //! - While the search of the list is typed into, a key is the search's: P does not pause.
+//! - The ghost of a prefab stays under the cursor while the camera flies, and the click spawns
+//!   it there.
 //! - The rule changed over the control channel (`view.set`) is honoured at the next frame.
 //!
 //! Only with the cargo feature `game-master`.
@@ -214,6 +216,14 @@ fn facing(game: &Game, id: EntityId) -> Option<(f64, f64)> {
 /// Whether two places are the same to within a millimetre on every axis.
 fn same_place(a: [f64; 3], b: [f64; 3]) -> bool {
     (0..3).all(|axis| (a[axis] - b[axis]).abs() <= 1e-3)
+}
+
+/// The point of the ground under the pixel `at` of the window's picture now (the world's
+/// flat ground).
+fn ground_under(game: &Game, at: [f64; 2]) -> DVec3 {
+    let aspect = SIZE[0] / SIZE[1];
+    let ray = gamecraft_gm::ray(&game.camera(aspect), at, SIZE).expect("the camera is valid");
+    gamecraft_gm::ground(&ray, game.heights(), 1_000.0).expect("the pixel is over the ground")
 }
 
 fn near(a: f64, b: f64) -> bool {
@@ -913,4 +923,50 @@ fn a_key_typed_into_the_search_is_not_a_window_action() {
     // Outside the search the window's keys act again.
     press(&mut game, Input::KeyP);
     assert!(game.is_paused());
+}
+
+#[test]
+fn the_ghost_stays_under_the_cursor_while_the_camera_flies_and_is_spawned_there() {
+    let mut game = playing();
+    camera_up(&mut game);
+    overview(&mut game);
+    press(&mut game, Input::Tab);
+    press(&mut game, Input::Enter);
+    assert!(game.hud_text().contains("placing crate"));
+    // The cursor over the ground, east of the characters.
+    let at = pixel(&game, DVec3::new(8.0, 0.0, 3.0));
+    game.cursor(at[0], at[1], SIZE[0], SIZE[1]);
+    let before = ground_under(&game, at);
+    assert!(same_place(before.to_array(), [8.0, 0.0, 3.0]));
+    // The camera flies on while the cursor stays where it is: the ground under the cursor is
+    // another point now, and the ghost is drawn there.
+    game.input(Input::KeyW, true);
+    frames(&mut game, 15);
+    game.input(Input::KeyW, false);
+    frames(&mut game, 1);
+    let now = ground_under(&game, at);
+    assert!(
+        (now.x - before.x).hypot(now.z - before.z) > 1.0,
+        "the camera flew: {before:?} then {now:?}"
+    );
+    let markers = game.gm_markers(game.session().current_world());
+    assert!(
+        markers
+            .iter()
+            .all(|t| (t.from[0] - now.x).hypot(t.from[2] - now.z) <= 1.0
+                && (t.to[0] - now.x).hypot(t.to[2] - now.z) <= 1.0),
+        "the ghost is drawn under the cursor: {markers:?}"
+    );
+    // A click without the cursor moving spawns the prefab under the cursor.
+    game.input(Input::MouseLeft, true);
+    game.input(Input::MouseLeft, false);
+    let spawned = last(&game, "prefab.spawn");
+    let [x, z] = [
+        spawned["at"][0].as_f64().unwrap(),
+        spawned["at"][1].as_f64().unwrap(),
+    ];
+    assert!(
+        (x - now.x).abs() <= 0.006 && (z - now.z).abs() <= 0.006,
+        "spawned at ({x}, {z}), the cursor is over {now:?}"
+    );
 }
