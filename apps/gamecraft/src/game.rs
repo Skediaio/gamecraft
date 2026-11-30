@@ -822,10 +822,16 @@ impl Game {
 
     /// Does what the window actions that fired ask of the game itself; whether one of them
     /// releases the pointer. The actions of a mode that is on (the game master's) are the
-    /// mode's.
+    /// mode's. While the game master's search is typed into, the keys are the search's: the
+    /// window's own actions wait, except the one that releases the pointer (Esc), which ends
+    /// the typing too.
     fn acted(&mut self) -> Option<Action> {
+        let typing = self.gm_typing();
         let mut release = false;
         for action in self.controls.take_actions() {
+            if typing && action != Action::Release {
+                continue;
+            }
             release |= action == Action::Release;
             self.act(Some(action));
         }

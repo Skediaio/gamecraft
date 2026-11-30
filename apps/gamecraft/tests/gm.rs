@@ -12,6 +12,7 @@
 //!   and returns to the camera; F10 again resumes the window's own character. The window's own
 //!   character keeps the facing it had before, and a character without a behaviour of its own
 //!   stands still once it is given back (nothing else would stop its last input).
+//! - While the search of the list is typed into, a key is the search's: P does not pause.
 //! - The rule changed over the control channel (`view.set`) is honoured at the next frame.
 //!
 //! Only with the cargo feature `game-master`.
@@ -879,4 +880,37 @@ fn the_own_character_keeps_its_facing_when_another_is_taken_over_and_given_back(
         Some(own),
         "F10 from a take-over did not turn the window's own character"
     );
+}
+
+#[test]
+fn a_key_typed_into_the_search_is_not_a_window_action() {
+    let mut game = playing();
+    camera_up(&mut game);
+    let view = game.view();
+    press(&mut game, Input::Tab);
+    assert!(game.game_master().unwrap().is_typing());
+    // P goes into the search (nothing matches it) and does not pause; F1 and F5 wait too.
+    game.text("p");
+    assert_eq!(game.input(Input::KeyP, true), None);
+    game.input(Input::KeyP, false);
+    assert!(!game.is_paused(), "P was typed into the search");
+    assert!(
+        game.hud_text().contains("nothing matches"),
+        "{}",
+        game.hud_text()
+    );
+    press(&mut game, Input::F1);
+    assert_eq!(game.view(), view, "F1 was typed, not pressed");
+    press(&mut game, Input::F5);
+    assert!(
+        !game.take_notices().iter().any(|l| l == "Restarted"),
+        "F5 was typed, not pressed"
+    );
+    // Esc ends the typing (it releases the pointer as well): the list closes.
+    assert_eq!(game.input(Input::Escape, true), Some(Action::Release));
+    game.input(Input::Escape, false);
+    assert!(!game.game_master().unwrap().is_typing());
+    // Outside the search the window's keys act again.
+    press(&mut game, Input::KeyP);
+    assert!(game.is_paused());
 }

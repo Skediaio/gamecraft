@@ -70,6 +70,11 @@ impl Game {
         None
     }
 
+    /// Nothing is typed into a search.
+    pub(super) fn gm_typing(&self) -> bool {
+        false
+    }
+
     /// No mode.
     pub fn game_master(&self) -> Option<&std::convert::Infallible> {
         None

@@ -207,6 +207,12 @@ impl Game {
         (self.gm.gm.state() == State::Camera).then(|| InputRecord::still(self.controls.yaw_deg()))
     }
 
+    /// Whether the mode's search is typed into: the keys are the search's then, and the
+    /// window's own actions wait for it ([`Game::acted`]).
+    pub(super) fn gm_typing(&self) -> bool {
+        self.gm.gm.is_typing()
+    }
+
     /// Does what the mode asks of the window.
     fn gm_apply(&mut self, effects: Vec<Effect>) {
         for effect in effects {
