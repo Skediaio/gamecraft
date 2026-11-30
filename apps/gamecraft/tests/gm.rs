@@ -9,9 +9,9 @@
 //!   the navigation mesh (`path: "nav"`: the world has terrain).
 //! - The list of prefabs, narrowed by a search; a ghost under the cursor; a click spawns it.
 //! - Take a character over and play it as the window's own; F10 gives it back (`sim.release`)
-//!   and returns to the camera; F10 again resumes the window's own character. A character
-//!   without a behaviour of its own stands still once it is given back (nothing else would
-//!   stop its last input).
+//!   and returns to the camera; F10 again resumes the window's own character. The window's own
+//!   character keeps the facing it had before, and a character without a behaviour of its own
+//!   stands still once it is given back (nothing else would stop its last input).
 //! - The rule changed over the control channel (`view.set`) is honoured at the next frame.
 //!
 //! Only with the cargo feature `game-master`.
@@ -198,6 +198,16 @@ fn taken_over(game: &Game, id: EntityId) -> bool {
 /// Where a character stands in the running world.
 fn position(game: &Game, id: EntityId) -> [f64; 3] {
     game.session().current_world().entity(id).unwrap().position
+}
+
+/// Where the window's input has a character facing and aiming, (yaw, pitch), as the
+/// simulation holds its last input; `None` until it was given one.
+fn facing(game: &Game, id: EntityId) -> Option<(f64, f64)> {
+    game.session()
+        .live()
+        .unwrap()
+        .input(id)
+        .map(|input| (input.yaw_deg, input.pitch_deg))
 }
 
 /// Whether two places are the same to within a millimetre on every axis.
@@ -815,5 +825,58 @@ fn a_character_without_a_behaviour_stands_still_once_it_is_given_back() {
         "given back by F10 it stands still too: {:?} then {:?}",
         given_back,
         position(&game, walker)
+    );
+}
+
+#[test]
+fn the_own_character_keeps_its_facing_when_another_is_taken_over_and_given_back() {
+    let mut world = with_game_master();
+    // Two characters face where nobody else does.
+    for (name, degrees) in [("Sentry", 90.0), ("Rifleman", 200.0)] {
+        let id = world.entities().find(|e| e.name == name).unwrap().id;
+        world.entity_mut(id).unwrap().rotation_y_deg = degrees;
+    }
+    let mut game = Game::new(world);
+    frames(&mut game, 3);
+    let (scout, sentry, rifleman) = (
+        character(&game, "Scout"),
+        character(&game, "Sentry"),
+        character(&game, "Rifleman"),
+    );
+    // The window's own character looks aside and a little up.
+    game.look(-60.0, -30.0);
+    frames(&mut game, 2);
+    let own = facing(&game, scout).expect("the window's own character got its input");
+    assert!(own.0 > 0.0 && own.1 > 0.0, "turned aside and up: {own:?}");
+    camera_up(&mut game);
+    overview(&mut game);
+    // G: Sentry is played from where it faces, level where the window looked.
+    click_at(&mut game, Input::MouseLeft, DVec3::new(5.0, 0.9, 0.0));
+    press(&mut game, Input::KeyG);
+    frames(&mut game, 2);
+    assert_eq!(facing(&game, sentry), Some((90.0, own.1)));
+    // Given back with G: the window's own character faces where it did before. (In the camera
+    // it stands parked, looking level; its aim comes back with the window's play below.)
+    press(&mut game, Input::KeyG);
+    frames(&mut game, 2);
+    assert_eq!(
+        facing(&game, scout).map(|f| f.0),
+        Some(own.0),
+        "the take-over turned the window's own character"
+    );
+    // The same by F10 from a take-over of another character.
+    overview(&mut game);
+    click_at(&mut game, Input::MouseLeft, DVec3::new(10.0, 0.9, 2.0));
+    press(&mut game, Input::KeyG);
+    frames(&mut game, 2);
+    assert_eq!(facing(&game, rifleman), Some((200.0, own.1)));
+    assert_eq!(game.input(Input::F10, true), None);
+    game.input(Input::F10, false);
+    assert_eq!(game.game_master().unwrap().state(), State::Playing);
+    frames(&mut game, 2);
+    assert_eq!(
+        facing(&game, scout),
+        Some(own),
+        "F10 from a take-over did not turn the window's own character"
     );
 }

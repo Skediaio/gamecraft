@@ -520,6 +520,15 @@ impl Controls {
         }
     }
 
+    /// Faces `yaw_deg` and aims `pitch_deg` up from level, as [`Controls::face`] and within
+    /// the pitch's limit: what a mode that took the view over puts back when it is done.
+    pub fn face_towards(&mut self, yaw_deg: f64, pitch_deg: f64) {
+        self.face(yaw_deg);
+        if pitch_deg.is_finite() {
+            self.pitch_deg = pitch_deg.clamp(-PITCH_LIMIT_DEG, PITCH_LIMIT_DEG);
+        }
+    }
+
     /// The facing of the body, degrees, 0 to 360.
     pub fn yaw_deg(&self) -> f64 {
         self.yaw_deg

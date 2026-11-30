@@ -32,6 +32,10 @@ pub struct Mode {
     /// The character the mode took over: the window follows and drives it as its own while
     /// it is played ([`Game::player`]).
     driven: Option<EntityId>,
+    /// Where the window's own character faced and aimed when the mode took a character over:
+    /// (yaw, pitch) in degrees, put back when that character is given back, so the take-over
+    /// does not turn the window's own.
+    own_facing: Option<(f64, f64)>,
 }
 
 impl Mode {
@@ -40,6 +44,7 @@ impl Mode {
         Mode {
             gm: Gm::new(host.session().current_world().view.game_master),
             driven: None,
+            own_facing: None,
         }
     }
 }
@@ -61,6 +66,7 @@ impl Game {
     pub(super) fn gm_restart(&mut self) {
         self.gm.gm.restart();
         self.gm.driven = None;
+        self.gm.own_facing = None;
         self.gm_sync_rule();
     }
 
@@ -209,6 +215,8 @@ impl Game {
                     self.gm.driven = Some(id);
                     // Driven as the window's own from rest, facing where the character faces.
                     self.sent = None;
+                    // Where the window's own character looked is kept for its return.
+                    self.gm.own_facing = Some((self.controls.yaw_deg(), self.controls.pitch_deg()));
                     if let Some(entity) = self.host.session().current_world().entity(id) {
                         self.controls.face(entity.rotation_y_deg);
                     }
@@ -219,10 +227,12 @@ impl Game {
                         self.gm_stand_still(id);
                     }
                     self.sent = None;
+                    self.gm_resume_facing();
                 }
                 Effect::Resume => {
                     self.gm.driven = None;
                     self.sent = None;
+                    self.gm_resume_facing();
                 }
             }
         }
@@ -246,6 +256,13 @@ impl Game {
         };
         if let Err(e) = InputRecord::still(yaw_deg).send(self.host.session_mut(), id) {
             self.error(e);
+        }
+    }
+
+    /// The window's own character faces and aims where it did before the take-over.
+    fn gm_resume_facing(&mut self) {
+        if let Some((yaw_deg, pitch_deg)) = self.gm.own_facing.take() {
+            self.controls.face_towards(yaw_deg, pitch_deg);
         }
     }
 
