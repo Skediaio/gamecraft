@@ -62,7 +62,7 @@ pub mod textures;
 pub use assets::{
     ASSETS_DIR, AssetRecord, License, PackAsset, RECORD_SUFFIX, check_assets, credits, record_path,
 };
-pub use bake::{BAKE_FILE, BAKE_FORMAT, BakeRecord};
+pub use bake::{BAKE_FILE, BAKE_FORMAT, BAKE_FORMAT_FIRST, BakeRecord};
 pub use cells::{Cell, DEFAULT_CELL_SIZE_M, cells_in_area};
 pub use error::ProjectError;
 pub use fields::WORLD_FORMAT;

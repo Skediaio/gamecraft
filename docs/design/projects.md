@@ -297,13 +297,17 @@ default layer. `entity.add`, `entity.set` (with the entity's children), `prefab.
   commands (the steps of `run --script`, read one at a time) and saves the result as a project
   of cells in one step; a new project is written once every step has succeeded. In an existing
   project the bake replaces only what the script owns: the entities of the layers its steps name,
-  of the default layer and of the layers the previous bake owned, and the terrain edits the
-  previous bake added. What a bake owns is in `worlds/<world>/bake.json`
-  (`gamecraft_project::BakeRecord`): `{gamecraft_bake: 1, layers: [names], terrain_edits:
-  [before, after]}`, a file of the project like any other. The same script gives the same
+  of the default layer and of the layers the previous bake owned; the prefabs the previous bake
+  made (one made again is replaced, one the script no longer makes is removed when nothing
+  places it); and the terrain edits the previous bake added. What a bake owns is in
+  `worlds/<world>/bake.json` (`gamecraft_project::BakeRecord`): `{gamecraft_bake: 2, layers:
+  [names], prefabs: [ids], terrain_edits: [before, after]}` (format 1 has no `prefabs`: there
+  every prefab the script makes again is the bake's), a file of the project like any other.
+  The same script gives the same
   files: the id of an entity of the root pack that is gone is free again, so entities removed
   and added again by a bake take their old ids and their cells are not rewritten. The guideline
-  is `guide/generated-worlds.md`; `decisions.md`, *A bake replaces what the script owns*.
+  is `guide/generated-worlds.md`; `decisions.md`, *A bake replaces what the script owns* and
+  *A re-bake owns the prefabs its script makes*.
 - **Far levels of detail** (2026-11-25; `decisions.md`, *A cell's static geometry is merged for the
   distance*): the static shapes and models of a cell of 128 m of the ground are merged into one
   item per cell, a mesh per colour or material (each model at its coarsest level), drawn where

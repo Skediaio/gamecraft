@@ -3,7 +3,7 @@
 
 use crate::args::Args;
 use crate::commands::{absolute, exec, folder, host, opened, print, print_json};
-use crate::script::Script;
+use crate::script::{Script, Step};
 use crate::{CliError, Res, help};
 use gamecraft_project::{BakeRecord, DEFAULT_CELL_SIZE_M};
 use serde_json::{Value, json};
@@ -204,9 +204,11 @@ fn query(raw: &[String]) -> Res {
 /// Runs the script (the JSON list of steps `run --script` takes, read one step at a time) and
 /// saves the result as a project of cells in one step: a new project DIR (which needs `--id`)
 /// made after every step succeeded, or an existing one where the bake replaces only what a
-/// script owns (the layers its steps add entities to, and the terrain edits it added: recorded
-/// in `worlds/<world>/bake.json`), so hand edits in other layers survive. Nothing is written
-/// while a step can still fail.
+/// script owns (recorded in `worlds/<world>/bake.json`): the layers its steps add entities to,
+/// the prefabs its steps make and the terrain edits it added, so hand edits in other layers and
+/// hand prefabs survive. A prefab the previous bake made is made again by replacing it; one the
+/// script no longer makes is removed when nothing places it. Nothing is written while a step
+/// can still fail.
 fn bake(raw: &[String]) -> Res {
     let a = Args::parse(
         raw,
@@ -248,12 +250,19 @@ fn bake(raw: &[String]) -> Res {
     let mut host = host(Some(parent.clone()), Some(parent));
     let started = Instant::now();
 
-    // What the script owns: every layer a step names (the default layer is added below).
+    // What the script owns: every layer a step names (the default layer is added below), and
+    // every prefab a step makes.
     let mut owned = BTreeSet::new();
+    let mut made = BTreeSet::new();
     let mut reader = Script::open(&script)?;
     while let Some((_, _, step)) = reader.next_step()? {
         if let Some(layer) = step.params.get("layer").and_then(Value::as_str) {
             owned.insert(layer.to_string());
+        }
+        if step.id == "prefab.add"
+            && let Some(id) = step.params.get("id").and_then(Value::as_str)
+        {
+            made.insert(id.to_string());
         }
     }
     drop(reader);
@@ -261,6 +270,8 @@ fn bake(raw: &[String]) -> Res {
     let mut world_name = String::new();
     let mut before = 0usize;
     let mut record_path = None;
+    // What the last bake left, when there was one.
+    let mut previous: Option<BakeRecord> = None;
     // Where commands that name no layer put their entities: a new project's default layer is
     // `main`.
     let mut default_layer = "main".to_string();
@@ -273,9 +284,10 @@ fn bake(raw: &[String]) -> Res {
         world_name = text_of(&opened, "world", "project.open")?;
         let info = exec(&mut host, "project.info", &json!({}))?;
         default_layer = text_of(&info, "default_layer", "project.info")?;
-        // What the last bake left: its layers are owned too, and its terrain edits go first.
+        // What the last bake left: its layers are owned too, its prefabs are its own, and its
+        // terrain edits go first.
         record_path = Some(BakeRecord::path(&into.join("worlds").join(&world_name)));
-        let previous = match record_path.as_deref().filter(|p| p.is_file()) {
+        previous = match record_path.as_deref().filter(|p| p.is_file()) {
             Some(path) => {
                 let text = std::fs::read(path).map_err(|e| {
                     CliError::Failed(format!("cannot read `{}`: {e}", path.display()))
@@ -306,12 +318,36 @@ fn bake(raw: &[String]) -> Res {
         remove_owned(&mut host, &owned, &default_layer)?;
     }
     owned.insert(default_layer);
+    // The prefabs of the last bake: the ones this script makes again are replaced while it
+    // runs; the others are removed now, when nothing places them. A record of the first
+    // format does not say which ones the last bake made: a bake could not run into a project
+    // holding a prefab of an id it makes, so every one there that this script makes again is
+    // taken as the last bake's (one made by hand since, with such an id, cannot be told apart).
+    let mut replaced = BTreeSet::new();
+    let mut unmade = Vec::new();
+    match previous.as_ref().map(|record| record.prefabs.as_deref()) {
+        Some(Some(prefabs)) => {
+            for id in prefabs {
+                if made.contains(id) {
+                    replaced.insert(id.clone());
+                } else {
+                    unmade.push(id.as_str());
+                }
+            }
+        }
+        // A record of the first format: every prefab there that this script makes again.
+        Some(None) => replaced.extend(made.iter().cloned()),
+        None => {}
+    }
+    remove_unmade(&mut host, &unmade)?;
 
     // The script, one step at a time; a failing step names its line and leaves nothing written.
     let mut reader = Script::open(&script)?;
     let mut steps = 0usize;
     while let Some((index, line, step)) = reader.next_step()? {
-        host.execute(&step.id, &step.params).map_err(|e| {
+        let instead = replacement(&host, &step, &mut replaced);
+        let run = instead.as_ref().unwrap_or(&step);
+        host.execute(&run.id, &run.params).map_err(|e| {
             CliError::Failed(format!("{script}:{line}: step {index} `{}`: {e}", step.id))
         })?;
         steps += 1;
@@ -322,6 +358,8 @@ fn bake(raw: &[String]) -> Res {
         }
     }
     drop(reader);
+    // A prefab the script no longer makes may have been held until now by one it replaced.
+    remove_unmade(&mut host, &unmade)?;
     let after = edit_count(&mut host)?;
     let entities = host.session().document().entity_count();
 
@@ -343,13 +381,18 @@ fn bake(raw: &[String]) -> Res {
             "world": world,
             "cell_size_m": cell,
         });
-        let made = exec(&mut host, "project.new", &params)?;
-        let path = made.get("files").cloned().unwrap_or(Value::Null);
+        let created = exec(&mut host, "project.new", &params)?;
+        let path = created.get("files").cloned().unwrap_or(Value::Null);
         (path, Value::Array(Vec::new()), Value::Bool(false))
     };
 
     // The record of what this bake owns, beside the world's world.json.
-    let record = BakeRecord::new(owned.iter().cloned().collect(), before, after);
+    let record = BakeRecord::new(
+        owned.iter().cloned().collect(),
+        made.iter().cloned().collect(),
+        before,
+        after,
+    );
     let record_at =
         record_path.unwrap_or_else(|| BakeRecord::path(&into.join("worlds").join(&world_name)));
     std::fs::write(&record_at, record.to_text()).map_err(|e| {
@@ -365,6 +408,7 @@ fn bake(raw: &[String]) -> Res {
         "steps": steps,
         "entities": entities,
         "layers": owned.iter().cloned().collect::<Vec<_>>(),
+        "prefabs": made.iter().cloned().collect::<Vec<_>>(),
         "terrain_edits": [before, after],
         "written": written,
         "removed": removed,
@@ -415,5 +459,85 @@ fn remove_owned(
         return Ok(());
     }
     exec(host, "entity.remove_many", &json!({"ids": ids}))?;
+    Ok(())
+}
+
+/// The step run in place of a `prefab.add` of the script when the last bake made that prefab
+/// and it is still in the project: `prefab.set` with what the step says, its defaults filled
+/// in (`name`, `components`, `children`), so the prefab is replaced as a whole and whatever was
+/// placed from it follows, also in a layer the bake does not own. `None` for every other step:
+/// a prefab the last bake did not make is not the bake's to replace, so `prefab.add` refuses it
+/// as it does anywhere, and one the script adds a second time is refused too (its id leaves
+/// `replaced` here).
+fn replacement(
+    host: &gamecraft_automation::Host,
+    step: &Step,
+    replaced: &mut BTreeSet<String>,
+) -> Option<Step> {
+    if step.id != "prefab.add" {
+        return None;
+    }
+    let Value::Object(params) = &step.params else {
+        return None;
+    };
+    let id = params.get("id")?.as_str()?;
+    if !replaced.remove(id) || host.session().document().prefab(id).is_none() {
+        return None;
+    }
+    let mut params = params.clone();
+    for (key, default) in [
+        ("name", json!("")),
+        ("components", json!([])),
+        ("children", json!([])),
+    ] {
+        if matches!(params.get(key), None | Some(Value::Null)) {
+            params.insert(key.into(), default);
+        }
+    }
+    Some(Step {
+        id: "prefab.set".to_string(),
+        params: Value::Object(params),
+    })
+}
+
+/// Removes the prefabs the last bake made and this script no longer makes, when nothing
+/// places them: no entity is placed from one and no prefab has it as a child. One that a hand
+/// layer still places, or a prefab that stays, is kept, and is no longer the bake's. A prefab
+/// may be held only by one that goes first, so the list is walked again while something was
+/// removed.
+fn remove_unmade(host: &mut gamecraft_automation::Host, unmade: &[&str]) -> Result<(), CliError> {
+    let mut left: Vec<&str> = unmade.to_vec();
+    while !left.is_empty() {
+        // The ones nothing places now; the world is borrowed only inside this block.
+        let free: Vec<&str> = {
+            let world = host.session().document();
+            let placed: BTreeSet<&str> = world
+                .entities()
+                .filter_map(|e| e.prefab.as_deref())
+                .collect();
+            let mut free = Vec::new();
+            left.retain(|id| {
+                if world.prefab(id).is_none() {
+                    return false; // gone by hand
+                }
+                let child = world
+                    .prefabs
+                    .iter()
+                    .any(|p| p.children.iter().any(|c| c.prefab.as_deref() == Some(*id)));
+                if placed.contains(id) || child {
+                    return true;
+                }
+                free.push(*id);
+                false
+            });
+            free
+        };
+        if free.is_empty() {
+            return Ok(());
+        }
+        for id in free {
+            exec(host, "prefab.remove", &json!({"id": id}))?;
+        }
+    }
     Ok(())
 }

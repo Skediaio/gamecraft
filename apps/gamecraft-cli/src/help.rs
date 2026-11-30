@@ -255,9 +255,10 @@ Actions:
            time) and save the result as the project DIR in one step, its layers in cells of M
            metres (default 512). A new project needs --id and is written once every step
            succeeded; in an existing one the bake replaces only what the script owns (the layers
-           its steps add entities to and the terrain edits it added, recorded in
-           worlds/<world>/bake.json), so hand edits in other layers survive. The same script
-           gives the same files; a failing step names its line and writes nothing.
+           its steps add entities to, the prefabs its steps make and the terrain edits it added,
+           recorded in worlds/<world>/bake.json), so hand edits in other layers and hand-made
+           prefabs survive. The same script gives the same files; a failing step names its line
+           and writes nothing.
   bake-terrain  Bake the project's terrain edits into its heightmap and save, in one step
                 (terrain.bake, then project.save): the ground as it is becomes the world's
                 heightmap, one sample per node of the height field, and the sculpt edits go;

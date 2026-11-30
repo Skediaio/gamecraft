@@ -222,11 +222,12 @@ script (the JSON list of steps `run --script` takes, read one step at a time, so
 thousand steps cost no more than one) and saves the result as the project DIR in one step, its
 layers in cells of M metres (16 to 16384, 512 by default; 0 for one file per layer). A project
 that does not exist yet needs `--id` and is written once every step succeeded; in an existing
-one the bake replaces only what the script owns (the layers its steps add entities to, and the
-terrain edits it added), so a layer edited by hand survives. The same script gives the same
-files, so a re-run shows only real changes in `git diff`; a failing step names its line, the
-command and what is wrong, and writes nothing. Progress goes to stderr every 5 000 steps; the
-answer on stdout says the steps, the entities, the layers, the files written and the seconds.
+one the bake replaces only what the script owns (the layers its steps add entities to, the
+prefabs its steps make and the terrain edits it added), so a layer edited by hand and a prefab
+made by hand survive. The same script gives the same files, so a re-run shows only real changes
+in `git diff`; a failing step names its line, the command and what is wrong, and writes nothing.
+Progress goes to stderr every 5 000 steps; the answer on stdout says the steps, the entities,
+the layers, the prefabs, the files written and the seconds.
 The folder that holds the project is the read root and the write root of the commands the
 script runs.
 
