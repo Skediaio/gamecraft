@@ -190,16 +190,6 @@ impl Gpu {
         })
     }
 
-    fn resize(&mut self, width: u32, height: u32) {
-        if width == 0 || height == 0 {
-            return;
-        }
-        self.config.width = width;
-        self.config.height = height;
-        self.surface.configure(&self.device, &self.config);
-        self.view.resize(width, height);
-    }
-
     /// Draws a frame of `game` into the surface and presents it; false when the surface had
     /// to be configured again and nothing was drawn.
     fn draw(&mut self, game: &mut Game) -> bool {
@@ -230,6 +220,91 @@ impl Gpu {
     }
 }
 
+/// What [`Screen`] sizes: the size it draws at, and a way to change it.
+pub(crate) trait Resizable {
+    /// The size it was last given.
+    fn size(&self) -> (u32, u32);
+    /// Draws at `width` x `height` from now on; a zero side is ignored.
+    fn resize(&mut self, width: u32, height: u32);
+}
+
+impl Resizable for Gpu {
+    fn size(&self) -> (u32, u32) {
+        (self.config.width, self.config.height)
+    }
+
+    fn resize(&mut self, width: u32, height: u32) {
+        if width == 0 || height == 0 {
+            return;
+        }
+        self.config.width = width;
+        self.config.height = height;
+        self.surface.configure(&self.device, &self.config);
+        self.view.resize(width, height);
+    }
+}
+
+/// The GPU side of the window, once it exists, and the size it draws at.
+///
+/// The window reports a size before there is a GPU to give it to. In the browser
+/// [`Window::inner_size`] is 0x0 until the first `Resized` event; that event can land while
+/// the device is still being requested, after the surface was configured for 1x1, and no
+/// other one follows, so the canvas stayed 1x1 and showed one stretched pixel for the whole
+/// session. The newest size is therefore kept here, also while there is no GPU, and given
+/// to the GPU as soon as there is one.
+pub(crate) struct Screen<G> {
+    gpu: Option<G>,
+    /// The newest size the window reported that was not 0x0.
+    wanted: Option<(u32, u32)>,
+}
+
+impl<G> Default for Screen<G> {
+    fn default() -> Self {
+        Screen {
+            gpu: None,
+            wanted: None,
+        }
+    }
+}
+
+impl<G: Resizable> Screen<G> {
+    /// The GPU side exists from now on: it draws at the size the window last reported,
+    /// when it does not already.
+    pub(crate) fn set(&mut self, gpu: G) {
+        self.gpu = Some(gpu);
+        self.fit();
+    }
+
+    /// The window has this size now: a `Resized` event, or what `inner_size()` says before
+    /// a frame. A zero side is a window that is not laid out yet or is minimised: not a size
+    /// to draw at, so the last real one stands.
+    pub(crate) fn resized(&mut self, width: u32, height: u32) {
+        if width == 0 || height == 0 {
+            return;
+        }
+        self.wanted = Some((width, height));
+        self.fit();
+    }
+
+    /// Gives the GPU the size the window last reported, when it draws at another.
+    fn fit(&mut self) {
+        let Some(size) = self.wanted else {
+            return;
+        };
+        let Some(gpu) = &mut self.gpu else {
+            return;
+        };
+        if gpu.size() != size {
+            gpu.resize(size.0, size.1);
+        }
+    }
+
+    /// The GPU side, from when it exists.
+    pub(crate) fn gpu(&mut self) -> Option<&mut G> {
+        self.gpu.as_mut()
+    }
+}
+
 /// What the browser's start-up hands the window once it is done.
 #[cfg(target_arch = "wasm32")]
 struct Started {
@@ -253,7 +328,7 @@ struct App {
     pads: Option<Pads>,
     /// How a pad is read (`--invert-look`).
     pad_config: PadConfig,
-    gpu: Option<Gpu>,
+    screen: Screen<Gpu>,
     window: Option<Arc<Window>>,
     /// Whether the pointer is locked to the window (mouse look).
     captured: bool,
@@ -293,7 +368,7 @@ impl App {
             game,
             pads: None,
             pad_config,
-            gpu: None,
+            screen: Screen::default(),
             window: None,
             captured: false,
             settling: 0,
@@ -381,7 +456,13 @@ impl App {
         let clock = Instant::now();
         let files = game.take_assets();
         let files_ms = clock.elapsed().as_secs_f64() * 1000.0;
-        if let Some(gpu) = &mut self.gpu {
+        // The surface draws at the window's size before the frame, also when the resize came
+        // before the GPU existed, or when no event told it (`Screen`).
+        let size = self.window.as_ref().map(|window| window.inner_size());
+        if let Some(size) = size {
+            self.screen.resized(size.width, size.height);
+        }
+        if let Some(gpu) = self.screen.gpu() {
             gpu.view.provide_assets(files);
             let drew = gpu.draw(game);
             if drew && !self.first_frame_told {
@@ -409,7 +490,7 @@ impl App {
             return;
         };
         let mut out = std::io::stdout().lock();
-        match self.gpu.as_mut() {
+        match self.screen.gpu() {
             // The model files that arrived go to the view first, so a frame taken now shows
             // what the next frame shows.
             Some(gpu) => {
@@ -437,7 +518,7 @@ impl App {
         match result {
             Ok(Started { game, gpu, ground }) => {
                 self.game = Some(game);
-                self.gpu = Some(gpu);
+                self.screen.set(gpu);
                 crate::web::ready();
                 // Over the running game: nothing stands without the ground.
                 if let Some(why) = ground {
@@ -498,7 +579,7 @@ impl ApplicationHandler for App {
         self.window = Some(window.clone());
         #[cfg(not(target_arch = "wasm32"))]
         match pollster::block_on(Gpu::new(window.clone(), self.quality, self.shadow_filter)) {
-            Ok(gpu) => self.gpu = Some(gpu),
+            Ok(gpu) => self.screen.set(gpu),
             Err(why) => {
                 self.failure = Some(why);
                 event_loop.exit();
@@ -539,11 +620,7 @@ impl ApplicationHandler for App {
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
-            WindowEvent::Resized(size) => {
-                if let Some(gpu) = &mut self.gpu {
-                    gpu.resize(size.width, size.height);
-                }
-            }
+            WindowEvent::Resized(size) => self.screen.resized(size.width, size.height),
             WindowEvent::KeyboardInput { event, .. } => {
                 let PhysicalKey::Code(code) = event.physical_key else {
                     return;

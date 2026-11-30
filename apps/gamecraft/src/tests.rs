@@ -2553,3 +2553,107 @@ fn control_lines_are_answered_on_the_sink_and_the_frame_is_taken_first() {
         0
     );
 }
+
+// ---- the size of the window's surface (app.rs) ----
+
+/// A GPU stand-in for the tests: the size its surface is configured with, and every size it
+/// was given.
+struct FakeGpu {
+    size: (u32, u32),
+    resizes: Vec<(u32, u32)>,
+}
+
+impl FakeGpu {
+    fn new(size: (u32, u32)) -> FakeGpu {
+        FakeGpu {
+            size,
+            resizes: Vec::new(),
+        }
+    }
+}
+
+impl crate::app::Resizable for FakeGpu {
+    fn size(&self) -> (u32, u32) {
+        self.size
+    }
+
+    fn resize(&mut self, width: u32, height: u32) {
+        self.size = (width, height);
+        self.resizes.push((width, height));
+    }
+}
+
+/// The size the GPU stand-in in `screen` draws at: nothing while there is none.
+fn drawn_at(screen: &mut crate::app::Screen<FakeGpu>) -> Option<(u32, u32)> {
+    screen.gpu().map(|gpu| gpu.size)
+}
+
+/// The sizes the GPU stand-in in `screen` was given so far.
+fn resizes_of(screen: &mut crate::app::Screen<FakeGpu>) -> Vec<(u32, u32)> {
+    let Some(gpu) = screen.gpu() else {
+        return Vec::new();
+    };
+    gpu.resizes.clone()
+}
+
+#[test]
+fn a_resize_before_the_gpu_exists_is_kept_and_given_to_it() {
+    use crate::app::Screen;
+    let mut screen = Screen::default();
+    // The browser: the canvas is laid out (the first `Resized`) while the device is still
+    // being requested, so the event finds no GPU.
+    screen.resized(640, 360);
+    assert_eq!(drawn_at(&mut screen), None);
+    // `Gpu::new` had read 0x0 before that and configured the surface for 1x1.
+    screen.set(FakeGpu::new((1, 1)));
+    assert_eq!(
+        drawn_at(&mut screen),
+        Some((640, 360)),
+        "the size kept from before is given when the GPU exists"
+    );
+    assert_eq!(resizes_of(&mut screen), vec![(640, 360)]);
+    // The frames after it see the same size: nothing is configured again.
+    screen.resized(640, 360);
+    assert_eq!(resizes_of(&mut screen), vec![(640, 360)]);
+}
+
+#[test]
+fn a_resize_after_the_gpu_exists_is_given_to_it_at_once_and_the_newest_wins() {
+    use crate::app::Screen;
+    let mut screen = Screen::default();
+    screen.set(FakeGpu::new((1280, 720)));
+    assert_eq!(drawn_at(&mut screen), Some((1280, 720)));
+    assert_eq!(
+        resizes_of(&mut screen),
+        Vec::new(),
+        "nothing to resize it to yet"
+    );
+    screen.resized(640, 360);
+    assert_eq!(drawn_at(&mut screen), Some((640, 360)));
+    screen.resized(800, 600);
+    screen.resized(1024, 768);
+    assert_eq!(
+        resizes_of(&mut screen),
+        vec![(640, 360), (800, 600), (1024, 768)]
+    );
+    // `Gpu::new` read the size after the window reported it: the surface already has it.
+    let mut screen = Screen::default();
+    screen.resized(640, 360);
+    screen.set(FakeGpu::new((640, 360)));
+    assert_eq!(resizes_of(&mut screen), Vec::new());
+}
+
+#[test]
+fn a_window_without_a_size_is_no_reason_to_resize() {
+    use crate::app::Screen;
+    let mut screen = Screen::default();
+    screen.resized(640, 360);
+    // A frame's `inner_size()` before the canvas is laid out (the browser's 0x0), then a
+    // window that is minimised: the last real size stands.
+    screen.resized(0, 0);
+    screen.set(FakeGpu::new((1, 1)));
+    screen.resized(0, 600);
+    screen.resized(640, 0);
+    assert_eq!(drawn_at(&mut screen), Some((640, 360)));
+    assert_eq!(resizes_of(&mut screen), vec![(640, 360)]);
+}

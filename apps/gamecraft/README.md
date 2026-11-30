@@ -229,14 +229,23 @@ After `trunk build --release`, with Node 22 or later and a Chromium:
 
 ```sh
 node apps/gamecraft/browser-smoke/smoke.mjs --dist apps/gamecraft/dist \
-  [--chrome /usr/bin/chromium-browser] [--out out] [--size 1280x720] [--query "quality=low"]
+  [--chrome /usr/bin/chromium-browser] [--out out] [--size 1280x720] [--query "quality=low"] \
+  [--software-gpu] [--frames 60] [--walk 2000] [--timeout 240]
 ```
 
 It serves the build, opens it in headless Chromium on WebGPU (`--enable-unsafe-webgpu
 --enable-features=Vulkan --use-angle=vulkan --ignore-gpu-blocklist`, and flags that keep a
 background page's frames running), waits for 60 frames, holds W for two seconds, and fails on
-console errors, WebGPU validation messages, a panic, the page's error card, or a walk that
-changes nothing. It writes `out/window-browser.png` and `out/window-browser-walked.png`.
+console errors, WebGPU validation messages, a panic, the page's error card, a canvas that is
+not the window's size, or a walk that changes nothing. It writes `out/window-browser.png` and
+`out/window-browser-walked.png`.
+
+`--software-gpu` is for a machine without a GPU, as in CI (the `browser-smoke` job of
+`.github/workflows/ci.yml`): Chromium then draws everything with SwiftShader, a frame every
+second or two, so CI asks for 640x360, low quality, 20 frames and a walk of 60 seconds. Without
+a GPU Chrome offers WebGPU on SwiftShader only, never on lavapipe, and it shows a WebGPU canvas
+only when compositing and GL run on SwiftShader too; but it needs one Vulkan device to start
+with, which CI gives it through `mesa-vulkan-drivers`.
 
 ## Tests
 
