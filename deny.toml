@@ -26,6 +26,13 @@ allow = [
     "CC0-1.0",
 ]
 
+# `rhai` (the expressions of triggers, MIT OR Apache-2.0) needs `smartstring`, the one dependency
+# under the MPL-2.0: file-level copyleft on its own sources, which nothing here modifies or
+# distributes apart from the compiled library. No other MPL crate is allowed.
+[[licenses.exceptions]]
+allow = ["MPL-2.0"]
+crate = "smartstring"
+
 # Workspace crates are publish = false.
 [licenses.private]
 ignore = true
