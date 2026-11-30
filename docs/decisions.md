@@ -3026,6 +3026,38 @@ the simulation; nothing of it is in the document.
   for a body that stands. The window also mutes the key until it is let go and turns a toggled
   crouch or prone off, so for a player the press stands up and never jumps.
 
+### 2026-11-30: The walking pace is a ladder of four quarters of the walking speed, set by the input
+
+The owner asked for it: the player sets how fast the character walks with the wheel, in steps,
+as military simulators do. It is a mechanism of the engine, so any game binds it
+(`design/stance.md`, *The pace*). State of the simulation, like the posture: nothing of it is in
+the document.
+
+- **A ladder of quarters, 0.25 to 1, and the whole walk is the default.** Four steps are enough
+  to feel (a stroll, half, a quick walk, the full walk) and few enough to cross by wheel in
+  three notches from either end. Chosen over a free speed or a slider because a player and an
+  agent both reason in steps, and a step is a number a binding or an order can name, as the
+  nine notches of the stance are. Nothing below a quarter: the slowest crouch or crawl would
+  be a standstill for the eye. The default being today's walk is what keeps every pinned hash
+  where it is.
+- **`pace` is a share, and any value from 0.25 to 1 is kept; `pace_adjust` steps from the
+  nearest step.** Half way between two steps counts as the higher one, as a notch does for
+  `stance_adjust`. A script may ask for 0.9 and gets it: the pace is not a second ladder to
+  validate, and the hash writes the share it was given.
+- **It multiplies the stance's share, and `run` overrides it.** Speed = walking speed x the
+  stance's share x the pace, so everything that already follows the real speed follows the
+  pace with no new rule: a shot is steadier, a step comes less often, and a slower mover is
+  seen less far. A step is not softer at a lower pace: the footstep rule has no slope below the
+  walking speed (`design/sound.md`) and none was added; `run` stays the run, whatever the pace.
+- **Hashed under its own mark, only when it is not the default**, as the posture is: a journal
+  replays it to the same hash, and a world that never changes pace keeps its hash (the pinned
+  plays and `wasm-hash` stayed green).
+- **The plain wheel is the pace's binding by default.** Nothing in the engine's defaults was on
+  the plain wheel (`stance_adjust` is bound to nothing there; Ctrl and the wheel is a pack's
+  example), so the defaults stay conflict-free. A pack or a user who wants the plain wheel for
+  something else takes the pace off it first; while both are bound they both act, and
+  `input.conflicts` says so.
+
 ## Open
 
 ### Physics: own or an existing library (blocks M4)

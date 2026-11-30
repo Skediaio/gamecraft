@@ -9,7 +9,8 @@ prone pose is still open (below).
 Everything here is state of the simulation, not of the document ([`decisions.md`](../decisions.md),
 *Stance is a ladder of nine notches*): a character starts standing tall, and an input says where
 its posture should go. `gamecraft-sim/src/stance.rs` holds the numbers; this page says what they
-mean.
+mean. The **pace** ([below](#the-pace), built 2026-11-30) is how fast a character walks at any
+stance: a share of its walking speed, set by the input in steps.
 
 ## The ladder
 
@@ -66,13 +67,54 @@ same pace, never jumps.
 | **Collider** the solids push and the ground catches | a circle of `radius_m` under a body the upright share of `height_m` tall: a low box is a step for every stance, a table 1.4 m up lets a prone body through and stops a standing one |
 | **Hit volume** | a capsule from the feet to the head: standing, the capsule every world had (feet to `height_m`, `radius_m` wide); crouched, as tall as the collider; prone, lying along the facing from the feet to a head end `height_m - 2 * radius_m` (1.2 m) ahead, as thin as half its own height (radius 0.18 m) |
 | **Hit zones** | a character with hit zones (`design/ballistics.md`, *Bodies*) carries them in this capsule's frame: bands of the body's length from the sole to the crown, with the capsule's radius as their unit, standing, crouched or lying; so a prone body presents its head to a round from the front at ankle height, where a standing one presents a leg. The capsule alone remains the first test of a shot; where the body is too short or too thin for a zone, the zone shrinks |
-| **Speed** | the share in the ladder table, of the walking speed; `run` counts standing only (so prone crawls at 0.40 m/s, crouched a character moves at 0.96 m/s, run or not); a wounded leg multiplies it (`design/ballistics.md`, *Bodies*) |
+| **Speed** | the share in the ladder table, of the walking speed, times the [pace](#the-pace) (the whole walk by default); `run` counts standing only and overrides both (so prone crawls at 0.40 m/s, crouched a character moves at 0.96 m/s, run or not); a wounded leg multiplies it (`design/ballistics.md`, *Bodies*) |
 | **Jump** | standing only. Pressed while the stance asked for is crouched or prone, it asks for standing tall instead, by the path `stance: "stand"` takes: the character straightens up at its own pace and that press does not jump (below) |
 | **Dispersion** | the still shot's multiple in the table, times `1 + 0.5 * min(speed / walk_speed, 2)`: walking x1.5, running x2 (a prone or crouched character that moves is worse than one that holds still); a wounded arm multiplies it further and takes the aim (`design/ballistics.md`, *Bodies*) |
 | **Free look** | the head turns +-100 degrees from the facing standing or crouched, +-60 prone, and +-89 degrees up and down; the eye, the camera and what the character *sees* follow the head; the body, the feet and the muzzle do not |
 | **Lean** | the eye, the shoulders (the top of the hit capsule) and the muzzle move 0.35 m sideways at a full lean; the feet and the collider stay where they are. A lean stops where the eye would come within 12 cm of a solid or the ground (below) |
 | **Prone on a slope** | the body lies level: the ground under its head end counts too, less the eye's height over the feet and a clearance of 0.05 m, so the head is never buried and the feet come off their own ground by no more than that |
 | **A low ceiling** | a body rises only as far as the lowest solid above it lets: the head stops under it (within a centimetre, so it keeps counting) and rises on when there is room; a ceiling never pushes a body down |
+
+## The pace
+
+How fast a character walks, at any stance, is its **pace**: a share of its walking speed
+(`walk_speed_mps`; 1.6 m/s for the default character). The owner asked for it: the wheel sets
+how fast the character walks, in steps, as military simulators do; it is generic, so any game
+binds it. Built 2026-11-30. Like the posture it is state of the input, not of the
+document, and its default is the whole walk: a world that never sets it moves and hashes as it
+did. `gamecraft-sim/src/pace.rs` holds the ladder.
+
+| Step | Share of the walk | Standing tall (1.00) | Crouched (0.60) | Prone, up (0.25) | Prone, flat (0.15) |
+|---|---|---|---|---|---|
+| 4 | 1.00 (**the default**) | 1.60 m/s | 0.96 m/s | 0.40 m/s | 0.24 m/s |
+| 3 | 0.75 | 1.20 m/s | 0.72 m/s | 0.30 m/s | 0.18 m/s |
+| 2 | 0.50 | 0.80 m/s | 0.48 m/s | 0.20 m/s | 0.12 m/s |
+| 1 | 0.25 | 0.40 m/s | 0.24 m/s | 0.10 m/s | 0.06 m/s |
+
+- **`pace`** (0.25 to 1) says the pace outright: `sim.input` refuses anything beyond the
+  ladder (the simulation's own API clamps it to the nearer end), and between two steps it is
+  kept as given (a script may ask for 0.9). It stays until replaced.
+- **`pace_adjust: 1 | -1`** moves the pace one step of the ladder every tick it is set, from the
+  step nearest to it (half way between two steps counts as the higher one), as far as the ends:
+  the window binds it to the wheel by default (the controls are data, `controls.md`), an agent
+  gives 1 or -1 for a tick per step.
+- **It multiplies the stance's share.** The speed is the walking speed times the stance's share
+  times the pace, so a prone character crawls slower at a lower pace too: a quarter of the
+  crawl at the slowest step.
+- **`run` overrides it while held** (standing only, as ever): a running character goes at its
+  `run_speed_mps`, whatever the pace; let go and the pace is back. The pace itself is kept.
+- **What follows the real speed follows the pace**, with no rule of its own: a shot is steadier
+  at a lower pace (the dispersion grows with the speed over the walking speed: x1.25 at half the
+  pace against x1.5 at the whole walk, above), a step comes every `stride_m` of the way, so less
+  often, at the walk's own level (`sound.md`: there is no slope below the walking speed, and
+  none was added), and a slower mover is seen less far (`ballistics.md`, *Cover in
+  vegetation, movement and the flash of a shot*).
+- **The hash.** The pace and the step asked for go into `state_hash` under their own mark, only
+  for a character not at the default pace: every world that never changes pace keeps its hash
+  (the pinned ones did). A journal replays it to the same hash.
+- A behaviour walks at the whole walk (its input is its own). An agent that takes a character
+  over sets the pace itself; on `sim.release` the behaviour's input is back, and with it the
+  whole walk.
 
 ## The eye keeps clear of what is solid
 
@@ -117,27 +159,31 @@ All optional; a world and a script without them keep their file text and their h
 |---|---|
 | `stance` | `"stand"`, `"crouch"` or `"prone"`: the notch it is asked for by name (it sets `stance_height` to that notch) |
 | `stance_adjust` | `-1`, `0` or `1`: while it is set, one notch lower or higher every tick |
+| `pace` | a share of the walking speed, 0.25 to 1: how fast the character walks at any stance (1, the whole walk, by default; [*The pace*](#the-pace)) |
+| `pace_adjust` | `-1`, `0` or `1`: while it is set, one step of the pace ladder slower or faster every tick |
 | `lean` | the lean the character keeps, -1 (left) to 1 (right) |
 | `lean_adjust` | `-1`, `0` or `1`: held, the character leans on from `lean` towards -1 or 1, progressively (a little each tick); let go and it returns to `lean`, not to 0 |
 | `head_yaw_deg` | where the head looks apart from the facing, counter-clockwise from it (negative to the right), clamped to what the stance allows |
 | `head_pitch_deg` | where the head looks, up from level, -89 to 89 |
 
 They are refused as anything else (`sim.input` names the field and the nearest valid value), a
-non-finite number is refused by the simulation too, and a character that is down takes none.
+non-finite number is refused by the simulation too, and a character that is down takes none (a
+`pace` beyond 0.25 to 1 is refused by `sim.input` and clamped by the simulation).
 
 ## The state
 
 `sim.step`, `sim.state` and `gm.overview` show every character's `stance` (`"stand"`,
 `"crouch"`, `"prone"`), `stance_height` (0 to 1), `lean`, `head_yaw_deg`, `head_pitch_deg` and
-`eye` (where its eyes are, world metres); `sim.state` lists the stored inputs with the six fields
-as asked for. `gm.sight` looks from `eye`, around `looking_deg` (the facing turned by the head).
+`eye` (where its eyes are, world metres), and `sim.step` and `sim.state` its `pace` (0.25 to
+1); `sim.state` lists the stored inputs with the fields as asked for, `pace` and `pace_adjust`
+too. `gm.sight` looks from `eye`, around `looking_deg` (the facing turned by the head).
 A first-person picture (`view.render` with `follow`) is taken from the eye of a running
 character and looks where its head looks; the window's first-person camera follows the eye too.
 
 **The hash.** The posture, and what the input asks for, go into `state_hash` under their own
 mark, only for a character that is not at the default (standing tall, no lean, the head
 straight): every world that never bends keeps the hash it had. A journal replays the fields to
-the same hash.
+the same hash. The pace is hashed the same way, under its own mark.
 
 ## Behaviours
 

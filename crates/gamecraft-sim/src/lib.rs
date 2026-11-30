@@ -91,8 +91,9 @@
 //!    no longer exists, leaves the facing as it was. A character that is down does not turn.
 //! 2. **Wanted horizontal velocity.** `yaw_forward(yaw) * forward + right * right`, the
 //!    `(forward, right)` pair clamped to the unit disc, times `run_speed_mps` when running
-//!    and `walk_speed_mps` otherwise; "right" is the facing turned 90 degrees clockwise seen
-//!    from above. It applies at once, on the ground and in the air: there is **no inertia or
+//!    and `walk_speed_mps` otherwise, by the posture's share of it ([`stance`]) and the
+//!    input's pace ([`pace`]); "right" is the facing turned 90 degrees clockwise seen from
+//!    above. It applies at once, on the ground and in the air: there is **no inertia or
 //!    friction** in M0. [`Body::velocity`] holds this wanted horizontal velocity, even on a
 //!    tick a wall or a slope held the character back.
 //! 3. **Jump and gravity.** A grounded character with `jump` gets `jump_speed_mps` upwards and
@@ -209,6 +210,7 @@ mod events;
 pub mod falls;
 pub mod index;
 mod motion;
+pub mod pace;
 pub mod penetrate;
 pub mod perception;
 pub mod physics;
@@ -289,6 +291,8 @@ const HASH_MARK_AIMING: u64 = 0xA161_6169_6D69_6E67;
 const HASH_MARK_SOUND: u64 = 0x50A1_5D5E_90A7_5E17;
 /// Marks the vaults in progress in the state hash.
 const HASH_MARK_VAULT: u64 = 0x7A17_007A_17C0_7A17;
+/// Marks the pace of characters whose input is not at the default pace in the state hash.
+const HASH_MARK_PACE: u64 = 0x9ACE_9ACE_9ACE_9ACE;
 /// Most elevations of a zero kept at once ([`Sim::zero_elevation_deg`]), one per distinct
 /// round, sight height and zero range: a script that keeps changing a zero by hand solves
 /// instead of growing this without end.
@@ -417,6 +421,15 @@ pub struct Input {
     /// cleared then, so a press held on does nothing more until it is true again. Default
     /// false; a world that never presses keeps its hash.
     pub vault: bool,
+    /// The walking pace: a share of the character's walking speed, from [`pace::SLOWEST`]
+    /// (a quarter) to 1, the whole walk. It multiplies what the posture leaves of the walking
+    /// speed ([`stance`] docs), so a prone character crawls slower at a lower pace too; `run`
+    /// overrides it while the character may run. Default 1.
+    pub pace: f64,
+    /// -1 (a step slower), 0 or 1 (a step faster): every tick it is set, [`Input::pace`]
+    /// moves one step of the ladder ([`pace::STEPS`]) from the step nearest to it, as far as
+    /// the ends. Default 0.
+    pub pace_adjust: i8,
 }
 
 impl Default for Input {
@@ -442,6 +455,8 @@ impl Default for Input {
             head_yaw_deg: 0.0,
             head_pitch_deg: 0.0,
             vault: false,
+            pace: pace::DEFAULT,
+            pace_adjust: 0,
         }
     }
 }
@@ -937,6 +952,11 @@ impl Sim {
                 input.head_pitch_deg,
                 "degrees up from level, -89 to 89",
             ),
+            (
+                "pace",
+                input.pace,
+                "a share of the walking speed, 0.25 to 1; further is clamped to it",
+            ),
         ] {
             if !value.is_finite() {
                 return Err(SimError::BadInput(format!(
@@ -948,6 +968,7 @@ impl Sim {
         for (field, value) in [
             ("stance_adjust", input.stance_adjust),
             ("lean_adjust", input.lean_adjust),
+            ("pace_adjust", input.pace_adjust),
         ] {
             if !(-1..=1).contains(&value) {
                 return Err(SimError::BadInput(format!(
@@ -984,6 +1005,11 @@ impl Sim {
                     input.head_pitch_deg.clamp(-MAX_PITCH_DEG, MAX_PITCH_DEG)
                 } else {
                     0.0
+                },
+                pace: if input.pace.is_finite() {
+                    pace::clamp(input.pace)
+                } else {
+                    pace::DEFAULT
                 },
                 ..input
             },
@@ -1830,6 +1856,7 @@ impl Sim {
             self.think();
             self.turn_all();
             self.adjust_stances();
+            self.adjust_paces();
             self.stand_to_jump();
             // The characters that steer give way to the others this tick ([`avoid`]).
             let crowd = avoid::Crowd::gather(
@@ -2107,6 +2134,25 @@ impl Sim {
             if let Some(input) = self.inputs.get_mut(&id) {
                 input.stance = stance;
                 input.stance_height = height;
+            }
+        }
+    }
+
+    /// Moves the pace every input with `pace_adjust` set asks for, one step of the ladder
+    /// ([`pace::stepped`]) from the step nearest to it, as far as the ends, before anybody
+    /// moves: the stored `pace` says the speed from now on. A character that is down takes no
+    /// input.
+    fn adjust_paces(&mut self) {
+        let stepped: Vec<(EntityId, f64)> = self
+            .inputs
+            .iter()
+            .filter(|(_, i)| i.pace_adjust != 0)
+            .filter(|(id, _)| self.world.entity(**id).is_some_and(|e| !e.is_down()))
+            .map(|(id, i)| (*id, pace::stepped(i.pace, i.pace_adjust)))
+            .collect();
+        for (id, pace) in stepped {
+            if let Some(input) = self.inputs.get_mut(&id) {
+                input.pace = pace;
             }
         }
     }
@@ -2991,7 +3037,8 @@ impl Sim {
     /// states, the inputs' aim and fire, the agents' take-overs, the shots heard but not yet
     /// acted on, the timers that were started and not stopped since, the routes of corners
     /// handed to the behaviours ([`walk`]) and the ways towards what moves handed to them
-    /// ([`steer`]), and the vaults in progress ([`vault`]). Events waiting to be taken,
+    /// ([`steer`]), the vaults in progress ([`vault`]) and the pace of the characters not at
+    /// the default one ([`pace`]). Events waiting to be taken,
     /// the problem sentences ([`Sim::problems`]) and the elevations of
     /// zeros ([`Sim::zero_elevation_deg`], derived data) are not part of it. Equal histories
     /// give equal hashes on every platform.
@@ -3078,6 +3125,7 @@ impl Sim {
         self.hash_combat(&mut hasher);
         self.hash_timers(&mut hasher);
         self.hash_stance(&mut hasher);
+        self.hash_pace(&mut hasher);
         self.hash_aiming(&mut hasher);
         self.hash_limbs(&mut hasher);
         self.hash_sound(&mut hasher);
@@ -3220,6 +3268,28 @@ impl Sim {
             for step in [input.stance_adjust, input.lean_adjust] {
                 hasher.write_u64(step as u64);
             }
+        }
+    }
+
+    /// The pace of every character whose input is not at the default pace, in id order, with
+    /// the step it asks for, written only when there is any ([`pace`] docs): a world where
+    /// nobody changes pace keeps the hash it had.
+    fn hash_pace(&self, hasher: &mut StateHasher) {
+        let paced: Vec<(EntityId, &Input)> = self
+            .inputs
+            .iter()
+            .filter(|(_, i)| i.pace != pace::DEFAULT || i.pace_adjust != 0)
+            .map(|(id, i)| (*id, i))
+            .collect();
+        if paced.is_empty() {
+            return;
+        }
+        hasher.write_u64(HASH_MARK_PACE);
+        hasher.write_u64(paced.len() as u64);
+        for (id, input) in paced {
+            hasher.write_u64(id.0);
+            hasher.write_f64(input.pace);
+            hasher.write_u64(input.pace_adjust as u64);
         }
     }
 

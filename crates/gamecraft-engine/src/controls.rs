@@ -948,6 +948,18 @@ pub const ACTIONS: &[Action] = &[
         &[],
     ),
     action(
+        "pace_adjust",
+        "Adjust the walking pace by a step (-1 slower, 1 faster)",
+        Group::Movement,
+        Kind::Relative,
+        Output::Input,
+        false,
+        &[
+            Binding::scaled(Input::WheelUp, 1.0),
+            Binding::scaled(Input::WheelDown, -1.0),
+        ],
+    ),
+    action(
         "lean_left",
         "Lean left",
         Group::Movement,
@@ -2376,22 +2388,26 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_wheel_goes_to_the_stance_and_the_plain_wheel_stays_free() {
+    fn ctrl_wheel_goes_to_the_stance_and_the_plain_wheel_to_the_pace() {
         let map = user(
             r#"{"gamecraft_controls": 1, "bindings": {
                 "stance_adjust": ["ctrl+WheelUp", {"input": "WheelDown", "modifiers": ["ctrl"], "scale": -1}],
                 "reload": ["WheelUp"]}}"#,
         );
         let mut r = Resolver::new(&map);
-        // Ctrl held: the notch is the stance's, and nothing reloads.
+        // Ctrl held: the notch is the stance's; nothing reloads and the pace hears nothing
+        // (a binding with modifiers wins over the same input without them).
         r.button(Input::ControlLeft, true, 0.0);
         r.wheel(Input::WheelUp, 10.0);
         assert!(close(r.take_relative("stance_adjust"), 1.0));
         assert!(!r.level("reload"));
+        assert_eq!(r.take_relative("pace_adjust"), 0.0);
         r.button(Input::ControlLeft, false, 20.0);
-        // Without Ctrl the plain wheel is free for reload, and the stance hears nothing.
+        // Without Ctrl the plain wheel goes to reload (bound over the defaults) and to the
+        // pace (its default); the stance hears nothing.
         r.wheel(Input::WheelUp, 30.0);
         assert_eq!(r.take_relative("stance_adjust"), 0.0);
+        assert!(close(r.take_relative("pace_adjust"), 1.0));
         assert!(r.level("reload"), "one tap");
         r.ticked();
         assert!(!r.level("reload"));
@@ -2400,11 +2416,60 @@ mod tests {
         r.wheel(Input::WheelDown, 50.0);
         assert!(close(r.take_relative("stance_adjust"), -1.0));
         assert!(!r.level("reload"));
-        // Shift is not Ctrl: the plain binding acts.
+        assert_eq!(r.take_relative("pace_adjust"), 0.0);
+        // Shift is not Ctrl: the plain bindings act.
         r.button(Input::ControlRight, false, 60.0);
         r.button(Input::ShiftLeft, true, 70.0);
         r.wheel(Input::WheelUp, 80.0);
         assert!(r.level("reload"));
+        assert!(close(r.take_relative("pace_adjust"), 1.0));
+    }
+
+    #[test]
+    fn the_plain_wheel_steps_the_pace_by_default_and_the_conflicts_say_so() {
+        let map = ActionMap::defaults();
+        let mut r = Resolver::new(&map);
+        // A step faster up, slower down; two notches before a tick are two at once (the
+        // window gives one a tick).
+        r.wheel(Input::WheelUp, 0.0);
+        r.wheel(Input::WheelUp, 1.0);
+        assert!(close(r.take_relative("pace_adjust"), 2.0));
+        r.wheel(Input::WheelDown, 2.0);
+        assert!(close(r.take_relative("pace_adjust"), -1.0));
+        // Read without taking, then started over by the tick.
+        r.wheel(Input::WheelUp, 3.0);
+        assert!(close(r.relative("pace_adjust"), 1.0));
+        r.ticked();
+        assert_eq!(r.relative("pace_adjust"), 0.0);
+        // Nothing else of the defaults is on the plain wheel: no conflict.
+        assert!(map.conflicts().is_empty());
+        // A pack that binds the plain wheel to reload is a conflict, reported by input: both
+        // act and nothing is overwritten.
+        let mut pack = ActionMap::defaults();
+        pack.set_pack(
+            Layer::parse(r#"{"gamecraft_controls": 1, "bindings": {"reload": ["WheelUp"]}}"#)
+                .unwrap(),
+        );
+        let conflicts = pack.conflicts();
+        assert_eq!(conflicts.len(), 1, "{conflicts:?}");
+        assert_eq!(
+            (conflicts[0].input, conflicts[0].modifiers),
+            (Input::WheelUp, Modifiers::NONE)
+        );
+        let ids: Vec<&str> = conflicts[0].actions.iter().map(|(id, _)| *id).collect();
+        assert_eq!(ids, ["pace_adjust", "reload"]);
+        assert_eq!(
+            pack.bindings("pace_adjust").unwrap().0.len(),
+            2,
+            "still bound"
+        );
+        // A user who wants the wheel for reload alone takes the pace off it first.
+        let mut user = pack;
+        user.unbind("pace_adjust", None).unwrap();
+        assert!(user.conflicts().is_empty());
+        assert_eq!(user.bindings("pace_adjust").unwrap().0.len(), 0);
+        assert!(user.reset(Some("pace_adjust")).unwrap()[0].changed);
+        assert_eq!(user.conflicts().len(), 1, "the defaults are back");
     }
 
     #[test]
@@ -2755,6 +2820,8 @@ mod tests {
             ("look_y", Input::PadRightStickY),
             ("pause", Input::PadStart),
             ("toggle_view", Input::PadSelect),
+            ("pace_adjust", Input::WheelUp),
+            ("pace_adjust", Input::WheelDown),
         ] {
             let (bindings, _) = defaults.bindings(id).unwrap();
             assert!(
@@ -2767,6 +2834,16 @@ mod tests {
         // The pad's left trigger aims, as the right mouse button does; it no longer runs.
         let (run, _) = defaults.bindings("run").unwrap();
         assert!(!run.iter().any(|b| b.input == Input::PadLeftTrigger2));
+        // The plain wheel is the pace's: a step faster up, slower down. Nothing else is on it
+        // (the stance's axis is bound to nothing by default).
+        assert_eq!(
+            defaults.bindings("pace_adjust").unwrap().0,
+            &[
+                Binding::scaled(Input::WheelUp, 1.0),
+                Binding::scaled(Input::WheelDown, -1.0),
+            ][..]
+        );
+        assert_eq!(defaults.bindings("stance_adjust").unwrap().0.len(), 0);
         // W walks forward and S back, D right and A left.
         let map = ActionMap::defaults();
         let mut r = Resolver::new(&map);

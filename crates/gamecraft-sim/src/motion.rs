@@ -10,6 +10,7 @@ use std::cell::Cell;
 
 use crate::avoid::{Disc, out_of_disc};
 use crate::index::SpatialIndex;
+use crate::pace;
 use crate::solid::{Solid, Solids};
 use crate::stance::{self, EYE_CLEARANCE_M, Posture, Stance};
 use crate::vault::{self, Vault, VaultKind};
@@ -105,11 +106,12 @@ pub(crate) fn clamp_to_disc(forward: f64, right: f64) -> (f64, f64) {
 }
 
 /// The horizontal velocity (x, z) an input asks of a character in the posture `posture`: its
-/// walking speed times the posture's share of it, or its running speed when it asks to run and
-/// may (standing only); and times `legs`, the share its legs still give (1 while they are
-/// sound). With a `course` (a unit vector) the character walks along that instead of along
-/// its input, at the same speed: the way it gives way to another character
-/// ([`crate::avoid`]).
+/// walking speed times the posture's share of it and times the input's `pace` (a share of the
+/// walking speed, [`crate::pace`]; the whole walk when it is not a number), or its running
+/// speed when it asks to run and may (standing only); and times `legs`, the share its legs
+/// still give (1 while they are sound). With a `course` (a unit vector) the character walks
+/// along that instead of along its input, at the same speed: the way it gives way to another
+/// character ([`crate::avoid`]).
 pub(crate) fn wanted_velocity(
     input: &Input,
     character: &Character,
@@ -128,10 +130,17 @@ pub(crate) fn wanted_velocity(
         _ => (f.x * forward + rx * right, f.z * forward + rz * right),
     };
     let legs = if legs.is_finite() { legs } else { 1.0 };
+    // As stored, the pace is within the ladder; anything else (which cannot be stored, but a
+    // body is safe) is the whole walk, or the nearer end of the ladder.
+    let share = if input.pace.is_finite() {
+        input.pace.clamp(pace::SLOWEST, pace::DEFAULT)
+    } else {
+        pace::DEFAULT
+    };
     let speed = if input.run && posture.may_run() {
         character.run_speed_mps
     } else {
-        character.walk_speed_mps * posture.speed_share()
+        character.walk_speed_mps * posture.speed_share() * share
     } * legs.clamp(0.0, 1.0);
     let (vx, vz) = (dx * speed, dz * speed);
     if vx.is_finite() && vz.is_finite() {
@@ -1131,5 +1140,49 @@ mod tests {
         assert!((speed(&lying, 0.5) - 0.125 * c.walk_speed_mps).abs() < 1e-12);
         assert_eq!(speed(&standing, f64::NAN), c.run_speed_mps);
         assert_eq!(speed(&standing, 7.0), c.run_speed_mps);
+    }
+
+    #[test]
+    fn the_pace_scales_the_walk_and_run_ignores_it() {
+        let c = Character::default();
+        let walking = Input {
+            forward: 1.0,
+            ..Input::default()
+        };
+        let velocity = |input: &Input, p: &Posture| wanted_velocity(input, &c, p, 1.0, None);
+        let speed = |input: &Input, p: &Posture| {
+            let (vx, vz) = velocity(input, p);
+            (vx * vx + vz * vz).sqrt()
+        };
+        let standing = Posture::default();
+        let lying = Posture {
+            upright: 0.2,
+            ..Posture::default()
+        };
+        // The default pace is the walk of before, exactly.
+        assert_eq!(velocity(&walking, &standing), (0.0, -c.walk_speed_mps));
+        for pace in [0.5, 0.25, 0.75] {
+            let input = Input { pace, ..walking };
+            assert_eq!(velocity(&input, &standing), (0.0, -c.walk_speed_mps * pace));
+            assert!(
+                (speed(&input, &lying) - 0.25 * c.walk_speed_mps * pace).abs() < 1e-12,
+                "prone at {pace}"
+            );
+        }
+        // Running is the run, whatever the pace; a pace that is not a number or out of the
+        // ladder is the whole walk or its ends, as the stored pace always is.
+        let slow_run = Input {
+            run: true,
+            pace: 0.25,
+            ..walking
+        };
+        assert_eq!(velocity(&slow_run, &standing), (0.0, -c.run_speed_mps));
+        for (pace, share) in [(f64::NAN, 1.0), (7.0, 1.0), (-1.0, 0.25)] {
+            let input = Input { pace, ..walking };
+            assert_eq!(
+                velocity(&input, &standing),
+                (0.0, -c.walk_speed_mps * share)
+            );
+        }
     }
 }
