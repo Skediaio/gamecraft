@@ -249,7 +249,8 @@ three tools of its own; the full guide, with ten worked moves for the Skirmish, 
   each with its own radius.
 
 The loop: `gm.overview`, decide, act (`prefab.spawn`, `gm.order`, `environment.set`,
-`message.show {to: "tag:player"}`, objectives, triggers), `sim.step` a few seconds, again. Give
+`clock.set` for the time of a world with a date, `message.show {to: "tag:player"}`, objectives,
+triggers), `sim.step` a few seconds, again. Give
 each command an `intent`. Everything you send is in the journal and replays to the same hash.
 
 ## Prefabs

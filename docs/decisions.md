@@ -8,6 +8,51 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-11-30: A world has a clock only when it has a date, and the moon is a pocket calculator's
+
+For a night battle in a real place, and for every game: the world has a date and a time that
+run while it plays, and the sun, the moon and the stars follow from the clock and the map's
+place on Earth
+(`design/clock.md`). What was decided:
+
+- **The clock is data of the document and state of the simulation.** `environment` gains `date`
+  (`YYYY-MM-DD`), `longitude_deg`, `utc_offset_h` and `time_scale`, every one with a default and
+  written only when it is not the default. The date wins over `day_of_year`: with one the day is
+  what the date gives. While the world plays the simulation writes the time into the running
+  world's `environment` every tick, so the sun of a picture, perception at night, `world.inspect`
+  and `sim.state` read it where they read the time already.
+- **A world without a date is exactly the world of before**: the same sun to the bit, a time that
+  stands still while it plays, the same file text and the same hashes. Its clock runs only when
+  its `time_scale` is not 1, and then the time of day moves without a date rolling over. Chosen
+  over a clock that runs in every world: the static hash is taken of the running world's text,
+  which carries the environment, so after any world command during play every pinned hash would
+  have moved. A designer who wants the sun to move gives the world a date.
+- **The state hash covers the clock only where it runs** (`HASH_MARK_CLOCK`, the time in whole
+  ticks): `cargo xtask wasm-hash`, the golden hash of the simulation and the pinned engine tests
+  stay where they are, and two plays of a dated world that differ only in their clock differ in
+  their hash.
+- **The clock is whole ticks of game time from where it was set**, `base + round(gone *
+  time_scale)`, never a sum of rounded steps; the same history gives the same time and the same
+  hash on every platform. At the last second of 9999-12-31 it stops.
+- **`clock.set {date?, time_of_day_h?, time_scale?}` is a World command**, one of the game
+  master's: it changes the document (one undo step) or the running world, the journal records it
+  with its tick, and the clock runs on from the time given. `environment.set` takes the four
+  fields too. `sim.stop {keep: true}` keeps the time it stopped at. Chosen over a play command
+  (`sim.clock`): the time is world data, and rule 6 says what a command can do to a document it
+  can do to a running world.
+- **The sky is low-precision published arithmetic in `gamecraft-world`, with no dependency.**
+  The sun is NOAA's (0.01 degree), the sidereal time Meeus's; the moon is Duffett-Smith's lunar
+  orbit as John Walker's public-domain `moontool.c` has it, measured against JPL Horizons over
+  2003 to 2006: 0.12 degree mean, 0.20 worst, the lit fraction within 0.3 %. Schlyter's method
+  was prototyped first, exactly as published, and refused: 1.1 degree mean, 3.9 worst on the
+  same sample. Chosen over Meeus's 60-term tables (660 constants from a book that was not at
+  hand, to be typed from memory) and over an ephemeris crate (a dependency to pin and to check
+  for the licence, for two functions of a game). The reference numbers and the query are in
+  `design/clock.md`.
+- **The moon and the stars are reported, not drawn.** `world.inspect`, `environment.set` and
+  `clock.set` answer the moon and `sidereal_deg`; the renderer waits for VisionCraft v21
+  (`set_moon`, `set_stars`, `set_ambient_floor`), which is not tagged.
+
 ### 2026-11-30: Enfusion-style features are optional modules a game turns on
 
 The owner wants what Enfusion does well in GameCraft, the game master first, while the engine
