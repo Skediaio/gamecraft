@@ -47,6 +47,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "hit-zones",
             "sound-heard",
             "bodies-600-ticks",
+            "vault-wall",
         ]
     );
 }
@@ -88,6 +89,18 @@ fn the_rigid_body_scene_hashes_are_pinned_and_every_body_came_to_rest() {
     // Thrown minus one removed, plus the barrel. How many still roll after ten seconds is
     // part of the hashes the targets compare (spheres and cylinders roll down a slope).
     assert_eq!(o.hashes[11].1, "14", "{:?}", o.hashes[11]);
+}
+
+#[test]
+fn the_vault_scenario_hashes_its_presses_its_ticks_and_its_landings() {
+    let o = outcome("vault-wall");
+    let expected: Vec<String> = ["Scout", "Climber", "Refused"]
+        .iter()
+        .map(|name| format!("press {name}"))
+        .chain((0..8).map(|step| format!("tick {}", 12 + step * 10)))
+        .chain(["kinds".to_owned(), "landed".to_owned()])
+        .collect();
+    assert_eq!(labels(&o), expected);
 }
 
 #[test]

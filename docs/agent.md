@@ -527,8 +527,8 @@ Fighting is three components and two commands; they name no weapon, a pack fills
   `search_s`, then returns. Its state is in `sim.step`, `sim.state` and `entity.get`
   (`behaviour: {state, target?, ...}`). It writes the same inputs a player does: send it
   `sim.input` and you play it, until `sim.release {entity}`.
-- **Scenarios** react with triggers on `hit`, `penetrate`, `ricochet`, `down` and `heard`; `who`
-  and `target` filter by
+- **Scenarios** react with triggers on `hit`, `penetrate`, `ricochet`, `down`, `heard` and
+  `vault`; `who` and `target` filter by
   entity or `"tag:<tag>"`. "When the last enemy is down": a trigger on `{"event": "down",
   "target": "tag:enemy"}` that adds 1 to a variable, and one on that variable reaching the count
   that sets the objective done.

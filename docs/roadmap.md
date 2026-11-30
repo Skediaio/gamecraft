@@ -94,7 +94,7 @@ Done 2026-11-18: `apps/gamecraft`, the window on winit and wgpu, native and in t
 (Trunk), with a fixed-step loop and interpolated display, keyboard and mouse to input records,
 first- and third-person cameras, lights drawn, and `--stdin` so an agent drives the window a
 person watches; a headless Chromium smoke test walks in the browser. Gamepads since 2026-11-19 (in the browser always; natively behind the feature `native-gamepad`,
-which needs the system's libudev development files). The hash is proven equal natively and in wasm (`cargo xtask wasm-hash`, 17 scenarios, in CI)
+which needs the system's libudev development files). The hash is proven equal natively and in wasm (`cargo xtask wasm-hash`, 18 scenarios, in CI)
 since 2026-11-19. The control channel since 2026-11-28: `gamecraft --control PATH` (a Unix domain
 socket that takes the control protocol between two frames, as `--stdin` does, and wakes for a line
 when the window is hidden), `view.screenshot` (the window's frame, for any agent at the window) and
@@ -794,8 +794,16 @@ Pulled forward on 2026-11-28 (the owner wants controls as rich as a military sim
   `head_yaw_deg` and `head_pitch_deg`; the eye, the muzzle, the hit volume, the speed and the
   steadiness of a shot follow; `gm.order` gives behaviours a stance; hashed only when a character
   is not at the default. **Open:** the model's visible crouch and prone pose (the pose maths is
-  built, see M6; nothing is drawn until VisionCraft skins), a lean stopped by a wall, a lying
+  built, see M6; nothing is drawn until VisionCraft skins), a lying
   body's length as a collider.
+- ~~**Vaulting over walls and onto blocks, the eye kept out of what is solid, jump stands a
+  crouched or prone character up**~~: done 2026-11-29 (the owner's play test,
+  `design/vault.md`, `design/stance.md`). A press of `vault` (V in the window, an action of
+  the map) finds the obstacle along the facing within 0.8 m, up to 1.3 m, and moves the
+  character over it or onto it in 0.6 to 1.2 s along a fixed path; a `vault` event for
+  triggers; hashed only while it lasts; the window follows the arc and lowers what it holds.
+  A lean and a rise stop 12 cm from a solid or the ground (beyond the near plane), so the eye
+  never enters a wall. `jump` while crouched or prone asks for standing tall instead.
 - ~~**Vegetation hides, movement shows**~~: done 2026-11-28 (`design/ballistics.md`, *Cover in
   vegetation`). The leaves of every plant along a line of sight take visibility away by
   Beer-Lambert (densities per kind of plant in `species.list`); the seer's own bush leaves the

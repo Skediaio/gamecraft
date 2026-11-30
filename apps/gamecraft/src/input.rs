@@ -15,7 +15,10 @@
 //! The stance, the lean and the free look are actions whose buttons and axes the record turns
 //! into the fields the simulation knows ([`InputRecord`]): crouch and prone name the stance when
 //! they change, the stance buttons and axis give one notch a tick, the lean buttons and axis
-//! lean on, and while free look is held the look turns the head instead of the body.
+//! lean on, and while free look is held the look turns the head instead of the body. A press
+//! of jump while crouch or prone is on stands the character up instead of jumping: the record
+//! names the stance standing, the press is no jump, a toggled crouch or prone is turned off,
+//! and Space held on stays without a jump until it is let go.
 
 use gamecraft_engine::Session;
 use gamecraft_engine::controls::{ACTIONS, ActionMap, Input, Kind, Output, Resolver};
@@ -60,13 +63,15 @@ pub use gamecraft_sim::stance::HEAD_YAW_LIMIT_DEG;
 /// Most stance steps that wait for their tick: more asked for at once are dropped.
 pub const MAX_STANCE_STEPS: i32 = 16;
 
-/// The buttons of the stance as they are on (or were tapped) now.
+/// The buttons of the stance as they are on (or were tapped) now, and jump with them: a
+/// press of jump is told from the tick before by them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct StanceLevels {
     crouch: bool,
     prone: bool,
     up: bool,
     down: bool,
+    jump: bool,
 }
 
 impl StanceLevels {
@@ -278,6 +283,9 @@ pub struct Controls {
     /// is asked when `stance_up` or `stance_down` goes down, and the stance is named when
     /// crouch or prone changes.
     before: StanceLevels,
+    /// A press of jump stood the character up (crouch or prone was on): the record says no
+    /// jump until the key is let go, so the hold never jumps.
+    jump_muted: bool,
     /// The window actions that fired and were not taken yet.
     actions: VecDeque<Action>,
 }
@@ -310,6 +318,7 @@ impl Controls {
             head_pitch_deg: 0.0,
             stance_steps: 0,
             before: StanceLevels::default(),
+            jump_muted: false,
             actions: VecDeque::new(),
         }
     }
@@ -426,7 +435,14 @@ impl Controls {
             prone: self.resolver.level("prone"),
             up: self.resolver.level("stance_up"),
             down: self.resolver.level("stance_down"),
+            jump: self.resolver.level("jump"),
         }
+    }
+
+    /// Whether jump was pressed since the tick before while crouch or prone is on: the
+    /// character stands up instead of jumping.
+    fn stands_up(&self, now: StanceLevels) -> bool {
+        now.jump && !self.before.jump && now.stance() != "stand"
     }
 
     /// The stance steps asked for and not given yet, within [`MAX_STANCE_STEPS`]: those still
@@ -542,17 +558,22 @@ impl Controls {
                 - i8::from(self.resolver.level("lean_left") && !self.resolver.level("lean_right"))
         };
         let asked = self.stance_asked();
+        let stands_up = self.stands_up(now);
         InputRecord {
             forward: self.resolver.axis("move_forward"),
             right: self.resolver.axis("move_right"),
             yaw_deg: self.yaw_deg,
             run: self.resolver.level("run"),
-            jump: self.resolver.level("jump"),
+            jump: now.jump && !stands_up && !self.jump_muted,
             interact: self.resolver.level("interact"),
             pitch_deg: self.pitch_deg,
             fire: self.resolver.level("fire"),
             aiming: self.resolver.level("aim"),
-            stance: (stance != self.before.stance()).then_some(stance),
+            stance: if stands_up {
+                Some("stand")
+            } else {
+                (stance != self.before.stance()).then_some(stance)
+            },
             stance_adjust: match asked {
                 a if a > 0 => 1,
                 a if a < 0 => -1,
@@ -579,6 +600,15 @@ impl Controls {
     /// in the record), and a head let go of free look looks forward again. A hold or a long
     /// press that is due fires its window action here too.
     pub fn ticked(&mut self) {
+        if self.stands_up(self.stance_levels()) {
+            // The press stood the character up: a toggled crouch or prone is turned off with
+            // it (one press crouches again), and the key held on says no jump.
+            self.jump_muted = true;
+            self.resolver.unlatch("crouch");
+            self.resolver.unlatch("prone");
+        } else if self.jump_muted && !self.resolver.level("jump") {
+            self.jump_muted = false;
+        }
         let asked = self.stance_asked();
         self.stance_steps = asked - asked.signum();
         self.before = self.stance_levels();

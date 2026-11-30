@@ -77,6 +77,11 @@ pub const HEAD_YAW_LIMIT_PRONE_DEG: f64 = 60.0;
 /// The walking speed multiplies a launcher's dispersion by this much; running (twice the
 /// walk and beyond) by twice it.
 pub const MOTION_SPREAD: f64 = 0.5;
+/// How far the eye keeps from what is solid and from the ground, metres: a lean and a rise
+/// stop where the head would come closer. At least the near plane of a picture through a
+/// character's eyes (the renderer's 0.1 m, which a test of the renderer compares with this),
+/// so the near plane never cuts into a wall.
+pub const EYE_CLEARANCE_M: f64 = 0.12;
 
 /// A point of a line: an upright share and the value there.
 type Point = (f64, f64);
@@ -430,6 +435,12 @@ impl Posture {
         self.stance() == Stance::Stand
     }
 
+    /// The lean `input` asks for: its `lean`, leaned on by `lean_adjust` towards -1 or 1,
+    /// clamped. What [`Posture::step`] moves the lean towards.
+    pub(crate) fn lean_target(input: &Input) -> f64 {
+        (input.lean + f64::from(input.lean_adjust)).clamp(-1.0, 1.0)
+    }
+
     /// Moves the posture one step of `dt` seconds towards what `input` asks for: the notch it
     /// names (as far up as `room`, the upright share a ceiling above the character allows,
     /// lets it rise), the lean it keeps or leans on to, and where the head looks. The input
@@ -449,8 +460,7 @@ impl Posture {
             RISE_SLOW_PER_S
         };
         self.upright = move_towards(self.upright, wanted, rate * dt);
-        let lean = (input.lean + f64::from(input.lean_adjust)).clamp(-1.0, 1.0);
-        self.lean = move_towards(self.lean, lean, LEAN_RATE_PER_S * dt);
+        self.lean = move_towards(self.lean, Self::lean_target(input), LEAN_RATE_PER_S * dt);
         let limit = self.head_yaw_limit_deg();
         let yaw = input.head_yaw_deg.clamp(-limit, limit);
         self.head_yaw_deg = move_towards(self.head_yaw_deg, yaw, HEAD_RATE_DEG_PER_S * dt);
@@ -459,8 +469,22 @@ impl Posture {
     }
 }
 
+impl Posture {
+    /// The posture `share` of the way from `from` to `to` (0 `from`, 1 `to`): the stance, the
+    /// lean and the head each on their own line.
+    pub fn between(from: &Posture, to: &Posture, share: f64) -> Posture {
+        let lerp = |a: f64, b: f64| a + (b - a) * share;
+        Posture {
+            upright: lerp(from.upright, to.upright),
+            lean: lerp(from.lean, to.lean),
+            head_yaw_deg: lerp(from.head_yaw_deg, to.head_yaw_deg),
+            head_pitch_deg: lerp(from.head_pitch_deg, to.head_pitch_deg),
+        }
+    }
+}
+
 /// `from` moved towards `to` by at most `step`, and never past it.
-fn move_towards(from: f64, to: f64, step: f64) -> f64 {
+pub(crate) fn move_towards(from: f64, to: f64, step: f64) -> f64 {
     let delta = to - from;
     if delta.abs() <= step {
         to

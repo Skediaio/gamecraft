@@ -327,6 +327,16 @@ pub enum When {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target: Option<EntityRef>,
     },
+    /// A character started a vault over or onto a solid. `who` is the character, `target`
+    /// the entity the obstacle is on.
+    Vault {
+        /// Only this character, or characters with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        who: Option<EntityRef>,
+        /// Only this obstacle, or obstacles with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<EntityRef>,
+    },
 }
 
 impl When {
@@ -345,6 +355,7 @@ impl When {
             When::Heard { .. } => "heard",
             When::Penetrate { .. } => "penetrate",
             When::Ricochet { .. } => "ricochet",
+            When::Vault { .. } => "vault",
         }
     }
 
@@ -360,6 +371,7 @@ impl When {
                 | When::Heard { .. }
                 | When::Penetrate { .. }
                 | When::Ricochet { .. }
+                | When::Vault { .. }
         )
     }
 
@@ -382,7 +394,8 @@ impl When {
             | When::Down { who, target }
             | When::Heard { who, target }
             | When::Penetrate { who, target }
-            | When::Ricochet { who, target } => {
+            | When::Ricochet { who, target }
+            | When::Vault { who, target } => {
                 if let Some(target) = target {
                     target.validate(ctx, &field("target"))?;
                 }

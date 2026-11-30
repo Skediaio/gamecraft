@@ -1296,6 +1296,108 @@ pub fn sound(hashes: &mut Hashes) -> Result<(), String> {
     Ok(())
 }
 
+/// A character vaulting through the commands (`docs/design/vault.md`): the press, the `vault`
+/// event, the state hash every ten ticks of a move over a 1 m wall and after it lands, where
+/// it lands; then the same onto a 1 m block with a wall behind it, and a refused press at a
+/// 2 m wall that moves nothing. The arc is the maths crate's own cosine, so this is the
+/// oracle that a vault is the same bits natively and in wasm.
+pub fn vault(hashes: &mut Hashes) -> Result<(), String> {
+    let mut session = Session::new(World::new("vault", 22));
+    run(
+        &mut session,
+        "terrain.set",
+        &json!({"kind": "flat", "size_m": 64, "cell_m": 1}),
+    )?;
+    let wall = json!({"type": "shape", "kind": "box", "size": [4, 1, 0.2], "solid": true});
+    let mut taller = wall.clone();
+    if let Some(fields) = taller.as_object_mut() {
+        fields.insert("size".into(), json!([4, 2, 0.2]));
+    }
+    for (name, at, component) in [
+        ("Wall", json!([0, 0, -0.7]), wall.clone()),
+        (
+            "Block",
+            json!([10, 0, -9.6]),
+            json!({"type": "shape", "kind": "box", "size": [4, 1, 2], "solid": true}),
+        ),
+        (
+            "Behind",
+            json!([10, 0, -11.2]),
+            json!({"type": "shape", "kind": "box", "size": [4, 3, 0.2], "solid": true}),
+        ),
+        ("High", json!([20, 0, -20.7]), taller),
+    ] {
+        run(
+            &mut session,
+            "entity.add",
+            &json!({"name": name, "position": at, "components": [component]}),
+        )?;
+    }
+    for (name, at) in [
+        ("Scout", json!([0, 0])),
+        ("Climber", json!([10, -8])),
+        ("Refused", json!([20, -20])),
+    ] {
+        run(
+            &mut session,
+            "entity.add",
+            &json!({"name": name, "at": at, "components": [{"type": "character"}]}),
+        )?;
+    }
+    let mut play = Session::new(session.document().clone());
+    run(&mut play, "sim.start", &json!({}))?;
+    run(&mut play, "sim.step", &json!({"ticks": 1, "hash": false}))?;
+    for name in ["Scout", "Climber", "Refused"] {
+        let pressed = run(
+            &mut play,
+            "sim.input",
+            &json!({"entity": name, "vault": true}),
+        )?;
+        hashes.push((format!("press {name}"), hash_text(&pressed.to_string())));
+    }
+    let mut kinds: Vec<String> = Vec::new();
+    for step in 0..8 {
+        let answer = run(&mut play, "sim.step", &json!({"ticks": 10}))?;
+        for event in answer
+            .get("events")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|e| e.get("event").is_some_and(|kind| kind == "vault"))
+        {
+            kinds.push(format!(
+                "{} {:?} {:?}",
+                event.get("who").and_then(Value::as_u64).unwrap_or(0),
+                event.get("kind").and_then(Value::as_str),
+                event.get("height_m").and_then(Value::as_f64),
+            ));
+        }
+        if let Some(hash) = answer.get("hash").and_then(Value::as_str) {
+            hashes.push((format!("tick {}", 12 + step * 10), hash.to_owned()));
+        }
+    }
+    hashes.push(("kinds".to_owned(), hash_text(&kinds.join("; "))));
+    let state = run(&mut play, "sim.state", &json!({"hash": false}))?;
+    let places: Vec<String> = ["Scout", "Climber", "Refused"]
+        .iter()
+        .map(|name| {
+            let c = state
+                .get("characters")
+                .and_then(Value::as_array)
+                .and_then(|all| {
+                    all.iter()
+                        .find(|c| c.get("name").and_then(Value::as_str) == Some(*name))
+                });
+            format!(
+                "{:?}",
+                c.map(|c| (c.get("position"), c.get("grounded"), c.get("vault")))
+            )
+        })
+        .collect();
+    hashes.push(("landed".to_owned(), hash_text(&places.join("; "))));
+    Ok(())
+}
+
 /// Two scatters on the example world, one over the whole terrain with a minimum distance and
 /// a slope limit, one in a circle with a clearing: each answer, then the document's text.
 pub fn scatter(hashes: &mut Hashes) -> Result<(), String> {

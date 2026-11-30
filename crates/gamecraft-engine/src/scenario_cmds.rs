@@ -366,15 +366,15 @@ fn objective_list(session: &Session, _p: Params<'_>) -> Result<Value, CommandErr
 const WHEN_DOC: &str = "The event: {\"event\": \"enter\"|\"leave\", \"zone\", \"who\"?}, \
     {\"event\": \"interact\", \"target\"?, \"who\"?}, {\"event\": \"time\", \"at_s\"}, \
     {\"event\": \"timer\", \"timer\"} (the timer's id), {\"event\": \"var\", \"name\"}, {\"event\": \"start\"}, or {\"event\": \"hit\"|\"down\", \
-    \"who\"? (the shooter), \"target\"? (the entity hit or downed)} and {\"event\": \"heard\", \
-    \"who\"? (the listener), \"target\"? (the shooter)}. `zone`, `target` and `who` are entity \
+    \"who\"? (the shooter), \"target\"? (the entity hit or downed)}, {\"event\": \"heard\", \
+    \"who\"? (the listener), \"target\"? (the shooter)} and {\"event\": \"vault\", \"who\"? (the character), \"target\"? (the obstacle)}. `zone`, `target` and `who` are entity \
     ids or names, or \"tag:<tag>\".";
 const IF_DOC: &str = "A condition over the variables: {\"var\", \"op\": \
     \"==\"|\"!=\"|\"<\"|\"<=\"|\">\"|\">=\", \"value\"}, {\"all\": [...]} or {\"any\": [...]}.";
 const DO_DOC: &str = "The commands to run, in order, as one transaction: [{\"command\", \
     \"params\"?}], at most 64; world commands, message.show and timer.start and timer.stop. A parameter \
     that takes an entity may be \"$who\" (the entity that caused the event) or \"$target\" (the zone or the target; \
-    for hit, down and heard the event's `target`).";
+    for hit, down, heard and vault the event's `target`).";
 
 fn trigger_add_spec() -> CommandSpec {
     spec(
@@ -512,7 +512,7 @@ fn check_steps(id: &str, when: &When, steps: &[Step]) -> Result<(), CommandError
             if !has {
                 return Err(bad(format!(
                     "{at}: `{placeholder}` has no value: a `{}` event has no entity for it; \
-                     `{WHO}` and `{TARGET}` belong to enter, leave, interact, hit, down and heard",
+                     `{WHO}` and `{TARGET}` belong to enter, leave, interact, hit, down, heard and vault",
                     when.event()
                 )));
             }

@@ -65,6 +65,11 @@ pub const BOB_RUN_SHARE: f64 = 1.25;
 /// ratio of the speed to it, to this power (3 times the speed is 1.4 times the cadence, a
 /// runner's against a walker's; the stride grows with what is left).
 pub const BOB_CADENCE_POWER: f64 = 0.3;
+/// How far the weapon drops out of the view while it is lowered (the character is on a
+/// vault: both hands on the wall), metres down at the hip.
+pub const LOWER_M: f64 = 0.2;
+/// How far the muzzle drops while the weapon is lowered, degrees.
+pub const LOWER_DEG: f64 = 40.0;
 
 /// How far the weapon has moved from the hip to the sights, 0 to 1, over time: the aim button
 /// held or let go starts a move from wherever it is, and the rest of the way takes
@@ -213,16 +218,22 @@ pub struct Held {
     /// its muzzle ([`crate::obstruct`]): the window's, from its ray against the simulation's
     /// solids; a pose that does not carry it holds the weapon where it is.
     pub obstruct: Obstruct,
+    /// How far the weapon is lowered out of the view, 0 to 1: the character's hands are
+    /// busy (it is on a vault), so the weapon drops [`LOWER_M`] and its muzzle comes down
+    /// [`LOWER_DEG`]. Nothing of the simulation says it: the window lowers while the
+    /// character's body is on a vault.
+    pub lower: f64,
 }
 
 impl Held {
-    /// At the hip, still.
+    /// At the hip, still, held up.
     pub const HIP: Held = Held {
         aim: 0.0,
         lag_deg: [0.0; 2],
         bob_m: [0.0; 2],
         lying: 0.0,
         obstruct: Obstruct::NONE,
+        lower: 0.0,
     };
 
     /// Where a picture takes it: fully at the hip, or fully aimed (`aiming`), still.
@@ -234,7 +245,7 @@ impl Held {
     }
 
     /// The weapon's frame from its state: the aim, the sway's lag and the bob of walking at
-    /// `speed_mps` on the clock `time_s`. Standing, and nothing in the way.
+    /// `speed_mps` on the clock `time_s`. Standing, nothing in the way, held up.
     pub fn at(aim: f64, lag_deg: [f64; 2], speed_mps: f64, time_s: f64) -> Held {
         Held {
             aim,
@@ -316,7 +327,8 @@ pub fn view_frame(eye: DVec3, forward: DVec3, lag_deg: [f64; 2]) -> Option<DMat4
 /// frame, the bob, and the model between its hip offset and its aimed one by `held.aim`; a
 /// body that lies rests it at the height of its sight (`held.lying`); what keeps it out of a
 /// solid in front of the eye draws it back and turns it up about its origin, and lifts it off
-/// the ground (`held.obstruct`, [`crate::obstruct`]). `hold` is the model's hold. `None` for
+/// the ground (`held.obstruct`, [`crate::obstruct`]); lowered while the character vaults, it
+/// drops and its muzzle comes down (`held.lower`). `hold` is the model's hold. `None` for
 /// numbers that are not finite ([`view_frame`] too).
 pub fn root_frame(eye: DVec3, forward: DVec3, held: Held, hold: &Hold) -> Option<DMat4> {
     let [lag_pitch, lag_yaw] = held.lag_deg;
@@ -329,6 +341,7 @@ pub fn root_frame(eye: DVec3, forward: DVec3, held: Held, hold: &Hold) -> Option
         lag_yaw,
         bob_right,
         bob_up,
+        held.lower,
         obstruct.back_m,
         obstruct.raise_deg,
         obstruct.lift_m,
@@ -363,6 +376,10 @@ pub fn root_frame(eye: DVec3, forward: DVec3, held: Held, hold: &Hold) -> Option
     let aim = held.aim.clamp(0.0, 1.0);
     let turn = turn.slerp(DQuat::IDENTITY, aim);
     let at = hip.lerp(aimed, aim);
+    // Lowered: the weapon drops and its muzzle comes down, about the view's x axis.
+    let lower = held.lower.clamp(0.0, 1.0);
+    let turn = turn * DQuat::from_rotation_x(-deg_to_rad(LOWER_DEG) * lower);
+    let at = at - DVec3::Y * (LOWER_M * lower);
     // The weapon's origin: at the hip or the sights, the bob aside, drawn back towards the
     // eye; about it the weapon is raised, and the whole of it is lifted off the ground.
     let origin = at + DVec3::new(bob_right, bob_up, obstruct.back_m);
@@ -512,6 +529,38 @@ mod tests {
         let ahead = -frame.z_axis.truncate();
         let pitch = rad_to_deg(ahead.y.asin());
         (yaw_of(ahead.x, ahead.z).unwrap_or(0.0), pitch)
+    }
+
+    #[test]
+    fn a_lowered_weapon_drops_and_its_muzzle_comes_down() {
+        let level = Hold {
+            hip_deg: [0.0; 3],
+            ..Hold::default()
+        };
+        let up = root_frame(EYE, look(0.0, 0.0), Held::HIP, &level).unwrap();
+        let lowered =
+            |lower: f64| root_frame(EYE, look(0.0, 0.0), Held { lower, ..Held::HIP }, &level);
+        let down = lowered(1.0).unwrap();
+        assert!(
+            (up.w_axis.y - down.w_axis.y - LOWER_M).abs() < 1e-9,
+            "the weapon drops {} m: {} against {}",
+            LOWER_M,
+            up.w_axis.y,
+            down.w_axis.y
+        );
+        let (_, up_pitch) = pointing(up);
+        let (_, down_pitch) = pointing(down);
+        assert!(
+            (up_pitch - down_pitch - LOWER_DEG).abs() < 1e-9,
+            "its muzzle comes down {LOWER_DEG} degrees: {down_pitch}"
+        );
+        // Half way is half of each; beyond the whole is no further; not a number draws nothing.
+        let half = lowered(0.5).unwrap();
+        assert!((up.w_axis.y - half.w_axis.y - 0.5 * LOWER_M).abs() < 1e-9);
+        let over = lowered(7.0).unwrap();
+        assert!((up.w_axis.y - over.w_axis.y - LOWER_M).abs() < 1e-9);
+        assert!(lowered(f64::NAN).is_none());
+        assert_eq!(Held::at(0.0, [0.0; 2], 0.0, 0.0).lower, 0.0);
     }
 
     #[test]

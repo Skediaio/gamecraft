@@ -1,7 +1,7 @@
 //! Running a scenario's triggers while playing (`docs/design/scenarios.md`, *Running*).
 //!
-//! The simulation detects `enter`, `leave`, `interact`, `time`, `timer`, `hit`, `down` and
-//! `heard` events during a tick; the
+//! The simulation detects `enter`, `leave`, `interact`, `time`, `timer`, `hit`, `down`,
+//! `heard` and `vault` events during a tick; the
 //! session adds `start` (on `sim.start`) and `var` (a variable changed). After each tick the
 //! session hands every event, in order, to [`happen`]: each enabled trigger of the running
 //! world that waits for it, whose references match and whose condition holds, runs its
@@ -215,6 +215,7 @@ impl Happening {
             | (Happening::Sim(EventKind::Heard { .. }), When::Heard { .. })
             | (Happening::Sim(EventKind::Penetrate { .. }), When::Penetrate { .. })
             | (Happening::Sim(EventKind::Ricochet { .. }), When::Ricochet { .. })
+            | (Happening::Sim(EventKind::Vault { .. }), When::Vault { .. })
             | (Happening::Start, When::Start) => true,
             (Happening::Sim(EventKind::Timer { timer }), When::Timer { timer: t }) => timer == t,
             (Happening::Sim(EventKind::Time { at_s }), When::Time { at_s: t }) => at_s == t,
@@ -436,7 +437,8 @@ fn matches(world: &World, when: &When, happening: &Happening) -> Result<Option<P
         | When::Down { who, target }
         | When::Heard { who, target }
         | When::Penetrate { who, target }
-        | When::Ricochet { who, target } => (target.as_ref(), who.as_ref(), "target"),
+        | When::Ricochet { who, target }
+        | When::Vault { who, target } => (target.as_ref(), who.as_ref(), "target"),
         _ => return Ok(Some((who, subject))),
     };
     if !passes(world, subject, wanted, field)? || !passes(world, who, filter, "who")? {

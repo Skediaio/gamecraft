@@ -332,6 +332,10 @@ pub struct Game {
     /// Whether a solid was in front of the eye at the last frame drawn: the aim is let go
     /// while so ([`Game::obstructed`]).
     obstructed: bool,
+    /// How far the player's weapon is lowered out of the view (the player is on a vault),
+    /// and what asked at the frame before.
+    lower: Aim,
+    lowering_asked: Option<bool>,
     /// Seconds of frames so far: the clock of the held weapon's motions (the simulation's
     /// stops when it is paused; this one goes on, so nothing jumps when it resumes).
     clock_s: f64,
@@ -561,6 +565,8 @@ impl Game {
             aiming_asked: None,
             obstruction: Obstruction::OPEN,
             obstructed: false,
+            lower: Aim::HIP,
+            lowering_asked: None,
             clock_s: 0.0,
             asked_view: asked,
             follow,
@@ -939,8 +945,8 @@ impl Game {
 
     /// How the first-person view holds the player's weapon this frame ([`Held`]): `None` in
     /// the third person and without a player, so nothing is held. A body that lies rests its
-    /// weapon at the height of its sight. Nothing is kept out of the weapon's way here: that
-    /// needs the eye ([`Game::held_from`]).
+    /// weapon at the height of its sight; on a vault it is lowered. Nothing is kept out of the
+    /// weapon's way here: that needs the eye ([`Game::held_from`]).
     pub fn held(&self) -> Option<Held> {
         if self.view != ViewMode::FirstPerson || self.player().is_none() {
             return None;
@@ -949,15 +955,24 @@ impl Game {
             .player()
             .and_then(|id| self.poses.at(id, self.step.alpha()))
             .map_or(0.0, |pose| rig::lying(&pose.posture));
+        let lowered = self.lower.amount();
+        // Lowered, the weapon is off the sights too, wherever the aim button is.
+        let aim = self.aim.amount() * (1.0 - lowered);
         Some(
-            Held::at(
-                self.aim.amount(),
-                self.lag_deg,
-                self.player_speed_mps(),
-                self.time_s(),
-            )
+            Held {
+                lower: lowered,
+                ..Held::at(aim, self.lag_deg, self.player_speed_mps(), self.time_s())
+            }
             .lying(lying),
         )
+    }
+
+    /// Whether the player's body is on a vault ([`gamecraft_sim::Sim::vault`]): the window
+    /// lowers what it holds until it lands.
+    fn player_vaulting(&self) -> bool {
+        self.player()
+            .and_then(|id| self.session().live().and_then(|sim| sim.vault(id)))
+            .is_some()
     }
 
     /// [`Game::held`] as the view through `camera` holds it: kept out of what is in front of
@@ -1084,12 +1099,18 @@ impl Game {
     /// Brings the held weapon's motions to this frame: the aim moves towards what the button
     /// asks from the moment it asked, and the weapon's look hangs behind the view's turn.
     fn held_motion(&mut self) {
-        // Against a solid the player does not aim: the view leaves the sights.
-        let aiming = self.controls.record().aiming && !self.obstructed;
+        let vaulting = self.player_vaulting();
+        // Against a solid the player does not aim: the view leaves the sights; nor on a vault.
+        let aiming = self.controls.record().aiming && !self.obstructed && !vaulting;
         if self.aiming_asked != Some(aiming) {
             self.aim.hold(aiming, self.clock_s);
             self.aiming_asked = Some(aiming);
         }
+        if self.lowering_asked != Some(vaulting) {
+            self.lower.hold(vaulting, self.clock_s);
+            self.lowering_asked = Some(vaulting);
+        }
+        self.lower.advance(self.clock_s);
         self.aim.advance(self.clock_s);
         self.lag_deg = self.sway.lag_deg(
             self.controls.view_yaw_deg(),
@@ -1512,6 +1533,8 @@ impl Game {
         self.aiming_asked = None;
         self.obstruction.reset();
         self.obstructed = false;
+        self.lower = Aim::HIP;
+        self.lowering_asked = None;
         let ids = self.character_ids();
         let postures = postures(self.host.session().live());
         self.poses = Poses::new(self.host.session().current_world(), ids, &postures);

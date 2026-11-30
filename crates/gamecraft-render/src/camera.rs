@@ -42,8 +42,10 @@ const DEFAULT_FOCUS_HEIGHT_M: f64 = 1.0;
 const STRAIGHT_UP_DOWN: f64 = 0.999;
 /// Near plane of a view through a character's eyes (a first-person view, whose own body is
 /// left out of the picture), metres. Ten centimetres in front of the eyes there is nothing to
-/// see: what the character holds starts lower and further.
-const NEAR_EYE_M: f64 = 0.1;
+/// see: what the character holds starts lower and further. The simulation keeps a leaning
+/// or rising eye at least this far from what is solid
+/// (`gamecraft_sim::stance::EYE_CLEARANCE_M`), so this plane never cuts into a wall.
+pub const NEAR_EYE_M: f64 = 0.1;
 /// Near plane of any other camera inside the scene, metres. Anything may be right in front
 /// of it: a third-person boom is pulled in to 0.4 m, which leaves 9 cm between the camera and
 /// the shoulder of the character it looks at.
