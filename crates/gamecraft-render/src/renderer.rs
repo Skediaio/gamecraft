@@ -4010,6 +4010,7 @@ fn upload_mesh(r: &mut vc::Renderer, m: &MeshData) -> Result<vc::MeshId, String>
         face_ids: None,
         uvs: m.uvs.as_deref(),
         wind: None,
+        skin: None,
     })
 }
 
@@ -4384,6 +4385,7 @@ fn upload_model(
             face_ids: None,
             uvs: Some(&prim.uvs),
             wind: None,
+            skin: None,
         });
         match mesh {
             Ok(mesh) => {
@@ -4459,6 +4461,7 @@ fn build_variant(
             face_ids: None,
             uvs: Some(&prim.uvs),
             wind: None,
+            skin: None,
         });
         match mesh {
             Ok(mesh) => {
@@ -5625,6 +5628,7 @@ impl Scene<'_> {
                     face_ids: None,
                     uvs: Some(&part.uvs),
                     wind: Some(&part.wind),
+                    skin: None,
                 });
                 match uploaded {
                     Ok(id) => {
