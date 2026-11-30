@@ -611,10 +611,11 @@ placement decided whether it climbed. Decisions:
 ### 2026-11-29: GameCraft pins VisionCraft by release tag
 
 `visioncraft-render` and `visioncraft-flora` are pinned to one release tag of VisionCraft in the
-root `Cargo.toml`, `tag = "v0.1.0"` (its first release), where they were pinned to a commit of
-its integration branch, `rev = "cf8993a"`, from 2026-11-18. One tag for both crates, moved on
-purpose, as the rev was (`docs/development.md`, *Updating VisionCraft*). The move to the first
-release is the occasion; the rule stands for the next ones.
+root `Cargo.toml`: `tag = "v0.1.0"` (its first release) from this day, `tag = "v0.1.1"` from
+2026-11-30; before, they were pinned to a commit of its integration branch, `rev = "cf8993a"`,
+from 2026-11-18. One tag for both crates, moved on purpose, as the rev was
+(`docs/development.md`, *Updating VisionCraft*). The move to the first release is the occasion;
+the rule stands for the next ones.
 
 **Why.** A release has a name that a person finds again and GameCraft's release notes can
 cite (the release pipeline reads the pin from the manifest for them). A commit of an
