@@ -370,6 +370,85 @@ with a description an agent can read of what is audible where. Decisions:
   per character, and a `heard` trigger that names the kind. Each is a small addition on this
   ground once a pack asks for it.
 
+### 2026-11-30: A sound reaches an ear when it does, and a shot is a blast and a crack
+
+M8, step 2: the first playable cut of sound (`design/sound.md`, *When it reaches the ear*,
+*The crack*, *Playback*). Decisions:
+
+- **A `heard` event comes at the arrival, in the tick it arrives.** A sound starts when the
+  round does (with the tick a step's events are stamped with; now for `sim.fire` between two
+  ticks) and travels at 343 m/s; the event carries `arrive_tick` and `arrive_offset_s`, the
+  distance and the direction. Chosen over an event at the start with an arrival time on it:
+  a behaviour, a trigger and a window all want to act when the sound is there, and none should
+  redo the arithmetic; the window only needs the offset to place the cue within the tick.
+  *Why 343 and not the air's own speed of sound:* the propagation rule is stated figures (10
+  dB per kilometre, 6 dB per solid); one more keeps the rule readable and the tests exact.
+- **What waits is not hashed.** The sounds on their way follow from the shots and the flight,
+  which a journal replays, as what is audible and the revealed shooters do. The state hash
+  moves only where step 1's events already made it move (what a behaviour heard and not yet
+  acted on), so every pinned hash of a world without settings, and every world at pace 1,
+  stays. A world without settings keeps its events bit for bit: no kind, no arrival.
+- **A shot is heard as a `blast`, with a band.** Near within 50 m (deafening: the blast
+  itself), middle within 500 m (the launcher's default `sound_range_m`: the edge of the old
+  rule), far beyond. Three samples per launcher cover what a pack records; the level says how
+  loud to play the one chosen. The source stays a `shot` for `sound.audible`.
+- **A crack is found from the flight, not predicted at the shot.** Each tick's stretch of a
+  round's flight is tested against every ear: the stretch in which the round's speed away from
+  the ear grows past the speed of sound sweeps it, once per flight, and the closed form of the
+  cone gives the point it comes from and the arrival. Chosen over solving the whole path at the
+  shot: a round that stops, slows below sound or is turned must not crack where it never goes,
+  and the cost is a dot product per round and ear per tick. The cutoff is 50 m of miss: beyond
+  it a crack is lost in what else there is to hear (and a game has much to hear).
+- **The crack's level is an engineering rule**: 140 dB at 1 m for a 5.56 mm round at Mach 2.6,
+  15 dB per tenfold calibre and 20 dB per tenfold speed (a shock's pressure goes with the
+  dynamic pressure and the three-quarter power of the calibre), 15 dB per tenfold miss (the
+  three-quarter power of the distance, Whitham's far field). It is stated so a pack can rely
+  on it and measurements can move it; it names no weapon.
+- **The host has an ear, and it is nobody's.** `sim.listen` puts a listener without a body at a
+  point; the window uses it while it follows nobody. Chosen over extending `sound.audible`
+  with arrivals and cracks: the window then needs a second path of its own (polling, telling
+  new sounds from heard ones), and the ear's events are exactly a character's, without a `who`.
+  Its events fire no trigger and are in no hash and no journal: the ear is not in the world.
+- **A slower pace steps softer.** `walk_db + 20 log10(pace)` for a standing or crouched
+  character at or below its walking speed, on top of the stance's level; the run keeps its
+  rule. Nothing is hashed by it: the level was never hashed, and the strides count the way,
+  not the speed.
+- **Left for the next cut**: the flyby (a sample by miss distance of the round passing), impacts
+  by material, echo, surfaces for steps, arrival times in `sound.audible`.
+
+### 2026-11-30: Sound output: Web Audio in the browser, cpal behind a feature natively, no library on top
+
+The window plays what its listener hears (`design/sound.md`, *Playback*). Decisions:
+
+- **No game audio library.** `kira` (MIT/Apache-2.0) brings a synthesizer and sampler stack
+  (through `symphonia`, MPL-2.0, which `deny.toml` allows for `smartstring` only) and has no
+  Web Audio path of its own; `rodio` and `web-audio-api` ride on `cpal`'s web backend, a
+  `ScriptProcessorNode` or an `AudioWorklet` with JS glue. What the window needs is one-shot
+  samples, placed in time, at a gain, panned: a cue computed before any output is asked, so the
+  schedule can be asserted on a null output.
+- **In the browser, Web Audio directly** through `web-sys`: the browser mixes, resamples a
+  buffer of its own rate and starts a source on its clock, sample-accurately; nothing runs per
+  sample in wasm. A context waits for the user's first press, as browsers insist; the window
+  resumes it on every press.
+- **Natively, `cpal` (Apache-2.0) with a mixer of our own**: the default output device at its
+  own format, voices resampled linearly and summed in the stream's callback, at most 48 at
+  once. On Linux `cpal` needs ALSA's development files to compile, which the build server, the
+  laptop and the CI image lack, so the output is the cargo feature `native-audio`, opt-in as
+  the gamepad is; the build without it, and every test, sound nothing through a null output.
+  *Open:* install `alsa-lib-devel` on the build server and the CI image, then make the feature
+  default and gate it (the code is written against cpal 0.18's API and compiled nowhere yet).
+- **Decoders in Rust on every target**: WAV is read by the window (PCM of 8 to 32 bits and
+  IEEE floats), OGG Vorbis through `lewton` (MIT/Apache-2.0). `symphonia` would read both and
+  is MPL-2.0.
+- **A pack names its samples in its `pack.json`** (`sounds`, an optional key): a blast per
+  weapon model at three bands, a crack per calibre at miss distances, a step and an impact. The
+  window makes its own samples from noise and sines where a pack gives none, so a play test
+  hears where a sound comes from and when before a pack has recorded anything.
+- **The mix is the window's, not the simulation's**: the level at the ear compressed (120 dB of
+  simulation into the 40 dB a speaker has, 0.6 of the distance from 120 dB in decibels), the
+  direction a pan against where the listener looks, a master volume and mute. None of it is in
+  any hash or file.
+
 ### 2026-11-29: The stance pose is fitted to the simulation, and a lean rolls about the ground under the pelvis
 
 M6, the maths of a skinned character's pose (`gamecraft-render/src/pose.rs`), built on the CPU
@@ -3124,3 +3203,14 @@ lints from breaking CI at random; no pin keeps the setup simple.
 The command spec, the JSON-lines protocol and the MCP server exist three times now (3DCraft,
 VisionCraft, GameCraft), ported each time. One shared crate would end that, at the price of a
 dependency between the projects.
+
+### Native sound output in the default build of the window (blocks sound in the desktop window)
+
+The window's sound comes out through the browser's Web Audio in wasm and through `cpal`
+natively, behind the cargo feature `native-audio` (*Sound output*, 2026-11-30), because
+`cpal` on Linux needs ALSA's development files to compile and the build server, the laptop and
+the CI image have none. To make sound the default of the desktop window: install
+`alsa-lib-devel` on the build server and on the CI image, run once
+`cargo check -p gamecraft --features native-audio` (the mixer is written against cpal 0.18's
+API and compiled nowhere yet), then make the feature default and gate it. Until then the
+browser is where sound is heard.

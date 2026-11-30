@@ -788,9 +788,19 @@ settings (`sound.set`) hears by level at the ear, a shot by its launcher's `soun
 its mounts silence, a step by speed and stance, an impact at a stated level; spherical
 spreading, the air's loss per kilometre and a loss per solid between, through the spatial
 index; `heard` events with the kind and the level, `sound.audible` at a point, deterministic
-natively and in wasm. A world without settings keeps the rule of `sound_range_m`. Open:
-playback in the window (a dependency), surfaces and materials, bands, ambience that follows
-weather and place.
+natively and in wasm. A world without settings keeps the rule of `sound_range_m`.
+Step 2, the first playable cut, built 2026-11-30 (`design/sound.md`, *When it reaches the
+ear*, *The crack*, *Playback*): in a world with settings a sound is heard when it reaches the
+ear (343 m/s: `arrive_tick`, `arrive_offset_s`, the distance and the direction), a shot as a
+`blast` with its band (near, middle, far), a supersonic round passing within 50 m as a `crack`
+before the blast, with its miss distance; the host's ear (`sim.listen`) hears the same; steps
+are softer at a slower pace. The window plays it: a pack's samples by weapon, calibre, band and
+miss distance (`pack.json`'s `sounds`) or the window's own, through Web Audio in the browser
+and through `cpal` behind `native-audio` natively (open: the default build, `decisions.md`),
+with a master volume and mute; `examples/sound-range` fires at a listener from 600 m. Open:
+sound in the default native build, the flyby, impacts by material, echo, surfaces and
+materials for steps, bands, ambience that follows weather and place, arrival times in
+`sound.audible`.
 
 ## M9: Many players
 
@@ -971,5 +981,5 @@ sandbox waits.
 2. **Cameras as data**, orthographic included: a top-down or side view described by the world.
 3. **Interface from scripts**: a HUD, a score, menus (with M10).
 4. **2D**: sprites and tile maps. Proof: **Tetris** as a pack.
-5. **Audio playback** in the window (with M8).
+5. **Audio playback** in the window (with M8; its first cut is built, M8 step 2, 2026-11-30).
 6. **An editor**, and the game-master mode as an extension (above).
