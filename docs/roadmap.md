@@ -945,7 +945,8 @@ Decided 2026-11-29. A feature that only some games need is an extension:
 The pattern is written in `architecture.md` with the first extension.
 
 - **Game-master mode in the window** (`gamecraft-gm`; built 2026-11-30 on `feat/gm-mode`,
-  awaiting its merge): the same `gm.*` commands as M2, now with the mouse and keys. A key switches between playing and directing; a free camera flies
+  merged into the integration branch the same day): the same `gm.*` commands as M2, now with the
+  mouse and keys. A key switches between playing and directing; a free camera flies
   over the map; click and drag to select characters, right-click to send them (over the
   navigation mesh), keys for hold, patrol and formation; a list of the pack's prefabs with a
   ghost under the mouse to place one; take over a character and play it; a small text HUD. Every
