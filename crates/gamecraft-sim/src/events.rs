@@ -160,6 +160,17 @@ pub enum EventKind {
         #[serde(skip_serializing_if = "Option::is_none")]
         zone: Option<String>,
     },
+    /// The character `who` landed after a fall, at `speed_mps` metres per second downwards,
+    /// and lost `damage` health ([`crate::falls`]). Faster than [`crate::FALL_SAFE_MPS`] only:
+    /// a landing nobody feels gives no event.
+    Fall {
+        /// The character that landed (`$who`).
+        who: EntityId,
+        /// Its vertical speed at the landing, metres per second downwards.
+        speed_mps: f64,
+        /// The health the landing took.
+        damage: f64,
+    },
     /// The character `who` heard a sound of `target`: a shot of the shooter, or (in a world
     /// with `sound` settings) a step of the character that made it or the impact of the
     /// shooter's projectile ([`crate::sound`]).
@@ -213,6 +224,7 @@ impl EventKind {
             EventKind::Timer { .. } => "timer",
             EventKind::Hit { .. } => "hit",
             EventKind::Down { .. } => "down",
+            EventKind::Fall { .. } => "fall",
             EventKind::Heard { .. } => "heard",
             EventKind::Penetrate { .. } => "penetrate",
             EventKind::Ricochet { .. } => "ricochet",
@@ -227,6 +239,7 @@ impl EventKind {
             | EventKind::Leave { who, .. }
             | EventKind::Interact { who, .. }
             | EventKind::Down { who, .. }
+            | EventKind::Fall { who, .. }
             | EventKind::Heard { who, .. }
             | EventKind::Vault { who, .. } => Some(*who),
             EventKind::Hit { shooter, .. }
@@ -237,7 +250,8 @@ impl EventKind {
     }
 
     /// The entity the event is about (`$target`): the zone, the interacted entity, the entity
-    /// hit or downed, or the one whose sound was heard.
+    /// hit or downed, or the shooter heard; `None` for time, timer and fall events (a fall is
+    /// about `who` alone).
     pub fn target(&self) -> Option<EntityId> {
         match self {
             EventKind::Enter { zone, .. } | EventKind::Leave { zone, .. } => Some(*zone),

@@ -828,6 +828,7 @@ Pulled forward in part (2026-11-28, play tests):
   (it swung twice as far, three times as fast); the camera itself does not bob.
   Open: a visible pose of
   the arms, a magnifying optic's field of view, a second hold for a sidearm.
+<<<<<<< HEAD
 - ~~**The held weapon stays out of the walls, and lies on the ground**~~: done 2026-11-29,
   from the owner's play test (walking into a wall drew the optic and the receiver through its
   face; lying split the weapon, its lower part under the terrain)
@@ -838,6 +839,14 @@ Pulled forward in part (2026-11-28, play tests):
   input the player could give anyway. Lying, the weapon rests at the height of its sight and
   its muzzle stays over the ground. Open: `view.render` has no solids index, so a picture is
   not kept out of a wall.
+=======
+- **A fall hurts** (the owner's play test of 2026-11-29: a jump off a building cost nothing):
+  done 2026-11-29 (`design/falls.md`). A character with `health` that lands faster than
+  6 m/s (a 1.8 m drop) loses health by the impact speed, is down at 11.5 m/s (a 6.7 m drop, two
+  storeys) and loses all of it from 16 m/s; a `fall` event, and `down` as a hit gives it. No
+  document field and no pinned hash moved. Open: hit zones (the legs), a trigger on `fall`,
+  water that softens a landing.
+>>>>>>> feat/fall-damage
 
 Begun 2026-11-28 out of turn, at the owner's request: **the controls are data**
 (`design/controls.md`, `decisions.md`). Named actions (buttons, held axes, relative axes) with

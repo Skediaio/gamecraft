@@ -127,7 +127,9 @@ true}` makes it the document, as one undo step.
 - **Movement in M0.** A character walks at `walk_speed_mps` (runs at `run_speed_mps`) at once,
   without inertia; gravity pulls it down, it lands on the terrain and on the tops of low solid
   boxes and cylinders, it steps up at most 0.35 m, and it does not climb slopes steeper than its
-  `max_slope_deg`. A solid that holds it back lets it step up onto a step its capsule's edge
+  `max_slope_deg`. A landing from a fall costs a character with `health` by its speed: nothing
+  up to 6 m/s (a jump, a 1.8 m drop), down from 11.5 m/s (a 6.7 m drop, two storeys) and all of
+  it from 16 m/s (`design/falls.md`). A solid that holds it back lets it step up onto a step its capsule's edge
   meets when the whole capsule fits there. Solid shapes push it out; plants and other
   characters do not block it.
 - **Posture.** A character stands, crouches or lies, with nine notches of height from flat on
@@ -474,33 +476,10 @@ Fighting is three components and two commands; they name no weapon, a pack fills
   target, point, normal, speed_mps, energy_j, material?, depth_m?, zone?, plate?}`; `target` is
   null for the terrain. `sim.step` and `sim.state` list the `projectiles` in flight, with each round's
   `energy_j` and how many surfaces have `turns` it.
-- **Materials.** A world's `materials` table says how hard each material is to go through
-  (`resistance_mpa`), whether it bounces a round off at a grazing angle (`ricochet_deg`) and how
-  much it turns one that goes through (`deflect_mrad_per_m`). A `material` component on an
-  entity names one for its shape and its model's collider (a collider node of the asset can name
-  one of its own in `extras.gamecraft.material`), `terrain.set {material}` for the ground, and a
-  launcher's `diameter_mm` and `penetrator` say what its round is. A round with a diameter goes
-  through what its energy lets it: a `penetrate` event `{projectile, shooter, target, point,
-  exit, normal, material, thickness_m, entry_speed_mps, entry_energy_j, speed_mps, energy_j}`;
-  one that meets a surface at a grazing angle bounces off: a `ricochet` event; one that runs out
-  of energy stops in the layer: a `hit` with its `depth_m`. Nothing names a material: every
-  round stops at the first thing it meets. `world.inspect` lists the table
-  (`design/ballistics.md`, *Materials*).
-- **Bodies** (`design/ballistics.md`, *Bodies*). Give a character a `hit_zones` component
-  (`{"type": "hit_zones"}` for the defaults: `head`, `thorax`, `abdomen`, `pelvis`, the arms and
-  the legs) and a round asks which `zone` it entered, where the character's posture puts it (a
-  prone one presents its head to a low round from the front). A `plates` component
-  (`{"zone": "thorax", "facing": "front", "material": "ceramic_plate", "thickness_m": 0.02}`,
-  a helmet `facing: "all"`) stops a round by its material's numbers (`hit` with `plate`: the body
-  takes a tenth), lets it through or bounces it off. `launcher.tissue_depth_m` (0.25 for a 5.56
-  with a steel tip) lets a round go through a limb or a body into what is behind: a `penetrate`
-  event per zone passed. Each zone has a share of the damage (`damage`, 4 for the head) and may
-  down at once above an energy (`down_above_j`); a limb's zone lowers that limb's function
-  (`sim.state` lists `limbs`): a wounded arm shoots wide and cannot aim, a wounded leg slows.
-- **`health`** `{max, current, armor}`: a hit takes `energy_j * damage_per_joule - armor` (times
-  the zone's share where the character has hit zones). At 0
   a `down` event `{who: shooter, target, zone?}`; a character that is down stops and takes no
-  input.
+  input. A landing from a fall faster than 6 m/s takes health by the speed alone (`armor` does
+  not count): a `fall` event `{who, speed_mps, damage}`, then `down` with `who` and `target` the
+  character when its health is used up.
 - **Hearing.** A shot gives a `heard` event `{who: listener, target: shooter, point}` to every
   character within the launcher's `sound_range_m`. A world with `sound` settings (`sound.set`)
   hears by level instead: `{who, target, point, kind, level_db}` for a shot, a step or an

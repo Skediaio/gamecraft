@@ -48,6 +48,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "sound-heard",
             "bodies-600-ticks",
             "vault-wall",
+            "hurting-fall",
         ]
     );
 }
@@ -101,6 +102,18 @@ fn the_vault_scenario_hashes_its_presses_its_ticks_and_its_landings() {
         .chain(["kinds".to_owned(), "landed".to_owned()])
         .collect();
     assert_eq!(labels(&o), expected);
+}
+
+#[test]
+fn the_hurting_fall_scenario_hashes_its_ticks_its_landings_and_its_health() {
+    let o = outcome("hurting-fall");
+    assert_eq!(
+        labels(&o),
+        [
+            "tick 0", "tick 60", "tick 120", "tick 180", "landings", "health"
+        ]
+    );
+    assert!(o.hashes.iter().all(|(_, h)| h.len() == 16));
 }
 
 #[test]

@@ -81,10 +81,18 @@ the simulation never sees), attachments (models mounted on a model's named socke
 `model` component, placed through sockets the host measures; `design/attachments.md`; what a
 character carries is held relative to the eye in the first person, `design/held-weapon.md`), a
 model's node animations played on the renderer by a launcher's shots (`design/animation.md`),
+<<<<<<< HEAD
 the skins of a glTF file read for both of its readers and a skinned mesh measured in its bind
 pose (`design/characters.md`; M6, begun), cables (`cable` components: two ends in their entities' frames and a sag, bent into a curve
 by the renderer; `design/cables.md`) and projects of packs layered by id are in
 (`design/projects.md`). Entities have their full orientation since 2026-11-28 (three angles,
+=======
+cables (`cable` components: two ends in their entities' frames and a sag, bent into a curve
+by the renderer; `design/cables.md`), what a landing from a fall costs a character with health
+(by its impact speed: constants of the simulation, no document field; `design/falls.md`) and
+projects of packs layered by id are in (`design/projects.md`). Entities have their full
+orientation since 2026-11-28 (three angles,
+>>>>>>> feat/fall-damage
 `gamecraft_math::Orientation`). Planned: layers, generators (forests, roads, rivers) (M3);
 rigid bodies and colliders (M4); scripts (M5).
 
@@ -127,7 +135,8 @@ solids) and the spatial index. The world is validated once and hashed once, as i
 characters' positions set to zero. Nothing that runs per tick or answers a command searches the
 world after that: the state hash, the answers and the window read those lists. `sim.input` stores
 an input record for an entity; it stays until replaced. `sim.step` advances whole ticks of 1/60 s: for each character in id order, the
-input gives a wanted velocity, gravity and the ground give the vertical motion, the solid shapes
+input gives a wanted velocity, gravity and the ground give the vertical motion (a landing from
+a fall costs health by its speed, `design/falls.md`), the solid shapes
 around it (found through the spatial index) push the body out, and in water it wades: slower by
 the depth at its feet, and it does not step into water deeper than 1.5 m. A solid model is one
 solid per box of its collider: its bounding box, or with the `mesh` collider each part of its

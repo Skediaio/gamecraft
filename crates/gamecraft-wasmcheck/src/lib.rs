@@ -132,6 +132,10 @@ pub const SCENARIOS: &[Scenario] = &[
         name: "vault-wall",
         run: scenarios::vault,
     },
+    Scenario {
+        name: "hurting-fall",
+        run: scenarios::hurting_fall,
+    },
 ];
 
 /// Plays one scenario.
