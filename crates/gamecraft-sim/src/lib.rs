@@ -2865,7 +2865,10 @@ fn waiting_from(waited: Vec<Waiting>, rest: &[EntityId]) -> Vec<Waiting> {
                 out.push(waiting);
             }
         }
-        let tried = n == 0 || before.peek().is_some_and(|waiting| waiting.tried);
+        let tried = n == 0
+            || before
+                .peek()
+                .is_some_and(|waiting| waiting.id == id && waiting.tried);
         if before.peek().is_some_and(|waiting| waiting.id == id) {
             before.next();
         }

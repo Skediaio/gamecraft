@@ -1307,6 +1307,97 @@ fn a_change_in_a_world_over_the_cap_does_not_walk_the_waiting_solids() {
 }
 
 #[test]
+fn a_solid_refused_for_the_first_time_is_said_once_whatever_waited_before_it() {
+    // Two loose shapes of low ids are made solid while the world is full: the first is
+    // refused and said once, the second is left unsaid behind it, whatever waited before
+    // (the waiting solids have higher ids, and the first of those was refused before). With
+    // room for one, the first is made and the second is refused for the first time: said
+    // once, and not again. (The flag of the next waiting entry was taken for its own, once.)
+    let mut world = flat_world(GROUND);
+    let mut loose = Vec::new();
+    for x in [-30.0, -40.0] {
+        loose.push(common::add_shape(
+            &mut world,
+            ShapeKind::Box,
+            [1.0; 3],
+            [x, GROUND, x],
+            0.0,
+            false,
+        ));
+    }
+    let mut bodies = Vec::new();
+    for n in 0..3 {
+        let x = -9.0 + 3.0 * n as f64;
+        bodies.push(body_box(
+            &mut world,
+            "Cube",
+            [1.0; 3],
+            [x, GROUND, x],
+            [0.0; 3],
+            Body::of_mass(1.0),
+        ));
+    }
+    for n in 0..gamecraft_sim::physics::MAX_BODIES + 5 {
+        let x = (n % 200) as f64 * 2.0;
+        let z = (n / 200) as f64 * 2.0;
+        common::add_shape(
+            &mut world,
+            ShapeKind::Box,
+            [0.5; 3],
+            [x, GROUND - 50.0, z],
+            0.0,
+            true,
+        );
+    }
+    let mut sim = Sim::new(world).unwrap();
+    assert!(!sim.physics().has_room());
+    assert_eq!(sim.problems().len(), 1, "{:?}", sim.problems());
+    let [first, second] = [loose[0], loose[1]];
+    assert!(first < second);
+    // Both made solid while the world is full: the first refused and said, the second not.
+    let mut next = sim.world().clone();
+    for id in loose {
+        if let Some(shape) = next.entity_mut(id).unwrap().shape_mut() {
+            shape.solid = true;
+        }
+    }
+    sim.replace_world(next).unwrap();
+    assert_eq!(sim.problems().len(), 2, "{:?}", sim.problems());
+    assert!(
+        sim.problems()[1].contains(&format!("entity {first}")),
+        "{}",
+        sim.problems()[1]
+    );
+    assert!(!sim.problems()[1].contains(&format!("entity {second}")));
+    // Room for one (a body removed with its entity): the first is made, the second is
+    // refused for the first time and said once.
+    let mut next = sim.world().clone();
+    next.remove_entities(&bodies[1..2]);
+    sim.replace_world(next).unwrap();
+    assert!(!sim.physics().has_room(), "full again");
+    assert!(sim.physics().fixed_ids().any(|id| id == first));
+    assert!(!sim.physics().fixed_ids().any(|id| id == second));
+    assert_eq!(sim.problems().len(), 3, "{:?}", sim.problems());
+    assert!(
+        sim.problems()[2].contains(&format!("entity {second}")),
+        "{}",
+        sim.problems()[2]
+    );
+    // Not said again at the next change.
+    let mut next = sim.world().clone();
+    common::add_shape(
+        &mut next,
+        ShapeKind::Sphere,
+        [1.0; 3],
+        [40.0, GROUND, 40.0],
+        0.0,
+        false,
+    );
+    sim.replace_world(next).unwrap();
+    assert_eq!(sim.problems().len(), 3, "{:?}", sim.problems());
+}
+
+#[test]
 fn a_solid_left_out_for_want_of_room_is_tried_again_at_every_take_over() {
     // The solids beyond the cap wait, and the first of them is said once. Room that a change
     // frees (two bodies removed) goes to the first of them in id order, in the listed
