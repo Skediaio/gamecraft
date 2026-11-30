@@ -362,7 +362,7 @@ mod tests {
         assert_eq!(
             clean_speed(f64::INFINITY),
             DEFAULT_SPEED_MPS,
-            "a speed that is not a number is the default, not the most"
+            "a speed that is not finite is the default, not the most"
         );
         assert_eq!(clean_speed(1e9), MAX_SPEED_MPS);
         // Not a number as an eye: the camera comes back to the origin.
