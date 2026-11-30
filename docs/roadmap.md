@@ -81,7 +81,8 @@ What they found awkward in the engine, and what follows from it:
   2026-11-19.
 - Scatter could not keep areas clear: `exclude` circles, done 2026-11-19 (names were already
   numbered).
-- Scripts cannot react (a player script is a fixed list): scripting, M5.
+- Scripts cannot react (a player script is a fixed list): scripting, M5. Triggers compute
+  since 2026-11-29 (`design/scenarios.md`, *Expressions*); statements are step 2.
 - Characters get stuck on solids without waypoints: navigation. A path is `nav.path` since
   2026-11-28 (roadmap item 4 of the large maps), and `gm.order {path: "nav"}` walks it (M7).
 
@@ -94,7 +95,7 @@ Done 2026-11-18: `apps/gamecraft`, the window on winit and wgpu, native and in t
 (Trunk), with a fixed-step loop and interpolated display, keyboard and mouse to input records,
 first- and third-person cameras, lights drawn, and `--stdin` so an agent drives the window a
 person watches; a headless Chromium smoke test walks in the browser. Gamepads since 2026-11-19 (in the browser always; natively behind the feature `native-gamepad`,
-which needs the system's libudev development files). The hash is proven equal natively and in wasm (`cargo xtask wasm-hash`, 19 scenarios, in CI)
+which needs the system's libudev development files). The hash is proven equal natively and in wasm (`cargo xtask wasm-hash`, 20 scenarios, in CI)
 since 2026-11-19. The control channel since 2026-11-28: `gamecraft --control PATH` (a Unix domain
 socket that takes the control protocol between two frames, as `--stdin` does, and wakes for a line
 when the window is hidden), `view.screenshot` (the window's frame, for any agent at the window) and
@@ -678,8 +679,15 @@ turns on.
 ## M5: Gameplay and scripts
 
 Game rules as data and code that a pack can bring: inventories, damage, equipment, the game
-mode. The scripting model is an open decision (`decisions.md`). With it, the first "military"
-pack: weapons, ballistics, damage.
+mode. The scripting model is decided (`decisions.md`, 2026-11-29, *Scripting*): Rhai behind a
+facade, a script is a rule that answers events with commands, and it keeps no state of its
+own. With it, the first "military" pack: weapons, ballistics, damage.
+
+Step 1, **expressions in triggers**, done 2026-11-29: the `if` of a trigger and the numeric
+parameters of its commands take `{"expr": "..."}`, evaluated against the running world through
+GameCraft's own portable maths (`design/scenarios.md`, *Expressions*; `expr.check`; the
+`expressions` scenario of `cargo xtask wasm-hash`). Next, step 2: statements, a `scripts`
+list, an operation budget per tick and a `tick` event.
 
 Pulled forward on 2026-11-29 for the play tests (realism first; the ballistics research of that
 day):

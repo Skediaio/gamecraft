@@ -1471,6 +1471,230 @@ pub fn hurting_fall(hashes: &mut Hashes) -> Result<(), String> {
     Ok(())
 }
 
+/// The arguments of the hard probe of the expressions: every transcendental function of the
+/// facade once, through `gamecraft_math::Portable` (a platform function that slips in is
+/// caught here, natively against Node).
+pub const EXPR_PROBES: [(&str, &str); 6] = [
+    (
+        "hard",
+        "sin(1.1) * cos(2.2) + pow(1.01, 0.37) + atan2(3.0, 7.0) + hypot(3.0, 4.0)",
+    ),
+    (
+        "angles",
+        "to_degrees(atan2(3.0, 7.0)) + to_radians(45.0) + atan(0.3) + asin(0.4) + acos(-0.5)",
+    ),
+    (
+        "logs",
+        "ln(10.0) + exp(1.5) + sqrt(2.0) + tan(0.3) + pow(2.5, 0.75)",
+    ),
+    (
+        "whole",
+        "pow(2, 40) + min(3, 2.5) + max(3, 2.5) + clamp(5, 1.5, 3) + floor(2.7) + ceil(2.2) \
+         + round(2.5) + abs(-3)",
+    ),
+    (
+        "mixed",
+        "pow(2, 0.5) + pow(2.5, 3) + hypot(1, 2.0) + atan2(1, 2) + sin(1) + ln(2)",
+    ),
+    (
+        "host",
+        "health(\"Target\") / 15 + distance(\"Shooter\", \"Target\") / 40 + \
+         position(\"Target\")[2] / 40 + ground(0, -40) + count(\"enemy\") + \
+         variable(\"limit\") / 20 + PI + E",
+    ),
+];
+
+/// Expressions of triggers on a flat range (`docs/design/scenarios.md`, *Expressions*): the
+/// probes as variables a `start` trigger sets (the state hash covers a variable through the
+/// running world's text), a rule with an `if` over the running world that fires when the
+/// shooter walks into a zone and sets a variable from `$who`, the design's example on a hit,
+/// `expr.check`'s answers, and the error of a trigger with a bad expression; hashed every
+/// second.
+pub fn expressions(hashes: &mut Hashes) -> Result<(), String> {
+    let mut session = Session::new(World::new("expressions", 29));
+    run(
+        &mut session,
+        "terrain.set",
+        &json!({"kind": "flat", "size_m": 128, "cell_m": 4}),
+    )?;
+    run(
+        &mut session,
+        "environment.set",
+        &json!({"wind_speed_mps": 0}),
+    )?;
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Shooter", "at": [0, 0], "components": [
+            {"type": "character"},
+            {"type": "launcher", "dispersion_mrad": 0, "rate_s": 0.5, "damage_per_joule": 0.002},
+            {"type": "tags", "tags": ["team:blue"]}
+        ]}),
+    )?;
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Target", "at": [0, -40], "components": [
+            {"type": "character"}, {"type": "health", "max": 150, "current": 15},
+            {"type": "tags", "tags": ["enemy"]}
+        ]}),
+    )?;
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Gate", "at": [0, -10], "components": [{"type": "zone", "radius_m": 2}]}),
+    )?;
+    run(
+        &mut session,
+        "var.set",
+        &json!({"name": "limit", "value": 20}),
+    )?;
+    for (name, source) in EXPR_PROBES {
+        let condition = (name == "host").then(|| {
+            json!({"expr": "count(\"enemy\") == 1 && variable(\"limit\") == 20 && \
+                            abs(distance(\"Shooter\", \"Target\") - 40) < 0.000001 && \
+                            abs(position(\"Target\")[2] + 40) < 0.000001"})
+        });
+        let mut trigger = json!({
+            "id": format!("probe-{name}"),
+            "when": {"event": "start"},
+            "do": [{"command": "var.set", "params": {"name": name, "value": {"expr": source}}}],
+        });
+        if let Some(condition) = condition
+            && let Some(fields) = trigger.as_object_mut()
+        {
+            fields.insert("if".into(), condition);
+        }
+        run(&mut session, "trigger.add", &trigger)
+            .map_err(|e| format!("probe {name} ({source}): {e}"))?;
+    }
+    // A rule over the event's entities: when the shooter comes into the gate, where it is.
+    run(
+        &mut session,
+        "trigger.add",
+        &json!({"id": "entered", "when": {"event": "enter", "zone": "Gate"},
+        "if": {"expr": "distance($who, $target) < 2 && ground(position($who)[0], \
+                         position($who)[2]) == 0 && count(\"team:blue\") == 1 && \
+                         variable(\"host\") > 2"},
+        "do": [
+            {"command": "var.set", "params": {"name": "who_z", "value": {"expr": "round(position($who)[2] * 1000)"}}},
+            {"command": "var.set", "params": {"name": "loss_at_gate", "value": {"expr": "max(0, 100 - health($who))"}}},
+            {"command": "message.show", "params": {"text": "At the gate.", "to": "$who", "seconds": {"expr": "1 + 0.5"}}}
+        ]}),
+    )?;
+    // The design's example: a hit that leaves the target badly hit.
+    run(
+        &mut session,
+        "trigger.add",
+        &json!({"id": "warn-when-badly-hit", "when": {"event": "hit"},
+        "if": {"expr": "health($target) > 0 && health($target) <= 20"},
+        "do": [
+            {"command": "message.show", "params": {"to": "$target", "text": "You are badly hit"}},
+            {"command": "var.set", "params": {"name": "last_loss", "value": {"expr": "max(0, 100 - health($target))"}}}
+        ]}),
+    )?;
+    // A trigger with a bad expression, as a file could hold it: reported when it runs.
+    let mut world = session.document().clone();
+    world.triggers.push(gamecraft_world::Trigger {
+        id: "broken".into(),
+        when: gamecraft_world::When::Start,
+        condition: Some(gamecraft_world::Condition::Expr(
+            "health(\"Nobody\") > 0 && 2 ** 3 == 8".into(),
+        )),
+        actions: vec![gamecraft_world::Step {
+            command: "var.set".into(),
+            params: json!({"name": "never", "value": 1}),
+        }],
+        once: true,
+        enabled: true,
+    });
+    for (name, source) in EXPR_PROBES {
+        let answer = run(&mut session, "expr.check", &json!({"source": source}))?;
+        hashes.push((format!("check {name}"), hash_text(&answer.to_string())));
+    }
+    let answer = run(
+        &mut session,
+        "expr.check",
+        &json!({"source": "helth($target) >\n 0 && $x"}),
+    )?;
+    hashes.push(("check bad".to_owned(), hash_text(&answer.to_string())));
+
+    let mut play = Play::start(world, hashes)?;
+    let started = run(&mut play.session, "sim.state", &json!({"hash": false}))?;
+    let errors = started
+        .get("trigger_errors")
+        .cloned()
+        .ok_or("sim.state lists no trigger_errors")?;
+    let text = errors.to_string();
+    play.hashes
+        .push(("broken's error".to_owned(), hash_text(&text)));
+    let vars =
+        serde_json::to_string(&play.session.current_world().vars).map_err(|e| e.to_string())?;
+    play.hashes.push(("probes".to_owned(), hash_text(&vars)));
+    // North into the gate (10 m away): eight seconds, a checkpoint at each.
+    run(
+        &mut play.session,
+        "sim.input",
+        &json!({"entity": "Shooter", "forward": 1, "yaw_deg": 0}),
+    )?;
+    let mut entered = None;
+    for _ in 0..8 {
+        let answer = run(&mut play.session, "sim.step", &json!({"ticks": 60}))?;
+        if entered.is_none()
+            && let Some(fired) = answer.get("fired").and_then(Value::as_array)
+            && let Some(hit) = fired
+                .iter()
+                .find(|f| f.get("trigger").is_some_and(|t| t == "entered"))
+        {
+            entered = Some(hit.clone());
+        }
+        checkpoint(&play.session, play.hashes)?;
+    }
+    let entered = entered.ok_or_else(|| "the shooter never entered the gate".to_owned())?;
+    let text = entered.to_string();
+    play.hashes.push(("entered".to_owned(), hash_text(&text)));
+    run(
+        &mut play.session,
+        "sim.input",
+        &json!({"entity": "Shooter", "forward": 0}),
+    )?;
+    // The design's example: a hit on the target.
+    run(
+        &mut play.session,
+        "sim.fire",
+        &json!({"entity": "Shooter", "yaw_deg": 0}),
+    )?;
+    let mut warned = None;
+    for _ in 0..2 {
+        let answer = run(&mut play.session, "sim.step", &json!({"ticks": 60}))?;
+        if warned.is_none()
+            && let Some(fired) = answer.get("fired").and_then(Value::as_array)
+        {
+            warned = fired
+                .iter()
+                .find(|f| f.get("trigger").is_some_and(|t| t == "warn-when-badly-hit"))
+                .cloned();
+        }
+        checkpoint(&play.session, play.hashes)?;
+    }
+    let warned = warned.ok_or_else(|| "the hit never reached the target's trigger".to_owned())?;
+    let text = warned.to_string();
+    play.hashes.push(("warned".to_owned(), hash_text(&text)));
+    let inspect = run(&mut play.session, "scenario.inspect", &json!({}))?;
+    let vars = inspect
+        .get("vars")
+        .cloned()
+        .ok_or("scenario.inspect lists no vars")?;
+    let messages = inspect
+        .get("messages")
+        .cloned()
+        .ok_or("scenario.inspect lists no messages")?;
+    let text = json!([vars, messages]).to_string();
+    play.hashes
+        .push(("vars and messages".to_owned(), hash_text(&text)));
+    Ok(())
+}
+
 /// Two scatters on the example world, one over the whole terrain with a minimum distance and
 /// a slope limit, one in a circle with a clearing: each answer, then the document's text.
 pub fn scatter(hashes: &mut Hashes) -> Result<(), String> {

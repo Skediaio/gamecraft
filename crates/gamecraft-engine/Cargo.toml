@@ -14,6 +14,7 @@ workspace = true
 gamecraft-math = { workspace = true }
 gamecraft-world = { workspace = true }
 gamecraft-sim = { workspace = true }
+rhai = { workspace = true }
 # The navigation mesh the `nav.` commands read (`docs/design/navigation.md`). By path: the
 # root manifest is shared with work in flight, as the crate's own manifest says.
 gamecraft-nav = { path = "../gamecraft-nav" }
@@ -22,3 +23,8 @@ serde_json = { workspace = true }
 # VisionCraft (MIT): the built-in species, for `species.list` and for checking a plant's
 # species. Used in `src/plants.rs` only (AGENTS.md rule 13).
 visioncraft-flora = { workspace = true }
+
+[dev-dependencies]
+# The maths of an expression (`src/expr.rs`) are one call of libm each: its tests compare
+# with the crate directly.
+libm = { workspace = true }

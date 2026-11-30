@@ -49,6 +49,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "bodies-600-ticks",
             "vault-wall",
             "hurting-fall",
+            "expressions",
         ]
     );
 }
@@ -171,6 +172,72 @@ fn the_zeroed_shot_scenario_hashes_its_elevation_its_hits_and_its_ticks() {
         ]
     );
     assert!(o.hashes.iter().all(|(_, h)| h.len() == 16));
+}
+
+/// The native hashes of the expressions scenario, pinned on 2026-11-29: the facade's
+/// transcendental functions through `gamecraft_math::Portable` (libm), the host functions
+/// over the running world, and the error of a bad expression with its place. They move only
+/// when a function of the facade, the world's numbers or Rhai's messages change: re-pin them
+/// then, natively and in CI's `wasm-hash` job.
+const EXPR_HASHES: [&str; 23] = [
+    "08422aeb23d2c257", // check hard
+    "6733471b2bc2ecd1", // check angles
+    "191ae216a42ba094", // check logs
+    "5e1bce942a8123e9", // check whole
+    "a18f4127d0d77c0f", // check mixed
+    "6ea35d547a794bef", // check host
+    "9e88c271b26c3af9", // check bad
+    "81bda7d872bae675", // tick 0
+    "d212d624f0079d6f", // broken's error
+    "085688d67b0bfd41", // probes
+    "a9d179096be1cfa6", // tick 60
+    "dd56fab3a4c8e105", // tick 120
+    "0b5f255f2167f001", // tick 180
+    "f0c5990f4e5f1929", // tick 240
+    "90ce16b2384642f0", // tick 300
+    "da45fdabfe9962d3", // tick 360
+    "edc8fb69a7365511", // tick 420
+    "ece021408caf92a9", // tick 480
+    "36bdd7eb2f6c86d7", // entered
+    "54fd46bf77152692", // tick 540
+    "1e0ec72dbfad2fe6", // tick 600
+    "1797badf3f23ccfc", // warned
+    "7f1f2f08fa3a7cca", // vars and messages
+];
+
+#[test]
+fn the_expressions_scenario_hashes_its_probes_rules_and_errors() {
+    let o = outcome("expressions");
+    assert_eq!(
+        labels(&o),
+        [
+            "check hard",
+            "check angles",
+            "check logs",
+            "check whole",
+            "check mixed",
+            "check host",
+            "check bad",
+            "tick 0",
+            "broken's error",
+            "probes",
+            "tick 60",
+            "tick 120",
+            "tick 180",
+            "tick 240",
+            "tick 300",
+            "tick 360",
+            "tick 420",
+            "tick 480",
+            "entered",
+            "tick 540",
+            "tick 600",
+            "warned",
+            "vars and messages",
+        ]
+    );
+    let got: Vec<&str> = o.hashes.iter().map(|(_, h)| h.as_str()).collect();
+    assert_eq!(got, EXPR_HASHES, "golden hash changed");
 }
 
 #[test]

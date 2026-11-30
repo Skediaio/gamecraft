@@ -31,7 +31,7 @@
 //! `Registration { spec, handler }`: `world_cmds.rs`, `entity_cmds.rs`, `play_cmds.rs`,
 //! `inspect_cmds.rs`, `scenario_cmds.rs`, `timer_cmds.rs`, `aim_cmds.rs`, `gm_cmds.rs`,
 //! `terrain_cmds.rs`, `view_cmds.rs`, `road_cmds.rs`, `water_cmds.rs`, `attachment_cmds.rs`,
-//! `nav_cmds.rs`, `nav_cmds.rs`, `body_cmds.rs`, .... A handler is a `fn` of its scope: a World handler
+//! `nav_cmds.rs`, `body_cmds.rs`, `expr_cmds.rs`, .... A handler is a `fn` of its scope: a World handler
 //! edits a copy of the world (`fn(&mut Edit, Params)`), a Query handler reads the session
 //! (`fn(&Session, Params)`),
 //! a Play handler works on the play state (`fn(&mut Session, Params)`). Add the command to its
@@ -48,6 +48,8 @@ pub mod controls;
 mod entity_cmds;
 mod error;
 mod example;
+mod expr;
+mod expr_cmds;
 mod find_cmds;
 mod geometry_cmds;
 mod gm_cmds;

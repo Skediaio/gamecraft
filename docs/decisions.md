@@ -559,6 +559,60 @@ whose defaults keep every existing species as it was; `FlowerShape::Bunch`,
 `BarkPattern::LeafBases`; new species). What the lock changed besides the two crates is in the
 commit that moved the pin.
 
+### 2026-11-29: Scripting: Rhai behind a facade; a script is a rule that answers events with commands
+
+**Decided by the orchestrator for the developer** (who delegated the implementation decisions
+on 2026-11-29; the three forks below were his to settle and are taken as the research
+recommended):
+
+1. **The language family is Rhai's** (Rust-like), for people who write rules by hand; agents
+   write it as well as any. Lua was the alternative: through `mlua` it is C, and in the
+   browser it needs a WASI runtime and Wasm exceptions in the page, which fails "a milestone
+   with something to see is done when it runs in Chromium".
+2. **A pack carries no compiled code in M5**: no WebAssembly module. Text files are the
+   source (2026-11-18); a compiled module would need a reproducible build, a content hash in
+   the document and a licence record before the first one lands. The WebAssembly tier stays
+   an option for hot code, only if measured need (step 4 of the scripting model).
+3. **The trust model**: a mod is untrusted code that runs in the game's process behind a work
+   limit, data caps and a registered API, not behind an operating-system boundary.
+
+**The engine's standards for it:**
+
+- **A script is a rule that answers events with commands**, and it keeps no state of its own.
+  It runs where triggers run, never in `gamecraft-sim`: in the session, after a tick, for
+  each event in order, among the triggers of that event in id order. It sees the event, the
+  variables and read-only functions over the running world; it answers with commands that run
+  as one transaction, reported as a trigger is (`fired`, `trigger_errors`). Its memory is
+  variables and components of the document, so the static hash covers it, a pack can layer it
+  and the journal replays it without recording it.
+- **Step 1 is expressions** (`design/scenarios.md`, *Expressions*): the `if` of a trigger and
+  the parameters of its commands take the text of an expression, through one facade
+  (`gamecraft-engine`, `src/expr.rs`). Rhai's maths package is left out: its sines, powers
+  and logarithms call the platform's library, against rule 3; every transcendental function
+  of the facade is one call of `gamecraft_math::Portable`, `**` is refused, and a
+  `gamecraft-wasmcheck` scenario (`expressions`) pins the bits natively and in the browser.
+- **The limit is work, never time**: a number of operations with a name
+  (`MAX_EXPR_OPERATIONS`), a depth, a string size and a count of items; over a limit is an
+  error that names the trigger and the expression, never a hang. The source is capped by the
+  file format (`MAX_EXPR_CHARS`).
+- **Errors are sentences** that name the trigger, the expression and the place (line and
+  column); `expr.check` parses a text and lists what it uses before a tick runs it;
+  `trigger.add` refuses one that does not parse. A result that is not finite is refused at
+  the boundary. Never crash: the last-resort guard stays around dispatch, and `panic_hunt`
+  runs hostile expressions while playing.
+- **One exact version of the dependency**: `rhai = "=1.27.0"` in the root `Cargo.toml`,
+  without its default features (no runtime random source for its hash seed, so the browser
+  build is deterministic) and without functions, modules, closures, the clock or custom
+  syntax; a bump is a deliberate change, as the VisionCraft release tag is, and re-pins the
+  scenario.
+- **Out of step 1**, for the steps after: statements and loops, a `scripts` list in the
+  document, an operation budget per tick shown in `sim.state`, a `tick` event, and script
+  files of a pack brought into the document when the project opens.
+
+**Why not the alternatives.** Rules as data only cannot react beyond what a comparison sees;
+scripts in the simulation would put a runtime on every target, let a mod change what moves
+next behind the tick, and make the journal record script calls.
+
 ### 2026-11-28: A scattered copy lies on its ground with its yaw about its own up; the lean is capped, then scaled
 
 `entity.scatter {align: "slope"}` existed since 2026-11-27 and was refused, because an entity
@@ -2866,6 +2920,12 @@ Candidates: rules as data only (triggers and actions that are commands); WebAsse
 with a narrow host interface (sandboxed, deterministic, any source language, runs in the browser
 too); an embedded scripting language. An agent writes any of them; what matters is sandboxing,
 determinism, hot reload and what a mod may do.
+
+**Decided 2026-11-29 by the orchestrator for the developer** (above, *Scripting: Rhai behind a
+facade*): the embedded language Rhai behind a facade of GameCraft's own functions, a script as
+a rule that answers events with commands, no compiled code in a pack in M5, and a mod as
+untrusted code behind a work limit. Step 1, expressions in triggers, is built; the entry above
+stays here until M5 is done.
 
 ### Networking model (blocks M9)
 

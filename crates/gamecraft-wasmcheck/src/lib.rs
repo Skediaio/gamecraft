@@ -14,7 +14,9 @@
 //! physics library gives the same bits on every target, and rigid bodies through the simulation
 //! itself (`bodies-600-ticks`: entities a `body` component makes dynamic, thrown onto a
 //! terrain and driven by the body commands, hashed every 60 ticks). `cargo xtask wasm-hash`
-//! runs them
+//! terrain and driven by the body commands, hashed every 60 ticks), and the expressions of
+//! triggers: the facade's transcendental functions on hard arguments, as a platform's maths that
+//! slips in is caught (`scenarios::EXPR_PROBES`). `cargo xtask wasm-hash` runs them
 //! natively (the binary of this crate) and as
 //! WebAssembly in Node (the export [`wasm_hash_report`], built with wasm-bindgen) and compares
 //! every hash. The plays are hashed every 60 ticks, so a difference names the first second
@@ -135,6 +137,10 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "hurting-fall",
         run: scenarios::hurting_fall,
+    },
+    Scenario {
+        name: "expressions",
+        run: scenarios::expressions,
     },
 ];
 

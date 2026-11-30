@@ -130,6 +130,9 @@ pub const MAX_TRIGGER_STEPS: usize = 64;
 pub const MAX_CONDITION_DEPTH: usize = 8;
 /// Most conditions inside one `all` or `any`.
 pub const MAX_CONDITION_ITEMS: usize = 64;
+/// Most characters of one expression of a trigger (its `if`, or a command parameter); the
+/// engine caps its depth and its work on top of that.
+pub const MAX_EXPR_CHARS: usize = 2000;
 /// Latest `at_s` of a `time` event, seconds of simulated time.
 pub const TRIGGER_TIME_MAX_S: f64 = 1e9;
 /// Most timers in one world.

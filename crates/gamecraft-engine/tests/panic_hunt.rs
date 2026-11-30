@@ -170,3 +170,139 @@ fn undo_redo_and_transactions_do_not_panic_in_any_state() {
         let _ = s.undo();
     }
 }
+
+/// The expressions of a trigger with hostile texts, as a file could hold them (`trigger.add`
+/// refuses the ones that do not parse): evaluated while playing, each answers or is reported
+/// as a trigger error, never a panic.
+#[test]
+fn an_expression_of_a_trigger_never_panics() {
+    use gamecraft_world::limits::MAX_EXPR_CHARS;
+    use gamecraft_world::{Condition, Step, Trigger, When};
+    let mut sources: Vec<String> = hostile_values()
+        .iter()
+        .filter_map(|v| v.as_str().map(str::to_string))
+        .collect();
+    sources.extend(
+        [
+            "((((((1))))))",
+            "\"unterminated",
+            "`multi\nline",
+            "'c",
+            "$",
+            "$who",
+            "$target + $who",
+            "**",
+            "2 ** 3",
+            "/* never closed",
+            "// comment only",
+            "\u{1F600}",
+            "health(",
+            "health()",
+            "position([1, 2, [3]])",
+            "ground(1e308, -1e308)",
+            "ground(1e308, 1e308)",
+            "pow(2, 62) * pow(2, 62)",
+            "pow(-2, 63)",
+            "9223372036854775807 - -1",
+            "-9223372036854775808 / -1",
+            "variable(\"\")",
+            "variable(\"\\u{0}\")",
+            "count(\"\\u{0}\")",
+            "count(\"\")",
+            "distance($who, [0, 0, 0])",
+            "distance([1e308, 1e308, 1e308], [-1e308, -1e308, -1e308])",
+            "\u{0}",
+            "1\n+\n2\n",
+            "to_degrees(1e308)",
+            "ln(-1.0)",
+            "\"a\" + \"b\" + \"c\" + \"d\"",
+            "[1, 2, 3] == [1, 2, 3]",
+            "#{a: 1}.b",
+            "1;\n2",
+        ]
+        .iter()
+        .map(|s| (*s).to_string()),
+    );
+    sources.push("(".repeat(1000));
+    sources.push(")".repeat(1000));
+    sources.push("1 + ".repeat(400));
+    sources.push(format!("\"{}\" + \"x\"", "b".repeat(1990)));
+    // A blank text, or one longer than the file format's limit, is refused by the world
+    // before anything runs it; the rest runs.
+    let (runs, refused): (Vec<String>, Vec<String>) = sources
+        .into_iter()
+        .partition(|s| !s.trim().is_empty() && s.chars().count() <= MAX_EXPR_CHARS);
+    let mut panics = Vec::new();
+    for (state, document) in [
+        ("example world", example_world()),
+        ("world without terrain", {
+            let mut w = example_world();
+            w.terrain = None;
+            w
+        }),
+        ("empty world", World::new("", 0)),
+    ] {
+        let mut world = document.clone();
+        for (i, source) in refused.iter().enumerate() {
+            world.triggers.push(Trigger {
+                id: format!("long-{i}"),
+                when: When::Start,
+                condition: Some(Condition::Expr(source.clone())),
+                actions: vec![Step {
+                    command: "var.set".into(),
+                    params: json!({"name": "v", "value": {"expr": source}}),
+                }],
+                once: true,
+                enabled: true,
+            });
+        }
+        let outcome = catch_unwind(AssertUnwindSafe(|| world.validate()));
+        if !matches!(outcome, Ok(Err(_))) {
+            panics.push(format!(
+                "a blank or long expression in {state} was not refused by the world"
+            ));
+        }
+        let mut world = document;
+        for (i, source) in runs.iter().enumerate() {
+            let action = Step {
+                command: "var.set".into(),
+                params: json!({"name": format!("v{i}"), "value": {"expr": source}}),
+            };
+            world.triggers.push(Trigger {
+                id: format!("if-{i}"),
+                when: When::Start,
+                condition: Some(Condition::Expr(source.clone())),
+                actions: vec![action.clone()],
+                once: true,
+                enabled: true,
+            });
+            world.triggers.push(Trigger {
+                id: format!("do-{i}"),
+                when: When::Start,
+                condition: None,
+                actions: vec![action],
+                once: true,
+                enabled: true,
+            });
+        }
+        let mut s = Session::new(world);
+        let outcome = catch_unwind(AssertUnwindSafe(|| {
+            let started = s.run("sim.start", &json!({}));
+            let stepped = s.run("sim.step", &json!({"ticks": 5}));
+            for source in runs.iter().chain(refused.iter()) {
+                let _ = s.run("expr.check", &json!({"source": source}));
+            }
+            (started, stepped)
+        }));
+        match outcome {
+            Ok((started, stepped)) => {
+                assert!(
+                    started.is_ok() && stepped.is_ok(),
+                    "{state}: {started:?} {stepped:?}"
+                );
+            }
+            Err(_) => panics.push(format!("expressions while playing in {state}")),
+        }
+    }
+    assert!(panics.is_empty(), "{}", panics.join("\n"));
+}

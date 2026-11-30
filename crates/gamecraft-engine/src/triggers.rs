@@ -11,6 +11,11 @@
 //! are `var` events run in the same pass, depth first, at most [`MAX_TRIGGER_DEPTH`] deep.
 //! A failing trigger leaves the world as it was before it and is reported, never fatal.
 //!
+//! The `if` of a trigger, and the parameters of its commands where a number, a boolean or a
+//! text is expected, may be the text of an expression (`crate::expr`,
+//! `docs/design/scenarios.md`, *Expressions*): it is evaluated when the event happens,
+//! against the running world, through one evaluator made the first time a pass needs one.
+//!
 //! The `text` of a `message.show` inside a trigger is filled in when the step runs:
 //! `{var:<name>}` becomes the variable's value (a text without quotes), `{who}` and
 //! `{target}` the names of the event's entities (their id when nameless). A placeholder
@@ -18,6 +23,7 @@
 //! and is reported once per trigger and placeholder in the trigger errors; the trigger still
 //! runs. Other braces are plain text.
 
+use crate::expr::Evaluator;
 use crate::session::Session;
 use crate::spec::Scope;
 use gamecraft_sim::{Event, EventKind, Sim};
@@ -346,6 +352,8 @@ fn run_triggers(
         .filter(|t| t.enabled && happening.same_kind(&t.when))
         .map(|t| t.id.clone())
         .collect();
+    // Made when the first expression of this pass needs one.
+    let mut evaluator: Option<Evaluator> = None;
     for id in ids {
         // Read again: an earlier trigger may have changed, disabled or removed this one.
         let Some(world) = session.live().map(Sim::world) else {
@@ -362,10 +370,15 @@ fn run_triggers(
                 continue;
             }
         };
-        if let Some(condition) = &trigger.condition
-            && !condition.holds(&world.vars, &world.objectives)
-        {
-            continue;
+        if let Some(condition) = &trigger.condition {
+            match crate::expr::holds(session, world, &mut evaluator, &id, condition, who, target) {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(why) => {
+                    record_fired(session, &id, tick, happening, Err(why));
+                    continue;
+                }
+            }
         }
         if depth >= MAX_TRIGGER_DEPTH {
             let mut names = chain.clone();
@@ -378,7 +391,7 @@ fn run_triggers(
             record_fired(session, &id, tick, happening, Err(why));
             continue;
         }
-        match run_actions(session, &trigger, tick, who, target) {
+        match run_actions(session, &mut evaluator, &trigger, tick, who, target) {
             Ok(changed) => {
                 record_fired(session, &id, tick, happening, Ok(()));
                 chain.push(id.clone());
@@ -484,6 +497,7 @@ fn substitute(
 /// step.
 fn run_actions(
     session: &mut Session,
+    evaluator: &mut Option<Evaluator>,
     trigger: &Trigger,
     tick: u64,
     who: Option<EntityId>,
@@ -492,7 +506,7 @@ fn run_actions(
     let saved_live = session.live().cloned();
     let saved_messages = session.play().messages.clone();
     let saved_pending = std::mem::take(&mut session.play_mut().pending_vars);
-    let outcome = run_steps(session, trigger, tick, who, target);
+    let outcome = run_steps(session, evaluator, trigger, tick, who, target);
     let changed = std::mem::replace(&mut session.play_mut().pending_vars, saved_pending);
     match outcome {
         Ok(()) => {
@@ -611,6 +625,7 @@ fn fill_message(
 
 fn run_steps(
     session: &mut Session,
+    evaluator: &mut Option<Evaluator>,
     trigger: &Trigger,
     tick: u64,
     who: Option<EntityId>,
@@ -621,6 +636,11 @@ fn run_steps(
         let n = i + 1;
         let at = format!("step {n} (`{}`)", crate::spec::excerpt(&step.command));
         let scope = session.spec(&step.command).map(|s| s.scope);
+        // The spec is needed whole only when a parameter is an expression.
+        let has_expression = step
+            .params
+            .as_object()
+            .is_some_and(|m| m.values().any(crate::expr::is_expression));
         match scope {
             None => {
                 return Err(format!("{at}: unknown command"));
@@ -637,6 +657,14 @@ fn run_steps(
         }
         let mut params =
             substitute(&step.params, who, target, event).map_err(|why| format!("{at}: {why}"))?;
+        let spec = has_expression
+            .then(|| session.spec(&step.command).cloned())
+            .flatten();
+        if let Some(spec) = &spec {
+            let where_ = format!("trigger `{}`, {at}", trigger.id);
+            params =
+                crate::expr::fill_params(session, evaluator, &where_, spec, params, who, target)?;
+        }
         if step.command == MESSAGE_COMMAND {
             params = fill_message(session, &trigger.id, tick, params, who, target);
         }
