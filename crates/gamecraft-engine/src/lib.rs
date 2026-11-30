@@ -43,6 +43,7 @@ mod aim_cmds;
 mod attachment_cmds;
 mod body_cmds;
 mod catalog_cmds;
+mod clock_cmds;
 mod combat_cmds;
 pub mod controls;
 mod entity_cmds;

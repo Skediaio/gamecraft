@@ -4,7 +4,7 @@ use crate::error::{CommandError, bad, failed};
 use crate::params::Params;
 use crate::session::{Edit, Handler, Registration};
 use crate::spec::{CommandSpec, ParamType as T, kind_of, param, spec};
-use gamecraft_world::{Environment, Terrain, TerrainSource, World};
+use gamecraft_world::{Date, Environment, MoonPosition, Terrain, TerrainSource, World};
 use serde_json::{Value, json};
 
 /// The commands of this module.
@@ -57,9 +57,9 @@ fn world_set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> 
     Ok(Value::Null)
 }
 
-/// Validates the part of a world that `set` writes, on an otherwise empty world (cheap: no
-/// entities), and refuses a problem as bad parameters.
-fn probe(set: impl FnOnce(&mut World)) -> Result<(), CommandError> {
+/// Validates the part of a world that a setting writes, on an otherwise empty world (cheap:
+/// no entities), and refuses a problem as bad parameters.
+pub(crate) fn probe(set: impl FnOnce(&mut World)) -> Result<(), CommandError> {
     let mut w = World::new("", 0);
     set(&mut w);
     w.validate().map_err(|e| bad(e.to_string()))
@@ -341,8 +341,10 @@ fn environment_set_spec() -> CommandSpec {
     spec(
         "environment.set",
         "Set Environment",
-        "Sets the time, the place on Earth, the weather and the exposure of the picture; only \
-         the fields given change. The date, time and latitude give the sun.",
+        "Sets the time, the date and the place on Earth, the weather and the exposure of the \
+         picture; only the fields given change. The date, the time, the latitude and the \
+         longitude give the sun, the moon and the stars; a world with a date has a clock that \
+         runs while it plays (design/clock.md: `clock.set` moves it while playing).",
         vec![
             param(
                 "time_of_day_h",
@@ -394,24 +396,124 @@ fn environment_set_spec() -> CommandSpec {
                  an exposure of its own (view.render).",
             )
             .unit("EV"),
+            param(
+                "date",
+                T::String,
+                "The Gregorian date, YYYY-MM-DD (0001-01-01 to 9999-12-31). With one the world \
+                 has a clock that runs while it plays: the date rolls over at midnight, and the \
+                 sun, the moon and the stars are those of that night at this place. null clears \
+                 it: the time then stands still while the world plays, as before the clock \
+                 existed, unless time_scale is not 1. The date says the day of the year, and \
+                 day_of_year is then what the date gives.",
+            ),
+            param(
+                "longitude_deg",
+                T::Number,
+                "Longitude, -180 (west) to 180 (east) of Greenwich: where the map is on Earth.",
+            )
+            .unit("deg"),
+            param(
+                "utc_offset_h",
+                T::Number,
+                "The time zone time_of_day_h is given in, hours ahead of UTC: -12 to 14 (3 for \
+                 Iraq, 1 for Belgium in winter and 2 in summer).",
+            )
+            .unit("h"),
+            param(
+                "time_scale",
+                T::Number,
+                "Game seconds per real second while the world plays: 1 (the default) is real \
+                 time, 60 makes a minute pass in a second, 0 freezes the clock. With a date the \
+                 clock runs; without one it runs only when this is not 1, and then the time of \
+                 day moves but no date rolls over.",
+            ),
         ],
-        "{environment: {time_of_day_h, day_of_year, latitude_deg, wind_direction_deg, \
-         wind_speed_mps, cloud_cover, mist, rain, temperature_c, sea_level_m, exposure}, sun: \
-         {azimuth_deg, elevation_deg}}",
+        &format!(
+            "{{environment: {{time_of_day_h, day_of_year, latitude_deg, date, longitude_deg, \
+             utc_offset_h, time_scale, wind_direction_deg, wind_speed_mps, cloud_cover, mist, \
+             rain, temperature_c, sea_level_m, exposure}}, sun: {{azimuth_deg, elevation_deg}}, \
+             moon: {MOON_DOC}, sidereal_deg}}"
+        ),
         json!({"time_of_day_h": 18.5, "cloud_cover": 0.6, "rain": 0.2, "exposure": 0.5}),
     )
 }
 
+/// The moon as the answers list it, in the words of the command list.
+pub(crate) const MOON_DOC: &str = "{azimuth_deg, elevation_deg, direction, above_horizon, illuminated, waxing, \
+     phase_angle_deg}";
+
+/// The moon of `env` as JSON: where it stands, whether it is up, how much of the disc is lit
+/// and whether that part grows, and the sun-moon-earth angle (`environment.set`, `clock.set`,
+/// `world.inspect`).
+pub(crate) fn moon_json(env: &Environment) -> Value {
+    let m: MoonPosition = env.moon();
+    json!({
+        "azimuth_deg": m.azimuth_deg,
+        "elevation_deg": m.elevation_deg,
+        "direction": m.direction,
+        "above_horizon": m.above_horizon,
+        "illuminated": m.illuminated,
+        "waxing": m.waxing,
+        "phase_angle_deg": m.phase_angle_deg,
+    })
+}
+
+/// The sky of `env` as `environment.set` and `clock.set` answer it: the sun, the moon and the
+/// sidereal time that follow from the date, the time and the place.
+pub(crate) fn sky_json(env: &Environment) -> Value {
+    let sun = env.sun();
+    json!({
+        "sun": {"azimuth_deg": sun.azimuth_deg, "elevation_deg": sun.elevation_deg},
+        "moon": moon_json(env),
+        "sidereal_deg": env.sidereal_rotation(),
+    })
+}
+
+/// The clock of `env` as `clock.set` and `sim.state` list it: the date (null without one), the
+/// time of day and the rate it runs at while the world plays.
+pub(crate) fn clock_json(env: &Environment) -> Value {
+    json!({
+        "date": env.date.map(|d| Value::String(d.to_text())).unwrap_or(Value::Null),
+        "time_of_day_h": env.time_of_day_h,
+        "time_scale": env.time_scale,
+    })
+}
+
 /// The environment as JSON, every field shown (a file leaves out the defaults that are not
-/// written: the air's and the exposure's).
+/// written: the air's, the exposure's and the clock's), and the day of the year as the date
+/// gives it when there is one.
 pub(crate) fn environment_json(env: &Environment) -> Result<Value, CommandError> {
     let mut v = serde_json::to_value(env).map_err(failed)?;
     if let Value::Object(m) = &mut v {
         m.insert("temperature_c".into(), json!(env.temperature_c));
         m.insert("sea_level_m".into(), json!(env.sea_level_m));
         m.insert("exposure".into(), json!(env.exposure));
+        m.insert("day_of_year".into(), json!(env.day_of_year()));
+        m.insert(
+            "date".into(),
+            env.date
+                .map(|d| Value::String(d.to_text()))
+                .unwrap_or(Value::Null),
+        );
+        m.insert("longitude_deg".into(), json!(env.longitude_deg));
+        m.insert("utc_offset_h".into(), json!(env.utc_offset_h));
+        m.insert("time_scale".into(), json!(env.time_scale));
     }
     Ok(v)
+}
+
+/// The `date` parameter of `environment.set` and `clock.set`: a date, `None` when left out, an
+/// error naming the parameter when it is not a date.
+pub(crate) fn date_param(p: &Params<'_>) -> Result<Option<Option<Date>>, CommandError> {
+    if p.is_null("date") {
+        return Ok(Some(None));
+    }
+    match p.str("date")? {
+        None => Ok(None),
+        Some(text) => Date::parse(text)
+            .map(|date| Some(Some(date)))
+            .map_err(|why| bad(format!("`date`: {why}"))),
+    }
 }
 
 fn environment_set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
@@ -436,12 +538,28 @@ fn environment_set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandE
     if let Some(day) = p.u32("day_of_year")? {
         env.day_of_year = day;
     }
+    if let Some(date) = date_param(&p)? {
+        env.date = date;
+    }
+    if let Some(v) = p.f64("longitude_deg")? {
+        env.longitude_deg = v;
+    }
+    if let Some(v) = p.f64("utc_offset_h")? {
+        env.utc_offset_h = v;
+    }
+    if let Some(v) = p.f64("time_scale")? {
+        env.time_scale = v;
+    }
+    // The date says the day of the year.
+    if let Some(date) = env.date {
+        env.day_of_year = date.day_of_year();
+    }
     probe(|w| w.environment = env.clone())?;
-    let sun = env.sun();
     let environment = environment_json(&env)?;
+    let Value::Object(mut sky) = sky_json(&env) else {
+        return Err(failed("the sky is not an object (a bug)"));
+    };
     edit.world.environment = env;
-    Ok(json!({
-        "environment": environment,
-        "sun": {"azimuth_deg": sun.azimuth_deg, "elevation_deg": sun.elevation_deg},
-    }))
+    sky.insert("environment".into(), environment);
+    Ok(Value::Object(sky))
 }

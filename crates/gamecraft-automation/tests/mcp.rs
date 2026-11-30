@@ -419,6 +419,7 @@ fn the_game_master_has_a_prompt_and_a_guide() {
         "gm.sight",
         "prefab.spawn",
         "environment.set",
+        "clock.set",
         "message.show",
         "sim.step",
         "intent",
