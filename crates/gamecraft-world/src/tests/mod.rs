@@ -5,6 +5,7 @@ mod bake;
 mod body;
 mod cable;
 mod camera;
+mod clock;
 mod combat;
 mod cooked;
 mod decals;

@@ -1,22 +1,33 @@
 //! The environment: time of day, date, place on Earth, weather and the picture's exposure;
-//! and the sun they give.
+//! and the sun, the moon and the stars they give (`sky` has the astronomy, `design/clock.md`
+//! what runs and what is hashed).
 
 use crate::WorldError;
 use crate::error::Ctx;
 use crate::limits::{
-    DAY_OF_YEAR_MAX, DAY_OF_YEAR_MIN, EXPOSURE_STOPS_MAX, LATITUDE_MAX_DEG, SEA_LEVEL_MAX_M,
-    SEA_LEVEL_MIN_M, TEMPERATURE_MAX_C, TEMPERATURE_MIN_C, TIME_OF_DAY_MAX_H, WIND_SPEED_MAX_MPS,
+    DATE_YEAR_MAX, DATE_YEAR_MIN, DAY_OF_YEAR_MAX, DAY_OF_YEAR_MIN, EXPOSURE_STOPS_MAX,
+    LATITUDE_MAX_DEG, LONGITUDE_MAX_DEG, SEA_LEVEL_MAX_M, SEA_LEVEL_MIN_M, TEMPERATURE_MAX_C,
+    TEMPERATURE_MIN_C, TIME_OF_DAY_MAX_H, TIME_SCALE_MAX, UTC_OFFSET_MAX_H, UTC_OFFSET_MIN_H,
+    WIND_SPEED_MAX_MPS,
 };
+use crate::sky;
 use gamecraft_math::{Portable, deg_to_rad, rad_to_deg, wrap_deg};
 use serde::{Deserialize, Serialize};
+
+pub use crate::sky::Date;
 
 /// Time, place and weather of a world. Every field has a default (see [`Default`]).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Environment {
-    /// Local solar time in hours, [0, 24); 12 is the sun's highest point. Default 14.
+    /// Local time in hours, [0, 24). Without a `date` it is local solar time: 12 is the sun's
+    /// highest point. With a `date` it is the clock time of the time zone `utc_offset_h`, and
+    /// the sun is at its highest near 12 as seen from `longitude_deg` (by the equation of
+    /// time). Default 14.
     pub time_of_day_h: f64,
-    /// Day of the year, 1 to 366. Default 172 (around the June solstice).
+    /// Day of the year, 1 to 366. Read only without a `date`: with one the date says the day
+    /// ([`Environment::day_of_year`]) and this is what the date gives. Default 172 (around the
+    /// June solstice).
     pub day_of_year: u32,
     /// Latitude in degrees, -90 (south pole) to 90 (north pole). Default 50.85.
     pub latitude_deg: f64,
@@ -46,7 +57,30 @@ pub struct Environment {
     /// exposure alone). Written only when not the default.
     #[serde(skip_serializing_if = "is_zero")]
     pub exposure: f64,
+    /// The Gregorian date, `YYYY-MM-DD`. With one the world has a clock that runs while it
+    /// plays ([`Environment::clock_runs`]): the date rolls over at midnight, the sun is where
+    /// the date, the time, the latitude and the longitude put it, and the moon and the stars
+    /// are those of that night. `None` in a world made before the clock existed: its sun is the
+    /// simple one of the day of the year and its time stands still while it plays. Written only
+    /// when set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub date: Option<Date>,
+    /// Longitude in degrees, -180 (west) to 180 (east) of Greenwich; the longitude of the
+    /// map's place on Earth. Default 0. Written only when not the default.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub longitude_deg: f64,
+    /// The time zone the local time is given in: hours ahead of UTC (-12 to 14; 3 for Iraq,
+    /// 1 for Belgium in winter and 2 in summer). Default 0. Written only when not the default.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub utc_offset_h: f64,
+    /// Game seconds per real second while the world plays: 1 is real time, 60 makes a minute
+    /// pass in a second, 0 freezes the clock. Default 1. Written only when not the default.
+    #[serde(skip_serializing_if = "is_default_time_scale")]
+    pub time_scale: f64,
 }
+
+/// The time scale of a world whose clock runs at the rate of real time.
+pub const REAL_TIME_SCALE: f64 = 1.0;
 
 /// The temperature of the standard atmosphere at sea level, degrees Celsius.
 pub const STANDARD_TEMPERATURE_C: f64 = 15.0;
@@ -65,6 +99,11 @@ fn is_zero(v: &f64) -> bool {
     v.to_bits() == 0f64.to_bits()
 }
 
+// Bit equality, as above.
+fn is_default_time_scale(v: &f64) -> bool {
+    v.to_bits() == REAL_TIME_SCALE.to_bits()
+}
+
 impl Default for Environment {
     fn default() -> Self {
         Environment {
@@ -79,6 +118,10 @@ impl Default for Environment {
             temperature_c: STANDARD_TEMPERATURE_C,
             sea_level_m: 0.0,
             exposure: 0.0,
+            date: None,
+            longitude_deg: 0.0,
+            utc_offset_h: 0.0,
+            time_scale: REAL_TIME_SCALE,
         }
     }
 }
@@ -92,6 +135,26 @@ pub struct SunPosition {
     pub elevation_deg: f64,
     /// Unit vector from the ground towards the sun in world axes (east +X, up +Y, north -Z).
     pub direction: [f64; 3],
+}
+
+/// Where the moon stands in the sky, and how much of its disc is lit.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MoonPosition {
+    /// Compass direction of the moon, degrees clockwise from north, [0, 360).
+    pub azimuth_deg: f64,
+    /// Angle above the horizon in degrees; negative below it.
+    pub elevation_deg: f64,
+    /// Unit vector from the ground towards the moon in world axes (east +X, up +Y, north -Z).
+    pub direction: [f64; 3],
+    /// Whether the moon is above a flat horizon (the elevation is positive).
+    pub above_horizon: bool,
+    /// Fraction of the disc that is lit, 0 (new) to 1 (full).
+    pub illuminated: f64,
+    /// Whether the lit part grows night by night: the moon is east of the sun, and lit on the
+    /// side that sets last.
+    pub waxing: bool,
+    /// The angle sun-moon-earth, degrees: 0 at full moon, 180 at new moon.
+    pub phase_angle_deg: f64,
 }
 
 /// Maximum declination of the sun (the obliquity of the ecliptic), degrees.
@@ -122,7 +185,15 @@ impl Environment {
     /// In world axes the direction is `[east, up, -north]`. All trigonometry goes through
     /// [`Portable`], so the result is the same on every platform. Out-of-range input never
     /// panics; non-finite input gives the zenith `[0, 1, 0]` as direction.
+    ///
+    /// With a `date` the sun is that of the date, the local time, the time zone, the latitude
+    /// and the longitude: the NOAA solar position, with the equation of time ([`sky::solar`]),
+    /// exact to about 0.01 degree. Without one the day of the year and the local solar time
+    /// give the sun they always did, to the bit.
     pub fn sun(&self) -> SunPosition {
+        if self.date.is_some() {
+            return self.sun_of_date();
+        }
         let day = f64::from(self.day_of_year);
         let turn = 2.0 * core::f64::consts::PI * (DECLINATION_DAY_OFFSET + day) / DAYS_PER_YEAR;
         let declination = deg_to_rad(OBLIQUITY_DEG * turn.psin());
@@ -148,6 +219,96 @@ impl Environment {
             elevation_deg,
             direction,
         }
+    }
+
+    /// The sun of the world's date ([`Environment::sun`]).
+    fn sun_of_date(&self) -> SunPosition {
+        let moment = self.moment();
+        let sun = sky::solar(moment.jd());
+        let place = sky::horizontal(
+            sun.declination_deg,
+            sun.hour_angle_deg(&moment),
+            self.latitude_deg,
+        );
+        SunPosition {
+            azimuth_deg: place.azimuth_deg,
+            elevation_deg: place.elevation_deg,
+            direction: place.direction,
+        }
+    }
+
+    /// The moon in the sky: where it stands above the map's place (its parallax taken off the
+    /// place it has from the centre of the Earth), how much of its disc is lit and whether that
+    /// part grows. The lunar orbit is Duffett-Smith's ([`sky::lunar`]), exact to about 0.2
+    /// degree; the phase is the angle between the moon's and the sun's longitude, within 0.003
+    /// of the lit fraction JPL gives (the instants of new and full moon within about half an
+    /// hour). The axes and the fallbacks are those of [`Environment::sun`].
+    pub fn moon(&self) -> MoonPosition {
+        let moment = self.moment();
+        let moon = sky::lunar(moment.since_1980());
+        let unit = sky::equatorial_unit(
+            moon.longitude_deg,
+            moon.latitude_deg,
+            sky::obliquity_deg(moment.jd()),
+        );
+        let place = moment.topocentric(unit, moon.distance_km);
+        let elongation = wrap_deg(moon.longitude_deg - moon.sun_longitude_deg);
+        let lit = ((1.0 - deg_to_rad(elongation).pcos()) / 2.0).clamp(0.0, 1.0);
+        let illuminated = if lit.is_finite() { lit } else { 0.0 };
+        MoonPosition {
+            azimuth_deg: place.azimuth_deg,
+            elevation_deg: place.elevation_deg,
+            direction: place.direction,
+            above_horizon: place.elevation_deg > 0.0,
+            illuminated,
+            waxing: elongation > 0.0 && elongation < 180.0,
+            phase_angle_deg: (180.0 - elongation).abs(),
+        }
+    }
+
+    /// The local sidereal time as an angle, degrees in [0, 360): the right ascension on the
+    /// meridian of the map's longitude at the world's time, from the mean sidereal time
+    /// ([`sky::gmst_deg`]). The stars turn with it: a star of right ascension `ra` stands at
+    /// hour angle `sidereal_rotation - ra`. Without a date the day of the year is read as one of
+    /// the year 2000 and the time as UT ([`sky::Moment::new`]).
+    pub fn sidereal_rotation(&self) -> f64 {
+        self.moment().sidereal_deg()
+    }
+
+    /// The moment of the world's date and time at its place ([`sky::Moment`]).
+    pub(crate) fn moment(&self) -> sky::Moment {
+        sky::Moment::new(
+            self.date,
+            self.day_of_year,
+            self.time_of_day_h,
+            self.utc_offset_h,
+            self.latitude_deg,
+            self.longitude_deg,
+            self.sea_level_m,
+        )
+    }
+
+    /// The day of the year the sun is computed for: what the `date` gives when there is one,
+    /// else `day_of_year`.
+    pub fn day_of_year(&self) -> u32 {
+        self.date.map_or(self.day_of_year, |d| d.day_of_year())
+    }
+
+    /// Whether the world's clock runs while it plays: a world with a `date` has one, and one
+    /// with a `time_scale` other than 1 (so a time scale alone moves the time of day, though
+    /// no date rolls over). In every other world the time stands still while it plays, as it
+    /// always did, and nothing of the clock is in the state hash.
+    pub fn clock_runs(&self) -> bool {
+        self.date.is_some() || self.time_scale.to_bits() != REAL_TIME_SCALE.to_bits()
+    }
+
+    /// Whether the two environments set the clock the same way: the date, the time of day and
+    /// the time scale are the same to the bit. What a simulation asks of a world taken over, to
+    /// know whether the change moved its clock ([`gamecraft_sim::Sim::replace_world`]).
+    pub fn same_clock_setting(&self, other: &Environment) -> bool {
+        self.date == other.date
+            && self.time_of_day_h.to_bits() == other.time_of_day_h.to_bits()
+            && self.time_scale.to_bits() == other.time_scale.to_bits()
     }
 
     /// Checks every field: finite numbers within the ranges of [`crate::limits`].
@@ -207,6 +368,38 @@ impl Environment {
             -EXPOSURE_STOPS_MAX,
             EXPOSURE_STOPS_MAX,
             " stops",
+        )?;
+        if let Some(date) = &self.date
+            && !date.is_valid()
+        {
+            return Err(ctx.invalid(
+                "environment.date",
+                date.to_text(),
+                format!(
+                    "it must be a Gregorian date, the year from {DATE_YEAR_MIN} to {DATE_YEAR_MAX}"
+                ),
+            ));
+        }
+        ctx.range(
+            "environment.longitude_deg",
+            self.longitude_deg,
+            -LONGITUDE_MAX_DEG,
+            LONGITUDE_MAX_DEG,
+            " degrees",
+        )?;
+        ctx.range(
+            "environment.utc_offset_h",
+            self.utc_offset_h,
+            UTC_OFFSET_MIN_H,
+            UTC_OFFSET_MAX_H,
+            " hours",
+        )?;
+        ctx.range(
+            "environment.time_scale",
+            self.time_scale,
+            0.0,
+            TIME_SCALE_MAX,
+            " game seconds per real second",
         )?;
         Ok(())
     }
