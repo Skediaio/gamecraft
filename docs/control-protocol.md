@@ -240,7 +240,6 @@ is `{"var", "op": "==" | "!=" | "<" | "<=" | ">" | ">=", "value"}`, `{"all": [..
 `{"any": [...]}`; `do` is `[{"command", "params"?}]`. Events in a step's answer: `{tick, event:
 "enter" | "leave", who, zone}`, `{tick, event: "interact", who, target}`, `{tick, event: "time",
 at_s}`, `{tick, event: "var", name}`, `{tick, event: "start"}`, `{tick, event: "hit", projectile,
-<<<<<<< HEAD
 shooter, target (null for the terrain), point, normal, speed_mps, energy_j, material?, depth_m?,
 zone?, plate?}`
 (`material` when the surface is made of one, `depth_m` how far the round went into it before it
@@ -259,14 +258,9 @@ hit zones), `{tick, event: "heard", who, target, point, kind?, level_db?}` (`kin
 `footstep` or `impact` and `level_db` the level at the listener's ear in a world with `sound`
 settings, where steps and impacts are heard too; both are left out in a world without them,
 where a shot is heard within `sound_range_m`: `design/sound.md`), `{tick, event: "vault", who,
-target, kind: "over" | "onto", height_m}`. A trigger's commands run as one
-=======
-shooter, target (null for the terrain), point, normal, speed_mps, energy_j}`, `{tick, event:
-"down", who, target}`, `{tick, event: "heard", who, target, point}` and `{tick, event: "fall", who,
-speed_mps, damage}` (a landing from a fall that cost `who` health, `design/falls.md`; it gives
-`down` too when it used the health up, with `who` and `target` the same character). A trigger's
-commands run as one
->>>>>>> feat/fall-damage
+target, kind: "over" | "onto", height_m}` and `{tick, event: "fall", who, speed_mps, damage}`
+(a landing from a fall that cost `who` health, `design/falls.md`; it gives `down` too when it used
+the health up, with `who` and `target` the same character). A trigger's commands run as one
 all-or-nothing transaction on the running world; a failure is reported (`fired` with `ok:
 false`, `trigger_errors`) and changes nothing. Triggers fired by triggers nest at most 32 deep.
 

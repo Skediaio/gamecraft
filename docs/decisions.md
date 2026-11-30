@@ -2739,7 +2739,36 @@ with a 5.56 mm round. What was built: `design/ballistics.md`, *The sight*.
 - **Not yet:** the measured height handed over by the host; penetration, ricochet and
   materials; hit zones, plates and tissue (the research's steps 2 and 3).
 
-<<<<<<< HEAD
+### 2026-11-29: A landing hurts by its impact speed: three constants of the engine, not a setting of the world
+
+From the owner's play test in a real-place map: a jump off a building cost nothing, and realism
+comes first. What was built: `design/falls.md`.
+
+- **A line over a safe speed, and all of it from a fatal speed.** Nothing up to 6 m/s (a 1.8 m
+  drop, a jump); `FALL_DAMAGE_PER_MPS` * (`v` - 6) from there, 100 health at 11.5 m/s (a 6.7 m
+  drop: two storeys), so a character with the default health is down; everything from 16 m/s
+  (13 m: four storeys, the LD50 of the trauma literature), whatever the health. Between the two
+  the line goes on: a character with more health than 100 loses the same and stays up until it
+  is used up. Chosen over a curve in the kinetic energy (`v^2`): pinned at the same three
+  speeds the two differ by little, and a line in `v` is what the brief asked for and what a
+  test checks by hand.
+- **The speed is the tick's end speed**, the one the movement already computes (semi-implicit
+  Euler): the closed form of the drop within half a tick of gravity. No second integration, no
+  contact query: a landing is where the feet reach the ground, on the terrain or on the top of a
+  solid, as the movement already finds it.
+- **Constants of the simulation (`gamecraft_sim::falls`), no `falls` setting of the world.** A
+  setting is a field of the document, a command, its validation and its place in the hash; no
+  pack needs another curve, and by rule 16 a knob waits for the second pack that asks. Added
+  then, it is written only when set, as the sight's two fields are, and moves no hash. So no
+  document changes: a world in which nobody lands faster than 6 m/s keeps its text and every
+  pinned hash (health was hashed already; only a landing that hurts writes it).
+- **`armor` does not count.** A vest stops no landing: the loss comes off `current` alone.
+- **`fall {who, speed_mps, damage}`, and `down` as a hit gives it.** A trigger on `down` fires
+  for a fall as for a shot, so "when the last enemy is down" needs no change. No trigger on
+  `fall` itself yet: five small edits (`When::Fall` and its matches), left for the pack that
+  wants a hurt leg without a down. Hit zones, when they come, put the loss on the legs
+  (`design/falls.md`, *Open*).
+
 ### 2026-11-29: A vault is a press and a fixed path, the eye keeps clear of what is solid, and jump stands a body up
 
 The owner's play test of the stance work: a character should get over a wall it could step
@@ -2776,37 +2805,6 @@ the simulation; nothing of it is in the document.
   `stance: "stand"` takes.** In the simulation, so every host gets it; the jump itself waits
   for a body that stands. The window also mutes the key until it is let go and turns a toggled
   crouch or prone off, so for a player the press stands up and never jumps.
-=======
-### 2026-11-29: A landing hurts by its impact speed: three constants of the engine, not a setting of the world
-
-From the owner's play test in a real-place map: a jump off a building cost nothing, and realism
-comes first. What was built: `design/falls.md`.
-
-- **A line over a safe speed, and all of it from a fatal speed.** Nothing up to 6 m/s (a 1.8 m
-  drop, a jump); `FALL_DAMAGE_PER_MPS` * (`v` - 6) from there, 100 health at 11.5 m/s (a 6.7 m
-  drop: two storeys), so a character with the default health is down; everything from 16 m/s
-  (13 m: four storeys, the LD50 of the trauma literature), whatever the health. Between the two
-  the line goes on: a character with more health than 100 loses the same and stays up until it
-  is used up. Chosen over a curve in the kinetic energy (`v^2`): pinned at the same three
-  speeds the two differ by little, and a line in `v` is what the brief asked for and what a
-  test checks by hand.
-- **The speed is the tick's end speed**, the one the movement already computes (semi-implicit
-  Euler): the closed form of the drop within half a tick of gravity. No second integration, no
-  contact query: a landing is where the feet reach the ground, on the terrain or on the top of a
-  solid, as the movement already finds it.
-- **Constants of the simulation (`gamecraft_sim::falls`), no `falls` setting of the world.** A
-  setting is a field of the document, a command, its validation and its place in the hash; no
-  pack needs another curve, and by rule 16 a knob waits for the second pack that asks. Added
-  then, it is written only when set, as the sight's two fields are, and moves no hash. So no
-  document changes: a world in which nobody lands faster than 6 m/s keeps its text and every
-  pinned hash (health was hashed already; only a landing that hurts writes it).
-- **`armor` does not count.** A vest stops no landing: the loss comes off `current` alone.
-- **`fall {who, speed_mps, damage}`, and `down` as a hit gives it.** A trigger on `down` fires
-  for a fall as for a shot, so "when the last enemy is down" needs no change. No trigger on
-  `fall` itself yet: five small edits (`When::Fall` and its matches), left for the pack that
-  wants a hurt leg without a down. Hit zones, when they come, put the loss on the legs
-  (`design/falls.md`, *Open*).
->>>>>>> feat/fall-damage
 
 ## Open
 

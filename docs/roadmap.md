@@ -94,7 +94,7 @@ Done 2026-11-18: `apps/gamecraft`, the window on winit and wgpu, native and in t
 (Trunk), with a fixed-step loop and interpolated display, keyboard and mouse to input records,
 first- and third-person cameras, lights drawn, and `--stdin` so an agent drives the window a
 person watches; a headless Chromium smoke test walks in the browser. Gamepads since 2026-11-19 (in the browser always; natively behind the feature `native-gamepad`,
-which needs the system's libudev development files). The hash is proven equal natively and in wasm (`cargo xtask wasm-hash`, 18 scenarios, in CI)
+which needs the system's libudev development files). The hash is proven equal natively and in wasm (`cargo xtask wasm-hash`, 19 scenarios, in CI)
 since 2026-11-19. The control channel since 2026-11-28: `gamecraft --control PATH` (a Unix domain
 socket that takes the control protocol between two frames, as `--stdin` does, and wakes for a line
 when the window is hidden), `view.screenshot` (the window's frame, for any agent at the window) and
@@ -828,7 +828,6 @@ Pulled forward in part (2026-11-28, play tests):
   (it swung twice as far, three times as fast); the camera itself does not bob.
   Open: a visible pose of
   the arms, a magnifying optic's field of view, a second hold for a sidearm.
-<<<<<<< HEAD
 - ~~**The held weapon stays out of the walls, and lies on the ground**~~: done 2026-11-29,
   from the owner's play test (walking into a wall drew the optic and the receiver through its
   face; lying split the weapon, its lower part under the terrain)
@@ -839,14 +838,12 @@ Pulled forward in part (2026-11-28, play tests):
   input the player could give anyway. Lying, the weapon rests at the height of its sight and
   its muzzle stays over the ground. Open: `view.render` has no solids index, so a picture is
   not kept out of a wall.
-=======
 - **A fall hurts** (the owner's play test of 2026-11-29: a jump off a building cost nothing):
   done 2026-11-29 (`design/falls.md`). A character with `health` that lands faster than
   6 m/s (a 1.8 m drop) loses health by the impact speed, is down at 11.5 m/s (a 6.7 m drop, two
   storeys) and loses all of it from 16 m/s; a `fall` event, and `down` as a hit gives it. No
   document field and no pinned hash moved. Open: hit zones (the legs), a trigger on `fall`,
   water that softens a landing.
->>>>>>> feat/fall-damage
 
 Begun 2026-11-28 out of turn, at the owner's request: **the controls are data**
 (`design/controls.md`, `decisions.md`). Named actions (buttons, held axes, relative axes) with

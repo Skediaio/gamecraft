@@ -112,13 +112,9 @@ hash.
 `health {max, current, armor}`: a hit takes `energy_j * damage_per_joule - armor` (at least 0)
 from `current`. Reaching 0 produces a `down` event and the character stops taking input. What
 "down" means for a game (respawn, lose, a body that can be looted) is the pack's triggers. A
-<<<<<<< HEAD
 character with hit zones takes that damage zone by zone, with each zone's share, and a zone's
-rule can down it at once: *Bodies*.
-=======
-landing from a fall takes health the same way, by its impact speed alone (`falls.md`): a `fall`
-event, and `down` when it used up the health.
->>>>>>> feat/fall-damage
+rule can down it at once: *Bodies*. A landing from a fall takes health the same way, by its
+impact speed alone (`falls.md`): a `fall` event, and `down` when it used up the health.
 
 ## Perception and behaviour
 
