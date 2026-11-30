@@ -215,7 +215,7 @@ between playing and directing:
 | H | the selected characters hold where they stand |
 | T | a patrol: click the points on the ground, Enter (or T again) sends it, Esc calls it off |
 | F | the next formation of the next move or patrol (none, line, wedge, column) |
-| G | play the first selected character; G again gives it back to its behaviour (`sim.release`) |
+| G | play the first selected character; G again gives it back to its behaviour (`sim.release`); one without a behaviour of its own is asked to stand still, as nothing else would stop its last input |
 | Delete | remove the selected entities (`entity.remove_many`) |
 | Tab | the list of the world's prefabs: type to search, the arrows or the wheel choose, Enter takes one, and its ghost follows the cursor |
 | a click (with a ghost) | place it there (`prefab.spawn`); again and again; R turns it by 90 degrees; Tab or Esc stops |

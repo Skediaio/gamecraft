@@ -216,6 +216,7 @@ impl Game {
                 Effect::Released(id) => {
                     if self.gm.driven == Some(id) {
                         self.gm.driven = None;
+                        self.gm_stand_still(id);
                     }
                     self.sent = None;
                 }
@@ -224,6 +225,27 @@ impl Game {
                     self.sent = None;
                 }
             }
+        }
+    }
+
+    /// A character the mode gives back without a behaviour of its own is asked to stand still
+    /// where it stands: the input it was given holds until another replaces it (`sim.input`),
+    /// and `sim.release` only hands a character with a behaviour back to it, so nothing else
+    /// would stop it walking. One with a behaviour is left alone: its behaviour decides again
+    /// from the next tick, and an input after the release would take it over again.
+    fn gm_stand_still(&mut self, id: EntityId) {
+        let still = self
+            .host
+            .session()
+            .current_world()
+            .entity(id)
+            .filter(|e| e.character().is_some() && e.behaviour().is_none())
+            .map(|e| e.rotation_y_deg);
+        let Some(yaw_deg) = still else {
+            return;
+        };
+        if let Err(e) = InputRecord::still(yaw_deg).send(self.host.session_mut(), id) {
+            self.error(e);
         }
     }
 

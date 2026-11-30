@@ -9,7 +9,9 @@
 //!   the navigation mesh (`path: "nav"`: the world has terrain).
 //! - The list of prefabs, narrowed by a search; a ghost under the cursor; a click spawns it.
 //! - Take a character over and play it as the window's own; F10 gives it back (`sim.release`)
-//!   and returns to the camera; F10 again resumes the window's own character.
+//!   and returns to the camera; F10 again resumes the window's own character. A character
+//!   without a behaviour of its own stands still once it is given back (nothing else would
+//!   stop its last input).
 //! - The rule changed over the control channel (`view.set`) is honoured at the next frame.
 //!
 //! Only with the cargo feature `game-master`.
@@ -41,8 +43,9 @@ use serde_json::{Value, json};
 const SIZE: [f64; 2] = [960.0, 540.0];
 
 /// A world of three characters with a behaviour of their own (so the window's, or the game
-/// master's, input takes them over) on flat ground, and prefabs to place, as `view` says it is
-/// seen.
+/// master's, input takes them over) on flat ground, a fourth without one (nothing takes it
+/// over: the input it is given holds until another replaces it), and prefabs to place, as
+/// `view` says it is seen.
 fn skirmish(view: View) -> World {
     let mut world = World::new("Skirmish", 3);
     world.terrain = Some(Terrain {
@@ -69,6 +72,14 @@ fn skirmish(view: View) -> World {
             })
             .unwrap();
     }
+    world
+        .add_entity(EntityDraft {
+            name: "Walker".into(),
+            position: [2.0, 0.0, 7.0],
+            components: vec![Component::Character(Character::default())],
+            ..EntityDraft::default()
+        })
+        .unwrap();
     world.prefabs.push(Prefab {
         id: "crate".into(),
         name: "Crate".into(),
@@ -182,6 +193,16 @@ fn character(game: &Game, name: &str) -> EntityId {
 
 fn taken_over(game: &Game, id: EntityId) -> bool {
     game.session().live().unwrap().is_taken_over(id)
+}
+
+/// Where a character stands in the running world.
+fn position(game: &Game, id: EntityId) -> [f64; 3] {
+    game.session().current_world().entity(id).unwrap().position
+}
+
+/// Whether two places are the same to within a millimetre on every axis.
+fn same_place(a: [f64; 3], b: [f64; 3]) -> bool {
+    (0..3).all(|axis| (a[axis] - b[axis]).abs() <= 1e-3)
 }
 
 fn near(a: f64, b: f64) -> bool {
@@ -717,5 +738,82 @@ fn a_restart_forgets_the_camera_and_the_character_taken_over() {
     assert!(
         !taken_over(&game, sentry),
         "the new simulation knows no take-over"
+    );
+}
+
+#[test]
+fn a_character_without_a_behaviour_stands_still_once_it_is_given_back() {
+    let mut game = playing();
+    camera_up(&mut game);
+    overview(&mut game);
+    let walker = character(&game, "Walker");
+    assert!(
+        game.session()
+            .current_world()
+            .entity(walker)
+            .unwrap()
+            .behaviour()
+            .is_none()
+    );
+    click_at(&mut game, Input::MouseLeft, DVec3::new(2.0, 0.9, 7.0));
+    assert_eq!(
+        game.game_master().unwrap().selection().as_slice(),
+        &[walker]
+    );
+    press(&mut game, Input::KeyG);
+    assert_eq!(
+        game.player(),
+        Some(walker),
+        "it is played as the window's own"
+    );
+    // Holding W walks it; with no behaviour to take over from, it is not marked taken over.
+    let start = position(&game, walker);
+    game.input(Input::KeyW, true);
+    frames(&mut game, 15);
+    assert!(!taken_over(&game, walker));
+    assert!(!same_place(position(&game, walker), start), "it walks");
+    // G while W is still held gives it back: it stands still from then on, also once W is
+    // let go (a character without a behaviour keeps its last input unless it is given one).
+    press(&mut game, Input::KeyG);
+    assert_eq!(game.game_master().unwrap().state(), State::Camera);
+    assert!(last(&game, "sim.release")["entity"] == walker.0);
+    frames(&mut game, 10);
+    let given_back = position(&game, walker);
+    game.input(Input::KeyW, false);
+    frames(&mut game, 60);
+    assert!(
+        same_place(position(&game, walker), given_back),
+        "a character given back stands where it was: {:?} then {:?}",
+        given_back,
+        position(&game, walker)
+    );
+    // The same by F10 from a take-over: released, and the window resumes its own.
+    overview(&mut game);
+    click_at(
+        &mut game,
+        Input::MouseLeft,
+        DVec3::new(given_back[0], given_back[1] + 0.9, given_back[2]),
+    );
+    assert_eq!(
+        game.game_master().unwrap().selection().as_slice(),
+        &[walker]
+    );
+    press(&mut game, Input::KeyG);
+    assert_eq!(game.player(), Some(walker));
+    game.input(Input::KeyW, true);
+    frames(&mut game, 15);
+    assert!(!same_place(position(&game, walker), given_back), "it walks");
+    assert_eq!(game.input(Input::F10, true), None);
+    game.input(Input::F10, false);
+    assert_eq!(game.game_master().unwrap().state(), State::Playing);
+    frames(&mut game, 10);
+    let given_back = position(&game, walker);
+    game.input(Input::KeyW, false);
+    frames(&mut game, 60);
+    assert!(
+        same_place(position(&game, walker), given_back),
+        "given back by F10 it stands still too: {:?} then {:?}",
+        given_back,
+        position(&game, walker)
     );
 }
