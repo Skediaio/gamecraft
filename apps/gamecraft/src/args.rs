@@ -39,6 +39,7 @@ engine's example valley opens.
   --follow NAME      the character the camera follows, by its name (default: the first
                      character by id); a name no character has is refused
   --help             print this
+  --version          print the version and stop, before a window opens
 
 Keys: W/S forward and back, A/D strafe, Shift run, Space jump, E interact, mouse look (click
 the window to lock the pointer, Esc releases it), F1 first or third person (where the world
@@ -47,7 +48,7 @@ Gamepad: left stick walks, right stick looks, stick click or left trigger runs, 
 jumps, west interacts, right trigger fires, start pauses, select switches the view.";
 
 /// The flags it knows, for the nearest name in an error.
-const FLAGS: [&str; 10] = [
+const FLAGS: [&str; 11] = [
     "--stdin",
     "--control",
     "--quality",
@@ -58,6 +59,7 @@ const FLAGS: [&str; 10] = [
     "--shadow-filter",
     "--shadow-radius",
     "--help",
+    "--version",
 ];
 
 /// What the command line asks for.
@@ -86,6 +88,8 @@ pub struct Args {
     pub follow: Option<String>,
     /// Print the usage and stop.
     pub help: bool,
+    /// Print the version and stop, before a window opens (`--version` or `-V`).
+    pub version: bool,
 }
 
 /// Reads the arguments (without the program's name). The error names the argument and what is
@@ -127,6 +131,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
                 out.pack = Some(PathBuf::from(value));
             }
             "--help" | "-h" => out.help = true,
+            "--version" | "-V" => out.version = true,
             "--quality" => {
                 let value = args
                     .next()
@@ -208,12 +213,29 @@ fn distance(a: &str, b: &str) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{FLAGS, USAGE};
+    use super::{FLAGS, USAGE, parse};
 
     #[test]
     fn the_usage_names_every_flag() {
         for flag in FLAGS {
             assert!(USAGE.contains(flag), "the usage does not name {flag}");
+        }
+    }
+
+    #[test]
+    fn the_version_is_printed_before_a_window_opens() {
+        for raw in [
+            vec!["--version"],
+            vec!["-V"],
+            vec!["--quality", "low", "--version"],
+        ] {
+            let args = parse(raw.iter().map(|arg| (*arg).to_owned())).unwrap();
+            assert!(args.version, "{raw:?} does not ask for the version");
+            assert!(!args.help, "{raw:?} is not --help");
+        }
+        for raw in [vec!["--help"], vec![], vec!["world.gamecraft"]] {
+            let args = parse(raw.iter().map(|arg| (*arg).to_owned())).unwrap();
+            assert!(!args.version, "{raw:?} asks for the version");
         }
     }
 }

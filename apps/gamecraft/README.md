@@ -19,8 +19,11 @@ cargo run -p gamecraft --release -- --follow Scout my.gamecraft   # whom the cam
 ```
 
 A release (a tag `v*`, `.github/workflows/release.yml`) ships the window next to the CLI:
-`gamecraft-<tag>-x86_64-linux` with its `.sha256` (`sha256sum -c <file>.sha256`), built for
-Linux x86_64; it needs a Vulkan driver.
+`gamecraft-<tag>-x86_64-linux`, built for Linux x86_64, with `SHA256SUMS` over the files of
+the release (`docs/releasing.md`); it needs a Vulkan driver. The same release has the two in
+one file that needs no install, `gamecraft-<tag>-x86_64.AppImage`: double-click it for the
+window, or put `cli` first for the command line (`./gamecraft-<tag>-x86_64.AppImage cli --help`).
+`gamecraft --version` prints the version without opening a window.
 
 **The device asks the adapter for its buffer limits.** The window's wgpu device is asked for
 wgpu's default limits with the three buffer limits (`maxBufferSize`,

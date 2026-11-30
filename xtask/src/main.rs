@@ -1,5 +1,7 @@
-//! `cargo xtask layers | wasm | wasm-hash | ci | release-check`: the workspace's own checks.
+//! `cargo xtask layers | wasm | wasm-hash | ci | release-check | appimage`: the workspace's own
+//! checks, and the AppImage of a release.
 
+mod appimage;
 mod layers;
 mod release_check;
 mod wasm_hash;
@@ -7,7 +9,7 @@ mod wasm_hash;
 use std::collections::BTreeMap;
 use std::process::{Command, ExitCode};
 
-const USAGE: &str = "usage: cargo xtask <layers|wasm|wasm-hash|ci|release-check>
+const USAGE: &str = "usage: cargo xtask <layers|wasm|wasm-hash|ci|release-check|appimage>
   layers        check the layer table, forbidden dependencies and workspace lints
   wasm          cargo check --target wasm32-unknown-unknown for layers L0 to L4 and the
                 window app (its page is wasm-only code)
@@ -17,7 +19,11 @@ const USAGE: &str = "usage: cargo xtask <layers|wasm|wasm-hash|ci|release-check>
   release-check <tag> [--main-ref <ref>]
                 check a release tag against the manifest of its commit and print the release
                 notes (docs/releasing.md); with --main-ref, a release tag's commit must be on
-                that full ref (refs/remotes/origin/main), a pre-release's may be on any branch";
+                that full ref (refs/remotes/origin/main), a pre-release's may be on any branch
+  appimage --tag <tag> --out <dir>
+                the AppImage of the release binaries, one file with the window and the CLI
+                (docs/releasing.md): builds the AppDir, downloads the pinned appimagetool and
+                runtime, checks their sha256 and runs the tool";
 
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
@@ -28,10 +34,15 @@ fn main() -> ExitCode {
         (Some("wasm"), None) => run_wasm(),
         (Some("wasm-hash"), None) => wasm_hash::run(&cargo()),
         (Some("ci"), None) => run_ci(),
-        // The only command with arguments of its own.
+        // The two commands with arguments of their own.
         (Some("release-check"), Some((first, rest))) => {
             release_check::main(std::iter::once(first).chain(rest))
         }
+        (Some("appimage"), extra) => appimage::main(
+            extra
+                .into_iter()
+                .flat_map(|(first, rest)| std::iter::once(first).chain(rest)),
+        ),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);

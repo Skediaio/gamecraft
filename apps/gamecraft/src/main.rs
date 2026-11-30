@@ -16,6 +16,10 @@ fn main() -> std::process::ExitCode {
         println!("{}", gamecraft::args::USAGE);
         return ExitCode::SUCCESS;
     }
+    if args.version {
+        println!("gamecraft {}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
     if let (Some(path), Some(pack)) = (&args.world, &args.pack)
         && path.is_dir()
     {

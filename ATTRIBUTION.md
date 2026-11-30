@@ -41,6 +41,7 @@ change.
 |---|---|---|
 | root `Cargo.toml`, `crates/gamecraft-sim/src/physics.rs` | `rapier3d-f64` 0.36.1 (with `parry3d-f64`), a dependency pinned exactly and kept behind the physics adapter; nothing of it is ported or copied (`docs/design/physics.md`) | Apache-2.0 |
 | root `Cargo.toml`, `crates/gamecraft-engine/src/expr.rs` | `rhai` 1.27.0 (with `rhai_codegen`), the language of the expressions of triggers: a dependency pinned exactly, built without its default features and kept behind the facade, which registers GameCraft's own portable maths instead of Rhai's; nothing of it is ported or copied (`docs/design/scenarios.md`, *Expressions*); it brings `smartstring` 1.0.1, the one dependency under the MPL-2.0 (`deny.toml`'s single licence exception) | MIT OR Apache-2.0 || `tools/characters/base_body.py` | [Anny](https://github.com/naver/anny) 0.6.2, a Python package the script imports to build the base body's rest mesh and rig on the CPU; installed only as `anny[examples]` (never `anny[smpl]`, never the `smplx` topology, which are non-commercial); nothing of its code is copied | Apache-2.0 |
+| `xtask/src/appimage.rs` (the AppImage of a release) | The type 2 runtime of AppImage/type2-runtime, release 20251108, starts `gamecraft-<tag>-x86_64.AppImage`: downloaded when the AppImage is packed, checked against the sha256 pinned there, and shipped with its licence in the AppImage's `usr/share/licenses/type2-runtime`. appimagetool 1.9.1 packs the file and is not part of it | MIT |
 
 ## Assets made from others' data
 
