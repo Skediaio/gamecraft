@@ -1898,7 +1898,7 @@ impl Sim {
                     }
                     None => (None, Vec::new()),
                 };
-                let next = around.step(state, character, input, course, &discs);
+                let next = around.step(state, character, input.as_ref(), course, &discs);
                 if let Some(entity) = self.world.entity_mut(id) {
                     entity.position = next.position;
                     entity.rotation_y_deg = next.rotation_y_deg;

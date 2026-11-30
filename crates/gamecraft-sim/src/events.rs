@@ -229,9 +229,9 @@ impl EventKind {
             | EventKind::Down { who, .. }
             | EventKind::Heard { who, .. }
             | EventKind::Vault { who, .. } => Some(*who),
-            EventKind::Penetrate { shooter, .. } | EventKind::Ricochet { shooter, .. } => {
-                Some(*shooter)
-            }
+            EventKind::Hit { shooter, .. }
+            | EventKind::Penetrate { shooter, .. }
+            | EventKind::Ricochet { shooter, .. } => Some(*shooter),
             EventKind::Time { .. } | EventKind::Timer { .. } => None,
         }
     }
