@@ -4,11 +4,12 @@ name: release
 #   verify  `cargo xtask release-check`: the tag is `v` and the manifest's version (or a
 #           pre-release of it), it is annotated, a release is on main; it writes the notes.
 #   gate    the gate of ci.yml, on the tagged commit and without build caches.
-#   build   gamecraft-cli and the gamecraft window for Linux x86_64, and SHA256SUMS over them.
+#   build   gamecraft-cli and the gamecraft window for Linux x86_64, their AppImage, and
+#           SHA256SUMS over all of them.
 #   publish all of it as one GitHub release, a pre-release when the tag has a hyphen. It runs
 #           only when everything before it passed: a tag never yields half a release.
 # A dispatch does the same on a pushed tag and, with the default `dry_run`, stops before
-# publishing: the binaries and the notes are workflow artefacts then.
+# publishing: the binaries, the AppImage and the notes are workflow artefacts then.
 on:
   push:
     tags: ["v*"]
@@ -96,6 +97,17 @@ jobs:
           for binary in gamecraft-cli gamecraft; do
             cp "target/release/${binary}" "dist/${binary}-${RELEASE_TAG}-x86_64-linux"
           done
+      # The packer (appimagetool) runs `desktop-file-validate`, which the runner image does not
+      # always have.
+      - name: The packer's needs
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends desktop-file-utils
+      - name: The AppImage
+        # One file with the window and the CLI (docs/releasing.md, The AppImage). The packaging
+        # is `cargo xtask appimage`, here and on a developer's machine: it builds the AppDir,
+        # downloads the pinned appimagetool and runtime, checks their sha256 and runs the tool.
+        run: cargo xtask appimage --tag "${RELEASE_TAG}" --out dist
+      - name: Checksums
+        run: |
           (cd dist && sha256sum -- * > SHA256SUMS && cat SHA256SUMS)
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

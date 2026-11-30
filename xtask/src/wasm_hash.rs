@@ -203,7 +203,7 @@ fn wasm_bindgen() -> Result<PathBuf, String> {
 }
 
 /// Cargo's target directory (`CARGO_TARGET_DIR` and the configuration respected).
-fn target_dir(cargo: &str) -> Result<PathBuf, String> {
+pub(crate) fn target_dir(cargo: &str) -> Result<PathBuf, String> {
     let mut command = Command::new(cargo);
     command.args(["metadata", "--format-version", "1", "--no-deps"]);
     let metadata = parse(&output(command, "`cargo metadata`")?, "`cargo metadata`")?;

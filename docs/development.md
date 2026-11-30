@@ -18,6 +18,7 @@ cargo xtask ci        # fmt, clippy, tests, layers, wasm: the gate
 cargo xtask layers    # the layering and dependency rules of AGENTS.md
 cargo xtask wasm      # cargo check for wasm32-unknown-unknown, layers L0 to L4
 cargo xtask release-check v0.1.0   # a release tag against the manifest, with its notes
+cargo xtask appimage --tag v0.1.0 --out dist   # the AppImage of a release build
 ```
 
 Releases are tags: `docs/releasing.md`.
@@ -53,6 +54,40 @@ release bench that is ignored otherwise:
 ```sh
 cargo test --release -p gamecraft-engine --test tick_walks -- --ignored --nocapture
 ```
+
+### The AppImage
+
+A release also ships one file that runs the window and the CLI without an install, the AppImage
+(`docs/releasing.md`, *The AppImage*). It is packed by the workspace itself, from a release
+build:
+
+```sh
+cargo build --locked --release -p gamecraft-cli -p gamecraft
+cargo xtask appimage --tag v0.1.0 --out dist
+```
+
+`cargo xtask appimage` builds the AppDir (the two binaries in `usr/bin`; an `AppRun` that runs
+the window, or the command line after a first argument `cli`; a desktop file; the icon of
+`apps/gamecraft/icon`; the licences), downloads appimagetool and the AppImage runtime into
+`$XDG_CACHE_HOME/gamecraft`, checks both against the sha256 pinned in `xtask/src/appimage.rs`
+and runs the tool. The release workflow calls that one command, so CI and a local run pack the
+same way. It needs `file`, `desktop-file-validate` (the package `desktop-file-utils`),
+`sha256sum`, and `curl` for the first download. `GAMECRAFT_APPIMAGETOOL` and
+`GAMECRAFT_APPIMAGE_RUNTIME` name copies of the two downloads instead of the cache; they are
+checked the same.
+
+**Moving a pin.** Change the release URL and its sha256 in `xtask/src/appimage.rs` together:
+download the new asset, take its hash with `sha256sum`, and confirm it with a second download
+or with the project's signature where it publishes one. appimagetool fetches the runtime from
+a moving build of its own unless `--runtime-file` names one: that is why the runtime is pinned
+here too.
+
+**What is not in it.** No C library, Vulkan loader or graphics driver: they come from the
+system, as for the plain binaries. The binaries link `libc`, `libm` and `libgcc_s` alone, and
+open the rest by name when a window opens: `libvulkan` and `libEGL` (wgpu), `libwayland-client`
+and `libwayland-egl` (Wayland), `libX11`, `libxcb`, `libXi`, `libXcursor`, `libX11-xcb`,
+`libxkbcommon` and `libxkbcommon-x11` (X11). A stock Ubuntu or Fedora desktop has all of them
+under Wayland; `libxkbcommon-x11` is the one a bare X11 desktop may lack.
 
 ### Several builds at once
 

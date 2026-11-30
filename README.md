@@ -31,7 +31,7 @@ Dependencies point downwards only.
 | `crates/gamecraft-sim` | The deterministic fixed-step simulation. |
 | `crates/gamecraft-world` | The world document: terrain, environment, entities, components. |
 | `crates/gamecraft-math` | Portable maths, seeded randomness, noise, the state hash. |
-| `xtask` | The workspace's own checks: `cargo xtask layers`, `wasm`, `ci`; `release-check` for a release. |
+| `xtask` | The workspace's own checks: `cargo xtask layers`, `wasm`, `ci`; `release-check` and `appimage` for a release. |
 
 Rules are in [AGENTS.md](AGENTS.md), the map in [docs/architecture.md](docs/architecture.md),
 decisions in [docs/decisions.md](docs/decisions.md). Code attribution is in

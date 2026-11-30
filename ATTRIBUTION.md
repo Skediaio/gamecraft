@@ -40,6 +40,7 @@ change.
 | Where | Origin | Licence |
 |---|---|---|
 | root `Cargo.toml`, `crates/gamecraft-sim/src/physics.rs` | `rapier3d-f64` 0.36.1 (with `parry3d-f64`), a dependency pinned exactly and kept behind the physics adapter; nothing of it is ported or copied (`docs/design/physics.md`) | Apache-2.0 |
+| `xtask/src/appimage.rs` (the AppImage of a release) | The type 2 runtime of AppImage/type2-runtime, release 20251108, starts `gamecraft-<tag>-x86_64.AppImage`: downloaded when the AppImage is packed, checked against the sha256 pinned there, and shipped with its licence in the AppImage's `usr/share/licenses/type2-runtime`. appimagetool 1.9.1 packs the file and is not part of it | MIT |
 
 ## Published methods
 
