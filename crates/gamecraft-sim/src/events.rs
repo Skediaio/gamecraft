@@ -261,7 +261,7 @@ impl EventKind {
             | EventKind::Vault { target, .. } => Some(*target),
             EventKind::Penetrate { target, .. } => Some(*target),
             EventKind::Hit { target, .. } | EventKind::Ricochet { target, .. } => *target,
-            EventKind::Time { .. } | EventKind::Timer { .. } => None,
+            EventKind::Time { .. } | EventKind::Timer { .. } | EventKind::Fall { .. } => None,
         }
     }
 }

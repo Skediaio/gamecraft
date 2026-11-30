@@ -2072,6 +2072,7 @@ impl Sim {
             events.push(EventKind::Down {
                 who: id,
                 target: id,
+                zone: None,
             });
         }
         events
