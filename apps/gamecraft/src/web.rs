@@ -93,6 +93,21 @@ pub fn ready() {
     call("gcHide", &[]);
 }
 
+/// Shows a panel of plain text in the corner of the page, a line each (the game master's
+/// mode while it is on, `gamecraft-gm`), or hides it when `text` is empty. The page is told
+/// again only when the text changed.
+pub fn hud(text: &str) {
+    thread_local! {
+        static SHOWN: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+    }
+    SHOWN.with_borrow_mut(|shown| {
+        if shown != text {
+            *shown = text.to_string();
+            call("gcHud", &[text]);
+        }
+    });
+}
+
 /// Keeps the page's status card over the running game, saying that the world has no ground
 /// and why (`detail`: the tile's file and what is wrong with it). The game runs as the window
 /// does natively without the samples: nothing stands until the tiles are beside the file.

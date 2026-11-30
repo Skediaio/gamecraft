@@ -2105,6 +2105,7 @@ fn strict() -> View {
         start: ViewMode::FirstPerson,
         third_person: false,
         crosshair: false,
+        game_master: false,
     }
 }
 

@@ -42,7 +42,7 @@ fn inspect_spec() -> CommandSpec {
          deflect_mrad_per_m, density_kg_m3}} (the world's table, when it has one, every field; \
          design/ballistics.md), environment, sun: \
          {azimuth_deg, elevation_deg, direction, above_horizon}, view: {start, third_person, \
-         crosshair}, sound: null | {threshold_db, air_db_per_km, solid_db, footstep: {stride_m, \
+         crosshair, game_master}, sound: null | {threshold_db, air_db_per_km, solid_db, footstep: {stride_m, \
          walk_db, run_db, crouch_db, prone_db}, impact_db}, entity_count, vars: {name: value}, objectives: [{id, title, status, \
          hidden}], trigger_count, prefabs: [{id, name, components, children, instances, \
          instance_count}], entities: [{id, name, \

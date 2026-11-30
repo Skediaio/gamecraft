@@ -984,6 +984,7 @@ dependencies = [
  "console_error_panic_hook",
  "gamecraft-automation",
  "gamecraft-engine",
+ "gamecraft-gm",
  "gamecraft-math",
  "gamecraft-project",
  "gamecraft-render",
@@ -1039,6 +1040,17 @@ dependencies = [
  "serde",
  "serde_json",
  "visioncraft-flora",
+]
+
+[[package]]
+name = "gamecraft-gm"
+version = "0.1.0"
+dependencies = [
+ "gamecraft-engine",
+ "gamecraft-math",
+ "gamecraft-render",
+ "gamecraft-world",
+ "serde_json",
 ]
 
 [[package]]

@@ -755,7 +755,8 @@ impl Kind {
 pub enum Output {
     /// A field of `sim.input` (when the engine lists it).
     Input,
-    /// The window itself (pause, restart, the view, the pointer).
+    /// The window itself (pause, restart, the view, the pointer), or a mode of the window
+    /// that is on (the game master's keys, `gamecraft-gm`).
     Window,
 }
 
@@ -780,6 +781,9 @@ pub enum Group {
     View,
     /// The world's things and the window.
     Interface,
+    /// The game master's mode of the window: bound only while the world turns the mode on
+    /// (`docs/design/controls.md`, *A mode's layer*).
+    GameMaster,
 }
 
 impl Group {
@@ -790,6 +794,7 @@ impl Group {
             Group::Combat => "combat",
             Group::View => "view",
             Group::Interface => "interface",
+            Group::GameMaster => "game_master",
         }
     }
 }
@@ -1085,6 +1090,137 @@ pub const ACTIONS: &[Action] = &[
         false,
         &[Binding::press(Input::Escape)],
     ),
+    // The game master's mode of the window (`gamecraft-gm`, an extension a game turns on with
+    // `view.game_master`). The actions are the engine's, so a pack's `controls.json` and
+    // `input.bind` can name them; their bindings come from the mode's own layer, which the
+    // window installs only while the world turns the mode on, so a world without it binds
+    // nothing of theirs. The camera's flight reuses `move_forward`, `move_right` and `run`.
+    action(
+        "game_master",
+        "Game master: play or direct",
+        Group::GameMaster,
+        Kind::Button,
+        Output::Window,
+        false,
+        &[],
+    ),
+    action(
+        "gm_up",
+        "Game master: rise",
+        Group::GameMaster,
+        Kind::Button,
+        Output::Window,
+        false,
+        &[],
+    ),
+    action(
+        "gm_down",
+        "Game master: descend",
+        Group::GameMaster,
+        Kind::Button,
+        Output::Window,
+        false,
+        &[],
+    ),
+    action(
+        "gm_hold",
+        "Game master: hold where they stand",
+        Group::GameMaster,
+        Kind::Button,
+        Output::Window,
+        false,
+        &[],
+    ),
+    action(
+        "gm_patrol",
+        "Game master: patrol route (click the points, Enter ends)",
+        Group::GameMaster,
+        Kind::Button,
+        Output::Window,
+        false,
+        &[],
+    ),
+    action(
+        "gm_formation",
+        "Game master: next formation (none, line, wedge, column)",
+        Group::GameMaster,
+        Kind::Button,
+        Output::Window,
+        false,
+        &[],
+    ),
+    action(
+        "gm_take_over",
+        "Game master: play the selected character, or give it back",
+        Group::GameMaster,
+        Kind::Button,
+        Output::Window,
+        false,
+        &[],
+    ),
+    action(
+        "gm_delete",
+        "Game master: remove the selection",
+        Group::GameMaster,
+        Kind::Button,
+        Output::Window,
+        false,
+        &[],
+    ),
+    action(
+        "gm_place",
+        "Game master: the list of prefabs to place",
+        Group::GameMaster,
+        Kind::Button,
+        Output::Window,
+        false,
+        &[],
+    ),
+    action(
+        "gm_rotate",
+        "Game master: turn the prefab to place",
+        Group::GameMaster,
+        Kind::Button,
+        Output::Window,
+        false,
+        &[],
+    ),
+    action(
+        "gm_confirm",
+        "Game master: confirm (the highlighted prefab, the patrol's points)",
+        Group::GameMaster,
+        Kind::Button,
+        Output::Window,
+        false,
+        &[],
+    ),
+    action(
+        "gm_list_up",
+        "Game master: the line above in the list",
+        Group::GameMaster,
+        Kind::Button,
+        Output::Window,
+        false,
+        &[],
+    ),
+    action(
+        "gm_list_down",
+        "Game master: the line below in the list",
+        Group::GameMaster,
+        Kind::Button,
+        Output::Window,
+        false,
+        &[],
+    ),
+    action(
+        "gm_erase",
+        "Game master: erase the last character of the search",
+        Group::GameMaster,
+        Kind::Button,
+        Output::Window,
+        false,
+        &[],
+    ),
 ];
 
 /// The action of an id.
@@ -1112,6 +1248,8 @@ pub enum Source {
     Pack,
     /// The user's own overrides.
     User,
+    /// A mode's own layer, installed while the world turns that mode on.
+    Mode,
 }
 
 impl Source {
@@ -1121,6 +1259,7 @@ impl Source {
             Source::Default => "default",
             Source::Pack => "pack",
             Source::User => "user",
+            Source::Mode => "mode",
         }
     }
 }
@@ -1357,12 +1496,18 @@ impl Change {
 
 /// The action map of a host: every action's bindings, layered. For each action the top
 /// layer that has it gives its whole list: the user's overrides, else a pack's
-/// `controls.json`, else the built-in defaults ([`ACTIONS`]). The first change to an action
-/// in the user layer starts from a copy of the list below it, so binding one key moves
-/// nothing else; `input.reset` gives the action back to the layers below.
+/// `controls.json`, else a mode's own layer (while the world turns that mode on), else the
+/// built-in defaults ([`ACTIONS`]). The first change to an action in the user layer starts
+/// from a copy of the list below it, so binding one key moves nothing else; `input.reset`
+/// gives the action back to the layers below.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ActionMap {
     pack: Layer,
+    /// The layers of the modes that are on, in the order they were installed (a mode
+    /// installed again keeps its place): the world's rule turns a mode on and the window
+    /// installs its layer ([`ActionMap::set_mode`]). Of two modes that bind the same action,
+    /// the one installed later gives its list.
+    modes: Vec<(String, Layer)>,
     user: Layer,
     /// Grows with every change: a window rebuilds what it holds from the map when it moves.
     revision: u64,
@@ -1375,10 +1520,11 @@ impl Default for ActionMap {
 }
 
 impl ActionMap {
-    /// The built-in defaults, no pack and no user.
+    /// The built-in defaults, no pack, no mode and no user.
     pub fn defaults() -> ActionMap {
         ActionMap {
             pack: Layer::new(),
+            modes: Vec::new(),
             user: Layer::new(),
             revision: 0,
         }
@@ -1411,6 +1557,39 @@ impl ActionMap {
         self.revision = self.revision.saturating_add(1);
     }
 
+    /// The layer of the mode `id` becomes `layer` (`None` takes the mode off): the bindings
+    /// the mode brings while the world turns it on, under the packs' and the user's. A mode
+    /// installed again keeps its place among the others.
+    pub fn set_mode(&mut self, id: &str, layer: Option<Layer>) {
+        let known = self.modes.iter().position(|(known, _)| known == id);
+        match (known, layer) {
+            (Some(at), Some(layer)) => {
+                if let Some((_, old)) = self.modes.get_mut(at) {
+                    *old = layer;
+                }
+            }
+            (Some(at), None) => {
+                self.modes.remove(at);
+            }
+            (None, Some(layer)) => self.modes.push((id.to_string(), layer)),
+            (None, None) => return,
+        }
+        self.revision = self.revision.saturating_add(1);
+    }
+
+    /// The layer of the mode `id`, `None` when no such mode is on.
+    pub fn mode(&self, id: &str) -> Option<&Layer> {
+        self.modes
+            .iter()
+            .find(|(known, _)| known == id)
+            .map(|(_, layer)| layer)
+    }
+
+    /// The modes that are on and their layers, in the order they were installed.
+    pub fn modes(&self) -> impl Iterator<Item = (&str, &Layer)> {
+        self.modes.iter().map(|(id, layer)| (id.as_str(), layer))
+    }
+
     /// The bindings of `action` and where they come from; `None` for no such action.
     pub fn bindings(&self, action: &str) -> Option<(&[Binding], Source)> {
         let id = action_of(action)?.id;
@@ -1418,12 +1597,17 @@ impl ActionMap {
     }
 
     /// The bindings of a known action: the top layer that has it gives the whole list.
+    /// The user's overrides, else a pack's, else the last mode installed that has the action,
+    /// else the defaults.
     fn bindings_of(&self, id: &str) -> (&[Binding], Source) {
         if let Some(list) = self.user.get(id) {
             return (list, Source::User);
         }
         if let Some(list) = self.pack.get(id) {
             return (list, Source::Pack);
+        }
+        if let Some(list) = self.modes.iter().rev().find_map(|(_, layer)| layer.get(id)) {
+            return (list, Source::Mode);
         }
         (action_of(id).map_or(&[], |a| a.defaults), Source::Default)
     }
@@ -1486,10 +1670,16 @@ impl ActionMap {
         }
     }
 
-    /// The pack's bindings of a known action, else the defaults.
+    /// The bindings under the user's layer: the pack's, else the last mode's that has the
+    /// known action, else the defaults.
     fn below(&self, id: &str) -> &[Binding] {
-        self.pack
-            .get(id)
+        if let Some(list) = self.pack.get(id) {
+            return list;
+        }
+        self.modes
+            .iter()
+            .rev()
+            .find_map(|(_, layer)| layer.get(id))
             .or_else(|| action_of(id).map(|a| a.defaults))
             .unwrap_or(&[])
     }
@@ -2920,5 +3110,110 @@ mod tests {
             Binding::press(Input::Space).describe(Source::Default, true),
             serde_json::json!({"input": "Space", "modifiers": [], "trigger": "press", "scale": 1.0, "source": "default"})
         );
+    }
+
+    #[test]
+    fn a_mode_s_layer_binds_under_the_pack_and_the_user_only_while_it_is_on() {
+        let mut map = ActionMap::defaults();
+        // The game master's actions exist for every game, bound to nothing.
+        assert!(map.bindings("game_master").unwrap().0.is_empty());
+        assert_eq!(map.bindings("game_master").unwrap().1, Source::Default);
+        let before = map.revision();
+        map.set_mode("none", None);
+        assert_eq!(
+            map.revision(),
+            before,
+            "taking off what was not on changes nothing"
+        );
+        let mode = Layer::parse(
+            r#"{"gamecraft_controls": 1, "bindings": {"game_master": ["F10"], "gm_up": ["KeyE"]}}"#,
+        )
+        .unwrap();
+        map.set_mode("game_master", Some(mode.clone()));
+        assert_eq!(map.revision(), before + 1);
+        assert_eq!(
+            map.bindings("game_master"),
+            Some((&[Binding::press(Input::F10)][..], Source::Mode))
+        );
+        assert!(map.mode("game_master").is_some());
+        let listed = map.listed();
+        let toggle = listed
+            .iter()
+            .find(|l| l.action.id == "game_master")
+            .unwrap();
+        assert_eq!(toggle.to_json()["source"], "mode");
+        assert_eq!(toggle.to_json()["group"], "game_master");
+        assert_eq!(toggle.to_json()["output"], "window");
+        // E interacts by default: with the mode on, both act, and it is reported.
+        let conflicts = map.conflicts();
+        let e = conflicts
+            .iter()
+            .find(|c| c.input == Input::KeyE)
+            .expect("the mode's E is a reported conflict");
+        assert_eq!(
+            e.actions,
+            [("interact", Source::Default), ("gm_up", Source::Mode)]
+        );
+        let mut r = Resolver::new(&map);
+        r.button(Input::KeyE, true, 0.0);
+        assert!(r.level("interact") && r.level("gm_up"));
+        // The mode's action fires (the window's to hand to the mode); `interact` is a level
+        // the input record reads, not a fired window action.
+        assert_eq!(r.take_fired(), ["gm_up"]);
+        r.button(Input::F10, true, 1.0);
+        assert_eq!(r.take_fired(), ["game_master"]);
+        // A pack's list is over the mode's, the user's over both.
+        map.set_pack(
+            Layer::parse(r#"{"gamecraft_controls": 1, "bindings": {"game_master": ["F9"]}}"#)
+                .unwrap(),
+        );
+        assert_eq!(
+            map.bindings("game_master"),
+            Some((&[Binding::press(Input::F9)][..], Source::Pack))
+        );
+        map.bind("gm_up", Binding::press(Input::KeyR), true)
+            .unwrap();
+        assert_eq!(map.bindings("gm_up").unwrap().1, Source::User);
+        // Bound as the mode binds it: the user's entry goes, the mode's list stands.
+        map.bind("gm_up", Binding::press(Input::KeyE), true)
+            .unwrap();
+        assert_eq!(
+            map.bindings("gm_up"),
+            Some((&[Binding::press(Input::KeyE)][..], Source::Mode))
+        );
+        map.bind("gm_up", Binding::press(Input::KeyR), true)
+            .unwrap();
+        // The mode off: its bindings go with it, the user's stay.
+        map.set_mode("game_master", None);
+        assert!(map.mode("game_master").is_none());
+        assert_eq!(map.modes().count(), 0);
+        assert_eq!(map.bindings("gm_down").unwrap().0, &[]);
+        assert_eq!(map.bindings("gm_up").unwrap().1, Source::User);
+        // Two modes: the one installed later gives its list where both bind an action.
+        let a = Layer::parse(r#"{"gamecraft_controls": 1, "bindings": {"gm_hold": ["KeyH"]}}"#)
+            .unwrap();
+        let b = Layer::parse(r#"{"gamecraft_controls": 1, "bindings": {"gm_hold": ["KeyJ"]}}"#)
+            .unwrap();
+        map.set_mode("a", Some(a));
+        map.set_mode("b", Some(b.clone()));
+        assert_eq!(map.bindings("gm_hold").unwrap().0[0].input, Input::KeyJ);
+        assert_eq!(
+            map.modes().map(|(id, _)| id).collect::<Vec<_>>(),
+            ["a", "b"]
+        );
+        map.set_mode("a", Some(mode));
+        assert_eq!(map.modes().count(), 2, "again: in its place");
+        map.set_mode("b", None);
+        assert_eq!(map.bindings("gm_hold").unwrap().0, &[]);
+        assert_eq!(
+            map.mode("a")
+                .unwrap()
+                .get("game_master")
+                .map(|b| b[0].input),
+            Some(Input::F10),
+            "a's layer, installed again, binds it again"
+        );
+        // The pack's list still stands over every mode's.
+        assert_eq!(map.bindings("game_master").unwrap().1, Source::Pack);
     }
 }

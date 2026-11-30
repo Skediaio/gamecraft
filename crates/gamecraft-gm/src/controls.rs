@@ -1,0 +1,249 @@
+//! The game master's actions and the layer that binds them while the mode is on.
+//!
+//! The actions are the engine's (`gamecraft_engine::controls::ACTIONS`, group *game master*):
+//! a pack's `controls.json` and `input.bind` can name them in any game. Their bindings come
+//! from here, as the mode's own layer ([`layer`]), which the window installs in the host's
+//! action map when the world turns the mode on and takes off when it turns it off
+//! ([`install`]). So a world without the game master binds nothing of theirs, and a world
+//! with it binds them under the packs' and the user's layers, where a game and a player
+//! rebind them like any other action (`docs/design/controls.md`, *A mode's layer*).
+//!
+//! The free camera's flight is not bound here: it reuses `move_forward`, `move_right` and
+//! `run`, so whoever moved the character's keys moves the camera's.
+
+use gamecraft_engine::controls::{ActionMap, Binding, Input, Layer};
+
+/// The id of the mode in the host's action map ([`ActionMap::set_mode`]): the same word as
+/// the world's rule (`view.game_master`).
+pub const MODE: &str = "game_master";
+
+/// The ids of the game master's actions, as `input.actions` lists them.
+pub mod actions {
+    /// Play or direct: the switch between the window's own character and the mode.
+    pub const TOGGLE: &str = "game_master";
+    /// Rise (held).
+    pub const UP: &str = "gm_up";
+    /// Descend (held).
+    pub const DOWN: &str = "gm_down";
+    /// The selection holds where it stands.
+    pub const HOLD: &str = "gm_hold";
+    /// A patrol route: click the points, confirm ends.
+    pub const PATROL: &str = "gm_patrol";
+    /// The next formation of the next order.
+    pub const FORMATION: &str = "gm_formation";
+    /// Play the selected character; the same key gives it back.
+    pub const TAKE_OVER: &str = "gm_take_over";
+    /// Remove the selection.
+    pub const DELETE: &str = "gm_delete";
+    /// The list of prefabs to place, or away from it.
+    pub const PLACE: &str = "gm_place";
+    /// Turn the prefab to place.
+    pub const ROTATE: &str = "gm_rotate";
+    /// Confirm: the highlighted prefab, the patrol's points.
+    pub const CONFIRM: &str = "gm_confirm";
+    /// The line above in the list.
+    pub const LIST_UP: &str = "gm_list_up";
+    /// The line below in the list.
+    pub const LIST_DOWN: &str = "gm_list_down";
+    /// The last character of the search.
+    pub const ERASE: &str = "gm_erase";
+}
+
+/// What a press of one of the mode's buttons asks of the mode. The camera's rise and descent
+/// are held levels, read by the window each frame, not commands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Command {
+    /// Play or direct.
+    Toggle,
+    /// The selection holds.
+    Hold,
+    /// A patrol route.
+    Patrol,
+    /// The next formation.
+    Formation,
+    /// Take a character over, or give it back.
+    TakeOver,
+    /// Remove the selection.
+    Delete,
+    /// The list of prefabs.
+    Place,
+    /// Turn the prefab to place.
+    Rotate,
+    /// Confirm.
+    Confirm,
+    /// The line above.
+    ListUp,
+    /// The line below.
+    ListDown,
+    /// Erase a character of the search.
+    Erase,
+}
+
+impl Command {
+    /// Every command, with its action's id.
+    pub const ALL: &[Command] = &[
+        Command::Toggle,
+        Command::Hold,
+        Command::Patrol,
+        Command::Formation,
+        Command::TakeOver,
+        Command::Delete,
+        Command::Place,
+        Command::Rotate,
+        Command::Confirm,
+        Command::ListUp,
+        Command::ListDown,
+        Command::Erase,
+    ];
+
+    /// The id of the action that fires this command.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Command::Toggle => actions::TOGGLE,
+            Command::Hold => actions::HOLD,
+            Command::Patrol => actions::PATROL,
+            Command::Formation => actions::FORMATION,
+            Command::TakeOver => actions::TAKE_OVER,
+            Command::Delete => actions::DELETE,
+            Command::Place => actions::PLACE,
+            Command::Rotate => actions::ROTATE,
+            Command::Confirm => actions::CONFIRM,
+            Command::ListUp => actions::LIST_UP,
+            Command::ListDown => actions::LIST_DOWN,
+            Command::Erase => actions::ERASE,
+        }
+    }
+
+    /// The command of an action's id; `None` for any other action.
+    pub fn of(id: &str) -> Option<Command> {
+        Command::ALL.iter().copied().find(|c| c.id() == id)
+    }
+}
+
+/// The mode's own layer: what each of its actions is bound to while the world turns it on.
+///
+/// | Action | Keys |
+/// |---|---|
+/// | `game_master` | `F10` |
+/// | `gm_up` | `KeyE` |
+/// | `gm_down` | `KeyQ` |
+/// | `gm_hold` | `KeyH` |
+/// | `gm_patrol` | `KeyT` |
+/// | `gm_formation` | `KeyF` |
+/// | `gm_take_over` | `KeyG` |
+/// | `gm_delete` | `Delete` |
+/// | `gm_place` | `Tab` |
+/// | `gm_rotate` | `KeyR` |
+/// | `gm_confirm` | `Enter`, `NumpadEnter` |
+/// | `gm_list_up` | `ArrowUp` |
+/// | `gm_list_down` | `ArrowDown` |
+/// | `gm_erase` | `Backspace` |
+///
+/// `KeyE` is `interact` in the engine's defaults, so the listing reports the two as a
+/// conflict while the mode is on: both act, and nothing comes of `interact` while the
+/// window's own character stands parked. A game that wants no conflict rebinds either.
+pub fn layer() -> Layer {
+    let mut layer = Layer::new();
+    layer.set(actions::TOGGLE, vec![Binding::press(Input::F10)]);
+    layer.set(actions::UP, vec![Binding::press(Input::KeyE)]);
+    layer.set(actions::DOWN, vec![Binding::press(Input::KeyQ)]);
+    layer.set(actions::HOLD, vec![Binding::press(Input::KeyH)]);
+    layer.set(actions::PATROL, vec![Binding::press(Input::KeyT)]);
+    layer.set(actions::FORMATION, vec![Binding::press(Input::KeyF)]);
+    layer.set(actions::TAKE_OVER, vec![Binding::press(Input::KeyG)]);
+    layer.set(actions::DELETE, vec![Binding::press(Input::Delete)]);
+    layer.set(actions::PLACE, vec![Binding::press(Input::Tab)]);
+    layer.set(actions::ROTATE, vec![Binding::press(Input::KeyR)]);
+    layer.set(
+        actions::CONFIRM,
+        vec![
+            Binding::press(Input::Enter),
+            Binding::press(Input::NumpadEnter),
+        ],
+    );
+    layer.set(actions::LIST_UP, vec![Binding::press(Input::ArrowUp)]);
+    layer.set(actions::LIST_DOWN, vec![Binding::press(Input::ArrowDown)]);
+    layer.set(actions::ERASE, vec![Binding::press(Input::Backspace)]);
+    layer
+}
+
+/// Puts the mode's layer into `map` when the world turns the mode `on`, and takes it off when
+/// it turns it off. The window calls this at its start and whenever the rule changes.
+pub fn install(map: &mut ActionMap, on: bool) {
+    map.set_mode(MODE, on.then(layer));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_command_is_an_engine_action_of_the_game_master_group() {
+        for command in Command::ALL {
+            let action = gamecraft_engine::controls::action_of(command.id())
+                .unwrap_or_else(|| panic!("`{}` is not an action", command.id()));
+            assert_eq!(Command::of(action.id), Some(*command));
+            assert_eq!(
+                action.group,
+                gamecraft_engine::controls::Group::GameMaster,
+                "{}",
+                action.id
+            );
+            assert_eq!(action.output, gamecraft_engine::controls::Output::Window);
+            assert!(action.defaults.is_empty(), "bound by the mode's layer only");
+        }
+        assert_eq!(Command::of("pause"), None);
+        assert_eq!(Command::of("jump"), None);
+    }
+
+    #[test]
+    fn the_layer_binds_every_command_and_the_two_levels() {
+        let layer = layer();
+        for id in [
+            actions::TOGGLE,
+            actions::UP,
+            actions::DOWN,
+            actions::HOLD,
+            actions::PATROL,
+            actions::FORMATION,
+            actions::TAKE_OVER,
+            actions::DELETE,
+            actions::PLACE,
+            actions::ROTATE,
+            actions::CONFIRM,
+            actions::LIST_UP,
+            actions::LIST_DOWN,
+            actions::ERASE,
+        ] {
+            let list = layer.get(id).unwrap_or_else(|| panic!("{id} is not bound"));
+            assert!(!list.is_empty(), "{id}");
+        }
+        // Nothing of the player's own actions moves.
+        for own in [
+            "move_forward",
+            "interact",
+            "jump",
+            "fire",
+            "release",
+            "pause",
+        ] {
+            assert!(layer.get(own).is_none(), "{own}");
+        }
+        // On and off: the map has the layer or not, and the revision moves.
+        let mut map = ActionMap::defaults();
+        let before = map.revision();
+        install(&mut map, true);
+        assert_eq!(
+            map.bindings(actions::TOGGLE),
+            Some((
+                &[Binding::press(Input::F10)][..],
+                gamecraft_engine::controls::Source::Mode
+            ))
+        );
+        assert_eq!(map.revision(), before + 1);
+        install(&mut map, false);
+        assert!(map.mode(MODE).is_none());
+        assert!(map.bindings(actions::TOGGLE).unwrap().0.is_empty());
+        assert_eq!(map.revision(), before + 2);
+    }
+}

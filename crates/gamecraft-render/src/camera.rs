@@ -255,6 +255,21 @@ impl Camera {
         ndc.iter().all(|v| v.is_finite()).then_some(ndc)
     }
 
+    /// The unit direction from the eye through the point `ndc` of a picture of width / height
+    /// `aspect` ([`Camera::project`]'s coordinates: x right and y up, -1 to 1 inside the
+    /// frame), for what a click on the picture meets. `None` when the camera is invalid or
+    /// the point is not a number.
+    pub fn direction(&self, ndc: [f64; 2], aspect: f64) -> Option<DVec3> {
+        let (_, forward, right, up) = self.basis()?;
+        let [x, y] = ndc;
+        if !(x.is_finite() && y.is_finite() && aspect.is_finite() && aspect > 0.0) {
+            return None;
+        }
+        let t = deg_to_rad(self.fov_y_deg / 2.0).tan();
+        let dir = forward + right * (x * t * aspect) + up * (y * t);
+        dir.try_normalize().filter(|d| d.is_finite())
+    }
+
     /// The eye and the unit forward, right and up vectors of the view.
     fn basis(&self) -> Option<(DVec3, DVec3, DVec3, DVec3)> {
         let eye = DVec3::from_array(self.position);

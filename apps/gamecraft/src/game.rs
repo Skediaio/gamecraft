@@ -5,7 +5,8 @@
 //! How the world is seen is the world's rule ([`gamecraft_world::View`]: the view a window
 //! starts in, whether the third person may be chosen, the crosshair), which the game honours
 //! and a [`Start`] can tighten: `--view` names the starting view and `--follow` the character
-//! the camera follows.
+//! the camera follows. The rule's `game_master` turns an extension on: the game master's mode
+//! of the window (`gamecraft-gm`), hooked in here as thinly as it goes (`game::gm`).
 //!
 //! The session is the source of truth (AGENTS.md rule 1): the game starts the simulation with
 //! `sim.start`, stores the player's input with `sim.input` whenever it changes and advances it
@@ -30,9 +31,18 @@ use gamecraft_sim::{DT, Posture, Sim};
 use gamecraft_world::held::Hold;
 use gamecraft_world::{Character, Entity, EntityId, HeightField, World};
 use serde_json::{Value, json};
+use std::cell::Cell;
 use std::fmt;
 use std::sync::Arc;
 use web_time::Instant;
+
+// The game master's mode: the hook when the window has the extension, nothing when it is
+// built without it (`--no-default-features`).
+#[cfg(feature = "game-master")]
+mod gm;
+#[cfg(not(feature = "game-master"))]
+#[path = "game/no_gm.rs"]
+mod gm;
 
 /// How long the start of a game took, in milliseconds ([`Game::start_timings`],
 /// [`Game::open_line`]): what `project.open` reports of its own phases, the whole open, and the
@@ -106,6 +116,9 @@ pub enum Follows {
         /// The world's name.
         world: String,
     },
+    /// The game master's free camera is up ([`crate::game::gm`]): the window follows nobody
+    /// until the mode is left.
+    GameMaster,
     /// The character `name` that was named (`--follow`) is not in the world `world`: it was
     /// removed, or is a character no longer.
     Gone {
@@ -135,6 +148,8 @@ enum Sight {
         /// Its camera.
         camera: Camera,
     },
+    /// The game master's free camera.
+    Free(Camera),
     /// The whole world framed, because `why`.
     Frame(Follows),
 }
@@ -150,6 +165,10 @@ impl fmt::Display for Follows {
                 "The window shows the whole world from above: the world `{world}` has no \
                  character to follow. Add one (entity.add with a `character` component) and \
                  the window follows it."
+            ),
+            Follows::GameMaster => write!(
+                f,
+                "The window shows the game master's free camera (F10 returns to your character)."
             ),
             Follows::Gone { world, name } => write!(
                 f,
@@ -390,6 +409,13 @@ pub struct Game {
     /// exists: natively.
     #[cfg(not(target_arch = "wasm32"))]
     owns_project: bool,
+    /// The game master's mode and the character it plays (`game::gm`): nothing without the
+    /// cargo feature `game-master`, where nothing reads it.
+    #[cfg_attr(not(feature = "game-master"), allow(dead_code))]
+    gm: gm::Mode,
+    /// The width / height of the last picture asked for, for a camera the game needs between
+    /// two frames (the free camera starting from the window's view).
+    aspect: Cell<f64>,
 }
 
 /// The postures of the characters a running simulation keeps, for the poses shown between
@@ -552,6 +578,8 @@ impl Game {
         // A game that opened a project (`from_project`) owns its folder.
         #[cfg(not(target_arch = "wasm32"))]
         let owns_project = project.is_some();
+        // The game master's mode as the world's rule leaves it.
+        let gm = gm::Mode::new(&host);
         let mut game = Game {
             host,
             controls: Controls::default(),
@@ -593,9 +621,13 @@ impl Game {
             owns_project,
             controls_saved: 0,
             keeps_controls: false,
+            gm,
+            aspect: Cell::new(16.0 / 9.0),
         };
-        // The controls hold the host's map as it stands (the defaults and the pack's came with
-        // the host; the user's own are loaded by the window, see [`Game::load_user_controls`]).
+        // The game master's keys are bound as the world's rule says, before the controls hold
+        // the host's map (the defaults and the pack's came with the host; the user's own are
+        // loaded by the window, see [`Game::load_user_controls`]).
+        game.gm_install();
         game.controls_saved = game.host.controls().revision();
         game.refresh_controls();
         // The window steps every frame and replays nothing: the journal's hash after each tick
@@ -673,8 +705,9 @@ impl Game {
     /// (`refresh_player`); `None` when that entity is gone or is no longer a character, or the
     /// world has none. One lookup: it never walks the world.
     pub fn player(&self) -> Option<EntityId> {
-        self.player
-            .filter(|&id| Self::is_character(self.session().current_world(), id))
+        // A character the game master took over is driven as the window's own meanwhile.
+        let id = self.gm_driven().or(self.player)?;
+        Self::is_character(self.session().current_world(), id).then_some(id)
     }
 
     /// How many times the world shown was walked to find the player since the game started:
@@ -750,9 +783,10 @@ impl Game {
     }
 
     /// Whether the first person draws a crosshair: the rule of the world shown, read as it
-    /// stands now (a `view.set` over a control line applies at once).
+    /// stands now (a `view.set` over a control line applies at once); not in the game master's
+    /// camera, whose centre is no aim.
     pub fn crosshair(&self) -> bool {
-        self.session().current_world().view.crosshair
+        self.session().current_world().view.crosshair && self.gm_camera().is_none()
     }
 
     /// Whether the simulation is paused (P).
@@ -769,28 +803,45 @@ impl Game {
     /// input (`KeyR`, `MouseLeft`, `PadSouth`). What it does is the controls' map (the
     /// defaults, a pack's `controls.json`, the user's overrides). The window's actions act
     /// here (pause, restart, the view); `Some(Action::Release)` says the pointer is released.
+    /// With the game master's camera up the mouse is the mode's (it selects and orders): the
+    /// key that puts that camera up frees the pointer, and the window is told as by Esc.
     pub fn input(&mut self, input: Input, pressed: bool) -> Option<Action> {
+        let was_free = self.pointer_is_free();
         self.refresh_controls();
         self.controls.input(input, pressed);
-        self.acted()
+        let release = self.acted();
+        self.gm_input(input, pressed);
+        (self.pointer_is_free() && !was_free)
+            .then_some(Action::Release)
+            .or(release)
     }
 
     /// One notch of the mouse wheel, up or down: with Ctrl it adjusts the stance where
-    /// something binds that, and is free for another action otherwise.
+    /// something binds that, and is free for another action otherwise; it changes the game
+    /// master's camera speed, or the choice in its list, while the mode has the pointer.
     pub fn wheel(&mut self, up: bool) -> Option<Action> {
         self.refresh_controls();
         self.controls.wheel(up);
+        self.gm_wheel(up);
         self.acted()
     }
 
     /// Does what the window actions that fired ask of the game itself; whether one of them
-    /// releases the pointer.
+    /// releases the pointer. The actions of a mode that is on (the game master's) are the
+    /// mode's. While the game master's search is typed into, the keys are the search's: the
+    /// window's own actions wait, except the one that releases the pointer (Esc), which ends
+    /// the typing too.
     fn acted(&mut self) -> Option<Action> {
+        let typing = self.gm_typing();
         let mut release = false;
         for action in self.controls.take_actions() {
+            if typing && action != Action::Release {
+                continue;
+            }
             release |= action == Action::Release;
             self.act(Some(action));
         }
+        self.gm_fired();
         release.then_some(Action::Release)
     }
 
@@ -888,7 +939,9 @@ impl Game {
                 self.told
                     .push(if self.paused { "Paused" } else { "Resumed" }.to_string());
             }
-            Some(Action::Release) | None => {}
+            // Esc also calls off what the game master was placing.
+            Some(Action::Release) => self.gm_cancel(),
+            None => {}
         }
     }
 
@@ -926,9 +979,13 @@ impl Game {
         }
     }
 
-    /// The mouse moved by `dx`, `dy` pixels while the pointer is locked.
+    /// The mouse moved by `dx`, `dy` pixels while the pointer is locked: right turns right,
+    /// up looks up. With the game master's camera looking (its right button held) the camera
+    /// turns rather than the player's view.
     pub fn look(&mut self, dx: f64, dy: f64) {
-        self.controls.look(dx, dy);
+        if !self.gm_look(dx, dy) {
+            self.controls.look(dx, dy);
+        }
     }
 
     /// The left mouse button went down or up (fire, unless the map says otherwise).
@@ -946,9 +1003,13 @@ impl Game {
     /// How the first-person view holds the player's weapon this frame ([`Held`]): `None` in
     /// the third person and without a player, so nothing is held. A body that lies rests its
     /// weapon at the height of its sight; on a vault it is lowered. Nothing is kept out of the
-    /// weapon's way here: that needs the eye ([`Game::held_from`]).
+    /// weapon's way here: that needs the eye ([`Game::held_from`]). Not in the game master's
+    /// camera, whose eye is nobody's.
     pub fn held(&self) -> Option<Held> {
-        if self.view != ViewMode::FirstPerson || self.player().is_none() {
+        if self.view != ViewMode::FirstPerson
+            || self.player().is_none()
+            || self.gm_camera().is_some()
+        {
             return None;
         }
         let lying = self
@@ -1122,21 +1183,24 @@ impl Game {
     /// The window lost the keyboard: every key is let go.
     pub fn release_keys(&mut self) {
         self.controls.release_all();
+        self.gm_release_mouse();
     }
 
     /// The pointer was released: the mouse's buttons are let go, the keys stay.
     pub fn release_mouse(&mut self) {
         self.controls.release_mouse();
+        self.gm_release_mouse();
     }
 
     /// A frame of `frame_s` seconds passed: honours the world's view rule as it stands now,
-    /// stores a changed input, runs the ticks that are due (none while paused or stopped) and
-    /// reads what the scenario tells. Returns the ticks run.
+    /// flies the game master's camera, stores a changed input, runs the ticks that are due
+    /// (none while paused or stopped) and reads what the scenario tells. Returns the ticks run.
     pub fn frame(&mut self, frame_s: f64) -> u32 {
         self.honour_the_view_rule();
         if frame_s.is_finite() && frame_s > 0.0 {
             self.clock_s += frame_s;
         }
+        self.gm_begin(frame_s);
         self.held_motion();
         self.refresh_controls();
         // The time of the controls: a hold or a long press that is due turns on.
@@ -1236,8 +1300,9 @@ impl Game {
     /// [`Game::camera`] with a first-person view's pitch raised by `kick_deg` (the recoil of
     /// the player's latest shot).
     pub fn camera_kicked(&self, aspect: f64, kick_deg: f64) -> Camera {
+        self.aspect.set(aspect);
         match self.sight_kicked(kick_deg) {
-            Sight::Follow { camera, .. } => camera,
+            Sight::Follow { camera, .. } | Sight::Free(camera) => camera,
             Sight::Frame(_) => Camera::framing(
                 self.session().current_world(),
                 self.session().current_heights(),
@@ -1258,6 +1323,7 @@ impl Game {
                     .map_or_default(|e| e.name.clone()),
                 view: self.view,
             },
+            Sight::Free(_) => Follows::GameMaster,
             Sight::Frame(why) => why,
         }
     }
@@ -1269,6 +1335,10 @@ impl Game {
 
     /// [`Game::sight`] with a first-person view's pitch raised by `kick_deg`.
     fn sight_kicked(&self, kick_deg: f64) -> Sight {
+        // The game master's free camera is the picture, whoever is followed.
+        if let Some(camera) = self.gm_camera() {
+            return Sight::Free(camera);
+        }
         let session = self.session();
         let world = session.current_world();
         let heights = session.current_heights();
@@ -1396,8 +1466,12 @@ impl Game {
     }
 
     /// The character not to draw: the player in first person (the camera is inside it), by
-    /// the rule every picture follows ([`gamecraft_automation::hidden_body`]).
+    /// the rule every picture follows ([`gamecraft_automation::hidden_body`]). Everybody is
+    /// drawn in the game master's camera.
     pub fn hidden_character(&self) -> Option<EntityId> {
+        if self.gm_camera().is_some() {
+            return None;
+        }
         gamecraft_automation::hidden_body(self.player(), self.view == ViewMode::FirstPerson)
     }
 
@@ -1414,13 +1488,18 @@ impl Game {
             .map_or(0.0, |sim| sim.time_s() + self.step.alpha() * DT)
     }
 
-    /// The window's title: the world's name, the state and the newest message of its player.
+    /// The window's title: the world's name, the state, the game master's mode while it is on,
+    /// and the newest message of its player.
     pub fn title(&self) -> String {
         let mut title = format!("GameCraft: {}", self.session().current_world().name);
         if !self.session().is_playing() {
             title.push_str(" (stopped; F5 starts)");
         } else if self.paused {
             title.push_str(" (paused)");
+        }
+        if let Some(mode) = self.gm_title() {
+            title.push_str(" | ");
+            title.push_str(mode);
         }
         if let Some(message) = self.notices.message() {
             title.push_str(" | ");
@@ -1535,6 +1614,8 @@ impl Game {
         self.obstructed = false;
         self.lower = Aim::HIP;
         self.lowering_asked = None;
+        // The game master's mode plays again, and the rule is honoured as it stands.
+        self.gm_restart();
         let ids = self.character_ids();
         let postures = postures(self.host.session().live());
         self.poses = Poses::new(self.host.session().current_world(), ids, &postures);
@@ -1548,12 +1629,13 @@ impl Game {
         self.sent = self.player().map(|id| (id, self.controls.record()));
     }
 
-    /// Stores the controls' record for the player when it differs from the last one sent.
+    /// Stores the controls' record for the player when it differs from the last one sent
+    /// (standing still while the game master's camera is up: the keys fly it then).
     fn send_input(&mut self) {
         let Some(player) = self.player() else {
             return;
         };
-        let mut record = self.controls.record();
+        let mut record = self.gm_record().unwrap_or_else(|| self.controls.record());
         // Against a solid the character does not aim, whatever the button: an input the
         // player could give anyway, and the only thing the simulation hears of the weapon's
         // obstruction.

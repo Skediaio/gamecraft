@@ -1,0 +1,21 @@
+[package]
+name = "gamecraft-gm"
+description = "The game master's mode of the window: an optional extension a game turns on (view.game_master)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+gamecraft-math = { workspace = true }
+gamecraft-world = { workspace = true }
+# The session the mode sends the existing gm.*, prefab.* and entity.* commands to, and the
+# controls' actions and layers its keys are bound through.
+gamecraft-engine = { workspace = true }
+# The camera the mode looks through and the overlay lines it draws a selection and a ghost with.
+gamecraft-render = { workspace = true }
+serde_json = { workspace = true }

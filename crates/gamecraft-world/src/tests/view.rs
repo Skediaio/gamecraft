@@ -51,6 +51,7 @@ fn the_view_is_written_only_where_it_is_not_the_default_and_reads_back() {
         start: ViewMode::FirstPerson,
         third_person: false,
         crosshair: false,
+        game_master: false,
     };
     world.view = strict;
     let text = world.to_json().unwrap();
@@ -68,6 +69,23 @@ fn the_view_is_written_only_where_it_is_not_the_default_and_reads_back() {
     let back = World::from_json(&with_view("  \"view\": {\"third_person\": true}")).unwrap();
     assert_eq!(back.view, View::default());
     assert_eq!(back.to_json().unwrap(), EXAMPLE_PRETTY);
+    // The game master is an extension a game turns on: off unless a file says so, and then
+    // the only key written.
+    let sandbox = World::from_json(&with_view("  \"view\": {\"game_master\": true}")).unwrap();
+    assert!(sandbox.view.game_master);
+    assert_eq!(
+        sandbox.view,
+        View {
+            game_master: true,
+            ..View::default()
+        }
+    );
+    let text = sandbox.to_json().unwrap();
+    assert!(
+        text.contains("\"view\": {\n    \"game_master\": true\n  },"),
+        "{text}"
+    );
+    assert_eq!(World::from_json(&text).unwrap(), sandbox);
 }
 
 #[test]
@@ -95,7 +113,8 @@ fn a_bad_view_is_refused_naming_the_field_and_what_is_allowed() {
     assert!(e.contains("view.start must be a string"), "{e}");
     let e = read("  \"view\": {\"thrird_person\": false}");
     assert!(
-        e.contains("unknown field `thrird_person`") && e.contains("`third_person`"),
+        e.contains("unknown field `thrird_person`")
+            && e.contains("the keys are `start`, `third_person`, `crosshair` and `game_master`"),
         "{e}"
     );
     let e = read("  \"view\": \"first_person\"");
@@ -103,6 +122,11 @@ fn a_bad_view_is_refused_naming_the_field_and_what_is_allowed() {
     let e = read("  \"view\": {\"crosshair\": \"no\"}");
     assert!(
         e.contains("view.crosshair must be `true` or `false`"),
+        "{e}"
+    );
+    let e = read("  \"view\": {\"game_master\": \"no\"}");
+    assert!(
+        e.contains("view.game_master must be `true` or `false`"),
         "{e}"
     );
     // A `.gamecraft` file also says where.

@@ -318,6 +318,23 @@ struct Started {
 #[cfg(target_arch = "wasm32")]
 type Pending = std::rc::Rc<std::cell::RefCell<Option<Result<Started, String>>>>;
 
+/// Keeps the cursor of `window` inside it, visible and free to move, while `on` (the game
+/// master's camera looks with a drag of the right button, so a long drag must not leave the
+/// window), and lets it go again: `confined` says whether it is now. A locked pointer
+/// (`captured`) is never touched; a platform that cannot confine (the web) goes without, and
+/// the drag ends at the edge.
+fn confine_cursor(window: &Window, captured: bool, confined: &mut bool, on: bool) {
+    if on == *confined || captured {
+        return;
+    }
+    let asked = if on {
+        window.set_cursor_grab(CursorGrabMode::Confined)
+    } else {
+        window.set_cursor_grab(CursorGrabMode::None)
+    };
+    *confined = on && asked.is_ok();
+}
+
 /// The window application.
 struct App {
     quality: Quality,
@@ -332,6 +349,9 @@ struct App {
     window: Option<Arc<Window>>,
     /// Whether the pointer is locked to the window (mouse look).
     captured: bool,
+    /// Whether the cursor is kept inside the window without being locked (the game master's
+    /// camera looks with a drag of the right button).
+    confined: bool,
     /// Frames left in which mouse movement is ignored after locking ([`SETTLE_FRAMES`]).
     settling: u8,
     /// Scroll lines not yet a whole notch ([`WHEEL_PIXELS_PER_NOTCH`]).
@@ -371,6 +391,7 @@ impl App {
             screen: Screen::default(),
             window: None,
             captured: false,
+            confined: false,
             settling: 0,
             wheel_lines: 0.0,
             last_frame: None,
@@ -394,6 +415,7 @@ impl App {
         if locked.is_ok() {
             window.set_cursor_visible(false);
             self.captured = true;
+            self.confined = false;
             self.settling = SETTLE_FRAMES;
         }
     }
@@ -404,6 +426,7 @@ impl App {
             window.set_cursor_visible(true);
         }
         self.captured = false;
+        self.confined = false;
         if let Some(game) = &mut self.game {
             game.release_mouse();
         }
@@ -433,6 +456,18 @@ impl App {
         }
         for line in game.take_notices() {
             tell(&line);
+        }
+        // The game master's panel, in the corner of the page (a native window has no text in
+        // its picture yet: its title bar and its console carry the mode).
+        #[cfg(target_arch = "wasm32")]
+        crate::web::hud(&game.hud_text());
+        if let Some(window) = &self.window {
+            confine_cursor(
+                window,
+                self.captured,
+                &mut self.confined,
+                game.pointer_confined(),
+            );
         }
         // Whom the camera follows, or why the whole world is framed: told at the first frame
         // and whenever it changes (F1, a character added or removed, F5).
@@ -628,22 +663,55 @@ impl ApplicationHandler for App {
                 if event.repeat {
                     return;
                 }
-                let (Some(input), Some(game)) = (crate::keys::input_of(code), &mut self.game)
-                else {
+                let pressed = event.state == ElementState::Pressed;
+                // What the key types, for a search that is open (the game master's list).
+                if pressed
+                    && let Some(text) = event.text.as_ref().filter(|t| !t.is_empty())
+                    && let Some(game) = &mut self.game
+                {
+                    game.text(text);
+                }
+                let Some(input) = crate::keys::input_of(code) else {
                     return;
                 };
-                let pressed = event.state == ElementState::Pressed;
-                if game.input(input, pressed) == Some(Action::Release) {
+                let Some(game) = &mut self.game else {
+                    return;
+                };
+                let (release, confined) = {
+                    let release = game.input(input, pressed) == Some(Action::Release);
+                    (release, game.pointer_confined())
+                };
+                if release {
                     self.release();
+                }
+                if let Some(window) = &self.window {
+                    confine_cursor(window, self.captured, &mut self.confined, confined);
                 }
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 let pressed = state == ElementState::Pressed;
-                if pressed && !self.captured {
+                let free = self.game.as_ref().is_some_and(Game::pointer_is_free);
+                if pressed && !self.captured && !free {
                     // The click that locks the pointer does nothing else.
                     self.capture();
                 } else if let (Some(input), Some(game)) = (mouse_input(button), &mut self.game) {
+                    // The game master's camera has the pointer: a click selects and orders, a
+                    // drag of the right button looks, and the pointer stays free.
                     let _ = game.input(input, pressed);
+                    let confined = game.pointer_confined();
+                    if let Some(window) = &self.window {
+                        confine_cursor(window, self.captured, &mut self.confined, confined);
+                    }
+                }
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                // The cursor and the window in the same pixels (logical): the game wants their
+                // ratio, to send a ray through what the person points at.
+                if let (Some(game), Some(window)) = (&mut self.game, &self.window) {
+                    let scale = window.scale_factor();
+                    let at = position.to_logical::<f64>(scale);
+                    let size = window.inner_size().to_logical::<f64>(scale);
+                    game.cursor(at.x, at.y, size.width, size.height);
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
@@ -874,6 +942,7 @@ fn take_picture(game: &mut Game, gpu: &mut Gpu) -> Result<Rendered, String> {
             crate::rig::ViewMode::FirstPerson => "first_person",
             crate::rig::ViewMode::ThirdPerson => "third_person",
         },
+        Follows::GameMaster => "game_master",
         _ => "framing",
     };
     Ok(Rendered {

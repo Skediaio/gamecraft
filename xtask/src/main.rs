@@ -12,7 +12,8 @@ use std::process::{Command, ExitCode};
 const USAGE: &str = "usage: cargo xtask <layers|wasm|wasm-hash|ci|release-check|appimage>
   layers        check the layer table, forbidden dependencies and workspace lints
   wasm          cargo check --target wasm32-unknown-unknown for layers L0 to L4 and the
-                window app (its page is wasm-only code)
+                window app (its page is wasm-only code), the window again without its
+                default features (an extension off)
   wasm-hash     the determinism scenarios natively and as wasm in Node, every hash compared
                 (needs Node and the wasm-bindgen CLI 0.2.129, on PATH or in GAMECRAFT_WASM_BINDGEN)
   ci            fmt, clippy, tests, layers and wasm, stopping at the first failure
@@ -121,7 +122,9 @@ fn run_layers() -> Result<(), String> {
 
 /// `cargo xtask wasm`: `cargo check --target wasm32-unknown-unknown` for layers L0 to L4 and
 /// for the window app ([`layers::WASM_APPS`]), in one cargo run so the crates they share are
-/// checked once. A check, not a build of the page (Trunk does that; `docs/development.md`).
+/// checked once; then the window again with each feature selection of
+/// [`layers::WASM_APP_FEATURES`], so an extension that is a cargo feature never breaks the page
+/// when it is off. A check, not a build of the page (Trunk does that; `docs/development.md`).
 fn run_wasm() -> Result<(), String> {
     let mut args = vec!["check", "--target", "wasm32-unknown-unknown"];
     for name in layers::crates_up_to(layers::WASM_MAX_LAYER)
@@ -131,9 +134,20 @@ fn run_wasm() -> Result<(), String> {
         args.push("-p");
         args.push(name);
     }
-    run_cargo(&args).map_err(|e| {
-        format!("{e} Layers L0 to L4 and the window app must build for wasm32-unknown-unknown (AGENTS.md, rule 10: never break wasm); is the target installed (`rustup target add wasm32-unknown-unknown`)?")
-    })
+    let help = "Layers L0 to L4 and the window app must build for wasm32-unknown-unknown (AGENTS.md, rule 10: never break wasm); is the target installed (`rustup target add wasm32-unknown-unknown`)?";
+    run_cargo(&args).map_err(|e| format!("{e} {help}"))?;
+    for (app, features) in layers::WASM_APP_FEATURES {
+        let mut args = vec!["check", "--target", "wasm32-unknown-unknown", "-p", app];
+        args.extend(features.iter().copied());
+        run_cargo(&args).map_err(|e| {
+            format!(
+                "{e} The window app `{app}` must also build for wasm32 with `{}` (an extension \
+                 is a cargo feature: off, nothing of it remains). {help}",
+                features.join(" ")
+            )
+        })?;
+    }
+    Ok(())
 }
 
 fn run_ci() -> Result<(), String> {

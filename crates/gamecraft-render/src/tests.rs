@@ -579,6 +579,60 @@ fn a_camera_component_gives_the_view_its_entity_aims() {
     assert_eq!(Camera::of_entity(e).unwrap(), level);
 }
 
+#[test]
+fn a_point_of_the_picture_gives_the_ray_a_click_sends() {
+    let aspect = 16.0 / 9.0;
+    for camera in [
+        Camera {
+            position: [0.0, 5.0, 20.0],
+            target: [0.0, 0.0, 0.0],
+            fov_y_deg: 60.0,
+        },
+        Camera {
+            position: [3.0, 2.0, -7.0],
+            target: [-40.0, 12.0, 80.0],
+            fov_y_deg: 90.0,
+        },
+    ] {
+        camera.validate().unwrap();
+        let forward =
+            (DVec3::from_array(camera.target) - DVec3::from_array(camera.position)).normalize();
+        // The centre of the picture looks at the target.
+        let dir = camera.direction([0.0, 0.0], aspect).unwrap();
+        assert!((dir - forward).length() < 1e-12, "{dir}");
+        for ndc in [[0.5, -0.25], [-1.0, 1.0], [0.9, 0.1]] {
+            let dir = camera.direction(ndc, aspect).unwrap();
+            assert!((dir.length() - 1.0).abs() < 1e-12, "a unit vector: {dir}");
+            // A point far along the ray projects back onto the same point of the picture.
+            let far = DVec3::from_array(camera.position) + dir * 500.0;
+            let back = camera.project(far.to_array(), aspect).unwrap();
+            assert!(
+                (back[0] - ndc[0]).abs() < 1e-9 && (back[1] - ndc[1]).abs() < 1e-9,
+                "{ndc:?} came back as {back:?}"
+            );
+        }
+        // x grows to the right, y upwards: a point right of the centre looks right of it,
+        // and a point above the centre looks higher.
+        let centre = camera.direction([0.0, 0.0], aspect).unwrap();
+        let right = camera.direction([0.5, 0.0], aspect).unwrap();
+        let up = camera.direction([0.0, 0.5], aspect).unwrap();
+        let to_the_right = forward.cross(DVec3::Y).normalize();
+        assert!(
+            right.dot(to_the_right) > centre.dot(to_the_right) && up.y > centre.y,
+            "{centre} {right} {up}"
+        );
+        // Not a number, no aspect, or a camera that is not valid: nothing.
+        assert!(camera.direction([f64::NAN, 0.0], aspect).is_none());
+        assert!(camera.direction([0.0, 0.0], 0.0).is_none());
+        let bad = Camera {
+            position: [1.0, 1.0, 1.0],
+            target: [1.0, 1.0, 1.0],
+            fov_y_deg: 60.0,
+        };
+        assert!(bad.direction([0.0, 0.0], aspect).is_none());
+    }
+}
+
 fn request() -> PictureRequest {
     PictureRequest {
         width: 640,

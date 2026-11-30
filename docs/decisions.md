@@ -8,6 +8,35 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-11-30: Enfusion-style features are optional modules a game turns on
+
+The owner wants what Enfusion does well in GameCraft, the game master first, while the engine
+stays general like Unity or Unreal: a game that does not turn such a feature on pays nothing
+for it (2026-11-29, `roadmap.md`, *Extensions*). What was decided, as the general rule
+(`architecture.md`, *Extensions*):
+
+- **An extension is its own crate**, at the layer its dependencies put it, which nothing below
+  the window may depend on: the game master's mode is `crates/gamecraft-gm` (L4), and
+  `cargo xtask layers` refuses it anywhere but in the window.
+- **A cargo feature of the window** compiles it in, on by default: `gamecraft` builds and runs
+  without `game-master` (`--no-default-features`), and `cargo xtask wasm` checks the page with
+  and without it.
+- **A rule of the world turns it on while playing**, off by default: `view.game_master`. A
+  world that says nothing about it shows no game master at all, binds none of its keys and pays
+  nothing at run time either. The rule can change while the world plays (`view.set`), and the
+  window honours it at the next frame.
+- **The mode adds no rule of the simulation.** It is the window's mode *around* commands that
+  exist already (`gm.order` with its formations and `path: "nav"`, `prefab.spawn`,
+  `entity.remove_many`, `sim.release`): whatever a person does with the mouse is one of them,
+  so the journal records it and replays it. Its keys are actions of the engine's controls
+  (`game_master`, `gm_hold`, `gm_take_over`, ...), bound by a layer the window installs under a
+  pack's `controls.json` and the user's overrides only while the rule is on, so a game and a
+  player rebind them like any other key (`design/controls.md`, *A mode's layer*).
+- **Chosen over** a mode built into the window (nothing could switch it off, and every later
+  Enfusion-like feature would have grown the app) and over moving the `gm.*` commands into the
+  crate now (they are M2's; the scenarios, the tests and the MCP prompt use them where they
+  are). Moving them is a later step of the extensions design.
+
 ### 2026-11-27: A re-bake owns the prefabs its script makes
 
 `project bake` into a project that already holds prefabs was refused (`prefab.add: a prefab with

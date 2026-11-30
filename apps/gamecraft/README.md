@@ -93,6 +93,16 @@ A binding may carry modifiers (`ctrl+WheelUp`), a trigger (`press`, `release`, `
 `toggle`, `double_tap`, `long_press`) and, for an axis, a scale. Two actions on one input are
 a conflict that `input.conflicts` reports; nothing is overwritten.
 
+### The game master's mode
+
+A world turns it on with its `view` rule (`game_master: true`, off by default): F10 then switches
+between playing and directing with a free camera, the mouse selecting and ordering characters,
+keys for hold, patrol, formation, take-over, placing the world's prefabs and removing. Every move
+is a command of the engine (`gm.order`, `prefab.spawn`, `entity.remove_many`, `sim.release`), so
+the journal holds it. The keys and the mouse are in `docs/guide/game-master.md`, *The window's
+game master*; the mode is the crate `gamecraft-gm`, compiled in by the cargo feature
+`game-master` (default on; `--no-default-features` builds the window without it).
+
 ### Gamepad
 
 A connected gamepad plays the same character through the same input records as the keyboard
