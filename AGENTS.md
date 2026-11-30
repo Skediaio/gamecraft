@@ -78,8 +78,6 @@ crates/
   gamecraft-automation   L4  JSON-lines protocol and MCP server over one host (session, files, pictures)
   gamecraft-index        L4  the derived SQL index of a project (Turso), native only
   gamecraft-wasmcheck    L4  deterministic scenarios run natively and as wasm in Node; their hashes must match
-  gamecraft-gm           L4  an extension a game turns on (view.game_master): the game master's mode of the window;
-                              only the window depends on it, behind its cargo feature (docs/architecture.md, Extensions)
 apps/
   gamecraft-cli          L5  headless CLI: commands, run, batch, serve, mcp, render
   gamecraft              L5  the window, native and in the browser: walk, look, play (winit on wgpu)
