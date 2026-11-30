@@ -295,6 +295,55 @@ fn a_box_12_cm_inside_a_wall_does_not_show_through_from_400_m_in_first_person() 
     );
 }
 
+/// The same at 2 km, through a character's eyes: the far world of a battlefield seen from a
+/// hill, the facade at 30 degrees. The first-person near plane of 10 cm resolves
+/// `2^-24 x d^2 / near` (`camera.rs`): 2.4 m at 2 km, on the test GPU up to about three times
+/// that when the faces' vertices differ, so a room 7 m behind a facade stays hidden. This is the
+/// far world's side of the trade the near plane through the eyes is (`docs/decisions.md`,
+/// 2026-11-30), and it must hold whatever that near plane becomes: measured with a near plane
+/// of 1 cm, which a held weapon drawn to the eye would need with this depth buffer, the room
+/// showed through in stripes, 882 of its 3044 pixels. At 5 km the buffer is at its limit today
+/// (the first pixels of a room 45 m behind a facade show through with 10 cm), so no inset there
+/// tells the two near planes apart and the test keeps to 2 km. The box in front for the control
+/// stands a quarter of the way nearer, far enough to be told from the wall with either near
+/// plane.
+#[test]
+fn a_room_7_m_behind_a_facade_stays_hidden_from_2_km_in_first_person() {
+    let Some((_gpu, mut r)) = renderer() else {
+        return;
+    };
+    let distance = 2000.0;
+    let wall = [600.0, 240.0, 40.0];
+    let inside = [300.0, 160.0, 10.0];
+    let gap = 7.2;
+    let hf = flat(6000.0, 12.0).1;
+    // The character 2 km from the wall's face, 30 degrees to the side of its normal.
+    let side = 0.577 * distance;
+    let at = -wall[2] / 2.0 - distance;
+    let scene = |world: &mut World, gap: Option<f64>| {
+        looker(world, [-side, 0.0, at], side, -at);
+        wall_and_box(world, wall, inside, gap);
+    };
+    let mut world = World::new("depth", 1);
+    scene(&mut world, None);
+    let looker = world.entities().next().unwrap().clone();
+    let eyes = Camera::first_person(&looker).unwrap();
+    assert!(
+        (eyes.position[2] - at).abs() < 1e-6,
+        "the eyes are where the character stands: {:?}",
+        eyes.position
+    );
+    hidden_behind(
+        &mut r,
+        &scene,
+        &hf,
+        &[("eyes", eyes, Some(looker.id))],
+        (1280, 720),
+        &[-distance / 4.0, gap],
+        "depth-2km",
+    );
+}
+
 /// From outside a large scene (an overview, a framing view), a box 12 cm inside a wall 2.7 km
 /// away: the near plane comes from the scene's box, not from the distance to the point looked
 /// at, so it is hundreds of metres and the depth buffer resolves millimetres there. With the

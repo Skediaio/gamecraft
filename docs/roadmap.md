@@ -741,6 +741,14 @@ Found in the owner's first-person play test (2026-11-29), in order of priority:
   bore as before. Drawing only, unless the simulation must refuse the shot (decide then).
 - **The held weapon when prone**: the hold of a lying character puts the weapon on the shoulder
   at the eye's height, never into the ground in front of it.
+- **The receiver of the held rifle is cut at a cheek weld** (the sharp wedges at the sights'
+  base): the near plane of a view through the eyes is 10 cm and a cheek weld puts the
+  receiver's rear 5 to 10 cm from the eye. Measured 2026-11-30: with VisionCraft's depth buffer
+  (0 to 1, not reversed) a near plane of 1 cm costs the far world ten times its depth
+  resolution (a box 12 cm inside a wall shows through at 400 m), and a separate pass for what
+  is held is a pass in VisionCraft. So it waits for a reversed-Z buffer there; then the near
+  plane becomes 1 cm and the ignored picture test of `tests/held.rs` is the one that turns
+  (`decisions.md`, 2026-11-30). Until then a hold's eye relief stays 0.2 m or more.
 - **Space stands up from prone or crouch**, as in military simulators, instead of jumping.
 - **The eye never enters a wall**: a lean (and a raised stance) stops where the head would
   touch a solid, with a margin of at least the camera's near distance (today the view can look

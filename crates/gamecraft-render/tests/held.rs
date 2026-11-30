@@ -143,6 +143,29 @@ fn rifle() -> Vec<u8> {
     ))
 }
 
+/// The colour of the plate on the cheek-weld rifle's receiver: orange, which nothing else in
+/// the test's world is.
+const PLATE: [f64; 3] = [1.0, 0.5, 0.05];
+
+/// A rifle at a cheek weld: its hold puts the eye 2 cm behind the rear sight's point, so the
+/// receiver's rear face is 6 cm from the eye (the default relief is 20 cm), and an orange
+/// plate 40 x 20 mm stands on that face between 60 and 80 mm over the receiver's base: the
+/// near end of the receiver, 6 cm from the eye.
+fn rifle_cheek() -> Vec<u8> {
+    let mut parts = rifle_parts(json!({
+        "hip_deg": [0.0, 2.0, 4.0],
+        "sight": "rear_sight_point",
+        "eye_relief_m": 0.02,
+    }));
+    parts.push(Part::cube(
+        "rear_plate",
+        [0.0, 0.06, 0.151],
+        [0.04, 0.02, 0.002],
+        PLATE,
+    ));
+    glb(&parts)
+}
+
 /// The same rifle declaring only the hip turn: it is aimed on the default sight line.
 fn rifle_default() -> Vec<u8> {
     glb(&rifle_parts(json!({"hip_deg": [0.0, 2.0, 4.0]})))
@@ -362,10 +385,11 @@ fn glb(parts: &[Part]) -> Vec<u8> {
 type ModelFile = (&'static str, fn() -> Vec<u8>);
 
 /// The files of the models.
-const FILES: [ModelFile; 5] = [
+const FILES: [ModelFile; 6] = [
     ("models/soldier.glb", soldier),
     ("models/rifle.glb", rifle),
     ("models/rifle_default.glb", rifle_default),
+    ("models/rifle_cheek.glb", rifle_cheek),
     ("models/optic.glb", optic),
     ("models/optic_clear.glb", optic_clear),
 ];
@@ -440,6 +464,9 @@ enum Weapon {
     RifleClearOptic,
     /// The rifle on the default sight line.
     DefaultSight,
+    /// The rifle at a cheek weld: its rear sight 2 cm from the eye, its receiver's rear
+    /// face 6 cm from it, with the orange plate on that face.
+    CheekWeld,
     /// That rifle with the optic whose only reticle cannot be drawn: no lens, so it is
     /// aimed on the default sight line all the same, the optic standing over the middle.
     RifleBrokenOptic,
@@ -459,6 +486,7 @@ fn world(weapon: Weapon) -> (World, gamecraft_world::HeightField) {
         Weapon::Rifle { optic } => ("models/rifle.glb", optic.then_some("models/optic.glb")),
         Weapon::RifleClearOptic => ("models/rifle.glb", Some("models/optic_clear.glb")),
         Weapon::DefaultSight => ("models/rifle_default.glb", None),
+        Weapon::CheekWeld => ("models/rifle_cheek.glb", None),
         Weapon::RifleBrokenOptic => ("models/rifle_default.glb", Some("models/optic_broken.glb")),
         Weapon::RifleTwoReticles => ("models/rifle_default.glb", Some("models/optic_two.glb")),
     };
@@ -799,6 +827,75 @@ fn the_dot_of_the_held_optic_is_on_the_sights_line_of_the_held_weapon() {
         red_pixels(&hip).is_none(),
         "no dot at the hip: {:?}",
         red_pixels(&hip)
+    );
+}
+
+/// The pixels of `p` that are the orange of the cheek-weld rifle's plate (its colour over
+/// what is lit: red over green over blue by a wide margin).
+fn orange_pixels(p: &Picture) -> usize {
+    (0..p.height)
+        .flat_map(|y| (0..p.width).map(move |x| (x, y)))
+        .filter(|&(x, y)| {
+            let c = pixel(p, x, y);
+            c[0] > 0.25 && c[0] - c[1] > 0.12 && c[1] - c[2] > 0.12
+        })
+        .count()
+}
+
+/// A rifle at a cheek weld, aimed: its receiver's rear face is 6 cm from the eye, and the
+/// orange plate on it is drawn: the near end of the weapon is whole. Known to fail: the near
+/// plane of a view through the eyes is 10 cm (`camera.rs`), which cuts everything nearer, so
+/// with this depth buffer the plate and the receiver's rear are not drawn
+/// (`docs/decisions.md`). The test stays ignored until the depth buffer lets that near plane
+/// be 1 cm (`cargo test -- --ignored` runs it meanwhile): it is the picture that must change
+/// then.
+#[test]
+#[ignore = "blocked on a reversed-Z depth buffer in VisionCraft (docs/decisions.md, 2026-11-30)"]
+fn a_rifle_at_a_cheek_weld_is_drawn_to_its_rear_face() {
+    let Some((_guard, mut r)) = renderer() else {
+        return;
+    };
+    r.resize(WIDTH, HEIGHT);
+    for (path, bytes) in FILES {
+        r.provide_asset(path, bytes());
+    }
+    // Where the hold puts the plate: the eye at the origin looking along -Z.
+    let (world, _) = world(Weapon::CheekWeld);
+    let walker = world.entities().next().unwrap();
+    let carried = gamecraft_render::held::carried(&world, walker).expect("a weapon is carried");
+    assert_eq!(carried.hold.eye_relief_m, 0.02, "{:?}", carried.hold);
+    let root = gamecraft_render::held::root_frame(
+        gamecraft_math::DVec3::ZERO,
+        gamecraft_math::DVec3::NEG_Z,
+        Held::settled(true),
+        &carried.hold,
+    )
+    .expect("finite numbers");
+    let plate = root.transform_point3(gamecraft_math::DVec3::new(0.0, 0.07, 0.152));
+    assert!(
+        (plate.z + 0.058).abs() < 1e-6 && (plate.y + 0.03).abs() < 1e-6,
+        "the plate's centre in the view's axes: {plate:?}"
+    );
+
+    // Nothing is orange without the weapon: the count below sees the plate and nothing else.
+    let free = show(&mut r, Weapon::None, None, true);
+    assert_eq!(
+        orange_pixels(&free),
+        0,
+        "something is orange without a weapon"
+    );
+    let weld = show(&mut r, Weapon::CheekWeld, Some(Held::settled(true)), true);
+    save("render-held-cheek-weld.png", &weld);
+    let orange = orange_pixels(&weld);
+    println!(
+        "cheek weld: {orange} orange pixels; the pixel where the plate's centre is projected: \
+         {:?}",
+        pixel(&weld, WIDTH / 2, 320)
+    );
+    assert!(
+        orange > 8_000,
+        "the plate on the receiver's rear face, 6 cm from the eye, is not drawn: {orange} \
+         orange pixels; the near plane through the eyes is 10 cm"
     );
 }
 

@@ -8,6 +8,80 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-11-30: A held weapon waits for a reversed-Z depth buffer to be drawn nearer than 10 cm
+
+From the owner's play test of the first person (2026-11-29): at a real cheek weld the receiver
+of his rifle was cut (the sharp wedges at the sights' base are where the 10 cm plane cuts the
+upper receiver). At a cheek weld the rear of the receiver is 5 to 10 cm from the eye, and the
+near plane of a view through the eyes is 10 cm (2026-11-27), where it keeps a box 12 cm inside
+a wall hidden at 400 m. The wish: draw what is held to about 1 cm from the eye (and the
+first-person body later) and lose nothing in the far world.
+
+**Measured** (2026-11-30, `crates/gamecraft-render`):
+
+- VisionCraft `v0.1.0`'s buffer is `Depth32Float`, depth 0 to 1, `Less`/`LessEqual` in every
+  pass: not reversed-Z. One `render` draws a whole frame from one camera (shadow cascades,
+  depth pre-pass, occlusion and contact shadows, reflections, the forward pass, the post), and
+  the API has no second projection, no depth range per item and no depth bias.
+- The projection is glam's `perspective_rh` in f64, rounded to f32 (`camera.rs`); the depth at
+  `d` is `far / (far - near) x (1 - near / d)`, so two surfaces are told apart from
+  `2^-24 x d^2 / near` on. The formula is the real projection's to within half a percent
+  (`src/tests.rs`).
+- On the test GPU (llvmpipe), through a character's eyes, a box behind a wall's face shows
+  through up to about 2.3 to 4 times the formula (`tests/depth.rs` bounds it): with 10 cm of
+  near plane, 2 micrometres at 1 m, 14 mm at 100 m, 1.6 m at 1 km and 59 m at 5 km.
+
+The formula, metres, at four distances:
+
+| distance | near 10 cm | near 1 cm | reversed-Z, any near |
+|---|---|---|---|
+| 1 m | 0.0006 mm | 0.006 mm | 0.00006 mm |
+| 100 m | 6 mm | 6 cm | 0.006 mm |
+| 400 m | 9.6 cm | 96 cm | 2.4 cm |
+| 1 km | 0.6 m | 6 m | 0.06 mm |
+| 5 km | 15 m | 149 m | 0.3 mm |
+
+- The far world's tests through the eyes (`tests/depth.rs`): with 10 cm the box 12 cm inside a
+  wall stays hidden at 400 m, and so does a new test's room 7 m behind a facade at 2 km, seen at
+  30 degrees. With the near plane set to 1 cm for the measurement, both fail: the box shows
+  through the wall in stripes, 128 of its 256 pixels at 400 m and 882 of 3044 at 2 km. At 5 km
+  the buffer is at its limit today: with 10 cm the first pixels of a room 45 m behind a facade
+  already show through (102 of 1980 in that scene at 1280 x 720), and with 1 cm most of it does
+  (561 of 694, a probe at 320 x 180). (A probe with faces at 7 degrees puts the first leaking
+  pixel 2.5 times nearer at 100 m and 1 km with 1 cm than with 10 cm; the stripes of the tests
+  are what a player sees.)
+
+So:
+
+- **A near plane of 1 cm through the eyes, with this depth buffer: refused.** It resolves ten
+  times less everywhere in the far world, in the view a game is played in: a door, a window
+  frame or a collision box 12 cm inside a wall shows through from a few hundred metres on,
+  which is the defect the near plane of 2026-11-27 was chosen to end. The decals, lifted for
+  the smallest near plane (5 cm), would need five times the lift and would end at 92 m instead
+  of 200 m.
+- **A separate pass for what is held, with its own projection (near 1 cm, far 5 m) over a
+  cleared or a partitioned depth range: not built here.** It is a pass in VisionCraft (rule
+  13): the held weapon must be lit by the frame's shadow cascades, occlusion and haze, and
+  tested against the world's own depth (a wall it is pulled back from must hide it), which one
+  camera per frame cannot give it.
+- **Taken: the near plane through the eyes stays at 10 cm, and a hold keeps an eye relief that
+  leaves what the model shows beyond it (0.2 m by default), until VisionCraft's depth buffer
+  is reversed-Z; then it becomes 1 cm.** Reversed-Z is what the decision of 2026-11-27 already
+  names as what remains, and it is the better of the two ways: one depth mapping for every
+  camera, `2^-24 x distance` at any near plane (better than today's beyond 10 cm), and the
+  lifts of the decals and the roads can shrink. A weapon layer keeps two projections whose
+  shadows, occlusion and depth-tested overlay (the reticle's dot) must agree, and gains no
+  other camera.
+- **What it costs in VisionCraft:** every depth compare and clear flips, the resolve to
+  linear depth, the overlay's depth test and the shafts' read of the depth change formula, the
+  near and far planes are read from a flipped matrix (`shadow::near_far`), and faces that
+  coincide resolve in the other order, so its pictures are checked again.
+- **What changes here then:** `NEAR_EYE_M` to 0.01; the decal lift (`decals.rs`: `NEAR_FLOOR_M`
+  and the ladder) by the reversed quantum; the resolution formula and its tests (`camera.rs`,
+  `src/tests.rs`); the shadow cascades' splits, read from the projection, which should keep
+  starting where they do; and the picture of a rifle at a cheek weld in `tests/held.rs`, which
+  is kept ignored with its reason until then.
+
 ### 2026-11-29: Every document says its format version; an older one is brought up on read, a newer one refused
 
 M11 asks for "versioning and migration of the formats". The audit (`design/formats.md`) found

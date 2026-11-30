@@ -71,8 +71,13 @@ What is mounted on the weapon is drawn on its own sockets as before, on that fra
 kick moves the whole weapon (2 degrees up, 5 cm back, the spring of *Animation*), and its
 moving parts are not kicked again while it is held. Its muzzle flash shows at the weapon's
 `muzzle` socket (the last one along what is mounted on the muzzles), else at the front of its
-box, else where the simulation puts it. The near plane of a view through the eyes stays at
-10 cm: the stock and the rear of a receiver behind it are simply not in the picture.
+box, else where the simulation puts it. The near plane of a view through the eyes is 10 cm: the
+stock and the rear of a receiver behind it are simply not in the picture. So a hold's eye
+relief must leave what the model shows in the view beyond 10 cm: a real cheek weld (5 to 10 cm)
+is cut today. Measured 2026-11-30 (`decisions.md`): with VisionCraft's depth buffer a near
+plane of 1 cm would cost the far world ten times its depth resolution, so the 1 cm waits for a
+reversed-Z buffer in VisionCraft; `crates/gamecraft-render/tests/held.rs` holds the picture of
+a rifle at a cheek weld that must change then (ignored until then).
 
 ## The motions
 
@@ -122,6 +127,9 @@ answer's camera then has the narrowed field of view).
 
 - A visible crouch, lean or pose of the arms: the weapon is placed by the eye and the look
   only.
+- **A cheek weld**: the eye relief a real hold declares (5 to 10 cm) is cut by the 10 cm near
+  plane of a view through the eyes until VisionCraft's depth buffer is reversed-Z; then the
+  near plane becomes 1 cm (`decisions.md`, 2026-11-30).
 - The field of view and the eye relief per optic: both are stated constants until a pack needs
   an optic that magnifies.
 - Several things mounted on one character's model are all drawn on the one held frame: a

@@ -222,7 +222,8 @@ renderer's rule, `gamecraft-render/src/culling.rs`), and a depth bias per materi
 reversed-Z depth buffer (the adapter chooses each camera's near and far planes from what it is
 for, and GameCraft lifts roads and decals off their surfaces instead, which limits both at
 range; `decisions.md` 2026-11-27; the depth resolution of the usual 0 to 1 range falls with the
-square of the distance).
+square of the distance, which also keeps the near plane of a view through the eyes at 10 cm and
+so cuts a held rifle at a cheek weld: `decisions.md` 2026-11-30).
 If the shared part grows, the renderer and the plant generator move
 to a repository of their own that both projects depend on (`decisions.md`).
 
