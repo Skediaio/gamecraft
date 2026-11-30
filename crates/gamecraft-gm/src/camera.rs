@@ -359,7 +359,12 @@ mod tests {
         }
         assert!((cam.speed_mps() - MIN_SPEED_MPS).abs() < 1e-9);
         assert_eq!(clean_speed(f64::NAN), DEFAULT_SPEED_MPS);
-        assert_eq!(clean_speed(f64::INFINITY), MAX_SPEED_MPS);
+        assert_eq!(
+            clean_speed(f64::INFINITY),
+            DEFAULT_SPEED_MPS,
+            "a speed that is not a number is the default, not the most"
+        );
+        assert_eq!(clean_speed(1e9), MAX_SPEED_MPS);
         // Not a number as an eye: the camera comes back to the origin.
         let mut bad = FreeCamera::at(DVec3::new(f64::NAN, 0.0, 0.0), 0.0, 0.0);
         bad.stay_above(&none);
@@ -378,28 +383,49 @@ mod tests {
         // Moving the mouse up (dy negative) looks up.
         cam.look(0.0, -100.0);
         assert!((cam.pitch_deg() - 100.0 * LOOK_DEG_PER_PIXEL).abs() < 1e-9);
+        // One event counts at most MAX_LOOK_PIXELS' worth, so it takes a few to reach the
+        // limit; there the camera stays.
         cam.look(0.0, -100_000.0);
+        assert!((cam.pitch_deg() - (12.0 + MAX_LOOK_PIXELS * LOOK_DEG_PER_PIXEL)).abs() < 1e-9);
+        for _ in 0..10 {
+            cam.look(0.0, -100_000.0);
+        }
         assert!(
             (cam.pitch_deg() - PITCH_LIMIT_DEG).abs() < 1e-9,
             "{}",
             cam.pitch_deg()
         );
-        cam.look(0.0, 1e9);
+        for _ in 0..10 {
+            cam.look(0.0, 1e9);
+        }
         assert!(
             (cam.pitch_deg() + PITCH_LIMIT_DEG).abs() < 1e-9,
             "{}",
             cam.pitch_deg()
         );
+        // An axis that is not a number is 0 and the other still counts.
         let before = cam;
-        cam.look(f64::NAN, 1.0);
-        cam.look(1.0, f64::INFINITY);
+        cam.look(f64::NAN, 0.0);
+        cam.look(0.0, f64::INFINITY);
         cam.look(0.0, 0.0);
         assert_eq!(cam, before);
-        // The yaw wraps.
-        let mut cam = FreeCamera::at(DVec3::ZERO, 359.0, 0.0);
-        cam.look(-20.0, 0.0);
+        cam.look(f64::NAN, -1.0);
         assert!(
-            cam.yaw_deg() < 1.0 && cam.yaw_deg() >= 0.0,
+            (cam.pitch_deg() - (before.pitch_deg() + LOOK_DEG_PER_PIXEL)).abs() < 1e-9,
+            "{}",
+            cam.pitch_deg()
+        );
+        cam.look(1.0, f64::NAN);
+        assert!(
+            (cam.yaw_deg() - wrap_deg(before.yaw_deg() - LOOK_DEG_PER_PIXEL)).abs() < 1e-9,
+            "{}",
+            cam.yaw_deg()
+        );
+        // The yaw wraps: a degree short of north, 5 pixels to the right is past it.
+        let mut cam = FreeCamera::at(DVec3::ZERO, 0.5, 0.0);
+        cam.look(5.0, 0.0);
+        assert!(
+            cam.yaw_deg() < 360.0 && cam.yaw_deg() > 359.0,
             "{}",
             cam.yaw_deg()
         );
@@ -423,8 +449,9 @@ mod tests {
         // Looking east is yaw 270; straight down at the pitch limit; no direction: north, level.
         let east = FreeCamera::looking_from(DVec3::ZERO, DVec3::new(5.0, 0.0, 0.0));
         assert!((east.yaw_deg() - 270.0).abs() < 1e-9, "{}", east.yaw_deg());
+        // Straight down is the pitch limit short of the vertical (a view of it stays valid).
         let down = FreeCamera::looking_from(DVec3::new(0.0, 5.0, 0.0), DVec3::ZERO);
-        assert!((down.pitch_deg() + 90.0).abs() < 1e-9);
+        assert!((down.pitch_deg() + PITCH_LIMIT_DEG).abs() < 1e-9);
         down.camera().validate().unwrap();
         assert!(down.direction().length() > 0.999);
         let nowhere =

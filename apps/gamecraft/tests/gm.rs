@@ -32,15 +32,17 @@ use gamecraft_gm::State;
 use gamecraft_math::DVec3;
 use gamecraft_sim::DT;
 use gamecraft_world::{
-    Character, Component, EntityDraft, Prefab, Shape, Terrain, TerrainSource, View, World,
+    Behaviour, Character, Component, EntityDraft, EntityId, Prefab, Shape, Terrain, TerrainSource,
+    View, ViewMode, World,
 };
-use gamecraft_world::{EntityId, ViewMode};
 use serde_json::{Value, json};
 
 /// The window the clicks are placed in, pixels.
 const SIZE: [f64; 2] = [960.0, 540.0];
 
-/// A world of three characters on flat ground and a prefab to place, as `view` says it is seen.
+/// A world of three characters with a behaviour of their own (so the window's, or the game
+/// master's, input takes them over) on flat ground, and prefabs to place, as `view` says it is
+/// seen.
 fn skirmish(view: View) -> World {
     let mut world = World::new("Skirmish", 3);
     world.terrain = Some(Terrain {
@@ -59,7 +61,10 @@ fn skirmish(view: View) -> World {
             .add_entity(EntityDraft {
                 name: name.into(),
                 position,
-                components: vec![Component::Character(Character::default())],
+                components: vec![
+                    Component::Character(Character::default()),
+                    Component::Behaviour(Behaviour::default()),
+                ],
                 ..EntityDraft::default()
             })
             .unwrap();
@@ -510,7 +515,7 @@ fn delete_removes_the_selection() {
         .session_mut()
         .run(
             "entity.add",
-            &json!({"name": "Lamp", "position": [7.0, 0.0, -3.0], "components": [{"type": "shape"}]}),
+            &json!({"name": "Lamp", "position": [7.0, 0.0, -3.0], "components": [{"type": "shape", "kind": "box"}]}),
         )
         .unwrap();
     let lamp = EntityId(lamp["id"].as_u64().unwrap());

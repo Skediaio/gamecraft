@@ -3124,6 +3124,9 @@ mod tests {
         let mut r = Resolver::new(&map);
         r.button(Input::KeyE, true, 0.0);
         assert!(r.level("interact") && r.level("gm_up"));
+        // The mode's action fires (the window's to hand to the mode); `interact` is a level
+        // the input record reads, not a fired window action.
+        assert_eq!(r.take_fired(), ["gm_up"]);
         r.button(Input::F10, true, 1.0);
         assert_eq!(r.take_fired(), ["game_master"]);
         // A pack's list is over the mode's, the user's over both.
@@ -3170,9 +3173,14 @@ mod tests {
         map.set_mode("b", None);
         assert_eq!(map.bindings("gm_hold").unwrap().0, &[]);
         assert_eq!(
-            map.bindings("game_master").unwrap().0[0].input,
-            Input::F10,
+            map.mode("a")
+                .unwrap()
+                .get("game_master")
+                .map(|b| b[0].input),
+            Some(Input::F10),
             "a's layer, installed again, binds it again"
         );
+        // The pack's list still stands over every mode's.
+        assert_eq!(map.bindings("game_master").unwrap().1, Source::Pack);
     }
 }

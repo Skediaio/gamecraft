@@ -113,7 +113,8 @@ fn a_bad_view_is_refused_naming_the_field_and_what_is_allowed() {
     assert!(e.contains("view.start must be a string"), "{e}");
     let e = read("  \"view\": {\"thrird_person\": false}");
     assert!(
-        e.contains("unknown field `thrird_person`") && e.contains("`third_person`"),
+        e.contains("unknown field `thrird_person`")
+            && e.contains("the keys are `start`, `third_person`, `crosshair` and `game_master`"),
         "{e}"
     );
     let e = read("  \"view\": \"first_person\"");
@@ -128,7 +129,6 @@ fn a_bad_view_is_refused_naming_the_field_and_what_is_allowed() {
         e.contains("view.game_master must be `true` or `false`"),
         "{e}"
     );
-    assert!(e.contains("the keys are `start`, `third_person`, `crosshair` and `game_master`"));
     // A `.gamecraft` file also says where.
     let text = with_view("  \"view\": {\"start\": \"second\"}");
     let line = text.lines().position(|l| l.contains("\"view\"")).unwrap() + 1;

@@ -222,11 +222,12 @@ fn the_free_camera_with_a_selection_and_the_ghost_of_a_prefab() {
     let warm_before: Vec<usize> = feet.iter().map(|p| warm_near(&before, *p, 40)).collect();
 
     // Select both: a click on each, Shift for the second. After: a ring round each.
-    game.cursor(feet[0][0], feet[0][1] + 20.0, SIZE[0], SIZE[1]);
+    // 20 pixels above the feet: the body.
+    game.cursor(feet[0][0], feet[0][1] - 20.0, SIZE[0], SIZE[1]);
     game.input(Input::MouseLeft, true);
     game.input(Input::MouseLeft, false);
     game.input(Input::ShiftLeft, true);
-    game.cursor(feet[1][0], feet[1][1] + 20.0, SIZE[0], SIZE[1]);
+    game.cursor(feet[1][0], feet[1][1] - 20.0, SIZE[0], SIZE[1]);
     game.input(Input::MouseLeft, true);
     game.input(Input::MouseLeft, false);
     game.input(Input::ShiftLeft, false);
@@ -235,7 +236,8 @@ fn the_free_camera_with_a_selection_and_the_ghost_of_a_prefab() {
         2,
         "both are selected"
     );
-    frames(&mut game, 2);
+    // No frame between the plates: the simulation's clock, and so the wind and the clouds,
+    // are those of the plate before, and the overlay lines are all that differs.
     draw(&mut game, &mut view);
     let selected = read_back(&device, &queue, &texture);
     save("gm-camera-selected.png", &selected);
@@ -256,7 +258,6 @@ fn the_free_camera_with_a_selection_and_the_ghost_of_a_prefab() {
     let ghost_at = mid + DVec3::new(-3.0, -0.9, -2.0);
     let at = pixel(&game, ghost_at);
     game.cursor(at[0], at[1], SIZE[0], SIZE[1]);
-    frames(&mut game, 1);
     draw(&mut game, &mut view);
     let ghost_before = read_back(&device, &queue, &texture);
     save("gm-ghost-before.png", &ghost_before);
@@ -267,7 +268,6 @@ fn the_free_camera_with_a_selection_and_the_ghost_of_a_prefab() {
     game.input(Input::Enter, false);
     assert!(game.hud_text().contains("placing"), "{}", game.hud_text());
     game.cursor(at[0] + 1.0, at[1], SIZE[0], SIZE[1]);
-    frames(&mut game, 1);
     assert_eq!(
         game.gm_markers(game.session().current_world()).len(),
         2 * 16 + 16 + 2
