@@ -310,6 +310,8 @@ const HASH_MARK_TURNS: u64 = 0x7A59_5A5E_7A59_5A5E;
 const HASH_MARK_LIMBS: u64 = 0x11B5_11B5_11B5_11B5;
 /// Marks the depth the rounds in flight have left in tissue in the state hash.
 const HASH_MARK_TISSUE: u64 = 0x7155_0E00_7155_0E00;
+/// Marks the rounds in flight that broke up in a body in the state hash.
+const HASH_MARK_BROKEN: u64 = 0xB406_3E47_B406_3E47;
 
 /// Where a timer's countdown stands ([`Sim::start_timer`], [`Sim::stop_timer`]). Not in the
 /// document: a stopped simulation keeps none of it.
@@ -3803,6 +3805,20 @@ impl Sim {
             for (id, left) in in_tissue {
                 hasher.write_u64(id);
                 hasher.write_f64(left);
+            }
+        }
+        // Written only for rounds that broke up in a body: a world without fragmentation
+        // hashes as before.
+        let broken: Vec<u64> = self
+            .projectiles
+            .iter()
+            .filter(|p| p.fragmented)
+            .map(|p| p.id)
+            .collect();
+        if !broken.is_empty() {
+            hasher.write_u64(HASH_MARK_BROKEN);
+            for id in broken {
+                hasher.write_u64(id);
             }
         }
         // The ways towards what moves, under their own mark and only when there are any.

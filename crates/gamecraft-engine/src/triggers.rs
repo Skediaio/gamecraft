@@ -221,6 +221,7 @@ impl Happening {
             | (Happening::Sim(EventKind::Heard { .. }), When::Heard { .. })
             | (Happening::Sim(EventKind::Penetrate { .. }), When::Penetrate { .. })
             | (Happening::Sim(EventKind::Ricochet { .. }), When::Ricochet { .. })
+            | (Happening::Sim(EventKind::Fragment { .. }), When::Fragment { .. })
             | (Happening::Sim(EventKind::Vault { .. }), When::Vault { .. })
             | (Happening::Start, When::Start) => true,
             (Happening::Sim(EventKind::Timer { timer }), When::Timer { timer: t }) => timer == t,
@@ -459,6 +460,7 @@ fn matches(world: &World, when: &When, happening: &Happening) -> Result<Option<P
         | When::Heard { who, target }
         | When::Penetrate { who, target }
         | When::Ricochet { who, target }
+        | When::Fragment { who, target }
         | When::Vault { who, target } => (target.as_ref(), who.as_ref(), "target"),
         _ => return Ok(Some((who, subject))),
     };

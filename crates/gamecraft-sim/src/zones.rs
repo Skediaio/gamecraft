@@ -19,6 +19,15 @@
 //!   zone meets the next along its way (through an arm into the thorax) or leaves the body, and
 //!   flies on: a `penetrate` event per zone passed, and the body takes its damage all the same.
 //!   After tissue a round tumbles, as after a wall ([`crate::penetrate`]).
+//! - **A round that breaks up** (`launcher.fragmentation`, 2026-12-01). A round that enters
+//!   the body faster than `none_below_mps` breaks after `after_depth_m` of tissue in it, by
+//!   a draw whose chance rises linearly with the speed it entered at, to 1 at
+//!   `reliable_above_mps`; at most once in its flight. From where it breaks, its base
+//!   becomes `fragments` fragments, each turned by a seeded cone that reaches `spread_m` wide
+//!   at the end of `fragment_depth_m` and walked through the zones it meets for that far,
+//!   leaving `(1 - point_share) / fragments` of the energy as a round does, by that depth;
+//!   they stay in the body and meet no plate. The point goes on from there as the round, with
+//!   `point_share` of the energy and the depth it had left. A `fragment` event says where.
 //! - **Plates.** A plate is a shell of its material over a zone, on the sides it faces and
 //!   over the band of the zone's own length it covers (`from`, `to`: a helmet whose front
 //!   starts at the brow leaves the face open; plates may share a zone, a helmet and a visor).
@@ -36,18 +45,22 @@
 //!   function by the share of the round's depth spent there ([`Limbs`]): the worse arm's loss
 //!   widens the character's shots and takes its aim, the worse leg's slows it.
 //!
-//! Nothing here draws a random number except a plate's deflection and a ricochet, with the
-//! streams [`crate::penetrate`] uses; the walk is additions and comparisons, the same bits on
-//! every platform. A round meets at most [`MAX_BODY_SURFACES`] zones and plates in one body.
+//! Nothing here draws a random number except a plate's deflection, a ricochet and whether a
+//! round breaks up and where its fragments go, with the streams [`crate::penetrate`] uses; the
+//! walk is additions and comparisons, the same bits on every platform. A round meets at most
+//! [`MAX_BODY_SURFACES`] zones and plates in one body, and so does each of its fragments.
 
-use gamecraft_math::{Rng, yaw_forward};
-use gamecraft_world::{Character, Entity, EntityId, HitZone, Limb, Material, Plate, PlateSides};
+use gamecraft_math::{Portable, Rng, yaw_forward};
+use gamecraft_world::{
+    Character, Entity, EntityId, Fragmentation, HitZone, Limb, Material, Plate, PlateSides,
+};
 
 use crate::combat::{Field, Projectile};
 use crate::events::EventKind;
 use crate::penetrate::{
-    self, LABEL_DEFLECTION, LABEL_RICOCHET, MAX_DEFLECTION_MRAD, RICOCHET_SCATTER_MRAD,
-    SURFACE_SKIN_M, Struck, away_from, bounce, front_mm2, grazes, turn, upset,
+    self, LABEL_DEFLECTION, LABEL_FRAGMENTATION, LABEL_RICOCHET, MAX_DEFLECTION_MRAD,
+    RICOCHET_SCATTER_MRAD, SURFACE_SKIN_M, Struck, away_from, bounce, front_mm2, grazes, turn,
+    upset,
 };
 use crate::ray::{self, Cut};
 use crate::stance::Posture;
@@ -69,6 +82,18 @@ pub(crate) const MAX_BODY_SURFACES: usize = 16;
 const MIN_ZONE_RADIUS_M: f64 = 0.001;
 /// Distances closer than this, metres, are the same point (ties go to the first zone).
 const SAME_POINT_M: f64 = 1e-9;
+/// Fork of a round's fragmentation stream ([`LABEL_FRAGMENTATION`], its id and turns) that
+/// says whether it breaks.
+const DRAW_BREAK: u64 = 1;
+/// Base of the fork of a fragment's direction: this, plus the fragment's number.
+const DRAW_FRAGMENT: u64 = 2;
+
+/// The chance that a round with `f` breaks up in a body it enters at `entry_speed` metres per
+/// second: none up to `none_below_mps`, certain from `reliable_above_mps`, a straight line
+/// between the two (a speed that is not a number never breaks).
+fn chance_of(f: &Fragmentation, entry_speed: f64) -> f64 {
+    ((entry_speed - f.none_below_mps) / (f.reliable_above_mps - f.none_below_mps)).clamp(0.0, 1.0)
+}
 
 /// How well a character's four limbs still work: 1 sound, 0 disabled. State of the simulation,
 /// not of the document; a round that goes through a limb's zone lowers it
@@ -413,9 +438,36 @@ enum Found {
     Plate(usize, Cut),
 }
 
+/// The nearest zone the ray from `pos` along `dir` meets between `from` and `to` metres along
+/// it: its place in `shapes` and where it enters and leaves it.
+fn nearest_zone(
+    shapes: &[ZoneShape<'_>],
+    pos: [f64; 3],
+    dir: [f64; 3],
+    from: f64,
+    to: f64,
+) -> Option<(usize, Cut)> {
+    let mut best: Option<(f64, usize, Cut)> = None;
+    for (i, z) in shapes.iter().enumerate() {
+        if let Some(cut) = ray::cut_capsule(pos, dir, z.a, z.b, z.radius) {
+            let t = cut.hit.distance_m;
+            if t >= from - SAME_POINT_M
+                && t <= to + SAME_POINT_M
+                && best.as_ref().is_none_or(|(bt, _, _)| t < *bt)
+            {
+                best = Some((t, i, cut));
+            }
+        }
+    }
+    best.map(|(_, i, cut)| (i, cut))
+}
+
 /// The nearest zone or plate the ray from `pos` along `dir` meets between `from` and `to`
 /// metres along it, not counting the plates of `passed` (the round is behind them). A plate
-/// wins a tie: it lies over its zone.
+/// wins a tie: it lies over its zone. A plate is met from inside its shell only: a round that
+/// is deeper in, in the tissue under the plates (the point of a round that broke up, or a
+/// round a plate turned inside a vest of plates on several sides), has that plate behind it,
+/// not ahead, and goes on to the zone.
 #[allow(clippy::too_many_arguments)]
 fn nearest(
     shapes: &[ZoneShape<'_>],
@@ -427,28 +479,22 @@ fn nearest(
     from: f64,
     to: f64,
 ) -> Option<Found> {
-    let mut best: Option<(f64, Found)> = None;
-    for (i, z) in shapes.iter().enumerate() {
-        if let Some(cut) = ray::cut_capsule(pos, dir, z.a, z.b, z.radius) {
-            let t = cut.hit.distance_m;
-            if t >= from - SAME_POINT_M
-                && t <= to + SAME_POINT_M
-                && best.as_ref().is_none_or(|(bt, _)| t < *bt)
-            {
-                best = Some((t, Found::Zone(i, cut)));
-            }
-        }
-    }
+    let mut best: Option<(f64, Found)> = nearest_zone(shapes, pos, dir, from, to)
+        .map(|(i, cut)| (cut.hit.distance_m, Found::Zone(i, cut)));
     for (i, pl) in plates.iter().enumerate() {
         if passed.contains(&i) {
             continue;
         }
         if let Some(cut) = ray::cut_capsule(pos, dir, pl.a, pl.b, pl.radius + pl.thickness) {
             let t = cut.hit.distance_m;
-            if t >= from - SAME_POINT_M
+            let point = ray::along(pos, dir, t);
+            let in_shell =
+                t > SAME_POINT_M || to_segment(point, pl.a, pl.b) >= pl.radius - SAME_POINT_M;
+            if in_shell
+                && t >= from - SAME_POINT_M
                 && t <= to + SAME_POINT_M
                 && best.as_ref().is_none_or(|(bt, _)| t <= *bt)
-                && pl.covers(frame, ray::along(pos, dir, t))
+                && pl.covers(frame, point)
             {
                 best = Some((t, Found::Plate(i, cut)));
             }
@@ -535,8 +581,13 @@ pub(crate) fn meet(
     let mut wound = Wound::new(id);
     let mut pos = pos;
     let mut dir = dir;
+    // The speed it entered the body with: what the chance of breaking up is drawn for.
+    let entry_speed = speed;
     let mut speed = speed;
     let mut energy = 0.5 * p.mass_kg * speed * speed;
+    // The tissue it has gone through in this body: where a round that breaks up is on its
+    // way to the break.
+    let mut tissue = 0.0f64;
     // How much of its depth in tissue the round has left, from what it spent in bodies before
     // (`None`: it stops in the first zone).
     let mut left = p.tissue_left_m;
@@ -724,11 +775,81 @@ pub(crate) fn meet(
                             wound: Some(std::mem::replace(wound, Wound::new(id))),
                         })
                     }
+                    // **The break.** A round that breaks up does so `after_depth_m` of tissue
+                    // into this body, inside a zone it still has tissue to go (`stop_at`),
+                    // by a draw for the speed it entered the body with. It leaves what it
+                    // leaves up to there, its base spreads through the zones round about,
+                    // and the point goes on from there as the round it was, with `point_share`
+                    // of the energy and the depth it had left.
+                    let stop_at = left.map_or(chord, |depth| depth.min(chord));
+                    if !exhausted
+                        && !p.fragmented
+                        && let Some(f) = p.fragmentation.clone()
+                    {
+                        let into = (f.after_depth_m - tissue).max(0.0);
+                        if into < stop_at {
+                            let drawn = Rng::new(field.world.seed)
+                                .fork(LABEL_FRAGMENTATION)
+                                .fork(p.id)
+                                .fork(u64::from(p.turns));
+                            if drawn.fork(DRAW_BREAK).unit() < chance_of(&f, entry_speed) {
+                                let before = energy * into / left.unwrap_or(chord);
+                                wound.hit(zone, before, into, left);
+                                energy = (energy - before).max(0.0);
+                                // It spent `into` of its depth to get here: the point has the
+                                // rest, as a round that passed a zone has.
+                                if let Some(depth) = left {
+                                    left = Some((depth - into).max(0.0));
+                                    p.tissue_left_m = left;
+                                }
+                                let speed_at_break = (2.0 * energy / p.mass_kg).sqrt();
+                                let at_break = ray::along(pos, dir, t + into);
+                                p.fragmented = true;
+                                let count = f.fragments;
+                                let each = (1.0 - f.point_share) * energy / f64::from(count);
+                                // A cone as wide as `spread_m` at `fragment_depth_m` along a
+                                // fragment's way: its sine is the ratio, the turn a tangent.
+                                let cone_mrad =
+                                    (f.spread_m / f.fragment_depth_m).pasin().ptan() * 1000.0;
+                                let mut gone: Vec<Vec<String>> = Vec::new();
+                                for i in 0..count {
+                                    let mut rng = drawn.fork(DRAW_FRAGMENT).fork(u64::from(i));
+                                    let turned = turn(&mut rng, cone_mrad, dir);
+                                    gone.push(walk_fragment(
+                                        &shapes,
+                                        &frame,
+                                        at_break,
+                                        turned,
+                                        each,
+                                        f.fragment_depth_m,
+                                        &mut wound,
+                                    ));
+                                }
+                                energy *= f.point_share;
+                                speed = (2.0 * energy / p.mass_kg).sqrt();
+                                events.push(EventKind::Fragment {
+                                    projectile: p.id,
+                                    shooter: p.shooter,
+                                    target: id,
+                                    point: at_break,
+                                    zone: zone.name.clone(),
+                                    fragments: count,
+                                    entry_speed_mps: entry_speed,
+                                    speed_mps: speed_at_break,
+                                    zones: gone,
+                                });
+                                used += t + into;
+                                pos = ray::along(at_break, dir, SURFACE_SKIN_M);
+                                continue 'body;
+                            }
+                        }
+                    }
                     match left {
                         // It has depth to spare: it leaves the zone with what is left.
                         Some(depth) if chord < depth && !exhausted => {
                             let deposited = energy * chord / depth;
                             wound.hit(zone, deposited, chord, left);
+                            tissue += chord;
                             let energy_out = (energy - deposited).max(0.0);
                             let speed_out = (2.0 * energy_out / p.mass_kg).sqrt();
                             events.push(EventKind::Penetrate {
@@ -790,4 +911,54 @@ pub(crate) fn meet(
         speed,
         wound,
     })
+}
+
+/// Walks one fragment of a round that broke at `from` along `dir`, with `energy` joules and
+/// `depth` metres of tissue to go, through the zones of the body (`shapes`, within its
+/// capsule): each zone it meets takes `energy * path / depth` of it, as a round's zone takes
+/// of a round, and costs the body what that zone costs. It stops where its depth runs out,
+/// where no zone lies further along its way, or at the body's capsule: it never leaves the
+/// body and meets no plate ([`nearest_zone`]). The zones it went through, in order.
+fn walk_fragment(
+    shapes: &[ZoneShape<'_>],
+    frame: &Frame,
+    from: [f64; 3],
+    dir: [f64; 3],
+    mut energy: f64,
+    depth: f64,
+    wound: &mut Wound,
+) -> Vec<String> {
+    let mut zones = Vec::new();
+    let mut pos = from;
+    // Of its depth spent, and of the zones it may still meet (the bound of a round).
+    let mut gone = 0.0;
+    let mut budget = MAX_BODY_SURFACES;
+    while gone < depth && energy > 0.0 && budget > 0 {
+        let Some(body) = ray::cut_capsule(pos, dir, frame.a, frame.b, frame.r) else {
+            break;
+        };
+        let reach = depth - gone;
+        let to = body.exit.distance_m.min(reach);
+        let Some((i, cut)) = nearest_zone(shapes, pos, dir, 0.0, to) else {
+            break;
+        };
+        budget -= 1;
+        let Some(zone) = shapes.get(i).map(|s| s.zone) else {
+            break;
+        };
+        let t = cut.hit.distance_m;
+        let ahead = reach - t;
+        if ahead.is_nan() || ahead <= 0.0 {
+            break;
+        }
+        let chord = (cut.exit.distance_m - t).max(0.0);
+        let spent = chord.min(ahead);
+        let deposited = energy * spent / depth;
+        wound.hit(zone, deposited, spent, Some(depth));
+        energy = (energy - deposited).max(0.0);
+        zones.push(zone.name.clone());
+        gone += t + spent;
+        pos = ray::along(pos, dir, t + spent + SURFACE_SKIN_M);
+    }
+    zones
 }

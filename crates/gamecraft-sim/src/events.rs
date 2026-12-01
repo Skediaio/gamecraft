@@ -126,6 +126,32 @@ pub enum EventKind {
         speed_mps: f64,
         energy_j: f64,
     },
+    /// A round broke up in the body of `target` at `point`, in `zone` (`crate::zones`): its
+    /// base became `fragments` fragments, each along its own way through the zones in
+    /// `zones[i]` (in order, the zone of the break first), and the point went on with the rest
+    /// of its energy. `who` fired it. It went `entry_speed_mps` fast at the body and
+    /// `speed_mps` when it broke.
+    Fragment {
+        /// The projectile's number.
+        projectile: u64,
+        /// The entity whose launcher fired it (`$who`).
+        shooter: EntityId,
+        /// The character whose body it broke up in (`$target`).
+        target: EntityId,
+        /// Where it broke, world metres.
+        point: [f64; 3],
+        /// The zone of the body it broke in.
+        zone: String,
+        /// How many fragments its base became.
+        fragments: u32,
+        /// Its speed at the entry into the body, metres per second: what the chance of the
+        /// break was drawn for.
+        entry_speed_mps: f64,
+        /// Its speed when it broke, metres per second.
+        speed_mps: f64,
+        /// For each fragment, the zones of the body it went through, in order.
+        zones: Vec<Vec<String>>,
+    },
     /// A projectile bounced off a surface it met at a grazing angle and flies on: `who` fired
     /// it, `target` is the entity it bounced off (`None` for the ground).
     Ricochet {
@@ -257,6 +283,7 @@ impl EventKind {
             EventKind::Heard { .. } => "heard",
             EventKind::Penetrate { .. } => "penetrate",
             EventKind::Ricochet { .. } => "ricochet",
+            EventKind::Fragment { .. } => "fragment",
             EventKind::Vault { .. } => "vault",
         }
     }
@@ -273,7 +300,8 @@ impl EventKind {
             EventKind::Heard { who, .. } => *who,
             EventKind::Hit { shooter, .. }
             | EventKind::Penetrate { shooter, .. }
-            | EventKind::Ricochet { shooter, .. } => Some(*shooter),
+            | EventKind::Ricochet { shooter, .. }
+            | EventKind::Fragment { shooter, .. } => Some(*shooter),
             EventKind::Time { .. } | EventKind::Timer { .. } => None,
         }
     }
@@ -288,6 +316,7 @@ impl EventKind {
             | EventKind::Down { target, .. }
             | EventKind::Heard { target, .. }
             | EventKind::Vault { target, .. } => Some(*target),
+            EventKind::Fragment { target, .. } => Some(*target),
             EventKind::Penetrate { target, .. } => Some(*target),
             EventKind::Hit { target, .. } | EventKind::Ricochet { target, .. } => *target,
             EventKind::Time { .. } | EventKind::Timer { .. } | EventKind::Fall { .. } => None,

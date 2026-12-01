@@ -8,6 +8,46 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-01: A small-calibre round breaks up in a body by a probability ramp, and its fragments stay in the body
+
+The first game's body model wants the biggest difference between a 5.56 hit at 50 m and at 400
+m: fast enough, the round yaws after some 12 cm of tissue and breaks at its cannelure, and its
+base spreads; slower, it goes through as one piece. What was built: `design/ballistics.md`,
+*Bodies*.
+
+- **A `fragmentation` block on the launcher, seven numbers, and nothing without it.** The
+  speeds between which the chance rises, the depth of tissue before the break, how many
+  fragments, the point's share of the energy, and the fragments' spread and depth. Written
+  only when present: a launcher without it prints as it did, and every document, hash and
+  event stayed (the golden tests and the wasm hash did not move). Chosen over a world-wide
+  table of rounds: how a round wounds is the round's, as its `tissue_depth_m` is.
+- **The break is a probability ramp, not a switch.** The research's words for the quoted
+  speeds ("reliable above 823 m/s, unreliable below 762 m/s"): use it as a probability curve.
+  The chance rises linearly between the two, for the speed at the entry into the body, by one
+  seeded draw keyed like the other ballistic draws (the label of fragmentation, the round's id,
+  its `turns`), at most once in a round's flight. A threshold would make 790 m/s the same as
+  820; the ramp says 46 %.
+- **Fragments stay in the body; the point flies on.** Each fragment is walked through the
+  zones from where the round broke, for its own depth, by the round's rule, and stops at the
+  body's capsule: it becomes no projectile in flight. Chosen over spawning projectiles: a
+  projectile in flight changes what happens outside bodies (the next soldier, the ground, the
+  order of events, the hash), needs a mass and a coefficient per fragment and multiplies what
+  a burst costs; what the break changes is where the energy stays, and that is in the body.
+  The point keeps the depth it had left with `point_share` of the energy, so the leading piece
+  goes where the round would have gone, weaker, and brings what is left into what is behind.
+- **The zones each fragment went through ride on the `fragment` event.** One event per break
+  with, per fragment, its list of zones (at most 16 names each), rather than a `penetrate` per
+  fragment per zone: four to sixteen full events per hit that could not be told from the
+  point's, for the same information. The point's own passes stay `penetrate` events.
+- **A round that broke is hashed by a flag, under its own mark.** What flies on is a point and
+  does not break again: that is state the next body sees, so it is in the state hash, written
+  only when any round in flight broke. The block itself is document data.
+- **A plate is met from inside its shell only.** Found while building this: from the tissue a
+  round was "in" every plate whose side it was on, at no thickness (a vest of plates on two
+  sides, hit diagonally: a second `penetrate` of 0 mm and a `turns` too many). A plate found at
+  distance 0 now counts only when the round is in its shell. No pinned hash moved.
+- **Stated numbers that are tuning:** 4 fragments, the point's 0.6, 7 cm and 8 cm for a 5.56;
+  the 7N6's block; at most 16 zones for each fragment.
 ### 2026-12-01: A plate covers a band of its zone, on the sides it names, and it may name several
 
 Realism first, and the first game's body model (its item 2): a plate covered its whole zone on

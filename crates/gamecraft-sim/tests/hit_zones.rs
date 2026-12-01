@@ -42,6 +42,7 @@ fn m855(depth: Option<f64>) -> Launcher {
         penetrator: 0.6,
         tissue_depth_m: depth,
         sound_db: None,
+        fragmentation: None,
     }
 }
 
@@ -1407,4 +1408,130 @@ fn the_recommended_helmet_leaves_the_eyes_open_and_covers_the_temples_and_the_na
     );
     assert_eq!(names(&events), ["hit", "down"]);
     assert_eq!(health(&sim, target), 0.0);
+}
+
+#[test]
+fn a_round_a_plate_turned_inside_a_vest_of_two_sides_meets_no_plate_from_the_tissue() {
+    // A vest of 3 mm steel front and right (the body faces the gun, so its right is west),
+    // met from the south-west, straight at the thorax's middle: the surface is met square
+    // (3 mm), both plates cover the point met, and one lets the round through, deflected.
+    // From the tissue it is not "in" the other at no thickness: it goes on into the thorax
+    // and stops there.
+    let mut w = range();
+    let gun = add_gun(&mut w, [-3.5, 0.0, -6.5], m855(Some(0.25)), 1.404);
+    let target = add_body_facing(
+        &mut w,
+        [0.0, 0.0, -10.0],
+        180.0,
+        None,
+        Some(Plates {
+            plates: vec![
+                a_plate("thorax", PlateFacing::Front, "sheet_steel", 0.003),
+                a_plate("thorax", PlateFacing::Right, "sheet_steel", 0.003),
+            ],
+        }),
+    );
+    let (sim, events) = shoot(w, gun, 315.0, 0.0);
+    let passed = of_kind(&events, "penetrate");
+    assert_eq!(passed.len(), 1, "{:?}", names(&events));
+    let EventKind::Penetrate {
+        target: through,
+        material,
+        zone,
+        thickness_m,
+        ..
+    } = passed[0].kind.clone()
+    else {
+        panic!("{:?}", names(&events))
+    };
+    assert_eq!(through, target);
+    assert_eq!(material.as_deref(), Some("sheet_steel"));
+    assert_eq!(zone.as_deref(), Some("thorax"));
+    assert!(close(thickness_m, 0.003, 0.0003), "{thickness_m}");
+    let EventKind::Hit {
+        target: hit,
+        zone: hit_zone,
+        ..
+    } = one(&events, "hit")
+    else {
+        panic!("{:?}", names(&events))
+    };
+    assert_eq!(hit, Some(target));
+    assert_eq!(hit_zone.as_deref(), Some("thorax"));
+    assert_eq!(names(&events), ["penetrate", "hit"]);
+    // Of about 1685 J the plate took 41 %: the thorax took the rest, 49.7 of health.
+    let h = health(&sim, target);
+    assert!(h > 42.0 && h < 58.0, "{h}");
+}
+
+#[test]
+fn an_oblique_round_at_a_vest_of_three_plates_is_read_by_sides_and_not_from_the_tissue() {
+    // Where the plate's band and side rule (plate coverage) and the walk's "not from the
+    // tissue" rule (fragmentation) meet. The soldier faces the gun, so its left is east and
+    // its right is west. Three plates over the thorax: 3 mm of steel on the front, listed
+    // first; 3 mm of steel on the front and the left; 20 mm of ceramic on the left.
+    let worn = Plates {
+        plates: vec![
+            a_plate("thorax", PlateFacing::Front, "sheet_steel", 0.003),
+            a_plate(
+                "thorax",
+                [PlateFacing::Front, PlateFacing::Left],
+                "sheet_steel",
+                0.003,
+            ),
+            a_plate("thorax", PlateFacing::Left, "ceramic_plate", 0.02),
+        ],
+    };
+    let fire = |at: [f64; 3], yaw_deg: f64| {
+        let mut w = range();
+        let gun = add_gun(&mut w, at, m855(Some(0.25)), 1.404);
+        let target = add_body_facing(&mut w, [0.0, 0.0, -10.0], 180.0, None, Some(worn.clone()));
+        let (sim, events) = shoot(w, gun, yaw_deg, 0.0);
+        (sim, events, target)
+    };
+    // 30 degrees off its front towards its left, 7 m out, straight at the thorax's middle.
+    // The surface's way there points forward more than sideways: that is the front, so the
+    // two steel plates cover the point met and the ceramic one (the left quadrant alone) does
+    // not. Of the two that tie the later is met, and it lets the round through, deflected.
+    // From the tissue the first steel plate lies at no distance and covers that point's
+    // side: it is not met again, the round is past its shell. It goes on into the thorax and
+    // stops there, as if the vest were one steel plate.
+    let (sim, events, target) = fire([3.5, 0.0, -3.938], 30.0);
+    let passed = of_kind(&events, "penetrate");
+    assert_eq!(passed.len(), 1, "{:?}", names(&events));
+    let EventKind::Penetrate {
+        thickness_m, zone, ..
+    } = passed[0].kind.clone()
+    else {
+        panic!("{:?}", names(&events))
+    };
+    assert_eq!(zone.as_deref(), Some("thorax"));
+    assert!(close(thickness_m, 0.003, 0.0003), "{thickness_m}");
+    let (hit, hit_zone, plate, point) = the_hit(&events);
+    assert_eq!(hit, Some(target));
+    assert_eq!((hit_zone.as_deref(), plate), (Some("thorax"), None));
+    assert!(
+        close(point[1], 1.404, 0.01) && point[0] > 0.05 && point[0] < 0.14,
+        "the front-left of the thorax, under the steel: {point:?}"
+    );
+    assert_eq!(names(&events), ["penetrate", "hit"]);
+    let h = health(&sim, target);
+    assert!(h > 40.0 && h < 60.0, "{h}");
+    // The same shot twice: the same events, the same hash at every tick.
+    let (again, events_b, _) = fire([3.5, 0.0, -3.938], 30.0);
+    assert_eq!(names(&events_b), names(&events));
+    assert_eq!(again.state_hash(), sim.state_hash());
+    // 60 degrees off its front (30 off its left): the way there points sideways more than
+    // forward, that is the left, and only the ceramic plate covers the point. It stops the
+    // round at the surface.
+    let (sim, events, target) = fire([6.062, 0.0, -6.5], 60.0);
+    let (hit, hit_zone, plate, _) = the_hit(&events);
+    assert_eq!(hit, Some(target));
+    assert_eq!(
+        (hit_zone.as_deref(), plate.as_deref()),
+        (Some("thorax"), Some("ceramic_plate"))
+    );
+    assert_eq!(names(&events), ["hit"]);
+    let h = health(&sim, target);
+    assert!(h > 85.0 && h < 100.0, "{h}");
 }

@@ -1,10 +1,11 @@
 //! The body of a character: the `hit_zones` and `plates` components (their fields, the zones
-//! they resolve to, what a plate may name) and a launcher's `tissue_depth_m`.
+//! they resolve to, what a plate may name), a launcher's `tissue_depth_m` and its
+//! `fragmentation`.
 
 use super::EXAMPLE_PRETTY;
 use crate::{
-    Character, Component, EntityDraft, HitZone, HitZones, Launcher, Limb, Material, Plate,
-    PlateFacing, PlateSides, Plates, World,
+    Character, Component, EntityDraft, Fragmentation, HitZone, HitZones, Launcher, Limb, Material,
+    Plate, PlateFacing, PlateSides, Plates, World,
 };
 
 /// A plate of `sheet_steel` `thickness_m` thick on `zone`, facing `facing`, over the whole
@@ -646,4 +647,127 @@ fn a_bad_band_or_list_of_sides_names_the_field() {
         e.contains("a side of a zone") && e.contains("list of"),
         "{e}"
     );
+}
+
+/// The numbers of a 5.56 M193.
+fn m193() -> Fragmentation {
+    Fragmentation {
+        reliable_above_mps: 823.0,
+        none_below_mps: 762.0,
+        after_depth_m: 0.12,
+        fragments: 4,
+        point_share: 0.6,
+        spread_m: 0.07,
+        fragment_depth_m: 0.08,
+    }
+}
+
+/// A launcher's `fragmentation` is written only when set, round trips whole, and each bad
+/// number of it is refused by name.
+#[test]
+fn the_fragmentation_block_is_written_only_when_set_and_checked() {
+    let mut launcher = Launcher::default();
+    assert_eq!(launcher.fragmentation, None);
+    let text = serde_json::to_string(&launcher).unwrap();
+    assert!(!text.contains("fragmentation"), "{text}");
+    launcher.fragmentation = Some(m193());
+    assert_eq!(
+        serde_json::to_string(&launcher).unwrap(),
+        r#"{"muzzle_velocity_mps":800.0,"mass_kg":0.01,"ballistic_coefficient":200.0,"dispersion_mrad":0.5,"rate_s":0.1,"magazine":10,"reload_s":2.5,"damage_per_joule":0.05,"muzzle_height_m":1.5,"max_flight_s":10.0,"sound_range_m":500.0,"fragmentation":{"reliable_above_mps":823.0,"none_below_mps":762.0,"after_depth_m":0.12,"fragments":4,"point_share":0.6,"spread_m":0.07,"fragment_depth_m":0.08}}"#
+    );
+    let back: Launcher = serde_json::from_str(&serde_json::to_string(&launcher).unwrap()).unwrap();
+    assert_eq!(back, launcher);
+    // The document of a world keeps it, and a world is valid with it.
+    let mut w = world();
+    let id = w.add_entity(soldier(None, None)).unwrap();
+    let l = Launcher {
+        tissue_depth_m: Some(0.25),
+        fragmentation: Some(m193()),
+        ..Launcher::default()
+    };
+    w.entity_mut(id)
+        .unwrap()
+        .set_component(Component::Launcher(l));
+    w.validate().unwrap();
+    let text = w.to_json().unwrap();
+    assert!(
+        text.contains("\"fragmentation\": {") && text.contains("\"reliable_above_mps\": 823.0"),
+        "{text}"
+    );
+    assert_eq!(World::from_json(&text).unwrap(), w);
+
+    // Each number has its range, and the sentence names it.
+    let with = |f: &dyn Fn(&mut Fragmentation)| {
+        let mut block = m193();
+        f(&mut block);
+        refusing(vec![Component::Launcher(Launcher {
+            fragmentation: Some(block),
+            ..Launcher::default()
+        })])
+    };
+    let msg = with(&|b| b.reliable_above_mps = 0.0);
+    assert!(
+        msg.contains("launcher.fragmentation.reliable_above_mps") && msg.contains("above 0"),
+        "{msg}"
+    );
+    let msg = with(&|b| b.reliable_above_mps = f64::NAN);
+    assert!(
+        msg.contains("launcher.fragmentation.reliable_above_mps"),
+        "{msg}"
+    );
+    let msg = with(&|b| b.none_below_mps = 900.0);
+    assert!(
+        msg.contains("launcher.fragmentation.none_below_mps")
+            && msg.contains("823")
+            && msg.contains("reliable_above_mps"),
+        "{msg}"
+    );
+    let msg = with(&|b| b.none_below_mps = -1.0);
+    assert!(
+        msg.contains("launcher.fragmentation.none_below_mps"),
+        "{msg}"
+    );
+    for (bad, shown) in [(0.0, "0"), (6.0, "6"), (f64::NAN, "NaN")] {
+        let msg = with(&|b| b.after_depth_m = bad);
+        assert!(
+            msg.contains("launcher.fragmentation.after_depth_m") && msg.contains(shown),
+            "{msg}"
+        );
+    }
+    for bad in [0u32, 17, u32::MAX] {
+        let msg = with(&|b| b.fragments = bad);
+        assert!(
+            msg.contains("launcher.fragmentation.fragments") && msg.contains("1 to 16"),
+            "{msg}"
+        );
+    }
+    for bad in [0.0, 1.0, -0.5, 1.5, f64::NAN] {
+        let msg = with(&|b| b.point_share = bad);
+        assert!(
+            msg.contains("launcher.fragmentation.point_share")
+                && msg.contains("above 0 and below 1"),
+            "{msg}"
+        );
+    }
+    let msg = with(&|b| b.spread_m = 0.0);
+    assert!(msg.contains("launcher.fragmentation.spread_m"), "{msg}");
+    let msg = with(&|b| b.spread_m = 0.08);
+    assert!(
+        msg.contains("launcher.fragmentation.spread_m")
+            && msg.contains("fragment_depth_m")
+            && msg.contains("0.08"),
+        "{msg}"
+    );
+    for (bad, shown) in [(0.0, "0"), (6.0, "6"), (f64::NAN, "NaN")] {
+        let msg = with(&|b| b.fragment_depth_m = bad);
+        assert!(
+            msg.contains("launcher.fragmentation.fragment_depth_m") && msg.contains(shown),
+            "{msg}"
+        );
+    }
+    // A field the block does not have is refused by the reader.
+    let bad = serde_json::from_str::<Launcher>(
+        r#"{"fragmentation": {"reliable_above_mps": 823, "bogus": 1}}"#,
+    );
+    assert!(bad.is_err(), "an unknown field of the block is refused");
 }

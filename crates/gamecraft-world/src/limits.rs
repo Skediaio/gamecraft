@@ -211,6 +211,8 @@ pub const PROJECTILE_DIAMETER_MAX_MM: f64 = 1000.0;
 pub const PENETRATOR_MAX: f64 = 100.0;
 /// Deepest a round goes through tissue (`launcher.tissue_depth_m`), metres.
 pub const TISSUE_DEPTH_MAX_M: f64 = 5.0;
+/// Most fragments a round breaks into (`launcher.fragmentation.fragments`).
+pub const FRAGMENTS_MAX: u32 = 16;
 /// Most zones of a body: the defaults and what a `hit_zones` component adds.
 pub const MAX_ZONES: usize = 32;
 /// Longest name of a hit zone, characters (ASCII letters, digits, `-` and `_`).
