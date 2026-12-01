@@ -553,7 +553,8 @@ fn a_round_that_breaks_up_in_a_thigh_goes_on_and_breaks_its_bone() {
     assert_eq!(broken_in, target);
     assert_eq!(zone, "leg_right");
     assert_eq!(fragments, 4);
-    assert!(close(break_point[2], -10.0 + 0.12, 1e-3), "{break_point:?}");
+    // The thigh's front is 12 cm before its axis, so the break is at the axis.
+    assert!(close(break_point[2], -10.0, 1e-3), "{break_point:?}");
     assert_eq!(zones.len(), 4);
     for gone in &zones {
         assert_eq!(

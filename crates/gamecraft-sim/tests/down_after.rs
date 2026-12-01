@@ -637,6 +637,7 @@ fn a_round_that_breaks_up_in_a_thigh_with_a_bone_breaks_it_and_starts_the_clock(
         (sim, events, target)
     };
     let (mut sim, events, target) = play();
+    let hash_then = sim.state_hash();
     // The tick of the hit: the break, the bone, the stop, then the clock (said with the
     // wound, after the walk).
     let mut sorted = names(&events);
@@ -716,8 +717,8 @@ fn a_round_that_breaks_up_in_a_thigh_with_a_bone_breaks_it_and_starts_the_clock(
             .is_down()
     );
     assert!(sim.pending_down(target).is_none(), "the clock is spent");
-    // The same shot twice: the same events and the same hash.
+    // The same shot twice: the same events and the same hash at the tick of the hit.
     let (again, events_b, _) = play();
     assert_eq!(names(&events_b), names(&events));
-    assert_eq!(again.state_hash(), sim.state_hash());
+    assert_eq!(again.state_hash(), hash_then);
 }
