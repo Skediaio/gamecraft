@@ -3397,6 +3397,69 @@ clock*). Built engine-generic, for any game.
   existing test of a `down` event's JSON stays as it is. A trigger `{"event": "wounded"}` is
   what lets a scenario or a game master act on it without reading every step's events.
 
+### 2026-12-01: A character bleeds out by its blood volume, per zone, through the pending slot; the defaults set no rate
+
+A realism pack's second body-model request, built engine-generic for any game: of the soldiers who
+died of wounds they could have survived, nine in ten died of haemorrhage (Eastridge, *Death on
+the battlefield*, 2012), and a limb hit should be a decision (treat it, or go down in minutes),
+not a number of damage (`design/ballistics.md`, *Bleeding*).
+
+- **A rate per zone, two fields: `bleed_ml_per_min` and `bleed_above_j`.** A hit that leaves the
+  threshold's joules in a zone with a rate opens a wound of that rate. Chosen for the same
+  reason as the clock: how fast a wound bleeds is anatomy, which vessel the round crossed,
+  which is what a zone names; and it is document data, a table a pack sets once. The threshold
+  exists because a limb's zone takes a through-and-through of the muscle as well as one of the
+  artery: a pack says in joules where a hole counts.
+- **The blood on the `health` component, per character: `blood_volume_ml` and
+  `bleed_down_share`.** Chosen over a setting of the world because the `health` is what a hit
+  takes away and bleeding takes the same character down: the two belong together, and a beast
+  of another size (a prefab) brings its own volume without a second table. The defaults are an
+  adult's, 5000 mL and 0.35 (1750 mL): the research's band of 30 to 40 % of the blood volume.
+- **Whole microlitres, not floating point.** The simulation keeps positions in `f64` and adds a
+  tick's worth each tick, which is right where the sum is never compared with an exact number.
+  Here it is: "down after exactly 1750 mL" and the same tick on every platform and in wasm, and
+  a sum of 31500 fractions of a tick is not exactly 1750 in binary. So a rate is kept in whole
+  microlitres per minute (the document's value to the nearest) and the loss as the sum over the
+  ticks gone by of the rate of each tick, in microlitres times ticks per minute; the volume is
+  that over 3600, rounded down. Nothing is rounded away between ticks (a tick of a 1 µL/min
+  wound is 0.28 µL), and the integers are the same bits everywhere.
+- **The down tick is computed where the rate changes, not accumulated towards.** Between two
+  hits the loss is a straight line, so a wound computes `ceil((share * volume - what was lost by
+  the tick before) / rate)` ticks from the tick of the hit, once, and puts that tick in the
+  pending slot. The slot holds an exact tick, as it does for a zone's clock; no tick-by-tick
+  comparison can be off by one. The tick of the hit counts as a whole one, as a clock's does.
+- **Through the pending slot, with a cause.** The slot of the delayed down (2026-12-01, above)
+  gains what counts down: a zone's clock or the bleeding. The earliest of a character's clocks
+  stands, whichever started it; a later wound only brings the down forward; a down by any other
+  cause drops both without a second `down`. One mechanism, one `down` event, one place in the
+  state hash. The `down` of a bleed says `delayed: true` (the hit came earlier) and
+  `cause: "bleed"`, written only then, so every existing `down` JSON is as it was; its zone is
+  the one that bled most by that tick, by loss rather than by rate (a slow early wound can
+  outrun a fast late one), and `who` the shooter of that zone's first wound.
+- **One wound per round per zone, its fragments included.** A round that breaks up in a thigh
+  leaves energy there several times (the point, each fragment); at the zone's full rate each
+  time, a fragmenting round would open five wounds where the round it was opens one, by default
+  from a few joules. The round is the wound; a second round is a second wound.
+- **A `bleeding` event of its own, not a field of `wounded`.** `wounded` means a zone's clock
+  started; a scenario that reacts to it (a man will drop in ten seconds) should not fire for a
+  bleed that takes minutes unless it asks to. Both carry `down_at_tick`, the earliest of the
+  character's clocks, so either says when the character goes down whatever started it. It has
+  `who` (the shooter) as every combat event, and a trigger waits for it. `sim.state` lists
+  `blood_lost_ml` and `bleed_ml_per_min` while a character bleeds.
+- **In the state hash only while anybody bleeds**, under a mark of its own: the rate and the
+  loss, per zone too. The loss changes every tick, so a bleeding character moves the hash every
+  tick, as a walking one does.
+- **The defaults are unchanged on purpose.** No default zone has a rate, and a `health` without
+  the two fields writes what it did: every world keeps its file text and every pinned hash (the
+  engine's and the wasm check's) stays where it was. The design doc gives the table a realistic
+  pack chooses from (thigh 100 to 300, abdomen 200 and more, thorax 150 to 300, arm 50 to 150,
+  muscle 0).
+- **The seam for treatment is the record, and treatment is not built** (*Open*). A character's
+  bleeding keeps each zone's rate and loss with the shooter of its first wound: a tourniquet on
+  a limb's zone subtracts that rate and clears the slot when nothing bleeds any more. The
+  record goes when the character goes down, as a spent clock does, so the state after a down
+  does not depend on how it got there.
+
 ## Open
 
 ### Physics: own or an existing library (blocks M4)

@@ -1,8 +1,8 @@
 //! Scenario events: characters entering and leaving zones, interacting with interactables,
 //! simulated time reaching a `time` trigger's `at_s`, timers running down to zero, a
 //! character starting a vault, and the events the projectiles' flight produces (`hit`,
-//! `down`, `heard`, `penetrate`, `ricochet` and `fracture`; the combat module writes those).
-//! Pure
+//! `down`, `heard`, `penetrate`, `ricochet`, `fracture`, `wounded` and `bleeding`; the combat
+//! module writes those). Pure
 //! functions of the world after a tick, so every platform detects the same events in the
 //! same order. What the detection needs of the world ([`Watch`]) is gathered when the
 //! world is taken over, never per tick.
@@ -26,6 +26,18 @@ const MIN_FACING_DISTANCE_M: f64 = 1e-9;
 /// Serialization: a flag is written only when it is true.
 fn is_false(value: &bool) -> bool {
     !*value
+}
+
+/// Why a character went down later than the hit that caused it ([`EventKind::Down`]): so far
+/// only that it bled out ([`crate::bleed`]). A clock of a zone (`down_after_s`) is said by
+/// `delayed` alone, as it was before there was a cause.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Cause {
+    /// The clock of a zone the hit started ([`crate::PendingDown`]); never written in a `down`.
+    Clock,
+    /// The character bled out: it lost `bleed_down_share` of its blood.
+    Bleed,
 }
 
 /// What happened during a tick.
@@ -182,21 +194,26 @@ pub enum EventKind {
     },
     /// A hit used up the health of `target`, or downed it by the rule of the zone it hit
     /// (`down_above_j`), or by the clock a wound started in a zone with `down_after_s`
-    /// ([`EventKind::Wounded`]); `who` fired the round that caused it.
+    /// ([`EventKind::Wounded`]), or the character bled out ([`EventKind::Bleeding`]); `who`
+    /// fired the round that caused it.
     Down {
         /// The shooter (`$who`).
         who: EntityId,
         /// The entity that went down (`$target`).
         target: EntityId,
         /// The zone of its body the hit that downed it was in (`head`); left out when it has
-        /// no hit zones.
+        /// no hit zones. For a character that bled out, the zone of its body that bled most.
         #[serde(skip_serializing_if = "Option::is_none")]
         zone: Option<String>,
         /// True when a wound's clock ran out: the hit that started it came
-        /// `down_after_s` seconds earlier, and until this tick the character fought on. Left
-        /// out when the hit itself downed it.
+        /// `down_after_s` seconds earlier, and until this tick the character fought on. True
+        /// too when the character bled out. Left out when the hit itself downed it.
         #[serde(skip_serializing_if = "is_false")]
         delayed: bool,
+        /// `bleed` when the character bled out; left out for every other down, so their JSON
+        /// is as it was.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cause: Option<Cause>,
     },
     /// A hit started the clock of a zone with `down_after_s`: `target` goes down when the
     /// simulation reaches `down_at_tick`, unless it goes down earlier. `who` fired the round,
@@ -211,6 +228,25 @@ pub enum EventKind {
         /// The zone of its body the hit started the clock in (`thorax`).
         zone: String,
         /// The tick the character goes down in.
+        down_at_tick: u64,
+    },
+    /// A hit opened a bleeding wound in `zone` of `target`'s body ([`crate::bleed`]): the
+    /// wound bleeds at `ml_per_min`, the rates of the character's wounds add up, and the
+    /// character goes down when the simulation reaches `down_at_tick`, unless it goes down
+    /// earlier. `who` fired the round. The earliest of a character's clocks wins, a zone's
+    /// `down_after_s` or its bleeding, so `down_at_tick` is when it will go down, whatever
+    /// started it. One per wound the hit opened; a hit that downs the character itself opens
+    /// none. How much it has lost is in `sim.state` while it bleeds.
+    Bleeding {
+        /// The shooter (`$who`).
+        who: EntityId,
+        /// The character that bleeds (`$target`).
+        target: EntityId,
+        /// The zone of its body the wound is in (`leg_right`).
+        zone: String,
+        /// How fast this wound bleeds, millilitres per minute: the zone's `bleed_ml_per_min`.
+        ml_per_min: f64,
+        /// The tick the character goes down in, the earliest of its clocks.
         down_at_tick: u64,
     },
     /// The character `who` landed after a fall, at `speed_mps` metres per second downwards,
@@ -321,6 +357,7 @@ impl EventKind {
             EventKind::Hit { .. } => "hit",
             EventKind::Down { .. } => "down",
             EventKind::Wounded { .. } => "wounded",
+            EventKind::Bleeding { .. } => "bleeding",
             EventKind::Fall { .. } => "fall",
             EventKind::Heard { .. } => "heard",
             EventKind::Penetrate { .. } => "penetrate",
@@ -339,6 +376,7 @@ impl EventKind {
             | EventKind::Interact { who, .. }
             | EventKind::Down { who, .. }
             | EventKind::Wounded { who, .. }
+            | EventKind::Bleeding { who, .. }
             | EventKind::Fall { who, .. }
             | EventKind::Vault { who, .. } => Some(*who),
             EventKind::Heard { who, .. } => *who,
@@ -360,6 +398,7 @@ impl EventKind {
             EventKind::Interact { target, .. }
             | EventKind::Down { target, .. }
             | EventKind::Wounded { target, .. }
+            | EventKind::Bleeding { target, .. }
             | EventKind::Heard { target, .. }
             | EventKind::Vault { target, .. }
             | EventKind::Fragment { target, .. }

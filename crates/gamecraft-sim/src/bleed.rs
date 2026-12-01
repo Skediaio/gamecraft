@@ -1,0 +1,245 @@
+//! Bleeding (`docs/design/ballistics.md`, *Bleeding*): what the bleeding wounds of a character
+//! add up to, how much blood it has lost, and when that downs it.
+//!
+//! - **Wounds** ([`Bleeding::wound`]). A hit that opens a bleeding wound in a zone of a
+//!   character's body (a zone with `bleed_ml_per_min` where the round left `bleed_above_j`;
+//!   [`crate::zones`]) adds the zone's rate to the character's, in all and per zone: a later
+//!   wound in the same zone adds again. A character has one record ([`crate::Sim::bleeds`]),
+//!   with at most [`MAX_ZONES`] zones, the first wound of each zone naming whose round it was.
+//!   The per-zone rates and losses are the seam a tourniquet on a limb's zone will subtract
+//!   from (*Open*: nothing treats a wound yet).
+//! - **Whole numbers.** A rate is kept in whole microlitres per minute and the loss as the sum,
+//!   over the ticks gone by, of the rate of each tick ([`Bleeding::credit`]): microlitres times
+//!   ticks per minute, and the volume lost is that over [`TICKS_PER_MINUTE`]. No floating-point
+//!   accumulation, as the rest of the simulation keeps its continuous quantities: the same
+//!   integers on every platform, and nothing is rounded away between ticks, however slow the
+//!   wound (a tick of a 1 µL/min wound is 0.28 µL).
+//! - **The down tick is computed, not waited for.** Between two hits the loss is a straight
+//!   line, so when the rate changes the tick is computed on which the loss reaches the
+//!   character's `bleed_down_share` of its `blood_volume_ml` ([`Bleeding::down_tick`]), and put
+//!   in the pending slot with the cause `bleed` ([`crate::PendingDown`], [`crate::Cause`]):
+//!   the earliest clock of a character wins there, as a zone's `down_after_s` does, and a down
+//!   by any other cause drops it. At that tick the character is down as a hit that used up its
+//!   health leaves it, its record goes, and the `down` event names the zone that bled most.
+//! - **The tick of a hit counts as a whole one**, as a clock's does: a wound opened in tick
+//!   `t` has cost a tick's worth of blood by the end of tick `t`, and the loss reaches the
+//!   share at the end of a tick, so the character is down from the start of the next.
+
+use gamecraft_world::limits::MAX_ZONES;
+use gamecraft_world::{EntityId, Health};
+
+use crate::TICK_HZ;
+
+/// The ticks in a minute: sixty seconds of [`TICK_HZ`] ticks ([`crate::DT`] is a
+/// [`TICK_HZ`]th of a second). A rate is per minute and is counted per tick, so a credit of
+/// [`TICKS_PER_MINUTE`] is one minute of bleeding at a rate of 1.
+pub const TICKS_PER_MINUTE: u64 = 60 * TICK_HZ as u64;
+
+/// How much a character has bled and how fast, as [`Sim::bleeding`](crate::Sim::bleeding)
+/// shows it: `None` while it does not bleed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Blood {
+    /// What its wounds have cost it so far, millilitres, counted to the end of the last tick
+    /// (whole microlitres).
+    pub lost_ml: f64,
+    /// How fast it bleeds now: the rates of its wounds added up, millilitres per minute.
+    pub ml_per_min: f64,
+}
+
+/// A bleeding wound's rate in whole microlitres per minute: the document's millilitres per
+/// minute to the nearest microlitre. A rate that is not a number above 0 is 0: no wound.
+pub(crate) fn rate_ul_per_min(ml_per_min: f64) -> u64 {
+    if !ml_per_min.is_finite() || ml_per_min <= 0.0 {
+        return 0;
+    }
+    (ml_per_min * 1000.0).round() as u64
+}
+
+/// The bleeding wounds of one zone of a character's body.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ZoneBleed {
+    /// The zone, as the body names it.
+    pub name: String,
+    /// The rates of its wounds added up, microlitres per minute.
+    pub rate_ul_per_min: u64,
+    /// What they have cost so far: the sum over the ticks gone by of the rate of each,
+    /// microlitres times ticks per minute.
+    pub credit: u64,
+    /// Who fired the round that opened the zone's first bleeding wound: the `down` event's
+    /// `who` when this is the zone that bled most.
+    pub shooter: EntityId,
+}
+
+/// The bleeding of one character: state of the simulation, not of the document. It is made by
+/// the first wound that bleeds and goes when the character goes down or leaves.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Bleeding {
+    /// The rates of the wounds added up, microlitres per minute.
+    pub(crate) rate_ul_per_min: u64,
+    /// What they have cost so far: the sum over the ticks gone by of the rate of each,
+    /// microlitres times ticks per minute; the volume in microlitres is this over
+    /// [`TICKS_PER_MINUTE`], rounded down.
+    pub(crate) credit: u64,
+    /// The loss that downs the character, in the unit of `credit`: its `bleed_down_share` of
+    /// its `blood_volume_ml`, in whole microlitres rounded up, times [`TICKS_PER_MINUTE`].
+    down_at: u64,
+    /// The wounds by zone, in the order they were first opened, at most [`MAX_ZONES`]. A
+    /// wound in a zone beyond that adds to the whole only.
+    pub(crate) zones: Vec<ZoneBleed>,
+    /// The tick the loss reaches `down_at` at the rate it has now: a straight line from the
+    /// last wound, as [`Self::down_tick`] computes it.
+    down_tick: u64,
+}
+
+impl Bleeding {
+    /// The record of a character whose `health` says how much blood it has and what share of
+    /// it downs it. A world built in code may say nothing sensible (0 or less): then the
+    /// first wound downs at once.
+    pub(crate) fn of(health: &Health) -> Bleeding {
+        let ul = (health.bleed_down_share() * health.blood_volume_ml() * 1000.0).ceil();
+        let down_at = if ul.is_finite() && ul >= 0.0 {
+            (ul as u64).saturating_mul(TICKS_PER_MINUTE)
+        } else {
+            0
+        };
+        Bleeding {
+            rate_ul_per_min: 0,
+            credit: 0,
+            down_at,
+            zones: Vec::new(),
+            down_tick: u64::MAX,
+        }
+    }
+
+    /// How many ticks after a hit in the tick `tick` the loss, `credit` by the tick before
+    /// the hit and growing by `rate_ul_per_min` a tick from the hit's tick on, reaches
+    /// `down_at`: the whole number of ticks of the straight line, rounded up, and at least 1
+    /// (a loss that is at the share already downs at the next tick). `rate` above 0.
+    pub(crate) fn down_tick_after(
+        credit: u64,
+        rate_ul_per_min: u64,
+        down_at: u64,
+        tick: u64,
+    ) -> u64 {
+        let ticks = down_at
+            .saturating_sub(credit)
+            .div_ceil(rate_ul_per_min)
+            .max(1);
+        tick.saturating_add(ticks)
+    }
+
+    /// A wound opened in `zone` by the round of `shooter` in the tick `tick`, bleeding at
+    /// `rate_ul_per_min`: the zone's rate and the whole grow, and the down tick is computed
+    /// again from what was lost by the tick before. A rate of 0 opens nothing.
+    pub(crate) fn wound(&mut self, zone: &str, rate_ul_per_min: u64, shooter: EntityId, tick: u64) {
+        if rate_ul_per_min == 0 {
+            return;
+        }
+        self.rate_ul_per_min = self.rate_ul_per_min.saturating_add(rate_ul_per_min);
+        if let Some(open) = self.zones.iter_mut().find(|z| z.name == zone) {
+            open.rate_ul_per_min = open.rate_ul_per_min.saturating_add(rate_ul_per_min);
+        } else if self.zones.len() < MAX_ZONES {
+            self.zones.push(ZoneBleed {
+                name: zone.to_owned(),
+                rate_ul_per_min,
+                credit: 0,
+                shooter,
+            });
+        }
+        self.down_tick =
+            Self::down_tick_after(self.credit, self.rate_ul_per_min, self.down_at, tick);
+    }
+
+    /// One tick at the rate it has: the whole and each zone lose a tick's worth.
+    pub(crate) fn tick(&mut self) {
+        self.credit = self.credit.saturating_add(self.rate_ul_per_min);
+        for z in &mut self.zones {
+            z.credit = z.credit.saturating_add(z.rate_ul_per_min);
+        }
+    }
+
+    /// The tick the character goes down in, at the rate it has now.
+    pub(crate) fn down_tick(&self) -> u64 {
+        self.down_tick
+    }
+
+    /// The zone that has bled most so far: the first of it on a tie (the earliest wound).
+    /// `None` while no zone is recorded, which is never once a wound is opened (the first
+    /// makes one).
+    pub(crate) fn top(&self) -> Option<&ZoneBleed> {
+        let mut best: Option<&ZoneBleed> = None;
+        for z in &self.zones {
+            if best.is_none_or(|b| z.credit > b.credit) {
+                best = Some(z);
+            }
+        }
+        best
+    }
+
+    /// How much it has lost and how fast it bleeds, as [`Sim::bleeding`](crate::Sim::bleeding)
+    /// shows it.
+    pub(crate) fn blood(&self) -> Blood {
+        Blood {
+            lost_ml: (self.credit / TICKS_PER_MINUTE) as f64 / 1000.0,
+            ml_per_min: self.rate_ul_per_min as f64 / 1000.0,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::DT;
+
+    #[test]
+    fn the_arithmetic_of_a_bleed_is_whole_numbers() {
+        // A minute is 3600 ticks.
+        assert_eq!(TICKS_PER_MINUTE, 3600);
+        assert_eq!((1.0 / DT) as u64, u64::from(TICK_HZ));
+        // Rates are whole microlitres per minute, rounded to the nearest.
+        assert_eq!(rate_ul_per_min(200.0), 200_000);
+        assert_eq!(rate_ul_per_min(0.029), 29);
+        assert_eq!(rate_ul_per_min(0.0), 0);
+        assert_eq!(rate_ul_per_min(f64::NAN), 0);
+        assert_eq!(rate_ul_per_min(-1.0), 0);
+        // The defaults: 0.35 of 5000 mL is 1750 mL, in the unit of the credit.
+        let health = Health::default();
+        assert_eq!(health.blood_volume_ml(), 5000.0);
+        assert_eq!(health.bleed_down_share(), 0.35);
+        let b = Bleeding::of(&health);
+        assert_eq!(b.down_at, 1_750_000 * 3600);
+        // A thigh at 200 mL/min from a hit in tick 1: 1750 / 200 = 8.75 minutes = 525 s =
+        // 31500 ticks; a second wound of 100 mL/min in tick 601, after 600 ticks of the
+        // first: (1750 - 600 * 200 / 3600) / 300 = 343.33 s = 20600 ticks.
+        let mut b = Bleeding::of(&health);
+        b.wound("leg_right", 200_000, EntityId(3), 1);
+        assert_eq!(b.down_tick(), 31_501);
+        for _ in 0..600 {
+            b.tick();
+        }
+        assert_eq!(b.credit, 600 * 200_000);
+        assert_eq!(b.blood().lost_ml, 33.333);
+        b.wound("thorax", 100_000, EntityId(4), 601);
+        assert_eq!(b.down_tick(), 21_201);
+        assert_eq!(b.blood().ml_per_min, 300.0);
+        // The zone that bled most at that tick.
+        for _ in 0..20_599 {
+            b.tick();
+        }
+        // (The thigh has bled most there: 21199 ticks of 200 against 20599 of 100.)
+        assert_eq!(b.top().map(|z| z.name.as_str()), Some("leg_right"));
+        assert_eq!(b.top().map(|z| z.shooter), Some(EntityId(3)));
+        // The loss reaches the share at the end of the tick before the down tick: whole.
+        b.tick();
+        assert_eq!(b.credit, b.down_at);
+        assert_eq!(b.blood().lost_ml, 1750.0);
+        // Nothing sensible in the health: the first wound downs at once.
+        let mut none = Bleeding::of(&Health {
+            blood_volume_ml: Some(0.0),
+            bleed_down_share: Some(0.0),
+            ..Health::default()
+        });
+        none.wound("head", 1, EntityId(1), 7);
+        assert_eq!(none.down_tick(), 8);
+    }
+}

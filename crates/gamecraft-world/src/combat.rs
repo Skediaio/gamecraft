@@ -7,11 +7,11 @@ use crate::WorldError;
 use crate::error::Ctx;
 use crate::limits::{
     AIM_ERROR_MAX_MRAD, BALLISTIC_COEFFICIENT_MAX, BEHAVIOUR_RANGE_MAX_M, BEHAVIOUR_TIME_MAX_S,
-    DAMAGE_PER_JOULE_MAX, DISPERSION_MAX_MRAD, FRAGMENTS_MAX, HEALTH_MAX, LAUNCHER_TIME_MAX_S,
-    LEVEL_MAX_DB, MAGAZINE_MAX, MAX_COORDINATE_M, MAX_FLIGHT_MAX_S, MAX_NAME_CHARS,
-    MAX_ROUTE_POINTS, MUZZLE_VELOCITY_MAX_MPS, PENETRATOR_MAX, PROJECTILE_DIAMETER_MAX_MM,
-    PROJECTILE_MASS_MAX_KG, SHAPE_SIZE_MAX_M, SIGHT_HEIGHT_MAX_M, SOUND_RANGE_MAX_M,
-    TISSUE_DEPTH_MAX_M, ZERO_RANGE_MAX_M,
+    BLEED_DOWN_SHARE_MAX, BLEED_DOWN_SHARE_MIN, BLOOD_VOLUME_MAX_ML, DAMAGE_PER_JOULE_MAX,
+    DISPERSION_MAX_MRAD, FRAGMENTS_MAX, HEALTH_MAX, LAUNCHER_TIME_MAX_S, LEVEL_MAX_DB,
+    MAGAZINE_MAX, MAX_COORDINATE_M, MAX_FLIGHT_MAX_S, MAX_NAME_CHARS, MAX_ROUTE_POINTS,
+    MUZZLE_VELOCITY_MAX_MPS, PENETRATOR_MAX, PROJECTILE_DIAMETER_MAX_MM, PROJECTILE_MASS_MAX_KG,
+    SHAPE_SIZE_MAX_M, SIGHT_HEIGHT_MAX_M, SOUND_RANGE_MAX_M, TISSUE_DEPTH_MAX_M, ZERO_RANGE_MAX_M,
 };
 use serde::{Deserialize, Serialize};
 
@@ -395,7 +395,11 @@ impl Fragmentation {
 }
 
 /// What hits take away. A hit takes `energy_j * damage_per_joule - armor` (at least 0) from
-/// `current`; at 0 a character is down: it takes no input and stops.
+/// `current`; at 0 a character is down: it takes no input and stops. A character with hit zones
+/// also bleeds ([`blood_volume_ml`](Self::blood_volume_ml)): a hit in a zone with
+/// `bleed_ml_per_min` opens a wound, and when the character has lost
+/// [`bleed_down_share`](Self::bleed_down_share) of its blood it goes down as a hit that used
+/// up its health leaves it (`docs/design/ballistics.md`, *Bleeding*).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Health {
@@ -405,7 +409,23 @@ pub struct Health {
     pub current: f64,
     /// Damage every hit loses before it counts, 0 to 1e9. Default 0.
     pub armor: f64,
+    /// How much blood the character has, millilitres, above 0 and at most
+    /// [`BLOOD_VOLUME_MAX_ML`]: what its bleeding wounds empty ([`crate::HitZone`]). Left out:
+    /// [`DEFAULT_BLOOD_VOLUME_ML`]. Written only when set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blood_volume_ml: Option<f64>,
+    /// The share of its blood the character loses before it goes down by bleeding,
+    /// [`BLEED_DOWN_SHARE_MIN`] to [`BLEED_DOWN_SHARE_MAX`]. Left out:
+    /// [`DEFAULT_BLEED_DOWN_SHARE`]. Written only when set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bleed_down_share: Option<f64>,
 }
+
+/// The blood of a character whose `health` gives no `blood_volume_ml`: an adult's, millilitres.
+pub const DEFAULT_BLOOD_VOLUME_ML: f64 = 5000.0;
+/// The share of its blood a character loses before it goes down when its `health` gives no
+/// `bleed_down_share`: of 5000 mL, 1750.
+pub const DEFAULT_BLEED_DOWN_SHARE: f64 = 0.35;
 
 impl Default for Health {
     fn default() -> Self {
@@ -413,6 +433,8 @@ impl Default for Health {
             max: 100.0,
             current: 100.0,
             armor: 0.0,
+            blood_volume_ml: None,
+            bleed_down_share: None,
         }
     }
 }
@@ -430,7 +452,38 @@ impl Health {
                 ),
             ));
         }
-        ctx.range("health.armor", self.armor, 0.0, HEALTH_MAX, "")
+        ctx.range("health.armor", self.armor, 0.0, HEALTH_MAX, "")?;
+        if let Some(ml) = self.blood_volume_ml {
+            above_zero(
+                ctx,
+                "health.blood_volume_ml",
+                ml,
+                BLOOD_VOLUME_MAX_ML,
+                " millilitres",
+            )?;
+        }
+        if let Some(share) = self.bleed_down_share {
+            ctx.range(
+                "health.bleed_down_share",
+                share,
+                BLEED_DOWN_SHARE_MIN,
+                BLEED_DOWN_SHARE_MAX,
+                "",
+            )?;
+        }
+        Ok(())
+    }
+
+    /// How much blood the character has, millilitres: the one given, or
+    /// [`DEFAULT_BLOOD_VOLUME_ML`].
+    pub fn blood_volume_ml(&self) -> f64 {
+        self.blood_volume_ml.unwrap_or(DEFAULT_BLOOD_VOLUME_ML)
+    }
+
+    /// The share of its blood the character loses before it goes down by bleeding: the one
+    /// given, or [`DEFAULT_BLEED_DOWN_SHARE`].
+    pub fn bleed_down_share(&self) -> f64 {
+        self.bleed_down_share.unwrap_or(DEFAULT_BLEED_DOWN_SHARE)
     }
 
     /// Whether this health is used up (a character with it is down).

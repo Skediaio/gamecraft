@@ -438,6 +438,8 @@ fn the_zero_is_derived_and_never_hashed() {
         max: 100.0,
         current: 37.0,
         armor: 0.0,
+        blood_volume_ml: None,
+        bleed_down_share: None,
     }));
     listed.replace_world(changed.clone()).unwrap();
     whole.replace_world_whole(changed).unwrap();

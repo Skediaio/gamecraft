@@ -537,6 +537,112 @@ fn bad_down_after_names_the_field() {
 }
 
 #[test]
+fn a_zone_bleeds_only_when_it_says_so_and_round_trips() {
+    // The defaults say none of it, so every world that does not use it writes what it did.
+    for z in HitZone::defaults() {
+        assert_eq!((z.bleed_ml_per_min, z.bleed_above_j), (None, None));
+    }
+    let text = serde_json::to_string(&zone("thorax", 0.7, 0.86, 0.63)).unwrap();
+    assert!(!text.contains("bleed"), "{text}");
+    // A thigh that bleeds at 200 mL/min from any hit that leaves 150 J there.
+    let thigh = HitZone {
+        bleed_ml_per_min: Some(200.0),
+        bleed_above_j: Some(150.0),
+        ..zone("leg_right", 0.05, 0.47, 0.40)
+    };
+    assert_eq!(
+        serde_json::to_string(&thigh).unwrap(),
+        r#"{"name":"leg_right","from":0.05,"to":0.47,"radius":0.4,"bleed_ml_per_min":200.0,"bleed_above_j":150.0}"#
+    );
+    let back: HitZone = serde_json::from_str(&serde_json::to_string(&thigh).unwrap()).unwrap();
+    assert_eq!(back, thigh);
+    // Left out, the energy is 0: any hit that leaves energy there opens the wound. A rate of 0
+    // is written, and means no wound.
+    let z: HitZone = serde_json::from_str(
+        r#"{"name": "gut", "from": 0.58, "to": 0.7, "radius": 0.57, "bleed_ml_per_min": 0}"#,
+    )
+    .unwrap();
+    assert_eq!((z.bleed_ml_per_min, z.bleed_above_j), (Some(0.0), None));
+    let mut w = world();
+    let zones = HitZones {
+        zones: vec![
+            HitZone {
+                down_after_s: Some(12.0),
+                ..thigh.clone()
+            },
+            zone("gut", 0.58, 0.7, 0.57),
+        ],
+    };
+    let id = w.add_entity(soldier(Some(zones.clone()), None)).unwrap();
+    w.validate().unwrap();
+    let text = w.to_json().unwrap();
+    assert!(
+        flat(&text).contains(r#""bleed_ml_per_min": 200.0, "bleed_above_j": 150.0"#),
+        "{text}"
+    );
+    assert_eq!(text.matches("bleed_ml_per_min").count(), 1, "{text}");
+    let back = World::from_json(&text).unwrap();
+    assert_eq!(back, w);
+    assert_eq!(back.entity(id).unwrap().hit_zones(), Some(&zones));
+}
+
+#[test]
+fn bad_bleeding_names_the_field() {
+    let msg = |zones: Vec<HitZone>| refusing(vec![Component::HitZones(HitZones { zones })]);
+    let with = |bleed_ml_per_min, bleed_above_j| HitZone {
+        bleed_ml_per_min,
+        bleed_above_j,
+        ..zone("thorax", 0.7, 0.86, 0.63)
+    };
+    // From 0 to 2000 millilitres per minute, and a number.
+    for (bad, shown) in [(-3.0, "-3"), (2001.0, "2001"), (f64::NAN, "NaN")] {
+        let m = msg(vec![with(Some(bad), None)]);
+        assert!(
+            m.contains("zones[0].bleed_ml_per_min") && m.contains(shown) && m.contains("2000"),
+            "{m}"
+        );
+    }
+    // The energy is 0 or more; and it only means something with a rate.
+    let m = msg(vec![with(Some(10.0), Some(-5.0))]);
+    assert!(
+        m.contains("zones[0].bleed_above_j") && m.contains("-5"),
+        "{m}"
+    );
+    let m = msg(vec![with(None, Some(150.0))]);
+    assert!(
+        m.contains("zones[0].bleed_above_j") && m.contains("bleed_ml_per_min") && m.contains("150"),
+        "{m}"
+    );
+    accepted(with(Some(0.0), Some(0.0)));
+    accepted(with(Some(2000.0), Some(1e9)));
+    accepted(with(None, None));
+    // The same draft is refused as it is added, with the same sentence.
+    let m = refused(soldier(
+        Some(HitZones {
+            zones: vec![with(Some(-1.0), None)],
+        }),
+        None,
+    ));
+    assert!(
+        m.contains("zones[0].bleed_ml_per_min") && m.contains("-1"),
+        "{m}"
+    );
+    // A file's problems are said where they are.
+    let e = World::from_json(
+        r#"{"gamecraft": 1, "entities": [{"id": 1, "components": [
+            {"type": "character"},
+            {"type": "hit_zones", "zones": [{"name": "gut", "from": 0.58, "to": 0.7, "radius": 0.57, "bleed_above_j": 20}]}
+        ]}]}"#,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        e.contains("bleed_above_j") && e.contains("bleed_ml_per_min"),
+        "{e}"
+    );
+}
+
+#[test]
 fn plates_belong_to_a_character_cover_one_of_its_zones_and_name_a_material() {
     let plate = |zone: &str| whole_plate(zone, PlateFacing::Back, 0.02);
     let vest = Plates {

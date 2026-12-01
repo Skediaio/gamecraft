@@ -83,6 +83,8 @@ fn add_body(
             max: health,
             current: health,
             armor: 0.0,
+            blood_volume_ml: None,
+            bleed_down_share: None,
         }),
         Component::HitZones(HitZones { zones }),
     ];
@@ -238,6 +240,7 @@ fn a_hit_in_a_zone_with_down_after_starts_a_clock_and_the_character_fights_on_ti
             target,
             zone: Some("thorax".into()),
             delayed: true,
+            cause: None,
         }
     );
 }
@@ -301,6 +304,7 @@ fn the_earliest_clock_wins_and_a_down_by_another_cause_drops_the_pending_one() {
             target,
             zone: Some("abdomen".into()),
             delayed: true,
+            cause: None,
         }
     );
     assert!(sim.pending_down(target).is_none());
@@ -330,6 +334,7 @@ fn the_earliest_clock_wins_and_a_down_by_another_cause_drops_the_pending_one() {
             target,
             zone: Some("abdomen".into()),
             delayed: true,
+            cause: None,
         }
     );
 
@@ -354,6 +359,7 @@ fn the_earliest_clock_wins_and_a_down_by_another_cause_drops_the_pending_one() {
             target,
             zone: Some("head".into()),
             delayed: false,
+            cause: None,
         }
     );
     assert_eq!(health(&sim, target), 0.0);
@@ -489,6 +495,7 @@ fn the_events_are_written_as_documented() {
                 target: EntityId(3),
                 zone: Some("thorax".into()),
                 delayed,
+                cause: None,
             },
         })
         .unwrap()
@@ -547,6 +554,7 @@ fn a_fall_that_downs_the_character_drops_the_pending_down() {
             target,
             zone: None,
             delayed: false,
+            cause: None,
         }
     );
     assert!(sim.pending_down(target).is_none());

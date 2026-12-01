@@ -227,6 +227,16 @@ pub const ZONE_DOWN_AFTER_MAX_S: f64 = 3600.0;
 /// Largest energy a round must still carry to break the bone of a hit zone
 /// (`fracture_above_j`), joules.
 pub const ZONE_FRACTURE_MAX_J: f64 = 1e9;
+/// Largest rate at which a hit zone bleeds (`bleed_ml_per_min`), millilitres per minute.
+pub const ZONE_BLEED_MAX_ML_PER_MIN: f64 = 2000.0;
+/// Largest blood volume of a character (`health.blood_volume_ml`), millilitres.
+pub const BLOOD_VOLUME_MAX_ML: f64 = 1.0e6;
+/// Smallest share of its blood a character loses before it goes down
+/// (`health.bleed_down_share`).
+pub const BLEED_DOWN_SHARE_MIN: f64 = 0.05;
+/// Largest share of its blood a character loses before it goes down
+/// (`health.bleed_down_share`).
+pub const BLEED_DOWN_SHARE_MAX: f64 = 0.9;
 /// Most plates a character wears (`plates`).
 pub const MAX_PLATES: usize = 16;
 /// Thickest plate (`thickness_m`), metres.

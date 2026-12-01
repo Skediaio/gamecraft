@@ -36,8 +36,8 @@ use crate::entity::is_plain_name;
 use crate::error::Ctx;
 use crate::limits::{
     BODY_FRICTION_MAX, BODY_MASS_MAX_KG, BODY_MASS_MIN_KG, MAX_PLATES, MAX_ZONE_NAME_CHARS,
-    MAX_ZONES, PLATE_THICKNESS_MAX_M, ZONE_DAMAGE_MAX, ZONE_DOWN_ABOVE_MAX_J,
-    ZONE_DOWN_AFTER_MAX_S, ZONE_FRACTURE_MAX_J,
+    MAX_ZONES, PLATE_THICKNESS_MAX_M, ZONE_BLEED_MAX_ML_PER_MIN, ZONE_DAMAGE_MAX,
+    ZONE_DOWN_ABOVE_MAX_J, ZONE_DOWN_AFTER_MAX_S, ZONE_FRACTURE_MAX_J,
 };
 use serde::de::{IntoDeserializer, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -167,6 +167,20 @@ pub struct HitZone {
     /// without `bone_radius`. Not written when left out.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fracture_above_j: Option<f64>,
+    /// How fast a character hit there bleeds, millilitres per minute, 0 to
+    /// [`ZONE_BLEED_MAX_ML_PER_MIN`]: a hit that leaves at least
+    /// [`bleed_above_j`](Self::bleed_above_j) there opens a wound of that rate, and the rates of
+    /// a character's wounds add up; when it has lost `bleed_down_share` of its
+    /// `blood_volume_ml` ([`crate::Health`]) it goes down. Left out, or 0: a hit there does
+    /// not bleed. Not written when left out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bleed_ml_per_min: Option<f64>,
+    /// The energy, joules, a hit must leave in the zone to open the bleeding wound of
+    /// [`bleed_ml_per_min`](Self::bleed_ml_per_min): 0 to [`ZONE_DOWN_ABOVE_MAX_J`]. Left out: 0,
+    /// any hit that leaves energy there opens it. It means nothing without `bleed_ml_per_min`,
+    /// so the two are refused together. Not written when left out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bleed_above_j: Option<f64>,
 }
 
 impl Default for HitZone {
@@ -184,6 +198,8 @@ impl Default for HitZone {
             limb: None,
             bone_radius: None,
             fracture_above_j: None,
+            bleed_ml_per_min: None,
+            bleed_above_j: None,
         }
     }
 }
@@ -205,8 +221,9 @@ impl HitZone {
     /// (`radius` and `offset` are shares of the body's radius.) None declares a bone: a pack
     /// gives its thigh and upper arm zones `bone_radius` and `fracture_above_j`
     /// (`docs/design/ballistics.md`, *Bodies*). None of them downs after a delay
-    /// (`down_after_s`): that a wound takes a character out after seconds or minutes is a
-    /// pack's choice, with the values `docs/design/ballistics.md` recommends.
+    /// (`down_after_s`) or bleeds (`bleed_ml_per_min`): that a wound takes a character out after
+    /// seconds or minutes, by a clock or by blood loss, is a pack's choice, with the values
+    /// `docs/design/ballistics.md` recommends.
     pub fn defaults() -> [HitZone; 8] {
         [
             zone("head", [0.86, 1.00, 0.40, 0.0], 4.0, Some(80.0), None),
@@ -369,12 +386,38 @@ impl HitZone {
                 ));
             }
         }
+        if let Some(rate) = self.bleed_ml_per_min {
+            ctx.range(
+                format!("{at}.bleed_ml_per_min"),
+                rate,
+                0.0,
+                ZONE_BLEED_MAX_ML_PER_MIN,
+                " millilitres per minute (how fast a character hit there bleeds; 0 does not bleed)",
+            )?;
+        }
+        if let Some(joules) = self.bleed_above_j {
+            ctx.range(
+                format!("{at}.bleed_above_j"),
+                joules,
+                0.0,
+                ZONE_DOWN_ABOVE_MAX_J,
+                " joules",
+            )?;
+            if self.bleed_ml_per_min.is_none() {
+                return Err(ctx.invalid(
+                    format!("{at}.bleed_above_j"),
+                    joules,
+                    "it is the energy a hit must leave here to open a bleeding wound, but the zone \
+                     does not bleed; give `bleed_ml_per_min` too, or leave it out",
+                ));
+            }
+        }
         Ok(())
     }
 }
 
 /// One row of [`HitZone::defaults`]: its name, `[from, to, radius, offset]`, its damage and
-/// what downs at once or is a limb. No default declares a bone or downs after a delay.
+/// what downs at once or is a limb. No default declares a bone, downs after a delay or bleeds.
 fn zone(
     name: &str,
     [from, to, radius, offset]: [f64; 4],
@@ -395,6 +438,8 @@ fn zone(
         limb,
         bone_radius: None,
         fracture_above_j: None,
+        bleed_ml_per_min: None,
+        bleed_above_j: None,
     }
 }
 

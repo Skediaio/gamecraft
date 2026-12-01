@@ -57,7 +57,9 @@ const CHARACTERS_DOC: &str = "[{id, name, position, rotation_y_deg, pitch_deg (a
      ticks, done, from, to} | null (the move it is on, from the press to the landing), \
      limbs?: {arm_left, arm_right, leg_left, leg_right, broken?: [limb, ...]}, \
      down_at_tick?: number (the tick a wound's clock will down the character in; only while \
-     one runs: `design/ballistics.md`, *Bodies*)}";
+     one runs: `design/ballistics.md`, *Bodies*), blood_lost_ml?: number, bleed_ml_per_min?: \
+     number (what its bleeding wounds cost so far and how fast it bleeds; only while it \
+     bleeds: `design/ballistics.md`, *Bleeding*)}";
 
 const INPUT_DOC: &str = "{entity, forward, right, yaw_deg, pitch_deg, run, jump, interact, fire, \
     aiming, face: [x, z] | null, face_entity: id | null, face_pitch, stance, stance_height, \
@@ -135,6 +137,13 @@ fn characters(sim: &Sim) -> Vec<Value> {
                 && let Value::Object(fields) = &mut listed
             {
                 fields.insert("down_at_tick".to_owned(), json!(pending.at_tick));
+            }
+            // Only while it bleeds: the loss is counted to the end of the last tick.
+            if let Some(blood) = sim.bleeding(id)
+                && let Value::Object(fields) = &mut listed
+            {
+                fields.insert("blood_lost_ml".to_owned(), json!(blood.lost_ml));
+                fields.insert("bleed_ml_per_min".to_owned(), json!(blood.ml_per_min));
             }
             Some(listed)
         })
@@ -831,7 +840,8 @@ fn state_spec() -> CommandSpec {
         "Play State",
         "Whether a simulation runs and, if so, its tick, hash, characters (with health, \
          behaviour, magazine, stance, lean, head, eye and pace, the tick a wound's clock will \
-         down one at while it runs), the rigid bodies (pose, velocity, sleeping), what could \
+         down one at while it runs, and what it has bled while it bleeds), the rigid bodies \
+         (pose, velocity, sleeping), what could \
          not be done (`problems`: a body that could not be built), projectiles in flight, \
          stored \
          inputs, objectives, timers \

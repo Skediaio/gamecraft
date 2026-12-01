@@ -44,9 +44,13 @@
 //!   end. A zone's `down_above_j` downs the character at once. A zone's `down_after_s` starts a
 //!   clock when the round left `down_after_above_j` there: the character fights on until the
 //!   tick it counts to and is then down, as a hit that used up its health leaves it, unless it
-//!   went down earlier ([`crate::PendingDown`]). A limb's zone lowers that limb's
-//!   function by the share of the round's depth spent there ([`Limbs`]): the worse arm's loss
-//!   widens the character's shots and takes its aim, the worse leg's slows it. The **bone** of
+//!   went down earlier ([`crate::PendingDown`]). A zone with `bleed_ml_per_min` where the round
+//!   first leaves `bleed_above_j` (0: any energy at all) opens a bleeding wound of that rate
+//!   ([`Wound::bleeds`]; one per round and zone, fragments of the same round included): the
+//!   character bleeds from there and goes down when it has lost enough blood
+//!   ([`crate::bleed`]). A limb's zone lowers that limb's function by the share of the round's
+//!   depth spent there ([`Limbs`]): the worse arm's loss widens the character's shots and takes
+//!   its aim, the worse leg's slows it. The **bone** of
 //!   a limb's zone (`bone_radius`: a capsule on the zone's axis) is broken by a round whose way
 //!   passes within it and that reaches it with at least `fracture_above_j` left (`bone_met`):
 //!   the limb's function is gone at once, a `fracture` event says it, and a broken leg puts the
@@ -257,6 +261,10 @@ pub(crate) struct Wound {
     /// The limbs whose bone the round broke ([`Limb::index`]): each loses all its function at
     /// once, and a leg puts the body on the ground.
     pub broken: [bool; 4],
+    /// The bleeding wounds the round opened: a zone and its rate in microlitres per minute,
+    /// one per zone where the round first left `bleed_above_j` in a zone with
+    /// `bleed_ml_per_min`, in the order it opened them ([`crate::bleed`]).
+    pub bleeds: Vec<(String, u64)>,
 }
 
 /// The clock a round started in a body: the zone whose `down_after_s` the energy the round
@@ -280,6 +288,7 @@ impl Wound {
             clock: None,
             lost: [0.0; 4],
             broken: [false; 4],
+            bleeds: Vec::new(),
         }
     }
 
@@ -313,6 +322,19 @@ impl Wound {
             };
             if let Some(slot) = self.lost.get_mut(limb.index()) {
                 *slot += lost;
+            }
+        }
+        // A zone that bleeds: the first time the round leaves `bleed_above_j` there (0: any
+        // energy at all) it opens a wound of the zone's rate. One per round and zone, whatever
+        // else the round leaves there (its fragments included).
+        if let Some(ml_per_min) = zone.bleed_ml_per_min
+            && deposited_j.is_finite()
+            && deposited_j > 0.0
+            && deposited_j >= zone.bleed_above_j.unwrap_or(0.0)
+        {
+            let rate = crate::bleed::rate_ul_per_min(ml_per_min);
+            if rate > 0 && self.bleeds.iter().all(|(name, _)| name != &zone.name) {
+                self.bleeds.push((zone.name.clone(), rate));
             }
         }
     }

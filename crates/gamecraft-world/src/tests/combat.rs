@@ -36,6 +36,8 @@ fn armed_world() -> World {
                 max: 120.0,
                 current: 80.0,
                 armor: 5.0,
+                blood_volume_ml: None,
+                bleed_down_share: None,
             }),
             Component::Behaviour(Behaviour {
                 mode: BehaviourMode::Patrol,
@@ -96,7 +98,9 @@ fn defaults_of_the_new_parts() {
         Component::Health(Health {
             max: 100.0,
             current: 100.0,
-            armor: 0.0
+            armor: 0.0,
+            blood_volume_ml: None,
+            bleed_down_share: None,
         })
     );
     let c: Component = serde_json::from_str(r#"{"type": "behaviour"}"#).unwrap();
@@ -242,6 +246,8 @@ fn bad_values_name_the_field() {
         max: 100.0,
         current: 150.0,
         armor: 0.0,
+        blood_volume_ml: None,
+        bleed_down_share: None,
     });
     assert!(
         msg.contains("health.current") && msg.contains("100"),
@@ -251,8 +257,82 @@ fn bad_values_name_the_field() {
         max: 0.0,
         current: 0.0,
         armor: 0.0,
+        blood_volume_ml: None,
+        bleed_down_share: None,
     });
     assert!(msg.contains("health.max"), "{msg}");
+    // The blood of a character: written only when set; 5000 mL and 0.35 left out.
+    assert_eq!(
+        serde_json::to_string(&Health::default()).unwrap(),
+        r#"{"max":100.0,"current":100.0,"armor":0.0}"#
+    );
+    let blood = Health {
+        blood_volume_ml: Some(6000.0),
+        bleed_down_share: Some(0.3),
+        ..Health::default()
+    };
+    assert_eq!(
+        serde_json::to_string(&blood).unwrap(),
+        r#"{"max":100.0,"current":100.0,"armor":0.0,"blood_volume_ml":6000.0,"bleed_down_share":0.3}"#
+    );
+    let back: Health = serde_json::from_str(&serde_json::to_string(&blood).unwrap()).unwrap();
+    assert_eq!(back, blood);
+    assert_eq!(
+        (back.blood_volume_ml(), back.bleed_down_share()),
+        (6000.0, 0.3)
+    );
+    assert_eq!(
+        (
+            Health::default().blood_volume_ml(),
+            Health::default().bleed_down_share()
+        ),
+        (5000.0, 0.35)
+    );
+    for (bad, field, shown) in [
+        (
+            Health {
+                blood_volume_ml: Some(0.0),
+                ..Health::default()
+            },
+            "health.blood_volume_ml",
+            "0",
+        ),
+        (
+            Health {
+                blood_volume_ml: Some(f64::NAN),
+                ..Health::default()
+            },
+            "health.blood_volume_ml",
+            "finite",
+        ),
+        (
+            Health {
+                blood_volume_ml: Some(1.0e6 + 1.0),
+                ..Health::default()
+            },
+            "health.blood_volume_ml",
+            "1000001",
+        ),
+        (
+            Health {
+                bleed_down_share: Some(0.04),
+                ..Health::default()
+            },
+            "health.bleed_down_share",
+            "0.04",
+        ),
+        (
+            Health {
+                bleed_down_share: Some(0.91),
+                ..Health::default()
+            },
+            "health.bleed_down_share",
+            "0.91",
+        ),
+    ] {
+        let msg = set_health(bad);
+        assert!(msg.contains(field) && msg.contains(shown), "{msg}");
+    }
 
     let set_behaviour = |b: Behaviour| {
         edit(&move |w: &mut World| {
@@ -293,6 +373,14 @@ fn combat_trigger_events_parse_and_print() {
         (
             r#"{"event": "wounded", "who": "Gun", "target": "tag:enemy"}"#,
             "wounded",
+        ),
+        (
+            r#"{"event": "wounded", "who": "Gun", "target": "tag:enemy"}"#,
+            "wounded",
+        ),
+        (
+            r#"{"event": "bleeding", "who": "Gun", "target": "tag:enemy"}"#,
+            "bleeding",
         ),
         (
             r#"{"event": "heard", "who": "Guard", "target": "3"}"#,
