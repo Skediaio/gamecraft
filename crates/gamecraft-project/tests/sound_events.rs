@@ -16,7 +16,7 @@ use gamecraft_project::{FirstPerson, LayerFile, LevelFrom, Manifest, SoundEvent}
 /// A game's real draft of its sound events, as it handed it to the engine: eight events,
 /// 42 layers, 181 files. The only change from the file the game wrote is the folder of the
 /// samples: a pack's files live under its `assets/`.
-const DRAFT: &str = include_str!("common/salvo-events.json");
+const DRAFT: &str = include_str!("common/game-events.json");
 
 fn pack(sounds: &str) -> String {
     format!(r#"{{"id": "range", "worlds": ["w"], "sounds": {sounds}}}"#)
