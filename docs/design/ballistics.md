@@ -366,9 +366,9 @@ without a `hit_zones` and without a `plates` component is what it always was: on
 ### The data
 
 - **`hit_zones`** component, on a character: `{"type": "hit_zones", "zones": [{name, from, to,
-  radius, offset?, damage?, down_above_j?, limb?, bone_radius?, fracture_above_j?}]}`. The
-  body's zones that replace a default of the same name or add one (at most 24 beside the
-  eight). Each is a capsule in the **body's own
+  radius, offset?, damage?, down_above_j?, down_after_s?, down_after_above_j?, limb?,
+  bone_radius?, fracture_above_j?}]}`. The body's zones that replace a default of the same name
+  or add one (at most 24 beside the eight). Each is a capsule in the **body's own
   frame**: along the axis its posture gives the body (the capsule a shot is tested against first:
   *Stance*, `design/stance.md`), from the sole (0) to the crown (1), however it stands, crouches,
   leans or lies; `from` and `to` are the band of that length it covers; `radius` and `offset` are
@@ -379,6 +379,11 @@ without a `hit_zones` and without a `plates` component is what it always was: on
   simulation shrinks its radius to what the capsule holds, so no zone ever leaves the capsule.
   `damage` is what a hit there counts, as a multiple of `damage_per_joule` (0 to 100, default 1);
   `down_above_j` downs the character at once when a hit leaves at least that many joules there;
+  `down_after_s` (above 0 and at most 3600) is a clock: a hit that leaves at least
+  `down_after_above_j` (0 to 1e9 joules; left out: 0, any energy at all) in the zone downs the
+  character that many seconds later, and until then it fights on as the wound left it
+  (*A wound's clock* below); `down_after_above_j` without `down_after_s` is refused. A zone may
+  have all three: `down_above_j` downs at once and wins, the clock is for what the rule let live.
   `limb` (`arm_left`, `arm_right`, `leg_left`, `leg_right`) says a round through it lowers that
   limb's function. On a limb's zone only, `bone_radius` (a share of the zone's radius, above 0
   and at most 1) puts a **bone** in it: a capsule on the zone's axis that wide (0.25: a femur
@@ -405,7 +410,9 @@ without a `hit_zones` and without a `plates` component is what it always was: on
 
   Standing, the head is a sphere of 24 cm centred 1.67 m over the feet, the thorax 38 cm wide
   from the ribs to the shoulders, the arms 11 cm wide at the sides, the legs 24 cm each, meeting
-  at the middle.
+  at the middle. None of the defaults has a clock: a world that sets none of the two fields
+  keeps its file text and its hashes. What a realistic pack puts on them is under *What a pack
+  declares*.
 - **`plates`** component, on a character: `{"type": "plates", "plates": [{zone, facing?, material,
   thickness_m, from?, to?}]}`, at most 16. A plate is armour worn over a zone, by name (one of the
   character's zones: the defaults, or what its `hit_zones` says; a name the body does not have is
@@ -481,7 +488,8 @@ without a `hit_zones` and without a `plates` component is what it always was: on
    target's `armor` comes off once. So a round that stops in one zone does what it always did
    where the zone's share is 1. A zone's `down_above_j` downs the character at once (its health
    is 0 from then on) whatever its health was; otherwise it is down when its health is. The
-   `down` event names the zone.
+   `down` event names the zone. A hit that downs by either of these ends the matter: no clock
+   starts for it.
 5. **Limbs.** A limb's zone lowers that limb's function by the share of the round's depth spent
    there (a round that stops in it, or has no depth, costs it all). The simulation keeps the
    four functions (1 sound, 0 disabled; `sim.state` lists `limbs` while any is below 1; nothing
@@ -543,11 +551,37 @@ without a `hit_zones` and without a `plates` component is what it always was: on
    makes different is where the energy stays: more of it in the body where the round broke
    (the fragments' share), less in what is behind.
 
+### A wound's clock
+
+Built 2026-12-01 (Salvo's top body-model request). In real wounding a hit does not take a man
+out when it lands: with his heart or aorta destroyed he keeps some 10 to 15 seconds of
+voluntary action (the oxygen his brain still holds), a liver or spleen hit gives him tens of
+minutes, and only a hit in the brainstem or the high spinal cord is instant. So a zone may
+carry a clock.
+
+6. **The clock.** A hit that leaves at least `down_after_above_j` in a zone with `down_after_s`
+   starts one: the character is down from the tick `ceil(down_after_s / DT)` after the tick of
+   the hit, and until the start of that tick it acts as the wound left it (it moves, aims and
+   fires with the health and the limbs it has). A character keeps at most one clock, the
+   earliest: a later hit with a shorter one brings its down forward, a longer one changes
+   nothing. At its tick the character goes down exactly as a hit that used up its health leaves
+   it (its health is 0, it takes no input), with a `down` event that names the zone of the hit
+   that started the clock and says `delayed: true`. If it went down earlier by any other cause,
+   a round, a fall or a command, the clock is dropped and gives no second `down`. Whole ticks
+   only, a division and a rounding up: the same bits on every platform. `sim.state` lists a
+   character's `down_at_tick` while its clock runs.
+
+   Of one round through several zones it is the shortest clock that is kept, and a plate that
+   stops a round starts none (the blow of a stopped round has no zone rule). No bleed-out yet:
+   a wound costs what the round left, once. A later bleed-out will add clocks of its own to the
+   same slot, from blood loss, so a limb wound can down a man in minutes by the same event
+   (`docs/decisions.md`, 2026-12-01).
+
 Stated numbers that are tuning: the default table (the shares, 4 for the head, 80 J and
 2500 J), `BLUNT_SHARE` 0.1, 2 and 0.5 for the arms, 0.75 for the legs, at most 16 zones and
 plates met in one body before the next stops the round (and as many for each of its
-fragments), and for bones a quarter of the zone and 50 J (below). No bleed-out: a wound costs
-what the round left, once. The recommended bands below are tuning on the research's numbers.
+fragments), and for bones a quarter of the zone and 50 J (below). The recommended bands below
+are tuning on the research's numbers.
 
 With the table and the defaults: a 5.56 (M855: 5.7 mm, penetrator 0.6, 0.25 m of depth) at 100 m
 (1335 J) is stopped by 6.35 mm of mild steel on the thorax (31 J/mm2 against 34) and by 20 mm of
@@ -564,7 +598,13 @@ stops 6 cm into the leg of the one behind.
   in); both left out for everything else.
 - `penetrate` gains `zone`: the zone of a body it went through (then `material` is left out: a
   body is not a material) or the zone a plate it went through covers.
-- `down` gains `zone`: the zone of the hit that downed the character.
+- `down` gains `zone`: the zone of the hit that downed the character; and `delayed: true`
+  when a clock ran out (left out for every other down).
+- `wounded`: `{tick, event: "wounded", who (the shooter), target, zone, down_at_tick}` when a
+  hit starts a clock: `zone` is the zone of this hit, `down_at_tick` the tick the character
+  will go down in, the earliest of its clocks. One per hit that starts one, also when an earlier
+  hit had started a longer one. A trigger waits for it with `{"event": "wounded", "who"?,
+  "target"?}`.
 - `fracture`: `{target, limb, zone, point}`, when a round broke the bone of `target`'s `limb`
   in the zone `zone` of its body, at `point` (where it met the bone, world metres). It comes
   before the round's final `hit`, with the other events of the body, and before the
@@ -594,9 +634,11 @@ their health and limbs before the final `hit` is listed; their `down` events com
 - The state hash gains, each under a mark of its own written only when there is any: the
   function of the limbs below sound, the broken bones (a leg spent to 0 and a leg broken are
   not the same state: the second keeps the body prone), the depth a round in flight has left
-  once it has been through tissue, and whether a round in flight has broken up (it does not
-  break again). The zone, plate, fragmentation and bone data is document data (in the text of
-  the world).
+  once it has been through tissue, whether a round in flight has broken up (it does not break
+  again), and the clocks still running (per character: its tick, the zone of the hit, the
+  shooter). The zone, plate, fragmentation and bone data is document data (in the text of the
+  world). So every world that sets no clock, declares no bone and fires no round that breaks
+  up hashes as it did.
 - The walk runs only for a round that enters the capsule of a character with hit zones: nothing
   is done per tick. The wasmcheck scenario `hit-zones` (a round through one soldier's leg into
   the next, through a helmet into a head, one a plate stops, one into the head of a soldier lying
@@ -693,6 +735,38 @@ is the source of what a helmet and a plate cover.
   at 300 m with about 500 J), sets `fracture_above_j` near 400. The tibia and the forearm are
   not zones of the default body; a pack that splits a leg into thigh and shin gives the shin
   its own row and a higher threshold.
+- `down_after_s` on the zones where a wound takes its victim out after seconds rather than at
+  once, when the pack wants that realism. The defaults leave it out on purpose, so no world
+  moves; the ballistics research's *armour and wounds*, Part 2.2, is behind these values, for a
+  pack to choose from. A zone of the component replaces a default of the same name as a whole,
+  so the pack repeats the default's row and adds the clock:
+
+  ```json
+  {"type": "hit_zones", "zones": [
+    {"name": "thorax", "from": 0.70, "to": 0.86, "radius": 0.63, "down_above_j": 2500,
+     "down_after_s": 12, "down_after_above_j": 300},
+    {"name": "abdomen", "from": 0.58, "to": 0.70, "radius": 0.57, "damage": 0.9,
+     "down_after_s": 600, "down_after_above_j": 400}]}
+  ```
+
+  A `wounded` event of that body: `{"tick": 1, "event": "wounded", "who": 3, "target": 7,
+  "zone": "thorax", "down_at_tick": 721}`; the `down` it announces: `{"tick": 721, "event":
+  "down", "who": 3, "target": 7, "zone": "thorax", "delayed": true}`.
+
+  | zone | `down_after_s` | what the research says |
+  |---|---|---|
+  | `thorax`, central (heart, aorta, vena cava) | 10 to 15 | a man keeps 10 to 15 s of voluntary action after his heart is destroyed; death in minutes |
+  | `thorax`, the lung around the hilum | 60 to 300, or none | minutes to tens of minutes; most penetrating chest wounds need no surgery |
+  | `abdomen` (liver, spleen, mesentery) | 300 to 3600, or leave it to a later bleed-out | tens of minutes to hours |
+  | `head` | none: `down_above_j` 80 J downs at once | a brainstem or high-cord hit is instant; a cortical hit can leave seconds of action, which a second zone from 0.86 to 0.93 would carry |
+
+  The engine's thorax is one zone, so a pack that wants the heart's 10 seconds without the
+  lung's minutes adds a zone (`heart`, a small one centred on the band) with the short clock
+  and leaves `thorax` at none; the round meets the first zone along its way, as with an arm
+  before the thorax. The sources: Wakeman, *Handgun wounding* (the 10 to 15 s of brain
+  oxygen); *Factors affecting mortality after penetrating cardiac injuries*, Am J Surg 2017;
+  *Evaluation of penetrating abdominal trauma* (SGO-IASGO); the US Marine Corps' *Tactical
+  Combat Casualty Care* student handout (thoracic trauma); *Emergency War Surgery*, chapter 1.
 
 ## Open
 

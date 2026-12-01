@@ -221,6 +221,9 @@ pub const MAX_ZONE_NAME_CHARS: usize = 32;
 pub const ZONE_DAMAGE_MAX: f64 = 100.0;
 /// Largest energy threshold of a hit zone (`down_above_j`), joules.
 pub const ZONE_DOWN_ABOVE_MAX_J: f64 = 1e9;
+/// Longest delay of a hit zone (`down_after_s`): how long a character hit there keeps
+/// fighting before it goes down, seconds (an hour).
+pub const ZONE_DOWN_AFTER_MAX_S: f64 = 3600.0;
 /// Largest energy a round must still carry to break the bone of a hit zone
 /// (`fracture_above_j`), joules.
 pub const ZONE_FRACTURE_MAX_J: f64 = 1e9;

@@ -3356,6 +3356,47 @@ fracture from the energy deposited.
   to it.
 - **Nothing mends a bone or raises a limb's function** (no medic): *Open*.
 
+### 2026-12-01: A wound can down after a clock, per zone; the defaults set none
+
+Salvo's top request for the body model: a hit enemy may keep fighting for a moment before he
+goes down, as real wounding works (a destroyed heart leaves 10 to 15 seconds of voluntary
+action, a liver hit tens of minutes, a brainstem hit none; `design/ballistics.md`, *A wound's
+clock*). Built engine-generic, for any game.
+
+- **A clock per zone, two fields: `down_after_s` and `down_after_above_j`.** A hit that leaves
+  the threshold's joules in a zone with a clock downs the character that many seconds later.
+  Chosen over a damage-over-time or a "wound severity" value on the character because the
+  research's times are per region (heart, lung, liver), which is what a zone names, and
+  because a zone is document data: a pack sets the table once, the simulation keeps no new
+  document state. The threshold exists because a zone is large: the same abdomen takes a
+  through-and-through of the mesentery and a clip of the muscle of the flank, and a pack that
+  wants only the first to start a clock says in joules where one ends and the other begins.
+- **The earliest clock stands; a down by any other cause drops it.** One slot per character,
+  the soonest down, so the state is one tick per character and the `down` event is one. A
+  later, longer clock changes nothing, a shorter one brings the down forward (the `wounded`
+  event of that hit says the tick it will be down at, the earliest). A round, a fall or a
+  command that downs first ends it without a second `down`.
+- **Whole ticks, from the start of the tick it counts to.** `ceil(down_after_s / DT)` after
+  the tick of the hit; on that tick the character is down before anything moves, so it does
+  not fire once more on the tick it falls, and "goes down at tick + 600" is exact. No f64
+  time left in the state: one `u64` per character.
+- **Hashed only while one runs**, under a mark of its own, with the zone and the shooter the
+  `down` will name: a replay that gets the tick, the zone or the shooter wrong diverges.
+- **The defaults are unchanged on purpose.** `HitZone::defaults` carries no clock, so every
+  world keeps its file text and every pinned hash (the engine's and the wasm check's) stays
+  where it was; the design doc gives the table a realistic pack chooses from (thorax central
+  10 to 15 s, abdomen minutes to an hour), and Salvo picks its own values.
+- **It will compose with a bleed-out.** Bleeding, when built, will start clocks of its own
+  from blood loss through the same pending slot (the earliest stands), so a limb wound can
+  down a man in minutes with the same `down` event and the same hash, and a tourniquet or a
+  heal clears the slot. The delayed down of a zone is the first user of that slot, not a
+  second mechanism.
+- **A `wounded` event, and a trigger on it.** Named for what a pack reacts to (the man is hit
+  and will go down), with `who` the shooter and `target` the character, as `down` has them;
+  `down` gains `delayed: true` for the tick the clock runs out, written only then, so every
+  existing test of a `down` event's JSON stays as it is. A trigger `{"event": "wounded"}` is
+  what lets a scenario or a game master act on it without reading every step's events.
+
 ## Open
 
 ### Physics: own or an existing library (blocks M4)

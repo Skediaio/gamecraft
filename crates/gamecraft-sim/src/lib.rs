@@ -35,22 +35,29 @@
 //!
 //! # Projectiles, health and behaviour
 //!
-//! Every tick runs, in this order: the behaviours decide ([`behaviour`] docs: they write the
+//! Every tick runs, in this order: the clocks of wounds ([`PendingDown`]) that count to this
+//! tick down their characters, the behaviours decide ([`behaviour`] docs: they write the
 //! input of their characters), the characters move (a character that is down takes no input; a
 //! landing from a fall costs health: [`falls`]), the rigid bodies move (one step of the
 //! physics, then each body's pose is written into its entity; [`physics`], *Rigid bodies*
 //! below), the launchers fire (inputs holding `fire`; [`combat`] docs), and the projectiles
 //! fly ([`ballistics`] for the flight, [`combat`] for hits, damage and `down`; the characters a
 //! segment may hit are found through the cells of the tick, [`cells`]). Then the events
-//! above are detected. The events of a tick are the scenario events above, then the vaults
-//! started, then the events of the landings that hurt (a `fall`, with the `down` of a fall
-//! that used up a health; in id order of the characters), then `heard`, `hit` and `down` in
-//! the order they happened (shots in id order of the shooter, projectiles in id order). A shot
+//! above are detected. The events of a tick are the scenario events above, then the `down` of
+//! the clocks that ran out at its start (in id order), then the vaults started, then the
+//! events of the landings that hurt (a `fall`, with the `down` of a fall that used up a
+//! health; in id order of the characters), then `heard`, `hit`, `wounded` and `down` in the
+//! order they happened (shots in id order of the shooter, projectiles in id order). A shot
 //! of [`Sim::fire`] (between two ticks) is heard at once. An input that holds `aiming` fires
 //! down the sights: the same draw in a quarter of the cone.
 //!
 //! A fall hurts ([`falls`]): a character with a `health` that lands faster than
 //! [`FALL_SAFE_MPS`] loses health, from [`FALL_FATAL_MPS`] all of it.
+//!
+//! A wound takes a character out after seconds, not at once ([`combat`] docs, *A wound's
+//! clock*): a hit in a zone with `down_after_s` starts a clock, the character fights on until
+//! the tick it counts to, and is down from that tick on with a `delayed` `down` event, unless
+//! it went down earlier.
 //!
 //! In a world with `sound` settings every sound is heard by level at the ear ([`sound`]), and
 //! when it reaches it: a sound's `heard` events are given out in the tick the sound arrives,
@@ -314,6 +321,8 @@ const HASH_MARK_FRACTURE: u64 = 0xB20C_3E5E_B20C_3E5E;
 const HASH_MARK_TISSUE: u64 = 0x7155_0E00_7155_0E00;
 /// Marks the rounds in flight that broke up in a body in the state hash.
 const HASH_MARK_BROKEN: u64 = 0xB406_3E47_B406_3E47;
+/// Marks the incapacitations a wound's clock still counts down to in the state hash.
+const HASH_MARK_PENDING_DOWN: u64 = 0xDA7A_CC10_5C0C_DA7A;
 
 /// Where a timer's countdown stands ([`Sim::start_timer`], [`Sim::stop_timer`]). Not in the
 /// document: a stopped simulation keeps none of it.
@@ -490,6 +499,44 @@ pub struct Body {
     /// The vault in progress, from the tick a press of `vault` starts it to the tick its feet
     /// land ([`vault`] docs); `None` while the character walks, stands or falls.
     pub vaulting: Option<Vault>,
+}
+
+/// The incapacitation a wound's clock counts down to ([`zones`] docs): a hit left enough
+/// energy in a zone with `down_after_s` to start it. From [`at_tick`](Self::at_tick) on the
+/// character is down, as a hit that used up its health leaves it; until then it fights on as
+/// the wound left it. The earliest clock of a character is the one kept
+/// ([`Sim::pending_down`]). State of the simulation, not of the document.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingDown {
+    /// The tick the character goes down in: the tick of the hit plus `down_after_s` in whole
+    /// ticks.
+    pub at_tick: u64,
+    /// The zone of the hit that started it: the `down` event names it.
+    pub zone: String,
+    /// The one whose round started it: the `down` event's `who`.
+    pub shooter: EntityId,
+}
+
+impl PendingDown {
+    /// The clock `clock` that the round of `shooter` started with its hit in the tick
+    /// `hit_tick`: it counts `down_after_s` in whole ticks, rounded up. `None` for seconds that
+    /// are not a finite number above 0 (the document refuses those; a world built in code may
+    /// hold them).
+    pub(crate) fn started(
+        shooter: EntityId,
+        clock: &zones::Clock,
+        hit_tick: u64,
+    ) -> Option<PendingDown> {
+        let ticks = (clock.after_s / DT).ceil();
+        if !(ticks.is_finite() && ticks >= 1.0 && ticks <= f64::from(u32::MAX)) {
+            return None;
+        }
+        Some(PendingDown {
+            at_tick: hit_tick.saturating_add(ticks as u64),
+            zone: clock.zone.clone(),
+            shooter,
+        })
+    }
 }
 
 /// Why the simulation refused something. `Display` gives a sentence an agent can act on.
@@ -725,6 +772,9 @@ pub struct Sim {
     revealed: BTreeMap<EntityId, u64>,
     /// The countdown of every timer that was started and not stopped since, by id.
     timers: BTreeMap<String, TimerRun>,
+    /// The incapacitation a wound's clock counts down to, by character ([`PendingDown`]):
+    /// at most one each, the earliest. In the state hash only while there is any.
+    pending_downs: BTreeMap<EntityId, PendingDown>,
     /// The elevation of every zero solved so far, by the numbers it was solved from
     /// ([`aim::Zero::key`]): derived data, kept from the first shot that needed it, never
     /// hashed.
@@ -888,6 +938,7 @@ impl Sim {
             sounds_dropped: 0,
             revealed: BTreeMap::new(),
             timers: BTreeMap::new(),
+            pending_downs: BTreeMap::new(),
             zeros: BTreeMap::new(),
             physics: physics::Physics::new(),
             rigids: Vec::new(),
@@ -1979,6 +2030,9 @@ impl Sim {
         // Where each round was at the start of the tick and where it came: its crack.
         let mut stretches = Vec::new();
         let listening = self.world.sound.is_some();
+        // The tick being stepped: the one the hit's events are stamped with, and the one a
+        // wound's clock counts from.
+        let tick = self.tick.saturating_add(1);
         flying.retain_mut(|p| {
             let (from, t_from_s) = (p.position, self.tick as f64 * DT);
             let (mine, flies) = combat::fly(
@@ -1987,8 +2041,10 @@ impl Sim {
                 &self.index,
                 &self.characters,
                 &mut self.bodies,
+                &mut self.pending_downs,
                 &cast,
                 &mut tests,
+                tick,
                 p,
             );
             if listening {
@@ -2031,6 +2087,12 @@ impl Sim {
         self.bodies.get(&id)
     }
 
+    /// The incapacitation a wound's clock counts down to for the character `id`
+    /// ([`PendingDown`]): `None` while none runs for it (sound, or down already).
+    pub fn pending_down(&self, id: EntityId) -> Option<&PendingDown> {
+        self.pending_downs.get(&id)
+    }
+
     /// Every character's body, in id order: the characters of the running world, kept as a
     /// list by [`Sim::replace_world`]. What whoever shows the running world iterates to find
     /// its characters, the same entities in the same order as a search of the world for its
@@ -2044,6 +2106,10 @@ impl Sim {
     pub fn step(&mut self, ticks: u32) {
         let ids: Vec<EntityId> = self.bodies.keys().copied().collect();
         for _ in 0..ticks.min(MAX_STEP_TICKS) {
+            // The tick being stepped. A clock that counts to it downs its character first,
+            // before anything is decided or moved: from this tick on the character is down.
+            let stepping = self.tick.saturating_add(1);
+            let mut downs = self.expire_pending(stepping);
             // A reveal ends with the tick it was counted to.
             self.revealed.retain(|_, until| *until > self.tick);
             self.think();
@@ -2162,6 +2228,9 @@ impl Sim {
             }
             self.detect(&ids);
             let tick = self.tick;
+            for kind in downs.drain(..) {
+                self.push_event(tick, kind);
+            }
             for kind in vaults {
                 self.push_event(tick, kind);
             }
@@ -2341,30 +2410,73 @@ impl Sim {
 
     /// The character `id` landed after a fall, at `speed_mps` downwards: what it costs its
     /// health and the events of it ([`falls`]). Nothing for a character without a `health`,
-    /// one that is down already, or a landing nobody feels: no event either.
+    /// one that is down already, or a landing nobody feels: no event either. A landing that
+    /// downs it drops the clock a wound had started for it.
     fn landed(&mut self, id: EntityId, speed_mps: f64) -> Vec<EventKind> {
         let mut events = Vec::new();
-        let Some(health) = self.world.entity_mut(id).and_then(Entity::health_mut) else {
-            return events;
+        let down = {
+            let Some(health) = self.world.entity_mut(id).and_then(Entity::health_mut) else {
+                return events;
+            };
+            if health.is_down() {
+                return events;
+            }
+            let lost = falls::lost(health.current, speed_mps);
+            if lost <= 0.0 {
+                return events;
+            }
+            health.current = (health.current - lost).max(0.0);
+            events.push(EventKind::Fall {
+                who: id,
+                speed_mps,
+                damage: lost,
+            });
+            health.is_down()
         };
-        if health.is_down() {
-            return events;
-        }
-        let lost = falls::lost(health.current, speed_mps);
-        if lost <= 0.0 {
-            return events;
-        }
-        health.current = (health.current - lost).max(0.0);
-        events.push(EventKind::Fall {
-            who: id,
-            speed_mps,
-            damage: lost,
-        });
-        if health.is_down() {
+        if down {
+            self.pending_downs.remove(&id);
             events.push(EventKind::Down {
                 who: id,
                 target: id,
                 zone: None,
+                delayed: false,
+            });
+        }
+        events
+    }
+
+    /// The clocks of wounds ([`Sim::pending_downs`]) that count to `tick` or to a tick before
+    /// it: their characters go down now, as a hit that used up their health leaves them, each
+    /// with a `down` event that says the zone of the hit and is `delayed`. A character that
+    /// went down by something else since (a hit, a fall, a command) loses its clock without an
+    /// event. In id order.
+    fn expire_pending(&mut self, tick: u64) -> Vec<EventKind> {
+        if self.pending_downs.is_empty() {
+            return Vec::new();
+        }
+        let due: Vec<EntityId> = self
+            .pending_downs
+            .iter()
+            .filter(|(_, pending)| pending.at_tick <= tick)
+            .map(|(id, _)| *id)
+            .collect();
+        let mut events = Vec::new();
+        for id in due {
+            let Some(pending) = self.pending_downs.remove(&id) else {
+                continue;
+            };
+            let Some(health) = self.world.entity_mut(id).and_then(Entity::health_mut) else {
+                continue;
+            };
+            if health.is_down() {
+                continue;
+            }
+            health.current = 0.0;
+            events.push(EventKind::Down {
+                who: pending.shooter,
+                target: id,
+                zone: Some(pending.zone),
+                delayed: true,
             });
         }
         events
@@ -2773,6 +2885,12 @@ impl Sim {
         // A timer the new world no longer has loses its countdown; one it keeps, runs on to
         // the end it was given, whatever its duration now.
         self.timers.retain(|id, _| world.timer(id).is_some());
+        // The clock of a wound belongs to the character it will down: it goes with the
+        // character, and with a character the new world shows as down already (it went down
+        // by another cause).
+        self.pending_downs.retain(|id, _| {
+            self.bodies.contains_key(id) && !world.entity(*id).is_some_and(Entity::is_down)
+        });
         // A route of corners belongs to the route it was planned for ([`walk`]): the engine
         // plans again for a route that changed. The walk is kept while its character still
         // patrols that route, and goes with the character, its behaviour or the route.
@@ -3330,8 +3448,9 @@ impl Sim {
     /// acted on, the timers that were started and not stopped since, the routes of corners
     /// handed to the behaviours ([`walk`]) and the ways towards what moves handed to them
     /// ([`steer`]), the vaults in progress ([`vault`]), the pace of the characters not at
-    /// the default one ([`pace`]) and the time of the clock where the clock runs ([`clock`]).
-    /// Events waiting to be taken,
+    /// the default one ([`pace`]), the time of the clock where the clock runs ([`clock`])
+    /// and, while any run, the clocks of wounds ([`PendingDown`]). Events waiting to be
+    /// taken,
     /// the problem sentences ([`Sim::problems`]) and the elevations of
     /// zeros ([`Sim::zero_elevation_deg`], derived data) are not part of it. Equal histories
     /// give equal hashes on every platform.
@@ -3428,6 +3547,7 @@ impl Sim {
         self.hash_aiming(&mut hasher);
         self.hash_limbs(&mut hasher);
         self.hash_fractures(&mut hasher);
+        self.hash_pending_downs(&mut hasher);
         self.hash_sound(&mut hasher);
         self.hash_vault(&mut hasher);
         hasher.finish()
@@ -3481,6 +3601,23 @@ impl Sim {
             for flag in flags {
                 hasher.write_u64(u64::from(flag));
             }
+        }
+    }
+
+    /// The clocks of wounds still running, in id order, written only when there are any, so a
+    /// world where no wound ever started one hashes as it did: for each character the tick it
+    /// will go down in, the zone of the hit and whose round it was.
+    fn hash_pending_downs(&self, hasher: &mut StateHasher) {
+        if self.pending_downs.is_empty() {
+            return;
+        }
+        hasher.write_u64(HASH_MARK_PENDING_DOWN);
+        hasher.write_u64(self.pending_downs.len() as u64);
+        for (id, pending) in &self.pending_downs {
+            hasher.write_u64(id.0);
+            hasher.write_u64(pending.at_tick);
+            hasher.write_str(&pending.zone);
+            hasher.write_u64(pending.shooter.0);
         }
     }
 

@@ -727,9 +727,12 @@ day):
   stay in the body, the point goes on; a `fragment` event; `decisions.md` of that day). Bones
   added the same day: a limb's zone may declare a bone (`bone_radius`, `fracture_above_j`) that
   a round passing within it breaks; the limb is disabled at once, a broken leg puts the body
-  prone and keeps it there, a `fracture` event says it; the defaults declare none. **Open:** a
-  bleed-out and a way to heal (nothing mends a bone or raises a limb's function); the visible
-  pose of a wound (M6).
+  prone and keeps it there, a `fracture` event says it; the defaults declare none. A clock
+  too (`down_after_s`, `down_after_above_j`; the defaults none): the character fights on until
+  the tick it counts to, then goes down `delayed`; a `wounded` event and trigger,
+  `down_at_tick` in `sim.state` (*A wound's clock*). **Open:** a bleed-out and a way to heal,
+  through the same pending slot (nothing mends a bone or raises a limb's function); the
+  visible pose of a wound (M6).
 - ~~**Step 4**~~: done 2026-11-29 (`design/ballistics.md`, *As built*): the characters a
   substep may hit come from the cells of the tick (`gamecraft_sim::cells`; `Sim::set_character_lookup`
   keeps the walk over every character as the reference the battle oracles compare against), and

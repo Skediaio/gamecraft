@@ -55,7 +55,9 @@ const CHARACTERS_DOC: &str = "[{id, name, position, rotation_y_deg, pitch_deg (a
     null, stance: \"stand\" | \"crouch\" | \"prone\", stance_height: 0 to 1, lean: -1 to 1, \
     head_yaw_deg, head_pitch_deg, eye: [x, y, z], pace: 0.25 to 1, vault: {kind, height_m, \
      ticks, done, from, to} | null (the move it is on, from the press to the landing), \
-     limbs?: {arm_left, arm_right, leg_left, leg_right, broken?: [limb, ...]}}";
+     limbs?: {arm_left, arm_right, leg_left, leg_right, broken?: [limb, ...]}, \
+     down_at_tick?: number (the tick a wound's clock will down the character in; only while \
+     one runs: `design/ballistics.md`, *Bodies*)}";
 
 const INPUT_DOC: &str = "{entity, forward, right, yaw_deg, pitch_deg, run, jump, interact, fire, \
     aiming, face: [x, z] | null, face_entity: id | null, face_pitch, stance, stance_height, \
@@ -127,6 +129,12 @@ fn characters(sim: &Sim) -> Vec<Value> {
                 && let Value::Object(fields) = &mut listed
             {
                 fields.insert("limbs".to_owned(), limbs_json(body.limbs));
+            }
+            // Only while a wound's clock runs: it goes when the character is down.
+            if let Some(pending) = sim.pending_down(id)
+                && let Value::Object(fields) = &mut listed
+            {
+                fields.insert("down_at_tick".to_owned(), json!(pending.at_tick));
             }
             Some(listed)
         })
@@ -822,9 +830,10 @@ fn state_spec() -> CommandSpec {
         "sim.state",
         "Play State",
         "Whether a simulation runs and, if so, its tick, hash, characters (with health, \
-         behaviour, magazine, stance, lean, head, eye and pace), the rigid bodies (pose, \
-         velocity, sleeping), what could not be done (`problems`: a body that could not be \
-         built), projectiles in flight, stored \
+         behaviour, magazine, stance, lean, head, eye and pace, the tick a wound's clock will \
+         down one at while it runs), the rigid bodies (pose, velocity, sleeping), what could \
+         not be done (`problems`: a body that could not be built), projectiles in flight, \
+         stored \
          inputs, objectives, timers \
          with how long they have left, the messages showing and the last 20 trigger errors, and \
          the clock: the date, the time of day and the rate it runs at while the world plays \

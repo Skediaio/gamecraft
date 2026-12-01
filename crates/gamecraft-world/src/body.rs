@@ -36,7 +36,8 @@ use crate::entity::is_plain_name;
 use crate::error::Ctx;
 use crate::limits::{
     BODY_FRICTION_MAX, BODY_MASS_MAX_KG, BODY_MASS_MIN_KG, MAX_PLATES, MAX_ZONE_NAME_CHARS,
-    MAX_ZONES, PLATE_THICKNESS_MAX_M, ZONE_DAMAGE_MAX, ZONE_DOWN_ABOVE_MAX_J, ZONE_FRACTURE_MAX_J,
+    MAX_ZONES, PLATE_THICKNESS_MAX_M, ZONE_DAMAGE_MAX, ZONE_DOWN_ABOVE_MAX_J,
+    ZONE_DOWN_AFTER_MAX_S, ZONE_FRACTURE_MAX_J,
 };
 use serde::de::{IntoDeserializer, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -134,6 +135,20 @@ pub struct HitZone {
     /// written when left out.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub down_above_j: Option<f64>,
+    /// How long a character hit there keeps fighting before it goes down, seconds, above 0
+    /// and at most 3600: a hit that leaves at least [`down_after_above_j`](Self::down_after_above_j)
+    /// there starts a clock, and the character goes down when the simulation reaches the tick
+    /// it counts to. Until then it acts as the wound left it. Left out: a hit there downs only
+    /// at once ([`down_above_j`](Self::down_above_j)) or through health. Not written when left
+    /// out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub down_after_s: Option<f64>,
+    /// The energy, joules, a hit must leave in the zone to start the clock of
+    /// [`down_after_s`](Self::down_after_s): 0 to [`ZONE_DOWN_ABOVE_MAX_J`]. Left out: 0, any hit
+    /// that leaves energy there starts it. It means nothing without `down_after_s`, so the two
+    /// are refused together. Not written when left out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub down_after_above_j: Option<f64>,
     /// The limb it is: a round that goes through the zone lowers that limb's function. Left
     /// out: not a limb. Not written when left out.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -164,6 +179,8 @@ impl Default for HitZone {
             offset: 0.0,
             damage: 1.0,
             down_above_j: None,
+            down_after_s: None,
+            down_after_above_j: None,
             limb: None,
             bone_radius: None,
             fracture_above_j: None,
@@ -187,7 +204,9 @@ impl HitZone {
     ///
     /// (`radius` and `offset` are shares of the body's radius.) None declares a bone: a pack
     /// gives its thigh and upper arm zones `bone_radius` and `fracture_above_j`
-    /// (`docs/design/ballistics.md`, *Bodies*).
+    /// (`docs/design/ballistics.md`, *Bodies*). None of them downs after a delay
+    /// (`down_after_s`): that a wound takes a character out after seconds or minutes is a
+    /// pack's choice, with the values `docs/design/ballistics.md` recommends.
     pub fn defaults() -> [HitZone; 8] {
         [
             zone("head", [0.86, 1.00, 0.40, 0.0], 4.0, Some(80.0), None),
@@ -284,6 +303,7 @@ impl HitZone {
                 " joules",
             )?;
         }
+
         if let Some(share) = self.bone_radius {
             if !(share.is_finite() && share > 0.0) || share > 1.0 {
                 return Err(ctx.invalid(
@@ -320,12 +340,41 @@ impl HitZone {
                 ));
             }
         }
+        if let Some(seconds) = self.down_after_s
+            && !(seconds.is_finite() && seconds > 0.0 && seconds <= ZONE_DOWN_AFTER_MAX_S)
+        {
+            return Err(ctx.invalid(
+                format!("{at}.down_after_s"),
+                seconds,
+                format!(
+                    "it must be a finite number above 0 and at most {ZONE_DOWN_AFTER_MAX_S} seconds \
+                     (how long a character hit there keeps fighting before it goes down)"
+                ),
+            ));
+        }
+        if let Some(joules) = self.down_after_above_j {
+            ctx.range(
+                format!("{at}.down_after_above_j"),
+                joules,
+                0.0,
+                ZONE_DOWN_ABOVE_MAX_J,
+                " joules",
+            )?;
+            if self.down_after_s.is_none() {
+                return Err(ctx.invalid(
+                    format!("{at}.down_after_above_j"),
+                    joules,
+                    "it is the energy a hit must leave here to start the clock of `down_after_s`, \
+                     which this zone does not have; give `down_after_s` too, or leave it out",
+                ));
+            }
+        }
         Ok(())
     }
 }
 
 /// One row of [`HitZone::defaults`]: its name, `[from, to, radius, offset]`, its damage and
-/// what downs at once or is a limb. No default declares a bone.
+/// what downs at once or is a limb. No default declares a bone or downs after a delay.
 fn zone(
     name: &str,
     [from, to, radius, offset]: [f64; 4],
@@ -341,6 +390,8 @@ fn zone(
         offset,
         damage,
         down_above_j,
+        down_after_s: None,
+        down_after_above_j: None,
         limb,
         bone_radius: None,
         fracture_above_j: None,

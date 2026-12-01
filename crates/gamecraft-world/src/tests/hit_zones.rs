@@ -90,6 +90,16 @@ fn refused(draft: EntityDraft) -> String {
     world().add_entity(draft).unwrap_err().to_string()
 }
 
+/// That a zone is accepted: the soldier wears it and the world is valid.
+fn accepted(zone: HitZone) {
+    let mut w = world();
+    let id = w.add_entity(soldier(None, None)).unwrap();
+    w.entity_mut(id)
+        .unwrap()
+        .set_component(Component::HitZones(HitZones { zones: vec![zone] }));
+    w.validate().unwrap();
+}
+
 #[test]
 fn a_body_without_them_writes_what_it_did_and_one_with_them_round_trips() {
     assert!(!EXAMPLE_PRETTY.contains("hit_zones"));
@@ -412,6 +422,118 @@ fn bad_bones_name_the_field() {
     .unwrap_err()
     .to_string();
     assert!(e.contains("bone_radius") && e.contains("`limb`"), "{e}");
+}
+
+#[test]
+fn down_after_is_written_only_when_set_and_round_trips() {
+    // The defaults say none of it, so every world that does not use it writes what it did.
+    for z in HitZone::defaults() {
+        assert_eq!((z.down_after_s, z.down_after_above_j), (None, None));
+    }
+    let text = serde_json::to_string(&zone("thorax", 0.7, 0.86, 0.63)).unwrap();
+    assert!(!text.contains("down_after"), "{text}");
+    // The clock of a zone: how long a character hit there keeps fighting, and the energy a
+    // hit must leave there to start it. Both may stand beside `down_above_j`, which wins.
+    let gut = HitZone {
+        down_after_s: Some(12.0),
+        down_after_above_j: Some(150.0),
+        ..zone("thorax", 0.7, 0.86, 0.63)
+    };
+    assert_eq!(
+        serde_json::to_string(&gut).unwrap(),
+        r#"{"name":"thorax","from":0.7,"to":0.86,"radius":0.63,"down_after_s":12.0,"down_after_above_j":150.0}"#
+    );
+    let back: HitZone = serde_json::from_str(&serde_json::to_string(&gut).unwrap()).unwrap();
+    assert_eq!(back, gut);
+    // Left out, the energy is 0: any hit that leaves energy there starts the clock.
+    let z: HitZone = serde_json::from_str(
+        r#"{"name": "gut", "from": 0.58, "to": 0.7, "radius": 0.57, "down_after_s": 300}"#,
+    )
+    .unwrap();
+    assert_eq!((z.down_after_s, z.down_after_above_j), (Some(300.0), None));
+    let mut w = world();
+    let zones = HitZones {
+        zones: vec![
+            HitZone {
+                down_above_j: Some(2500.0),
+                ..gut.clone()
+            },
+            zone("gut", 0.58, 0.7, 0.57),
+        ],
+    };
+    let id = w.add_entity(soldier(Some(zones.clone()), None)).unwrap();
+    w.validate().unwrap();
+    let text = w.to_json().unwrap();
+    assert!(
+        text.contains(r#""down_after_s": 12.0"#) && text.contains(r#""down_after_above_j": 150.0"#),
+        "{text}"
+    );
+    assert_eq!(text.matches("down_after_s").count(), 1, "{text}");
+    let back = World::from_json(&text).unwrap();
+    assert_eq!(back, w);
+    assert_eq!(back.entity(id).unwrap().hit_zones(), Some(&zones));
+}
+
+#[test]
+fn bad_down_after_names_the_field() {
+    let msg = |zones: Vec<HitZone>| refusing(vec![Component::HitZones(HitZones { zones })]);
+    let with = |down_after_s, down_after_above_j| HitZone {
+        down_after_s,
+        down_after_above_j,
+        ..zone("thorax", 0.7, 0.86, 0.63)
+    };
+    // Above 0 and at most an hour.
+    for (bad, shown) in [(0.0, "0"), (-3.0, "-3"), (3601.0, "3601")] {
+        let m = msg(vec![with(Some(bad), None)]);
+        assert!(
+            m.contains("zones[0].down_after_s") && m.contains(shown) && m.contains("3600"),
+            "{m}"
+        );
+    }
+    let m = msg(vec![with(Some(f64::NAN), None)]);
+    assert!(
+        m.contains("zones[0].down_after_s") && m.contains("finite"),
+        "{m}"
+    );
+    // The energy is 0 or more; and it only means something with the clock.
+    let m = msg(vec![with(Some(10.0), Some(-5.0))]);
+    assert!(
+        m.contains("zones[0].down_after_above_j") && m.contains("-5"),
+        "{m}"
+    );
+    let m = msg(vec![with(None, Some(150.0))]);
+    assert!(
+        m.contains("zones[0].down_after_above_j")
+            && m.contains("down_after_s")
+            && m.contains("150"),
+        "{m}"
+    );
+    accepted(with(Some(5.0), Some(0.0)));
+    accepted(with(Some(3600.0), Some(1e9)));
+    // The same draft is refused as it is added, with the same sentence.
+    let m = refused(soldier(
+        Some(HitZones {
+            zones: vec![with(Some(0.0), None)],
+        }),
+        None,
+    ));
+    assert!(
+        m.contains("zones[0].down_after_s") && m.contains("0"),
+        "{m}"
+    );
+    // A file's problems are said where they are.
+    let e = World::from_json(
+        r#"{"gamecraft": 1, "entities": [{"id": 1, "components": [
+            {"type": "character"},
+            {"type": "hit_zones", "zones": [{"name": "gut", "from": 0.58, "to": 0.7, "radius": 0.57, "down_after_above_j": 20}]}
+        ]}]}"#,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        e.contains("down_after_above_j") && e.contains("down_after_s"),
+        "{e}"
+    );
 }
 
 #[test]
