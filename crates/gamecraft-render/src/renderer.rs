@@ -6052,8 +6052,12 @@ impl Scene<'_> {
                             skin,
                         ));
                     }
+                    // Said when a character wears the model as its own body (the model is
+                    // never gear then, whatever joints its skin names); an attachment skinned
+                    // on the canonical skeleton is posed by its wearer, and is not said.
+                    let own_body = characters.iter().any(|s| s.path.is_empty());
                     if !skinned.is_empty()
-                        && !m.wearable
+                        && (!m.wearable || own_body)
                         && let Some(why) = &m.rig_missing
                     {
                         self.problems.push(format!(
