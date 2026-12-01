@@ -60,7 +60,10 @@
 //! it went down earlier. So does bleeding ([`bleed`] docs): a hit in a zone with
 //! `bleed_ml_per_min` opens a wound, every tick costs blood at the rates of the wounds added
 //! up, and when the loss reaches `bleed_down_share` of the character's blood it is down from
-//! that tick on, `delayed` and `cause: bleed`, unless it went down earlier.
+//! that tick on, `delayed` and `cause: bleed`, unless it went down earlier. A character can
+//! treat a wound as an input ([`treat`] docs): a tourniquet on a limb's zone, applied over the
+//! ticks a game says it takes, stops that zone's bleeding from the tick it is done, with
+//! `treating`, `treated` and `treatment_dropped` events.
 //!
 //! In a world with `sound` settings every sound is heard by level at the ear ([`sound`]), and
 //! when it reaches it: a sound's `heard` events are given out in the tick the sound arrives,
@@ -214,6 +217,7 @@ pub use index::SpatialIndex;
 use serde::{Deserialize, Serialize};
 
 use crate::bleed::Bleeding;
+use crate::treat::Treatment;
 pub mod aim;
 pub mod avoid;
 pub mod ballistics;
@@ -237,6 +241,7 @@ pub mod sound;
 pub mod stance;
 pub mod steer;
 mod still;
+pub mod treat;
 pub mod vault;
 pub mod vegetation;
 pub mod walk;
@@ -253,6 +258,7 @@ pub use physics::{Dynamic, Impulse, Kind, Material, Pose, Shape, Velocity};
 pub use sound::{Arrival, Audible, DistanceBand, SoundKind, SoundSource};
 pub use stance::{Posture, Stance};
 pub use steer::Steer;
+pub use treat::{DropReason, MAX_TREAT_S, Treat, TreatKind, Treating};
 pub use vault::{Vault, VaultKind};
 pub use vegetation::PlantSpecies;
 pub use walk::{MAX_WALK_CORNERS, MAX_WALK_REASON_CHARS, Stretch, Walk};
@@ -331,6 +337,8 @@ const HASH_MARK_BROKEN: u64 = 0xB406_3E47_B406_3E47;
 const HASH_MARK_PENDING_DOWN: u64 = 0xDA7A_CC10_5C0C_DA7A;
 /// Marks the characters that bleed in the state hash.
 const HASH_MARK_BLEED: u64 = 0xB1EE_D5B1_EED5_B1EE;
+/// Marks the tourniquets and the treatments in progress in the state hash.
+const HASH_MARK_TREAT: u64 = 0x70EA_770E_A77E_47EA;
 
 /// Where a timer's countdown stands ([`Sim::start_timer`], [`Sim::stop_timer`]). Not in the
 /// document: a stopped simulation keeps none of it.
@@ -795,6 +803,10 @@ pub struct Sim {
     /// made by the first wound that bleeds, gone when the character goes down or leaves. In
     /// the state hash only while there is any.
     bleeds: BTreeMap<EntityId, Bleeding>,
+    /// The treatments being applied, by treater ([`treat`] docs): one application per
+    /// character at a time, from the tick it was asked for to the tick it is done or dropped
+    /// at. In the state hash only while there is any.
+    treatments: BTreeMap<EntityId, Treatment>,
     /// The elevation of every zero solved so far, by the numbers it was solved from
     /// ([`aim::Zero::key`]): derived data, kept from the first shot that needed it, never
     /// hashed.
@@ -960,6 +972,7 @@ impl Sim {
             timers: BTreeMap::new(),
             pending_downs: BTreeMap::new(),
             bleeds: BTreeMap::new(),
+            treatments: BTreeMap::new(),
             zeros: BTreeMap::new(),
             physics: physics::Physics::new(),
             rigids: Vec::new(),
@@ -2116,8 +2129,9 @@ impl Sim {
     }
 
     /// How much the character `id` has bled and how fast it bleeds now ([`bleed`] docs):
-    /// `None` while it does not bleed (no wound that bleeds, or down already). What it
-    /// lost is counted to the end of the last tick.
+    /// `None` while it keeps no record of blood lost (no wound that bleeds and no tourniquet,
+    /// or down already). With every bleeding wound under a tourniquet the rate is 0 and the
+    /// loss is what stayed. What it lost is counted to the end of the last tick.
     pub fn bleeding(&self, id: EntityId) -> Option<Blood> {
         self.bleeds.get(&id).map(Bleeding::blood)
     }
@@ -2139,6 +2153,10 @@ impl Sim {
             // before anything is decided or moved: from this tick on the character is down.
             let stepping = self.tick.saturating_add(1);
             let mut downs = self.expire_pending(stepping);
+            // What went down since, by a clock just now or by a command, treats nobody and
+            // is not treated; then what is done at the start of this tick is applied.
+            let mut treatments = self.drop_broken_treatments();
+            treatments.extend(self.finish_treatments(stepping));
             // A reveal ends with the tick it was counted to.
             self.revealed.retain(|_, until| *until > self.tick);
             self.think();
@@ -2261,6 +2279,9 @@ impl Sim {
             for kind in downs.drain(..) {
                 self.push_event(tick, kind);
             }
+            for kind in treatments {
+                self.push_event(tick, kind);
+            }
             for kind in vaults {
                 self.push_event(tick, kind);
             }
@@ -2269,6 +2290,11 @@ impl Sim {
             }
             for kind in self.sounds_of(steps, shots, hits) {
                 self.note_sound(&kind);
+                self.push_event(tick, kind);
+            }
+            // What a round or a landing of this tick did to who treats or is treated: said
+            // after their `down`.
+            for kind in self.drop_broken_treatments() {
                 self.push_event(tick, kind);
             }
             self.hear_cracks(cracks);
@@ -2510,9 +2536,11 @@ impl Sim {
             // round opened it; what the slot says stands when the record is gone.
             let (zone, shooter, cause) =
                 match (pending.cause, bleeding.as_ref().and_then(Bleeding::top)) {
-                    (Cause::Bleed, Some(top)) => {
-                        (top.name.clone(), top.shooter, Some(Cause::Bleed))
-                    }
+                    (Cause::Bleed, Some(top)) => (
+                        top.name.clone(),
+                        top.shooter.unwrap_or(pending.shooter),
+                        Some(Cause::Bleed),
+                    ),
                     _ => (pending.zone, pending.shooter, None),
                 };
             events.push(EventKind::Down {
@@ -2989,6 +3017,11 @@ impl Sim {
         let touched = changes.as_ref().map(gamecraft_world::Changes::touched);
         self.sync_physics(&running, touched.as_deref());
         self.takeover_reads = read;
+        // What the change did to who treats or is treated (a character removed, one shown
+        // down) is said now, between the ticks, as the tick that just ended.
+        for kind in self.drop_broken_treatments() {
+            self.push_event(self.tick, kind);
+        }
         Ok(())
     }
 
@@ -3517,8 +3550,9 @@ impl Sim {
     /// handed to the behaviours ([`walk`]) and the ways towards what moves handed to them
     /// ([`steer`]), the vaults in progress ([`vault`]), the pace of the characters not at
     /// the default one ([`pace`]), the time of the clock where the clock runs ([`clock`])
-    /// and, while any run, the clocks of wounds ([`PendingDown`]) and what the characters that
-    /// bleed have lost ([`bleed`]). Events waiting to be
+    /// and, while any run, the clocks of wounds ([`PendingDown`]), what the characters that
+    /// bleed have lost ([`bleed`]) and the tourniquets and treatments in progress
+    /// ([`treat`]). Events waiting to be
     /// taken,
     /// the problem sentences ([`Sim::problems`]) and the elevations of
     /// zeros ([`Sim::zero_elevation_deg`], derived data) are not part of it. Equal histories
@@ -3618,6 +3652,7 @@ impl Sim {
         self.hash_fractures(&mut hasher);
         self.hash_pending_downs(&mut hasher);
         self.hash_bleeding(&mut hasher);
+        self.hash_treatments(&mut hasher);
         self.hash_sound(&mut hasher);
         self.hash_vault(&mut hasher);
         hasher.finish()
@@ -3713,7 +3748,46 @@ impl Sim {
                 hasher.write_str(&zone.name);
                 hasher.write_u64(zone.rate_ul_per_min);
                 hasher.write_u64(zone.credit);
-                hasher.write_u64(zone.shooter.0);
+                hasher.write_u64(zone.shooter.map_or(0, |s| s.0));
+            }
+        }
+    }
+
+    /// The treatments in progress, in id order of the treater (who is treated, the zone, the
+    /// kind, the tick it started and the tick it will be done), then the zones a tourniquet
+    /// is on, per character in id order, written only when there is any of either, so a world
+    /// where nobody treats hashes as it did: the mark on a zone decides what a later wound
+    /// there does, which the rate of 0 alone would not say.
+    fn hash_treatments(&self, hasher: &mut StateHasher) {
+        let tied: Vec<EntityId> = self
+            .bleeds
+            .iter()
+            .filter(|(_, b)| b.tourniquets().next().is_some())
+            .map(|(id, _)| *id)
+            .collect();
+        if self.treatments.is_empty() && tied.is_empty() {
+            return;
+        }
+        hasher.write_u64(HASH_MARK_TREAT);
+        hasher.write_u64(self.treatments.len() as u64);
+        for (treater, t) in &self.treatments {
+            hasher.write_u64(treater.0);
+            hasher.write_u64(t.target.0);
+            hasher.write_str(&t.zone);
+            hasher.write_u64(t.kind as u64);
+            hasher.write_u64(t.started_tick);
+            hasher.write_u64(t.done_at_tick);
+        }
+        hasher.write_u64(tied.len() as u64);
+        for id in tied {
+            let Some(bleeding) = self.bleeds.get(&id) else {
+                continue;
+            };
+            hasher.write_u64(id.0);
+            let zones: Vec<&str> = bleeding.tourniquets().collect();
+            hasher.write_u64(zones.len() as u64);
+            for zone in zones {
+                hasher.write_str(zone);
             }
         }
     }

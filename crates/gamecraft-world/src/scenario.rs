@@ -373,6 +373,17 @@ pub enum When {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target: Option<EntityRef>,
     },
+    /// A treatment a character was applying to a zone of a character's body is done: a
+    /// tourniquet is on (`docs/design/ballistics.md`, *Bleeding*). `who` is the character
+    /// that applied it (the treated one itself for self-aid), `target` the character treated.
+    Treated {
+        /// Only this character, or characters with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        who: Option<EntityRef>,
+        /// Only this character, or characters with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<EntityRef>,
+    },
 }
 
 impl When {
@@ -395,6 +406,7 @@ impl When {
             When::Vault { .. } => "vault",
             When::Wounded { .. } => "wounded",
             When::Bleeding { .. } => "bleeding",
+            When::Treated { .. } => "treated",
         }
     }
 
@@ -414,6 +426,7 @@ impl When {
                 | When::Vault { .. }
                 | When::Wounded { .. }
                 | When::Bleeding { .. }
+                | When::Treated { .. }
         )
     }
 
@@ -440,7 +453,8 @@ impl When {
             | When::Fragment { who, target }
             | When::Vault { who, target }
             | When::Wounded { who, target }
-            | When::Bleeding { who, target } => {
+            | When::Bleeding { who, target }
+            | When::Treated { who, target } => {
                 if let Some(target) = target {
                     target.validate(ctx, &field("target"))?;
                 }

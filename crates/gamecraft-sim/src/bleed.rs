@@ -6,8 +6,8 @@
 //!   [`crate::zones`]) adds the zone's rate to the character's, in all and per zone: a later
 //!   wound in the same zone adds again. A character has one record ([`crate::Sim::bleeds`]),
 //!   with at most [`MAX_ZONES`] zones, the first wound of each zone naming whose round it was.
-//!   The per-zone rates and losses are the seam a tourniquet on a limb's zone will subtract
-//!   from (*Open*: nothing treats a wound yet).
+//!   The per-zone rates and losses are what a tourniquet on a limb's zone stops
+//!   ([`crate::treat`]): the zone's rate goes to 0, its loss stays, and it is marked.
 //! - **Whole numbers.** A rate is kept in whole microlitres per minute and the loss as the sum,
 //!   over the ticks gone by, of the rate of each tick ([`Bleeding::credit`]): microlitres times
 //!   ticks per minute, and the volume lost is that over [`TICKS_PER_MINUTE`]. No floating-point
@@ -66,8 +66,13 @@ pub(crate) struct ZoneBleed {
     /// microlitres times ticks per minute.
     pub credit: u64,
     /// Who fired the round that opened the zone's first bleeding wound: the `down` event's
-    /// `who` when this is the zone that bled most.
-    pub shooter: EntityId,
+    /// `who` when this is the zone that bled most. `None` for a zone that never bled, which
+    /// only a tourniquet put on an unwounded limb makes.
+    pub shooter: Option<EntityId>,
+    /// A tourniquet is on the zone's limb ([`Bleeding::tourniquet`]): no more blood leaves
+    /// the zone, and a later wound there opens none. The loss stays, and so does the mark,
+    /// until the character goes down.
+    pub tourniqueted: bool,
 }
 
 /// The bleeding of one character: state of the simulation, not of the document. It is made by
@@ -130,24 +135,90 @@ impl Bleeding {
 
     /// A wound opened in `zone` by the round of `shooter` in the tick `tick`, bleeding at
     /// `rate_ul_per_min`: the zone's rate and the whole grow, and the down tick is computed
-    /// again from what was lost by the tick before. A rate of 0 opens nothing.
-    pub(crate) fn wound(&mut self, zone: &str, rate_ul_per_min: u64, shooter: EntityId, tick: u64) {
+    /// again from what was lost by the tick before. Whether a wound opened: a rate of 0
+    /// opens nothing, and neither does a zone that has a tourniquet on it (the tourniquet
+    /// sits above the wound), whatever is left there.
+    pub(crate) fn wound(
+        &mut self,
+        zone: &str,
+        rate_ul_per_min: u64,
+        shooter: EntityId,
+        tick: u64,
+    ) -> bool {
         if rate_ul_per_min == 0 {
-            return;
+            return false;
         }
-        self.rate_ul_per_min = self.rate_ul_per_min.saturating_add(rate_ul_per_min);
         if let Some(open) = self.zones.iter_mut().find(|z| z.name == zone) {
+            if open.tourniqueted {
+                return false;
+            }
             open.rate_ul_per_min = open.rate_ul_per_min.saturating_add(rate_ul_per_min);
         } else if self.zones.len() < MAX_ZONES {
             self.zones.push(ZoneBleed {
                 name: zone.to_owned(),
                 rate_ul_per_min,
                 credit: 0,
-                shooter,
+                shooter: Some(shooter),
+                tourniqueted: false,
             });
         }
+        self.rate_ul_per_min = self.rate_ul_per_min.saturating_add(rate_ul_per_min);
         self.down_tick =
             Self::down_tick_after(self.credit, self.rate_ul_per_min, self.down_at, tick);
+        true
+    }
+
+    /// A tourniquet goes on `zone` in the tick `tick` ([`crate::treat`]): from that tick no
+    /// blood leaves it. Its rate leaves the whole, its loss stays (blood already lost stays
+    /// lost), and the zone is marked: a later wound there opens none, wounds on other zones
+    /// still do. A zone that never bled is recorded with no rate and no loss. The down tick
+    /// is computed again, as a wound computes it, from what was lost by the tick before at
+    /// the rate that remains; with nothing bleeding there is none. Whether the zone is marked:
+    /// `false` only when the record keeps [`MAX_ZONES`] zones already and this is not one of
+    /// them (the simulation refuses such a treatment before it starts).
+    pub(crate) fn tourniquet(&mut self, zone: &str, tick: u64) -> bool {
+        if let Some(known) = self.zones.iter_mut().find(|z| z.name == zone) {
+            if !known.tourniqueted {
+                self.rate_ul_per_min = self.rate_ul_per_min.saturating_sub(known.rate_ul_per_min);
+                known.rate_ul_per_min = 0;
+                known.tourniqueted = true;
+            }
+        } else if self.zones.len() < MAX_ZONES {
+            self.zones.push(ZoneBleed {
+                name: zone.to_owned(),
+                rate_ul_per_min: 0,
+                credit: 0,
+                shooter: None,
+                tourniqueted: true,
+            });
+        } else {
+            return false;
+        }
+        self.down_tick = if self.rate_ul_per_min > 0 {
+            Self::down_tick_after(self.credit, self.rate_ul_per_min, self.down_at, tick)
+        } else {
+            u64::MAX
+        };
+        true
+    }
+
+    /// Whether a tourniquet is on `zone`.
+    pub(crate) fn is_tourniqueted(&self, zone: &str) -> bool {
+        self.zones.iter().any(|z| z.name == zone && z.tourniqueted)
+    }
+
+    /// Whether a tourniquet on `zone` can be recorded: the zone is known already, or there
+    /// is room for one more ([`MAX_ZONES`]).
+    pub(crate) fn has_room_for(&self, zone: &str) -> bool {
+        self.zones.iter().any(|z| z.name == zone) || self.zones.len() < MAX_ZONES
+    }
+
+    /// The zones a tourniquet is on, in the order they were recorded.
+    pub(crate) fn tourniquets(&self) -> impl Iterator<Item = &str> {
+        self.zones
+            .iter()
+            .filter(|z| z.tourniqueted)
+            .map(|z| z.name.as_str())
     }
 
     /// One tick at the rate it has: the whole and each zone lose a tick's worth.
@@ -228,7 +299,7 @@ mod tests {
         }
         // (The thigh has bled most there: 21199 ticks of 200 against 20599 of 100.)
         assert_eq!(b.top().map(|z| z.name.as_str()), Some("leg_right"));
-        assert_eq!(b.top().map(|z| z.shooter), Some(EntityId(3)));
+        assert_eq!(b.top().and_then(|z| z.shooter), Some(EntityId(3)));
         // The loss reaches the share at the end of the tick before the down tick: whole.
         b.tick();
         assert_eq!(b.credit, b.down_at);
@@ -241,5 +312,53 @@ mod tests {
         });
         none.wound("head", 1, EntityId(1), 7);
         assert_eq!(none.down_tick(), 8);
+    }
+
+    #[test]
+    fn a_tourniquet_takes_the_zone_s_rate_away_and_keeps_what_was_lost() {
+        // The thigh at 200 mL/min from tick 1 and the abdomen at 250 from tick 301; a
+        // tourniquet on the thigh goes on at the start of tick 2401. By the tick before it
+        // 2400 ticks of 200 and 2100 of 250 were lost: 480,000,000 + 525,000,000 =
+        // 1,005,000,000 (279.166 mL). The 250 that remain need (6.3e9 - 1.005e9) / 250,000 =
+        // 21180 ticks: down in tick 23581. Without it: (6.3e9 - 60,000,000) / 450,000 =
+        // 13867 ticks after tick 301: 14168.
+        let mut b = Bleeding::of(&Health::default());
+        assert!(b.wound("leg_right", 200_000, EntityId(3), 1));
+        for _ in 0..300 {
+            b.tick();
+        }
+        assert!(b.wound("abdomen", 250_000, EntityId(4), 301));
+        assert_eq!(b.down_tick(), 14_168);
+        for _ in 0..2_100 {
+            b.tick();
+        }
+        assert_eq!(b.credit, 1_005_000_000);
+        assert_eq!(b.blood().lost_ml, 279.166);
+        assert!(b.tourniquet("leg_right", 2_401));
+        assert_eq!(b.rate_ul_per_min, 250_000);
+        assert_eq!(b.down_tick(), 23_581);
+        assert!(!b.wound("leg_right", 500_000, EntityId(5), 2_402));
+        assert_eq!(b.rate_ul_per_min, 250_000);
+        assert!(b.wound("thorax", 50_000, EntityId(5), 2_402));
+        assert_eq!(b.rate_ul_per_min, 300_000);
+        // A zone that never bled is recorded by the tourniquet alone, and named with it.
+        assert!(b.tourniquet("arm_left", 2_402));
+        assert_eq!(
+            b.tourniquets().collect::<Vec<_>>(),
+            ["leg_right", "arm_left"]
+        );
+        assert!(b.is_tourniqueted("arm_left"));
+        assert!(!b.is_tourniqueted("thorax"));
+        // Nothing bleeding any more: no down tick, and the loss is kept.
+        assert!(b.tourniquet("abdomen", 2_403));
+        assert!(b.tourniquet("thorax", 2_403));
+        assert_eq!(b.rate_ul_per_min, 0);
+        assert_eq!(b.down_tick(), u64::MAX);
+        assert_eq!(b.credit, 1_005_000_000);
+        b.tick();
+        assert_eq!(b.credit, 1_005_000_000);
+        // What bled most is still the zone that lost most.
+        assert_eq!(b.top().map(|z| z.name.as_str()), Some("abdomen"));
+        assert_eq!(b.top().and_then(|z| z.shooter), Some(EntityId(4)));
     }
 }

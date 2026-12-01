@@ -735,8 +735,13 @@ day):
   `bleed_down_share`; the rates of the wounds add up in whole microlitres, and the tick the loss
 downs the character is computed where the rate changes and goes through the same pending slot
 (`cause: bleed`); a `bleeding` event and trigger, `blood_lost_ml` and `bleed_ml_per_min` in
-  `sim.state` (*Bleeding*). **Open:** a way to heal and to stop a bleed (a tourniquet's seam is
-  the per-zone record; nothing mends a bone or raises a limb's function); the
+  `sim.state` (*Bleeding*). A tourniquet the same day: the `treat` of `sim.input` makes a
+  character apply one to the zone of a limb over the ticks a game says it takes; from the
+  tick it is done the zone bleeds no more and a later wound there opens none, the blood lost
+  stays lost and the down tick of what still bleeds is computed again; `treating`, `treated`
+  and `treatment_dropped` events, a trigger on `treated`, `tourniquets` and `treating` in
+  `sim.state` (*Bleeding*). **Open:** a way to heal, taking a tourniquet off, a dressing for
+  junctional and truncal wounds (nothing mends a bone or raises a limb's function); the
   visible pose of a wound (M6).
 - ~~**Step 4**~~: done 2026-11-29 (`design/ballistics.md`, *As built*): the characters a
   substep may hit come from the cells of the tick (`gamecraft_sim::cells`; `Sim::set_character_lookup`

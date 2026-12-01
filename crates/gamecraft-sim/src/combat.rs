@@ -769,7 +769,8 @@ fn wound_body(
 /// cause `bleed`, where the earliest clock of the character stands: a slot that already
 /// counts this character's bleeding is replaced (it only comes earlier), a zone's clock stays
 /// while it is the earlier. The event names the tick the character will go down, whatever
-/// clock it is.
+/// clock it is. A wound in a zone that has a tourniquet on it opens nothing and gives no
+/// event: the tourniquet sits above it ([`crate::treat`]).
 fn bleed_wounds(
     bleeding: &mut Bleeding,
     pending: &mut BTreeMap<EntityId, PendingDown>,
@@ -780,12 +781,14 @@ fn bleed_wounds(
     events: &mut Vec<EventKind>,
 ) {
     for (zone, rate_ul_per_min) in wounds {
-        bleeding.wound(zone, *rate_ul_per_min, p.shooter, tick);
+        if !bleeding.wound(zone, *rate_ul_per_min, p.shooter, tick) {
+            continue;
+        }
         let top = bleeding.top();
         let started = PendingDown {
             at_tick: bleeding.down_tick(),
-            zone: top.map(|z| z.name.clone()).unwrap_or_default(),
-            shooter: top.map_or(p.shooter, |z| z.shooter),
+            zone: top.map_or_else(String::new, |z| z.name.clone()),
+            shooter: top.and_then(|z| z.shooter).unwrap_or(p.shooter),
             cause: Cause::Bleed,
         };
         let kept = match pending.get(&target) {

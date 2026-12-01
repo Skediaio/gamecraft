@@ -643,9 +643,44 @@ zone may bleed, and a character has blood.
    31500 ticks; a hit in tick 1 downs in tick 31501, with exactly 1750 mL lost. A second
    wound of 100 mL/min in tick 601 has 600 ticks of the first to account for, 600 * 200 / 3600
    = 33.3 mL: (1750 - 33.3) / 300 = 343.3 s = 20600 ticks, so tick 21201.
-5. **Nothing treats a wound yet.** A record keeps the rate and the loss per zone, with whose
-   round opened the zone's first wound: the seam a tourniquet on a limb's zone subtracts from,
-   and what clears the slot (*Open*).
+5. **A tourniquet on a limb's zone** (2026-12-01, after the bleeding). A treatment is an
+   input, as a stance is: `sim.input {entity, treat: {target, zone, kind: "tourniquet",
+   duration_s}}`. `entity` applies it, itself allowed (self-aid); `duration_s` (0 to 600) is
+   how long the application takes and is the game's number, from its own item data (the engine
+   has no items). It takes `ceil(duration_s / DT)` whole ticks. While it is applied nothing
+   changes: the zone keeps bleeding. One application per treater at a time: a new `treat` of
+   the same treater replaces it (`treatment_dropped`, `replaced`); if the treater or the
+   target goes down, or one of them leaves the running world, it is dropped (`down`,
+   `removed`) and nothing is applied. **When it is done**, at the start of the tick
+   `start + ticks`: the zone's rate leaves the character's, the blood already lost stays lost
+   (the credit is kept), and the zone is **marked**: a later wound there opens no bleeding
+   wound, because the tourniquet sits above it; wounds on other zones still do. The down tick
+   of what still bleeds is computed again where the rate changes, as a wound computes it:
+   `tick + (down_at - what was lost by the tick before).div_ceil(rate)`, in whole
+   microlitres; it replaces the pending slot that counted the bleed, and when nothing bleeds
+   any more that slot goes. A slot a zone's clock (`down_after_s`) holds is not touched: it
+   was the earlier, and the bleeding only comes later now. A down due in the same tick comes
+   first. Refused, naming the field: a kind there is not, a zone the target does not have, a
+   zone without a `limb` (truncal: no tourniquet reaches it), a target that is down or has no
+   health (nothing to stop), a treater that is down, and a zone that has a tourniquet on
+   already or is being tied one by another character. A tourniquet goes on a sound limb too:
+   the mark is state, in the hash under a mark of its own with the applications in progress,
+   and from then a wound there opens nothing. The record of blood lost stays from the first
+   bleeding wound or the first tourniquet until the character goes down: `sim.state` lists
+   `blood_lost_ml` and `bleed_ml_per_min` (0 under tourniquets), its `tourniquets` and, under
+   the one treated, the application as `treating`.
+6. **The arithmetic of a tourniquet.** Test 1: the thigh at 200 mL/min from tick 1 (down due
+   in 31501), self-aid asked for at tick 601 with `duration_s` 30: 1800 ticks, done at the
+   start of tick 2401. Ticks 1 to 2400 bled, 2400 of them: 2400 * 200,000 = 480,000,000 in
+   the unit of the credit, / 3600 = 133,333 µL: the credit of 133.333 mL. From tick 2401
+   nothing bleeds: the slot goes, `treated` says `down_at_tick: null`, and no `down` ever
+   comes. Test 2: the thigh at 200 from tick 1 and the abdomen at 250 from tick 301, a
+   tourniquet on the thigh done at the start of tick 2401. By the tick before,
+   2400 * 200,000 + 2100 * 250,000 = 1,005,000,000 (279.166 mL) were lost. At the 250 mL/min
+   that remain, (6,300,000,000 - 1,005,000,000) / 250,000 = 21180 ticks exactly: down in tick
+   23581 with exactly 1750 mL lost, naming the abdomen (5,820,000,000 against the thigh's
+   480,000,000) and its shooter. Without the tourniquet the two wounds would have downed the
+   character in tick 14168.
 
 ### Events
 
@@ -666,7 +701,20 @@ zone may bleed, and a character has blood.
   ml_per_min, down_at_tick}` when a hit opens a bleeding wound (*Bleeding*): `zone` the zone
   of the wound, `ml_per_min` its rate (the zone's `bleed_ml_per_min`), `down_at_tick` when the
   character will go down, the earliest of its clocks, a zone's or the bleeding's. One per wound
-  the hit opened. A trigger waits for it with `{"event": "bleeding", "who"?, "target"?}`.
+  the hit opened. Not for a wound in a zone that has a tourniquet on: it opens none.
+  A trigger waits for it with `{"event": "bleeding", "who"?, "target"?}`.
+- `treating` (2026-12-01): `{tick, event: "treating", who (the treater), target, zone, kind,
+  done_at_tick}` when a character starts applying a treatment (*Bleeding*): the treater is
+  `who`, the character treated `target` (itself for self-aid), `done_at_tick` the tick the
+  application is done at the start of. Said at once, between the ticks, with the tick that
+  just ended. `treated`: `{tick, event: "treated", who (the treater), target, zone, kind,
+  down_at_tick | null}` when it is done (a tourniquet is on): `down_at_tick` is the tick the
+  character will still go down at, the earliest of its clocks (a zone's or its remaining
+  bleeding), `null` when nothing will down it later any more. A trigger waits for it with
+  `{"event": "treated", "who"?, "target"?}`. `treatment_dropped`: `{tick, event:
+  "treatment_dropped", who (the treater), target, zone, kind, reason}` with `reason` `down`
+  (the treater or the target went down), `removed` (one of them left) or `replaced` (the
+  treater started another treatment): nothing was applied.
 - `fracture`: `{target, limb, zone, point}`, when a round broke the bone of `target`'s `limb`
   in the zone `zone` of its body, at `point` (where it met the bone, world metres). It comes
   before the round's final `hit`, with the other events of the body, and before the
@@ -698,11 +746,13 @@ their health and limbs before the final `hit` is listed; their `down` events com
   not the same state: the second keeps the body prone), the depth a round in flight has left
   once it has been through tissue, whether a round in flight has broken up (it does not break
   again), the clocks still running (per character: its tick, the zone of the hit, the
-  shooter) and what every character that bleeds has lost (its rate, its loss, and per zone the
-  name, the rate, the loss and the shooter; the cause only where a slot counts a bleeding). The
+  shooter), what every character that bleeds has lost (its rate, its loss, and per zone the
+  name, the rate, the loss and the shooter; the cause only where a slot counts a bleeding)
+  and (2026-12-01) the treatments in progress and the zones a tourniquet is on (the mark
+  says what a later wound there does, which a rate of 0 alone would not). The
   zone, plate, fragmentation and bone data is document data (in the text of the world). So
-  every world that sets no clock, declares no bone, sets no rate and fires no round that breaks
-  up hashes as it did. The loss changes every tick while a character bleeds, so the hash moves
+  every world that sets no clock, declares no bone, sets no rate, fires no round that breaks
+  up and ties no tourniquet hashes as it did. The loss changes every tick while a character bleeds, so the hash moves
   every tick then, as positions do.
 - The walk runs only for a round that enters the capsule of a character with hit zones: nothing
   is done per tick. The wasmcheck scenario `hit-zones` (a round through one soldier's leg into
@@ -883,10 +933,12 @@ is the source of what a helmet and a plate cover.
   propagation and who hears, without playback).
 - A medic: nothing raises a limb's function or mends a bone. A broken leg keeps the body prone
   and a disabled arm takes the aim until the simulation stops (`decisions.md`, 2026-12-01).
-- Treatment: nothing stops a bleed. A tourniquet on a limb's zone subtracts that zone's rate
-  from the record (*Bleeding*) and clears the pending slot when nothing bleeds any more; a
-  medic might raise a limb's function and mend a bone too. The seam is there; it is not built
-  (`decisions.md`, 2026-12-01).
+- Treatment, beyond the tourniquet (*Bleeding*, 2026-12-01): taking one off (and the bleed
+  reopening), what a limb does under one (about two hours, then the limb is lost), a pressure
+  dressing or a haemostatic agent for junctional and truncal wounds, where no tourniquet
+  reaches, a medic raising a limb's function or mending a bone, and how long a treatment
+  takes as item data of a pack rather than a number the game passes with each command. The
+  window has no key for a treatment: it is a command only.
 
 ## As built (2026-11-18)
 

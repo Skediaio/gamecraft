@@ -3454,11 +3454,57 @@ not a number of damage (`design/ballistics.md`, *Bleeding*).
   engine's and the wasm check's) stays where it was. The design doc gives the table a realistic
   pack chooses from (thigh 100 to 300, abdomen 200 and more, thorax 150 to 300, arm 50 to 150,
   muscle 0).
-- **The seam for treatment is the record, and treatment is not built** (*Open*). A character's
-  bleeding keeps each zone's rate and loss with the shooter of its first wound: a tourniquet on
-  a limb's zone subtracts that rate and clears the slot when nothing bleeds any more. The
+- **The seam for treatment is the record, and treatment was not built with it** (*Open* at
+  the time; the tourniquet is the decision below, of the same day). A character's bleeding
+  keeps each zone's rate and loss with the shooter of its first wound: a tourniquet on a
+  limb's zone subtracts that rate and clears the slot when nothing bleeds any more. The
   record goes when the character goes down, as a spent clock does, so the state after a down
   does not depend on how it got there.
+
+### 2026-12-01: A tourniquet is an input with a duration the game supplies; it stops its zone's bleeding and any new wound there, and truncal zones are refused
+
+The treatment of the bleeding (above), built the same day, engine-generic for any game
+(`design/ballistics.md`, *Bleeding*): whether a tourniquet goes on in time is the whole
+decision of a limb wound (Kragh), so it is what a player, an agent or a script does with a
+wounded character.
+
+- **An input, with a duration the game supplies.** `sim.input {entity, treat: {target, zone,
+  kind, duration_s}}`, as a stance or a press of `vault` is an input: whoever writes a
+  character's input makes it treat, a keyboard, a script, an agent or the network, and a
+  journal replays it. Chosen over a world command because treating is something a character
+  does with its hands and its time, like walking or vaulting, not something the game master
+  does to the document: it is refused the same way (a character that is down does nothing),
+  and it goes with the character. The engine has no items and no table of how long tying a
+  band takes; a realism pack has. So the number comes with each command, bounded (0 to 600
+  s), and the engine makes whole ticks of it, rounded up. The application lives in the
+  simulation, not in the stored input: `treat` is a press that starts an application at once,
+  as `vault` starts a move, and the stored input (which is `Copy`, and carries no names)
+  keeps nothing of it.
+- **One application per treater, dropped when either side is out.** A treater has one pair of
+  hands; a new `treat` of the same treater replaces the one in progress. When the treater or
+  the target goes down, or one of them leaves the running world, the application is dropped
+  and nothing is applied: a `treatment_dropped` event says why. A down due in the tick the
+  application would have been done comes first.
+- **The zone's rate goes, its loss stays, and the zone is marked.** A tourniquet sits above
+  the wound: it stops what bleeds below it now and anything opened below it later, so a later
+  wound in that zone opens no bleeding wound (it still costs health and a limb as any round
+  does), while wounds on other zones bleed as before. The blood already lost is not given
+  back: the credit stays in the record, so the down tick of what still bleeds is computed
+  from it as a new wound computes it, and the pending slot that counted the bleed is replaced
+  or, when nothing bleeds, cleared. A zone's clock (`down_after_s`) is not touched: it was
+  the earlier, and the bleeding only comes later now. The record stays while a tourniquet is
+  on (it keeps the mark), so `sim.state` lists what was lost and a rate of 0.
+- **Truncal zones are refused.** A zone without a `limb` (the head, the thorax, the abdomen
+  and the pelvis by the defaults) has no limb to put a band round: those wounds are treated
+  another way, which is not built (*Open*). The sentence names the zone and lists the zones
+  that have a limb. A tourniquet on a zone that does not bleed is allowed: the engine does
+  not know what a game wants of a sound limb, and the mark is all it sets.
+- **In the state hash only while there is any**, under a mark of its own: the applications in
+  progress and the zones a tourniquet is on, since the mark decides what a later wound there
+  does, which the rate of 0 alone would not say. So every world that ties none keeps its
+  pinned hashes.
+- **Not built** (*Open*): taking one off, what a limb does under one, a dressing for
+  junctional and truncal wounds, a medic, and a key of the window.
 
 ## Open
 
