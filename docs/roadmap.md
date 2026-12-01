@@ -686,6 +686,12 @@ needs from one, so that a game can make its vehicles drivable without engine cod
 Vehicles follow the *Extensions* pattern: their own crate, a cargo feature, and a rule the game
 turns on.
 
+The vehicle models are the game's, not the engine's. What the engine asks of a vehicle's glTF
+file, whatever tool made it: the parts the simulation moves as named nodes (each wheel and
+its hub, road wheels and sprockets, a turret and a gun's cradle, doors and hatches), the
+seats and camera points as sockets, and the collision shapes as their own named nodes. Step 8
+documents those names and checks them at import, as M6 does for a skeleton.
+
 ## M5: Gameplay and scripts
 
 Game rules as data and code that a pack can bring: inventories, damage, equipment, the game
