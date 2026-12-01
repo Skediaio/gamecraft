@@ -111,7 +111,7 @@ pub use attachments::{
 pub use bake::Baked;
 pub use body::{
     Body, DEFAULT_DENSITY_KG_M3, DEFAULT_FRICTION, DEFAULT_RESTITUTION, HitZone, HitZones, Limb,
-    Plate, PlateFacing, Plates,
+    PLATE_SIDE_EPSILON, Plate, PlateFacing, PlateSides, Plates,
 };
 pub use cable::{Cable, PlacedCable};
 pub use camera::{CAMERA_FOV_DEFAULT_DEG, Camera};

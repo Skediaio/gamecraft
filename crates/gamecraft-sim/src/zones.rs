@@ -19,13 +19,16 @@
 //!   zone meets the next along its way (through an arm into the thorax) or leaves the body, and
 //!   flies on: a `penetrate` event per zone passed, and the body takes its damage all the same.
 //!   After tissue a round tumbles, as after a wall ([`crate::penetrate`]).
-//! - **Plates.** A plate is a shell of its material over a zone on the sides it faces. The round
+//! - **Plates.** A plate is a shell of its material over a zone, on the sides it faces and
+//!   over the band of the zone's own length it covers (`from`, `to`: a helmet from 0.45 leaves
+//!   the face and the nape open; two plates may share a zone, a helmet and a visor). The round
 //!   meets it first, at the surface it would meet the zone, and the material's rule says stop
 //!   (a `hit` with `plate`, and the body takes [`BLUNT_SHARE`] of the damage), through (a
 //!   `penetrate`, deflected, then the zone with what is left) or ricochet (the material's
 //!   `ricochet_deg`, a `ricochet` event). A round without a `diameter_mm` stops at any plate.
-//!   A plate takes its thickness off the zone under it, so armour never makes the body larger
-//!   than its capsule.
+//!   Where the plate does not cover, the round meets the zone as if it wore nothing. A plate
+//!   takes its thickness off the zone under it, the thickest one over a zone sets by how much,
+//!   so armour never makes the body larger than its capsule.
 //! - **What a hit costs.** Each zone passed takes the energy it absorbed times the launcher's
 //!   `damage_per_joule` times the zone's `damage`; the target's `armor` comes off once, at the
 //!   end. A zone's `down_above_j` downs the character at once. A limb's zone lowers that limb's
@@ -37,7 +40,7 @@
 //! every platform. A round meets at most [`MAX_BODY_SURFACES`] zones and plates in one body.
 
 use gamecraft_math::{Rng, yaw_forward};
-use gamecraft_world::{Character, Entity, EntityId, HitZone, Limb, Material, Plate, PlateFacing};
+use gamecraft_world::{Character, Entity, EntityId, HitZone, Limb, Material, Plate, PlateSides};
 
 use crate::combat::{Field, Projectile};
 use crate::events::EventKind;
@@ -358,8 +361,11 @@ struct ZoneShape<'z> {
 /// A plate put over its zone: its shell is the zone's capsule grown by `thickness`.
 struct PlateShape<'p> {
     plate: &'p Plate,
-    /// Where the way it meets the shell is covered, in the body's frame.
-    facing: PlateFacing,
+    /// The sides of the zone it lies on.
+    sides: &'p PlateSides,
+    /// The zone's own band along the body's axis, metres from the sole: where it starts and
+    /// how long it is. The plate's `from` and `to` are shares of it.
+    band: (f64, f64),
     /// Its material, `None` for a name the world does not have (then it stops every round).
     material: Option<&'p Material>,
     /// The zone's axis and radius.
@@ -372,16 +378,31 @@ struct PlateShape<'p> {
 }
 
 impl PlateShape<'_> {
-    /// Whether the shell is met at `point` on a side the plate covers.
+    /// Whether the shell is met at `point`: on a side the plate covers, and within the band of
+    /// the zone it covers.
     fn covers(&self, frame: &Frame, point: [f64; 3]) -> bool {
         let v = sub(point, nearest_on(point, self.a, self.b));
-        match self.facing {
-            PlateFacing::Front => dot(v, frame.front) > 0.0,
-            PlateFacing::Back => dot(v, frame.front) < 0.0,
-            PlateFacing::Left => dot(v, frame.right) < 0.0,
-            PlateFacing::Right => dot(v, frame.right) > 0.0,
-            PlateFacing::All => true,
+        // The surface's outward way, of length 1 (its parts are what a side is read from).
+        let way = ray::normalize(v).unwrap_or(v);
+        self.sides
+            .covers(dot(way, frame.front), dot(way, frame.right))
+            && self.banded(frame, point)
+    }
+
+    /// Whether `point` on the zone's surface lies in the band the plate covers: its height
+    /// along the body's axis as a share of the zone's own band, a point beyond the band's ends
+    /// taken at that end. A plate over the whole band covers everything, as it always did.
+    fn banded(&self, frame: &Frame, point: [f64; 3]) -> bool {
+        if self.plate.from <= 0.0 && self.plate.to >= 1.0 {
+            return true;
         }
+        let (start, span) = self.band;
+        if span <= 0.0 {
+            return false;
+        }
+        let along = dot(sub(point, frame.foot), frame.u);
+        let share = ((along - start) / span).clamp(0.0, 1.0);
+        share >= self.plate.from && share <= self.plate.to
     }
 }
 
@@ -492,13 +513,17 @@ pub(crate) fn meet(
             let s = shapes.get(*zone)?;
             Some(PlateShape {
                 plate,
-                facing: plate.facing,
+                sides: &plate.facing,
                 material: field.world.material(&plate.material),
                 a: s.a,
                 b: s.b,
                 radius: s.radius + lost(*zone) - thickness,
                 thickness: *thickness,
                 zone: *zone,
+                band: (
+                    s.zone.from * frame.length,
+                    (s.zone.to - s.zone.from) * frame.length,
+                ),
             })
         })
         .collect();

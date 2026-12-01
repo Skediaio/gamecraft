@@ -16,10 +16,12 @@
 //!   `abdomen`, `pelvis`, `arm_left`, `arm_right`, `leg_left` and `leg_right`. A `hit_zones`
 //!   component replaces a default by name or adds a zone.
 //! - **Plates** ([`Plate`]): armour worn over a zone, made of a material of the world's
-//!   `materials` with a thickness. A round meets the plate first and stops in it, goes through
+//!   `materials` with a thickness, on the sides it faces ([`PlateSides`]: one or more of
+//!   [`PlateFacing`]) and, since 2026-12-01, over a band of the zone's own length (`from`, `to`:
+//!   a helmet leaves the face open). A round meets the plate first and stops in it, goes through
 //!   it or bounces off it as it would with a wall of the same material; what stops there costs
 //!   the body a stated share of its damage, and what goes through meets the zone with what is
-//!   left.
+//!   left. Where the plate does not cover, the round meets the zone as if it wore nothing.
 //!
 //! # The rigid body
 //!
@@ -35,7 +37,9 @@ use crate::limits::{
     BODY_FRICTION_MAX, BODY_MASS_MAX_KG, BODY_MASS_MIN_KG, MAX_PLATES, MAX_ZONE_NAME_CHARS,
     MAX_ZONES, PLATE_THICKNESS_MAX_M, ZONE_DAMAGE_MAX, ZONE_DOWN_ABOVE_MAX_J,
 };
-use serde::{Deserialize, Serialize};
+use serde::de::{IntoDeserializer, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::fmt;
 
 fn is_zero(v: &f64) -> bool {
     *v == 0.0
@@ -44,6 +48,11 @@ fn is_zero(v: &f64) -> bool {
 /// Bit equality: only the exact default is left out.
 fn is_one(v: &f64) -> bool {
     v.to_bits() == 1.0f64.to_bits()
+}
+
+/// The default of a [`Plate`]'s `to`: the upper end of the zone.
+fn one() -> f64 {
+    1.0
 }
 
 /// A limb of a body: what the simulation keeps a function for ([`crate::combat`] docs). A
@@ -362,19 +371,181 @@ impl PlateFacing {
             PlateFacing::All => "all",
         }
     }
+
+    /// Whether a point of the zone's surface lies on this side. `front` is how much the
+    /// surface's outward way there points along the body's front and `right` how much along
+    /// its right: the two parts of a way of length 1, each from -1 to 1. A part within
+    /// [`PLATE_SIDE_EPSILON`] of 0 is 0: the point lies on the plane between two sides (a round
+    /// from straight behind meets the back, never also a side), whatever rounding says.
+    pub fn covers(self, front: f64, right: f64) -> bool {
+        match self {
+            PlateFacing::Front => front > PLATE_SIDE_EPSILON,
+            PlateFacing::Back => front < -PLATE_SIDE_EPSILON,
+            PlateFacing::Left => right < -PLATE_SIDE_EPSILON,
+            PlateFacing::Right => right > PLATE_SIDE_EPSILON,
+            PlateFacing::All => true,
+        }
+    }
+}
+
+/// How much of the surface's outward way, along the body's front or its right (a way of length
+/// 1), a point must point to be on that side of a zone rather than on the plane between two
+/// sides: rounding noise is smaller, a real offset is larger ([`PlateFacing::covers`]).
+pub const PLATE_SIDE_EPSILON: f64 = 1e-9;
+
+/// The sides a [`Plate`] lies on: one or more [`PlateFacing`]s, with `all` alone. In JSON one
+/// name (`"front"`) or a list of them (`["left", "right"]`); one side is written as the
+/// name, so a plate that faces one way writes the text it always did.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct PlateSides(Vec<PlateFacing>);
+
+impl Default for PlateSides {
+    /// The front alone, as a plate that says none faces.
+    fn default() -> Self {
+        PlateSides(vec![PlateFacing::Front])
+    }
+}
+
+impl PlateSides {
+    /// The sides, as listed. [`Plates::validate`] refuses a list that is empty, that names
+    /// `all` beside another side or that names a side twice.
+    pub fn new(sides: impl IntoIterator<Item = PlateFacing>) -> Self {
+        PlateSides(sides.into_iter().collect())
+    }
+
+    /// The sides, as listed.
+    pub fn sides(&self) -> &[PlateFacing] {
+        &self.0
+    }
+
+    /// Whether a point of the zone's surface lies on one of these sides
+    /// ([`PlateFacing::covers`] says which).
+    pub fn covers(&self, front: f64, right: f64) -> bool {
+        self.0.iter().any(|side| side.covers(front, right))
+    }
+
+    pub(crate) fn validate(&self, ctx: Ctx, at: String) -> Result<(), WorldError> {
+        self.0.first().copied().ok_or_else(|| {
+            ctx.invalid(
+                at.clone(),
+                "[]",
+                "name at least one side of the zone: `front`, `back`, `left`, `right` or `all`, \
+                 or a list of them such as `[\"left\", \"right\"]`",
+            )
+        })?;
+        if self.0.contains(&PlateFacing::All) && self.0.len() > 1 {
+            return Err(ctx.invalid(
+                at,
+                self,
+                "`all` covers every side of the zone: list it alone, or name the sides one by one",
+            ));
+        }
+        if let Some((i, twice)) = self
+            .0
+            .iter()
+            .enumerate()
+            .find(|(i, side)| self.0.iter().take(*i).any(|earlier| earlier == *side))
+        {
+            return Err(ctx.invalid(
+                format!("{at}[{i}]"),
+                twice.name(),
+                "a side is listed more than once; list each side once",
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl From<PlateFacing> for PlateSides {
+    fn from(side: PlateFacing) -> Self {
+        PlateSides(vec![side])
+    }
+}
+
+impl<const N: usize> From<[PlateFacing; N]> for PlateSides {
+    fn from(sides: [PlateFacing; N]) -> Self {
+        PlateSides(sides.to_vec())
+    }
+}
+
+/// The sides as JSON shows them, for a sentence: `front` or `[left, right]`.
+impl fmt::Display for PlateSides {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0.as_slice() {
+            [side] => f.write_str(side.name()),
+            many => {
+                f.write_str("[")?;
+                for (i, side) in many.iter().enumerate() {
+                    if i > 0 {
+                        f.write_str(", ")?;
+                    }
+                    f.write_str(side.name())?;
+                }
+                f.write_str("]")
+            }
+        }
+    }
+}
+
+impl Serialize for PlateSides {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self.0.as_slice() {
+            [side] => side.serialize(serializer),
+            many => many.serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for PlateSides {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        /// Reads one name, or a list of them.
+        struct Sides;
+
+        impl<'de> Visitor<'de> for Sides {
+            type Value = PlateSides;
+
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str(
+                    "a side of a zone (`front`, `back`, `left`, `right` or `all`) or a list of \
+                     them",
+                )
+            }
+
+            fn visit_str<E: serde::de::Error>(self, name: &str) -> Result<PlateSides, E> {
+                PlateFacing::deserialize(<&str as IntoDeserializer<'de, E>>::into_deserializer(
+                    name,
+                ))
+                .map(PlateSides::from)
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<PlateSides, A::Error> {
+                let mut sides = Vec::new();
+                while let Some(side) = seq.next_element::<PlateFacing>()? {
+                    sides.push(side);
+                }
+                Ok(PlateSides(sides))
+            }
+        }
+
+        deserializer.deserialize_any(Sides)
+    }
 }
 
 /// A plate of armour worn over one zone: a shell of a material of the world's `materials`,
-/// `thickness_m` thick, lying on the zone's surface on the sides [`facing`](Self::facing) says.
+/// `thickness_m` thick, lying on the zone's surface on the sides [`facing`](Self::facing) says
+/// and over the part of the zone's length [`from`](Self::from) to [`to`](Self::to) says. Where
+/// the plate does not lie, a round meets the zone as if it wore nothing.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Plate {
     /// The zone it covers, by name: one of the character's zones (the defaults, or what its
     /// `hit_zones` says). A name the body does not have is an error that lists them.
     pub zone: String,
-    /// Which sides of the zone it lies on. Default `front`; written always.
+    /// Which sides of the zone it lies on: one name (`"front"`, the default) or a list of
+    /// them (`["left", "right"]`); `"all"` alone (a helmet). Written always, one side as
+    /// the name.
     #[serde(default)]
-    pub facing: PlateFacing,
+    pub facing: PlateSides,
     /// What it is made of: the name of a material of the world's `materials`, which must
     /// exist (a round goes through it, stops in it or bounces off it by that material's
     /// numbers, as with a wall).
@@ -382,6 +553,32 @@ pub struct Plate {
     /// How thick it is, metres, above 0 and at most 0.2 (a rifle plate is 6 mm of steel or
     /// 20 mm of ceramic composite; a helmet 1.5 to 2 mm of steel).
     pub thickness_m: f64,
+    /// Where the plate starts along the zone: a share of the zone's own band, from its lower
+    /// end (0) to its upper end (1); `to` is above it. Default 0 (the plate reaches the
+    /// zone's lower end); written only when it is not 0. A combat helmet leaves the face and
+    /// the nape open with about 0.45.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub from: f64,
+    /// Where the plate ends along the zone: a share of the zone's own band, above `from` and
+    /// at most 1. Default 1 (the plate reaches the zone's upper end); written only when it is
+    /// not 1.
+    #[serde(default = "one", skip_serializing_if = "is_one")]
+    pub to: f64,
+}
+
+impl Default for Plate {
+    /// Every field at its default: the plate covers the whole zone, on its front. (The zone
+    /// and the material are empty, so a plate that says none is refused, naming the field.)
+    fn default() -> Self {
+        Plate {
+            zone: String::new(),
+            facing: PlateSides::default(),
+            material: String::new(),
+            thickness_m: 0.0,
+            from: 0.0,
+            to: one(),
+        }
+    }
 }
 
 /// The `plates` component of a character: the armour it wears, at most 16 plates. A round
@@ -389,15 +586,17 @@ pub struct Plate {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Plates {
-    /// The plates, in the order listed (where two cover the same spot the outer one, the
-    /// thicker, is met first). Default none.
+    /// The plates, in the order listed. Where two cover the same spot of a zone the one
+    /// listed later is met first, and a round that goes through it meets the other's
+    /// remainder. Default none.
     pub plates: Vec<Plate>,
 }
 
 impl Plates {
     /// Checks the plates' own fields: how many, each zone name's and material name's shape,
-    /// each thickness. That every zone is one of the character's is [`Self::check_zones`], and
-    /// that the material is one of the world's is the world's check.
+    /// each thickness, each band (`from`, `to`) and each list of sides. That every zone is one
+    /// of the character's is [`Self::check_zones`], and that the material is one of the
+    /// world's is the world's check.
     pub(crate) fn validate(&self, ctx: Ctx) -> Result<(), WorldError> {
         if self.plates.len() > MAX_PLATES {
             return Err(ctx.invalid(
@@ -442,6 +641,20 @@ impl Plates {
                     ),
                 ));
             }
+            ctx.range(format!("{at}.from"), plate.from, 0.0, 1.0, "")?;
+            ctx.range(format!("{at}.to"), plate.to, 0.0, 1.0, "")?;
+            if plate.to <= plate.from {
+                return Err(ctx.invalid(
+                    format!("{at}.to"),
+                    plate.to,
+                    format!(
+                        "it must be above `{at}.from` {} (a plate covers a band of its zone, from \
+                         its lower end at 0 to its upper end at 1)",
+                        plate.from
+                    ),
+                ));
+            }
+            plate.facing.validate(ctx, format!("{at}.facing"))?;
         }
         Ok(())
     }

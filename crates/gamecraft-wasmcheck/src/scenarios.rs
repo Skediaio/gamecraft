@@ -1053,9 +1053,10 @@ pub fn hit_zones(hashes: &mut Hashes) -> Result<(), String> {
     let plate = |zone: &str, facing: gamecraft_world::PlateFacing, material: &str, t: f64| {
         gamecraft_world::Plate {
             zone: zone.to_string(),
-            facing,
+            facing: facing.into(),
             material: material.to_string(),
             thickness_m: t,
+            ..gamecraft_world::Plate::default()
         }
     };
     soldier(

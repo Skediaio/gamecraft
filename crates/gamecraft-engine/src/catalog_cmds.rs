@@ -1023,14 +1023,15 @@ const KINDS: &[Kind] = &[
     Kind {
         kind: "plates",
         summary: "The armour a character wears over zones of its body: plates of materials of \
-                  the world's `materials`, each with a thickness. A round meets the plate \
-                  before the zone under it and stops in it, goes through it or bounces off it \
-                  as it would with a wall of that material; what stops there costs the body a \
-                  tenth of its damage. A character with plates has hit zones. On a character \
-                  only.",
+                  the world's `materials`, each with a thickness, on the sides and over the \
+                  band of the zone it names. A round meets the plate before the zone under it \
+                  and stops in it, goes through it or bounces off it as it would with a wall of \
+                  that material; what stops there costs the body a tenth of its damage; where \
+                  the plate does not cover (the face under a helmet) the zone takes the round. A \
+                  character with plates has hit zones. On a character only.",
         fields: PLATES_FIELDS,
         minimal: || json!({"type": "plates"}),
-        example: || json!({"type": "plates", "plates": [{"zone": "thorax", "facing": "front", "material": "sheet_steel", "thickness_m": 0.006}, {"zone": "thorax", "facing": "back", "material": "sheet_steel", "thickness_m": 0.006}, {"zone": "head", "facing": "all", "material": "sheet_steel", "thickness_m": 0.002}]}),
+        example: || json!({"type": "plates", "plates": [{"zone": "thorax", "facing": "front", "material": "sheet_steel", "thickness_m": 0.006}, {"zone": "thorax", "facing": "back", "material": "sheet_steel", "thickness_m": 0.006}, {"zone": "thorax", "facing": ["left", "right"], "material": "sheet_steel", "thickness_m": 0.006}, {"zone": "head", "facing": "all", "material": "sheet_steel", "thickness_m": 0.002, "from": 0.45}]}),
     },
     Kind {
         kind: "body",
@@ -1064,13 +1065,20 @@ const HIT_ZONES_FIELDS: &[Field] = &[field(
 
 const PLATES_FIELDS: &[Field] = &[field(
     "plates",
-    "[{zone, facing?, material, thickness_m}, ...]",
+    "[{zone, facing?, material, thickness_m, from?, to?}, ...]",
     Some("m"),
     "The plates worn, at most 16. Each: `zone`, a zone of this character's body by name; \
      `facing`, the sides of the zone it lies on: `front`, `back`, `left`, `right` or `all` \
-     (a helmet), default `front`; `material`, a material of the world's `materials`; \
+     (a helmet), or a list of them such as `[\"left\", \"right\"]` (side plates; `all` \
+     alone), default `front`; `material`, a material of the world's `materials`; \
      `thickness_m`, above 0 and at most 0.2 (a rifle plate is 6 mm of steel or 20 mm of \
-     ceramic, a helmet 2 mm of steel).",
+     ceramic, a helmet 2 mm of steel); `from` and `to`, the band of the zone it covers as \
+     shares of the zone's own band, from its lower end (0) to its upper end (1), `to` above \
+     `from` and at most 1: left out, the whole zone. A combat helmet on the default `head` \
+     is `from` 0.45: the cranium down to the eyes and the ear openings, the face and the nape \
+     open. Where a plate does not cover, the round meets the zone as if it wore nothing; two \
+     plates may share a zone (a helmet and a visor below it) \
+     (design/ballistics.md, Bodies).",
 )];
 
 /// The component with every optional field at its default, as JSON.

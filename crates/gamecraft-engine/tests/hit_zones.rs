@@ -93,6 +93,14 @@ fn vest() -> Value {
         {"zone": "thorax", "facing": "back", "material": "ceramic_plate", "thickness_m": 0.02}]})
 }
 
+/// A helmet of 20 mm of ceramic all around the head, from 0.45 of the head's band up to its
+/// top: the face and the nape stay open.
+fn open_helmet() -> Value {
+    json!({"type": "plates", "plates": [
+        {"zone": "head", "facing": "all", "material": "ceramic_plate", "thickness_m": 0.02,
+         "from": 0.45}]})
+}
+
 /// Starts, fires one round from `gun`, steps `ticks`, and gives the step's answer.
 fn shoot(s: &mut Session, gun: u64, yaw_deg: f64, ticks: u64) -> Value {
     run(s, "sim.start", json!({}));
@@ -294,6 +302,80 @@ fn a_wounded_arm_is_listed_only_once_wounded() {
 }
 
 #[test]
+fn a_helmet_with_a_band_leaves_the_face_open_and_says_its_band() {
+    let mut s = Session::new(range());
+    let forehead = add_gun(&mut s, [0.0, 0.0, 0.0], 1.72, 0.15);
+    let face = add_gun(&mut s, [0.0, 0.0, -1.0], 1.63, 0.15);
+    let target = add_soldier(
+        &mut s,
+        "Target",
+        [0.0, 0.0, -10.0],
+        180.0,
+        json!([open_helmet()]),
+    );
+    // As `entity.get` lists it: `from` is written, `to` (the top of the zone) is not.
+    let listed = run(&mut s, "entity.get", json!({"id": target}));
+    let worn = open_helmet();
+    let plates: Vec<&Value> = listed["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["type"] == "plates")
+        .collect();
+    assert_eq!(plates, vec![&worn], "{listed}");
+    // The forehead, 9 cm above the helmet's rim (1.661 m): the plate stops it.
+    run(&mut s, "sim.start", json!({}));
+    run(&mut s, "sim.fire", json!({"entity": forehead}));
+    let answer = run(&mut s, "sim.step", json!({"ticks": 60}));
+    let [hit] = events(&answer, "hit")[..] else {
+        panic!("{answer}")
+    };
+    assert_eq!(hit["target"].as_u64(), Some(target), "{hit}");
+    assert_eq!(hit["zone"], "head");
+    assert_eq!(hit["plate"], "ceramic_plate");
+    assert!(events(&answer, "down").is_empty(), "{answer}");
+    let h = character(&answer, target)["health"]["current"]
+        .as_f64()
+        .unwrap();
+    assert!(h > 66.0 && h < 70.0, "{h}");
+    // The face, 3 cm under the rim: the same helmet, and the round enters the head as if it
+    // wore nothing. The head's rule downs at once.
+    run(&mut s, "sim.fire", json!({"entity": face}));
+    let answer = run(&mut s, "sim.step", json!({"ticks": 60}));
+    let [hit] = events(&answer, "hit")[..] else {
+        panic!("{answer}")
+    };
+    assert_eq!(hit["target"].as_u64(), Some(target), "{hit}");
+    assert_eq!(hit["zone"], "head");
+    assert!(hit.get("plate").is_none(), "{hit}");
+    assert_eq!(events(&answer, "down").len(), 1, "{answer}");
+    let state = run(&mut s, "sim.state", json!({"hash": false}));
+    assert_eq!(character(&state, target)["health"]["down"], true);
+    // A plate may name several sides, and `entity.get` lists them as they were given.
+    run(
+        &mut s,
+        "entity.set_component",
+        json!({"id": "Target", "component": {"type": "plates", "plates": [
+            {"zone": "thorax", "facing": ["left", "right"], "material": "sheet_steel", "thickness_m": 0.006},
+            {"zone": "thorax", "facing": "back", "material": "sheet_steel", "thickness_m": 0.006}]}}),
+    );
+    let listed = run(&mut s, "entity.get", json!({"id": "Target"}));
+    let sides: Vec<&Value> = listed["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["type"] == "plates")
+        .collect();
+    assert_eq!(
+        sides,
+        vec![&json!({"type": "plates", "plates": [
+            {"zone": "thorax", "facing": ["left", "right"], "material": "sheet_steel", "thickness_m": 0.006},
+            {"zone": "thorax", "facing": "back", "material": "sheet_steel", "thickness_m": 0.006}]})],
+        "{listed}"
+    );
+}
+
+#[test]
 fn what_is_refused_names_the_field() {
     let mut s = Session::new(range());
     let target = add_soldier(&mut s, "Target", [0.0, 0.0, -10.0], 180.0, json!([]));
@@ -330,6 +412,56 @@ fn what_is_refused_names_the_field() {
             {"zone": "thorax", "material": "ceramic_plate", "thickness_m": 0.5}]}}),
         &["components.plates[0].thickness_m"],
     );
+    // The band of a plate: shares of its zone's band, `to` above `from`.
+    refuse(
+        &mut s,
+        "entity.set_component",
+        json!({"id": target, "component": {"type": "plates", "plates": [
+            {"zone": "head", "material": "sheet_steel", "thickness_m": 0.002, "from": -0.1}]}}),
+        &["components.plates[0].from", "-0.1"],
+    );
+    refuse(
+        &mut s,
+        "entity.set_component",
+        json!({"id": target, "component": {"type": "plates", "plates": [
+            {"zone": "head", "material": "sheet_steel", "thickness_m": 0.002, "to": 1.5}]}}),
+        &["components.plates[0].to", "1.5"],
+    );
+    refuse(
+        &mut s,
+        "entity.set_component",
+        json!({"id": target, "component": {"type": "plates", "plates": [
+            {"zone": "head", "material": "sheet_steel", "thickness_m": 0.002, "from": 0.6, "to": 0.45}]}}),
+        &[
+            "components.plates[0].to",
+            "0.45",
+            "above `components.plates[0].from` 0.6",
+        ],
+    );
+    // The sides: at least one, `all` alone, each once, and a name that is one of them.
+    for (facing, needles) in [
+        (
+            json!([]),
+            vec!["components.plates[0].facing", "at least one"],
+        ),
+        (
+            json!(["all", "front"]),
+            vec!["components.plates[0].facing", "[all, front]", "`all`"],
+        ),
+        (
+            json!(["left", "right", "left"]),
+            vec!["components.plates[0].facing[2]", "more than once"],
+        ),
+        (json!("sideways"), vec!["sideways", "front"]),
+    ] {
+        refuse(
+            &mut s,
+            "entity.set_component",
+            json!({"id": target, "component": {"type": "plates", "plates": [
+                {"zone": "head", "facing": facing, "material": "sheet_steel", "thickness_m": 0.002}]}}),
+            &needles,
+        );
+    }
     // Plates and zones belong to a character.
     refuse(
         &mut s,
