@@ -142,7 +142,8 @@ fn hit_tick(events: &[Event], target: EntityId, zone: &str) -> u64 {
 /// Where the zones of a standing body of 1.8 m are, metres over the feet: each default band
 /// is shorter than its zone is wide, so each is a sphere at the middle of its band. The body
 /// is 10 m north of the guns and shot from the front (from the side a round meets an arm
-/// first and leaves it inside the zone behind it, which the walk does not enter).
+/// first and is taken into the zone behind it where it leaves the arm, since the walk of
+/// 2026-12-01 enters it there: `bleed_walk.rs` has the side shot through the overlap).
 const THORAX_M: f64 = 1.404;
 /// The thigh: the right leg's axis is 0.35 of the body's radius (0.3 m) to the right, its
 /// capsule from 0.21 to 0.726 m up. A round at 0.4 m, 0.105 m to the right, goes through
