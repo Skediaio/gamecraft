@@ -1,0 +1,112 @@
+{
+  "gamecraft": 1,
+  "name": "Sound range",
+  "seed": 11,
+  "terrain": {
+    "size_m": 2048.0,
+    "cell_m": 32.0,
+    "source": {
+      "kind": "flat",
+      "height_m": 0.0
+    }
+  },
+  "environment": {
+    "time_of_day_h": 10.0,
+    "day_of_year": 172,
+    "latitude_deg": 50.85,
+    "wind_direction_deg": 250.0,
+    "wind_speed_mps": 3.0,
+    "cloud_cover": 0.2,
+    "mist": 0.0,
+    "rain": 0.0
+  },
+  "next_entity_id": 4,
+  "entities": [
+    {
+      "id": 1,
+      "name": "Gun",
+      "position": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "launcher",
+          "muzzle_velocity_mps": 900.0,
+          "mass_kg": 0.01,
+          "ballistic_coefficient": 100000.0,
+          "dispersion_mrad": 0.0,
+          "rate_s": 3.0,
+          "magazine": 1000,
+          "reload_s": 2.5,
+          "damage_per_joule": 0.05,
+          "muzzle_height_m": 1.5,
+          "max_flight_s": 3.0,
+          "sound_range_m": 500.0,
+          "diameter_mm": 5.56
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "name": "Listener",
+      "position": [
+        5.0,
+        0.0,
+        -600.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "character",
+          "height_m": 1.8,
+          "radius_m": 0.3,
+          "eye_height_m": 1.65,
+          "walk_speed_mps": 1.6,
+          "run_speed_mps": 5.0,
+          "jump_speed_mps": 4.5,
+          "max_slope_deg": 45.0
+        },
+        {
+          "type": "tags",
+          "tags": [
+            "player"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "name": "Butt",
+      "position": [
+        0.0,
+        0.0,
+        -1000.0
+      ],
+      "rotation_y_deg": 0.0,
+      "scale": 1.0,
+      "components": [
+        {
+          "type": "shape",
+          "kind": "box",
+          "size": [
+            60.0,
+            15.0,
+            2.0
+          ],
+          "color": [
+            0.8,
+            0.8,
+            0.8
+          ],
+          "solid": true
+        }
+      ]
+    }
+  ],
+  "sound": {}
+}

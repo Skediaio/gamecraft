@@ -387,11 +387,17 @@ pub(crate) fn heard_within(
         let d = (dx * dx + dy * dy + dz * dz).sqrt();
         if d.is_finite() && d <= range_m {
             out.push(EventKind::Heard {
-                who: e.id,
+                who: Some(e.id),
                 target: shooter,
                 point,
                 kind: None,
                 level_db: None,
+                arrive_tick: None,
+                arrive_offset_s: None,
+                distance_m: None,
+                direction_deg: None,
+                distance_band: None,
+                miss_m: None,
             });
         }
     }

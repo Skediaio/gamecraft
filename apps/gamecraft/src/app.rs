@@ -9,6 +9,8 @@
 //! gets the window's frame, drawn again offscreen ([`take_picture`]). Everything else the
 //! window says goes to stderr, so stdout carries only replies.
 
+#[cfg(target_arch = "wasm32")]
+use crate::audio::{Audio, Bank};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::control::Control;
 use crate::game::{Follows, Game};
@@ -632,6 +634,8 @@ impl ApplicationHandler for App {
                     crate::web::wait_for_webgpu().await?;
                     let mut world = crate::web::load_world().await?;
                     let files = crate::web::load_assets(&mut world).await;
+                    // The samples of `?sounds=` (a pack.json), fetched like the models.
+                    let sounds = crate::web::load_sounds().await;
                     // Before the game starts: the simulation needs the ground.
                     let ground = crate::web::load_heightmap(&mut world).await;
                     let gpu = Gpu::new(window.clone(), quality, shadow_filter).await?;
@@ -642,6 +646,25 @@ impl ApplicationHandler for App {
                     ));
                     game.persist_controls(true);
                     game.provide_assets(files);
+                    // The page's Web Audio; a browser that gives none is told on the console.
+                    let bank = match &sounds {
+                        Some((named, files)) => crate::audio::bank_of(named, |path| {
+                            files
+                                .iter()
+                                .find(|(name, _)| name == path)
+                                .map(|(_, bytes)| bytes.clone())
+                                .ok_or_else(|| format!("{path} was not fetched"))
+                        }),
+                        None => Bank::own(),
+                    };
+                    let audio = match crate::audio::backend::WebAudio::new() {
+                        Ok(backend) => Audio::new(bank, Box::new(backend)),
+                        Err(why) => {
+                            crate::web::console(&format!("sound: {why}"));
+                            Audio::silent(bank)
+                        }
+                    };
+                    game.set_audio(audio);
                     Ok(Started { game, gpu, ground })
                 }
                 .await;

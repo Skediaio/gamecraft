@@ -35,6 +35,8 @@ fn main() -> std::process::ExitCode {
     let start = gamecraft::game::Start {
         view: args.view,
         follow: args.follow.clone(),
+        volume: args.volume,
+        muted: args.mute,
     };
     let game = match &args.world {
         Some(path) if path.is_dir() => gamecraft::game::Game::from_project(path, &start),

@@ -50,6 +50,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "vault-wall",
             "hurting-fall",
             "expressions",
+            "sound-crack",
         ]
     );
 }
@@ -312,6 +313,26 @@ fn the_sound_scenario_hashes_its_ticks_its_heard_events_and_what_is_audible() {
         ]
     );
     assert!(o.hashes.iter().all(|(_, h)| h.len() == 16));
+}
+
+/// The crack scenario: the tick 1 and every 30 ticks to 181, then the `heard` events of the
+/// shot (the character's and the ear's crack, then the blasts), the steps the character
+/// beside the walker heard and how many.
+#[test]
+fn the_crack_scenario_hears_the_crack_before_the_blast_at_the_ear_too() {
+    let o = outcome("sound-crack");
+    assert_eq!(o.hashes[0].0, "tick 1");
+    assert_eq!(o.hashes[6].0, "tick 181", "{:?}", labels(&o));
+    let tail: Vec<&str> = labels(&o)[7..].to_vec();
+    assert_eq!(tail, ["shots heard", "half pace steps", "steps heard"]);
+    // Steps were heard beside the walker, and the shot was heard: a crack and a blast for
+    // the character and for the host's ear.
+    assert!(
+        o.hashes[9].1.parse::<usize>().unwrap() > 0,
+        "steps were heard: {:?}",
+        o.hashes[9]
+    );
+    assert_ne!(o.hashes[7].1, o.hashes[8].1, "the shot and the steps");
 }
 
 #[test]

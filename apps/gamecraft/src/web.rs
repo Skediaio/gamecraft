@@ -266,6 +266,42 @@ pub async fn load_heightmap(world: &mut World) -> Option<String> {
     ground.problem
 }
 
+/// The samples of `?sounds=<url of a pack.json>`: the manifest's `sounds` and every file it
+/// names, fetched from beside that manifest (a pack's `assets/`). A file that cannot be
+/// fetched is told on the console and left out: the window's own sample sounds in its place.
+/// `None` without `?sounds=`, or when the manifest cannot be read (told on the console).
+pub async fn load_sounds() -> Option<(gamecraft_project::Sounds, Vec<(String, Vec<u8>)>)> {
+    let url = query("sounds")?;
+    let text = match fetch_text(&url).await {
+        Ok(text) => text,
+        Err(why) => {
+            console(&why);
+            return None;
+        }
+    };
+    let manifest = match gamecraft_project::Manifest::parse(&text, &url) {
+        Ok(manifest) => manifest,
+        Err(why) => {
+            console(&format!("{why}"));
+            return None;
+        }
+    };
+    let folder = url.rsplit_once('/').map_or("", |(folder, _)| folder);
+    let mut files = Vec::new();
+    for path in manifest.sounds.paths() {
+        let file_url = if folder.is_empty() {
+            path.to_owned()
+        } else {
+            format!("{folder}/{path}")
+        };
+        match fetch_bytes(&file_url).await {
+            Ok(bytes) => files.push((path.to_owned(), bytes)),
+            Err(why) => console(&why),
+        }
+    }
+    Some((manifest.sounds, files))
+}
+
 /// The world of `?world=<url>`, else the example world.
 pub async fn load_world() -> Result<World, String> {
     let Some(url) = query("world") else {

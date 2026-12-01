@@ -1296,6 +1296,99 @@ pub fn sound(hashes: &mut Hashes) -> Result<(), String> {
     Ok(())
 }
 
+/// A supersonic round passing an ear (`docs/design/sound.md`, *The crack*): a post whose
+/// round flies 900 m/s and keeps it, a character 5 m east of its path 600 m downrange and the
+/// host's ear beside it (`sim.listen`); the state hash every 30 ticks for three seconds, the
+/// `heard` events of both (the crack, with its miss distance, before the blast), and what a
+/// character beside a walker at half pace hears of its steps (softer: 20 log10 of the pace).
+pub fn sound_crack(hashes: &mut Hashes) -> Result<(), String> {
+    let mut session = Session::new(World::new("crack", 29));
+    run(
+        &mut session,
+        "terrain.set",
+        &json!({"kind": "flat", "size_m": 2048, "cell_m": 32}),
+    )?;
+    run(&mut session, "sound.set", &json!({}))?;
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Gun", "at": [0, 0], "components": [
+            {"type": "launcher", "muzzle_velocity_mps": 900, "ballistic_coefficient": 100000,
+             "dispersion_mrad": 0, "diameter_mm": 5.56, "rate_s": 0.05, "max_flight_s": 2}
+        ]}),
+    )?;
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Listener", "at": [5, -600], "components": [{"type": "character"}]}),
+    )?;
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Walker", "at": [40, 0], "components": [{"type": "character"}]}),
+    )?;
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Hearer", "at": [40, 1.5], "components": [{"type": "character"}]}),
+    )?;
+    let mut play = Session::new(session.document().clone());
+    run(&mut play, "sim.start", &json!({}))?;
+    run(&mut play, "sim.step", &json!({"ticks": 1}))?;
+    run(&mut play, "sim.listen", &json!({"at": [5.0, 1.65, -600.0]}))?;
+    run(
+        &mut play,
+        "sim.input",
+        &json!({"entity": "Walker", "forward": 1, "yaw_deg": 270, "pace": 0.5}),
+    )?;
+    // Raised for the drop over 600 m (2.18 m in 2/3 s) and the 0.15 m from bore to eye.
+    run(
+        &mut play,
+        "sim.fire",
+        &json!({"entity": "Gun", "yaw_deg": 0, "pitch_deg": 0.2223}),
+    )?;
+    checkpoint(&play, hashes)?;
+    let gun = play
+        .document()
+        .entities()
+        .find(|e| e.name == "Gun")
+        .map_or(0, |e| e.id.0);
+    let hearer = play
+        .document()
+        .entities()
+        .find(|e| e.name == "Hearer")
+        .map_or(0, |e| e.id.0);
+    let (mut shots, mut steps) = (String::new(), String::new());
+    for _ in 0..6 {
+        let answer = run(&mut play, "sim.step", &json!({"ticks": 30}))?;
+        for event in answer
+            .get("events")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if event.get("event").is_some_and(|e| e == "heard")
+                && event.get("target").and_then(Value::as_u64) == Some(gun)
+            {
+                shots.push_str(&event.to_string());
+            }
+            if event.get("event").is_some_and(|e| e == "heard")
+                && event.get("who").and_then(Value::as_u64) == Some(hearer)
+            {
+                steps.push_str(&event.to_string());
+            }
+        }
+        checkpoint(&play, hashes)?;
+    }
+    hashes.push(("shots heard".to_owned(), hash_text(&shots)));
+    hashes.push(("half pace steps".to_owned(), hash_text(&steps)));
+    hashes.push((
+        "steps heard".to_owned(),
+        steps.matches("footstep").count().to_string(),
+    ));
+    Ok(())
+}
+
 /// A character vaulting through the commands (`docs/design/vault.md`): the press, the `vault`
 /// event, the state hash every ten ticks of a move over a 1 m wall and after it lands, where
 /// it lands; then the same onto a 1 m block with a wall behind it, and a refused press at a

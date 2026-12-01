@@ -62,6 +62,7 @@ the field.
 | `toggle_view` | button | window | View | `F1`, `PadSelect` |
 | `interact` | button | `sim.input` (`interact`) | Interface | `KeyE`, `PadWest` |
 | `pause` | button | window | Interface | `KeyP`, `PadStart` |
+| `mute` | button | window (the sound of what the listener hears, `sound.md`) | Interface | `KeyM` |
 | `restart` | button | window | Interface | `F5` |
 | `release` | button | window | Interface | `Escape` |
 | `game_master` | button | window (the game master's mode) | Game master | none; `F10` while the mode is on |

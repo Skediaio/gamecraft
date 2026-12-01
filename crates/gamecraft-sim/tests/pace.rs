@@ -429,7 +429,7 @@ fn add_with(world: &mut World, position: [f64; 3], components: Vec<Component>) -
 }
 
 #[test]
-fn a_slower_pace_shoots_steadier_and_takes_fewer_steps_at_the_walk_s_level() {
+fn a_slower_pace_shoots_steadier_and_steps_sofoter_and_less_often() {
     // The shot: the dispersion follows the real speed. Walking at half the pace moves the
     // cone half as much again less: x1.25 against x1.5 for the whole walk, x1 standing still.
     let still = miss(DEFAULT, false);
@@ -444,26 +444,38 @@ fn a_slower_pace_shoots_steadier_and_takes_fewer_steps_at_the_walk_s_level() {
     assert!((whole / still - 1.5).abs() < 1e-4, "{whole} vs {still}");
     assert!((half / still - 1.25).abs() < 1e-4, "{half} vs {still}");
     // The step: its level is the walk's for any speed up to the walk (there is no slope below
-    // it), and rises to the run's between the walk and the run.
+    // it), rises to the run's between the walk and the run, and at a slower pace is the
+    // walk's less 20 log10 of the pace (design/sound.md, *A step*).
     let c = character();
     let posture = gamecraft_sim::Posture::default();
     let settings = Sound::default();
     let (walk, run) = (c.walk_speed_mps, c.run_speed_mps);
     for speed in [SLOWEST * walk, 0.5 * walk, walk] {
         assert_eq!(
-            footstep_level_db(&settings, &posture, speed, &c),
+            footstep_level_db(&settings, &posture, speed, &c, DEFAULT),
             Some(settings.footstep.walk_db),
             "at {speed} m/s"
         );
     }
+    let mid = 0.5 * (settings.footstep.walk_db + settings.footstep.run_db);
     assert_eq!(
-        footstep_level_db(&settings, &posture, 0.5 * (walk + run), &c),
-        Some(0.5 * (settings.footstep.walk_db + settings.footstep.run_db))
+        footstep_level_db(&settings, &posture, 0.5 * (walk + run), &c, DEFAULT),
+        Some(mid)
     );
-    // So a slower pace steps as loud, but less often: a step every 0.75 m of the way, and
-    // the way is as short as the pace makes it.
+    assert_eq!(
+        footstep_level_db(&settings, &posture, 0.5 * walk, &c, 0.5),
+        Some(settings.footstep.walk_db + 20.0 * 0.5f64.plog10())
+    );
+    // The run above the walk keeps its level at any pace.
+    assert_eq!(
+        footstep_level_db(&settings, &posture, 0.5 * (walk + run), &c, SLOWEST),
+        Some(mid)
+    );
+    // So a slower pace steps softer and less often: a step every 0.75 m of the way, the way
+    // as short as the pace makes it; a half pace carries 5 m (54 dB at 1 m against 40), so
+    // of the ten steps of 8 m the listener at 2 m beside the way hears the last six.
     assert_eq!(steps_heard(DEFAULT), 21, "16 m of way, a step every 0.75 m");
-    assert_eq!(steps_heard(0.5), 10, "8 m of way");
+    assert_eq!(steps_heard(0.5), 6, "8 m of way, the first four beyond 5 m");
 }
 
 /// The footsteps a character walking north from the origin at `pace` takes in ten seconds, as
@@ -490,7 +502,7 @@ fn steps_heard(pace: f64) -> usize {
             else {
                 continue;
             };
-            if who == listener {
+            if who == Some(listener) {
                 assert_eq!(target, walker, "nobody else is in the world");
                 heard += 1;
             }

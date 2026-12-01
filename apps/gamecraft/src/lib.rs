@@ -17,8 +17,12 @@
 //! - [`heightmap`] loads the ground the same way (the tiles of the world's heightmap), and
 //!   [`limited`] keeps a few futures in flight at a time for it, with plain `std`.
 //!
+//! - [`audio`] plays what the listener hears as the picture shows it reaching the ear: a
+//!   pack's samples or the window's own, through Web Audio in the browser, a speaker behind
+//!   the cargo feature `native-audio`, or nothing (`audio::NullBackend`).
+//!
 //! The pure parts ([`input`], [`pad`], [`clock`], [`pose`], [`rig`], [`notices`], [`args`],
-//! [`assets`], [`heightmap`], [`keys`], [`limited`]) are tested without a GPU.
+//! [`assets`], [`heightmap`], [`keys`], [`limited`], [`audio`]) are tested without a GPU.
 
 // The window is outside the deterministic core (layers L0 to L3): its camera and interpolation
 // maths is for display only and never reaches a simulation result, so the platform's sines are
@@ -28,6 +32,7 @@
 pub mod app;
 pub mod args;
 pub mod assets;
+pub mod audio;
 pub mod clock;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod control;

@@ -1,0 +1,13 @@
+[
+  ["terrain.set", {"kind": "flat", "size_m": 2048, "cell_m": 32}],
+  ["environment.set", {"time_of_day_h": 10, "mist": 0, "rain": 0, "cloud_cover": 0.2}],
+  ["sound.set", {}],
+  ["entity.add", {"name": "Gun", "at": [0, 0], "components": [
+    {"type": "launcher", "muzzle_velocity_mps": 900, "ballistic_coefficient": 100000,
+     "dispersion_mrad": 0, "diameter_mm": 5.56, "rate_s": 3, "magazine": 1000,
+     "max_flight_s": 3}]}],
+  ["entity.add", {"name": "Listener", "at": [5, -600], "components": [
+    {"type": "character"}, {"type": "tags", "tags": ["player"]}]}],
+  ["entity.add", {"name": "Butt", "at": [0, -1000], "components": [
+    {"type": "shape", "kind": "box", "size": [60, 15, 2], "solid": true}]}]
+]

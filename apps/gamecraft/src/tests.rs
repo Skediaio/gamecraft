@@ -3,6 +3,7 @@
 //! skips without one): the device the window asks for.
 
 use crate::args::{self, Args};
+use crate::audio::{Audio, Bank};
 use crate::clock::{FixedStep, MAX_TICKS_PER_FRAME};
 use crate::game::{Follows, Game, Start};
 use crate::input::{Action, Controls, Key};
@@ -15,8 +16,8 @@ use gamecraft_math::{DVec3, yaw_forward};
 use gamecraft_render::{Camera, Quality};
 use gamecraft_sim::DT;
 use gamecraft_world::{
-    Character, Component, EntityDraft, EntityId, Objective, ObjectiveStatus, Tags, Terrain,
-    TerrainSource, View, ViewMode, World,
+    Character, Component, EntityDraft, EntityId, Launcher, Objective, ObjectiveStatus, Sound, Tags,
+    Terrain, TerrainSource, View, ViewMode, World,
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -113,6 +114,8 @@ fn the_window_keys_are_actions_on_press_only() {
     assert_eq!(c.key(Key::ToggleView, false), None);
     assert_eq!(c.key(Key::Restart, true), Some(Action::Restart));
     assert_eq!(c.key(Key::Pause, true), Some(Action::Pause));
+    assert_eq!(c.key(Key::Mute, true), Some(Action::Mute));
+    c.key(Key::Mute, false);
     assert_eq!(c.key(Key::Release, true), Some(Action::Release));
     assert_eq!(c.key(Key::Forward, true), None);
 }
@@ -2345,6 +2348,7 @@ fn a_forbidden_view_is_refused_with_a_sentence_and_the_way_out() {
     let ask = Start {
         view: Some(ViewMode::ThirdPerson),
         follow: None,
+        ..Start::default()
     };
     let e = Game::open(world, &ask).err().unwrap();
     assert!(
@@ -2360,6 +2364,7 @@ fn a_forbidden_view_is_refused_with_a_sentence_and_the_way_out() {
         &Start {
             view: Some(ViewMode::FirstPerson),
             follow: None,
+            ..Start::default()
         },
     )
     .unwrap();
@@ -2370,6 +2375,7 @@ fn a_forbidden_view_is_refused_with_a_sentence_and_the_way_out() {
         &Start {
             view: Some(ViewMode::FirstPerson),
             follow: None,
+            ..Start::default()
         },
     )
     .unwrap();
@@ -2389,6 +2395,7 @@ fn a_restart_goes_back_to_the_starting_view() {
         &Start {
             view: Some(ViewMode::FirstPerson),
             follow: None,
+            ..Start::default()
         },
     )
     .unwrap();
@@ -2436,6 +2443,7 @@ fn follow_names_the_character_the_window_follows() {
     let ask = |name: &str| Start {
         view: None,
         follow: Some(name.into()),
+        ..Start::default()
     };
     let mut game = Game::open(patrol(View::default()), &ask("Sentry")).unwrap();
     assert_eq!(followed(&game), "Sentry");
@@ -2500,6 +2508,7 @@ fn more_than_ten_characters_are_listed_up_to_ten() {
         &Start {
             view: None,
             follow: Some("Nobody".into()),
+            ..Start::default()
         },
     )
     .err()
@@ -2520,6 +2529,7 @@ fn a_followed_character_that_is_gone_is_told_and_followed_again_when_it_is_back(
         &Start {
             view: None,
             follow: Some("Sentry".into()),
+            ..Start::default()
         },
     )
     .unwrap();
@@ -2581,6 +2591,7 @@ fn a_project_says_how_it_is_seen() {
         &Start {
             view: Some(ViewMode::ThirdPerson),
             follow: None,
+            ..Start::default()
         },
     )
     .err()
@@ -2594,6 +2605,7 @@ fn a_project_says_how_it_is_seen() {
         &Start {
             view: None,
             follow: Some("resident".into()),
+            ..Start::default()
         },
     )
     .unwrap();
@@ -2830,4 +2842,144 @@ fn a_window_without_a_size_is_no_reason_to_resize() {
     screen.resized(640, 0);
     assert_eq!(drawn_at(&mut screen), Some((640, 360)));
     assert_eq!(resizes_of(&mut screen), vec![(640, 360)]);
+}
+
+// ---- sound: the window plays what its listener hears ----
+
+/// The world of `examples/sound-range`: a gun post at the origin whose round flies 900 m/s,
+/// a character 5 m beside its line of fire 600 m downrange (the player), with sound settings.
+fn sound_range(with_listener: bool) -> (Game, String) {
+    let mut world = World::new("Sound range", 11);
+    world.terrain = Some(Terrain {
+        size_m: 2048.0,
+        cell_m: 32.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        ..Default::default()
+    });
+    world.sound = Some(Sound::default());
+    world
+        .add_entity(EntityDraft {
+            name: "Gun".to_owned(),
+            position: [0.0, 0.0, 0.0],
+            components: vec![Component::Launcher(Launcher {
+                muzzle_velocity_mps: 900.0,
+                ballistic_coefficient: 100_000.0,
+                dispersion_mrad: 0.0,
+                diameter_mm: Some(5.56),
+                rate_s: 3.0,
+                magazine: 1000,
+                max_flight_s: 3.0,
+                ..Launcher::default()
+            })],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    if with_listener {
+        world
+            .add_entity(EntityDraft {
+                name: "Listener".to_owned(),
+                position: [5.0, 0.0, -600.0],
+                components: vec![
+                    Component::Character(Character::default()),
+                    Component::Tags(Tags {
+                        tags: vec!["player".to_owned()],
+                    }),
+                ],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+    }
+    let game = Game::new(world);
+    (game, "Gun".to_owned())
+}
+
+/// The names of what the window's null output was asked to play.
+fn played(game: &Game) -> Vec<String> {
+    game.audio()
+        .played()
+        .iter()
+        .map(|p| p.sample.clone())
+        .collect()
+}
+
+#[test]
+fn the_window_plays_the_crack_of_a_round_and_then_its_blast() {
+    let (mut game, gun) = sound_range(true);
+    game.set_audio(Audio::silent(Bank::own()));
+    assert_eq!(game.audio().backend_name(), "null");
+    // Raised for the drop over 600 m and the bore-to-eye height, as the example's README says.
+    game.session_mut()
+        .run(
+            "sim.fire",
+            &json!({"entity": gun, "yaw_deg": 0, "pitch_deg": 0.2223}),
+        )
+        .unwrap();
+    for _ in 0..130 {
+        game.frame(DT);
+    }
+    let names = played(&game);
+    assert!(names.len() >= 2, "{names:?}");
+    assert_eq!(names[0], "synth:crack", "the round passes first");
+    assert_eq!(names[1], "synth:blast", "then its report");
+    let cues = game.audio().played();
+    assert!(cues[0].when_s < cues[1].when_s, "{cues:?}");
+    assert!(
+        cues[0].pan < -0.8 && cues[1].pan.abs() < 0.1,
+        "the crack from the left and above, the blast from behind: {cues:?}"
+    );
+    assert!(cues.iter().all(|c| c.gain > 0.0 && c.gain <= 1.0));
+    // Nobody is the host's ear while a character is followed: the ear is away.
+    assert_eq!(game.session().live().unwrap().ear(), None);
+}
+
+#[test]
+fn the_hosts_ear_hears_for_the_camera_while_nobody_is_followed() {
+    let (mut game, gun) = sound_range(false);
+    game.set_audio(Audio::silent(Bank::own()));
+    game.frame(DT);
+    assert!(
+        game.session().live().unwrap().ear().is_some(),
+        "the framing camera listens"
+    );
+    game.session_mut()
+        .run(
+            "sim.fire",
+            &json!({"entity": gun, "yaw_deg": 0, "pitch_deg": 80}),
+        )
+        .unwrap();
+    // The framing camera is 3 km from the gun: the blast takes 8.8 s to reach it.
+    for _ in 0..600 {
+        game.frame(DT);
+    }
+    let names = played(&game);
+    assert!(
+        names.iter().any(|n| n == "synth:blast"),
+        "the camera's ear heard the shot: {names:?}"
+    );
+}
+
+#[test]
+fn m_mutes_and_the_start_can_begin_muted_at_a_volume() {
+    let (mut game, _gun) = sound_range(true);
+    game.set_audio(Audio::silent(Bank::own()));
+    game.frame(DT);
+    assert!(!game.audio().muted());
+    assert_eq!(
+        game.key(Key::Mute, true),
+        None,
+        "a window action of the game itself"
+    );
+    assert!(game.audio().muted());
+    game.key(Key::Mute, false);
+    assert!(game.take_notices().iter().any(|n| n == "Muted"));
+    game.key(Key::Mute, true);
+    assert!(!game.audio().muted());
+    let start = Start {
+        volume: 0.25,
+        muted: true,
+        ..Start::default()
+    };
+    let game = Game::open(example_world(), &start).unwrap();
+    assert!(game.audio().muted());
+    assert_eq!(game.audio().volume(), 0.25);
 }

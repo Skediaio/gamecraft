@@ -121,6 +121,8 @@ pub enum Key {
     Pause,
     /// Esc: release the pointer.
     Release,
+    /// M: mute or unmute the sound.
+    Mute,
 }
 
 impl Key {
@@ -138,6 +140,7 @@ impl Key {
             Key::Restart => Input::F5,
             Key::Pause => Input::KeyP,
             Key::Release => Input::Escape,
+            Key::Mute => Input::KeyM,
         }
     }
 }
@@ -153,6 +156,8 @@ pub enum Action {
     Pause,
     /// Release the pointer lock.
     Release,
+    /// Mute or unmute the sound.
+    Mute,
 }
 
 impl Action {
@@ -163,6 +168,7 @@ impl Action {
             "restart" => Action::Restart,
             "pause" => Action::Pause,
             "release" => Action::Release,
+            "mute" => Action::Mute,
             _ => return None,
         })
     }

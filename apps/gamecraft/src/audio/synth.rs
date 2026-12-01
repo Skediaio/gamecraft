@@ -1,0 +1,143 @@
+//! The window's own samples: what a pack without samples sounds like
+//! (`docs/design/sound.md`, *The samples a pack gives*). Made from noise and sines at load,
+//! the same on every run: a blast is a thump with a burst, a crack a short N-wave with a
+//! hiss, a step a click, an impact a thud. Short and plain, so a play test hears where a
+//! sound comes from and when, until a pack gives the real thing.
+
+use super::sample::Sample;
+
+/// The rate the window makes its samples at, hertz.
+pub const RATE_HZ: u32 = 48_000;
+
+/// A white noise source that is the same on every run (xorshift64*, seeded once).
+struct Noise(u64);
+
+impl Noise {
+    fn next(&mut self) -> f32 {
+        let mut x = self.0;
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        self.0 = x;
+        let bits = x.wrapping_mul(0x2545_F491_4F6C_DD1D);
+        ((bits >> 40) as f32 / 8_388_607.5) - 1.0
+    }
+}
+
+/// A one-pole low-pass filter: it follows its input as far as its cutoff lets it.
+struct LowPass {
+    y: f32,
+}
+
+impl LowPass {
+    fn feed(&mut self, x: f32, cutoff_hz: f64) -> f32 {
+        let a = 1.0 - (-2.0 * std::f64::consts::PI * cutoff_hz / f64::from(RATE_HZ)).exp();
+        self.y += (x - self.y) * a as f32;
+        self.y
+    }
+}
+
+/// `seconds` of the sample `frame` makes of the time `t` and a noise source, brought to a
+/// peak of `peak`.
+fn render(
+    name: &str,
+    seconds: f64,
+    peak: f32,
+    mut frame: impl FnMut(f64, &mut Noise) -> f32,
+) -> Sample {
+    let mut noise = Noise(0x9E37_79B9_7F4A_7C15);
+    let mut data: Vec<f32> = (0..(seconds * f64::from(RATE_HZ)) as usize)
+        .map(|i| frame(i as f64 / f64::from(RATE_HZ), &mut noise))
+        .collect();
+    let loudest = data.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+    if loudest > 0.0 {
+        let scale = peak / loudest;
+        for v in &mut data {
+            *v *= scale;
+        }
+    }
+    Sample::mono(name, RATE_HZ, data)
+}
+
+/// The muzzle report of a shot: a burst of noise that opens wide and shuts, over a thump
+/// that falls from 120 to 40 Hz. 1.2 s.
+pub fn blast() -> Sample {
+    let mut body = LowPass { y: 0.0 };
+    let mut thump = LowPass { y: 0.0 };
+    let mut phase = 0.0f64;
+    render("synth:blast", 1.2, 0.95, |t, noise| {
+        let burst = body.feed(noise.next(), 150.0 + 3000.0 * (-t * 6.0).exp());
+        let hz = 40.0 + 80.0 * (-t * 10.0).exp();
+        phase += 2.0 * std::f64::consts::PI * hz / f64::from(RATE_HZ);
+        let sine = phase.sin() as f32;
+        let thump_v = thump.feed(sine, 400.0) * (-t * 9.0).exp() as f32;
+        let onset = if t < 0.004 { noise.next() * 0.8 } else { 0.0 };
+        thump_v * 1.2 + burst * (-t * 3.5).exp() as f32 * 0.7 + onset
+    })
+}
+
+/// The crack of a supersonic round: an N-wave, one cycle of 1.4 kHz with a sharp front,
+/// over a short hiss. 90 ms.
+pub fn crack() -> Sample {
+    let mut hiss = LowPass { y: 0.0 };
+    render("synth:crack", 0.09, 0.95, |t, noise| {
+        let n = if t < 0.0008 {
+            (t / 0.0008) as f32
+        } else {
+            (-(t - 0.0008) * 2500.0).exp() as f32
+        };
+        let wave = (2.0 * std::f64::consts::PI * 1400.0 * t).sin() as f32 * n;
+        wave + hiss.feed(noise.next(), 6000.0) * (-t * 45.0).exp() as f32 * 0.25
+    })
+}
+
+/// A step: a click of noise through a closed filter. 80 ms.
+pub fn step() -> Sample {
+    let mut body = LowPass { y: 0.0 };
+    render("synth:step", 0.08, 0.5, |t, noise| {
+        body.feed(noise.next(), 1800.0) * (-t * 55.0).exp() as f32
+    })
+}
+
+/// An impact: a thud under a click. 200 ms.
+pub fn impact() -> Sample {
+    let mut thud = LowPass { y: 0.0 };
+    let mut click = LowPass { y: 0.0 };
+    let mut phase = 0.0f64;
+    render("synth:impact", 0.2, 0.8, |t, noise| {
+        let hz = 60.0 + 140.0 * (-t * 20.0).exp();
+        phase += 2.0 * std::f64::consts::PI * hz / f64::from(RATE_HZ);
+        let thud_v = thud.feed(phase.sin() as f32, 500.0) * (-t * 18.0).exp() as f32;
+        let click_v = click.feed(noise.next(), 2500.0) * (-t * 120.0).exp() as f32;
+        thud_v + click_v * 0.5
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_own_samples_are_short_loud_and_the_same_twice() {
+        let a = blast();
+        let b = blast();
+        assert_eq!(a, b, "made the same way");
+        assert_eq!(a.name, "synth:blast");
+        assert_eq!(a.rate_hz, RATE_HZ);
+        assert_eq!(a.channels.len(), 1);
+        assert!((a.duration_s() - 1.2).abs() < 1e-9);
+        for s in [a, crack(), step(), impact()] {
+            let loudest = s.channels[0].iter().fold(0.0f32, |m, v| m.max(v.abs()));
+            assert!(loudest > 0.45 && loudest <= 0.96, "{}: {loudest}", s.name);
+            assert!(s.channels[0].iter().all(|v| v.is_finite()));
+        }
+        // The crack is over in a tenth of a second, a step in less.
+        assert!(crack().duration_s() < 0.1);
+        assert!(step().duration_s() < 0.1);
+        // A blast starts loud and dies away: its last quarter is nearly silent.
+        let tail = &blast().channels[0][BLAST_TAIL..];
+        assert!(tail.iter().all(|v| v.abs() < 0.02));
+    }
+
+    const BLAST_TAIL: usize = 43_200;
+}

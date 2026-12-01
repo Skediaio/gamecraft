@@ -209,7 +209,9 @@ What the files are, where it differs from the method above or adds to it:
 - **Prefab files** are named after the prefab's id (`prefabs/<id>.json`, the id ASCII letters,
   digits, `-_.`); `{"id", "removed": true}` removes the prefab of an earlier pack.
 - **`pack.json`** takes `{"gamecraft_pack": 1, "id", "name", "version", "depends": [{"id",
-  "version"?, "path"?}], "worlds", "license"?, "authors"?}` (the version key may be left out:
+  "version"?, "path"?}], "worlds", "license"?, "authors"?, "sounds"?}` (`sounds`: the samples a
+  pack gives, `design/sound.md`, *The samples a pack gives*, 2026-11-30; written only when
+  there are any) (the version key may be left out:
   it is version 1, `design/formats.md`). The search path: a dependency's
   `path` relative to the pack that names it, else `packs/<id>` in the project. There are no
   built-in packs yet. Versions are not checked (*Open*).
