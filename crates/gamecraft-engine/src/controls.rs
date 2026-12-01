@@ -11,6 +11,11 @@
 //! tap and a long press are told apart, and a binding with modifiers wins over the same input
 //! without them (Ctrl and the wheel adjust the stance; the plain wheel stays free).
 //!
+//! One button can do two things: a `click` trigger flips its action on a short press's
+//! release, a `hold` trigger turns another (or the same) action on from the hold's time
+//! ([`HOLD_MS`], or the controls file's `hold_ms`) until the button is let go; the two are
+//! never both a conflict.
+//!
 //! The host commands `input.actions`, `input.bind`, `input.unbind`, `input.reset` and
 //! `input.conflicts` (`gamecraft-automation`) read and change the map of a host; the file
 //! format is in `docs/design/controls.md`.
@@ -37,8 +42,13 @@ pub const MAX_CONTROLS_BYTES: usize = 1024 * 1024;
 /// Most bindings one action may have.
 pub const MAX_BINDINGS: usize = 16;
 
-/// How long a `hold` binding must be held before it turns on, milliseconds.
+/// How long a `hold` binding must be held before it turns on, milliseconds, unless a
+/// controls file says otherwise ([`ActionMap::hold_ms`]).
 pub const HOLD_MS: f64 = 200.0;
+/// The largest `hold_ms` a controls file may give, milliseconds.
+pub const HOLD_MS_MAX: f64 = 5000.0;
+/// The key of the hold's time in a controls file.
+pub const HOLD_MS_KEY: &str = "hold_ms";
 /// The window of a `double_tap`: two presses this close together count, milliseconds.
 pub const DOUBLE_TAP_MS: f64 = 300.0;
 /// How long a `long_press` must be held before it fires once, milliseconds.
@@ -324,6 +334,11 @@ pub enum Trigger {
     Release,
     /// On from [`HOLD_MS`] after the press until it is let go; a shorter press does nothing.
     Hold,
+    /// A press let go within the hold's time flips it on or off, on its release; a longer
+    /// press is no click (it is a [`Trigger::Hold`]'s, on another action or this one's
+    /// binding). The hold's time is [`HOLD_MS`] or what a controls file says
+    /// ([`ActionMap::hold_ms`]).
+    Click,
     /// Each press flips it on or off; fires when it turns on.
     Toggle,
     /// Two presses within [`DOUBLE_TAP_MS`] flip it on or off, as a toggle by a double tap.
@@ -338,6 +353,7 @@ impl Trigger {
         Trigger::Press,
         Trigger::Release,
         Trigger::Hold,
+        Trigger::Click,
         Trigger::Toggle,
         Trigger::DoubleTap,
         Trigger::LongPress,
@@ -349,6 +365,7 @@ impl Trigger {
             Trigger::Press => "press",
             Trigger::Release => "release",
             Trigger::Hold => "hold",
+            Trigger::Click => "click",
             Trigger::Toggle => "toggle",
             Trigger::DoubleTap => "double_tap",
             Trigger::LongPress => "long_press",
@@ -611,11 +628,11 @@ impl Binding {
             let parsed = Trigger::parse(name).map_err(|near| match near {
                 Some(near) => format!(
                     "`trigger` `{name}` is not known; did you mean `{near}`? The triggers are: \
-                     press, release, hold, toggle, double_tap, long_press"
+                     press, release, hold, click, toggle, double_tap, long_press"
                 ),
                 None => format!(
                     "`trigger` `{name}` is not known; the triggers are: press, release, hold, \
-                     toggle, double_tap, long_press"
+                     click, toggle, double_tap, long_press"
                 ),
             })?;
             binding.trigger = parsed;
@@ -998,6 +1015,9 @@ pub const ACTIONS: &[Action] = &[
             Binding::press(Input::PadRightTrigger2),
         ],
     ),
+    // The aim button is one input with two actions (`docs/design/controls.md`, *A click and
+    // a hold on one button*): a click of the right mouse button toggles the aim (on its
+    // release), holding it focuses; the pad's left trigger aims while it is held, as ever.
     action(
         "aim",
         "Aim down the sights",
@@ -1006,9 +1026,18 @@ pub const ACTIONS: &[Action] = &[
         Output::Input,
         false,
         &[
-            Binding::press(Input::MouseRight),
+            Binding::trigger(Input::MouseRight, Trigger::Click),
             Binding::press(Input::PadLeftTrigger2),
         ],
+    ),
+    action(
+        "focus",
+        "Focus: hold the view steady and narrow it (the aim button held)",
+        Group::Combat,
+        Kind::Button,
+        Output::Window,
+        false,
+        &[Binding::trigger(Input::MouseRight, Trigger::Hold)],
     ),
     action(
         "reload",
@@ -1286,47 +1315,65 @@ impl Source {
 }
 
 /// One layer of the map: the actions it binds, each with its whole list of bindings (an
-/// empty list unbinds the action). A pack's or a user's `controls.json` is one.
+/// empty list unbinds the action), and the time a button must be held to be a hold
+/// (`hold_ms`, when the file gives it). A pack's or a user's `controls.json` is one.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Layer(BTreeMap<String, Vec<Binding>>);
+pub struct Layer {
+    /// The bindings by action id.
+    bindings: BTreeMap<String, Vec<Binding>>,
+    /// How long a press must last to be a `hold` (and past which it is no `click`),
+    /// milliseconds; `None` leaves it to the layer below.
+    hold_ms: Option<f64>,
+}
 
 impl Layer {
     /// No bindings: the layer leaves every action to the one below.
     pub fn new() -> Layer {
-        Layer(BTreeMap::new())
+        Layer::default()
     }
 
     /// The bindings the layer gives `action`, `None` when it does not have the action.
     pub fn get(&self, action: &str) -> Option<&[Binding]> {
-        self.0.get(action).map(Vec::as_slice)
+        self.bindings.get(action).map(Vec::as_slice)
     }
 
-    /// Whether the layer binds nothing.
+    /// Whether the layer says nothing: no binding and no hold's time.
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.bindings.is_empty() && self.hold_ms.is_none()
     }
 
     /// How many bindings the layer holds.
     pub fn len(&self) -> usize {
-        self.0.values().map(Vec::len).sum()
+        self.bindings.values().map(Vec::len).sum()
     }
 
     /// Gives `action` exactly these bindings: an empty list binds it to nothing (the layer
     /// has the action), which is not the same as forgetting it.
     pub fn set(&mut self, action: &str, bindings: Vec<Binding>) {
-        self.0.insert(action.to_string(), bindings);
+        self.bindings.insert(action.to_string(), bindings);
     }
 
     /// Forgets `action`: the layer below gives its bindings again.
     pub fn remove(&mut self, action: &str) -> Option<Vec<Binding>> {
-        self.0.remove(action)
+        self.bindings.remove(action)
     }
 
     /// The actions the layer binds, each with its bindings, in id order.
     pub fn iter(&self) -> impl Iterator<Item = (&str, &[Binding])> {
-        self.0
+        self.bindings
             .iter()
             .map(|(id, list)| (id.as_str(), list.as_slice()))
+    }
+
+    /// The hold's time the layer gives, milliseconds; `None` when it leaves it to the layer
+    /// below.
+    pub fn hold_ms(&self) -> Option<f64> {
+        self.hold_ms
+    }
+
+    /// Gives the hold's time (`None` forgets it).
+    pub fn set_hold_ms(&mut self, hold_ms: Option<f64>) {
+        self.hold_ms = hold_ms;
     }
 
     /// The layer of a controls file's text (`docs/design/controls.md`). A bad entry is an
@@ -1348,11 +1395,12 @@ impl Layer {
             ));
         };
         for key in object.keys() {
-            if !matches!(key.as_str(), FILE_KEY | BINDINGS_KEY) {
+            if !matches!(key.as_str(), FILE_KEY | BINDINGS_KEY | HOLD_MS_KEY) {
                 return Err(match nearest(key, [FILE_KEY, BINDINGS_KEY].into_iter()) {
                     Some(near) => format!("unknown key `{key}`; did you mean `{near}`?"),
                     None => format!(
-                        "unknown key `{key}`; a controls file has {FILE_KEY} and {BINDINGS_KEY}"
+                        "unknown key `{key}`; a controls file has {FILE_KEY}, `{HOLD_MS_KEY}` \
+                         and {BINDINGS_KEY}"
                     ),
                 });
             }
@@ -1367,6 +1415,23 @@ impl Layer {
             }
         }
         let mut layer = Layer::new();
+        // How long a press must be held to be a hold, and past which it is no click.
+        if let Some(value) = object.get(HOLD_MS_KEY).filter(|v| !v.is_null()) {
+            let hold_ms = value.as_f64().filter(|v| v.is_finite()).ok_or_else(|| {
+                format!(
+                    "`{HOLD_MS_KEY}` is a number of milliseconds above 0 and at most \
+                     {HOLD_MS_MAX}, which has {}",
+                    kind(value)
+                )
+            })?;
+            if hold_ms <= 0.0 || hold_ms > HOLD_MS_MAX {
+                return Err(format!(
+                    "`{HOLD_MS_KEY}` is {hold_ms}, not a number of milliseconds above 0 and at \
+                     most {HOLD_MS_MAX}"
+                ));
+            }
+            layer.hold_ms = Some(hold_ms);
+        }
         let empty = Map::new();
         let bindings = match object.get(BINDINGS_KEY) {
             None | Some(Value::Null) => &empty,
@@ -1419,14 +1484,17 @@ impl Layer {
     /// order, so two files of one layer diff clean.
     pub fn to_json(&self) -> Value {
         let mut bindings = Map::new();
-        for (id, list) in &self.0 {
+        for (id, list) in &self.bindings {
             let list: Vec<Value> = list.iter().map(Binding::to_json).collect();
             bindings.insert(id.clone(), Value::Array(list));
         }
-        serde_json::json!({
-            (FILE_KEY): FILE_VERSION,
-            (BINDINGS_KEY): bindings,
-        })
+        let mut file = Map::new();
+        file.insert(FILE_KEY.into(), Value::from(FILE_VERSION));
+        if let Some(hold_ms) = self.hold_ms {
+            file.insert(HOLD_MS_KEY.into(), Value::from(hold_ms));
+        }
+        file.insert(BINDINGS_KEY.into(), Value::Object(bindings));
+        Value::Object(file)
     }
 
     /// The layer as the text of a controls file.
@@ -1460,6 +1528,10 @@ impl Listed {
         })
     }
 }
+
+/// What one input with its modifiers is bound to, while the conflicts are found: the action,
+/// where the binding comes from, and its trigger.
+type Bound = Vec<(&'static str, Source, Trigger)>;
 
 /// Two actions bound to the same input with the same modifiers: both act when it is pressed.
 /// Reported ([`ActionMap::conflicts`]), never resolved by overwriting one.
@@ -1617,6 +1689,22 @@ impl ActionMap {
         Some(self.bindings_of(id))
     }
 
+    /// How long a press must be held to be a `hold`, and past which it is no `click`:
+    /// milliseconds, the top layer that says it (the user's, else a pack's, else the last mode
+    /// installed that says it), else [`HOLD_MS`].
+    pub fn hold_ms(&self) -> f64 {
+        self.user
+            .hold_ms()
+            .or_else(|| self.pack.hold_ms())
+            .or_else(|| {
+                self.modes
+                    .iter()
+                    .rev()
+                    .find_map(|(_, layer)| layer.hold_ms())
+            })
+            .unwrap_or(HOLD_MS)
+    }
+
     /// The bindings of a known action: the top layer that has it gives the whole list.
     /// The user's overrides, else a pack's, else the last mode installed that has the action,
     /// else the defaults.
@@ -1649,20 +1737,39 @@ impl ActionMap {
     }
 
     /// The conflicts of the map: every input with modifiers that two different actions are
-    /// bound to, in the listing's order.
+    /// bound to, in the listing's order. A `click` and a `hold` of two actions on one input
+    /// are none: a press is one or the other, never both (the click is a press shorter than
+    /// the hold's time), which is how one button does two things
+    /// (`docs/design/controls.md`, *A click and a hold on one button*).
     pub fn conflicts(&self) -> Vec<Conflict> {
-        let mut by_key: BTreeMap<(Input, Modifiers), Vec<(&'static str, Source)>> = BTreeMap::new();
+        let mut by_key: BTreeMap<(Input, Modifiers), Bound> = BTreeMap::new();
         for listed in self.listed() {
             for (binding, source) in listed.bindings {
                 by_key
                     .entry((binding.input, binding.modifiers))
                     .or_default()
-                    .push((listed.action.id, source));
+                    .push((listed.action.id, source, binding.trigger));
             }
         }
         by_key
             .into_iter()
-            .filter_map(|((input, modifiers), actions)| {
+            .filter_map(|((input, modifiers), bound)| {
+                // A binding is in conflict with one of another action that is not its
+                // click-and-hold complement.
+                let clashing = |me: usize| {
+                    let Some((mine, _, own)) = bound.get(me).copied() else {
+                        return false;
+                    };
+                    bound.iter().enumerate().any(|(other, (id, _, trigger))| {
+                        other != me && *id != mine && !shares_a_press(*trigger, own)
+                    })
+                };
+                let actions: Vec<(&'static str, Source)> = bound
+                    .iter()
+                    .enumerate()
+                    .filter(|(index, _)| clashing(*index))
+                    .map(|(_, (id, source, _))| (*id, *source))
+                    .collect();
                 let first = actions
                     .first()
                     .is_some_and(|(id, _)| actions.iter().any(|(other, _)| other != id));
@@ -1775,7 +1882,13 @@ impl ActionMap {
             .into_iter()
             .filter(|a| self.user.remove(a.id).is_some())
             .collect();
-        if !reset.is_empty() {
+        let mut changed = !reset.is_empty();
+        if action.is_none() && self.user.hold_ms().is_some() {
+            // The whole layer is forgotten: the hold's time with it.
+            self.user.set_hold_ms(None);
+            changed = true;
+        }
+        if changed {
             self.revision = self.revision.saturating_add(1);
         }
         Ok(reset.into_iter().map(|a| self.change(a, true)).collect())
@@ -1812,6 +1925,15 @@ impl ActionMap {
             conflicts: self.conflicts_of(a.id),
         }
     }
+}
+
+/// Whether a press of one input can act on both `a` and `b`: it cannot for a `click` and a
+/// `hold` (the click is over before the hold begins, and a press that lasts is no click).
+fn shares_a_press(a: Trigger, b: Trigger) -> bool {
+    matches!(
+        (a, b),
+        (Trigger::Click, Trigger::Hold) | (Trigger::Hold, Trigger::Click)
+    )
 }
 
 /// The bindings an error names: `` `Space`, `PadSouth` ``, or `none`.
@@ -1862,6 +1984,9 @@ pub struct Resolver {
     fired: Vec<&'static str>,
     /// The last time the caller mentioned.
     now_ms: f64,
+    /// How long a press must be held to be a `hold`, and past which it is no `click`:
+    /// the map's ([`ActionMap::hold_ms`]).
+    hold_ms: f64,
 }
 
 /// What became of one binding.
@@ -1928,6 +2053,7 @@ impl Resolver {
             pending: BTreeMap::new(),
             fired: Vec::new(),
             now_ms: 0.0,
+            hold_ms: map.hold_ms(),
         };
         for listed in map.listed() {
             for (binding, _) in listed.bindings {
@@ -2023,7 +2149,7 @@ impl Resolver {
             self.held.remove(&input);
             if let Some(winners) = self.won.remove(&input) {
                 for index in winners {
-                    self.release(index, now_ms);
+                    self.release(index, now_ms, false);
                 }
             }
         }
@@ -2100,7 +2226,7 @@ impl Resolver {
                 continue;
             };
             match binding.trigger {
-                Trigger::Hold if !state.on && self.now_ms - state.since_ms >= HOLD_MS => {
+                Trigger::Hold if !state.on && self.now_ms - state.since_ms >= self.hold_ms => {
                     self.turn_on(index, false)
                 }
                 Trigger::LongPress
@@ -2131,6 +2257,12 @@ impl Resolver {
                 Outcome::Nothing
             }
             Trigger::Release | Trigger::Hold => Outcome::Nothing,
+            // Pressed before the map moved: its release is no click (the latch starts over).
+            Trigger::Click if quiet => {
+                state.since_ms = now_ms - self.hold_ms;
+                Outcome::Nothing
+            }
+            Trigger::Click => Outcome::Nothing,
             Trigger::Toggle if quiet => Outcome::Nothing,
             Trigger::Toggle => {
                 state.latched = !state.latched;
@@ -2166,9 +2298,9 @@ impl Resolver {
         self.apply(index, outcome, quiet);
     }
 
-    /// What a release at `now_ms` does to the binding `index`.
-    fn release(&mut self, index: usize, now_ms: f64) {
-        let _ = now_ms;
+    /// What a release at `now_ms` does to the binding `index`; `forced` when the window let
+    /// the button go itself (the pointer was released), which is nobody's click.
+    fn release(&mut self, index: usize, now_ms: f64, forced: bool) {
         let Some((_, binding)) = self.effective.get(index).copied() else {
             return;
         };
@@ -2182,6 +2314,21 @@ impl Resolver {
                 Outcome::Nothing
             }
             Trigger::Toggle | Trigger::DoubleTap => Outcome::Nothing,
+            // A click: let go before the hold's time. A press that lasted is none: it was the
+            // hold's, on this binding's action or another's.
+            Trigger::Click
+                if !forced
+                    && now_ms >= state.since_ms
+                    && now_ms - state.since_ms < self.hold_ms =>
+            {
+                state.latched = !state.latched;
+                if state.latched {
+                    Outcome::On
+                } else {
+                    Outcome::Off
+                }
+            }
+            Trigger::Click => Outcome::Nothing,
         };
         if let Some(held) = self.state.get_mut(index) {
             *held = state;
@@ -2290,6 +2437,13 @@ impl Resolver {
         clean_axis(sum)
     }
 
+    /// Whether `input` is held now (a key, a mouse button or a pad button the window said
+    /// went down and did not say went up): what a window asks to tell a modifier the
+    /// platform announces from one it already has.
+    pub fn is_held(&self, input: Input) -> bool {
+        self.held.contains(&input)
+    }
+
     /// The change of relative axis `action` since the last tick (the wheel's steps), read
     /// without starting it over: [`Resolver::ticked`] does.
     pub fn relative(&self, action: &str) -> f64 {
@@ -2307,20 +2461,22 @@ impl Resolver {
         std::mem::take(&mut self.fired)
     }
 
-    /// Puts button `action` off when it is latched on by a `toggle` or a `double_tap`
-    /// binding, whatever its key: the next press of such a binding turns it on again. A plain
-    /// press binding follows its key and is left alone. The window's way of clearing a
-    /// toggled crouch or prone when a jump stands the character up. An action without a
-    /// binding changes nothing.
+    /// Puts button `action` off when it is latched on by a `toggle`, a `double_tap` or a
+    /// `click` binding, whatever its key: the next press of such a binding turns it on
+    /// again. A plain press binding follows its key and is left alone. The window's way of
+    /// clearing a toggled crouch or prone when a jump stands the character up. An action
+    /// without a binding changes nothing.
     pub fn unlatch(&mut self, action: &str) {
         let Some(indices) = self.by_action.get(action).cloned() else {
             return;
         };
         for index in indices {
-            let latched = self
-                .effective
-                .get(index)
-                .is_some_and(|(_, b)| matches!(b.trigger, Trigger::Toggle | Trigger::DoubleTap));
+            let latched = self.effective.get(index).is_some_and(|(_, b)| {
+                matches!(
+                    b.trigger,
+                    Trigger::Toggle | Trigger::DoubleTap | Trigger::Click
+                )
+            });
             if let Some(state) = self.state.get_mut(index)
                 && latched
             {
@@ -2375,8 +2531,11 @@ impl Resolver {
         for input in inputs {
             if input.kind() == InputKind::Stick {
                 self.sticks.insert(input, 0.0);
-            } else {
-                self.button(input, false, now_ms);
+            } else if let Some(winners) = self.won.remove(&input) {
+                self.held.remove(&input);
+                for index in winners {
+                    self.release(index, now_ms, true);
+                }
             }
         }
     }
@@ -2501,6 +2660,273 @@ mod tests {
         r.button(Input::AltLeft, false, 2100.0);
         r.advance(2300.0);
         assert!(!r.level("free_look"));
+    }
+
+    #[test]
+    fn a_click_flips_on_its_release_and_a_hold_is_no_click() {
+        // The default map: the right mouse button aims on a click and focuses on a hold.
+        let map = ActionMap::defaults();
+        let mut r = Resolver::new(&map);
+        // The press alone does nothing: the aim toggles on the release, never on the press.
+        r.button(Input::MouseRight, true, 1000.0);
+        assert!(!r.level("aim") && !r.level("focus"));
+        // Let go within the hold's time: a click. The aim is toggled, nothing focused.
+        r.button(Input::MouseRight, false, 1000.0 + HOLD_MS - 50.0);
+        assert!(r.level("aim"), "a click toggles the aim on");
+        assert!(!r.level("focus"), "a click is no hold");
+        r.ticked();
+        assert!(r.level("aim"), "latched: the button is up and it stays on");
+        // Another click toggles it off.
+        r.button(Input::MouseRight, true, 2000.0);
+        assert!(r.level("aim"), "nothing on the press");
+        r.button(Input::MouseRight, false, 2000.0 + 150.0);
+        assert!(!r.level("aim"), "off again");
+        assert!(!r.level("focus"));
+        // Held past the hold's time: focus from then until the release, and the aim is never
+        // toggled by it.
+        r.button(Input::MouseRight, true, 3000.0);
+        r.advance(3000.0 + HOLD_MS - 1.0);
+        assert!(!r.level("focus"));
+        r.advance(3000.0 + HOLD_MS);
+        assert!(r.level("focus"), "on from the hold's time");
+        assert!(!r.level("aim"), "a hold never toggles the aim");
+        r.ticked();
+        assert!(r.level("focus"), "held on, it stays on");
+        assert!(
+            r.take_fired() == ["focus"],
+            "the window hears that focus turned on"
+        );
+        r.button(Input::MouseRight, false, 3000.0 + HOLD_MS + 250.0);
+        assert!(!r.level("focus"), "let go: off");
+        assert!(!r.level("aim"), "and the release of a hold is no click");
+        // Aimed by a click, then a hold: the focus narrows the sight picture and the aim
+        // stands.
+        r.button(Input::MouseRight, true, 5000.0);
+        r.button(Input::MouseRight, false, 5000.0 + 100.0);
+        assert!(r.level("aim"));
+        r.button(Input::MouseRight, true, 6000.0);
+        r.advance(6000.0 + HOLD_MS);
+        assert!(r.level("aim") && r.level("focus"));
+        r.button(Input::MouseRight, false, 7000.0);
+        assert!(r.level("aim") && !r.level("focus"));
+        // The pad's left trigger aims while it is held, as ever; the mouse's latch is its own.
+        assert!(r.level("aim"));
+        r.unlatch("aim");
+        assert!(
+            !r.level("aim"),
+            "off by hand: the next click turns it on again"
+        );
+        r.button(Input::PadLeftTrigger2, true, 8000.0);
+        assert!(
+            r.level("aim") && !r.level("focus"),
+            "held: aimed, and no focus"
+        );
+        r.button(Input::PadLeftTrigger2, false, 8100.0);
+        assert!(
+            !r.level("aim"),
+            "let go: not aimed (a plain press latches nothing)"
+        );
+        // A click turns it on again, a second click off, and letting go of everything clears a
+        // click's latch.
+        r.button(Input::MouseRight, true, 9000.0);
+        r.button(Input::MouseRight, false, 9050.0);
+        assert!(r.level("aim"));
+        r.button(Input::MouseRight, true, 9200.0);
+        r.button(Input::MouseRight, false, 9250.0);
+        assert!(!r.level("aim"), "a second click turns it off");
+        r.button(Input::MouseRight, true, 9300.0);
+        r.button(Input::MouseRight, false, 9350.0);
+        assert!(r.level("aim"));
+        r.release_all();
+        assert!(
+            !r.level("aim"),
+            "letting go of everything lets go of a click's latch"
+        );
+        // The pointer released while the button is down: the window lets it go, and that is
+        // nobody's click.
+        r.button(Input::MouseRight, true, 10000.0);
+        r.release_mouse();
+        assert!(
+            !r.level("aim") && !r.level("focus"),
+            "let go by the window: no click"
+        );
+        assert!(!r.is_held(Input::MouseRight));
+        r.button(Input::MouseRight, true, 10100.0);
+        r.button(Input::MouseRight, false, 10150.0);
+        assert!(r.level("aim"), "a click after it: a click");
+        assert!(!r.is_held(Input::PadLeftTrigger2));
+        r.button(Input::PadLeftTrigger2, true, 10200.0);
+        assert!(r.is_held(Input::PadLeftTrigger2));
+        r.release_mouse();
+        assert!(r.is_held(Input::PadLeftTrigger2), "the pad stays");
+    }
+
+    #[test]
+    fn the_hold_s_time_is_the_file_s_and_layered_like_the_bindings() {
+        // Nothing says it: the stated default, and a file with only a hold's time is a layer.
+        let mut map = ActionMap::defaults();
+        assert_eq!(map.hold_ms(), HOLD_MS);
+        map.set_user(Layer::parse(r#"{"gamecraft_controls": 1, "hold_ms": 300}"#).unwrap());
+        assert_eq!(map.hold_ms(), 300.0, "the user's layer alone says it");
+        assert!(!map.user().is_empty(), "a file with only the time is kept");
+        assert_eq!(map.user().len(), 0);
+        // Written back as it was read, and read again.
+        let text = map.user().to_text();
+        assert!(text.contains("\"hold_ms\": 300.0"), "{text}");
+        assert_eq!(Layer::parse(&text).unwrap(), *map.user());
+        // A pack's file says it too; the user's wins; the last mode's is under the pack's.
+        map.set_pack(Layer::parse(r#"{"gamecraft_controls": 1, "hold_ms": 400}"#).unwrap());
+        assert_eq!(map.hold_ms(), 300.0);
+        map.set_mode(
+            "a",
+            Some(Layer::parse(r#"{"gamecraft_controls": 1, "hold_ms": 500}"#).unwrap()),
+        );
+        assert_eq!(map.hold_ms(), 300.0);
+        let mut below = ActionMap::defaults();
+        below.set_mode(
+            "a",
+            Some(Layer::parse(r#"{"gamecraft_controls": 1, "hold_ms": 500}"#).unwrap()),
+        );
+        below.set_mode(
+            "b",
+            Some(Layer::parse(r#"{"gamecraft_controls": 1, "hold_ms": 600}"#).unwrap()),
+        );
+        assert_eq!(
+            below.hold_ms(),
+            600.0,
+            "the last mode installed that says it"
+        );
+        below.set_pack(Layer::parse(r#"{"gamecraft_controls": 1, "hold_ms": 400}"#).unwrap());
+        assert_eq!(below.hold_ms(), 400.0, "a pack's is over a mode's");
+        // Resetting everything forgets it with the user's bindings; one action's reset
+        // leaves it.
+        assert!(map.reset(Some("aim")).unwrap().is_empty());
+        assert_eq!(map.hold_ms(), 300.0);
+        assert!(map.reset(None).unwrap().is_empty());
+        assert_eq!(map.hold_ms(), 400.0, "the pack's again");
+        assert!(map.user().is_empty());
+        // What is broken names the key and adds nothing.
+        for (file, said) in [
+            (
+                r#"{"gamecraft_controls": 1, "hold_ms": 0}"#,
+                "`hold_ms` is 0, not a number of milliseconds above 0",
+            ),
+            (
+                r#"{"gamecraft_controls": 1, "hold_ms": 99999}"#,
+                "`hold_ms` is 99999, not a number of milliseconds above 0",
+            ),
+            (
+                r#"{"gamecraft_controls": 1, "hold_ms": "200"}"#,
+                "`hold_ms` is a number of milliseconds above 0 and at most 5000, which has a string",
+            ),
+        ] {
+            let Err(why) = Layer::parse(file) else {
+                panic!("{file} was taken");
+            };
+            assert!(why.contains(said), "{file}: {why}");
+        }
+        // Left out as null: no time, and the bindings are read.
+        let layer = Layer::parse(r#"{"gamecraft_controls": 1, "hold_ms": null}"#).unwrap();
+        assert!(layer.is_empty() && layer.hold_ms().is_none());
+        // The resolver holds the time of its map: a hold of 300 ms turns on at 300, and a
+        // press let go at 250 ms is a click still.
+        let mut map = ActionMap::defaults();
+        map.set_user(Layer::parse(r#"{"gamecraft_controls": 1, "hold_ms": 300}"#).unwrap());
+        let mut r = Resolver::new(&map);
+        r.button(Input::MouseRight, true, 0.0);
+        r.advance(299.0);
+        assert!(!r.level("focus"), "not yet: the hold is 300 ms now");
+        r.button(Input::MouseRight, false, 299.0);
+        assert!(
+            r.level("aim") && !r.level("focus"),
+            "let go at 299 ms: a click"
+        );
+        r.unlatch("aim");
+        r.button(Input::MouseRight, true, 1000.0);
+        r.button(Input::MouseRight, false, 1250.0);
+        assert!(r.level("aim"), "250 ms is a click when the hold is 300 ms");
+        r.unlatch("aim");
+        r.button(Input::MouseRight, true, 2000.0);
+        r.advance(2300.0);
+        assert!(r.level("focus"), "on at 300 ms");
+        r.button(Input::MouseRight, false, 2300.0);
+        assert!(
+            !r.level("focus") && !r.level("aim"),
+            "at the hold's time it is a hold: no click"
+        );
+        // The map moves while the button is held: the release of a press from before is no
+        // click, and what is pressed after holds for the new time.
+        r.button(Input::MouseRight, true, 3000.0);
+        map.set_user(Layer::parse(r#"{"gamecraft_controls": 1, "hold_ms": 100}"#).unwrap());
+        r.rebind(&map);
+        r.button(Input::MouseRight, false, 3050.0);
+        assert!(
+            !r.level("aim") && !r.level("focus"),
+            "a press from before the map moved lets go as no click"
+        );
+        r.button(Input::MouseRight, true, 4000.0);
+        r.advance(4100.0);
+        assert!(r.level("focus"), "on at 100 ms now");
+    }
+
+    #[test]
+    fn a_click_and_a_hold_share_a_button_but_a_press_beside_them_is_a_conflict() {
+        // The defaults: aim on a click and focus on a hold of the right mouse button, which
+        // is how one button does two things: not a conflict.
+        let map = ActionMap::defaults();
+        assert!(map.conflicts().is_empty(), "{:?}", map.conflicts());
+        // A third action on a plain press of the same button acts with each: the conflict
+        // names all three, as two plain bindings of other actions would.
+        let mut map = ActionMap::defaults();
+        map.set_user(
+            Layer::parse(r#"{"gamecraft_controls": 1, "bindings": {"reload": ["MouseRight"]}}"#)
+                .unwrap(),
+        );
+        let conflicts = map.conflicts();
+        assert_eq!(conflicts.len(), 1, "{conflicts:?}");
+        assert_eq!(
+            (conflicts[0].input, conflicts[0].modifiers),
+            (Input::MouseRight, Modifiers::NONE)
+        );
+        let ids: Vec<&str> = conflicts[0].actions.iter().map(|(id, _)| *id).collect();
+        assert_eq!(ids, ["aim", "focus", "reload"]);
+        // Two clicks, or two holds, of other actions on one key are a conflict; a click and a
+        // hold are not, whichever actions they are on.
+        let mut map = ActionMap::defaults();
+        map.set_user(
+            Layer::parse(
+                r#"{"gamecraft_controls": 1, "bindings": {
+                    "crouch": [{"input": "KeyC", "trigger": "click"}],
+                    "prone": [{"input": "KeyC", "trigger": "hold"}],
+                    "reload": [{"input": "KeyX", "trigger": "click"}],
+                    "interact": [{"input": "KeyX", "trigger": "click"}],
+                    "run": [{"input": "KeyZ", "trigger": "hold"}],
+                    "jump": [{"input": "KeyZ", "trigger": "hold"}]}}"#,
+            )
+            .unwrap(),
+        );
+        let conflicts: Vec<(Input, Vec<&str>)> = map
+            .conflicts()
+            .into_iter()
+            .map(|c| (c.input, c.actions.iter().map(|(id, _)| *id).collect()))
+            .collect();
+        assert_eq!(
+            conflicts,
+            [
+                (Input::KeyX, vec!["reload", "interact"]),
+                (Input::KeyZ, vec!["run", "jump"])
+            ]
+        );
+        // A click and a hold on one action are two bindings of one action, as ever.
+        let mut map = ActionMap::defaults();
+        map.set_user(
+            Layer::parse(
+                r#"{"gamecraft_controls": 1, "bindings": {"interact": [
+                    {"input": "KeyE", "trigger": "click"}, {"input": "KeyE", "trigger": "hold"}]}}"#,
+            )
+            .unwrap(),
+        );
+        assert!(map.conflicts().is_empty(), "{:?}", map.conflicts());
     }
 
     #[test]
@@ -2816,7 +3242,6 @@ mod tests {
             ("pause", Input::KeyP),
             ("release", Input::Escape),
             ("run", Input::PadLeftThumb),
-            ("aim", Input::MouseRight),
             ("aim", Input::PadLeftTrigger2),
             ("move_forward", Input::PadLeftStickY),
             ("move_right", Input::PadLeftStickX),
@@ -2840,9 +3265,22 @@ mod tests {
                 "{id} {input:?}"
             );
         }
-        // The pad's left trigger aims, as the right mouse button does; it no longer runs.
+        // The pad's left trigger aims while it is held; it no longer runs. The right mouse
+        // button is one button with two actions: a click toggles the aim, a hold focuses.
         let (run, _) = defaults.bindings("run").unwrap();
         assert!(!run.iter().any(|b| b.input == Input::PadLeftTrigger2));
+        assert_eq!(
+            defaults.bindings("aim").unwrap().0,
+            &[
+                Binding::trigger(Input::MouseRight, Trigger::Click),
+                Binding::press(Input::PadLeftTrigger2),
+            ][..]
+        );
+        assert_eq!(
+            defaults.bindings("focus").unwrap().0,
+            &[Binding::trigger(Input::MouseRight, Trigger::Hold)][..]
+        );
+        assert_eq!(defaults.hold_ms(), HOLD_MS);
         // The plain wheel is the pace's: a step faster up, slower down. Nothing else is on it
         // (the stance's axis is bound to nothing by default).
         assert_eq!(

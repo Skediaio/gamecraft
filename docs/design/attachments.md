@@ -192,6 +192,12 @@ dot is a collimated reticle drawn on the sight's axis*):
   dot is seen while the eye is within it. Left out, the node's scale is taken: the smaller of the
   two axes of the lens's plane (a node scaled to 13 mm is a lens of 13 mm). A node that is
   neither is a warning and no reticle: give the radius.
+- `focus_zoom` and `focus_steady`: how the view focuses through the optic while the aim button
+  is held past a click (`held-weapon.md`, *Focus*): the share of the view's field of view that
+  is left, 0.3 to 1 (1: no zoom, a red dot the game decides should not zoom; default 0.67, an
+  estimate), and the share of the weapon's sway that is left then, 0 to 1 (default 1: no
+  change). Either that is out of its range or not a number is refused: a warning names the
+  field and the default is used.
 
 Every field left out takes its default. A field that is broken is a warning that names it, and
 the nearest value is used; a reticle that cannot be drawn is a warning and none. The declaration
@@ -199,7 +205,7 @@ is derived data, as the sockets are: read with them in one walk
 (`gamecraft_project::lod::declared`), in no file of the world and in nothing of the state hash,
 and nothing in the simulation moves for it. `asset.list` reports each reticle with its node, what
 it says of the dot, and where the lens is (`position`) and which way the sight looks (`axis`), in
-the asset's own axes. A model declares at most 8. The first of them is the optic's lens, the
+the asset's own axes, and its focus (`focus_zoom`, `focus_steady`). A model declares at most 8. The first of them is the optic's lens, the
 `lens_m` of its `held`: a held weapon is aimed on it (*Held weapon*), and an optic none of
 whose reticles can be drawn has no lens.
 

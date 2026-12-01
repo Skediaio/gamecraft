@@ -1583,6 +1583,17 @@ fn asset_list_names_the_reticles_a_model_declares_and_what_is_broken_in_them() {
     optic(json!({"radius_moa": "big", "aperture_m": 0.013}), "broken");
     // A node whose reticle cannot be drawn: a warning, and none.
     optic(json!({"shape": "ring", "aperture_m": 0.013}), "ring");
+    // An optic that declares its focus: through it the view does not zoom, and the weapon is
+    // held to a quarter of its sway (`design/held-weapon.md`, *Focus*).
+    optic(
+        json!({"aperture_m": 0.013, "focus_zoom": 1.0, "focus_steady": 0.25}),
+        "focused",
+    );
+    // One whose focus is out of range or not a number: the defaults, and a warning each.
+    optic(
+        json!({"aperture_m": 0.013, "focus_zoom": 0.2, "focus_steady": "lots"}),
+        "badfocus",
+    );
     let mut h = host_in(&dir);
     ok(&mut h, "project.open", json!({"path": "demo"}));
     let list = ok(&mut h, "asset.list", json!({}));
@@ -1607,8 +1618,15 @@ fn asset_list_names_the_reticles_a_model_declares_and_what_is_broken_in_them() {
             "aperture_m": 0.013,
             "position": [0.0, 0.25, -0.5],
             "axis": [0.0, 0.0, -1.0],
+            "focus_zoom": 0.67,
+            "focus_steady": 1.0,
         }]),
         "{sight}"
+    );
+    assert_eq!(
+        sight["held"]["lens_focus"],
+        json!({"zoom": 0.67, "steady": 1.0}),
+        "nothing declared: the defaults, with the lens"
     );
     assert_eq!(sight["warnings"], json!([]), "{sight}");
     assert_eq!(sight["triangles"], 12, "the declaration draws no triangle");
@@ -1632,6 +1650,54 @@ fn asset_list_names_the_reticles_a_model_declares_and_what_is_broken_in_them() {
         warning.contains("extras.gamecraft.reticle.shape") && warning.contains("\"ring\""),
         "{warning}"
     );
+    // The focus round-trips: what the file declares is what the listing says.
+    let focused = asset("models/focused.gltf");
+    assert_eq!(
+        (
+            focused["reticles"][0]["focus_zoom"].clone(),
+            focused["reticles"][0]["focus_steady"].clone(),
+            focused["held"]["lens_focus"].clone(),
+            focused["warnings"].clone()
+        ),
+        (
+            json!(1.0),
+            json!(0.25),
+            json!({"zoom": 1.0, "steady": 0.25}),
+            json!([])
+        ),
+        "{focused}"
+    );
+    let bad = asset("models/badfocus.gltf");
+    assert_eq!(
+        bad["reticles"][0]["focus_zoom"],
+        json!(0.67),
+        "out of range: refused, the default"
+    );
+    assert_eq!(
+        bad["reticles"][0]["focus_steady"],
+        json!(1.0),
+        "not a number: refused, the default"
+    );
+    assert_eq!(
+        bad["held"]["lens_focus"],
+        json!({"zoom": 0.67, "steady": 1.0})
+    );
+    let warnings = bad["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    for (field, said) in [
+        ("focus_zoom", "is 0.2, not a number from 0.3 to 1"),
+        ("focus_steady", "is \"lots\", not a number from 0 to 1"),
+    ] {
+        let warning = warnings
+            .iter()
+            .filter_map(Value::as_str)
+            .find(|w| w.contains(&format!("extras.gamecraft.reticle.{field}")))
+            .unwrap_or_else(|| panic!("no warning names {field}: {warnings:?}"));
+        assert!(
+            warning.contains(said) && warning.contains("default"),
+            "{warning}"
+        );
+    }
 }
 
 // ------------------------------------------------- a road's images are assets

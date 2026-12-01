@@ -1,8 +1,9 @@
-//! The held weapon of the window, without a GPU: the aim button is an input field the
-//! simulation hears; in the first person the weapon moves to the sights over a quarter of a
-//! second while the view narrows, and back when the button is let go; a fast look hangs it a
-//! little behind and it settles; walking bobs it, running a quarter more, and the camera
-//! itself does not move. In the third person none of that is drawn.
+//! The held weapon of the window, without a GPU: a click of the aim button is an input field
+//! the simulation hears; in the first person the weapon moves to the sights over a quarter of
+//! a second while the view narrows, and back at a second click; holding the button past a
+//! click focuses the view (it narrows further, the aim is not toggled); a fast look hangs the
+//! weapon a little behind and it settles; walking bobs it, running a quarter more, and the
+//! camera itself does not move. In the third person none of that is drawn.
 
 // Integration tests are compiled as their own crates, outside `cfg(test)`, so clippy.toml's
 // test allowances do not reach them. The window's camera maths is for display only, never for
@@ -18,8 +19,9 @@
 use gamecraft::game::{Game, Start};
 use gamecraft::input::{Controls, Key};
 use gamecraft::rig::{FOV_DEG, ViewMode};
-use gamecraft_render::held::{AIM_FOV_SHARE, AIM_TIME_S, Held};
+use gamecraft_render::held::{AIM_FOV_SHARE, AIM_TIME_S, FOCUS_EASE_S, Held};
 use gamecraft_sim::DT;
+use gamecraft_world::held::{FOCUS_STEADY_MAX, FOCUS_ZOOM_DEFAULT, Focus};
 use gamecraft_world::{Character, Component, EntityDraft, Terrain, TerrainSource, World};
 use serde_json::json;
 
@@ -64,32 +66,49 @@ fn near(a: f64, b: f64) -> bool {
     (a - b).abs() <= 1e-6
 }
 
+/// A click of the aim button: pressed and let go within the click's time.
+fn click_aim(game: &mut Game) {
+    game.aim(true);
+    game.aim(false);
+}
+
 #[test]
-fn the_aim_button_is_an_input_field() {
+fn the_aim_button_is_an_input_field_toggled_by_a_click() {
     let mut c = Controls::new(0.0);
     assert!(!c.record().aiming);
+    // The press alone is nothing: the aim toggles on the release of a short press.
     c.set_aim(true);
+    let r = c.record();
+    assert!(!r.aiming);
+    assert_eq!(
+        r.params(gamecraft_world::EntityId(7))["aiming"],
+        json!(false)
+    );
+    c.set_aim(false);
     let r = c.record();
     assert!(r.aiming);
     assert_eq!(
         r.params(gamecraft_world::EntityId(7))["aiming"],
         json!(true)
     );
+    c.set_aim(true);
     c.set_aim(false);
-    assert!(!c.record().aiming);
+    assert!(!c.record().aiming, "a second click: off");
     // Let go with every other key (the window lost the focus).
     c.set_aim(true);
+    c.set_aim(false);
+    assert!(c.record().aiming);
     c.release_all();
     assert!(!c.record().aiming);
 }
 
 #[test]
-fn holding_aim_moves_the_weapon_to_the_sights_and_narrows_the_view() {
+fn a_click_of_aim_moves_the_weapon_to_the_sights_and_narrows_the_view() {
     let mut game = first_person();
     assert_eq!(game.view(), ViewMode::FirstPerson);
     assert_eq!(game.held(), Some(Held::HIP));
     assert!(near(game.camera(16.0 / 9.0).fov_y_deg, FOV_DEG));
-    game.aim(true);
+    click_aim(&mut game);
     frames(&mut game, 1);
     let state = game.session_mut().run("sim.state", &json!({})).unwrap();
     assert_eq!(state["inputs"][0]["aiming"], json!(true));
@@ -115,9 +134,9 @@ fn holding_aim_moves_the_weapon_to_the_sights_and_narrows_the_view() {
         game.camera(16.0 / 9.0).fov_y_deg
     );
     frames(&mut game, 30);
-    assert!(near(game.held().unwrap().aim, 1.0), "it stays while held");
-    // Let go: the stated time back, and the view with it.
-    game.aim(false);
+    assert!(near(game.held().unwrap().aim, 1.0), "it stays aimed");
+    // A second click: the stated time back, and the view with it.
+    click_aim(&mut game);
     frames(&mut game, 1);
     let state = game.session_mut().run("sim.state", &json!({})).unwrap();
     assert_eq!(state["inputs"][0]["aiming"], json!(false));
@@ -129,10 +148,124 @@ fn holding_aim_moves_the_weapon_to_the_sights_and_narrows_the_view() {
     game.key(Key::ToggleView, false);
     assert_eq!(game.view(), ViewMode::ThirdPerson);
     assert_eq!(game.held(), None);
-    game.aim(true);
+    click_aim(&mut game);
     frames(&mut game, 30);
     assert_eq!(game.held(), None);
     assert!(near(game.camera(16.0 / 9.0).fov_y_deg, FOV_DEG));
+    assert!(
+        game.session_mut().run("sim.state", &json!({})).unwrap()["inputs"][0]["aiming"]
+            == json!(true),
+        "the simulation hears the aim in the third person too"
+    );
+}
+
+/// Frames until `on` is true, and how many that took.
+fn frames_until(game: &mut Game, on: impl Fn(&Game) -> bool) -> u32 {
+    let mut count = 0;
+    while !on(game) {
+        game.frame(DT);
+        count += 1;
+        assert!(count < 1000, "never");
+    }
+    count
+}
+
+/// Holding the aim button past a click focuses the view: nothing happens on the press or
+/// before the hold's time, then over a fifth of a second the field of view narrows to the
+/// default share of what is carried (nothing here), and it comes back when the button is let
+/// go; the aim is never toggled, and the simulation hears none of it. Aimed by a click, the
+/// focus narrows the sight picture further: the base times the aim's share times the focus's.
+#[test]
+fn holding_the_aim_button_focuses_the_view_and_never_toggles_the_aim() {
+    let mut game = first_person();
+    frames(&mut game, 5);
+    assert!(!game.focusing() && !aiming(&mut game));
+    game.aim(true);
+    frames(&mut game, 1);
+    assert!(
+        !game.focusing() && !aiming(&mut game),
+        "the press alone does nothing"
+    );
+    let held = frames_until(&mut game, |g| g.focusing());
+    assert!(
+        held >= 11 && held <= 13,
+        "{held} frames to the hold's time (200 ms)"
+    );
+    assert_eq!(game.focus(), 0.0, "nothing at the instant it turns on");
+    assert!(!aiming(&mut game), "a hold never toggles the aim");
+    assert!(near(game.camera(16.0 / 9.0).fov_y_deg, FOV_DEG));
+    // Half the ease: half the narrowing; the whole at its end.
+    frames(&mut game, 6);
+    assert!(near(game.focus(), 0.5), "{}", game.focus());
+    let half = game.camera(16.0 / 9.0).fov_y_deg;
+    let want = FOV_DEG * (1.0 - (1.0 - FOCUS_ZOOM_DEFAULT) * 0.5);
+    assert!(near(half, want), "{half} against {want}");
+    frames(&mut game, 6);
+    assert!(near(game.focus(), 1.0), "{}", game.focus());
+    let focused = game.camera(16.0 / 9.0).fov_y_deg;
+    assert!(near(focused, FOV_DEG * FOCUS_ZOOM_DEFAULT), "{focused}");
+    frames(&mut game, 30);
+    assert!(near(game.focus(), 1.0), "held on, it stays");
+    assert!(!aiming(&mut game));
+    assert_eq!(game.held().unwrap().aim, 0.0, "at the hip all along");
+    // Let go: the frame that sees the release starts the way back from where it is (nothing
+    // moves at that instant), then back over the same time, and the view with it.
+    game.aim(false);
+    frames(&mut game, 1);
+    assert!(
+        near(game.focus(), 1.0),
+        "nothing at the instant of the release"
+    );
+    frames(&mut game, 6);
+    assert!(near(game.focus(), 0.5), "{}", game.focus());
+    frames(&mut game, 6);
+    assert!(near(game.focus(), 0.0), "{}", game.focus());
+    assert!(!game.focusing());
+    assert!(near(game.camera(16.0 / 9.0).fov_y_deg, FOV_DEG));
+    assert!(!aiming(&mut game), "the release of a hold is no click");
+    // Aimed by a click, then a hold: the sight picture narrows further, 70 x 0.88 x 0.67,
+    // and the aim stands when the button is let go.
+    click_aim(&mut game);
+    frames(&mut game, 20);
+    assert!(aiming(&mut game) && near(game.held().unwrap().aim, 1.0));
+    assert!(near(
+        game.camera(16.0 / 9.0).fov_y_deg,
+        FOV_DEG * AIM_FOV_SHARE
+    ));
+    game.aim(true);
+    frames_until(&mut game, |g| g.focusing());
+    frames(&mut game, 13);
+    assert!(near(game.focus(), 1.0), "{}", game.focus());
+    let both = game.camera(16.0 / 9.0).fov_y_deg;
+    assert!(
+        near(both, FOV_DEG * AIM_FOV_SHARE * FOCUS_ZOOM_DEFAULT),
+        "{both}"
+    );
+    game.aim(false);
+    frames(&mut game, 13);
+    assert!(near(game.focus(), 0.0));
+    assert!(aiming(&mut game), "the click's aim stands");
+    assert!(near(
+        game.camera(16.0 / 9.0).fov_y_deg,
+        FOV_DEG * AIM_FOV_SHARE
+    ));
+    // In the third person the view never narrows, focused or not.
+    game.key(Key::ToggleView, true);
+    game.key(Key::ToggleView, false);
+    game.aim(true);
+    frames_until(&mut game, |g| g.focusing());
+    frames(&mut game, 13);
+    assert!(near(game.focus(), 1.0));
+    assert!(near(game.camera(16.0 / 9.0).fov_y_deg, FOV_DEG));
+    game.aim(false);
+    // The time of the ease is the stated one.
+    assert_eq!(FOCUS_EASE_S, 0.2);
+    assert_eq!(Focus::default().steady, FOCUS_STEADY_MAX);
+}
+
+/// Whether the simulation hears the player aiming.
+fn aiming(game: &mut Game) -> bool {
+    game.session_mut().run("sim.state", &json!({})).unwrap()["inputs"][0]["aiming"] == json!(true)
 }
 
 #[test]
@@ -182,7 +315,7 @@ fn walking_bobs_the_weapon_less_when_aimed_and_standing_does_not() {
     assert_eq!(game.held().unwrap().bob_m, [0.0; 2]);
     game.key(Key::Forward, true);
     let (mut hip, mut aimed) = (0.0_f64, 0.0_f64);
-    game.aim(true);
+    click_aim(&mut game);
     // The first steps: the bob grows with the speed; the aim takes its time.
     for _ in 0..120 {
         game.frame(DT);

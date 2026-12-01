@@ -31,7 +31,6 @@ use winit::event::{
     DeviceEvent, DeviceId, ElementState, MouseButton, MouseScrollDelta, WindowEvent,
 };
 use winit::event_loop::{ActiveEventLoop, EventLoop};
-use winit::keyboard::PhysicalKey;
 use winit::window::{CursorGrabMode, Window, WindowId};
 
 /// Frames after the pointer locks during which mouse movement is ignored: a browser can
@@ -680,28 +679,41 @@ impl ApplicationHandler for App {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(size) => self.screen.resized(size.width, size.height),
             WindowEvent::KeyboardInput { event, .. } => {
-                let PhysicalKey::Code(code) = event.physical_key else {
-                    return;
-                };
-                if event.repeat {
-                    return;
-                }
-                let pressed = event.state == ElementState::Pressed;
-                // What the key types, for a search that is open (the game master's list).
-                if pressed
-                    && let Some(text) = event.text.as_ref().filter(|t| !t.is_empty())
-                    && let Some(game) = &mut self.game
-                {
-                    game.text(text);
-                }
-                let Some(input) = crate::keys::input_of(code) else {
-                    return;
-                };
                 let Some(game) = &mut self.game else {
                     return;
                 };
+                let pressed = event.state == ElementState::Pressed;
                 let (release, confined) = {
-                    let release = game.input(input, pressed) == Some(Action::Release);
+                    let release = crate::keys::key_event(
+                        game,
+                        &event.physical_key,
+                        pressed,
+                        event.repeat,
+                        event.text.as_deref(),
+                    );
+                    (release, game.pointer_confined())
+                };
+                if release {
+                    self.release();
+                }
+                if let Some(window) = &self.window {
+                    confine_cursor(window, self.captured, &mut self.confined, confined);
+                }
+            }
+            WindowEvent::ModifiersChanged(modifiers) => {
+                // A modifier key's own event does not reach every window; this does, so the
+                // keys are pressed and let go from it too (`keys::modifiers_changed`).
+                let Some(game) = &mut self.game else {
+                    return;
+                };
+                let state = modifiers.state();
+                let (release, confined) = {
+                    let release = crate::keys::modifiers_changed(
+                        game,
+                        state.control_key(),
+                        state.shift_key(),
+                        state.alt_key(),
+                    );
                     (release, game.pointer_confined())
                 };
                 if release {

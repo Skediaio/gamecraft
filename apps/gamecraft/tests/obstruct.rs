@@ -239,11 +239,13 @@ fn a_wall_in_front_of_the_muzzle_draws_the_weapon_back_and_turns_it_up() {
 fn against_a_wall_the_aim_is_let_go_and_it_comes_back_stepping_away() {
     let mut game = open(world(Some(0.4), true));
     frames(&mut game, 5);
+    // A click toggles the aim on; it stays latched, as a held button used to keep it on.
     game.aim(true);
+    game.aim(false);
     frames(&mut game, 1);
     assert!(aiming(&mut game), "aimed before the wall is seen");
     // The wall: the simulation does not hear the aim from the next step, and the weapon stays
-    // at the hip (it leaves the sights), though the button is held.
+    // at the hip (it leaves the sights), though the aim is latched on.
     draw(&mut game);
     frames(&mut game, 1);
     assert!(!aiming(&mut game), "not aimed against a wall");
@@ -252,8 +254,8 @@ fn against_a_wall_the_aim_is_let_go_and_it_comes_back_stepping_away() {
         assert_eq!(held.aim, 0.0, "{held:?}");
     }
     assert!(!aiming(&mut game));
-    // Stepping back out of the wall: once the muzzle is clear, the aim returns (the button is
-    // held all along) and the weapon goes where it was held.
+    // Stepping back out of the wall: once the muzzle is clear, the aim returns (it is latched
+    // on all along) and the weapon goes where it was.
     game.key(Key::Back, true);
     let mut clear_again = 0;
     for _ in 0..150 {
@@ -278,11 +280,12 @@ fn against_a_wall_the_aim_is_let_go_and_it_comes_back_stepping_away() {
     }
     assert!(
         game.held().unwrap().aim > 0.99,
-        "aimed again while the button is held: {:?}",
+        "aimed again while the aim is latched on: {:?}",
         game.held()
     );
     assert!(aiming(&mut game));
-    // Let go of the button in the open: the hip, as before any of this.
+    // A second click in the open: the hip, as before any of this.
+    game.aim(true);
     game.aim(false);
     frames(&mut game, 20);
     assert_eq!(game.held().unwrap().aim, 0.0);
@@ -291,6 +294,7 @@ fn against_a_wall_the_aim_is_let_go_and_it_comes_back_stepping_away() {
     game.key(Key::ToggleView, true);
     game.key(Key::ToggleView, false);
     game.aim(true);
+    game.aim(false);
     frames(&mut game, 1);
     let camera = game.camera(16.0 / 9.0);
     assert_eq!(game.held_from(&camera), None);

@@ -11,8 +11,10 @@
 //! pointer) as [`Action`]s, and those of a mode of the window that is on (the game master's,
 //! `gamecraft-gm`) by id ([`Controls::take_mode_fired`], [`Controls::held`]). A window hands it
 //! the host's map whenever that moves ([`Controls::set_map`]) and the time that passes
-//! ([`Controls::advance_ms`]); the triggers (hold, toggle, double tap, long press) need nothing
-//! else.
+//! ([`Controls::advance_ms`]); the triggers (hold, click, toggle, double tap, long press) need
+//! nothing else. The aim button is one button with two actions: a click toggles `aiming` (the
+//! record's field is the toggled state, on the release of a short press) and holding it is
+//! [`Controls::focusing`], which the window's view alone hears.
 //!
 //! The stance, the lean, the free look and the pace are actions whose buttons and axes the
 //! record turns into the fields the simulation knows ([`InputRecord`]): crouch and prone name
@@ -58,6 +60,10 @@ const OWN_FIELDS: [&str; 19] = [
     "lean_adjust",
     "free_look",
 ];
+
+/// The window's actions the window reads as a level from frame to frame, so their turning on
+/// is nothing that fires: `focus` ([`Controls::focusing`]).
+const LEVELS: [&str; 1] = ["focus"];
 
 /// How far the head looks up or down, degrees, as the simulation allows it.
 pub use gamecraft_sim::MAX_PITCH_DEG as HEAD_PITCH_LIMIT_DEG;
@@ -342,9 +348,9 @@ pub struct Controls {
     /// The pace steps asked for and not given yet, beyond the one of the tick they were
     /// asked in (a wheel turned fast): one a tick more ([`InputRecord::pace_adjust`]).
     pace_steps: i32,
-    /// The stance's buttons as they were when the tick before ran ([`StanceLevels`]): a step
-    /// is asked when `stance_up` or `stance_down` goes down, and the stance is named when
-    /// crouch or prone changes.
+    /// The stance's buttons as the tick before left them ([`StanceLevels`]): a step is asked
+    /// when `stance_up` or `stance_down` goes down, and the stance is named when crouch or
+    /// prone changes.
     before: StanceLevels,
     /// A press of jump stood the character up (crouch or prone was on): the record says no
     /// jump until the key is let go, so the hold never jumps.
@@ -629,6 +635,27 @@ impl Controls {
         self.resolver.level(action)
     }
 
+    /// Whether `input` is held now: the window said it went down and not yet up
+    /// ([`Resolver::is_held`]). What tells a modifier the platform announces
+    /// ([`crate::keys::modifiers_changed`]) from one the window already has.
+    pub fn is_held(&self, input: Input) -> bool {
+        self.resolver.is_held(input)
+    }
+
+    /// Whether the aim button is held past a click: the window's `focus` action, on from the
+    /// hold's time until the button is let go (`docs/design/held-weapon.md`, *Focus*). The
+    /// view narrows and the weapon steadies; nothing of it reaches the simulation.
+    pub fn focusing(&self) -> bool {
+        self.resolver.level("focus")
+    }
+
+    /// Puts button `action` off when it is latched on by a `click`, a `toggle` or a
+    /// `double_tap` binding, whatever its key ([`Resolver::unlatch`]): the next press of
+    /// such a binding turns it on again.
+    pub fn unlatch(&mut self, action: &str) {
+        self.resolver.unlatch(action);
+    }
+
     /// The value of the held axis `action`, -1 to 1, as held now (0 for no such axis): for
     /// an axis the window reads itself from frame to frame (a mode's flight).
     pub fn axis(&self, action: &str) -> f64 {
@@ -636,9 +663,13 @@ impl Controls {
     }
 
     /// Moves the actions the resolver fired into the queues: the window's own
-    /// ([`Controls::take_actions`]) and the modes' ([`Controls::take_mode_fired`]).
+    /// ([`Controls::take_actions`]) and the modes' ([`Controls::take_mode_fired`]). An
+    /// action the window reads as a level ([`LEVELS`]) fires nothing here.
     fn collect(&mut self) {
         for id in self.resolver.take_fired() {
+            if LEVELS.contains(&id) {
+                continue;
+            }
             if let Some(action) = Action::of(id) {
                 self.actions.push_back(action);
             } else if action_of(id).is_some_and(|a| a.output == Output::Window) {
@@ -712,10 +743,10 @@ impl Controls {
 
     /// A tick ran with the current record: the taps have been seen, the relative axes start
     /// over (their change is the next tick's), one of the stance steps asked for is given and
-    /// the rest wait, the same for the pace steps, the stance's buttons are those of this tick
-    /// now (what they asked for was in the record), and a head let go of free look looks
-    /// forward again. A hold or a long
-    /// press that is due fires its window action here too.
+    /// the rest wait, the same for the pace steps, the stance's buttons are those the tick has
+    /// left (a tap or a long press that was this tick's is over: what it asked stands), and a
+    /// head let go of free look looks forward again. A hold or a long press that is due fires
+    /// its window action here too.
     pub fn ticked(&mut self) {
         if self.stands_up(self.stance_levels()) {
             // The press stood the character up: a toggled crouch or prone is turned off with
@@ -730,12 +761,15 @@ impl Controls {
         self.stance_steps = asked - asked.signum();
         let asked = self.pace_asked();
         self.pace_steps = asked - asked.signum();
-        self.before = self.stance_levels();
         if !self.resolver.level("free_look") {
             self.head_yaw_deg = 0.0;
             self.head_pitch_deg = 0.0;
         }
         self.resolver.ticked();
+        // The stance's buttons as the tick has left them: a tap or a long press that was this
+        // tick's is over now, so what it asked stands until the buttons say otherwise (the
+        // tick after a long press does not ask the stance the other buttons name).
+        self.before = self.stance_levels();
         self.collect();
     }
 

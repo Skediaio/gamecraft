@@ -871,7 +871,8 @@ Pulled forward in part (2026-11-28, play tests):
   optic), and running bobs the weapon by a quarter more than walking at 1.4 times its cadence
   (it swung twice as far, three times as fast); the camera itself does not bob.
   Open: a visible pose of
-  the arms, a magnifying optic's field of view, a second hold for a sidearm.
+  the arms, a magnifying optic's own picture (its field of view while the aim button is held
+  is the focus's since 2026-12-01, below), a second hold for a sidearm.
 - ~~**The held weapon stays out of the walls, and lies on the ground**~~: done 2026-11-29,
   from the owner's play test (walking into a wall drew the optic and the receiver through its
   face; lying split the weapon, its lower part under the terrain)
@@ -882,6 +883,26 @@ Pulled forward in part (2026-11-28, play tests):
   input the player could give anyway. Lying, the weapon rests at the height of its sight and
   its muzzle stays over the ground. Open: `view.render` has no solids index, so a picture is
   not kept out of a wall.
+- ~~**Focus zoom: a click of the aim button toggles the aim, holding it focuses the view**~~:
+  done 2026-12-01, from a play test (`design/controls.md`, *A click and a hold on one button*;
+  `design/held-weapon.md`, *Focus*). A `click` trigger beside the `hold` on one button: the
+  aim toggles on the release of a short press, a press held past `hold_ms` (200 ms, data of the
+  controls file) is the window's `focus` action, and the simulation hears only the toggled
+  `aiming`. While focused the view's field of view eases (0.2 s) to the `focus_zoom` of what
+  is carried (0.67 by default, an estimate for the play test to match; 1.0 for a red dot that
+  should not zoom), declared by a weapon's hold and by an optic's reticle, and the weapon's
+  sway is steadied by `focus_steady` (the hook for a stamina limit later; none now). The same
+  play test's two faults were fixed with it: a long press on the stance latched nothing (the
+  tick after asked the crouch back), and a held Alt did nothing for free look in the native
+  window on some desktops (the window now takes the modifier keys from the platform's word
+  too). Open from the same play test's requests:
+  - **A held view**: a key raises a held item's view (binoculars, a compass) with its own
+    field of view and a full-screen overlay; the heading or position it shows is bindable, for
+    a needle or a dial.
+  - **A map screen**: full screen, the pack's image with a world-to-image transform, pan and
+    zoom, the held compass laid on the sheet, a ruler and a protractor, drawing and markers
+    with text, the grid reference under the cursor; private markers first, no own-position
+    marker.
 - **A fall hurts** (the owner's play test of 2026-11-29: a jump off a building cost nothing):
   done 2026-11-29 (`design/falls.md`). A character with `health` that lands faster than
   6 m/s (a 1.8 m drop) loses health by the impact speed, is down at 11.5 m/s (a 6.7 m drop, two
@@ -893,7 +914,9 @@ Begun 2026-11-28 out of turn, at the owner's request: **the controls are data**
 (`design/controls.md`, `decisions.md`). Named actions (buttons, held axes, relative axes) with
 bindings (a device input by its physical name, modifiers, a trigger, a scale), layered as the
 engine's defaults, a pack's `controls.json` and the user's own overrides; a resolver tells a
-hold, a toggle, a double tap and a long press apart, and Ctrl and the wheel adjust the stance
+hold, a click, a toggle, a double tap and a long press apart (the hold's time is the file's
+`hold_ms`, 200 ms; a click and a hold of two actions on one button are how one button does two
+things, 2026-12-01), and Ctrl and the wheel adjust the stance
 while the plain wheel steps the walking pace (`pace_adjust`, bound by default since 2026-11-30;
 nothing was on the plain wheel before). The host commands `input.actions`, `input.bind`,
 `input.unbind`, `input.reset` and `input.conflicts` read and change the map; the window's

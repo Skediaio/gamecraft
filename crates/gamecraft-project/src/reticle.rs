@@ -18,12 +18,22 @@
 //! value is used. A reticle that cannot be drawn (a shape that is not known, a lens without a
 //! usable aperture, a declaration that is not an object) is a warning and none.
 //!
+//! The focus through the optic is declared here too (`docs/design/held-weapon.md`, *Focus*):
+//! `focus_zoom`, the share of the view's field of view left while the aim button is held past
+//! a click (0.3 to 1; left out, 0.67, an estimate to be matched by a play test), and
+//! `focus_steady`, the share of the weapon's sway left then (0 to 1; left out, 1: no change).
+//! Either that is not a number in its range is refused: a warning names the field and the
+//! default is used.
+//!
 //! Derived data, like the sockets: the host reads it in the walk that measures them
 //! ([`crate::lod::declared`]) and lists it in `asset.list`; it is in no file of the world and
 //! in nothing of the state hash, and nothing in the simulation moves for it. The renderer
 //! draws the dot.
 
 use gamecraft_math::DMat4;
+use gamecraft_world::held::{
+    FOCUS_STEADY_MAX, FOCUS_STEADY_MIN, FOCUS_ZOOM_DEFAULT, FOCUS_ZOOM_MAX, FOCUS_ZOOM_MIN, Focus,
+};
 use serde_json::Value;
 
 /// Most reticles one model declares; the ones beyond are ignored and said.
@@ -47,12 +57,14 @@ pub const RETICLE_KEY: &str = "reticle";
 /// The key of GameCraft's declarations in a node's `extras`.
 const SETTINGS_KEY: &str = "gamecraft";
 /// The fields of a reticle, as a sentence lists them.
-const FIELDS: [&str; 5] = [
+const FIELDS: [&str; 7] = [
     "shape",
     "radius_moa",
     "color_srgb",
     "brightness",
     "aperture_m",
+    "focus_zoom",
+    "focus_steady",
 ];
 
 /// The shape of a reticle.
@@ -99,6 +111,9 @@ pub struct Reticle {
     /// The node's frame in the asset's own axes, column-major: its origin is the centre of
     /// the lens, its -Z the sight's line and its x and y the axes of the lens's plane.
     pub frame: [f64; 16],
+    /// How the view focuses through the optic while the aim button is held past a click:
+    /// its `focus_zoom` and `focus_steady`, the defaults for what it leaves out.
+    pub focus: Focus,
 }
 
 impl Reticle {
@@ -131,6 +146,7 @@ pub(crate) struct Setting {
     pub color_srgb: [u8; 3],
     pub brightness: f64,
     pub aperture_m: f64,
+    pub focus: Focus,
 }
 
 /// A JSON value in a few words.
@@ -193,6 +209,7 @@ pub(crate) fn read(
         color_srgb: DEFAULT_COLOR_SRGB,
         brightness: DEFAULT_BRIGHTNESS,
         aperture_m: f64::NAN,
+        focus: Focus::default(),
     };
     // The sentence of a broken field `key`, as `number` and `colour` want it: they give what
     // is wrong and what is used.
@@ -251,6 +268,24 @@ pub(crate) fn read(
                 };
                 setting.aperture_m = aperture;
             }
+            "focus_zoom" => {
+                setting.focus.zoom = focus_number(
+                    value,
+                    FOCUS_ZOOM_MIN,
+                    FOCUS_ZOOM_MAX,
+                    FOCUS_ZOOM_DEFAULT,
+                    &mut |text| said(warnings, key, text),
+                );
+            }
+            "focus_steady" => {
+                setting.focus.steady = focus_number(
+                    value,
+                    FOCUS_STEADY_MIN,
+                    FOCUS_STEADY_MAX,
+                    FOCUS_STEADY_MAX,
+                    &mut |text| said(warnings, key, text),
+                );
+            }
             other => warnings.push(format!(
                 "{who}: `extras.{SETTINGS_KEY}.{RETICLE_KEY}.{other}` is not known; read are `{}`",
                 fields()
@@ -275,6 +310,31 @@ pub(crate) fn read(
         setting.aperture_m = aperture;
     }
     Some(setting)
+}
+
+/// The number of a focus field (`focus_zoom`, `focus_steady`): one from `low` to `high` as it
+/// is; anything else, not a number or out of range, is **refused** and `default` is used, with
+/// a sentence through `said` (a zoom that is not a share of the view is a slip, not a wish).
+fn focus_number(
+    value: &Value,
+    low: f64,
+    high: f64,
+    default: f64,
+    said: &mut impl FnMut(String),
+) -> f64 {
+    match value
+        .as_f64()
+        .filter(|v| v.is_finite() && (low..=high).contains(v))
+    {
+        Some(v) => v,
+        None => {
+            said(format!(
+                " is {}, not a number from {low} to {high}; {default} (the default) is used",
+                short(value)
+            ));
+            default
+        }
+    }
 }
 
 /// The number a field declares: one from `low` to `high` as it is; one beyond them the nearest

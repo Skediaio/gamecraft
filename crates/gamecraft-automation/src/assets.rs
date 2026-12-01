@@ -189,8 +189,14 @@ fn held_json(s: &ModelSummary) -> Value {
             "hip_deg": h.hip_deg,
             "eye_relief_m": h.eye_relief_m,
             "sight_m": h.sight_m,
+            "focus_zoom": h.focus.zoom,
+            "focus_steady": h.focus.steady,
         })),
         "lens_m": s.held.lens_m.map(|lens| json!(lens)),
+        "lens_focus": s
+            .held
+            .lens_focus
+            .map(|focus| json!({"zoom": focus.zoom, "steady": focus.steady})),
     })
 }
 
@@ -235,6 +241,8 @@ fn reticles_json(s: &ModelSummary) -> Value {
                     "aperture_m": r.aperture_m,
                     "position": r.centre(),
                     "axis": r.axis(),
+                    "focus_zoom": r.focus.zoom,
+                    "focus_steady": r.focus.steady,
                 })
             })
             .collect(),
@@ -445,8 +453,10 @@ pub(crate) fn asset_specs() -> Vec<CommandSpec> {
              files, triangles, bounds: {min, max} | null, collider: {source: \"colliders\" | \
              \"meshes\" | \"box\", parts, boxes: [{center, half}], note}, sockets: [names], nodes: \
               [names], hides: {socket: [names]}, covers: {socket: [names]}, held: {hold: {hip_m, \
-              hip_deg, eye_relief_m, sight_m} | null, lens_m: [x, y, z] | null}, reticles: [{node, \
-              shape, radius_moa, color_srgb, brightness, aperture_m, position, axis}], skeleton: \
+              hip_deg, eye_relief_m, sight_m, focus_zoom, focus_steady} | null, lens_m: [x, y, z] | \
+              null, lens_focus: {zoom, steady} | null}, reticles: [{node, shape, radius_moa, \
+              color_srgb, brightness, aperture_m, position, axis, focus_zoom, focus_steady}], \
+              skeleton: \
              {skins: [{name, joints, root, depth, refused: sentence | null}], joints, root, \
              depth, names: [names], influences, bind_is_rest, warnings: [sentences]} | null, \
              animations: [{name, duration_s, channels, joints}], lods: \

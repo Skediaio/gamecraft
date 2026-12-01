@@ -10,7 +10,7 @@ use crate::input::{Action, Controls, Key};
 use crate::notices::{Notices, shown_to};
 use crate::pose::{self, Pose, Poses};
 use crate::rig;
-use gamecraft_engine::controls::{ActionMap, Input, Layer};
+use gamecraft_engine::controls::{ActionMap, HOLD_MS, Input, LONG_PRESS_MS, Layer};
 use gamecraft_engine::example_world;
 use gamecraft_math::{DVec3, yaw_forward};
 use gamecraft_render::{Camera, Quality};
@@ -21,6 +21,7 @@ use gamecraft_world::{
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
+use winit::keyboard::{KeyCode, PhysicalKey};
 
 fn close(a: f64, b: f64, tolerance: f64) -> bool {
     (a - b).abs() <= tolerance
@@ -566,6 +567,88 @@ fn a_press_of_jump_stands_a_crouched_character_up_and_never_jumps_from_that_hold
 }
 
 #[test]
+fn a_long_press_latches_the_stance_it_asked() {
+    // One key, two bindings, as a pack or a user may bind them: a tap of C toggles the
+    // crouch, holding C past the threshold asks prone once.
+    let mut map = ActionMap::defaults();
+    map.set_user(
+        Layer::parse(
+            r#"{"gamecraft_controls": 1, "bindings": {
+                "crouch": [{"input": "KeyC", "trigger": "toggle"}],
+                "prone": [{"input": "KeyC", "trigger": "long_press"}]}}"#,
+        )
+        .unwrap(),
+    );
+    let mut c = Controls::with_map(0.0, Arc::new(map));
+    // A short tap is the tap's action: the crouch toggles on, and nothing asks prone.
+    c.input(Input::KeyC, true);
+    assert_eq!(c.record().stance, Some("crouch"));
+    c.ticked();
+    c.advance_ms(LONG_PRESS_MS - 1.0);
+    c.input(Input::KeyC, false);
+    assert_eq!(c.record().stance, None, "no long press fired");
+    c.ticked();
+    assert_eq!(c.record().stance, None, "crouched, as the toggle says");
+    // Held past the threshold: the toggle's press asks the crouch off (standing), then prone
+    // is asked once.
+    c.input(Input::KeyC, true);
+    assert_eq!(c.record().stance, Some("stand"), "the toggle flipped off");
+    c.ticked();
+    c.advance_ms(LONG_PRESS_MS);
+    assert_eq!(c.record().stance, Some("prone"));
+    c.ticked();
+    assert_eq!(
+        c.record().stance,
+        None,
+        "asked once: the hold on repeats nothing and the crouch is not asked back"
+    );
+    c.ticked();
+    assert_eq!(
+        c.record().stance,
+        None,
+        "prone stands while the key is held on"
+    );
+    // The release of the same press does nothing, and the ticks after it neither.
+    c.input(Input::KeyC, false);
+    for _ in 0..10 {
+        c.ticked();
+        assert_eq!(c.record().stance, None, "prone stands");
+    }
+    // A second long press from prone does what the binding says: the toggle's press asks
+    // the crouch, the long press asks prone again, and it latches again.
+    c.input(Input::KeyC, true);
+    assert_eq!(c.record().stance, Some("crouch"), "the toggle flipped on");
+    c.ticked();
+    c.advance_ms(LONG_PRESS_MS);
+    assert_eq!(c.record().stance, Some("prone"), "it fires again");
+    c.ticked();
+    c.input(Input::KeyC, false);
+    for _ in 0..10 {
+        c.ticked();
+        assert_eq!(c.record().stance, None, "prone stands");
+    }
+    // A tap of a plain crouch key that ends before a tick latches the same way: the tick sees
+    // the tap, and the ticks after it do not ask the stance back.
+    let mut map = ActionMap::defaults();
+    map.set_user(
+        Layer::parse(r#"{"gamecraft_controls": 1, "bindings": {"crouch": ["KeyC"]}}"#).unwrap(),
+    );
+    let mut c = Controls::with_map(0.0, Arc::new(map));
+    c.input(Input::KeyC, true);
+    c.input(Input::KeyC, false);
+    assert_eq!(
+        c.record().stance,
+        Some("crouch"),
+        "a tap shorter than a tick reaches one"
+    );
+    c.ticked();
+    for _ in 0..10 {
+        c.ticked();
+        assert_eq!(c.record().stance, None, "crouched, as the tap asked");
+    }
+}
+
+#[test]
 fn a_tap_of_vault_is_one_tick_of_the_record_and_goes_to_sim_input() {
     let mut c = Controls::new(0.0);
     assert_eq!(c.record().extra["vault"], json!(false));
@@ -614,10 +697,37 @@ fn the_eye_keeps_more_than_the_near_plane_of_a_picture_from_what_is_solid() {
 #[test]
 fn the_aim_button_runs_through_the_map_and_the_left_trigger_no_longer_runs() {
     let mut c = Controls::new(0.0);
-    // The right mouse button and the pad's left trigger aim; the stick's click runs.
+    // A click of the right mouse button toggles the aim, on its release: the press alone
+    // does nothing, and a release at 150 ms is a click.
     c.set_aim(true);
-    assert!(c.record().aiming);
+    assert!(!c.record().aiming && !c.focusing(), "nothing on the press");
+    c.advance_ms(150.0);
     c.set_aim(false);
+    assert!(c.record().aiming, "toggled on the release");
+    assert!(!c.focusing());
+    c.ticked();
+    assert!(c.record().aiming, "latched");
+    // Held past the click's time (200 ms): the view focuses and the aim is never toggled.
+    c.set_aim(true);
+    c.advance_ms(HOLD_MS - 1.0);
+    assert!(!c.focusing());
+    c.advance_ms(150.0);
+    assert!(c.focusing(), "on from the hold's time");
+    assert!(c.record().aiming, "a hold never toggles the aim");
+    c.set_aim(false);
+    assert!(
+        !c.focusing() && c.record().aiming,
+        "the release of a hold is no click"
+    );
+    // A second click toggles the aim off: a release at 250 ms of its press would be none.
+    c.set_aim(true);
+    c.advance_ms(250.0);
+    c.set_aim(false);
+    assert!(c.record().aiming, "250 ms is a hold, not a click");
+    c.set_aim(true);
+    c.set_aim(false);
+    assert!(!c.record().aiming, "a click again: off");
+    // The pad's left trigger aims while it is held; the stick's click runs.
     c.input(Input::PadLeftTrigger2, true);
     let r = c.record();
     assert!(r.aiming && !r.run);
@@ -703,6 +813,194 @@ fn the_stance_buttons_the_lean_and_the_free_look_reach_the_simulation_s_fields()
     let r = c.record();
     assert!(r.head_yaw_deg == 0.0 && r.head_pitch_deg == 0.0);
     assert!(close(c.view_yaw_deg(), c.yaw_deg(), 1e-9));
+}
+
+/// A key event of `code` as the window's own handler takes it ([`crate::keys::key_event`]):
+/// the code the event loop runs, without a window.
+fn window_key(game: &mut Game, code: KeyCode, pressed: bool) -> bool {
+    crate::keys::key_event(game, &PhysicalKey::Code(code), pressed, false, None)
+}
+
+/// The head's turn apart from the body in the input stored for the player, degrees
+/// (`head_yaw_deg`, 0 while free look is not on).
+fn stored_head_yaw(game: &mut Game) -> f64 {
+    stored_input(game)["head_yaw_deg"].as_f64().unwrap_or(0.0)
+}
+
+/// Twenty frames: past the hold of a `hold` binding ([`HOLD_MS`]) at sixty a second.
+fn held_a_while(game: &mut Game) {
+    for _ in 0..20 {
+        game.frame(DT);
+    }
+}
+
+#[test]
+fn a_held_alt_reaches_free_look_from_its_key_event_and_from_the_modifiers_alone() {
+    // What most desktops give: the key's own event, then the change of the modifiers.
+    let mut game = Game::new(example_world());
+    game.frame(DT);
+    assert!(!window_key(&mut game, KeyCode::AltLeft, true));
+    crate::keys::modifiers_changed(&mut game, false, false, true);
+    held_a_while(&mut game);
+    game.look(100.0, 0.0);
+    game.frame(DT);
+    let turned = stored_head_yaw(&mut game);
+    assert!(
+        close(turned, -12.0, 1e-9),
+        "the mouse turns the head while Alt is held: {turned}"
+    );
+    window_key(&mut game, KeyCode::AltLeft, false);
+    crate::keys::modifiers_changed(&mut game, false, false, false);
+    game.frame(DT);
+    assert_eq!(stored_head_yaw(&mut game), 0.0, "let go: forward again");
+
+    // What a desktop that keeps a lone Alt to itself gives: the modifiers alone (a play test
+    // on KDE Plasma: neither a held Alt nor a double tap did anything in the native window).
+    let mut game = Game::new(example_world());
+    game.frame(DT);
+    crate::keys::modifiers_changed(&mut game, false, false, true);
+    held_a_while(&mut game);
+    game.look(100.0, 0.0);
+    game.frame(DT);
+    let turned = stored_head_yaw(&mut game);
+    assert!(
+        close(turned, -12.0, 1e-9),
+        "the mouse turns the head while the modifiers say Alt is held: {turned}"
+    );
+    crate::keys::modifiers_changed(&mut game, false, false, false);
+    game.frame(DT);
+    assert_eq!(stored_head_yaw(&mut game), 0.0, "let go: forward again");
+    // A double tap latches free look, from the modifiers alone too.
+    crate::keys::modifiers_changed(&mut game, false, false, true);
+    crate::keys::modifiers_changed(&mut game, false, false, false);
+    crate::keys::modifiers_changed(&mut game, false, false, true);
+    crate::keys::modifiers_changed(&mut game, false, false, false);
+    held_a_while(&mut game);
+    game.look(100.0, 0.0);
+    game.frame(DT);
+    let turned = stored_head_yaw(&mut game);
+    assert!(
+        close(turned, -12.0, 1e-9),
+        "latched by the double tap: the key is up and the head still turns: {turned}"
+    );
+    // A second double tap unlatches it.
+    crate::keys::modifiers_changed(&mut game, false, false, true);
+    crate::keys::modifiers_changed(&mut game, false, false, false);
+    crate::keys::modifiers_changed(&mut game, false, false, true);
+    crate::keys::modifiers_changed(&mut game, false, false, false);
+    game.frame(DT);
+    assert_eq!(
+        stored_head_yaw(&mut game),
+        0.0,
+        "the head looks forward again"
+    );
+    game.look(100.0, 0.0);
+    game.frame(DT);
+    assert_eq!(
+        stored_head_yaw(&mut game),
+        0.0,
+        "the body turns, not the head"
+    );
+
+    // The other way round: the key's events come and the modifiers say nothing new of them.
+    let mut game = Game::new(example_world());
+    game.frame(DT);
+    window_key(&mut game, KeyCode::AltRight, true);
+    held_a_while(&mut game);
+    game.look(100.0, 0.0);
+    game.frame(DT);
+    assert!(
+        close(stored_head_yaw(&mut game), -12.0, 1e-9),
+        "the right Alt key alone"
+    );
+    window_key(&mut game, KeyCode::AltRight, false);
+    game.frame(DT);
+    assert_eq!(stored_head_yaw(&mut game), 0.0);
+}
+
+#[test]
+fn a_modifier_the_modifiers_announce_still_modifies_other_bindings() {
+    // Alt and W run, bound by a user; the Alt comes from the modifiers alone, W from its key.
+    let mut game = Game::new(example_world());
+    game.read_user_controls(Some(
+        r#"{"gamecraft_controls": 1, "bindings": {"run": [{"input": "KeyW", "modifiers": ["alt"]}]}}"#
+            .to_string(),
+    ));
+    game.frame(DT);
+    window_key(&mut game, KeyCode::KeyW, true);
+    game.frame(DT);
+    assert_eq!(
+        stored_input(&mut game)["run"],
+        json!(false),
+        "W alone is not Alt and W"
+    );
+    window_key(&mut game, KeyCode::KeyW, false);
+    crate::keys::modifiers_changed(&mut game, false, false, true);
+    window_key(&mut game, KeyCode::KeyW, true);
+    game.frame(DT);
+    assert_eq!(
+        stored_input(&mut game)["run"],
+        json!(true),
+        "Alt and W runs"
+    );
+    // The modifiers say Alt is let go while W is held on: the binding follows its press, as
+    // ever (the release goes to the binding that won the press), and W pressed again without
+    // Alt does nothing.
+    crate::keys::modifiers_changed(&mut game, false, false, false);
+    game.frame(DT);
+    assert_eq!(
+        stored_input(&mut game)["run"],
+        json!(true),
+        "won by the press: held on"
+    );
+    window_key(&mut game, KeyCode::KeyW, false);
+    game.frame(DT);
+    assert_eq!(stored_input(&mut game)["run"], json!(false));
+    window_key(&mut game, KeyCode::KeyW, true);
+    game.frame(DT);
+    assert_eq!(
+        stored_input(&mut game)["run"],
+        json!(false),
+        "no Alt: nothing"
+    );
+    window_key(&mut game, KeyCode::KeyW, false);
+    // Both kinds of event for one press: the second is no new press (the toggle of a crouch
+    // bound to Alt flips once).
+    game.read_user_controls(Some(
+        r#"{"gamecraft_controls": 1, "bindings": {
+            "run": [], "crouch": [{"input": "AltLeft", "trigger": "toggle"}]}}"#
+            .to_string(),
+    ));
+    game.frame(DT);
+    window_key(&mut game, KeyCode::AltLeft, true);
+    crate::keys::modifiers_changed(&mut game, false, false, true);
+    game.frame(DT);
+    assert_eq!(
+        stored_input(&mut game)["stance"],
+        json!("crouch"),
+        "flipped once"
+    );
+    window_key(&mut game, KeyCode::AltLeft, false);
+    crate::keys::modifiers_changed(&mut game, false, false, false);
+    game.frame(DT);
+    assert_eq!(
+        stored_input(&mut game)["stance"],
+        json!("crouch"),
+        "a toggle: latched"
+    );
+    // The modifiers come first, then the key's own event (X11 gives them so): once still.
+    crate::keys::modifiers_changed(&mut game, false, false, true);
+    window_key(&mut game, KeyCode::AltLeft, true);
+    game.frame(DT);
+    assert_eq!(
+        stored_input(&mut game)["stance"],
+        json!("stand"),
+        "flipped back once"
+    );
+    crate::keys::modifiers_changed(&mut game, false, false, false);
+    window_key(&mut game, KeyCode::AltLeft, false);
+    game.frame(DT);
+    assert_eq!(stored_input(&mut game)["stance"], json!("stand"));
 }
 
 #[test]

@@ -20,10 +20,13 @@
 //! [`Held::obstruct`]).
 //!
 //! **The motions**, all stated numbers: the aim moves over [`AIM_TIME_S`] and narrows the
-//! field of view to [`AIM_FOV_SHARE`] of it; the weapon's look hangs a little behind a fast
-//! turn of the view ([`Sway`]) and comes back when the turn stops; walking bobs it
-//! ([`bob_m`]), less while aimed; out of a wall it comes in [`crate::obstruct`]'s time; a
-//! shot's kick is the renderer's own.
+//! field of view to [`AIM_FOV_SHARE`] of it; the aim button held past a click *focuses* the
+//! view ([`Focusing`]): over [`FOCUS_EASE_S`] the field of view narrows to the `focus_zoom` of
+//! what the character carries ([`gamecraft_world::held::Focus`]: the weapon's at the hip, the
+//! optic's through it), and the weapon's sway is steadied by its `focus_steady`; the weapon's
+//! look hangs a little behind a fast turn of the view ([`Sway`]) and comes back when the turn
+//! stops; walking bobs it ([`bob_m`]), less while aimed; out of a wall it comes in
+//! [`crate::obstruct`]'s time; a shot's kick is the renderer's own.
 
 use crate::obstruct::Obstruct;
 use gamecraft_math::{
@@ -31,7 +34,7 @@ use gamecraft_math::{
 };
 use gamecraft_world::ModelBounds;
 use gamecraft_world::attachments::{self, Attachment};
-use gamecraft_world::held::{HeldModel, Hold};
+use gamecraft_world::held::{Focus, HeldModel, Hold};
 use gamecraft_world::{Entity, World};
 use glam::EulerRot;
 
@@ -65,37 +68,36 @@ pub const BOB_RUN_SHARE: f64 = 1.25;
 /// ratio of the speed to it, to this power (3 times the speed is 1.4 times the cadence, a
 /// runner's against a walker's; the stride grows with what is left).
 pub const BOB_CADENCE_POWER: f64 = 0.3;
+/// How long the view takes to narrow into its focus, or back, seconds.
+pub const FOCUS_EASE_S: f64 = 0.2;
 /// How far the weapon drops out of the view while it is lowered (the character is on a
 /// vault: both hands on the wall), metres down at the hip.
 pub const LOWER_M: f64 = 0.2;
 /// How far the muzzle drops while the weapon is lowered, degrees.
 pub const LOWER_DEG: f64 = 40.0;
 
-/// How far the weapon has moved from the hip to the sights, 0 to 1, over time: the aim button
-/// held or let go starts a move from wherever it is, and the rest of the way takes
-/// [`AIM_TIME_S`] in proportion.
+/// How far something has moved between off (0) and on (1), over time, eased: what is asked
+/// starts a move from wherever it is, and the rest of the way takes the whole time in
+/// proportion.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Aim {
+struct Ease {
     amount: f64,
     from: f64,
     to: f64,
     since_s: f64,
 }
 
-impl Aim {
-    /// At the hip, still.
-    pub const HIP: Aim = Aim {
+impl Ease {
+    const OFF: Ease = Ease {
         amount: 0.0,
         from: 0.0,
         to: 0.0,
         since_s: 0.0,
     };
 
-    /// Where a picture takes it: fully at the hip, or fully aimed (`aiming`), with no move
-    /// under way: a picture is settled.
-    pub fn settled(aiming: bool) -> Aim {
-        let amount = f64::from(u8::from(aiming));
-        Aim {
+    /// Settled at `amount`, with no move under way.
+    fn at(amount: f64) -> Ease {
+        Ease {
             amount,
             from: amount,
             to: amount,
@@ -103,36 +105,98 @@ impl Aim {
         }
     }
 
-    /// How far the weapon has moved, 0 (the hip) to 1 (the sights).
-    pub fn amount(&self) -> f64 {
-        self.amount
-    }
-
-    /// Brings the aim to `now_s` (seconds, a clock that only goes forward).
-    pub fn advance(&mut self, now_s: f64) {
+    /// Brings the move to `now_s` (seconds, a clock that only goes forward).
+    fn advance(&mut self, now_s: f64, time_s: f64) {
         if !now_s.is_finite() {
             return;
         }
         let distance = (self.to - self.from).abs();
         let t = if distance > 0.0 {
-            ((now_s - self.since_s) / (AIM_TIME_S * distance)).clamp(0.0, 1.0)
+            ((now_s - self.since_s) / (time_s * distance)).clamp(0.0, 1.0)
         } else {
             1.0
         };
-        // Eased, so the weapon arrives and leaves without a jerk.
+        // Eased, so it arrives and leaves without a jerk.
         self.amount = self.from + (self.to - self.from) * (t * t * (3.0 - 2.0 * t));
+    }
+}
+
+/// How far the weapon has moved from the hip to the sights, 0 to 1, over time: the aim button
+/// held or let go starts a move from wherever it is, and the rest of the way takes
+/// [`AIM_TIME_S`] in proportion.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Aim {
+    ease: Ease,
+}
+
+impl Aim {
+    /// At the hip, still.
+    pub const HIP: Aim = Aim { ease: Ease::OFF };
+
+    /// Where a picture takes it: fully at the hip, or fully aimed (`aiming`), with no move
+    /// under way: a picture is settled.
+    pub fn settled(aiming: bool) -> Aim {
+        Aim {
+            ease: Ease::at(f64::from(u8::from(aiming))),
+        }
+    }
+
+    /// How far the weapon has moved, 0 (the hip) to 1 (the sights).
+    pub fn amount(&self) -> f64 {
+        self.ease.amount
+    }
+
+    /// Brings the aim to `now_s` (seconds, a clock that only goes forward).
+    pub fn advance(&mut self, now_s: f64) {
+        self.ease.advance(now_s, AIM_TIME_S);
     }
 
     /// The aim button went down (`aiming`) or up at `now_s`: from where the weapon is now,
     /// the rest of the way to the hip or to the sights.
     pub fn hold(&mut self, aiming: bool, now_s: f64) {
-        self.advance(now_s);
+        self.ease.advance(now_s, AIM_TIME_S);
         if !now_s.is_finite() {
             return;
         }
-        self.from = self.amount;
-        self.to = f64::from(u8::from(aiming));
-        self.since_s = now_s;
+        self.ease.from = self.ease.amount;
+        self.ease.to = f64::from(u8::from(aiming));
+        self.ease.since_s = now_s;
+    }
+}
+
+/// How far the view has focused, 0 to 1, over time: the aim button held past a click starts
+/// it, its release ends it, and either starts a move from wherever it is, the rest of the way
+/// taking [`FOCUS_EASE_S`] in proportion. Deterministic from the timestamps it is given, like
+/// [`Aim`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Focusing {
+    ease: Ease,
+}
+
+impl Focusing {
+    /// Unfocused, still.
+    pub const NONE: Focusing = Focusing { ease: Ease::OFF };
+
+    /// How far the view has focused, 0 to 1.
+    pub fn amount(&self) -> f64 {
+        self.ease.amount
+    }
+
+    /// Brings the focus to `now_s` (seconds, a clock that only goes forward).
+    pub fn advance(&mut self, now_s: f64) {
+        self.ease.advance(now_s, FOCUS_EASE_S);
+    }
+
+    /// The aim button is held past a click (`focusing`) or let go at `now_s`: from where the
+    /// view is now, the rest of the way.
+    pub fn hold(&mut self, focusing: bool, now_s: f64) {
+        self.ease.advance(now_s, FOCUS_EASE_S);
+        if !now_s.is_finite() {
+            return;
+        }
+        self.ease.from = self.ease.amount;
+        self.ease.to = f64::from(u8::from(focusing));
+        self.ease.since_s = now_s;
     }
 }
 
@@ -239,7 +303,7 @@ impl Held {
     /// Where a picture takes it: fully at the hip, or fully aimed (`aiming`), still.
     pub fn settled(aiming: bool) -> Held {
         Held {
-            aim: Aim::settled(aiming).amount,
+            aim: Aim::settled(aiming).amount(),
             ..Held::HIP
         }
     }
@@ -276,6 +340,40 @@ pub fn fov_deg(base_deg: f64, aim: f64) -> f64 {
         return base_deg;
     }
     base_deg * (1.0 - (1.0 - AIM_FOV_SHARE) * aim.clamp(0.0, 1.0))
+}
+
+/// The share of the field of view the focus leaves while the weapon has moved `aim` of the way
+/// to the sights (0 to 1): `hip.zoom` at the hip, `sight.zoom` on the sights, met along the
+/// aim's way.
+fn focus_zoom(aim: f64, hip: Focus, sight: Focus) -> f64 {
+    hip.zoom + (sight.zoom - hip.zoom) * aim.clamp(0.0, 1.0)
+}
+
+/// The vertical field of view while the weapon has moved `aim` of the way to the sights and
+/// the view has focused `focus` of the way (0 to 1 each): [`fov_deg`] narrowed once more, to
+/// the `focus_zoom` of what the character carries ([`focus_zoom`]: `hip` at the hip, `sight`
+/// on its sights) when focused. The base times the aim's share times the focus's.
+pub fn fov_focused_deg(base_deg: f64, aim: f64, focus: f64, hip: Focus, sight: Focus) -> f64 {
+    let aimed = fov_deg(base_deg, aim);
+    if !(aimed.is_finite() && focus.is_finite() && hip.is_valid() && sight.is_valid()) {
+        return aimed;
+    }
+    aimed * (1.0 - (1.0 - focus_zoom(aim, hip, sight)) * focus.clamp(0.0, 1.0))
+}
+
+/// The weapon's lag behind a fast turn ([`Sway`]), steadied while the view focuses: scaled
+/// by `hip.steady` at the hip and `sight.steady` on the sights, met along the aim's way, by
+/// `focus` of the way (0 to 1). Nothing focuses, or nothing is declared, and the lag is the
+/// sway's own. The hook for a hold-breath stamina later: nothing of it reaches the simulation.
+pub fn steadied(lag_deg: [f64; 2], aim: f64, focus: f64, hip: Focus, sight: Focus) -> [f64; 2] {
+    if !(focus.is_finite() && aim.is_finite() && hip.is_valid() && sight.is_valid()) {
+        return lag_deg;
+    }
+    let aim = aim.clamp(0.0, 1.0);
+    let steady = hip.steady + (sight.steady - hip.steady) * aim;
+    let share = 1.0 - (1.0 - steady) * focus.clamp(0.0, 1.0);
+    let [pitch, yaw] = lag_deg;
+    [pitch * share, yaw * share]
 }
 
 /// How far walking at `speed_mps` moves the weapon, metres `[right, up]` in the view's axes,
@@ -412,6 +510,12 @@ pub struct Carried {
     pub muzzle_m: Option<[f64; 3]>,
     /// Whether the sight is an optic's lens.
     pub sight_is_lens: bool,
+    /// How the view focuses with the weapon at the hip: its hold's `focus_zoom` and
+    /// `focus_steady`, the defaults for what it declares.
+    pub focus_hip: Focus,
+    /// How the view focuses on its sight: the optic's, when the sight is its lens, else the
+    /// weapon's own (its iron sights).
+    pub focus_sight: Focus,
 }
 
 /// What `entity` carries if its model has a model mounted on it ([`Carried`]); `None`
@@ -428,14 +532,17 @@ pub fn carried(world: &World, entity: &Entity) -> Option<Carried> {
     // An optic anywhere below the weapon that declares a lens: the first in the file's order.
     let mut sight_m = hold.sight_m;
     let mut sight_is_lens = false;
+    // Through its own iron sights the weapon's focus is the hold's; through an optic it is
+    // the optic's.
+    let mut focus_sight = hold.focus;
     for below in shown.iter().skip(1) {
         if !below.path.starts_with(&weapon_path) {
             continue;
         }
-        let Some(lens) = world
-            .model_held(&below.asset)
-            .and_then(|measured| measured.lens_m)
-        else {
+        let Some(measured) = world.model_held(&below.asset) else {
+            continue;
+        };
+        let Some(lens) = measured.lens_m else {
             continue;
         };
         let Some(below_root) = crate::attachments::relative(world, entity, model, &below.path)
@@ -445,6 +552,7 @@ pub fn carried(world: &World, entity: &Entity) -> Option<Carried> {
         sight_m = (weapon_root.inverse() * below_root)
             .transform_point3(DVec3::from_array(lens))
             .to_array();
+        focus_sight = measured.lens_focus.unwrap_or_default();
         sight_is_lens = true;
         break;
     }
@@ -455,6 +563,8 @@ pub fn carried(world: &World, entity: &Entity) -> Option<Carried> {
         sight_m,
         muzzle_m,
         sight_is_lens,
+        focus_hip: hold.focus,
+        focus_sight,
     })
 }
 
@@ -515,6 +625,7 @@ mod tests {
     use super::*;
     use crate::Camera;
     use gamecraft_math::deg_to_rad;
+    use gamecraft_world::held::{FOCUS_STEADY_MAX, FOCUS_ZOOM_DEFAULT, FOCUS_ZOOM_MAX};
 
     const EYE: DVec3 = DVec3::new(3.0, 1.65, -2.0);
 
@@ -768,6 +879,171 @@ mod tests {
         assert_eq!(Aim::settled(true).amount(), 1.0);
         assert_eq!(Aim::settled(false).amount(), 0.0);
         assert_eq!(Held::settled(true).aim, 1.0);
+    }
+
+    #[test]
+    fn the_focus_eases_over_its_time_and_narrows_the_view_by_what_is_carried() {
+        // What a sight declares when it declares nothing (the hip, iron sights), and a red
+        // dot the game decides should not zoom.
+        let plain = Focus::default();
+        let dot = Focus {
+            zoom: 1.0,
+            steady: FOCUS_STEADY_MAX,
+        };
+        assert_eq!(plain.zoom, FOCUS_ZOOM_DEFAULT);
+        assert_eq!(plain.steady, 1.0);
+        const BASE: f64 = 70.0;
+        // Nothing is focused: the view is what the aim makes of it.
+        let mut focus = Focusing::NONE;
+        assert_eq!(focus.amount(), 0.0);
+        assert_eq!(
+            fov_focused_deg(BASE, 0.0, focus.amount(), plain, plain),
+            BASE
+        );
+        assert_eq!(
+            fov_focused_deg(BASE, 1.0, focus.amount(), plain, plain),
+            fov_deg(BASE, 1.0)
+        );
+        // The aim button is held past a click: nothing moves at that instant, half the way
+        // at half the ease, the whole at its end.
+        focus.hold(true, 10.0);
+        assert_eq!(focus.amount(), 0.0);
+        focus.advance(10.0 + FOCUS_EASE_S / 2.0);
+        assert!((focus.amount() - 0.5).abs() < 1e-9, "{}", focus.amount());
+        let half_hip = fov_focused_deg(BASE, 0.0, focus.amount(), plain, plain);
+        assert!(
+            (half_hip - BASE * (1.0 - (1.0 - FOCUS_ZOOM_DEFAULT) * 0.5)).abs() < 1e-9,
+            "{half_hip}"
+        );
+        focus.advance(10.0 + FOCUS_EASE_S);
+        assert_eq!(focus.amount(), 1.0);
+        focus.advance(50.0);
+        assert_eq!(focus.amount(), 1.0, "held on, it stays");
+        // From the hip: the plain view, narrowed to the default share.
+        let hip = fov_focused_deg(BASE, 0.0, 1.0, plain, plain);
+        assert!((hip - BASE * FOCUS_ZOOM_DEFAULT).abs() < 1e-9, "{hip}");
+        // Aiming with iron sights (the default): the aim's share and the focus's: 70 x 0.88 x
+        // 0.67, 41.272 degrees.
+        let iron = fov_focused_deg(BASE, 1.0, 1.0, plain, plain);
+        assert!(
+            (iron - BASE * AIM_FOV_SHARE * FOCUS_ZOOM_DEFAULT).abs() < 1e-9,
+            "{iron}"
+        );
+        assert!((iron - 41.272).abs() < 1e-9, "{iron}");
+        // A sight with `focus_zoom` 1.0: the aim's share alone, however long it is held.
+        let reddot = fov_focused_deg(BASE, 1.0, 1.0, plain, dot);
+        assert!((reddot - BASE * AIM_FOV_SHARE).abs() < 1e-9, "{reddot}");
+        assert_eq!(dot.zoom, FOCUS_ZOOM_MAX);
+        // On the way to the sights the factor is met along the aim's way: a weapon zooming to
+        // 0.5 at the hip and a sight that zooms not, half way: 70 x 0.94 x 0.75.
+        let zoomed = Focus {
+            zoom: 0.5,
+            steady: FOCUS_STEADY_MAX,
+        };
+        let half_way = fov_focused_deg(BASE, 0.5, 1.0, zoomed, dot);
+        assert!(
+            (half_way - BASE * (1.0 - (1.0 - AIM_FOV_SHARE) * 0.5) * 0.75).abs() < 1e-9,
+            "{half_way}"
+        );
+        // Released: back over the same time, from wherever it is.
+        focus.hold(false, 60.0);
+        assert!((fov_focused_deg(BASE, 0.0, focus.amount(), plain, plain) - hip).abs() < 1e-9);
+        focus.advance(60.0 + FOCUS_EASE_S / 2.0);
+        assert!((focus.amount() - 0.5).abs() < 1e-9, "{}", focus.amount());
+        focus.advance(60.0 + FOCUS_EASE_S);
+        assert_eq!(focus.amount(), 0.0);
+        assert_eq!(fov_focused_deg(BASE, 0.0, 0.0, plain, plain), BASE);
+        // Interrupted, the rest of the way takes that in proportion.
+        focus.hold(true, 70.0);
+        focus.advance(70.0 + FOCUS_EASE_S * 0.5);
+        assert!((focus.amount() - 0.5).abs() < 1e-9);
+        focus.hold(false, 70.0 + FOCUS_EASE_S * 0.5);
+        focus.advance(70.0 + FOCUS_EASE_S + 1e-9);
+        assert_eq!(focus.amount(), 0.0, "half the way back in half the time");
+        // Numbers that are not finite, and a factor out of range, narrow nothing more.
+        assert_eq!(fov_focused_deg(BASE, 0.0, f64::NAN, plain, plain), BASE);
+        assert_eq!(fov_focused_deg(BASE, f64::NAN, 1.0, plain, plain), BASE);
+        assert!(fov_focused_deg(f64::NAN, 0.0, 1.0, plain, plain).is_nan());
+        let broken = Focus {
+            zoom: 0.1,
+            steady: FOCUS_STEADY_MAX,
+        };
+        assert!(!broken.is_valid());
+        assert_eq!(fov_focused_deg(BASE, 0.0, 1.0, broken, plain), BASE);
+        assert_eq!(
+            fov_focused_deg(BASE, 1.0, 1.0, plain, broken),
+            fov_deg(BASE, 1.0)
+        );
+        assert_eq!(
+            fov_focused_deg(BASE, 7.0, 7.0, plain, plain),
+            BASE * AIM_FOV_SHARE * FOCUS_ZOOM_DEFAULT,
+            "beyond the whole is no further"
+        );
+    }
+
+    #[test]
+    fn a_focus_steadies_the_sway_by_what_is_declared() {
+        // The lag of a fast turn, as the sway test measures it: 120 degrees a second to the
+        // left and 40 up, for a fifth of a second.
+        let mut sway = Sway::STILL;
+        let mut t = 0.0;
+        let mut lag = [0.0; 2];
+        for _ in 0..12 {
+            t += 1.0 / 60.0;
+            lag = sway.lag_deg(120.0 * t, 40.0 * t, t);
+        }
+        let [pitch, yaw] = lag;
+        assert!(yaw < -3.0 && pitch < -1.0, "{lag:?}");
+        // `focus_steady` 0.5 halves the lag while focusing; nothing declared changes nothing.
+        let half = Focus {
+            zoom: FOCUS_ZOOM_DEFAULT,
+            steady: 0.5,
+        };
+        let plain = Focus::default();
+        let steadied_lag = steadied(lag, 0.0, 1.0, half, plain);
+        assert!(
+            (steadied_lag[0] - pitch * 0.5).abs() < 1e-9
+                && (steadied_lag[1] - yaw * 0.5).abs() < 1e-9,
+            "{lag:?} -> {steadied_lag:?}"
+        );
+        assert_eq!(
+            steadied(lag, 0.0, 1.0, plain, plain),
+            lag,
+            "the default: no change"
+        );
+        assert_eq!(
+            steadied(lag, 0.0, 0.0, half, plain),
+            lag,
+            "not focusing: the sway's own"
+        );
+        // Half focused: a quarter off.
+        let quarter = steadied(lag, 0.0, 0.5, half, plain);
+        assert!((quarter[1] - yaw * 0.75).abs() < 1e-9, "{quarter:?}");
+        // A sight's steadiness is the sight's own, met along the aim's way: a sight that
+        // steadies all leaves no lag at all on the sights.
+        let still = Focus {
+            zoom: 0.5,
+            steady: 0.0,
+        };
+        assert_eq!(steadied(lag, 1.0, 1.0, half, still), [0.0, 0.0]);
+        let midway = steadied(lag, 0.5, 1.0, half, still);
+        assert!((midway[1] - yaw * 0.25).abs() < 1e-9, "{midway:?}");
+        assert_eq!(steadied(lag, 1.0, 0.0, half, still), lag);
+        // Numbers that are not finite, or out of range, change nothing.
+        assert_eq!(steadied(lag, 0.0, f64::NAN, half, plain), lag);
+        assert_eq!(
+            steadied(
+                lag,
+                0.0,
+                1.0,
+                Focus {
+                    steady: 2.0,
+                    ..plain
+                },
+                plain
+            ),
+            lag
+        );
     }
 
     #[test]
