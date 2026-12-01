@@ -537,7 +537,7 @@ fn a_round_that_breaks_up_in_a_thigh_goes_on_and_breaks_its_bone() {
     let (sim, events, target) = play();
     let mut sorted = names(&events);
     sorted.sort_unstable();
-    assert_eq!(sorted, vec!["fragment", "fracture", "hit"], "{events:?}");
+    assert_eq!(sorted, vec!["fracture", "fragment", "hit"], "{events:?}");
     assert_eq!(names(&events).last(), Some(&"hit"), "{events:?}");
     let EventKind::Fragment {
         target: broken_in,
