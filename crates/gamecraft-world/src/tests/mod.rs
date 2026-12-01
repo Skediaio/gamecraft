@@ -13,6 +13,7 @@ mod document;
 mod flatten;
 mod format;
 mod fuzz;
+mod held_view;
 mod hit_zones;
 mod instance;
 mod layer;

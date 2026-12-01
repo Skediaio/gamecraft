@@ -143,13 +143,42 @@ impl Pictures for GpuPictures {
             .hidden
             .map(|_| gamecraft_render::held::Held::settled(request.aiming));
         gpu.renderer.set_held(held);
-        let camera = match held {
+        let mut camera = match held {
             Some(held) => Camera {
                 fov_y_deg: gamecraft_render::held::fov_deg(camera.fov_y_deg, held.aim),
                 ..camera
             },
             None => camera,
         };
+        // Raised into what the character carries (the first model mounted on its own model,
+        // when it declares a held view): the field of view narrowed, the overlay and the
+        // compass face over the picture, the card settled on the character's heading.
+        let raised = request
+            .held_view
+            .then(|| {
+                let entity = followed.and_then(|id| world.entity(id))?;
+                let view = gamecraft_world::held_view::views_of(entity.model()?)
+                    .into_iter()
+                    .next()?;
+                let values = gamecraft_render::held_view::Values::of_yaw(
+                    entity.rotation_y_deg,
+                    entity.position,
+                );
+                camera.fov_y_deg = gamecraft_render::held_view_fov_deg(camera.fov_y_deg, view, 1.0);
+                Some(gamecraft_render::HeldViewFrame {
+                    view: std::sync::Arc::new(view.clone()),
+                    raise: 1.0,
+                    card_deg: gamecraft_render::held_view::card_deg_of(values.heading_deg),
+                    values,
+                    place: gamecraft_render::Transform::window(
+                        f64::from(request.width),
+                        f64::from(request.height),
+                    ),
+                    overlay: true,
+                })
+            })
+            .flatten();
+        gpu.renderer.set_held_view(raised);
         // The scene is built (or checked against the world) here: how long that took is said
         // with the picture, as the window says of its first frame.
         let mut scene_ms = None;

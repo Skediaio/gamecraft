@@ -58,7 +58,9 @@ Play with sim.start, sim.input (what a character is asked to do), sim.step (whol
 Open and save with command_run file.open / file.save; undo with edit.undo. The resource gamecraft://guide is the agent guide. \
 To direct a running game as its game master, read gm.overview, act with world commands and gm.order, and step: the prompt direct_scenario and the resource gamecraft://guide/game-master brief you.";
 
-/// What `initialize` says over the bridge: the commands run in a window a person is in.
+/// What `initialize` says over the bridge: the commands run in a window a person is in. The
+/// bridge is native and Unix only, as its runner below.
+#[cfg(unix)]
 const BRIDGE_INSTRUCTIONS: &str = "You are attached to a GameCraft window over the bridge (gamecraft-cli mcp --bridge): a person is in this world at the window, walking a character, and every tool call runs in that window's session between two of its frames, so what you change is what the person sees from the next frame on. Every action is a command with a stable id and JSON params. \
 Start with command_list {\"brief\": true} (its `enabled` says what the window allows) and doc_inspect: the running world while the person plays. \
 Act with command_run or command_batch: world commands (entity.add, entity.set, environment.set, clock.set, terrain.set, ...), gm.order, message.show, var.set and objective.set steer the running game; to direct it as its game master, read the resource gamecraft://guide/game-master. \
@@ -516,7 +518,7 @@ pub fn tool_names() -> Vec<String> {
 
 fn tools(bridged: bool) -> Vec<Value> {
     let camera = json!({"type": "object", "description": "{position: [x, y, z], target: [x, y, z], fov_y_deg?: 60}: a camera at position looking at target (metres, degrees)."});
-    let follow = json!({"type": "object", "description": "{entity: id or name, view?: \"first_person\" | \"third_person\" (default), distance_m?: 6}: through an entity's eyes, or behind it."});
+    let follow = json!({"type": "object", "description": "{entity: id or name, view?: \"first_person\" | \"third_person\" (default), distance_m?: 6, held_view?: \"raised\"}: through an entity's eyes, or behind it; held_view looks through what the character carries, raised (first_person only)."});
     vec![
         json!({
             "name": "command_list",

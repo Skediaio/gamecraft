@@ -22,6 +22,7 @@
 //! only when there is one.
 
 use crate::error::{Ctx, Field};
+use crate::held_view::HeldView;
 use crate::limits::{SCALE_MAX, SCALE_MIN, SILENCING_MAX_DB};
 use crate::model::{Model, is_model_path};
 use crate::{Entity, WorldError};
@@ -78,6 +79,13 @@ pub struct Attachment {
     /// settings hears a shot by level. Default none; written only when set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub silences_db: Option<f64>,
+    /// Looking through this item is a view of its own (binoculars, a compass):
+    /// [`crate::held_view`] says how the view narrows, what it lays over the picture and how long it
+    /// takes to raise. The first model mounted on a character's model is the item the window
+    /// raises (`raise_held`). The window's alone: nothing of it reaches the simulation.
+    /// Default none; written only when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_view: Option<HeldView>,
 }
 
 /// How far an attachment is drawn from the camera: the value of [`Attachment::draw_distance`],
@@ -147,6 +155,7 @@ impl Attachment {
             attachments: Vec::new(),
             draw_distance: DrawDistance::Own,
             silences_db: None,
+            held_view: None,
         }
     }
 
@@ -218,6 +227,9 @@ impl Attachment {
                 SILENCING_MAX_DB,
                 " decibels",
             )?;
+        }
+        if let Some(view) = &self.held_view {
+            view.validate(ctx, field)?;
         }
         for (i, child) in self.attachments.iter().enumerate() {
             child.validate(ctx, depth + 1, &format!("{field}.attachments[{i}]"), count)?;

@@ -324,6 +324,12 @@ fn used(world: &World) -> BTreeMap<String, Vec<EntityId>> {
         if let Some(m) = e.model() {
             count(&mut out, &m.asset, e.id);
             visit_assets(m, &mut |asset| count(&mut out, asset, e.id));
+            // The images of the views of its own its attachments declare.
+            for view in gamecraft_world::held_view::views_of(m) {
+                for image in view.images() {
+                    count(&mut out, image, e.id);
+                }
+            }
         }
         if let Some(images) = e.road().and_then(|r| r.material.as_ref()) {
             for image in images.images() {
@@ -625,10 +631,10 @@ impl Host {
             let one = images.len() == 1;
             let (it, is) = if one { ("it", "is") } else { ("they", "are") };
             lines.push(format!(
-                "Image{} {}: no pack provides {it} ({why}), so the decals that show {it} {is} \
-                 not drawn and the roads whose material names {it} are drawn in their flat \
-                 colour; open the world with --pack DIR (file.open `pack`), a folder with a \
-                 pack.json whose assets/ holds {it}.",
+                "Image{} {}: no pack provides {it} ({why}), so the decals and the held views \
+                 that show {it} {is} not drawn and the roads whose material names {it} are drawn \
+                 in their flat colour; open the world with --pack DIR (file.open `pack`), a \
+                 folder with a pack.json whose assets/ holds {it}.",
                 if one { "" } else { "s" },
                 list(&images)
             ));
@@ -666,6 +672,11 @@ impl Host {
                         visit_assets(m, &mut |asset| {
                             assets.insert(asset.to_string());
                         });
+                        for view in gamecraft_world::held_view::views_of(m) {
+                            for image in view.images() {
+                                assets.insert(image.to_string());
+                            }
+                        }
                     }
                 }
                 assets.into_iter().collect()

@@ -595,3 +595,34 @@ fn bad_facings_are_refused_naming_the_parameter() {
         refuse(&mut s, "sim.input", params, &needles);
     }
 }
+
+#[test]
+fn sim_state_gives_each_character_s_heading_as_a_compass_bearing() {
+    let mut s = example();
+    // A yaw of 30 turns counter-clockwise from north, towards the west: the compass bearing of
+    // the same facing is 330, clockwise from north.
+    s.run("entity.set", &json!({"id": "Scout", "rotation_y_deg": 30}))
+        .unwrap();
+    s.run("sim.start", &json!({})).unwrap();
+    let state = s.run("sim.state", &json!({})).unwrap();
+    let scout = state["characters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == json!("Scout"))
+        .unwrap();
+    assert_eq!(scout["rotation_y_deg"], json!(30.0));
+    assert_eq!(scout["heading_deg"], json!(330.0));
+    assert_eq!(scout["position"].as_array().unwrap().len(), 3);
+    // Facing north straight on, the bearing is a plain 0 (never -0.0).
+    s.run("entity.set", &json!({"id": "Scout", "rotation_y_deg": 360}))
+        .unwrap();
+    let state = s.run("sim.state", &json!({})).unwrap();
+    let scout = state["characters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == json!("Scout"))
+        .unwrap();
+    assert_eq!(scout["heading_deg"], json!(0.0));
+}

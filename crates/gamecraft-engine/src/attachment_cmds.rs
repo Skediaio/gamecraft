@@ -35,6 +35,7 @@ use gamecraft_world::attachments::{
     self, Attachment, DrawDistance, MAX_ATTACHMENT_DEPTH, MAX_ATTACHMENTS, MAX_SOCKET_NAME_CHARS,
     Placed, SOCKET_PREFIX, hidden_nodes, in_the_way, is_socket_name, list_sockets, place, walk,
 };
+use gamecraft_world::held_view::HeldView;
 use gamecraft_world::{Component, EntityId, Model, Socket, is_model_path};
 use serde_json::{Map, Value, json};
 
@@ -108,6 +109,21 @@ fn silences_param(doc: &'static str) -> crate::spec::ParamSpec {
     param("silences_db", T::Number, doc)
 }
 
+const HELD_VIEW_DOC: &str = "Looking through this item is a view of its own (binoculars, a \
+     compass; design/held-weapon.md, *Held view*): {fov_deg | zoom, overlay?, raise_s?, \
+     needle?, readouts?, font?}. Exactly one of fov_deg (the vertical field of view the view \
+     narrows to, 1 to 120 degrees) and zoom (a factor, 1 to 50, on the view's own field); \
+     overlay, an image of the pack laid over the picture while raised; raise_s, the time in \
+     seconds the view takes to raise and lower (0.05 to 5, default 0.35); needle, a card turned \
+     by the character's heading ({image, centre: [x, y], radius, turns_with: \"heading\", \
+     settle_s?}); readouts, values drawn as text on the picture (at most 16: [{value: \
+     heading_deg | heading_mils | position_x | position_z, at: [x, y], format?: \"000\"}]), \
+     which need font, a bitmap font of the pack ({image, chars, height}). The first model \
+     mounted on a character's model is the item the window raises with the `raise_held` action. \
+     Left out: none.";
+const HELD_VIEW_SET_DOC: &str = "Its view of its own, as attachment.add takes it; null takes it \
+     off. Unchanged when left out.";
+
 /// `silences_db` as given: 0 to 60 decibels; `None` when left out.
 fn silences_of(p: Params<'_>) -> Result<Option<f64>, CommandError> {
     let Some(decibels) = p.f64("silences_db")? else {
@@ -122,6 +138,34 @@ fn silences_of(p: Params<'_>) -> Result<Option<f64>, CommandError> {
         )));
     }
     Ok(Some(decibels))
+}
+
+fn held_view_param(doc: &'static str, clearing: bool) -> crate::spec::ParamSpec {
+    // attachment.set also takes null, which takes the view off.
+    param("held_view", if clearing { T::Any } else { T::Object }, doc)
+}
+
+/// What the commands do with `held_view`: `None` when it is left out (nothing changes),
+/// `Some(None)` when it is null (the view comes off; only attachment.set takes that), and the
+/// view an object gives. A file's reader refuses what it does not know.
+fn held_view_of(p: Params<'_>) -> Result<Option<Option<HeldView>>, CommandError> {
+    // An explicit null clears the view; a parameter left out changes nothing.
+    if p.is_null("held_view") {
+        return Ok(Some(None));
+    }
+    let Some(value) = p.value("held_view") else {
+        return Ok(None);
+    };
+    if !value.is_object() {
+        return Err(bad(format!(
+            "`held_view` must be an object ({{fov_deg | zoom, overlay?, raise_s?, needle?, \
+             readouts?, font?}}) or null to take the view off, got {}",
+            kind_of(value)
+        )));
+    }
+    let view = serde_json::from_value::<HeldView>(value.clone())
+        .map_err(|e| bad(format!("`held_view` is not a held view: {e}")))?;
+    Ok(Some(Some(view)))
 }
 
 fn draw_distance_param(doc: &'static str, default: bool) -> crate::spec::ParamSpec {
@@ -169,11 +213,15 @@ fn placed_json(
     if let Some(decibels) = attachment.silences_db {
         object.insert("silences_db".into(), json!(decibels));
     }
+    if let Some(view) = &attachment.held_view {
+        object.insert("held_view".into(), json!(view));
+    }
     Value::Object(object)
 }
 
 const PLACED: &str = "{entity, path: [socket, ...], socket, asset, scale, draw_distance: \"own\" \
-     | \"root\", silences_db? (when the mount silences a shot), position, rotation \
+     | \"root\", silences_db? (when the mount silences a shot), held_view? (when looking \
+     through it is a view of its own), position, rotation \
      ([x, y, z, w]), world_scale: [x, y, z] | null, hides: [names], covers: [names]}: \
      where the attachment landed (world_scale is null when the entity is scaled per axis and a \
      socket of the chain turns by another angle than a right angle: the frame is skewed then, \
@@ -255,6 +303,7 @@ fn add_spec() -> CommandSpec {
             scale_param(),
             draw_distance_param(DRAW_DISTANCE_DOC, true),
             silences_param(SILENCES_DOC),
+            held_view_param(HELD_VIEW_DOC, false),
         ],
         PLACED,
         json!({"entity": "Rifle", "socket": "rail_left", "asset": "models/torch.glb"}),
@@ -282,6 +331,7 @@ fn set_spec() -> CommandSpec {
             param("scale", T::Number, SCALE_SET_DOC),
             draw_distance_param(DRAW_DISTANCE_SET_DOC, false),
             silences_param(SILENCES_SET_DOC),
+            held_view_param(HELD_VIEW_SET_DOC, true),
         ],
         PLACED,
         json!({"entity": "Rifle", "path": ["rail_top", "top"], "asset": "models/suppressor.glb"}),
@@ -321,7 +371,8 @@ fn list_spec() -> CommandSpec {
          world scale), the nodes of the model it is mounted on that it hides (`hides`) and the \
          sockets of that model it covers (`covers`), as its socket declares, the nodes of its \
          own model hidden by what is mounted on it \
-         (`hidden`), the sockets its own model has, and what is mounted on those. The entity's \
+         (`hidden`), the sockets its own model has, what is mounted on those, and the view of \
+         its own an item declares (`held_view`), when it does. The entity's \
          entry says the same of its own model (`hidden`, `sockets`). A socket of a model with
          skins that lies under one of its joints is listed under `under_joint`, by socket, with
          the joint's name; nothing follows that joint yet.",
@@ -334,7 +385,7 @@ fn list_spec() -> CommandSpec {
         "{entities: [{entity, name, asset, sockets: [names], hidden: [names], under_joint: \
          {socket: joint}, attachments: [{path, socket, asset, scale, draw_distance, position, \
          rotation, world_scale, sockets, hidden: [names], under_joint: {socket: joint}, hides: \
-         [names], covers: [names], attachments: [...]}]}]}",
+         [names], covers: [names], held_view? (a view of its own), attachments: [...]}]}]}",
         json!({}),
     )
     .query()
@@ -525,6 +576,10 @@ fn add(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
     let scale = scale_of(p)?.unwrap_or(1.0);
     let draw_distance = draw_distance_of(p)?.unwrap_or_default();
     let silences_db = silences_of(p)?;
+    let held_view = match held_view_of(p)? {
+        Some(Some(view)) => Some(view),
+        Some(None) | None => None,
+    };
     let (model, chain) = chain(edit, id, &path)?;
     if path.len() >= MAX_ATTACHMENT_DEPTH {
         return Err(failed(format!(
@@ -581,6 +636,7 @@ fn add(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
         attachments: Vec::new(),
         draw_distance,
         silences_db,
+        held_view,
     };
     let mut edited = model_of(edit, id)?;
     // The list of what is mounted on the attachment at `path`, or the model's own list.
@@ -707,6 +763,7 @@ fn set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
     let scale = scale_of(p)?;
     let draw_distance = draw_distance_of(p)?;
     let silences_db = silences_of(p)?;
+    let held_view = held_view_of(p)?;
     let (_, chain) = chain(edit, id, &path)?;
     let socket = chain
         .last()
@@ -772,6 +829,11 @@ fn set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
     }
     if let Some(decibels) = silences_db {
         target.silences_db = Some(decibels);
+    }
+    match held_view {
+        Some(Some(view)) => target.held_view = Some(view),
+        Some(None) => target.held_view = None,
+        None => {}
     }
     let entity = edit
         .world
@@ -857,6 +919,9 @@ fn tree(
             }));
             if let Some(decibels) = a.silences_db {
                 entry.insert("silences_db".into(), json!(decibels));
+            }
+            if let Some(view) = &a.held_view {
+                entry.insert("held_view".into(), json!(view));
             }
             Value::Object(entry)
         })

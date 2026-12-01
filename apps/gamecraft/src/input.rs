@@ -123,6 +123,8 @@ pub enum Key {
     Release,
     /// M: mute or unmute the sound.
     Mute,
+    /// B: raise the held item's view of its own (binoculars, a compass), or lower it.
+    RaiseHeld,
 }
 
 impl Key {
@@ -141,6 +143,7 @@ impl Key {
             Key::Pause => Input::KeyP,
             Key::Release => Input::Escape,
             Key::Mute => Input::KeyM,
+            Key::RaiseHeld => Input::KeyB,
         }
     }
 }
@@ -158,6 +161,10 @@ pub enum Action {
     Release,
     /// Mute or unmute the sound.
     Mute,
+    /// B (the pad's north button): raise the held item's view of its own (binoculars, a
+    /// compass), or lower it. The window reads whether it is on from frame to frame
+    /// ([`Controls::held`]); this is its press.
+    RaiseHeld,
 }
 
 impl Action {
@@ -169,6 +176,7 @@ impl Action {
             "pause" => Action::Pause,
             "release" => Action::Release,
             "mute" => Action::Mute,
+            "raise_held" => Action::RaiseHeld,
             _ => return None,
         })
     }

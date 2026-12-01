@@ -1020,6 +1020,15 @@ pub const ACTIONS: &[Action] = &[
         &[],
     ),
     action(
+        "raise_held",
+        "Raise the held item's view (binoculars, a compass)",
+        Group::Combat,
+        Kind::Button,
+        Output::Window,
+        false,
+        &[Binding::press(Input::KeyB), Binding::press(Input::PadNorth)],
+    ),
+    action(
         "look_x",
         "Look left and right (pixels right)",
         Group::View,
@@ -2831,6 +2840,8 @@ mod tests {
             ("toggle_view", Input::PadSelect),
             ("pace_adjust", Input::WheelUp),
             ("pace_adjust", Input::WheelDown),
+            ("raise_held", Input::KeyB),
+            ("raise_held", Input::PadNorth),
         ] {
             let (bindings, _) = defaults.bindings(id).unwrap();
             assert!(
@@ -2883,6 +2894,61 @@ mod tests {
         assert!(map.conflicts().is_empty());
         assert_eq!(map.listed().len(), ACTIONS.len());
         assert_eq!(Input::ALL.len(), 224, "194 keys, 7 mouse, 2 wheel, 21 pad");
+    }
+
+    #[test]
+    fn raise_held_is_held_while_the_key_is_and_a_pack_may_toggle_it() {
+        let action = action_of("raise_held").unwrap();
+        assert_eq!(action.kind, Kind::Button);
+        assert_eq!(
+            action.output,
+            Output::Window,
+            "the window raises the view itself"
+        );
+        assert_eq!(action.group, Group::Combat);
+        assert!(!action.tap, "what is held follows the key at once");
+        let map = ActionMap::defaults();
+        assert!(map.conflicts().is_empty());
+        let mut r = Resolver::new(&map);
+        assert!(!r.level("raise_held"));
+        r.button(Input::KeyB, true, 0.0);
+        assert_eq!(r.take_fired(), ["raise_held"]);
+        assert!(r.level("raise_held"), "raised while the key is held");
+        r.ticked();
+        r.button(Input::KeyB, false, 0.5);
+        assert!(!r.level("raise_held"), "let go, lowered");
+        r.button(Input::PadNorth, true, 1.0);
+        assert!(r.level("raise_held"), "the pad's north button too");
+        r.button(Input::PadNorth, false, 1.5);
+        // A pack's controls file makes it a toggle: each press flips it.
+        let mut map = ActionMap::defaults();
+        map.set_pack(
+            Layer::parse(
+                r#"{"gamecraft_controls": 1, "bindings": {"raise_held": [{"input": "KeyB",
+                   "trigger": "toggle"}]}}"#,
+            )
+            .unwrap(),
+        );
+        let mut r = Resolver::new(&map);
+        for (at, on) in [(0.0, true), (1.0, false), (2.0, true)] {
+            r.button(Input::KeyB, true, at);
+            assert_eq!(r.level("raise_held"), on, "toggled at {at}");
+            r.button(Input::KeyB, false, at + 0.2);
+            assert_eq!(
+                r.level("raise_held"),
+                on,
+                "a toggle stays until the next press"
+            );
+        }
+        // The user binds it elsewhere without a pack: T raises, and B is taken off.
+        let mut map = ActionMap::defaults();
+        map.bind("raise_held", Binding::press(Input::KeyT), true)
+            .unwrap();
+        let mut r = Resolver::new(&map);
+        r.button(Input::KeyB, true, 0.0);
+        assert!(!r.level("raise_held"));
+        r.button(Input::KeyT, true, 0.5);
+        assert!(r.level("raise_held"));
     }
 
     #[test]

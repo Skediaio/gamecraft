@@ -48,6 +48,8 @@ mod gm;
 #[cfg(not(feature = "game-master"))]
 #[path = "game/no_gm.rs"]
 mod gm;
+// A held item's view of its own (binoculars, a compass): the window's state and hooks.
+mod held_view;
 
 /// How long the start of a game took, in milliseconds ([`Game::start_timings`],
 /// [`Game::open_line`]): what `project.open` reports of its own phases, the whole open, and the
@@ -377,6 +379,9 @@ pub struct Game {
     /// and what asked at the frame before.
     lower: Aim,
     lowering_asked: Option<bool>,
+    /// The held view: how far what the player carries is raised, and its compass card
+    /// (`game/held_view.rs`).
+    raised: held_view::Raised,
     /// Seconds of frames so far: the clock of the held weapon's motions (the simulation's
     /// stops when it is paused; this one goes on, so nothing jumps when it resumes).
     clock_s: f64,
@@ -673,6 +678,7 @@ impl Game {
             obstructed: false,
             lower: Aim::HIP,
             lowering_asked: None,
+            raised: held_view::Raised::default(),
             clock_s: 0.0,
             asked_view: asked,
             follow,
@@ -1025,6 +1031,7 @@ impl Game {
                 self.told
                     .push(if self.paused { "Paused" } else { "Resumed" }.to_string());
             }
+            Some(Action::RaiseHeld) => self.held_view_pressed(),
             // Esc also calls off what the game master was placing.
             Some(Action::Release) => self.gm_cancel(),
             Some(Action::Mute) => {
@@ -1250,8 +1257,10 @@ impl Game {
     /// asks from the moment it asked, and the weapon's look hangs behind the view's turn.
     fn held_motion(&mut self) {
         let vaulting = self.player_vaulting();
-        // Against a solid the player does not aim: the view leaves the sights; nor on a vault.
-        let aiming = self.controls.record().aiming && !self.obstructed && !vaulting;
+        // Against a solid the player does not aim: the view leaves the sights; nor on a vault,
+        // nor through a raised view of its own.
+        let aiming =
+            self.controls.record().aiming && !self.obstructed && !vaulting && !self.raised.asked();
         if self.aiming_asked != Some(aiming) {
             self.aim.hold(aiming, self.clock_s);
             self.aiming_asked = Some(aiming);
@@ -1291,6 +1300,7 @@ impl Game {
         }
         self.gm_begin(frame_s);
         self.held_motion();
+        self.held_view_motion();
         self.refresh_controls();
         // The time of the controls: a hold or a long press that is due turns on.
         self.controls.advance_ms(frame_s_to_ms(frame_s));
@@ -1598,10 +1608,11 @@ impl Game {
             return Sight::Frame(self.why_nobody());
         };
         let camera = self.rig_for(entity, character, heights, kick_deg);
-        // Aimed, a first-person view narrows by the stated share, with the weapon's move.
+        // Aimed, a first-person view narrows by the stated share, with the weapon's move; a
+        // held view raised, towards its item's own field.
         let camera = if self.view == ViewMode::FirstPerson {
             Camera {
-                fov_y_deg: fov_deg(camera.fov_y_deg, self.aim.amount()),
+                fov_y_deg: self.held_view_fov_deg(fov_deg(camera.fov_y_deg, self.aim.amount())),
                 ..camera
             }
         } else {
@@ -1862,6 +1873,7 @@ impl Game {
         self.obstructed = false;
         self.lower = Aim::HIP;
         self.lowering_asked = None;
+        self.raised.reset();
         // The game master's mode plays again, and the rule is honoured as it stands.
         self.gm_restart();
         let ids = self.character_ids();
@@ -1889,6 +1901,13 @@ impl Game {
         // obstruction.
         if self.obstructed {
             record.aiming = false;
+        }
+        // Through a raised view the character walks and neither fires nor aims: an input the
+        // player could give anyway, as for the obstruction (`game/held_view.rs`).
+        if self.raised.asked() {
+            record.fire = false;
+            record.aiming = false;
+            record.run = false;
         }
         if self
             .sent

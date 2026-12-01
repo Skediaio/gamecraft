@@ -72,6 +72,13 @@ A mount is at most **8 levels deep** (`MAX_ATTACHMENT_DEPTH`) and an entity carr
 hash: the field is written only when there is one. Prefab overrides replace the whole component,
 attachments included, as for any component.
 
+**A mount looked through.** An attachment may be a thing the character looks through:
+binoculars, an optic that magnifies, a compass held up. Its `held_view` (a field of the
+attachment in the document, `attachment.add {held_view}`) says how the first-person view
+narrows, what it lays over the picture and which compass card and readouts it shows; the
+window's `raise_held` action raises it. The images it names are assets of the pack like a
+decal's. `design/held-weapon.md`, *Held view*.
+
 ## Where it lands
 
 The attachment's frame is composed in `f64` through `glam`'s `libm` maths, the same bits on

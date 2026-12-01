@@ -76,6 +76,7 @@ storage. The default map:
 | `jump` | Space, south button | jump (`jump`) |
 | `fire` | left mouse button, right trigger | fire the character's launcher (`fire`) once the pointer is locked; tracers, impact puffs and, in first person, a crosshair are drawn |
 | `aim` | right mouse button, left trigger | aim down the sights (`aiming`) once the pointer is locked: in first person what the character carries moves over a quarter of a second from the hip to the eye, its sight on the line of sight, and the view narrows a little; the shots group four times tighter |
+| `raise_held` | B, north button | raise the held item's view of its own (`design/held-weapon.md`, *Held view*): binoculars narrow the field of view and lay their reticle over the picture, a compass swings its card; while raised the character walks and neither fires nor aims; a `toggle` where a controls file binds it so |
 | `reload` | nothing by default | reload (`reload`, not yet in `sim.input`) |
 | `look_x`, `look_y` | the mouse's movement, the right stick | turn (the input's `yaw_deg`) and look up and down (the camera, and the input's `pitch_deg` for a launcher); click the window to lock the pointer |
 | `free_look` | Alt held (200 ms), or Alt double-tapped (300 ms) | free look: the mouse turns the head, not the body (`head_yaw_deg`, `head_pitch_deg`); the view follows the head |

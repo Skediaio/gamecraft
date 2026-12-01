@@ -231,7 +231,22 @@ pub async fn load_assets(world: &mut World) -> Vec<(String, Vec<u8>)> {
     world.set_model_bounds(loaded.bounds);
     world.set_model_parts(loaded.parts, loaded.materials);
     world.set_model_sockets(loaded.sockets);
-    loaded.files
+    let mut files = loaded.files;
+    // The images of the views of their own the attachments declare (an overlay, a compass
+    // card, a font), fetched beside the models and handed to the renderer the same way.
+    let images: std::collections::BTreeSet<String> = world
+        .entities()
+        .filter_map(|e| e.model())
+        .flat_map(|m| gamecraft_world::held_view::views_of(m))
+        .flat_map(|view| view.images().map(str::to_string))
+        .collect();
+    for image in images {
+        match fetch_bytes(&format!("{base}{image}")).await {
+            Ok(bytes) => files.push((image, bytes)),
+            Err(why) => console(&format!("The image {image} is not loaded: {why}")),
+        }
+    }
+    files
 }
 
 /// Fetches the tiles of the heightmap the terrain of `world` names, beside the world file

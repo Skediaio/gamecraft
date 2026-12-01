@@ -35,7 +35,9 @@ is a pace step, the same way (`pace_adjust`: `design/stance.md`, *The pace*); `l
 and the view follows the head. `vault` is a tap of one tick in the record's `extra` (as
 `reload` is held there) and goes with a record when the engine's `sim.input` lists the field
 (it does: `design/vault.md`). These go with a record only when the engine's `sim.input` lists
-the field.
+the field. `raise_held` is the window's own: whether it is on is read every frame
+(`Controls::held`), and while it is the record carries no `fire`, no `aiming` and no `run`
+(`design/held-weapon.md`, *Held view*).
 
 | Action | Kind | Acts on | Group | Default bindings |
 |---|---|---|---|---|
@@ -55,6 +57,7 @@ the field.
 | `lean_adjust` | held axis | `sim.input` (`lean_adjust`) | Movement | none |
 | `fire` | button | `sim.input` (`fire`) | Combat | `MouseLeft`, `PadRightTrigger2` |
 | `aim` | button | `sim.input` (`aiming`) | Combat | `MouseRight`, `PadLeftTrigger2` |
+| `raise_held` | button | window (the held view: `design/held-weapon.md`, *Held view*) | Combat | `KeyB`, `PadNorth`; a `toggle` where a pack or the user binds it so |
 | `reload` | button | not yet in `sim.input` | Combat | none |
 | `look_x` | relative axis (pixels right) | `sim.input` (`yaw_deg`) | View | `MouseX` 1, `PadRightStickX` 1 |
 | `look_y` | relative axis (pixels down) | `sim.input` (`pitch_deg`) | View | `MouseY` 1, `PadRightStickY` 1 |

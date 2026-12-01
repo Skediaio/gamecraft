@@ -3397,6 +3397,45 @@ clock*). Built engine-generic, for any game.
   existing test of a `down` event's JSON stays as it is. A trigger `{"event": "wounded"}` is
   what lets a scenario or a game master act on it without reading every step's events.
 
+### 2026-12-01: A held item's view is the item's data; the compass follows the character's heading; mils are 6400 to the turn
+
+A game asked for binoculars and a compass in the first person (roadmap M10): things a character
+holds up and looks through. Built engine-generic (`design/held-weapon.md`, *Held view*).
+
+- **The item's data, not a gadget type.** There is no `binoculars` component and no `compass`
+  component: the first model mounted on a character's model, the item the held-weapon system
+  already draws relative to the eye, declares a `held_view` on its attachment: a field of view
+  or a zoom, an overlay image, a raise time, an optional compass card and readouts in a bitmap
+  font. Chosen over fixed gadget types because the engine's rule is *mechanisms in the engine,
+  things in packs* (2026-11-18): what makes binoculars binoculars is a picture and four numbers,
+  all the pack's, and a third thing to look through (a scope that magnifies, a map reader) then
+  needs no engine change. Chosen over the hold's place in the glTF `extras` because none of it
+  depends on the model's geometry, all of it is pack content an agent should set with a command
+  (`attachment.add {held_view}`), and the browser, which cannot mount a hold yet, draws it
+  from the document alone. Written only when set: a world without one keeps its text and its
+  hash. The window raises it and the simulation is not told: while raised the window sends no
+  `fire`, no `aiming` and no `run`, the player's hands as for a weapon kept out of a wall, so
+  no input field and no pinned hash moved.
+- **The heading is the character's, not the camera's or the head's.** A compass in a hand
+  turns with the body that holds it: `heading_deg` is the facing of the body (`rotation_y_deg`
+  the other way round, clockwise from north), whatever free look does with the head and
+  whatever the camera does with its pitch. `sim.state` gives it beside `rotation_y_deg`, for a
+  script or an agent. The card turns the other way (`-heading`), so its north mark points at
+  the world's north.
+- **The card's follow is exact per frame.** A damped second-order follow (0.6 of critical: it
+  swings past and comes back) stepped exactly over each frame's time, so the same seconds give
+  the same card at any frame rate; `settle_s` (0.6 s) is the time a full turn is within half a
+  degree by.
+- **Mils are 6400 to the turn**, the compasses of the same armies the engine's other
+  conventions come from (NATO), not the 6000 of some and the 6300 of others: 1600 to a right
+  angle, about 17.78 to a degree. `heading_mils` rounds to the nearest.
+- **Readouts are a bitmap font of the pack.** The window draws no text of its own (the
+  versatile engine track's text drawing is not built); a row of glyph cells is content a pack
+  has anyway, needs no font engine and renders the same on every GPU.
+- **The overlay keeps its aspect and stretches its edge.** An overlay image is shown as large
+  as fits, and the rest of the picture shows the image's edge pixels: a black-rimmed optic
+  gives black bars and a transparent rim gives none, with no letterbox colour to choose.
+
 ## Open
 
 ### Physics: own or an existing library (blocks M4)
