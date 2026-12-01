@@ -1,0 +1,792 @@
+{
+ "made_by": "tools/ballistics/reference.py",
+ "library": {
+  "name": "py-ballisticcalc",
+  "version": "3.1.1",
+  "licence": "LGPL-3.0",
+  "url": "https://github.com/o-murphy/py-ballisticcalc",
+  "engine": "RK4IntegrationEngine",
+  "time_step_s": 0.0003125,
+  "default_time_step_s": 0.0025,
+  "step_check": {
+   "note": "largest change of every row (relative; metres for a value that is zero) between this step and the step named: the library holds the drag coefficient for a whole step, so its rows move with the step",
+   "default_step_vs_this_step": {
+    "drop_m": 0.00047062,
+    "time_s": 0.00026461,
+    "speed_mps": 0.00049292,
+    "drift_m": 0.00073998
+   },
+   "half_step_vs_this_step": {
+    "drop_m": 3.366e-05,
+    "time_s": 1.893e-05,
+    "speed_mps": 3.521e-05,
+    "drift_m": 5.293e-05
+   }
+  }
+ },
+ "conditions": {
+  "atmosphere": "ICAO standard at sea level: 15 C, 1013.25 hPa, 0 % humidity (dry air)",
+  "pressure_hpa": 1013.25,
+  "temperature_c": 15.0,
+  "air_density_kg_m3": 1.225521,
+  "speed_of_sound_mps": 340.29394,
+  "gravity_mps2": 9.80665044,
+  "drag_model": "G7: the library's TableG7 (84 points), interpolated with a cubic spline",
+  "ballistic_coefficient": "g7_bc_lb_in2 is the library's form; ballistic_coefficient_kg_m2 is the engine's launcher form, g7_bc_lb_in2 x 895.18 rounded to 0.1",
+  "sight_height_m": 0.0,
+  "zero_m": 100.0,
+  "first_range_m": 100.0,
+  "last_range_m": 1000.0,
+  "range_step_m": 100.0,
+  "drop": "metres below the extended bore line at the horizontal range, positive down",
+  "crosswind": {
+   "speed_mps": 5.0,
+   "direction_from_deg": 90.0,
+   "note": "full value, from the shooter's left, so the drift is to the right (positive)"
+  },
+  "off": [
+   "spin drift: no barrel twist and no bullet length are given",
+   "Coriolis: no latitude is given",
+   "powder temperature sensitivity of the muzzle velocity"
+  ]
+ },
+ "rounds": [
+  {
+   "id": "m855",
+   "name": "5.56x45mm M855 (SS109)",
+   "fired_from": "M4A1 (368 mm barrel)",
+   "muzzle_velocity_mps": 880.0,
+   "mass_kg": 0.004,
+   "diameter_mm": 5.7,
+   "g7_bc_lb_in2": 0.151,
+   "ballistic_coefficient_kg_m2": 135.2,
+   "bc_source": "The verified ammo cards of the ballistics research (2026-11): US Army BRL measurement, G7 form factor 1.172",
+   "bore_elevation_deg": 0.039420446,
+   "rows": [
+    {
+     "range_m": 100.0,
+     "drop_m": 0.068802,
+     "time_s": 0.1209014,
+     "speed_mps": 777.4455
+    },
+    {
+     "range_m": 200.0,
+     "drop_m": 0.300938,
+     "time_s": 0.2582719,
+     "speed_mps": 681.7639
+    },
+    {
+     "range_m": 300.0,
+     "drop_m": 0.745612,
+     "time_s": 0.4155203,
+     "speed_mps": 593.315
+    },
+    {
+     "range_m": 400.0,
+     "drop_m": 1.471294,
+     "time_s": 0.5971214,
+     "speed_mps": 510.9937
+    },
+    {
+     "range_m": 500.0,
+     "drop_m": 2.576523,
+     "time_s": 0.8094394,
+     "speed_mps": 434.0367
+    },
+    {
+     "range_m": 600.0,
+     "drop_m": 4.208808,
+     "time_s": 1.0613414,
+     "speed_mps": 363.3766
+    },
+    {
+     "range_m": 700.0,
+     "drop_m": 6.58891,
+     "time_s": 1.3597893,
+     "speed_mps": 316.7467
+    },
+    {
+     "range_m": 800.0,
+     "drop_m": 9.939767,
+     "time_s": 1.6869115,
+     "speed_mps": 296.2334
+    },
+    {
+     "range_m": 900.0,
+     "drop_m": 14.409875,
+     "time_s": 2.0350232,
+     "speed_mps": 279.3916
+    },
+    {
+     "range_m": 1000.0,
+     "drop_m": 20.140313,
+     "time_s": 2.4037491,
+     "speed_mps": 264.251
+    }
+   ],
+   "crosswind_rows": [
+    {
+     "range_m": 100.0,
+     "drift_m": 0.036325
+    },
+    {
+     "range_m": 200.0,
+     "drift_m": 0.154997
+    },
+    {
+     "range_m": 300.0,
+     "drift_m": 0.37306
+    },
+    {
+     "range_m": 400.0,
+     "drift_m": 0.712887
+    },
+    {
+     "range_m": 500.0,
+     "drift_m": 1.206302
+    },
+    {
+     "range_m": 600.0,
+     "drift_m": 1.89764
+    },
+    {
+     "range_m": 700.0,
+     "drift_m": 2.821715
+    },
+    {
+     "range_m": 800.0,
+     "drift_m": 3.88917
+    },
+    {
+     "range_m": 900.0,
+     "drift_m": 5.061574
+    },
+    {
+     "range_m": 1000.0,
+     "drift_m": 6.337054
+    }
+   ]
+  },
+  {
+   "id": "m80",
+   "name": "7.62x51mm M80",
+   "fired_from": "M240L (630 mm barrel)",
+   "muzzle_velocity_mps": 853.0,
+   "mass_kg": 0.0095,
+   "diameter_mm": 7.82,
+   "g7_bc_lb_in2": 0.2,
+   "ballistic_coefficient_kg_m2": 179.0,
+   "bc_source": "The verified ammo cards of the ballistics research (2026-11): BRL measurement, G7 form factor 1.105; a second source says 0.209",
+   "bore_elevation_deg": 0.041128747,
+   "rows": [
+    {
+     "range_m": 100.0,
+     "drop_m": 0.071783,
+     "time_s": 0.1228966,
+     "speed_mps": 776.2253
+    },
+    {
+     "range_m": 200.0,
+     "drop_m": 0.306946,
+     "time_s": 0.2582389,
+     "speed_mps": 703.3818
+    },
+    {
+     "range_m": 300.0,
+     "drop_m": 0.741136,
+     "time_s": 0.4079169,
+     "speed_mps": 634.7086
+    },
+    {
+     "range_m": 400.0,
+     "drop_m": 1.419857,
+     "time_s": 0.5741865,
+     "speed_mps": 569.9287
+    },
+    {
+     "range_m": 500.0,
+     "drop_m": 2.402075,
+     "time_s": 0.7599509,
+     "speed_mps": 508.4321
+    },
+    {
+     "range_m": 600.0,
+     "drop_m": 3.765983,
+     "time_s": 0.9690213,
+     "speed_mps": 449.9581
+    },
+    {
+     "range_m": 700.0,
+     "drop_m": 5.617678,
+     "time_s": 1.2063233,
+     "speed_mps": 394.8046
+    },
+    {
+     "range_m": 800.0,
+     "drop_m": 8.10336,
+     "time_s": 1.4778198,
+     "speed_mps": 344.2524
+    },
+    {
+     "range_m": 900.0,
+     "drop_m": 11.413707,
+     "time_s": 1.7836806,
+     "speed_mps": 315.5181
+    },
+    {
+     "range_m": 1000.0,
+     "drop_m": 15.707358,
+     "time_s": 2.1093858,
+     "speed_mps": 299.8526
+    }
+   ],
+   "crosswind_rows": [
+    {
+     "range_m": 100.0,
+     "drift_m": 0.028316
+    },
+    {
+     "range_m": 200.0,
+     "drift_m": 0.118863
+    },
+    {
+     "range_m": 300.0,
+     "drift_m": 0.281087
+    },
+    {
+     "range_m": 400.0,
+     "drift_m": 0.526272
+    },
+    {
+     "range_m": 500.0,
+     "drift_m": 0.868932
+    },
+    {
+     "range_m": 600.0,
+     "drift_m": 1.328124
+    },
+    {
+     "range_m": 700.0,
+     "drift_m": 1.928476
+    },
+    {
+     "range_m": 800.0,
+     "drift_m": 2.699804
+    },
+    {
+     "range_m": 900.0,
+     "drift_m": 3.642962
+    },
+    {
+     "range_m": 1000.0,
+     "drift_m": 4.685348
+    }
+   ]
+  },
+  {
+   "id": "57n231",
+   "name": "7.62x39mm 57-N-231 (M43 PS)",
+   "fired_from": "AKM (415 mm barrel)",
+   "muzzle_velocity_mps": 715.0,
+   "mass_kg": 0.0079,
+   "diameter_mm": 7.92,
+   "g7_bc_lb_in2": 0.138,
+   "ballistic_coefficient_kg_m2": 123.5,
+   "bc_source": "The verified ammo cards of the ballistics research (2026-11): M1943 pattern, G7 0.138; the sources range 0.138 to 0.152",
+   "bore_elevation_deg": 0.060765885,
+   "rows": [
+    {
+     "range_m": 100.0,
+     "drop_m": 0.106057,
+     "time_s": 0.1507283,
+     "speed_mps": 615.8119
+    },
+    {
+     "range_m": 200.0,
+     "drop_m": 0.473272,
+     "time_s": 0.3266881,
+     "speed_mps": 524.4023
+    },
+    {
+     "range_m": 300.0,
+     "drop_m": 1.201464,
+     "time_s": 0.5349567,
+     "speed_mps": 439.4808
+    },
+    {
+     "range_m": 400.0,
+     "drop_m": 2.444863,
+     "time_s": 0.7857723,
+     "speed_mps": 361.9743
+    },
+    {
+     "range_m": 500.0,
+     "drop_m": 4.441443,
+     "time_s": 1.0866122,
+     "speed_mps": 313.9746
+    },
+    {
+     "range_m": 600.0,
+     "drop_m": 7.426809,
+     "time_s": 1.4172024,
+     "speed_mps": 292.4791
+    },
+    {
+     "range_m": 700.0,
+     "drop_m": 11.56028,
+     "time_s": 1.7705216,
+     "speed_mps": 274.6065
+    },
+    {
+     "range_m": 800.0,
+     "drop_m": 16.998244,
+     "time_s": 2.1465084,
+     "speed_mps": 258.4858
+    },
+    {
+     "range_m": 900.0,
+     "drop_m": 23.910888,
+     "time_s": 2.5460288,
+     "speed_mps": 243.6143
+    },
+    {
+     "range_m": 1000.0,
+     "drop_m": 32.487397,
+     "time_s": 2.9702982,
+     "speed_mps": 229.7761
+    }
+   ],
+   "crosswind_rows": [
+    {
+     "range_m": 100.0,
+     "drift_m": 0.054341
+    },
+    {
+     "range_m": 200.0,
+     "drift_m": 0.234842
+    },
+    {
+     "range_m": 300.0,
+     "drift_m": 0.57689
+    },
+    {
+     "range_m": 400.0,
+     "drift_m": 1.131677
+    },
+    {
+     "range_m": 500.0,
+     "drift_m": 1.936599
+    },
+    {
+     "range_m": 600.0,
+     "drift_m": 2.890286
+    },
+    {
+     "range_m": 700.0,
+     "drift_m": 3.957623
+    },
+    {
+     "range_m": 800.0,
+     "drift_m": 5.138303
+    },
+    {
+     "range_m": 900.0,
+     "drift_m": 6.436657
+    },
+    {
+     "range_m": 1000.0,
+     "drift_m": 7.858763
+    }
+   ]
+  },
+  {
+   "id": "7n6",
+   "name": "5.45x39mm 7N6",
+   "fired_from": "AK-74 (415 mm barrel)",
+   "muzzle_velocity_mps": 880.0,
+   "mass_kg": 0.00343,
+   "diameter_mm": 5.6,
+   "g7_bc_lb_in2": 0.168,
+   "ballistic_coefficient_kg_m2": 150.4,
+   "bc_source": "The verified ammo cards of the ballistics research (2026-11): BRL measurement, G7 form factor 0.929",
+   "bore_elevation_deg": 0.039079681,
+   "rows": [
+    {
+     "range_m": 100.0,
+     "drop_m": 0.068207,
+     "time_s": 0.1201246,
+     "speed_mps": 787.5204
+    },
+    {
+     "range_m": 200.0,
+     "drop_m": 0.295384,
+     "time_s": 0.2547676,
+     "speed_mps": 700.542
+    },
+    {
+     "range_m": 300.0,
+     "drop_m": 0.723549,
+     "time_s": 0.4065886,
+     "speed_mps": 619.4474
+    },
+    {
+     "range_m": 400.0,
+     "drop_m": 1.40898,
+     "time_s": 0.5789073,
+     "speed_mps": 543.6529
+    },
+    {
+     "range_m": 500.0,
+     "drop_m": 2.428837,
+     "time_s": 0.7762377,
+     "speed_mps": 472.3041
+    },
+    {
+     "range_m": 600.0,
+     "drop_m": 3.892455,
+     "time_s": 1.0047822,
+     "speed_mps": 405.4025
+    },
+    {
+     "range_m": 700.0,
+     "drop_m": 5.95904,
+     "time_s": 1.2725823,
+     "speed_mps": 344.5697
+    },
+    {
+     "range_m": 800.0,
+     "drop_m": 8.847358,
+     "time_s": 1.5803146,
+     "speed_mps": 312.2891
+    },
+    {
+     "range_m": 900.0,
+     "drop_m": 12.739307,
+     "time_s": 1.9105223,
+     "speed_mps": 294.6557
+    },
+    {
+     "range_m": 1000.0,
+     "drop_m": 17.763101,
+     "time_s": 2.2594702,
+     "speed_mps": 279.6276
+    }
+   ],
+   "crosswind_rows": [
+    {
+     "range_m": 100.0,
+     "drift_m": 0.032442
+    },
+    {
+     "range_m": 200.0,
+     "drift_m": 0.137475
+    },
+    {
+     "range_m": 300.0,
+     "drift_m": 0.328401
+    },
+    {
+     "range_m": 400.0,
+     "drift_m": 0.621815
+    },
+    {
+     "range_m": 500.0,
+     "drift_m": 1.040291
+    },
+    {
+     "range_m": 600.0,
+     "drift_m": 1.614839
+    },
+    {
+     "range_m": 700.0,
+     "drift_m": 2.38567
+    },
+    {
+     "range_m": 800.0,
+     "drift_m": 3.35617
+    },
+    {
+     "range_m": 900.0,
+     "drift_m": 4.439052
+    },
+    {
+     "range_m": 1000.0,
+     "drift_m": 5.615638
+    }
+   ]
+  },
+  {
+   "id": "338lm_300",
+   "name": ".338 Lapua Magnum 300 gr Scenar",
+   "fired_from": "TRG-42 (690 mm test barrel)",
+   "muzzle_velocity_mps": 847.0,
+   "mass_kg": 0.01944,
+   "diameter_mm": 8.6,
+   "g7_bc_lb_in2": 0.368,
+   "ballistic_coefficient_kg_m2": 329.4,
+   "bc_source": "Lapua's product page for the GB528 bullet: BC G1 0.736, BC G7 0.368 (https://www.lapua.com/product/338-cal-scenar-bullet-gb528-194-g-300-gr-otm/, read 2026-12-01)",
+   "bore_elevation_deg": 0.040515589,
+   "rows": [
+    {
+     "range_m": 100.0,
+     "drop_m": 0.070713,
+     "time_s": 0.1211084,
+     "speed_mps": 804.9544
+    },
+    {
+     "range_m": 200.0,
+     "drop_m": 0.29294,
+     "time_s": 0.2486227,
+     "speed_mps": 764.0476
+    },
+    {
+     "range_m": 300.0,
+     "drop_m": 0.683348,
+     "time_s": 0.3830493,
+     "speed_mps": 724.3151
+    },
+    {
+     "range_m": 400.0,
+     "drop_m": 1.260905,
+     "time_s": 0.5249401,
+     "speed_mps": 685.796
+    },
+    {
+     "range_m": 500.0,
+     "drop_m": 2.047235,
+     "time_s": 0.6748942,
+     "speed_mps": 648.536
+    },
+    {
+     "range_m": 600.0,
+     "drop_m": 3.067042,
+     "time_s": 0.8335712,
+     "speed_mps": 612.4774
+    },
+    {
+     "range_m": 700.0,
+     "drop_m": 4.348663,
+     "time_s": 1.001726,
+     "speed_mps": 577.5018
+    },
+    {
+     "range_m": 800.0,
+     "drop_m": 5.924826,
+     "time_s": 1.1802375,
+     "speed_mps": 543.5059
+    },
+    {
+     "range_m": 900.0,
+     "drop_m": 7.833603,
+     "time_s": 1.3701236,
+     "speed_mps": 510.4308
+    },
+    {
+     "range_m": 1000.0,
+     "drop_m": 10.119594,
+     "time_s": 1.5725658,
+     "speed_mps": 478.2442
+    }
+   ],
+   "crosswind_rows": [
+    {
+     "range_m": 100.0,
+     "drift_m": 0.015223
+    },
+    {
+     "range_m": 200.0,
+     "drift_m": 0.062476
+    },
+    {
+     "range_m": 300.0,
+     "drift_m": 0.144291
+    },
+    {
+     "range_m": 400.0,
+     "drift_m": 0.263428
+    },
+    {
+     "range_m": 500.0,
+     "drift_m": 0.422881
+    },
+    {
+     "range_m": 600.0,
+     "drift_m": 0.625949
+    },
+    {
+     "range_m": 700.0,
+     "drift_m": 0.876408
+    },
+    {
+     "range_m": 800.0,
+     "drift_m": 1.17865
+    },
+    {
+     "range_m": 900.0,
+     "drift_m": 1.537766
+    },
+    {
+     "range_m": 1000.0,
+     "drift_m": 1.959664
+    }
+   ]
+  },
+  {
+   "id": "m118lr",
+   "name": "7.62x51mm M118LR",
+   "fired_from": "a 24 in test barrel (610 mm)",
+   "muzzle_velocity_mps": 792.0,
+   "mass_kg": 0.0113,
+   "diameter_mm": 7.82,
+   "g7_bc_lb_in2": 0.243,
+   "ballistic_coefficient_kg_m2": 217.5,
+   "bc_source": "The verified ammo cards of the ballistics research (2026-11): published",
+   "bore_elevation_deg": 0.047254953,
+   "rows": [
+    {
+     "range_m": 100.0,
+     "drop_m": 0.082476,
+     "time_s": 0.1314239,
+     "speed_mps": 731.057
+    },
+    {
+     "range_m": 200.0,
+     "drop_m": 0.348938,
+     "time_s": 0.2740102,
+     "speed_mps": 672.8837
+    },
+    {
+     "range_m": 300.0,
+     "drop_m": 0.832611,
+     "time_s": 0.4291481,
+     "speed_mps": 617.5484
+    },
+    {
+     "range_m": 400.0,
+     "drop_m": 1.574249,
+     "time_s": 0.5984842,
+     "speed_mps": 564.7309
+    },
+    {
+     "range_m": 500.0,
+     "drop_m": 2.624494,
+     "time_s": 0.7840733,
+     "speed_mps": 514.1086
+    },
+    {
+     "range_m": 600.0,
+     "drop_m": 4.047308,
+     "time_s": 0.9884866,
+     "speed_mps": 465.5333
+    },
+    {
+     "range_m": 700.0,
+     "drop_m": 5.924766,
+     "time_s": 1.2149157,
+     "speed_mps": 419.0853
+    },
+    {
+     "range_m": 800.0,
+     "drop_m": 8.363526,
+     "time_s": 1.4671928,
+     "speed_mps": 375.2079
+    },
+    {
+     "range_m": 900.0,
+     "drop_m": 11.502676,
+     "time_s": 1.7494818,
+     "speed_mps": 335.682
+    },
+    {
+     "range_m": 1000.0,
+     "drop_m": 15.506217,
+     "time_s": 2.0584217,
+     "speed_mps": 315.1855
+    }
+   ],
+   "crosswind_rows": [
+    {
+     "range_m": 100.0,
+     "drift_m": 0.025806
+    },
+    {
+     "range_m": 200.0,
+     "drift_m": 0.107426
+    },
+    {
+     "range_m": 300.0,
+     "drift_m": 0.251804
+    },
+    {
+     "range_m": 400.0,
+     "drift_m": 0.467174
+    },
+    {
+     "range_m": 500.0,
+     "drift_m": 0.76381
+    },
+    {
+     "range_m": 600.0,
+     "drift_m": 1.154569
+    },
+    {
+     "range_m": 700.0,
+     "drift_m": 1.655409
+    },
+    {
+     "range_m": 800.0,
+     "drift_m": 2.285492
+    },
+    {
+     "range_m": 900.0,
+     "drift_m": 3.065639
+    },
+    {
+     "range_m": 1000.0,
+     "drift_m": 3.979049
+    }
+   ]
+  }
+ ],
+ "sight_zero": {
+  "round": "m855",
+  "sight_height_m": 0.065,
+  "zero_m": 100.0,
+  "elevation_deg": 0.076662703,
+  "path": [
+   {
+    "range_m": 25.0,
+    "height_m": -0.035588
+   },
+   {
+    "range_m": 50.0,
+    "height_m": -0.014587
+   },
+   {
+    "range_m": 75.0,
+    "height_m": -0.002533
+   },
+   {
+    "range_m": 100.0,
+    "height_m": 0.0
+   },
+   {
+    "range_m": 150.0,
+    "height_m": -0.026043
+   },
+   {
+    "range_m": 200.0,
+    "height_m": -0.098335
+   },
+   {
+    "range_m": 250.0,
+    "height_m": -0.223471
+   },
+   {
+    "range_m": 300.0,
+    "height_m": -0.409208
+   }
+  ],
+  "note": "the path over the sight line (metres, positive above it) by horizontal range"
+ }
+}
