@@ -16,8 +16,11 @@
 //!   the first zone it enters it goes straight on, losing energy in proportion to its path
 //!   (`launcher.tissue_depth_m`: its own depth in tissue), and stops where the path adds up to
 //!   that depth. A round without a depth stops in the first zone it enters. One that leaves a
-//!   zone meets the next along its way (through an arm into the thorax) or leaves the body, and
-//!   flies on: a `penetrate` event per zone passed, and the body takes its damage all the same.
+//!   zone meets the next along its way (through an arm into the thorax), is entered where it
+//!   leaves it in a zone that already holds that point (the arms hang over the trunk's zones: a
+//!   round from the side leaves an arm inside the abdomen), or leaves the body, and flies on: a
+//!   `penetrate` event per zone passed, and the body takes its damage all the same. It is in one
+//!   zone at a time, so every stretch of its way is paid for once.
 //!   After tissue a round tumbles, as after a wall ([`crate::penetrate`]).
 //! - **A round that breaks up** (`launcher.fragmentation`, 2026-12-01). A round that enters
 //!   the body faster than `none_below_mps` breaks after `after_depth_m` of tissue in it, by
@@ -69,7 +72,7 @@ use crate::penetrate::{
     RICOCHET_SCATTER_MRAD, SURFACE_SKIN_M, Struck, away_from, bounce, front_mm2, grazes, turn,
     upset,
 };
-use crate::ray::{self, Cut};
+use crate::ray::{self, Cut, RayHit};
 use crate::stance::Posture;
 
 /// The share of its damage a round that a plate stops still does to the body behind it (the
@@ -599,34 +602,75 @@ enum Found {
     Plate(usize, Cut),
 }
 
-/// The nearest zone the ray from `pos` along `dir` meets between `from` and `to` metres along
-/// it: its place in `shapes` and where it enters and leaves it.
+/// The entry of a round that is inside a zone already, `s` metres along the ray from `pos`: as
+/// [`ray::cut_capsule`] reports a ray that starts inside a shape, at that point and facing back
+/// along the ray.
+fn from_inside(s: f64, dir: [f64; 3]) -> Option<RayHit> {
+    let [dx, dy, dz] = ray::normalize(dir)?;
+    Some(RayHit {
+        distance_m: s,
+        normal: [-dx, -dy, -dz],
+    })
+}
+
+/// The zone the round enters next: its place in `shapes` and where it enters and leaves it.
+///
+/// - **Ahead:** of the zones the ray from `pos` along `dir` enters between `from` and `to` metres
+///   along it, the one entered nearest (ties within [`SAME_POINT_M`] go to the first zone).
+/// - **Inside already** (`inside`: how far along the ray the point is where the round left the
+///   zone before). A zone whose capsule holds that point was entered behind it while the round
+///   was in the other zone, and the round is in it now: it is entered at that point
+///   ([`from_inside`]) and goes on to the zone's own exit. Of the zones that hold the point the
+///   one the round leaves first comes first (ties by place in `shapes`), and before anything
+///   ahead of it. The zone just left does not hold the point: its exit is the point.
 fn nearest_zone(
     shapes: &[ZoneShape<'_>],
     pos: [f64; 3],
     dir: [f64; 3],
     from: f64,
     to: f64,
+    inside: Option<f64>,
 ) -> Option<(usize, Cut)> {
-    let mut best: Option<(f64, usize, Cut)> = None;
+    let mut ahead: Option<(f64, usize, Cut)> = None;
+    let mut held: Option<(f64, usize, Cut)> = None;
     for (i, z) in shapes.iter().enumerate() {
-        if let Some(cut) = ray::cut_capsule(pos, dir, z.a, z.b, z.radius) {
-            let t = cut.hit.distance_m;
-            if t >= from - SAME_POINT_M
-                && t <= to + SAME_POINT_M
-                && best.as_ref().is_none_or(|(bt, _, _)| t < *bt)
-            {
-                best = Some((t, i, cut));
-            }
+        let Some(cut) = ray::cut_capsule(pos, dir, z.a, z.b, z.radius) else {
+            continue;
+        };
+        let t = cut.hit.distance_m;
+        if t >= from - SAME_POINT_M
+            && t <= to + SAME_POINT_M
+            && ahead.as_ref().is_none_or(|(bt, _, _)| t < *bt)
+        {
+            ahead = Some((t, i, cut));
+        }
+        if let Some(s) = inside
+            && t < s - SAME_POINT_M
+            && cut.exit.distance_m > s + SAME_POINT_M
+            && held
+                .as_ref()
+                .is_none_or(|(bx, _, _)| cut.exit.distance_m < *bx)
+        {
+            held = Some((cut.exit.distance_m, i, cut));
         }
     }
-    best.map(|(_, i, cut)| (i, cut))
+    if let (Some((_, i, cut)), Some(s)) = (held, inside) {
+        return Some((
+            i,
+            Cut {
+                hit: from_inside(s, dir)?,
+                exit: cut.exit,
+            },
+        ));
+    }
+    ahead.map(|(_, i, cut)| (i, cut))
 }
 
 /// The nearest zone or plate the ray from `pos` along `dir` meets between `from` and `to`
-/// metres along it, not counting the plates of `passed` (the round is behind them). A plate
-/// wins a tie: it lies over its zone. A plate is met from inside its shell only: a round that
-/// is deeper in, in the tissue under the plates (the point of a round that broke up, or a
+/// metres along it, not counting the plates of `passed` (the round is behind them), and first a
+/// zone that holds `inside`, the point where it left the zone before ([`nearest_zone`]). A
+/// plate wins a tie: it lies over its zone. A plate is met from inside its shell only: a round
+/// that is deeper in, in the tissue under the plates (the point of a round that broke up, or a
 /// round a plate turned inside a vest of plates on several sides), has that plate behind it,
 /// not ahead, and goes on to the zone.
 #[allow(clippy::too_many_arguments)]
@@ -639,8 +683,9 @@ fn nearest(
     dir: [f64; 3],
     from: f64,
     to: f64,
+    inside: Option<f64>,
 ) -> Option<Found> {
-    let mut best: Option<(f64, Found)> = nearest_zone(shapes, pos, dir, from, to)
+    let mut best: Option<(f64, Found)> = nearest_zone(shapes, pos, dir, from, to, inside)
         .map(|(i, cut)| (cut.hit.distance_m, Found::Zone(i, cut)));
     for (i, pl) in plates.iter().enumerate() {
         if passed.contains(&i) {
@@ -765,9 +810,19 @@ pub(crate) fn meet(
     let mut behind: Vec<usize> = Vec::new();
     'body: while let Some(body) = ray::cut_capsule(pos, dir, frame.a, frame.b, frame.r) {
         let (t_in, t_out) = (body.hit.distance_m, body.exit.distance_m);
-        // At the capsule's surface the first time; inside the body after a plate turned it.
-        let mut from = if surfaces == 0 { t_in } else { 0.0 };
-        while let Some(found) = nearest(&shapes, &plates, &behind, &frame, pos, dir, from, t_out) {
+        // The point where the round left the zone before, once it left one (`None` until
+        // then): a zone holding it is entered there, and the next is looked for from just
+        // beyond it. The first search starts at the capsule's surface, or inside the body
+        // after a plate turned it.
+        let mut inside: Option<f64> = None;
+        let start = if surfaces == 0 { t_in } else { 0.0 };
+        loop {
+            let from = inside.map_or(start, |s| s + SURFACE_SKIN_M);
+            let Some(found) = nearest(
+                &shapes, &plates, &behind, &frame, pos, dir, from, t_out, inside,
+            ) else {
+                break;
+            };
             surfaces += 1;
             let exhausted = surfaces > MAX_BODY_SURFACES;
             match found {
@@ -1055,7 +1110,9 @@ pub(crate) fn meet(
                             left = Some(depth - chord);
                             // What it has left it brings into the next body.
                             p.tissue_left_m = left;
-                            from = cut.exit.distance_m + SURFACE_SKIN_M;
+                            // It is in whatever zones hold the point it leaves by: the next is
+                            // entered there.
+                            inside = Some(cut.exit.distance_m);
                         }
                         // Out of tissue (or of surfaces): it stops where the depth runs out.
                         _ => {
@@ -1137,7 +1194,7 @@ fn walk_fragment(
         };
         let reach = depth - gone;
         let to = body.exit.distance_m.min(reach);
-        let Some((i, cut)) = nearest_zone(shapes, pos, dir, 0.0, to) else {
+        let Some((i, cut)) = nearest_zone(shapes, pos, dir, 0.0, to, None) else {
             break;
         };
         budget -= 1;

@@ -3397,6 +3397,51 @@ clock*). Built engine-generic, for any game.
   existing test of a `down` event's JSON stays as it is. A trigger `{"event": "wounded"}` is
   what lets a scenario or a game master act on it without reading every step's events.
 
+### 2026-12-01: A round that leaves a zone inside another is entered in it where it leaves the first
+
+The body model's walk (`design/ballistics.md`, *Bodies*) is in one zone at a time and, after
+a zone, looked for the next only from just beyond that zone's exit. The default arms hang over
+the trunk's zones, so a round from the side at abdomen height went through the right arm, left
+it 9 mm inside the abdomen, crossed the abdomen without leaving anything there and went on
+through the other arm: found by the worker who built the wound's clock. A pack that gives a
+zone of the trunk a clock or a threshold never saw a side shot through an arm start it, and
+the energy a side shot leaves in the trunk was lost.
+
+- **A zone that holds the point where the round leaves another is entered at that point.** Its
+  entry is that point, its chord runs to its own exit, and every rule of a zone applies from
+  there, to the depth the round has left when it enters. Chosen over moving the round's origin
+  past each zone (how the fragments walk) because every cut would then be made from another
+  origin and compute other bits, the pinned hashes included; chosen over walking together the
+  zones a round is in because one stretch of tissue would be paid for several times. A walk
+  that crosses no overlap is the same operations as before, bit for bit.
+- **Of the zones that hold the point the round leaves the first comes first** (ties by the
+  zone's place in the body); a zone it already walked is not entered again, and it is entered
+  before anything that lies ahead of the point. Nothing is sorted by name: the same bits on
+  every platform.
+- **Nothing else moved.** The pins of a shot through two zones with a gap (the energies and the
+  health, to a billionth) are what they were, and the native report of the wasmcheck is
+  identical per scenario before and after (21 scenarios, 537 hashes; wasm and native
+  bit-identical): no scenario shoots through an overlap (`hit-zones` shoots a leg along its
+  line, a helmet from the front, a plate from the front, a lying body's head from the north
+  and an arm along its axis, where the round stops). No golden hash was re-pinned.
+- **Left as it is, found while testing.** The walk hands a round over only where it leaves a
+  zone. So a zone that lies wholly inside another along the round's way is not entered: a
+  6 cm zone in the thorax that downs above 1 J never downs a round through the middle, and a
+  second zone with the thorax's own shape is never entered either. And the plate over the
+  second zone is not met by a round that comes out of the first: a steel side plate 6.35 mm
+  and a ceramic one 20 mm over the abdomen's right flank take nothing from a side shot through
+  the arm (the round is inside the shell or under it when the arm lets it go), while the same
+  steel plate is met by a shot from 30 degrees off the right that passes beside the arm. Both
+  need a hand-over in the middle of a zone's chord, to a plate or to a zone it is inside: a
+  change of the walk's plate rule (a plate is met from outside its shell only), which is its
+  own decision. Until then a pack that wants an inner zone's rule gives the zone a shape the
+  round meets first, and armour on a flank under an arm does not stop a shot through the arm.
+- **Two facts of the fragment walk, unchanged.** It moves its origin past each zone, so it
+  already entered a zone it was inside, but of the zones that hold its start it takes the first
+  in the body, not the one it leaves first. And each zone takes the share of its path of what
+  the fragment has left, so a fragment whose depth runs over two zones keeps part of its energy
+  to itself (four fragments crossing an arm and an abdomen: a fifth of theirs).
+
 ## Open
 
 ### Physics: own or an existing library (blocks M4)

@@ -484,6 +484,25 @@ without a `hit_zones` and without a `plates` component is what it always was: on
    entry and exit points, the energies), and the same substep goes on from the body's far side
    into what is behind: the next soldier. What it has left of its depth it brings there. After
    tissue a round tumbles, as after a wall.
+   **Overlapping zones** (2026-12-01). The walk is in one zone at a time, and zones may overlap:
+   the default arms hang over the trunk's zones, and a round from the side at 1.15 m leaves the
+   right arm 9 mm inside the abdomen. A round that leaves a zone at a point another zone's
+   capsule holds is entered in that zone *there*: its entry is that point (the `penetrate`'s
+   `point` is the `exit` of the zone before, and its `normal` faces back along the round's way,
+   as for a ray that starts inside a shape), its chord runs from there to the zone's own exit,
+   and every rule of a zone applies from there, to the depth the round has left when it enters
+   (energy by path, a limb by the share of that depth spent there, `down_above_j`, a clock, the
+   bone from there on). Of the zones that hold the point the round leaves the first comes first
+   (ties by the zone's place in the body); a zone it already walked is not entered again, and it
+   is entered before anything that lies ahead of the point. So every stretch of the way is paid
+   for once, in the order the round leaves the zones, and a round that stops there is reported
+   as entered at that point (`hit.point`, with `depth_m` from it). Two limits stay, because the
+   walk hands a round over only where it leaves a zone: a zone that lies wholly inside another
+   along the round's way (a small vital zone inside the thorax) is not entered, and a plate over
+   the second zone is not met by a round that comes out of the first inside its shell or under
+   it, since a plate is met from outside its shell only (item 2). Both would need the walk to
+   hand a round over in the middle of a zone's chord (to a zone it is inside, or to a plate);
+   it does not (`decisions.md`, 2026-12-01, the overlap).
 4. **What it costs.** Each zone passed takes `deposited * damage_per_joule * zone.damage`; the
    target's `armor` comes off once. So a round that stops in one zone does what it always did
    where the zone's share is 1. A zone's `down_above_j` downs the character at once (its health
@@ -630,7 +649,9 @@ their health and limbs before the final `hit` is listed; their `down` events com
   `turns`. A round meets at most 16 zones and plates in one body, and so does each of its
   fragments. The cone of the fragments is one arc sine and one tangent per break. A plate's
   band (2026-12-01) is one more comparison, on the hit point's height along the axis; its
-  sides are read from the same way made unit.
+  sides are read from the same way made unit. A zone a round is inside already when it leaves
+  another (2026-12-01) is found by two comparisons per zone on the same cuts; only its entry's
+  normal is one more `ray::normalize`, of the round's way.
 - The state hash gains, each under a mark of its own written only when there is any: the
   function of the limbs below sound, the broken bones (a leg spent to 0 and a leg broken are
   not the same state: the second keeps the body prone), the depth a round in flight has left
@@ -876,3 +897,28 @@ is the source of what a helmet and a plate cover.
   same shots give the same hash at every tick. Through commands
   (`gamecraft-engine/tests/hit_zones.rs`): the same helmet on a running world, its band as
   `entity.get` lists it, a list of sides as it was given, and each refusal's field.
+
+## As built: a round that leaves a zone inside another is entered there (2026-12-01)
+
+- In the walk (`gamecraft-sim/src/zones.rs`, `nearest_zone`) a zone that holds the point where
+  the round left the zone before is entered at that point before anything ahead of it: the cut
+  of the same ray says so as its entry (its normal is the round's way, reversed, as
+  `ray::cut_capsule` gives a ray that starts inside), and of the zones that hold the point the
+  one whose exit comes first is taken first, ties by the zone's place in the body. A walk that
+  crosses no overlap computes what it did, bit for bit: the same cuts, distances and energies;
+  only the choice of the next zone gained a case (`decisions.md`, the overlap).
+- Tests (`gamecraft-sim/tests/zones_overlap.rs`): the side shot at 1.15 m through the default
+  body goes right arm (10.8 cm), abdomen (33.3 cm, from the arm's exit) and left arm (9.9 cm,
+  from the abdomen's exit), each `penetrate` entered to the bit where the one before left, the
+  three shares of the depth summing to what the round lost, the arms losing what they spent and
+  the health being what the three took; with 25 cm of depth the round stops in the abdomen,
+  entered at the arm's exit; two overlapping spheres over the legs' band are both paid, in
+  order; with three spheres the one the round leaves first comes first, whatever the body's
+  order; two spheres with a gap give the energies and the health they gave before, to a
+  billionth (pinned); a round that breaks up in the arm has its point stop in the abdomen and
+  its fragments go on out of the arm into it; the same shot twice is the same events and hash.
+  Before the fix six of the seven were red: the abdomen, or the second sphere, was crossed
+  without an event; the test with a gap was green before and after, with the same numbers.
+- No wasmcheck scenario shoots through an overlap, so none moved: the native report is
+  identical before and after, 21 scenarios and 537 hashes. A scenario that does would prove the
+  new branch bit-identical in Node too.
