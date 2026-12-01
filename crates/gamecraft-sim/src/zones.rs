@@ -20,8 +20,9 @@
 //!   flies on: a `penetrate` event per zone passed, and the body takes its damage all the same.
 //!   After tissue a round tumbles, as after a wall ([`crate::penetrate`]).
 //! - **Plates.** A plate is a shell of its material over a zone, on the sides it faces and
-//!   over the band of the zone's own length it covers (`from`, `to`: a helmet from 0.45 leaves
-//!   the face and the nape open; two plates may share a zone, a helmet and a visor). The round
+//!   over the band of the zone's own length it covers (`from`, `to`: a helmet whose front
+//!   starts at the brow leaves the face open; plates may share a zone, a helmet and a visor).
+//!   The round
 //!   meets it first, at the surface it would meet the zone, and the material's rule says stop
 //!   (a `hit` with `plate`, and the body takes [`BLUNT_SHARE`] of the damage), through (a
 //!   `penetrate`, deflected, then the zone with what is left) or ricochet (the material's

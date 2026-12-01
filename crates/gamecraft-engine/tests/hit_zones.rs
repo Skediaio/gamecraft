@@ -94,7 +94,8 @@ fn vest() -> Value {
 }
 
 /// A helmet of 20 mm of ceramic all around the head, from 0.45 of the head's band up to its
-/// top: the face and the nape stay open.
+/// top (a test of the band, not the recommended helmet: this rim is at the eyes): below it
+/// the face and the nape stay open.
 fn open_helmet() -> Value {
     json!({"type": "plates", "plates": [
         {"zone": "head", "facing": "all", "material": "ceramic_plate", "thickness_m": 0.02,

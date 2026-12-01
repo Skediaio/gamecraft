@@ -408,9 +408,12 @@ without a `hit_zones` and without a `plates` component is what it always was: on
    sides it covers and where that point lies in its band: the point's height along the body's
    axis as a share of the zone's own band (a point beyond the band's ends is at that end), from
    the plate's `from` up to its `to`. A side is read from the surface's outward way at that
-   point: it points along the body's front, or its back, its left or its right (`all` is every
-   side); a way within `PLATE_SIDE_EPSILON` (a billionth) of the plane between two sides is on neither
-   of them, so a round from straight behind meets the back and never also a side by rounding.
+   point: the point is on the side its way points to most, within 45 degrees of that side's
+   axis (`all` is every side). So a front plate covers the front of a zone and not its flanks
+   (a SAPI's width), and side plates the flanks and the temples, not the face. A way within
+   `PLATE_SIDE_EPSILON` (a billionth) of the plane between two sides is on both, and one that
+   points straight up or down on none but `all`: a round from straight behind meets the back,
+   never also a side by rounding.
    Where the plate does not cover, the shell is not in the round's way and it meets the zone as
    if the character wore nothing there. Two plates may cover one zone, each over its own band
    (a helmet and a visor below its rim); of two that cover the same spot the one listed later
@@ -488,9 +491,8 @@ their health and limbs before the final `hit` is listed; their `down` events com
 - `{"type": "hit_zones"}` on every soldier (the defaults), or with the zones it wants changed:
   a helmet that covers more of the head (`head` from 0.84), a beast with other parts.
 - `plates` on each soldier by role: a rifleman `thorax` front and back of `ceramic_plate`
-  20 mm and a `head` plate `all` around of `sheet_steel` 2 mm from 0.45 of the band (a combat
-  helmet: the bands below); a heavy one side plates too (`facing: ["left", "right"]` on
-  `thorax`); nobody else.
+  20 mm and a combat helmet, two plates on `head` of `sheet_steel` 2 mm (the bands below); a
+  heavy one side plates too (`facing: ["left", "right"]` on `thorax`); nobody else.
 - `tissue_depth_m` on each launcher beside `diameter_mm` and `penetrator`: M855 0.25, M43 0.60,
   M80 0.65. A launcher without it fires rounds that stop in the first zone.
 
@@ -498,25 +500,31 @@ their health and limbs before the final `hit` is listed; their `down` events com
 
 On the default zones of a 1.8 m body (the shares hold for any height; the heights here are to
 see where a rim lies). The armour-and-wounds part of the ballistics research, 1.5 and 1.6,
-is the source of
-what a helmet and a plate cover.
+is the source of what a helmet and a plate cover.
 
-- **A combat helmet: `head`, `facing: "all"`, `from` 0.45, `to` left out.** The default `head`
-  is the band 0.86 to 1.00: 1.548 to 1.80 m, a capsule 24 cm wide whose axis is 1.2 cm long, so
-  a sphere of 24 cm centred 1.674 m over the feet, its surface from 1.554 m (the chin) to
-  1.794 m (the crown). On that body the brow is at about 1.70 m, the eyes at 1.66 to 1.68 m,
-  the openings of the ears at 1.66 m and their lobes at 1.62 m. The rim at 0.45 of the band is
-  1.661 m: about the openings of the ears and just under the eyes, 4 cm under the brow, where a
-  PASGT, ACH, LWH or 6B47 sits. All around, since one band serves every side: in front the
-  forehead is covered and, from the eyes down, the face is open (the lower 45 % of the band);
-  at the sides the ear openings are at the rim and the lobes open; at the back the lower
-  occiput and the nape are open. A horizontal round is armoured above 1.661 m from whichever
-  side it comes, and enters the head below it: 57 % of the head's silhouette from any side,
-  where the research counts 55 to 65 % from the front. A helmet worn high (the ACH 2.5 cm
-  above the brow line) is `from` 0.6, its rim at 1.70 m.
-- **A visor under the helmet's rim: `head`, `facing: "front"`, `from` 0.2, `to` 0.45**: 1.60 to
-  1.661 m, the eyes and the nose, with the mouth and chin still open. With the helmet above it
-  that is two plates over one zone; the zone shrinks by the thicker.
+- **A combat helmet (PASGT, LWH, ACH, 6B47): two plates on `head`.** The default `head` is
+  the band 0.86 to 1.00: 1.548 to 1.80 m on a 1.8 m body, a capsule 24 cm wide whose axis is
+  1.2 cm long, its surface from the chin (1.548 m) to the crown (1.80 m). On that body the
+  brow is at about 1.70 m, the eyes at 1.66 to 1.68 m, the openings of the ears at 1.66 m and
+  their lobes at 1.62 m. A real helmet's front rim sits at the brow and it reaches lower at
+  the sides and the back, and one band cannot do both: `all` from 0.45 puts the rim at the
+  eyes, `all` from 0.6 leaves the ears and the occiput open under the brow line. So:
+  **the front plate, `facing: "front"`, `from` 0.6, `to` left out** (its rim at 1.699 m, the
+  brow: from the eyes down the face is open, and the temples belong to the sides); **the
+  sides and the back, `facing: ["back", "left", "right"]`, `from` 0.45** (their rim at
+  1.661 m, the openings of the ears and the occiput: the lobes of the ears and the nape are
+  open). A point of the head is on the side its surface faces most, so at the height of the
+  eyes the face is open and a round to the temple, 10 cm beside the axis, meets a side plate.
+  Of the head's silhouette (24 by 25 cm, the capsule's) that covers 43 % from the front, 54 %
+  from a side and 56 % from behind: below the research's 55 to 65 % from the front, which
+  counts a shell wider than the skull with its covers hanging beside the head's frontal
+  silhouette; on this zone a rim at the brow leaves the upper 10 cm of a 25 cm head, 37 %,
+  and the temples 6 more. **A high-cut helmet for headsets** (FAST, IHPS): the same front
+  plate, the sides from 0.55 (their rim at 1.687 m, over the openings of the ears), the back
+  from 0.45: 39 % from the front, 45 % from a side.
+- **A visor under the helmet's rim: `head`, `facing: "front"`, `from` 0.2, `to` 0.6**: 1.598
+  to 1.699 m, the eyes and the nose, with the mouth and the chin still open; with the helmet
+  above it that is three plates over one zone, and the zone shrinks by the thickest.
 - **Front and back plates: `thorax`, `facing: "front"` and `"back"`, `from` and `to` left out,
   unless worn low.** The default `thorax` is 0.70 to 0.86: 1.26 to 1.548 m, a band of 28.8 cm,
   a capsule 37.8 cm wide: the band is shorter than its width, so it is a sphere of 37.8 cm
@@ -529,9 +537,10 @@ what a helmet and a plate cover.
   1.26 m), which it does not cover, a plate belonging to one zone: to armour that too, a
   second plate on `abdomen` with `to` 0.40.
 - **Side plates: `thorax`, `facing: ["left", "right"]`**, 15 by 20 cm (ESBI), over the whole
-  band: left out. A side is a hemisphere of the zone (the surface's way has any part along
-  it), so a side plate reaches from the flank to nearly the front and the back; the width of
-  a plate is its zone's (*Open*).
+  band: left out. A side is the quadrant of the zone's surface that faces it (45 degrees
+  either way from its axis), so on the 38 cm sphere a side plate covers the middle 27 cm of
+  the flank's depth and a front plate the middle 27 cm of the chest's width, a SAPI's; the
+  width of a plate is its zone's (*Open*).
 
 ## Open
 
@@ -621,11 +630,18 @@ what a helmet and a plate cover.
   or a side twice.
 - In the walk (`gamecraft-sim/src/zones.rs`) a plate's shell is met on a covered side and
   within its band, read from the hit point's height along the body's axis; elsewhere the round
-  meets the shrunk zone. The side is read from the surface's way made unit, with
-  `PLATE_SIDE_EPSILON` 1e-9. A plate over the whole band skips the test, so the walk of every plate
-  that existed is the same to the bit; the wasmcheck `hit-zones` hash and the golden hashes
+  meets the shrunk zone. The side is the one the surface's way, made unit, points to most,
+  with `PLATE_SIDE_EPSILON` 1e-9 at the plane between two: a plate that names one side covers
+  that quadrant of the surface where it covered the hemisphere before (the review of the same
+  day: a list of two opposite sides would have covered all but the median planes, and a
+  helmet's side plates the face). A plate over the whole band skips the band test, and every
+  pinned shot meets a plate within 45 degrees of its axis, so the wasmcheck `hit-zones` hash
+  and the golden hashes
   are unmoved.
-- Tests (`gamecraft-sim/tests/hit_zones.rs`): a helmet `all` from 0.45 is met in the forehead
+- Tests (`gamecraft-sim/tests/hit_zones.rs`): the recommended two-plate helmet leaves the
+  eyes open and covers the temples, the sides and the back; a side is the quadrant the
+  surface faces most (side plates stop a round 14 cm beside the axis, not one 5 cm beside it);
+  a helmet `all` from 0.45 (the mechanism) is met in the forehead
   and the temple, not in the face nor the nape, where the head's rule downs; the same helmet
   over the whole band covers the face, as before; a plate `[front, left, right]` stops those
   three and not the back; a helmet and a visor on one zone are each met where they lie; the

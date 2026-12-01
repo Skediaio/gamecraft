@@ -153,8 +153,9 @@ fn banded(
 
 /// A helmet of 6.35 mm of steel all around the head, from `from` to `to` of the head's band.
 /// The default `head` is a sphere of 24 cm centred 1.674 m over the feet whose band runs from
-/// 1.548 m (0.86 of 1.8 m) to 1.80 m, so a rim at `from` 0.45 is 1.661 m high: the line of
-/// the eyes and the ear openings on a 1.8 m body.
+/// 1.548 m (0.86 of 1.8 m) to 1.80 m, so a rim at `from` 0.45 is 1.661 m high: the openings
+/// of the ears, just under the eyes, on a 1.8 m body. (The recommended helmet is
+/// [`combat_helmet`]: this one tests the mechanism.)
 fn helmet(from: f64, to: f64) -> Plates {
     Plates {
         plates: vec![banded(
@@ -1241,4 +1242,169 @@ fn the_same_shots_at_a_helmet_with_a_band_give_the_same_hash_at_every_tick() {
     assert_eq!((h_a, events_a), (h_b, events_b));
     assert_eq!(h_a, 0.0, "the face shot downs");
     assert!(a[4] != a[3] && a[41] != a[40], "the hash moved at each hit");
+}
+
+#[test]
+fn a_side_is_the_quadrant_of_the_zone_that_faces_it_most() {
+    // Side plates over the thorax, 6.35 mm of steel. A round from in front at 1.50 m (above
+    // the arms) and 5 cm beside the axis meets the chest: the surface's way there points
+    // forward more than sideways, so it is the front, and the side plates leave it open.
+    let fire = |x_m: f64| {
+        let mut w = range();
+        let gun = add_gun(&mut w, [x_m, 0.0, 0.0], m855(Some(0.25)), 1.50 + DROP_100_M);
+        let target = add_body_facing(
+            &mut w,
+            [0.0, 0.0, -100.0],
+            180.0,
+            None,
+            Some(Plates {
+                plates: vec![a_plate(
+                    "thorax",
+                    [PlateFacing::Left, PlateFacing::Right],
+                    "sheet_steel",
+                    0.00635,
+                )],
+            }),
+        );
+        let (sim, events) = shoot(w, gun, 0.0, 0.0);
+        (sim, events, target)
+    };
+    let (sim, events, target) = fire(0.05);
+    let (hit, zone, plate, _) = the_hit(&events);
+    assert_eq!(
+        (hit, zone.as_deref(), plate),
+        (Some(target), Some("thorax"), None)
+    );
+    assert_eq!(names(&events), ["hit"]);
+    let h = health(&sim, target);
+    assert!(h > 31.0 && h < 35.0, "{h}");
+    // 14 cm beside the axis, still on the chest's front (38 cm wide): the way there points
+    // to the side more than forward, so the side plate stops it.
+    let (_, events, target) = fire(0.14);
+    let (hit, zone, plate, point) = the_hit(&events);
+    assert_eq!(
+        (hit, zone.as_deref(), plate.as_deref()),
+        (Some(target), Some("thorax"), Some("sheet_steel"))
+    );
+    assert!(
+        close(point[0], 0.14, 1e-6) && close(point[1], 1.50, 0.015),
+        "{point:?}"
+    );
+    assert_eq!(names(&events), ["hit"]);
+}
+
+/// The recommended combat helmet of `docs/design/ballistics.md` on the default `head`: its
+/// front from 0.6 of the band (the rim at the brow, 1.699 m) and its sides and back from 0.45
+/// (1.661 m: the openings of the ears and the occiput). Two materials, to tell which plate
+/// a round met.
+fn combat_helmet() -> Plates {
+    Plates {
+        plates: vec![
+            banded("head", PlateFacing::Front, "sheet_steel", 0.00635, 0.6, 1.0),
+            banded(
+                "head",
+                [PlateFacing::Back, PlateFacing::Left, PlateFacing::Right],
+                "ceramic_plate",
+                0.02,
+                0.45,
+                1.0,
+            ),
+        ],
+    }
+}
+
+#[test]
+fn the_recommended_helmet_leaves_the_eyes_open_and_covers_the_temples_and_the_nape() {
+    // The forehead: the front plate.
+    let (_, events, target) = fire_at(
+        [0.0, 0.0, 0.0],
+        0.0,
+        1.72 + DROP_100_M,
+        180.0,
+        combat_helmet(),
+    );
+    let (hit, zone, plate, _) = the_hit(&events);
+    assert_eq!(
+        (hit, zone.as_deref(), plate.as_deref()),
+        (Some(target), Some("head"), Some("sheet_steel"))
+    );
+    assert_eq!(names(&events), ["hit"]);
+    // The eyes, on the axis and 3 cm beside it, 2 cm under the front rim: the way of the
+    // surface points forward there, the front plate starts above, and the side plates do not
+    // reach: the face is open, and the head's rule downs at once.
+    for x_m in [0.0, 0.03] {
+        let (sim, events, target) = fire_at(
+            [x_m, 0.0, 0.0],
+            0.0,
+            1.68 + DROP_100_M,
+            180.0,
+            combat_helmet(),
+        );
+        let (hit, zone, plate, point) = the_hit(&events);
+        assert_eq!(
+            (hit, zone.as_deref(), plate),
+            (Some(target), Some("head"), None)
+        );
+        assert!(close(point[1], 1.68, 0.015), "{point:?}");
+        assert_eq!(names(&events), ["hit", "down"], "{x_m}");
+        assert_eq!(health(&sim, target), 0.0);
+    }
+    // The temple, 10 cm beside the axis at the height of the eyes: the way points sideways
+    // more than forward, and a side plate covers it.
+    let (_, events, target) = fire_at(
+        [0.10, 0.0, 0.0],
+        0.0,
+        1.68 + DROP_100_M,
+        180.0,
+        combat_helmet(),
+    );
+    let (hit, zone, plate, _) = the_hit(&events);
+    assert_eq!(
+        (hit, zone.as_deref(), plate.as_deref()),
+        (Some(target), Some("head"), Some("ceramic_plate"))
+    );
+    assert_eq!(names(&events), ["hit"]);
+    // From behind and from the side at the height of the eyes: the sides and the back reach
+    // down to 0.45.
+    let (_, events, target) = fire_at(
+        [0.0, 0.0, 0.0],
+        0.0,
+        1.68 + DROP_100_M,
+        0.0,
+        combat_helmet(),
+    );
+    let (hit, zone, plate, _) = the_hit(&events);
+    assert_eq!(
+        (hit, zone.as_deref(), plate.as_deref()),
+        (Some(target), Some("head"), Some("ceramic_plate"))
+    );
+    assert_eq!(names(&events), ["hit"]);
+    let (_, events, target) = fire_at(
+        [100.0, 0.0, -100.0],
+        90.0,
+        1.68 + DROP_100_M,
+        180.0,
+        combat_helmet(),
+    );
+    let (hit, zone, plate, _) = the_hit(&events);
+    assert_eq!(
+        (hit, zone.as_deref(), plate.as_deref()),
+        (Some(target), Some("head"), Some("ceramic_plate"))
+    );
+    assert_eq!(names(&events), ["hit"]);
+    // From the side, 6 cm lower: under the rim of the sides, the lobe of the ear: open.
+    let (sim, events, target) = fire_at(
+        [100.0, 0.0, -100.0],
+        90.0,
+        1.62 + DROP_100_M,
+        180.0,
+        combat_helmet(),
+    );
+    let (hit, zone, plate, _) = the_hit(&events);
+    assert_eq!(
+        (hit, zone.as_deref(), plate),
+        (Some(target), Some("head"), None)
+    );
+    assert_eq!(names(&events), ["hit", "down"]);
+    assert_eq!(health(&sim, target), 0.0);
 }

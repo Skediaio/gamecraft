@@ -1031,7 +1031,7 @@ const KINDS: &[Kind] = &[
                   character with plates has hit zones. On a character only.",
         fields: PLATES_FIELDS,
         minimal: || json!({"type": "plates"}),
-        example: || json!({"type": "plates", "plates": [{"zone": "thorax", "facing": "front", "material": "sheet_steel", "thickness_m": 0.006}, {"zone": "thorax", "facing": "back", "material": "sheet_steel", "thickness_m": 0.006}, {"zone": "thorax", "facing": ["left", "right"], "material": "sheet_steel", "thickness_m": 0.006}, {"zone": "head", "facing": "all", "material": "sheet_steel", "thickness_m": 0.002, "from": 0.45}]}),
+        example: || json!({"type": "plates", "plates": [{"zone": "thorax", "facing": "front", "material": "sheet_steel", "thickness_m": 0.006}, {"zone": "thorax", "facing": "back", "material": "sheet_steel", "thickness_m": 0.006}, {"zone": "thorax", "facing": ["left", "right"], "material": "sheet_steel", "thickness_m": 0.006}, {"zone": "head", "facing": "front", "material": "sheet_steel", "thickness_m": 0.002, "from": 0.6}, {"zone": "head", "facing": ["back", "left", "right"], "material": "sheet_steel", "thickness_m": 0.002, "from": 0.45}]}),
     },
     Kind {
         kind: "body",
@@ -1068,16 +1068,19 @@ const PLATES_FIELDS: &[Field] = &[field(
     "[{zone, facing?, material, thickness_m, from?, to?}, ...]",
     Some("m"),
     "The plates worn, at most 16. Each: `zone`, a zone of this character's body by name; \
-     `facing`, the sides of the zone it lies on: `front`, `back`, `left`, `right` or `all` \
-     (a helmet), or a list of them such as `[\"left\", \"right\"]` (side plates; `all` \
-     alone), default `front`; `material`, a material of the world's `materials`; \
+     `facing`, the sides of the zone it lies on: `front`, `back`, `left`, `right` or `all`, or \
+     a list of them such as `[\"left\", \"right\"]` (side plates; `all` alone), default \
+     `front`; a point of the zone is on the side its surface faces most (within 45 degrees of \
+     that side's axis), so a front plate does not cover the flanks nor side plates the face; \
+     `material`, a material of the world's `materials`; \
      `thickness_m`, above 0 and at most 0.2 (a rifle plate is 6 mm of steel or 20 mm of \
      ceramic, a helmet 2 mm of steel); `from` and `to`, the band of the zone it covers as \
      shares of the zone's own band, from its lower end (0) to its upper end (1), `to` above \
-     `from` and at most 1: left out, the whole zone. A combat helmet on the default `head` \
-     is `from` 0.45: the cranium down to the eyes and the ear openings, the face and the nape \
-     open. Where a plate does not cover, the round meets the zone as if it wore nothing; two \
-     plates may share a zone (a helmet and a visor below it) \
+     `from` and at most 1: left out, the whole zone. A combat helmet on the default `head` is \
+     two plates: `front` from 0.6 (its rim at the brow, 1.70 m on a 1.8 m body: the eyes and the \
+     face open) and `[back, left, right]` from 0.45 (the openings of the ears and the occiput). \
+     Where a plate does not cover, the round meets the zone as if it wore nothing; plates may \
+     share a zone (a helmet and a visor below it, from 0.2 to 0.6) \
      (design/ballistics.md, Bodies).",
 )];
 

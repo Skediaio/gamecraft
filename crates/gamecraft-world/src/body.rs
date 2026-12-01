@@ -374,23 +374,29 @@ impl PlateFacing {
 
     /// Whether a point of the zone's surface lies on this side. `front` is how much the
     /// surface's outward way there points along the body's front and `right` how much along
-    /// its right: the two parts of a way of length 1, each from -1 to 1. A part within
-    /// [`PLATE_SIDE_EPSILON`] of 0 is 0: the point lies on the plane between two sides (a round
-    /// from straight behind meets the back, never also a side), whatever rounding says.
+    /// its right: the two parts of a way of length 1, each from -1 to 1. A point is on the one
+    /// side its way points to most: within 45 degrees of that side's axis, the quadrant of
+    /// the surface that faces it. So a front plate covers the front of a zone and not its
+    /// flanks (a SAPI's width), and side plates cover the flanks and the temples, not the
+    /// face. A way within [`PLATE_SIDE_EPSILON`] of the plane between two sides is on both, and
+    /// a way that points straight up or down (the crown, the sole of a zone) on none but
+    /// `all`: rounding never decides a side.
     pub fn covers(self, front: f64, right: f64) -> bool {
-        match self {
-            PlateFacing::Front => front > PLATE_SIDE_EPSILON,
-            PlateFacing::Back => front < -PLATE_SIDE_EPSILON,
-            PlateFacing::Left => right < -PLATE_SIDE_EPSILON,
-            PlateFacing::Right => right > PLATE_SIDE_EPSILON,
-            PlateFacing::All => true,
-        }
+        let mine = match self {
+            PlateFacing::Front => front,
+            PlateFacing::Back => -front,
+            PlateFacing::Left => -right,
+            PlateFacing::Right => right,
+            PlateFacing::All => return true,
+        };
+        mine > PLATE_SIDE_EPSILON && mine + PLATE_SIDE_EPSILON >= front.abs().max(right.abs())
     }
 }
 
 /// How much of the surface's outward way, along the body's front or its right (a way of length
-/// 1), a point must point to be on that side of a zone rather than on the plane between two
-/// sides: rounding noise is smaller, a real offset is larger ([`PlateFacing::covers`]).
+/// 1), a point must point to be on a side at all, and how far from the most it may be to count
+/// as the most (the plane between two sides): rounding noise is smaller, a real offset is
+/// larger ([`PlateFacing::covers`]).
 pub const PLATE_SIDE_EPSILON: f64 = 1e-9;
 
 /// The sides a [`Plate`] lies on: one or more [`PlateFacing`]s, with `all` alone. In JSON one
@@ -555,8 +561,9 @@ pub struct Plate {
     pub thickness_m: f64,
     /// Where the plate starts along the zone: a share of the zone's own band, from its lower
     /// end (0) to its upper end (1); `to` is above it. Default 0 (the plate reaches the
-    /// zone's lower end); written only when it is not 0. A combat helmet leaves the face and
-    /// the nape open with about 0.45.
+    /// zone's lower end); written only when it is not 0. A combat helmet is two plates on
+    /// the head: its front from 0.6 (the brow), its sides and back from 0.45 (the ear
+    /// openings and the occiput), which leaves the eyes and the face open.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub from: f64,
     /// Where the plate ends along the zone: a share of the zone's own band, above `from` and
