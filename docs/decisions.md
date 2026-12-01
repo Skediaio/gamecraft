@@ -8,6 +8,60 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-01: A plate covers a band of its zone, on the sides it names, and it may name several
+
+Realism first, and the first game's body model (its item 2): a plate covered its whole zone on
+the sides its `facing` named, so a helmet (`all` on `head`) armoured the face, where most hits
+on the head land (the armour-and-wounds part of the ballistics research, 1.5, 1.6 and 3.4 item
+6: head and neck 21 to 30 % of wounds, mostly through the open face). Wanted: armour that
+covers part of a zone, for any
+game (a helmet, a plate that leaves the lower chest open, a groin protector, a side plate over
+part of a flank). Decisions (`design/ballistics.md`, *Bodies*):
+
+- **A band along the body axis, as shares of the zone's own band.** `from` and `to` on a plate
+  (0 the zone's lower end, 1 its upper end, `to` above `from`), left out: the whole zone, as
+  before; a point beyond the band's ends is at that end. A round that meets the zone's surface
+  outside the band meets the zone as if it wore nothing. Chosen over a band in metres (a zone
+  is stated in shares of the body, and a plate follows its zone), over a second zone for the
+  face (a pack would need a zone per armour item, and the head's damage rule would have to be
+  copied) and over a cut by the surface's normal (a helmet's rim is a height; the eyes and the
+  ears are heights).
+- **The sides are a list, and a side is a quadrant.** `facing` takes one name or a list of them
+  (`["left", "right"]` for side plates); `all` stands alone; each side once; one side is
+  written as the name, so no file text moves. A point of the zone's surface is on the side its
+  outward way points to most, within 45 degrees of that side's axis; exactly between two, on
+  both; straight up or down, on none but `all`; against `PLATE_SIDE_EPSILON` 1e-9, so a round
+  from straight behind meets the back and never also a side by rounding (the first rule, any
+  positive part along the side, was a hemisphere for one side and, for a list, covered all but
+  the median planes: `["left", "right"]` armoured the face, which the review of the same day
+  found when it put the helmet's rim at the brow).
+- **Two plates may cover one zone**, each a shell over its own band (a helmet's front from 0.6
+  and its sides and back from 0.45; a visor `front` from 0.2 to 0.6). The shrink stays per
+  zone: the thickest plate over a zone comes off the whole zone, whether or not it covers the
+  spot, so an uncovered part of the zone is thinner by that much (at most half its radius). Of
+  two plates that cover the same
+  spot the one listed later is met first, and a round that goes through it meets the other's
+  remainder.
+- **Recommended values, in `ballistics.md`:** a combat helmet is two plates on `head`: the
+  front from 0.6 (its rim at the brow, 1.699 m on a 1.8 m body: the eyes and the face open) and
+  the sides and the back from 0.45 (1.661 m: the openings of the ears and the occiput, the
+  lobes and the nape open), since one band cannot sit at the brow and lower at the sides; a
+  high-cut helmet has its sides from 0.55. That covers 43 % of the head's silhouette from the
+  front, 54 % from a side and 56 % from behind, where the research counts 55 to 65 % from the
+  front for a shell wider than the skull with its covers beside the head's silhouette; a
+  single band `all` from 0.45 (the first recommendation, withdrawn) put the rim at the eyes
+  and would have armoured them. A visor `front` from 0.2 to 0.6; a SAPI covers the whole
+  default `thorax` (its band, 28.8 cm, is shorter than the plate), worn low `to` 0.66 with a
+  second plate on `abdomen` `to` 0.40; side plates `["left", "right"]` over the whole band.
+- **What exists.** A plate without `from`/`to` and with one side serializes as it did. The
+  quadrant narrows a plate that names one side, from the hemisphere it covered to the quadrant
+  that faces it: a front plate is as wide as a SAPI and leaves the flanks to side plates,
+  which is what the plate carrier does; every pinned shot meets a plate within 45 degrees of
+  its axis, so the golden hashes and the wasmcheck `hit-zones` hash are unmoved.
+- **Not in this step:** a plate's width (a SAPI is 24 cm wide on a 38 cm chest; the flanks are
+  open in reality and covered here) and a band per side (a high-cut helmet covers less at the
+  sides). Both are *Open* in `ballistics.md`: a plate would have to be more than a band of
+  its zone.
 ### 2026-11-30: VisionCraft v0.2.2 is pinned; a project's models get their mesh room reserved on open
 
 Both `visioncraft-*` entries of the root `Cargo.toml` move from `v0.1.1` to `v0.2.2` (tag commit

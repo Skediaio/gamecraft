@@ -4,8 +4,20 @@
 use super::EXAMPLE_PRETTY;
 use crate::{
     Character, Component, EntityDraft, HitZone, HitZones, Launcher, Limb, Material, Plate,
-    PlateFacing, Plates, World,
+    PlateFacing, PlateSides, Plates, World,
 };
+
+/// A plate of `sheet_steel` `thickness_m` thick on `zone`, facing `facing`, over the whole
+/// zone (the band it had before there were bands).
+fn whole_plate(zone: &str, facing: PlateFacing, thickness_m: f64) -> Plate {
+    Plate {
+        zone: zone.into(),
+        facing: facing.into(),
+        material: "sheet_steel".into(),
+        thickness_m,
+        ..Plate::default()
+    }
+}
 
 fn steel() -> Material {
     Material {
@@ -43,6 +55,12 @@ fn world() -> World {
 
 fn invalid(w: &World) -> String {
     w.validate().unwrap_err().to_string()
+}
+
+/// The text of a world on one line, its whitespace runs each made one space: to look for a
+/// component's fields whatever their indentation.
+fn flat(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn zone(name: &str, from: f64, to: f64, radius: f64) -> HitZone {
@@ -97,18 +115,8 @@ fn a_body_without_them_writes_what_it_did_and_one_with_them_round_trips() {
     // A zone writes what is not the default, and reads back the same.
     let vest = Plates {
         plates: vec![
-            Plate {
-                zone: "thorax".into(),
-                facing: PlateFacing::Front,
-                material: "sheet_steel".into(),
-                thickness_m: 0.00635,
-            },
-            Plate {
-                zone: "head".into(),
-                facing: PlateFacing::All,
-                material: "sheet_steel".into(),
-                thickness_m: 0.0015,
-            },
+            whole_plate("thorax", PlateFacing::Front, 0.00635),
+            whole_plate("head", PlateFacing::All, 0.0015),
         ],
     };
     let zones = HitZones {
@@ -261,12 +269,7 @@ fn bad_zones_name_the_field() {
 
 #[test]
 fn plates_belong_to_a_character_cover_one_of_its_zones_and_name_a_material() {
-    let plate = |zone: &str| Plate {
-        zone: zone.into(),
-        facing: PlateFacing::Back,
-        material: "sheet_steel".into(),
-        thickness_m: 0.02,
-    };
+    let plate = |zone: &str| whole_plate(zone, PlateFacing::Back, 0.02);
     let vest = Plates {
         plates: vec![plate("thorax")],
     };
@@ -378,4 +381,269 @@ fn the_tissue_depth_of_a_round_is_written_only_when_set_and_checked() {
             "{m}"
         );
     }
+}
+
+#[test]
+fn a_plate_that_says_no_band_and_one_side_writes_the_text_it_did() {
+    // The text of a plate, to the character, as it was before bands and lists of sides.
+    let plate = whole_plate("thorax", PlateFacing::Front, 0.00635);
+    assert_eq!(
+        serde_json::to_string(&plate).unwrap(),
+        r#"{"zone":"thorax","facing":"front","material":"sheet_steel","thickness_m":0.00635}"#
+    );
+    let all = whole_plate("head", PlateFacing::All, 0.0015);
+    assert_eq!(
+        serde_json::to_string(&all).unwrap(),
+        r#"{"zone":"head","facing":"all","material":"sheet_steel","thickness_m":0.0015}"#
+    );
+    // The same two, read from that text, are those two.
+    let read: Vec<Plate> = serde_json::from_str(
+        r#"[{"zone":"thorax","facing":"front","material":"sheet_steel","thickness_m":0.00635},
+            {"zone":"head","facing":"all","material":"sheet_steel","thickness_m":0.0015}]"#,
+    )
+    .unwrap();
+    assert_eq!(read, vec![plate, all.clone()]);
+    assert_eq!((all.from, all.to), (0.0, 1.0));
+}
+
+#[test]
+fn a_plate_covers_a_band_of_its_zone_written_only_where_it_leaves_the_default() {
+    // A helmet from 0.45 of the head's band to its top: `from` is written, `to` is not.
+    let helmet = Plate {
+        from: 0.45,
+        ..whole_plate("head", PlateFacing::All, 0.0015)
+    };
+    assert_eq!(
+        serde_json::to_string(&helmet).unwrap(),
+        r#"{"zone":"head","facing":"all","material":"sheet_steel","thickness_m":0.0015,"from":0.45}"#
+    );
+    // A side plate from the bottom of the zone to 0.7: `to` is written, `from` is not.
+    let side = Plate {
+        to: 0.7,
+        ..whole_plate("thorax", PlateFacing::Left, 0.006)
+    };
+    assert_eq!(
+        serde_json::to_string(&side).unwrap(),
+        r#"{"zone":"thorax","facing":"left","material":"sheet_steel","thickness_m":0.006,"to":0.7}"#
+    );
+    // Both, read back from text, are those; a file that says `from` 0 and `to` 1 says the
+    // whole zone, and is written as the whole zone.
+    let read: Vec<Plate> = serde_json::from_str(
+        r#"[{"zone":"head","facing":"all","material":"sheet_steel","thickness_m":0.0015,"from":0.45},
+            {"zone":"thorax","facing":"left","material":"sheet_steel","thickness_m":0.006,"to":0.7},
+            {"zone":"thorax","facing":"back","material":"sheet_steel","thickness_m":0.006,"from":0.0,"to":1.0}]"#,
+    )
+    .unwrap();
+    assert_eq!(&read[..2], &[helmet.clone(), side.clone()]);
+    assert_eq!(read[2], whole_plate("thorax", PlateFacing::Back, 0.006));
+    assert_eq!(
+        serde_json::to_string(&read[2]).unwrap(),
+        r#"{"zone":"thorax","facing":"back","material":"sheet_steel","thickness_m":0.006}"#
+    );
+    // In a world: the text, and the world read back from it.
+    let mut w = world();
+    let worn = Plates {
+        plates: vec![
+            helmet.clone(),
+            Plate {
+                from: 0.2,
+                to: 0.45,
+                ..whole_plate("head", PlateFacing::Front, 0.005)
+            },
+            side,
+        ],
+    };
+    let id = w.add_entity(soldier(None, Some(worn.clone()))).unwrap();
+    w.validate().unwrap();
+    let text = w.to_json().unwrap();
+    let flat = flat(&text);
+    assert!(
+        flat.contains(
+            r#""zone": "head", "facing": "all", "material": "sheet_steel", "thickness_m": 0.0015, "from": 0.45 }"#
+        ) && flat.contains(
+            r#""zone": "head", "facing": "front", "material": "sheet_steel", "thickness_m": 0.005, "from": 0.2, "to": 0.45 }"#
+        ) && flat.contains(
+            r#""zone": "thorax", "facing": "left", "material": "sheet_steel", "thickness_m": 0.006, "to": 0.7 }"#
+        ),
+        "{text}"
+    );
+    let back = World::from_json(&text).unwrap();
+    assert_eq!(back, w);
+    assert_eq!(back.entity(id).unwrap().plates(), Some(&worn));
+}
+
+#[test]
+fn a_plate_faces_one_side_or_a_list_of_them() {
+    // One side reads from its name, and is written as its name.
+    let one: Plate = serde_json::from_str(
+        r#"{"zone":"thorax","facing":"front","material":"sheet_steel","thickness_m":0.006}"#,
+    )
+    .unwrap();
+    assert_eq!(one.facing, PlateSides::from(PlateFacing::Front));
+    assert_eq!(one.facing.sides(), &[PlateFacing::Front]);
+    // A list of one is the name, written as the name.
+    let listed: Plate = serde_json::from_str(
+        r#"{"zone":"thorax","facing":["back"],"material":"sheet_steel","thickness_m":0.006}"#,
+    )
+    .unwrap();
+    assert_eq!(listed.facing, PlateSides::from(PlateFacing::Back));
+    assert_eq!(
+        serde_json::to_value(&listed).unwrap()["facing"],
+        serde_json::json!("back")
+    );
+    // Several sides: read as listed, written as listed, in that order.
+    let both: Plate = serde_json::from_str(
+        r#"{"zone":"thorax","facing":["left","right"],"material":"sheet_steel","thickness_m":0.006}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        both.facing,
+        PlateSides::new([PlateFacing::Left, PlateFacing::Right])
+    );
+    assert_eq!(
+        serde_json::to_value(&both).unwrap(),
+        serde_json::json!({"zone":"thorax","facing":["left","right"],"material":"sheet_steel",
+            "thickness_m":0.006})
+    );
+    let back: Plate = serde_json::from_value(serde_json::to_value(&both).unwrap()).unwrap();
+    assert_eq!(back, both);
+    // Default: the front.
+    let bare: Plate =
+        serde_json::from_str(r#"{"zone":"thorax","material":"sheet_steel","thickness_m":0.006}"#)
+            .unwrap();
+    assert_eq!(bare.facing, PlateSides::default());
+    assert_eq!(bare, whole_plate("thorax", PlateFacing::Front, 0.006));
+    // In a world, the text has the list, and the world read back from it is the same.
+    let mut w = world();
+    let worn = Plates {
+        plates: vec![both.clone(), whole_plate("head", PlateFacing::All, 0.002)],
+    };
+    w.add_entity(soldier(None, Some(worn.clone()))).unwrap();
+    w.validate().unwrap();
+    let text = w.to_json().unwrap();
+    assert!(
+        flat(&text).contains(
+            r#""zone": "thorax", "facing": [ "left", "right" ], "material": "sheet_steel", "thickness_m": 0.006 }"#
+        ),
+        "{text}"
+    );
+    assert_eq!(World::from_json(&text).unwrap(), w);
+}
+
+#[test]
+fn a_bad_band_or_list_of_sides_names_the_field() {
+    let helmet = Plate {
+        from: 0.45,
+        ..whole_plate("head", PlateFacing::All, 0.0015)
+    };
+    let msg = |plates: Vec<Plate>| refusing(vec![Component::Plates(Plates { plates })]);
+    let m = msg(vec![Plate {
+        from: -0.1,
+        ..helmet.clone()
+    }]);
+    assert!(m.contains("plates[0].from") && m.contains("-0.1"), "{m}");
+    let m = msg(vec![Plate {
+        to: 1.2,
+        ..helmet.clone()
+    }]);
+    assert!(m.contains("plates[0].to") && m.contains("1.2"), "{m}");
+    let m = msg(vec![Plate {
+        to: f64::NAN,
+        ..helmet.clone()
+    }]);
+    assert!(m.contains("plates[0].to"), "{m}");
+    // `to` at most `from`: the band would be empty or reversed.
+    let m = msg(vec![Plate {
+        to: 0.45,
+        ..helmet.clone()
+    }]);
+    assert!(m.contains("plates[0].to") && m.contains("0.45"), "{m}");
+    let m = msg(vec![Plate {
+        from: 0.6,
+        to: 0.45,
+        ..helmet.clone()
+    }]);
+    assert!(
+        m.contains("plates[0].to") && m.contains("above `components.plates[0].from` 0.6"),
+        "{m}"
+    );
+    // A plate that covers nothing of the zone's band from 1: `to` cannot be above it.
+    let m = msg(vec![Plate {
+        from: 1.0,
+        ..helmet.clone()
+    }]);
+    assert!(m.contains("plates[0].to"), "{m}");
+    // The sides: none, `all` beside another, one twice.
+    let m = msg(vec![Plate {
+        facing: PlateSides::new([]),
+        ..helmet.clone()
+    }]);
+    assert!(
+        m.contains("plates[0].facing") && m.contains("at least one"),
+        "{m}"
+    );
+    let m = msg(vec![Plate {
+        facing: PlateSides::new([PlateFacing::All, PlateFacing::Front]),
+        ..helmet.clone()
+    }]);
+    assert!(
+        m.contains("plates[0].facing") && m.contains("[all, front]") && m.contains("`all`"),
+        "{m}"
+    );
+    let m = msg(vec![Plate {
+        facing: PlateSides::new([PlateFacing::Front, PlateFacing::All]),
+        ..helmet.clone()
+    }]);
+    assert!(m.contains("plates[0].facing") && m.contains("`all`"), "{m}");
+    let m = msg(vec![Plate {
+        facing: PlateSides::new([PlateFacing::Left, PlateFacing::Right, PlateFacing::Left]),
+        ..helmet.clone()
+    }]);
+    assert!(
+        m.contains("plates[0].facing[2]") && m.contains("more than once"),
+        "{m}"
+    );
+    // The same draft is refused as it is added.
+    let m = refused(soldier(
+        None,
+        Some(Plates {
+            plates: vec![Plate {
+                from: 0.9,
+                to: 0.5,
+                ..whole_plate("head", PlateFacing::All, 0.0015)
+            }],
+        }),
+    ));
+    assert!(
+        m.contains("plates[0].to") && m.contains("0.5") && m.contains("0.9"),
+        "{m}"
+    );
+    // A file's problems are said where serde sees them.
+    let e = World::from_json(
+        r#"{"gamecraft": 1, "entities": [{"id": 1, "components": [
+            {"type": "character"},
+            {"type": "plates", "plates": [{"zone": "head", "facing": "sideways", "material": "sheet_steel", "thickness_m": 0.002}]}]}]}"#,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(e.contains("sideways") && e.contains("front"), "{e}");
+    let e = World::from_json(
+        r#"{"gamecraft": 1, "entities": [{"id": 1, "components": [
+            {"type": "character"},
+            {"type": "plates", "plates": [{"zone": "head", "facing": ["left", 5], "material": "sheet_steel", "thickness_m": 0.002}]}]}]}"#,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(e.contains("`5`") && e.contains("line"), "{e}");
+    let e = World::from_json(
+        r#"{"gamecraft": 1, "entities": [{"id": 1, "components": [
+            {"type": "character"},
+            {"type": "plates", "plates": [{"zone": "head", "facing": true, "material": "sheet_steel", "thickness_m": 0.002}]}]}]}"#,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        e.contains("a side of a zone") && e.contains("list of"),
+        "{e}"
+    );
 }

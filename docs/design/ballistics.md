@@ -396,15 +396,20 @@ without a `hit_zones` and without a `plates` component is what it always was: on
   from the ribs to the shoulders, the arms 11 cm wide at the sides, the legs 24 cm each, meeting
   at the middle.
 - **`plates`** component, on a character: `{"type": "plates", "plates": [{zone, facing?, material,
-  thickness_m}]}`, at most 16. A plate is armour worn over a zone, by name (one of the
+  thickness_m, from?, to?}]}`, at most 16. A plate is armour worn over a zone, by name (one of the
   character's zones: the defaults, or what its `hit_zones` says; a name the body does not have is
   an error that lists them), on the sides `facing` says: `front` (the way the character faces),
-  `back`, `left`, `right` or `all` (a helmet); default `front`. It is made of a material of the
-  world's `materials` (which must exist) and is `thickness_m` thick (above 0 and at most 0.2). A
-  character with plates has hit zones. **A plate takes its thickness off the zone it covers**
+  `back`, `left`, `right` or `all` (a helmet), or a list of them (`["left", "right"]`: side
+  plates; `all` stands alone, and each side once); default `front`, and one side is always
+  written as the name. It is made of a material of the world's `materials` (which must exist)
+  and is `thickness_m` thick (above 0 and at most 0.2). It covers a band of the zone, `from` and
+  `to`: shares of the zone's own band, from its lower end (0) to its upper end (1), `to` above
+  `from`; left out, the whole zone, and `from` 0 and `to` 1 are not written (since 2026-12-01).
+  A character with plates has hit zones. **A plate takes its thickness off the zone it covers**
   (at most half the zone's radius): the zone is its capsule shrunk by the thickest plate over it,
-  and each plate is a shell from its own inner surface up to the zone's own capsule, so armour
-  never makes the body larger than the capsule a round is tested against.
+  whichever band that plate covers, and each plate is a shell from its own inner surface up to
+  the zone's own capsule, so armour never makes the body larger than the capsule a round is
+  tested against. So the part of a zone no plate covers is thinner by that much.
 - **On the round**: `launcher.tissue_depth_m` (above 0 and at most 5): how far it goes through
   tissue, its own depth, measured in gelatin: a 5.56 with a steel tip 0.25, a steel-core 7.62x39
   0.60, a 7.62 NATO ball 0.65. Left out, the round stops in the first zone of a body it enters.
@@ -420,7 +425,20 @@ without a `hit_zones` and without a `plates` component is what it always was: on
    past the body. So a prone soldier presents his head to a round from the front at ankle height,
    where a standing one presents a leg.
 2. **Plates first.** A plate's shell is met where the round would meet the zone's capsule, on the
-   sides it covers. The material's rule of *Materials* decides: it **stops** `e / R` metres in (a
+   sides it covers and where that point lies in its band: the point's height along the body's
+   axis as a share of the zone's own band (a point beyond the band's ends is at that end), from
+   the plate's `from` up to its `to`. A side is read from the surface's outward way at that
+   point: the point is on the side its way points to most, within 45 degrees of that side's
+   axis (`all` is every side). So a front plate covers the front of a zone and not its flanks
+   (a SAPI's width), and side plates the flanks and the temples, not the face. A way within
+   `PLATE_SIDE_EPSILON` (a billionth) of the plane between two sides is on both, and one that
+   points straight up or down on none but `all`: a round from straight behind meets the back,
+   never also a side by rounding.
+   Where the plate does not cover, the shell is not in the round's way and it meets the zone as
+   if the character wore nothing there. Two plates may cover one zone, each over its own band
+   (a helmet and a visor below its rim); of two that cover the same spot the one listed later
+   is met first, and a round that goes through it meets the other's remainder. The material's
+   rule of *Materials* decides: it **stops** `e / R` metres in (a
    `hit` with `material`, `plate` and `depth_m`; the body takes a tenth (`BLUNT_SHARE`) of what
    the round would have done to the zone, with the zone's own share, and no zone rule), it **goes
    through** with what is left (a `penetrate` event with the plate's `material` and the `zone` it
@@ -450,7 +468,7 @@ without a `hit_zones` and without a `plates` component is what it always was: on
 Stated numbers that are tuning: the default table (the shares, 4 for the head, 80 J and
 2500 J), `BLUNT_SHARE` 0.1, 2 and 0.5 for the arms, 0.75 for the legs, and at most 16 zones and
 plates met in one body before the next stops the round. No bleed-out: a wound costs what the
-round left, once.
+round left, once. The recommended bands below are tuning on the research's numbers.
 
 With the table and the defaults: a 5.56 (M855: 5.7 mm, penetrator 0.6, 0.25 m of depth) at 100 m
 (1335 J) is stopped by 6.35 mm of mild steel on the thorax (31 J/mm2 against 34) and by 20 mm of
@@ -478,7 +496,8 @@ their health and limbs before the final `hit` is listed; their `down` events com
 - No new function class: the frame is square roots (through `ray::normalize`), the walk is
   additions and comparisons; the two draws are a plate's deflection and a ricochet, from the
   streams *Materials* uses, forked by the round's id and its `turns`. A round meets at most 16
-  zones and plates in one body.
+  zones and plates in one body. A plate's band (2026-12-01) is one more comparison, on the hit
+  point's height along the axis; its sides are read from the same way made unit.
 - The state hash gains, each under a mark of its own written only when there is any: the
   function of the limbs below sound, and the depth a round in flight has left once it has been
   through tissue. The zone and plate data is document data (in the text of the world).
@@ -492,10 +511,56 @@ their health and limbs before the final `hit` is listed; their `down` events com
 - `{"type": "hit_zones"}` on every soldier (the defaults), or with the zones it wants changed:
   a helmet that covers more of the head (`head` from 0.84), a beast with other parts.
 - `plates` on each soldier by role: a rifleman `thorax` front and back of `ceramic_plate`
-  20 mm and a `head` plate `all` around of `sheet_steel` 2 mm; a heavy one side plates (`left`,
-  `right` on `thorax` too); nobody else.
+  20 mm and a combat helmet, two plates on `head` of `sheet_steel` 2 mm (the bands below); a
+  heavy one side plates too (`facing: ["left", "right"]` on `thorax`); nobody else.
 - `tissue_depth_m` on each launcher beside `diameter_mm` and `penetrator`: M855 0.25, M43 0.60,
   M80 0.65. A launcher without it fires rounds that stop in the first zone.
+
+### Recommended bands (2026-12-01)
+
+On the default zones of a 1.8 m body (the shares hold for any height; the heights here are to
+see where a rim lies). The armour-and-wounds part of the ballistics research, 1.5 and 1.6,
+is the source of what a helmet and a plate cover.
+
+- **A combat helmet (PASGT, LWH, ACH, 6B47): two plates on `head`.** The default `head` is
+  the band 0.86 to 1.00: 1.548 to 1.80 m on a 1.8 m body, a capsule 24 cm wide whose axis is
+  1.2 cm long, its surface from the chin (1.548 m) to the crown (1.80 m). On that body the
+  brow is at about 1.70 m, the eyes at 1.66 to 1.68 m, the openings of the ears at 1.66 m and
+  their lobes at 1.62 m. A real helmet's front rim sits at the brow and it reaches lower at
+  the sides and the back, and one band cannot do both: `all` from 0.45 puts the rim at the
+  eyes, `all` from 0.6 leaves the ears and the occiput open under the brow line. So:
+  **the front plate, `facing: "front"`, `from` 0.6, `to` left out** (its rim at 1.699 m, the
+  brow: from the eyes down the face is open, and the temples belong to the sides); **the
+  sides and the back, `facing: ["back", "left", "right"]`, `from` 0.45** (their rim at
+  1.661 m, the openings of the ears and the occiput: the lobes of the ears and the nape are
+  open). A point of the head is on the side its surface faces most, so at the height of the
+  eyes the face is open and a round to the temple, 10 cm beside the axis, meets a side plate.
+  Of the head's silhouette (24 by 25 cm, the capsule's) that covers 43 % from the front, 54 %
+  from a side and 56 % from behind: below the research's 55 to 65 % from the front, which
+  counts a shell wider than the skull with its covers hanging beside the head's frontal
+  silhouette; on this zone a rim at the brow leaves the upper 10 cm of a 25 cm head, 37 %,
+  and the temples 6 more. **A high-cut helmet for headsets** (FAST, IHPS): the same front
+  plate, the sides from 0.55 (their rim at 1.687 m, over the openings of the ears), the back
+  from 0.45: 39 % from the front, 45 % from a side.
+- **A visor under the helmet's rim: `head`, `facing: "front"`, `from` 0.2, `to` 0.6**: 1.598
+  to 1.699 m, the eyes and the nose, with the mouth and the chin still open; with the helmet
+  above it that is three plates over one zone, and the zone shrinks by the thickest.
+- **Front and back plates: `thorax`, `facing: "front"` and `"back"`, `from` and `to` left out,
+  unless worn low.** The default `thorax` is 0.70 to 0.86: 1.26 to 1.548 m, a band of 28.8 cm,
+  a capsule 37.8 cm wide: the band is shorter than its width, so it is a sphere of 37.8 cm
+  centred 1.404 m, its surface from 1.215 to 1.593 m. A medium SAPI is 24.1 cm wide and 31.8 cm
+  tall (S 22.2 by 29.8, L 26.0 by 33.7): taller than the band, so centred on the zone it
+  covers the whole band, and nothing is gained by a `to`. Worn where an IOTV carries it, its
+  top two fingers' breadth under the sternal notch (about 1.45 m), it covers the thorax from
+  1.26 m up to there and the upper 10 cm of the zone, the front of the clavicles, stays open:
+  `to` 0.66. Its lower 13 cm (1.13 to 1.26 m) lie over the `abdomen` (0.58 to 0.70: 1.044 to
+  1.26 m), which it does not cover, a plate belonging to one zone: to armour that too, a
+  second plate on `abdomen` with `to` 0.40.
+- **Side plates: `thorax`, `facing: ["left", "right"]`**, 15 by 20 cm (ESBI), over the whole
+  band: left out. A side is the quadrant of the zone's surface that faces it (45 degrees
+  either way from its axis), so on the 38 cm sphere a side plate covers the middle 27 cm of
+  the flank's depth and a front plate the middle 27 cm of the chest's width, a SAPI's; the
+  width of a plate is its zone's (*Open*).
 
 ## Open
 
@@ -503,6 +568,9 @@ their health and limbs before the final `hit` is listed; their `down` events com
   document data today: a pack's `world.json` brings it, merged by name across packs;
   `world.inspect` lists it).
 - Characters in a cell list for projectiles: the one walk per substep that remains (M5 step 4).
+- A plate's width (a SAPI is 24 cm wide on a 38 cm chest: the flanks and the axillae are open
+  in reality, covered here) and a band per side (a high-cut helmet covers less at the sides
+  than in front): both need a plate to be more than a band of its zone.
 - A hole and dust where a round went through, for the renderer (the `penetrate` event is there).
 - Animation of aiming and firing (M6).
 - Sound of shots (M8): the simulation side is built (2026-11-29, `sound.md`: levels,
@@ -572,3 +640,31 @@ their health and limbs before the final `hit` is listed; their `down` events com
   and a new zero on a running world taking effect at the next shot. The `zeroed-shot` scenario
   of `gamecraft-wasmcheck` hashes the elevation itself, bit for bit, natively and in the
   browser.
+
+## As built: a plate covers a band of its zone (2026-12-01)
+
+- `Plate` gains `from` and `to` (shares of its zone's own band; `facing` one name or a list,
+  `PlateSides`); both are written only where they leave the default (0 and 1), so a plate that
+  says none of it writes the text it did. Refused, naming the field: `from` or `to` outside
+  0 to 1, `to` at most `from`, a list of sides that is empty, that names `all` beside another
+  or a side twice.
+- In the walk (`gamecraft-sim/src/zones.rs`) a plate's shell is met on a covered side and
+  within its band, read from the hit point's height along the body's axis; elsewhere the round
+  meets the shrunk zone. The side is the one the surface's way, made unit, points to most,
+  with `PLATE_SIDE_EPSILON` 1e-9 at the plane between two: a plate that names one side covers
+  that quadrant of the surface where it covered the hemisphere before (the review of the same
+  day: a list of two opposite sides would have covered all but the median planes, and a
+  helmet's side plates the face). A plate over the whole band skips the band test, and every
+  pinned shot meets a plate within 45 degrees of its axis, so the wasmcheck `hit-zones` hash
+  and the golden hashes
+  are unmoved.
+- Tests (`gamecraft-sim/tests/hit_zones.rs`): the recommended two-plate helmet leaves the
+  eyes open and covers the temples, the sides and the back; a side is the quadrant the
+  surface faces most (side plates stop a round 14 cm beside the axis, not one 5 cm beside it);
+  a helmet `all` from 0.45 (the mechanism) is met in the forehead
+  and the temple, not in the face nor the nape, where the head's rule downs; the same helmet
+  over the whole band covers the face, as before; a plate `[front, left, right]` stops those
+  three and not the back; a helmet and a visor on one zone are each met where they lie; the
+  same shots give the same hash at every tick. Through commands
+  (`gamecraft-engine/tests/hit_zones.rs`): the same helmet on a running world, its band as
+  `entity.get` lists it, a list of sides as it was given, and each refusal's field.
