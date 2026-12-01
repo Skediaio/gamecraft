@@ -774,13 +774,21 @@ roles by the canonical names; gear binding and slots, the first-person body, the
 ### Open: models made in a general 3D tool and exported as glTF (2026-12-01)
 
 A game moved its weapons, characters and gear to a general 3D modelling tool that exports
-glTF, and keeps buildings, maps and simple props in the engine's own modelling path. What the
+glTF, and keeps buildings, maps and simple props in the engine's own modelling path. The engine
+follows the same split for its own models since 2026-12-01 (`decisions.md`, *Complex models are
+made in Blender, simple ones in 3DCraft*): the mannequin and an example weapon made by
+versioned headless `bpy` scripts are the first files every item below is tested on. What the
 engine already does for such a file: `.glb` and `.gltf` with external `.bin` and PNG/JPEG
 images load; named nodes are listed by `asset.list`; the triangles under an animated node move
 with its clip; clips are found by name; skins are read, measured and summarised (`asset.list`
 `skeleton`); an unreadable model is drawn as a small magenta box with its reason in `problems`.
 Open, in this order:
 
+- **The engine's own Blender models**: the canonical mannequin remade by a headless `bpy`
+  script on the canonical skeleton (replacing the generated base body's path, same joints,
+  sockets, regions and stance clips), and one example weapon with separable parts (bolt,
+  trigger, magazine, a case) and the clips `fire`, `reload`, `dry`; both in the repository as
+  scripts, their glTF built from them, with a test that the script's output matches the file.
 - **Import guarantees** (first, because every later item stands on them): state and test what
   is assumed (Y up, metres, -Z forward, no conversion); read `KHR_texture_transform`, emissive
   textures and `KHR_materials_transmission` instead of ignoring them silently; read the file's

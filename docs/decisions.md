@@ -8,6 +8,24 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-01: Complex models are made in Blender, simple ones in 3DCraft
+
+The developer's decision. Every model the engine ships or uses as an example follows one split:
+
+- **Blender** (headless `bpy` scripts, versioned in the repository, exported as glTF binary)
+  for everything that is not simple: the canonical mannequin and other characters, example
+  weapons, gear, and organic or rounded shapes.
+- **3DCraft** for the simple objects it does well: boxes and blocks, stairs, walls, simple
+  props, and parametric building parts (exported as OBJ and converted, as before).
+
+Why: a game that uses the engine made the same split for its weapons, characters and gear.
+When the engine's own mannequin and an example weapon come out of Blender, the engine's tests
+read exactly the kind of file such games deliver (skins on the canonical skeleton, separable
+parts by node name, named clips), so the roadmap's glTF items (M6, *Open: models made in a
+general 3D tool*) are proven on the engine's own files first. The engine itself stays
+tool-neutral: it reads glTF, whatever made it. A model is never hand-edited after export; its
+script is the source, and a change is a change to the script.
+
 ### 2026-12-01: A small-calibre round breaks up in a body by a probability ramp, and its fragments stay in the body
 
 The first game's body model wants the biggest difference between a 5.56 hit at 50 m and at 400
