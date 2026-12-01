@@ -217,6 +217,82 @@ fn a_hundred_crates_are_one_upload_and_a_hundred_instances() {
     assert!(base.stats.instances >= 100, "{:?}", base.stats);
 }
 
+/// The vertices and indices of the prims of `data` with a material, as the renderer uploads
+/// them: the room a model takes.
+fn room(data: &model::ModelData) -> (u64, u64) {
+    data.prims
+        .iter()
+        .filter(|p| data.materials.get(p.material).is_some())
+        .fold((0, 0), |(v, i), p| {
+            (v + p.positions.len() as u64, i + p.indices.len() as u64)
+        })
+}
+
+#[test]
+fn opening_a_world_reserves_the_room_of_its_models_before_they_are_uploaded() {
+    let Some((_gpu, mut r)) = renderer() else {
+        return;
+    };
+    let (mut world, hf) = flat();
+    // A world without models asks for no room.
+    r.sync(&world, Some(&hf));
+    assert_eq!(r.reserved_meshes(), None);
+    add_model(
+        &mut world,
+        "Crate",
+        "models/crate.glb",
+        [0.0, 0.0, 0.0],
+        25.0,
+        3.0,
+    );
+    add_model(
+        &mut world,
+        "Fence 1",
+        "models/fence.glb",
+        [-3.0, 0.0, -2.5],
+        0.0,
+        1.0,
+    );
+    add_model(
+        &mut world,
+        "Fence 2",
+        "models/fence.glb",
+        [3.0, 0.0, -2.5],
+        0.0,
+        1.0,
+    );
+    r.provide_asset("models/crate.glb", CRATE.to_vec());
+    r.provide_asset("models/fence.glb", FENCE.to_vec());
+    assert_eq!(r.sync(&world, Some(&hf)), Vec::<String>::new());
+    // Asked for once, before the uploads: both assets' room, however many entities show them
+    // (a cube's 24 vertices and 36 indices, a fence's 96 and 144), and both were uploaded.
+    assert_eq!(r.reserved_meshes(), Some((120, 180)));
+    let (crate_v, crate_i) = room(&model::parse(CRATE, &|_: &str| None).unwrap());
+    let (fence_v, fence_i) = room(&model::parse(FENCE, &|_: &str| None).unwrap());
+    assert_eq!(
+        r.reserved_meshes(),
+        Some((crate_v + fence_v, crate_i + fence_i))
+    );
+    assert_eq!(r.model_uploads(), 2);
+    // The crate is drawn in its wood, as without the reservation.
+    let [red, green, blue] = centre(&picture(&mut r, looking_at(0.0)), 6);
+    assert!(
+        red > 1.3 * blue && green > 0.6 * blue,
+        "wood: {red} {green} {blue}"
+    );
+    // A rebuild that uploads nothing asks for nothing.
+    let id = world.entities().next().unwrap().id;
+    world.entity_mut(id).unwrap().position[0] += 0.5;
+    r.sync(&world, Some(&hf));
+    assert_eq!(r.model_uploads(), 2);
+    assert_eq!(r.reserved_meshes(), None);
+    // New bytes of the crate: room for it alone; the fence stays as it is.
+    r.provide_asset("models/crate.glb", FENCE.to_vec());
+    r.sync(&world, Some(&hf));
+    assert_eq!(r.model_uploads(), 3);
+    assert_eq!(r.reserved_meshes(), Some((96, 144)));
+}
+
 #[test]
 fn models_in_a_yard() {
     let Some((_gpu, mut r)) = renderer() else {

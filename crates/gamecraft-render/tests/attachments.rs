@@ -1315,6 +1315,54 @@ fn a_model_of_which_a_mount_hides_everything_draws_nothing() {
     );
 }
 
+/// The vertices and indices of the prims of `data` with a material, as the renderer uploads
+/// them: the room a model takes.
+fn room(data: &gamecraft_render::model::ModelData) -> (u64, u64) {
+    data.prims
+        .iter()
+        .filter(|p| data.materials.get(p.material).is_some())
+        .fold((0, 0), |(v, i), p| {
+            (v + p.positions.len() as u64, i + p.indices.len() as u64)
+        })
+}
+
+#[test]
+fn a_mounted_model_reserves_room_for_itself_its_variant_and_its_mount_once() {
+    let Some((_gpu, mut r)) = renderer() else {
+        return;
+    };
+    let (world, hf) = launcher_world("models/launcher.glb", true);
+    provide_launcher(&mut r);
+    assert_eq!(r.sync(&world, Some(&hf)), Vec::<String>::new());
+    // Asked for once, before the uploads: the launcher as its file has it (four prims of a
+    // cube's 36 vertices each, numbered, so 36 indices), again with its muzzle device left out
+    // for the suppressor's socket (the body), and the suppressor (a cube): nine cubes.
+    // `models/plain.glb` is handed over too, but shown by nobody.
+    let launcher = gamecraft_render::model::parse(&threaded(), &|_: &str| None).unwrap();
+    let without_muzzle = gamecraft_render::model::parse_hidden(
+        &threaded(),
+        &|_: &str| None,
+        &["Muzzle".to_string()],
+    )
+    .unwrap();
+    let suppressor = gamecraft_render::model::parse(&suppressor(), &|_: &str| None).unwrap();
+    assert_eq!(r.reserved_meshes(), Some((324, 324)));
+    let (lv, li) = room(&launcher);
+    let (mv, mi) = room(&without_muzzle);
+    let (sv, si) = room(&suppressor);
+    assert_eq!(r.reserved_meshes(), Some((lv + mv + sv, li + mi + si)));
+    assert_eq!(r.model_uploads(), 2);
+    // Opened again with the suppressor off, and once more on: everything is on the GPU, the
+    // variant included, so nothing is asked for.
+    let (bare, hf) = launcher_world("models/launcher.glb", false);
+    assert_eq!(r.sync(&bare, Some(&hf)), Vec::<String>::new());
+    assert_eq!(r.reserved_meshes(), None);
+    let (mounted, hf) = launcher_world("models/launcher.glb", true);
+    assert_eq!(r.sync(&mounted, Some(&hf)), Vec::<String>::new());
+    assert_eq!(r.reserved_meshes(), None);
+    assert_eq!(r.model_uploads(), 2);
+}
+
 /// A body of [`rifle`]: its levels are `name_LOD0`, `_LOD1` and `_LOD2`, three nodes that
 /// stand at the pivot `at` with their geometry about their own origin (a pack builds a
 /// moving part so: an animation turns or slides the node there), and they share one material

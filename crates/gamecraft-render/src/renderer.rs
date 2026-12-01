@@ -1428,6 +1428,10 @@ pub struct WorldRenderer {
     surfaces: BTreeMap<crate::roads::RoadSurface, Result<ResidentSurface, FailedSurface>>,
     /// Model uploads so far: one per asset (and again after its files change).
     model_uploads: u64,
+    /// The room the last build asked the renderer for before it uploaded the models' meshes
+    /// ([`missing_room`], [`WorldRenderer::reserved_meshes`]): `None` when that build uploaded
+    /// none (a count of work for tests).
+    reserved_meshes: Option<MeshRoom>,
     /// The textures of the models on the GPU, shared by every model that shows the same
     /// image ([`TextureCache`]).
     model_textures: TextureCache,
@@ -1764,6 +1768,7 @@ impl WorldRenderer {
             models: BTreeMap::new(),
             surfaces: BTreeMap::new(),
             model_uploads: 0,
+            reserved_meshes: None,
             model_textures: TextureCache::default(),
             followed: None,
             live_stats: None,
@@ -2191,6 +2196,17 @@ impl WorldRenderer {
     /// show it (a count of work for tests).
     pub fn model_uploads(&self) -> u64 {
         self.model_uploads
+    }
+
+    /// The vertices and indices the last build reserved room for before it uploaded the
+    /// models' meshes, so that no arena of the renderer grows by copy while a world opens
+    /// (VisionCraft's `Renderer::reserve_meshes`): the models the world shows that were not on
+    /// the GPU yet, with each of their variants that leaves nodes out. `None` when that build
+    /// uploaded none: a world without models, or one whose models were all uploaded before (a
+    /// count of work for tests).
+    pub fn reserved_meshes(&self) -> Option<(u64, u64)> {
+        self.reserved_meshes
+            .map(|room| (room.vertices, room.indices))
     }
 
     /// How many textures were uploaded for models so far: one per distinct image and use (the
@@ -3179,6 +3195,7 @@ impl WorldRenderer {
             &self.asset_files,
             &mut self.model_uploads,
             &mut self.model_textures,
+            &mut self.reserved_meshes,
         );
         // The number of this build: what says which colours are still shown at its end.
         let build = self.rebuilds.saturating_add(1);
@@ -3472,12 +3489,126 @@ fn shown_with_hidden(model: &Model, sockets: &Sockets) -> Vec<(String, Vec<Strin
     .collect()
 }
 
+/// The set of levels that draw prim `at` of `data`. With the prim's material, it is the key
+/// the material of an uploaded prim is kept under ([`ResidentModel::prim_materials`]): what a
+/// variant of the model draws its prims with.
+fn drawn_at(data: &model::ModelData, at: usize) -> u8 {
+    data.lods.drawn_at.get(at).copied().unwrap_or(0)
+}
+
+/// The vertices and indices a set of mesh uploads takes: what to reserve room for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct MeshRoom {
+    vertices: u64,
+    indices: u64,
+}
+
+impl MeshRoom {
+    /// `true` when nothing is to be uploaded.
+    fn is_empty(&self) -> bool {
+        self.vertices == 0 && self.indices == 0
+    }
+
+    /// Adds what `more` takes.
+    fn add(&mut self, more: MeshRoom) {
+        self.vertices = self.vertices.saturating_add(more.vertices);
+        self.indices = self.indices.saturating_add(more.indices);
+    }
+}
+
+/// The room of the prims of `data` at the indices `draws` keeps: their vertices and their
+/// indices, as the uploads hand them to the renderer.
+fn room_of(data: &model::ModelData, mut draws: impl FnMut(usize) -> bool) -> MeshRoom {
+    let mut room = MeshRoom::default();
+    for (at, prim) in data.prims.iter().enumerate() {
+        if draws(at) {
+            room.add(MeshRoom {
+                vertices: prim.positions.len() as u64,
+                indices: prim.indices.len() as u64,
+            });
+        }
+    }
+    room
+}
+
+/// The room [`upload_model`] takes for `data`: one mesh per prim with a material.
+fn model_room(data: &model::ModelData) -> MeshRoom {
+    room_of(data, |at| {
+        data.prims
+            .get(at)
+            .is_some_and(|prim| data.materials.get(prim.material).is_some())
+    })
+}
+
+/// The keys of the materials of `data`'s prims as [`upload_model`] keeps them: of each prim
+/// with a material, its material and the levels that draw it ([`drawn_at`]).
+fn model_keys(data: &model::ModelData) -> BTreeSet<(usize, u8)> {
+    data.prims
+        .iter()
+        .enumerate()
+        .filter(|(_, prim)| data.materials.get(prim.material).is_some())
+        .map(|(at, prim)| (prim.material, drawn_at(data, at)))
+        .collect()
+}
+
+/// The room [`build_variant`] takes for `data`, a model read with nodes left out: one mesh per
+/// prim whose material the model keeps under the key of it.
+fn variant_room(data: &model::ModelData, keys: &BTreeSet<(usize, u8)>) -> MeshRoom {
+    room_of(data, |at| {
+        data.prims
+            .get(at)
+            .is_some_and(|prim| keys.contains(&(prim.material, drawn_at(data, at))))
+    })
+}
+
+/// The room the uploads of [`upload_missing`] take for the assets of `wanted`, each model read
+/// as its upload reads it: a model `resident` does not hold yet, as it is ([`model_room`]), and
+/// each set of nodes to leave out that is not built yet ([`variant_room`]). A model that cannot
+/// be read takes nothing: its upload fails the same way. What a build asks the renderer for,
+/// once, before the first of these uploads ([`WorldRenderer::reserved_meshes`]).
+fn missing_room(
+    wanted: &BTreeMap<String, BTreeSet<Vec<String>>>,
+    resident: &BTreeMap<String, Result<ResidentModel, FailedModel>>,
+    files: &BTreeMap<String, Vec<u8>>,
+) -> MeshRoom {
+    let mut room = MeshRoom::default();
+    for (asset, sets) in wanted {
+        // A model that could not be read or uploaded is not tried again: nothing is uploaded.
+        if resident.get(asset).is_some_and(Result::is_err) {
+            continue;
+        }
+        let model = resident.get(asset).and_then(|m| m.as_ref().ok());
+        // What a variant of the model draws with: the keys of its prims' materials.
+        let keys: BTreeSet<(usize, u8)> = match model {
+            Some(model) => model.prim_materials.keys().copied().collect(),
+            None => match read_model(asset, files, &[]) {
+                Ok((data, _)) => {
+                    room.add(model_room(&data));
+                    model_keys(&data)
+                }
+                Err(_) => continue,
+            },
+        };
+        for hidden in sets.iter().filter(|hidden| !hidden.is_empty()) {
+            if model.is_some_and(|model| model.variants.contains_key(hidden)) {
+                continue;
+            }
+            if let Ok((data, _)) = read_model(asset, files, hidden) {
+                room.add(variant_room(&data, &keys));
+            }
+        }
+    }
+    room
+}
+
 /// Uploads every model the world shows that is not resident yet (one upload per asset, and
 /// again after its files change), its images as shared textures of `textures`, and builds how
 /// each is drawn with the nodes hidden by the mounts on it ([`ResidentModel::shown`]), once per
 /// set of names. A model with `visible: false` is not shown: its asset is uploaded by the
-/// rebuild that shows it. Returns a sentence for each set of nodes that could not be hidden
-/// (they are drawn then).
+/// rebuild that shows it. Before the first upload, the room of all of them is asked for once
+/// ([`missing_room`]; VisionCraft's `Renderer::reserve_meshes`), so that no arena of the
+/// renderer grows by copy while a world opens; `reserved` tells what was asked for. Returns a
+/// sentence for each set of nodes that could not be hidden (they are drawn then).
 fn upload_missing(
     r: &mut vc::Renderer,
     world: &World,
@@ -3485,6 +3616,7 @@ fn upload_missing(
     files: &BTreeMap<String, Vec<u8>>,
     uploads: &mut u64,
     textures: &mut TextureCache,
+    reserved: &mut Option<MeshRoom>,
 ) -> Vec<String> {
     // Per asset, the sets of nodes to leave out: the empty set is the model as it is.
     let mut wanted: BTreeMap<String, BTreeSet<Vec<String>>> = BTreeMap::new();
@@ -3498,6 +3630,13 @@ fn upload_missing(
         }
     }
     let mut problems = Vec::new();
+    // Room for every mesh the uploads below take, asked for once before the first of them.
+    *reserved = None;
+    let room = missing_room(&wanted, resident, files);
+    if !room.is_empty() {
+        r.reserve_meshes(room.vertices, room.indices);
+        *reserved = Some(room);
+    }
     for (asset, sets) in wanted {
         if !resident.contains_key(&asset) {
             let made = upload_model(r, &asset, files, textures);
@@ -4376,7 +4515,7 @@ fn upload_model(
         let material = r.add_material(&made);
         out.materials.push(material);
         // What this prim draws with when some of the model's nodes are hidden.
-        let mask = data.lods.drawn_at.get(i).copied().unwrap_or(0);
+        let mask = drawn_at(&data, i);
         out.prim_materials.insert((prim.material, mask), material);
         let mesh = r.add_mesh(&vc::Mesh {
             positions: &prim.positions,
@@ -4448,7 +4587,7 @@ fn build_variant(
     let mut meshes: Vec<vc::MeshId> = Vec::new();
     let mut fail = None;
     for (i, prim) in data.prims.iter().enumerate() {
-        let mask = data.lods.drawn_at.get(i).copied().unwrap_or(0);
+        let mask = drawn_at(&data, i);
         let Some(&material) = model.prim_materials.get(&(prim.material, mask)) else {
             uploaded.push(None);
             cpu.push(None);
@@ -6424,5 +6563,165 @@ mod tests {
             assert_eq!(mine.indices, merged.indices, "colour {color:?}");
             assert_eq!(mine.bounds(), merged.bounds(), "colour {color:?}");
         }
+    }
+
+    // ------------------------------------------------------- the room asked for on open
+
+    /// A GLB with one node per name, each a triangle of its own material (three vertices, which
+    /// the reader numbers, so three indices): a model whose room is counted by its nodes.
+    fn triangles_glb(names: &[&str]) -> Vec<u8> {
+        let mut bin = Vec::new();
+        let (mut views, mut accessors, mut materials, mut meshes, mut nodes) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for (i, name) in names.iter().enumerate() {
+            let offset = bin.len();
+            for v in 0..3 {
+                for c in 0..3 {
+                    bin.extend_from_slice(&(v as f32 + 10.0 * c as f32).to_le_bytes());
+                }
+            }
+            views.push(serde_json::json!({"buffer": 0, "byteOffset": offset, "byteLength": 36}));
+            accessors.push(serde_json::json!({
+                "bufferView": i, "componentType": 5126, "count": 3, "type": "VEC3",
+                "min": [0.0, 10.0, 20.0], "max": [2.0, 12.0, 22.0],
+            }));
+            materials.push(serde_json::json!({
+                "name": format!("m{i}"),
+                "pbrMetallicRoughness": {"baseColorFactor": [1.0, 0.0, 0.0, 1.0]},
+            }));
+            meshes.push(serde_json::json!({"primitives": [{
+                "attributes": {"POSITION": i}, "material": i,
+            }]}));
+            nodes.push(serde_json::json!({"name": name, "mesh": i}));
+        }
+        let doc = serde_json::json!({
+            "asset": {"version": "2.0"},
+            "scene": 0,
+            "scenes": [{"nodes": (0..names.len()).collect::<Vec<_>>()}],
+            "nodes": nodes,
+            "meshes": meshes,
+            "materials": materials,
+            "buffers": [{"byteLength": bin.len()}],
+            "bufferViews": views,
+            "accessors": accessors,
+        });
+        gamecraft_project::textures::pack_glb(&serde_json::to_vec(&doc).unwrap(), Some(&bin))
+            .unwrap()
+    }
+
+    #[test]
+    fn the_room_of_a_model_is_what_its_upload_takes() {
+        let crate_bytes = include_bytes!("../../../examples/assets-demo/assets/models/crate.glb");
+        let fence_bytes = include_bytes!("../../../examples/assets-demo/assets/models/fence.glb");
+        let crate_model = model::parse(crate_bytes, &|_: &str| None).unwrap();
+        let fence = model::parse(fence_bytes, &|_: &str| None).unwrap();
+        // A cube: 24 vertices and 12 triangles; the fence: 96 and 48.
+        assert_eq!(
+            model_room(&crate_model),
+            MeshRoom {
+                vertices: 24,
+                indices: 36
+            }
+        );
+        assert_eq!(
+            model_room(&fence),
+            MeshRoom {
+                vertices: 96,
+                indices: 144
+            }
+        );
+        // With nothing left out a variant is the model; with no material to draw with, nothing.
+        let keys = model_keys(&fence);
+        assert_eq!(keys.len(), 1, "one prim, one material, one set of levels");
+        assert_eq!(variant_room(&fence, &keys), model_room(&fence));
+        assert_eq!(variant_room(&fence, &BTreeSet::new()), MeshRoom::default());
+        // Two nodes of a triangle each, each its own material (the reader numbers the vertices
+        // of a triangle without indices, so three of each): one left out halves the room, and a
+        // variant draws a prim only under the key the model keeps for it.
+        let two = triangles_glb(&["Post", "Rail"]);
+        let whole = model::parse(&two, &|_: &str| None).unwrap();
+        assert_eq!(
+            model_room(&whole),
+            MeshRoom {
+                vertices: 6,
+                indices: 6
+            }
+        );
+        let keys: Vec<(usize, u8)> = model_keys(&whole).into_iter().collect();
+        assert_eq!(keys.len(), 2, "{keys:?}");
+        let rail = model::parse_hidden(&two, &|_: &str| None, &["Post".to_string()]).unwrap();
+        let rail_room = MeshRoom {
+            vertices: 3,
+            indices: 3,
+        };
+        assert_eq!(
+            variant_room(&rail, &keys.iter().copied().collect()),
+            rail_room
+        );
+        assert_eq!(
+            variant_room(&rail, &BTreeSet::from([keys[0]])),
+            MeshRoom::default(),
+            "the post's key draws no rail"
+        );
+        assert_eq!(variant_room(&rail, &BTreeSet::from([keys[1]])), rail_room);
+    }
+
+    #[test]
+    fn the_room_asked_for_is_the_models_still_to_upload_and_their_variants() {
+        let fence_bytes = include_bytes!("../../../examples/assets-demo/assets/models/fence.glb");
+        let two = triangles_glb(&["Post", "Rail"]);
+        let files: BTreeMap<String, Vec<u8>> = [
+            ("models/fence.glb".to_string(), fence_bytes.to_vec()),
+            ("models/two.glb".to_string(), two.clone()),
+        ]
+        .into_iter()
+        .collect();
+        let empty: Vec<String> = Vec::new();
+        let wanted: BTreeMap<String, BTreeSet<Vec<String>>> = [
+            (
+                "models/fence.glb".to_string(),
+                BTreeSet::from([empty.clone()]),
+            ),
+            (
+                "models/two.glb".to_string(),
+                BTreeSet::from([empty.clone(), vec!["Post".to_string()]]),
+            ),
+            // Handed over by nobody.
+            (
+                "models/ghost.glb".to_string(),
+                BTreeSet::from([empty.clone()]),
+            ),
+        ]
+        .into_iter()
+        .collect();
+        let none: BTreeMap<String, Result<ResidentModel, FailedModel>> = BTreeMap::new();
+        let fence = model::parse(fence_bytes, &|_: &str| None).unwrap();
+        let whole = model::parse(&two, &|_: &str| None).unwrap();
+        let rail = model::parse_hidden(&two, &|_: &str| None, &["Post".to_string()]).unwrap();
+        let mut expected = MeshRoom::default();
+        expected.add(model_room(&fence));
+        expected.add(model_room(&whole));
+        expected.add(variant_room(&rail, &model_keys(&whole)));
+        // The fence as it is, the two-node model as it is and with its post left out; a model
+        // that was not handed over takes nothing, as its upload fails.
+        assert_eq!(missing_room(&wanted, &none, &files), expected);
+        assert_eq!(
+            missing_room(&BTreeMap::new(), &none, &files),
+            MeshRoom::default()
+        );
+        // A model that could not be uploaded before is not tried again: the fence's room goes.
+        let failed: BTreeMap<String, Result<ResidentModel, FailedModel>> = [(
+            "models/fence.glb".to_string(),
+            Err(FailedModel {
+                why: "cut short".to_string(),
+                files: Vec::new(),
+            }),
+        )]
+        .into_iter()
+        .collect();
+        let mut without_fence = MeshRoom::default();
+        without_fence.add(model_room(&whole));
+        without_fence.add(variant_room(&rail, &model_keys(&whole)));
+        assert_eq!(missing_room(&wanted, &failed, &files), without_fence);
     }
 }

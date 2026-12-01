@@ -596,9 +596,13 @@ from the engine, as mechanisms with no game in them, in the order they are sched
     give: (1) VisionCraft's mesh arena starts at 65 536 vertices and doubles, copying all it
     holds at every doubling: 2.0 to 2.8 s of the scene (measured with it starting at 33 million
     in a scratch copy; its `pack_mesh`'s byte-wise appends are nothing, measured); reserve it
-    or grow it without copying (a VisionCraft change). (2) Each static entity is placed twice
-    for the far levels (0.36 s) after the plan's walk had it at hand. (3) `far_cache::load`
-    resolves the whole path of every file (0.2 s). (4) Fifteen walks of the entities (0.35 s):
+    or grow it without copying (a VisionCraft change). Both came with VisionCraft v0.2.1 (an
+    arena grows by copy only up to 2 Mi vertices; `Renderer::reserve_meshes`), and from the pin
+    of v0.2.2 (2026-11-30) GameCraft asks for the room of a project's models before it uploads
+    them (`decisions.md`, *mesh room reserved on open*); the roads', the terrain's and the far
+    levels' meshes are not reserved yet, and the scene was not timed again. (2) Each static
+    entity is placed twice for the far levels (0.36 s) after the plan's walk had it at hand. (3)
+    `far_cache::load` resolves the whole path of every file (0.2 s). (4) Fifteen walks of the entities (0.35 s):
     one. (5) The drape's polygons keep their own vertices (3.6 million for 5.65 million
     triangles). (6) A camera at street level gets every far level and terrain chunk of the map
     at its first scene: loaded per frame by distance, as the horizon blocks are merged.

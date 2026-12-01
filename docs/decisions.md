@@ -8,6 +8,48 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-11-30: VisionCraft v0.2.2 is pinned; a project's models get their mesh room reserved on open
+
+Both `visioncraft-*` entries of the root `Cargo.toml` move from `v0.1.1` to `v0.2.2` (tag commit
+`efba507`). **What broke:** one thing. `Mesh<'a>` gained a field, `skin: Option<MeshSkin<'a>>`
+(v0.2.0's GPU skinning), so the four `Mesh { .. }` literals of `gamecraft-render` (a plain mesh,
+a model's prim, a variant's prim, a plant's part) say `skin: None`. Nothing public was removed or
+renamed between the two tags, and with that change alone the whole workspace checks with every
+target (`cargo check --workspace --all-targets` on the pin commit). The rest is additive, for the
+skinning that follows (`add_skinned_item`, `set_skinned_instances`, `set_instance_palette`,
+`take_palette_error`, `shadow_cascades_drawn`), or behaviour-only (v0.2.1: arenas that grow by
+copy only while small; v0.2.2: cascades sealed by a planar reflection): the 132 pictures the test
+suites write are byte-identical to those at `v0.1.1`, the reserve included. The simulation does
+not depend on VisionCraft: the native reports of the wasmcheck before and after the move are
+byte-identical (20 scenarios, 527 hashes), and `cargo xtask wasm-hash` finds them bit-identical
+in wasm. Besides the two crates the lock moved four lines, the Windows-only `windows-sys` edges
+of errno, rustix, tempfile and winapi-util (0.52.0 to 0.59.0): a relabel by `cargo update`, as at
+the two earlier moves, not a bump (519 packages before and after).
+
+**Reserve on open.** v0.2.1 brought `Renderer::reserve_meshes(vertices, indices)`: a hint of how
+much is still coming. When the last arena's free room is short of it, arenas sized to the request
+start before anything is uploaded, so that no arena doubles by copy while a scene's meshes come
+in (VisionCraft's `docs/decisions.md` of 30 November 2026, which names GameCraft's town: about
+3.5 s of its 8.9 s first scene in mesh upload, most of it the arena's doubling). GameCraft calls
+it where the renderer first learns a project's meshes: `WorldRenderer::rebuild` uploads the models
+the world shows that are not on the GPU yet, each asset once and once more per set of nodes a
+mount hides (a variant). Before the first of those uploads it now reads each model as its upload
+will read it, sums the vertices and indices they take (`missing_room` in
+`gamecraft-render/src/renderer.rs`) and asks for that room once. A world without models asks for
+nothing, so does a build with nothing new to upload, and a model that cannot be read counts for
+nothing: its upload fails as before. `WorldRenderer::reserved_meshes` says what the last build
+asked for; the demo yard's crate and fence are 120 vertices and 180 indices, a mounted launcher
+with its variant and its suppressor 324 of each.
+
+**Why this shape.** Room nobody takes stays allocated (an over-estimate costs its whole
+difference), so the sum is of what the uploads take, and each model is read by the code that
+uploads it. That reads the models twice, once to count and once to upload: a project's distinct
+assets are few (the probe project's 50 000 houses are five boxes), and the other way, keeping
+every missing model's data until its upload, would hold all of a project's distinct models in
+memory at once. Roads, terrain chunks and the far levels' merged meshes are in the same arenas and
+are not reserved: their sizes are known only as each is built, later in the rebuild. The first
+scene was not timed again for this change (`roadmap.md`, item 20).
+
 ### 2026-11-30: Enfusion-style features are optional modules a game turns on
 
 The owner wants what Enfusion does well in GameCraft, the game master first, while the engine
