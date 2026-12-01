@@ -48,6 +48,22 @@ says (within 5 m); the drop of a level bore at 300 m is 67.5 cm for the M855 at 
 115 cm for the 7.62x39 M43 at 718 m/s; a crosswind drifts the shot downwind, more at longer
 range; a shot fired straight up comes down; same seed, same hash.
 
+Against an open solver (`crates/gamecraft-sim/tests/ballistics_rounds.rs`, built 2026-12-01):
+the flights of six service rounds, the 5.56 mm M855, the 7.62x51 M80 and M118LR, the 7.62x39
+57-N-231, the 5.45 mm 7N6 and the .338 Lapua Magnum, every 100 m to 1000 m, against the
+fixture py-ballisticcalc 3.1.1 computed
+(`crates/gamecraft-sim/tests/fixtures/ballistics_rounds.json`, made by
+`tools/ballistics/reference.py`: the ICAO standard atmosphere at sea level, the same G7 table
+through a cubic spline, no spin drift, no Coriolis; LGPL-3.0, a tool run when the fixture was
+made and not a dependency). Each shot is flown by the simulation's own substep: the drop below
+the bore line within the larger of 2 cm and 1.5 %, the time of flight and the speed within
+0.5 %, the drift in a 5 m/s crosswind within the larger of 2 cm and 3 % (the reference's
+constant wind in place of the engine's wind profile). Seen when written: the worst error used
+11 % of its tolerance, 0.15 m/s of speed at 700 m for the 7.62x39; no drop further than 2.7 cm
+from the reference and no drift further than 2.2 mm. What separates the two is not an error but
+two models that differ a little: gravity 9.81 against 9.80665 m/s2, dry air 1.2250 against
+1.2255 kg/m3, straight pieces against a spline through the G7 table.
+
 ## The sight: its height over the bore and its zero
 
 A real launcher's sight line does not run along its bore: it passes a few centimetres over it,
@@ -105,7 +121,11 @@ Oracles: in a vacuum (density 0) the flight is the closed-form parabola; with dr
 wind the drop and the time of flight at 100 m steps match a published G7 table for one
 documented reference projectile within tolerances stated in the test; a crosswind drifts the
 shot downwind, more at longer range; a shot fired straight up comes down; same seed, same
-hash.
+hash; and the zero of a real sight is the one py-ballisticcalc solves
+(`crates/gamecraft-sim/tests/ballistics_rounds.rs`, 2026-12-01): for the M855 with a sight
+6.5 cm over the bore zeroed at 100 m, the engine's elevation is within 0.0002 mrad of the
+library's, the shot crosses the sight line within 2 µm at 100 m, and the path over the sight
+line from 25 to 300 m is within 0.1 mm of the library's.
 
 ## Health and damage
 
