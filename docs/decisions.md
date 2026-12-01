@@ -8,6 +8,33 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-01: VisionCraft stays the renderer
+
+The developer's decision, asked after models moved to Blender: VisionCraft stays the engine's
+renderer. It is the same family's project and close to complete. The move to Blender changes
+how models are made, not how they are drawn: the engine uses only `visioncraft-render` and
+`visioncraft-flora`, behind `gamecraft-render`, and reads glTF whatever made it. When the
+engine needs something of the renderer, it is built in VisionCraft as a change of its own,
+reviewed and released there, and then pinned here, rather than waited for or forked.
+
+### 2026-12-01: Complex models are made in Blender, simple ones in 3DCraft
+
+The developer's decision. Every model the engine ships or uses as an example follows one split:
+
+- **Blender** (headless `bpy` scripts, versioned in the repository, exported as glTF binary)
+  for everything that is not simple: the canonical mannequin and other characters, example
+  weapons, gear, and organic or rounded shapes.
+- **3DCraft** for the simple objects it does well: boxes and blocks, stairs, walls, simple
+  props, and parametric building parts (exported as OBJ and converted, as before).
+
+Why: a game that uses the engine made the same split for its weapons, characters and gear.
+When the engine's own mannequin and an example weapon come out of Blender, the engine's tests
+read exactly the kind of file such games deliver (skins on the canonical skeleton, separable
+parts by node name, named clips), so the roadmap's glTF items (M6, *Open: models made in a
+general 3D tool*) are proven on the engine's own files first. The engine itself stays
+tool-neutral: it reads glTF, whatever made it. A model is never hand-edited after export; its
+script is the source, and a change is a change to the script.
+
 ### 2026-12-01: One button, a click and a hold: the aim toggles on the release of a click, a hold focuses, and the focus's numbers are the pack's
 
 A play test asked for the aim button to do two things: a click toggles the aim, holding the

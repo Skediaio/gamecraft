@@ -687,6 +687,12 @@ needs from one, so that a game can make its vehicles drivable without engine cod
 Vehicles follow the *Extensions* pattern: their own crate, a cargo feature, and a rule the game
 turns on.
 
+The vehicle models are the game's, not the engine's. What the engine asks of a vehicle's glTF
+file, whatever tool made it: the parts the simulation moves as named nodes (each wheel and
+its hub, road wheels and sprockets, a turret and a gun's cradle, doors and hatches), the
+seats and camera points as sockets, and the collision shapes as their own named nodes. Step 8
+documents those names and checks them at import, as M6 does for a skeleton.
+
 ## M5: Gameplay and scripts
 
 Game rules as data and code that a pack can bring: inventories, damage, equipment, the game
@@ -788,6 +794,49 @@ walks, runs, crouches and lies as the simulation has it (`design/characters.md`,
 follow their joint (the palette remap by name is ready), the hidden-under-layer rules, the
 first-person body, foot IK, levels of detail of skinned meshes (a skinned item draws to any
 distance today), retargeted mocap for the clips, and `anim.*`.
+
+### Open: models made in a general 3D tool and exported as glTF (2026-12-01)
+
+A game moved its weapons, characters and gear to a general 3D modelling tool that exports
+glTF, and keeps buildings, maps and simple props in the engine's own modelling path. The engine
+follows the same split for its own models since 2026-12-01 (`decisions.md`, *Complex models are
+made in Blender, simple ones in 3DCraft*): the mannequin and an example weapon made by
+versioned headless `bpy` scripts are the first files every item below is tested on. What the
+engine already does for such a file: `.glb` and `.gltf` with external `.bin` and PNG/JPEG
+images load; named nodes are listed by `asset.list`; the triangles under an animated node move
+with its clip; clips are found by name; skins are read, measured and summarised (`asset.list`
+`skeleton`); an unreadable model is drawn as a small magenta box with its reason in `problems`.
+Open, in this order:
+
+- **The engine's own Blender models**: the canonical mannequin remade by a headless `bpy`
+  script on the canonical skeleton (replacing the generated base body's path, same joints,
+  sockets, regions and stance clips), and one example weapon with separable parts (bolt,
+  trigger, magazine, a case) and the clips `fire`, `reload`, `dry`; both in the repository as
+  scripts, their glTF built from them, with a test that the script's output matches the file.
+- **Import guarantees** (first, because every later item stands on them): state and test what
+  is assumed (Y up, metres, -Z forward, no conversion); read `KHR_texture_transform`, emissive
+  textures and `KHR_materials_transmission` instead of ignoring them silently; read the file's
+  `TANGENT` attribute for normal maps (the exporter writes MikkTSpace tangents) and generate
+  MikkTSpace tangents when it is missing; a warning that names the file, the mesh and the
+  feature for anything left out (an unread extension, a `data:` URI, WebP/KTX2, Draco or
+  meshopt), never a silent grey or placeholder result.
+- **A model check command**: one command (and a CLI subcommand) that loads a single model
+  file headlessly and reports what the engine will do with it: nodes, sockets, clips, the
+  skin against the canonical skeleton (missing or extra joints by name, a rest pose that is
+  not the identity, vertices without weights, weights that do not sum to one, more than four
+  influences, counted per mesh), the materials and extensions read and left out, and a
+  picture.
+- **Skinned import on the canonical skeleton**: drawing skinned meshes (the skinned walk of
+  2026-12-01 is the start), the canonical names checked at import, and a refusal or a named
+  mapping for a rig that does not match, instead of drawing it as today.
+- **Named clips driven by the simulation**: a weapon's or a character's clip started by name
+  (not only `fire`, `reload`, `dry`), with its speed and phase set from the simulation's
+  numbers (a reload clip stretched to the weapon's `reload_s`, a shot cycle to its rate of
+  fire). The pose stays a pure function of the simulation's time, so nothing enters the hash.
+- **Separable parts**: a part of a model moved by its node name from the simulation or a
+  command (a bolt, a trigger, a selector), and a node detached into its own physics entity
+  with the model's mesh for that node (a spent case thrown out of the port, a magazine let
+  fall), with its own mass and collider; the parent then hides that node.
 
 ## M7: Navigation and AI
 
