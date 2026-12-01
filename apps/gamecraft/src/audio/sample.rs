@@ -10,8 +10,13 @@ const MAX_CHANNELS: u16 = 8;
 const RATE_HZ_RANGE: (u32, u32) = (1, 384_000);
 /// Most seconds of one sample: a longer file is cut there (a shot is a second or two).
 pub const MAX_SECONDS: f64 = 10.0;
+/// Blocks a second of a sample's loudness envelope ([`Sample::envelope`]): 20 ms each.
+pub const ENVELOPE_BLOCKS_PER_S: f64 = 50.0;
+/// Most a block of the envelope lies under the loudest one, decibels.
+pub const ENVELOPE_FLOOR_DB: f32 = -60.0;
 
-/// A decoded sample: one or two channels of `f32` samples in -1 to 1, at `rate_hz`.
+/// A decoded sample: one or two channels of `f32` samples in -1 to 1, at `rate_hz`, with
+/// its loudness envelope for the HDR window (`hdr.rs`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sample {
     /// What it is named by (a pack's path, or `synth:blast`): for the console and the tests.
@@ -20,12 +25,27 @@ pub struct Sample {
     pub rate_hz: u32,
     /// The channels, each as long as the sample.
     pub channels: Vec<Vec<f32>>,
+    /// The loudness of each block of 20 ms, in decibels under the sample's loudest block
+    /// (at most [`ENVELOPE_FLOOR_DB`]): what a voice still sounding holds of the HDR window.
+    pub envelope: Vec<f32>,
 }
 
 impl Sample {
     /// Frames in the sample (the length of a channel).
     pub fn frames(&self) -> usize {
         self.channels.first().map_or(0, |channel| channel.len())
+    }
+
+    /// How loud the sample is `at_s` seconds in, in decibels under its loudest moment
+    /// ([`Sample::envelope`]); [`ENVELOPE_FLOOR_DB`] before it starts and after it ends.
+    pub fn level_db_at(&self, at_s: f64) -> f64 {
+        if !(at_s.is_finite() && at_s >= 0.0) {
+            return f64::from(ENVELOPE_FLOOR_DB);
+        }
+        let block = (at_s * ENVELOPE_BLOCKS_PER_S) as usize;
+        self.envelope
+            .get(block)
+            .map_or(f64::from(ENVELOPE_FLOOR_DB), |db| f64::from(*db))
     }
 
     /// How long it is, seconds.
@@ -41,6 +61,7 @@ impl Sample {
         Sample {
             name: name.to_owned(),
             rate_hz,
+            envelope: envelope(&[&data], rate_hz),
             channels: vec![data],
         }
     }
@@ -247,11 +268,44 @@ fn wav(name: &str, bytes: &[u8]) -> Result<Sample, String> {
             out.push(sample_at(frame, channel).clamp(-1.0, 1.0));
         }
     }
+    let envelope = envelope(&kept.iter().map(Vec::as_slice).collect::<Vec<_>>(), rate);
     Ok(Sample {
         name: name.to_owned(),
         rate_hz: rate,
         channels: kept,
+        envelope,
     })
+}
+
+/// The loudness envelope of `channels` at `rate_hz`: per block of 20 ms the peak of the
+/// channels, as decibels under the loudest block, at most [`ENVELOPE_FLOOR_DB`] under it.
+/// A silent sample has every block at the floor.
+fn envelope(channels: &[&[f32]], rate_hz: u32) -> Vec<f32> {
+    let block = ((f64::from(rate_hz.max(1)) / ENVELOPE_BLOCKS_PER_S) as usize).max(1);
+    let frames = channels.first().map_or(0, |c| c.len());
+    let blocks = frames.div_ceil(block);
+    let mut peaks: Vec<f32> = Vec::with_capacity(blocks);
+    for b in 0..blocks {
+        let (from, to) = (b * block, ((b + 1) * block).min(frames));
+        let mut peak = 0.0f32;
+        for channel in channels {
+            for v in channel.get(from..to).unwrap_or_default() {
+                peak = peak.max(v.abs());
+            }
+        }
+        peaks.push(peak);
+    }
+    let loudest = peaks.iter().fold(0.0f32, |m, v| m.max(*v));
+    peaks
+        .into_iter()
+        .map(|peak| {
+            if peak <= 1e-6 || loudest <= 1e-6 {
+                ENVELOPE_FLOOR_DB
+            } else {
+                (20.0 * (peak / loudest).log10()).max(ENVELOPE_FLOOR_DB)
+            }
+        })
+        .collect()
 }
 
 /// An OGG Vorbis file.
@@ -285,13 +339,16 @@ fn ogg_vorbis(name: &str, bytes: &[u8]) -> Result<Sample, String> {
             break;
         }
     }
+    let kept: Vec<Vec<f32>> = kept
+        .into_iter()
+        .map(|c| c.into_iter().map(|s| f32::from(s) / 32768.0).collect())
+        .collect();
+    let envelope = envelope(&kept.iter().map(Vec::as_slice).collect::<Vec<_>>(), rate);
     Ok(Sample {
         name: name.to_owned(),
         rate_hz: rate,
-        channels: kept
-            .into_iter()
-            .map(|c| c.into_iter().map(|s| f32::from(s) / 32768.0).collect())
-            .collect(),
+        channels: kept,
+        envelope,
     })
 }
 
@@ -421,5 +478,46 @@ mod tests {
         assert_eq!(s.at(2), (0.0, 0.0));
         assert_eq!(s.frames(), 2);
         assert_eq!(Sample::mono("e", 0, vec![]).duration_s(), 0.0);
+    }
+
+    #[test]
+    fn the_envelope_follows_the_loudness_in_twenty_millisecond_blocks() {
+        // A second at 1000 Hz: fifty blocks of twenty frames; loud in the first, a tenth in
+        // the second, silent after.
+        let mut data = vec![0.0f32; 1000];
+        for v in &mut data[..20] {
+            *v = 0.5;
+        }
+        for v in &mut data[20..40] {
+            *v = 0.05;
+        }
+        let s = Sample::mono("e", 1000, data);
+        assert_eq!(s.envelope.len(), 50);
+        assert!(
+            (f64::from(s.envelope[0]) - 0.0).abs() < 1e-5,
+            "{}",
+            s.envelope[0]
+        );
+        assert!(
+            (f64::from(s.envelope[1]) + 20.0).abs() < 1e-4,
+            "{}",
+            s.envelope[1]
+        );
+        assert_eq!(s.envelope[2], ENVELOPE_FLOOR_DB);
+        assert!((s.level_db_at(0.01) - 0.0).abs() < 1e-5);
+        assert!((s.level_db_at(0.03) + 20.0).abs() < 1e-4);
+        assert_eq!(s.level_db_at(0.5), f64::from(ENVELOPE_FLOOR_DB));
+        assert_eq!(s.level_db_at(-1.0), f64::from(ENVELOPE_FLOOR_DB));
+        assert_eq!(s.level_db_at(f64::NAN), f64::from(ENVELOPE_FLOOR_DB));
+        // A silent sample and an empty one are at the floor everywhere.
+        assert!(
+            Sample::mono("s", 8000, vec![0.0; 800])
+                .envelope
+                .iter()
+                .all(|db| *db == ENVELOPE_FLOOR_DB)
+        );
+        assert!(Sample::mono("z", 0, vec![]).envelope.is_empty());
+        // The loud end of a step is its first block: the window's own samples start loud.
+        assert!(crate::audio::synth::blast().envelope[0] > -1.0);
     }
 }

@@ -129,6 +129,7 @@ fn rifle() -> Launcher {
         tissue_depth_m: None,
         sound_db: None,
         fragmentation: None,
+        sound_event: None,
     }
 }
 

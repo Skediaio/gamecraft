@@ -15,8 +15,7 @@
 //! where the camera is while nobody is followed: `sim.listen`) is played by [`audio::Audio`]
 //! as the picture shows it arriving; none of it reaches the simulation.
 
-use crate::audio::Listener;
-use crate::audio::{Audio, Bank};
+use crate::audio::{Audio, Bank, Hearing, Listener, OwnShot, Shooter, Zones};
 use crate::clock::FixedStep;
 use crate::input::{Action, Controls, InputRecord, Key};
 use crate::notices::Notices;
@@ -346,6 +345,7 @@ pub const TRACER_STREAK_S: f64 = 0.04;
 
 /// What a launcher did in a tick of the window's steps, for the renderer
 /// ([`gamecraft_render::WorldRenderer::shot`]).
+#[derive(Clone, Debug, PartialEq)]
 pub struct WeaponShot {
     pub entity: EntityId,
     pub kind: Shot,
@@ -353,6 +353,14 @@ pub struct WeaponShot {
     pub at_s: f64,
     /// The muzzle, world metres.
     pub point: [f64; 3],
+}
+
+/// A point of a `sim.step` answer's event, `[x, y, z]`.
+fn vec3_of(v: Option<&Value>) -> Option<[f64; 3]> {
+    let list = v?.as_array()?;
+    let mut it = list.iter().map(Value::as_f64);
+    let out = [it.next()??, it.next()??, it.next()??];
+    it.next().is_none().then_some(out)
 }
 
 /// A world being played in a window.
@@ -399,6 +407,12 @@ pub struct Game {
     last_error: Option<String>,
     /// Where projectiles hit lately: (point, normal, simulation time of the hit).
     hits: Vec<([f64; 3], [f64; 3], f64)>,
+    /// What the hits struck, for the sound of an impact (`impact.<material>`): (point, the
+    /// material, the time of the hit).
+    hit_materials: Vec<([f64; 3], Option<String>, f64)>,
+    /// The shots of the player's own launchers in the last steps, for the sound: the
+    /// simulation gives a shooter no `heard` event of its own shot.
+    own_shots: Vec<WeaponShot>,
     /// The shots of the last steps, for the renderer: which entity's launcher did what, when
     /// and from which muzzle.
     shots: Vec<WeaponShot>,
@@ -411,6 +425,9 @@ pub struct Game {
     /// Whether a command ran since the last search that may have made another entity the
     /// player (a component set on an entity of a lower id, a prefab changed).
     player_stale: bool,
+    /// The audio zones of the world shown: the revision of the view they were built at, how
+    /// many frames ago, the entity count then, and the zones.
+    zones: (Option<u64>, u32, usize, Zones),
     /// The world's id counter and entity count at the last search: either moving means an
     /// entity was added or removed, whatever ran the command (a key, a control line, a
     /// trigger between two ticks, the session's own user).
@@ -685,7 +702,15 @@ impl Game {
             told: Vec::new(),
             last_error: None,
             hits: Vec::new(),
+            hit_materials: Vec::new(),
             shots: Vec::new(),
+            own_shots: Vec::new(),
+            zones: (
+                None,
+                0,
+                0,
+                Zones::none(gamecraft_world::ENVIRONMENT_DEFAULT),
+            ),
             assets: Vec::new(),
             player: None,
             player_stale: true,
@@ -1418,6 +1443,23 @@ impl Game {
         for problem in self.audio.take_problems() {
             self.told.push(problem);
         }
+        self.audio_from_world();
+    }
+
+    /// The world's sound settings to the window's sound: the HDR window and release of its
+    /// `audio_environment`, and the air of its `sound`.
+    fn audio_from_world(&mut self) {
+        let world = self.session().current_world();
+        let (window_db, release_s) = world
+            .audio_environment
+            .as_ref()
+            .map_or((40.0, 1.0), |a| (a.hdr_window_db, a.hdr_release_s));
+        let air = world
+            .sound
+            .as_ref()
+            .map_or(crate::audio::AIR_REFERENCE_DB_PER_KM, |s| s.air_db_per_km);
+        self.audio.set_hdr(window_db, release_s);
+        self.audio.set_air(air);
     }
 
     /// The window's sound.
@@ -1529,11 +1571,50 @@ impl Game {
         }
     }
 
+    /// The audio zones of the world shown: built again when the view changed and an entity
+    /// came or went, or every thirtieth frame a command may have moved one (the view's
+    /// revision moves with every step, and the world's entities are not walked per frame).
+    fn zones(&mut self) -> &Zones {
+        let revision = self.session().view_revision();
+        let count = self.session().current_world().entity_count();
+        let (at, frames, built_count, _) = &mut self.zones;
+        *frames = frames.saturating_add(1);
+        let stale = *at != Some(revision);
+        if stale && (*built_count != count || *frames >= 30) {
+            self.zones = (
+                Some(revision),
+                0,
+                count,
+                Zones::build(self.session().current_world()),
+            );
+            self.audio_from_world();
+        }
+        &self.zones.3
+    }
+
+    /// The material of the hit nearest `point` within [`crate::audio::HIT_MATCH_M`], for the
+    /// sound of an impact that reached the ear later than the hit itself.
+    fn struck_material(&self, point: [f64; 3]) -> Option<String> {
+        self.hit_materials
+            .iter()
+            .filter(|(at, _, _)| {
+                (at[0] - point[0])
+                    .hypot(at[1] - point[1])
+                    .hypot(at[2] - point[2])
+                    <= crate::audio::HIT_MATCH_M
+            })
+            .filter_map(|(_, material, _)| material.clone())
+            .next_back()
+    }
+
     /// Plays what reached the listener in the ticks this frame ran, when the picture shows
-    /// it: the sound's clock is set to the picture's time first.
+    /// it: the sound's clock is set to the picture's time first. A `heard` event plays by
+    /// the zones the listener and the sound are in; the player's own shots play from the
+    /// steps' `shots`.
     fn play_heard(&mut self) {
         let heard = std::mem::take(&mut self.heard);
-        if heard.is_empty() {
+        let own_shots = std::mem::take(&mut self.own_shots);
+        if heard.is_empty() && own_shots.is_empty() {
             return;
         }
         if let Some(listener) = self.listener() {
@@ -1545,23 +1626,70 @@ impl Game {
             (sim.tick() as f64 - 1.0 + self.step.alpha()) * DT
         });
         self.audio.sync(picture_s);
-        // What each event's shooter fires, read from the running world before the sound is
-        // asked to play.
-        let world = self.session().current_world();
-        let shooters: Vec<Option<crate::audio::Shooter>> = heard
-            .iter()
-            .map(|event| {
-                event
-                    .get("target")
-                    .and_then(Value::as_u64)
-                    .map(EntityId)
-                    .and_then(|id| world.entity(id))
-                    .map(crate::audio::Shooter::of)
-            })
-            .collect();
-        for (event, shooter) in heard.iter().zip(shooters) {
-            self.audio.hear(event, shooter);
+        let ear = self.listener().map_or([0.0; 3], |l| l.position);
+        let listener_environment = Some(self.zones().environment_at(ear).to_owned());
+        let player = self.player();
+        let mut hearings: Vec<Hearing> = Vec::new();
+        for event in &heard {
+            let point = vec3_of(event.get("point"));
+            let source_environment = point.map(|p| self.zones().environment_at(p).to_owned());
+            let material = (event.get("kind").and_then(Value::as_str) == Some("impact"))
+                .then_some(point)
+                .flatten()
+                .and_then(|p| self.struck_material(p));
+            // What the event's shooter fires, read from the running world before the sound
+            // is asked to play.
+            let world = self.session().current_world();
+            let shooter = event
+                .get("target")
+                .and_then(Value::as_u64)
+                .map(EntityId)
+                .and_then(|id| world.entity(id))
+                .map(Shooter::of);
+            hearings.push(Hearing {
+                listener_environment: listener_environment.clone(),
+                source_environment,
+                shooter,
+                material,
+                event: Some(event.clone()),
+                own_shot: None,
+            });
         }
+        // The player's own shots: from the muzzle, for the launcher that fired.
+        let mut own_hearings: Vec<Hearing> = Vec::new();
+        for shot in own_shots {
+            if Some(shot.entity) != player {
+                continue;
+            }
+            let Some(entity) = self.session().current_world().entity(shot.entity) else {
+                continue;
+            };
+            let shooter = Shooter::of(entity);
+            let count = self
+                .session()
+                .live()
+                .and_then(|sim| sim.magazine(shot.entity))
+                .map_or(0, |m| m.shots);
+            let here = self.zones().environment_at(shot.point).to_owned();
+            own_hearings.push(Hearing {
+                listener_environment: listener_environment.clone(),
+                source_environment: Some(here),
+                shooter: Some(shooter),
+                material: None,
+                event: None,
+                own_shot: Some(OwnShot {
+                    point: shot.point,
+                    at_s: shot.at_s,
+                    count,
+                }),
+            });
+        }
+        hearings.extend(own_hearings);
+        for hearing in hearings {
+            self.audio.hear_in(hearing);
+        }
+        // What the HDR window left out is the mix's business, not a notice.
+        let _ = self.audio.take_culled();
     }
 
     /// Runs one line of the control protocol (`gamecraft-cli serve`'s JSON lines) on the
@@ -1833,9 +1961,17 @@ impl Game {
             }
             if let (Some(point), Some(normal)) = (vec3(e.get("point")), vec3(e.get("normal"))) {
                 self.hits.push((point, normal, now));
+                let material = e
+                    .get("material")
+                    .and_then(Value::as_str)
+                    .filter(|m| !m.trim().is_empty())
+                    .map(str::to_owned);
+                self.hit_materials.push((point, material, now));
             }
         }
         self.hits.retain(|&(_, _, at)| now - at < IMPACT_LIFE_S);
+        self.hit_materials
+            .retain(|&(_, _, at)| now - at < IMPACT_LIFE_S);
     }
 
     /// Hands out the shots of the ticks stepped since the last call, in order.
@@ -1876,14 +2012,24 @@ impl Game {
                     Some("dry") => Shot::Dry,
                     _ => continue,
                 };
-                self.shots.push(WeaponShot {
+                let shot = WeaponShot {
                     entity,
                     kind,
                     at_s,
                     point,
-                });
+                };
+                if kind == Shot::Fire {
+                    self.own_shots.push(shot.clone());
+                }
+                self.shots.push(shot);
             }
         }
+        // At most a second of shots wait for the sound.
+        let now = self
+            .session()
+            .live()
+            .map_or(0.0, gamecraft_sim::Sim::time_s);
+        self.own_shots.retain(|s| now - s.at_s < 1.0);
     }
 
     /// Starts the simulation and puts the controls, the step and the poses at its start.
@@ -1922,6 +2068,9 @@ impl Game {
         self.notices.clear();
         self.noticed = false;
         self.hits.clear();
+        self.hit_materials.clear();
+        self.own_shots.clear();
+        self.audio.hdr_mut().reset();
         // A character's first input starts from standing still facing its rotation: that is
         // what the controls ask for now, so nothing is sent until they change (and an agent's
         // input is not overwritten meanwhile).

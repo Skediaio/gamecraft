@@ -1,6 +1,7 @@
 //! Components: the typed pieces of data an entity carries.
 
 use crate::WorldError;
+use crate::audio::AudioZone;
 use crate::body::{Body, HitZones, Plates};
 use crate::cable::Cable;
 use crate::camera::Camera;
@@ -66,11 +67,14 @@ pub enum Component {
     Plates(Plates),
     /// A rigid body the physics moves while playing.
     Body(Body),
+    /// A volume with an environment: where the layers of a sound event tagged with it are
+    /// heard. The window's sound reads it; the simulation does not.
+    AudioZone(AudioZone),
 }
 
 impl Component {
     /// Every component type name, in the order the engine lists them.
-    pub const KINDS: [&'static str; 20] = [
+    pub const KINDS: [&'static str; 21] = [
         "shape",
         "plant",
         "character",
@@ -91,6 +95,7 @@ impl Component {
         "hit_zones",
         "plates",
         "body",
+        "audio_zone",
     ];
 
     /// The type name of this component (`shape`, `plant`, `character`, `zone`,
@@ -119,6 +124,7 @@ impl Component {
             Component::HitZones(_) => "hit_zones",
             Component::Plates(_) => "plates",
             Component::Body(_) => "body",
+            Component::AudioZone(_) => "audio_zone",
         }
     }
 
@@ -145,6 +151,7 @@ impl Component {
             Component::HitZones(z) => z.validate(ctx),
             Component::Plates(p) => p.validate(ctx),
             Component::Body(b) => b.validate(ctx),
+            Component::AudioZone(z) => z.validate(ctx),
         }
     }
 }

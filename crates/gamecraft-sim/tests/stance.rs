@@ -41,6 +41,7 @@ fn rifle(dispersion_mrad: f64) -> Launcher {
         tissue_depth_m: None,
         sound_db: None,
         fragmentation: None,
+        sound_event: None,
     }
 }
 

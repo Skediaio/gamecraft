@@ -40,6 +40,7 @@ fn m855() -> Launcher {
         tissue_depth_m: None,
         sound_db: None,
         fragmentation: None,
+        sound_event: None,
     }
 }
 

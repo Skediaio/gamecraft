@@ -493,7 +493,11 @@ Fighting is three components and two commands; they name no weapon, a pack fills
   `blast` (with its `distance_band`), a supersonic round's `crack` (with its `miss_m`), a
   `footstep` or an `impact`, to every character whose ear is above `threshold_db`
   (`design/sound.md`); `sim.listen {at}` puts an ear of your own at a point (its events have
-  no `who`), and `sound.audible {at}` lists what the last 60 ticks started near a point.
+  no `who`), and `sound.audible {at}` lists what the last 60 ticks started near a point. What
+  the window *plays* of it is a pack's business: a launcher's `sound_event` names an event of
+  the pack's `sounds.events` whose layers the window mixes by distance, by the environment of
+  the `audio_zone` the listener or the sound is in, and by whether the listener is the
+  shooter; none of that changes an event or a hash (`design/sound.md`, *Layers*).
 - **Seeing.** A character sees another within its view range, its field of view and a clear
   line of sight (the ray maths of `query.line_of_sight`). The range is
   `min(view_range_m * light, 3.912 / extinction)`: `light` is 1 by day and 0.15 at night (sun

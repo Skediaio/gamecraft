@@ -65,6 +65,7 @@
 //! the ground plane is x and z, north is -Z and east is +X; an entity's position is its base.
 
 pub mod attachments;
+pub mod audio;
 mod bake;
 pub mod body;
 pub mod cable;
@@ -109,6 +110,10 @@ pub use attachments::{
     MAX_NODE_NAME_CHARS, MAX_SOCKET_NAME_CHARS, SOCKET_PREFIX, Socket, Sockets, hidden_nodes,
     is_node_name, is_socket_name, list_sockets, place, socket_name_of, walk,
 };
+pub use audio::{
+    AudioEnvironment, AudioZone, AudioZoneShape, ENVIRONMENT_DEFAULT, HDR_RELEASE_DEFAULT_S,
+    HDR_WINDOW_DEFAULT_DB, is_environment_name,
+};
 pub use bake::Baked;
 pub use body::{
     Body, DEFAULT_DENSITY_KG_M3, DEFAULT_FRICTION, DEFAULT_RESTITUTION, HitZone, HitZones, Limb,
@@ -116,7 +121,9 @@ pub use body::{
 };
 pub use cable::{Cable, PlacedCable};
 pub use camera::{CAMERA_FOV_DEFAULT_DEG, Camera};
-pub use combat::{Behaviour, BehaviourMode, Fragmentation, Health, Launcher, WalkStyle};
+pub use combat::{
+    Behaviour, BehaviourMode, Fragmentation, Health, Launcher, WalkStyle, is_event_name,
+};
 pub use component::{
     Character, Component, Interactable, Light, Plant, Shape, ShapeCollider, ShapeKind, Tags, Zone,
     ZoneShape,

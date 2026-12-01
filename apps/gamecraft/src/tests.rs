@@ -16,8 +16,8 @@ use gamecraft_math::{DVec3, yaw_forward};
 use gamecraft_render::{Camera, Quality};
 use gamecraft_sim::DT;
 use gamecraft_world::{
-    Character, Component, EntityDraft, EntityId, Launcher, Objective, ObjectiveStatus, Sound, Tags,
-    Terrain, TerrainSource, View, ViewMode, World,
+    AudioEnvironment, AudioZone, Character, Component, EntityDraft, EntityId, Launcher, Objective,
+    ObjectiveStatus, Sound, Tags, Terrain, TerrainSource, View, ViewMode, World,
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -3038,6 +3038,220 @@ fn the_hosts_ear_hears_for_the_camera_while_nobody_is_followed() {
     assert!(
         names.iter().any(|n| n == "synth:blast"),
         "the camera's ear heard the shot: {names:?}"
+    );
+}
+
+/// A pack of sound events for the window's tests: a shot with three bodies, a mechanism, a
+/// first-person layer, and reflections and a tail per environment; every file a tone.
+const LAYERED_PACK: &str = r#"{"id": "range", "worlds": ["range"], "sounds": {"events": {
+  "m4.shot": {"loudness_db": 164.0, "layers": [
+    {"name": "body_close", "files": ["assets/s/close.wav"], "distance_m": [0, 0, 15, 80]},
+    {"name": "body_mid", "files": ["assets/s/mid.wav"], "distance_m": [15, 80, 100, 500]},
+    {"name": "body_far", "files": ["assets/s/far.wav"], "distance_m": [100, 500, 3000, 3300]},
+    {"name": "mech", "files": ["assets/s/mech.wav"], "balance_db": -9, "distance_m": [0, 0, 10, 20]},
+    {"name": "fp", "files": ["assets/s/fp.wav"], "balance_db": -50, "first_person": "only"},
+    {"name": "er_street", "files": ["assets/s/er_street.wav"], "environment": ["street"]},
+    {"name": "er_open", "files": ["assets/s/er_open.wav"], "environment": ["open"]},
+    {"name": "tail_street", "files": ["assets/s/tail_street.wav"], "environment": ["street"]},
+    {"name": "tail_open", "files": ["assets/s/tail_open.wav"], "environment": ["open"]}
+  ]}
+}}}"#;
+
+/// A world on open ground with one street: the player carries a launcher naming the pack's
+/// event, an enemy's gun stands at `gun_at` inside a small street zone (6 m a side, 8 m high),
+/// and the world's `audio_environment` says open ground elsewhere with an HDR window of 60 dB
+/// and a release of half a second.
+fn layered_street(gun_at: [f64; 3]) -> (Game, String) {
+    let mut world = World::new("Layers", 11);
+    world.terrain = Some(Terrain {
+        size_m: 2048.0,
+        cell_m: 32.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        ..Default::default()
+    });
+    world.sound = Some(Sound::default());
+    world.audio_environment = Some(AudioEnvironment {
+        environment: "open".to_owned(),
+        hdr_window_db: 60.0,
+        hdr_release_s: 0.5,
+    });
+    let launcher = Launcher {
+        muzzle_velocity_mps: 900.0,
+        ballistic_coefficient: 100_000.0,
+        dispersion_mrad: 0.0,
+        rate_s: 3.0,
+        magazine: 1000,
+        max_flight_s: 3.0,
+        sound_event: Some("m4.shot".to_owned()),
+        ..Launcher::default()
+    };
+    world
+        .add_entity(EntityDraft {
+            name: "Shooter".to_owned(),
+            components: vec![
+                Component::Character(Character::default()),
+                Component::Launcher(launcher.clone()),
+            ],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let gun = world
+        .add_entity(EntityDraft {
+            name: "Gun".to_owned(),
+            position: gun_at,
+            components: vec![Component::Launcher(launcher)],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    world
+        .add_entity(EntityDraft {
+            name: "Street".to_owned(),
+            position: gun_at,
+            components: vec![Component::AudioZone(AudioZone {
+                size: [6.0, 6.0],
+                height_m: 8.0,
+                environment: "street".to_owned(),
+                ..AudioZone::default()
+            })],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let mut game = Game::new(world);
+    let sounds = gamecraft_project::Manifest::parse(LAYERED_PACK, "pack.json")
+        .unwrap()
+        .sounds;
+    game.set_audio(Audio::silent(crate::audio::bank_of(&sounds, |_path| {
+        Ok(crate::audio::sample::test_wav(
+            8000,
+            &[(0.5, 0.5), (0.25, 0.25)],
+        ))
+    })));
+    (game, gun.to_string())
+}
+
+#[test]
+fn the_worlds_zones_and_mix_settings_reach_the_sound() {
+    let (mut game, gun) = layered_street([0.0, 0.0, -300.0]);
+    assert_eq!(gun, "2", "after the player");
+    assert_eq!(game.audio_mut().hdr_mut().window(), (60.0, 0.5));
+    assert!(game.audio().layered());
+    // The street zone holds the gun and its ceiling; the player at the origin is on open
+    // ground.
+    let zones = crate::audio::Zones::build(game.session().current_world());
+    assert_eq!(zones.len(), 1);
+    assert_eq!(zones.environment_at([2.9, 7.9, -302.9]), "street");
+    assert_eq!(zones.environment_at([2.9, 8.1, -302.9]), "open", "above it");
+    assert_eq!(zones.environment_at([0.0, 0.0, 0.0]), "open");
+    // A world without the entry: the defaults, and no zone: open.
+    let bare = example_world();
+    let zones = crate::audio::Zones::build(&bare);
+    assert!(zones.is_empty());
+    assert_eq!(zones.environment_at([0.0; 3]), "open");
+}
+
+#[test]
+fn the_player_hears_its_own_shot_with_the_first_person_layer() {
+    let (mut game, _gun) = layered_street([0.0, 0.0, -300.0]);
+    game.frame(DT);
+    assert!(played(&game).is_empty());
+    game.control(
+        r#"{"id": 1, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Shooter", "fire": true}}}"#,
+    )
+    .unwrap();
+    let frames = game.frame(DT);
+    assert!(frames >= 1);
+    game.frame(DT);
+    let names: Vec<String> = played(&game)
+        .iter()
+        .map(|n| n.rsplit('/').next().unwrap_or("").to_owned())
+        .collect();
+    assert!(
+        names.contains(&"fp.wav".to_owned()),
+        "the shooter's own layer: {names:?}"
+    );
+    assert!(names.contains(&"close.wav".to_owned()), "{names:?}");
+    assert!(names.contains(&"mech.wav".to_owned()), "{names:?}");
+    // The player stands on open ground: the open ground's reflections.
+    assert!(names.contains(&"er_open.wav".to_owned()), "{names:?}");
+    assert!(
+        names
+            .iter()
+            .all(|n| n != "mid.wav" && n != "far.wav" && !n.contains("street")),
+        "{names:?}"
+    );
+    assert!(
+        game.audio().played().iter().all(|c| c.pan == 0.0),
+        "its own shot: centred"
+    );
+    // Stop firing; nothing else is heard (the launcher's round hits nothing near).
+    game.control(
+        r#"{"id": 2, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Shooter", "fire": false}}}"#,
+    )
+    .unwrap();
+    let before = played(&game).len();
+    for _ in 0..30 {
+        game.frame(DT);
+    }
+    assert_eq!(played(&game).len(), before, "one shot was heard");
+}
+
+#[test]
+fn a_distant_shot_brings_the_zone_it_was_fired_in_and_a_near_one_the_listeners() {
+    // The gun 300 m away, in the street: beyond 150 m the source's zone picks the
+    // reflections and the tail, for a listener on open ground.
+    let (mut game, gun) = layered_street([0.0, 0.0, -300.0]);
+    game.frame(DT);
+    game.session_mut()
+        .run(
+            "sim.fire",
+            &json!({"entity": gun, "yaw_deg": 0, "pitch_deg": 80}),
+        )
+        .unwrap();
+    for _ in 0..60 {
+        game.frame(DT);
+    }
+    let names: Vec<String> = played(&game)
+        .iter()
+        .map(|n| n.rsplit('/').next().unwrap_or("").to_owned())
+        .collect();
+    assert!(names.contains(&"mid.wav".to_owned()), "{names:?}");
+    assert!(
+        names.contains(&"er_street.wav".to_owned())
+            && names.contains(&"tail_street.wav".to_owned()),
+        "the street the shot was fired in: {names:?}"
+    );
+    assert!(
+        names.iter().all(|n| !n.contains("open") && n != "mech.wav"),
+        "{names:?}"
+    );
+    // The same gun 10 m from the player, still in its street: within 150 m the listener's
+    // zone says, and the player is on open ground.
+    let (mut game, gun) = layered_street([5.0, 0.0, -10.0]);
+    game.frame(DT);
+    game.session_mut()
+        .run(
+            "sim.fire",
+            &json!({"entity": gun, "yaw_deg": 0, "pitch_deg": 80}),
+        )
+        .unwrap();
+    for _ in 0..10 {
+        game.frame(DT);
+    }
+    let names: Vec<String> = played(&game)
+        .iter()
+        .map(|n| n.rsplit('/').next().unwrap_or("").to_owned())
+        .collect();
+    assert!(
+        names.contains(&"close.wav".to_owned()) && names.contains(&"mech.wav".to_owned()),
+        "{names:?}"
+    );
+    assert!(
+        names.contains(&"er_open.wav".to_owned()) && names.contains(&"tail_open.wav".to_owned()),
+        "{names:?}"
+    );
+    assert!(
+        names.iter().all(|n| !n.contains("street") && n != "fp.wav"),
+        "{names:?}"
     );
 }
 

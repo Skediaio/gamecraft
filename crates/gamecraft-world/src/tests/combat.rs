@@ -31,6 +31,7 @@ fn armed_world() -> World {
                 tissue_depth_m: None,
                 sound_db: None,
                 fragmentation: None,
+                sound_event: None,
             }),
             Component::Health(Health {
                 max: 120.0,

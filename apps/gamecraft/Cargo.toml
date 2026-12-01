@@ -80,6 +80,8 @@ web-sys = { workspace = true, features = [
     "AudioNode",
     "GainNode",
     "StereoPannerNode",
+    "BiquadFilterNode",
+    "BiquadFilterType",
     "BaseAudioContext",
     "AudioParam",
     "AudioContextState",

@@ -3,6 +3,7 @@
 
 use crate::ProjectError;
 use crate::paths::is_plain_name;
+use crate::sound_events::SoundEvent;
 use gamecraft_world::format::{Format, with_unknown_key_hint};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -52,8 +53,8 @@ pub struct Manifest {
     /// Who made it. Default none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub authors: Vec<String>,
-    /// The sound samples the pack gives, by path under its `assets/`. Default none: the
-    /// window then sounds its own samples.
+    /// The sound samples and sound events the pack gives, by path under its `assets/`.
+    /// Default none: the window then sounds its own samples.
     #[serde(default, skip_serializing_if = "Sounds::is_empty")]
     pub sounds: Sounds,
 }
@@ -63,12 +64,22 @@ pub const MAX_SOUND_ENTRIES: usize = 64;
 /// Most miss distances a calibre's cracks name.
 pub const MAX_CRACK_SAMPLES: usize = 16;
 
-/// The sound samples a pack gives (`docs/design/sound.md`, *The samples a pack gives*): a
-/// blast per weapon at three distances, a crack per calibre at miss distances, a step and an
-/// impact. Every path is under the pack's `assets/` and names a `.wav` or an `.ogg` (Vorbis).
+/// The sound a pack gives (`docs/design/sound.md`, *The samples a pack gives* and *Layers*):
+/// events as layers the window mixes, and the first cut's one sample per blast band, crack
+/// miss distance, step and impact. Every path is under the pack's `assets/` and names a
+/// `.wav` or an `.ogg` (Vorbis).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Sounds {
+    /// Sound events by name (`m4.shot`, `crack.5.56`, `impact.concrete`): what a launcher's
+    /// `sound_event` names, played as layers. A kind with an event of the pack plays that;
+    /// else the one sample of this manifest's older lists.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub events: BTreeMap<String, SoundEvent>,
+    /// The gain that undoes a file's normalisation, by path under `assets/`, for the files of
+    /// `events` that say none of their own. A file's own `gain_db` wins.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub file_gain_db: BTreeMap<String, f64>,
     /// The muzzle blast of a launcher whose weapon is the model `model` (the asset of the
     /// first model mounted on a character, or of a launcher that is no character), at up to
     /// 50 m, 500 m and farther. An entry without a `model` is for every other launcher.
@@ -188,7 +199,7 @@ impl Sounds {
                 check_sample_path(path, field)?;
             }
         }
-        Ok(())
+        self.validate_events()
     }
 
     /// Every file named, in the order of the manifest, each once.
@@ -202,6 +213,7 @@ impl Sounds {
         }
         out.extend(self.step.as_deref());
         out.extend(self.impact.as_deref());
+        out.extend(self.event_paths());
         out.sort();
         out.dedup();
         out
@@ -213,6 +225,8 @@ impl Sounds {
             && self.crack.is_empty()
             && self.step.is_none()
             && self.impact.is_none()
+            && self.events.is_empty()
+            && self.file_gain_db.is_empty()
     }
 }
 
@@ -237,7 +251,7 @@ fn check_asset_path(path: &str, field: &str) -> Result<(), String> {
 }
 
 /// A sample file under `assets/`: [`check_asset_path`], and a `.wav` or an `.ogg`.
-fn check_sample_path(path: &str, field: &str) -> Result<(), String> {
+pub(crate) fn check_sample_path(path: &str, field: &str) -> Result<(), String> {
     check_asset_path(path, field)?;
     let lower = path.to_ascii_lowercase();
     if !(lower.ends_with(".wav") || lower.ends_with(".ogg")) {

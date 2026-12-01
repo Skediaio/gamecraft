@@ -23,7 +23,7 @@ pub(crate) const WORLD_JSON_FORMAT: Format = Format {
 };
 
 /// The keys a `world.json` may hold, in the order they are written.
-pub(crate) const WORLD_KEYS: [&str; 14] = [
+pub(crate) const WORLD_KEYS: [&str; 15] = [
     "gamecraft_world",
     "name",
     "seed",
@@ -38,6 +38,7 @@ pub(crate) const WORLD_KEYS: [&str; 14] = [
     "triggers",
     "timers",
     "materials",
+    "audio_environment",
 ];
 
 /// The keys that belong to the project, not to the [`World`]: the default layer, the order
@@ -211,6 +212,11 @@ pub(crate) fn world_fields(world: &World) -> Result<Map<String, Value>, ProjectE
             "materials".into(),
             to(serde_json::to_value(&world.materials))?,
         );
+    }
+    // Where a sound is heard is written only where the world says it, so a world without
+    // keeps its file.
+    if let Some(audio) = &world.audio_environment {
+        map.insert("audio_environment".into(), to(serde_json::to_value(audio))?);
     }
     Ok(map)
 }

@@ -5,10 +5,14 @@ hears it, and what the window plays of that. The description an agent can read o
 audible where, and the rule behaviours and triggers act on; the window turns the same events
 into sound. Status: step 1, sound as data, built 2026-11-29; step 2, the first playable cut
 (when a sound reaches the ear, a blast with its band, the crack of a supersonic round, playback
-in the window, the samples a pack gives, softer steps at a slower pace), built 2026-11-30
-(roadmap M8). Decisions in `decisions.md` (*Sound travels by level, and only a world that says
-so hears it*; *A sound reaches an ear when it does, and a shot is a blast and a crack*;
-*Sound output: Web Audio in the browser, cpal behind a feature natively*).
+in the window, the samples a pack gives, softer steps at a slower pace), built 2026-11-30;
+step 3, sound as layers (a pack's sound events mixed at play time: random containers, blend by
+distance, switch by environment and first person, the HDR window, audio zones), built
+2026-12-01 (roadmap M8). Decisions in `decisions.md` (*Sound travels by level, and only a
+world that says so hears it*; *A sound reaches an ear when it does, and a shot is a blast and a
+crack*; *Sound output: Web Audio in the browser, cpal behind a feature natively*; *A launcher
+names its sound event; the crack keeps the shock wave's law; the HDR window judges a sound by
+its loudest layer*).
 
 ## Two rules, and which one a world gets
 
@@ -192,6 +196,10 @@ part of any state hash, and the simulation never knows a device.
   stop: an output that cannot be opened is told once and the window goes on without it.
 - **The browser's rule**: a page's audio waits for the user's first click or key press; the
   window asks the context to resume on every press.
+- **The listener's own shot**: the simulation gives a shooter no `heard` event of its own
+  shot, so the window plays it from the step's `shots` (the muzzle, the time, the launcher's
+  count of shots): the listener is then the first person (*The mix of layers*). A pack with
+  only the one sample of the first cut plays its near band at the launcher's level at 1 m.
 
 ## The samples a pack gives
 
@@ -238,6 +246,143 @@ A file that cannot be read is told once and the window's own sample sounds in it
 
 Samples are assets like any other: each has its licence, author and source in a
 `<file>.license.json` beside it (`projects.md`, *Assets*).
+
+## Layers: the sound events of a pack
+
+A shot is not one file: what Wwise and FMOD call random containers, blend by distance, switch
+by environment and HDR audio, a pack writes as data under `sounds.events` of its `pack.json`,
+beside the first cut's lists (which stay valid as a one-layer shorthand for a launcher that
+names no event). A **launcher names its event** with `sound_event`; the window mixes the
+event's layers where the shot is heard. The simulation does not change: no `heard` event, no
+hash and no rule moves.
+
+```json
+"sounds": {
+  "events": {
+    "m4.shot": {
+      "loudness_db": 164.1, "environment_from_shooter_beyond_m": 150,
+      "layers": [
+        {"name": "body_close", "files": ["assets/sounds/m4_body_close_a.wav", "..."],
+         "distance_m": [0, 0, 15, 80], "pitch_var": 0.03, "gain_var_db": 1.5},
+        {"name": "body_mid", "files": [{"file": "assets/sounds/m4_body_mid_a.wav", "gain_db": 0.3}, "..."],
+         "distance_m": [15, 80, 100, 500], "design_m": 30},
+        {"name": "mech", "files": ["assets/sounds/m4_mech_a.wav", "..."], "balance_db": -8.9,
+         "distance_m": [0, 0, 10, 20], "lowpass_beyond_m": 15},
+        {"name": "fp", "files": ["assets/sounds/m4_fp_a.wav", "..."], "balance_db": -13,
+         "first_person": "only"},
+        {"name": "er_street", "files": ["assets/sounds/er_street_a.wav", "..."],
+         "balance_db": -12.8, "environment": ["street", "houses"], "design_m": 10},
+        {"name": "tail_close_street", "files": ["assets/sounds/tail_close_street_a.wav", "..."],
+         "balance_db": 2.3, "distance_m": [0, 0, 300, 600], "environment": ["street", "houses"],
+         "stereo_spread": 0.35, "design_m": 10}
+      ]
+    },
+    "crack.5.56": {"loudness_db": 150.7, "layers": [
+      {"name": "crack_veryclose", "files": ["assets/sounds/crack556_veryclose_a.wav", "..."],
+       "balance_db": 6, "miss_m": [0, 0, 10, 15]},
+      {"name": "air_snap", "files": ["assets/sounds/airsnap_a.wav", "..."], "balance_db": -37.1,
+       "miss_m": [0, 0, 10, 15], "chance": 0.6, "gain_var_db": 8},
+      {"name": "crack_tail_street", "files": ["assets/sounds/cracktail_street_a.wav", "..."],
+       "environment": ["street", "houses"]}
+    ]},
+    "impact.concrete": {"loudness_db": 163.9, "layers": [
+      {"name": "impact_concrete", "files": ["assets/sounds/impact_concrete_1.wav", "..."],
+       "distance_m": [0, 0, 50, 60]}]}
+  },
+  "file_gain_db": {"assets/sounds/er_street_a.wav": 0.5}
+}
+```
+
+- **An event**: `loudness_db`, its level at 1 m (or, by a law on the miss distance, at 1 m of
+  miss distance); `environment_from_shooter_beyond_m` (default 150: beyond it the event's
+  environment is the source's zone, *Zones*); `crack_event`, the event of this shot's crack
+  (else an event named `crack.<calibre in mm>` within a per cent, else the nearest, else the
+  first cut's `sounds.crack`); `level_law`, `{from: "distance" | "miss", exponent}`, left
+  out: by the distance for a shot, an impact or a step (1/r: 20 dB per tenfold), by the miss
+  distance for a crack (the shock wave's three-quarter power: 15 dB per tenfold). At most 128
+  events of 32 layers.
+- **A layer**: `name` (unique in its event), `files` (each a path under `assets/` or
+  `{file, gain_db}`, the gain undoing the loudness the file was normalised to; a file without
+  one takes the pack's `file_gain_db` table, else 0: the file's own gain wins), `balance_db`
+  (its level against the event's `loudness_db`), `distance_m` or `miss_m` `[fade-in start,
+  whole from, whole to, gone at]`, `first_person` (`only` the listener that made the sound,
+  `never` that one), `environment` (the tags it is heard in), `lowpass_beyond_m` and
+  `design_m` (where the air's low-pass starts: the later of the two; left out, 1 m), `pitch_var`
+  (a share of the rate, either way), `gain_var_db`, `chance` (0 to 1), `stereo_spread` (0 to 1:
+  two different files panned at minus and plus this, 3 dB down each, a wide bed).
+- **What plays an event**: a blast or the listener's own shot, the launcher's `sound_event`; a
+  crack, that event's `crack_event`; an impact, `impact.<material>` by the material of the hit
+  the window saw nearest the impact (else `impact`, else the first cut's `sounds.impact`); a
+  step, `step`. Every path is under `assets/` and a `.wav` or an `.ogg`; an unknown field is
+  refused as the manifest refuses its own, naming it.
+
+## Zones
+
+An `audio_zone` component on an entity is a volume with an environment:
+
+```json
+{"type": "audio_zone", "shape": "box" | "polygon", "size": [x, z],
+ "polygon": [[x, z], ...], "height_m": 3, "depth_m": 0, "environment": "street", "priority": 2}
+```
+
+- **The volume**: a box of `size` turned by the entity's yaw, or a polygon on the ground with
+  its corners in the entity's frame, from `depth_m` below the entity's position to `height_m`
+  above it, times the entity's scale. Of the zones holding a point the one with the highest
+  `priority` names its environment (the lower entity id on a tie).
+- **The environment** is a name as the pack's events tag their layers (`street`, `open`,
+  `interior_small`): free text between an engine and a pack. Outside every zone it is the
+  world's `audio_environment` entry, which also says how the window mixes: `{"environment":
+  "open", "hdr_window_db": 40, "hdr_release_s": 1.0}`, the defaults when left out, written
+  only where the world says it (so every other world keeps its file).
+- **Who picks by it**: the listener's zone picks the layers of a sound within
+  `environment_from_shooter_beyond_m`; beyond it the source's zone does (a distant shot's
+  tails come from the canyon it was fired in); a crack's always the listener's (the bullet
+  passed there). A layer without tags is heard everywhere.
+- **The lookup**: the zones of the world on a grid of 32 m cells, built again when the view
+  changed and an entity came or went (or every half second): the environment at a point is
+  found in constant time however many zones a city has. Zones are the window's: no character
+  reacts to one, no rule reads one and no hash moves.
+
+## The mix of layers
+
+Per sound reaching the listener the window makes the event's voices, in numbers before any
+output is asked (so the schedule is asserted on a null output):
+
+- **Which layers**: by first person (the listener is the shooter: the followed character's own
+  shot, or a game master's that took a character over; the game master's free camera is not),
+  by environment and by the fade's weight at the listener's distance (or the miss distance).
+  A weight of 0 is not played; otherwise the gain is by it, linearly.
+- **Chance and variety**: a seeded stream per sound and per layer draws whether a `chance`
+  layer plays, which file (never the file of the layer's last play in this event), a second
+  file for a `stereo_spread` bed, the rate and the level variance. The seed is of the sound
+  itself: the kind, the shooter, the point and the arrival (for an own shot the launcher's
+  count of shots), so a replay sounds the same and a burst never repeats.
+- **The level at the ear**: `loudness_db + balance_db + the file's gain + the variance - the
+  law` (20 × exponent dB per tenfold distance or miss distance, from 1 m), and what the
+  simulation knows beyond the law: the solids in the way (its `level_db` less what its own
+  rule gives at that distance) and what a suppressor takes (`silences_db`). Then the window's
+  compression of *The mix* (from 120 dB up a sample plays whole).
+- **The air**: a second-order low-pass at the frequency where ISO 9613-1 (15 °C, 30 % humidity)
+  takes 3 dB over the metres beyond the layer's design distance; the world's `air_db_per_km`
+  scales the spectrum against its default of 10, and 0 is no air. So a body made through
+  300 m of air is filtered only by what lies beyond, and a mechanism `lowpass_beyond_m: 15`
+  from 15 m on. The browser's filter is a biquad, the native mixer's two cascaded one-poles:
+  the same 3 dB point and 12 dB an octave.
+- **The HDR window**: with sound events the loudest sound still sounding sets the
+  top of a window, 40 dB by default (`audio_environment.hdr_window_db`); a sound whose
+  loudest layer lies more than that under the top is not played (a step under close fire), and
+  the top falls back by the window's height in `hdr_release_s` (1 s) once nothing loud sounds.
+  A sound holds the top while it sounds, by its envelope in 20 ms blocks: a tail of 2 s keeps
+  the window open as it decays. A sound is judged by its loudest layer, and all its layers
+  play or none together: the layers of one event are the designer's balance.
+- **The voice budget**: at most 48 voices at once; the loudest layers of a
+  sound take it first and the quietest are left out. An M4 at 15 rounds a second in a street,
+  10 m away, asks 5 voices a shot (the close body, the mechanism, the early reflections and
+  two for the tail's bed; 6 with the first-person layer for the shooter): the bodies and the
+  mechanisms are over in 0.2 s, but the reflections (0.8 s) and the tails (2 s) pile up to
+  about 30 tails and 12 sets of reflections sounding together, past the budget: the
+  reflections, the quietest, are what gives. The first cut's one-sample packs play as they
+  did, without the window or the budget.
 
 ## How it travels
 
@@ -312,15 +457,19 @@ replays. `sound.set` on a running world is a recorded world command, like any ot
 
 ## What is left out
 
-Playback in the window is a first cut (*Playback*): the flyby (the hiss of a round passing, its
-own sample by miss distance), impacts by material and echo come later, and the design stays
-open for them: a `heard` event's kind and fields take a new kind, and a pack's `sounds` a new
-list. Also out: surfaces and materials (gravel against grass, a wall's loss by what it is made
-of); bands of frequency, so that the air takes more from a suppressed shot's highs than from a
-rifle's lows; wind and weather bending the sound; what a room does to it; ear protection and a
-threshold per character; a `heard` trigger that names the kind; a head-related transfer
-function (the pan is left and right only, nothing ahead against behind); steps and impacts by
-surface; sample loading from a project in the browser (the page has no pack to read them from
-yet); `sound.audible` by arrival time (it lists what started in the last second). `heard`
-events for steps grow with the walkers times the listeners within earshot: a crowd of thirty
-runners is some thirty events a tick, and each now waits a few ticks on its way.
+The flyby (the hiss of a round passing, its own sample by miss distance): a pack may name a
+`flyby` event and it loads, but the simulation has no flyby `heard` kind to play it for. Also
+out: surfaces and materials for steps (a `step` event is one for the world); a blend by the
+angle to the muzzle (a shot is louder ahead of it: the far body's design carries it); the
+interior of a room by its size (two layers tagged alike, `interior`, play together: tag a
+zone `interior_small` or `interior_large` until a zone says its room); reverb sends and
+buses; bands of frequency in the simulation's level, so that the air takes more from a
+suppressed shot's highs than from a rifle's lows; wind and weather bending the sound; ear
+protection and a threshold per character; a `heard` trigger that names the kind; a
+head-related transfer function (the pan is left and right only, nothing ahead against behind);
+sample loading from a project in the browser (the page has no pack to read them from yet);
+`sound.audible` by arrival time (it lists what started in the last second). `heard` events for
+steps grow with the walkers times the listeners within earshot: a crowd of thirty runners is
+some thirty events a tick, and each now waits a few ticks on its way. The native mixer's
+low-pass is written against cpal's API and compiled nowhere yet (`decisions.md`, *Native sound
+output*).

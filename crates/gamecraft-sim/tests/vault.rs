@@ -45,6 +45,7 @@ fn armed(world: &mut World, position: [f64; 3]) -> EntityId {
                     tissue_depth_m: None,
                     sound_db: None,
                     fragmentation: None,
+                    sound_event: None,
                     sight_height_m: None,
                     zero_m: None,
                 }),

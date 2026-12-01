@@ -3,9 +3,9 @@
 use crate::error::Ctx;
 use crate::limits::{BODY_MASS_MAX_KG, BODY_MASS_MIN_KG, MAX_COORDINATE_M};
 use crate::{
-    Behaviour, Body, Cable, Camera, Character, Component, Decal, Health, HitZone, HitZones,
-    Interactable, Launcher, Light, MadeOf, Model, Plant, Plates, Road, Scale, Shape, ShapeCollider,
-    Water, WorldError, Zone,
+    AudioZone, Behaviour, Body, Cable, Camera, Character, Component, Decal, Health, HitZone,
+    HitZones, Interactable, Launcher, Light, MadeOf, Model, Plant, Plates, Road, Scale, Shape,
+    ShapeCollider, Water, WorldError, Zone,
 };
 use gamecraft_math::{MAX_TILT_DEG, Orientation};
 use serde::{Deserialize, Serialize};
@@ -302,6 +302,14 @@ impl Entity {
     pub fn zone(&self) -> Option<&Zone> {
         self.components.iter().find_map(|c| match c {
             Component::Zone(z) => Some(z),
+            _ => None,
+        })
+    }
+
+    /// The `audio_zone` component, if any.
+    pub fn audio_zone(&self) -> Option<&AudioZone> {
+        self.components.iter().find_map(|c| match c {
+            Component::AudioZone(z) => Some(z),
             _ => None,
         })
     }

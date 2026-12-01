@@ -238,6 +238,56 @@ const CHARACTER_FIELDS: &[Field] = &[
     ),
 ];
 
+const AUDIO_ZONE_FIELDS: &[Field] = &[
+    field(
+        "shape",
+        "\"box\"|\"polygon\"",
+        None,
+        "A box turned with the entity, or a polygon on the ground. Left out: `box`.",
+    ),
+    field(
+        "size",
+        "[x, z]",
+        Some("m"),
+        "Extent of a box (a polygon ignores it), 0.001 to 10000 each, times the entity's scale. \
+         Left out: [4, 4].",
+    ),
+    field(
+        "polygon",
+        "[[x, z], ...]",
+        Some("m"),
+        "The corners of a polygon on the ground, 3 to 64, in metres from the entity's position \
+         in its own frame, each from -10000 to 10000, times the entity's scale. Left out: none.",
+    ),
+    field(
+        "height_m",
+        "number",
+        Some("m"),
+        "Height above the entity's position, 0.001 to 10000, times the entity's scale. Left \
+         out: 3.",
+    ),
+    field(
+        "depth_m",
+        "number",
+        Some("m"),
+        "Depth below the entity's position, 0 to 10000 (a cellar, a floor below). Left out: 0.",
+    ),
+    field(
+        "environment",
+        "string",
+        None,
+        "The environment, 1 to 64 ASCII letters, digits, `-`, `_` and `.`, as a pack's sound \
+         event tags its layers (`street`, `interior_small`). Required.",
+    ),
+    field(
+        "priority",
+        "integer",
+        None,
+        "Of the zones holding a point, the highest priority names its environment; on a tie \
+         the lower entity id. Left out: 0.",
+    ),
+];
+
 const ZONE_FIELDS: &[Field] = &[
     field(
         "shape",
@@ -680,6 +730,15 @@ const LAUNCHER_FIELDS: &[Field] = &[
          5.56 to 7.62 mm (design/sound.md). Written only when set.",
     ),
     field(
+        "sound_event",
+        "string",
+        None,
+        "The sound event of this launcher's shot in a pack's `sounds.events` (`m4.shot`): the \
+         layers the window mixes where it hears the shot, by distance, environment and listener \
+         (design/sound.md, Layers). Left out: the one sample the pack gives for the weapon at \
+         the distance band. Written only when set.",
+    ),
+    field(
         "sight_height_m",
         "number",
         Some("m"),
@@ -927,7 +986,7 @@ const KINDS: &[Kind] = &[
                   gravity, G7 drag, air density and wind, and hit terrain, shapes and characters.",
         fields: LAUNCHER_FIELDS,
         minimal: || json!({"type": "launcher"}),
-        example: || json!({"type": "launcher", "muzzle_velocity_mps": 790, "mass_kg": 0.0109, "ballistic_coefficient": 200, "dispersion_mrad": 0.3, "rate_s": 1.2, "magazine": 5, "reload_s": 3, "sight_height_m": 0.065, "zero_m": 300, "diameter_mm": 5.7, "penetrator": 0.6, "tissue_depth_m": 0.25, "sound_db": 160, "fragmentation": {"reliable_above_mps": 823, "none_below_mps": 762, "after_depth_m": 0.12, "fragments": 4, "point_share": 0.6, "spread_m": 0.07, "fragment_depth_m": 0.08}}),
+        example: || json!({"type": "launcher", "muzzle_velocity_mps": 790, "mass_kg": 0.0109, "ballistic_coefficient": 200, "dispersion_mrad": 0.3, "rate_s": 1.2, "magazine": 5, "reload_s": 3, "sight_height_m": 0.065, "zero_m": 300, "diameter_mm": 5.7, "penetrator": 0.6, "tissue_depth_m": 0.25, "sound_db": 160, "fragmentation": {"reliable_above_mps": 823, "none_below_mps": 762, "after_depth_m": 0.12, "fragments": 4, "point_share": 0.6, "spread_m": 0.07, "fragment_depth_m": 0.08}, "sound_event": "m4.shot"}),
     },
     Kind {
         kind: "health",
@@ -1059,6 +1118,18 @@ const KINDS: &[Kind] = &[
         fields: BODY_FIELDS,
         minimal: || json!({"type": "body"}),
         example: || json!({"type": "body", "mass_kg": 20, "friction": 0.7, "restitution": 0.1}),
+    },
+    Kind {
+        kind: "audio_zone",
+        summary: "A volume with an environment tag (`street`, `open`, `interior_small`): a \
+                  listener inside it hears the layers of a pack's sound event that are tagged \
+                  with it (design/sound.md, Zones). A box turned with the entity, or a polygon \
+                  on the ground. Where zones overlap the highest priority wins; outside every \
+                  zone the world's `audio_environment` names the environment. The simulation \
+                  does not read it: no character reacts and no hash moves.",
+        fields: AUDIO_ZONE_FIELDS,
+        minimal: || json!({"type": "audio_zone", "environment": "street"}),
+        example: || json!({"type": "audio_zone", "shape": "polygon", "polygon": [[-6, -8], [6, -8], [6, 8], [-6, 8]], "height_m": 3, "depth_m": 0.2, "environment": "interior_small", "priority": 2}),
     },
 ];
 

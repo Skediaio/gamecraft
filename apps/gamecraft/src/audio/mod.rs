@@ -1,12 +1,14 @@
-//! What the window plays of what its listener hears (`docs/design/sound.md`, *Playback*).
+//! What the window plays of what its listener hears (`docs/design/sound.md`, *Playback* and
+//! *Layers*).
 //!
 //! The simulation says what an ear hears and when ([`gamecraft_sim::sound`]: `heard` events
 //! with the level, the arrival tick and offset, the direction, a blast's band and a crack's
-//! miss distance); the window turns each into a cue: the sample a pack gives for it
-//! ([`bank`]), at the level ([`gain_of`]), from the side it comes from, at the moment the
-//! picture shows it reaching the ear ([`Audio::sync`]). The backend ([`backend`]) only plays:
-//! the browser's Web Audio, a speaker behind `native-audio`, or nothing. None of it is part
-//! of any state hash.
+//! miss distance); the window turns each into voices: the layers of the sound event a pack
+//! gives for it ([`layers`]), or the one sample of the first cut ([`bank`]); at the level,
+//! from the side it comes from, through the air, when the picture shows it reaching the ear
+//! ([`Audio::hear`]); under the HDR window and the voice budget ([`hdr`]). The backend
+//! ([`backend`]) only plays: the browser's Web Audio, a speaker behind `native-audio`, or
+//! nothing. None of it is part of any state hash.
 //!
 //! # The mix
 //!
@@ -15,31 +17,49 @@
 //! distance from [`FULL_SCALE_DB`], times [`COMPRESS`], is the gain in decibels, so 40 dB is
 //! -48 dB, a step of 60 dB -36 dB, an impact at arm's length (85 dB) -21 dB, and everything
 //! from 120 dB up plays whole. A sound comes from its direction as a pan between left and
-//! right by where the listener looks.
+//! right by where the listener looks. A pack's sound events bring the HDR window
+//! ([`hdr`]): the loudest sound still sounding sets the top of 40 dB, what lies under the
+//! window is not played, and the top falls back in a second; and a budget of voices. A pack
+//! with only the first cut's samples plays as it did, without either.
 
 pub mod backend;
 pub mod bank;
+pub mod hdr;
+pub mod layers;
 pub mod sample;
 pub mod synth;
+pub mod zones;
 
 use gamecraft_math::wrap_deg_signed;
 use gamecraft_project::Sounds;
 use gamecraft_sim::{DT, DistanceBand, sound::calibre_mm};
 use gamecraft_world::Entity;
 use serde_json::Value;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use backend::Backend;
 pub use bank::Bank;
+use hdr::Hdr;
+use layers::{Kind, LayerVoice, MixIn};
 use sample::Sample;
 
-pub use backend::NullBackend;
+pub use backend::{Cue, NullBackend};
+pub use zones::Zones;
 
 /// The level at the ear, decibels, from which a sample plays at its whole amplitude: louder
 /// than a speaker goes.
 pub const FULL_SCALE_DB: f64 = 120.0;
 /// The share of a level's distance from [`FULL_SCALE_DB`], in decibels, that is the gain.
 pub const COMPRESS: f64 = 0.6;
+/// The world's air, decibels per kilometre, that the air's spectrum of the layered mix is
+/// scaled against ([`gamecraft_world::Sound::air_db_per_km`]'s default).
+pub const AIR_REFERENCE_DB_PER_KM: f64 = gamecraft_world::sound::AIR_DEFAULT_DB_PER_KM;
+/// The Nyquist frequency the layered mix assumes of the output, hertz: half of 48 kHz.
+pub const NYQUIST_HZ: f64 = 24_000.0;
+/// How near an impact's `heard` event must be of a hit the window saw for the material of
+/// that hit to be the impact's, metres.
+pub const HIT_MATCH_M: f64 = 0.5;
 
 /// The gain, 0 to 1, of a sound of `level_db` at the ear (the module docs, *The mix*); a
 /// level that is not a number is silence.
@@ -58,22 +78,46 @@ pub fn pan_of(direction_deg: f64, yaw_deg: f64) -> f32 {
     -relative.to_radians().sin() as f32
 }
 
-/// What decides a shot's samples: the weapon of the entity that fired and the calibre of its
-/// round ([`bank::weapon_model`], [`calibre_mm`]), or nothing for a shooter that is gone.
+/// What decides a shot's samples and layers: the weapon of the entity that fired, the
+/// calibre and speed of its round, the event its launcher names and the level the
+/// simulation hears its shot at ([`bank::weapon_model`], [`calibre_mm`],
+/// [`gamecraft_sim::sound::shot_level_db`]), or nothing for a shooter that is gone.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Shooter {
     /// The weapon's model, as a pack's `sounds.blast` names it.
     pub weapon: Option<String>,
     /// The round's calibre, millimetres, as a pack's `sounds.crack` names it.
     pub calibre_mm: Option<f64>,
+    /// The launcher's `sound_event`: the pack's event of its shot.
+    pub event: Option<String>,
+    /// The level at 1 m of its shot as the simulation hears it: the launcher's, less what a
+    /// suppressor takes.
+    pub shot_db: Option<f64>,
+    /// The launcher's own level at 1 m, before a suppressor.
+    pub unsilenced_db: Option<f64>,
+    /// The round's muzzle speed, metres per second: what a crack's law is taken from.
+    pub speed_mps: Option<f64>,
 }
 
 impl Shooter {
     /// Of the launcher's entity, from the running world.
     pub fn of(entity: &Entity) -> Shooter {
+        let launcher = entity.launcher();
         Shooter {
             weapon: bank::weapon_model(entity).map(str::to_owned),
-            calibre_mm: entity.launcher().map(calibre_mm),
+            calibre_mm: launcher.map(calibre_mm),
+            event: launcher.and_then(|l| l.sound_event.clone()),
+            shot_db: launcher.map(|l| gamecraft_sim::sound::shot_level_db(entity, l)),
+            unsilenced_db: launcher.map(|l| l.shot_db()),
+            speed_mps: launcher.map(|l| l.muzzle_velocity_mps),
+        }
+    }
+
+    /// What a suppressor takes off the shot, decibels (0 or less); 0 for a shooter unknown.
+    pub fn silenced_db(&self) -> f64 {
+        match (self.shot_db, self.unsilenced_db) {
+            (Some(with), Some(without)) => (with - without).min(0.0),
+            _ => 0.0,
         }
     }
 }
@@ -88,6 +132,46 @@ pub struct Listener {
     pub yaw_deg: f64,
 }
 
+/// The listener's own shot, which the simulation gives no `heard` event for (the shooter
+/// never hears its own): the window plays it from the step's `shots`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OwnShot {
+    /// The muzzle, world metres.
+    pub point: [f64; 3],
+    /// Seconds on the simulation's clock when it fired.
+    pub at_s: f64,
+    /// A number that differs from shot to shot of the same launcher at the same place: the
+    /// seed of its variety grows with it.
+    pub count: u64,
+}
+
+/// One sound reaching the listener, with what decides its layers.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Hearing {
+    /// The `heard` event as the simulation gave it; `None` for the listener's own shot.
+    pub event: Option<Value>,
+    /// The listener's own shot.
+    pub own_shot: Option<OwnShot>,
+    /// What its shooter fires, when the shooter is known.
+    pub shooter: Option<Shooter>,
+    /// The environment at the listener's ear, and at the sound's point (`None`: no zone).
+    pub listener_environment: Option<String>,
+    pub source_environment: Option<String>,
+    /// The material a projectile struck, for an impact's `impact.<material>` event.
+    pub material: Option<String>,
+}
+
+impl Hearing {
+    /// A `heard` event of another, heard where no zone says.
+    pub fn heard(event: &Value, shooter: Option<Shooter>) -> Hearing {
+        Hearing {
+            event: Some(event.clone()),
+            shooter,
+            ..Hearing::default()
+        }
+    }
+}
+
 /// The window's sound: a bank of samples, an output, and what it played for whom.
 pub struct Audio {
     bank: Bank,
@@ -97,6 +181,13 @@ pub struct Audio {
     listener: Listener,
     volume: f32,
     muted: bool,
+    hdr: Hdr,
+    /// The file each layer of each event played last.
+    last_file: HashMap<String, usize>,
+    /// The world's air, decibels per kilometre ([`Audio::set_air`]).
+    air_db_per_km: f64,
+    /// How many voices the HDR window and the budget left out since the last ask.
+    culled: usize,
 }
 
 impl Audio {
@@ -112,6 +203,10 @@ impl Audio {
             },
             volume: 1.0,
             muted: false,
+            hdr: Hdr::default(),
+            last_file: HashMap::new(),
+            air_db_per_km: AIR_REFERENCE_DB_PER_KM,
+            culled: 0,
         }
     }
 
@@ -182,6 +277,35 @@ impl Audio {
         self.muted
     }
 
+    /// The world's HDR window and release (`audio_environment` of the world): numbers that
+    /// are not keep what was.
+    pub fn set_hdr(&mut self, window_db: f64, release_s: f64) {
+        self.hdr.set(window_db, release_s);
+    }
+
+    /// The world's air, decibels per kilometre (`sound.air_db_per_km`): the air's spectrum
+    /// of the layered mix is scaled against it; 0 is no air at all.
+    pub fn set_air(&mut self, air_db_per_km: f64) {
+        if air_db_per_km.is_finite() && air_db_per_km >= 0.0 {
+            self.air_db_per_km = air_db_per_km;
+        }
+    }
+
+    /// How many voices the HDR window and the voice budget left out since the last ask.
+    pub fn take_culled(&mut self) -> usize {
+        std::mem::take(&mut self.culled)
+    }
+
+    /// The HDR window, to change (a restart clears it).
+    pub fn hdr_mut(&mut self) -> &mut Hdr {
+        &mut self.hdr
+    }
+
+    /// Whether the pack brings sound events: then the HDR window and the budget apply.
+    pub fn layered(&self) -> bool {
+        self.bank.events().next().is_some()
+    }
+
     /// The gain a sound of `level_db` plays at: by the level and the volume; nothing while
     /// muted.
     fn gain(&self, level_db: f64) -> f32 {
@@ -192,71 +316,217 @@ impl Audio {
         }
     }
 
-    /// Plays what a `heard` event of a `sim.step` answer says reached the window's listener:
-    /// the sample of its kind (by the launcher's weapon, the round's calibre, the band and
-    /// the miss distance), at its level, from its direction, when the picture shows it
-    /// arriving. An event without a kind (a world without `sound` settings) or with a kind
-    /// the window does not know sounds nothing. `shooter` is what the event's target fires
-    /// ([`Shooter::of`]), or `None`.
+    /// The moment, on the backend's clock, of a sound that reaches the ear at `arrival_s`
+    /// of the simulation: when the picture shows it; now when that is past.
+    fn when(&self, arrival_s: f64) -> f64 {
+        self.clock
+            .filter(|(picture_s, _)| picture_s.is_finite())
+            .map_or(arrival_s.max(0.0), |(picture_s, at)| {
+                at + arrival_s - picture_s
+            })
+            .max(self.backend.now_s())
+    }
+
+    /// Plays what a `heard` event of a `sim.step` answer says reached the window's listener,
+    /// where no zone says ([`Audio::hear_in`] for the rest).
     pub fn hear(&mut self, event: &Value, shooter: Option<Shooter>) {
-        let Some(kind) = event.get("kind").and_then(Value::as_str) else {
+        self.hear_in(Hearing::heard(event, shooter));
+    }
+
+    /// Plays a sound reaching the window's listener: a `heard` event (the sample of its kind
+    /// by the launcher's weapon, the round's calibre, the band and the miss distance; or the
+    /// layers of the pack's event for it), or its own shot; at its level, from its direction,
+    /// when the picture shows it arriving. An event without a kind (a world without `sound`
+    /// settings) or with a kind the window does not know sounds nothing. `shooter` is what
+    /// the event's target fires ([`Shooter::of`]), or `None`.
+    pub fn hear_in(&mut self, hearing: Hearing) {
+        // Nothing sounds muted or at no volume, and nothing of it holds the HDR window.
+        if self.muted || self.volume <= 0.0 {
+            return;
+        }
+        let sound = match (&hearing.event, &hearing.own_shot) {
+            (Some(event), _) => heard_of(event, &self.listener),
+            (None, Some(shot)) => Some(own_of(shot, &hearing)),
+            (None, None) => None,
+        };
+        let Some(sound) = sound else {
             return;
         };
-        let Some(level_db) = event.get("level_db").and_then(Value::as_f64) else {
+        let when_s = self.when(sound.arrival_s);
+        let shooter = hearing.shooter.as_ref();
+        // The event of the pack, when its launcher names one (a shot), its shot's event names
+        // the crack, or the pack names the step or the impact's material: its name and where
+        // the bank holds it.
+        let event = match sound.kind {
+            Kind::Blast | Kind::OwnShot => shooter
+                .and_then(|s| s.event.clone())
+                .and_then(|name| self.bank.event_index(&name).map(|i| (name, i))),
+            Kind::Crack => shooter
+                .and_then(|s| s.event.as_deref())
+                .and_then(|name| self.bank.event(name))
+                .and_then(|(shot, _)| {
+                    let calibre = shooter.and_then(|s| s.calibre_mm).unwrap_or(5.56);
+                    let crack = self.bank.crack_event(shot, calibre)?;
+                    self.bank.event_index(crack).map(|i| (crack.to_owned(), i))
+                }),
+            Kind::Step => self
+                .bank
+                .step_event()
+                .and_then(|_| self.bank.event_index("step"))
+                .map(|i| ("step".to_owned(), i)),
+            Kind::Impact => self
+                .bank
+                .impact_event(hearing.material.as_deref())
+                .and_then(|_| {
+                    let name = impact_name(hearing.material.as_deref());
+                    self.bank.event_index(&name).map(|i| (name, i))
+                }),
+        };
+        let Some((name, index)) = event else {
+            self.one_sample(&sound, shooter, when_s);
             return;
         };
-        let (Some(arrive_tick), Some(arrive_offset_s)) = (
-            event.get("arrive_tick").and_then(Value::as_u64),
-            event.get("arrive_offset_s").and_then(Value::as_f64),
-        ) else {
-            return;
-        };
-        let sample: Arc<Sample> = match kind {
-            "blast" => {
-                let band = event
-                    .get("distance_band")
-                    .and_then(Value::as_str)
-                    .and_then(|band| match band {
-                        "near" => Some(DistanceBand::Near),
-                        "middle" => Some(DistanceBand::Middle),
-                        "far" => Some(DistanceBand::Far),
-                        _ => None,
-                    })
-                    .unwrap_or(DistanceBand::Middle);
+        self.play_layers(Sound {
+            name,
+            index,
+            sound,
+            shooter: shooter.cloned(),
+            hearing: &hearing,
+            when_s,
+        });
+    }
+
+    /// The first cut's one sample for a sound, at the simulation's level.
+    fn one_sample(&mut self, sound: &Heard, shooter: Option<&Shooter>, when_s: f64) {
+        let sample: Arc<Sample> = match sound.kind {
+            Kind::Blast | Kind::OwnShot => {
+                let band = sound
+                    .band
+                    .unwrap_or_else(|| DistanceBand::of(sound.distance_m));
                 self.bank
-                    .blast(shooter.as_ref().and_then(|s| s.weapon.as_deref()), band)
+                    .blast(shooter.and_then(|s| s.weapon.as_deref()), band)
             }
-            "crack" => {
-                let miss_m = event
-                    .get("miss_m")
-                    .and_then(Value::as_f64)
-                    .filter(|m| m.is_finite() && *m > 0.0)
-                    .unwrap_or(1.0);
-                self.bank.crack(
-                    shooter.as_ref().and_then(|s| s.calibre_mm).unwrap_or(5.56),
-                    miss_m,
-                )
-            }
-            "footstep" => self.bank.step(),
-            "impact" => self.bank.impact(),
-            _ => return,
+            Kind::Crack => self.bank.crack(
+                shooter.and_then(|s| s.calibre_mm).unwrap_or(5.56),
+                sound.miss_m.unwrap_or(1.0),
+            ),
+            Kind::Step => self.bank.step(),
+            Kind::Impact => self.bank.impact(),
+        };
+        // A blast's level is the simulation's at the ear; the shooter's own is its launcher's
+        // at 1 m.
+        let level_db = sound.level_db.or_else(|| {
+            (sound.kind == Kind::OwnShot).then(|| shooter.and_then(|s| s.shot_db).unwrap_or(160.0))
+        });
+        let Some(level_db) = level_db.filter(|l| l.is_finite()) else {
+            return;
         };
         let gain = self.gain(level_db);
         if gain <= 0.0 {
             return;
         }
-        let pan = event
-            .get("direction_deg")
-            .and_then(Value::as_f64)
-            .filter(|d| d.is_finite())
-            .map_or(0.0, |direction| pan_of(direction, self.listener.yaw_deg));
-        let arrival_s = arrive_tick.saturating_sub(1) as f64 * DT + arrive_offset_s;
-        let when_s = self
-            .clock
-            .filter(|(picture_s, _)| picture_s.is_finite())
-            .map_or(0.0, |(picture_s, at)| at + arrival_s - picture_s)
-            .max(self.backend.now_s());
-        self.backend.play(sample, when_s, gain, pan);
+        self.backend
+            .play(Cue::plain(sample, when_s, gain, sound.pan));
+    }
+
+    /// The layers of an event for a sound: chosen, levelled, let through the HDR window and
+    /// the budget, and played.
+    fn play_layers(&mut self, sound: Sound<'_>) {
+        let Sound {
+            name,
+            index,
+            sound,
+            ref shooter,
+            hearing,
+            when_s,
+        } = sound;
+        let Heard {
+            kind,
+            distance_m,
+            miss_m,
+            level_db,
+            pan,
+            first_person,
+            seed,
+            ..
+        } = sound;
+        let shooter = shooter.as_ref();
+        let Some((event, files)) = self.bank.parts(index) else {
+            return;
+        };
+        // What the simulation took off that its law does not explain (the solids in the
+        // way), against the pack's level; and what a suppressor takes.
+        let extra_db = shooter.map_or(0.0, |s| s.silenced_db())
+            + match (kind, level_db, shooter) {
+                (Kind::Blast, Some(level), Some(s)) => layers::solids_db(
+                    level,
+                    s.shot_db.unwrap_or(160.0)
+                        - 20.0 * distance_m.max(1.0).log10()
+                        - self.air_db_per_km * distance_m / 1000.0,
+                ),
+                (Kind::Crack, Some(level), Some(s)) => layers::solids_db(
+                    level,
+                    gamecraft_sim::sound::crack_level_db(
+                        s.calibre_mm.unwrap_or(5.56),
+                        s.speed_mps.unwrap_or(800.0),
+                    ) - 20.0 * layers::CRACK_LAW_EXPONENT * miss_m.unwrap_or(1.0).max(1.0).log10(),
+                ),
+                _ => 0.0,
+            };
+        let mut input = MixIn {
+            name: &name,
+            event,
+            kind,
+            distance_m,
+            miss_m,
+            first_person,
+            listener_environment: hearing.listener_environment.as_deref(),
+            source_environment: hearing.source_environment.as_deref(),
+            solids_db: extra_db,
+            pan,
+            seed,
+            air_scale: self.air_db_per_km / AIR_REFERENCE_DB_PER_KM,
+            nyquist_hz: NYQUIST_HZ,
+            last_file: &mut self.last_file,
+        };
+        let mut voices = layers::voices(&mut input, files);
+        if voices.is_empty() {
+            return;
+        }
+        // The HDR window takes the event by its loudest voice; then the loudest layers take
+        // the budget first and the quietest are left out.
+        let loudest = voices
+            .iter()
+            .map(LayerVoice::faded_db)
+            .fold(f64::NEG_INFINITY, f64::max);
+        if !self.hdr.admits(loudest, when_s) {
+            self.culled += voices.len();
+            return;
+        }
+        voices.sort_by(|a, b| b.faded_db().total_cmp(&a.faded_db()));
+        for voice in voices {
+            let Some(sample) = self.bank.sample(voice.sample) else {
+                continue;
+            };
+            if self.hdr.voices_at(when_s) >= backend::MAX_VOICES {
+                self.culled += 1;
+                continue;
+            }
+            let gain = gain_of(voice.level_db) * voice.weight as f32 * self.volume;
+            if gain <= 0.0 {
+                continue;
+            }
+            self.hdr
+                .sounded(when_s, voice.faded_db(), Arc::clone(&sample));
+            self.backend.play(Cue {
+                sample,
+                when_s,
+                gain,
+                pan: voice.pan,
+                lowpass_hz: voice.lowpass_hz,
+                rate: voice.rate,
+            });
+        }
     }
 
     /// What the null output was asked to play, in order (nothing is kept by any other).
@@ -273,6 +543,158 @@ impl Audio {
     pub fn bank(&self) -> &Bank {
         &self.bank
     }
+}
+
+/// A layered event resolved for one sound reaching the listener ([`Audio::play_layers`]).
+struct Sound<'a> {
+    name: String,
+    index: usize,
+    sound: Heard,
+    shooter: Option<Shooter>,
+    hearing: &'a Hearing,
+    when_s: f64,
+}
+
+/// A sound reaching the listener as the window takes it: what a `heard` event or an own
+/// shot says, with its pan against where the listener looks and its seed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Heard {
+    kind: Kind,
+    distance_m: f64,
+    miss_m: Option<f64>,
+    /// The simulation's level at the ear; `None` for an own shot.
+    level_db: Option<f64>,
+    arrival_s: f64,
+    pan: f32,
+    first_person: bool,
+    seed: u64,
+    /// A blast's band as the event names it.
+    band: Option<DistanceBand>,
+}
+
+/// What a `heard` event says; `None` for one without a kind, without its arrival, or of a
+/// kind the window does not know.
+fn heard_of(event: &Value, listener: &Listener) -> Option<Heard> {
+    let kind = heard_kind(event)?;
+    let (arrive_tick, arrive_offset_s) = (
+        event.get("arrive_tick").and_then(Value::as_u64)?,
+        event.get("arrive_offset_s").and_then(Value::as_f64)?,
+    );
+    let point = vec3(event.get("point"));
+    let distance_m = event
+        .get("distance_m")
+        .and_then(Value::as_f64)
+        .filter(|d| d.is_finite() && *d >= 0.0)
+        .or_else(|| point.and_then(|p| distance3(p, listener.position)))
+        .unwrap_or(0.0);
+    let miss_m = event
+        .get("miss_m")
+        .and_then(Value::as_f64)
+        .filter(|m| m.is_finite() && *m > 0.0);
+    let pan = event
+        .get("direction_deg")
+        .and_then(Value::as_f64)
+        .filter(|d| d.is_finite())
+        .map_or(0.0, |d| pan_of(d, listener.yaw_deg));
+    let band = event
+        .get("distance_band")
+        .and_then(Value::as_str)
+        .and_then(|band| match band {
+            "near" => Some(DistanceBand::Near),
+            "middle" => Some(DistanceBand::Middle),
+            "far" => Some(DistanceBand::Far),
+            _ => None,
+        });
+    let target = event.get("target").and_then(Value::as_u64).unwrap_or(0);
+    let seed = seed_of(&[
+        kind as u64,
+        target,
+        point.map_or(0, |p| p[0].to_bits()),
+        point.map_or(0, |p| p[1].to_bits()),
+        point.map_or(0, |p| p[2].to_bits()),
+        arrive_tick,
+        arrive_offset_s.to_bits(),
+    ]);
+    Some(Heard {
+        kind,
+        distance_m,
+        miss_m,
+        level_db: event.get("level_db").and_then(Value::as_f64),
+        arrival_s: arrive_tick.saturating_sub(1) as f64 * DT + arrive_offset_s,
+        pan,
+        first_person: false,
+        seed,
+        band,
+    })
+}
+
+/// What the listener's own shot says.
+fn own_of(shot: &OwnShot, hearing: &Hearing) -> Heard {
+    Heard {
+        kind: Kind::OwnShot,
+        distance_m: 0.0,
+        miss_m: None,
+        level_db: None,
+        arrival_s: shot.at_s,
+        pan: 0.0,
+        first_person: true,
+        seed: seed_of(&[
+            Kind::OwnShot as u64,
+            hearing
+                .shooter
+                .as_ref()
+                .and_then(|s| s.event.as_deref())
+                .map_or(0, mix_str),
+            shot.point[0].to_bits(),
+            shot.point[1].to_bits(),
+            shot.point[2].to_bits(),
+            shot.at_s.to_bits(),
+            shot.count,
+        ]),
+        band: None,
+    }
+}
+
+/// The name a heard event's kind names.
+fn heard_kind(event: &Value) -> Option<Kind> {
+    match event.get("kind").and_then(Value::as_str)? {
+        "blast" => Some(Kind::Blast),
+        "crack" => Some(Kind::Crack),
+        "footstep" => Some(Kind::Step),
+        "impact" => Some(Kind::Impact),
+        _ => None,
+    }
+}
+
+fn impact_name(material: Option<&str>) -> String {
+    material.map_or_else(|| "impact".to_owned(), |m| format!("impact.{m}"))
+}
+
+fn vec3(v: Option<&Value>) -> Option<[f64; 3]> {
+    let list = v?.as_array()?;
+    let mut it = list.iter().map(Value::as_f64);
+    let out = [it.next()??, it.next()??, it.next()??];
+    it.next().is_none().then_some(out)
+}
+
+fn distance3(a: [f64; 3], b: [f64; 3]) -> Option<f64> {
+    let d = (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2);
+    (d.is_finite() && d >= 0.0).then(|| d.sqrt())
+}
+
+/// The seed of a sound from the bits that identify it: mixed as splitmix64 mixes.
+fn seed_of(parts: &[u64]) -> u64 {
+    parts.iter().fold(0x9E37_79B9_7F4A_7C15, |h, p| {
+        let mut z = h ^ p.wrapping_mul(0xD6E8_FEB8_6659_FD93);
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z ^ (z >> 31)
+    })
+}
+
+fn mix_str(text: &str) -> u64 {
+    text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
+    })
 }
 
 /// A pack's samples for the window, as [`Bank::with_pack`] reads them.
@@ -299,9 +721,66 @@ mod tests {
         {"samples": [{"miss_m": 3, "file": "assets/s/crack_other.wav"}]}],
       "step": "assets/s/step.wav"}}"#;
 
-    /// A bank of the pack above, every file a short tone.
+    /// A pack of sound events in a game's draft: a shot with three bodies, a mechanism, a
+    /// first-person layer and a tail per environment; a crack with its bands, an air snap
+    /// that plays in 60 % of the passes at +-8 dB and a tail per environment.
+    const LAYERS: &str = r#"{"id": "range", "worlds": ["range"], "sounds": {
+      "events": {
+        "m4.shot": {"loudness_db": 164.0, "environment_from_shooter_beyond_m": 150,
+          "layers": [
+            {"name": "body_close", "files": ["assets/s/close_a.wav", "assets/s/close_b.wav"],
+             "distance_m": [0, 0, 15, 80], "pitch_var": 0.03, "gain_var_db": 1.5},
+            {"name": "body_mid", "files": ["assets/s/mid_a.wav", "assets/s/mid_b.wav"],
+             "distance_m": [15, 80, 100, 500], "design_m": 30},
+            {"name": "body_far", "files": ["assets/s/far_a.wav"], "distance_m": [100, 500, 3000, 3300],
+             "design_m": 300},
+            {"name": "mech", "files": ["assets/s/mech.wav"], "balance_db": -9,
+             "distance_m": [0, 0, 10, 20], "lowpass_beyond_m": 15},
+            {"name": "fp", "files": [{"file": "assets/s/fp.wav", "gain_db": 2.0}], "balance_db": -50,
+             "first_person": "only"},
+            {"name": "er_street", "files": ["assets/s/er_street.wav"], "balance_db": -12.8,
+             "environment": ["street", "houses"], "design_m": 10},
+            {"name": "er_open", "files": ["assets/s/er_open.wav"], "balance_db": -15.4,
+             "environment": ["open"], "design_m": 10},
+            {"name": "tail_close_street", "files": ["assets/s/tail_street_1.wav", "assets/s/tail_street_2.wav",
+                                                    "assets/s/tail_street_3.wav"],
+             "balance_db": 2.3, "distance_m": [0, 0, 300, 600], "environment": ["street", "houses"],
+             "stereo_spread": 0.35, "design_m": 10},
+            {"name": "tail_close_open", "files": ["assets/s/tail_open.wav"], "balance_db": -4.5,
+             "distance_m": [0, 0, 300, 600], "environment": ["open"], "design_m": 10}
+          ]},
+        "crack.5.56": {"loudness_db": 150.7, "layers": [
+            {"name": "crack_veryclose", "files": ["assets/s/crack_vc.wav"], "balance_db": 6,
+             "miss_m": [0, 0, 10, 15]},
+            {"name": "crack_close", "files": ["assets/s/crack_cl.wav"], "balance_db": 3,
+             "miss_m": [10, 15, 55, 75]},
+            {"name": "crack_mid", "files": ["assets/s/crack_mid.wav"], "balance_db": 1,
+             "miss_m": [55, 75, 140, 180]},
+            {"name": "air_snap", "files": ["assets/s/snap.wav"], "balance_db": -37.1,
+             "miss_m": [0, 0, 10, 15], "chance": 0.6, "gain_var_db": 8},
+            {"name": "crack_tail_street", "files": ["assets/s/crack_tail_street.wav"], "balance_db": -1,
+             "environment": ["street", "houses"]}
+          ]},
+        "impact.concrete": {"loudness_db": 163.9, "layers": [
+          {"name": "impact_concrete", "files": ["assets/s/impact_concrete.wav"],
+           "distance_m": [0, 0, 50, 60]}]},
+        "step": {"loudness_db": 60.0, "layers": [
+          {"name": "step", "files": ["assets/s/step.wav"]}]}
+      },
+      "file_gain_db": {"assets/s/er_street.wav": 0.5},
+      "step": "assets/s/step.wav"}}"#;
+
+    /// A bank of the first cut's pack above, every file a short tone.
     fn pack_bank() -> Bank {
         let sounds = Manifest::parse(PACK, "pack.json").unwrap().sounds;
+        bank_of(&sounds, |_path| {
+            Ok(sample::test_wav(8000, &[(0.5, 0.5), (0.25, 0.25)]))
+        })
+    }
+
+    /// A bank of the layered pack above, every file a tone.
+    fn layered_bank() -> Bank {
+        let sounds = Manifest::parse(LAYERS, "pack.json").unwrap().sounds;
         bank_of(&sounds, |_path| {
             Ok(sample::test_wav(8000, &[(0.5, 0.5), (0.25, 0.25)]))
         })
@@ -320,6 +799,25 @@ mod tests {
                 .extend(more.iter().map(|(k, v)| (k.clone(), v.clone())));
         }
         event
+    }
+
+    fn m4() -> Shooter {
+        Shooter {
+            weapon: Some("assets/models/rifle.glb".to_owned()),
+            calibre_mm: Some(5.56),
+            event: Some("m4.shot".to_owned()),
+            shot_db: Some(160.0),
+            unsilenced_db: Some(160.0),
+            speed_mps: Some(900.0),
+        }
+    }
+
+    fn names_of(audio: &Audio) -> Vec<String> {
+        audio
+            .played()
+            .iter()
+            .map(|p| p.sample.rsplit('/').next().unwrap_or("").to_owned())
+            .collect()
     }
 
     #[test]
@@ -343,6 +841,7 @@ mod tests {
             Some(Shooter {
                 weapon: Some("assets/models/rifle.glb".to_owned()),
                 calibre_mm: None,
+                ..Shooter::default()
             }),
         );
         let played = audio.backend_played();
@@ -359,6 +858,8 @@ mod tests {
             "from behind: both ears: {}",
             played[0].pan
         );
+        // The first cut's sample plays as it is: no filter, its own rate.
+        assert_eq!((played[0].lowpass_hz, played[0].rate), (None, 1.0));
         // A launcher whose weapon has no entry takes the default one; and from the west while
         // looking north it is at the left ear.
         audio.hear(
@@ -392,6 +893,7 @@ mod tests {
             Some(Shooter {
                 weapon: None,
                 calibre_mm: Some(5.56),
+                ..Shooter::default()
             }),
         );
         audio.hear(
@@ -482,10 +984,541 @@ mod tests {
         assert!((pan_of(100.0, 10.0) + 1.0).abs() < 1e-6);
     }
 
+    fn in_zones(listener: &str, source: &str) -> Hearing {
+        Hearing {
+            listener_environment: Some(listener.to_owned()),
+            source_environment: Some(source.to_owned()),
+            shooter: Some(m4()),
+            ..Hearing::default()
+        }
+    }
+
+    #[test]
+    fn a_layered_shot_plays_by_distance_environment_and_listener() {
+        let mut audio = Audio::silent(layered_bank());
+        audio.sync(0.0);
+        assert!(audio.layered());
+        // At 5 m in the street: the close body, the mechanism, the street's reflections and
+        // its tail as a wide bed (two files); the mid and far bodies have no weight, and the
+        // first-person layer is not for another's shot.
+        // Heard as the simulation hears this launcher (160 dB at 1 m less 14 dB).
+        let level_5m = 164.0 - 20.0 * 5.0f64.log10();
+        let mut h = in_zones("street", "street");
+        h.event = Some(heard(
+            "blast",
+            10,
+            0.0,
+            160.0 - 20.0 * 5.0f64.log10(),
+            json!({"distance_m": 5.0, "direction_deg": 90.0}),
+        ));
+        audio.hear_in(h);
+        // One of the two close files, the mechanism, the reflections and two of the three
+        // tail files (a bed of two, 3 dB down each), the loudest layers first.
+        let names = names_of(&audio);
+        let layers: Vec<String> = names
+            .iter()
+            .map(|n| {
+                n.trim_end_matches(".wav")
+                    .split('_')
+                    .next()
+                    .unwrap_or("")
+                    .to_owned()
+            })
+            .collect();
+        assert_eq!(layers, ["close", "tail", "tail", "mech", "er"], "{names:?}");
+        let find = |audio: &Audio, part: &str| -> backend::Played {
+            audio
+                .backend_played()
+                .iter()
+                .find(|p| {
+                    let name = p.sample.rsplit('/').next().unwrap_or("");
+                    name.starts_with(part)
+                })
+                .unwrap()
+                .clone()
+        };
+        let close = find(&audio, "close_");
+        let mech = find(&audio, "mech");
+        let er = find(&audio, "er_");
+        // The level: the event's 164 dB less 14 dB for 5 m, the balance and the file's gain,
+        // with the layer's gain variance of 1.5 dB; the gain of it through the window's
+        // compression, times the fade's weight.
+        let close_db = 20.0 * f64::from(close.gain).log10();
+        let level = level_5m;
+        assert!(
+            (close_db - f64::from(close.gain_of_db(level + 1.5)).log10() * 20.0).abs() < 3.2,
+            "{}",
+            close_db
+        );
+        assert!(
+            (f64::from(close.rate) - 1.0).abs() <= 0.031,
+            "{}",
+            close.rate
+        );
+        // The mechanism is 9 dB under the body; its low-pass from 15 m: none at 5 m.
+        assert_eq!(mech.lowpass_hz, None);
+        // The early reflections carry the pack's table gain of +0.5 dB; the tail is two
+        // different files at the two sides, 3 dB down each.
+        let er_db = 20.0 * f64::from(er.gain).log10();
+        assert!((er_db - 20.0 * f64::from(er.gain_of_db(level - 12.8 + 0.5)).log10()).abs() < 0.2);
+        let tail: Vec<(String, f32)> = audio
+            .backend_played()
+            .iter()
+            .filter(|p| p.sample.contains("tail_"))
+            .map(|p| (p.sample.clone(), p.pan))
+            .collect();
+        assert_eq!(tail.len(), 2, "the bed is two voices");
+        assert_ne!(tail[0].0, tail[1].0);
+        assert_eq!((tail[0].1, tail[1].1), (-0.35, 0.35));
+        // At 300 m with the shooter in a street and the listener on open ground: the mid and
+        // the far body in half each, no mechanism, and the tails from where it was fired.
+        let mut h = in_zones("open", "street");
+        h.event = Some(heard(
+            "blast",
+            10,
+            0.0,
+            114.0,
+            json!({"distance_m": 300.0, "direction_deg": 90.0}),
+        ));
+        audio.backend_clear();
+        audio.hear_in(h);
+        let names = names_of(&audio);
+        assert!(names.iter().any(|n| n.starts_with("mid_")), "{names:?}");
+        assert!(names.iter().any(|n| n.starts_with("far_")), "{names:?}");
+        assert!(
+            names
+                .iter()
+                .all(|n| !n.starts_with("mech") && !n.starts_with("close")),
+            "{names:?}"
+        );
+        assert!(
+            names
+                .iter()
+                .filter(|n| n.starts_with("er_") || n.starts_with("tail"))
+                .all(|n| n.contains("street")),
+            "the shooter's zone: {names:?}"
+        );
+        assert!(names.iter().all(|n| !n.contains("open")), "{names:?}");
+        // The weights: half each for the bodies.
+        let level_mid = 164.0 - 20.0 * 300.0f64.log10();
+        for part in ["mid_", "far_"] {
+            let v = audio
+                .backend_played()
+                .iter()
+                .find(|p| p.sample.contains(part))
+                .unwrap();
+            let db = 20.0 * f64::from(v.gain).log10();
+            assert!(
+                (db - 20.0 * f64::from(v.gain_of_db(level_mid)).log10() + 6.0206).abs() < 0.2,
+                "{part}"
+            );
+        }
+        // Within 150 m the listener's zone says: at 100 m on open ground the open tail.
+        let mut h = in_zones("open", "street");
+        h.event = Some(heard("blast", 10, 0.0, 124.0, json!({"distance_m": 100.0})));
+        audio.backend_clear();
+        audio.hear_in(h);
+        assert!(
+            names_of(&audio).iter().any(|n| n == "tail_open.wav"),
+            "{:?}",
+            names_of(&audio)
+        );
+        // What the simulation took for a wall is taken here too: at 300 m the mid body is at
+        // 114.5 dB, where the window's compression still hears a change; the same blast heard
+        // 6 dB softer (the same seed, the same variance) plays 6 dB softer before the
+        // compression, 1.8 dB after it (0.6 of 6).
+        let level_300 = 160.0 - 20.0 * 300.0f64.log10() - 10.0 * 0.3;
+        let mut h = in_zones("street", "street");
+        h.event = Some(heard(
+            "blast",
+            10,
+            0.0,
+            level_300,
+            json!({"distance_m": 300.0, "direction_deg": 90.0}),
+        ));
+        audio.backend_clear();
+        audio.hdr_mut().reset();
+        audio.hear_in(h.clone());
+        let mid_db = 20.0 * f64::from(find(&audio, "mid_").gain).log10();
+        h.event = Some(heard(
+            "blast",
+            10,
+            0.0,
+            level_300 - 6.0,
+            json!({"distance_m": 300.0, "direction_deg": 90.0}),
+        ));
+        audio.backend_clear();
+        audio.hdr_mut().reset();
+        audio.hear_in(h);
+        let walled_db = 20.0 * f64::from(find(&audio, "mid_").gain).log10();
+        assert!(
+            (walled_db - mid_db + 6.0 * 0.6).abs() < 0.01,
+            "{walled_db} against {mid_db}"
+        );
+    }
+
+    #[test]
+    fn the_shooter_hears_its_own_shot_with_the_first_person_layer() {
+        let mut audio = Audio::silent(layered_bank());
+        audio.sync(0.0);
+        audio.hear_in(Hearing {
+            own_shot: Some(OwnShot {
+                point: [0.0, 1.5, 0.0],
+                at_s: 0.5,
+                count: 7,
+            }),
+            shooter: Some(m4()),
+            listener_environment: Some("open".to_owned()),
+            ..Hearing::default()
+        });
+        let names = names_of(&audio);
+        assert!(names.contains(&"fp.wav".to_owned()), "{names:?}");
+        assert!(names.iter().any(|n| n.starts_with("close_")), "{names:?}");
+        assert!(names.iter().all(|n| !n.contains("mid_")), "{names:?}");
+        let fp = audio
+            .backend_played()
+            .iter()
+            .find(|p| p.sample.ends_with("fp.wav"))
+            .unwrap();
+        // 164 at the ear (1 m), less the balance of 50 and the file's gain of 2: 116 dB.
+        assert!(
+            (20.0 * f64::from(fp.gain).log10() - 20.0 * f64::from(fp.gain_of_db(116.0)).log10())
+                .abs()
+                < 1e-4
+        );
+        assert_eq!(fp.pan, 0.0);
+        // A suppressed launcher: 25 dB less on every layer.
+        let mut h = Hearing {
+            own_shot: Some(OwnShot {
+                point: [0.0, 1.5, 0.0],
+                at_s: 1.5,
+                count: 8,
+            }),
+            listener_environment: Some("open".to_owned()),
+            ..Hearing::default()
+        };
+        h.shooter = Some(Shooter {
+            shot_db: Some(135.0),
+            ..m4()
+        });
+        audio.backend_clear();
+        audio.hear_in(h.clone());
+        let fp = audio
+            .backend_played()
+            .iter()
+            .find(|p| p.sample.ends_with("fp.wav"))
+            .unwrap();
+        assert!(
+            (20.0 * f64::from(fp.gain).log10()
+                - 20.0 * f64::from(fp.gain_of_db(116.0 - 25.0)).log10())
+            .abs()
+                < 1e-4
+        );
+        // The same shot again draws the same; another count another file, mostly.
+        let first = names_of(&audio);
+        let mut other = 0;
+        for count in 20..40 {
+            h.own_shot = Some(OwnShot {
+                point: [0.0, 1.5, 0.0],
+                at_s: 2.0 + count as f64 * DT,
+                count,
+            });
+            audio.backend_clear();
+            audio.hear_in(h.clone());
+            if names_of(&audio)[0] != first[0] {
+                other += 1;
+            }
+        }
+        assert!(other >= 8, "{other} of 20 counts play another file");
+    }
+
+    #[test]
+    fn a_crack_plays_its_band_and_the_air_snap_in_six_of_ten_passes() {
+        let mut audio = Audio::silent(layered_bank());
+        audio.sync(0.0);
+        let mut h = in_zones("street", "street");
+        h.event = Some(heard(
+            "crack",
+            42,
+            0.0,
+            148.0,
+            json!({"miss_m": 3.0, "distance_m": 5.4, "direction_deg": 112.4}),
+        ));
+        audio.hear_in(h.clone());
+        let names = names_of(&audio);
+        assert!(names.contains(&"crack_vc.wav".to_owned()), "{names:?}");
+        assert!(
+            names.contains(&"crack_tail_street.wav".to_owned()),
+            "{names:?}"
+        );
+        assert!(names.iter().all(|n| !n.contains("crack_cl")), "{names:?}");
+        // The level: the crack's 150.7 less its law over 3 m of miss (15 dB a decade), plus
+        // the band's 6.
+        let vc = audio.backend_played()[0].gain;
+        let level = 150.7 + 6.0 - 15.0 * 3.0f64.log10();
+        assert!(
+            (20.0 * f64::from(vc).log10() - 20.0 * f64::from(gain_of(level)).log10()).abs() < 0.2
+        );
+        // The air snap: about 60 % of 1000 seeded passes.
+        let mut snapped = 0;
+        for tick in 100..1100 {
+            h.event = Some(heard(
+                "crack",
+                tick,
+                0.0,
+                148.0,
+                json!({"miss_m": 3.0, "distance_m": 5.4}),
+            ));
+            audio.backend_clear();
+            audio.hear_in(h.clone());
+            snapped += usize::from(names_of(&audio).iter().any(|n| n == "snap.wav"));
+        }
+        assert!(snapped > 540 && snapped < 660, "{snapped}");
+        // At 40 m of miss none of the close bands: the close band alone with the crack's tail.
+        h.event = Some(heard(
+            "crack",
+            10,
+            0.0,
+            120.0,
+            json!({"miss_m": 40.0, "distance_m": 50.0}),
+        ));
+        audio.backend_clear();
+        audio.hear_in(h);
+        let names = names_of(&audio);
+        assert_eq!(
+            names,
+            ["crack_cl.wav", "crack_tail_street.wav"],
+            "at 40 m: {names:?}"
+        );
+        assert!(
+            audio
+                .backend_played()
+                .iter()
+                .all(|p| p.sample != "assets/s/crack_vc.wav")
+        );
+    }
+
+    #[test]
+    fn the_hdr_window_culls_what_lies_under_a_close_shot_and_lets_it_back() {
+        let mut audio = Audio::silent(layered_bank());
+        audio.sync(0.0);
+        // A close shot of the draft at 1 m: the step's `distance_m` of 0.5 is under a metre,
+        // where the law takes nothing off.
+        let mut h = in_zones("street", "street");
+        h.event = Some(heard("blast", 10, 0.0, 164.0, json!({"distance_m": 1.0})));
+        audio.hear_in(h.clone());
+        let shot_voices = audio.played().len();
+        assert!(shot_voices >= 4);
+        // A step (60 dB at the ear) is a hundred decibels under the shot: culled, while the
+        // shot's layers sound and until the top has fallen. Their tones last a quarter of a
+        // millisecond, so by the HDR's clock nothing sounds a moment later; the top still
+        // falls at only 40 dB a second from 164.
+        audio.backend_clear();
+        let step = heard("footstep", 11, 0.0, 114.0, json!({"distance_m": 0.5}));
+        audio.hear_in(Hearing {
+            event: Some(step.clone()),
+            listener_environment: Some("street".to_owned()),
+            ..Hearing::default()
+        });
+        assert!(audio.played().is_empty(), "{:?}", names_of(&audio));
+        assert_eq!(audio.take_culled(), 1, "the step was culled by the window");
+        // The tones are 0.25 ms long: nothing sounds a moment later, and the top falls 40
+        // dB a second from 164: two seconds on it is under 90, and the step at 114 (60 dB of
+        // the event less nothing at half a metre... its own level through the law) is let
+        // in.
+        audio.backend.advance_to(2.0);
+        let step = heard("footstep", 11, 0.0, 114.0, json!({"distance_m": 0.5}));
+        audio.hear_in(Hearing {
+            event: Some(step),
+            listener_environment: Some("street".to_owned()),
+            ..Hearing::default()
+        });
+        assert_eq!(names_of(&audio), ["step.wav"]);
+        assert_eq!(audio.take_culled(), 0);
+        // A wider window lets it back at once: 120 dB of window.
+        audio.set_hdr(120.0, 1.0);
+        let mut h = in_zones("street", "street");
+        h.event = Some(heard("blast", 20, 0.0, 164.0, json!({"distance_m": 1.0})));
+        audio.hear_in(h.clone());
+        audio.backend_clear();
+        audio.hear_in(Hearing {
+            event: Some(heard("footstep", 21, 0.0, 114.0, json!({}))),
+            ..Hearing::default()
+        });
+        assert_eq!(names_of(&audio), ["step.wav"]);
+        // Muted: nothing, and nothing culled.
+        audio.set_muted(true);
+        h.event = Some(heard("blast", 30, 0.0, 164.0, json!({"distance_m": 1.0})));
+        audio.backend_clear();
+        audio.hear_in(h);
+        assert!(audio.played().is_empty());
+    }
+
+    #[test]
+    fn the_same_sound_draws_the_same_and_another_sound_another_file() {
+        let mut audio = Audio::silent(layered_bank());
+        audio.sync(0.0);
+        let at = |tick: u64| {
+            let mut h = in_zones("street", "street");
+            h.event = Some(heard(
+                "blast",
+                tick,
+                0.0,
+                164.0,
+                json!({"distance_m": 1.0, "direction_deg": 45.0}),
+            ));
+            h
+        };
+        // A replay (another window fed the same sounds from the start) sounds the same:
+        // the same files, rates, pans and filters, in the same order.
+        let take = |audio: &Audio| -> Vec<(String, f32, f32, Option<f32>, f32)> {
+            audio
+                .played()
+                .iter()
+                .map(|p| {
+                    (
+                        p.sample.clone(),
+                        p.gain,
+                        p.pan,
+                        p.lowpass_hz,
+                        (f64::from(p.rate) * 10_000.0).round() as f32,
+                    )
+                })
+                .collect()
+        };
+        let mut replay = Audio::silent(layered_bank());
+        replay.sync(0.0);
+        for tick in [10, 11, 12] {
+            audio.backend_clear();
+            audio.hdr_mut().reset();
+            replay.backend_clear();
+            replay.hdr_mut().reset();
+            audio.hear_in(at(tick));
+            replay.hear_in(at(tick));
+            assert_eq!(take(&audio), take(&replay), "tick {tick}");
+        }
+        assert!(take(&audio).len() >= 5);
+        let close_of = |audio: &Audio| -> String {
+            audio
+                .backend_played()
+                .iter()
+                .find(|p| p.sample.contains("close_"))
+                .unwrap()
+                .sample
+                .clone()
+        };
+        let first_close = close_of(&audio);
+        // Another tick of arrival (another shot): other files, mostly, and never the file
+        // of the play before.
+        let mut changed = 0;
+        let mut previous = String::new();
+        for tick in 11..31 {
+            audio.backend_clear();
+            audio.hdr_mut().reset();
+            audio.hear_in(at(tick));
+            let close = close_of(&audio);
+            assert_ne!(close, previous, "the same file twice in a row");
+            changed += usize::from(close != first_close);
+            previous = close;
+        }
+        assert!(changed >= 7, "{changed} of 20");
+        // A world without air filters nothing, and a world of thick air filters sooner.
+        let mut h = at(40);
+        h.event = Some(heard("blast", 40, 0.0, 120.0, json!({"distance_m": 200.0})));
+        audio.backend_clear();
+        audio.hear_in(h.clone());
+        let mid = audio
+            .played()
+            .iter()
+            .find(|p| p.sample.contains("mid_"))
+            .unwrap();
+        // The mid body carries 30 m of air; 170 m more take 3 dB at about 1.8 kHz.
+        let hz = f64::from(mid.lowpass_hz.unwrap());
+        assert!(hz > 1500.0 && hz < 2200.0, "{hz}");
+        audio.set_air(0.0);
+        audio.backend_clear();
+        audio.hdr_mut().reset();
+        audio.hear_in(h);
+        assert!(audio.played().iter().all(|p| p.lowpass_hz.is_none()));
+        audio.set_air(40.0);
+        audio.backend_clear();
+        audio.hdr_mut().reset();
+        let mut h = at(41);
+        h.event = Some(heard("blast", 41, 0.0, 120.0, json!({"distance_m": 200.0})));
+        audio.hear_in(h);
+        let mid = audio
+            .played()
+            .iter()
+            .find(|p| p.sample.contains("mid_"))
+            .unwrap();
+        let thick = f64::from(mid.lowpass_hz.unwrap());
+        assert!(thick < hz / 1.5 && thick > 700.0, "{thick} against {hz}");
+    }
+
+    #[test]
+    fn an_impact_by_material_and_a_step_by_event() {
+        let mut audio = Audio::silent(layered_bank());
+        audio.sync(0.0);
+        audio.hear_in(Hearing {
+            event: Some(heard("impact", 10, 0.0, 150.0, json!({"distance_m": 3.0}))),
+            material: Some("concrete".to_owned()),
+            ..Hearing::default()
+        });
+        assert_eq!(names_of(&audio), ["impact_concrete.wav"]);
+        // Unknown material: the first cut's one sample.
+        audio.backend_clear();
+        audio.hdr_mut().reset();
+        audio.hear_in(Hearing {
+            event: Some(heard("impact", 10, 0.0, 150.0, json!({"distance_m": 3.0}))),
+            material: Some("wood".to_owned()),
+            ..Hearing::default()
+        });
+        assert_eq!(names_of(&audio), ["synth:impact"]);
+        // A step: the pack's `step` event before its one sample.
+        audio.backend_clear();
+        audio.hdr_mut().reset();
+        audio.hear_in(Hearing {
+            event: Some(heard("footstep", 10, 0.0, 60.0, json!({"distance_m": 2.0}))),
+            ..Hearing::default()
+        });
+        // Through the event's law (60 dB at 1 m, 6 dB less at 2 m), not the one sample's.
+        assert_eq!(names_of(&audio), ["step.wav"]);
+        assert!((audio.played()[0].gain - gain_of(60.0 - 20.0 * 2.0f64.log10())).abs() < 1e-7);
+        // The bank finds a crack event by the calibre its name says.
+        let bank = layered_bank();
+        let (shot, _) = bank.event("m4.shot").unwrap();
+        assert_eq!(bank.crack_event(shot, 5.56), Some("crack.5.56"));
+        assert_eq!(
+            bank.crack_event(shot, 5.63),
+            Some("crack.5.56"),
+            "the nearest"
+        );
+        assert_eq!(
+            bank.impact_event(Some("concrete"))
+                .map(|(e, _)| e.layers[0].name.as_str()),
+            Some("impact_concrete")
+        );
+        assert!(bank.impact_event(Some("wood")).is_none());
+        assert!(bank.step_event().is_some());
+        assert!(!Bank::own().events().next().is_some());
+    }
+
+    impl backend::Played {
+        /// The gain of `level_db` through the window's compression.
+        fn gain_of_db(&self, level_db: f64) -> f32 {
+            gain_of(level_db)
+        }
+    }
+
     impl Audio {
         /// What the null backend was asked to play (the tests use no other).
         fn backend_played(&self) -> &[backend::Played] {
             self.backend.played()
+        }
+
+        /// Forgets what the null output was asked to play.
+        fn backend_clear(&mut self) {
+            self.backend.clear();
         }
     }
 }

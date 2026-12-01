@@ -828,10 +828,16 @@ before the blast, with its miss distance; the host's ear (`sim.listen`) hears th
 are softer at a slower pace. The window plays it: a pack's samples by weapon, calibre, band and
 miss distance (`pack.json`'s `sounds`) or the window's own, through Web Audio in the browser
 and through `cpal` behind `native-audio` natively (open: the default build, `decisions.md`),
-with a master volume and mute; `examples/sound-range` fires at a listener from 600 m. Open:
-sound in the default native build, the flyby, impacts by material, echo, surfaces and
-materials for steps, bands, ambience that follows weather and place, arrival times in
-`sound.audible`.
+with a master volume and mute; `examples/sound-range` fires at a listener from 600 m.
+Step 3, sound as layers, built 2026-12-01 (`design/sound.md`, *Layers*, *Zones*, *The mix of
+layers*): a pack's `sounds.events` (random containers, blend by distance or miss distance,
+switch by environment and first person, per-file gains), a launcher's `sound_event`, the
+crack's event, impacts by material; audio zones (`audio_zone`, the world's `audio_environment`)
+on a grid; the window's mix with a seeded variety that replays the same, the air as a low-pass
+beyond each layer's design distance, the HDR window and a voice budget, the first person's own
+shot; the first game's draft loads as it is. Open: the flyby (the simulation has no flyby
+event), sound in the default native build, surfaces for steps, bands, ambience that follows
+weather and place, arrival times in `sound.audible`.
 
 ## M9: Many players
 
