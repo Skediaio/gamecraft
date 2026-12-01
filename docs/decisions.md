@@ -3200,6 +3200,11 @@ clips the same bytes.
   end; the crouch (its stance clip and both crouch clips) rests its forearms forward, the
   hands by its knees, never near the ground (an arm is longer than a crouched shoulder is
   high).
+- **Two signs of the arms**, found in the stills' numbers once the hands were where they
+  should be: the arms swung with the legs (the left arm forward when the left heel struck)
+  where the docstring said against them, and the forearm's "0.04 ahead" was 0.04 back (the
+  model faces -Z). Both turned: the arms swing against the legs, and the hanging hands are a
+  little ahead of the elbows, as intended.
 - **Gates, measured as the engine skins it**, at each key and between the keys: the heels
   `STRIDE_M` apart at a moving clip's widest stance, no hand's lowest vertex over its own
   shoulder, no wrist over its own elbow. The hand rule alone does not catch the crouch as it

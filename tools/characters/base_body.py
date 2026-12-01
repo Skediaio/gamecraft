@@ -581,7 +581,7 @@ def unit(v):
 
 def hang_arms(rig, q, t, swing, arm):
     """The arms hang by the sides (not in the rest pose's A), each swung `swing` fore or aft
-    (-1 back, 1 forward), whatever way the torso bends. `arm` is (elbow drop, elbow swing,
+    (1 back, -1 forward), whatever way the torso bends. `arm` is (elbow drop, elbow swing,
     forearm drop, forearm swing[, forearm ahead]): the elbow is one upper arm from the
     shoulder, towards (down the first, fore or aft the second as `swing`); the wrist one
     forearm from that elbow, towards (down the third, fore or aft the fourth as `swing`, and
@@ -598,8 +598,9 @@ def hang_arms(rig, q, t, swing, arm):
         sh = gp[rig.idx(f"upperarm_{s}")]
         elbow = sh + np.linalg.norm(rig.offset[rig.idx(f"lowerarm_{s}")]) * unit(
             [0.0, -elbow_drop, elbow_swing * sw])
+        # The model faces -Z: ahead is -z.
         wrist = elbow + np.linalg.norm(rig.offset[rig.idx(f"hand_{s}")]) * unit(
-            [0.0, -forearm_drop, forearm_swing * sw + forearm_ahead])
+            [0.0, -forearm_drop, forearm_swing * sw - forearm_ahead])
         point_arm(rig, q, t, s, elbow, wrist)
 
 
@@ -633,7 +634,10 @@ def gait_pose(rig, phase, base, pelvis_low, bob, bob_at, yaw_deg, roll_deg, lean
         gq, gp = rig.fk(q, t)
         ankle = ankle + np.array([float(rig.rest[rig.idx(f"foot_{s}")][0]), 0.0, 0.0]) + np.array([0.0, 0.0, t0[2]])
         solve_leg(rig, q, t, s, ankle, q_axis(X, math.radians(pitch)))
-    swing = math.cos(2.0 * math.pi * (phase - 0.5))
+    # The arms swing against the legs: the left arm is back when the left heel strikes
+    # (phase 0) and forward when the left foot toes off (phase 0.55). Until 2026-12-01 it
+    # swung with them.
+    swing = -math.cos(2.0 * math.pi * (phase - 0.5))
     hang_arms(rig, q, t, swing, arm)
     return q, t
 
