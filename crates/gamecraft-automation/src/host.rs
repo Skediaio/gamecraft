@@ -375,10 +375,13 @@ impl Host {
     /// A host editing `world`, with no open file and no renderer: `view.render` answers with an
     /// error that says a renderer is needed.
     pub fn new(world: World, access: Access) -> Host {
-        let mut session = Session::new(world);
         // The session's `ms` (how long `nav.build` took, ...) are null without a clock.
         #[cfg(not(target_arch = "wasm32"))]
+        let mut session = Session::new(world);
+        #[cfg(not(target_arch = "wasm32"))]
         session.set_clock(Some(clock_ms));
+        #[cfg(target_arch = "wasm32")]
+        let session = Session::new(world);
         Host {
             saved_revision: session.revision(),
             session,
