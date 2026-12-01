@@ -12,7 +12,7 @@
 
 use gamecraft_project::Manifest;
 
-const WITH_SOUNDS: &str = r#"{"gamecraft_pack": 1, "id": "salvo", "worlds": ["fallujah"],
+const WITH_SOUNDS: &str = r#"{"gamecraft_pack": 1, "id": "example", "worlds": ["town"],
   "sounds": {
     "blast": [
       {"model": "assets/models/weapons/m4.glb",

@@ -117,7 +117,7 @@ the worked example 12.a), plus the longitude. A star of right ascension `ra` sta
 
 JPL Horizons (`https://ssd.jpl.nasa.gov/api/horizons.api`), solar system model DE441, queried on
 2026-11-30: `COMMAND='10'` (the sun) or `'301'` (the moon), `EPHEM_TYPE='OBSERVER'`,
-`CENTER='c@399'` with `SITE_COORD='43.78,33.35,0.05'` (Fallujah) or `'4.35,50.85,0.1'`
+`CENTER='c@399'` with `SITE_COORD='43.78,33.35,0.05'` (the desert site) or `'4.35,50.85,0.1'`
 (Brussels), `QUANTITIES='1,2,9,10,19,20,24,30'`, airless apparent places. The azimuth and
 elevation are the topocentric apparent right ascension and declination turned by the
 hour-angle formula with Meeus's mean sidereal time; the illuminated fraction and the
@@ -126,12 +126,12 @@ sun-moon-earth angle are the geocentric ones (`CENTER='500@399'`). The tests are
 
 | When (local) | Sun az, el | Moon az, el | Lit | Sun-moon-earth |
 |---|---|---|---|---|
-| Fallujah (33.35 N, 43.78 E, UTC+3), 2004-11-08 22:00 | 297.368, -60.520 | 28.309, -49.800 | 17.39 % | 130.70 |
-| Fallujah, 2004-11-09 03:00 | 81.148, -44.138 | 88.455, 1.098 | 15.74 % | 133.24 |
+| Desert site (33.35 N, 43.78 E, UTC+3), 2004-11-08 22:00 | 297.368, -60.520 | 28.309, -49.800 | 17.39 % | 130.70 |
+| Desert site, 2004-11-09 03:00 | 81.148, -44.138 | 88.455, 1.098 | 15.74 % | 133.24 |
 | Brussels (50.85 N, 4.35 E, UTC+2), 2004-06-21 12:00 | 133.851, 55.960 | | | |
 
 Topocentric right ascension and declination as Horizons gave them: sun 224.24909/-16.83400 and
-224.46139/-16.89365, moon 179.22910/3.14101 and 182.21789/1.89454 (Fallujah), sun
+224.46139/-16.89365, moon 179.22910/3.14101 and 182.21789/1.89454 (desert site), sun
 90.39315/23.43901 (Brussels). For the phase: the full moon of the eclipse 2004-10-28 03:00 UT
 99.999 % lit, new moon 2004-11-12 14:11 UT 0.021 % lit and 178.34 degrees, 2004-11-17 20:00 UT
 34.38 % lit and 108.21 degrees, waxing. The night of 8 to 9 November 2004 had a waning crescent

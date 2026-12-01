@@ -13,7 +13,7 @@ use crate::{Date, Environment, World};
 use gamecraft_math::{Portable, deg_to_rad, wrap_deg};
 use serde_json::{Value, json};
 
-fn fallujah(date: &str, time_of_day_h: f64) -> Environment {
+fn desert_site(date: &str, time_of_day_h: f64) -> Environment {
     Environment {
         date: Some(Date::parse(date).unwrap()),
         time_of_day_h,
@@ -180,13 +180,13 @@ fn a_world_without_a_date_keeps_the_sun_it_always_had() {
 }
 
 #[test]
-fn fallujah_at_night_has_the_sun_and_moon_of_jpl_horizons() {
+fn desert_site_at_night_has_the_sun_and_moon_of_jpl_horizons() {
     // 33.35 N, 43.78 E, UTC+3, the night of 8 to 9 November 2004. Horizons, airless apparent
     // topocentric RA/DEC: sun 224.24909/-16.83400 (19:00 UT), 224.46139/-16.89365 (00:00 UT);
     // moon 179.22910/3.14101 and 182.21789/1.89454. By the hour angle: see `near` below. The
     // moon's lit fraction (geocentric): 17.394 % and 15.743 %; sun-moon-earth 130.70 and
     // 133.24 degrees: a waning crescent, as it was that night.
-    let evening = fallujah("2004-11-08", 22.0);
+    let evening = desert_site("2004-11-08", 22.0);
     assert!(evening.clock_runs());
     let sun = evening.sun();
     near(sun.azimuth_deg, 297.368, 0.1, "sun azimuth at 22:00");
@@ -211,7 +211,7 @@ fn fallujah_at_night_has_the_sun_and_moon_of_jpl_horizons() {
     );
     assert!(unit(moon.direction));
 
-    let dawn = fallujah("2004-11-09", 3.0);
+    let dawn = desert_site("2004-11-09", 3.0);
     let sun = dawn.sun();
     near(sun.azimuth_deg, 81.148, 0.1, "sun azimuth at 03:00");
     near(sun.elevation_deg, -44.138, 0.1, "sun elevation at 03:00");
@@ -410,7 +410,7 @@ fn sky_positions_are_always_unit_and_in_range() {
 
 #[test]
 fn a_hostile_dated_environment_does_not_panic() {
-    let mut env = fallujah("2004-11-08", 22.0);
+    let mut env = desert_site("2004-11-08", 22.0);
     env.latitude_deg = f64::NAN;
     env.time_of_day_h = f64::INFINITY;
     assert!(unit(env.sun().direction));
@@ -428,7 +428,7 @@ fn an_environment_is_written_with_the_clock_only_when_it_has_one() {
     for key in ["date", "longitude_deg", "utc_offset_h", "time_scale"] {
         assert!(plain.get(key).is_none(), "{key} is left out at the default");
     }
-    let mut dated = fallujah("2004-11-08", 22.0);
+    let mut dated = desert_site("2004-11-08", 22.0);
     dated.time_scale = 60.0;
     let dated: Value = serde_json::to_value(&dated).unwrap();
     assert_eq!(dated["date"], json!("2004-11-08"));
@@ -436,7 +436,7 @@ fn an_environment_is_written_with_the_clock_only_when_it_has_one() {
     assert_eq!(dated["utc_offset_h"], json!(3.0));
     assert_eq!(dated["time_scale"], json!(60.0));
     // The time scale 1 is the default and is left out.
-    let mut one = fallujah("2004-11-08", 22.0);
+    let mut one = desert_site("2004-11-08", 22.0);
     one.time_scale = 1.0;
     assert!(
         serde_json::to_value(&one)
@@ -465,7 +465,7 @@ fn the_environment_checks_the_place_and_the_clock() {
         let why = env.validate().unwrap_err().to_string();
         assert!(why.contains(&format!("environment.{field}")), "{why}");
     };
-    let mut env = fallujah("2004-11-08", 22.0);
+    let mut env = desert_site("2004-11-08", 22.0);
     assert_eq!(env.validate(), Ok(()));
     env.date = Some(Date {
         year: 2004,

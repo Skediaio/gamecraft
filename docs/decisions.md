@@ -3337,7 +3337,7 @@ fracture from the energy deposited.
   the bone whole sets it near 400 J.
 - **The defaults declare no bone; a pack gives the thighs and upper arms theirs.** Chosen over
   bones in the default body so that no world's file text, no pinned hash and the wasmcheck
-  `hit-zones` scenario stay as they were: a fracture is a pack's realism setting (Salvo), not
+  `hit-zones` scenario stay as they were: a fracture is a pack's realism setting (a realism pack), not
   a change every game takes unasked.
 - **Broken is a flag of the simulation beside the limb's function, under its own mark in the
   state hash, written only when any bone is broken.** A leg spent to no function by flesh
@@ -3358,7 +3358,7 @@ fracture from the energy deposited.
 
 ### 2026-12-01: A wound can down after a clock, per zone; the defaults set none
 
-Salvo's top request for the body model: a hit enemy may keep fighting for a moment before he
+A realism pack's top request for the body model: a hit enemy may keep fighting for a moment before he
 goes down, as real wounding works (a destroyed heart leaves 10 to 15 seconds of voluntary
 action, a liver hit tens of minutes, a brainstem hit none; `design/ballistics.md`, *A wound's
 clock*). Built engine-generic, for any game.
@@ -3385,7 +3385,7 @@ clock*). Built engine-generic, for any game.
 - **The defaults are unchanged on purpose.** `HitZone::defaults` carries no clock, so every
   world keeps its file text and every pinned hash (the engine's and the wasm check's) stays
   where it was; the design doc gives the table a realistic pack chooses from (thorax central
-  10 to 15 s, abdomen minutes to an hour), and Salvo picks its own values.
+  10 to 15 s, abdomen minutes to an hour), and a game picks its own values.
 - **It will compose with a bleed-out.** Bleeding, when built, will start clocks of its own
   from blood loss through the same pending slot (the earliest stands), so a limb wound can
   down a man in minutes with the same `down` event and the same hash, and a tourniquet or a

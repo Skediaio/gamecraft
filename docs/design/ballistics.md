@@ -516,7 +516,7 @@ without a `hit_zones` and without a `plates` component is what it always was: on
 
    A round that passes outside the bone leaves it whole and costs the limb its share of depth,
    as before: a leg spent to 0 by flesh wounds is not a broken one, and the character stands
-   and shuffles on it. That is the research's point (Salvo, *armour and wounds* 2.3): a rifle
+   and shuffles on it. That is the research's point (the research, *armour and wounds* 2.3): a rifle
    bullet that hits a long bone comminutes it, handgun bullets far less reliably, and no
    per-bone energy threshold is published, so *bone hit* is its own fact beside *energy
    deposited*. A `fracture` event says it.
@@ -553,7 +553,7 @@ without a `hit_zones` and without a `plates` component is what it always was: on
 
 ### A wound's clock
 
-Built 2026-12-01 (Salvo's top body-model request). In real wounding a hit does not take a man
+Built 2026-12-01 (a realism pack's top body-model request). In real wounding a hit does not take a man
 out when it lands: with his heart or aorta destroyed he keeps some 10 to 15 seconds of
 voluntary action (the oxygen his brain still holds), a liver or spleen hit gives him tens of
 minutes, and only a hit in the brainstem or the high spinal cord is instant. So a zone may

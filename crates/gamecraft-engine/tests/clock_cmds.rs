@@ -64,8 +64,9 @@ fn environment_set_takes_the_date_the_place_and_the_rate() {
     ] {
         assert!(text.contains(part), "{part} is not in {text}");
     }
-    // The sun is that of the night of 8 November 2004 at 22:00 in Fallujah, the moon a waning
-    // crescent below the horizon (the world's own numbers are tested in gamecraft-world).
+    // The sun is that of the night of 8 November 2004 at 22:00 at a site at 33.35 N, 43.78 E, the
+    // moon a waning crescent below the horizon (the world's own numbers are tested in
+    // gamecraft-world).
     assert!(r["sun"]["elevation_deg"].as_f64().unwrap() < -60.0, "{r}");
     assert!(!r["moon"]["waxing"].as_bool().unwrap(), "{r}");
     assert!(
