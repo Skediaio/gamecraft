@@ -151,6 +151,15 @@ not its attachments: where the merged mesh takes over, the attachment is not dra
 is not drawn on towards that take-over: it ends where its own distances say (a root's item whose
 distances are the rule's is drawn on until there).
 
+**Its maps are its asset's.** An attachment draws with its asset's own materials, uploaded once
+per asset: its base colour, normal, metallic-roughness and occlusion maps, from the pack's texture
+store or embedded in the file, shared by every entity and attachment that shows the asset. A
+mounted model that seems to draw in its base colour only is its data, as a rule: a base colour map
+that is one colour where the model's UVs lie shows no detail, mounted or not (a material that lost
+its map would draw white, since such a file gives no base colour factor).
+`apps/gamecraft-cli/tests/attachment_textures.rs` holds that the maps arrive, from the store and
+embedded, for a mount made after a first picture.
+
 A node a mount hides is not drawn at any level of detail, nor in the merged far level of its
 cell. The same asset with other nodes hidden is another item: its file is read again without
 them and the parts that are left are uploaded with the model's own materials and textures, once
