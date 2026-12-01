@@ -149,7 +149,8 @@ pub enum EventKind {
     /// base became `fragments` fragments, each along its own way through the zones in
     /// `zones[i]` (in order, the zone of the break first), and the point went on with the rest
     /// of its energy. `who` fired it. It went `entry_speed_mps` fast at the body and
-    /// `speed_mps` when it broke.
+    /// `speed_mps` when it broke. What the zones took of a fragment and `exit_j[i]` add up
+    /// to the energy it started with.
     Fragment {
         /// The projectile's number.
         projectile: u64,
@@ -170,6 +171,11 @@ pub enum EventKind {
         speed_mps: f64,
         /// For each fragment, the zones of the body it went through, in order.
         zones: Vec<Vec<String>>,
+        /// For each fragment, in the order of `zones`: the energy, joules, it still had where
+        /// its way ended outside a zone of the body (out of the body's capsule, where no zone
+        /// lay further along its way, or at the bound of zones a fragment may meet), so not
+        /// left in the body. 0 for a fragment whose depth ran out in a zone.
+        exit_j: Vec<f64>,
     },
     /// A projectile bounced off a surface it met at a grazing angle and flies on: `who` fired
     /// it, `target` is the entity it bounced off (`None` for the ground).

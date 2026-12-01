@@ -726,7 +726,8 @@ fn wound_body(
         events.push(EventKind::Down {
             who: p.shooter,
             target,
-            zone: wound.zone,
+            // The zone whose rule downed it, else the last one the round was in.
+            zone: wound.down.clone().or_else(|| wound.zone.clone()),
             delayed: false,
             cause: None,
         });

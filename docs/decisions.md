@@ -3718,6 +3718,124 @@ wounded character.
 - **Not built** (*Open*): taking one off, what a limb does under one, a dressing for
   junctional and truncal wounds, a medic, and a key of the window.
 
+### 2026-12-01: A round that leaves a zone inside another is entered in it where it leaves the first
+
+The body model's walk (`design/ballistics.md`, *Bodies*) is in one zone at a time and, after
+a zone, looked for the next only from just beyond that zone's exit. The default arms hang over
+the trunk's zones, so a round from the side at abdomen height went through the right arm, left
+it 9 mm inside the abdomen, crossed the abdomen without leaving anything there and went on
+through the other arm: found by the worker who built the wound's clock. A pack that gives a
+zone of the trunk a clock or a threshold never saw a side shot through an arm start it, and
+the energy a side shot leaves in the trunk was lost.
+
+- **A zone that holds the point where the round leaves another is entered at that point.** Its
+  entry is that point, its chord runs to its own exit, and every rule of a zone applies from
+  there, to the depth the round has left when it enters. Chosen over moving the round's origin
+  past each zone (how the fragments walk) because every cut would then be made from another
+  origin and compute other bits, the pinned hashes included; chosen over walking together the
+  zones a round is in because one stretch of tissue would be paid for several times. A walk
+  that crosses no overlap is the same operations as before, bit for bit.
+- **Of the zones that hold the point the round leaves the first comes first** (ties by the
+  zone's place in the body); a zone it already walked is not entered again, and it is entered
+  before anything that lies ahead of the point. Nothing is sorted by name: the same bits on
+  every platform.
+- **Nothing else moved.** The pins of a shot through two zones with a gap (the energies and the
+  health, to a billionth) are what they were, and the native report of the wasmcheck is
+  identical per scenario before and after (21 scenarios, 537 hashes; wasm and native
+  bit-identical): no scenario shoots through an overlap (`hit-zones` shoots a leg along its
+  line, a helmet from the front, a plate from the front, a lying body's head from the north
+  and an arm along its axis, where the round stops). No golden hash was re-pinned.
+- **Left as it is, found while testing.** The walk hands a round over only where it leaves a
+  zone. So a zone that lies wholly inside another along the round's way is not entered: a
+  6 cm zone in the thorax that downs above 1 J never downs a round through the middle, and a
+  second zone with the thorax's own shape is never entered either. And the plate over the
+  second zone is not met by a round that comes out of the first: a steel side plate 6.35 mm
+  and a ceramic one 20 mm over the abdomen's right flank take nothing from a side shot through
+  the arm (the round is inside the shell or under it when the arm lets it go), while the same
+  steel plate is met by a shot from 30 degrees off the right that passes beside the arm. Both
+  need a hand-over in the middle of a zone's chord, to a plate or to a zone it is inside: a
+  change of the walk's plate rule (a plate is met from outside its shell only), which is its
+  own decision. Until then a pack that wants an inner zone's rule gives the zone a shape the
+  round meets first, and armour on a flank under an arm does not stop a shot through the arm.
+- **Two facts of the fragment walk, unchanged.** It moves its origin past each zone, so it
+  already entered a zone it was inside, but of the zones that hold its start it takes the first
+  in the body, not the one it leaves first. And each zone takes the share of its path of what
+  the fragment has left, so a fragment whose depth runs over two zones keeps part of its energy
+  to itself (four fragments crossing an arm and an abdomen: a fifth of theirs).
+
+### 2026-12-01: The walk's one rule is the zone a round leaves first; a fragment's energy is fully accounted
+
+The four facts the entry above left, closed in `fix/body-walk-2`, each its own commit with its
+tests red before and green after (`docs/design/ballistics.md`, the *As built* sections of that
+day). Decided by the orchestrator's brief; built by a worker.
+
+- **One rule, wherever a round is put among zones: it is in the zone it leaves first of the
+  zones that hold the point it is at** (ties by the zone's place in the body; nothing is sorted
+  by name). It was the rule of the hand-over of the overlap only. Now it is also the rule where
+  a round starts inside the body (after a plate turned it, where it broke up) and where a
+  fragment starts and leaves a zone: those took the first zone in the body, as anything ahead
+  at one point. And it is the rule inside a zone's chord: the entry of a zone the round is in
+  from there (one it leaves before the zone it is in) ends the stretch there. A zone the round
+  only passes into, which it leaves after the zone it is in (the abdomen under the arm, the
+  other leg where the legs meet), does not end the stretch: it is entered where the round
+  leaves that zone, as the entry above has it, so its pins and its walk are unchanged.
+- **A plate's shell inside a zone's chord is met** where the round enters it from outside, also
+  within the stretch of a zone it is in: the shell of a side plate over the abdomen lies in the
+  9 mm where the arm hangs over the abdomen. The zone is paid for the piece up to the shell
+  and the plate is met as from outside. The plate rule itself is kept: a plate is met from
+  outside its shell only. So a steel side plate 6.35 mm and a ceramic one 20 mm over the
+  abdomen stop the side shot through the arm (health 85.46 against 41.0 without one); a shot
+  from 30 degrees that passes beside the arm gives the numbers it always did, to a billionth.
+- **A zone wholly inside another along the way is entered at its entry**: outer, inner, outer,
+  each piece by the depth rule, so the pieces cost what the one chord would have, and the
+  round is in the outer one again where it leaves the inner one. A 6 cm zone at the thorax's
+  centre that downs above 1 J now downs a round straight in from the front (it takes 167 J). A
+  zone of the thorax's own shape is never entered beside it; of two of one shape, the first
+  in the body is entered, once.
+- **A fragment's energy is left in the zones it went through or carried out of them.** A zone
+  took the share of its path of the fragment's whole depth out of what the fragment had left,
+  and one that left its last zone with depth to spare kept the rest: a third of a fragment that
+  leaves an arm sideways was lost, a fifth of four crossing an arm and an abdomen. Now each
+  zone takes the share of its path of the depth the fragment has left there, the round's rule,
+  and all of it where its depth runs out; what it still has where its way ends outside a zone
+  is the fragment's `exit_j` on the `fragment` event. Chosen over stopping the fragment in its
+  last zone (a fragment in a part of the capsule no zone holds would then wound a zone it is
+  not in) and over a new event per fragment (the volume: at most 16 per break).
+- **The `down` event names the zone whose rule downs the character** (its `down_above_j`), and
+  the last zone the round was in only when its health does. It named the last zone always: the
+  thorax, after a small zone inside it had downed the character. Found by the test of the inner
+  zone; no scenario has a round that downs a character and goes on into another zone.
+- **Hashes.** The native report of the wasmcheck is identical per scenario before and after
+  the first four commits (21 scenarios, 537 hashes; wasm and native bit-identical each time):
+  none shoots at a plate under an arm, through an inner zone, at a start among zones or at a
+  fragment. The fifth commit adds to `hit-zones` the shot the entry above suggested, a side
+  shot at 1.15 m from a gun ten metres east of a soldier standing west of it (a new soldier
+  and gun, twenty metres north of the others, fired at tick 100): right arm 10.8 cm, abdomen
+  33.3 cm (entered where the round leaves the arm), left arm 9.9 cm, out of the body. So that
+  scenario's hashes move, by that shot alone:
+  | hash of `hit-zones` | before (`f570a8e`) | after |
+  |---|---|---|
+  | tick 0 | `08ed477a6bc4723f` | `f69696edb2be3199` |
+  | tick 60 | `fc13d447410f4777` | `bc396bd805ed3a82` |
+  | tick 120 | `f6494018d7142a18` | `b8a4440f8fb8b185` |
+  | tick 180 | `bee83390b986ce9b` | `3c85de72694183a2` |
+  | tick 240 | `4567e1f0b5bac018` | `2d4b96fede4a64cc` |
+  | events | `a51a4d3b04ef738c` (9 events) | `6dfd42093bd63b84` (13 events) |
+  | limbs | `11bc027cfafc60d1` | `11bc027cfafc60d1` (unmoved) |
+
+  The gun and the soldier are in the world from tick 0, so every checkpoint moves; the shot
+  adds four events (three `penetrate`, the ground's `hit`). Nothing of the other twenty
+  scenarios moved.
+  Every other scenario is identical before and after, and wasm is bit-identical to native on
+  the overlap branch in Node. No golden hash was re-pinned (none pins `hit-zones`).
+- **Left as it is, found on the way.** (1) Zones whose surfaces touch exactly along a round's
+  way (the exit of one is the entry of the next) are not entered by the hand-over: the next
+  is looked for from just past the exit. The defaults have none (their spheres overlap), and
+  no pack has asked for them. (2) A fragment does not enter a zone wholly inside the one it is
+  in: it stays in that zone to its exit or the end of its depth (the round does enter it);
+  the defaults have no inner zone. (3) `Launcher::default()` has a dispersion: a scratch shot
+  without `dispersion_mrad: 0.0` lands 1.8 mm off the line at 10 m.
+
 ## Open
 
 ### Physics: own or an existing library (blocks M4)

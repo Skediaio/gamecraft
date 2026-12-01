@@ -269,20 +269,22 @@ the entity it went through; `material` is left out for a zone of a character's b
 the ground), point, normal, material, entry_speed_mps, entry_energy_j, speed_mps, energy_j}`
 (`design/ballistics.md`, *Materials*; a plate's `target` is the character wearing it), `{tick,
 event: "fragment", projectile, shooter, target, point, zone, fragments, entry_speed_mps,
-speed_mps, zones}` (a round broke up in the body of `target` at `point`, in `zone`: `fragments`
-pieces left its base, `zones` lists for each of them the zones it went through in order, the
-point went on; `entry_speed_mps` is its speed at the entry into the body, what the chance of
-the break was drawn for, and `speed_mps` its speed at the break; `design/ballistics.md`,
-*Bodies*), `{tick,
+speed_mps, zones, exit_j}` (a round broke up in the body of `target` at `point`, in `zone`:
+`fragments` pieces left its base, `zones` lists for each of them the zones it went through in
+order and `exit_j` the energy each still had where its way left the zones of the body (0 when
+its depth ran out in one), the point went on; `entry_speed_mps` is its speed at the entry into
+the body, what the chance of the break was drawn for, and `speed_mps` its speed at the break;
+`design/ballistics.md`, *Bodies*), `{tick,
 event: "fracture", target, limb, zone, point}` (a round broke the bone of `target`'s `limb`
 in the zone `zone` of its body at `point`: the limb's function is gone at once and a broken
 leg keeps the body prone; it comes before the round's `hit` and has no `who`;
 `design/ballistics.md`, *Bodies*), `{tick,
-event: "down", who, target, zone?, delayed?, cause?}` (`zone`: the zone of the hit that downed a character with
-hit zones; `delayed: true` when a wound's clock ran out, ten seconds or minutes after the hit
-that started it: `design/ballistics.md`, *A wound's clock*, or when the character bled out, which
-`cause: "bleed"` says, with `zone` the zone that bled most: `design/ballistics.md`, *Bleeding*),
-`{tick, event: "wounded", who
+event: "down", who, target, zone?, delayed?, cause?}` (`zone`: the zone of the hit that downed a
+character with hit zones: the zone whose rule did it (`down_above_j`, or the clock), else the
+last one the round was in; when the character bled out, the zone that bled most, which
+`cause: "bleed"` says: `design/ballistics.md`, *Bleeding*; `delayed: true` when a wound's clock
+ran out, ten seconds or minutes after the hit that started it: `design/ballistics.md`,
+*A wound's clock*), `{tick, event: "wounded", who
 (the shooter), target, zone, down_at_tick}` (a hit started such a clock: the character will be
 down from `down_at_tick` unless it goes down earlier; `zone` is the zone of this hit), `{tick,
 event: "bleeding", who (the shooter), target, zone, ml_per_min, down_at_tick}` (a hit opened a
