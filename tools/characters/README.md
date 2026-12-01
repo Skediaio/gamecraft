@@ -32,15 +32,23 @@ What the script does, with no Blender:
    `pose_prone_flat` for the simulation's ladder (head top at 1.0, 0.55, 0.2 and 0.1 of the
    stand height).
 7. Authors the locomotion clips of `docs/design/animation.md` (*Clips by name and the
-   locomotion graph*) as a plain procedural gait, in place, 17 keys a cycle: `idle` and
-   `crouch_idle` (a breath, the arms hanging), `walk` (a 0.75 s cycle for 1.6 m/s, steps 0.6 m
-   apart, the pelvis 5 cm lower than standing so that the leg reaches), `run` (170 steps a
-   minute for 5 m/s, a short stance and a flight, the body lower and leaning, the elbows bent)
-   and `crouch_walk` (short steps from the crouch pose). Each declares the speed it was made
-   for in `extras.gamecraft.speed_mps` and loops. The script measures every key as the engine
-   draws it: the lowest vertex of the body stays on the ground (the heel rises at the toe-off
-   with the ball of the foot down; the sole's real profile is used) and no leg is asked past
-   its length; it exits when either fails.
+   locomotion graph*) as a plain procedural gait, in place, 33 keys a cycle: `idle` and
+   `crouch_idle` (a breath, the arms hanging; crouched, the forearms forward and the hands by
+   the knees), `walk` (a 0.9375 s cycle for 1.6 m/s: 2.13 steps a second of 0.75 m, the
+   engine's own stride; the stance foot on the ground for what the body travels, so the heels
+   are one step apart when one strikes and the other toes off; the heel rises to 45 degrees at
+   the toe-off; the pelvis lowest at the double support and 5 cm higher as the stance leg
+   straightens), `run` (170 steps a minute for 5 m/s, a short stance and a flight, the body
+   lower and leaning, the elbows bent, the heels about 1 m apart at the touchdown) and
+   `crouch_walk` (short steps from the crouch pose, 0.4 m apart, the feet flat). Each declares
+   the speed it was made for in `extras.gamecraft.speed_mps` and loops. The script measures
+   every clip as the engine skins it, at each key and between the keys (the palette `G · IBM`
+   over the mesh), and exits, writing no file, when a gate fails: the lowest vertex of the
+   body under the ground (the sole's real profile is used to raise the ankle under a pitch),
+   a leg asked past its length, a moving clip whose heels are not `STRIDE_M` apart at its
+   widest stance (walk 0.55 to 0.85 m, run 0.9 to 1.4 m, crouch walk 0.35 to 0.65 m), a hand
+   whose lowest vertex is over its own shoulder or a wrist over its own elbow (an arm hangs or
+   rests forward, whatever way the torso bends).
 8. Writes a glTF binary: one skin, 16 skinned mesh nodes sharing it, one plain skin-coloured
    material, the UVs of the MakeHuman mesh, no texture.
 
@@ -70,7 +78,10 @@ committed.
 
 `--report` writes the measured numbers: every joint's rest position, every socket's joint,
 place and rotation, the triangles per region, the stand height and the head's centre and
-radius, and the head's top in each stance clip.
+radius; per stance clip the head's top and each hand's lowest vertex over its shoulder and
+the head's top, and its wrist over its elbow; per locomotion clip the head's top, the lowest
+vertex, how far a leg was asked past its length, the heels apart along the facing at each key
+and at the widest stance of the cycle, and the same hand and wrist numbers at each key.
 
 ## Licences
 

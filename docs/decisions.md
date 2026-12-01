@@ -3172,6 +3172,41 @@ How a uniform, a vest, boots and a helmet are worn without a new component
   body out of the instance list, but its palette is kept, so what it wears is drawn where the
   body would be.
 
+### 2026-12-01: A walk's stride is the engine's step, and an arm is asked where its bones end
+
+Two flaws of the procedural gait, seen in clothed stills of the first cut and found in numbers
+before anything changed (`tools/characters/base_body.py`, `tools/characters/README.md`);
+`examples/characters/base-body.glb` regenerated, its body, skin, sockets and three stance
+clips the same bytes.
+
+- **The walk took no stride.** Its feet were asked 0.3 m ahead and behind for a stance of 0.6
+  of a 0.75 s cycle: 0.6 m of sweep where the body travels 0.72 m (so the feet slid), and
+  0.51 m between the heels at the widest stance where the cycle's step is 0.6 m; the still
+  had sampled the passing pose (0.3 s into the cycle), where the feet are together in any
+  walk. Now the walk's step is the engine's own, 0.75 m (`stride_m` of the footsteps in
+  `design/sound.md`, `BOB_STRIDE_M` of the held weapon's bob in `design/held-weapon.md`), so
+  its footfalls match both: a 0.9375 s cycle at 1.6 m/s, a sweep of 0.825 m in a stance of
+  0.55 (no sliding), the heel rising to 45 degrees at the toe-off, the pelvis at 0.885 m when
+  both feet are down and 5 cm higher as the stance leg straightens; the heels 0.77 m apart at
+  the widest. The run's heels are 0.99 m apart at the touchdown (0.65 before) with a 65-degree
+  toe-off, the crouch walk's 0.41 m (0.33 before: a foot further back sinks the knee, folded
+  as deep as a crouch folds it, under the ground). 33 keys a cycle instead of 17: between two
+  keys a leg folds faster than its rotations interpolate, and at 16 keys the run's heel sank
+  a centimetre.
+- **The crouch held its hands beside its head.** `hang_arms` asked the elbow 0.14 m under a
+  0.28 m upper arm and the wrist 0.07 m under that. A target nearer than its bone is only a
+  direction to the solver, so the elbow landed a whole upper arm below the shoulder, under
+  the wrist asked of it, and the forearm turned up. The arms are now asked where their bones
+  end; the crouch (its stance clip and both crouch clips) rests its forearms forward, the
+  hands by its knees, never near the ground (an arm is longer than a crouched shoulder is
+  high).
+- **Gates, measured as the engine skins it**, at each key and between the keys: the heels
+  `STRIDE_M` apart at a moving clip's widest stance, no hand's lowest vertex over its own
+  shoulder, no wrist over its own elbow. The hand rule alone does not catch the crouch as it
+  was (its fingertips hung 5.6 cm under the shoulder while its wrist was 0.24 m over the
+  elbow); the wrist rule does. The prone clips' forward reach keeps to both (the hands on the
+  ground ahead of elbows below the shoulders), so no clip is excepted.
+
 ## Open
 
 ### Physics: own or an existing library (blocks M4)

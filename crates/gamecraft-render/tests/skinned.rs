@@ -1381,7 +1381,10 @@ fn a_walking_character_plays_the_walk_clip() {
         .find(|c| c.name == "walk")
         .expect("the walk clip");
     let period = f64::from(walk.duration);
-    assert!((period - 0.75).abs() < 1e-4, "the walk cycle {period} s");
+    assert!(
+        (period - 0.9375).abs() < 1e-4,
+        "the walk cycle {period} s: two steps of 0.75 m at 1.6 m/s"
+    );
     let (mut world, hf) = flat();
     let id = add(&mut world, "Walker", BODY, true, [0.0; 3]);
     let (bare, _) = flat();
@@ -1398,7 +1401,8 @@ fn a_walking_character_plays_the_walk_clip() {
     assert!((motion.speed_mps - 1.6).abs() < 1e-5 && motion.move_dir_deg.abs() < 1e-4);
     r.set_bodies(BTreeMap::from([(id, walking)]));
     // Sixteen frames at 60 a second: the first enters the walk without advancing its clock,
-    // the other fifteen run it to a third of the cycle (0.25 s of 0.75).
+    // the other fifteen run it to 0.25 s (phase 4/15 of the 0.9375 s cycle: the left foot in
+    // its stance, the right one in the air).
     let frames = 16;
     for k in 1..=frames {
         drop(picture(&mut r, side(), f64::from(k) / 60.0));
@@ -1406,7 +1410,7 @@ fn a_walking_character_plays_the_walk_clip() {
     let shown = picture(&mut r, side(), f64::from(frames) / 60.0);
     let palette = r.character_palette(id).expect("posed").to_vec();
     assert_eq!(palette.len(), 74);
-    let t = period / 3.0;
+    let t = 0.25;
     let expected = rig
         .skeleton
         .in_posture(&Pose::from_clip(&rig.skeleton.rig, walk, t), &motion)
@@ -1415,7 +1419,7 @@ fn a_walking_character_plays_the_walk_clip() {
         let d = (*a - *b).to_cols_array();
         assert!(
             d.iter().all(|x| x.abs() < 2e-4),
-            "the palette at phase 1/3: {d:?}"
+            "the palette at 0.25 s of the walk: {d:?}"
         );
     }
     // The lowest vertex of the body under the palette handed over: on the ground.
@@ -1438,7 +1442,7 @@ fn a_walking_character_plays_the_walk_clip() {
         }
         lowest = lowest.min(sum.y / sum.w);
     }
-    println!("walking at phase 1/3: lowest vertex {lowest:+.4} m");
+    println!("walking at phase 4/15 (0.25 s): lowest vertex {lowest:+.4} m");
     assert!(
         lowest > -0.005 && lowest < 0.01,
         "the feet on the ground: {lowest}"

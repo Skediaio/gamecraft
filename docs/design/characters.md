@@ -142,8 +142,12 @@ Built 2026-12-01 (M6 stage 3, on VisionCraft v0.2.2's linear-blend skinning). De
 - **The base body's clips** (`tools/characters/base_body.py`, `tools/characters/README.md`):
   `idle`, `walk`, `run`, `crouch_idle` and `crouch_walk`, a plain procedural gait in place,
   found by name as `animation.md` says, each with its speed in `extras.gamecraft` (the walk and
-  the run at the simulation's own speeds for the default character). The generator measures
-  every key as the engine draws it: the lowest vertex on the ground, no leg past its reach.
+  the run at the simulation's own speeds for the default character; the walk's step is the
+  engine's own 0.75 m, so its footfalls match the footstep and the held weapon's bob). The
+  generator measures every clip as the engine skins it, at each key and between the keys, and
+  refuses the file when a gate fails: the lowest vertex on the ground, no leg past its reach,
+  the heels a stride apart at a moving clip's widest stance, no hand over a shoulder and no
+  wrist over an elbow (`tools/characters/README.md`).
 - **Palettes per instance.** Every skinned item of the character's model then gets its
   instances' palettes: with their matrices when the instance list changed since the frame
   before (`set_skinned_instances`: VisionCraft re-sorts instances by ground cell, and a palette
