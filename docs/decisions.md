@@ -8,6 +8,15 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-01: VisionCraft stays the renderer
+
+The developer's decision, asked after models moved to Blender: VisionCraft stays the engine's
+renderer. It is the same family's project and close to complete. The move to Blender changes
+how models are made, not how they are drawn: the engine uses only `visioncraft-render` and
+`visioncraft-flora`, behind `gamecraft-render`, and reads glTF whatever made it. When the
+engine needs something of the renderer, it is built in VisionCraft as a change of its own,
+reviewed and released there, and then pinned here, rather than waited for or forked.
+
 ### 2026-12-01: Complex models are made in Blender, simple ones in 3DCraft
 
 The developer's decision. Every model the engine ships or uses as an example follows one split:
