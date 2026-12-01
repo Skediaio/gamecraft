@@ -899,7 +899,8 @@ impl Surroundings<'_> {
         let yaw = input.map_or(state.rotation_y_deg, |i| i.yaw_deg);
         if let Some(i) = input {
             let wanted = i.stance.upright_at(i.stance_height);
-            let room = if wanted > body.posture.upright {
+            // A ceiling above the character lets it rise only as far as the head has room.
+            let ceiling = if wanted > body.posture.upright {
                 self.room(
                     [x0, z0],
                     y0,
@@ -909,6 +910,11 @@ impl Surroundings<'_> {
                 )
             } else {
                 None
+            };
+            // A broken leg is a ceiling of its own: the body stays prone, whatever is asked.
+            let room = match (ceiling, body.limbs.rise_ceiling()) {
+                (Some(room), Some(leg)) => Some(room.min(leg)),
+                (room, leg) => room.or(leg),
             };
             // A vaulting body stands up as it goes, whatever stance it is asked for.
             let asked = if body.vaulting.is_some() {

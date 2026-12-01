@@ -246,6 +246,18 @@ pub fn notch_upright(notch: usize) -> f64 {
     NOTCHES.get(notch).copied().unwrap_or(1.0)
 }
 
+/// The notch a character with a broken leg is kept at ([`NOTCHES`]): prone, up on the elbows,
+/// the stance `prone` by name, so that it can still crawl and shoot. A leg that carries no
+/// weight puts the body there at once ([`Posture::dropped`]) and the body rises no further
+/// while the bone is broken ([`crate::zones::Limbs::rise_ceiling`]): an input that asks for
+/// more is held there, not refused, so a script that keeps asking to stand loses nothing else.
+pub const BROKEN_LEG_NOTCH: usize = 1;
+
+/// The upright share of [`BROKEN_LEG_NOTCH`].
+pub fn broken_leg_upright() -> f64 {
+    notch_upright(BROKEN_LEG_NOTCH)
+}
+
 /// Where a character's body is: how upright, how far it leans, and where its head turns.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Posture {
@@ -278,6 +290,16 @@ impl Posture {
     /// Whether this is the default posture (standing tall, no lean, the head straight).
     pub fn is_default(&self) -> bool {
         *self == Posture::default()
+    }
+
+    /// This posture with a broken leg: the body lies at once where a leg that carries no
+    /// weight puts it ([`broken_leg_upright`]: prone, up on the elbows), lower if it lay lower
+    /// already; its lean and where it looks are kept.
+    pub(crate) fn dropped(&self) -> Posture {
+        Posture {
+            upright: self.upright.min(broken_leg_upright()),
+            ..*self
+        }
     }
 
     /// The stance the body is in ([`Stance::of_upright`]).
@@ -442,9 +464,9 @@ impl Posture {
     }
 
     /// Moves the posture one step of `dt` seconds towards what `input` asks for: the notch it
-    /// names (as far up as `room`, the upright share a ceiling above the character allows,
-    /// lets it rise), the lean it keeps or leans on to, and where the head looks. The input
-    /// itself is left as it is.
+    /// names (as far up as `room`, the upright share a ceiling above the character allows, or
+    /// the most a broken leg lets it rise), the lean it keeps or leans on to, and where the
+    /// head looks. The input itself is left as it is.
     pub(crate) fn step(&mut self, input: &Input, room: Option<f64>, dt: f64) {
         let mut wanted = input.stance.upright_at(input.stance_height);
         // A ceiling stops the rise where the head would hit it; it never pushes the body down.
@@ -591,6 +613,30 @@ mod tests {
         assert_eq!(move_towards(0.8, 1.0, 0.4), 1.0);
         assert_eq!(move_towards(1.0, 0.2, 0.4), 0.6);
         assert_eq!(move_towards(0.3, 0.2, 0.4), 0.2);
+    }
+
+    #[test]
+    fn a_broken_leg_lies_at_the_prone_notch_whatever_the_posture_was() {
+        assert_eq!(broken_leg_upright(), NOTCHES[BROKEN_LEG_NOTCH]);
+        assert_eq!(Stance::of_upright(broken_leg_upright()), Stance::Prone);
+        assert_eq!(Stance::Prone.default_notch(), BROKEN_LEG_NOTCH);
+        let tall = Posture {
+            lean: 0.5,
+            head_yaw_deg: 30.0,
+            ..Posture::default()
+        };
+        let down = tall.dropped();
+        assert_eq!(down.upright, 0.2);
+        assert_eq!((down.lean, down.head_yaw_deg), (0.5, 30.0));
+        assert_eq!(down.stance(), Stance::Prone);
+        assert!(!down.may_run());
+        // Lower stays lower; on the notch nothing moves.
+        let flat = Posture {
+            upright: NOTCHES[0],
+            ..Posture::default()
+        };
+        assert_eq!(flat.dropped(), flat);
+        assert_eq!(down.dropped(), down);
     }
 
     #[test]

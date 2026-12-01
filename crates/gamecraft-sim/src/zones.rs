@@ -43,7 +43,11 @@
 //!   `damage_per_joule` times the zone's `damage`; the target's `armor` comes off once, at the
 //!   end. A zone's `down_above_j` downs the character at once. A limb's zone lowers that limb's
 //!   function by the share of the round's depth spent there ([`Limbs`]): the worse arm's loss
-//!   widens the character's shots and takes its aim, the worse leg's slows it.
+//!   widens the character's shots and takes its aim, the worse leg's slows it. The **bone** of
+//!   a limb's zone (`bone_radius`: a capsule on the zone's axis) is broken by a round whose way
+//!   passes within it and that reaches it with at least `fracture_above_j` left (`bone_met`):
+//!   the limb's function is gone at once, a `fracture` event says it, and a broken leg puts the
+//!   body on the ground ([`Limbs::rise_ceiling`]).
 //!
 //! Nothing here draws a random number except a plate's deflection, a ricochet and whether a
 //! round breaks up and where its fragments go, with the streams [`crate::penetrate`] uses; the
@@ -96,8 +100,9 @@ fn chance_of(f: &Fragmentation, entry_speed: f64) -> f64 {
 }
 
 /// How well a character's four limbs still work: 1 sound, 0 disabled. State of the simulation,
-/// not of the document; a round that goes through a limb's zone lowers it
-/// ([`Limbs::wound`]) and nothing raises it yet.
+/// not of the document; a round that goes through a limb's zone lowers it ([`Limbs::wound`])
+/// and a round that breaks its bone disables it at once ([`Limbs::fracture`]); nothing raises
+/// a function or mends a bone yet.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Limbs {
     /// The left arm.
@@ -108,6 +113,9 @@ pub struct Limbs {
     pub leg_left: f64,
     /// The right leg.
     pub leg_right: f64,
+    /// Which limbs have a broken bone ([`Limb::index`]): a leg that is broken keeps the body
+    /// prone ([`Limbs::rise_ceiling`]) after its function is back, when something mends it.
+    broken: [bool; 4],
 }
 
 impl Default for Limbs {
@@ -118,6 +126,7 @@ impl Default for Limbs {
             arm_right: 1.0,
             leg_left: 1.0,
             leg_right: 1.0,
+            broken: [false; 4],
         }
     }
 }
@@ -148,6 +157,46 @@ impl Limbs {
             Limb::LegLeft => &mut self.leg_left,
             Limb::LegRight => &mut self.leg_right,
         } = left;
+    }
+
+    /// A round broke the bone of `limb`: the limb's function is gone at once, and the bone
+    /// stays broken until something mends it (nothing does yet).
+    pub(crate) fn fracture(&mut self, limb: Limb) {
+        self.wound(limb, 1.0);
+        if let Some(slot) = self.broken.get_mut(limb.index()) {
+            *slot = true;
+        }
+    }
+
+    /// Whether the bone of `limb` is broken.
+    pub fn is_broken(&self, limb: Limb) -> bool {
+        self.broken.get(limb.index()).copied().unwrap_or(false)
+    }
+
+    /// Whether any bone is broken.
+    pub fn any_broken(&self) -> bool {
+        self.broken.iter().any(|b| *b)
+    }
+
+    /// The limbs whose bone is broken, in [`Limb::ALL`] order.
+    pub fn broken(&self) -> Vec<Limb> {
+        Limb::ALL
+            .into_iter()
+            .filter(|l| self.is_broken(*l))
+            .collect()
+    }
+
+    /// The broken bones, as the state hash writes them ([`Limb::index`] order).
+    pub(crate) fn broken_flags(&self) -> [bool; 4] {
+        self.broken
+    }
+
+    /// How far up the body these limbs let it rise: `None` while no leg is broken; a broken
+    /// leg carries no weight, so the body stays prone ([`crate::stance::broken_leg_upright`])
+    /// whatever its input asks for.
+    pub fn rise_ceiling(&self) -> Option<f64> {
+        (self.is_broken(Limb::LegLeft) || self.is_broken(Limb::LegRight))
+            .then_some(crate::stance::broken_leg_upright())
     }
 
     /// Whether any limb is below 1.
@@ -199,6 +248,9 @@ pub(crate) struct Wound {
     pub down: Option<String>,
     /// The function each limb lost ([`Limb::index`]).
     pub lost: [f64; 4],
+    /// The limbs whose bone the round broke ([`Limb::index`]): each loses all its function at
+    /// once, and a leg puts the body on the ground.
+    pub broken: [bool; 4],
 }
 
 impl Wound {
@@ -209,6 +261,7 @@ impl Wound {
             damage: 0.0,
             down: None,
             lost: [0.0; 4],
+            broken: [false; 4],
         }
     }
 
@@ -381,7 +434,84 @@ struct ZoneShape<'z> {
     /// Its axis.
     a: [f64; 3],
     b: [f64; 3],
+    /// Its radius, shrunk by the plates over it and to what the body's capsule holds.
     radius: f64,
+    /// Its own width, before anything shrinks it: the zone's `radius` of the body's. The bone
+    /// is a share of it.
+    width: f64,
+}
+
+/// A round's way through one zone, from its entry to where it stops or leaves the zone, and
+/// what it carries.
+#[derive(Clone, Copy)]
+struct Way {
+    /// Where it entered the zone, metres along its ray.
+    from: f64,
+    /// Where it stops in the zone or leaves it: the entry plus the metres it goes through it.
+    to: f64,
+    /// Its energy at the entry, joules.
+    entry_j: f64,
+    /// The depth of tissue it spends that energy over, metres (`None`: it keeps all it has
+    /// until it stops).
+    depth: Option<f64>,
+}
+
+/// Where a round on its way `way` through the zone `shape`, along `pos` + `dir`, meets that
+/// zone's **bone**: a capsule on the zone's axis, `bone_radius` of the zone's own width, and
+/// never wider than the zone as the body holds it. `None` when the zone has no bone, when the
+/// way misses the bone or stops before it, or when the round would reach it with less than the
+/// zone's `fracture_above_j` left (left out: any round that reaches it breaks it): the energy
+/// it has there is what it carried in less what it spent on the way, evenly over its depth.
+fn bone_met(shape: &ZoneShape<'_>, pos: [f64; 3], dir: [f64; 3], way: Way) -> Option<[f64; 3]> {
+    let zone = shape.zone;
+    let radius = (zone.bone_radius? * shape.width).min(shape.radius);
+    if !(radius.is_finite() && radius >= MIN_ZONE_RADIUS_M) {
+        return None;
+    }
+    let t_bone = ray::cut_capsule(pos, dir, shape.a, shape.b, radius)?
+        .hit
+        .distance_m;
+    if t_bone < way.from - SAME_POINT_M || t_bone > way.to + SAME_POINT_M {
+        return None;
+    }
+    let into = (t_bone - way.from).max(0.0);
+    let left_j = match way.depth {
+        Some(depth) if depth > 0.0 => (way.entry_j * (1.0 - into / depth)).max(0.0),
+        _ => way.entry_j,
+    };
+    if left_j < zone.fracture_above_j.unwrap_or(0.0) {
+        return None;
+    }
+    Some(ray::along(pos, dir, t_bone))
+}
+
+/// The round on its way `way` through the zone `shape` breaks that zone's bone where
+/// [`bone_met`] says it meets it: the limb is among the wound's broken, and a `fracture` event
+/// says it before any `hit` of the round ([`combat::wound_body`] disables the limb).
+fn break_bone(
+    shape: &ZoneShape<'_>,
+    pos: [f64; 3],
+    dir: [f64; 3],
+    way: Way,
+    wound: &mut Wound,
+    events: &mut Vec<EventKind>,
+) {
+    let zone = shape.zone;
+    let Some(limb) = zone.limb else {
+        return;
+    };
+    let Some(point) = bone_met(shape, pos, dir, way) else {
+        return;
+    };
+    if let Some(slot) = wound.broken.get_mut(limb.index()) {
+        *slot = true;
+    }
+    events.push(EventKind::Fracture {
+        target: wound.target,
+        limb,
+        zone: zone.name.clone(),
+        point,
+    });
 }
 
 /// A plate put over its zone: its shell is the zone's capsule grown by `thickness`.
@@ -528,7 +658,13 @@ pub(crate) fn meet(
         .iter()
         .filter_map(|zone| {
             let (a, b, radius) = frame.zone_capsule(zone)?;
-            Some(ZoneShape { zone, a, b, radius })
+            Some(ZoneShape {
+                zone,
+                a,
+                b,
+                radius,
+                width: zone.radius * frame.r,
+            })
         })
         .collect();
     // A plate takes its thickness off the zone it covers (at most half its radius): the zone
@@ -847,6 +983,21 @@ pub(crate) fn meet(
                     match left {
                         // It has depth to spare: it leaves the zone with what is left.
                         Some(depth) if chord < depth && !exhausted => {
+                            if let Some(shape) = shapes.get(i) {
+                                break_bone(
+                                    shape,
+                                    pos,
+                                    dir,
+                                    Way {
+                                        from: t,
+                                        to: t + chord,
+                                        entry_j: energy,
+                                        depth: left,
+                                    },
+                                    &mut wound,
+                                    events,
+                                );
+                            }
                             let deposited = energy * chord / depth;
                             wound.hit(zone, deposited, chord, left);
                             tissue += chord;
@@ -882,8 +1033,24 @@ pub(crate) fn meet(
                             } else {
                                 left.unwrap_or(chord)
                             };
+                            let depth = depth.min(chord);
+                            if let Some(shape) = shapes.get(i) {
+                                break_bone(
+                                    shape,
+                                    pos,
+                                    dir,
+                                    Way {
+                                        from: t,
+                                        to: t + depth,
+                                        entry_j: energy,
+                                        depth: left,
+                                    },
+                                    &mut wound,
+                                    events,
+                                );
+                            }
                             let at = (ray::along(pos, dir, t), cut.hit.normal, speed, energy);
-                            return Some(stop(p, id, zone, at, depth.min(chord), &mut wound));
+                            return Some(stop(p, id, zone, at, depth, &mut wound));
                         }
                     }
                 }
@@ -961,4 +1128,83 @@ fn walk_fragment(
         pos = ray::along(pos, dir, t + spent + SURFACE_SKIN_M);
     }
     zones
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Sim;
+    use gamecraft_world::{
+        Character, Component, EntityDraft, Health, Terrain, TerrainSource, World,
+    };
+
+    /// A flat world with one soldier standing on the ground, in a running simulation.
+    fn soldier() -> (Sim, EntityId) {
+        let mut world = World::new("bones", 7);
+        world.terrain = Some(Terrain {
+            size_m: 64.0,
+            cell_m: 2.0,
+            source: TerrainSource::Flat { height_m: 0.0 },
+            ..Terrain::default()
+        });
+        let id = world
+            .add_entity(EntityDraft {
+                name: "Soldier".into(),
+                components: vec![
+                    Component::Character(Character::default()),
+                    Component::Health(Health::default()),
+                ],
+                ..EntityDraft::default()
+            })
+            .expect("a valid entity");
+        let mut sim = Sim::new(world).expect("a valid world");
+        sim.step(2);
+        (sim, id)
+    }
+
+    #[test]
+    fn a_broken_bone_is_hashed_apart_from_a_limb_with_no_function_left() {
+        // A leg spent by flesh wounds and a leg broken are both at no function; only the bone
+        // is its own fact in the hash.
+        let (mut spent, id) = soldier();
+        let sound = spent.state_hash();
+        spent
+            .bodies
+            .get_mut(&id)
+            .expect("a body")
+            .limbs
+            .wound(Limb::LegRight, 1.0);
+        let hash_spent = spent.state_hash();
+        assert_ne!(hash_spent, sound, "the limb's function is hashed");
+        let (mut broken, id) = soldier();
+        let limbs = &mut broken.bodies.get_mut(&id).expect("a body").limbs;
+        limbs.fracture(Limb::LegRight);
+        assert_eq!(limbs.of(Limb::LegRight), 0.0);
+        assert!(limbs.any_broken());
+        assert_ne!(broken.state_hash(), hash_spent, "the bone is hashed too");
+        // The same bone mended (nothing does it yet): the spent leg again, bit for bit.
+        broken.bodies.get_mut(&id).expect("a body").limbs.broken[3] = false;
+        assert_eq!(broken.state_hash(), hash_spent);
+        // The flags and the ceiling follow the limbs they name.
+        let limbs = Limbs::default();
+        assert!(!limbs.any_broken() && limbs.broken().is_empty() && limbs.rise_ceiling().is_none());
+        let mut limbs = Limbs::default();
+        limbs.fracture(Limb::ArmLeft);
+        assert_eq!(limbs.broken(), vec![Limb::ArmLeft]);
+        assert_eq!(
+            (limbs.arm_left, limbs.arms(), limbs.rise_ceiling()),
+            (0.0, 0.0, None),
+            "an arm does not keep the body down"
+        );
+        limbs.fracture(Limb::LegLeft);
+        assert_eq!(
+            limbs.rise_ceiling(),
+            Some(crate::stance::broken_leg_upright())
+        );
+        // A broken limb stays broken whatever a later round costs it.
+        limbs.wound(Limb::LegLeft, 0.5);
+        assert!(limbs.is_broken(Limb::LegLeft));
+        assert_eq!(limbs.leg_left, 0.0);
+        assert_eq!(limbs.broken(), vec![Limb::ArmLeft, Limb::LegLeft]);
+    }
 }

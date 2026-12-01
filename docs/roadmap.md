@@ -724,9 +724,12 @@ day):
   and `down` name the zone, `hit` names the plate; a wasmcheck scenario. A character without
   both components is hit as it always was. 2026-12-01: a launcher's `fragmentation` block, a
   round that breaks up in a body by a probability ramp over its entry speed (the fragments
-  stay in the body, the point goes on; a `fragment` event; `decisions.md` of that day).
-  **Open:** a bleed-out and a way to heal; raising a
-  limb's function; the visible pose of a wound (M6).
+  stay in the body, the point goes on; a `fragment` event; `decisions.md` of that day). Bones
+  added the same day: a limb's zone may declare a bone (`bone_radius`, `fracture_above_j`) that
+  a round passing within it breaks; the limb is disabled at once, a broken leg puts the body
+  prone and keeps it there, a `fracture` event says it; the defaults declare none. **Open:** a
+  bleed-out and a way to heal (nothing mends a bone or raises a limb's function); the visible
+  pose of a wound (M6).
 - ~~**Step 4**~~: done 2026-11-29 (`design/ballistics.md`, *As built*): the characters a
   substep may hit come from the cells of the tick (`gamecraft_sim::cells`; `Sim::set_character_lookup`
   keeps the walk over every character as the reference the battle oracles compare against), and

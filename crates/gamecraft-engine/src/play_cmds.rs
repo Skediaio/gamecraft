@@ -55,7 +55,7 @@ const CHARACTERS_DOC: &str = "[{id, name, position, rotation_y_deg, pitch_deg (a
     null, stance: \"stand\" | \"crouch\" | \"prone\", stance_height: 0 to 1, lean: -1 to 1, \
     head_yaw_deg, head_pitch_deg, eye: [x, y, z], pace: 0.25 to 1, vault: {kind, height_m, \
      ticks, done, from, to} | null (the move it is on, from the press to the landing), \
-     limbs?: {arm_left, arm_right, leg_left, leg_right}}";
+     limbs?: {arm_left, arm_right, leg_left, leg_right, broken?: [limb, ...]}}";
 
 const INPUT_DOC: &str = "{entity, forward, right, yaw_deg, pitch_deg, run, jump, interact, fire, \
     aiming, face: [x, z] | null, face_entity: id | null, face_pitch, stance, stance_height, \
@@ -134,14 +134,22 @@ fn characters(sim: &Sim) -> Vec<Value> {
 }
 
 /// `{arm_left, arm_right, leg_left, leg_right}`: how much function each limb has left, 1
-/// sound to 0 disabled.
+/// sound to 0 disabled; `broken`, only while any bone is, the limbs whose bone a round broke
+/// (`leg_right`): a broken leg keeps the body prone.
 fn limbs_json(limbs: Limbs) -> Value {
-    json!({
+    let mut json = json!({
         "arm_left": limbs.arm_left,
         "arm_right": limbs.arm_right,
         "leg_left": limbs.leg_left,
         "leg_right": limbs.leg_right,
-    })
+    });
+    if let Value::Object(fields) = &mut json
+        && limbs.any_broken()
+    {
+        let broken: Vec<&str> = limbs.broken().iter().map(|l| l.name()).collect();
+        fields.insert("broken".to_owned(), json!(broken));
+    }
+    json
 }
 
 /// The `hash` parameter shared by `sim.step` and `sim.state`.
