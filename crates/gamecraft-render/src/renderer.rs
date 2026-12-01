@@ -12,11 +12,14 @@ use crate::held::{self, Carried, Held};
 use crate::hlod::{self, Cell, CellPlan, Content, FAR_M, HORIZON_M, Merged, NEAR_MIN_M};
 use crate::keyframes;
 use crate::light;
+use crate::locomotion::LocomotionState;
 use crate::mesh::{self, MeshData};
 use crate::model::{self, Alpha, ModelMaterial, TexRef};
 use crate::plants::{self, PartKind, PlantImage};
 use crate::playback::{self, Playback, Shot};
+use crate::pose::Motion;
 use crate::reticle;
+use crate::rig::{BodyMotion, CharacterRig};
 use crate::road_surface::{self, FailedSurface, ResidentSurface};
 use crate::roads::RoadLook;
 use crate::shadows::{self, ShadowFilter};
@@ -107,6 +110,9 @@ const LAZY_VERTICES_PER_FRAME: usize = 65_536;
 
 /// A character that is down lies on its side; the base of its body is turned about this.
 const LYING_DEG: f64 = 90.0;
+/// How far one picture's clock runs a character's locomotion at most, seconds: the time since
+/// the picture before, cut here, so that a pause or a hitch does not make the clips race on.
+const POSE_DT_MAX_S: f64 = 0.25;
 
 /// A device without a window (native), or an error that says why there is none.
 #[cfg(not(target_arch = "wasm32"))]
@@ -866,6 +872,32 @@ struct CharacterGroup {
     body: Body,
     /// Its row among [`Built::models`] when it draws a model.
     model: Option<usize>,
+    /// The locomotion of each character, by its place among the ids ([`LocomotionState`]):
+    /// what still plays, from frame to frame.
+    locomotion: Vec<LocomotionState>,
+    /// The skinned items' instance list changed since the frame before posed them: matrices
+    /// and palettes go together then ([`vc::Renderer::set_skinned_instances`]).
+    resend: bool,
+    /// The palette each character was last given, by its place among the ids and in the order
+    /// of its skeleton's joints: what the renderer handed VisionCraft ([`Self::last_of`]),
+    /// kept for a character the list leaves out too (what it carries is posed with it).
+    last: Vec<Vec<Mat4>>,
+    /// The group draws gear skinned on the canonical skeleton ([`model::ModelData::wearable`]):
+    /// each entry in the frame of the character that wears it, not on its socket, and with
+    /// the wearer's palette by joint name.
+    on_skeleton: bool,
+    /// Per character, by its place among the ids: the fit and the posed globals its body was
+    /// drawn with when it was posed this frame, for what is mounted on its bone sockets.
+    posed: Vec<Option<(Mat4, Vec<Mat4>)>>,
+}
+
+impl CharacterGroup {
+    /// The palette the last frame gave the body of the character `entity` (worn or own),
+    /// when the group has the character.
+    fn last_of(&self, entity: EntityId) -> Option<&[Mat4]> {
+        let at = self.ids.iter().position(|&id| id == entity)?;
+        self.last.get(at).map(Vec::as_slice)
+    }
 }
 
 impl CharacterGroup {
@@ -886,7 +918,11 @@ impl CharacterGroup {
                 left_out.push(at);
                 continue;
             };
-            instances.push(on_frame(world, e, path, || character_pose(e, self.body)));
+            instances.push(if self.on_skeleton {
+                character_pose(e, self.body)
+            } else {
+                on_frame(world, e, path, || character_pose(e, self.body))
+            });
         }
         (instances, left_out)
     }
@@ -1081,6 +1117,80 @@ fn on_frame(world: &World, e: &Entity, path: &[String], own: impl Fn() -> Mat4) 
     e.model()
         .and_then(|model| attachments::pose(world, e, model, path, own()))
         .unwrap_or_else(own)
+}
+
+/// The palettes of an item's instances from the palettes of a posed skeleton, joint by joint
+/// name: borrowed as they are when the item's skin is the skeleton's own in the same order,
+/// else each remapped (a joint the skeleton lacks is the identity). `None` for a palette of
+/// another size than the skeleton's.
+fn remapped_from<'a>(
+    palettes: &[&'a [Mat4]],
+    names: &[String],
+    skeleton: &crate::pose::Skeleton,
+) -> Option<Vec<Cow<'a, [Mat4]>>> {
+    let order: Vec<Option<usize>> = names.iter().map(|name| skeleton.joint(name)).collect();
+    let own = order.iter().enumerate().all(|(k, at)| *at == Some(k));
+    let mut given = Vec::with_capacity(palettes.len());
+    for palette in palettes {
+        if palette.len() != skeleton.len() {
+            return None;
+        }
+        if own {
+            given.push(Cow::Borrowed(*palette));
+        } else {
+            given.push(Cow::Owned(
+                order
+                    .iter()
+                    .map(|at| {
+                        at.and_then(|at| palette.get(at))
+                            .copied()
+                            .unwrap_or(Mat4::IDENTITY)
+                    })
+                    .collect(),
+            ));
+        }
+    }
+    Some(given)
+}
+
+/// The palettes as the renderer takes them: a slice each.
+fn as_slices<'a>(given: &'a [Cow<'a, [Mat4]>]) -> Vec<&'a [Mat4]> {
+    given
+        .iter()
+        .map(|c| match c {
+            Cow::Borrowed(slice) => *slice,
+            Cow::Owned(owned) => owned.as_slice(),
+        })
+        .collect()
+}
+
+/// Each palette in its place ([`vc::Renderer::set_instance_palette`]): how many were given
+/// when one is refused.
+fn send_palettes(
+    renderer: &mut vc::Renderer,
+    item: vc::ItemId,
+    given: &[&[Mat4]],
+) -> Result<usize, String> {
+    for (i, palette) in given.iter().enumerate() {
+        renderer.set_instance_palette(item, i, palette)?;
+    }
+    Ok(given.len())
+}
+
+/// The motion to pose the character `id` of the last synced `world` with: what the host hands
+/// over of its body ([`WorldRenderer::set_bodies`]) under its measures and facing; standing
+/// tall and still for a character the host says nothing of, or that the world no longer has.
+fn motion_of(
+    world: Option<&World>,
+    id: EntityId,
+    bodies: &BTreeMap<EntityId, BodyMotion>,
+) -> Motion {
+    let Some(e) = world.and_then(|w| w.entity(id)) else {
+        return Motion::default();
+    };
+    let body = bodies.get(&id).copied().unwrap_or_default();
+    e.character()
+        .map_or(Motion::default(), |c| body.motion(c, e.rotation_y_deg))
 }
 
 /// Where a character item draws `e`: standing at its position, turned to its facing, or
@@ -1433,6 +1543,10 @@ pub struct WorldRenderer {
     problems: Vec<String>,
     /// Problems of setting the renderer up, repeated with every sync.
     setup_problems: Vec<String>,
+    /// What the simulation has of the characters' bodies, by entity ([`Self::set_bodies`]).
+    bodies: BTreeMap<EntityId, BodyMotion>,
+    /// The clock of the picture before, for how far a character's clips ran.
+    last_time_s: Option<f64>,
     /// Asset files the host handed over, by path inside a pack's `assets/` folder.
     asset_files: BTreeMap<String, Vec<u8>>,
     /// The cooked far levels of the open project ([`far_cache`]): the host's folder when it
@@ -1535,6 +1649,21 @@ struct ResidentModel {
     movers: Vec<Mover>,
     /// The file's animation (its nodes and clips); `None` when it has none that could be read.
     animation: Option<model::Animation>,
+    /// The skins of its file that were read ([`model::SkinData`]): what its skinned prims are
+    /// bound by. Empty for a model without skins.
+    skins: Vec<model::SkinData>,
+    /// The rig of a character's model ([`rig::CharacterRig`]): `None` when its skin is not the
+    /// canonical humanoid's or it has no stance clips, and it is drawn in its bind pose; said
+    /// when a character shows the model ([`Scene::models`]), with why.
+    rig: Option<CharacterRig>,
+    /// Why the model has no rig ([`model::ModelData::rig_missing`]).
+    rig_missing: Option<String>,
+    /// Gear worn on the canonical skeleton ([`model::ModelData::wearable`]): a character's
+    /// attachment in it is drawn in the wearer's frame with the wearer's palette.
+    wearable: bool,
+    /// The nodes of the wearer the model hides while worn
+    /// ([`model::ModelData::gear_hides`]).
+    gear_hides: Vec<String>,
     /// The reticles its nodes declare ([`crate::reticle`]), each with its lens's frame in the
     /// model's own axes. Empty for a model without.
     reticles: Vec<gamecraft_project::Reticle>,
@@ -1572,10 +1701,16 @@ struct Variant {
 
 /// One level of detail of a model on the GPU: the meshes it draws (one per material and set
 /// of levels that share them) and their triangles. A mesh every level draws is in each.
-/// `triangles` counts every triangle of the level, the parts at rest's and the moving ones'
-/// ([`ResidentModel::movers`]); `parts` holds the parts at rest only.
+/// `triangles` counts every triangle of the level, the parts at rest's, the moving ones'
+/// ([`ResidentModel::movers`]) and the skinned ones'; `parts` holds the parts at rest only,
+/// and `skinned` the skinned prims ([`model::Prim::skin`]): a static model draws those in its
+/// bind pose as any part of its item, and a character's through a skinned item of their own,
+/// posed by a palette per instance (the finest level's only: a skinned item has one level).
 struct ResidentLevel {
     parts: Vec<(vc::MeshId, vc::MaterialId)>,
+    /// The skinned prims that draw at this level: a mesh, its material and its skin among
+    /// the model's ([`ResidentModel::skins`]).
+    skinned: Vec<(vc::MeshId, vc::MaterialId, usize)>,
     triangles: u64,
 }
 
@@ -1593,14 +1728,28 @@ struct Mover {
     levels: Vec<ResidentLevel>,
 }
 
-/// One item of a row of a model: the parts at rest, or those of one mover; every item of a
-/// row has the row's instances.
+/// One item of a row of a model: the parts at rest, those of one mover, or one skinned prim;
+/// every item of a row has the row's instances.
 struct RowItem {
     item: vc::ItemId,
     /// The animated node the item's parts move with; `None` for the parts at rest.
     mover: Option<usize>,
     /// Where `set_instances` put each instance of the list ([`vc::Renderer::instance_order`]).
     order: Vec<u32>,
+    /// A skinned item ([`vc::Renderer::add_skinned_item`]): its mesh's palette and the skin of
+    /// the model it is bound by; `None` for a plain item.
+    skin: Option<SkinItem>,
+}
+
+/// What a skinned item needs to pose its instances: the size of its mesh's palette (its skin's
+/// joint count in the file), and which skin of the resident model it is (whose joint names
+/// order the palette the host computes).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SkinItem {
+    /// How many matrices a palette of the item has.
+    joints: usize,
+    /// The skin among [`ResidentModel::skins`].
+    skin: usize,
 }
 
 impl ResidentModel {
@@ -1629,6 +1778,9 @@ struct RowSource<'a> {
     levels: &'a [ResidentLevel],
     /// The parts that move with the file's animation, among the levels drawn.
     movers: &'a [Mover],
+    /// The skinned prims of the finest level drawn, each its own skinned item with the row's
+    /// instances ([`RowItem::skin`]): a mesh, its material and its skin among the model's.
+    skinned: &'a [(vc::MeshId, vc::MaterialId, usize)],
     /// Where each level ends: by what decides the levels, and by the component, the file and
     /// the rule alone.
     ends: (Vec<f64>, Vec<f64>),
@@ -1782,6 +1934,8 @@ impl WorldRenderer {
             water_env: None,
             problems: setup_problems.clone(),
             setup_problems,
+            bodies: BTreeMap::new(),
+            last_time_s: None,
             asset_files: BTreeMap::new(),
             far_cache: far_cache::FarCache::new(),
             assets_revision: 0,
@@ -2312,6 +2466,7 @@ impl WorldRenderer {
         let (view, proj, eye) = self.aim(camera, aspect, time_s, self.lod_scale, cascades);
         self.place_held(camera, time_s);
         self.pose(time_s);
+        self.skin(time_s);
         self.show_flashes(time_s, view, eye);
         self.place_far_cells(eye, self.lod_scale, false);
         self.place_reticle_dots(camera, aspect, self.size.1, time_s);
@@ -2495,9 +2650,14 @@ impl WorldRenderer {
                 // now; what a play moved is put back from there.
                 let order = vc::Renderer::instance_order(&instances);
                 for item in &group.items {
-                    self.renderer.set_instances(item.item, &instances);
+                    // A skinned item's instances go with their palettes, when the frame poses
+                    // it ([`WorldRenderer::skin`]).
+                    if item.skin.is_none() {
+                        self.renderer.set_instances(item.item, &instances);
+                    }
                     self.posed.retain(|(moved, _, _)| *moved != item.item);
                 }
+                group.resend = true;
                 for item in &mut group.items {
                     item.order.clone_from(&order);
                 }
@@ -2515,6 +2675,306 @@ impl WorldRenderer {
                 group.instances = instances;
             }
             group.left_out = left_out;
+        }
+    }
+
+    /// How many items the last build made skinned ([`vc::Renderer::add_skinned_item`]): one
+    /// per skinned prim a character's model draws (a count for tests).
+    pub fn skinned_items(&self) -> usize {
+        self.built
+            .characters
+            .iter()
+            .flat_map(|g| g.items.iter())
+            .filter(|item| item.skin.is_some())
+            .count()
+    }
+
+    /// What the simulation has of the characters' bodies for the frames and pictures to come
+    /// ([`BodyMotion`]): the posture each is in and how it moves, by entity. A character the
+    /// map leaves out stands tall and still. Hand it over before every frame with what
+    /// changed; nothing of it is kept in a document or hashed, and a world whose models are
+    /// not skinned on the canonical skeleton draws the same with any of it.
+    pub fn set_bodies(&mut self, bodies: BTreeMap<EntityId, BodyMotion>) {
+        self.bodies = bodies;
+    }
+
+    /// The joint palette the last frame or picture gave the body of the character `entity`,
+    /// in the order of its skeleton's joints ([`rig::CharacterRig`]): what the renderer handed
+    /// VisionCraft. `None` when its model is not posed, or before the first frame.
+    pub fn character_palette(&self, entity: EntityId) -> Option<&[Mat4]> {
+        self.built.characters.iter().find_map(|g| g.last_of(entity))
+    }
+
+    /// Poses the characters whose model is skinned on the canonical skeleton
+    /// ([`CharacterRig`]): the stance pose, or the clip its locomotion plays, from the body the
+    /// host hands over ([`Self::set_bodies`]) with the character's measures and facing in the
+    /// last synced world. A character the host says nothing of stands tall and still. Every
+    /// skinned item then gets its instances' palettes: with their matrices when the list
+    /// changed since the frame before ([`Self::move_characters`]), each in its place
+    /// otherwise, where the same palette again is nothing. Then the gear: a garment skinned on
+    /// the wearer's skeleton ([`CharacterGroup::on_skeleton`]) is drawn in the wearer's frame
+    /// with the wearer's palette, remapped joint by joint by name; a rigid item on a socket
+    /// under a joint of a posed body follows the joint (the socket's frame, moved by how far
+    /// the joint moved from its rest and by the body's fit). The clock is the picture's: a
+    /// character's clips run from the picture before, by at most [`POSE_DT_MAX_S`], so a pause
+    /// or a hitch does not make them race on. Nothing is drawn for a palette VisionCraft
+    /// refuses: said, and the item stays as it was.
+    fn skin(&mut self, time_s: f64) {
+        let dt = self
+            .last_time_s
+            .map_or(0.0, |before| (time_s - before).min(POSE_DT_MAX_S));
+        self.last_time_s = Some(time_s);
+        let dt = if dt.is_finite() && dt > 0.0 { dt } else { 0.0 };
+        let world = self.last_world.as_ref();
+        let sockets = world.map(World::all_model_sockets);
+        let Self {
+            renderer,
+            built,
+            models,
+            bodies,
+            ..
+        } = self;
+        let mut characters = std::mem::take(&mut built.characters);
+        let mut refused = None;
+        // The body group of each character that was posed this frame: where its palette, its
+        // fit and its globals are.
+        let mut bodies_posed: BTreeMap<EntityId, usize> = BTreeMap::new();
+
+        // The bodies: the models posed by their own rig. The palettes are kept by character,
+        // the hidden one's too (what it carries is posed with it), and so are the fit and the
+        // globals of the pose, for what is mounted on a bone socket.
+        for (gi, group) in characters.iter_mut().enumerate() {
+            if group.items.iter().all(|item| item.skin.is_none()) {
+                continue;
+            }
+            let Some(row) = group.model.and_then(|i| built.models.get(i)) else {
+                continue;
+            };
+            let Some(Ok(m)) = models.get(&row.asset) else {
+                continue;
+            };
+            let Some(rig) = &m.rig else {
+                continue;
+            };
+            group.last.clear();
+            group.posed.clear();
+            for (at, id) in group.ids.iter().enumerate() {
+                let motion = motion_of(world, *id, bodies);
+                let drawn = match (rig.locomotion.as_ref(), group.locomotion.get_mut(at)) {
+                    (Some(set), Some(state)) => state.step(set, &rig.skeleton, &motion, dt).drawn,
+                    _ => rig.skeleton.stance(&rig.stance, &motion),
+                };
+                group
+                    .posed
+                    .push(Some((drawn.fit, rig.skeleton.globals(&drawn.pose))));
+                group.last.push(drawn.palette(&rig.skeleton));
+                bodies_posed.insert(*id, gi);
+            }
+            // Each skinned item gets its instances' palettes, in the order of the list.
+            let mut listed: Vec<&[Mat4]> = Vec::with_capacity(group.ids.len());
+            for (at, palette) in group.last.iter().enumerate() {
+                if !group.left_out.contains(&at) {
+                    listed.push(palette.as_slice());
+                }
+            }
+            for item in group.items.iter().filter(|item| item.skin.is_some()) {
+                let Some(skin) = item.skin else {
+                    continue;
+                };
+                let Some(bound) = m.skins.get(skin.skin) else {
+                    continue;
+                };
+                let Some(given) = remapped_from(&listed, &bound.names, &rig.skeleton) else {
+                    continue;
+                };
+                let outcome = if group.resend {
+                    renderer
+                        .set_skinned_instances(item.item, &group.instances, &as_slices(&given))
+                        .map(|_| given.len())
+                } else {
+                    send_palettes(renderer, item.item, &as_slices(&given))
+                };
+                if let Err(e) = outcome {
+                    refused = Some(e);
+                }
+            }
+        }
+
+        // Gear on the skeleton: each entry with its wearer's palette, by joint name. What is
+        // mounted on a bone socket of a posed body follows the joint: the socket's frame in
+        // the body, moved by how far the joint moved from its rest and by the body's fit.
+        for group in &characters {
+            let Some(row) = group.model.and_then(|i| built.models.get(i)) else {
+                continue;
+            };
+            let Some(Ok(m)) = models.get(&row.asset) else {
+                continue;
+            };
+            if group.on_skeleton {
+                // Per skin of the gear, the palette of each listed wearer in the order of the
+                // list: one per instance, whatever the number of the gear's skinned items
+                // (every item takes the list whole: one palette per item was refused past the
+                // first instance, and on a changed list took the matrices with it).
+                let skins: BTreeSet<usize> = group
+                    .items
+                    .iter()
+                    .filter_map(|item| item.skin.map(|s| s.skin))
+                    .collect();
+                let mut per_skin: BTreeMap<usize, Vec<Cow<'_, [Mat4]>>> = BTreeMap::new();
+                for (at, id) in group.ids.iter().enumerate() {
+                    if group.left_out.contains(&at) {
+                        continue;
+                    }
+                    let Some(wi) = bodies_posed.get(id) else {
+                        continue;
+                    };
+                    let Some(wearer) = characters.get(*wi) else {
+                        continue;
+                    };
+                    let Some(worn_at) = wearer.ids.iter().position(|&w| w == *id) else {
+                        continue;
+                    };
+                    let Some(palette) = wearer.last.get(worn_at) else {
+                        continue;
+                    };
+                    let Some(rig) = wearer
+                        .model
+                        .and_then(|i| built.models.get(i))
+                        .and_then(|r| models.get(&r.asset))
+                        .and_then(|m| m.as_ref().ok())
+                        .and_then(|m| m.rig.as_ref())
+                    else {
+                        continue;
+                    };
+                    for &skin in &skins {
+                        let Some(bound) = m.skins.get(skin) else {
+                            continue;
+                        };
+                        let Some(one) =
+                            remapped_from(&[palette.as_slice()][..], &bound.names, &rig.skeleton)
+                        else {
+                            continue;
+                        };
+                        if let Some(one) = one.into_iter().next() {
+                            per_skin.entry(skin).or_default().push(one);
+                        }
+                    }
+                }
+                for item in &group.items {
+                    let given = item.skin.and_then(|s| per_skin.get(&s.skin));
+                    let outcome = match (item.skin, given) {
+                        (Some(_), Some(given)) if group.resend => renderer
+                            .set_skinned_instances(item.item, &group.instances, &as_slices(given))
+                            .map(|_| given.len()),
+                        (Some(_), Some(given)) => {
+                            send_palettes(renderer, item.item, &as_slices(given))
+                        }
+                        (None, _) if group.resend => {
+                            renderer.set_instances(item.item, &group.instances);
+                            Ok(0)
+                        }
+                        _ => Ok(0),
+                    };
+                    if let Err(e) = outcome {
+                        refused = Some(e);
+                    }
+                }
+                continue;
+            }
+            for (at, id) in group.ids.iter().enumerate() {
+                if group.left_out.contains(&at) {
+                    continue;
+                }
+                let path = group.paths.get(at).map_or(&[][..], Vec::as_slice);
+                let Some(first) = path.first() else {
+                    continue;
+                };
+                let Some(e) = world.and_then(|w| w.entity(*id)) else {
+                    continue;
+                };
+                let Some(model) = e.model() else {
+                    continue;
+                };
+                let Some(joint) = sockets
+                    .and_then(|s| s.get(&model.asset))
+                    .and_then(|s| s.get(first))
+                    .and_then(|s| s.joint.as_deref())
+                else {
+                    continue;
+                };
+                let Some(worn) = bodies_posed
+                    .get(id)
+                    .and_then(|&wi| characters.get(wi))
+                    .and_then(|g| g.ids.iter().position(|&w| w == *id).map(|at| (g, at)))
+                else {
+                    continue;
+                };
+                let Some((fit, globals)) = worn.0.posed.get(worn.1).and_then(|p| p.as_ref()) else {
+                    continue;
+                };
+                let Some(rig) = worn
+                    .0
+                    .model
+                    .and_then(|i| built.models.get(i))
+                    .and_then(|r| models.get(&r.asset))
+                    .and_then(|m| m.as_ref().ok())
+                    .and_then(|m| m.rig.as_ref())
+                else {
+                    continue;
+                };
+                let Some(j) = rig.skeleton.joint(joint) else {
+                    continue;
+                };
+                let rest = rig
+                    .skeleton
+                    .rig
+                    .rest_space()
+                    .get(j)
+                    .copied()
+                    .unwrap_or(Mat4::IDENTITY);
+                let moved = globals.get(j).copied().unwrap_or(Mat4::IDENTITY) * rest.inverse();
+                let Some(w) = world else {
+                    continue;
+                };
+                let Some(rel) = attachments::relative(w, e, model, path) else {
+                    continue;
+                };
+                let own = character_pose(e, group.body);
+                let frame = ((own * fit * moved).as_dmat4() * rel).as_mat4();
+                let Some(listed) = group.listed_at(at) else {
+                    continue;
+                };
+                for item in &group.items {
+                    renderer.set_instance(item.item, listed, frame);
+                }
+                if let Some(row) = group.model.and_then(|i| built.models.get_mut(i))
+                    && let Some(slot) = row.instances.get_mut(listed)
+                {
+                    *slot = frame;
+                }
+            }
+        }
+        for group in &mut characters {
+            group.resend = false;
+        }
+        built.characters = characters;
+        if let Some(e) = self.renderer.take_palette_error() {
+            let line = format!(
+                "skinned characters could not be given their joint palettes and are not drawn \
+                 until there is room: {e}"
+            );
+            if !self.problems.contains(&line) {
+                self.problems.push(line);
+            }
+        }
+        if let Some(e) = refused {
+            let line = format!(
+                "a character's joint palette was refused, so its body is drawn as it was last \
+                 posed: {e}"
+            );
+            if !self.problems.contains(&line) {
+                self.problems.push(line);
+            }
         }
     }
 
@@ -2886,6 +3346,7 @@ impl WorldRenderer {
         );
         self.place_held(&request.camera, request.time_s);
         self.pose(request.time_s);
+        self.skin(request.time_s);
         self.show_flashes(request.time_s, view, eye);
         // A picture is settled: every far cell by its distance alone, at the highest quality.
         self.place_far_cells(eye, 1.0, true);
@@ -2903,7 +3364,28 @@ impl WorldRenderer {
         if let Some((own, _)) = exposures {
             self.renderer.set_exposure(own);
         }
+        // VisionCraft v0.2.2 makes the skinned twins of its pipelines for the live quality
+        // only, and a picture draws with its own: with a skinned item in the scene the live
+        // quality is the picture's for the picture, and back after it (else the picture's
+        // passes and the skinned pipelines disagree on the sample count, and nothing draws).
+        let picture_quality = request
+            .shadow_filter
+            .map_or(vc::Quality::HIGH, still_quality);
+        let live = live_quality(self.quality, self.shadow_filter);
+        let swap = self
+            .built
+            .characters
+            .iter()
+            .any(|g| g.items.iter().any(|i| i.skin.is_some()))
+            && (live.msaa != picture_quality.msaa
+                || live.fast_shading != picture_quality.fast_shading);
+        if swap {
+            self.renderer.set_quality(picture_quality);
+        }
         let rgba = self.still(width, height, view, proj, eye, request.shadow_filter);
+        if swap {
+            self.renderer.set_quality(live);
+        }
         if let Some((_, world)) = exposures {
             self.renderer.set_exposure(world);
         }
@@ -3851,6 +4333,21 @@ fn free_hlod(r: &mut vc::Renderer, built: HlodBuilt) {
 /// What one level of detail of a model draws of its uploaded prims: with `node` `None` the
 /// parts at rest (those of no mover, and of the movers in `at_rest`, which could not be made),
 /// else the parts that move with that animated node.
+/// `material` as an entity's emissive override `glow` varies it ([`Scene::glowing`]); the
+/// material itself without an override.
+fn shining(
+    scene: &mut Scene<'_>,
+    m: &ResidentModel,
+    material: vc::MaterialId,
+    glow: Option<&Emissive>,
+    variants: &mut [Option<vc::MaterialId>],
+) -> vc::MaterialId {
+    match glow {
+        Some(glow) => scene.glowing(m, material, glow, variants),
+        None => material,
+    }
+}
+
 fn level_parts(
     uploaded: &[Option<(vc::MeshId, vc::MaterialId, u64)>],
     data: &model::ModelData,
@@ -3859,9 +4356,11 @@ fn level_parts(
     at_rest: &[usize],
 ) -> ResidentLevel {
     let mut parts = Vec::new();
+    let mut skinned = Vec::new();
     let mut triangles = 0u64;
     for (i, (part, &mask)) in uploaded.iter().zip(&data.lods.drawn_at).enumerate() {
-        let mover = data.prims.get(i).and_then(|p| p.mover);
+        let prim = data.prims.get(i);
+        let mover = prim.and_then(|p| p.mover);
         let mine = match node {
             None => mover.is_none_or(|m| at_rest.contains(&m)),
             Some(node) => mover == Some(node),
@@ -3870,11 +4369,21 @@ fn level_parts(
             && mine
             && mask >> level & 1 == 1
         {
-            parts.push((*mesh, *material));
+            // A skinned prim is drawn by an item of its own when a character wears the model
+            // ([`Scene::add_model_item`]); its triangles count at the level all the same.
+            if let Some(skin) = prim.and_then(|p| p.skin) {
+                skinned.push((*mesh, *material, skin));
+            } else {
+                parts.push((*mesh, *material));
+            }
             triangles += count;
         }
     }
-    ResidentLevel { parts, triangles }
+    ResidentLevel {
+        parts,
+        skinned,
+        triangles,
+    }
 }
 
 /// One instance of a row of a model, with what poses it.
@@ -4162,6 +4671,46 @@ fn free(r: &mut vc::Renderer, built: &mut Built) {
 }
 
 /// Uploads a plain mesh.
+/// The mesh of a prim as the renderer takes it: with its skin when it has one
+/// ([`model::Prim::skin`]), the joints and weights of every vertex against a palette of its
+/// skin's joint count. An error, never a panic, for a prim whose skin is not the file's or
+/// too large for a palette (the reader refuses such a skin before, so its primitives are
+/// rigid ones).
+fn mesh_of<'a>(
+    prim: &'a model::Prim,
+    skins: &'a [model::SkinData],
+) -> Result<vc::Mesh<'a>, String> {
+    let skin = if let Some(at) = prim.skin {
+        let joints = skins
+            .get(at)
+            .ok_or_else(|| format!("a primitive's skin {at} is not among the file's skins"))?
+            .joints
+            .len();
+        if joints == 0 || joints > usize::from(vc::MAX_JOINTS) {
+            return Err(format!(
+                "a skin of {joints} joints, where a palette holds 1 to {}",
+                vc::MAX_JOINTS
+            ));
+        }
+        Some(vc::MeshSkin {
+            palette: u16::try_from(joints).unwrap_or(vc::MAX_JOINTS),
+            joints: &prim.joints,
+            weights: &prim.weights,
+        })
+    } else {
+        None
+    };
+    Ok(vc::Mesh {
+        positions: &prim.positions,
+        normals: &prim.normals,
+        indices: &prim.indices,
+        face_ids: None,
+        uvs: Some(&prim.uvs),
+        wind: None,
+        skin,
+    })
+}
+
 fn upload_mesh(r: &mut vc::Renderer, m: &MeshData) -> Result<vc::MeshId, String> {
     r.add_mesh(&vc::Mesh {
         positions: &m.positions,
@@ -4419,7 +4968,14 @@ fn levels_of(
     let coarsest = levels
         .last()
         .into_iter()
-        .flat_map(|level| level.parts.iter().copied())
+        .flat_map(|level| {
+            level.parts.iter().copied().chain(
+                level
+                    .skinned
+                    .iter()
+                    .map(|&(mesh, material, _)| (mesh, material)),
+            )
+        })
         .chain(
             movers
                 .iter()
@@ -4462,6 +5018,11 @@ fn upload_model(
         read: data.lods.read.clone(),
         movers: Vec::new(),
         animation: data.animation.clone(),
+        skins: data.skins.clone(),
+        rig: data.rig.clone(),
+        rig_missing: data.rig_missing.clone(),
+        wearable: data.wearable,
+        gear_hides: data.gear_hides.clone(),
         reticles: data.reticles.clone(),
         warnings: data.warnings.clone(),
         meshes: Vec::new(),
@@ -4538,15 +5099,7 @@ fn upload_model(
         // What this prim draws with when some of the model's nodes are hidden.
         let mask = drawn_at(&data, i);
         out.prim_materials.insert((prim.material, mask), material);
-        let mesh = r.add_mesh(&vc::Mesh {
-            positions: &prim.positions,
-            normals: &prim.normals,
-            indices: &prim.indices,
-            face_ids: None,
-            uvs: Some(&prim.uvs),
-            wind: None,
-            skin: None,
-        });
+        let mesh = mesh_of(prim, &data.skins).and_then(|mesh| r.add_mesh(&mesh));
         match mesh {
             Ok(mesh) => {
                 out.meshes.push(mesh);
@@ -4614,15 +5167,7 @@ fn build_variant(
             cpu.push(None);
             continue;
         };
-        let mesh = r.add_mesh(&vc::Mesh {
-            positions: &prim.positions,
-            normals: &prim.normals,
-            indices: &prim.indices,
-            face_ids: None,
-            uvs: Some(&prim.uvs),
-            wind: None,
-            skin: None,
-        });
+        let mesh = mesh_of(prim, &data.skins).and_then(|mesh| r.add_mesh(&mesh));
         match mesh {
             Ok(mesh) => {
                 meshes.push(mesh);
@@ -5343,9 +5888,19 @@ impl Scene<'_> {
                         .flatten()
                         .map(|glow| (glow.color.map(f32::to_bits), glow.strength.to_bits())),
                 };
-                sets.entry((key, hidden_nodes(model, sockets, &s.path)))
-                    .or_default()
-                    .push(s.clone());
+                // What the mounts on the model hide, and what gear skinned on the skeleton
+                // that the entity wears hides of its body (declared in the gear's file).
+                let mut hidden = hidden_nodes(model, sockets, &s.path);
+                for shown in shown(model) {
+                    if let Some(Ok(gear)) = resident.get(&shown.asset)
+                        && gear.wearable
+                    {
+                        hidden.extend(gear.gear_hides.iter().cloned());
+                    }
+                }
+                hidden.sort();
+                hidden.dedup();
+                sets.entry((key, hidden)).or_default().push(s.clone());
             }
             // In the order of the first entity that shows the set, as the entities come.
             let mut sets: Vec<(SetKey, Vec<Source<'_>>)> = sets.into_iter().collect();
@@ -5408,10 +5963,15 @@ impl Scene<'_> {
                 let nothing_moves = movers
                     .iter()
                     .all(|m| m.levels.iter().all(|l| l.parts.is_empty()));
-                if levels.iter().all(|l| l.parts.is_empty()) && nothing_moves {
+                if levels
+                    .iter()
+                    .all(|l| l.parts.is_empty() && l.skinned.is_empty())
+                    && nothing_moves
+                {
                     continue;
                 }
-                let parts: Vec<(vc::MeshId, vc::MaterialId, f32)> = levels
+                // The parts at rest, rigid: one per level, each until its level ends.
+                let rigid: Vec<(vc::MeshId, vc::MaterialId, f32)> = levels
                     .iter()
                     .zip(&until_m)
                     .flat_map(|(level, &end)| {
@@ -5421,6 +5981,14 @@ impl Scene<'_> {
                             .map(move |&(mesh, material)| (mesh, material, end as f32))
                     })
                     .collect();
+                // The skinned prims ([`model::Prim::skin`]). A static model draws them in its
+                // bind pose, as parts of its item at every level as a rigid twin's would be. A
+                // character's model draws the finest level's each through a skinned item of its
+                // own, posed by a palette per instance ([`Scene::skinned_item`]); a skinned
+                // twin of a coarser level is left out (a skinned item has one level).
+                let worn: Vec<(vc::MeshId, vc::MaterialId, usize)> = levels
+                    .first()
+                    .map_or_else(Vec::new, |level| level.skinned.clone());
                 // An emissive override: every material of these entities' model glows with it,
                 // a variant of the asset's material for each.
                 let glow = key.emissive.map(|(color, strength)| Emissive {
@@ -5428,20 +5996,28 @@ impl Scene<'_> {
                     strength: f64::from_bits(strength),
                 });
                 let mut variants = vec![None; m.materials.len()];
-                let parts: Vec<(vc::MeshId, vc::MaterialId, f32)> = match &glow {
-                    Some(glow) => parts
-                        .into_iter()
-                        .map(|(mesh, material, end)| {
-                            (mesh, self.glowing(m, material, glow, &mut variants), end)
-                        })
-                        .collect(),
-                    None => parts,
-                };
                 let (characters, statics): (Vec<Source<'_>>, Vec<Source<'_>>) = entities
                     .iter()
                     .cloned()
                     .partition(|s| s.entity.character().is_some());
                 if !statics.is_empty() {
+                    let mut parts: Vec<(vc::MeshId, vc::MaterialId, f32)> = Vec::new();
+                    for &(mesh, material, end) in &rigid {
+                        parts.push((
+                            mesh,
+                            shining(self, m, material, glow.as_ref(), &mut variants),
+                            end,
+                        ));
+                    }
+                    for (level, &end) in levels.iter().zip(&until_m) {
+                        for &(mesh, material, _) in &level.skinned {
+                            parts.push((
+                                mesh,
+                                shining(self, m, material, glow.as_ref(), &mut variants),
+                                end as f32,
+                            ));
+                        }
+                    }
                     let instances: Vec<Mat4> = statics
                         .iter()
                         .filter_map(|s| Some(static_pose(world, s.entity, s.model()?, &s.path)))
@@ -5454,6 +6030,7 @@ impl Scene<'_> {
                             parts: &parts,
                             levels,
                             movers,
+                            skinned: &[],
                             ends: (until_m.clone(), own_until_m.clone()),
                             glow: glow.as_ref().map(|glow| (glow, variants.as_mut_slice())),
                         },
@@ -5466,17 +6043,56 @@ impl Scene<'_> {
                 }
                 if !characters.is_empty() {
                     let body = Body::Model { size: 1.0 };
+                    // Gear on the skeleton stands in the wearer's frame; anything else on
+                    // its socket.
+                    let on_skeleton = m.wearable;
                     let instances: Vec<Mat4> = characters
                         .iter()
-                        .map(|s| source_pose(world, s, body))
+                        .map(|s| {
+                            if on_skeleton {
+                                character_pose(s.entity, body)
+                            } else {
+                                source_pose(world, s, body)
+                            }
+                        })
                         .collect();
                     let ids: Vec<EntityId> = characters.iter().map(|s| s.entity.id).collect();
+                    let mut parts: Vec<(vc::MeshId, vc::MaterialId, f32)> = Vec::new();
+                    for &(mesh, material, end) in &rigid {
+                        parts.push((
+                            mesh,
+                            shining(self, m, material, glow.as_ref(), &mut variants),
+                            end,
+                        ));
+                    }
+                    let mut skinned: Vec<(vc::MeshId, vc::MaterialId, usize)> = Vec::new();
+                    for &(mesh, material, skin) in &worn {
+                        skinned.push((
+                            mesh,
+                            shining(self, m, material, glow.as_ref(), &mut variants),
+                            skin,
+                        ));
+                    }
+                    // Said when a character wears the model as its own body (the model is
+                    // never gear then, whatever joints its skin names); an attachment skinned
+                    // on the canonical skeleton is posed by its wearer, and is not said.
+                    let own_body = characters.iter().any(|s| s.path.is_empty());
+                    if !skinned.is_empty()
+                        && (!m.wearable || own_body)
+                        && let Some(why) = &m.rig_missing
+                    {
+                        self.problems.push(format!(
+                            "Model `{asset}`: a character wears it, but it is not posed: {why}"
+                        ));
+                    }
+                    let count = ids.len();
                     let items = self.add_model_item(
                         RowSource {
                             ids: &ids,
                             parts: &parts,
                             levels,
                             movers,
+                            skinned: &skinned,
                             ends: (until_m, own_until_m),
                             glow: glow.as_ref().map(|glow| (glow, variants.as_mut_slice())),
                         },
@@ -5491,6 +6107,11 @@ impl Scene<'_> {
                         left_out: Vec::new(),
                         body,
                         model: Some(self.built.models.len().saturating_sub(1)),
+                        locomotion: vec![LocomotionState::default(); count],
+                        resend: false,
+                        last: Vec::new(),
+                        on_skeleton,
+                        posed: vec![None; count],
                     });
                 }
             }
@@ -5516,6 +6137,7 @@ impl Scene<'_> {
                     item,
                     mover: None,
                     order,
+                    skin: None,
                 }],
                 ids: missing_characters.iter().map(|s| s.entity.id).collect(),
                 paths: missing_characters.iter().map(|s| s.path.clone()).collect(),
@@ -5523,6 +6145,11 @@ impl Scene<'_> {
                 left_out: Vec::new(),
                 body,
                 model: None,
+                locomotion: Vec::new(),
+                resend: false,
+                last: Vec::new(),
+                on_skeleton: false,
+                posed: Vec::new(),
             });
         }
     }
@@ -5573,12 +6200,27 @@ impl Scene<'_> {
             parts,
             levels,
             movers,
+            skinned,
             ends: (until_m, own_until_m),
             mut glow,
         } = source;
         let mut items = Vec::new();
         if !parts.is_empty() {
             items.push(self.row_item(parts, &instances, None));
+        }
+        // Each skinned prim an item of its own, with the row's instances and a palette of its
+        // skin's size per instance ([`Scene::skinned_item`]).
+        for &(mesh, material, skin) in skinned {
+            let joints = m.skins.get(skin).map_or(0, |s| s.joints.len());
+            if let Some(item) = self.skinned_item(
+                mesh,
+                material,
+                SkinItem { joints, skin },
+                &instances,
+                &m.asset,
+            ) {
+                items.push(item);
+            }
         }
         let mut moving: Vec<(vc::MeshId, vc::MaterialId, f32)> = Vec::new();
         for mover in movers {
@@ -5625,6 +6267,39 @@ impl Scene<'_> {
             item,
             mover,
             order: vc::Renderer::instance_order(instances),
+            skin: None,
+        }
+    }
+
+    /// One skinned item of a row: a skinned mesh with `instances`, each with a palette of
+    /// `skin.joints` matrices, identity (the bind pose) until a frame poses it. The item has
+    /// one level and no cull distance, as VisionCraft's skinned items do. `None`, and a
+    /// problem, when the renderer could not make it (the mesh is not skinned, or the palette
+    /// pool has no room): the row then draws without it.
+    fn skinned_item(
+        &mut self,
+        mesh: vc::MeshId,
+        material: vc::MaterialId,
+        skin: SkinItem,
+        instances: &[Mat4],
+        asset: &str,
+    ) -> Option<RowItem> {
+        match self.r.add_skinned_item(mesh, material, instances) {
+            Ok(item) => {
+                self.built.items.push(item);
+                Some(RowItem {
+                    item,
+                    mover: None,
+                    order: vc::Renderer::instance_order(instances),
+                    skin: Some(skin),
+                })
+            }
+            Err(e) => {
+                self.problems.push(format!(
+                    "Model `{asset}`: a skinned mesh of it is not drawn: {e}"
+                ));
+                None
+            }
         }
     }
 
@@ -5707,6 +6382,7 @@ impl Scene<'_> {
                         item,
                         mover: None,
                         order,
+                        skin: None,
                     }],
                     ids,
                     paths,
@@ -5716,6 +6392,11 @@ impl Scene<'_> {
                         radius_m: character.radius_m,
                     },
                     model: None,
+                    locomotion: Vec::new(),
+                    resend: false,
+                    last: Vec::new(),
+                    on_skeleton: false,
+                    posed: Vec::new(),
                 });
             }
         }
@@ -6338,6 +7019,11 @@ mod tests {
             left_out: Vec::new(),
             body: Body::Model { size: 1.0 },
             model: None,
+            locomotion: Vec::new(),
+            resend: false,
+            last: Vec::new(),
+            on_skeleton: false,
+            posed: Vec::new(),
         }
     }
 

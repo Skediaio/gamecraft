@@ -62,8 +62,8 @@ Decisions in `decisions.md` (*Weapon animation without a skeleton*).
 ## The pose of a skeleton
 
 The maths behind a skinned character's pose, built 2026-11-29 (`gamecraft-render/src/pose.rs`,
-M6): on the CPU, proven against the simulation's posture, not drawn until VisionCraft skins.
-Decisions in `decisions.md` (*The stance pose is fitted to the simulation, and a lean rolls
+M6): on the CPU, proven against the simulation's posture, and drawn since 2026-12-01
+(`characters.md`, *Drawing*). Decisions in `decisions.md` (*The stance pose is fitted to the simulation, and a lean rolls
 about the ground under the pelvis*). This section moves to `design/characters.md` when that page
 starts.
 
@@ -155,8 +155,8 @@ bytes per character; a hundred characters near the camera are 0.7 MiB a frame.
 
 A character's locomotion is a set of clips found **by name**, played by a small graph that
 follows what the simulation says the character does. Built 2026-11-29
-(`gamecraft-render/src/locomotion.rs`, M6, stage 5): pure maths on the CPU, not drawn until
-VisionCraft skins. Decisions in `decisions.md` (*A character's locomotion clips are found by
+(`gamecraft-render/src/locomotion.rs`, M6, stage 5): pure maths on the CPU, drawn since
+2026-12-01. Decisions in `decisions.md` (*A character's locomotion clips are found by
 name, with eight directions and a declared speed*).
 
 ### The file
@@ -178,10 +178,10 @@ name, with eight directions and a declared speed*).
   `walk_forward_right`. Angles are counter-clockwise from the facing; the body itself faces
   where the simulation faces it, so these are strafes and back-steps.
 - **What the file says of a clip** is in `extras.gamecraft`: `speed_mps`, the speed the clip
-  was captured at (a moving clip plays at the simulation's speed over it), and `loop`. The
-  renderer's reader does not read extras yet, so the host hands them over by clip name
-  (`ClipInfo`); a clip without an entry plays at its own rate and loops, unless it is `jump`
-  or `land`, which play once and hold their last key.
+  was captured at (a moving clip plays at the simulation's speed over it), and `loop`; the
+  renderer reads it from the file's JSON (`gamecraft_project::skin::clip_extras`), and a host
+  may hand it over by clip name instead (`ClipInfo`). A clip without either plays at its own
+  rate and loops, unless it is `jump` or `land`, which play once and hold their last key.
 - **Clips are in place.** The simulation moves the character; the instance matrix is its, and
   a clip's root is never followed. A standing or crouched clip keeps its feet on the ground
   around the model's origin; a prone one has the feet end at the origin and the body along the
@@ -293,13 +293,25 @@ numbers and gives a pose, and a run that steps it every tick hashes as one that 
 - Counts (build server, a debug build, 104 joints): 37 µs a step with one state playing, 64 µs
   while states crossfade.
 
+### Drawn since 2026-12-01
+
+The host wiring is built (`characters.md`, *Drawing*): the window and `view.render` hand the
+simulation's body of each character over as plain numbers (`rig::BodyMotion`), the renderer
+makes the `Motion` of it with the character's measures and facing, keeps the `LocomotionState`
+per character, steps it by the time since the picture before (at most 0.25 s) and draws the
+pose it plays through the palette; `extras.gamecraft` is read for `speed_mps` and `loop`
+(`gamecraft_project::skin::clip_extras`). The base body has procedural locomotion clips since
+the same day (`idle`, `walk`, `run`, `crouch_idle`, `crouch_walk`;
+`tools/characters/README.md`), so a character in it walks, runs, crouches and stands at ease;
+prone plays the stance pose, still.
+
 ### Not yet
 
-- Drawing it (stage 3), the host wiring (the window and `view.render` build the `Motion` and
-  keep a `LocomotionState` per character), the host reading `extras.gamecraft` for `speed_mps`
-  and `loop`, foot IK (stage 7), an upper-body layer over a walk (a reload), a clip's root
-  *turn* (a turn clip that rotates its root turns twice: the simulation turns the character
-  too), phase matching beyond gait to gait, and the commands (`anim.*`, stage 10).
+- Retargeted mocap for the base body's clips (CMU, 100STYLE, own recordings: the research's
+  list), with directional variants, turns in place, jumps and landings, a crawl.
+- Foot IK (stage 7), an upper-body layer over a walk (a reload), a clip's root *turn* (a turn
+  clip that rotates its root turns twice: the simulation turns the character too), phase
+  matching beyond gait to gait, and the commands (`anim.*`, stage 10).
 
 ## Open
 

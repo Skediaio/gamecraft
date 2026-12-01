@@ -3,11 +3,16 @@
 A character is a model whose mesh follows a skeleton: crouched, prone, walking, aiming, with a
 rifle in its hand and a vest over its torso. GameCraft owns the skeleton, the clips, the
 blending, the pose and the protocol; VisionCraft's renderer is asked for linear-blend skinning
-and nothing else. Status: **stage 1 built 2026-11-29** (M6, begun out of turn): glTF skins are
-read, a skinned mesh is measured in its bind pose and `asset.list` says what a character's file
-holds. Nothing skinned is posed or drawn yet (*What is not here yet*). The split between the
-engine and the renderer is a proposal the owner has not decided (`decisions.md`, *A game's own
-assets* names the content question).
+and nothing else. Status: **stage 1 built 2026-11-29** (glTF skins are read, a skinned mesh is
+measured in its bind pose and `asset.list` says what a character's file holds) **and stage 3
+built 2026-12-01**: skinned meshes are drawn skinned, and a character's model is posed by its
+stance clips and its locomotion clips from what the simulation has of its body, in the window
+and in `view.render`, and gear skinned on the skeleton takes its wearer's palette (*Drawing*).
+Gear slots and layers, the first-person body, levels of detail of skinned meshes and the
+`anim.*` commands are not built yet (*What is not here yet*). The split between the engine and
+the renderer is a proposal the owner has not decided (`decisions.md`, *A game's own assets*
+names the content question; *Skinned meshes are drawn by skinned items, posed per instance*
+says how they are drawn).
 
 ## The rule the picture follows
 
@@ -88,20 +93,109 @@ sentences (a refused skin, a `skeleton` that is not above every joint, joints wi
 
 `attachment.list` gives per model `under_joint`: `{socket: joint}` for the sockets under one.
 
+## Drawing
+
+Built 2026-12-01 (M6 stage 3, on VisionCraft v0.2.2's linear-blend skinning). Decisions in
+`decisions.md` (*Skinned meshes are drawn by skinned items, posed per instance*).
+
+- **The upload.** The renderer's parse (`gamecraft-render/src/model.rs`) reads the skins with
+  the host's reader: a primitive of a node with a skin that was read keeps the positions and the
+  normals of the file (the transform of its node is not applied, the glTF rule), carries its
+  four joints and weights per vertex, is a list of its own per skin, material and set of
+  levels, and moves with no animated node. It is uploaded to VisionCraft with its skin
+  (`MeshSkin`: a palette of the skin's joint count, 1 to 256 joints; a skin with more was
+  refused by the reader and its primitives are rigid ones, said). `ModelData::skins` keeps the
+  joints, their names and their inverse bind matrices.
+- **A character's model draws its skinned prims through skinned items**, one per skinned prim,
+  each with the row's instances (`add_skinned_item`); the rigid prims of the same model stay in
+  its level-of-detail item. A skinned item has one level and no cull distance in VisionCraft
+  v0.2.2: a character's body is drawn as itself at every distance, with no impostor and no
+  dissolve, and casts no shadow into the cached far cascade (it does in the near ones, and its
+  shadow follows its palette). So a skinned twin of a coarser level is left out, and a
+  character with a `draw_distance_m` has its rigid parts culled there and its skinned ones not.
+- **A static skinned model** (a statue with a skin) draws its skinned prims in their bind pose
+  as parts of its plain item, with their levels, their draw distance and the far levels, as a
+  rigid twin's would; only a character's model is posed.
+- **The rig** (`gamecraft-render/src/rig.rs`): a model is posed when its first skin is the
+  canonical humanoid's, every stance role found by its canonical name (`skeleton.md`, *The
+  stance roles*) or through the name map its skin declares in `extras.gamecraft.humanoid`
+  (`gamecraft_project::skin::name_map`), and the file has its stance clips. Its `Skeleton`
+  (the joints over the file's nodes, the roles, the head's centre and radius from the rest pose
+  and the model's box), its `StanceClips` and its `LocomotionClips` (the clips by name, with
+  `speed_mps` and `loop` of `extras.gamecraft`,
+  `gamecraft_project::skin::clip_extras`) are built once at load. Any other skinned model has
+  no rig and is drawn in its bind pose, said once with what it lacks; a name map that
+  misnames a joint is said too.
+- **What the host hands over.** `WorldRenderer::set_bodies` takes, per entity, a
+  `rig::BodyMotion`: the posture (upright, lean, the head's yaw and pitch), the simulation's
+  `reach`, the velocity, how fast the facing turns, whether the body is on the ground and its
+  input asks to run. Plain numbers, never hashed. The window builds it from the display's
+  interpolated poses and the running simulation, with the turn rate over the last five ticks
+  (`apps/gamecraft/src/pose.rs`); `view.render` passes the simulation's bodies in its
+  `RenderRequest` and the host that draws turns them into motions (the turn rate over the
+  pictures before). A character left out stands tall and still.
+- **The pose, each frame or picture** (`WorldRenderer::skin`): the motion under the character's
+  measures and facing becomes the `Motion` of `animation.md`; a model with locomotion clips
+  steps its `LocomotionState` (kept per character in the renderer) by the time since the
+  picture before, at most 0.25 s, and draws what it plays; one without takes its stance pose.
+  The palette is `fit · G[j] · IBM[j]` for every joint, as `pose.rs` computes it.
+- **The base body's clips** (`tools/characters/base_body.py`, `tools/characters/README.md`):
+  `idle`, `walk`, `run`, `crouch_idle` and `crouch_walk`, a plain procedural gait in place,
+  found by name as `animation.md` says, each with its speed in `extras.gamecraft` (the walk and
+  the run at the simulation's own speeds for the default character). The generator measures
+  every key as the engine draws it: the lowest vertex on the ground, no leg past its reach.
+- **Palettes per instance.** Every skinned item of the character's model then gets its
+  instances' palettes: with their matrices when the instance list changed since the frame
+  before (`set_skinned_instances`: VisionCraft re-sorts instances by ground cell, and a palette
+  given apart would stay with whoever stands there), each in its place otherwise
+  (`set_instance_palette`, nothing when the palette is the same). A palette is remapped joint by
+  joint *by name* from the skeleton's order into the item's skin order, so a gear model's item
+  can take its wearer's palette (gear is not built yet). One crowd update per item per frame:
+  it drops every shadow cache, as a moved instance list does. A palette VisionCraft refuses, or
+  a palette pool that is full, is a problem line and the item stays as it was.
+- **Gear on the wearer's palette.** A character's *attachment* (`design/attachments.md`) whose
+  model is skinned on the canonical skeleton (every stance role's joint by name:
+  `CharacterRig::wearable`) is gear: it is drawn in the **wearer's frame**, whatever socket of
+  the body names it (the socket only says who wears it), and its skinned item takes the
+  **wearer's palette, remapped joint by joint by name** into the gear file's own joint order
+  (a joint the body lacks is the identity). A gear file declares the body regions it covers
+  fully in `asset.extras.gamecraft.gear.hides` (`["body_torso", ...]`): those nodes of the
+  wearer are not drawn while it is worn, through the existing hiding of a model's nodes. A
+  **rigid** attachment on a socket under a joint of a posed body (`socket_head` under `head`)
+  follows the joint: its frame is the socket's frame in the body, moved by how far the joint
+  moved from its rest and by the body's fit. A chain past the first socket (an NVG on a
+  helmet's own socket) composes as before on top of the posed first frame. The hidden
+  character's own body is left out of its skinned item, and its gear is drawn with its
+  palette. Not built: the slots, layers, `covers`, variants and the first-person rule of
+  `skeleton.md`'s table (the attachment tree is the slot mechanism for now: a socket holds
+  one item).
+- **A picture and the live quality.** VisionCraft v0.2.2 makes the skinned pipelines for the
+  live quality only; a picture is drawn at the highest quality, so with a skinned item in the
+  scene `view.render` sets the picture's quality for the picture and the live one back after
+  it. Said for VisionCraft: `offscreen_pipelines` should make the skinned twins too.
+- **Checked** (`tests/skinned.rs`): a skinned plank and the base body draw as their rigid twins
+  in the bind pose (78 of 4 453 covered pixels differ: edge pixels of single-precision
+  vertices); a character walks without a rebuild; the hidden character's body is left out of its
+  skinned item; the palette the renderer hands over is what the maths gives, to the bit; the
+  top of the head is drawn within 4 pixels of where the maths puts it; crouched, the body is
+  lower; prone, it is long and flat from the side.
+
 ## What is not here yet
 
-- **Drawing.** The renderer still draws a skinned mesh as a rigid one, with its node's
-  transform, as it did before: a character crouched or prone is drawn standing
-  (`design/stance.md`, *Not yet*). For a usual export (bind pose is rest pose, the skinned node
-  at the origin) that picture agrees with the measured bounds; a file whose skinned node has a
-  transform of its own, or whose bind pose is not its rest pose, is measured as this document
-  says and drawn otherwise until the renderer reads skins. That stage waits for linear-blend
-  skinning in VisionCraft's renderer.
-- **The pose** (skeleton maths, the stance pose, blending), **clips by name and the locomotion
-  graph**, **foot IK**, **gear on bone sockets** (`Socket.joint`) and skinned gear on one
-  palette, **the first-person body**, **levels of detail of skinned meshes**, and the commands
-  (`anim.clips`, `anim.state`, `anim.play`, `anim.stop`, `anim.pose`). Each is a stage of M6
-  (`roadmap.md`).
+- **Gear slots and layers**: which item may go in which slot, a higher layer hiding nodes of a
+  lower one, `covers`, variants (`deflated`) and the first-person rule of `skeleton.md`'s
+  table. The palette remap by name, the hiding by the gear's `hides` and the bone socket that
+  follows its joint are built (*Drawing*); the attachment tree holds one item per socket.
+- **The first-person body**, **foot IK**, **levels of detail of skinned meshes** (a rigid far
+  level: a skinned item draws to any distance today), and the commands (`anim.clips`,
+  `anim.state`, `anim.play`, `anim.stop`, `anim.pose`). Each is a stage of M6 (`roadmap.md`).
+- **Prone locomotion** of the base body (`prone_idle`, `crawl`): not authored; a prone
+  character is drawn still in its stance pose, and the two fallback sentences are said at load.
+  Directional variants (`walk_left`, ...), turns in place, jumps and landings are not authored
+  either, and the procedural gait is a placeholder for retargeted mocap
+  (`tools/characters/README.md` says what it lacks).
 - **Content.** The engine's own character is a body a script generates (rule 15, rule 16):
   `examples/characters/base-body.glb`, made by `tools/characters/base_body.py` on the canonical
-  skeleton (`design/skeleton.md`); a game's characters, clips and gear are its pack's.
+  skeleton (`design/skeleton.md`), with its stance clips and its procedural locomotion clips
+  (`idle`, `walk`, `run`, `crouch_idle`, `crouch_walk`, each with the speed it was made for in
+  `extras.gamecraft`); a game's characters, clips and gear are its pack's.

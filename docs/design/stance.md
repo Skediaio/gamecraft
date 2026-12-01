@@ -4,7 +4,7 @@ Posture as military simulators have it: a character stands, crouches or lies, wi
 adjusted in steps between those, leans left and right, and looks around with its head apart
 from its body. Status: built 2026-11-28 in the simulation (M10, pulled forward by the owner).
 The window's bindings are data (`input.*`, the controls work); the model's visible crouch and
-prone pose is still open (below).
+prone pose follows since 2026-12-01 (below, *The picture*).
 
 Everything here is state of the simulation, not of the document ([`decisions.md`](../decisions.md),
 *Stance is a ladder of nine notches*): a character starts standing tall, and an input says where
@@ -221,13 +221,19 @@ input it writes, walking, standing and fighting alike (`stand` takes the tag off
 be set with the entity commands as well). An agent that takes a character over decides itself
 (`sim.input`), and the order waits until `sim.release`.
 
+## The picture
+
+Built 2026-12-01: a character whose model is skinned on the canonical skeleton
+(`design/skeleton.md`) with its stance clips is drawn in the posture the simulation has its
+body in: crouched, prone, leaning and looking where its head looks, the top of its head where
+the hit volume ends. The window hands the display's interpolated posture over every frame and
+`view.render` the simulation's; the renderer takes the stance pose (`animation.md`, *The pose
+of a skeleton*) and draws it through the model's joint palette (`design/characters.md`,
+*Drawing*). A character without a model, or with one not on the canonical skeleton, is drawn
+as before: its capsule, or its model standing.
+
 ## Not yet
 
-- The model's pose in the picture. The maths that fits a character's rig to the posture (the
-  scale, the head's height over the feet, planted feet, the lean, the look) is built
-  (`animation.md`, *The pose of a skeleton*), but a crouched or prone character is still drawn
-  standing: the instance is placed by position and facing only, until VisionCraft skins and the
-  renderer evaluates the pose.
 - The shoulders of a leaning body (its hit volume) are not stopped by a wall beside it, and
   the head end of a lying body is not a collider for movement: only the circle under its
   feet is pushed out of solids. The eye keeps its margin (above).

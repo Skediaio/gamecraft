@@ -8,7 +8,7 @@
 
 use crate::docs::{CommandDoc, from_spec};
 use crate::fields::{Fields, describe, shorten};
-use crate::host::{CameraRequest, Eye, Host, PictureShadowFilter, RenderRequest};
+use crate::host::{BodyState, CameraRequest, Eye, Host, PictureShadowFilter, RenderRequest};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::projects::PackAssets;
 use crate::{MAX_BATCH_STEPS, base64};
@@ -664,6 +664,34 @@ impl Host {
                 .live()
                 .and_then(|sim| camera.followed().and_then(|(id, _)| sim.input(id)))
                 .is_some_and(|i| i.aiming);
+        // What the simulation has of each character's body, for the renderer to pose a model
+        // skinned on the canonical skeleton; nothing when nothing plays.
+        let world = self.session.current_world();
+        let bodies = self
+            .session
+            .live()
+            .map(|sim| {
+                sim.bodies()
+                    .filter_map(|(id, body)| {
+                        let character = world.entity(id)?.character()?;
+                        let posture = body.posture;
+                        Some((
+                            id,
+                            BodyState {
+                                upright: posture.upright,
+                                lean: posture.lean,
+                                head_yaw_deg: posture.head_yaw_deg,
+                                head_pitch_deg: posture.head_pitch_deg,
+                                reach_m: posture.reach(character),
+                                velocity_mps: body.velocity,
+                                grounded: body.grounded,
+                                run: sim.input(id).is_some_and(|i| i.run),
+                            },
+                        ))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         let request = RenderRequest {
             width,
             height,
@@ -674,6 +702,7 @@ impl Host {
             shadow_filter,
             shadow_radius_m,
             exposure,
+            bodies,
         };
         #[cfg(not(target_arch = "wasm32"))]
         self.provide_assets();

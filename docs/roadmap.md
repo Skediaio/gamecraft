@@ -764,12 +764,19 @@ vests, uniforms) is modelled against that body and skinned to the same joints, s
 any pose the body takes. Then the locomotion graph (`design/animation.md`, *Clips by name and
 the locomotion graph*), pure on the CPU too: a file's clips found by name with fallbacks,
 blends over eight directions, a crossfade between states, the playback rate from the clip's
-declared speed, and the posture of the stance pose on top (merged 2026-11-30). Nothing skinned
-is posed or drawn yet: drawing waits for skinning in VisionCraft's renderer (its item v14,
-after its v0.1.1). **Open:** VisionCraft's skinning; drawing skinned meshes; the renderer
-evaluating a pose per frame, keeping a locomotion state per character and filling the stance
-roles by the canonical names; gear binding and slots, the first-person body, the levels and
-`anim.*`.
+declared speed, and the posture of the stance pose on top (merged 2026-11-30). **Drawn since
+2026-12-01**, on VisionCraft v0.2.2's linear-blend skinning (`feat/skinned-draw`, the first
+playable cut): a skinned mesh is uploaded with its joints and weights and drawn by a skinned
+item; the stance roles are filled by the canonical names (or a skin's name map); the window and
+`view.render` hand the simulation's body of each character over as plain numbers; the renderer
+takes the stance pose or steps the locomotion state per character and gives every skinned item
+its instances' palettes each frame; and the base body has procedural locomotion clips (`idle`,
+`walk`, `run`, `crouch_idle`, `crouch_walk`; `tools/characters/README.md`), so a character in it
+walks, runs, crouches and lies as the simulation has it (`design/characters.md`, *Drawing*).
+**Open:** gear bound by name to the wearer's skeleton and rigid gear on bone sockets that
+follow their joint (the palette remap by name is ready), the hidden-under-layer rules, the
+first-person body, foot IK, levels of detail of skinned meshes (a skinned item draws to any
+distance today), retargeted mocap for the clips, and `anim.*`.
 
 ## M7: Navigation and AI
 
@@ -837,9 +844,8 @@ Pulled forward on 2026-11-28 (the owner wants controls as rich as a military sim
   is not at the default. Added 2026-11-30 at the owner's request: the **walking pace** (`pace`,
   `pace_adjust`: a share of the walking speed in steps of a quarter, the whole walk by default;
   the plain wheel steps it; `design/stance.md`, *The pace*), hashed only when it is not the
-  default. **Open:** the model's visible crouch and prone pose (the pose maths is
-  built, see M6; nothing is drawn until VisionCraft skins), a lying
-  body's length as a collider.
+  default. The model's visible crouch and prone pose is drawn since 2026-12-01 (see M6;
+  `design/stance.md`, *The picture*). **Open:** a lying body's length as a collider.
 - ~~**Vaulting over walls and onto blocks, the eye kept out of what is solid, jump stands a
   crouched or prone character up**~~: done 2026-11-29 (the owner's play test,
   `design/vault.md`, `design/stance.md`). A press of `vault` (V in the window, an action of

@@ -2,13 +2,20 @@
 //! and kept for the next ones.
 
 use gamecraft_automation::{CameraRequest, Pictures, RenderRequest, Rendered};
+use gamecraft_render::rig::BodyMotion;
 use gamecraft_render::{
     Camera, FarLevelFiles, PictureRequest, RenderError, ShadowFilter, WorldRenderer, encode_png,
     headless_gpu,
 };
 use gamecraft_world::{EntityId, HeightField, World};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+
+/// Over how long a time between two pictures a character's facing is taken to have turned:
+/// the net turn over it is its turn rate; a longer time (a pause between pictures) turns
+/// nothing, as the window's turn rate covers a few ticks only.
+const TURN_WINDOW_S: f64 = 1.0;
 
 /// The host's [`Pictures`]. Without an adapter every picture is an error that says so.
 #[derive(Default)]
@@ -58,6 +65,9 @@ struct Gpu {
     /// `asset.reimport`): the scene is checked against them before the next picture, whatever
     /// the world's revision.
     assets_given: bool,
+    /// The facing of every character at the picture before, and that picture's clock: how fast
+    /// a facing turned since, for the renderer to pose a character that turns in place.
+    facings: BTreeMap<EntityId, (f64, f64)>,
 }
 
 fn open_gpu() -> Result<Gpu, String> {
@@ -69,6 +79,7 @@ fn open_gpu() -> Result<Gpu, String> {
             followed: None,
             hidden: None,
             assets_given: false,
+            facings: BTreeMap::new(),
         }),
         Err(RenderError::NoGpu(why)) => Err(format!(
             "no GPU was found ({why}); pictures need a GPU adapter or a software Vulkan \
@@ -137,6 +148,49 @@ impl Pictures for GpuPictures {
         if rehidden {
             gpu.renderer.set_hidden_character(request.hidden);
         }
+        // What the simulation has of each character's body, with how fast its facing turned
+        // since the picture before, for the renderer to pose a model skinned on the canonical
+        // skeleton (the window hands the same over every frame).
+        let mut facings = BTreeMap::new();
+        let motions: BTreeMap<EntityId, BodyMotion> = request
+            .bodies
+            .iter()
+            .filter_map(|(id, state)| {
+                let e = world.entity(*id)?;
+                let turn_rate_deg = match gpu.facings.get(id) {
+                    Some(&(yaw, at)) => {
+                        let dt = request.time_s - at;
+                        if dt > 0.0
+                            && dt <= TURN_WINDOW_S
+                            && yaw.is_finite()
+                            && e.rotation_y_deg.is_finite()
+                        {
+                            ((e.rotation_y_deg - yaw + 180.0).rem_euclid(360.0) - 180.0) / dt
+                        } else {
+                            0.0
+                        }
+                    }
+                    None => 0.0,
+                };
+                facings.insert(*id, (e.rotation_y_deg, request.time_s));
+                Some((
+                    *id,
+                    BodyMotion {
+                        upright: state.upright as f32,
+                        lean: state.lean as f32,
+                        head_yaw_deg: state.head_yaw_deg as f32,
+                        head_pitch_deg: state.head_pitch_deg as f32,
+                        reach_m: state.reach_m as f32,
+                        velocity: state.velocity_mps,
+                        turn_rate_deg: turn_rate_deg as f32,
+                        grounded: state.grounded,
+                        run: state.run,
+                    },
+                ))
+            })
+            .collect();
+        gpu.facings = facings;
+        gpu.renderer.set_bodies(motions);
         // Through that character's eyes its weapon is held to the eye: aimed when its input
         // says so, and the view narrowed with it.
         let held = request

@@ -47,6 +47,8 @@ pub const MAX_JOINT_SETS: u32 = 8;
 const MAX_SCANNED_SETS: u32 = 64;
 /// Most joint names a summary lists.
 pub const MAX_LISTED_JOINTS: usize = 64;
+/// Most characters of a node name a gear's `hides` may hold (a glTF node name).
+const MAX_LISTED_NAME: usize = 128;
 /// Most unnamed joints one sentence names; the rest it counts.
 const MAX_NAMED_UNNAMED: usize = 10;
 /// Most channels and samplers of one animation its summary reads.
@@ -954,6 +956,116 @@ where
                 channels,
                 joints: moved.iter().filter(|j| joints.contains(*j)).count(),
             }
+        })
+        .collect()
+}
+
+/// What the file says of a clip in `extras.gamecraft` (`docs/design/animation.md`, *The
+/// file*): the speed a moving clip was captured at, and whether it loops. A value of another
+/// kind than the format asks (`speed_mps` a number above 0, `loop` true or false) is as good
+/// as one that is absent.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ClipExtras {
+    /// `speed_mps`: the speed the clip was captured at, metres per second.
+    pub speed_mps: Option<f64>,
+    /// `loop`: whether the clip loops.
+    pub looped: Option<bool>,
+}
+
+/// What the file says of each of its animations in `extras.gamecraft`
+/// ([`ClipExtras`]), in the file's order, each with the animation's name as the readers give
+/// it (its own, else `animation <index>`); a file whose JSON cannot be read says nothing.
+pub fn clip_extras(json: &[u8]) -> Vec<(String, ClipExtras)> {
+    let Ok(root) = serde_json::from_slice::<serde_json::Value>(json) else {
+        return Vec::new();
+    };
+    let Some(animations) = root.get("animations").and_then(|a| a.as_array()) else {
+        return Vec::new();
+    };
+    animations
+        .iter()
+        .take(MAX_ANIMATION_SAMPLERS)
+        .enumerate()
+        .map(|(index, a)| {
+            let said = a
+                .get("extras")
+                .and_then(|e| e.get("gamecraft"))
+                .and_then(|g| g.as_object());
+            let field = |name: &str| said.and_then(|o| o.get(name));
+            let name = a
+                .get("name")
+                .and_then(|n| n.as_str())
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
+                .map_or_else(|| format!("animation {index}"), str::to_string);
+            (
+                name,
+                ClipExtras {
+                    speed_mps: field("speed_mps")
+                        .and_then(|v| v.as_f64())
+                        .filter(|v| v.is_finite() && *v > 0.0),
+                    looped: field("loop").and_then(|v| v.as_bool()),
+                },
+            )
+        })
+        .collect()
+}
+
+/// What a gear model declares in `asset.extras.gamecraft.gear`
+/// (`docs/design/skeleton.md`, *Gear slots and layers*): `hides`, the body regions of the
+/// wearer a garment covers fully and that are not drawn while it is worn. Empty for a file
+/// that declares nothing; what it names that the body does not have hides nothing.
+pub fn gear_hides(json: &[u8]) -> Vec<String> {
+    let Ok(root) = serde_json::from_slice::<serde_json::Value>(json) else {
+        return Vec::new();
+    };
+    let Some(names) = root
+        .get("asset")
+        .and_then(|a| a.get("extras"))
+        .and_then(|e| e.get("gamecraft"))
+        .and_then(|g| g.get("gear"))
+        .and_then(|g| g.get("hides"))
+        .and_then(|h| h.as_array())
+    else {
+        return Vec::new();
+    };
+    names
+        .iter()
+        .take(MAX_JOINT_SETS as usize * MAX_JOINTS)
+        .filter_map(|n| {
+            n.as_str()
+                .filter(|n| !n.is_empty() && n.len() <= MAX_LISTED_NAME)
+                .map(str::to_string)
+        })
+        .collect()
+}
+
+/// The name map a skin declares in `extras.gamecraft.humanoid`
+/// (`docs/design/skeleton.md`, *How a pack uses it*): from a canonical joint name to the
+/// joint's own name in the file. Empty for a skin that declares none, or one that is not an
+/// object of strings. Whether the names it gives are the skin's is for the reader of the rig
+/// to say.
+pub fn name_map(json: &[u8], skin: usize) -> BTreeMap<String, String> {
+    let Ok(root) = serde_json::from_slice::<serde_json::Value>(json) else {
+        return BTreeMap::new();
+    };
+    let Some(said) = root
+        .get("skins")
+        .and_then(|s| s.as_array())
+        .and_then(|s| s.get(skin))
+        .and_then(|s| s.get("extras"))
+        .and_then(|e| e.get("gamecraft"))
+        .and_then(|g| g.get("humanoid"))
+        .and_then(|h| h.as_object())
+    else {
+        return BTreeMap::new();
+    };
+    said.iter()
+        .take(MAX_JOINT_SETS as usize * MAX_JOINTS)
+        .filter_map(|(canonical, own)| {
+            own.as_str()
+                .filter(|own| !own.is_empty())
+                .map(|own| (canonical.clone(), own.to_string()))
         })
         .collect()
 }

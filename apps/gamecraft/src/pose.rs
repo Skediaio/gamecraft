@@ -2,9 +2,9 @@
 //! is interpolated, the simulation is not touched.
 
 use gamecraft_math::{wrap_deg, wrap_deg_signed};
-use gamecraft_sim::Posture;
+use gamecraft_sim::{DT, Posture};
 use gamecraft_world::{EntityId, World};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 /// Above this distance between two ticks, metres, a character jumped (a game master moved
 /// it) and is shown where it is now instead of sliding there.
@@ -83,11 +83,18 @@ pub fn interpolate(from: &Pose, to: &Pose, alpha: f64) -> Pose {
     }
 }
 
+/// Over how many ticks a character's turn rate is measured: the simulation turns a character
+/// in one tick, so the rate of one tick is a spike; over these it is the net turn of a turn in
+/// place, and nothing for a character that stands (`docs/design/animation.md`).
+pub const TURN_TICKS: usize = 5;
+
 /// The characters' poses at the tick before the last and at the last.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Poses {
     before: BTreeMap<EntityId, Pose>,
     last: BTreeMap<EntityId, Pose>,
+    /// The facings of the last [`TURN_TICKS`] ticks, the oldest first, per character.
+    turns: BTreeMap<EntityId, VecDeque<f64>>,
 }
 
 impl Poses {
@@ -100,6 +107,10 @@ impl Poses {
     ) -> Poses {
         let now = characters(world, ids, postures);
         Poses {
+            turns: now
+                .iter()
+                .map(|(id, pose)| (*id, VecDeque::from([pose.yaw_deg])))
+                .collect(),
             before: now.clone(),
             last: now,
         }
@@ -114,6 +125,14 @@ impl Poses {
         postures: Postures<'_>,
     ) {
         self.before = std::mem::replace(&mut self.last, characters(world, ids, postures));
+        self.turns.retain(|id, _| self.last.contains_key(id));
+        for (id, pose) in &self.last {
+            let turns = self.turns.entry(*id).or_default();
+            turns.push_back(pose.yaw_deg);
+            while turns.len() > TURN_TICKS {
+                turns.pop_front();
+            }
+        }
     }
 
     /// No tick ran, but `world` may have changed by a command: a character that is not where
@@ -127,11 +146,41 @@ impl Poses {
     ) {
         let now = characters(world, ids, postures);
         if now != self.last {
-            *self = Poses {
-                before: now.clone(),
-                last: now,
-            };
+            *self = Poses::new_from(now);
         }
+    }
+
+    /// How fast the facing of character `id` turned over the ticks kept, degrees per second,
+    /// positive counter-clockwise: the net turn from the oldest facing to the last over the
+    /// ticks between them; 0 with one tick or none, or for a character it does not have.
+    pub fn turn_rate_deg(&self, id: EntityId) -> f64 {
+        let Some(turns) = self.turns.get(&id) else {
+            return 0.0;
+        };
+        let (Some(&first), Some(&last)) = (turns.front(), turns.back()) else {
+            return 0.0;
+        };
+        if turns.len() < 2 || !first.is_finite() || !last.is_finite() {
+            return 0.0;
+        }
+        wrap_deg_signed(last - first) / (DT * (turns.len() - 1) as f64)
+    }
+
+    /// Both ticks the poses `now`, with one facing kept.
+    fn new_from(now: BTreeMap<EntityId, Pose>) -> Poses {
+        Poses {
+            turns: now
+                .iter()
+                .map(|(id, pose)| (*id, VecDeque::from([pose.yaw_deg])))
+                .collect(),
+            before: now.clone(),
+            last: now,
+        }
+    }
+
+    /// The characters the poses keep, by id.
+    pub fn ids(&self) -> impl Iterator<Item = EntityId> + '_ {
+        self.last.keys().copied()
     }
 
     /// Character `id`'s pose `alpha` of the way from the tick before to the last.

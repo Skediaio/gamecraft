@@ -4,8 +4,9 @@ One skeleton that every human body, uniform, vest, glove, boot and clip of a gam
 that a piece of gear made for one body fits every body, and a clip made for one body moves
 every body. Status: **specified 2026-11-29** (M6), with a base body that uses it
 (`examples/characters/base-body.glb`, made by `tools/characters/base_body.py`). The reader
-that fills the stance roles by name, bone sockets that follow their joint, and gear binding
-are not built yet (*What is not here yet*). Decisions in `decisions.md` (*One canonical
+that fills the stance roles by name is built (2026-12-01, *The reader of roles by name*);
+bone sockets that follow their joint and gear binding are not yet (*What is not here yet*).
+Decisions in `decisions.md` (*One canonical
 humanoid skeleton, with Unreal-style names, in an A-pose*).
 
 The joint table as data, for scripts and tests: `tools/characters/canonical-humanoid.json`
@@ -362,16 +363,28 @@ What a game's artist or script needs to make uniforms, armour, helmets and weapo
    meshes come later.
 9. **Licence**: the base body is CC0-1.0; what is made on it is the maker's own.
 
+## The reader of roles by name
+
+Built 2026-12-01 (`gamecraft-render/src/rig.rs`): a model whose skin has every joint of *The
+stance roles* under its canonical name, or under the name the skin's `extras.gamecraft.humanoid`
+gives for it (`gamecraft_project::skin::name_map`), and its stance clips, is a character's rig:
+the `pose::Skeleton` with the roles, the head's centre (the x and z of `head`, the y of `eyes`)
+and its radius (the top of the model's box over the eyes), the `StanceClips` and the
+`LocomotionClips`. It is posed from what the simulation has of the body (`characters.md`,
+*Drawing*). A name map that names a joint the skin does not have, or names one twice, is a
+warning; a skin without a role's joint is said and drawn in its bind pose, as any other
+skinned model is.
+
 ## What is not here yet
 
-- **The reader of roles by name.** The renderer does not build a `pose::Skeleton` from a
-  file yet, so neither the canonical names nor a name map are read for the stance (the plan's
-  stage 3, with the drawing of skinned meshes). Until then the names are a promise that the
-  tests check against the base body.
-- **Sockets that follow their joint**, skinned gear on one palette, slots, layers, variants
-  and the first-person rule (`roadmap.md`, M6).
-- **Clips**: the base body has its four stance clips; locomotion clips retargeted from CMU,
-  100STYLE or other free libraries to this skeleton come with the retargeting script.
+- **Slots, layers, variants and the first-person rule** (`roadmap.md`, M6). Built since
+  2026-12-01: a gear item skinned on this skeleton is drawn on its wearer's palette, remapped
+  by joint name (`characters.md`, *Drawing*); a rigid item on a bone socket follows the joint;
+  what it hides of the body it declares in `asset.extras.gamecraft.gear.hides`.
+- **Clips**: the base body has its four stance clips and, since 2026-12-01, procedural
+  locomotion clips (`idle`, `walk`, `run`, `crouch_idle`, `crouch_walk`); locomotion clips
+  retargeted from CMU, 100STYLE or other free libraries to this skeleton come with the
+  retargeting script.
 - **Other bodies**: a woman, a heavier and a thinner man, made by the same script with other
   Anny phenotypes, and fit variants of gear for them.
 - **Textures**: the base body is one plain skin colour, with the MakeHuman UVs kept for a

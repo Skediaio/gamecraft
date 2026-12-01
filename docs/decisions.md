@@ -3397,6 +3397,110 @@ clock*). Built engine-generic, for any game.
   existing test of a `down` event's JSON stays as it is. A trigger `{"event": "wounded"}` is
   what lets a scenario or a game master act on it without reading every step's events.
 
+### 2026-12-01: Skinned meshes are drawn by skinned items, posed per instance
+
+From M6 stage 3 (the first playable cut for a game's developer: characters drawn skinned,
+standing, crouching and lying as the simulation has them), on VisionCraft v0.2.2's linear-blend
+skinning. What was built: `design/characters.md`, *Drawing*.
+
+- **The file is read once, by the host's reader.** The renderer's parse calls
+  `gamecraft_project::skin::read` as `inspect` does: a skinned primitive keeps the positions of
+  the file (its node's transform is not applied, the glTF rule), carries its four joints and
+  weights, is a list of its own per skin and moves with no animated node. Chosen over a second
+  reader: one walk for both readers was stage 1's rule, and the bind pose of a vertex is the
+  same bits for the bounds the simulation collides with and for the picture.
+- **A character's skinned prims are VisionCraft skinned items; a static model's are parts of
+  its plain item.** A skinned item has one level and no cull distance in v0.2.2, so it is made
+  only where a pose is worth that: a character's model. A static skinned model (a statue) is
+  drawn in its bind pose with the levels, the draw distance and the far levels of any part.
+  The rigid prims of a character's model stay in its level-of-detail item: a helmet, a weapon,
+  a rigid part keeps its cull distance.
+- **A model is posed only on the canonical skeleton.** The stance fit scales a model to the
+  character's height and shifts it by its head: right for the canonical humanoid, wrong for a
+  dog. So a rig is built (the roles by name, a name map in the skin's extras) only when every
+  stance role is found and the file has its stance clips; every other skinned model is drawn in
+  its bind pose, said once with what it lacks.
+- **The host hands the simulation's body over as plain numbers, the renderer does the
+  maths.** `WorldRenderer::set_bodies` takes a `BodyMotion` per entity (posture, reach,
+  velocity, turn rate, grounded, run); the renderer adds the character's measures and facing
+  from the world, makes the `Motion`, keeps the `LocomotionState` per character and steps it by
+  the time since the picture before (at most 0.25 s: a pause runs no clips on). Chosen over the
+  host keeping the state, as `animation.md` first wrote it: the clips and the skeleton are the
+  renderer's (they come from the model's file), the window and `view.render` would each keep a
+  copy of the graph, and `gamecraft-automation` cannot name the renderer's types (same layer).
+  The automation crate passes `BodyState`s in its `RenderRequest`; the host that draws turns
+  them into motions.
+- **Matrices and palettes together when the list changed, each palette in its place
+  otherwise.** VisionCraft re-sorts an item's instances by ground cell and matches a palette
+  given apart by the instance's matrix, so a walking character would flash to its bind pose:
+  `set_skinned_instances` carries both. A frame that moved nobody sends only the palettes that
+  changed (`set_instance_palette`; the same palette is a no-op). A palette is remapped joint by
+  joint by name into an item's own skin order, so gear on the wearer's skeleton can share it
+  (the next stage). One crowd update per item per frame: it drops every shadow cache, as the
+  moved instance list of a walking group already did.
+- **A picture takes the live quality's place for a picture.** VisionCraft v0.2.2 makes the
+  skinned pipelines for the live quality only, and a picture draws at the highest: with a
+  skinned item in the scene `render` sets the picture's quality before the still and the live
+  one back after it. A workaround, said for VisionCraft (`offscreen_pipelines` should make the
+  skinned twins too); it costs two pipeline sets per picture with a skinned character.
+- **Checked:** a skinned plank and the base body draw as their rigid twins in the bind pose
+  (78 of 4 453 covered pixels differ); the palette handed over is the maths', to the bit; the
+  top of the head is drawn within 4 pixels of where the maths puts it; the base body crouched
+  is lower and prone is long and flat; the 132 plates of the drawing suites and the 527 hashes
+  of the wasm check are those of before.
+
+### 2026-12-01: The base body's locomotion clips are a procedural gait, measured as the engine draws them
+
+The first cut that draws locomotion needs clips to play, and the base body had only its
+stance clips. Built in `tools/characters/base_body.py` (`tools/characters/README.md`).
+
+- **Procedural, in place, by name.** `idle`, `walk`, `run`, `crouch_idle` and `crouch_walk`,
+  the names the locomotion graph looks for (`design/animation.md`), each a plain gait on the
+  canonical joints: the feet on paths (a stance sweep, a swing with a lift, the heel rising at
+  the toe-off), the legs by the two-bone solver, the pelvis bobbing twice a cycle and turning
+  with the stride, the spine leaning, the head looking forward, the arms hanging and swinging
+  against the legs. Chosen over waiting for retargeted mocap: a developer's first playable cut
+  asks for a body that walks today, the clips are the same bytes on every run, and mocap
+  replaces them file for file, as the graph finds clips by name.
+- **Made for the simulation's own speeds.** The walk is a 0.75 s cycle for 1.6 m/s (steps 0.6 m
+  apart, the pelvis 5 cm lower than standing so that the leg reaches), the run 170 steps a
+  minute for 5 m/s, the crouch walk 0.4 m steps for 0.96 m/s; each declares its speed in
+  `extras.gamecraft`, so the graph plays them at rate 1 for the default character.
+- **Measured, not looked at.** The body is an unclothed one, and no picture of it is opened
+  (the lane's rule); the generator skins every key of every clip with the palette `G · IBM`
+  over the mesh, as the engine draws it, and exits when the lowest vertex is under the ground
+  (the sole's real profile is used to raise the ankle under a pitch) or a leg is asked past its
+  length. The head's top per clip is reported: the walk keeps it within 7 cm of standing, the
+  run 16 cm (the engine warns at 20 cm).
+- **Not yet:** prone clips (`prone_idle`, `crawl`: the stance pose plays, still, and the two
+  fallbacks are said at load), directional variants, turns, jumps and landings, arm twist, a
+  run without foot sliding, and all of mocap.
+
+### 2026-12-01: Gear is an attachment whose model is skinned on the wearer's skeleton
+
+How a uniform, a vest, boots and a helmet are worn without a new component
+(`design/characters.md`, *Drawing*; `design/attachments.md`, *Gear on a character*).
+
+- **The attachment tree is the slot mechanism.** A garment is an attachment on any socket of
+  the body's model; its file is skinned on the canonical skeleton, and that is what makes it
+  gear: it is drawn in the wearer's frame (the socket names only who wears it) and takes the
+  wearer's palette, remapped joint by joint by name. Chosen over a `gear: [{model, layer}]`
+  component: the document, the hash, `attachment.add` and `attachment.list` stay as they are,
+  a game's packs mount gear with the commands of today, and a rigid item (a helmet on
+  `socket_head`) is the mount it always was. A socket holds one item: the slots and layers of
+  the research wait for a second pack to need them.
+- **Hiding comes from the gear's file.** A socket's `hides` is the socket's, shared by
+  whatever mounts there; what a garment covers is the garment's, so it is declared in the
+  garment (`asset.extras.gamecraft.gear.hides`) and applied to the wearer's body through the
+  existing hiding of a model's nodes. Layers, `covers` and variants are not built.
+- **A rigid mount follows its joint by the joint's motion, not by its frame.** The posed
+  frame of an attachment on a bone socket is the socket's rest frame in the body, moved by
+  `G_pose[j] · G_rest[j]⁻¹` and by the stance fit: the socket's measured frame (`Socket.local`)
+  needs no pose of its own, and a chain past the first socket composes as before.
+- **The hidden character's gear is posed with its body.** The first-person view leaves the
+  body out of the instance list, but its palette is kept, so what it wears is drawn where the
+  body would be.
+
 ## Open
 
 ### Physics: own or an existing library (blocks M4)

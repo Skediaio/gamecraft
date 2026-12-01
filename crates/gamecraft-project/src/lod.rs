@@ -714,9 +714,11 @@ impl Plan {
                     )),
                     Err(why) => self.warn(format!("`{field}` {why}; it is ignored")),
                 },
+                // What gear hides of its wearer is read with the skins (`skin::gear_hides`).
+                "gear" if value.is_object() => (),
                 other => self.warn(format!(
-                    "`asset.extras.{SETTINGS_KEY}.{other}` is not known; lod_distances_m and \
-                     draw_distance_m are read"
+                    "`asset.extras.{SETTINGS_KEY}.{other}` is not known; lod_distances_m, \
+                     draw_distance_m and gear are read"
                 )),
             }
         }

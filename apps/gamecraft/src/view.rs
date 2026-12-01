@@ -172,6 +172,9 @@ impl GameView {
                 self.renderer.recoil_deg(player, game.time_s())
             });
         let camera = game.camera_kicked(f64::from(width) / f64::from(height), kick);
+        // What the simulation has of each character's body, for the renderer to pose a model
+        // skinned on the canonical skeleton: the stance, and the locomotion from the motion.
+        self.renderer.set_bodies(game.bodies());
         // What the player carries, held to the eye while the view is through them, kept out
         // of the walls and off the ground: a ray from the camera along the weapon.
         self.renderer.set_held(game.held_from(&camera));
