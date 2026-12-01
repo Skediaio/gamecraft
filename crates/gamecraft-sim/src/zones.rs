@@ -629,14 +629,17 @@ fn from_inside(s: f64, dir: [f64; 3]) -> Option<RayHit> {
 ///
 /// - **Ahead:** of the zones the ray from `pos` along `dir` enters between `from` and `to` metres
 ///   along it, the one entered nearest (ties within [`SAME_POINT_M`] go to the first zone).
-/// - **Inside already** (`inside`: how far along the ray the point is where the round left the
-///   zone before). A zone whose capsule holds that point was entered behind it while the round
-///   was in the other zone, and the round is in it now: it is entered at that point
-///   ([`from_inside`]) and goes on to the zone's own exit. Of the zones that hold the point the
-///   one the round leaves first comes first (ties by place in `shapes`: [`leaves_first`]), and
-///   before anything ahead of it. The zone just left does not hold the point: its exit is the
-///   point. A zone left before that holds it (the thorax around a small zone it was taken into)
-///   and is entered again.
+/// - **Inside already** (`inside`: how far along the ray the point is where the round was put
+///   among the zones that hold it: where it left the zone before, or 0 where it starts inside
+///   the body, after a plate turned it or where it broke up, as a fragment starts where the
+///   round broke). A zone whose capsule holds that point was entered behind it while the round
+///   was elsewhere, and the round is in it now: it is entered at that point ([`from_inside`])
+///   and goes on to the zone's own exit. Of the zones that hold the point the one the round
+///   leaves first comes first (ties by place in `shapes`: [`leaves_first`]), and before
+///   anything ahead of it. The zone just left does not hold the point: its exit is the point.
+///   A zone left before that holds it (the thorax around a small zone it was taken into) and is
+///   entered again. Where the round starts inside the body the zones it starts in are the ones
+///   that hold the point (a ray that starts inside a shape reports its entry at 0).
 fn nearest_zone(
     shapes: &[ZoneShape<'_>],
     pos: [f64; 3],
@@ -659,11 +662,11 @@ fn nearest_zone(
             ahead = Some((t, i, cut));
         }
         if let Some(s) = inside
-            && t < s - SAME_POINT_M
+            && (t < s - SAME_POINT_M || (s <= SAME_POINT_M && t <= SAME_POINT_M))
             && cut.exit.distance_m > s + SAME_POINT_M
             && held
                 .as_ref()
-                .is_none_or(|(bx, _, _)| cut.exit.distance_m < *bx)
+                .is_none_or(|(bx, bi, _)| leaves_first(cut.exit.distance_m, i, *bx, *bi))
         {
             held = Some((cut.exit.distance_m, i, cut));
         }
@@ -921,12 +924,13 @@ pub(crate) fn meet(
     let mut behind: Vec<usize> = Vec::new();
     'body: while let Some(body) = ray::cut_capsule(pos, dir, frame.a, frame.b, frame.r) {
         let (t_in, t_out) = (body.hit.distance_m, body.exit.distance_m);
-        // The point where the round left the zone before, once it left one (`None` until
-        // then): a zone holding it is entered there, and the next is looked for from just
-        // beyond it. The first search starts at the capsule's surface, or inside the body
-        // after a plate turned it; one that follows a surface met within a zone's stretch
-        // starts at that surface.
-        let mut inside: Option<f64> = None;
+        // The point where the round was put among the zones that hold it (`None` until it
+        // leaves one): a zone holding it is entered there, and the next is looked for from
+        // just beyond it. The first search starts at the capsule's surface; one inside the
+        // body, after a plate turned it or where it broke up, starts at 0 among the zones
+        // that hold that point (the one it leaves first); one that follows a surface met
+        // within a zone's stretch starts at that surface.
+        let mut inside: Option<f64> = (surfaces > 0).then_some(0.0);
         let start = if surfaces == 0 { t_in } else { 0.0 };
         let mut from = start;
         while let Some(found) = nearest(
@@ -1325,7 +1329,9 @@ pub(crate) fn meet(
 /// left, as a round's zone takes of a round, and all it has where its depth runs out, and
 /// costs the body what that zone costs. It stops where its depth runs out, where no zone lies
 /// further along its way, or at the body's capsule: it never leaves the body as a projectile
-/// and meets no plate ([`nearest_zone`]). The zones it went through, in order, and what it
+/// and meets no plate ([`nearest_zone`]). Its zones are the round's rule: where it starts, and
+/// where it leaves a zone, it is in the one it leaves first of the zones that hold that point
+/// ([`nearest_zone`] with the point it is at). The zones it went through, in order, and what it
 /// still had, joules, where its way ended outside a zone: carried out of the body's zones,
 /// not left in them.
 fn walk_fragment(
@@ -1348,7 +1354,7 @@ fn walk_fragment(
         };
         let reach = depth - gone;
         let to = body.exit.distance_m.min(reach);
-        let Some((i, cut)) = nearest_zone(shapes, pos, dir, 0.0, to, None) else {
+        let Some((i, cut)) = nearest_zone(shapes, pos, dir, 0.0, to, Some(0.0)) else {
             break;
         };
         budget -= 1;

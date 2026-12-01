@@ -512,13 +512,18 @@ without a `hit_zones` and without a `plates` component is what it always was: on
    is entered twice at one hand-over; a zone it left before that holds it is entered again
    (below). So every stretch of the way is paid for once, and a round that stops there is
    reported as entered at that point (`hit.point`, with `depth_m` from it).
+   **One rule: the zone it leaves first** (2026-12-01). Wherever a round is put among zones,
+   it is in **the zone it leaves first of the zones that hold the point it is at**, ties by
+   the zone's place in the body: where it leaves a zone (above), where it starts inside the
+   body (after a plate turned it, where it broke up; before, it took the first of them in the
+   body), where a fragment starts and wherever a fragment leaves a zone (item 6), and where it
+   comes upon the entry of another zone while in one.
    **A zone inside a zone's chord** (2026-12-01). The hand-over is made wherever the round
    comes upon a surface inside the stretch it has ahead in a zone, not only where it leaves
    it: a plate's shell entered from outside (item 2) or the entry of a zone the round is in
-   from there ends the stretch. The rule is one, wherever the round is: **it is in the zone it
-   leaves first of the zones that hold the point it is at**, ties by the zone's place in the
-   body. So a zone whose entry lies within the chord of the zone the round is in is entered at
-   its entry when the round leaves it before that zone (a small vital zone inside the thorax);
+   from there ends the stretch. So a zone whose entry lies within the chord of the zone the
+   round is in is entered at its entry when the round leaves it before that zone (a small
+   vital zone inside the thorax);
    one it leaves after (the abdomen, whose outline a side shot at 1.15 m crosses 9 mm before
    the arm that hangs over it ends) does not end the stretch and is entered where the round
    leaves the arm, as above. Of zones entered at one point the round is in the one it leaves
@@ -582,8 +587,13 @@ without a `hit_zones` and without a `plates` component is what it always was: on
      energy the round had left, each turned by a seeded direction (its own fork of the same
      stream, by its number) in a cone that is `spread_m` wide at `fragment_depth_m` of its
      way, and each walked through the zones it meets from there for at most
-     `fragment_depth_m`, by the round's rule for energy (since 2026-12-01; before, a fragment
-     that left a zone with depth to spare kept part of its energy to itself): each zone takes
+     `fragment_depth_m` (its zones by the one rule of *Tissue*: where it starts, and wherever
+     it leaves a zone, it is in the zone it leaves first of the zones that hold that point,
+     2026-12-01; before, its first was the first in the body. A zone wholly inside another
+     along a fragment's way it does not enter: it stays in the zone it is in to that zone's
+     exit or the end of its depth), by the round's rule for energy (since 2026-12-01; before,
+     a fragment that left a zone with depth to spare kept part of its energy to itself): each
+     zone takes
      the share of its path of the depth the fragment has left there, all of it where its depth
      runs out. A fragment stays in the body: it stops where its depth runs out, where no zone
      lies further along its way, or at the body's capsule, and meets no plate. What it still
@@ -1046,3 +1056,27 @@ is the source of what a helmet and a plate cover.
   zones took (each counting once; read from the health, less the piece before the break and
   the point's, which its own events tell) and what the fragments carried out (`exit_j`) add
   up to what they started with, to a billionth.
+
+## As built: one rule where a round or a fragment starts among zones (2026-12-01)
+
+- `nearest_zone` (`gamecraft-sim/src/zones.rs`) took, at the point where a round was put
+  among zones, only zones entered before that point as holding it, and a ray that starts
+  inside a shape reports its entry at 0: so where a round started inside the body (after a
+  plate turned it, where it broke up) and where a fragment started, the zones it started in
+  were met as anything ahead, all at one point, and the first in the body was taken. Now the
+  point a round starts at (0) is a point it is put among the zones that hold it, like the
+  point where it leaves one: of the zones that hold it, the one it leaves first
+  (`leaves_first`). `meet` starts its search inside the body with that point, and
+  `walk_fragment` at every step. So a point that goes on from a break, and every fragment,
+  take the zones that hold the break by the exit, as the round would have, and a round that
+  passed a side plate under an arm is in the arm for the few millimetres it has left there
+  before the abdomen.
+- Test (`gamecraft-sim/tests/body_walk.rs`): three spheres as the tests of the overlap have
+  them (the pelvis 36 cm wide, listed first; the left one 30 cm, listed second; the right one
+  30 cm, which ends 12 cm inside the other two). A round that breaks 20 cm into the right
+  sphere, where all three hold it: the four fragments (straight on, 20 cm deep) go right
+  sphere 10 cm, left sphere 10 cm, where their depth runs out; the point goes right sphere
+  10 cm, left sphere 18 cm, pelvis 3 cm, each entered where the one before left, and out of
+  the body (health 24.01: the piece before the break, the fragments' all and the point's, to
+  a billionth). Before: every fragment and the point took the pelvis alone (31 cm), the first
+  in the body.

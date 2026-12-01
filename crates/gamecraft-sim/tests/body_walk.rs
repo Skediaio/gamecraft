@@ -829,13 +829,14 @@ fn of_two_zones_of_one_shape_inside_a_leg_the_one_first_in_the_body_is_entered_a
 
 /// An M855 ([`m855`]) that always breaks up (a rifle's speed at 10 m) after `after_depth_m` of
 /// tissue into `fragments` fragments that go `fragment_depth_m` deep in a cone whose half
-/// angle is 45 degrees (`spread_m` is the sine of it times the depth); the point keeps
-/// `point_share` of the energy.
+/// angle is 45 degrees ([`WIDE`]; `spread_m` is the sine of it times the depth) or a
+/// micrometre wide ([`STRAIGHT`]); the point keeps `point_share` of the energy.
 fn m855_breaking(
     after_depth_m: f64,
     fragments: u32,
     point_share: f64,
     fragment_depth_m: f64,
+    cone: fn(f64) -> f64,
 ) -> Launcher {
     Launcher {
         fragmentation: Some(Fragmentation {
@@ -844,12 +845,18 @@ fn m855_breaking(
             after_depth_m,
             fragments,
             point_share,
-            spread_m: fragment_depth_m * 45.0_f64.to_radians().psin(),
+            spread_m: cone(fragment_depth_m),
             fragment_depth_m,
         }),
         ..m855(Some(0.6))
     }
 }
+
+/// A cone of fragments 45 degrees wide: `spread_m` is the sine of the half angle times the
+/// depth (the walk makes the turn's tangent of that sine).
+const WIDE: fn(f64) -> f64 = |depth: f64| depth * 45.0_f64.to_radians().psin();
+/// A cone a micrometre wide: the fragments go straight on.
+const STRAIGHT: fn(f64) -> f64 = |_: f64| 1e-6;
 
 /// The default zones, each counting what it took once over (the arms 0.6 by default): the
 /// health then says, to the joule, what all the zones took together.
@@ -889,7 +896,11 @@ fn point_left(events: &[Event], after: usize, target: EntityId) -> f64 {
 /// events and the place of the `fragment` event.
 fn shoot_breaking(fragments: u32) -> (f64, Vec<Event>, usize) {
     let mut w = range();
-    let gun = side_gun(&mut w, m855_breaking(0.01, fragments, 0.6, 0.12), ABDOMEN_M);
+    let gun = side_gun(
+        &mut w,
+        m855_breaking(0.01, fragments, 0.6, 0.12, WIDE),
+        ABDOMEN_M,
+    );
     let target = add_body_at(
         &mut w,
         [0.0, 0.0, 0.0],
@@ -972,4 +983,99 @@ fn a_fragment_s_energy_is_left_in_the_zones_it_went_through_or_carried_out_of_th
             assert!(nearly(exit_j[0], 204.38821850394476), "{exit_j:?}");
         }
     }
+}
+/// Where the three spheres
+const BALL_M: f64 = 0.495;
+
+/// Three spheres over the legs' band, as `zones_overlap.rs` has them: the right one (x -0.06
+/// to 0.24) ends inside two others, the left one (x -0.24 to 0.06, listed after the pelvis in
+/// the body) and a wider pelvis (x -0.27 to 0.09, listed first). Where the round leaves the
+/// right one it is in all three.
+fn three_balls() -> Vec<HitZone> {
+    vec![
+        a_sphere("pelvis", BALL_M, -0.3, 0.18, None),
+        a_sphere("leg_left", BALL_M, -0.3, 0.15, None),
+        a_sphere("leg_right", BALL_M, 0.3, 0.15, None),
+    ]
+}
+
+#[test]
+fn a_point_and_the_fragments_that_start_inside_zones_take_them_by_the_one_they_leave_first() {
+    let mut w = range();
+    // The round breaks 20 cm into the right sphere (x 0.04), where all three hold it, into
+    // fragments that go straight on, 20 cm deep: the right sphere ends 10 cm on, then the left
+    // one, which the round leaves before the pelvis, takes the last 10 cm.
+    let gun = side_gun(&mut w, m855_breaking(0.20, 4, 0.6, 0.20, STRAIGHT), BALL_M);
+    let target = add_body_at(&mut w, [0.0, 0.0, 0.0], three_balls(), Vec::new());
+    let (sim, events) = shoot(w, gun, SIDE);
+    let at = events
+        .iter()
+        .position(|e| e.kind.name() == "fragment")
+        .unwrap();
+    let EventKind::Fragment {
+        zones,
+        exit_j,
+        speed_mps,
+        ..
+    } = &events[at].kind
+    else {
+        panic!("{:?}", names(&events))
+    };
+    eprintln!(
+        "AT THE BREAK {zones:?} exit_j {exit_j:?}; point {:?}; events {:?}",
+        throughs(&events),
+        names(&events)
+    );
+    assert_eq!(
+        names(&events),
+        ["fragment", "penetrate", "penetrate", "penetrate", "hit"],
+        "{:?}",
+        names(&events)
+    );
+    assert_eq!(
+        zones.as_slice(),
+        vec![vec!["leg_right".to_string(), "leg_left".to_string()]; 4].as_slice(),
+        "every fragment takes the spheres by the one it leaves first, not by the body's order"
+    );
+    assert!(exit_j.iter().all(|j| *j == 0.0), "{exit_j:?}");
+    // The point goes on by the same rule: the right sphere's last 10 cm, the left one's 18,
+    // the pelvis's 3, each entered where the one before left, then out of the body.
+    let z = throughs(&events);
+    let walked: Vec<&str> = z.iter().filter_map(|t| t.zone.as_deref()).collect();
+    assert_eq!(walked, ["leg_right", "leg_left", "pelvis"], "{z:?}");
+    let thicknesses: Vec<f64> = z.iter().map(|t| t.thickness_m).collect();
+    assert!(
+        close(thicknesses[0], 0.10, 2e-5)
+            && close(thicknesses[1], 0.18, 2e-5)
+            && close(thicknesses[2], 0.03, 2e-5),
+        "{thicknesses:?}"
+    );
+    for pair in z.windows(2) {
+        assert_eq!(pair[1].point, pair[0].exit, "{pair:?}");
+        assert_eq!(pair[1].entry_j, pair[0].out_j, "{pair:?}");
+    }
+    assert_eq!(stop(&events).target, None, "the point left the body");
+    // The energies: up to the break the right sphere took the share of 20 cm of the 60 cm
+    // the round had; the fragments left all they had; the point left what its events say.
+    let e_break = 0.5 * 0.00402 * speed_mps * speed_mps;
+    let e_in = e_break * 1.5;
+    let before = e_in * 0.20 / 0.6;
+    let fragments = 0.4 * e_break;
+    let point: f64 = z.iter().map(|t| t.entry_j - t.out_j).sum();
+    let h = health(&sim, target);
+    eprintln!(
+        "BALLS: in {e_in} J, at the break {e_break} J, before {before}, fragments \
+         {fragments}, point {point}, health {h}"
+    );
+    assert!(
+        nearly(z[0].entry_j, 0.6 * e_break),
+        "{} {}",
+        z[0].entry_j,
+        e_break
+    );
+    assert!(
+        nearly(h, 100.0 - 0.05 * (before + fragments + point)),
+        "{h}"
+    );
+    assert!(sim.projectiles().is_empty());
 }
