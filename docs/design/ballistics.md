@@ -716,7 +716,9 @@ their health and limbs before the final `hit` is listed; their `down` events com
 - The walk runs only for a round that enters the capsule of a character with hit zones: nothing
   is done per tick. The wasmcheck scenario `hit-zones` (a round through one soldier's leg into
   the next, through a helmet into a head, one a plate stops, one into the head of a soldier lying
-  down, a wounded arm shooting wide) is bit-identical natively and in Node.
+  down, one from the side through an arm, the abdomen under it and the other arm (since
+  2026-12-01: the hand-over between zones that overlap), a wounded arm shooting wide) is
+  bit-identical natively and in Node.
 
 ### What a pack declares
 

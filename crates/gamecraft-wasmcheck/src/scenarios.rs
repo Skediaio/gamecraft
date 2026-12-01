@@ -971,9 +971,11 @@ pub fn penetration(hashes: &mut Hashes) -> Result<(), String> {
 
 /// Soldiers with hit zones, a vest and a helmet (`docs/design/ballistics.md`, *Bodies*): a
 /// round through one soldier's leg into the next one's, one through a helmet into a head, one
-/// a plate stops, one into the head of a soldier lying down, and a soldier whose arm a round
-/// disables shooting wide. The hash of every second for four seconds, then the text of every
-/// event: the shot's draw is seeded, so both targets must part with the same bits.
+/// a plate stops, one into the head of a soldier lying down, one from the side through a
+/// soldier's right arm, the abdomen under it and the left arm (the hand-over between zones
+/// that overlap), and a soldier whose arm a round disables shooting wide. The hash of every
+/// second for four seconds, then the text of every event: the shot's draw is seeded, so both
+/// targets must part with the same bits.
 pub fn hit_zones(hashes: &mut Hashes) -> Result<(), String> {
     let mut world = World::new("Hit zones", 31);
     world.terrain = Some(
@@ -1027,6 +1029,10 @@ pub fn hit_zones(hashes: &mut Hashes) -> Result<(), String> {
     let chest = gun(&mut world, "Chest", [0.0, 0.0, 0.0], 1.4, 0.25)?;
     let north = gun(&mut world, "North", [5.0, 0.0, -30.0], 0.18, 0.2)?;
     let east = gun(&mut world, "East", [13.216, 0.0, 0.0], 1.1, 0.05)?;
+    // Ten metres east of a soldier, from the side at the height of the abdomen: the round
+    // goes through the right arm, is taken into the abdomen where it leaves the arm, and
+    // through the left arm.
+    let side = gun(&mut world, "Side", [30.0, 0.0, -20.0], 1.15, 0.6)?;
     let soldier = |world: &mut World,
                    name: &str,
                    at: [f64; 3],
@@ -1080,6 +1086,7 @@ pub fn hit_zones(hashes: &mut Hashes) -> Result<(), String> {
         ]),
     )?;
     soldier(&mut world, "Second", [0.0, 0.0, -12.0], 180.0, None)?;
+    soldier(&mut world, "Flank", [20.0, 0.0, -20.0], 0.0, None)?;
     let lying = soldier(&mut world, "Lying", [5.0, 0.0, -10.0], 0.0, None)?;
     let shooter = soldier(&mut world, "Shooter", [10.0, 0.0, 0.0], 0.0, None)?;
     world
@@ -1117,6 +1124,14 @@ pub fn hit_zones(hashes: &mut Hashes) -> Result<(), String> {
             91 => {
                 // The ceramic plate stops it.
                 run(&mut play.session, "sim.fire", &json!({"entity": chest}))?;
+            }
+            100 => {
+                // From the side, through the right arm, the abdomen and the left arm.
+                run(
+                    &mut play.session,
+                    "sim.fire",
+                    &json!({"entity": side, "yaw_deg": 90}),
+                )?;
             }
             121 => {
                 // Into the head of the one lying face down, from the north.
@@ -1181,6 +1196,13 @@ pub fn hit_zones(hashes: &mut Hashes) -> Result<(), String> {
         .any(|e| e.contains("\"event\":\"hit\"") && e.contains("\"plate\":\"ceramic_plate\""))
     {
         return Err("no plate stopped a round".to_string());
+    }
+    // The round from the side left the right arm inside the abdomen and was entered there.
+    if !events
+        .iter()
+        .any(|e| e.contains("\"event\":\"penetrate\"") && e.contains("\"zone\":\"abdomen\""))
+    {
+        return Err("no round went from an arm into the abdomen".to_string());
     }
     let state = run(&mut play.session, "sim.state", &json!({"hash": false}))?;
     let limbs = state

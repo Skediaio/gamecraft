@@ -3442,6 +3442,79 @@ the energy a side shot leaves in the trunk was lost.
   the fragment has left, so a fragment whose depth runs over two zones keeps part of its energy
   to itself (four fragments crossing an arm and an abdomen: a fifth of theirs).
 
+### 2026-12-01: The walk's one rule is the zone a round leaves first; a fragment's energy is fully accounted
+
+The four facts the entry above left, closed in `fix/body-walk-2`, each its own commit with its
+tests red before and green after (`docs/design/ballistics.md`, the *As built* sections of that
+day). Decided by the orchestrator's brief; built by a worker.
+
+- **One rule, wherever a round is put among zones: it is in the zone it leaves first of the
+  zones that hold the point it is at** (ties by the zone's place in the body; nothing is sorted
+  by name). It was the rule of the hand-over of the overlap only. Now it is also the rule where
+  a round starts inside the body (after a plate turned it, where it broke up) and where a
+  fragment starts and leaves a zone: those took the first zone in the body, as anything ahead
+  at one point. And it is the rule inside a zone's chord: the entry of a zone the round is in
+  from there (one it leaves before the zone it is in) ends the stretch there. A zone the round
+  only passes into, which it leaves after the zone it is in (the abdomen under the arm, the
+  other leg where the legs meet), does not end the stretch: it is entered where the round
+  leaves that zone, as the entry above has it, so its pins and its walk are unchanged.
+- **A plate's shell inside a zone's chord is met** where the round enters it from outside, also
+  within the stretch of a zone it is in: the shell of a side plate over the abdomen lies in the
+  9 mm where the arm hangs over the abdomen. The zone is paid for the piece up to the shell
+  and the plate is met as from outside. The plate rule itself is kept: a plate is met from
+  outside its shell only. So a steel side plate 6.35 mm and a ceramic one 20 mm over the
+  abdomen stop the side shot through the arm (health 85.46 against 41.0 without one); a shot
+  from 30 degrees that passes beside the arm gives the numbers it always did, to a billionth.
+- **A zone wholly inside another along the way is entered at its entry**: outer, inner, outer,
+  each piece by the depth rule, so the pieces cost what the one chord would have, and the
+  round is in the outer one again where it leaves the inner one. A 6 cm zone at the thorax's
+  centre that downs above 1 J now downs a round straight in from the front (it takes 167 J). A
+  zone of the thorax's own shape is never entered beside it; of two of one shape, the first
+  in the body is entered, once.
+- **A fragment's energy is left in the zones it went through or carried out of them.** A zone
+  took the share of its path of the fragment's whole depth out of what the fragment had left,
+  and one that left its last zone with depth to spare kept the rest: a third of a fragment that
+  leaves an arm sideways was lost, a fifth of four crossing an arm and an abdomen. Now each
+  zone takes the share of its path of the depth the fragment has left there, the round's rule,
+  and all of it where its depth runs out; what it still has where its way ends outside a zone
+  is the fragment's `exit_j` on the `fragment` event. Chosen over stopping the fragment in its
+  last zone (a fragment in a part of the capsule no zone holds would then wound a zone it is
+  not in) and over a new event per fragment (the volume: at most 16 per break).
+- **The `down` event names the zone whose rule downs the character** (its `down_above_j`), and
+  the last zone the round was in only when its health does. It named the last zone always: the
+  thorax, after a small zone inside it had downed the character. Found by the test of the inner
+  zone; no scenario has a round that downs a character and goes on into another zone.
+- **Hashes.** The native report of the wasmcheck is identical per scenario before and after
+  the first four commits (21 scenarios, 537 hashes; wasm and native bit-identical each time):
+  none shoots at a plate under an arm, through an inner zone, at a start among zones or at a
+  fragment. The fifth commit adds to `hit-zones` the shot the entry above suggested, a side
+  shot at 1.15 m from a gun ten metres east of a soldier standing west of it (a new soldier
+  and gun, twenty metres north of the others, fired at tick 100): right arm 10.8 cm, abdomen
+  33.3 cm (entered where the round leaves the arm), left arm 9.9 cm, out of the body. So that
+  scenario's hashes move, by that shot alone:
+  | hash of `hit-zones` | before (`f570a8e`) | after |
+  |---|---|---|
+  | tick 0 | `08ed477a6bc4723f` | `f69696edb2be3199` |
+  | tick 60 | `fc13d447410f4777` | `bc396bd805ed3a82` |
+  | tick 120 | `f6494018d7142a18` | `b8a4440f8fb8b185` |
+  | tick 180 | `bee83390b986ce9b` | `3c85de72694183a2` |
+  | tick 240 | `4567e1f0b5bac018` | `2d4b96fede4a64cc` |
+  | events | `a51a4d3b04ef738c` (9 events) | `6dfd42093bd63b84` (13 events) |
+  | limbs | `11bc027cfafc60d1` | `11bc027cfafc60d1` (unmoved) |
+
+  The gun and the soldier are in the world from tick 0, so every checkpoint moves; the shot
+  adds four events (three `penetrate`, the ground's `hit`). Nothing of the other twenty
+  scenarios moved.
+  Every other scenario is identical before and after, and wasm is bit-identical to native on
+  the overlap branch in Node. No golden hash was re-pinned (none pins `hit-zones`).
+- **Left as it is, found on the way.** (1) Zones whose surfaces touch exactly along a round's
+  way (the exit of one is the entry of the next) are not entered by the hand-over: the next
+  is looked for from just past the exit. The defaults have none (their spheres overlap), and
+  no pack has asked for them. (2) A fragment does not enter a zone wholly inside the one it is
+  in: it stays in that zone to its exit or the end of its depth (the round does enter it);
+  the defaults have no inner zone. (3) `Launcher::default()` has a dispersion: a scratch shot
+  without `dispersion_mrad: 0.0` lands 1.8 mm off the line at 10 m.
+
 ## Open
 
 ### Physics: own or an existing library (blocks M4)
