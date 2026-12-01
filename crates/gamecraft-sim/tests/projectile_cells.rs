@@ -215,9 +215,15 @@ fn combat_events(sim: &mut Sim) -> Vec<String> {
                 energy_j.to_bits(),
                 depth_m.map(f64::to_bits),
             )),
-            EventKind::Down { who, target, zone } => {
-                Some(format!("{} down {who:?} {target:?} {zone:?}", e.tick))
-            }
+            EventKind::Down {
+                who,
+                target,
+                zone,
+                delayed,
+            } => Some(format!(
+                "{} down {who:?} {target:?} {zone:?} {delayed}",
+                e.tick
+            )),
             EventKind::Penetrate {
                 target,
                 point,

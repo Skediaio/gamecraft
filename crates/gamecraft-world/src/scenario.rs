@@ -339,6 +339,18 @@ pub enum When {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target: Option<EntityRef>,
     },
+    /// A hit started the clock of a zone with `down_after_s`: the character will go down
+    /// when the simulation reaches a later tick, unless it goes down earlier
+    /// (`docs/design/ballistics.md`, *Bodies*). `who` is the shooter, `target` the character
+    /// that will go down.
+    Wounded {
+        /// Only this shooter, or shooters with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        who: Option<EntityRef>,
+        /// Only this character, or characters with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<EntityRef>,
+    },
 }
 
 impl When {
@@ -358,6 +370,7 @@ impl When {
             When::Penetrate { .. } => "penetrate",
             When::Ricochet { .. } => "ricochet",
             When::Vault { .. } => "vault",
+            When::Wounded { .. } => "wounded",
         }
     }
 
@@ -374,6 +387,7 @@ impl When {
                 | When::Penetrate { .. }
                 | When::Ricochet { .. }
                 | When::Vault { .. }
+                | When::Wounded { .. }
         )
     }
 
@@ -397,7 +411,8 @@ impl When {
             | When::Heard { who, target }
             | When::Penetrate { who, target }
             | When::Ricochet { who, target }
-            | When::Vault { who, target } => {
+            | When::Vault { who, target }
+            | When::Wounded { who, target } => {
                 if let Some(target) = target {
                     target.validate(ctx, &field("target"))?;
                 }

@@ -22,6 +22,11 @@ const FACING_COS: f64 = core::f64::consts::FRAC_1_SQRT_2;
 /// Below this horizontal distance, metres, a target counts as faced whatever the facing.
 const MIN_FACING_DISTANCE_M: f64 = 1e-9;
 
+/// Serialization: a flag is written only when it is true.
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 /// What happened during a tick.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
@@ -149,7 +154,8 @@ pub enum EventKind {
         energy_j: f64,
     },
     /// A hit used up the health of `target`, or downed it by the rule of the zone it hit
-    /// (`down_above_j`); `who` fired it.
+    /// (`down_above_j`), or by the clock a wound started in a zone with `down_after_s`
+    /// ([`EventKind::Wounded`]); `who` fired the round that caused it.
     Down {
         /// The shooter (`$who`).
         who: EntityId,
@@ -159,6 +165,26 @@ pub enum EventKind {
         /// no hit zones.
         #[serde(skip_serializing_if = "Option::is_none")]
         zone: Option<String>,
+        /// True when a wound's clock ran out: the hit that started it came
+        /// `down_after_s` seconds earlier, and until this tick the character fought on. Left
+        /// out when the hit itself downed it.
+        #[serde(skip_serializing_if = "is_false")]
+        delayed: bool,
+    },
+    /// A hit started the clock of a zone with `down_after_s`: `target` goes down when the
+    /// simulation reaches `down_at_tick`, unless it goes down earlier. `who` fired the round,
+    /// `zone` is the zone of this hit. The earliest clock of a character wins, so `down_at_tick`
+    /// is when it will go down, also when an earlier hit started a longer one. Until then it
+    /// fights on as the wound left it.
+    Wounded {
+        /// The shooter (`$who`).
+        who: EntityId,
+        /// The character that will go down (`$target`).
+        target: EntityId,
+        /// The zone of its body the hit started the clock in (`thorax`).
+        zone: String,
+        /// The tick the character goes down in.
+        down_at_tick: u64,
     },
     /// The character `who` landed after a fall, at `speed_mps` metres per second downwards,
     /// and lost `damage` health ([`crate::falls`]). Faster than [`crate::FALL_SAFE_MPS`] only:
@@ -224,6 +250,7 @@ impl EventKind {
             EventKind::Timer { .. } => "timer",
             EventKind::Hit { .. } => "hit",
             EventKind::Down { .. } => "down",
+            EventKind::Wounded { .. } => "wounded",
             EventKind::Fall { .. } => "fall",
             EventKind::Heard { .. } => "heard",
             EventKind::Penetrate { .. } => "penetrate",
@@ -239,6 +266,7 @@ impl EventKind {
             | EventKind::Leave { who, .. }
             | EventKind::Interact { who, .. }
             | EventKind::Down { who, .. }
+            | EventKind::Wounded { who, .. }
             | EventKind::Fall { who, .. }
             | EventKind::Heard { who, .. }
             | EventKind::Vault { who, .. } => Some(*who),
@@ -257,6 +285,7 @@ impl EventKind {
             EventKind::Enter { zone, .. } | EventKind::Leave { zone, .. } => Some(*zone),
             EventKind::Interact { target, .. }
             | EventKind::Down { target, .. }
+            | EventKind::Wounded { target, .. }
             | EventKind::Heard { target, .. }
             | EventKind::Vault { target, .. } => Some(*target),
             EventKind::Penetrate { target, .. } => Some(*target),

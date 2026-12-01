@@ -28,7 +28,10 @@
 //!   than its capsule.
 //! - **What a hit costs.** Each zone passed takes the energy it absorbed times the launcher's
 //!   `damage_per_joule` times the zone's `damage`; the target's `armor` comes off once, at the
-//!   end. A zone's `down_above_j` downs the character at once. A limb's zone lowers that limb's
+//!   end. A zone's `down_above_j` downs the character at once. A zone's `down_after_s` starts a
+//!   clock when the round left `down_after_above_j` there: the character fights on until the
+//!   tick it counts to and is then down, as a hit that used up its health leaves it, unless it
+//!   went down earlier ([`crate::PendingDown`]). A limb's zone lowers that limb's
 //!   function by the share of the round's depth spent there ([`Limbs`]): the worse arm's loss
 //!   widens the character's shots and takes its aim, the worse leg's slows it.
 //!
@@ -168,8 +171,22 @@ pub(crate) struct Wound {
     pub damage: f64,
     /// A zone whose `down_above_j` the round's energy there reached.
     pub down: Option<String>,
+    /// The shortest clock the round started: a zone with `down_after_s` where it left at
+    /// least `down_after_above_j` ([`Clock`]). Written when the character is not down.
+    pub clock: Option<Clock>,
     /// The function each limb lost ([`Limb::index`]).
     pub lost: [f64; 4],
+}
+
+/// The clock a round started in a body: the zone whose `down_after_s` the energy the round
+/// left there was enough for, and how many seconds that is. The simulation downs the character
+/// when the tick it counts to comes ([`crate::PendingDown`]).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Clock {
+    /// The zone.
+    pub zone: String,
+    /// Its `down_after_s`.
+    pub after_s: f64,
 }
 
 impl Wound {
@@ -179,6 +196,7 @@ impl Wound {
             zone: None,
             damage: 0.0,
             down: None,
+            clock: None,
             lost: [0.0; 4],
         }
     }
@@ -192,6 +210,19 @@ impl Wound {
         }
         if zone.down_above_j.is_some_and(|j| deposited_j >= j) {
             self.down = Some(zone.name.clone());
+        }
+        // A zone with a clock: energy left there starts it, from `down_after_above_j` up (0:
+        // any energy at all). Of the clocks the round started the shortest is the one kept.
+        if let Some(after_s) = zone.down_after_s
+            && deposited_j.is_finite()
+            && deposited_j > 0.0
+            && deposited_j >= zone.down_after_above_j.unwrap_or(0.0)
+            && self.clock.as_ref().is_none_or(|c| after_s < c.after_s)
+        {
+            self.clock = Some(Clock {
+                zone: zone.name.clone(),
+                after_s,
+            });
         }
         if let Some(limb) = zone.limb {
             let lost = match depth_m {

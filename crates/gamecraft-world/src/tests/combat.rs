@@ -290,6 +290,10 @@ fn combat_trigger_events_parse_and_print() {
         (r#"{"event": "hit", "who": "tag:player"}"#, "hit"),
         (r#"{"event": "down", "target": "tag:enemy"}"#, "down"),
         (
+            r#"{"event": "wounded", "who": "Gun", "target": "tag:enemy"}"#,
+            "wounded",
+        ),
+        (
             r#"{"event": "heard", "who": "Guard", "target": "3"}"#,
             "heard",
         ),
