@@ -44,6 +44,16 @@ What each change of VisionCraft is, and how it was followed:
 - **v23, imported objects in headless pictures.** VisionCraft's automation and CLI draw their
   own imported objects in a still; GameCraft's `view.render` reads its models through its host
   and never goes there. Nothing to do.
+- **v24, a still's skinned pipelines.** A still or a photo with a skinned item now draws with
+  skinned pipelines of the picture's own quality, so the workaround of the skinning's entry
+  (*A picture takes the live quality's place for a picture*) is removed: `WorldRenderer::render`
+  no longer sets the picture's quality for the picture and the live one back after it, which
+  cost two pipeline sets a picture with a skinned character. Proven both ways with the test
+  that needs it, `the_base_body_draws_as_its_rigid_twin_in_its_bind_pose` (four stills of the
+  highest quality over a live view of another sample count, two with a skinned item): with the
+  swap gone at v0.2.2 the first still fails ("Render pipeline targets are incompatible with
+  render pass: Incompatible sample count"), at v0.2.4 it passes, and the `skinned` suite with
+  it.
 
 ### 2026-12-01: A small-calibre round breaks up in a body by a probability ramp, and its fragments stay in the body
 
@@ -3480,6 +3490,8 @@ skinning. What was built: `design/characters.md`, *Drawing*.
   skinned item in the scene `render` sets the picture's quality before the still and the live
   one back after it. A workaround, said for VisionCraft (`offscreen_pipelines` should make the
   skinned twins too); it costs two pipeline sets per picture with a skinned character.
+  **Removed the same day**, with VisionCraft v0.2.4, which makes a still's skinned pipelines
+  itself (*VisionCraft v0.2.4 is pinned*).
 - **Checked:** a skinned plank and the base body draw as their rigid twins in the bind pose
   (78 of 4 453 covered pixels differ); the palette handed over is the maths', to the bit; the
   top of the head is drawn within 4 pixels of where the maths puts it; the base body crouched

@@ -3364,28 +3364,9 @@ impl WorldRenderer {
         if let Some((own, _)) = exposures {
             self.renderer.set_exposure(own);
         }
-        // VisionCraft v0.2.2 makes the skinned twins of its pipelines for the live quality
-        // only, and a picture draws with its own: with a skinned item in the scene the live
-        // quality is the picture's for the picture, and back after it (else the picture's
-        // passes and the skinned pipelines disagree on the sample count, and nothing draws).
-        let picture_quality = request
-            .shadow_filter
-            .map_or(vc::Quality::HIGH, still_quality);
-        let live = live_quality(self.quality, self.shadow_filter);
-        let swap = self
-            .built
-            .characters
-            .iter()
-            .any(|g| g.items.iter().any(|i| i.skin.is_some()))
-            && (live.msaa != picture_quality.msaa
-                || live.fast_shading != picture_quality.fast_shading);
-        if swap {
-            self.renderer.set_quality(picture_quality);
-        }
+        // A still or a photo with a skinned item draws with skinned pipelines of the picture's
+        // own quality (VisionCraft v0.2.4): the live quality is not swapped around a picture.
         let rgba = self.still(width, height, view, proj, eye, request.shadow_filter);
-        if swap {
-            self.renderer.set_quality(live);
-        }
         if let Some((_, world)) = exposures {
             self.renderer.set_exposure(world);
         }

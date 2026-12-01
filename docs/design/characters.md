@@ -169,10 +169,10 @@ Built 2026-12-01 (M6 stage 3, on VisionCraft v0.2.2's linear-blend skinning). De
   palette. Not built: the slots, layers, `covers`, variants and the first-person rule of
   `skeleton.md`'s table (the attachment tree is the slot mechanism for now: a socket holds
   one item).
-- **A picture and the live quality.** VisionCraft v0.2.2 makes the skinned pipelines for the
-  live quality only; a picture is drawn at the highest quality, so with a skinned item in the
-  scene `view.render` sets the picture's quality for the picture and the live one back after
-  it. Said for VisionCraft: `offscreen_pipelines` should make the skinned twins too.
+- **A picture and the live quality.** A still or a photo with a skinned item draws with skinned
+  pipelines of the picture's own quality (VisionCraft v0.2.4). Until v0.2.4 the renderer made
+  them for the live quality only, and `view.render` set the picture's quality for the picture
+  and the live one back after it, two pipeline sets a picture; that workaround is gone.
 - **Checked** (`tests/skinned.rs`): a skinned plank and the base body draw as their rigid twins
   in the bind pose (78 of 4 453 covered pixels differ: edge pixels of single-precision
   vertices); a character walks without a rebuild; the hidden character's body is left out of its
