@@ -468,8 +468,22 @@ without a `hit_zones` and without a `plates` component is what it always was: on
    Where the plate does not cover, the shell is not in the round's way and it meets the zone as
    if the character wore nothing there. Two plates may cover one zone, each over its own band
    (a helmet and a visor below its rim); of two that cover the same spot the one listed later
-   is met first, and a round that goes through it meets the other's remainder. The material's
-   rule of *Materials* decides: it **stops** `e / R` metres in (a
+   is met first, and a round that goes through it meets the other's remainder. **A shell
+   within a zone's chord** (2026-12-01): the shell is met wherever the round enters it from
+   outside, also inside the stretch of tissue the round has ahead in a zone it is in. The walk
+   looked for a plate from where it last searched, past the exit of the zone it was in, so a
+   shell the round crossed inside that zone's own chord was crossed without being met: a round
+   from the side at 1.15 m crosses the abdomen's outline 9 mm before it leaves the arm that
+   hangs over it, and a side plate over the abdomen's flank took nothing from it. Now a shell
+   entered within that stretch (up to the zone's exit, or to where the round's depth runs out)
+   ends the stretch there: the zone is paid for the piece up to the shell (a `penetrate` whose
+   `exit` is the plate's `point`) and the plate is met at its shell as from outside, with the
+   energy the round has after that piece, by the rules below, on the sides and over the band
+   it covers. So a steel side plate 6.35 mm and a ceramic one 20 mm over the abdomen stop the
+   side shot through the arm. A round without a depth stops in the first zone as it did. A
+   round that crossed a shell where the plate does not cover it and is in the shell, or under
+   it, where it does, is not stopped by it: a plate is met where its shell is entered from
+   outside. The material's rule of *Materials* decides: it **stops** `e / R` metres in (a
    `hit` with `material`, `plate` and `depth_m`; the body takes a tenth (`BLUNT_SHARE`) of what
    the round would have done to the zone, with the zone's own share, and no zone rule), it **goes
    through** with what is left (a `penetrate` event with the plate's `material` and the `zone` it
@@ -496,13 +510,12 @@ without a `hit_zones` and without a `plates` component is what it always was: on
    (ties by the zone's place in the body); a zone it already walked is not entered again, and it
    is entered before anything that lies ahead of the point. So every stretch of the way is paid
    for once, in the order the round leaves the zones, and a round that stops there is reported
-   as entered at that point (`hit.point`, with `depth_m` from it). Two limits stay, because the
+   as entered at that point (`hit.point`, with `depth_m` from it). One limit stays, because the
    walk hands a round over only where it leaves a zone: a zone that lies wholly inside another
-   along the round's way (a small vital zone inside the thorax) is not entered, and a plate over
-   the second zone is not met by a round that comes out of the first inside its shell or under
-   it, since a plate is met from outside its shell only (item 2). Both would need the walk to
-   hand a round over in the middle of a zone's chord (to a zone it is inside, or to a plate);
-   it does not (`decisions.md`, 2026-12-01, the overlap).
+   along the round's way (a small vital zone inside the thorax) is not entered. It would need
+   the walk to hand a round over in the middle of a zone's chord, to a zone it is inside; it
+   does not (`decisions.md`, 2026-12-01, the overlap). A plate's shell inside a chord is met
+   (item 2, since 2026-12-01).
 4. **What it costs.** Each zone passed takes `deposited * damage_per_joule * zone.damage`; the
    target's `armor` comes off once. So a round that stops in one zone does what it always did
    where the zone's share is 1. A zone's `down_above_j` downs the character at once (its health
@@ -651,7 +664,9 @@ their health and limbs before the final `hit` is listed; their `down` events com
   band (2026-12-01) is one more comparison, on the hit point's height along the axis; its
   sides are read from the same way made unit. A zone a round is inside already when it leaves
   another (2026-12-01) is found by two comparisons per zone on the same cuts; only its entry's
-  normal is one more `ray::normalize`, of the round's way.
+  normal is one more `ray::normalize`, of the round's way. A plate's shell within a zone's
+  chord (2026-12-01) is found by the plate's own cut, made once more on the same ray, and the
+  same comparisons as the search past the zone.
 - The state hash gains, each under a mark of its own written only when there is any: the
   function of the limbs below sound, the broken bones (a leg spent to 0 and a leg broken are
   not the same state: the second keeps the body prone), the depth a round in flight has left
@@ -922,3 +937,31 @@ is the source of what a helmet and a plate cover.
 - No wasmcheck scenario shoots through an overlap, so none moved: the native report is
   identical before and after, 21 scenarios and 537 hashes. A scenario that does would prove the
   new branch bit-identical in Node too.
+
+## As built: a plate's shell inside a zone's chord is met (2026-12-01)
+
+- In the walk (`gamecraft-sim/src/zones.rs`, `within`) the stretch a round has ahead in the
+  zone it is in (up to the zone's exit, or to where its depth runs out) is searched for the
+  first plate's shell the round enters from outside, on a side and in a band the plate covers:
+  the plate's own cut, made once more on the same ray, with the comparisons of the search
+  past the zone. The stretch ends there, the zone is paid for the piece up to the shell (its
+  `penetrate` has the shell's point as `exit`), and the plate is met from there as a plate is
+  met from outside (`nearest`): by its material's rule, with what the round has after that
+  piece. A round without a depth (it stops in the first zone) and a round out of surfaces do
+  not search. Nothing else changed: a plate met from outside is found as it was, and a walk
+  that meets no shell in a chord computes what it did.
+- Tests (`gamecraft-sim/tests/body_walk.rs`): a steel side plate 6.35 mm and a ceramic one
+  20 mm over the abdomen's flanks stop the side shot at 1.15 m that comes out of the right
+  arm: the arm is paid for its 9.9 cm (x 0.270 to the abdomen's outline at 0.171; 1670.1 J in,
+  1394.5 J at the plate), the plate is met at that point with those 1394.5 J and stops the
+  round 6.07 mm (steel) or 6.56 mm (ceramic) in, the body takes the arm's share and the
+  plate's blow (health 85.5; 41.0 with no plate met). A ceramic plate over the thorax is met
+  inside the abdomen's chord at 1.25 m (the arm's 10.8 cm, then the abdomen from its outline
+  to the thorax's shell, 3.2 cm; health 80.6). A shot from 30 degrees off the right that
+  passes beside the arm meets the steel plate from outside as it always did, with the same
+  numbers to a billionth (pinned: 1670.14 J in, 211.64 J out of the plate, health 94.77).
+  Before the fix the three side shots were red: they went through both arms and the trunk
+  with no plate event.
+- No wasmcheck scenario shoots through an overlap or at a plate under an arm, so none moved:
+  the native report is identical before and after (21 scenarios, 537 hashes) and wasm is
+  bit-identical to it.
