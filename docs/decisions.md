@@ -57,9 +57,10 @@ What each change of VisionCraft is, and how it was followed:
 
 **Checked:** the 134 pictures the suites write (79 through `GAMECRAFT_OUT_DIR`, 55 in `out/`),
 the same tree before (at v0.2.2) and after the pin: 17 byte-identical, 117 moved, none gone or
-new. Of the 117, 98 differ by one to six levels on 0.01 to 1.6 % of their pixels (edges, the
-dithered sky, shadows: the reversed buffer and its pixel rays); 19 have a few pixels, 4 to 237,
-that change by more where a face touches another face or the ground it stands on (the cube of
+new. Of the 117, 98 differ by one to six levels on up to 5.3 % of their pixels (edges, the
+dithered sky, shadows: the reversed buffer and its pixel rays; 5.3 % is the depth plate of
+2 km, 49 125 of its 921 600 pixels, by at most 6 levels); 19 have 1 to 237 pixels that change
+by more, at the edges where a face meets another face or the ground (the cube of
 `render-model-shown.png`: 209 pixels, the largest delta 100; `skirmish-fight.png`: 237, 35;
 `render-walker.png`: 178, 75). The cube's plate shows what it is: in the lowest rows of its lit
 face the ground's colour (118, 134, 80) now shows where before the face's grey (185, 184, 180)
