@@ -186,7 +186,7 @@ fn nearly(a: f64, b: f64) -> bool {
 
 /// A `penetrate`: its zone or material, where it went in and came out, how long the way was,
 /// and the energy it had going in and coming out.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 struct Through {
     zone: Option<String>,
     material: Option<String>,
@@ -573,4 +573,254 @@ fn a_plate_over_the_thorax_is_met_inside_the_abdomen_s_chord() {
     );
     assert!(h > 70.0 && h < 85.0, "{h}");
     assert!(sim.projectiles().is_empty());
+}
+
+/// Someone at `position`, facing north: the default zones under `zones`, with `plates` over
+/// them.
+fn add_body_at(
+    w: &mut World,
+    position: [f64; 3],
+    zones: Vec<gamecraft_world::HitZone>,
+    plates: Vec<Plate>,
+) -> EntityId {
+    w.add_entity(EntityDraft {
+        name: "Target".into(),
+        position,
+        components: vec![
+            Component::Character(Character::default()),
+            Component::Health(Health::default()),
+            Component::HitZones(HitZones { zones }),
+            Component::Plates(Plates { plates }),
+        ],
+        ..EntityDraft::default()
+    })
+    .unwrap()
+}
+
+/// A zone that is one sphere of `radius_m`, centred `centre_m` over the feet and `offset`
+/// of the body's radius (0.3 m) to the body's right: a band of 2 cm about the centre is
+/// shorter than the sphere is wide, so the zone is a sphere at the middle of the band.
+fn a_sphere(
+    name: &str,
+    centre_m: f64,
+    offset: f64,
+    radius_m: f64,
+    down_above_j: Option<f64>,
+) -> gamecraft_world::HitZone {
+    gamecraft_world::HitZone {
+        name: name.into(),
+        from: (centre_m - 0.01) / 1.8,
+        to: (centre_m + 0.01) / 1.8,
+        radius: radius_m / 0.3,
+        offset,
+        damage: 1.0,
+        down_above_j,
+        ..gamecraft_world::HitZone::default()
+    }
+}
+
+/// The thorax is a sphere 37.8 cm wide, centred 1.404 m over the feet and on the body's axis.
+const THORAX_CENTRE_M: f64 = 1.404;
+
+/// Where the legs meet, 0.45 m over the feet: the legs are 24 cm wide there, their axes 21 cm
+/// apart, so the right one reaches from x -0.015 to x 0.225.
+const LUMP_M: f64 = 0.45;
+
+#[test]
+fn a_small_zone_inside_the_thorax_is_entered_through_its_middle_and_downs_the_character() {
+    let mut w = range();
+    // Straight in from the front at the thorax's centre: a sphere 6 cm wide there is entered
+    // 15.9 cm into the thorax and left 6 cm on, 15.9 cm before the thorax's far side.
+    let gun = add_gun(&mut w, [0.0, 0.0, 0.0], m855(Some(0.6)), THORAX_CENTRE_M);
+    let target = add_body_at(
+        &mut w,
+        [0.0, 0.0, -10.0],
+        vec![a_sphere("node", THORAX_CENTRE_M, 0.0, 0.03, Some(1.0))],
+        Vec::new(),
+    );
+    let (sim, events) = shoot(w, gun, 0.0);
+    assert_eq!(
+        names(&events),
+        ["penetrate", "penetrate", "penetrate", "down", "hit"],
+        "{:?}",
+        names(&events)
+    );
+    let z = throughs(&events);
+    let [before, node, after] = &z[..3] else {
+        panic!("{z:?}")
+    };
+    assert_eq!(
+        (
+            before.zone.as_deref(),
+            node.zone.as_deref(),
+            after.zone.as_deref()
+        ),
+        (Some("thorax"), Some("node"), Some("thorax")),
+        "outer, inner, outer"
+    );
+    assert!(
+        close(before.thickness_m, 0.159, 2e-5)
+            && close(node.thickness_m, 0.06, 2e-5)
+            && close(after.thickness_m, 0.159, 2e-5),
+        "{z:?}"
+    );
+    assert_eq!(
+        (node.point, after.point),
+        (before.exit, node.exit),
+        "each entered to the bit where the one before left"
+    );
+    assert_eq!((node.entry_j, after.entry_j), (before.out_j, node.out_j));
+    // Each piece takes the share of its path of the depth the round has left there.
+    assert!(
+        nearly(
+            (before.entry_j - before.out_j) / before.entry_j,
+            before.thickness_m / 0.6
+        ),
+        "{before:?}"
+    );
+    assert!(
+        nearly(
+            (node.entry_j - node.out_j) / node.entry_j,
+            node.thickness_m / (0.6 - before.thickness_m)
+        ),
+        "{node:?}"
+    );
+    assert!(
+        nearly(
+            (after.entry_j - after.out_j) / after.entry_j,
+            after.thickness_m / (0.6 - before.thickness_m - node.thickness_m)
+        ),
+        "{after:?}"
+    );
+    // The zone took well over its joule: the character is down, by that zone.
+    assert!(node.entry_j - node.out_j > 100.0, "{node:?}");
+    let EventKind::Down {
+        target: down, zone, ..
+    } = one(&events, "down")
+    else {
+        panic!("{:?}", names(&events))
+    };
+    assert_eq!((down, zone.as_deref()), (target, Some("node")));
+    assert_eq!(health(&sim, target), 0.0);
+    eprintln!(
+        "NODE: in {} J, at the zone {} J, out of it {} J, out of the thorax {} J, {} J in the zone",
+        before.entry_j,
+        node.entry_j,
+        node.out_j,
+        after.out_j,
+        node.entry_j - node.out_j
+    );
+    assert_eq!(
+        stop(&events).target,
+        None,
+        "the round went on into the ground"
+    );
+    assert!(sim.projectiles().is_empty());
+}
+
+#[test]
+fn a_zone_with_the_thorax_s_own_shape_is_entered_once_the_first_in_the_body() {
+    let play = |zones: Vec<gamecraft_world::HitZone>| {
+        let mut w = range();
+        let gun = add_gun(&mut w, [0.0, 0.0, 0.0], m855(Some(0.6)), THORAX_CENTRE_M);
+        let target = add_body_at(&mut w, [0.0, 0.0, -10.0], zones, Vec::new());
+        let (sim, events) = shoot(w, gun, 0.0);
+        (
+            serde_json::to_string(&events).unwrap(),
+            health(&sim, target),
+        )
+    };
+    // A second zone with the thorax's own shape, that counts five times over and downs at a
+    // joule: it is never entered, so it changes no event and no health.
+    let twin = gamecraft_world::HitZone {
+        name: "thorax_copy".into(),
+        damage: 5.0,
+        down_above_j: Some(1.0),
+        ..gamecraft_world::HitZone::defaults()[1].clone()
+    };
+    assert_eq!(play(vec![twin]), play(Vec::new()));
+}
+
+#[test]
+fn of_two_zones_of_one_shape_inside_a_leg_the_one_first_in_the_body_is_entered_and_only_it() {
+    let play = |listed: [&str; 2]| {
+        let mut w = range();
+        let gun = side_gun(&mut w, m855(Some(0.6)), LUMP_M);
+        // Two spheres 12 cm wide on the right leg's axis where the legs are capsules: the
+        // leg reaches from x -0.015 to x 0.225 and the spheres from x 0.045 to x 0.165, so
+        // a round from the side is in the leg, then in the sphere listed first, then in the
+        // leg again to its far side. The left leg (x 0.015 to x -0.225) is entered 3 cm
+        // before that, inside the right leg's chord, but the round leaves the right leg
+        // first: it is entered where the round leaves the right leg, as it always was.
+        // (The round fell half a millimetre over the ten metres: the chords are within
+        // 2e-5 of these numbers.)
+        let _target = add_body_at(
+            &mut w,
+            [0.0, 0.0, 0.0],
+            vec![
+                a_sphere(listed[0], LUMP_M, 0.35, 0.06, None),
+                a_sphere(listed[1], LUMP_M, 0.35, 0.06, None),
+            ],
+            Vec::new(),
+        );
+        let (_sim, events) = shoot(w, gun, SIDE);
+        throughs(&events)
+    };
+    let first = play(["lump_b", "lump_a"]);
+    assert_eq!(
+        first.iter().map(|t| t.zone.as_deref()).collect::<Vec<_>>(),
+        [
+            Some("leg_right"),
+            Some("lump_b"),
+            Some("leg_right"),
+            Some("leg_left")
+        ],
+        "{first:?}"
+    );
+    assert!(
+        close(first[0].thickness_m, 0.06, 2e-5)
+            && close(first[1].thickness_m, 0.12, 2e-5)
+            && close(first[2].thickness_m, 0.06, 2e-5)
+            && close(first[3].thickness_m, 0.21, 2e-5),
+        "{first:?}"
+    );
+    assert!(
+        first[1].point == first[0].exit
+            && first[2].point == first[1].exit
+            && first[3].point == first[2].exit,
+        "each entered to the bit where the one before left: {first:?}"
+    );
+    assert!(
+        nearly(
+            (first[0].entry_j - first[0].out_j) / first[0].entry_j,
+            first[0].thickness_m / 0.6
+        ) && nearly(
+            (first[1].entry_j - first[1].out_j) / first[1].entry_j,
+            first[1].thickness_m / (0.6 - first[0].thickness_m)
+        ) && nearly(
+            (first[2].entry_j - first[2].out_j) / first[2].entry_j,
+            first[2].thickness_m / (0.6 - first[0].thickness_m - first[1].thickness_m)
+        ),
+        "each piece by the depth rule: {first:?}"
+    );
+    let second = play(["lump_a", "lump_b"]);
+    assert_eq!(
+        second.iter().map(|t| t.zone.as_deref()).collect::<Vec<_>>(),
+        [
+            Some("leg_right"),
+            Some("lump_a"),
+            Some("leg_right"),
+            Some("leg_left")
+        ],
+        "{second:?}"
+    );
+    let mut a = first.clone();
+    let mut b = second.clone();
+    for t in a.iter_mut().chain(b.iter_mut()) {
+        t.zone = None;
+    }
+    assert_eq!(
+        a, b,
+        "the same pieces of tissue, whatever the zone is called"
+    );
 }

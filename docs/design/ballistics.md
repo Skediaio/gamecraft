@@ -507,21 +507,38 @@ without a `hit_zones` and without a `plates` component is what it always was: on
    and every rule of a zone applies from there, to the depth the round has left when it enters
    (energy by path, a limb by the share of that depth spent there, `down_above_j`, a clock, the
    bone from there on). Of the zones that hold the point the round leaves the first comes first
-   (ties by the zone's place in the body); a zone it already walked is not entered again, and it
-   is entered before anything that lies ahead of the point. So every stretch of the way is paid
-   for once, in the order the round leaves the zones, and a round that stops there is reported
-   as entered at that point (`hit.point`, with `depth_m` from it). One limit stays, because the
-   walk hands a round over only where it leaves a zone: a zone that lies wholly inside another
-   along the round's way (a small vital zone inside the thorax) is not entered. It would need
-   the walk to hand a round over in the middle of a zone's chord, to a zone it is inside; it
-   does not (`decisions.md`, 2026-12-01, the overlap). A plate's shell inside a chord is met
-   (item 2, since 2026-12-01).
+   (ties by the zone's place in the body), and it is entered before anything that lies ahead of
+   the point. The zone it just left does not hold the point (its exit is the point), so nothing
+   is entered twice at one hand-over; a zone it left before that holds it is entered again
+   (below). So every stretch of the way is paid for once, and a round that stops there is
+   reported as entered at that point (`hit.point`, with `depth_m` from it).
+   **A zone inside a zone's chord** (2026-12-01). The hand-over is made wherever the round
+   comes upon a surface inside the stretch it has ahead in a zone, not only where it leaves
+   it: a plate's shell entered from outside (item 2) or the entry of a zone the round is in
+   from there ends the stretch. The rule is one, wherever the round is: **it is in the zone it
+   leaves first of the zones that hold the point it is at**, ties by the zone's place in the
+   body. So a zone whose entry lies within the chord of the zone the round is in is entered at
+   its entry when the round leaves it before that zone (a small vital zone inside the thorax);
+   one it leaves after (the abdomen, whose outline a side shot at 1.15 m crosses 9 mm before
+   the arm that hangs over it ends) does not end the stretch and is entered where the round
+   leaves the arm, as above. Of zones entered at one point the round is in the one it leaves
+   first. The zone it was in is paid for the piece up to that entry (a `penetrate` whose
+   `exit` is the next one's `point`), the inner zone by every rule of a zone from its entry to
+   its exit, to the depth the round has left, and where the round leaves the inner zone it is
+   in the outer one again, since that point is one the outer zone's capsule holds: outer,
+   inner, outer, each piece by the depth rule, so the pieces cost what the one chord would
+   have, and a round that stops in the inner zone is reported there. A zone of the thorax's own
+   shape is never entered beside it: its entry is the thorax's entry, not within its chord,
+   and its exit is the thorax's exit, which no zone holds. Of two zones of one shape the first
+   in the body is the one entered, once.
 4. **What it costs.** Each zone passed takes `deposited * damage_per_joule * zone.damage`; the
    target's `armor` comes off once. So a round that stops in one zone does what it always did
    where the zone's share is 1. A zone's `down_above_j` downs the character at once (its health
    is 0 from then on) whatever its health was; otherwise it is down when its health is. The
-   `down` event names the zone. A hit that downs by either of these ends the matter: no clock
-   starts for it.
+   `down` event names the zone whose rule downs it, and the last zone the round was in when
+   its health does (since 2026-12-01; it was always the last zone, the thorax after a small
+   zone inside it had downed the character). A hit that downs by either of these ends the
+   matter: no clock starts for it.
 5. **Limbs.** A limb's zone lowers that limb's function by the share of the round's depth spent
    there (a round that stops in it, or has no depth, costs it all). The simulation keeps the
    four functions (1 sound, 0 disabled; `sim.state` lists `limbs` while any is below 1; nothing
@@ -666,7 +683,10 @@ their health and limbs before the final `hit` is listed; their `down` events com
   another (2026-12-01) is found by two comparisons per zone on the same cuts; only its entry's
   normal is one more `ray::normalize`, of the round's way. A plate's shell within a zone's
   chord (2026-12-01) is found by the plate's own cut, made once more on the same ray, and the
-  same comparisons as the search past the zone.
+  same comparisons as the search past the zone. A zone entered within a stretch (2026-12-01)
+  is two short passes over the zones' cuts on the same ray, bounded to the stretch (the
+  nearest entry, then of the zones entered there and the one the round is in, the first it
+  leaves), by exits and places only.
 - The state hash gains, each under a mark of its own written only when there is any: the
   function of the limbs below sound, the broken bones (a leg spent to 0 and a leg broken are
   not the same state: the second keeps the body prone), the depth a round in flight has left
@@ -965,3 +985,34 @@ is the source of what a helmet and a plate cover.
 - No wasmcheck scenario shoots through an overlap or at a plate under an arm, so none moved:
   the native report is identical before and after (21 scenarios, 537 hashes) and wasm is
   bit-identical to it.
+
+## As built: a zone inside a zone's chord is entered (2026-12-01)
+
+- In the walk (`gamecraft-sim/src/zones.rs`, `within`) the search for a plate's shell inside
+  the stretch a round has ahead in a zone also takes the first zone entered strictly within
+  that stretch, when the round is in it from there: of the zones entered at that point and
+  the zone the round is in, the one it leaves first (`leaves_first`: by the exit, of one exit
+  by place in the body), which is the rule of the hand-over of the overlap. The stretch ends
+  there, the zone is paid for the piece up to that entry, and the inner zone is looked for
+  from that point like anything ahead; where the round leaves the inner zone, the rule of the
+  overlap enters it in the outer zone again at that point. So a zone inside another along the
+  way is outer, inner, outer, each piece by the depth rule. A zone the round only passes into,
+  which it leaves after the one it is in (the abdomen under the arm, the other leg where the
+  legs meet), does not end the stretch: it is entered where the round leaves that zone, and
+  the pins of the overlap are the same. A zone of the same shape as the one the round is in
+  is not within its chord (the same entry) and does not hold its exit, so it is never entered:
+  of two of one shape, the first in the body is entered, once.
+- `combat::wound_body` names the zone whose rule downed the character in the `down` event
+  (the zone of `down_above_j`), and the last zone the round was in only when its health downed
+  it. It named the last zone always: the thorax, after a small zone inside it had downed the
+  character.
+- Tests (`gamecraft-sim/tests/body_walk.rs`): a sphere 6 cm wide at the thorax's centre that
+  downs above 1 J downs a round straight in from the front (thorax 15.9 cm, the sphere 6 cm,
+  thorax 15.9 cm, each entered to the bit where the one before left; the sphere takes 167 J;
+  the `down` names the sphere; before: through the thorax, no `down`); a zone with the
+  thorax's own shape that would down at a joule changes no event and no health (green before
+  and after); two spheres 12 cm wide on the right leg's axis where the legs meet, listed in
+  either order: the right leg's 6 cm, the sphere listed first (12 cm), the right leg's 6 cm,
+  then the left leg from where the round leaves the right leg (21 cm), which it had entered
+  3 cm before, inside the right leg's chord (before: the two legs, no sphere). The tests of
+  the overlap (`zones_overlap.rs`) keep their numbers.

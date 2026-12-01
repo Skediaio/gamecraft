@@ -278,7 +278,7 @@ in the zone `zone` of its body at `point`: the limb's function is gone at once a
 leg keeps the body prone; it comes before the round's `hit` and has no `who`;
 `design/ballistics.md`, *Bodies*), `{tick,
 event: "down", who, target, zone?, delayed?}` (`zone`: the zone of the hit that downed a character with
-hit zones; `delayed: true` when a wound's clock ran out, ten seconds or minutes after the hit
+hit zones: the zone whose rule did it (`down_above_j`, or the clock), else the last one the round was in; `delayed: true` when a wound's clock ran out, ten seconds or minutes after the hit
 that started it: `design/ballistics.md`, *A wound's clock*), `{tick, event: "wounded", who
 (the shooter), target, zone, down_at_tick}` (a hit started such a clock: the character will be
 down from `down_at_tick` unless it goes down earlier; `zone` is the zone of this hit), `{tick, event: "heard", who?, target, point, kind?, level_db?, arrive_tick?,

@@ -16,15 +16,19 @@
 //!   the first zone it enters it goes straight on, losing energy in proportion to its path
 //!   (`launcher.tissue_depth_m`: its own depth in tissue), and stops where the path adds up to
 //!   that depth. A round without a depth stops in the first zone it enters. Within the
-//!   stretch it has ahead in a zone it meets a plate's shell it enters from outside
-//!   ([`within`]): a side plate over the abdomen is met where the round crosses the abdomen's
-//!   outline on its way out of the arm that hangs over it, and the arm is paid for up to
-//!   there. One that leaves a zone meets the next along its way (through an arm into the
-//!   thorax), is entered where it
-//!   leaves it in a zone that already holds that point (the arms hang over the trunk's zones: a
-//!   round from the side leaves an arm inside the abdomen), or leaves the body, and flies on: a
-//!   `penetrate` event per stretch passed, and the body takes its damage all the same. It is in
-//!   one zone at a time, so every stretch of its way is paid for once.
+//!   stretch it has ahead in a zone it meets what lies there ([`within`]): a plate's shell it
+//!   enters from outside (a side plate over the abdomen is met where the round crosses the
+//!   abdomen's outline on its way out of the arm that hangs over it) or a zone it enters there
+//!   and leaves before the one it is in (a small zone inside the thorax). The zone it was in
+//!   is paid for up to that point and the surface is looked for from there, as from outside;
+//!   where it leaves the inner zone, the zone it interrupted is entered again if its capsule
+//!   still holds that point. One that leaves a zone meets the next along its way (through an
+//!   arm into the thorax), is entered where it leaves it in a zone that already holds that
+//!   point (the arms hang over the trunk's zones: a round from the side leaves an arm inside
+//!   the abdomen), or leaves the body, and flies on: a `penetrate` event per stretch passed,
+//!   and the body takes its damage all the same. It is in one zone at a time, always the one it
+//!   leaves first of the zones that hold the point it is at ([`leaves_first`]), so every
+//!   stretch of its way is paid for once.
 //!   After tissue a round tumbles, as after a wall ([`crate::penetrate`]).
 //! - **A round that breaks up** (`launcher.fragmentation`, 2026-12-01). A round that enters
 //!   the body faster than `none_below_mps` breaks after `after_depth_m` of tissue in it, by
@@ -626,8 +630,10 @@ fn from_inside(s: f64, dir: [f64; 3]) -> Option<RayHit> {
 ///   zone before). A zone whose capsule holds that point was entered behind it while the round
 ///   was in the other zone, and the round is in it now: it is entered at that point
 ///   ([`from_inside`]) and goes on to the zone's own exit. Of the zones that hold the point the
-///   one the round leaves first comes first (ties by place in `shapes`), and before anything
-///   ahead of it. The zone just left does not hold the point: its exit is the point.
+///   one the round leaves first comes first (ties by place in `shapes`: [`leaves_first`]), and
+///   before anything ahead of it. The zone just left does not hold the point: its exit is the
+///   point. A zone left before that holds it (the thorax around a small zone it was taken into)
+///   and is entered again.
 fn nearest_zone(
     shapes: &[ZoneShape<'_>],
     pos: [f64; 3],
@@ -714,14 +720,33 @@ fn nearest(
     best.map(|(_, found)| found)
 }
 
-/// The first plate's shell that lies strictly within the stretch a round has ahead from `t`
-/// (where it entered the zone it is in) to `t + end` (the zone's exit, or where its depth
-/// runs out): entered from outside its shell, as [`nearest`] would find it from further back,
-/// and on a side and in a band the plate covers. Its distance along the ray. [`nearest`]
-/// looks for a plate from where the round was last searched, past the zone's exit, so a shell
-/// the round crosses inside the zone's own chord (the side plate over the abdomen, under the
-/// arm) was crossed without being met.
+/// Whether a round leaves the zone at place `a` before the zone at place `b` (their exits
+/// `x` and `y` metres along its way): by the exit, and of exits that are one point ([
+/// `SAME_POINT_M`]), by place in `shapes`. The rule wherever the round is in one of several
+/// zones: it is in the one it leaves first ([`nearest_zone`], [`within`]).
+fn leaves_first(x: f64, a: usize, y: f64, b: usize) -> bool {
+    x < y - SAME_POINT_M || (x <= y + SAME_POINT_M && a < b)
+}
+
+/// The first surface that lies strictly within the stretch a round has ahead from `t` (where
+/// it entered the zone at place `here`, which it leaves at `exit`) to `t + end` (the zone's
+/// exit, or where its depth runs out): a zone it enters there and is in from there, or a
+/// plate's shell entered from outside (the side plate over the abdomen, under the arm), on a
+/// side and in a band the plate covers. Its distance along the ray; of a zone and a shell at
+/// one point the shell, as a plate lies over its zone. [`nearest`] looks for what is next from
+/// where the round was last searched, past the exit of the zone it is in, so a surface the
+/// round came upon inside that zone's own chord was crossed without being met.
+///
+/// A zone entered within the stretch is one the round is in from its entry: of the zones that
+/// hold that point (the one it is in and the zones entered there) the one it leaves first. Not
+/// the zone the round is in, whose entry is `t`, nor one of its own shape (the same entry); one
+/// the round leaves after the zone it is in (the abdomen, whose outline a side shot crosses
+/// 9 mm before the arm that hangs over it ends) does not end the stretch: it is entered where
+/// the round leaves that zone, as it was. So a zone wholly inside another along the way is
+/// entered at its entry, and a zone it only passes into is not.
+#[allow(clippy::too_many_arguments)]
 fn within(
+    shapes: &[ZoneShape<'_>],
     plates: &[PlateShape<'_>],
     behind: &[usize],
     frame: &Frame,
@@ -729,9 +754,43 @@ fn within(
     dir: [f64; 3],
     t: f64,
     end: f64,
+    here: usize,
+    exit: f64,
 ) -> Option<f64> {
     let to = t + end;
-    let mut best: Option<f64> = None;
+    // The nearest entry of another zone within the stretch, and whether the round is in that
+    // zone from there: of the zones entered at that point and the one it is in, the first it
+    // leaves. (A zone entered and left before holds nothing there; one entered before that
+    // still holds it was passed at its entry because the round leaves the zone it is in
+    // first, and so loses to it here too.)
+    let mut entered: Option<f64> = None;
+    for z in shapes.iter() {
+        let Some(cut) = ray::cut_capsule(pos, dir, z.a, z.b, z.radius) else {
+            continue;
+        };
+        let s = cut.hit.distance_m;
+        if s > t + SAME_POINT_M && s <= to - SAME_POINT_M && entered.is_none_or(|b| s < b) {
+            entered = Some(s);
+        }
+    }
+    let mut zone = None;
+    if let Some(s) = entered {
+        let mut first = (exit, here);
+        for (j, z) in shapes.iter().enumerate() {
+            let Some(cut) = ray::cut_capsule(pos, dir, z.a, z.b, z.radius) else {
+                continue;
+            };
+            if (cut.hit.distance_m - s).abs() <= SAME_POINT_M
+                && leaves_first(cut.exit.distance_m, j, first.0, first.1)
+            {
+                first = (cut.exit.distance_m, j);
+            }
+        }
+        if first.1 != here {
+            zone = Some(s);
+        }
+    }
+    let mut shell: Option<f64> = None;
     for (i, pl) in plates.iter().enumerate() {
         if behind.contains(&i) {
             continue;
@@ -746,13 +805,16 @@ fn within(
         if in_shell
             && s > t + SAME_POINT_M
             && s <= to - SAME_POINT_M
-            && best.is_none_or(|b| s <= b)
+            && shell.is_none_or(|b| s <= b)
             && pl.covers(frame, point)
         {
-            best = Some(s);
+            shell = Some(s);
         }
     }
-    best
+    match (zone, shell) {
+        (Some(z), Some(p)) => Some(z.min(p)),
+        (one, none) => one.or(none),
+    }
 }
 
 /// The round `p` met the capsule of the character `entity` at `pos` + `dir * t_c`, where the
@@ -1018,17 +1080,32 @@ pub(crate) fn meet(
                     let t = cut.hit.distance_m;
                     let chord = (cut.exit.distance_m - t).max(0.0);
                     // **A surface within the stretch.** Before the round's way in this zone
-                    // ends (the zone's exit, or where its depth runs out) it may meet a
-                    // plate's shell entered from outside: the shell of a side plate over the
-                    // abdomen lies in the 9 mm where the arm hangs over the abdomen. The
-                    // stretch ends there ([`within`]), the zone is paid for that piece, and
-                    // the surface is looked for from there, as if the round had come upon it
-                    // from outside. A round without a depth stops in the first zone as it did.
+                    // ends (the zone's exit, or where its depth runs out) it may come upon a
+                    // surface that lies there: a plate's shell entered from outside (the
+                    // shell of a side plate over the abdomen lies in the 9 mm where the arm
+                    // hangs over the abdomen) or a zone entered there (a small zone inside
+                    // the thorax, if the round is in it from its entry: it leaves that zone
+                    // before this one). The stretch ends there ([`within`]), the zone is paid
+                    // for that piece, and what lies there is looked for from that point, as if
+                    // the round had come upon it from outside; where it leaves a zone it was
+                    // taken into there, the zone it interrupted holds that point and is
+                    // entered again. A round without a depth stops in the first zone as it did.
                     let end = left.map_or(chord, |depth| depth.min(chord));
                     let surface = if exhausted || left.is_none() {
                         None
                     } else {
-                        within(&plates, &behind, &frame, pos, dir, t, end)
+                        within(
+                            &shapes,
+                            &plates,
+                            &behind,
+                            &frame,
+                            pos,
+                            dir,
+                            t,
+                            end,
+                            i,
+                            cut.exit.distance_m,
+                        )
                     };
                     let stop_at = surface.map_or(end, |s| (s - t).max(0.0));
                     // The round stops `depth` into this zone with all it has left.
@@ -1167,8 +1244,8 @@ pub(crate) fn meet(
                             left = Some(depth - stop_at);
                             // What it has left it brings into the next body.
                             p.tissue_left_m = left;
-                            // Its way in this zone ended at a surface: the next is looked for
-                            // from there. Else it is in whatever zones hold the point it
+                            // Its way in this zone ended at a surface: the next is looked
+                            // for from there. Else it is in whatever zones hold the point it
                             // leaves by: the next is entered there.
                             match surface {
                                 Some(s) => {
