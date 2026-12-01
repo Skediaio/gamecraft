@@ -355,7 +355,12 @@ fn focus_zoom(aim: f64, hip: Focus, sight: Focus) -> f64 {
 /// on its sights) when focused. The base times the aim's share times the focus's.
 pub fn fov_focused_deg(base_deg: f64, aim: f64, focus: f64, hip: Focus, sight: Focus) -> f64 {
     let aimed = fov_deg(base_deg, aim);
-    if !(aimed.is_finite() && focus.is_finite() && hip.is_valid() && sight.is_valid()) {
+    if !(aimed.is_finite()
+        && aim.is_finite()
+        && focus.is_finite()
+        && hip.is_valid()
+        && sight.is_valid())
+    {
         return aimed;
     }
     aimed * (1.0 - (1.0 - focus_zoom(aim, hip, sight)) * focus.clamp(0.0, 1.0))
