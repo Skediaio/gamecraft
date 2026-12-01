@@ -55,6 +55,24 @@ What each change of VisionCraft is, and how it was followed:
   render pass: Incompatible sample count"), at v0.2.4 it passes, and the `skinned` suite with
   it.
 
+**Checked:** the 134 pictures the suites write (79 through `GAMECRAFT_OUT_DIR`, 55 in `out/`),
+the same tree before (at v0.2.2) and after the pin: 17 byte-identical, 117 moved, none gone or
+new. Of the 117, 98 differ by one to six levels on 0.01 to 1.6 % of their pixels (edges, the
+dithered sky, shadows: the reversed buffer and its pixel rays); 19 have a few pixels, 4 to 237,
+that change by more where a face touches another face or the ground it stands on (the cube of
+`render-model-shown.png`: 209 pixels, the largest delta 100; `skirmish-fight.png`: 237, 35;
+`render-walker.png`: 178, 75). The cube's plate shows what it is: in the lowest rows of its lit
+face the ground's colour (118, 134, 80) now shows where before the face's grey (185, 184, 180)
+did, the ground beside the cube being (118, 134, 79): the plane's depth against a face standing
+on it resolves differently under the reversed buffer. Small, at contact lines only, and
+VisionCraft's to judge (its decision of v17 says faces that coincide resolve in the other order,
+so its pictures are checked again). No plate shows a model whose ORM map changed shading, as
+expected above. The simulation did not move: `cargo xtask wasm-hash` finds 21 scenarios, 537
+hashes, natively and in wasm bit-identical, and the native report before and after the pin is
+the same. Every suite passes on the pinned tree without the swap: the render crate's 31
+binaries 306 passed (the `skinned` suite 17), the window's 139, the CLI's 80, the crates that do
+not draw 1783.
+
 ### 2026-12-01: A small-calibre round breaks up in a body by a probability ramp, and its fragments stay in the body
 
 The first game's body model wants the biggest difference between a 5.56 hit at 50 m and at 400
