@@ -233,12 +233,13 @@ What GameCraft needs and VisionCraft's renderer does not have is built in Vision
 gaps today: skeletal animation, camera-relative rendering for very large worlds, streaming of
 terrain chunks by distance, and statistics per level of detail (the renderer counts a frame's
 instances and triangles only; the adapter counts what each model drew per level again by the
-renderer's rule, `gamecraft-render/src/culling.rs`), and a depth bias per material or a
-reversed-Z depth buffer (the adapter chooses each camera's near and far planes from what it is
-for, and GameCraft lifts roads and decals off their surfaces instead, which limits both at
-range; `decisions.md` 2026-11-27; the depth resolution of the usual 0 to 1 range falls with the
-square of the distance, which also keeps the near plane of a view through the eyes at 10 cm and
-so cuts a held rifle at a cheek weld: `decisions.md` 2026-11-30).
+renderer's rule, `gamecraft-render/src/culling.rs`), and a depth bias per material (the
+reversed-Z depth buffer came with VisionCraft v0.2.4, 2026-12-01; the adapter still chooses
+each camera's near and far planes, lifts roads and decals off their surfaces and sizes those
+lifts as for the usual 0 to 1 range, which is more than the reversed buffer needs: following it
+is open, `decisions.md` 2026-11-30 and 2026-12-01. With a standard range the resolution falls
+with the square of the distance, which is what keeps the near plane of a view through the eyes
+at 10 cm and so cuts a held rifle at a cheek weld).
 If the shared part grows, the renderer and the plant generator move
 to a repository of their own that both projects depend on (`decisions.md`).
 

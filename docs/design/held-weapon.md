@@ -88,8 +88,9 @@ hides what of it lies behind the receiver (2026-11-29, from a play test: the eng
 eyes is 10 cm: the stock and the rear of a receiver behind it are simply not in the picture.
 So a hold's eye relief must leave what the model shows in the view beyond 10 cm: a real cheek
 weld (5 to 10 cm) is cut today. Measured 2026-11-30 (`decisions.md`): with VisionCraft's depth
-buffer a near plane of 1 cm would cost the far world ten times its depth resolution, so the
-1 cm waits for a reversed-Z buffer in VisionCraft; `crates/gamecraft-render/tests/held.rs`
+buffer as it was then (0 to 1) a near plane of 1 cm would cost the far world ten times its
+depth resolution, so the 1 cm waits for a reversed-Z buffer in VisionCraft: there since v0.2.4
+(2026-12-01), so the change is unblocked and open. `crates/gamecraft-render/tests/held.rs`
 holds the picture of a rifle at a cheek weld that must change then (ignored until then).
 
 ## The motions
@@ -200,8 +201,9 @@ keeps the weapon out of a wall in it (below).
   kept out of anything: the window casts to no reach.
   only.
 - **A cheek weld**: the eye relief a real hold declares (5 to 10 cm) is cut by the 10 cm near
-  plane of a view through the eyes until VisionCraft's depth buffer is reversed-Z; then the
-  near plane becomes 1 cm (`decisions.md`, 2026-11-30).
+  plane of a view through the eyes until VisionCraft's depth buffer is reversed-Z; it is since
+  v0.2.4 (2026-12-01), and the near plane still has to become 1 cm (`decisions.md`,
+  2026-11-30 and 2026-12-01): open.
 - The field of view and the eye relief per optic: both are stated constants until a pack needs
   an optic that magnifies.
 - Several things mounted on one character's model are all drawn on the one held frame: a

@@ -3,6 +3,12 @@
 //! hundreds of metres, and from an overview of a large scene. The tests skip with one printed
 //! line when `headless_gpu()` finds no adapter, and fail instead when `GAMECRAFT_REQUIRE_GPU=1`.
 //!
+//! The numbers in the comments below are the measurements of 2026-11-30, when VisionCraft's
+//! buffer was a standard `Depth32Float` (0 to 1). It is reversed-Z since v0.2.4 (2026-12-01)
+//! and resolves `2^-24 x distance` at any near plane: better everywhere than those numbers, so
+//! every bound here holds with room to spare. The near plane through the eyes stays at 10 cm
+//! until it follows (`decisions.md`, 2026-11-30 and 2026-12-01).
+//!
 //! The box is magenta and the wall grey, so the pixels where the box shows through are counted
 //! by colour. Every test first puts the box in front of the wall and counts it, to prove that
 //! the box is in view and that the counting sees it.

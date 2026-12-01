@@ -1477,9 +1477,11 @@ fn a_scene_whose_numbers_overflow_keeps_the_planes_of_no_scene() {
 
 #[test]
 fn the_planes_give_the_depth_resolution_the_depth_tests_rely_on() {
-    // VisionCraft's Depth32Float keeps depth 0 to 1: next to 1 two values are 2^-24 apart,
-    // and a surface `d` away moves by near / d^2 per metre, so two surfaces are told apart
-    // from about 2^-24 x d^2 / near on.
+    // The resolution of a standard `Depth32Float` buffer (depth 0 to 1), which the planes are
+    // still chosen for: next to 1 two values are 2^-24 apart, and a surface `d` away moves by
+    // near / d^2 per metre, so two surfaces are told apart from about 2^-24 x d^2 / near on.
+    // VisionCraft's buffer is reversed-Z since v0.2.4 and resolves better than this at any
+    // near plane (`camera.rs`; `decisions.md`, 2026-12-01).
     let resolution = |metres: f64, near: f64| 2.0_f64.powi(-24) * metres * metres / near;
     let at_14 = resolution(14.0, 0.05);
     assert!(at_14 > 2.2e-4 && at_14 < 2.4e-4, "{at_14:e}");
@@ -1496,10 +1498,11 @@ fn the_planes_give_the_depth_resolution_the_depth_tests_rely_on() {
 
 #[test]
 fn the_depth_resolution_formula_is_the_real_projection_s_to_within_half_a_percent() {
-    // How far a gap moves the stored depth, in units of the last place of a `Depth32Float` next
-    // to 1 (`2^-24`), with the projection as the GPU gets it (`Camera::matrices`: glam's in
-    // f64, rounded to f32) and exact arithmetic from its entries: two surfaces are told apart
-    // from one unit on.
+    // How far a gap moves the stored depth of the projection the host passes, in units of the
+    // last place of a standard `Depth32Float` next to 1 (`2^-24`), with the projection as the
+    // GPU gets it (`Camera::matrices`: glam's in f64, rounded to f32) and exact arithmetic
+    // from its entries: two surfaces are told apart from one unit on. (VisionCraft reverses
+    // the matrix for its reversed-Z buffer since v0.2.4; this is the host's own depth.)
     let units = |metres: f64, near: f64, gap: f64| {
         let planes = crate::camera::Planes {
             near,

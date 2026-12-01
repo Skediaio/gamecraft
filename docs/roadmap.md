@@ -235,8 +235,9 @@ the project's `ENGINE-WISHLIST.md`):
   at the distance it is seen from and drawn until 200 m (`decisions.md`, *Decals are a
   component*). Open:
   projected decals that wrap round edges and curved surfaces (a box projection, which needs a
-  pass in VisionCraft), decals at range beyond 200 m (a depth bias per material or a reversed-Z
-  buffer in VisionCraft), and tiling stains along a wall base.
+  pass in VisionCraft), decals at range beyond 200 m (a depth bias per material, or a lift
+  sized by the reversed-Z buffer VisionCraft has since v0.2.4: open, not done), and tiling
+  stains along a wall base.
 - **Road and terrain surface detail:** a road's `material` is done (2026-11-27): images of the
   pack (a colour image, a normal map) in tiles of metres with a tint, and `wear` in its wheel
   tracks (`road.add`, `road.set`, `asset.import` of an image; `decisions.md`, *A road's material
@@ -933,7 +934,10 @@ Found in the owner's first-person play test (2026-11-29), in order of priority:
   resolution (a box 12 cm inside a wall shows through at 400 m), and a separate pass for what
   is held is a pass in VisionCraft. So it waits for a reversed-Z buffer there; then the near
   plane becomes 1 cm and the ignored picture test of `tests/held.rs` is the one that turns
-  (`decisions.md`, 2026-11-30). Until then a hold's eye relief stays 0.2 m or more.
+  (`decisions.md`, 2026-11-30). **The buffer is reversed-Z since VisionCraft v0.2.4
+  (2026-12-01), so this is unblocked and open:** `NEAR_EYE_M` to 1 cm, the decal lift by the
+  reversed quantum, the resolution formula's tests and the cascades' splits, as that entry
+  lists (`decisions.md`, 2026-12-01). Until then a hold's eye relief stays 0.2 m or more.
 - **Space stands up from prone or crouch**, as in military simulators, instead of jumping.
 - **The eye never enters a wall**: a lean (and a raised stance) stops where the head would
   touch a solid, with a margin of at least the camera's near distance (today the view can look

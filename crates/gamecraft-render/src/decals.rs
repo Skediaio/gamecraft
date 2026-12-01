@@ -2,15 +2,18 @@
 //! lifted off its surface for the depth buffer, and what decals share a draw item.
 //! GPU-free and tested without one; uploading is `renderer.rs`'s job.
 //!
-//! **The lift.** VisionCraft's depth buffer is `Depth32Float`, not reversed: next to 1 two of
-//! its values are `2^-24` apart, and a surface `d` metres away moves `near / d^2` of it per
-//! metre, so two parallel faces are told apart from about `2^-24 x d^2 / near` metres, and in
-//! practice from three times that when their vertices differ (measured on the GPU: 1 mm between
-//! two faces fights at 14 m from above, 3 mm does not). VisionCraft has no depth bias or
-//! polygon offset per material or item, so a decal is lifted along its normal by
-//! [`LIFT_QUANTA`] of those quanta at the
-//! distance the camera is from it, for the smallest near plane the engine's cameras have
-//! ([`NEAR_FLOOR_M`]), so that it is enough for every camera. Two more facts shape it:
+//! **The lift.** The lift is sized by what a standard `Depth32Float` buffer resolves: next to
+//! 1 two of its values are `2^-24` apart, and a surface `d` metres away moves `near / d^2` of
+//! it per metre, so two parallel faces are told apart from about `2^-24 x d^2 / near` metres,
+//! and in practice from three times that when their vertices differ (measured on the GPU: 1 mm
+//! between two faces fights at 14 m from above, 3 mm does not). VisionCraft's buffer is
+//! reversed-Z since v0.2.4 (2026-12-01), which resolves `2^-24 x d` at any near plane: far
+//! better everywhere, so the lift as sized here is more than the buffer needs, never less. It
+//! stays until the lift is sized by the reversed quantum (`decisions.md`, 2026-11-30, the
+//! changes *then*). VisionCraft has no depth bias or polygon offset per material or item, so a
+//! decal is lifted along its normal by [`LIFT_QUANTA`] of those quanta at the distance the
+//! camera is from it, for the smallest near plane the engine's cameras have ([`NEAR_FLOOR_M`]),
+//! so that it is enough for every camera. Two more facts shape it:
 //!
 //! - the quad's corners reach the GPU as `f32` (`Mat4` instances), so a lift smaller than a
 //!   few units of the last place of its coordinates would be rounded away: the lift is also at
@@ -21,9 +24,8 @@
 //!
 //! So a decal 2 m away lies about 25 micrometres off its surface, one 50 m away 12.5 mm, one
 //! 200 m away 20 cm (about a pixel there, in a 60-degree picture of 1080 lines); beyond
-//! [`DRAW_M`] it is not drawn, since the lift it would need could be seen. A per-material depth
-//! bias in VisionCraft, or a reversed-Z buffer, would let the lift shrink and the distance grow
-//! (`docs/roadmap.md`).
+//! [`DRAW_M`] it is not drawn, since the lift it would need could be seen. Sizing the lift by
+//! the reversed buffer would let it shrink and the distance grow (`docs/roadmap.md`).
 
 use gamecraft_math::deg_to_rad;
 use gamecraft_world::{Decal, DecalBlend, Entity};
@@ -47,7 +49,7 @@ pub const DRAW_M: f64 = 200.0;
 /// The step of the ladder of lifts, rounded up to: every lift is [`LIFT_MAX_M`] divided by
 /// this zero or more times.
 const LIFT_STEP: f64 = std::f64::consts::SQRT_2;
-/// One unit of the last place of an `f32` next to 1 (and of a `Depth32Float` next to 1).
+/// One unit of the last place of an `f32` next to 1 (and of a standard `Depth32Float` next to 1).
 const F32_ULP: f64 = 1.0 / 16_777_216.0;
 /// Below this squared length a vector counts as zero (it has no direction).
 const ZERO_SQ: f64 = 1e-24;

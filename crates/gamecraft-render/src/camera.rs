@@ -285,10 +285,13 @@ impl Camera {
     /// the planes drawn without end under or over it (the ground, the sea), and
     /// `from_the_eyes` whether this is a view through a character's eyes.
     ///
-    /// VisionCraft's depth buffer is `Depth32Float` with depth 0 to 1, so two surfaces are
-    /// told apart at a distance only when they are further apart than about
-    /// `2^-24 x distance^2 / near`: 0.2 mm at 14 m and 19 cm at 400 m for a near plane of
-    /// 5 cm. The near plane is therefore as far as what stands in front of the camera allows:
+    /// VisionCraft's depth buffer is `Depth32Float`. With the standard depth 0 to 1 it had
+    /// until v0.2.4 two surfaces are told apart at a distance only when they are further apart
+    /// than about `2^-24 x distance^2 / near`: 0.2 mm at 14 m and 19 cm at 400 m for a near
+    /// plane of 5 cm. The buffer is reversed-Z since v0.2.4 (`2^-24 x distance` at any near
+    /// plane), and these planes are still chosen for the standard one: farther than they need
+    /// to be, which loses nothing until they follow (`decisions.md`, 2026-11-30). The near plane
+    /// is therefore as far as what stands in front of the camera allows:
     ///
     /// - through a character's eyes: [`NEAR_EYE_M`];
     /// - inside the scene's box, or without a scene: [`NEAR_SCENE_M`], since anything may be
