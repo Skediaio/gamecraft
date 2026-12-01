@@ -91,6 +91,19 @@ pub const DAY_OF_YEAR_MIN: u32 = 1;
 pub const DAY_OF_YEAR_MAX: u32 = 366;
 /// Largest absolute latitude, degrees.
 pub const LATITUDE_MAX_DEG: f64 = 90.0;
+/// Largest absolute longitude, degrees (`environment.longitude_deg`), east positive.
+pub const LONGITUDE_MAX_DEG: f64 = 180.0;
+/// Hours behind UTC a time zone is at most (`environment.utc_offset_h`): the Baker Island zone.
+pub const UTC_OFFSET_MIN_H: f64 = -12.0;
+/// Hours ahead of UTC a time zone is at most (`environment.utc_offset_h`): the Line Islands zone.
+pub const UTC_OFFSET_MAX_H: f64 = 14.0;
+/// Fastest clock of a world (`environment.time_scale`), game seconds per real second: an hour
+/// of game time in a second of play.
+pub const TIME_SCALE_MAX: f64 = 3600.0;
+/// First year of a date (`environment.date`), in the proleptic Gregorian calendar.
+pub const DATE_YEAR_MIN: i32 = 1;
+/// Last year of a date (`environment.date`).
+pub const DATE_YEAR_MAX: i32 = 9999;
 /// Strongest wind, metres per second.
 pub const WIND_SPEED_MAX_MPS: f64 = 100.0;
 

@@ -1299,16 +1299,36 @@ fn update_spots(
     }
 }
 
+/// Minutes of game time the picture's environment follows the clock in: a world with a running
+/// clock changes its time of day every tick, and the sun, the sky and the water are set again
+/// once per step of this length, not once per frame (the sun moves a quarter of a degree in a
+/// minute; `design/clock.md`).
+const PICTURE_TIME_STEP_MIN: f64 = 1.0;
+
+/// The environment as the picture's caches compare it: everything as it is, except the time of
+/// day, which counts in steps of [`PICTURE_TIME_STEP_MIN`]. A time that is not a number reads
+/// as midnight.
+fn picture_key(env: &Environment) -> Environment {
+    let mut key = env.clone();
+    let minutes = (env.time_of_day_h * 60.0 / PICTURE_TIME_STEP_MIN).floor();
+    key.time_of_day_h = if minutes.is_finite() {
+        minutes * PICTURE_TIME_STEP_MIN / 60.0
+    } else {
+        0.0
+    };
+    key
+}
+
 /// Whether the water surface must be planned again: the environment is not the one it was
-/// planned under, or a `changed` entity has (or had, in `before`) a water component; without
-/// a change list, always.
+/// planned under ([`picture_key`]), or a `changed` entity has (or had, in `before`) a water
+/// component; without a change list, always.
 fn water_dirty(
     planned_under: Option<&Environment>,
     world: &World,
     before: Option<&World>,
     changed: Option<&[EntityId]>,
 ) -> bool {
-    planned_under != Some(&world.environment)
+    planned_under.map(picture_key).as_ref() != Some(&picture_key(&world.environment))
         || match (changed, before) {
             (Some(changed), Some(before)) => changed.iter().any(|&id| {
                 let has_water = |w: &World| w.entity(id).is_some_and(|e| e.water().is_some());
@@ -1836,10 +1856,11 @@ impl WorldRenderer {
             self.spots = spots;
         }
         let lamps = !self.spots.is_empty();
-        let environment_changed = self
-            .environment
-            .as_ref()
-            .is_none_or(|(env, l)| *env != world.environment || *l != lamps);
+        // The sun, the sky and the water follow the clock in steps of a minute of game time
+        // (`picture_key`): a running clock does not set them again every frame.
+        let environment_changed = self.environment.as_ref().is_none_or(|(env, l)| {
+            picture_key(env) != picture_key(&world.environment) || *l != lamps
+        });
         if environment_changed {
             self.apply_environment(&world.environment, lamps);
         }
@@ -5845,6 +5866,36 @@ mod tests {
             e.rotation_y_deg = 9.0 * f64::from(step);
             key.matches(world, None, 0)
         })
+    }
+
+    #[test]
+    fn the_picture_follows_the_clock_in_steps_of_a_minute() {
+        let at = |h: f64| {
+            picture_key(&Environment {
+                time_of_day_h: h,
+                ..Environment::default()
+            })
+        };
+        // Within a minute of game time the key is the same; the next minute is another one.
+        assert_eq!(at(14.0), at(14.0 + 0.99 / 60.0));
+        assert_ne!(at(14.0), at(14.0 + 1.01 / 60.0));
+        assert_eq!(at(14.0).time_of_day_h, 14.0);
+        assert_eq!(at(14.0 + 0.5 / 60.0).time_of_day_h, 14.0);
+        assert_eq!(at(23.999).time_of_day_h, 1439.0 / 60.0);
+        // Everything else is compared as it is.
+        let scaled = Environment {
+            time_scale: 2.0,
+            ..Environment::default()
+        };
+        assert_ne!(at(14.0), picture_key(&scaled));
+        let cloudier = Environment {
+            cloud_cover: Environment::default().cloud_cover + 0.001,
+            ..Environment::default()
+        };
+        assert_ne!(at(14.0), picture_key(&cloudier));
+        // A time that is not a number reads as midnight.
+        assert_eq!(at(f64::NAN).time_of_day_h, 0.0);
+        assert_eq!(at(f64::INFINITY).time_of_day_h, 0.0);
     }
 
     #[test]

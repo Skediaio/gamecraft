@@ -51,7 +51,11 @@ is read first, an older document is brought up and a newer one refused: `design/
   that the renderer draws, so the ground a character stands on is the ground in the picture.
 - **`environment`.** Time of day, day of the year, latitude (they give the sun), wind, clouds,
   mist, rain, and the picture's exposure: a compensation in stops on top of the automatic one
-  (written only when it is not 0, so older worlds read and hash as before).
+  (written only when it is not 0, so older worlds read and hash as before). A world with a
+  `date` (and `longitude_deg`, `utc_offset_h`, `time_scale`) has a clock that runs while it
+  plays: the simulation writes the time into the running world's environment every tick, and
+  `gamecraft-world`'s `sky` gives the sun, the moon and the sidereal time of that moment
+  (`design/clock.md`); a world without one is as it was.
 - **`entities`.** Each has a numeric id that is never reused, a name, a position (its base: the
   point it stands on), a rotation about the vertical axis, a scale (one number when it is the
   same on every axis, else one along each of its own axes; `design/journal.md`), and components, at

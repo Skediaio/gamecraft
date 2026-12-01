@@ -22,7 +22,7 @@ fn inspect_spec() -> CommandSpec {
         "world.inspect",
         "Inspect World",
         "Describes the current world (the running world while playing): name, seed, terrain, \
-         environment and sun, the view it is played in, the materials, its sound settings \
+         environment, sun, moon and sidereal time, the view it is played in, the materials, its sound settings \
          (sound.set), the prefabs, the scenario's variables, objectives and trigger count \
          (scenario.inspect has the triggers), and its entities in id order, a page at a time.",
         vec![
@@ -41,7 +41,9 @@ fn inspect_spec() -> CommandSpec {
          names one)}, materials?: {name: {resistance_mpa, hard, ricochet_deg, \
          deflect_mrad_per_m, density_kg_m3}} (the world's table, when it has one, every field; \
          design/ballistics.md), environment, sun: \
-         {azimuth_deg, elevation_deg, direction, above_horizon}, view: {start, third_person, \
+         {azimuth_deg, elevation_deg, direction, above_horizon}, moon: {azimuth_deg, \
+         elevation_deg, direction, above_horizon, illuminated, waxing, phase_angle_deg}, \
+         sidereal_deg, view: {start, third_person, \
          crosshair, game_master}, sound: null | {threshold_db, air_db_per_km, solid_db, footstep: {stride_m, \
          walk_db, run_db, crouch_db, prone_db}, impact_db}, entity_count, vars: {name: value}, objectives: [{id, title, status, \
          hidden}], trigger_count, prefabs: [{id, name, components, children, instances, \
@@ -119,6 +121,9 @@ fn inspect(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
             "direction": sun.direction,
             "above_horizon": sun.elevation_deg > 0.0,
         },
+        "moon": crate::world_cmds::moon_json(&world.environment),
+        // The local sidereal time: the right ascension on the meridian (the stars' clock).
+        "sidereal_deg": world.environment.sidereal_rotation(),
         "entity_count": world.entity_count(),
         "vars": serde_json::to_value(&world.vars).map_err(failed)?,
         "objectives": serde_json::to_value(&world.objectives).map_err(failed)?,

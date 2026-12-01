@@ -208,6 +208,7 @@ pub mod avoid;
 pub mod ballistics;
 pub mod behaviour;
 pub mod cells;
+pub mod clock;
 mod colliders;
 pub mod combat;
 mod events;
@@ -231,6 +232,7 @@ pub mod water;
 pub mod zones;
 
 pub use behaviour::{Brain, BrainState};
+pub use clock::{TICKS_PER_DAY, TICKS_PER_HOUR};
 pub use combat::{Fired, Magazine, Projectile};
 pub use events::{Event, EventKind};
 pub use falls::{FALL_DAMAGE_PER_MPS, FALL_DOWN_MPS, FALL_FATAL_MPS, FALL_SAFE_MPS};
@@ -327,6 +329,8 @@ const HASH_MARK_WALK: u64 = 0x7A1C_07A1_C07A_1C07;
 const HASH_MARK_STEER: u64 = 0x57EE_7057_EE70_57EE;
 /// Marks the rigid bodies in the state hash.
 const HASH_MARK_RIGIDS: u64 = 0xB0D1_B0D1_B0D1_B0D1;
+/// Marks the time of the clock in the state hash, written only where the clock runs.
+const HASH_MARK_CLOCK: u64 = 0xC10C_C10C_C10C_C10C;
 
 /// An angle of a rigid body, degrees, below this is written into its entity as 0: the solver
 /// leaves a body resting on a face with a pitch or a roll of about a millionth of a degree
@@ -644,6 +648,9 @@ pub struct Sim {
     /// the running world's text in pieces and the assets that collide. Shared while the
     /// simulation is only copied.
     still: Option<Arc<still::Still>>,
+    /// The clock of the running world while it runs ([`clock`]): `None` for a world without a
+    /// date and with the time scale 1, whose time stands still as it always did.
+    clock: Option<clock::Clock>,
     /// The zones, interactables and trigger times of `world`, derived by
     /// [`Sim::replace_world`].
     watch: events::Watch,
@@ -849,6 +856,7 @@ impl Sim {
             takeover_reads: 0,
             collider_reads: 0,
             still: None,
+            clock: None,
             watch: events::Watch::default(),
             inside: BTreeSet::new(),
             held: BTreeSet::new(),
@@ -2143,6 +2151,11 @@ impl Sim {
             let hits = self.fly();
             let cracks = std::mem::take(&mut self.cracks);
             self.tick = self.tick.saturating_add(1);
+            // The tick is over: the clock stands at its end (a world without one keeps its
+            // time).
+            if let Some(clock) = &self.clock {
+                clock.write(&mut self.world.environment, self.tick);
+            }
             self.detect(&ids);
             let tick = self.tick;
             for kind in vaults {
@@ -2774,6 +2787,7 @@ impl Sim {
         // when nothing can be kept.
         let mut index = std::mem::take(&mut self.index);
         index.update(index_from, &world);
+        self.sync_clock(&world.environment);
         self.world = world;
         if let Some(ground) = rebuilt.flatten() {
             self.heights = Some(ground.field);
@@ -2786,6 +2800,29 @@ impl Sim {
         self.sync_physics(&running, touched.as_deref());
         self.takeover_reads = read;
         Ok(())
+    }
+
+    /// Keeps the clock over a take-over: the running clock stays, also when the change is
+    /// handed over from the running world itself (whose time the ticks moved), unless the
+    /// change moved what the clock is set by (the date, the time of day or the time scale):
+    /// then the clock is set to the new time at this tick and runs on from there. A world
+    /// whose clock does not run ([`gamecraft_world::Environment::clock_runs`]) has none.
+    fn sync_clock(&mut self, incoming: &gamecraft_world::Environment) {
+        if !incoming.clock_runs() {
+            self.clock = None;
+        } else if !self
+            .clock
+            .is_some_and(|_| self.world.environment.same_clock_setting(incoming))
+        {
+            self.clock = clock::Clock::of(incoming, self.tick);
+        }
+    }
+
+    /// Whether the time of the running world runs with the ticks: a world with a date, or with
+    /// a time scale other than 1 ([`gamecraft_world::Environment::clock_runs`]). Where it does
+    /// not, the time of day is the document's for the whole play.
+    pub fn clock_runs(&self) -> bool {
+        self.clock.is_some()
     }
 
     /// The rigid bodies of the running world, in id order: the entities with a `body`
@@ -3288,8 +3325,9 @@ impl Sim {
     /// states, the inputs' aim and fire, the agents' take-overs, the shots heard but not yet
     /// acted on, the timers that were started and not stopped since, the routes of corners
     /// handed to the behaviours ([`walk`]) and the ways towards what moves handed to them
-    /// ([`steer`]), the vaults in progress ([`vault`]) and the pace of the characters not at
-    /// the default one ([`pace`]). Events waiting to be taken,
+    /// ([`steer`]), the vaults in progress ([`vault`]), the pace of the characters not at
+    /// the default one ([`pace`]) and the time of the clock where the clock runs ([`clock`]).
+    /// Events waiting to be taken,
     /// the problem sentences ([`Sim::problems`]) and the elevations of
     /// zeros ([`Sim::zero_elevation_deg`], derived data) are not part of it. Equal histories
     /// give equal hashes on every platform.
@@ -3297,6 +3335,12 @@ impl Sim {
         let mut hasher = StateHasher::new();
         hasher.write_u64(self.tick);
         hasher.write_u64(self.still.as_ref().map_or(0, |s| s.hash()));
+        // The time of the clock, written only where the clock runs, so a world without one
+        // hashes as it did before the clock existed.
+        if let Some(clock) = &self.clock {
+            hasher.write_u64(HASH_MARK_CLOCK);
+            hasher.write_i64(clock.now(self.tick));
+        }
         for (id, body) in &self.bodies {
             hasher.write_u64(id.0);
             if let Some(entity) = self.world.entity(*id) {

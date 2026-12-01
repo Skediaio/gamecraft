@@ -91,6 +91,7 @@ pub mod road;
 mod scale;
 mod scenario;
 pub mod sculpt;
+pub mod sky;
 pub mod sound;
 mod store;
 mod terrain;
@@ -122,7 +123,7 @@ pub use component::{
 };
 pub use decal::{Decal, DecalBlend, TEXTURE_STORE_DIR};
 pub use entity::{Entity, EntityDraft, EntityId, MAX_LAYER_CHARS, is_layer_name};
-pub use environment::{Environment, STANDARD_TEMPERATURE_C, SunPosition};
+pub use environment::{Environment, MoonPosition, STANDARD_TEMPERATURE_C, SunPosition};
 pub use error::WorldError;
 pub use flatten::{FlattenStats, Flattener};
 pub use format::ENGINE_VERSION;
@@ -153,6 +154,7 @@ pub use scenario::{
     VarValue, When,
 };
 pub use sculpt::{PaintRule, TerrainEdit, TerrainLayer, is_terrain_layer_name};
+pub use sky::Date;
 pub use sound::{Footsteps, Sound};
 pub use store::{entity_diffs, entity_walks};
 pub use terrain::{HeightField, Rebuilt, Shared, Terrain, TerrainSource};

@@ -818,8 +818,10 @@ fn state_spec() -> CommandSpec {
          velocity, sleeping), what could not be done (`problems`: a body that could not be \
          built), projectiles in flight, stored \
          inputs, objectives, timers \
-         with how long they have left, the messages showing and the last 20 trigger errors. With `for`, the messages are those \
-         that character sees: the ones for everyone, for it, or for a tag it has.",
+         with how long they have left, the messages showing and the last 20 trigger errors, and \
+         the clock: the date, the time of day and the rate it runs at while the world plays \
+         (`clock.set`, design/clock.md). With `for`, the messages are those that character \
+         sees: the ones for everyone, for it, or for a tag it has.",
         vec![
             param(
                 "for",
@@ -835,7 +837,8 @@ fn state_spec() -> CommandSpec {
              projectiles: [{PROJECTILE_DOC}], inputs: [{INPUT_DOC}], \
              objectives: [{{id, title, status, hidden}}], timers: [{{id, duration_s, state, \
              remaining_s}}], messages: [{{text, to, recipients, shown_at_s, until_s}}], \
-             trigger_errors: [{{trigger, tick, error}}]}}"
+             trigger_errors: [{{trigger, tick, error}}], clock: {{date, time_of_day_h, \
+             time_scale}}}}"
         ),
         json!({}),
     )
@@ -870,6 +873,7 @@ fn state(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         "projectiles": projectiles_json(sim),
         "inputs": inputs,
         "objectives": serde_json::to_value(&sim.world().objectives).map_err(failed)?,
+        "clock": crate::world_cmds::clock_json(&sim.world().environment),
         "timers": crate::timer_cmds::timers_json(sim.world(), Some(sim)),
         "messages": crate::scenario_cmds::messages_json(session, only),
         "trigger_errors": session.play().errors.iter().cloned().collect::<Vec<_>>(),
