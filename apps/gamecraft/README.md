@@ -75,7 +75,8 @@ storage. The default map:
 | `run` | Shift, left stick click | run (`run`) |
 | `jump` | Space, south button | jump (`jump`) |
 | `fire` | left mouse button, right trigger | fire the character's launcher (`fire`) once the pointer is locked; tracers, impact puffs and, in first person, a crosshair are drawn |
-| `aim` | right mouse button, left trigger | aim down the sights (`aiming`) once the pointer is locked: in first person what the character carries moves over a quarter of a second from the hip to the eye, its sight on the line of sight, and the view narrows a little; the shots group four times tighter |
+| `aim` | right mouse button (a click toggles), left trigger (held) | aim down the sights (`aiming`) once the pointer is locked: a click of the right button (pressed and let go within 200 ms) toggles the aim on its release, the pad's left trigger aims while it is held; in first person what the character carries moves over a quarter of a second from the hip to the eye, its sight on the line of sight, and the view narrows a little; the shots group four times tighter |
+| `focus` | right mouse button held (200 ms) | focus while the aim button is held past a click: the view's field of view eases to 0.67 of what it was (what the weapon and its sight declare; an optic may declare no zoom) and the weapon's sway steadies; the aim is not toggled and the simulation hears nothing of it (`docs/design/held-weapon.md`, *Focus*) |
 | `reload` | nothing by default | reload (`reload`, not yet in `sim.input`) |
 | `look_x`, `look_y` | the mouse's movement, the right stick | turn (the input's `yaw_deg`) and look up and down (the camera, and the input's `pitch_deg` for a launcher); click the window to lock the pointer |
 | `free_look` | Alt held (200 ms), or Alt double-tapped (300 ms) | free look: the mouse turns the head, not the body (`head_yaw_deg`, `head_pitch_deg`); the view follows the head |
@@ -91,8 +92,11 @@ storage. The default map:
 | `release` | Esc | release the pointer |
 
 A binding may carry modifiers (`ctrl+WheelUp`), a trigger (`press`, `release`, `hold`,
-`toggle`, `double_tap`, `long_press`) and, for an axis, a scale. Two actions on one input are
-a conflict that `input.conflicts` reports; nothing is overwritten.
+`click`, `toggle`, `double_tap`, `long_press`) and, for an axis, a scale. Two actions on one
+input are a conflict that `input.conflicts` reports; nothing is overwritten. A `click` of one
+action beside a `hold` of another on the same button is no conflict: a press is one or the
+other (how the right mouse button aims on a click and focuses on a hold,
+`docs/design/controls.md`). A controls file may say how long a hold is (`"hold_ms": 200`).
 
 ### The game master's mode
 
@@ -119,7 +123,7 @@ and the right stick adds to the mouse's look.
 | south button (A, cross) | jump |
 | west button (X, square) | interact |
 | right trigger | fire |
-| left trigger | aim down the sights (as the right mouse button) |
+| left trigger | aim down the sights while it is held (the right mouse button toggles the aim on a click) |
 | start | pause |
 | select | first or third person (as F1) |
 

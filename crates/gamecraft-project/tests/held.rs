@@ -16,7 +16,7 @@
 mod common;
 
 use common::gltf::{Mesh, Model, Node};
-use gamecraft_world::{HeldModel, Hold};
+use gamecraft_world::{Focus, HeldModel, Hold};
 use serde_json::{Value, json};
 
 fn close(a: f64, b: f64) -> bool {
@@ -262,4 +262,120 @@ fn a_reticle_that_cannot_be_drawn_is_no_lens() {
     let warnings = s.warnings();
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(warnings[0].contains("aperture_m"), "{warnings:?}");
+}
+
+#[test]
+fn the_focus_is_declared_by_a_hold_and_by_a_reticle_and_what_is_broken_keeps_the_default() {
+    // A rifle declaring how the view focuses with it in hand, and an optic's lens declaring
+    // how it focuses through it.
+    let m = Model::new(
+        &[Mesh(1)],
+        vec![
+            Node::new("rifle", Some(0))
+                .at(0.0, 1.5, 0.0)
+                .children(&[1, 2])
+                .extras(json!({"gamecraft": {"hold": {
+                    "sight": "rear_sight", "focus_zoom": 0.5, "focus_steady": 0.6
+                }}})),
+            Node::new("rear_sight", None).at(0.0, 0.074, 0.12),
+            Node::new("lens", None).at(0.0, 0.034, -0.039).extras(
+                json!({"gamecraft": {"reticle": {
+                    "shape": "dot", "aperture_m": 0.013, "focus_zoom": 1.0, "focus_steady": 0.25
+                }}}),
+            ),
+        ],
+        &[0],
+    );
+    let s = m.inspect().unwrap();
+    let hold = s.held.hold.expect("a hold");
+    assert_eq!(
+        hold.focus,
+        Focus {
+            zoom: 0.5,
+            steady: 0.6
+        }
+    );
+    assert!(hold.is_valid());
+    assert_eq!(s.reticles.len(), 1);
+    assert_eq!(
+        s.reticles[0].focus,
+        Focus {
+            zoom: 1.0,
+            steady: 0.25
+        }
+    );
+    assert_eq!(
+        s.held.lens_focus,
+        Some(Focus {
+            zoom: 1.0,
+            steady: 0.25
+        }),
+        "the lens's focus is the reticle's"
+    );
+    assert!(
+        s.warnings().is_empty(),
+        "nothing is broken: {:?}",
+        s.warnings()
+    );
+    // Nothing declared: the defaults (the estimate, and no change to the sway).
+    let s = Model::named().inspect().unwrap();
+    assert_eq!(s.held.hold().focus, Focus::default());
+    assert_eq!(Focus::default().zoom, gamecraft_world::FOCUS_ZOOM_DEFAULT);
+    assert_eq!(Focus::default().steady, 1.0);
+    // Out of range or not a number: refused, a warning names the field, and the default is
+    // used; the rest of the declaration stands.
+    let m = Model::new(
+        &[Mesh(1)],
+        vec![
+            Node::new("rifle", Some(0))
+                .at(0.0, 1.5, 0.0)
+                .children(&[1, 2])
+                .extras(json!({"gamecraft": {"hold": {
+                    "sight": "rear_sight", "focus_zoom": 0.2, "focus_steady": "lots"
+                }}})),
+            Node::new("rear_sight", None).at(0.0, 0.074, 0.12),
+            Node::new("lens", None).at(0.0, 0.034, -0.039).extras(
+                json!({"gamecraft": {"reticle": {
+                    "shape": "dot", "aperture_m": 0.013, "focus_zoom": 3.0, "focus_steady": null
+                }}}),
+            ),
+        ],
+        &[0],
+    );
+    let s = m.inspect().unwrap();
+    let hold = s.held.hold.expect("the hold is read all the same");
+    assert_eq!(hold.focus, Focus::default(), "{hold:?}");
+    assert!(hold.is_valid());
+    assert!(close3(hold.sight_m, [0.0, 1.574, 0.12]), "{hold:?}");
+    assert_eq!(s.reticles[0].focus, Focus::default());
+    assert_eq!(s.held.lens_focus, Some(Focus::default()));
+    let warnings = s.warnings().join("\n");
+    for said in [
+        "hold.focus_zoom is 0.2, not a number from 0.3 to 1",
+        "hold.focus_steady is \"lots\", not a number from 0 to 1",
+        "reticle.focus_zoom is 3.0, not a number from 0.3 to 1",
+        "reticle.focus_steady is null, not a number from 0 to 1",
+        "the default is used",
+    ] {
+        assert!(warnings.contains(said), "{warnings}");
+    }
+    assert_eq!(s.warnings().len(), 4, "{warnings}");
+    // The ends themselves are fine.
+    let m = Model::new(
+        &[Mesh(1)],
+        vec![
+            Node::new("rifle", Some(0))
+                .extras(json!({"gamecraft": {"hold": {"focus_zoom": 0.3, "focus_steady": 0.0}}})),
+        ],
+        &[0],
+    );
+    let s = m.inspect().unwrap();
+    assert_eq!(
+        s.held.hold().focus,
+        Focus {
+            zoom: 0.3,
+            steady: 0.0
+        }
+    );
+    assert!(s.warnings().is_empty(), "{:?}", s.warnings());
 }

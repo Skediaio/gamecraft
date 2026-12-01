@@ -1,7 +1,10 @@
 //! The window's frame path without a window: the example world played for 120 frames with W
 //! held, drawn through `GameView` into a texture as into a window's surface. Writes
-//! `out/window-third.png` and `out/window-first.png`, and a night walk with a lantern
-//! `out/window-night.png`, at the workspace root to look at.
+//! `out/window-third.png` and `out/window-first.png`, a night walk with a lantern
+//! `out/window-night.png`, a shot in the first person `out/window-fire.png`, and the first
+//! person from the hip, focused by a held aim button and aimed by a click
+//! `out/window-first-hip.png`, `out/window-first-focus.png`, `out/window-first-aim.png`, at
+//! the workspace root to look at.
 //!
 //! Skips with one printed line when no GPU adapter exists, and fails instead when
 //! `GAMECRAFT_REQUIRE_GPU=1`.
@@ -25,6 +28,7 @@ use gamecraft_engine::example_world;
 use gamecraft_render::{Quality, encode_png, headless_gpu};
 use gamecraft_sim::DT;
 use gamecraft_world::{Component, Light};
+use serde_json::json;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 const WIDTH: u32 = 960;
@@ -355,4 +359,101 @@ fn firing_in_first_person_shows_a_crosshair_and_tracers() {
             "an arm of the crosshair at ({dx}, {dy}) from the centre: {r} {g} {b}"
         );
     }
+}
+
+/// Pixels of two pictures of one size that differ by more than 8 on a channel.
+fn changed(a: &[u8], b: &[u8]) -> usize {
+    assert_eq!(a.len(), b.len());
+    a.as_chunks::<4>()
+        .0
+        .iter()
+        .zip(b.as_chunks::<4>().0)
+        .filter(|(p, q)| (0..3).any(|c| p[c].abs_diff(q[c]) > 8))
+        .count()
+}
+
+/// The aim button held past a click focuses the first-person view, through the window's own
+/// frame path: from the hip the field of view eases from 70 to 46.9 degrees (the default
+/// `focus_zoom`; the character carries nothing) and the picture with it, and it comes back
+/// when the button is let go; the simulation never hears the aim. A click of the same button
+/// toggles the aim without focusing: the view narrows by the aim's share alone, to 61.6
+/// degrees. Writes `out/window-first-hip.png` (before), `out/window-first-focus.png` (after)
+/// and `out/window-first-aim.png`.
+#[test]
+fn holding_the_aim_button_focuses_the_first_person_view() {
+    let Some((_one_at_a_time, device, queue)) = gpu() else {
+        return;
+    };
+    let texture = target(&device);
+    let surface = texture.create_view(&Default::default());
+    let mut view = GameView::new(
+        device.clone(),
+        queue.clone(),
+        Quality::Medium,
+        None,
+        (WIDTH, HEIGHT),
+    );
+    let mut game = Game::new(example_world());
+    game.key(Key::ToggleView, true);
+    game.key(Key::ToggleView, false);
+    assert_eq!(game.view(), ViewMode::FirstPerson);
+    let draw = |game: &mut Game, view: &mut GameView| {
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let problems = view.draw(game, &surface, &mut encoder).unwrap();
+        assert!(problems.is_empty(), "{problems:?}");
+        queue.submit([encoder.finish()]);
+    };
+    let frames = |game: &mut Game, view: &mut GameView, count: usize| {
+        for _ in 0..count {
+            game.frame(DT);
+            draw(game, view);
+        }
+    };
+    let aiming = |game: &mut Game| {
+        game.session_mut().run("sim.state", &json!({})).unwrap()["inputs"][0]["aiming"]
+            == json!(true)
+    };
+    let aspect = f64::from(WIDTH) / f64::from(HEIGHT);
+    let fov = |game: &Game| game.camera(aspect).fov_y_deg;
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-6;
+
+    frames(&mut game, &mut view, 10);
+    assert!(near(fov(&game), 70.0), "{}", fov(&game));
+    let before = read_back(&device, &queue, &texture);
+    save("window-first-hip.png", &before);
+    // Held for half a second: the hold begins at 200 ms and the ease takes 200 ms.
+    game.aim(true);
+    frames(&mut game, &mut view, 30);
+    assert!(game.focusing(), "held past the click's time");
+    assert!(!aiming(&mut game), "a hold never toggles the aim");
+    assert!(near(game.focus(), 1.0), "{}", game.focus());
+    let focused = fov(&game);
+    println!("focused: {focused} degrees");
+    assert!(near(focused, 70.0 * 0.67), "{focused}");
+    let after = read_back(&device, &queue, &texture);
+    save("window-first-focus.png", &after);
+    let different = changed(&before, &after);
+    println!("focus: {different} of {} pixels differ", WIDTH * HEIGHT);
+    assert!(
+        different > (WIDTH * HEIGHT / 10) as usize,
+        "the picture is not the same with a narrower view: {different}"
+    );
+    // Let go: back over the same time.
+    game.aim(false);
+    frames(&mut game, &mut view, 30);
+    assert!(!game.focusing());
+    assert!(near(fov(&game), 70.0), "{}", fov(&game));
+    assert!(!aiming(&mut game), "the release of a hold is no click");
+    // A click toggles the aim: the weapon's share of the view (the character carries nothing,
+    // but the view narrows as it does), and no focus.
+    game.aim(true);
+    game.aim(false);
+    frames(&mut game, &mut view, 30);
+    assert!(aiming(&mut game), "a click toggles the aim on its release");
+    assert!(!game.focusing(), "a click is no hold");
+    let aimed = fov(&game);
+    assert!(near(aimed, 70.0 * 0.88), "{aimed}");
+    let plate = read_back(&device, &queue, &texture);
+    save("window-first-aim.png", &plate);
+    assert!(changed(&before, &plate) > (WIDTH * HEIGHT / 20) as usize);
 }

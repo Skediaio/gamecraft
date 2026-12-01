@@ -12,7 +12,8 @@ An action is a **button** (on or off: `jump`, `fire`), a **held axis** (a value 
 while it is held: `move_forward`) or a **relative axis** (a change per event, added up between
 two ticks: `look_x`, `stance_adjust`, `pace_adjust`). Each has a label, a group, and says who
 acts on it: `input` (a field of `sim.input`) or `window` (the window itself: pause, restart,
-the view, the pointer). `input.actions` lists them all with their bindings.
+the view, the pointer, the focus of the view). `input.actions` lists them all with their
+bindings, and says how long a hold is (`hold_ms`).
 
 The actions are the engine's: a pack or a user binds them but cannot invent one (an unknown
 name is an error that names the nearest). The actions marked *not yet in `sim.input`* are in
@@ -32,7 +33,13 @@ were asked for at once, the rest follow in the ticks after); every whole step of
 is a pace step, the same way (`pace_adjust`: `design/stance.md`, *The pace*); `lean_left`, `lean_right` and
 `lean_adjust` lean on (`lean_adjust`: -1 left, 1 right, 0 back to the lean set); while
 `free_look` is held the look turns the head (`head_yaw_deg`, `head_pitch_deg`), not the body,
-and the view follows the head. `vault` is a tap of one tick in the record's `extra` (as
+and the view follows the head. The aim button is one button with two actions: a *click*
+toggles `aiming` (on the release of a short press) and *holding* it is the window's `focus`
+(*A click and a hold on one button*). What a tap or a long press asked of the stance stands:
+the tick that sees a tap shorter than a tick, or a long press that fired, names the stance
+once, and the ticks after do not ask what the other buttons name (2026-12-01, from a play
+test: holding the crouch key past the long press's time asked prone, and the tick after asked
+the crouch back). `vault` is a tap of one tick in the record's `extra` (as
 `reload` is held there) and goes with a record when the engine's `sim.input` lists the field
 (it does: `design/vault.md`). These go with a record only when the engine's `sim.input` lists
 the field.
@@ -54,7 +61,8 @@ the field.
 | `lean_right` | button | `sim.input` (`lean_adjust`) | Movement | none |
 | `lean_adjust` | held axis | `sim.input` (`lean_adjust`) | Movement | none |
 | `fire` | button | `sim.input` (`fire`) | Combat | `MouseLeft`, `PadRightTrigger2` |
-| `aim` | button | `sim.input` (`aiming`) | Combat | `MouseRight`, `PadLeftTrigger2` |
+| `aim` | button | `sim.input` (`aiming`) | Combat | `MouseRight` click, `PadLeftTrigger2` |
+| `focus` | button | window (the view's field of view and the steadiness of what it holds, `held-weapon.md`) | Combat | `MouseRight` hold |
 | `reload` | button | not yet in `sim.input` | Combat | none |
 | `look_x` | relative axis (pixels right) | `sim.input` (`yaw_deg`) | View | `MouseX` 1, `PadRightStickX` 1 |
 | `look_y` | relative axis (pixels down) | `sim.input` (`pitch_deg`) | View | `MouseY` 1, `PadRightStickY` 1 |
@@ -125,9 +133,13 @@ A binding is an input, the modifiers it wants, a trigger and, for an axis, a sca
   whatever is held by then.
 - **Triggers** (buttons only): `press` (the default: on while held, fires when pressed),
   `release` (fires when let go), `hold` (on from 200 ms after the press until it is let go; a
-  shorter tap does nothing), `toggle` (each press flips it on or off), `double_tap` (two
-  presses within 300 ms flip it on or off), `long_press` (fires once after 500 ms, for one
-  tick, held on or not).
+  shorter tap does nothing), `click` (a press let go within those 200 ms flips it on or off,
+  on its release; a longer press is no click: it is a `hold`'s), `toggle` (each press flips it
+  on or off), `double_tap` (two presses within 300 ms flip it on or off), `long_press` (fires
+  once after 500 ms, for one tick, held on or not). The 200 ms of the `hold` and the `click`
+  is the map's `hold_ms` (*The file*): one number, so that every press is one or the other.
+  What a `click`, a `toggle` or a `double_tap` latched stays on until the next such press
+  flips it off; `release_all` (the window lost the focus) lets a latch go too.
 - **Scale** (axes only): what the binding adds. A key gives -1 or +1, a stick its deflection
   times the scale, the wheel one step per notch, the mouse its pixels. A relative axis takes
   the wheel, the mouse's motion and a stick; a held axis takes keys and sticks; a button takes
@@ -142,7 +154,48 @@ key pressed takes them back, and a stick at rest leaves them to the keys.
 
 When two actions are bound to the same input with the same modifiers, **both act** when it is
 pressed: `input.conflicts` reports it, and nothing is overwritten. Two bindings of one action
-on one input (`AltLeft` hold and `AltLeft` double tap) are not a conflict.
+on one input (`AltLeft` hold and `AltLeft` double tap) are not a conflict, and neither is a
+`click` of one action beside a `hold` of another on one input: a press is one or the other,
+never both (*A click and a hold on one button*). A third action on a plain press of the same
+input is a conflict with each of the two, and is reported with both.
+
+### A click and a hold on one button
+
+One button can do two things, by time: the engine's own aim button does (2026-12-01, from a
+play test; `decisions.md`). By default the right mouse button is bound twice: `aim` with the
+`click` trigger and `focus` with the `hold` trigger.
+
+1. **A click** (pressed and let go within `hold_ms`, 200 ms by default) toggles the aim: the
+   character aims down its sights from the **release** of the press, until a second click. The
+   press alone does nothing, so a press that will be a hold never toggles.
+2. **A hold** (still down at `hold_ms`) is the window's `focus` action: on from that moment
+   until the release. The view's field of view eases to the focus's share of it and back, and
+   the weapon's sway is steadied (`held-weapon.md`, *Focus*); the aim is never toggled by it,
+   and the simulation hears nothing of it: the record's `aiming` is the toggled state, and
+   `focus` has no field of `sim.input`.
+
+The pad's left trigger stays a plain `press`: it aims while it is held, as before, and
+focuses nothing; a pack or a player binds `focus` where they want it on a pad (a bumper, or
+the trigger's own hold).
+
+The threshold is one number for both triggers, `hold_ms`, so that every press is exactly one
+of the two: a controls file says it (`"hold_ms": 200`) and the layers stack as for an action,
+the user's over a pack's over the defaults.
+
+**The latch.** What a `click` toggled on stays on: the simulation keeps `aiming` until a
+second click, a `restart`, or the window losing the focus (`release_all`). While the game
+master's camera has the mouse a click of the right button orders and selects, and does not
+latch the aim: the window lets that latch go there. When the map moves (`input.bind`,
+`input.unbind`, `input.reset`) the resolver starts over, as for every latch: what was
+latched is let go, a key held stays held.
+
+**What a tap or a long press asked stands.** The same rule for the stance: a tap of a crouch
+key shorter than a tick reaches one tick (as ever), and the stance it named stands; a
+`long_press` fires once, and the stance it named stands after it, though the crouch key that
+was held with it is still held: the window names the stance when the buttons change, and a
+tap or a pulse that is over is not a change. Before 2026-12-01 the tick after a long press
+asked the other buttons' stance back (holding the crouch key past the threshold asked prone
+and the character sprang back to the crouch one tick later, from a play test).
 
 ## The layers
 
@@ -173,10 +226,13 @@ A controls file (a pack's or the user's) is JSON with a stable order, so it diff
 ```json
 {
   "gamecraft_controls": 1,
+  "hold_ms": 200,
   "bindings": {
     "reload": ["KeyR"],
     "stance_adjust": ["ctrl+WheelUp", {"input": "WheelDown", "modifiers": ["ctrl"], "scale": -1}],
     "lean_left": [{"input": "KeyQ", "trigger": "hold"}],
+    "aim": [{"input": "MouseRight", "trigger": "click"}, "PadLeftTrigger2"],
+    "focus": [{"input": "MouseRight", "trigger": "hold"}, {"input": "PadLeftTrigger", "trigger": "hold"}],
     "interact": [],
     "pace_adjust": []
   }
@@ -187,7 +243,11 @@ A controls file (a pack's or the user's) is JSON with a stable order, so it diff
 `[]` binds an action to nothing. With the pace still on it, a `reload` bound to `WheelUp` would
 both reload and step the pace.)
 - `gamecraft_controls` is the version of the file (1).
-- `bindings` is by action; each is a list of bindings, and `[]` binds the action to nothing.
+- `hold_ms` (left out: 200) is how long a press must last to be a `hold`, and past which it is
+  no `click`: a number of milliseconds above 0 and at most 5000. It is written only when a
+  layer says it, and the top layer that says it gives it. A file with it and no binding is a
+  layer too.
+- `bindings` is by action; each is a list of bindings, and `[]` binds an action to nothing.
 - A binding is the **short form**, a string whose last item is the input and the ones before it
   are modifiers (`KeyR`, `ctrl+WheelUp`), or an **object** `{input, modifiers: [names],
   trigger, scale}` with what differs from a plain press. A file is written in the short form
@@ -196,17 +256,33 @@ both reload and step the pace.)
 Every entry is checked before anything is taken from a file; an error names it:
 `bindings.jump[1]: unknown input \`Spce\`; did you mean \`Space\`?`,
 `bindings.jmp: unknown action \`jmp\`; did you mean \`jump\`?`,
-`bindings.crouch[0]: \`trigger\` \`tap\` is not known; did you mean \`double_tap\`?`.
+`bindings.crouch[0]: \`trigger\` \`tap\` is not known; did you mean \`double_tap\`?`,
+`\`hold_ms\` is 0, not a number of milliseconds above 0 and at most 5000`.
 
 ## The commands
 
 `input.actions`, `input.bind {action, binding, replace?}`, `input.unbind {action, binding?}`,
 `input.reset {action?}` and `input.conflicts` are host commands (`control-protocol.md`, *The
 host's commands*): the map is the host's, not the document's, so it is never written into a
-world, never hashed and never in a journal. An agent drives them over a window's control
+world, never hashed and never in a journal. `input.actions` says the hold's time too
+(`hold_ms`); no command changes it yet: a file does (the controls menu to come, M10). An agent
+drives them over a window's control
 channel (`gamecraft --stdin` or `--control`), and the window's keys follow at once. In the
 browser nothing changes the map until the controls menu exists (M10); the page keeps what it
 is given.
+
+## The modifier keys
+
+The window hears a modifier key (Ctrl, Shift, Alt) from two events of the platform: the key's
+own event, and the platform's word that the modifiers changed (winit's `ModifiersChanged`).
+Not every desktop forwards the first for a lone modifier: in a play test on KDE Plasma
+(2026-12-01) neither a held Alt nor a double tap did anything in the native window, while the
+resolver handles a lone Alt (its tests do). So the window presses a modifier the controls do
+not see held yet, by its left key (the event does not say which of the two it was), and lets
+one go that they still see held when the platform says it is not. When both events come for
+one press the second says nothing new: a key held is not pressed again, a key let go is not
+let go twice, so a `toggle` or a `click` flips once, and a binding with a modifier (Alt and a
+key) works from either.
 
 ## Where the code is
 
@@ -220,4 +296,7 @@ is given.
 - `crates/gamecraft-gm/src/controls.rs` (L4, an extension): the game master's layer of bindings,
   installed by the window while the world turns the mode on.
 - `apps/gamecraft/src/input.rs` (the window): `Controls` feeds keys, mouse and pad into the
-  resolver and reads the record and the window's actions back.
+  resolver and reads the record and the window's actions back; `focusing` is the `focus`
+  action's level.
+- `apps/gamecraft/src/keys.rs` (the window): what a key event and a change of the modifiers do,
+  without a window, so a test drives the window's own path.

@@ -27,12 +27,13 @@ use gamecraft_engine::Session;
 use gamecraft_engine::controls::{Input, Layer};
 use gamecraft_math::{DVec3, yaw_of};
 use gamecraft_render::effects::IMPACT_LIFE_S;
-use gamecraft_render::held::{Aim, Carried, Held, Sway, fov_deg};
+use gamecraft_render::held::{Aim, Carried, Focusing, Held, Sway, fov_focused_deg, steadied};
 use gamecraft_render::obstruct::{self, Ahead, Obstruction};
 use gamecraft_render::rig::BodyMotion;
 use gamecraft_render::{Camera, Effects, Impact, Shot, Tracer};
 use gamecraft_sim::ray;
 use gamecraft_sim::{DT, Posture, Sim};
+use gamecraft_world::Focus;
 use gamecraft_world::held::Hold;
 use gamecraft_world::{Character, Entity, EntityId, HeightField, World};
 use serde_json::{Value, json};
@@ -377,6 +378,14 @@ pub struct Game {
     sway: Sway,
     lag_deg: [f64; 2],
     aiming_asked: Option<bool>,
+    /// How far the view has focused while the aim button is held past a click, and what asked
+    /// at the frame before ([`Game::held_motion`]).
+    focus: Focusing,
+    focusing_asked: Option<bool>,
+    /// How the view focuses with what the player carries, at the hip and on its sight
+    /// (`focus_zoom`, `focus_steady` of the weapon's hold and of the optic's reticle; the
+    /// defaults with nothing carried): read once a frame, for the camera ([`Game::sight_kicked`]).
+    view_focus: (Focus, Focus),
     /// Where the held weapon is kept out of the solids in front of the eye, on its way to
     /// where they make it go ([`Game::held_from`]).
     obstruction: Obstruction,
@@ -688,6 +697,9 @@ impl Game {
             sway: Sway::STILL,
             lag_deg: [0.0; 2],
             aiming_asked: None,
+            focus: Focusing::NONE,
+            focusing_asked: None,
+            view_focus: (Focus::default(), Focus::default()),
             obstruction: Obstruction::OPEN,
             obstructed: false,
             lower: Aim::HIP,
@@ -921,11 +933,24 @@ impl Game {
         let was_free = self.pointer_is_free();
         self.refresh_controls();
         self.controls.input(input, pressed);
+        if self.gm_camera().is_some() {
+            // The game master's camera has the mouse: its right button orders and selects, and
+            // a click of it must not leave the window's own character aiming once the camera
+            // is gone.
+            self.controls.unlatch("aim");
+        }
         let release = self.acted();
         self.gm_input(input, pressed);
         (self.pointer_is_free() && !was_free)
             .then_some(Action::Release)
             .or(release)
+    }
+
+    /// Whether `input` is held: the window said it went down and not yet up. What tells a
+    /// modifier the platform announces ([`crate::keys::modifiers_changed`]) from one the
+    /// controls already have.
+    pub fn key_held(&self, input: Input) -> bool {
+        self.controls.is_held(input)
     }
 
     /// One notch of the mouse wheel, up or down: a step of the walking pace by default; with
@@ -1109,11 +1134,28 @@ impl Game {
         self.controls.set_fire(held);
     }
 
-    /// The aim button (right mouse, the pad's left trigger) went down or up: the character
-    /// aims down the sights while it is held (`aiming`, an input the simulation hears), and in
-    /// the first person its weapon moves to the eye over a quarter of a second.
+    /// The aim button (right mouse, the pad's left trigger) went down or up. A click of the
+    /// right mouse button toggles the aim: the character aims down the sights from the click's
+    /// release (`aiming`, an input the simulation hears) until a second click, and in the first
+    /// person its weapon moves to the eye over a quarter of a second. Holding the button past
+    /// the click's time focuses instead ([`Game::focusing`]): the aim is not toggled, the view
+    /// narrows and the weapon steadies while it is held. The pad's trigger aims while it is
+    /// held, as ever.
     pub fn aim(&mut self, held: bool) {
         self.controls.set_aim(held);
+    }
+
+    /// Whether the aim button is held past a click: the view focuses while so
+    /// (`docs/design/held-weapon.md`, *Focus*), from the hold's time until the button is let
+    /// go. Nothing of it reaches the simulation.
+    pub fn focusing(&self) -> bool {
+        self.controls.focusing()
+    }
+
+    /// How far the view has focused, 0 to 1: eased over its stated time from the moment the
+    /// button was held past a click, and back from its release.
+    pub fn focus(&self) -> f64 {
+        self.focus.amount()
     }
 
     /// How the first-person view holds the player's weapon this frame ([`Held`]): `None` in
@@ -1338,10 +1380,31 @@ impl Game {
         }
         self.lower.advance(self.clock_s);
         self.aim.advance(self.clock_s);
-        self.lag_deg = self.sway.lag_deg(
-            self.controls.view_yaw_deg(),
-            self.controls.view_pitch_deg(),
-            self.clock_s,
+        // The aim button held past a click focuses the view: eased over its own time, from
+        // what the weapon and its sight declare (the defaults with nothing carried).
+        let focusing = self.controls.focusing();
+        if self.focusing_asked != Some(focusing) {
+            self.focus.hold(focusing, self.clock_s);
+            self.focusing_asked = Some(focusing);
+        }
+        self.focus.advance(self.clock_s);
+        self.view_focus = self
+            .carried()
+            .map_or((Focus::default(), Focus::default()), |carried| {
+                (carried.focus_hip, carried.focus_sight)
+            });
+        let aim = self.aim.amount();
+        let focus = self.focus.amount();
+        self.lag_deg = steadied(
+            self.sway.lag_deg(
+                self.controls.view_yaw_deg(),
+                self.controls.view_pitch_deg(),
+                self.clock_s,
+            ),
+            aim,
+            focus,
+            self.view_focus.0,
+            self.view_focus.1,
         );
     }
 
@@ -1366,10 +1429,11 @@ impl Game {
             self.clock_s += frame_s;
         }
         self.gm_begin(frame_s);
-        self.held_motion();
         self.refresh_controls();
-        // The time of the controls: a hold or a long press that is due turns on.
+        // The time of the controls: a hold or a long press that is due turns on, before the
+        // held weapon's motions read what is on.
         self.controls.advance_ms(frame_s_to_ms(frame_s));
+        self.held_motion();
         self.acted();
         self.keep_controls();
         if !self.session().is_playing() || self.paused {
@@ -1777,10 +1841,19 @@ impl Game {
             return Sight::Frame(self.why_nobody());
         };
         let camera = self.rig_for(entity, character, heights, kick_deg);
-        // Aimed, a first-person view narrows by the stated share, with the weapon's move.
+        // Aimed, a first-person view narrows by the stated share, with the weapon's move; the
+        // aim button held past a click narrows it further by what is carried
+        // (`docs/design/held-weapon.md`, *Focus*): the base times the aim's share times the
+        // focus's.
         let camera = if self.view == ViewMode::FirstPerson {
             Camera {
-                fov_y_deg: fov_deg(camera.fov_y_deg, self.aim.amount()),
+                fov_y_deg: fov_focused_deg(
+                    camera.fov_y_deg,
+                    self.aim.amount(),
+                    self.focus.amount(),
+                    self.view_focus.0,
+                    self.view_focus.1,
+                ),
                 ..camera
             }
         } else {
@@ -2055,6 +2128,8 @@ impl Game {
         self.sway.reset();
         self.lag_deg = [0.0; 2];
         self.aiming_asked = None;
+        self.focus = Focusing::NONE;
+        self.focusing_asked = None;
         self.obstruction.reset();
         self.obstructed = false;
         self.lower = Aim::HIP;

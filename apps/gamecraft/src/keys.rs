@@ -1,9 +1,12 @@
 //! winit's physical key codes by the controls' names: the same names (`KeyW`, `F1`,
 //! `ShiftLeft`), so a controls file says the same whoever reads the key, and a layout never
-//! changes what a key does.
+//! changes what a key does; and what the window does with a key event and with a change of
+//! the modifiers: the part of its event handling that needs no window, so a test can drive it.
 
+use crate::game::Game;
+use crate::input::Action;
 use gamecraft_engine::controls::Input;
-use winit::keyboard::KeyCode;
+use winit::keyboard::{KeyCode, PhysicalKey};
 
 /// The controls' input of a physical key: every key winit names. `None` for one it does not
 /// know (its codes are not exhaustive).
@@ -205,4 +208,63 @@ pub fn input_of(code: KeyCode) -> Option<Input> {
         KeyCode::F35 => Input::F35,
         _ => return None,
     })
+}
+
+/// What the window does with a key event: the key of physical code `physical_key` went down
+/// (`pressed`) or up, as [`input_of`] names it and the controls' map binds it; a repeat of a
+/// held key (`repeat`) does nothing. `text` is what the key types, for a search that is open
+/// (the game master's list). `true` says a window action released the pointer (Esc). A key the
+/// controls do not name does nothing.
+pub fn key_event(
+    game: &mut Game,
+    physical_key: &PhysicalKey,
+    pressed: bool,
+    repeat: bool,
+    text: Option<&str>,
+) -> bool {
+    if repeat {
+        return false;
+    }
+    if pressed && let Some(text) = text.filter(|t| !t.is_empty()) {
+        game.text(text);
+    }
+    let PhysicalKey::Code(code) = physical_key else {
+        return false;
+    };
+    let Some(input) = input_of(*code) else {
+        return false;
+    };
+    game.input(input, pressed) == Some(Action::Release)
+}
+
+/// What the window does when the platform says the modifiers changed (winit's
+/// `WindowEvent::ModifiersChanged`): whether Ctrl, Shift and Alt are held. A modifier key's
+/// own event does not reach every window (a desktop may keep a lone Alt to itself, an input
+/// method may take it), while this one does; so a modifier the controls do not see held yet
+/// is pressed here, by its left key (the event does not say which of the two it was), and
+/// one they still see held is let go. When both kinds come for one press the second says
+/// nothing new: a key held is not pressed again ([`gamecraft_engine::controls::Resolver::button`])
+/// and a key let go is not let go twice. `true` says a window action released the pointer.
+pub fn modifiers_changed(game: &mut Game, ctrl: bool, shift: bool, alt: bool) -> bool {
+    let modifiers: [(bool, [Input; 2]); 3] = [
+        (ctrl, [Input::ControlLeft, Input::ControlRight]),
+        (shift, [Input::ShiftLeft, Input::ShiftRight]),
+        (alt, [Input::AltLeft, Input::AltRight]),
+    ];
+    let mut release = false;
+    for (held, [left, right]) in modifiers {
+        let (left_held, right_held) = (game.key_held(left), game.key_held(right));
+        if held {
+            if !(left_held || right_held) {
+                release |= game.input(left, true) == Some(Action::Release);
+            }
+        } else {
+            for (input, was) in [(left, left_held), (right, right_held)] {
+                if was {
+                    release |= game.input(input, false) == Some(Action::Release);
+                }
+            }
+        }
+    }
+    release
 }

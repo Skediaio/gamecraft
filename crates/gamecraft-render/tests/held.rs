@@ -29,7 +29,7 @@ use gamecraft_render::{
     Camera, Picture, PictureRequest, Shot, WorldRenderer, encode_png, headless_gpu,
 };
 use gamecraft_world::attachments::{Attachment, Socket};
-use gamecraft_world::held::{HeldModels, Hold};
+use gamecraft_world::held::{Focus, HeldModels, Hold};
 use gamecraft_world::{
     Character, Component, EntityDraft, EntityId, Model, Shape, ShapeKind, Terrain, TerrainSource,
     World,
@@ -177,6 +177,17 @@ fn rifle_cheek() -> Vec<u8> {
     glb(&parts)
 }
 
+/// The same rifle declaring how the view focuses with it in hand: at the hip, and through its
+/// own sights, the view narrows to 0.5 of its field and the weapon's sway is 0.6 of itself.
+fn rifle_focus() -> Vec<u8> {
+    glb(&rifle_parts(json!({
+        "hip_deg": [0.0, 2.0, 4.0],
+        "sight": "rear_sight_point",
+        "focus_zoom": 0.5,
+        "focus_steady": 0.6,
+    })))
+}
+
 /// The same rifle declaring only the hip turn: it is aimed on the default sight line.
 fn rifle_default() -> Vec<u8> {
     glb(&rifle_parts(json!({"hip_deg": [0.0, 2.0, 4.0]})))
@@ -199,6 +210,21 @@ fn optic_clear() -> Vec<u8> {
         [0.55, 0.7, 0.85],
         Some((0.12, 60.0)),
         &[("lens", [0.0, 0.034, -0.039], dot_of(Some(60.0)))],
+    )
+}
+
+/// The red-dot optic that declares its focus: through it the view does not zoom (a red dot
+/// magnifies nothing) and the weapon is held to a quarter of its sway.
+fn optic_focus() -> Vec<u8> {
+    optic_of(
+        LENS,
+        None,
+        &[(
+            "lens",
+            [0.0, 0.034, -0.039],
+            json!({"shape": "dot", "radius_moa": 2, "aperture_m": APERTURE_M,
+                   "focus_zoom": 1.0, "focus_steady": 0.25}),
+        )],
     )
 }
 
@@ -396,13 +422,15 @@ fn glb(parts: &[Part]) -> Vec<u8> {
 type ModelFile = (&'static str, fn() -> Vec<u8>);
 
 /// The files of the models.
-const FILES: [ModelFile; 6] = [
+const FILES: [ModelFile; 8] = [
     ("models/soldier.glb", soldier),
     ("models/rifle.glb", rifle),
     ("models/rifle_default.glb", rifle_default),
     ("models/rifle_cheek.glb", rifle_cheek),
+    ("models/rifle_focus.glb", rifle_focus),
     ("models/optic.glb", optic),
     ("models/optic_clear.glb", optic_clear),
+    ("models/optic_focus.glb", optic_focus),
 ];
 
 /// The optics with a reticle the reader of the reticles refuses: what the host measures of
@@ -484,6 +512,11 @@ enum Weapon {
     /// That rifle with the optic of two reticles, the first of which cannot be drawn: the
     /// lens is the second's, on the tube's axis.
     RifleTwoReticles,
+    /// The rifle that declares its focus, with the optic that declares its own or without
+    /// one.
+    RifleFocus {
+        optic: bool,
+    },
 }
 
 /// A world with one character at the origin carrying `weapon`, and the ground it stands on.
@@ -500,6 +533,10 @@ fn world(weapon: Weapon) -> (World, gamecraft_world::HeightField) {
         Weapon::CheekWeld => ("models/rifle_cheek.glb", None),
         Weapon::RifleBrokenOptic => ("models/rifle_default.glb", Some("models/optic_broken.glb")),
         Weapon::RifleTwoReticles => ("models/rifle_default.glb", Some("models/optic_two.glb")),
+        Weapon::RifleFocus { optic } => (
+            "models/rifle_focus.glb",
+            optic.then_some("models/optic_focus.glb"),
+        ),
     };
     let model = Model {
         attachments: if weapon == Weapon::None {
@@ -1266,6 +1303,72 @@ fn a_rifle_at_a_cheek_weld_is_drawn_to_its_rear_face() {
         orange > 8_000,
         "the plate on the receiver's rear face, 6 cm from the eye, is not drawn: {orange} \
          orange pixels; the near plane through the eyes is 10 cm"
+    );
+}
+
+/// How the view focuses with what the character carries, as `held::carried` makes of what the
+/// host measured (no GPU): the weapon's own declaration at the hip and through its iron
+/// sights, the optic's through the optic, and the defaults where nothing is declared.
+#[test]
+fn the_focus_is_the_weapon_s_at_the_hip_and_the_optic_s_through_it() {
+    for (weapon, name, sight) in [
+        (
+            Weapon::RifleFocus { optic: true },
+            "the optic's through the optic",
+            Focus {
+                zoom: 1.0,
+                steady: 0.25,
+            },
+        ),
+        (
+            Weapon::RifleFocus { optic: false },
+            "the weapon's own through its iron sights",
+            Focus {
+                zoom: 0.5,
+                steady: 0.6,
+            },
+        ),
+        (
+            Weapon::Rifle { optic: false },
+            "the defaults where nothing is declared",
+            Focus::default(),
+        ),
+    ] {
+        let (world, _hf) = world(weapon);
+        let walker = world.entities().next().unwrap();
+        let carried = gamecraft_render::held::carried(&world, walker).expect("a weapon is carried");
+        assert_eq!(
+            carried.focus_sight, sight,
+            "{name}: {:?}",
+            carried.focus_sight
+        );
+    }
+    // The hip is the weapon's own, whatever is mounted on it; the measured optic says its
+    // focus with its lens.
+    let (world, _hf) = world(Weapon::RifleFocus { optic: true });
+    let walker = world.entities().next().unwrap();
+    let carried = gamecraft_render::held::carried(&world, walker).expect("a weapon is carried");
+    assert_eq!(
+        carried.focus_hip,
+        Focus {
+            zoom: 0.5,
+            steady: 0.6
+        }
+    );
+    assert!(carried.sight_is_lens);
+    let optic = world.model_held("models/optic_focus.glb").unwrap();
+    assert_eq!(
+        optic.lens_focus,
+        Some(Focus {
+            zoom: 1.0,
+            steady: 0.25
+        })
+    );
+    let plain = world.model_held("models/optic.glb").unwrap();
+    assert_eq!(plain.lens_focus, Some(Focus::default()), "nothing declared");
+    assert_eq!(
+        world.model_held("models/rifle.glb").unwrap().hold().focus,
+        Focus::default()
     );
 }
 

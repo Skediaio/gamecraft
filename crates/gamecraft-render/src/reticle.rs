@@ -160,6 +160,7 @@ mod tests {
             brightness: 0.8,
             aperture_m: 0.013,
             frame: DMat4::from_translation(DVec3::from_array(centre)).to_cols_array(),
+            focus: gamecraft_world::Focus::default(),
         }
     }
 

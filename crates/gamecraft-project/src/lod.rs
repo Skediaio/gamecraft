@@ -1769,6 +1769,7 @@ pub fn declared(
                     brightness: setting.brightness,
                     aperture_m: setting.aperture_m,
                     frame: world,
+                    focus: setting.focus,
                 });
             }
         };
@@ -1923,6 +1924,8 @@ pub(crate) fn held(
             .first()
             .map(crate::reticle::Reticle::centre)
             .filter(|centre| centre.iter().all(|v| v.is_finite())),
+        // The focus through the lens is the reticle's, the one that is the lens.
+        lens_focus: reticles.first().map(|r| r.focus),
         ..gamecraft_world::HeldModel::default()
     };
     let mut sight: Option<String> = None;
@@ -2072,15 +2075,79 @@ fn read_hold(
             None => say(warnings, "sight", value, "the name of a node of the model"),
         }
     }
+    // The focus with the model in hand (`docs/design/held-weapon.md`, *Focus*): a share of the
+    // field of view left, and a share of the weapon's sway. Out of range or not a number, the
+    // field is refused: said, and the default is used.
+    let focus_say =
+        |warnings: &mut Vec<String>, field: &str, value: &Value, low: f64, high: f64| {
+            warnings.push(format!(
+                "node {index} (`{node}`): extras.{SETTINGS_KEY}.hold.{field} is {}, not a number \
+             from {low} to {high}; the default is used",
+                short(value)
+            ));
+        };
+    if let Some(value) = fields.get("focus_zoom") {
+        hold.focus.zoom = focus_number(
+            value,
+            h::FOCUS_ZOOM_MIN,
+            h::FOCUS_ZOOM_MAX,
+            h::FOCUS_ZOOM_DEFAULT,
+            &mut || {
+                focus_say(
+                    warnings,
+                    "focus_zoom",
+                    value,
+                    h::FOCUS_ZOOM_MIN,
+                    h::FOCUS_ZOOM_MAX,
+                )
+            },
+        );
+    }
+    if let Some(value) = fields.get("focus_steady") {
+        hold.focus.steady = focus_number(
+            value,
+            h::FOCUS_STEADY_MIN,
+            h::FOCUS_STEADY_MAX,
+            h::FOCUS_STEADY_MAX,
+            &mut || {
+                focus_say(
+                    warnings,
+                    "focus_steady",
+                    value,
+                    h::FOCUS_STEADY_MIN,
+                    h::FOCUS_STEADY_MAX,
+                )
+            },
+        );
+    }
     for key in fields.keys() {
-        if !matches!(key.as_str(), "hip_m" | "hip_deg" | "eye_relief_m" | "sight") {
+        if !matches!(
+            key.as_str(),
+            "hip_m" | "hip_deg" | "eye_relief_m" | "sight" | "focus_zoom" | "focus_steady"
+        ) {
             warnings.push(format!(
                 "node {index} (`{node}`): `extras.{SETTINGS_KEY}.hold.{key}` is not known; \
-                 `hip_m`, `hip_deg`, `eye_relief_m` and `sight` are read"
+                 `hip_m`, `hip_deg`, `eye_relief_m`, `sight`, `focus_zoom` and `focus_steady` \
+                 are read"
             ));
         }
     }
     (hold, sight)
+}
+
+/// The number of a focus field: one from `low` to `high` as it is; anything else (not a
+/// number, out of range) is refused, a sentence goes through `said`, and `default` is used.
+fn focus_number(value: &Value, low: f64, high: f64, default: f64, said: &mut impl FnMut()) -> f64 {
+    match value
+        .as_f64()
+        .filter(|v| v.is_finite() && (low..=high).contains(v))
+    {
+        Some(v) => v,
+        None => {
+            said();
+            default
+        }
+    }
 }
 
 /// The three numbers of a JSON list, or of one number repeated; `None` for anything else.

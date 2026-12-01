@@ -44,9 +44,11 @@ pub(crate) fn specs() -> Vec<gamecraft_engine::CommandSpec> {
              for an axis, a scale. For each action the top layer that has it gives its whole \
              list.",
             vec![],
-            "{revision, actions: [{id, label, group, kind: \"button\" | \"axis\" | \"relative\", \
-             output: \"input\" | \"window\", source: \"default\" | \"pack\" | \"user\", bindings: \
-             [{input, modifiers: [names], trigger, scale, source}]}]}",
+            "{revision, hold_ms, actions: [{id, label, group, kind: \"button\" | \"axis\" | \
+             \"relative\", output: \"input\" | \"window\", source: \"default\" | \"pack\" | \
+             \"user\", bindings: [{input, modifiers: [names], trigger, scale, source}]}]}; \
+             `hold_ms` is how long a button must be held for a `hold` (and past which a press \
+             is no `click`): the top layer that says it, else 200",
             json!({}),
         ),
         host_spec(
@@ -65,8 +67,10 @@ pub(crate) fn specs() -> Vec<gamecraft_engine::CommandSpec> {
                     T::Any,
                     "`KeyW`, `ctrl+WheelUp` (the last item is the input, the ones before it are \
                      modifiers: ctrl, shift, alt), or an object {input, modifiers: [names], \
-                     trigger: press | release | hold | toggle | double_tap | long_press, \
-                     scale}: a trigger is for a button, a scale (1, -1, 0.5) for an axis.",
+                     trigger: press | release | hold | click | toggle | double_tap | \
+                     long_press, scale}: a trigger is for a button (click: a short press flips \
+                     the action on its release, a longer one is a hold's), a scale (1, -1, 0.5) \
+                     for an axis.",
                 )
                 .required(),
                 gamecraft_engine::param(
@@ -136,6 +140,7 @@ pub(crate) fn run(host: &mut Host, command: &str, p: &Fields) -> Result<Value, S
     match command {
         "input.actions" => Ok(json!({
             "revision": host.controls().revision(),
+            "hold_ms": host.controls().hold_ms(),
             "actions": host
                 .controls()
                 .listed()
@@ -357,6 +362,10 @@ pub(crate) fn of_packs(packs: &BTreeMap<String, PackSource>) -> (Layer, Vec<Stri
             Ok(layer) => {
                 for (action, bindings) in layer.iter() {
                     merged.set(action, bindings.to_vec());
+                }
+                // The hold's time of a later pack replaces an earlier one's, as its lists do.
+                if layer.hold_ms().is_some() {
+                    merged.set_hold_ms(layer.hold_ms());
                 }
             }
             Err(why) => warnings.push(format!(

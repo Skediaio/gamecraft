@@ -8,6 +8,60 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-01: One button, a click and a hold: the aim toggles on the release of a click, a hold focuses, and the focus's numbers are the pack's
+
+A play test asked for the aim button to do two things: a click toggles the aim, holding the
+button zooms the view a little and steadies the weapon (*focus*). What was built:
+`design/controls.md`, *A click and a hold on one button*; `design/held-weapon.md`, *Focus*.
+
+- **Two triggers on one input, not a state machine in the window.** A new `click` trigger
+  (a press let go within the hold's time flips the action on its **release**) beside the
+  existing `hold`, bound to two actions: `aim` on a click, a new window action `focus` on a
+  hold, both on the right mouse button. Chosen over one action with a click-or-hold level of
+  its own: the resolver stays a thing of bindings and triggers that a file can rebind (a pack
+  may put the focus on a bumper, or the aim on a plain press), and the record's `aiming` is
+  simply the action's level, which is the toggled state. The pad's left trigger stays a plain
+  press: it aims while it is held, as before.
+- **The aim toggles on the release, never on the press.** On the press a click cannot be told
+  from a hold yet; toggling there would aim and un-aim within one long press. On the release
+  the press is known to have been a click. The cost is that aiming starts when the button comes
+  up, 100 to 200 ms after the press began, which the play test did not notice.
+- **One threshold for both: `hold_ms`, 200 ms, data in the controls file.** The click's window
+  is the hold's time, so every press is exactly one of the two. It is the first setting of a
+  controls file beside its bindings (`"hold_ms": 200`), layered like an action, because a
+  game that wants a twitchier aim click must be able to say so; `input.actions` reports it, no
+  command changes it yet (the controls menu, M10). A `click` of one action beside a `hold` of
+  another is not a conflict: a press never acts on both.
+- **The focus is the picture's alone, and its numbers are declared where the picture's numbers
+  are.** The field of view while focused and the steadiness of the weapon are read from the
+  model files, not from the world document: a weapon's `hold` declares `focus_zoom` and
+  `focus_steady` (at the hip, and through its own iron sights), and an optic's `reticle`
+  declares them for the sight picture through it. Chosen over fields on the `launcher`: the
+  simulation never hears of the focus (no field of `sim.input`, no hash, the wasm hash did not
+  move), an optic is a model of the pack that any weapon can mount (per sight, not per
+  weapon), and this is where the hold, the eye relief and the lens already are. A value out of
+  range or not a number is refused and the default used, with a warning naming the field.
+- **`focus_zoom` defaults to 0.67, an estimate.** 0.67 of the field of view is a zoom of 1.5
+  times: enough to see the difference, not a scope. The number is an estimate to be matched by
+  a play test and is stated as such in the docs; a red dot the game decides should not zoom
+  declares 1.0. `focus_steady` defaults to 1 (no change) and is the hook for a stamina limit
+  later; there is no stamina now. The final field of view is the base times the aim's share
+  (`AIM_FOV_SHARE`, as before) times the focus's, both eased on the window's clock.
+- **What a tap or a long press asked of the stance stands.** The same play test found that
+  holding the crouch key past the long press's time asked prone and the character sprang back
+  to the crouch one tick later: the window compared the stance's buttons with those of the tick
+  before, and the long press's one-tick pulse counted as a button that was let go. The window
+  now takes those buttons as the tick has left them, so a tap or a pulse that is over is no
+  change. The long press itself was already a hold-once trigger; no resolver rule moved.
+- **The modifier keys are taken from the platform's word too.** In the same play test (KDE
+  Plasma, native window) neither a held Alt nor a double tap did anything for free look, while
+  the resolver handles a lone Alt in its tests: the key's own event is what did not arrive.
+  The window now presses a modifier the controls do not see held when the platform says it is
+  held (winit's `ModifiersChanged`, by the left key, as the event does not say which), and
+  lets one go when the platform says it is not; with both events the second is no new press
+  (`apps/gamecraft/src/keys.rs`). Whether the desktop, its input method or the compositor kept
+  the key could not be told without the desktop: the fix makes the window not depend on it.
+
 ### 2026-12-01: VisionCraft v0.2.4 is pinned: a reversed-Z depth buffer, occlusion by the material, a real night's knobs and a still's skinned pipelines
 
 Both `visioncraft-*` entries of the root `Cargo.toml` move from `v0.2.2` to `v0.2.4` (a light tag

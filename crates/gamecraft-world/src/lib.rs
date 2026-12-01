@@ -141,7 +141,8 @@ pub use heightmap::{
 };
 pub use held::{
     DEFAULT_EYE_RELIEF_M, DEFAULT_HIP_DEG, DEFAULT_HIP_M, DEFAULT_SIGHT_M, EYE_RELIEF_MAX_M,
-    EYE_RELIEF_MIN_M, HeldModel, HeldModels, Hold, MAX_HIP_DEG, MAX_HOLD_OFFSET_M,
+    EYE_RELIEF_MIN_M, FOCUS_STEADY_MAX, FOCUS_STEADY_MIN, FOCUS_ZOOM_DEFAULT, FOCUS_ZOOM_MAX,
+    FOCUS_ZOOM_MIN, Focus, HeldModel, HeldModels, Hold, MAX_HIP_DEG, MAX_HOLD_OFFSET_M,
 };
 pub use instance::ChildEdit;
 pub use material::{MadeOf, Material, is_material_name};
