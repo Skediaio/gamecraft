@@ -15,7 +15,10 @@ glTF binary in the engine's axes and on the canonical skeleton of
 - the locomotion clips of the locomotion graph, a plain procedural gait in place: `idle`,
   `walk`, `run`, `crouch_idle` and `crouch_walk`, each with the speed it was made for in
   `extras.gamecraft` (the walk and the run at the simulation's own speeds for the default
-  character).
+  character). Every clip is measured as the engine skins it, at each key and between the
+  keys, and the generator exits non-zero, writing no file, when one fails a gate: a vertex
+  under the ground, a leg asked past its length, a moving clip without a stride, a hand over
+  its shoulder or a wrist over its elbow.
 
 No Blender, no network: Anny runs on the CPU from the files of its wheel. Only the free
 install is used (`pip install anny[examples]`), never `anny[smpl]` and never the `smplx`
@@ -27,6 +30,7 @@ topology. See `README.md` for the exact install lines.
 from __future__ import annotations
 
 import argparse
+import itertools
 import json
 import math
 import pathlib
@@ -51,6 +55,11 @@ SKIN_RGBA = [0.62, 0.46, 0.37, 1.0]
 CROUCH_UPRIGHT = 0.55
 PRONE_UPRIGHT = 0.2
 PRONE_FLAT_UPRIGHT = 0.1
+
+# How a crouched body holds its arms (`hang_arms`): the torso bent over the knees and the
+# shoulders low, so the elbows are down and the forearms forward, the hands ahead by the
+# knees and never near the ground (the arm is longer than a crouched shoulder is high).
+CROUCH_ARMS = (0.14, 0.03, 0.07, 0.08, 0.14)
 
 SOCKETS = ["socket_head", "socket_eyes", "socket_chest", "socket_back",
            "socket_hand_r", "socket_hand_l", "socket_hip_l", "socket_hip_r"]
@@ -416,7 +425,8 @@ def stance_clips(rig, stand_height, head_offset, radius):
     X = [1.0, 0.0, 0.0]
 
     # Crouch (0.55): the pelvis low and back, the feet ahead, the torso bent forward over
-    # the knees, the head level; the pelvis height found for the head's top.
+    # the knees, the head level, the arms as `CROUCH_ARMS` hangs them; the pelvis height
+    # found for the head's top.
     def crouch(pelvis_y):
         q = [IDENTITY_Q.copy() for _ in range(n)]
         t = np.array([0.0, pelvis_y, 0.12 * scale])
@@ -428,6 +438,7 @@ def stance_clips(rig, stand_height, head_offset, radius):
         for s in ("l", "r"):
             a = rig.rest[rig.idx(f"foot_{s}")]
             solve_leg(rig, q, t, s, np.array([a[0], a[1], a[2] - 0.12 * scale]), IDENTITY_Q)
+        hang_arms(rig, q, t, 0.0, CROUCH_ARMS)
         return q, t
 
     y = bisect(lambda py: head_top(rig, crouch(py)[0], crouch(py)[1], head_offset, radius),
@@ -494,14 +505,28 @@ def shift_feet_to_origin(rig, q, t):
 WALK_SPEED = 1.6          # the simulation's walking speed for the default character, m/s
 RUN_SPEED = 5.0           # its running speed
 CROUCH_WALK_SPEED = 0.96  # a crouched body walks at 0.60 of the walking speed
-GAIT_KEYS = 16            # keys a gait cycle is sampled at (every 47 ms of a walk cycle)
+GAIT_KEYS = 32            # keys a gait cycle is sampled at (every 29 ms of a walk cycle)
 IDLE_PERIOD = 4.0         # seconds of a breath
 IDLE_KEYS = 8
+SAMPLES_BETWEEN_KEYS = 4  # poses between two keys that the checks measure, as the engine plays them
+# How far apart the heels are along the facing at a moving clip's widest stance: what makes
+# a stride visible. A walk's heels are one step apart when one strikes and the other toes
+# off (0.75 m at 1.6 m/s), a run's legs scissor wider, a crouch walk's narrow.
+STRIDE_M = {"walk": (0.55, 0.85), "run": (0.9, 1.4), "crouch_walk": (0.35, 0.65)}
+# How far a hand's lowest vertex may be over its own shoulder's height (rounding, no more),
+# and how far a wrist may be over its own elbow: an arm hangs or rests forward, its forearm
+# never folds up towards the head (a running arm's forearm is level, within this).
+HAND_OVER_SHOULDER_M = 0.005
+WRIST_OVER_ELBOW_M = 0.03
+# How far a leg may be asked past its length before the clip is refused: the two-bone solver
+# straightens such a leg and the foot ends short of where it was asked.
+REACH_TOLERANCE_M = 0.001
 # How far a leg was asked to reach past its length in the last pose solved (the two-bone
 # solver then straightens the leg towards the target and the foot ends short of it).
 REACH = []
-# The most any leg of a locomotion clip was asked past its length, by clip.
+# The most any leg of a locomotion clip was asked past its length, by clip, and at which key.
 OVERSHOOT = {}
+OVERSHOOT_AT = {}
 
 X, Y, Z = [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]
 
@@ -524,13 +549,13 @@ def ankle_height(pitch, ankle_y):
     return max(ankle_y, -low)
 
 
-def foot_path(phase, behind, ahead, stance, lift, ankle_y):
+def foot_path(phase, behind, ahead, stance, lift, ankle_y, toe_off=22.0):
     """Where the ankle of a leg at `phase` of the gait cycle is (0: the heel strikes), and
     the foot's pitch in degrees about the ankle (positive: toes up). Stance (0 to `stance`):
     the ankle travels from `ahead` in front of the hip to `behind` behind it, the foot flat,
-    its toes up at the strike, its heel rising at the toe-off with the ball of the foot on
-    the ground. Swing: the ankle comes forward through the air, `lift` at most, its sole
-    never under the ground whatever its pitch."""
+    its toes up at the strike, its heel rising to `toe_off` degrees at the toe-off with the
+    ball of the foot on the ground. Swing: the ankle comes forward through the air, `lift` at
+    most, its sole never under the ground whatever its pitch."""
     phase %= 1.0
     if phase < stance:
         u = phase / stance
@@ -538,40 +563,57 @@ def foot_path(phase, behind, ahead, stance, lift, ankle_y):
         if u < 0.15:
             pitch = 12.0 * (1.0 - u / 0.15)
         elif u > 0.8:
-            pitch = -22.0 * (u - 0.8) / 0.2
+            pitch = -toe_off * (u - 0.8) / 0.2
         else:
             pitch = 0.0
         return np.array([0.0, ankle_height(pitch, ankle_y), z]), pitch
     u = (phase - stance) / (1.0 - stance)
     z = behind - (ahead + behind) * ease(u)
-    pitch = -22.0 * (1.0 - u) ** 2 + 12.0 * u
+    pitch = -toe_off * (1.0 - u) ** 2 + 12.0 * u
     y = max(ankle_height(pitch, ankle_y), ankle_y + lift * math.sin(math.pi * u))
     return np.array([0.0, y, z]), pitch
 
 
-def hang_arms(rig, q, t, swing, elbow_drop, elbow_swing, forearm_drop, forearm_swing):
+def unit(v):
+    n = np.linalg.norm(v)
+    return v / n if n > 1e-9 else np.array([0.0, -1.0, 0.0])
+
+
+def hang_arms(rig, q, t, swing, arm):
     """The arms hang by the sides (not in the rest pose's A), each swung `swing` fore or aft
-    (-1 back, 1 forward): the elbow below the shoulder, the wrist below the elbow, a little
-    ahead of it."""
+    (1 back, -1 forward), whatever way the torso bends. `arm` is (elbow drop, elbow swing,
+    forearm drop, forearm swing[, forearm ahead]): the elbow is one upper arm from the
+    shoulder, towards (down the first, fore or aft the second as `swing`); the wrist one
+    forearm from that elbow, towards (down the third, fore or aft the fourth as `swing`, and
+    the fifth ahead, 0.04 unless said). Each target is asked where its bone ends, so the bone
+    points as asked. A target asked nearer than its bone is only a direction to `point_arm`,
+    whose elbow then lands a whole upper arm below the shoulder, under the wrist asked of it:
+    so the forearm turned up and the crouch held its hands beside its head (fixed
+    2026-12-01)."""
+    elbow_drop, elbow_swing, forearm_drop, forearm_swing = arm[:4]
+    forearm_ahead = arm[4] if len(arm) > 4 else 0.04
     for s, sign in (("l", 1.0), ("r", -1.0)):
         sw = swing * sign
         gq, gp = rig.fk(q, t)
         sh = gp[rig.idx(f"upperarm_{s}")]
-        elbow = sh + np.array([0.0, -elbow_drop, elbow_swing * sw])
-        wrist = elbow + np.array([0.0, -forearm_drop, forearm_swing * sw + 0.04])
+        elbow = sh + np.linalg.norm(rig.offset[rig.idx(f"lowerarm_{s}")]) * unit(
+            [0.0, -elbow_drop, elbow_swing * sw])
+        # The model faces -Z: ahead is -z.
+        wrist = elbow + np.linalg.norm(rig.offset[rig.idx(f"hand_{s}")]) * unit(
+            [0.0, -forearm_drop, forearm_swing * sw - forearm_ahead])
         point_arm(rig, q, t, s, elbow, wrist)
 
 
 def gait_pose(rig, phase, base, pelvis_low, bob, bob_at, yaw_deg, roll_deg, lean_deg,
-              steps, arm, sway=0.0):
+              steps, arm, sway=0.0, toe_off_deg=22.0):
     """The pose of a gait at `phase` of its cycle (0: the left heel strikes, the right foot
     toes off). `base` is the stance pose the gait starts from (its spine and pelvis
     translation), `pelvis_low` the pelvis' height at the lowest point of the cycle and `bob`
     how far it rises above it, twice a cycle, most at `bob_at` (a phase); the pelvis yaws
     `yaw_deg` and rolls `roll_deg` with the stride and sways `sway` sideways; the spine takes
     `lean_deg` forward in all (the base's bend on top); `steps` is (behind, ahead, stance
-    share, lift) for `foot_path`; `arm` the swing of the arms (elbow and forearm drops and
-    swings). The head keeps looking forward."""
+    share, lift) for `foot_path`, whose heel rises to `toe_off_deg` at the toe-off; `arm` the
+    swing of the arms (elbow and forearm drops and swings). The head keeps looking forward."""
     q0, t0 = base
     n = len(rig.names)
     q = [x.copy() for x in q0]
@@ -588,12 +630,15 @@ def gait_pose(rig, phase, base, pelvis_low, bob, bob_at, yaw_deg, roll_deg, lean
     set_global(rig, q, gq, "head", IDENTITY_Q)
     behind, ahead, stance, lift = steps
     for s, offset in (("l", 0.0), ("r", 0.5)):
-        ankle, pitch = foot_path(phase + offset, behind, ahead, stance, lift, ankle_y)
+        ankle, pitch = foot_path(phase + offset, behind, ahead, stance, lift, ankle_y, toe_off_deg)
         gq, gp = rig.fk(q, t)
         ankle = ankle + np.array([float(rig.rest[rig.idx(f"foot_{s}")][0]), 0.0, 0.0]) + np.array([0.0, 0.0, t0[2]])
         solve_leg(rig, q, t, s, ankle, q_axis(X, math.radians(pitch)))
-    swing = math.cos(2.0 * math.pi * (phase - 0.5))
-    hang_arms(rig, q, t, swing, *arm)
+    # The arms swing against the legs: the left arm is back when the left heel strikes
+    # (phase 0) and forward when the left foot toes off (phase 0.55). Until 2026-12-01 it
+    # swung with them.
+    swing = -math.cos(2.0 * math.pi * (phase - 0.5))
+    hang_arms(rig, q, t, swing, arm)
     return q, t
 
 
@@ -609,7 +654,7 @@ def idle_pose(rig, phase, base, arm, sway=0.0):
     t = np.array([t0[0] + sway * math.sin(2.0 * math.pi * phase), t0[1], t0[2]])
     gq, _ = rig.fk(q, t)
     set_global(rig, q, gq, "head", q_axis(X, math.radians(0.5 * breath)))
-    hang_arms(rig, q, t, 0.0, *arm)
+    hang_arms(rig, q, t, 0.0, arm)
     return q, t
 
 
@@ -635,80 +680,243 @@ def palette_of(rig, q, t, rest):
     return out
 
 
-def lowest_vertex(palette, joints4, weights4, v):
-    """The lowest y of the body's vertices under a palette: sum_k w_k * P[j_k] * v."""
-    n = len(v)
-    vh = np.concatenate([np.asarray(v, float), np.ones((n, 1))], axis=1)
-    posed = np.zeros((n, 3))
+def skin_under(palette, joints4, weights4, v, vi):
+    """The posed positions of the vertices `vi` under a palette, as the engine skins them:
+    sum_k w_k * P[j_k] * v."""
+    vh = np.concatenate([np.asarray(v[vi], float), np.ones((len(vi), 1))], axis=1)
+    posed = np.zeros((len(vi), 3))
     for k in range(4):
-        m = palette[joints4[:, k]]
-        posed += np.asarray(weights4[:, k], float)[:, None] * np.einsum("nij,nj->ni", m, vh)[:, :3]
-    return float(posed[:, 1].min())
+        m = palette[joints4[vi, k]]
+        posed += np.asarray(weights4[vi, k], float)[:, None] * np.einsum("nij,nj->ni", m, vh)[:, :3]
+    return posed
 
 
-def check_gait(rig, gait, joints4, weights4, v, rest, head_offset, radius, regions_of=None):
-    """Measures every key of every locomotion clip as the engine draws it (the palette over
-    the mesh): the lowest vertex of the body stays on or above the ground, and the top of
-    the head is reported next to the stand height (the engine says a clip that puts it more
-    than 0.2 m from where the simulation has it). Exits when a vertex goes below the ground."""
-    rows = []
+def slerp(a, b, u):
+    """glTF's interpolation of unit quaternions between two keys (its appendix C): the
+    short arc, as the engine samples a clip (`keyframes.rs`)."""
+    d = float(np.dot(a, b))
+    if d < 0.0:
+        b, d = -b, -d
+    if d > 0.9995:
+        q = a + u * (b - a)
+        return q / np.linalg.norm(q)
+    th = math.acos(min(1.0, d))
+    return (math.sin((1.0 - u) * th) * a + math.sin(u * th) * b) / math.sin(th)
+
+
+def sampled(keys, between=SAMPLES_BETWEEN_KEYS):
+    """The poses a looping clip shows: each of its keys and `between` poses between two
+    neighbouring keys, as the engine interpolates them: (key, q, t), the key a fraction of
+    the way to the next one."""
+    out = []
+    n = len(keys) - 1
+    for k in range(n):
+        _, qa, ta = keys[k]
+        _, qb, tb = keys[k + 1]
+        for s in range(between):
+            u = s / between
+            out.append((k + u, [slerp(x, y, u) for x, y in zip(qa, qb)], ta + u * (tb - ta)))
+    out.append((float(n), keys[-1][1], keys[-1][2]))
+    return out
+
+
+def heel_and_hand_vertices(v, faces, region):
+    """The vertices that stand for each heel (the back 2 cm of a foot: the model faces -Z)
+    and for each hand (its region), to measure a clip on the mesh as the engine skins it."""
+    heels, hands = {}, {}
+    for s in ("l", "r"):
+        foot = np.unique(faces[region == REGIONS.index(f"body_foot_{s}")].ravel())
+        back = float(v[foot][:, 2].max())
+        heels[s] = foot[v[foot][:, 2] >= back - 0.02]
+        hands[s] = np.unique(faces[region == REGIONS.index(f"body_hand_{s}")].ravel())
+    return heels, hands
+
+
+def pose_measures(rig, q, t, rest, joints4, weights4, v, heels, hands, head_offset, radius):
+    """What one pose shows on the mesh, as the engine skins it: how far apart the two heels
+    are along the facing, each hand's lowest vertex over its own shoulder's height and over
+    the top of the head (negative: below), and each wrist over its own elbow."""
+    pal = palette_of(rig, q, t, rest)
+    _, gp = rig.fk(q, t)
+    heel_z = {s: float(skin_under(pal, joints4, weights4, v, heels[s])[:, 2].mean()) for s in ("l", "r")}
+    low = {s: float(skin_under(pal, joints4, weights4, v, hands[s])[:, 1].min()) for s in ("l", "r")}
+    top = head_top(rig, q, t, head_offset, radius)
+    over_shoulder = {s: low[s] - float(gp[rig.idx(f"upperarm_{s}")][1]) for s in ("l", "r")}
+    wrist_over_elbow = {s: float(gp[rig.idx(f"hand_{s}")][1] - gp[rig.idx(f"lowerarm_{s}")][1])
+                        for s in ("l", "r")}
+    return {"heel_separation_m": abs(heel_z["l"] - heel_z["r"]),
+            "hand_over_shoulder_m": over_shoulder,
+            "hand_over_head_top_m": {s: low[s] - top for s in ("l", "r")},
+            "wrist_over_elbow_m": wrist_over_elbow,
+            "head_top_m": top}
+
+
+HAND_RULES = (("hand_over_shoulder_m", HAND_OVER_SHOULDER_M, "hand's lowest vertex is", "over its shoulder"),
+              ("wrist_over_elbow_m", WRIST_OVER_ELBOW_M, "wrist is", "over its elbow, the forearm folded up"))
+
+
+def worst_hands(worst, where, m):
+    """Keeps, per hand and rule of `HAND_RULES`, the most a pose shows and where."""
+    for (rule, _, _, _), s in itertools.product(HAND_RULES, ("l", "r")):
+        if m[rule][s] > worst[(rule, s)][0]:
+            worst[(rule, s)] = (m[rule][s], where)
+
+
+def say_hands(cname, worst, refused):
+    """A sentence in `refused` for each hand and rule of `HAND_RULES` a clip goes over, at
+    its worst."""
+    for (rule, limit, what, how), s in itertools.product(HAND_RULES, ("l", "r")):
+        value, where = worst[(rule, s)]
+        if value > limit:
+            refused.append(f"clip {cname} ({where}): the {s} {what} {value:+.3f} m {how}: fix the arms")
+
+
+def check_clips(rig, clips, gait, rest, joints4, weights4, v, faces, region, head_offset, radius):
+    """Measures every clip as the engine draws it (the palette `G · IBM` over the mesh, at
+    each key and between the keys): a locomotion clip keeps its lowest vertex on or above
+    the ground and asks no leg past its length; a moving one takes a stride whose heels are
+    `STRIDE_M` apart at the widest; and in every clip and stance pose no hand is over its own
+    shoulder (`HAND_OVER_SHOULDER_M` at most) and no wrist over its elbow (`WRIST_OVER_ELBOW_M`
+    at most). The rules are one for all: the prone clips' forward reach keeps to them, their
+    hands rest on the ground ahead of elbows below the shoulders. The top of the head is
+    reported against where the simulation has it (the engine says a clip more than 0.2 m
+    off). Returns the report and a sentence per failed gate: the caller writes the report
+    and exits non-zero."""
+    heels, hands = heel_and_hand_vertices(v, faces, region)
+    def measure(q, t):
+        return pose_measures(rig, q, t, rest, joints4, weights4, v, heels, hands, head_offset, radius)
+
+    report, refused = {}, []
+    all_vertices = np.arange(len(v))
+
+    def no_worst():
+        return {(rule, s): (-math.inf, "") for (rule, _, _, _), s in itertools.product(HAND_RULES, ("l", "r"))}
+
+    for cname, (q, t) in clips.items():
+        m = measure(q, t)
+        worst = no_worst()
+        worst_hands(worst, "its one key", m)
+        say_hands(cname, worst, refused)
+        report[cname] = {"head_top_m": round(m["head_top_m"], 4),
+                         "hand_over_shoulder_m": {s: round(m["hand_over_shoulder_m"][s], 4) for s in ("l", "r")},
+                         "hand_over_head_top_m": {s: round(m["hand_over_head_top_m"][s], 4) for s in ("l", "r")},
+                         "wrist_over_elbow_m": {s: round(m["wrist_over_elbow_m"][s], 4) for s in ("l", "r")}}
+        print(f"  {cname}: head top {m['head_top_m']:.3f} m, hands over the shoulder "
+              + ", ".join(f"{s} {m['hand_over_shoulder_m'][s]:+.3f}" for s in ("l", "r"))
+              + ", wrists over the elbow "
+              + ", ".join(f"{s} {m['wrist_over_elbow_m'][s]:+.3f}" for s in ("l", "r")))
+
     for cname, (keys, period, speed) in gait.items():
-        tops, lows = [], []
-        for _, q, t in keys:
+        at_keys, lowest, where_lowest = [], math.inf, ""
+        for k, (_, q, t) in enumerate(keys):
             REACH.clear()
-            tops.append(head_top(rig, q, t, head_offset, radius))
-            lows.append(lowest_vertex(palette_of(rig, q, t, rest), joints4, weights4, v))
-        rows.append((cname, (keys, period, speed), tops, lows))
+            at_keys.append(measure(q, t))
+            posed = skin_under(palette_of(rig, q, t, rest), joints4, weights4, v, all_vertices)
+            low = float(posed[:, 1].min())
+            if low < lowest:
+                lowest, where_lowest, low_vertex = low, f"key {k}", int(posed[:, 1].argmin())
+        # Between the keys too, as the engine interpolates the clip.
+        sep_max, at_sep, hand_max, below_top_min, wrist_max = -math.inf, 0.0, -math.inf, math.inf, -math.inf
+        worst = no_worst()
+        for k, q, t in sampled(keys):
+            m = measure(q, t)
+            if m["heel_separation_m"] > sep_max:
+                sep_max, at_sep = m["heel_separation_m"], (k % (len(keys) - 1)) / (len(keys) - 1)
+            hand_max = max(hand_max, max(m["hand_over_shoulder_m"].values()))
+            wrist_max = max(wrist_max, max(m["wrist_over_elbow_m"].values()))
+            below_top_min = min(below_top_min, min(m["hand_over_head_top_m"].values()))
+            where = f"key {int(k)}" if k == int(k) else f"between keys {int(k)} and {int(k) + 1}"
+            if k != int(k):
+                posed = skin_under(palette_of(rig, q, t, rest), joints4, weights4, v, all_vertices)
+                low = float(posed[:, 1].min())
+                if low < lowest:
+                    lowest, where_lowest, low_vertex = low, where, int(posed[:, 1].argmin())
+            worst_hands(worst, where, m)
+        say_hands(cname, worst, refused)
+        if lowest < -0.01:
+            refused.append(
+                f"clip {cname} {where_lowest} puts vertex {low_vertex} (joints {joints4[low_vertex].tolist()}, "
+                f"weights {weights4[low_vertex].round(2).tolist()}, rest {v[low_vertex].round(3).tolist()}) "
+                f"{lowest:+.3f} m under the ground: fix the gait")
+        band = STRIDE_M.get(cname)
+        if band and not band[0] <= sep_max <= band[1]:
+            refused.append(f"clip {cname}: the heels are {sep_max:.3f} m apart at the widest stance, outside "
+                           f"the {band[0]} to {band[1]} m a stride shows: fix the steps")
+        over = OVERSHOOT.get(cname, 0.0)
+        if over > REACH_TOLERANCE_M:
+            refused.append(f"clip {cname}: a leg is asked {over * 100.0:.1f} cm past its reach: fix the steps")
+        tops = [m["head_top_m"] for m in at_keys]
+        report[cname] = {
+            "period_s": round(period, 4), "speed_mps": speed, "keys": len(keys),
+            "head_top_min_m": round(float(min(tops)), 4), "head_top_max_m": round(float(max(tops)), 4),
+            "lowest_vertex_m": round(float(lowest), 4), "lowest_vertex_at": where_lowest,
+            "leg_past_reach_max_m": round(float(over), 4), "leg_past_reach_key": OVERSHOOT_AT.get(cname),
+            "heel_separation_keys_m": [round(float(m["heel_separation_m"]), 4) for m in at_keys],
+            "heel_separation_max_m": round(float(sep_max), 4),
+            "heel_separation_widest_phase": round(float(at_sep), 4),
+            "hand_over_shoulder_keys_m": [[round(float(m["hand_over_shoulder_m"][s]), 4) for s in ("l", "r")]
+                                          for m in at_keys],
+            "hand_over_head_top_keys_m": [[round(float(m["hand_over_head_top_m"][s]), 4) for s in ("l", "r")]
+                                          for m in at_keys],
+            "hand_over_shoulder_max_m": round(float(hand_max), 4),
+            "hand_over_head_top_min_m": round(float(below_top_min), 4),
+            "wrist_over_elbow_keys_m": [[round(float(m["wrist_over_elbow_m"][s]), 4) for s in ("l", "r")]
+                                        for m in at_keys],
+            "wrist_over_elbow_max_m": round(float(wrist_max), 4),
+        }
         print(f"  {cname}: {len(keys)} keys over {period:.3f} s"
               + (f" at {speed} m/s" if speed is not None else "")
-              + f": head top {min(tops):.3f} to {max(tops):.3f} m, lowest vertex {min(lows):+.3f} m,"
-              + f" a leg asked {OVERSHOOT.get(cname, 0.0) * 100.0:.1f} cm past its reach")
-        if min(lows) < -0.01:
-            k = lows.index(min(lows))
-            _, q, t = keys[k]
-            pal = palette_of(rig, q, t, rest)
-            n = len(v)
-            vh = np.concatenate([np.asarray(v, float), np.ones((n, 1))], axis=1)
-            posed = np.zeros((n, 3))
-            for kk in range(4):
-                m = pal[joints4[:, kk]]
-                posed += np.asarray(weights4[:, kk], float)[:, None] * np.einsum("nij,nj->ni", m, vh)[:, :3]
-            low = int(posed[:, 1].argmin())
-            sys.exit(f"clip {cname} key {k} puts vertex {low} (joints {joints4[low].tolist()}, weights "
-                     f"{weights4[low].round(2).tolist()}, rest {v[low].round(3).tolist()}, posed "
-                     f"{posed[low].round(3).tolist()}) {min(lows):+.3f} m under the ground: fix the gait")
-    return {cname: {"period_s": round(period, 4), "speed_mps": speed, "keys": len(keys),
-                    "head_top_min_m": round(float(min(tops)), 4),
-                    "head_top_max_m": round(float(max(tops)), 4),
-                    "lowest_vertex_m": round(float(min(lows)), 4),
-                    "leg_past_reach_max_m": round(float(OVERSHOOT.get(cname, 0.0)), 4)}
-            for cname, (keys, period, speed), tops, lows in rows}
+              + f": head top {min(tops):.3f} to {max(tops):.3f} m, lowest vertex {lowest:+.3f} m,"
+              + f" a leg asked {over * 100.0:.1f} cm past its reach, heels {sep_max:.3f} m apart at the widest"
+              + (f" (stride {band[0]} to {band[1]} m)" if band else "")
+              + f", a hand at most {hand_max:+.3f} m over its shoulder and {below_top_min:+.3f} m over the head top,"
+              + f" a wrist at most {wrist_max:+.3f} m over its elbow")
+    return {"stance": {c: report[c] for c in clips},
+            "locomotion": {c: report[c] for c in gait}}, refused
+
+
+# The gaits (`gait_pose`), made in place for the simulation's speeds with the stance foot on
+# the ground for what the body travels (the sweep is the speed times the stance's duration),
+# so that at the widest stance the heels are one step apart and no foot slides.
+# The walk: 0.36 m ahead at the heel strike and 0.465 m behind at the toe-off is what the
+# body travels in a stance of 0.55 of the cycle (0.825 m at 1.6 m/s in a 0.9375 s cycle), the
+# heel rising to 45 degrees at the toe-off; the pelvis is lowest (0.885 m) when both feet are
+# down and rises 5 cm as the stance leg straightens under it.
+WALK_GAIT = dict(pelvis_low=0.885, bob=0.05, bob_at=0.25, yaw_deg=4.0, roll_deg=2.0, lean_deg=5.0,
+                 steps=(0.465, 0.36, 0.55, 0.09), toe_off_deg=45.0, arm=(0.20, 0.07, 0.225, 0.12),
+                 sway=0.015)
+# The run: the heels about 1 m apart as one foot lands and the other leaves the ground, the
+# heel high (65 degrees) at the toe-off; the pelvis lowest at mid-stance and highest in the
+# flight.
+RUN_GAIT = dict(pelvis_low=0.825, bob=0.045, bob_at=0.44, yaw_deg=6.0, roll_deg=2.0, lean_deg=12.0,
+                steps=(0.62, 0.40, 0.38, 0.25), toe_off_deg=65.0, arm=(0.16, 0.10, 0.10, 0.20),
+                sway=0.0)
+# The crouch walk: short steps from the crouch pose, the feet flat, its pelvis 1 cm lower
+# than the pose's; 0.30 m ahead and 0.20 m behind is what the body travels in a stance of
+# 0.62 of the cycle (0.5 m at 0.96 m/s), and a foot further back would sink the knee, folded
+# as deep as a crouch folds it, under the ground.
+CROUCH_WALK_GAIT = dict(bob=0.012, bob_at=0.25, yaw_deg=4.0, roll_deg=1.0, lean_deg=0.0,
+                        steps=(0.20, 0.30, 0.62, 0.06), toe_off_deg=25.0, arm=CROUCH_ARMS, sway=0.0)
+CROUCH_WALK_PELVIS_DROP = 0.01
+# The cycles: the walk's step is the engine's own stride (0.75 m: the footstep and the held
+# weapon's bob count by it; `design/sound.md`, `design/held-weapon.md`), 2.13 steps a second
+# at 1.6 m/s; the run 170 steps a minute; the crouch walk two steps a second at its speed.
+WALK_STEP_M = 0.75
+RUN_STEPS_PER_MIN = 170.0
+CROUCH_STEP_M = 0.4
 
 
 def locomotion_clips(rig, clips):
-    """The locomotion clips: name -> (keys, period, speed or None), each key (t, q, t). The
-    walk is authored for the simulation's walking speed: a 0.75 s cycle, steps 0.6 m apart at
-    the heel strike (the pelvis 5 cm lower than standing, so the leg reaches); the run for
-    its running speed: a 0.67 s cycle, a short stance and a flight, the body leaning, the
-    elbows bent; the crouch walk from the crouch pose with short steps; the idles stand."""
+    """The locomotion clips: name -> (keys, period, speed or None), each key (t, q, t): the
+    walk, the run and the crouch walk of the gaits above, in place; the idles stand."""
     out = {}
     crouch = clips["pose_crouch"]
-    walk = dict(pelvis_low=0.900, bob=0.025, bob_at=0.25, yaw_deg=4.0, roll_deg=2.0, lean_deg=5.0,
-                steps=(0.3, 0.3, 0.6, 0.09), arm=(0.20, 0.07, 0.225, 0.12), sway=0.015)
-    run = dict(pelvis_low=0.825, bob=0.045, bob_at=0.175, yaw_deg=6.0, roll_deg=2.0, lean_deg=12.0,
-               steps=(0.42, 0.25, 0.38, 0.25), arm=(0.16, 0.10, 0.10, 0.20), sway=0.0)
-    # Crouched, the torso bends over the knees and the shoulders come low: the elbows are
-    # bent and the hands are ahead, never near the ground.
-    crouch_arms = (0.14, 0.03, 0.07, 0.16)
-    crouch_walk = dict(pelvis_low=float(crouch[1][1]) - 0.01, bob=0.012, bob_at=0.25, yaw_deg=4.0,
-                       roll_deg=1.0, lean_deg=0.0, steps=(0.2, 0.2, 0.62, 0.06),
-                       arm=crouch_arms, sway=0.0)
-    # The walk: steps 0.6 m apart at the walking speed. The run: 170 steps a minute. The crouch
-    # walk: steps 0.4 m apart at the crouched speed.
-    periods = {"walk": 2 * 0.6 / WALK_SPEED, "run": 2 * 60.0 / 170.0,
-               "crouch_walk": 2 * 0.4 / CROUCH_WALK_SPEED}
+    periods = {"walk": 2 * WALK_STEP_M / WALK_SPEED, "run": 2 * 60.0 / RUN_STEPS_PER_MIN,
+               "crouch_walk": 2 * CROUCH_STEP_M / CROUCH_WALK_SPEED}
     speeds = {"walk": WALK_SPEED, "run": RUN_SPEED, "crouch_walk": CROUCH_WALK_SPEED}
-    for name, gait, base in (("walk", walk, clips["pose_stand"]), ("run", run, clips["pose_stand"]),
+    crouch_walk = dict(CROUCH_WALK_GAIT, pelvis_low=float(crouch[1][1]) - CROUCH_WALK_PELVIS_DROP)
+    for name, gait, base in (("walk", WALK_GAIT, clips["pose_stand"]),
+                             ("run", RUN_GAIT, clips["pose_stand"]),
                              ("crouch_walk", crouch_walk, crouch)):
         period = periods[name]
         keys = []
@@ -717,12 +925,13 @@ def locomotion_clips(rig, clips):
             phase = k / GAIT_KEYS
             REACH.clear()
             q, t = gait_pose(rig, phase, base, **gait)
-            over = max(over, max(REACH, default=0.0))
+            if max(REACH, default=0.0) > over:
+                over, OVERSHOOT_AT[name] = max(REACH), k
             keys.append((period * phase, q, t))
         OVERSHOOT[name] = over
         out[name] = (keys, period, speeds[name])
     for name, base, arm, sway in (("idle", clips["pose_stand"], (0.21, 0.0, 0.235, 0.0), 0.01),
-                                  ("crouch_idle", crouch, crouch_arms, 0.0)):
+                                  ("crouch_idle", crouch, CROUCH_ARMS, 0.0)):
         keys = []
         for k in range(IDLE_KEYS + 1):
             phase = k / IDLE_KEYS
@@ -810,8 +1019,9 @@ def build(out_path, report_path=None):
     head_radius = stand_height - eyes[1]
     clips = stance_clips(rig, stand_height, head_centre - head, head_radius)
     gait = locomotion_clips(rig, clips)
-    measured = check_gait(rig, gait, joints4, weights4, v, pos, head_centre - head, head_radius)
-
+    measured, refused = check_clips(rig, clips, gait, pos, joints4, weights4, v, faces, region,
+                                    head_centre - head, head_radius)
+    out_path = pathlib.Path(out_path)
     glb = Glb()
     nodes = []
     for i, name in enumerate(names):
@@ -914,12 +1124,9 @@ def build(out_path, report_path=None):
                    "skeleton": 0, "inverseBindMatrices": ibm}],
         "animations": animations,
     }
-    out_path = pathlib.Path(out_path)
-    glb.write(doc, out_path)
-
     report = {
         "file": out_path.name,
-        "bytes": out_path.stat().st_size,
+        "bytes": None,
         "stand_height_m": round(stand_height, 4),
         "head_centre": rounded(head_centre, 4),
         "head_radius_m": round(float(head_radius), 4),
@@ -930,12 +1137,19 @@ def build(out_path, report_path=None):
                         "local": rounded(sock[s][1] - pos[names.index(sock[s][0])], 4),
                         "rotation": rounded(sock[s][2], 4)} for s in SOCKETS},
         "regions": region_counts,
-        "clips": {c: {"pelvis": rounded(clips[c][1], 4),
-                      "head_top_m": round(head_top(rig, clips[c][0], clips[c][1], head_centre - head, head_radius), 4)}
-                  for c in clips},
-        "locomotion": measured,
+        "clips": {c: {"pelvis": rounded(clips[c][1], 4), **measured["stance"][c]} for c in clips},
+        "locomotion": measured["locomotion"],
         "phenotype": PHENOTYPE,
+        "refused": refused,
     }
+    out_path = pathlib.Path(out_path)
+    if refused:
+        # The report says why; no file is written over a good one.
+        if report_path:
+            pathlib.Path(report_path).write_text(json.dumps(report, indent=1) + "\n")
+        sys.exit("refused, no file written:\n  " + "\n  ".join(refused))
+    glb.write(doc, out_path)
+    report["bytes"] = out_path.stat().st_size
     if report_path:
         pathlib.Path(report_path).write_text(json.dumps(report, indent=1) + "\n")
     return report
@@ -944,7 +1158,7 @@ def build(out_path, report_path=None):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--out", required=True, help="the .glb to write")
-    ap.add_argument("--report", help="a JSON file with the joints, sockets and regions measured")
+    ap.add_argument("--report", help="a JSON file with the joints, sockets, regions and clips measured")
     args = ap.parse_args()
     r = build(args.out, args.report)
     print(f"{r['file']}: {r['bytes']} bytes, {len(r['joints'])} joints, {r['triangles']} triangles, "
@@ -954,7 +1168,8 @@ def main():
     for c, x in r["locomotion"].items():
         print(f"  {c}: {x['keys']} keys over {x['period_s']} s"
               + (f" at {x['speed_mps']} m/s" if x["speed_mps"] else "")
-              + f", head top from {x['head_top_min_m']} m, lowest vertex {x['lowest_vertex_m']} m")
+              + f", head top from {x['head_top_min_m']} m, lowest vertex {x['lowest_vertex_m']} m"
+              + f", heels up to {x['heel_separation_max_m']} m apart")
 
 
 if __name__ == "__main__":
