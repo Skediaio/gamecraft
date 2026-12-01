@@ -272,6 +272,8 @@ fn a_character_that_is_down_takes_no_pace_step() {
                     max: 100.0,
                     current: 0.0,
                     armor: 0.0,
+                    blood_volume_ml: None,
+                    bleed_down_share: None,
                 }),
             ],
             ..EntityDraft::default()

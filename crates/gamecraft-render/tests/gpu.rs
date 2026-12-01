@@ -959,6 +959,8 @@ fn a_downed_character_lies_on_its_side() {
             max: 100.0,
             current: 0.0,
             armor: 0.0,
+            blood_volume_ml: None,
+            bleed_down_share: None,
         }));
     let rebuilds = r.rebuild_count();
     r.sync(&world, Some(&hf));

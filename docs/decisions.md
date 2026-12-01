@@ -3609,6 +3609,115 @@ clips the same bytes.
   elbow); the wrist rule does. The prone clips' forward reach keeps to both (the hands on the
   ground ahead of elbows below the shoulders), so no clip is excepted.
 
+### 2026-12-01: A character bleeds out by its blood volume, per zone, through the pending slot; the defaults set no rate
+
+A realism pack's second body-model request, built engine-generic for any game: of the soldiers who
+died of wounds they could have survived, nine in ten died of haemorrhage (Eastridge, *Death on
+the battlefield*, 2012), and a limb hit should be a decision (treat it, or go down in minutes),
+not a number of damage (`design/ballistics.md`, *Bleeding*).
+
+- **A rate per zone, two fields: `bleed_ml_per_min` and `bleed_above_j`.** A hit that leaves the
+  threshold's joules in a zone with a rate opens a wound of that rate. Chosen for the same
+  reason as the clock: how fast a wound bleeds is anatomy, which vessel the round crossed,
+  which is what a zone names; and it is document data, a table a pack sets once. The threshold
+  exists because a limb's zone takes a through-and-through of the muscle as well as one of the
+  artery: a pack says in joules where a hole counts.
+- **The blood on the `health` component, per character: `blood_volume_ml` and
+  `bleed_down_share`.** Chosen over a setting of the world because the `health` is what a hit
+  takes away and bleeding takes the same character down: the two belong together, and a beast
+  of another size (a prefab) brings its own volume without a second table. The defaults are an
+  adult's, 5000 mL and 0.35 (1750 mL): the research's band of 30 to 40 % of the blood volume.
+- **Whole microlitres, not floating point.** The simulation keeps positions in `f64` and adds a
+  tick's worth each tick, which is right where the sum is never compared with an exact number.
+  Here it is: "down after exactly 1750 mL" and the same tick on every platform and in wasm, and
+  a sum of 31500 fractions of a tick is not exactly 1750 in binary. So a rate is kept in whole
+  microlitres per minute (the document's value to the nearest) and the loss as the sum over the
+  ticks gone by of the rate of each tick, in microlitres times ticks per minute; the volume is
+  that over 3600, rounded down. Nothing is rounded away between ticks (a tick of a 1 µL/min
+  wound is 0.28 µL), and the integers are the same bits everywhere.
+- **The down tick is computed where the rate changes, not accumulated towards.** Between two
+  hits the loss is a straight line, so a wound computes `ceil((share * volume - what was lost by
+  the tick before) / rate)` ticks from the tick of the hit, once, and puts that tick in the
+  pending slot. The slot holds an exact tick, as it does for a zone's clock; no tick-by-tick
+  comparison can be off by one. The tick of the hit counts as a whole one, as a clock's does.
+- **Through the pending slot, with a cause.** The slot of the delayed down (2026-12-01, above)
+  gains what counts down: a zone's clock or the bleeding. The earliest of a character's clocks
+  stands, whichever started it; a later wound only brings the down forward; a down by any other
+  cause drops both without a second `down`. One mechanism, one `down` event, one place in the
+  state hash. The `down` of a bleed says `delayed: true` (the hit came earlier) and
+  `cause: "bleed"`, written only then, so every existing `down` JSON is as it was; its zone is
+  the one that bled most by that tick, by loss rather than by rate (a slow early wound can
+  outrun a fast late one), and `who` the shooter of that zone's first wound.
+- **One wound per round per zone, its fragments included.** A round that breaks up in a thigh
+  leaves energy there several times (the point, each fragment); at the zone's full rate each
+  time, a fragmenting round would open five wounds where the round it was opens one, by default
+  from a few joules. The round is the wound; a second round is a second wound.
+- **A `bleeding` event of its own, not a field of `wounded`.** `wounded` means a zone's clock
+  started; a scenario that reacts to it (a man will drop in ten seconds) should not fire for a
+  bleed that takes minutes unless it asks to. Both carry `down_at_tick`, the earliest of the
+  character's clocks, so either says when the character goes down whatever started it. It has
+  `who` (the shooter) as every combat event, and a trigger waits for it. `sim.state` lists
+  `blood_lost_ml` and `bleed_ml_per_min` while a character bleeds.
+- **In the state hash only while anybody bleeds**, under a mark of its own: the rate and the
+  loss, per zone too. The loss changes every tick, so a bleeding character moves the hash every
+  tick, as a walking one does.
+- **The defaults are unchanged on purpose.** No default zone has a rate, and a `health` without
+  the two fields writes what it did: every world keeps its file text and every pinned hash (the
+  engine's and the wasm check's) stays where it was. The design doc gives the table a realistic
+  pack chooses from (thigh 100 to 300, abdomen 200 and more, thorax 150 to 300, arm 50 to 150,
+  muscle 0).
+- **The seam for treatment is the record, and treatment was not built with it** (*Open* at
+  the time; the tourniquet is the decision below, of the same day). A character's bleeding
+  keeps each zone's rate and loss with the shooter of its first wound: a tourniquet on a
+  limb's zone subtracts that rate and clears the slot when nothing bleeds any more. The
+  record goes when the character goes down, as a spent clock does, so the state after a down
+  does not depend on how it got there.
+
+### 2026-12-01: A tourniquet is an input with a duration the game supplies; it stops its zone's bleeding and any new wound there, and truncal zones are refused
+
+The treatment of the bleeding (above), built the same day, engine-generic for any game
+(`design/ballistics.md`, *Bleeding*): whether a tourniquet goes on in time is the whole
+decision of a limb wound (Kragh), so it is what a player, an agent or a script does with a
+wounded character.
+
+- **An input, with a duration the game supplies.** `sim.input {entity, treat: {target, zone,
+  kind, duration_s}}`, as a stance or a press of `vault` is an input: whoever writes a
+  character's input makes it treat, a keyboard, a script, an agent or the network, and a
+  journal replays it. Chosen over a world command because treating is something a character
+  does with its hands and its time, like walking or vaulting, not something the game master
+  does to the document: it is refused the same way (a character that is down does nothing),
+  and it goes with the character. The engine has no items and no table of how long tying a
+  band takes; a realism pack has. So the number comes with each command, bounded (0 to 600
+  s), and the engine makes whole ticks of it, rounded up. The application lives in the
+  simulation, not in the stored input: `treat` is a press that starts an application at once,
+  as `vault` starts a move, and the stored input (which is `Copy`, and carries no names)
+  keeps nothing of it.
+- **One application per treater, dropped when either side is out.** A treater has one pair of
+  hands; a new `treat` of the same treater replaces the one in progress. When the treater or
+  the target goes down, or one of them leaves the running world, the application is dropped
+  and nothing is applied: a `treatment_dropped` event says why. A down due in the tick the
+  application would have been done comes first.
+- **The zone's rate goes, its loss stays, and the zone is marked.** A tourniquet sits above
+  the wound: it stops what bleeds below it now and anything opened below it later, so a later
+  wound in that zone opens no bleeding wound (it still costs health and a limb as any round
+  does), while wounds on other zones bleed as before. The blood already lost is not given
+  back: the credit stays in the record, so the down tick of what still bleeds is computed
+  from it as a new wound computes it, and the pending slot that counted the bleed is replaced
+  or, when nothing bleeds, cleared. A zone's clock (`down_after_s`) is not touched: it was
+  the earlier, and the bleeding only comes later now. The record stays while a tourniquet is
+  on (it keeps the mark), so `sim.state` lists what was lost and a rate of 0.
+- **Truncal zones are refused.** A zone without a `limb` (the head, the thorax, the abdomen
+  and the pelvis by the defaults) has no limb to put a band round: those wounds are treated
+  another way, which is not built (*Open*). The sentence names the zone and lists the zones
+  that have a limb. A tourniquet on a zone that does not bleed is allowed: the engine does
+  not know what a game wants of a sound limb, and the mark is all it sets.
+- **In the state hash only while there is any**, under a mark of its own: the applications in
+  progress and the zones a tourniquet is on, since the mark decides what a later wound there
+  does, which the rate of 0 alone would not say. So every world that ties none keeps its
+  pinned hashes.
+- **Not built** (*Open*): taking one off, what a limb does under one, a dressing for
+  junctional and truncal wounds, a medic, and a key of the window.
+
 ## Open
 
 ### Physics: own or an existing library (blocks M4)

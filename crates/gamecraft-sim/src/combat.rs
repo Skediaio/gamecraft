@@ -49,6 +49,12 @@
 //!   character will go down in, the earliest clock of a character stands, and until that tick
 //!   it fights on as the wound left it. From that tick it is down, with a `down` event that is
 //!   `delayed`; a down by any other cause drops the clock.
+//! - **Bleeding** ([`crate::bleed`]). A hit that leaves a zone's `bleed_above_j` in a zone with
+//!   `bleed_ml_per_min` opens a wound there (a `bleeding` event): every tick costs the
+//!   character blood at the rates of its wounds added up, and when it has lost
+//!   `bleed_down_share` of its blood it is down from that tick on, through the same slot as a
+//!   clock, `delayed` and `cause: bleed`, with the zone that bled most. A hit that downs the
+//!   character itself opens none; a down by any other cause ends the bleeding.
 
 use gamecraft_math::{Portable, Rng, deg_to_rad, yaw_forward};
 use gamecraft_world::limits::MAX_COORDINATE_M;
@@ -58,12 +64,13 @@ use serde::Serialize;
 use std::collections::BTreeMap;
 
 use crate::ballistics::{Flight, SUBSTEP_S, advance, air_at};
+use crate::bleed::Bleeding;
 use crate::cells::{Capsule, CharacterCells};
 use crate::index::SpatialIndex;
 use crate::penetrate;
 use crate::ray::{self, Strike};
 use crate::zones::Wound;
-use crate::{Body, EventKind, FALL_FLOOR_M, PROJECTILE_SUBSTEPS, PendingDown, Posture};
+use crate::{Body, Cause, EventKind, FALL_FLOOR_M, PROJECTILE_SUBSTEPS, PendingDown, Posture};
 
 /// The label of the dispersion's random stream (forked from the world seed).
 pub const LABEL_DISPERSION: u64 = 0xD15B_E25E;
@@ -545,11 +552,13 @@ pub fn substep(
 /// The events of its flight, and whether it still flies: the
 /// `penetrate` and `ricochet` events of the surfaces it passed, and, when its flight ended,
 /// the `hit` (with the material it stopped in and how deep, when it did), maybe a `wounded`
-/// (the hit started a wound's clock) and maybe a `down`.
+/// (the hit started a wound's clock), maybe a `bleeding` (it opened a wound that bleeds) and
+/// maybe a `down`.
 /// Damage is written into `world`, what a body with hit zones lost into its `bodies` (a
-/// limb's function), and the clock a hit started into `pending` ([`crate::PendingDown`]); a
-/// character this flight downs loses the clock it had. `bodies` are the characters' (their
-/// postures). The characters are found through `cast`; the ones whose capsule the substeps
+/// limb's function), the clock a hit started into `pending` ([`crate::PendingDown`]) and what
+/// bleeds into `bleeds` ([`crate::bleed`]); a character this flight downs loses the clock and
+/// the bleeding it had. `bodies` are the characters' (their postures). The characters are
+/// found through `cast`; the ones whose capsule the substeps
 /// tested are counted in `tests`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn fly(
@@ -559,6 +568,7 @@ pub(crate) fn fly(
     characters: &[EntityId],
     bodies: &mut BTreeMap<EntityId, Body>,
     pending: &mut BTreeMap<EntityId, PendingDown>,
+    bleeds: &mut BTreeMap<EntityId, Bleeding>,
     cast: &Cast<'_>,
     tests: &mut u64,
     tick: u64,
@@ -601,7 +611,7 @@ pub(crate) fn fly(
         ) else {
             // A body it went through in this substep lost what it lost all the same.
             for wound in wounds.drain(..) {
-                wound_body(world, bodies, pending, p, tick, wound, &mut events);
+                wound_body(world, bodies, pending, bleeds, p, tick, wound, &mut events);
             }
             p.age_s += SUBSTEP_S;
             if p.age_s >= p.max_flight_s || gone(heights, p.position) {
@@ -611,7 +621,7 @@ pub(crate) fn fly(
         };
         // What the bodies it went through lost comes first: it happened before this hit.
         for wound in wounds.drain(..) {
-            wound_body(world, bodies, pending, p, tick, wound, &mut events);
+            wound_body(world, bodies, pending, bleeds, p, tick, wound, &mut events);
         }
         events.push(EventKind::Hit {
             projectile: p.id,
@@ -628,7 +638,7 @@ pub(crate) fn fly(
         });
         if let Some(wound) = struck.wound.take() {
             // A body with hit zones: what its zones took.
-            wound_body(world, bodies, pending, p, tick, wound, &mut events);
+            wound_body(world, bodies, pending, bleeds, p, tick, wound, &mut events);
         } else if let Some(target) = struck.target
             && let Some(health) = world.entity_mut(target).and_then(Entity::health_mut)
             && !health.is_down()
@@ -638,13 +648,16 @@ pub(crate) fn fly(
                 health.current = (health.current - damage).max(0.0);
             }
             if health.is_down() {
-                // Down now: a clock a wound started for it (it had zones once) is dropped.
+                // Down now: a clock a wound started for it (it had zones once) is dropped,
+                // and so is what it bled.
                 pending.remove(&target);
+                bleeds.remove(&target);
                 events.push(EventKind::Down {
                     who: p.shooter,
                     target,
                     zone: None,
                     delayed: false,
+                    cause: None,
                 });
             }
         }
@@ -660,13 +673,16 @@ pub(crate) fn fly(
 /// function, and a limb whose bone the round broke loses all of it at once, whereupon a broken
 /// leg puts the body prone ([`crate::stance::Posture::dropped`]). A character that is down
 /// already loses no health, but its limbs and posture follow the round all the same. Going
-/// down here drops the clock a wound had started for it. A character that stays up, whose hit
-/// started a clock, keeps the earliest of that clock and the one it had (a `wounded` event
-/// for this hit, naming when it will go down). The `down` event says the zone.
+/// down here drops the clock and the bleeding a character had. One that stays up takes the
+/// wounds of the round that bleed ([`bleed_wounds`], a `bleeding` event each), and keeps the
+/// earliest of the clock its hit started and the one it had (a `wounded` event for this hit,
+/// naming when it will go down). The `down` event says the zone.
+#[allow(clippy::too_many_arguments)]
 fn wound_body(
     world: &mut World,
     bodies: &mut BTreeMap<EntityId, Body>,
     pending: &mut BTreeMap<EntityId, PendingDown>,
+    bleeds: &mut BTreeMap<EntityId, Bleeding>,
     p: &Projectile,
     tick: u64,
     wound: Wound,
@@ -706,13 +722,22 @@ fn wound_body(
     }
     if health.is_down() {
         pending.remove(&target);
+        bleeds.remove(&target);
         events.push(EventKind::Down {
             who: p.shooter,
             target,
             zone: wound.zone,
             delayed: false,
+            cause: None,
         });
         return;
+    }
+    // The wounds that bleed: their rates add to what the character loses, and the tick the
+    // loss downs it stands with the clocks. A hit that opens none makes no record (a world
+    // where nobody bleeds hashes as it did).
+    if !wound.bleeds.is_empty() {
+        let bleeding = bleeds.entry(target).or_insert_with(|| Bleeding::of(health));
+        bleed_wounds(bleeding, pending, p, tick, target, &wound.bleeds, events);
     }
     // The clock the hit started, if any: the earliest of the character's clocks stands.
     let Some(clock) = wound.clock else {
@@ -734,4 +759,55 @@ fn wound_body(
         zone: clock.zone,
         down_at_tick: kept.at_tick,
     });
+}
+
+/// Opens the wounds that bleed on a character that stays up, on its record ([`crate::bleed`],
+/// made by the caller from the character's `health`): each adds its zone's rate to the
+/// character's (`wounds`: a zone and its rate in microlitres per minute, one per zone the
+/// round opened a wound in), and says so with a `bleeding` event. The tick the loss will down
+/// the character is computed where the rate changes; it goes into the pending slot with the
+/// cause `bleed`, where the earliest clock of the character stands: a slot that already
+/// counts this character's bleeding is replaced (it only comes earlier), a zone's clock stays
+/// while it is the earlier. The event names the tick the character will go down, whatever
+/// clock it is. A wound in a zone that has a tourniquet on it opens nothing and gives no
+/// event: the tourniquet sits above it ([`crate::treat`]).
+fn bleed_wounds(
+    bleeding: &mut Bleeding,
+    pending: &mut BTreeMap<EntityId, PendingDown>,
+    p: &Projectile,
+    tick: u64,
+    target: EntityId,
+    wounds: &[(String, u64)],
+    events: &mut Vec<EventKind>,
+) {
+    for (zone, rate_ul_per_min) in wounds {
+        if !bleeding.wound(zone, *rate_ul_per_min, p.shooter, tick) {
+            continue;
+        }
+        let top = bleeding.top();
+        let started = PendingDown {
+            at_tick: bleeding.down_tick(),
+            zone: top.map_or_else(String::new, |z| z.name.clone()),
+            shooter: top.and_then(|z| z.shooter).unwrap_or(p.shooter),
+            cause: Cause::Bleed,
+        };
+        let kept = match pending.get(&target) {
+            Some(earlier) if earlier.cause == Cause::Bleed => {
+                pending.insert(target, started.clone());
+                started
+            }
+            Some(earlier) if earlier.at_tick <= started.at_tick => earlier.clone(),
+            _ => {
+                pending.insert(target, started.clone());
+                started
+            }
+        };
+        events.push(EventKind::Bleeding {
+            who: p.shooter,
+            target,
+            zone: zone.clone(),
+            ml_per_min: *rate_ul_per_min as f64 / 1000.0,
+            down_at_tick: kept.at_tick,
+        });
+    }
 }

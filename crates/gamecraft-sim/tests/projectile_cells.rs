@@ -220,8 +220,9 @@ fn combat_events(sim: &mut Sim) -> Vec<String> {
                 target,
                 zone,
                 delayed,
+                cause,
             } => Some(format!(
-                "{} down {who:?} {target:?} {zone:?} {delayed}",
+                "{} down {who:?} {target:?} {zone:?} {delayed} {cause:?}",
                 e.tick
             )),
             EventKind::Penetrate {

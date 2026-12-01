@@ -1,8 +1,8 @@
 //! Scenario events: characters entering and leaving zones, interacting with interactables,
 //! simulated time reaching a `time` trigger's `at_s`, timers running down to zero, a
-//! character starting a vault, and the events the projectiles' flight produces (`hit`,
-//! `down`, `heard`, `penetrate`, `ricochet` and `fracture`; the combat module writes those).
-//! Pure
+//! character starting a vault, a treatment started, done or dropped ([`crate::treat`]), and
+//! the events the projectiles' flight produces (`hit`, `down`, `heard`, `penetrate`,
+//! `ricochet`, `fracture`, `wounded` and `bleeding`; the combat module writes those). Pure
 //! functions of the world after a tick, so every platform detects the same events in the
 //! same order. What the detection needs of the world ([`Watch`]) is gathered when the
 //! world is taken over, never per tick.
@@ -14,6 +14,7 @@ use gamecraft_world::{Entity, EntityId, Limb, When, World, ZoneShape};
 use serde::Serialize;
 
 use crate::sound::{DistanceBand, SoundKind};
+use crate::treat::{DropReason, TreatKind};
 use crate::{Posture, VaultKind};
 
 /// Cosine of the widest angle, 45 degrees, between a character's facing and the direction to
@@ -26,6 +27,18 @@ const MIN_FACING_DISTANCE_M: f64 = 1e-9;
 /// Serialization: a flag is written only when it is true.
 fn is_false(value: &bool) -> bool {
     !*value
+}
+
+/// Why a character went down later than the hit that caused it ([`EventKind::Down`]): so far
+/// only that it bled out ([`crate::bleed`]). A clock of a zone (`down_after_s`) is said by
+/// `delayed` alone, as it was before there was a cause.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Cause {
+    /// The clock of a zone the hit started ([`crate::PendingDown`]); never written in a `down`.
+    Clock,
+    /// The character bled out: it lost `bleed_down_share` of its blood.
+    Bleed,
 }
 
 /// What happened during a tick.
@@ -182,21 +195,26 @@ pub enum EventKind {
     },
     /// A hit used up the health of `target`, or downed it by the rule of the zone it hit
     /// (`down_above_j`), or by the clock a wound started in a zone with `down_after_s`
-    /// ([`EventKind::Wounded`]); `who` fired the round that caused it.
+    /// ([`EventKind::Wounded`]), or the character bled out ([`EventKind::Bleeding`]); `who`
+    /// fired the round that caused it.
     Down {
         /// The shooter (`$who`).
         who: EntityId,
         /// The entity that went down (`$target`).
         target: EntityId,
         /// The zone of its body the hit that downed it was in (`head`); left out when it has
-        /// no hit zones.
+        /// no hit zones. For a character that bled out, the zone of its body that bled most.
         #[serde(skip_serializing_if = "Option::is_none")]
         zone: Option<String>,
         /// True when a wound's clock ran out: the hit that started it came
-        /// `down_after_s` seconds earlier, and until this tick the character fought on. Left
-        /// out when the hit itself downed it.
+        /// `down_after_s` seconds earlier, and until this tick the character fought on. True
+        /// too when the character bled out. Left out when the hit itself downed it.
         #[serde(skip_serializing_if = "is_false")]
         delayed: bool,
+        /// `bleed` when the character bled out; left out for every other down, so their JSON
+        /// is as it was.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cause: Option<Cause>,
     },
     /// A hit started the clock of a zone with `down_after_s`: `target` goes down when the
     /// simulation reaches `down_at_tick`, unless it goes down earlier. `who` fired the round,
@@ -212,6 +230,77 @@ pub enum EventKind {
         zone: String,
         /// The tick the character goes down in.
         down_at_tick: u64,
+    },
+    /// A hit opened a bleeding wound in `zone` of `target`'s body ([`crate::bleed`]): the
+    /// wound bleeds at `ml_per_min`, the rates of the character's wounds add up, and the
+    /// character goes down when the simulation reaches `down_at_tick`, unless it goes down
+    /// earlier. `who` fired the round. The earliest of a character's clocks wins, a zone's
+    /// `down_after_s` or its bleeding, so `down_at_tick` is when it will go down, whatever
+    /// started it. One per wound the hit opened; a hit that downs the character itself opens
+    /// none. How much it has lost is in `sim.state` while it bleeds.
+    Bleeding {
+        /// The shooter (`$who`).
+        who: EntityId,
+        /// The character that bleeds (`$target`).
+        target: EntityId,
+        /// The zone of its body the wound is in (`leg_right`).
+        zone: String,
+        /// How fast this wound bleeds, millilitres per minute: the zone's `bleed_ml_per_min`.
+        ml_per_min: f64,
+        /// The tick the character goes down in, the earliest of its clocks.
+        down_at_tick: u64,
+    },
+    /// The character `who` started to apply a treatment of `kind` to the zone `zone` of
+    /// `target`'s body ([`crate::treat`]): it is done at the start of tick `done_at_tick`,
+    /// with a `treated` event, unless it is dropped before that
+    /// ([`EventKind::TreatmentDropped`]). The zone keeps bleeding meanwhile. One application
+    /// per character at a time: a new `treat` of the same character replaces it.
+    Treating {
+        /// The character that applies it (`$who`): the target itself for self-aid.
+        who: EntityId,
+        /// The character treated (`$target`).
+        target: EntityId,
+        /// The zone of its body (`leg_right`).
+        zone: String,
+        /// What is applied (`tourniquet`).
+        kind: TreatKind,
+        /// The tick the application is done at the start of.
+        done_at_tick: u64,
+    },
+    /// The treatment `who` was applying to `zone` of `target` is done ([`crate::treat`]): a
+    /// tourniquet is on, from this tick no blood leaves that zone, and a later wound there
+    /// opens no bleeding wound. The blood already lost stays lost. `down_at_tick` is the tick
+    /// the character will still go down at, the earliest of its clocks (a zone's or its
+    /// remaining bleeding); `None` when nothing will down it later any more. A trigger
+    /// waits for it with `{"event": "treated", "who"?, "target"?}`.
+    Treated {
+        /// The character that applied it (`$who`).
+        who: EntityId,
+        /// The character treated (`$target`).
+        target: EntityId,
+        /// The zone of its body.
+        zone: String,
+        /// What was applied.
+        kind: TreatKind,
+        /// The tick the character will go down in, while a clock of a wound or its remaining
+        /// bleeding counts to one; `None` otherwise.
+        down_at_tick: Option<u64>,
+    },
+    /// The treatment `who` was applying to `zone` of `target` was dropped, and nothing was
+    /// applied ([`crate::treat`]): the treater or the target went down (`down`), one of them
+    /// left the running world (`removed`), or the treater started another treatment
+    /// (`replaced`).
+    TreatmentDropped {
+        /// The character that was applying it (`$who`).
+        who: EntityId,
+        /// The character that was being treated (`$target`).
+        target: EntityId,
+        /// The zone of its body.
+        zone: String,
+        /// What was being applied.
+        kind: TreatKind,
+        /// Why it was dropped.
+        reason: DropReason,
     },
     /// The character `who` landed after a fall, at `speed_mps` metres per second downwards,
     /// and lost `damage` health ([`crate::falls`]). Faster than [`crate::FALL_SAFE_MPS`] only:
@@ -321,6 +410,10 @@ impl EventKind {
             EventKind::Hit { .. } => "hit",
             EventKind::Down { .. } => "down",
             EventKind::Wounded { .. } => "wounded",
+            EventKind::Bleeding { .. } => "bleeding",
+            EventKind::Treating { .. } => "treating",
+            EventKind::Treated { .. } => "treated",
+            EventKind::TreatmentDropped { .. } => "treatment_dropped",
             EventKind::Fall { .. } => "fall",
             EventKind::Heard { .. } => "heard",
             EventKind::Penetrate { .. } => "penetrate",
@@ -339,6 +432,10 @@ impl EventKind {
             | EventKind::Interact { who, .. }
             | EventKind::Down { who, .. }
             | EventKind::Wounded { who, .. }
+            | EventKind::Bleeding { who, .. }
+            | EventKind::Treating { who, .. }
+            | EventKind::Treated { who, .. }
+            | EventKind::TreatmentDropped { who, .. }
             | EventKind::Fall { who, .. }
             | EventKind::Vault { who, .. } => Some(*who),
             EventKind::Heard { who, .. } => *who,
@@ -360,6 +457,10 @@ impl EventKind {
             EventKind::Interact { target, .. }
             | EventKind::Down { target, .. }
             | EventKind::Wounded { target, .. }
+            | EventKind::Bleeding { target, .. }
+            | EventKind::Treating { target, .. }
+            | EventKind::Treated { target, .. }
+            | EventKind::TreatmentDropped { target, .. }
             | EventKind::Heard { target, .. }
             | EventKind::Vault { target, .. }
             | EventKind::Fragment { target, .. }
