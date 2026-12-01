@@ -188,7 +188,7 @@ fn holding_the_aim_button_focuses_the_view_and_never_toggles_the_aim() {
     );
     let held = frames_until(&mut game, |g| g.focusing());
     assert!(
-        held >= 11 && held <= 13,
+        (11..=13).contains(&held),
         "{held} frames to the hold's time (200 ms)"
     );
     assert_eq!(game.focus(), 0.0, "nothing at the instant it turns on");
