@@ -652,7 +652,7 @@ fn a_round_that_breaks_up_in_a_thigh_with_a_bone_breaks_it_and_starts_the_clock(
         zone,
         down_at_tick,
         ..
-    } = one(&events, "wounded")
+    } = of_kind(&events, "wounded")[0].kind.clone()
     else {
         panic!("{:?}", names(&events))
     };
