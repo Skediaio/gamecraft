@@ -1,8 +1,10 @@
 //! The walk of a round through zones that overlap (`docs/design/ballistics.md`, *Bodies*): a
 //! plate's shell or a zone that lies within the stretch of tissue a round has ahead is met
 //! there (the round leaves an arm inside the shell of a side plate over the abdomen), a zone
-//! wholly inside another along the way is entered, and every stretch is paid for once. The
-//! helpers are this file's own, so it merges with the other files of the body work.
+//! wholly inside another along the way is entered, every stretch is paid for once, and what
+//! a round's fragments have is either left in the zones they went through or carried out of
+//! them, never lost. The helpers are this file's own, so it merges with the other files of
+//! the body work.
 
 #![allow(
     clippy::unwrap_used,
@@ -14,8 +16,8 @@
 use gamecraft_math::Portable;
 use gamecraft_sim::{Event, EventKind, Sim};
 use gamecraft_world::{
-    Character, Component, EntityDraft, EntityId, Health, HitZones, Launcher, Material, Plate,
-    PlateFacing, PlateSides, Plates, World,
+    Character, Component, EntityDraft, EntityId, Fragmentation, Health, HitZone, HitZones,
+    Launcher, Material, Plate, PlateFacing, PlateSides, Plates, World,
 };
 
 /// An M855: 62 gr at 922 m/s, G7 0.151 lb/in2, no spread, going `depth` metres through tissue
@@ -823,4 +825,151 @@ fn of_two_zones_of_one_shape_inside_a_leg_the_one_first_in_the_body_is_entered_a
         a, b,
         "the same pieces of tissue, whatever the zone is called"
     );
+}
+
+/// An M855 ([`m855`]) that always breaks up (a rifle's speed at 10 m) after `after_depth_m` of
+/// tissue into `fragments` fragments that go `fragment_depth_m` deep in a cone whose half
+/// angle is 45 degrees (`spread_m` is the sine of it times the depth); the point keeps
+/// `point_share` of the energy.
+fn m855_breaking(
+    after_depth_m: f64,
+    fragments: u32,
+    point_share: f64,
+    fragment_depth_m: f64,
+) -> Launcher {
+    Launcher {
+        fragmentation: Some(Fragmentation {
+            reliable_above_mps: 850.0,
+            none_below_mps: 700.0,
+            after_depth_m,
+            fragments,
+            point_share,
+            spread_m: fragment_depth_m * 45.0_f64.to_radians().psin(),
+            fragment_depth_m,
+        }),
+        ..m855(Some(0.6))
+    }
+}
+
+/// The default zones, each counting what it took once over (the arms 0.6 by default): the
+/// health then says, to the joule, what all the zones took together.
+fn every_zone_counts_once() -> Vec<HitZone> {
+    HitZone::defaults()
+        .into_iter()
+        .map(|mut zone| {
+            zone.damage = 1.0;
+            zone
+        })
+        .collect()
+}
+
+/// What the round's point left in the body of `target` from where it broke: what its
+/// `penetrate` events after the `fragment` say each zone took, and what its `hit` left there
+/// when it stopped in the body (a `hit` elsewhere, as the ground's, leaves nothing in it).
+fn point_left(events: &[Event], after: usize, target: EntityId) -> f64 {
+    events
+        .iter()
+        .skip(after)
+        .filter(|e| e.kind.target() == Some(target))
+        .filter_map(|e| match &e.kind {
+            EventKind::Penetrate {
+                entry_energy_j,
+                energy_j,
+                ..
+            } => Some(entry_energy_j - energy_j),
+            EventKind::Hit { energy_j, .. } => Some(*energy_j),
+            _ => None,
+        })
+        .sum()
+}
+
+/// A round from the side at 1.15 m that breaks 1 cm into the right arm (x 0.260): the
+/// fragments go 12 cm deep in a cone 45 degrees wide, through the arm and on into the abdomen,
+/// or out of the arm's side into a part of the capsule no zone holds. Returns the health, the
+/// events and the place of the `fragment` event.
+fn shoot_breaking(fragments: u32) -> (f64, Vec<Event>, usize) {
+    let mut w = range();
+    let gun = side_gun(&mut w, m855_breaking(0.01, fragments, 0.6, 0.12), ABDOMEN_M);
+    let target = add_body_at(
+        &mut w,
+        [0.0, 0.0, 0.0],
+        every_zone_counts_once(),
+        Vec::new(),
+    );
+    let (sim, events) = shoot(w, gun, SIDE);
+    let at = events
+        .iter()
+        .position(|e| e.kind.name() == "fragment")
+        .unwrap();
+    for e in &events {
+        eprintln!("{} {:?}", e.tick, e.kind);
+    }
+    (health(&sim, target), events, at)
+}
+
+#[test]
+fn a_fragment_s_energy_is_left_in_the_zones_it_went_through_or_carried_out_of_them() {
+    for fragments in [1_u32, 4] {
+        let (h, events, at) = shoot_breaking(fragments);
+        let EventKind::Fragment {
+            zones,
+            exit_j,
+            entry_speed_mps,
+            speed_mps,
+            ..
+        } = &events[at].kind
+        else {
+            panic!("{:?}", names(&events))
+        };
+        assert_eq!(zones.len(), usize::try_from(fragments).unwrap());
+        assert_eq!(exit_j.len(), zones.len(), "one number per fragment");
+        let m = 0.00402;
+        let e_in = 0.5 * m * entry_speed_mps * entry_speed_mps;
+        let e_break = 0.5 * m * speed_mps * speed_mps;
+        let each = 0.4 * e_break / f64::from(fragments);
+        // Up to the break the arm took the share of 1 cm of the 60 cm the round had; the
+        // point left what its own events say. The rest of what the health lost is what the
+        // zones took of the fragments.
+        let before = e_in * 0.01 / 0.6;
+        let target = events[at].kind.target().unwrap();
+        let point = point_left(&events, at + 1, target);
+        let taken = (100.0 - h) / 0.05 - before - point;
+        let carried: f64 = exit_j.iter().sum();
+        eprintln!(
+            "FRAGMENTS {fragments}: in {e_in} J, at the break {e_break} J, each {each} J; before \
+             {before}, point {point}, zones took of the fragments {taken}, carried out {carried}, \
+             of {}: zones {zones:?}, exit_j {exit_j:?}",
+            f64::from(fragments) * each
+        );
+        assert!(
+            zones
+                .iter()
+                .all(|z| z.first().is_some_and(|n| n == "arm_right"))
+        );
+        // One that went on into the abdomen (33 cm wide: more than its 12 cm) left all it
+        // had there; what the zones took and what was carried out is all they had.
+        for (through, out) in zones.iter().zip(exit_j) {
+            if through.len() == 2 {
+                assert_eq!(
+                    (through[0].as_str(), through[1].as_str()),
+                    ("arm_right", "abdomen")
+                );
+                assert_eq!(*out, 0.0, "{through:?} ran out of depth in the abdomen");
+            }
+            assert!(*out >= 0.0 && *out <= each, "{out}");
+        }
+        assert!(
+            nearly(taken + carried, f64::from(fragments) * each),
+            "{fragments} fragments: the zones took {taken} J and they carried out {carried} J, \
+             of {}",
+            f64::from(fragments) * each
+        );
+        if fragments == 1 {
+            // The one fragment (a seeded turn) leaves the arm's side after 8.27 cm, into a
+            // part of the capsule no zone holds, and carries the rest out: 204.39 J, which
+            // the walk before lost.
+            assert_eq!(zones[0], ["arm_right"]);
+            assert!(nearly(exit_j[0], 204.38821850394476), "{exit_j:?}");
+        }
+    }
 }

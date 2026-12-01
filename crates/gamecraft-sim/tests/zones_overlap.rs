@@ -599,6 +599,7 @@ fn a_point_that_breaks_up_inside_an_arm_goes_on_into_the_abdomen_and_so_do_its_f
         entry_speed_mps,
         speed_mps,
         zones,
+        exit_j,
         ..
     } = one(&events, "fragment")
     else {
@@ -643,32 +644,37 @@ fn a_point_that_breaks_up_inside_an_arm_goes_on_into_the_abdomen_and_so_do_its_f
     );
     // Nothing left the body, and the energies are where the walk leaves them. Up to the break
     // the arm took a fifth of what the round came in with. Each fragment took the share of
-    // its path of what it had left, per zone as a round does: 5.8 cm of its 8 cm in the arm,
-    // then 2.2 cm of the 8 in the abdomen; a fragment that crosses two zones so keeps a share
-    // of its energy to itself. The point took its 5.8 cm of the 20 cm it had left in the arm,
-    // then all the rest in the abdomen, where it stopped.
+    // its path of the depth it had left, per zone as a round does (2026-12-01; before, it
+    // kept a fifth of its energy to itself): 5.8 cm of its 8 cm in the arm, then all the rest
+    // in the abdomen, where its last 2.2 cm ran out, so nothing is carried out (`exit_j`).
+    // The point took its 5.8 cm of the 20 cm it had left in the arm, then all the rest in
+    // the abdomen, where it stopped.
     let m = 0.00356;
     let e_in = 0.5 * m * entry_speed_mps * entry_speed_mps;
     let e_break = 0.5 * m * speed_mps * speed_mps;
     let each = 0.1 * e_break;
     let f_arm = broke[0] - arm.exit[0];
     let frag_arm = each * f_arm / 0.08;
-    let frag_belly = (each - frag_arm) * (0.08 - f_arm) / 0.08;
+    let frag_belly = each - frag_arm;
     let in_arm = (e_in - e_break) + 4.0 * frag_arm + (arm.entry_j - arm.out_j);
     let in_belly = 4.0 * frag_belly + stop.energy_j;
-    let kept = 4.0 * (each - frag_arm - frag_belly);
-    assert!(
-        within(in_arm + in_belly + kept, e_in),
-        "{} against {e_in}",
-        in_arm + in_belly + kept
+    assert_eq!(
+        exit_j,
+        vec![0.0; 4],
+        "every fragment's depth ran out in a zone"
     );
-    assert!(kept > 0.0 && kept < 0.1 * e_break, "{kept}");
-    let h = health(&sim, target);
     assert!(
-        within(h, 100.0 - 0.05 * (0.6 * in_arm + 0.9 * in_belly)),
+        within(in_arm + in_belly, e_in),
+        "{} against {e_in}",
+        in_arm + in_belly
+    );
+    let h = health(&sim, target);
+    eprintln!("BREAK IN THE ARM: in {e_in} J, arm {in_arm} J, abdomen {in_belly} J, health {h}");
+    assert!(
+        nearly(h, 100.0 - 0.05 * (0.6 * in_arm + 0.9 * in_belly)),
         "{h}"
     );
-    assert!(h > 50.0 && h < 56.0, "{h}");
+    assert!(h > 45.0 && h < 52.0, "{h}");
     // The arm's share of the depth: a fifth before the break, the point's 29 % and four
     // fragments' 72 % each: it is disabled, and the other limbs are not touched.
     let limbs = sim.body(target).unwrap().limbs;

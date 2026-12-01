@@ -36,8 +36,11 @@
 //!   `reliable_above_mps`; at most once in its flight. From where it breaks, its base
 //!   becomes `fragments` fragments, each turned by a seeded cone that reaches `spread_m` wide
 //!   at the end of `fragment_depth_m` and walked through the zones it meets for that far
-//!   ([`walk_fragment`]), leaving `(1 - point_share) / fragments` of the energy as a round
-//!   does, by that depth; they stay in the body and meet no plate. The point goes on from
+//!   ([`walk_fragment`]), with `(1 - point_share) / fragments` of the energy each, by the
+//!   round's rule: each zone takes the share of its path of the depth the fragment has left,
+//!   all of it where its depth runs out. They stay in the body and meet no plate; what a
+//!   fragment still has where its way ends outside a zone is carried out of the body's zones,
+//!   and is said on the event (`exit_j`), so nothing of it is lost. The point goes on from
 //!   there as the round, with `point_share` of the energy and the depth it had left. A
 //!   `fragment` event says where.
 //! - **Plates.** A plate is a shell of its material over a zone, on the sides it faces and
@@ -1168,10 +1171,11 @@ pub(crate) fn meet(
                                 let cone_mrad =
                                     (f.spread_m / f.fragment_depth_m).pasin().ptan() * 1000.0;
                                 let mut gone: Vec<Vec<String>> = Vec::new();
+                                let mut exit_j: Vec<f64> = Vec::new();
                                 for i in 0..count {
                                     let mut rng = drawn.fork(DRAW_FRAGMENT).fork(u64::from(i));
                                     let turned = turn(&mut rng, cone_mrad, dir);
-                                    gone.push(walk_fragment(
+                                    let (through, carried) = walk_fragment(
                                         &shapes,
                                         &frame,
                                         at_break,
@@ -1179,7 +1183,9 @@ pub(crate) fn meet(
                                         each,
                                         f.fragment_depth_m,
                                         &mut wound,
-                                    ));
+                                    );
+                                    gone.push(through);
+                                    exit_j.push(carried);
                                 }
                                 energy *= f.point_share;
                                 speed = (2.0 * energy / p.mass_kg).sqrt();
@@ -1193,6 +1199,7 @@ pub(crate) fn meet(
                                     entry_speed_mps: entry_speed,
                                     speed_mps: speed_at_break,
                                     zones: gone,
+                                    exit_j,
                                 });
                                 used += t + into;
                                 pos = ray::along(at_break, dir, SURFACE_SKIN_M);
@@ -1314,10 +1321,13 @@ pub(crate) fn meet(
 
 /// Walks one fragment of a round that broke at `from` along `dir`, with `energy` joules and
 /// `depth` metres of tissue to go, through the zones of the body (`shapes`, within its
-/// capsule): each zone it meets takes `energy * path / depth` of it, as a round's zone takes
-/// of a round, and costs the body what that zone costs. It stops where its depth runs out,
-/// where no zone lies further along its way, or at the body's capsule: it never leaves the
-/// body and meets no plate ([`nearest_zone`]). The zones it went through, in order.
+/// capsule): each zone it meets takes the share of its path of the depth the fragment has
+/// left, as a round's zone takes of a round, and all it has where its depth runs out, and
+/// costs the body what that zone costs. It stops where its depth runs out, where no zone lies
+/// further along its way, or at the body's capsule: it never leaves the body as a projectile
+/// and meets no plate ([`nearest_zone`]). The zones it went through, in order, and what it
+/// still had, joules, where its way ended outside a zone: carried out of the body's zones,
+/// not left in them.
 fn walk_fragment(
     shapes: &[ZoneShape<'_>],
     frame: &Frame,
@@ -1326,7 +1336,7 @@ fn walk_fragment(
     mut energy: f64,
     depth: f64,
     wound: &mut Wound,
-) -> Vec<String> {
+) -> (Vec<String>, f64) {
     let mut zones = Vec::new();
     let mut pos = from;
     // Of its depth spent, and of the zones it may still meet (the bound of a round).
@@ -1352,14 +1362,22 @@ fn walk_fragment(
         }
         let chord = (cut.exit.distance_m - t).max(0.0);
         let spent = chord.min(ahead);
-        let deposited = energy * spent / depth;
+        // The share of its path of the depth it has left here (`ahead`), as a round's zone
+        // takes of a round: where its depth runs out (`spent` is all of `ahead`) it leaves
+        // all it has, exactly. By the depth it started with, a fragment that crossed two
+        // zones kept the rest to itself.
+        let deposited = if spent >= ahead {
+            energy
+        } else {
+            energy * spent / ahead
+        };
         wound.hit(zone, deposited, spent, Some(depth));
         energy = (energy - deposited).max(0.0);
         zones.push(zone.name.clone());
         gone += t + spent;
         pos = ray::along(pos, dir, t + spent + SURFACE_SKIN_M);
     }
-    zones
+    (zones, energy)
 }
 
 #[cfg(test)]

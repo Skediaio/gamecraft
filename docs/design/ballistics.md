@@ -582,10 +582,14 @@ without a `hit_zones` and without a `plates` component is what it always was: on
      energy the round had left, each turned by a seeded direction (its own fork of the same
      stream, by its number) in a cone that is `spread_m` wide at `fragment_depth_m` of its
      way, and each walked through the zones it meets from there for at most
-     `fragment_depth_m`, leaving its energy in proportion to its path by that depth
-     (`energy * path / fragment_depth_m`), as a round does by its own. A fragment stays in
-     the body: it stops where its depth runs out, where no zone lies further along its way, or
-     at the body's capsule, and meets no plate. A zone a fragment passes takes its share of
+     `fragment_depth_m`, by the round's rule for energy (since 2026-12-01; before, a fragment
+     that left a zone with depth to spare kept part of its energy to itself): each zone takes
+     the share of its path of the depth the fragment has left there, all of it where its depth
+     runs out. A fragment stays in the body: it stops where its depth runs out, where no zone
+     lies further along its way, or at the body's capsule, and meets no plate. What it still
+     has where its way so ends outside a zone is not left in a zone: it is the fragment's
+     `exit_j` on the event, so what the zones took of each fragment and what it carried out
+     add up to what it started with. A zone a fragment passes takes its share of
      the damage, its `down_above_j` rule applies to what the fragment leaves there, and a
      limb's zone loses the share of the *fragment's* depth spent there; so a fragmenting round
      through an arm costs the arm more than one that holds together.
@@ -662,8 +666,12 @@ stops 6 cm into the leg of the one behind.
 - `fragment` (2026-12-01): a round broke up in a body. `projectile`, `shooter` (`$who`),
   `target` (the character, `$target`), `point` (where it broke), `zone` (the zone it broke
   in), `fragments` (how many), `entry_speed_mps` (its speed at the entry into the body: what
-  the chance was drawn for), `speed_mps` (its speed at the break) and `zones`: for each
-  fragment, in order, the zones of the body it went through (the zone of the break first).
+  the chance was drawn for), `speed_mps` (its speed at the break), `zones`: for each
+  fragment, in order, the zones of the body it went through (the zone of the break first),
+  and `exit_j` (since 2026-12-01): for each fragment, in the same order, the energy, joules,
+  it still had where its way ended outside a zone of the body, so did not leave in one (0
+  for a fragment whose depth ran out in a zone; a fragment that left a zone with depth to
+  spare used to keep that energy to itself).
   One event per break, so the volume stays bounded: at most `fragments` lists of at most 16
   names.
 
@@ -1016,3 +1024,25 @@ is the source of what a helmet and a plate cover.
   then the left leg from where the round leaves the right leg (21 cm), which it had entered
   3 cm before, inside the right leg's chord (before: the two legs, no sphere). The tests of
   the overlap (`zones_overlap.rs`) keep their numbers.
+
+## As built: a fragment's energy is fully accounted (2026-12-01)
+
+- In the fragment walk (`gamecraft-sim/src/zones.rs`, `walk_fragment`) each zone took the
+  share of its path of the fragment's *whole depth* out of what the fragment had left, so a
+  fragment whose depth ran over two zones deposited `1 - (1 - p1 / D)(1 - p2 / D)` of its
+  energy, and a fragment that left its last zone with depth to spare (out of the arm's side,
+  into a part of the capsule no zone holds) kept the rest: four fragments crossing an arm
+  and an abdomen kept a fifth of theirs (22 J of 112 each); one that leaves the arm sideways
+  keeps a third. Now a zone takes the share of its path of the depth the fragment *has left*
+  there, the round's rule, and where the depth runs out it leaves all it has. What a
+  fragment still has where its way ends outside a zone (out of the capsule, no zone further
+  along, or the bound of 16 zones) is the fragment's `exit_j` on the `fragment` event: the
+  zones' take and the exit add up to what it started with. The event gains `exit_j` (one
+  number per fragment); no other event changed.
+- Tests: `gamecraft-sim/tests/zones_overlap.rs`, the break in the arm, now finds every
+  fragment's energy in the arm and the abdomen (it pinned the fifth kept). In
+  `gamecraft-sim/tests/body_walk.rs` a round that breaks 1 cm into the arm, its fragments 12
+  cm deep in a cone 45 degrees wide: for one fragment on its own, and for four, what all the
+  zones took (each counting once; read from the health, less the piece before the break and
+  the point's, which its own events tell) and what the fragments carried out (`exit_j`) add
+  up to what they started with, to a billionth.
