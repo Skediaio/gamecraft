@@ -718,7 +718,10 @@ day):
   share of the damage and may down at once above an energy; a limb's zone lowers that limb's
   function (a wounded arm shoots wide and cannot aim, a wounded leg slows); `hit`, `penetrate`
   and `down` name the zone, `hit` names the plate; a wasmcheck scenario. A character without
-  both components is hit as it always was. **Open:** a bleed-out and a way to heal; raising a
+  both components is hit as it always was. 2026-12-01: a launcher's `fragmentation` block, a
+  round that breaks up in a body by a probability ramp over its entry speed (the fragments
+  stay in the body, the point goes on; a `fragment` event; `decisions.md` of that day).
+  **Open:** a bleed-out and a way to heal; raising a
   limb's function; the visible pose of a wound (M6).
 - ~~**Step 4**~~: done 2026-11-29 (`design/ballistics.md`, *As built*): the characters a
   substep may hit come from the cells of the tick (`gamecraft_sim::cells`; `Sim::set_character_lookup`

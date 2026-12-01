@@ -7,10 +7,11 @@ use crate::WorldError;
 use crate::error::Ctx;
 use crate::limits::{
     AIM_ERROR_MAX_MRAD, BALLISTIC_COEFFICIENT_MAX, BEHAVIOUR_RANGE_MAX_M, BEHAVIOUR_TIME_MAX_S,
-    DAMAGE_PER_JOULE_MAX, DISPERSION_MAX_MRAD, HEALTH_MAX, LAUNCHER_TIME_MAX_S, LEVEL_MAX_DB,
-    MAGAZINE_MAX, MAX_COORDINATE_M, MAX_FLIGHT_MAX_S, MAX_NAME_CHARS, MAX_ROUTE_POINTS,
-    MUZZLE_VELOCITY_MAX_MPS, PENETRATOR_MAX, PROJECTILE_DIAMETER_MAX_MM, PROJECTILE_MASS_MAX_KG,
-    SHAPE_SIZE_MAX_M, SIGHT_HEIGHT_MAX_M, SOUND_RANGE_MAX_M, TISSUE_DEPTH_MAX_M, ZERO_RANGE_MAX_M,
+    DAMAGE_PER_JOULE_MAX, DISPERSION_MAX_MRAD, FRAGMENTS_MAX, HEALTH_MAX, LAUNCHER_TIME_MAX_S,
+    LEVEL_MAX_DB, MAGAZINE_MAX, MAX_COORDINATE_M, MAX_FLIGHT_MAX_S, MAX_NAME_CHARS,
+    MAX_ROUTE_POINTS, MUZZLE_VELOCITY_MAX_MPS, PENETRATOR_MAX, PROJECTILE_DIAMETER_MAX_MM,
+    PROJECTILE_MASS_MAX_KG, SHAPE_SIZE_MAX_M, SIGHT_HEIGHT_MAX_M, SOUND_RANGE_MAX_M,
+    TISSUE_DEPTH_MAX_M, ZERO_RANGE_MAX_M,
 };
 use serde::{Deserialize, Serialize};
 
@@ -117,6 +118,46 @@ pub struct Launcher {
     /// `sound_range_m`, whatever this says. Written only when set. Default none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sound_db: Option<f64>,
+    /// How the round breaks up in a body (`docs/design/ballistics.md`, *Bodies*): a
+    /// small-calibre round that, fast enough, yaws and breaks at its cannelure after some
+    /// centimetres of tissue. Left out, the round holds together, as every round did before.
+    /// Written only when set. Default none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fragmentation: Option<Fragmentation>,
+}
+
+/// How a round of a [`Launcher`] breaks up in a body (`docs/design/ballistics.md`, *Bodies*):
+/// the numbers of a 5.56 service round, generic for any game. A round that enters a body
+/// faster than `none_below_mps` breaks with a probability that rises linearly to 1 at
+/// `reliable_above_mps`, after `after_depth_m` of tissue: its base becomes `fragments`
+/// fragments that spread `spread_m` wide and go `fragment_depth_m` deep, each with its share
+/// of the energy, and the point goes on with `point_share` of it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Fragmentation {
+    /// The speed of the round at its entry into the body, metres per second, above 0 and at
+    /// most 3000, from where on it always breaks (823 for a 5.56 M193: 2,700 ft/s).
+    pub reliable_above_mps: f64,
+    /// The speed at its entry into the body, metres per second, from 0 up to
+    /// `reliable_above_mps`, below which it never breaks (762 for an M193: 2,500 ft/s).
+    /// Between the two the chance rises linearly: the usual figures are a rule of thumb for
+    /// *reliable* fragmentation, not a switch.
+    pub none_below_mps: f64,
+    /// How much tissue the round goes through before it breaks, metres, above 0 and at most 5,
+    /// counted over the zones of the one body (0.12 for an M193).
+    pub after_depth_m: f64,
+    /// How many fragments its base breaks into, 1 to 16.
+    pub fragments: u32,
+    /// The share of its energy the point keeps, above 0 and below 1 (0.6: the point keeps
+    /// about 60 % of the mass); the fragments share the rest.
+    pub point_share: f64,
+    /// How far from the round's path the fragments end up, metres, above 0 and less than
+    /// `fragment_depth_m`: the radius of the cone they are turned by, reached at the end of
+    /// their depth (0.07).
+    pub spread_m: f64,
+    /// How far a fragment goes through tissue, metres, above 0 and at most 5 (0.08): it leaves
+    /// its energy along its path as a round does, by this depth.
+    pub fragment_depth_m: f64,
 }
 
 impl Launcher {
@@ -150,6 +191,7 @@ impl Default for Launcher {
             penetrator: 1.0,
             tissue_depth_m: None,
             sound_db: None,
+            fragmentation: None,
         }
     }
 }
@@ -272,6 +314,81 @@ impl Launcher {
         }
         if let Some(level) = self.sound_db {
             ctx.range("launcher.sound_db", level, 0.0, LEVEL_MAX_DB, " decibels")?;
+        }
+        if let Some(block) = &self.fragmentation {
+            block.validate(ctx)?;
+        }
+        Ok(())
+    }
+}
+
+impl Fragmentation {
+    pub(crate) fn validate(&self, ctx: Ctx) -> Result<(), WorldError> {
+        above_zero(
+            ctx,
+            "launcher.fragmentation.reliable_above_mps",
+            self.reliable_above_mps,
+            MUZZLE_VELOCITY_MAX_MPS,
+            " metres per second",
+        )?;
+        if !(self.none_below_mps.is_finite()
+            && self.none_below_mps >= 0.0
+            && self.none_below_mps <= self.reliable_above_mps)
+        {
+            return Err(ctx.invalid(
+                "launcher.fragmentation.none_below_mps",
+                self.none_below_mps,
+                format!(
+                    "it must be a finite number from 0 to launcher.fragmentation.reliable_above_mps \
+                     ({} metres per second), the speed above which the round always breaks: between \
+                     the two the chance rises linearly",
+                    self.reliable_above_mps
+                ),
+            ));
+        }
+        above_zero(
+            ctx,
+            "launcher.fragmentation.after_depth_m",
+            self.after_depth_m,
+            TISSUE_DEPTH_MAX_M,
+            " metres",
+        )?;
+        if !(1..=FRAGMENTS_MAX).contains(&self.fragments) {
+            return Err(ctx.invalid(
+                "launcher.fragmentation.fragments",
+                self.fragments,
+                format!("it must be from 1 to {FRAGMENTS_MAX}"),
+            ));
+        }
+        if !(self.point_share.is_finite() && self.point_share > 0.0 && self.point_share < 1.0) {
+            return Err(ctx.invalid(
+                "launcher.fragmentation.point_share",
+                self.point_share,
+                "it must be a finite number above 0 and below 1: the share of its energy the \
+                 point keeps, the fragments the rest",
+            ));
+        }
+        above_zero(
+            ctx,
+            "launcher.fragmentation.fragment_depth_m",
+            self.fragment_depth_m,
+            TISSUE_DEPTH_MAX_M,
+            " metres",
+        )?;
+        if !(self.spread_m.is_finite()
+            && self.spread_m > 0.0
+            && self.spread_m < self.fragment_depth_m)
+        {
+            return Err(ctx.invalid(
+                "launcher.fragmentation.spread_m",
+                self.spread_m,
+                format!(
+                    "it must be a finite number above 0 and less than \
+                     launcher.fragmentation.fragment_depth_m ({} metres), the depth at which the \
+                     fragments end up this far from the round's path",
+                    self.fragment_depth_m
+                ),
+            ));
         }
         Ok(())
     }

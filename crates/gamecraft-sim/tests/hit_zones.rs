@@ -38,6 +38,7 @@ fn m855(depth: Option<f64>) -> Launcher {
         penetrator: 0.6,
         tissue_depth_m: depth,
         sound_db: None,
+        fragmentation: None,
     }
 }
 
@@ -940,4 +941,58 @@ fn the_same_shots_give_the_same_hash_at_every_tick_and_a_wounded_limb_is_hashed(
     assert!(limbs_a.arm_right < 1.0 && h_a < 100.0);
     // The hash moved from the tick before the wound to the tick after it.
     assert!(a[4] != a[3]);
+}
+
+#[test]
+fn a_round_a_plate_turned_inside_a_vest_of_two_sides_meets_no_plate_from_the_tissue() {
+    // A vest of 3 mm steel front and right (the body faces the gun, so its right is west),
+    // met from the south-west, straight at the thorax's middle: the surface is met square
+    // (3 mm), both plates cover the point met, and one lets the round through, deflected.
+    // From the tissue it is not "in" the other at no thickness: it goes on into the thorax
+    // and stops there.
+    let mut w = range();
+    let gun = add_gun(&mut w, [-3.5, 0.0, -6.5], m855(Some(0.25)), 1.404);
+    let target = add_body_facing(
+        &mut w,
+        [0.0, 0.0, -10.0],
+        180.0,
+        None,
+        Some(Plates {
+            plates: vec![
+                a_plate("thorax", PlateFacing::Front, "sheet_steel", 0.003),
+                a_plate("thorax", PlateFacing::Right, "sheet_steel", 0.003),
+            ],
+        }),
+    );
+    let (sim, events) = shoot(w, gun, 315.0, 0.0);
+    let passed = of_kind(&events, "penetrate");
+    assert_eq!(passed.len(), 1, "{:?}", names(&events));
+    let EventKind::Penetrate {
+        target: through,
+        material,
+        zone,
+        thickness_m,
+        ..
+    } = passed[0].kind.clone()
+    else {
+        panic!("{:?}", names(&events))
+    };
+    assert_eq!(through, target);
+    assert_eq!(material.as_deref(), Some("sheet_steel"));
+    assert_eq!(zone.as_deref(), Some("thorax"));
+    assert!(close(thickness_m, 0.003, 0.0003), "{thickness_m}");
+    let EventKind::Hit {
+        target: hit,
+        zone: hit_zone,
+        ..
+    } = one(&events, "hit")
+    else {
+        panic!("{:?}", names(&events))
+    };
+    assert_eq!(hit, Some(target));
+    assert_eq!(hit_zone.as_deref(), Some("thorax"));
+    assert_eq!(names(&events), ["penetrate", "hit"]);
+    // Of about 1685 J the plate took 41 %: the thorax took the rest, 49.7 of health.
+    let h = health(&sim, target);
+    assert!(h > 42.0 && h < 58.0, "{h}");
 }

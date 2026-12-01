@@ -47,7 +47,7 @@
 
 use gamecraft_math::{Portable, Rng, deg_to_rad, yaw_forward};
 use gamecraft_world::limits::MAX_COORDINATE_M;
-use gamecraft_world::{Entity, EntityId, Environment, HeightField, Launcher, World};
+use gamecraft_world::{Entity, EntityId, Environment, Fragmentation, HeightField, Launcher, World};
 use serde::Serialize;
 
 use std::collections::BTreeMap;
@@ -105,10 +105,22 @@ pub struct Projectile {
     /// a body goes into the next with what is left). Part of the state hash only once it is
     /// less than [`Self::tissue_depth_m`].
     pub tissue_left_m: Option<f64>,
+    /// How it breaks up in a body (from the launcher); `None`, it holds together.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fragmentation: Option<Fragmentation>,
+    /// It broke up in a body: what flies on is its point, and it does not break again. Part
+    /// of the state hash once it is set.
+    #[serde(skip_serializing_if = "is_false")]
+    pub fragmented: bool,
     /// How many surfaces have turned it so far (it went through them or bounced off them): the
     /// first took its stability, and each numbers its random draws. Part of the state hash
     /// once it is not 0.
     pub turns: u32,
+}
+
+/// Whether a flag is off: only an on flag is written.
+fn is_false(set: &bool) -> bool {
+    !*set
 }
 
 /// The state of one launcher that is not in the document.
@@ -300,6 +312,8 @@ pub(crate) fn launch(world: &World, launcher: &Launcher, shot: &Shot) -> Project
         penetrator: launcher.penetrator,
         tissue_depth_m: launcher.tissue_depth_m,
         tissue_left_m: launcher.tissue_depth_m,
+        fragmentation: launcher.fragmentation.clone(),
+        fragmented: false,
         turns: 0,
     }
 }

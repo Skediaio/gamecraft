@@ -724,6 +724,21 @@ const LAUNCHER_FIELDS: &[Field] = &[
          behind, leaving its energy in proportion to its path; without it it stops in the first \
          zone of a body it enters (design/ballistics.md, Bodies). Left out: not said.",
     ),
+    field(
+        "fragmentation",
+        "{reliable_above_mps, none_below_mps, after_depth_m, fragments, point_share, spread_m, \
+         fragment_depth_m}",
+        None,
+        "How the round breaks up in a body, written only when set: a round that enters a body \
+         faster than `none_below_mps` breaks after `after_depth_m` metres of tissue, with a \
+         chance that rises linearly to 1 at `reliable_above_mps` (metres per second, at most \
+         3000; the usual figures for a 5.56 are 762 and 823); `fragments` pieces leave its \
+         base (1 to 16), each with its share of `(1 - point_share)` of the energy, spread \
+         `spread_m` wide at the end of `fragment_depth_m` metres through tissue (the spread \
+         less than the depth), and the point goes on with `point_share` (above 0 and below 1, \
+         0.6) of the energy. The fragments stay in the body; a `fragment` event says where \
+         (design/ballistics.md, Bodies).",
+    ),
 ];
 
 const HEALTH_FIELDS: &[Field] = &[
@@ -912,7 +927,7 @@ const KINDS: &[Kind] = &[
                   gravity, G7 drag, air density and wind, and hit terrain, shapes and characters.",
         fields: LAUNCHER_FIELDS,
         minimal: || json!({"type": "launcher"}),
-        example: || json!({"type": "launcher", "muzzle_velocity_mps": 790, "mass_kg": 0.0109, "ballistic_coefficient": 200, "dispersion_mrad": 0.3, "rate_s": 1.2, "magazine": 5, "reload_s": 3, "sight_height_m": 0.065, "zero_m": 300, "diameter_mm": 5.7, "penetrator": 0.6, "tissue_depth_m": 0.25, "sound_db": 160}),
+        example: || json!({"type": "launcher", "muzzle_velocity_mps": 790, "mass_kg": 0.0109, "ballistic_coefficient": 200, "dispersion_mrad": 0.3, "rate_s": 1.2, "magazine": 5, "reload_s": 3, "sight_height_m": 0.065, "zero_m": 300, "diameter_mm": 5.7, "penetrator": 0.6, "tissue_depth_m": 0.25, "sound_db": 160, "fragmentation": {"reliable_above_mps": 823, "none_below_mps": 762, "after_depth_m": 0.12, "fragments": 4, "point_share": 0.6, "spread_m": 0.07, "fragment_depth_m": 0.08}}),
     },
     Kind {
         kind: "health",

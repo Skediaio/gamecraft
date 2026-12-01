@@ -5,8 +5,9 @@ The mechanisms prototype P2 (a skirmish: a small map, one rifle, a few enemies) 
 M5's military pack. Status: flight, hits and damage built 2026-11-18 (see *As built*); cover in
 vegetation, the range a moving target is seen at and the flash of a shot were added 2026-11-28
 (see *Cover in vegetation*); materials, penetration and ricochet built 2026-11-29 (*Materials*);
-hit zones, plates and a round's depth in tissue built 2026-11-29 (*Bodies*). The rifle, its
-cartridge and the enemies are pack data; everything here names no weapon (AGENTS.md rule 16).
+hit zones, plates and a round's depth in tissue built 2026-11-29 (*Bodies*); a round that
+breaks up in a body built 2026-12-01 (*Bodies*). The rifle, its cartridge and the enemies are
+pack data; everything here names no weapon (AGENTS.md rule 16).
 
 ## Projectiles
 
@@ -388,6 +389,19 @@ without a `hit_zones` and without a `plates` component is what it always was: on
 - **On the round**: `launcher.tissue_depth_m` (above 0 and at most 5): how far it goes through
   tissue, its own depth, measured in gelatin: a 5.56 with a steel tip 0.25, a steel-core 7.62x39
   0.60, a 7.62 NATO ball 0.65. Left out, the round stops in the first zone of a body it enters.
+- **On the round, optional**: `launcher.fragmentation`, written only when present:
+  `{"reliable_above_mps", "none_below_mps", "after_depth_m", "fragments", "point_share",
+  "spread_m", "fragment_depth_m"}` (2026-12-01). A round with it breaks up in a body, as a
+  small-calibre service round does: `reliable_above_mps` and `none_below_mps` are the speeds
+  at its entry into the body from where on it always breaks and below which it never does
+  (above 0 and at most 3000; from 0 up to the first); between the two the chance rises
+  linearly. `after_depth_m` is how much tissue it goes through first, over the zones of that
+  one body (above 0 and at most 5). `fragments` is how many pieces its base becomes (1 to 16),
+  `point_share` the share of its energy the point keeps (above 0 and below 1; the fragments
+  share the rest), `spread_m` how far from the round's path the fragments end up at the end of
+  their way (above 0 and less than `fragment_depth_m`), and `fragment_depth_m` how far a
+  fragment goes through tissue (above 0 and at most 5). A bad value names its field. Left out,
+  the round holds together, as every round did before.
 
 ### The mechanism
 
@@ -427,10 +441,40 @@ without a `hit_zones` and without a `plates` component is what it always was: on
    `1 + 2 * (1 - function)` and takes its aim below half: a rifle is held with both hands. The
    worse leg's loss multiplies its speed by `1 - 0.75 * (1 - function)`.
 
+6. **A round that breaks up** (2026-12-01). A round with a `fragmentation` block that enters
+   the body at `v` m/s breaks up after `after_depth_m` of tissue in that body (over the zones
+   it passed, counted afresh in each body), with the chance `(v - none_below_mps) /
+   (reliable_above_mps - none_below_mps)`, kept to 0 to 1: one seeded draw (the world's seed,
+   forked by the label of fragmentation, the round's id and its `turns`, like the other
+   ballistic draws), made where the break would fall, at most once in a round's flight. It
+   breaks only inside a zone it still has tissue to go in; it leaves what it leaves up to
+   there. From where it broke:
+   - Its base becomes `fragments` fragments, each with `(1 - point_share) / fragments` of the
+     energy the round had left, each turned by a seeded direction (its own fork of the same
+     stream, by its number) in a cone that is `spread_m` wide at `fragment_depth_m` of its
+     way, and each walked through the zones it meets from there for at most
+     `fragment_depth_m`, leaving its energy in proportion to its path by that depth
+     (`energy * path / fragment_depth_m`), as a round does by its own. A fragment stays in
+     the body: it stops where its depth runs out, where no zone lies further along its way, or
+     at the body's capsule, and meets no plate. A zone a fragment passes takes its share of
+     the damage, its `down_above_j` rule applies to what the fragment leaves there, and a
+     limb's zone loses the share of the *fragment's* depth spent there; so a fragmenting round
+     through an arm costs the arm more than one that holds together.
+   - The point goes on from there as the round it was, with `point_share` of the energy and
+     the depth it had left (less the `after_depth_m` it spent): the same rule, the same events
+     (a `penetrate` for each zone it passes from where it broke, the `hit` where it stops:
+     `point` is where it broke, `depth_m` how far the point went on). The break is not counted
+     as a surface that turned it: a point that leaves the body tumbles after tissue as any
+     round.
+
+   Nothing changes outside bodies: no fragment becomes a projectile in flight. What a break
+   makes different is where the energy stays: more of it in the body where the round broke
+   (the fragments' share), less in what is behind.
+
 Stated numbers that are tuning: the default table (the shares, 4 for the head, 80 J and
 2500 J), `BLUNT_SHARE` 0.1, 2 and 0.5 for the arms, 0.75 for the legs, and at most 16 zones and
-plates met in one body before the next stops the round. No bleed-out: a wound costs what the
-round left, once.
+plates met in one body before the next stops the round (and as many for each of its
+fragments). No bleed-out: a wound costs what the round left, once.
 
 With the table and the defaults: a 5.56 (M855: 5.7 mm, penetrator 0.6, 0.25 m of depth) at 100 m
 (1335 J) is stopped by 6.35 mm of mild steel on the thorax (31 J/mm2 against 34) and by 20 mm of
@@ -449,6 +493,13 @@ stops 6 cm into the leg of the one behind.
   body is not a material) or the zone a plate it went through covers.
 - `down` gains `zone`: the zone of the hit that downed the character.
 - `ricochet` off a plate has the character as `target` and the plate's `material`.
+- `fragment` (2026-12-01): a round broke up in a body. `projectile`, `shooter` (`$who`),
+  `target` (the character, `$target`), `point` (where it broke), `zone` (the zone it broke
+  in), `fragments` (how many), `entry_speed_mps` (its speed at the entry into the body: what
+  the chance was drawn for), `speed_mps` (its speed at the break) and `zones`: for each
+  fragment, in order, the zones of the body it went through (the zone of the break first).
+  One event per break, so the volume stays bounded: at most `fragments` lists of at most 16
+  names.
 
 Triggers take them as ever (`$target` is the character). The bodies a round went through lose
 their health and limbs before the final `hit` is listed; their `down` events come before it too.
@@ -456,12 +507,15 @@ their health and limbs before the final `hit` is listed; their `down` events com
 ### Determinism, hash and cost
 
 - No new function class: the frame is square roots (through `ray::normalize`), the walk is
-  additions and comparisons; the two draws are a plate's deflection and a ricochet, from the
-  streams *Materials* uses, forked by the round's id and its `turns`. A round meets at most 16
-  zones and plates in one body.
+  additions and comparisons; the draws are a plate's deflection, a ricochet, and (since
+  2026-12-01) whether a round breaks up and where its fragments go, from the streams
+  *Materials* uses (their own label for fragmentation), forked by the round's id and its
+  `turns`. A round meets at most 16 zones and plates in one body, and so does each of its
+  fragments. The cone of the fragments is one arc sine and one tangent per break.
 - The state hash gains, each under a mark of its own written only when there is any: the
-  function of the limbs below sound, and the depth a round in flight has left once it has been
-  through tissue. The zone and plate data is document data (in the text of the world).
+  function of the limbs below sound, the depth a round in flight has left once it has been
+  through tissue, and whether a round in flight has broken up (it does not break again). The
+  zone, plate and fragmentation data is document data (in the text of the world).
 - The walk runs only for a round that enters the capsule of a character with hit zones: nothing
   is done per tick. The wasmcheck scenario `hit-zones` (a round through one soldier's leg into
   the next, through a helmet into a head, one a plate stops, one into the head of a soldier lying
@@ -476,6 +530,31 @@ their health and limbs before the final `hit` is listed; their `down` events com
   `right` on `thorax` too); nobody else.
 - `tissue_depth_m` on each launcher beside `diameter_mm` and `penetrator`: M855 0.25, M43 0.60,
   M80 0.65. A launcher without it fires rounds that stop in the first zone.
+- `fragmentation` on the launchers whose round breaks up in a body, and on no other. The
+  recommended blocks (the speeds and the 12 cm are the literature's, the rest is tuning):
+
+  | round | `reliable_above_mps` | `none_below_mps` | `after_depth_m` | `fragments` | `point_share` | `spread_m` | `fragment_depth_m` |
+  |---|---|---|---|---|---|---|---|
+  | 5.56 M193 | 823 | 762 | 0.12 | 4 | 0.6 | 0.07 | 0.08 |
+  | 5.56 M855 | 823 | 762 | 0.12 (a later yaw, 13 to 20 cm, is claimed and disputed) | 4 | 0.6 | 0.07 | 0.08 |
+  | 5.45 7N6 | 950 | 800 | 0.12 | 2 | 0.75 | 0.05 | 0.06 |
+  | 7.62x39 M43, 7.62x51 M80, 9 mm FMJ | no block | | | | | |
+
+  Why these: in gelatin the M193 flies point-forward for about 12 cm, yaws to 90 degrees,
+  flattens and breaks at the cannelure; its base fragments spread to some 7 cm radially and
+  the point keeps about 60 % of the mass (Fackler, *Patterns of military rifle bullets*;
+  *Wound ballistics: a review of common misconceptions*, JAMA 1988). The usual figures,
+  reliable above 2,700 ft/s (823 m/s) and unreliable below 2,500 ft/s (762 m/s), are a rule of
+  thumb quoted by gel-test series, not a measured limit: Fackler's distance series has the
+  M193 break into two large fragments from 100 m on and stop breaking beyond 200 m. The M855
+  gives a "very similar"
+  profile in Fackler's comparison; a later gel series puts its yaw onset at 13 to 20 cm
+  because of the steel tip, which Fackler disputes. The 5.45 7N6 is the weaker fragmenter:
+  in one X-ray series the M193 fragmented in 57 % of extremity hits against 18 % for the 7N6
+  (Fackler's AK-74 study, as the 5.45x39mm literature summarises it); the block above is a
+  starting point, not a measurement: it lets the 7N6 break only near its muzzle speed (a
+  chance of at most one half, within about 100 m) and into two pieces. The 7.62 M43 and M80
+  yaw but stay intact, and a 9 mm FMJ does not fragment: no block.
 
 ## Open
 

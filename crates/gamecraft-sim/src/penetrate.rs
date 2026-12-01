@@ -68,6 +68,10 @@ pub const SURFACE_SKIN_M: f64 = 1e-6;
 pub const LABEL_DEFLECTION: u64 = 0x0DEF_1EC7_0DEF_1EC7;
 /// The label of the ricochet's random stream (forked from the world seed).
 pub const LABEL_RICOCHET: u64 = 0x21C0_CE77_21C0_CE77;
+/// The label of the stream that says whether a round breaks up in a body and where its
+/// fragments go (forked from the world seed, by the round's id and its turns;
+/// [`crate::zones`]).
+pub const LABEL_FRAGMENTATION: u64 = 0xF4A6_3E47_F4A6_3E47;
 
 /// What a round does in a layer of a material.
 #[derive(Clone, Copy, Debug, PartialEq)]
