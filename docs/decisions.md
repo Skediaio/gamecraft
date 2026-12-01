@@ -449,6 +449,46 @@ The window plays what its listener hears (`design/sound.md`, *Playback*). Decisi
   direction a pan against where the listener looks, a master volume and mute. None of it is in
   any hash or file.
 
+### 2026-12-01: A launcher names its sound event; a crack keeps the shock wave's law; the HDR window judges a sound by its loudest layer
+
+Sound as layers (`design/sound.md`, *Layers*, *Zones*, *The mix of layers*): a shot plays 7 to
+9 layers at once, mixed by the window from a pack's data, as Wwise and FMOD do it. The
+simulation does not change: no `heard` event, no hash and no rule moves. Decisions:
+
+- **A launcher names its event with `sound_event`**, not its weapon model's entry as the first
+  cut's `sounds.blast` does: two launchers of one model can sound differently (a suppressed
+  variant, a different round), and a name is exact where matching a calibre to a name is not.
+  A crack is the shot event's `crack_event`, else the event named `crack.<calibre in mm>`
+  within a per cent (the convention a game's draft already used), else the first cut's one
+  sample. A pack's draft loads as it is but for its paths: a pack's files live under `assets/`.
+- **A layer's files carry their own gain, or take a pack-level table**, the file's own winning:
+  a tool that normalises every category of files to one loudness writes the one number per file
+  that undoes it, inline or in `file_gain_db`; both are read so the tool decides.
+- **The level of a layered sound comes from the pack** (`loudness_db`, its law, the layer's
+  balance, the file's gain), not from the simulation's `level_db`, which was made for AI
+  hearing with one figure for a whole spectrum; the simulation still decides whether the event
+  is heard at all, and what it knows beyond the law is added: the solids in the way and what a
+  suppressor takes. The law of a crack is the shock wave's by default, 15 dB per tenfold miss
+  distance, as the simulation's is.
+- **The air is a low-pass, not a level**: ISO 9613-1's spectrum at the frequency where it takes
+  3 dB over the metres beyond a layer's design distance (the files were made through the rest),
+  scaled by the world's `air_db_per_km`. A second-order filter, the same 3 dB point in the
+  browser's biquad and in the native mixer's two cascaded one-poles.
+- **The HDR window judges a sound by its loudest layer and plays its layers together**: an
+  event is one sound to the ear, and its quiet layers (an air snap 37 dB under the crack) are
+  the designer's balance, not noise under a window. The window (40 dB, 1 s release) and the
+  budget (48 voices, the quietest layers left out first) apply to packs with events only: a
+  pack of the first cut's one-sample lists plays as it did.
+- **Audio zones are a component and a world entry**, read by the window only: `audio_zone` (a
+  box or a polygon with a height range, an environment tag and a priority) on a grid of 32 m
+  cells, and `audio_environment` (the environment outside every zone, the window's HDR numbers).
+  The simulation ignores both, so no hash moves for any world, and a world that says nothing
+  keeps its file.
+- **The first person is the followed character**, including a game master's that took a
+  character over; the game master's free camera is not (owner, 2026-12-01). The simulation
+  gives a shooter no `heard` event of its own shot, so the window plays it from the step's
+  `shots`; in the first cut the player's own shot was silent.
+
 ### 2026-11-29: The stance pose is fitted to the simulation, and a lean rolls about the ground under the pelvis
 
 M6, the maths of a skinned character's pose (`gamecraft-render/src/pose.rs`), built on the CPU
