@@ -479,7 +479,11 @@ Fighting is three components and two commands; they name no weapon, a pack fills
   a `down` event `{who: shooter, target, zone?}`; a character that is down stops and takes no
   input. A landing from a fall faster than 6 m/s takes health by the speed alone (`armor` does
   not count): a `fall` event `{who, speed_mps, damage}`, then `down` with `who` and `target` the
-  character when its health is used up.
+  character when its health is used up. A limb's zone may declare a bone (`bone_radius`): a
+  round that passes through it breaks it, a `fracture` event `{target, limb, zone, point}`
+  comes before the `hit`, the limb is disabled at once and a broken leg keeps the body prone
+  however it is asked to stand (`sim.state` lists `limbs.broken`;
+  `design/ballistics.md`, *Bodies*).
 - **Hearing.** A shot gives a `heard` event `{who: listener, target: shooter, point}` to every
   character within the launcher's `sound_range_m`. A world with `sound` settings (`sound.set`)
   hears by level instead: `{who, target, point, kind, level_db}` for a shot, a step or an

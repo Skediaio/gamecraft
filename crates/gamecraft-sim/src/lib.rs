@@ -297,6 +297,8 @@ pub const ZERO_CACHE_MAX_ENTRIES: usize = 256;
 const HASH_MARK_TURNS: u64 = 0x7A59_5A5E_7A59_5A5E;
 /// Marks the limbs of characters that a round wounded in the state hash.
 const HASH_MARK_LIMBS: u64 = 0x11B5_11B5_11B5_11B5;
+/// Marks the broken bones of characters in the state hash.
+const HASH_MARK_FRACTURE: u64 = 0xB20C_3E5E_B20C_3E5E;
 /// Marks the depth the rounds in flight have left in tissue in the state hash.
 const HASH_MARK_TISSUE: u64 = 0x7155_0E00_7155_0E00;
 
@@ -3080,6 +3082,7 @@ impl Sim {
         self.hash_stance(&mut hasher);
         self.hash_aiming(&mut hasher);
         self.hash_limbs(&mut hasher);
+        self.hash_fractures(&mut hasher);
         self.hash_sound(&mut hasher);
         self.hash_vault(&mut hasher);
         hasher.finish()
@@ -3105,6 +3108,33 @@ impl Sim {
             hasher.write_u64(id.0);
             for v in limbs {
                 hasher.write_f64(v);
+            }
+        }
+    }
+
+    /// The limbs whose bone a round broke, of every character with one, in id order, written
+    /// only when there are any: a world where no bone broke (none declares one) hashes as it
+    /// did. A broken limb's function, 0, is written by `hash_limbs` already; the bone
+    /// is its own fact, since it holds the body prone when nothing else would.
+    fn hash_fractures(&self, hasher: &mut StateHasher) {
+        let broken: Vec<(EntityId, [bool; 4])> = self
+            .bodies
+            .iter()
+            .filter_map(|(id, body)| {
+                body.limbs
+                    .any_broken()
+                    .then_some((*id, body.limbs.broken_flags()))
+            })
+            .collect();
+        if broken.is_empty() {
+            return;
+        }
+        hasher.write_u64(HASH_MARK_FRACTURE);
+        hasher.write_u64(broken.len() as u64);
+        for (id, flags) in broken {
+            hasher.write_u64(id.0);
+            for flag in flags {
+                hasher.write_u64(u64::from(flag));
             }
         }
     }

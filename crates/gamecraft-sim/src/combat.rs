@@ -622,8 +622,10 @@ pub(crate) fn fly(
 /// Writes what a round cost a character with hit zones (`wound`, from [`crate::zones`]): its
 /// health loses the energy each zone took times `damage_per_joule` and its share, less its
 /// `armor` (once); a zone whose rule it reached downs it whatever its health; a limb loses
-/// function. A character that is down already loses nothing more. The `down` event says the
-/// zone.
+/// function, and a limb whose bone the round broke loses all of it at once, whereupon a broken
+/// leg puts the body prone ([`crate::stance::Posture::dropped`]). A character that is down
+/// already loses no health, but its limbs and posture follow the round all the same. The
+/// `down` event says the zone.
 fn wound_body(
     world: &mut World,
     bodies: &mut BTreeMap<EntityId, Body>,
@@ -632,12 +634,21 @@ fn wound_body(
     events: &mut Vec<EventKind>,
 ) {
     let target = wound.target;
-    for limb in gamecraft_world::Limb::ALL {
-        if let Some(lost) = wound.lost.get(limb.index()).copied()
-            && lost > 0.0
-            && let Some(body) = bodies.get_mut(&target)
-        {
-            body.limbs.wound(limb, lost);
+    if let Some(body) = bodies.get_mut(&target) {
+        for limb in gamecraft_world::Limb::ALL {
+            let i = limb.index();
+            if wound.broken.get(i).copied().unwrap_or(false) {
+                // The bone: all the function the limb had left, at once.
+                body.limbs.fracture(limb);
+            } else if let Some(lost) = wound.lost.get(i).copied()
+                && lost > 0.0
+            {
+                body.limbs.wound(limb, lost);
+            }
+        }
+        // A broken leg carries no weight: from this tick on the body is on the ground.
+        if body.limbs.rise_ceiling().is_some() {
+            body.posture = body.posture.dropped();
         }
     }
     let Some(health) = world.entity_mut(target).and_then(Entity::health_mut) else {

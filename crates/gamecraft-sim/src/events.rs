@@ -1,7 +1,8 @@
 //! Scenario events: characters entering and leaving zones, interacting with interactables,
 //! simulated time reaching a `time` trigger's `at_s`, timers running down to zero, a
 //! character starting a vault, and the events the projectiles' flight produces (`hit`,
-//! `down`, `heard`, `penetrate` and `ricochet`; the combat module writes those). Pure
+//! `down`, `heard`, `penetrate`, `ricochet` and `fracture`; the combat module writes those).
+//! Pure
 //! functions of the world after a tick, so every platform detects the same events in the
 //! same order. What the detection needs of the world ([`Watch`]) is gathered when the
 //! world is taken over, never per tick.
@@ -9,7 +10,7 @@
 use std::collections::BTreeSet;
 
 use gamecraft_math::{Portable, deg_to_rad, yaw_forward};
-use gamecraft_world::{Entity, EntityId, When, World, ZoneShape};
+use gamecraft_world::{Entity, EntityId, Limb, When, World, ZoneShape};
 use serde::Serialize;
 
 use crate::sound::SoundKind;
@@ -201,6 +202,20 @@ pub enum EventKind {
         /// How far the obstacle's top is above the feet where the move started, metres.
         height_m: f64,
     },
+    /// A projectile broke the bone of `target`'s `limb` in the zone `zone` of its body, where
+    /// it met the bone (`point`): the limb's function is gone at once, and a broken leg puts
+    /// the character on the ground ([`crate::zones`]). Listed before the round's final `hit`,
+    /// with the other events of the body. A body without hit zones has no bones.
+    Fracture {
+        /// The character whose bone broke (`$target`).
+        target: EntityId,
+        /// The limb, as its zone names it (`leg_right`).
+        limb: Limb,
+        /// The zone of its body whose bone broke.
+        zone: String,
+        /// Where the round met the bone, world metres.
+        point: [f64; 3],
+    },
 }
 
 /// An event and the tick it happened in.
@@ -229,6 +244,7 @@ impl EventKind {
             EventKind::Penetrate { .. } => "penetrate",
             EventKind::Ricochet { .. } => "ricochet",
             EventKind::Vault { .. } => "vault",
+            EventKind::Fracture { .. } => "fracture",
         }
     }
 
@@ -246,6 +262,7 @@ impl EventKind {
             | EventKind::Penetrate { shooter, .. }
             | EventKind::Ricochet { shooter, .. } => Some(*shooter),
             EventKind::Time { .. } | EventKind::Timer { .. } => None,
+            EventKind::Fracture { .. } => None,
         }
     }
 
@@ -258,7 +275,8 @@ impl EventKind {
             EventKind::Interact { target, .. }
             | EventKind::Down { target, .. }
             | EventKind::Heard { target, .. }
-            | EventKind::Vault { target, .. } => Some(*target),
+            | EventKind::Vault { target, .. }
+            | EventKind::Fracture { target, .. } => Some(*target),
             EventKind::Penetrate { target, .. } => Some(*target),
             EventKind::Hit { target, .. } | EventKind::Ricochet { target, .. } => *target,
             EventKind::Time { .. } | EventKind::Timer { .. } | EventKind::Fall { .. } => None,

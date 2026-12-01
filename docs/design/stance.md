@@ -109,6 +109,32 @@ jump waits for a body that stands, as it always did. Space held on jumps once th
 like any held jump; the window mutes the key until it is let go, so for a player a press
 stands up and never jumps (below, and `controls.md`).
 
+## A broken leg holds the body prone
+
+A round that breaks the bone of a leg (`design/ballistics.md`, *Bodies*: a limb's zone with
+`bone_radius`) puts the character on the ground at once: its `upright` goes to the prone
+notch up on the elbows (notch 1, where `stance: "prone"` goes: it can still crawl and shoot)
+in the tick the round arrives, not at the ladder's own pace, as a fall would drop it; lower
+stays lower. Built 2026-12-01. While the bone is broken:
+
+- the body **rises no further than that notch**, whatever the input asks: `stance: "stand"`
+  or `"crouch"`, `stance_adjust` up, `stance_height`, a press of `jump` that asks for standing
+  tall, a behaviour's `gm.order {stance}`. The rise is held there, not refused: the stored
+  input keeps what was asked (the window's record always says `stand`), `sim.state` shows the
+  body as `prone`, and an input that keeps asking to stand loses nothing else. A ceiling above
+  the character still holds it lower.
+- it **cannot run or jump**, and it crawls at the leg-wound rule: the prone notch's share of
+  the walking speed (0.25) times the share of a leg with no function left (0.25): 0.10 m/s
+  for the default character.
+- `sim.state` lists `limbs` with `broken: ["leg_right"]`, and the state hash writes the broken
+  bones under their own mark.
+
+A leg spent to no function by flesh wounds alone (a round that stops in it) is not a broken
+one: the character stands on it and shuffles at 0.4 m/s, as before. A broken arm changes
+nothing of the posture: it takes the aim and widens the shots as a disabled arm does.
+
+Nothing mends a bone yet (no medic): the body stays prone until the simulation stops.
+
 ## The inputs
 
 All optional; a world and a script without them keep their file text and their hash.
@@ -124,6 +150,7 @@ All optional; a world and a script without them keep their file text and their h
 
 They are refused as anything else (`sim.input` names the field and the nearest valid value), a
 non-finite number is refused by the simulation too, and a character that is down takes none.
+A character with a broken leg takes them all; only its rise is held (above).
 
 ## The state
 
@@ -131,7 +158,8 @@ non-finite number is refused by the simulation too, and a character that is down
 `"crouch"`, `"prone"`), `stance_height` (0 to 1), `lean`, `head_yaw_deg`, `head_pitch_deg` and
 `eye` (where its eyes are, world metres); `sim.state` lists the stored inputs with the six fields
 as asked for. `gm.sight` looks from `eye`, around `looking_deg` (the facing turned by the head).
-A first-person picture (`view.render` with `follow`) is taken from the eye of a running
+ Its `limbs`, while any is below 1, say
+`broken` for the limbs whose bone a round broke (above).A first-person picture (`view.render` with `follow`) is taken from the eye of a running
 character and looks where its head looks; the window's first-person camera follows the eye too.
 
 **The hash.** The posture, and what the input asks for, go into `state_hash` under their own

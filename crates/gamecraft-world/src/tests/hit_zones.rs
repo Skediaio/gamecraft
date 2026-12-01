@@ -260,6 +260,152 @@ fn bad_zones_name_the_field() {
 }
 
 #[test]
+fn a_bone_is_written_only_when_declared_and_round_trips() {
+    // The defaults declare no bone, so no world that says nothing gains a field.
+    for zone in HitZone::defaults() {
+        assert_eq!((zone.bone_radius, zone.fracture_above_j), (None, None));
+    }
+    let text = serde_json::to_string(&Component::HitZones(HitZones::default())).unwrap();
+    assert!(
+        !text.contains("bone_radius") && !text.contains("fracture"),
+        "{text}"
+    );
+    // A thigh with its femur: the zone replaces the default as a whole, and writes only what
+    // is not left out.
+    let mut w = world();
+    let thigh = HitZone {
+        name: "leg_right".into(),
+        from: 0.05,
+        to: 0.47,
+        radius: 0.4,
+        offset: 0.35,
+        damage: 0.6,
+        limb: Some(Limb::LegRight),
+        bone_radius: Some(0.25),
+        fracture_above_j: Some(50.0),
+        ..HitZone::default()
+    };
+    let arm = HitZone {
+        name: "arm_left".into(),
+        from: 0.44,
+        to: 0.80,
+        radius: 0.18,
+        offset: -0.72,
+        damage: 0.6,
+        limb: Some(Limb::ArmLeft),
+        // A bone without a threshold: any round that reaches it breaks it.
+        bone_radius: Some(0.25),
+        ..HitZone::default()
+    };
+    w.add_entity(soldier(
+        Some(HitZones {
+            zones: vec![thigh.clone(), arm.clone()],
+        }),
+        None,
+    ))
+    .unwrap();
+    w.validate().unwrap();
+    let json = serde_json::to_value(Component::HitZones(HitZones {
+        zones: vec![thigh.clone(), arm.clone()],
+    }))
+    .unwrap();
+    assert_eq!(
+        json,
+        serde_json::json!({
+            "type": "hit_zones",
+            "zones": [
+                {"name": "leg_right", "from": 0.05, "to": 0.47, "radius": 0.4, "offset": 0.35,
+                 "damage": 0.6, "limb": "leg_right", "bone_radius": 0.25, "fracture_above_j": 50.0},
+                {"name": "arm_left", "from": 0.44, "to": 0.80, "radius": 0.18, "offset": -0.72,
+                 "damage": 0.6, "limb": "arm_left", "bone_radius": 0.25}
+            ]
+        })
+    );
+    let text = w.to_json().unwrap();
+    let back = World::from_json(&text).unwrap();
+    assert_eq!(back, w);
+    let zones = back.entities().next().unwrap().zones();
+    assert_eq!(zones.iter().filter(|z| z.bone_radius.is_some()).count(), 2);
+    assert_eq!(zones[7], thigh, "the defaults keep their order");
+    assert_eq!(zones[4], arm);
+    assert_eq!(
+        (zones[5].clone(), zones[6].clone(), zones[0].clone()),
+        (
+            HitZone::defaults()[5].clone(),
+            HitZone::defaults()[6].clone(),
+            HitZone::defaults()[0].clone()
+        ),
+        "untouched"
+    );
+    // A threshold of 0 is written, and is the default's meaning: any round that reaches it.
+    let zero = HitZone {
+        fracture_above_j: Some(0.0),
+        ..arm.clone()
+    };
+    let text = serde_json::to_string(&zero).unwrap();
+    assert!(text.contains("\"fracture_above_j\":0.0"), "{text}");
+    assert_eq!(serde_json::from_str::<HitZone>(&text).unwrap(), zero);
+}
+
+#[test]
+fn bad_bones_name_the_field() {
+    let msg = |zones: Vec<HitZone>| refusing(vec![Component::HitZones(HitZones { zones })]);
+    let thigh = || HitZone {
+        limb: Some(Limb::LegRight),
+        ..zone("leg_right", 0.05, 0.47, 0.4)
+    };
+    for (bad, shown) in [(0.0, "0"), (-0.1, "-0.1"), (1.5, "1.5"), (f64::NAN, "NaN")] {
+        let m = msg(vec![HitZone {
+            bone_radius: Some(bad),
+            ..thigh()
+        }]);
+        assert!(
+            m.contains("zones[0].bone_radius") && m.contains(shown),
+            "{m}"
+        );
+    }
+    // A bone disables a limb: a zone without `limb` has none to lose.
+    let m = msg(vec![HitZone {
+        bone_radius: Some(0.25),
+        ..zone("thorax", 0.7, 0.86, 0.63)
+    }]);
+    assert!(
+        m.contains("zones[0].bone_radius") && m.contains("`limb`") && m.contains("leg_left"),
+        "{m}"
+    );
+    for (bad, shown) in [(-5.0, "-5"), (2e9, "2000000000"), (f64::INFINITY, "inf")] {
+        let m = msg(vec![HitZone {
+            bone_radius: Some(0.25),
+            fracture_above_j: Some(bad),
+            ..thigh()
+        }]);
+        assert!(
+            m.contains("zones[0].fracture_above_j") && m.contains(shown),
+            "{m}"
+        );
+    }
+    // A threshold without a bone to break.
+    let m = msg(vec![HitZone {
+        fracture_above_j: Some(50.0),
+        ..thigh()
+    }]);
+    assert!(
+        m.contains("zones[0].fracture_above_j") && m.contains("`bone_radius`"),
+        "{m}"
+    );
+    // The same zone in a file: said where serde and the validation see it.
+    let e = World::from_json(
+        r#"{"gamecraft": 1, "entities": [{"id": 1, "components": [
+            {"type": "character"},
+            {"type": "hit_zones", "zones": [{"name": "head", "from": 0.86, "to": 1.0, "radius": 0.4, "bone_radius": 0.5}]}
+        ]}]}"#,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(e.contains("bone_radius") && e.contains("`limb`"), "{e}");
+}
+
+#[test]
 fn plates_belong_to_a_character_cover_one_of_its_zones_and_name_a_material() {
     let plate = |zone: &str| Plate {
         zone: zone.into(),

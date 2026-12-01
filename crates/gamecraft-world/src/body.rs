@@ -9,7 +9,8 @@
 //! set of capsules laid out along the axis of its body, in the body's own frame (the soles at 0,
 //! the crown at 1, right and front by its facing), put where its posture has the body while the
 //! simulation runs. Each zone has a share of the damage a round's energy does there, may down
-//! the character at once above an energy, and may be a limb. A character with neither component
+//! the character at once above an energy, and may be a limb, with the bone a round that passes
+//! through it breaks. A character with neither component
 //! is what it always was: one hit volume and one scalar health.
 //!
 //! - **Zones** ([`HitZone`]): eight by default ([`HitZone::defaults`]): `head`, `thorax`,
@@ -33,7 +34,7 @@ use crate::entity::is_plain_name;
 use crate::error::Ctx;
 use crate::limits::{
     BODY_FRICTION_MAX, BODY_MASS_MAX_KG, BODY_MASS_MIN_KG, MAX_PLATES, MAX_ZONE_NAME_CHARS,
-    MAX_ZONES, PLATE_THICKNESS_MAX_M, ZONE_DAMAGE_MAX, ZONE_DOWN_ABOVE_MAX_J,
+    MAX_ZONES, PLATE_THICKNESS_MAX_M, ZONE_DAMAGE_MAX, ZONE_DOWN_ABOVE_MAX_J, ZONE_FRACTURE_MAX_J,
 };
 use serde::{Deserialize, Serialize};
 
@@ -128,6 +129,20 @@ pub struct HitZone {
     /// out: not a limb. Not written when left out.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limb: Option<Limb>,
+    /// The bone in that limb: a capsule on the zone's axis, this wide as a share of the
+    /// zone's radius (above 0 and at most 1; 0.25 is a femur 3 cm across in a thigh 12 cm
+    /// wide). A round whose way through the zone passes within it breaks the limb: its
+    /// function is gone at once, and a broken leg carries no weight ([`Limb`]). Only on a
+    /// zone with a `limb`. Left out: no bone, and a round through the zone only lowers the
+    /// limb's function by the share of its depth spent there. Not written when left out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bone_radius: Option<f64>,
+    /// The energy, joules, a round must still carry when it reaches the bone to break it
+    /// (0 to [`ZONE_FRACTURE_MAX_J`]). Left out: 0, so any round that reaches the bone breaks
+    /// it; a pack that wants pistol rounds to leave a bone whole sets it higher. Refused
+    /// without `bone_radius`. Not written when left out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fracture_above_j: Option<f64>,
 }
 
 impl Default for HitZone {
@@ -141,6 +156,8 @@ impl Default for HitZone {
             damage: 1.0,
             down_above_j: None,
             limb: None,
+            bone_radius: None,
+            fracture_above_j: None,
         }
     }
 }
@@ -159,7 +176,9 @@ impl HitZone {
     /// | `arm_left`, `arm_right` | 0.44 to 0.80 | 0.18 | -0.72, +0.72 | 0.6 | | arm |
     /// | `leg_left`, `leg_right` | 0.05 to 0.47 | 0.40 | -0.35, +0.35 | 0.6 | | leg |
     ///
-    /// (`radius` and `offset` are shares of the body's radius.)
+    /// (`radius` and `offset` are shares of the body's radius.) None declares a bone: a pack
+    /// gives its thigh and upper arm zones `bone_radius` and `fracture_above_j`
+    /// (`docs/design/ballistics.md`, *Bodies*).
     pub fn defaults() -> [HitZone; 8] {
         [
             zone("head", [0.86, 1.00, 0.40, 0.0], 4.0, Some(80.0), None),
@@ -256,12 +275,48 @@ impl HitZone {
                 " joules",
             )?;
         }
+        if let Some(share) = self.bone_radius {
+            if !(share.is_finite() && share > 0.0) || share > 1.0 {
+                return Err(ctx.invalid(
+                    format!("{at}.bone_radius"),
+                    share,
+                    "it must be a finite number above 0 and at most 1 (a share of the zone's \
+                     radius: 0.25 is a femur in a thigh)",
+                ));
+            }
+            if self.limb.is_none() {
+                return Err(ctx.invalid(
+                    format!("{at}.bone_radius"),
+                    share,
+                    "a broken bone disables a limb, so a zone with a bone needs `limb` \
+                     (arm_left, arm_right, leg_left, leg_right); add `limb` or leave \
+                     `bone_radius` out",
+                ));
+            }
+        }
+        if let Some(joules) = self.fracture_above_j {
+            ctx.range(
+                format!("{at}.fracture_above_j"),
+                joules,
+                0.0,
+                ZONE_FRACTURE_MAX_J,
+                " joules",
+            )?;
+            if self.bone_radius.is_none() {
+                return Err(ctx.invalid(
+                    format!("{at}.fracture_above_j"),
+                    joules,
+                    "it says with how much energy left a round breaks the bone, but the zone \
+                     has no bone: add `bone_radius` or leave `fracture_above_j` out",
+                ));
+            }
+        }
         Ok(())
     }
 }
 
 /// One row of [`HitZone::defaults`]: its name, `[from, to, radius, offset]`, its damage and
-/// what downs at once or is a limb.
+/// what downs at once or is a limb. No default declares a bone.
 fn zone(
     name: &str,
     [from, to, radius, offset]: [f64; 4],
@@ -278,6 +333,8 @@ fn zone(
         damage,
         down_above_j,
         limb,
+        bone_radius: None,
+        fracture_above_j: None,
     }
 }
 

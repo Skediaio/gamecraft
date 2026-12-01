@@ -345,8 +345,9 @@ without a `hit_zones` and without a `plates` component is what it always was: on
 ### The data
 
 - **`hit_zones`** component, on a character: `{"type": "hit_zones", "zones": [{name, from, to,
-  radius, offset?, damage?, down_above_j?, limb?}]}`. The body's zones that replace a default of
-  the same name or add one (at most 24 beside the eight). Each is a capsule in the **body's own
+  radius, offset?, damage?, down_above_j?, limb?, bone_radius?, fracture_above_j?}]}`. The
+  body's zones that replace a default of the same name or add one (at most 24 beside the
+  eight). Each is a capsule in the **body's own
   frame**: along the axis its posture gives the body (the capsule a shot is tested against first:
   *Stance*, `design/stance.md`), from the sole (0) to the crown (1), however it stands, crouches,
   leans or lies; `from` and `to` are the band of that length it covers; `radius` and `offset` are
@@ -358,7 +359,13 @@ without a `hit_zones` and without a `plates` component is what it always was: on
   `damage` is what a hit there counts, as a multiple of `damage_per_joule` (0 to 100, default 1);
   `down_above_j` downs the character at once when a hit leaves at least that many joules there;
   `limb` (`arm_left`, `arm_right`, `leg_left`, `leg_right`) says a round through it lowers that
-  limb's function.
+  limb's function. On a limb's zone only, `bone_radius` (a share of the zone's radius, above 0
+  and at most 1) puts a **bone** in it: a capsule on the zone's axis that wide (0.25: a femur
+  3 cm across in a thigh 12 cm wide), which a round that passes within it breaks; and
+  `fracture_above_j` (0 to 1e9) says how much energy, joules, the round must still carry when
+  it reaches the bone (left out: 0, any round that reaches it). Both are written only when
+  set, `bone_radius` is refused without `limb` and `fracture_above_j` without `bone_radius`,
+  each naming the field.
 
   The defaults (`HitZone::defaults`; a person of 1.8 m with the capsule's default radius of 0.3 m,
   the shares hold for any size; tuning):
@@ -371,6 +378,9 @@ without a `hit_zones` and without a `plates` component is what it always was: on
   | `pelvis` | 0.50 to 0.58 | 0.57 | 0 | 0.8 | | |
   | `arm_left`, `arm_right` | 0.44 to 0.80 | 0.18 | -0.72, +0.72 | 0.6 | | arm |
   | `leg_left`, `leg_right` | 0.05 to 0.47 | 0.40 | -0.35, +0.35 | 0.6 | | leg |
+
+  No default declares a bone: a world that says nothing about bones plays and hashes as it
+  did (below, *What a pack declares*).
 
   Standing, the head is a sphere of 24 cm centred 1.67 m over the feet, the thorax 38 cm wide
   from the ribs to the shoulders, the arms 11 cm wide at the sides, the legs 24 cm each, meeting
@@ -426,11 +436,35 @@ without a `hit_zones` and without a `plates` component is what it always was: on
    raises them yet). The worse arm's loss multiplies the character's dispersion by
    `1 + 2 * (1 - function)` and takes its aim below half: a rifle is held with both hands. The
    worse leg's loss multiplies its speed by `1 - 0.75 * (1 - function)`.
+6. **Bones** (2026-12-01). A limb's zone with `bone_radius` has a bone on its axis, that share
+   of the zone's own width (never wider than the zone as the body holds it). A round whose way
+   through the zone passes within the bone, and that reaches it with at least
+   `fracture_above_j` left, **breaks** it. The energy it has that far in is what it carried
+   into the zone less what it spent on the way, evenly over its depth (a round with no depth
+   of its own keeps all it has until it stops). A broken limb's function is gone at once,
+   whatever share of its depth the round spent there, and the bone stays broken (nothing mends
+   it yet):
+   - **A broken leg carries no weight.** The character is prone at once, at the prone notch
+     (`stance: "prone"`: up on the elbows, where it can still crawl and shoot), not at the
+     stance's own pace; it rises no further while the bone is broken, whatever its input asks
+     (`stance: "stand"`, `stance_adjust`, a press of `jump`: held at the notch, not refused, so
+     an input that keeps asking to stand loses nothing else), it cannot run or jump, and it
+     crawls at the leg-wound rule: a quarter of the walking speed for the prone notch and a
+     quarter of that for the leg with no function left (0.10 m/s for the default character).
+   - **A broken arm cannot hold a rifle**: the aim is taken and the shots widen, exactly as for
+     an arm a round disabled without a bone. The body stands.
+
+   A round that passes outside the bone leaves it whole and costs the limb its share of depth,
+   as before: a leg spent to 0 by flesh wounds is not a broken one, and the character stands
+   and shuffles on it. That is the research's point (Salvo, *armour and wounds* 2.3): a rifle
+   bullet that hits a long bone comminutes it, handgun bullets far less reliably, and no
+   per-bone energy threshold is published, so *bone hit* is its own fact beside *energy
+   deposited*. A `fracture` event says it.
 
 Stated numbers that are tuning: the default table (the shares, 4 for the head, 80 J and
-2500 J), `BLUNT_SHARE` 0.1, 2 and 0.5 for the arms, 0.75 for the legs, and at most 16 zones and
-plates met in one body before the next stops the round. No bleed-out: a wound costs what the
-round left, once.
+2500 J), `BLUNT_SHARE` 0.1, 2 and 0.5 for the arms, 0.75 for the legs, at most 16 zones and
+plates met in one body before the next stops the round, and for bones a quarter of the zone
+and 50 J (below). No bleed-out: a wound costs what the round left, once.
 
 With the table and the defaults: a 5.56 (M855: 5.7 mm, penetrator 0.6, 0.25 m of depth) at 100 m
 (1335 J) is stopped by 6.35 mm of mild steel on the thorax (31 J/mm2 against 34) and by 20 mm of
@@ -448,6 +482,10 @@ stops 6 cm into the leg of the one behind.
 - `penetrate` gains `zone`: the zone of a body it went through (then `material` is left out: a
   body is not a material) or the zone a plate it went through covers.
 - `down` gains `zone`: the zone of the hit that downed the character.
+- `fracture`: `{target, limb, zone, point}`, when a round broke the bone of `target`'s `limb`
+  in the zone `zone` of its body, at `point` (where it met the bone, world metres). It comes
+  before the round's final `hit`, with the other events of the body, and before the
+  `penetrate` of the zone it left. It has no `who`: the shooter is the `hit`'s.
 - `ricochet` off a plate has the character as `target` and the plate's `material`.
 
 Triggers take them as ever (`$target` is the character). The bodies a round went through lose
@@ -460,8 +498,10 @@ their health and limbs before the final `hit` is listed; their `down` events com
   streams *Materials* uses, forked by the round's id and its `turns`. A round meets at most 16
   zones and plates in one body.
 - The state hash gains, each under a mark of its own written only when there is any: the
-  function of the limbs below sound, and the depth a round in flight has left once it has been
-  through tissue. The zone and plate data is document data (in the text of the world).
+  function of the limbs below sound, the broken bones (a leg spent to 0 and a leg broken are
+  not the same state: the second keeps the body prone), and the depth a round in flight has
+  left once it has been through tissue. The zone, plate and bone data is document data (in
+  the text of the world).
 - The walk runs only for a round that enters the capsule of a character with hit zones: nothing
   is done per tick. The wasmcheck scenario `hit-zones` (a round through one soldier's leg into
   the next, through a helmet into a head, one a plate stops, one into the head of a soldier lying
@@ -476,6 +516,17 @@ their health and limbs before the final `hit` is listed; their `down` events com
   `right` on `thorax` too); nobody else.
 - `tissue_depth_m` on each launcher beside `diameter_mm` and `penetrator`: M855 0.25, M43 0.60,
   M80 0.65. A launcher without it fires rounds that stop in the first zone.
+- **Bones**, for a realistic pack: `bone_radius` 0.25 and `fracture_above_j` 50 on the thigh
+  (`leg_left`, `leg_right`) and the upper-arm (`arm_left`, `arm_right`) zones, each row
+  repeating its default. The share is anatomy (a femur 2.5 to 3 cm across in a thigh of about
+  15 cm; a humerus likewise in an upper arm), and 50 J is a floor that lets any rifle round
+  that reaches the bone break it. **No per-bone threshold is published** (the outcome depends
+  on where along the bone the hit lands, on the bone and on the round's attitude), so the
+  number is tuning: a pack that wants pistol rounds to leave a bone whole, as they mostly do
+  (a 9 mm at 50 m reaches a thigh's bone with about 400 J, a 5.56 at 100 m with about 850 J,
+  at 300 m with about 500 J), sets `fracture_above_j` near 400. The tibia and the forearm are
+  not zones of the default body; a pack that splits a leg into thigh and shin gives the shin
+  its own row and a higher threshold.
 
 ## Open
 
@@ -487,6 +538,8 @@ their health and limbs before the final `hit` is listed; their `down` events com
 - Animation of aiming and firing (M6).
 - Sound of shots (M8): the simulation side is built (2026-11-29, `sound.md`: levels,
   propagation and who hears, without playback).
+- A medic: nothing raises a limb's function or mends a bone. A broken leg keeps the body prone
+  and a disabled arm takes the aim until the simulation stops (`decisions.md`, 2026-12-01).
 
 ## As built (2026-11-18)
 

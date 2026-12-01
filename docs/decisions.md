@@ -3026,6 +3026,45 @@ the simulation; nothing of it is in the document.
   for a body that stands. The window also mutes the key until it is let go and turns a toggled
   crouch or prone off, so for a player the press stands up and never jumps.
 
+### 2026-12-01: A broken bone is its own fact beside the energy a round leaves, and a broken leg holds the body prone
+
+The body model of hit zones (2026-11-29) lowers a limb's function by the share of a round's
+depth spent in its zone, so a round that stops in a thigh leaves the leg with no function and
+the character standing on it at 0.4 m/s; and nothing said whether the bone was hit
+(`design/ballistics.md`, *Bodies*). The ballistics research is clear that these are different
+wounds: a rifle bullet that hits a long bone directly comminutes it, a handgun bullet far less
+reliably, and **no per-bone energy threshold is published**, so a simulation must not infer a
+fracture from the energy deposited.
+
+- **A bone is a capsule on the zone's axis, `bone_radius` of the zone's width; a round whose
+  way through the zone passes within it, and that reaches it with `fracture_above_j` left,
+  breaks it.** Chosen over a threshold on the energy deposited in the zone: the research says
+  *bone hit* is a flag of its own. The energy is checked where the round meets the bone, not
+  where it enters the zone, because a round spends its energy on the way. 0.25 of the zone
+  (a femur 3 cm across in a thigh 12 cm wide) is anatomy; 50 J is a floor that lets any rifle
+  round that reaches the bone break it, tuning, and a pack that wants pistol rounds to leave
+  the bone whole sets it near 400 J.
+- **The defaults declare no bone; a pack gives the thighs and upper arms theirs.** Chosen over
+  bones in the default body so that no world's file text, no pinned hash and the wasmcheck
+  `hit-zones` scenario stay as they were: a fracture is a pack's realism setting (Salvo), not
+  a change every game takes unasked.
+- **Broken is a flag of the simulation beside the limb's function, under its own mark in the
+  state hash, written only when any bone is broken.** A leg spent to no function by flesh
+  wounds and a leg broken are both 0.0, and only the second keeps the body prone: without the
+  flag the stance rule could not tell them apart, and a hash that did not carry it would let
+  two worlds with different futures replay to one value.
+- **A broken leg drops the body at once, at the prone notch, and holds it there; the input is
+  clamped, not refused.** At once, as a fall would drop it, because a leg that carries no
+  weight does not lower itself over a second; at the prone notch up on the elbows because the
+  character can still crawl and shoot. Clamped rather than refused because the window's record
+  always carries `stance: "stand"` and the behaviours write their inputs inside the
+  simulation: a refusal would turn every later input of a wounded character away, its crawl
+  too. `sim.state` shows the body as `prone` and `limbs.broken` says why.
+- **The `fracture` event has no `who` and no trigger yet.** It says what broke and where; the
+  shooter is the `hit`'s. A `When::Fracture` waits for a pack that wants a scenario to react
+  to it.
+- **Nothing mends a bone or raises a limb's function** (no medic): *Open*.
+
 ## Open
 
 ### Physics: own or an existing library (blocks M4)

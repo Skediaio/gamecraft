@@ -1018,7 +1018,7 @@ const KINDS: &[Kind] = &[
                   one volume. On a character only.",
         fields: HIT_ZONES_FIELDS,
         minimal: || json!({"type": "hit_zones"}),
-        example: || json!({"type": "hit_zones", "zones": [{"name": "head", "from": 0.84, "to": 1.0, "radius": 0.45, "damage": 5, "down_above_j": 60}]}),
+        example: || json!({"type": "hit_zones", "zones": [{"name": "head", "from": 0.84, "to": 1.0, "radius": 0.45, "damage": 5, "down_above_j": 60}, {"name": "leg_right", "from": 0.05, "to": 0.47, "radius": 0.4, "offset": 0.35, "damage": 0.6, "limb": "leg_right", "bone_radius": 0.25, "fracture_above_j": 50}]}),
     },
     Kind {
         kind: "plates",
@@ -1048,7 +1048,8 @@ const KINDS: &[Kind] = &[
 
 const HIT_ZONES_FIELDS: &[Field] = &[field(
     "zones",
-    "[{name, from, to, radius, offset?, damage?, down_above_j?, limb?}, ...]",
+    "[{name, from, to, radius, offset?, damage?, down_above_j?, limb?, bone_radius?, \
+     fracture_above_j?}, ...]",
     None,
     "The zones that replace a default of the same name or add one, at most 24 beside the \
      eight defaults. Each: `name` (a plain name, at most 32 characters: the events say it and \
@@ -1058,8 +1059,13 @@ const HIT_ZONES_FIELDS: &[Field] = &[field(
      0; radius plus the offset at most 1); `damage`, what a hit there counts beside \
      `damage_per_joule` (0 to 100, default 1); `down_above_j`, a hit that leaves at least this \
      many joules there downs the character at once; `limb`, `arm_left`, `arm_right`, `leg_left` \
-     or `leg_right`: a round that goes through it lowers that limb's function (design/\
-     ballistics.md, Bodies).",
+     or `leg_right`: a round that goes through it lowers that limb's function; `bone_radius`, on \
+     a limb's zone only, a bone on the zone's axis this wide as a share of the zone's radius \
+     (above 0 and at most 1; 0.25 for a femur in a thigh) that a round passing within it breaks: \
+     the limb's function is gone at once, and a broken leg keeps the body prone; \
+     `fracture_above_j`, the energy the round must still carry when it reaches the bone (default \
+     0: any round that reaches it; a pack sets it higher to let pistol rounds leave the bone \
+     whole), refused without `bone_radius` (design/ballistics.md, Bodies).",
 )];
 
 const PLATES_FIELDS: &[Field] = &[field(
