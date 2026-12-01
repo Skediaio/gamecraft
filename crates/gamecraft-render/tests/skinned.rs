@@ -370,6 +370,51 @@ fn vest() -> Vec<u8> {
     pack_glb(&serde_json::to_vec(&doc).unwrap(), Some(&bin)).unwrap()
 }
 
+/// A garment skinned on the base body's skeleton in two primitives under two materials: the
+/// vest's box over the chest, bound to `spine_03`, and a belt over the pelvis, bound to
+/// `pelvis`. Two items of one skin. It declares that it hides the wearer's torso.
+fn coat() -> Vec<u8> {
+    let bytes = body();
+    let (text, bin) = split_glb(&bytes).unwrap();
+    let mut bin = bin.unwrap().to_vec();
+    let mut doc: Value = serde_json::from_slice(text).unwrap();
+    let joints = doc["nodes"].as_array().unwrap();
+    let joint = |name: &str| joints.iter().position(|n| n["name"] == name).unwrap() as u16;
+    let spine = joint("spine_03");
+    let pelvis = joint("pelvis");
+    doc["animations"] = json!([]);
+    doc["meshes"] = json!([]);
+    // The body's region nodes go (they show the meshes that are no more): the joints and the
+    // sockets stay.
+    doc["nodes"].as_array_mut().unwrap().truncate(74 + 8);
+    let vest = box_mesh(
+        &mut doc,
+        &mut bin,
+        "coat",
+        ([-0.27, 1.1, -0.17], [0.27, 1.52, 0.09], [0.0; 3]),
+        (Some(spine), [0.3, 0.35, 0.2]),
+    );
+    let belt = box_mesh(
+        &mut doc,
+        &mut bin,
+        "belt",
+        ([-0.31, 0.95, -0.2], [0.31, 1.08, 0.12], [0.0; 3]),
+        (Some(pelvis), [0.1, 0.1, 0.1]),
+    );
+    let node = doc["nodes"].as_array().unwrap().len();
+    doc["nodes"].as_array_mut().unwrap().push(json!({
+        "name": "coat", "mesh": vest, "skin": 0
+    }));
+    doc["nodes"].as_array_mut().unwrap().push(json!({
+        "name": "belt", "mesh": belt, "skin": 0
+    }));
+    doc["scenes"][0]["nodes"] = json!([0, node, node + 1]);
+    doc["asset"]["extras"] = json!({"gamecraft": {"gear": {"hides": ["body_torso"]}}});
+    // The buffer grew with the two accessors.
+    doc["buffers"] = json!([{"byteLength": bin.len()}]);
+    pack_glb(&serde_json::to_vec(&doc).unwrap(), Some(&bin)).unwrap()
+}
+
 /// A rigid helmet: a dark box over the crown of the head, its origin the crown (where the
 /// body's `socket_head` is), to mount on `socket_head`.
 fn helmet() -> Vec<u8> {
@@ -1514,6 +1559,91 @@ fn gear_follows_the_wearer() {
         stand.y0
     );
     assert!(crouch.height() < stand.height());
+}
+
+/// A garment of two skinned primitives under two materials is two items of one skin, and each
+/// takes the wearer's palette once per instance: nothing is refused (a coat of twelve prims
+/// said "instance 1 of an item with 1" at every frame), and when the instance list changes
+/// the items are given their matrices again: they move with their wearer.
+#[test]
+fn a_garment_of_several_prims_is_posed_in_each_of_its_items() {
+    let Some((_gpu, mut r)) = gpu() else {
+        return;
+    };
+    let bytes = body();
+    let coat = coat();
+    let data = parse(&coat);
+    assert!(data.wearable, "the coat is worn on the canonical skeleton");
+    assert_eq!(data.gear_hides, ["body_torso"]);
+    r.provide_asset(BODY, bytes.clone());
+    r.provide_asset("characters/coat.glb", coat.clone());
+    let (mut world, hf) = flat();
+    let mut sockets = measured(BODY, &bytes);
+    for (asset, own) in measured("characters/coat.glb", &coat) {
+        sockets.insert(asset, own);
+    }
+    world.set_model_sockets(sockets);
+    let mut model = Model::of(BODY);
+    model.attachments = vec![gamecraft_world::attachments::Attachment::new(
+        "chest",
+        "characters/coat.glb",
+    )];
+    let id = world
+        .add_entity(EntityDraft {
+            name: "Coated".into(),
+            components: vec![
+                Component::Character(Character::default()),
+                Component::Model(model),
+            ],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    // The same character without the coat: what the coat adds to a picture is its own.
+    let mut plain = world.clone();
+    let bare = plain.entity_mut(id).unwrap();
+    bare.model_mut().unwrap().attachments.clear();
+    assert_eq!(r.sync(&world, Some(&hf)), body_problems());
+    let coated_standing = picture(&mut r, side(), 0.0);
+    println!("coated, standing: {:?}", coated_standing.problems);
+    assert_eq!(
+        coated_standing.problems,
+        body_problems(),
+        "the coat's two items each take the wearer's palette once: nothing is refused"
+    );
+    assert_eq!(r.skinned_items(), 3, "the body's item and the coat's two");
+    assert_eq!(r.sync(&plain, Some(&hf)), body_problems());
+    let plain_standing = picture(&mut r, side(), 0.0);
+    // The wearer moves a metre to its left: the lists change, matrices and palettes go
+    // together, and the coat comes along.
+    for w in [&mut world, &mut plain] {
+        w.entity_mut(id).unwrap().position = [0.0, 0.0, 1.0];
+    }
+    assert_eq!(r.sync(&world, Some(&hf)), body_problems());
+    let coated_moved = picture(&mut r, side(), 0.1);
+    assert_eq!(coated_moved.problems, body_problems());
+    assert_eq!(r.sync(&plain, Some(&hf)), body_problems());
+    let plain_moved = picture(&mut r, side(), 0.1);
+    let coat_in = |coated: &Picture, bare: &Picture| {
+        Mask::of(coated, bare, ground_row() - 6).expect("the coat is drawn")
+    };
+    let standing = coat_in(&coated_standing, &plain_standing);
+    let moved = coat_in(&coated_moved, &plain_moved);
+    let centre = |m: &Mask| (m.x0 + m.x1) as f64 / 2.0;
+    let (x0, _) = pixel(&side(), [0.0, 1.3, 0.0]);
+    let (x1, _) = pixel(&side(), [0.0, 1.3, 1.0]);
+    let shift = centre(&moved) - centre(&standing);
+    println!(
+        "the coat standing {standing:?} (centre column {}), moved {moved:?} (centre {}): \
+         {} px, the wearer's column {x0} then {x1}",
+        centre(&standing),
+        centre(&moved),
+        shift
+    );
+    assert!(
+        (shift - (x1 - x0)).abs() <= 4.0,
+        "the coat moved as far as its wearer: {shift} px against the wearer's {}",
+        x1 - x0
+    );
 }
 
 /// The character the camera looks through has its own body left out of its skinned item: the

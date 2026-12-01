@@ -2790,7 +2790,16 @@ impl WorldRenderer {
                 continue;
             };
             if group.on_skeleton {
-                let mut given: Vec<Cow<'_, [Mat4]>> = Vec::with_capacity(group.ids.len());
+                // Per skin of the gear, the palette of each listed wearer in the order of the
+                // list: one per instance, whatever the number of the gear's skinned items
+                // (every item takes the list whole: one palette per item was refused past the
+                // first instance, and on a changed list took the matrices with it).
+                let skins: BTreeSet<usize> = group
+                    .items
+                    .iter()
+                    .filter_map(|item| item.skin.map(|s| s.skin))
+                    .collect();
+                let mut per_skin: BTreeMap<usize, Vec<Cow<'_, [Mat4]>>> = BTreeMap::new();
                 for (at, id) in group.ids.iter().enumerate() {
                     if group.left_out.contains(&at) {
                         continue;
@@ -2816,11 +2825,8 @@ impl WorldRenderer {
                     else {
                         continue;
                     };
-                    for item in group.items.iter().filter(|item| item.skin.is_some()) {
-                        let Some(skin) = item.skin else {
-                            continue;
-                        };
-                        let Some(bound) = m.skins.get(skin.skin) else {
+                    for &skin in &skins {
+                        let Some(bound) = m.skins.get(skin) else {
                             continue;
                         };
                         let Some(one) =
@@ -2829,24 +2835,24 @@ impl WorldRenderer {
                             continue;
                         };
                         if let Some(one) = one.into_iter().next() {
-                            given.push(one);
+                            per_skin.entry(skin).or_default().push(one);
                         }
                     }
                 }
-                if given.is_empty() {
-                    continue;
-                }
                 for item in &group.items {
-                    let outcome = match item.skin {
-                        Some(_) if group.resend => renderer
-                            .set_skinned_instances(item.item, &group.instances, &as_slices(&given))
+                    let given = item.skin.and_then(|s| per_skin.get(&s.skin));
+                    let outcome = match (item.skin, given) {
+                        (Some(_), Some(given)) if group.resend => renderer
+                            .set_skinned_instances(item.item, &group.instances, &as_slices(given))
                             .map(|_| given.len()),
-                        Some(_) => send_palettes(renderer, item.item, &as_slices(&given)),
-                        None if group.resend => {
+                        (Some(_), Some(given)) => {
+                            send_palettes(renderer, item.item, &as_slices(given))
+                        }
+                        (None, _) if group.resend => {
                             renderer.set_instances(item.item, &group.instances);
                             Ok(0)
                         }
-                        None => Ok(0),
+                        _ => Ok(0),
                     };
                     if let Err(e) = outcome {
                         refused = Some(e);
