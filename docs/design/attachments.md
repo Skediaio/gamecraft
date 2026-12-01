@@ -72,6 +72,19 @@ A mount is at most **8 levels deep** (`MAX_ATTACHMENT_DEPTH`) and an entity carr
 hash: the field is written only when there is one. Prefab overrides replace the whole component,
 attachments included, as for any component.
 
+## Gear on a character
+
+Built 2026-12-01 (`design/characters.md`, *Drawing*): a character's attachment whose model is
+**skinned on the canonical skeleton** (a uniform, a vest, boots) is gear worn on the skeleton.
+Its `socket` only says who wears it: the item is drawn in the **wearer's frame**, not on the
+socket's, and its joints take the **wearer's palette**, remapped by joint name; the body
+regions it covers fully are declared in the gear file (`asset.extras.gamecraft.gear.hides`)
+and not drawn while it is worn. A **rigid** attachment on a socket under a joint
+(`socket_head`, `socket_hand_r`) follows the joint when the body is posed: the socket's frame
+moved by how far the joint moved from its rest. On a body that is not posed (no rig, no
+posture handed over) a mount stands as it always did. Nothing of this is in a document or a
+hash: it is how the picture draws the same attachments.
+
 ## Where it lands
 
 The attachment's frame is composed in `f64` through `glam`'s `libm` maths, the same bits on

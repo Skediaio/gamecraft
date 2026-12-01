@@ -57,8 +57,8 @@ mod terrain_cache;
 pub use controls::{config_dir, user_controls_file};
 pub use docs::{CommandDoc, ParamDoc};
 pub use host::{
-    Access, CameraRequest, DEFAULT_MAX_WORLD_BYTES, Frame, Host, Indexer, PictureShadowFilter,
-    Pictures, ProjectIndex, RenderRequest, Rendered, hidden_body,
+    Access, BodyState, CameraRequest, DEFAULT_MAX_WORLD_BYTES, Frame, Host, Indexer,
+    PictureShadowFilter, Pictures, ProjectIndex, RenderRequest, Rendered, hidden_body,
 };
 pub use lines::{Line, read_line};
 #[cfg(not(target_arch = "wasm32"))]

@@ -17,6 +17,7 @@ use gamecraft_project::skin::{self, MAX_JOINTS, Skeleton};
 use gamecraft_project::textures::pack_glb;
 use gamecraft_project::{inspect, lod};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 const ARMATURE: usize = 0;
 const JOINT_A: usize = 1;
@@ -849,6 +850,49 @@ fn the_animations_of_the_file_are_listed_with_the_joints_they_move() {
     );
     // A file without animations lists none.
     assert!(plank().inspect().unwrap().animations.is_empty());
+}
+
+/// What the file says of its clips and of a skin's joint names in `extras.gamecraft` is read
+/// from its JSON: a clip's speed (a number above 0) and whether it loops, each by the clip's
+/// name; a skin's name map from canonical names to the file's. A value of another kind is as
+/// good as one that is absent, and a file without them says nothing.
+#[test]
+fn the_extras_of_the_clips_and_of_a_skin_s_names_are_read() {
+    let json = br#"{"animations": [
+        {"name": "walk", "extras": {"gamecraft": {"speed_mps": 1.6, "loop": true}}},
+        {"name": " ", "extras": {"gamecraft": {"speed_mps": -1, "loop": "yes"}}},
+        {}],
+        "skins": [{"name": "Armature", "extras": {"gamecraft": {"humanoid":
+            {"pelvis": "Hips", "thigh_l": 7, "head": ""}}}}]}"#;
+    let said = skin::clip_extras(json);
+    assert_eq!(said.len(), 3, "{said:?}");
+    assert_eq!(
+        said[0],
+        (
+            "walk".to_string(),
+            skin::ClipExtras {
+                speed_mps: Some(1.6),
+                looped: Some(true)
+            }
+        )
+    );
+    assert_eq!(said[1].0, "animation 1", "a clip without a name");
+    assert_eq!(
+        said[1].1,
+        skin::ClipExtras::default(),
+        "wrong kinds are absent"
+    );
+    assert_eq!(said[2].0, "animation 2");
+    let names = skin::name_map(json, 0);
+    assert_eq!(
+        names,
+        [("pelvis".to_string(), "Hips".to_string())]
+            .into_iter()
+            .collect::<BTreeMap<_, _>>()
+    );
+    assert!(skin::name_map(json, 1).is_empty(), "no such skin");
+    assert!(skin::name_map(b"not json", 0).is_empty());
+    assert!(skin::clip_extras(b"not json").is_empty());
 }
 
 #[test]

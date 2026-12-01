@@ -1014,6 +1014,69 @@ fn walking_forward_moves_the_player_north_through_the_session() {
     );
 }
 
+/// The window hands the simulation's body of each character over for the picture, as the
+/// display has it: walking north is a velocity, the run and a crouch are handed over as the
+/// input and the interpolated posture have them, and a turn of the view is a turn rate over
+/// the last ticks.
+#[test]
+fn the_window_hands_each_character_s_body_over_for_its_picture() {
+    let mut game = Game::new(example_world());
+    let scout = game.player().unwrap();
+    game.key(Key::Forward, true);
+    frames(&mut game, 30);
+    let body = game
+        .bodies()
+        .get(&scout)
+        .copied()
+        .expect("the player's body");
+    assert!(body.grounded && !body.run, "{body:?}");
+    assert!(
+        (body.velocity[2] + 1.6).abs() < 0.05,
+        "walking north: {body:?}"
+    );
+    assert!(
+        (body.upright - 1.0).abs() < 1e-6 && body.reach_m == 0.0,
+        "{body:?}"
+    );
+    assert!(body.turn_rate_deg.abs() < 1e-6, "{body:?}");
+    // The run the input asks for.
+    game.key(Key::Run, true);
+    frames(&mut game, 5);
+    assert!(game.bodies()[&scout].run, "run handed over");
+    game.key(Key::Run, false);
+    game.key(Key::Forward, false);
+    // A crouch is handed over on the way down, then at its notch. The stance is asked for
+    // as a behaviour would (the default map's crouch key is the owner's to bind).
+    let _ = game
+        .session_mut()
+        .run("sim.input", &json!({"entity": scout.0, "stance": "crouch"}));
+    frames(&mut game, 10);
+    let body = game.bodies()[&scout];
+    assert!(body.upright < 1.0 && body.upright > 0.55, "{body:?}");
+    frames(&mut game, 40);
+    let body = game.bodies()[&scout];
+    assert!((body.upright - 0.55).abs() < 0.02, "crouched: {body:?}");
+    assert!(body.reach_m == 0.0 && body.velocity == [0.0; 3], "{body:?}");
+    // The mouse turns the body in a tick: the turn rate over the ticks kept says so.
+    let before = game
+        .session()
+        .current_world()
+        .entity(scout)
+        .unwrap()
+        .rotation_y_deg;
+    game.look(300.0, 0.0);
+    let turned = frames(&mut game, 3);
+    let after = game
+        .session()
+        .current_world()
+        .entity(scout)
+        .unwrap()
+        .rotation_y_deg;
+    println!("turned {turned} ticks: facing {before} -> {after}");
+    let body = game.bodies()[&scout];
+    assert!(body.turn_rate_deg.abs() > 1.0, "{body:?}");
+}
+
 #[test]
 fn pause_stops_the_ticks_and_restart_goes_back_to_the_start() {
     let mut game = Game::new(example_world());

@@ -172,6 +172,32 @@ pub struct Eye {
     pub looking_deg: f64,
 }
 
+/// What the running simulation has of a character's body when a picture is taken, for a
+/// renderer that poses the character's model (`docs/design/characters.md`): the posture, the
+/// velocity, whether the body is on the ground and whether its input asks to run, and how far
+/// the simulation puts a lying body's head end ahead of its feet. A renderer makes it a
+/// `gamecraft_render` motion with the character's measures and facing from the world. Plain
+/// numbers: nothing of it is kept in a document or hashed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BodyState {
+    /// How upright the body is: a share of the standing height, 0.1 to 1.
+    pub upright: f64,
+    /// -1 (leaning left) to 1 (leaning right).
+    pub lean: f64,
+    /// Where the head looks apart from the facing, degrees counter-clockwise.
+    pub head_yaw_deg: f64,
+    /// Where the head looks, degrees up from level.
+    pub head_pitch_deg: f64,
+    /// How far the simulation puts a lying body's head end ahead of its feet, metres.
+    pub reach_m: f64,
+    /// Metres per second, world axes.
+    pub velocity_mps: [f64; 3],
+    /// On the ground or on a solid.
+    pub grounded: bool,
+    /// The input asks to run.
+    pub run: bool,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct RenderRequest {
     /// Picture width, pixels, 16 to 4096.
@@ -203,6 +229,11 @@ pub struct RenderRequest {
     /// (`environment.set`); `None`, the world's, as the window shows it. A renderer applies it
     /// as `gamecraft_render::PictureRequest::exposure`.
     pub exposure: Option<f64>,
+    /// What the simulation has of each character's body ([`BodyState`]), by entity; empty
+    /// when nothing plays. A renderer poses a model skinned on the canonical skeleton with it,
+    /// as the window does (`gamecraft_render::WorldRenderer::set_bodies`); a character left
+    /// out stands tall and still.
+    pub bodies: Vec<(EntityId, BodyState)>,
 }
 
 /// A picture: PNG bytes and what the renderer says about it.

@@ -1,6 +1,8 @@
 //! glTF models on the CPU: a `.glb` or `.gltf` read into one merged triangle list per material
 //! with the node transforms applied, its PBR materials with the roles of their images, and the
-//! images decoded to RGBA8. Uploading is the renderer's job (`renderer.rs`).
+//! images decoded to RGBA8. A primitive with a skin is a list of its own with its joints and
+//! weights, where the file has its vertices ([`ModelData::skins`]). Uploading is the
+//! renderer's job (`renderer.rs`).
 //!
 //! Ported from VisionCraft's `apps/visioncraft/src/gltf_load.rs` (MIT): the walk over the
 //! scene's nodes, the merge per material, the normals made when a file has none and the
@@ -16,8 +18,11 @@
 //! `KHR_materials_transmission`.
 
 use crate::keyframes;
+use crate::locomotion::ClipInfo;
+use crate::rig::{CharacterRig, wearable};
 use gamecraft_project::lod::{self, Levels, LodSource};
 use gamecraft_project::model::{check_accessor, check_primitive, decode_uri, open};
+use gamecraft_project::skin;
 use glam::{Mat3, Mat4, Vec3};
 use std::collections::BTreeSet;
 
@@ -100,16 +105,29 @@ impl Default for ModelMaterial {
 
 /// All triangles of one material that the same levels of detail draw, in the model's own
 /// axes (the node transforms applied), and that move together: with the whole model, or with
-/// the animated node they are under.
+/// the animated node they are under. A skinned primitive's triangles ([`Prim::skin`]) are one
+/// list per skin: their positions are where the file has them (in its bind pose, the transform
+/// of their node not applied, as glTF skins), and they move with the palette of their instance,
+/// never with an animated node ([`Prim::mover`] is `None`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Prim {
     /// Index into [`ModelData::materials`].
     pub material: usize,
     /// The animated node the triangles move with ([`Animation::mover_of`]): they are in the
     /// model's own axes as the rest pose has them, and the item that draws them is turned by
-    /// that node's play. `None` for the triangles of a model at rest.
+    /// that node's play. `None` for the triangles of a model at rest, and always for a skinned
+    /// primitive: its triangles move with its joints.
     pub mover: Option<usize>,
-    /// Positions, metres.
+    /// The skin the primitive is bound to, an index into [`ModelData::skins`]; `None` for a
+    /// rigid primitive (or one whose skin was refused: it is drawn as a rigid one, said in
+    /// [`ModelData::warnings`]).
+    pub skin: Option<usize>,
+    /// Per vertex, the four joints that move it, rows of its skin's palette (indices into
+    /// [`SkinData::joints`]), the heaviest first; empty for a rigid primitive.
+    pub joints: Vec<[u16; INFLUENCES]>,
+    /// Per vertex, the weight of each of its joints, summing to 1; empty for a rigid primitive.
+    pub weights: Vec<[f32; INFLUENCES]>,
+    /// Positions, metres: where the file has them for a skinned primitive.
     pub positions: Vec<[f32; 3]>,
     /// Unit normals.
     pub normals: Vec<[f32; 3]>,
@@ -119,13 +137,55 @@ pub struct Prim {
     pub indices: Vec<u32>,
 }
 
+/// Influences kept per vertex: the heaviest of the file's sets ([`gamecraft_project::skin::INFLUENCES`]).
+pub const INFLUENCES: usize = skin::INFLUENCES;
+
+/// A skin of a model's file, as the renderer poses it: the joints of one palette, in its order.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SkinData {
+    /// The skin's index in the file.
+    pub index: usize,
+    /// The skin's name in the file, when it has one.
+    pub name: Option<String>,
+    /// The joints, the indices of their nodes in the file, in the order of the palette.
+    pub joints: Vec<usize>,
+    /// The joints' names, as [`SkinData::joints`] orders them: what a pose, a clip and gear
+    /// refer to. Empty for a joint without a name (said in [`ModelData::warnings`]).
+    pub names: Vec<String>,
+    /// Each joint's inverse bind matrix, model space from the joint's.
+    pub inverse_bind: Vec<Mat4>,
+    /// Whether the bind pose is the rest pose: the vertices are, in the bind pose, where the
+    /// file has them, and a palette of identity matrices draws them unchanged.
+    pub bind_is_rest: bool,
+}
+
 /// A model read into plain CPU data.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ModelData {
     /// One triangle list per material and set of levels that draw it. A model with levels of
     /// detail keeps them apart: one list for the geometry of each level, one for the geometry
-    /// every level shares ([`ModelData::lods`]).
+    /// every level shares ([`ModelData::lods`]). A skinned primitive is a list of its own per
+    /// skin ([`Prim::skin`]).
     pub prims: Vec<Prim>,
+    /// The skins of the file that were read, in the order of the file (empty for a model
+    /// without skins, and for one whose every skin was refused).
+    pub skins: Vec<SkinData>,
+    /// The rig of a character's model: its skin's skeleton with the stance roles found by
+    /// name, the stance clips and the locomotion clips ([`CharacterRig::of`]). `None` for a
+    /// model without a canonical humanoid skin or without stance clips: a character wearing
+    /// it is drawn in its bind pose, and [`ModelData::rig_missing`] says why (said when a
+    /// character shows the model, as a static one needs no pose).
+    pub rig: Option<CharacterRig>,
+    /// Why a skinned model has no rig ([`ModelData::rig`]); `None` when it has one or no skin.
+    pub rig_missing: Option<String>,
+    /// The model is gear worn on the canonical skeleton: its skin has every stance role's
+    /// joint ([`CharacterRig::wearable`]). A character's attachment in such a model is drawn
+    /// in the wearer's frame with the wearer's palette; a character's own model in it is drawn
+    /// in its bind pose unless it has its own rig.
+    pub wearable: bool,
+    /// What the file declares in `asset.extras.gamecraft.gear.hides`: the nodes of the wearer
+    /// not drawn while it wears the model ([`gamecraft_project::skin::gear_hides`]).
+    pub gear_hides: Vec<String>,
     /// The materials (the last one is glTF's default, for primitives without one).
     pub materials: Vec<ModelMaterial>,
     /// Encoded (PNG or JPEG) bytes per glTF image.
@@ -538,12 +598,55 @@ pub fn parse_hidden(
         }
         animation
     });
+    // The skins, read once over every primitive the walk reaches ([`skin::read`]), as the host
+    // reads them: a skinned primitive keeps the positions of the file and its joints and
+    // weights. A skin that was refused is said ([`ModelData::warnings`]) and its primitives
+    // are rigid ones, as before.
+    let nodes: Vec<gltf::Node> = doc.nodes().collect();
+    let visits = lod::walk(&doc, &plan)?;
+    let skeleton = doc
+        .skins()
+        .next()
+        .is_some()
+        .then(|| skin::read(&doc, &visits, &data));
+    // Per skin of the file, where it is in `out.skins` (`None`: refused, or none).
+    let mut skin_at: Vec<Option<usize>> = Vec::new();
+    if let Some(skeleton) = &skeleton {
+        warnings.extend(skeleton.warnings.iter().cloned());
+        warnings.extend(skeleton.refused.values().cloned());
+        let count = doc.skins().count();
+        skin_at.resize(count, None);
+        let name_of = |node: usize| {
+            nodes
+                .get(node)
+                .and_then(|n| n.name())
+                .unwrap_or_default()
+                .to_string()
+        };
+        for mine in &skeleton.skins {
+            if let Some(at) = skin_at.get_mut(mine.index) {
+                *at = Some(out.skins.len());
+            }
+            out.skins.push(SkinData {
+                index: mine.index,
+                name: mine.name.clone(),
+                joints: mine.joints.clone(),
+                names: mine.joints.iter().map(|&n| name_of(n)).collect(),
+                inverse_bind: mine
+                    .inverse_bind
+                    .iter()
+                    .map(|m| Mat4::from_cols_array(&m.map(|x| x as f32)))
+                    .collect(),
+                bind_is_rest: mine.bind_is_rest(),
+            });
+        }
+    }
     let mut vertices = 0usize;
     let mut level_lo = vec![[f64::INFINITY; 3]; plan.levels];
     let mut level_hi = vec![[f64::NEG_INFINITY; 3]; plan.levels];
     let mut drawn_at: Vec<u8> = Vec::new();
-    for visit in lod::walk(&doc, &plan)? {
-        let p = visit.primitive;
+    for visit in &visits {
+        let p = visit.primitive.clone();
         check_primitive(&p)?;
         let r = p.reader(data);
         let Some(pos) = r.read_positions() else {
@@ -554,10 +657,27 @@ pub fn parse_hidden(
         if vertices > MAX_VERTICES {
             return Err(format!("the model has more than {MAX_VERTICES} vertices"));
         }
+        // A primitive of a node with a skin that was read, with its joints and weights: drawn
+        // through its skin, its positions as the file has them.
+        let skinned = skeleton.as_ref().and_then(|s| {
+            let (skin, vertices) = s.vertices_of(visit.node, p.index())?;
+            skin_at.get(skin.index)?.map(|at| (at, vertices))
+        });
+        // Where the bind pose puts a skinned primitive's vertices (one pass over them, as the
+        // host measures the model); `None` for a rigid primitive, which its node places.
+        let bind: Option<Vec<[f64; 3]>> = skinned.and_then(|(_, _)| {
+            skeleton
+                .as_ref()
+                .and_then(|s| s.points_of(visit.node, p.index(), &pos))
+                .map(Iterator::collect)
+        });
         // The size is measured over every vertex of a level, as the host measures the model.
         for k in lod::levels_of(visit.drawn_at) {
             if let (Some(lo), Some(hi)) = (level_lo.get_mut(k), level_hi.get_mut(k)) {
-                lod::extend_bounds(&visit.world, &pos, lo, hi);
+                match bind.as_deref() {
+                    Some(points) => lod::extend_with(points.iter().copied(), lo, hi),
+                    None => lod::extend_bounds(&visit.world, &pos, lo, hi),
+                }
             }
         }
         let count = u32::try_from(pos.len()).map_err(|_| "too many vertices")?;
@@ -620,18 +740,28 @@ pub fn parse_hidden(
         let xf = Mat4::from_cols_array(&visit.world.map(|v| v as f32));
         let normal_xf = Mat3::from_mat4(xf).inverse().transpose();
         let flip = xf.determinant() < 0.0;
-        // Geometry of the same material and the same levels joins one list; the triangles of an
-        // animated node (or of anything below one) are a list of their own: they move together,
-        // apart from the model.
-        let mover = animation.as_ref().and_then(|a| a.mover_of(visit.node));
+        // Geometry of the same material and the same levels joins one list; a skinned
+        // primitive only with one of its own skin; the triangles of an animated node (or of
+        // anything below one) are a list of their own: they move together, apart from the
+        // model. A skinned primitive moves with its joints, never with an animated node.
+        let mover = if skinned.is_some() {
+            None
+        } else {
+            animation.as_ref().and_then(|a| a.mover_of(visit.node))
+        };
+        let skin = skinned.map(|(at, _)| at);
         let at = match out.prims.iter().enumerate().position(|(i, q)| {
-            q.material == material && q.mover == mover && drawn_at.get(i) == Some(&visit.drawn_at)
+            q.material == material
+                && q.mover == mover
+                && q.skin == skin
+                && drawn_at.get(i) == Some(&visit.drawn_at)
         }) {
             Some(i) => i,
             None => {
                 out.prims.push(Prim {
                     material,
                     mover,
+                    skin,
                     ..Default::default()
                 });
                 drawn_at.push(visit.drawn_at);
@@ -642,21 +772,34 @@ pub fn parse_hidden(
             continue;
         };
         let base = u32::try_from(dst.positions.len()).map_err(|_| "too many vertices")?;
-        dst.positions.extend(
-            pos.iter()
-                .map(|&q| xf.transform_point3(Vec3::from(q)).to_array()),
-        );
-        dst.normals.extend(
-            normals
-                .iter()
-                .map(|&n| (normal_xf * Vec3::from(n)).normalize_or(Vec3::Y).to_array()),
-        );
-        dst.uvs.extend(uvs);
-        if flip {
-            for t in indices.as_chunks_mut::<3>().0 {
-                t.swap(1, 2);
+        match skinned {
+            // The bind pose is where the file has the vertices; a palette of identity matrices
+            // (the bind pose) leaves them there, as a rigid twin of the file draws them.
+            Some((_, vertices)) => {
+                dst.joints.extend(vertices.joints.iter().copied());
+                dst.weights
+                    .extend(vertices.weights.iter().map(|w| w.map(|x| x as f32)));
+                dst.positions.extend(pos.iter().copied());
+                dst.normals.extend(normals.iter().copied());
+            }
+            None => {
+                dst.positions.extend(
+                    pos.iter()
+                        .map(|&q| xf.transform_point3(Vec3::from(q)).to_array()),
+                );
+                dst.normals.extend(
+                    normals
+                        .iter()
+                        .map(|&n| (normal_xf * Vec3::from(n)).normalize_or(Vec3::Y).to_array()),
+                );
+                if flip {
+                    for t in indices.as_chunks_mut::<3>().0 {
+                        t.swap(1, 2);
+                    }
+                }
             }
         }
+        dst.uvs.extend(uvs);
         dst.indices.extend(indices.iter().map(|i| i + base));
     }
     if out.prims.is_empty() && hidden.is_empty() {
@@ -700,6 +843,48 @@ pub fn parse_hidden(
         size_m,
         source: plan.source,
     };
+    // A character's rig: the first skin of the file over its nodes, when it is the canonical
+    // humanoid's ([`CharacterRig::of`]) and the file has its stance clips; what the file says
+    // of its clips is in the JSON. A skinned model without one is drawn in its bind pose, said.
+    if let Some(skin) = out.skins.first() {
+        let made = match animation.as_ref() {
+            None => Err(
+                "the file has no animation, so no stance clips; it is drawn in its bind pose, \
+                 whatever the simulation has its body do"
+                    .to_string(),
+            ),
+            Some(animation) => {
+                let names = skin::name_map(json, skin.index);
+                let info: Vec<(String, ClipInfo)> = skin::clip_extras(json)
+                    .into_iter()
+                    .map(|(name, said)| {
+                        (
+                            name,
+                            ClipInfo {
+                                speed_mps: said.speed_mps.map(|v| v as f32),
+                                looped: said.looped,
+                            },
+                        )
+                    })
+                    .collect();
+                CharacterRig::of(
+                    skin,
+                    &animation.rig,
+                    &animation.clips,
+                    &names,
+                    *max.get(1).unwrap_or(&0.0) as f32,
+                    &info,
+                    &mut warnings,
+                )
+            }
+        };
+        match made {
+            Ok(rig) => out.rig = Some(rig),
+            Err(why) => out.rig_missing = Some(why),
+        }
+        out.wearable = wearable(skin, &skin::name_map(json, skin.index));
+    }
+    out.gear_hides = skin::gear_hides(json);
     out.animation = animation;
     out.reticles = reticles;
     out.warnings = warnings;

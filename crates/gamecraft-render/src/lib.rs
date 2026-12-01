@@ -96,6 +96,7 @@ pub mod playback;
 pub mod pose;
 mod renderer;
 pub mod reticle;
+pub mod rig;
 pub mod road_surface;
 pub mod roads;
 mod shadows;

@@ -11,7 +11,11 @@ glTF binary in the engine's axes and on the canonical skeleton of
   bind matrices, the bind pose being the rest pose;
 - the mesh split into the body region meshes (`body_head`, `body_torso`, ...) gear may hide;
 - the bone sockets (`socket_head`, `socket_hand_r`, ...) as child nodes of their joints;
-- the one-key stance clips `pose_stand`, `pose_crouch`, `pose_prone`, `pose_prone_flat`.
+- the one-key stance clips `pose_stand`, `pose_crouch`, `pose_prone`, `pose_prone_flat`;
+- the locomotion clips of the locomotion graph, a plain procedural gait in place: `idle`,
+  `walk`, `run`, `crouch_idle` and `crouch_walk`, each with the speed it was made for in
+  `extras.gamecraft` (the walk and the run at the simulation's own speeds for the default
+  character).
 
 No Blender, no network: Anny runs on the CPU from the files of its wheel. Only the free
 install is used (`pip install anny[examples]`), never `anny[smpl]` and never the `smplx`
@@ -351,6 +355,7 @@ def solve_leg(rig, q, root_t, s, ankle, foot_global):
     gq, gp = rig.fk(q, root_t)
     h = gp[hip]
     d = ankle - h
+    REACH.append(max(np.linalg.norm(d) - (l1 + l2) * 0.9999, 0.0))
     dist = min(np.linalg.norm(d), (l1 + l2) * 0.9999)
     dirn = d / np.linalg.norm(d)
     # The knee goes towards the body's front, square to the hip-ankle line.
@@ -481,6 +486,253 @@ def shift_feet_to_origin(rig, q, t):
 
 
 # ---------------------------------------------------------------------------------------
+# The locomotion clips (docs/design/animation.md, *Clips by name and the locomotion graph*):
+# a plain procedural gait on the canonical joints, in place, so that a character in the base
+# body stands at ease, walks, runs and crouch-walks from the first cut that draws locomotion.
+# Retargeted mocap (CMU, 100STYLE) replaces them later; `README.md` says what this lacks.
+
+WALK_SPEED = 1.6          # the simulation's walking speed for the default character, m/s
+RUN_SPEED = 5.0           # its running speed
+CROUCH_WALK_SPEED = 0.96  # a crouched body walks at 0.60 of the walking speed
+GAIT_KEYS = 16            # keys a gait cycle is sampled at (every 47 ms of a walk cycle)
+IDLE_PERIOD = 4.0         # seconds of a breath
+IDLE_KEYS = 8
+# How far a leg was asked to reach past its length in the last pose solved (the two-bone
+# solver then straightens the leg towards the target and the foot ends short of it).
+REACH = []
+# The most any leg of a locomotion clip was asked past its length, by clip.
+OVERSHOOT = {}
+
+X, Y, Z = [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]
+
+
+def ease(u):
+    return 0.5 - 0.5 * math.cos(math.pi * u)
+
+
+# The sole of a foot as points (y, z) from the ankle joint, the band near the ground: what
+# `ankle_height` keeps on the ground under a pitch. `build` sets it from the mesh; a few
+# points of a flat sole stand in before (for the tests of the maths without Anny).
+SOLE = np.array([[-0.079, 0.09], [-0.079, 0.0], [-0.079, -0.1], [-0.079, -0.2], [-0.075, -0.25]])
+
+
+def ankle_height(pitch, ankle_y):
+    """How high the ankle is when the foot is pitched `pitch` degrees about it (positive: toes
+    up) and the lowest point of its sole is on the ground."""
+    p = math.radians(pitch)
+    low = float((SOLE[:, 0] * math.cos(p) - SOLE[:, 1] * math.sin(p)).min())
+    return max(ankle_y, -low)
+
+
+def foot_path(phase, behind, ahead, stance, lift, ankle_y):
+    """Where the ankle of a leg at `phase` of the gait cycle is (0: the heel strikes), and
+    the foot's pitch in degrees about the ankle (positive: toes up). Stance (0 to `stance`):
+    the ankle travels from `ahead` in front of the hip to `behind` behind it, the foot flat,
+    its toes up at the strike, its heel rising at the toe-off with the ball of the foot on
+    the ground. Swing: the ankle comes forward through the air, `lift` at most, its sole
+    never under the ground whatever its pitch."""
+    phase %= 1.0
+    if phase < stance:
+        u = phase / stance
+        z = -ahead + (ahead + behind) * u
+        if u < 0.15:
+            pitch = 12.0 * (1.0 - u / 0.15)
+        elif u > 0.8:
+            pitch = -22.0 * (u - 0.8) / 0.2
+        else:
+            pitch = 0.0
+        return np.array([0.0, ankle_height(pitch, ankle_y), z]), pitch
+    u = (phase - stance) / (1.0 - stance)
+    z = behind - (ahead + behind) * ease(u)
+    pitch = -22.0 * (1.0 - u) ** 2 + 12.0 * u
+    y = max(ankle_height(pitch, ankle_y), ankle_y + lift * math.sin(math.pi * u))
+    return np.array([0.0, y, z]), pitch
+
+
+def hang_arms(rig, q, t, swing, elbow_drop, elbow_swing, forearm_drop, forearm_swing):
+    """The arms hang by the sides (not in the rest pose's A), each swung `swing` fore or aft
+    (-1 back, 1 forward): the elbow below the shoulder, the wrist below the elbow, a little
+    ahead of it."""
+    for s, sign in (("l", 1.0), ("r", -1.0)):
+        sw = swing * sign
+        gq, gp = rig.fk(q, t)
+        sh = gp[rig.idx(f"upperarm_{s}")]
+        elbow = sh + np.array([0.0, -elbow_drop, elbow_swing * sw])
+        wrist = elbow + np.array([0.0, -forearm_drop, forearm_swing * sw + 0.04])
+        point_arm(rig, q, t, s, elbow, wrist)
+
+
+def gait_pose(rig, phase, base, pelvis_low, bob, bob_at, yaw_deg, roll_deg, lean_deg,
+              steps, arm, sway=0.0):
+    """The pose of a gait at `phase` of its cycle (0: the left heel strikes, the right foot
+    toes off). `base` is the stance pose the gait starts from (its spine and pelvis
+    translation), `pelvis_low` the pelvis' height at the lowest point of the cycle and `bob`
+    how far it rises above it, twice a cycle, most at `bob_at` (a phase); the pelvis yaws
+    `yaw_deg` and rolls `roll_deg` with the stride and sways `sway` sideways; the spine takes
+    `lean_deg` forward in all (the base's bend on top); `steps` is (behind, ahead, stance
+    share, lift) for `foot_path`; `arm` the swing of the arms (elbow and forearm drops and
+    swings). The head keeps looking forward."""
+    q0, t0 = base
+    n = len(rig.names)
+    q = [x.copy() for x in q0]
+    for name in ("spine_01", "spine_02", "spine_03", "spine_04", "spine_05"):
+        i = rig.idx(name)
+        q[i] = q_mul(q[i], q_axis(X, math.radians(-lean_deg / 5.0)))
+    stride = math.cos(2.0 * math.pi * (phase - 0.8))
+    q[1] = q_mul(q_mul(q_axis(Y, math.radians(-yaw_deg * stride)),
+                       q_axis(Z, math.radians(-roll_deg * stride))), q[1])
+    rise = bob * (1.0 + math.cos(4.0 * math.pi * (phase - bob_at))) / 2.0
+    ankle_y = float(rig.rest[rig.idx("foot_l")][1])
+    t = np.array([t0[0] - sway * stride, pelvis_low + rise, t0[2]])
+    gq, _ = rig.fk(q, t)
+    set_global(rig, q, gq, "head", IDENTITY_Q)
+    behind, ahead, stance, lift = steps
+    for s, offset in (("l", 0.0), ("r", 0.5)):
+        ankle, pitch = foot_path(phase + offset, behind, ahead, stance, lift, ankle_y)
+        gq, gp = rig.fk(q, t)
+        ankle = ankle + np.array([float(rig.rest[rig.idx(f"foot_{s}")][0]), 0.0, 0.0]) + np.array([0.0, 0.0, t0[2]])
+        solve_leg(rig, q, t, s, ankle, q_axis(X, math.radians(pitch)))
+    swing = math.cos(2.0 * math.pi * (phase - 0.5))
+    hang_arms(rig, q, t, swing, *arm)
+    return q, t
+
+
+def idle_pose(rig, phase, base, arm, sway=0.0):
+    """At ease: a breath (the chest and the head rise a little), the arms as `arm` hangs
+    them, the weight swaying `sway` sideways once a cycle."""
+    q0, t0 = base
+    q = [x.copy() for x in q0]
+    breath = (1.0 - math.cos(2.0 * math.pi * phase)) / 2.0
+    for name, deg in (("spine_03", -0.6), ("spine_04", -0.6), ("spine_05", -0.6)):
+        i = rig.idx(name)
+        q[i] = q_mul(q[i], q_axis(X, math.radians(deg * breath)))
+    t = np.array([t0[0] + sway * math.sin(2.0 * math.pi * phase), t0[1], t0[2]])
+    gq, _ = rig.fk(q, t)
+    set_global(rig, q, gq, "head", q_axis(X, math.radians(0.5 * breath)))
+    hang_arms(rig, q, t, 0.0, *arm)
+    return q, t
+
+
+def q_matrix(q):
+    """A quaternion [x, y, z, w] as a 3x3 rotation matrix."""
+    x, y, z, w = q
+    return np.array([
+        [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+        [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+        [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])
+
+
+def palette_of(rig, q, t, rest):
+    """The joint palette of a pose, as the engine draws with it: `G · IBM` per joint, with
+    `IBM` the inverse of the rest transform (a translation, as every rest rotation is the
+    identity) and `G` the joint's model-space transform under the pose."""
+    gq, gp = rig.fk(q, t)
+    out = np.zeros((len(rig.names), 4, 4))
+    for i in range(len(rig.names)):
+        out[i, :3, :3] = q_matrix(gq[i])
+        out[i, :3, 3] = gp[i] - q_rot(gq[i], rest[i])
+        out[i, 3, 3] = 1.0
+    return out
+
+
+def lowest_vertex(palette, joints4, weights4, v):
+    """The lowest y of the body's vertices under a palette: sum_k w_k * P[j_k] * v."""
+    n = len(v)
+    vh = np.concatenate([np.asarray(v, float), np.ones((n, 1))], axis=1)
+    posed = np.zeros((n, 3))
+    for k in range(4):
+        m = palette[joints4[:, k]]
+        posed += np.asarray(weights4[:, k], float)[:, None] * np.einsum("nij,nj->ni", m, vh)[:, :3]
+    return float(posed[:, 1].min())
+
+
+def check_gait(rig, gait, joints4, weights4, v, rest, head_offset, radius, regions_of=None):
+    """Measures every key of every locomotion clip as the engine draws it (the palette over
+    the mesh): the lowest vertex of the body stays on or above the ground, and the top of
+    the head is reported next to the stand height (the engine says a clip that puts it more
+    than 0.2 m from where the simulation has it). Exits when a vertex goes below the ground."""
+    rows = []
+    for cname, (keys, period, speed) in gait.items():
+        tops, lows = [], []
+        for _, q, t in keys:
+            REACH.clear()
+            tops.append(head_top(rig, q, t, head_offset, radius))
+            lows.append(lowest_vertex(palette_of(rig, q, t, rest), joints4, weights4, v))
+        rows.append((cname, (keys, period, speed), tops, lows))
+        print(f"  {cname}: {len(keys)} keys over {period:.3f} s"
+              + (f" at {speed} m/s" if speed is not None else "")
+              + f": head top {min(tops):.3f} to {max(tops):.3f} m, lowest vertex {min(lows):+.3f} m,"
+              + f" a leg asked {OVERSHOOT.get(cname, 0.0) * 100.0:.1f} cm past its reach")
+        if min(lows) < -0.01:
+            k = lows.index(min(lows))
+            _, q, t = keys[k]
+            pal = palette_of(rig, q, t, rest)
+            n = len(v)
+            vh = np.concatenate([np.asarray(v, float), np.ones((n, 1))], axis=1)
+            posed = np.zeros((n, 3))
+            for kk in range(4):
+                m = pal[joints4[:, kk]]
+                posed += np.asarray(weights4[:, kk], float)[:, None] * np.einsum("nij,nj->ni", m, vh)[:, :3]
+            low = int(posed[:, 1].argmin())
+            sys.exit(f"clip {cname} key {k} puts vertex {low} (joints {joints4[low].tolist()}, weights "
+                     f"{weights4[low].round(2).tolist()}, rest {v[low].round(3).tolist()}, posed "
+                     f"{posed[low].round(3).tolist()}) {min(lows):+.3f} m under the ground: fix the gait")
+    return {cname: {"period_s": round(period, 4), "speed_mps": speed, "keys": len(keys),
+                    "head_top_min_m": round(float(min(tops)), 4),
+                    "head_top_max_m": round(float(max(tops)), 4),
+                    "lowest_vertex_m": round(float(min(lows)), 4),
+                    "leg_past_reach_max_m": round(float(OVERSHOOT.get(cname, 0.0)), 4)}
+            for cname, (keys, period, speed), tops, lows in rows}
+
+
+def locomotion_clips(rig, clips):
+    """The locomotion clips: name -> (keys, period, speed or None), each key (t, q, t). The
+    walk is authored for the simulation's walking speed: a 0.75 s cycle, steps 0.6 m apart at
+    the heel strike (the pelvis 5 cm lower than standing, so the leg reaches); the run for
+    its running speed: a 0.67 s cycle, a short stance and a flight, the body leaning, the
+    elbows bent; the crouch walk from the crouch pose with short steps; the idles stand."""
+    out = {}
+    crouch = clips["pose_crouch"]
+    walk = dict(pelvis_low=0.900, bob=0.025, bob_at=0.25, yaw_deg=4.0, roll_deg=2.0, lean_deg=5.0,
+                steps=(0.3, 0.3, 0.6, 0.09), arm=(0.20, 0.07, 0.225, 0.12), sway=0.015)
+    run = dict(pelvis_low=0.825, bob=0.045, bob_at=0.175, yaw_deg=6.0, roll_deg=2.0, lean_deg=12.0,
+               steps=(0.42, 0.25, 0.38, 0.25), arm=(0.16, 0.10, 0.10, 0.20), sway=0.0)
+    # Crouched, the torso bends over the knees and the shoulders come low: the elbows are
+    # bent and the hands are ahead, never near the ground.
+    crouch_arms = (0.14, 0.03, 0.07, 0.16)
+    crouch_walk = dict(pelvis_low=float(crouch[1][1]) - 0.01, bob=0.012, bob_at=0.25, yaw_deg=4.0,
+                       roll_deg=1.0, lean_deg=0.0, steps=(0.2, 0.2, 0.62, 0.06),
+                       arm=crouch_arms, sway=0.0)
+    # The walk: steps 0.6 m apart at the walking speed. The run: 170 steps a minute. The crouch
+    # walk: steps 0.4 m apart at the crouched speed.
+    periods = {"walk": 2 * 0.6 / WALK_SPEED, "run": 2 * 60.0 / 170.0,
+               "crouch_walk": 2 * 0.4 / CROUCH_WALK_SPEED}
+    speeds = {"walk": WALK_SPEED, "run": RUN_SPEED, "crouch_walk": CROUCH_WALK_SPEED}
+    for name, gait, base in (("walk", walk, clips["pose_stand"]), ("run", run, clips["pose_stand"]),
+                             ("crouch_walk", crouch_walk, crouch)):
+        period = periods[name]
+        keys = []
+        over = 0.0
+        for k in range(GAIT_KEYS + 1):
+            phase = k / GAIT_KEYS
+            REACH.clear()
+            q, t = gait_pose(rig, phase, base, **gait)
+            over = max(over, max(REACH, default=0.0))
+            keys.append((period * phase, q, t))
+        OVERSHOOT[name] = over
+        out[name] = (keys, period, speeds[name])
+    for name, base, arm, sway in (("idle", clips["pose_stand"], (0.21, 0.0, 0.235, 0.0), 0.01),
+                                  ("crouch_idle", crouch, crouch_arms, 0.0)):
+        keys = []
+        for k in range(IDLE_KEYS + 1):
+            phase = k / IDLE_KEYS
+            q, t = idle_pose(rig, phase, base, arm, sway=sway)
+            keys.append((IDLE_PERIOD * phase, q, t))
+        out[name] = (keys, IDLE_PERIOD, None)
+    return out
+
+
+# ---------------------------------------------------------------------------------------
 # The glTF binary.
 
 class Glb:
@@ -543,12 +795,22 @@ def build(out_path, report_path=None):
     region = face_regions(full, faces, table, v, pos, names)
     sock = sockets(body, names, pos)
     rig = Rig(names, parents, pos)
+    global SOLE
+    soles = []
+    for side in ("l", "r"):
+        ankle = pos[names.index(f"foot_{side}")]
+        vi = np.unique(faces[region == REGIONS.index(f"body_foot_{side}")].ravel())
+        rel = v[vi] - ankle
+        soles.append(rel[rel[:, 1] <= 0.015][:, [1, 2]])
+    SOLE = np.concatenate(soles)
 
     eyes = pos[names.index("eyes")]
     head = pos[names.index("head")]
     head_centre = np.array([head[0], eyes[1], head[2]])
     head_radius = stand_height - eyes[1]
     clips = stance_clips(rig, stand_height, head_centre - head, head_radius)
+    gait = locomotion_clips(rig, clips)
+    measured = check_gait(rig, gait, joints4, weights4, v, pos, head_centre - head, head_radius)
 
     glb = Glb()
     nodes = []
@@ -617,6 +879,28 @@ def build(out_path, report_path=None):
         channels.append({"sampler": len(samplers) - 1, "target": {"node": 1, "path": "translation"}})
         animations.append({"name": cname, "samplers": samplers, "channels": channels})
 
+    # The locomotion clips: every joint a clip moves, keyed at each of its keys, the pelvis'
+    # translation with them; what the clip is for and the speed it was made for is in
+    # `extras.gamecraft` (docs/design/animation.md).
+    for cname, (keys, period, speed) in gait.items():
+        time = glb.add(np.array([k[0] for k in keys], np.float32), "SCALAR", F32, minmax=True)
+        samplers, channels = [], []
+        moved = [i for i in range(len(names)) if any(
+            np.abs(np.array(k[1][i]) - np.array(keys[0][1][i])).max() > 1e-7 for k in keys)
+            or np.abs(np.array(keys[0][1][i]) - IDENTITY_Q).max() > 1e-7]
+        for i in moved:
+            rot = glb.add(np.array([k[1][i] for k in keys], np.float32), "VEC4", F32)
+            samplers.append({"input": time, "output": rot, "interpolation": "LINEAR"})
+            channels.append({"sampler": len(samplers) - 1, "target": {"node": i, "path": "rotation"}})
+        tr = glb.add(np.array([k[2] for k in keys], np.float32), "VEC3", F32)
+        samplers.append({"input": time, "output": tr, "interpolation": "LINEAR"})
+        channels.append({"sampler": len(samplers) - 1, "target": {"node": 1, "path": "translation"}})
+        said = {"speed_mps": speed} if speed is not None else {"loop": True}
+        if speed is not None:
+            said["loop"] = True
+        animations.append({"name": cname, "samplers": samplers, "channels": channels,
+                           "extras": {"gamecraft": said}})
+
     doc = {
         "asset": {"version": "2.0", "generator": "GameCraft tools/characters/base_body.py",
                   "copyright": "CC0-1.0: generated from the MakeHuman assets (CC0-1.0) with Anny"},
@@ -649,6 +933,7 @@ def build(out_path, report_path=None):
         "clips": {c: {"pelvis": rounded(clips[c][1], 4),
                       "head_top_m": round(head_top(rig, clips[c][0], clips[c][1], head_centre - head, head_radius), 4)}
                   for c in clips},
+        "locomotion": measured,
         "phenotype": PHENOTYPE,
     }
     if report_path:
@@ -666,6 +951,10 @@ def main():
           f"stands {r['stand_height_m']} m")
     for c, x in r["clips"].items():
         print(f"  {c}: head top {x['head_top_m']} m")
+    for c, x in r["locomotion"].items():
+        print(f"  {c}: {x['keys']} keys over {x['period_s']} s"
+              + (f" at {x['speed_mps']} m/s" if x["speed_mps"] else "")
+              + f", head top from {x['head_top_min_m']} m, lowest vertex {x['lowest_vertex_m']} m")
 
 
 if __name__ == "__main__":

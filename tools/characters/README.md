@@ -6,7 +6,7 @@ tests; the outputs are committed under `examples/characters/`.
 | File | What it is |
 |---|---|
 | `canonical-humanoid.json` | The canonical humanoid skeleton as data: the 74 joints in palette order with parent, stance role, VRM name, body region and the Anny bones each one takes. `docs/design/skeleton.md` explains it; this file is what scripts and tests read. |
-| `base_body.py` | Generates `examples/characters/base-body.glb`: a neutral adult male on the canonical skeleton, with the skin, the body region meshes, the bone sockets and the stance clips. |
+| `base_body.py` | Generates `examples/characters/base-body.glb`: a neutral adult male on the canonical skeleton, with the skin, the body region meshes, the bone sockets, the stance clips and the procedural locomotion clips (`idle`, `walk`, `run`, `crouch_idle`, `crouch_walk`). |
 
 ## The base body
 
@@ -31,8 +31,23 @@ What the script does, with no Blender:
 6. Authors the one-key stance clips `pose_stand`, `pose_crouch`, `pose_prone` and
    `pose_prone_flat` for the simulation's ladder (head top at 1.0, 0.55, 0.2 and 0.1 of the
    stand height).
-7. Writes a glTF binary: one skin, 16 skinned mesh nodes sharing it, one plain skin-coloured
+7. Authors the locomotion clips of `docs/design/animation.md` (*Clips by name and the
+   locomotion graph*) as a plain procedural gait, in place, 17 keys a cycle: `idle` and
+   `crouch_idle` (a breath, the arms hanging), `walk` (a 0.75 s cycle for 1.6 m/s, steps 0.6 m
+   apart, the pelvis 5 cm lower than standing so that the leg reaches), `run` (170 steps a
+   minute for 5 m/s, a short stance and a flight, the body lower and leaning, the elbows bent)
+   and `crouch_walk` (short steps from the crouch pose). Each declares the speed it was made
+   for in `extras.gamecraft.speed_mps` and loops. The script measures every key as the engine
+   draws it: the lowest vertex of the body stays on the ground (the heel rises at the toe-off
+   with the ball of the foot down; the sole's real profile is used) and no leg is asked past
+   its length; it exits when either fails.
+8. Writes a glTF binary: one skin, 16 skinned mesh nodes sharing it, one plain skin-coloured
    material, the UVs of the MakeHuman mesh, no texture.
+
+What the procedural gait lacks, until retargeted mocap (CMU, 100STYLE) replaces it: no
+directional variants (`walk_left`, `walk_back`, ...), no turns in place, jumps or landings, no
+arm twist, no shoulder and hip detail, a run whose feet slide (the stance sweep is shorter than
+the body's travel at 5 m/s), and nothing above a walk's personality.
 
 The output is the same bytes on every run with the same versions (checked with `cmp`).
 

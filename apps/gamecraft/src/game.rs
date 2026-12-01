@@ -25,6 +25,7 @@ use gamecraft_math::DVec3;
 use gamecraft_render::effects::IMPACT_LIFE_S;
 use gamecraft_render::held::{Aim, Carried, Held, Sway, fov_deg};
 use gamecraft_render::obstruct::{self, Ahead, Obstruction};
+use gamecraft_render::rig::BodyMotion;
 use gamecraft_render::{Camera, Effects, Impact, Shot, Tracer};
 use gamecraft_sim::ray;
 use gamecraft_sim::{DT, Posture, Sim};
@@ -32,6 +33,7 @@ use gamecraft_world::held::Hold;
 use gamecraft_world::{Character, Entity, EntityId, HeightField, World};
 use serde_json::{Value, json};
 use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 use web_time::Instant;
@@ -1155,6 +1157,55 @@ impl Game {
                 let [vx, _, vz] = body.velocity;
                 (vx * vx + vz * vz).sqrt()
             })
+    }
+
+    /// The window's controls, for a test to read the record it would send.
+    pub fn controls(&self) -> &Controls {
+        &self.controls
+    }
+
+    /// What the simulation has of each character's body for the picture, by entity
+    /// ([`BodyMotion`], for the renderer to pose a skinned model): the posture as the display
+    /// interpolates it, the body's velocity, whether it is on the ground, whether its input
+    /// asks to run, how far the simulation puts a lying body's head end ahead of its feet, and
+    /// how fast its facing turned over the last ticks. A character of the display poses that
+    /// the simulation no longer has (nothing plays) stands tall and still.
+    pub fn bodies(&self) -> BTreeMap<EntityId, BodyMotion> {
+        let alpha = self.step.alpha();
+        let live = self.host.session().live();
+        let world = self.host.session().current_world();
+        self.poses
+            .ids()
+            .filter_map(|id| {
+                let posture = self.poses.posture_at(id, alpha)?;
+                let character = world.entity(id)?.character()?;
+                let still = ([0.0; 3], true, false);
+                let (velocity, grounded, run) = live
+                    .and_then(|sim| {
+                        let body = sim.body(id)?;
+                        Some((
+                            body.velocity,
+                            body.grounded,
+                            sim.input(id).is_some_and(|i| i.run),
+                        ))
+                    })
+                    .unwrap_or(still);
+                Some((
+                    id,
+                    BodyMotion {
+                        upright: posture.upright as f32,
+                        lean: posture.lean as f32,
+                        head_yaw_deg: posture.head_yaw_deg as f32,
+                        head_pitch_deg: posture.head_pitch_deg as f32,
+                        reach_m: posture.reach(character) as f32,
+                        velocity,
+                        turn_rate_deg: self.poses.turn_rate_deg(id) as f32,
+                        grounded,
+                        run,
+                    },
+                ))
+            })
+            .collect()
     }
 
     /// Brings the held weapon's motions to this frame: the aim moves towards what the button
