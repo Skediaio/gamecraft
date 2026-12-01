@@ -40,7 +40,7 @@ decisions in [docs/decisions.md](docs/decisions.md). Code attribution is in
 ## Build and check
 
 Needs a recent stable Rust toolchain and the `wasm32-unknown-unknown` target. The VisionCraft
-crates are fetched by Cargo from GitHub, at a release tag (now `v0.2.2`).
+crates are fetched by Cargo from GitHub, at a release tag (now `v0.2.4`).
 
 ```sh
 cargo xtask ci

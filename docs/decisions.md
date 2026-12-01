@@ -8,6 +8,43 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-01: VisionCraft v0.2.4 is pinned: a reversed-Z depth buffer, occlusion by the material, a real night's knobs and a still's skinned pipelines
+
+Both `visioncraft-*` entries of the root `Cargo.toml` move from `v0.2.2` to `v0.2.4` (a light tag
+on `3976346`; `v0.2.3` in between). **What broke:** nothing. `Material` gained `orm_ao` and
+`occlusion_strength`, and the ten `Material { .. }` literals of `gamecraft-render` already spread
+`Default`, whose values (the red channel read, strength 1) are the shading of v0.2.2
+(`orm.r x ao_map`, as VisionCraft's own test says); with the tag and the lock alone the whole
+workspace checks with every target. Besides the two crates the lock moved five lines, Windows-only
+`windows-sys` edges (errno, rustix, tempfile and winapi-util to 0.52.0, nu-ansi-term to 0.59.0): a
+relabel by `cargo update`, as at the earlier moves, not a bump (533 packages before and after).
+What each change of VisionCraft is, and how it was followed:
+
+- **v17, reversed-Z.** GameCraft reads no depth buffer back: the six `copy_texture_to_buffer` of
+  its code (the readbacks of the render tests `gpu.rs` and `reticle.rs`, of the window's
+  `offscreen`, `far_levels` and `gm_pictures`, and the window's own picture in `app.rs`) copy
+  colour targets, and `Depth32Float` is named only in comments. The host still passes a standard
+  projection to `set_camera`, so picking, raycasts and culling do not change. What the engine
+  computes *about* the buffer is written for the standard one and stays, which is now more than
+  needed: the near planes of `camera.rs` (10 cm through the eyes), the decal lift (`decals.rs`:
+  the quanta of a standard buffer at 5 cm of near plane) and the formula's tests of
+  `src/tests.rs`. They are what the entry of 2026-11-30 lists as the changes *then*: unblocked
+  now, a task of their own, and the picture of a rifle at a cheek weld stays ignored with its
+  reason until it. (The table of that entry said 2.4 cm at 400 m for a reversed buffer; it is
+  0.024 mm: 400 m x 2^-24.)
+- **v22, glTF occlusion.** The fix is in VisionCraft's own loader (`apps/visioncraft`,
+  `material_of`), which GameCraft does not use; its renderer gained the two knobs. GameCraft's
+  parser already does what the fix asks of the red channel of a metallic-roughness map
+  (`model::orm_from_metal_rough`: 1 unless the occlusion image is that image) and reads
+  `normalTexture.scale`. It does not read `occlusionTexture.strength` (drawn as 1, as before):
+  the one piece to follow, with a test; it moves the pixels of models whose file sets it under 1,
+  so not in the pin.
+- **v21, a real night.** Three opt-in settings (`set_moon`, `set_ambient_floor`, `set_stars`);
+  the defaults change no pixel. Not used here: a task of its own.
+- **v23, imported objects in headless pictures.** VisionCraft's automation and CLI draw their
+  own imported objects in a still; GameCraft's `view.render` reads its models through its host
+  and never goes there. Nothing to do.
+
 ### 2026-12-01: A small-calibre round breaks up in a body by a probability ramp, and its fragments stay in the body
 
 The first game's body model wants the biggest difference between a 5.56 hit at 50 m and at 400
@@ -273,7 +310,7 @@ The formula, metres, at four distances:
 |---|---|---|---|
 | 1 m | 0.0006 mm | 0.006 mm | 0.00006 mm |
 | 100 m | 6 mm | 6 cm | 0.006 mm |
-| 400 m | 9.6 cm | 96 cm | 2.4 cm |
+| 400 m | 9.6 cm | 96 cm | 0.024 mm |
 | 1 km | 0.6 m | 6 m | 0.06 mm |
 | 5 km | 15 m | 149 m | 0.3 mm |
 
