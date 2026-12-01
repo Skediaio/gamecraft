@@ -81,7 +81,8 @@ storage. The default map:
 | `free_look` | Alt held (200 ms), or Alt double-tapped (300 ms) | free look: the mouse turns the head, not the body (`head_yaw_deg`, `head_pitch_deg`); the view follows the head |
 | `crouch`, `prone` | nothing by default | the stance (`stance`: `crouch`, `prone`, and `stand` when let go) |
 | `stance_up`, `stance_down` | nothing by default | one stance notch up or down on the press (`stance_adjust`) |
-| `stance_adjust` | nothing by default | a stance axis: one notch a tick, in the axis's direction (`stance_adjust`) |
+| `stance_adjust` | nothing by default | a stance axis: one notch a tick, in the axis's direction (`stance_adjust`); Ctrl and the wheel in a pack's example |
+| `pace_adjust` | the wheel: up a step faster, down a step slower | the walking pace in steps of a quarter, from a quarter of the walk to the whole of it (`pace_adjust`); a pack that wants the plain wheel for something else unbinds it |
 | `lean_left`, `lean_right`, `lean_adjust` | nothing by default | lean to that side while held, on from the set lean (`lean_adjust`) |
 | `toggle_view` | F1, select | first or third person (nothing where the world forbids the third person) |
 | `interact` | E, west button | interact (`sim.input`'s `interact`) |

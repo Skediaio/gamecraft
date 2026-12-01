@@ -3,9 +3,9 @@
 //!
 //! The map says which input does what: the engine's defaults (W and S walk, A and D strafe,
 //! Shift runs, Space jumps, E interacts, the mouse turns the character and tilts the camera,
-//! its left button fires and its right button aims down the sights, F1 switches the view, F5
-//! restarts, P pauses and Esc releases the pointer), then a pack's `controls.json`, then the
-//! user's own overrides (`input.bind`).
+//! its left button fires and its right button aims down the sights, the wheel sets the
+//! walking pace, F1 switches the view, F5 restarts, P pauses and Esc releases the pointer),
+//! then a pack's `controls.json`, then the user's own overrides (`input.bind`).
 //! [`Controls`] feeds device events into a [`Resolver`] and reads the actions back: the ones
 //! that feed `sim.input` as an [`InputRecord`], the window's own (pause, restart, the view, the
 //! pointer) as [`Action`]s, and those of a mode of the window that is on (the game master's,
@@ -14,11 +14,12 @@
 //! ([`Controls::advance_ms`]); the triggers (hold, toggle, double tap, long press) need nothing
 //! else.
 //!
-//! The stance, the lean and the free look are actions whose buttons and axes the record turns
-//! into the fields the simulation knows ([`InputRecord`]): crouch and prone name the stance when
-//! they change, the stance buttons and axis give one notch a tick, the lean buttons and axis
-//! lean on, and while free look is held the look turns the head instead of the body. A press
-//! of jump while crouch or prone is on stands the character up instead of jumping: the record
+//! The stance, the lean, the free look and the pace are actions whose buttons and axes the
+//! record turns into the fields the simulation knows ([`InputRecord`]): crouch and prone name
+//! the stance when they change, the stance buttons and axis give one notch a tick, the lean
+//! buttons and axis lean on, the pace axis (the wheel by default) gives one step of the pace
+//! ladder a tick, and while free look is held the look turns the head instead of the body. A
+//! press of jump while crouch or prone is on stands the character up instead of jumping: the record
 //! names the stance standing, the press is no jump, a toggled crouch or prone is turned off,
 //! and Space held on stays without a jump until it is let go.
 
@@ -33,10 +34,10 @@ use std::sync::Arc;
 pub use gamecraft_engine::controls::{LOOK_DEG_PER_PIXEL, MAX_LOOK_PIXELS, PITCH_LIMIT_DEG};
 
 /// The actions the record holds in fields of its own (`forward` is `move_forward`, the look
-/// turns `yaw_deg` and `pitch_deg`, or the head's while `free_look` is on; the stance's and
-/// the lean's buttons and axes are turned into the simulation's fields); every other action
-/// that feeds `sim.input` is in [`InputRecord::extra`].
-const OWN_FIELDS: [&str; 18] = [
+/// turns `yaw_deg` and `pitch_deg`, or the head's while `free_look` is on; the stance's, the
+/// lean's and the pace's buttons and axes are turned into the simulation's fields); every
+/// other action that feeds `sim.input` is in [`InputRecord::extra`].
+const OWN_FIELDS: [&str; 19] = [
     "move_forward",
     "move_right",
     "look_x",
@@ -51,6 +52,7 @@ const OWN_FIELDS: [&str; 18] = [
     "stance_up",
     "stance_down",
     "stance_adjust",
+    "pace_adjust",
     "lean_left",
     "lean_right",
     "lean_adjust",
@@ -64,6 +66,9 @@ pub use gamecraft_sim::MAX_PITCH_DEG as HEAD_PITCH_LIMIT_DEG;
 pub use gamecraft_sim::stance::HEAD_YAW_LIMIT_DEG;
 /// Most stance steps that wait for their tick: more asked for at once are dropped.
 pub const MAX_STANCE_STEPS: i32 = 16;
+/// Most pace steps that wait for their tick: more asked for at once are dropped. The ladder
+/// has four steps, so three at most change anything from wherever the pace is.
+pub const MAX_PACE_STEPS: i32 = 4;
 
 /// The buttons of the stance as they are on (or were tapped) now, and jump with them: a
 /// press of jump is told from the tick before by them.
@@ -195,6 +200,9 @@ pub struct InputRecord {
     /// Leaning on from the set lean, -1 to the left, 1 to the right (the lean buttons and the
     /// lean axis); 0, and the lean returns to the one set.
     pub lean_adjust: i8,
+    /// One step of the pace ladder faster (1) or slower (-1) in this tick, as the pace axis
+    /// (the wheel by default) asked; 0 for none. One step a tick, however many were asked.
+    pub pace_adjust: i8,
     /// Free look: where the head turns apart from the body while `free_look` is held,
     /// counter-clockwise from the body's facing; 0 when it is not held.
     pub head_yaw_deg: f64,
@@ -234,6 +242,7 @@ impl InputRecord {
         if let Some(object) = params.as_object_mut() {
             let mut gated: Vec<(&str, Value)> = vec![
                 ("stance_adjust", json!(self.stance_adjust)),
+                ("pace_adjust", json!(self.pace_adjust)),
                 ("lean_adjust", json!(self.lean_adjust)),
                 ("head_yaw_deg", json!(self.head_yaw_deg)),
                 ("head_pitch_deg", json!(self.head_pitch_deg)),
@@ -288,6 +297,7 @@ impl InputRecord {
             stance: None,
             stance_adjust: 0,
             lean_adjust: 0,
+            pace_adjust: 0,
             head_yaw_deg: 0.0,
             head_pitch_deg: 0.0,
             extra: Self::extras(|_, kind| match kind {
@@ -323,6 +333,9 @@ pub struct Controls {
     /// The stance steps asked for and not given yet, beyond the one of the tick they were
     /// asked in (a wheel turned fast): one a tick more ([`InputRecord::stance_adjust`]).
     stance_steps: i32,
+    /// The pace steps asked for and not given yet, beyond the one of the tick they were
+    /// asked in (a wheel turned fast): one a tick more ([`InputRecord::pace_adjust`]).
+    pace_steps: i32,
     /// The stance's buttons as they were when the tick before ran ([`StanceLevels`]): a step
     /// is asked when `stance_up` or `stance_down` goes down, and the stance is named when
     /// crouch or prone changes.
@@ -364,6 +377,7 @@ impl Controls {
             head_yaw_deg: 0.0,
             head_pitch_deg: 0.0,
             stance_steps: 0,
+            pace_steps: 0,
             before: StanceLevels::default(),
             jump_muted: false,
             actions: VecDeque::new(),
@@ -400,8 +414,9 @@ impl Controls {
         self.collect();
     }
 
-    /// One notch of the wheel, up or down: with Ctrl held it adjusts the stance where
-    /// something binds that, and is free for another action otherwise.
+    /// One notch of the wheel, up or down: a step of the pace by default (faster up, slower
+    /// down); with Ctrl held it adjusts the stance where something binds that, and a pack or
+    /// the user may bind either to something else.
     pub fn wheel(&mut self, up: bool) {
         self.resolver.wheel(
             if up { Input::WheelUp } else { Input::WheelDown },
@@ -501,11 +516,27 @@ impl Controls {
         let mut asked = self.stance_steps.saturating_add(
             i32::from(now.up && !self.before.up) - i32::from(now.down && !self.before.down),
         );
-        let axis = self.resolver.relative("stance_adjust");
-        if axis.is_finite() {
-            asked = asked.saturating_add((axis.round() as i32).clamp(-4, 4));
-        }
+        asked = asked.saturating_add(self.axis_steps("stance_adjust"));
         asked.clamp(-MAX_STANCE_STEPS, MAX_STANCE_STEPS)
+    }
+
+    /// A whole step for each unit of the relative axis `action` since the last tick, four at
+    /// most either way (more asked for at once are dropped).
+    fn axis_steps(&self, action: &str) -> i32 {
+        let axis = self.resolver.relative(action);
+        if axis.is_finite() {
+            (axis.round() as i32).clamp(-4, 4)
+        } else {
+            0
+        }
+    }
+
+    /// The pace steps asked for and not given yet, within [`MAX_PACE_STEPS`]: those still
+    /// waiting and a whole step of the pace axis for each of its units since the last tick.
+    fn pace_asked(&self) -> i32 {
+        self.pace_steps
+            .saturating_add(self.axis_steps("pace_adjust"))
+            .clamp(-MAX_PACE_STEPS, MAX_PACE_STEPS)
     }
 
     /// The left mouse button went down or up (fire, unless the map says otherwise).
@@ -620,7 +651,7 @@ impl Controls {
         });
         // The stance: crouch and prone name it when they change from the tick before (prone
         // while both are held). The lean: the axis where it is moved, else the buttons. One
-        // stance step a tick, from those asked for and those waiting.
+        // stance step and one pace step a tick, from those asked for and those waiting.
         let now = self.stance_levels();
         let stance = now.stance();
         let lean_axis = self.resolver.axis("lean_adjust");
@@ -631,6 +662,7 @@ impl Controls {
                 - i8::from(self.resolver.level("lean_left") && !self.resolver.level("lean_right"))
         };
         let asked = self.stance_asked();
+        let pace = self.pace_asked();
         let stands_up = self.stands_up(now);
         InputRecord {
             forward: self.resolver.axis("move_forward"),
@@ -652,6 +684,11 @@ impl Controls {
                 a if a < 0 => -1,
                 _ => 0,
             },
+            pace_adjust: match pace {
+                a if a > 0 => 1,
+                a if a < 0 => -1,
+                _ => 0,
+            },
             lean_adjust,
             head_yaw_deg: if self.resolver.level("free_look") {
                 self.head_yaw_deg
@@ -669,8 +706,9 @@ impl Controls {
 
     /// A tick ran with the current record: the taps have been seen, the relative axes start
     /// over (their change is the next tick's), one of the stance steps asked for is given and
-    /// the rest wait, the stance's buttons are those of this tick now (what they asked for was
-    /// in the record), and a head let go of free look looks forward again. A hold or a long
+    /// the rest wait, the same for the pace steps, the stance's buttons are those of this tick
+    /// now (what they asked for was in the record), and a head let go of free look looks
+    /// forward again. A hold or a long
     /// press that is due fires its window action here too.
     pub fn ticked(&mut self) {
         if self.stands_up(self.stance_levels()) {
@@ -684,6 +722,8 @@ impl Controls {
         }
         let asked = self.stance_asked();
         self.stance_steps = asked - asked.signum();
+        let asked = self.pace_asked();
+        self.pace_steps = asked - asked.signum();
         self.before = self.stance_levels();
         if !self.resolver.level("free_look") {
             self.head_yaw_deg = 0.0;

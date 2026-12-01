@@ -286,13 +286,15 @@ fn a_hold_a_toggle_and_the_ctrl_wheel_read_through_the_map() {
     assert_eq!(c.record().stance, Some("stand"));
     c.ticked();
     assert_eq!(c.record().stance, None);
-    // Ctrl and the wheel: one step up for the stance and nothing else; the plain wheel
-    // reloads for one tick. Both last until the tick. Two notches before one tick are two
+    // Ctrl and the wheel: one step up for the stance and nothing else (the pace's binding is
+    // the plain wheel: a binding with modifiers wins); the plain wheel reloads for one tick
+    // and steps the pace. Both last until the tick. Two notches before one tick are two
     // steps, one a tick.
     c.input(Input::ControlLeft, true);
     c.wheel(true);
     let r = c.record();
     assert_eq!(r.stance_adjust, 1);
+    assert_eq!(r.pace_adjust, 0, "Ctrl and the wheel is not the pace's");
     assert_eq!(r.extra["reload"], json!(false));
     c.ticked();
     assert_eq!(c.record().stance_adjust, 0, "read for one tick");
@@ -310,8 +312,14 @@ fn a_hold_a_toggle_and_the_ctrl_wheel_read_through_the_map() {
     c.input(Input::ControlLeft, false);
     c.wheel(true);
     assert_eq!(c.record().extra["reload"], json!(true));
+    assert_eq!(
+        c.record().pace_adjust,
+        1,
+        "and a step of the pace: both act"
+    );
     c.ticked();
     assert_eq!(c.record().extra["reload"], json!(false));
+    assert_eq!(c.record().pace_adjust, 0);
     // The record the engine gets leaves out what its `sim.input` does not list: the aim is
     // of the record's own, the stance, the lean and the free look go with what it lists.
     let own = c.record().params(EntityId(1));
@@ -327,6 +335,171 @@ fn a_hold_a_toggle_and_the_ctrl_wheel_read_through_the_map() {
         !matches!(name, "stance_adjust" | "reload")
     });
     assert!(known.get("stance_adjust").is_none() && known.get("jump").is_some());
+}
+
+#[test]
+fn the_plain_wheel_steps_the_pace_a_step_a_tick() {
+    let mut c = Controls::new(0.0);
+    assert_eq!(c.record().pace_adjust, 0, "nothing asked");
+    c.wheel(true);
+    let r = c.record();
+    assert_eq!(r.pace_adjust, 1, "up: a step faster");
+    assert_eq!(r.stance_adjust, 0, "the stance's axis is bound to nothing");
+    assert!(
+        !r.extra.contains_key("pace_adjust"),
+        "a field of the record's own"
+    );
+    c.ticked();
+    assert_eq!(c.record().pace_adjust, 0, "read for one tick");
+    c.wheel(false);
+    assert_eq!(c.record().pace_adjust, -1, "down: a step slower");
+    c.ticked();
+    assert_eq!(c.record().pace_adjust, 0);
+    // Two notches before one tick are two steps, one a tick.
+    c.wheel(true);
+    c.wheel(true);
+    assert_eq!(c.record().pace_adjust, 1);
+    c.ticked();
+    assert_eq!(
+        c.record().pace_adjust,
+        1,
+        "the second notch waits for its tick"
+    );
+    c.ticked();
+    assert_eq!(c.record().pace_adjust, 0);
+    // The tick that ran takes one of the steps asked for, the rest wait.
+    c.wheel(false);
+    c.wheel(false);
+    c.wheel(false);
+    for _ in 0..3 {
+        assert_eq!(c.record().pace_adjust, -1);
+        c.ticked();
+    }
+    assert_eq!(c.record().pace_adjust, 0, "three notches, three ticks");
+    // What the engine gets: a parameter of `sim.input`, only when its spec lists it.
+    let own = c.record().params(EntityId(1));
+    assert!(own.get("pace_adjust").is_none() && own.get("jump").is_some());
+    let all = c.record().params_for(EntityId(1), |_| true);
+    assert_eq!(all["pace_adjust"], 0);
+    let some = c
+        .record()
+        .params_for(EntityId(1), |name| name == "pace_adjust");
+    assert!(some.get("pace_adjust").is_some() && some.get("reload").is_none());
+    // Letting go of everything (the window lost the focus) drops a notch that was not read
+    // yet, as it drops the look's pending change.
+    c.wheel(true);
+    c.release_all();
+    assert_eq!(c.record().pace_adjust, 0);
+}
+
+#[test]
+fn the_wheel_sets_the_pace_the_character_walks_at() {
+    let mut game = Game::new(example_world());
+    game.frame(DT);
+    assert_eq!(
+        stored_pace(&mut game),
+        None,
+        "nothing is sent until the controls change"
+    );
+    // Two notches up from nothing change nothing (the whole walk is the top).
+    game.wheel(true);
+    game.wheel(true);
+    frames(&mut game, 8);
+    assert_eq!(stored_pace(&mut game), Some(json!(1.0)));
+    // Two notches down are two steps of the ladder, one a tick, whatever frames they fall
+    // in: a quarter of the walk is skipped on the way, and the step asked for is spent.
+    game.wheel(false);
+    game.wheel(false);
+    frames(&mut game, 8);
+    assert_eq!(stored_pace(&mut game), Some(json!(0.5)));
+    assert_eq!(stored_field(&mut game, "pace_adjust"), Some(json!(0)));
+    // Up a step, then on to the whole walk: no further than it.
+    game.wheel(true);
+    frames(&mut game, 4);
+    assert_eq!(stored_pace(&mut game), Some(json!(0.75)));
+    for _ in 0..4 {
+        game.wheel(true);
+    }
+    frames(&mut game, 8);
+    assert_eq!(stored_pace(&mut game), Some(json!(1.0)));
+    assert_eq!(stored_field(&mut game, "pace_adjust"), Some(json!(0)));
+    assert_eq!(
+        stored_field(&mut game, "forward"),
+        Some(json!(0.0)),
+        "the wheel only sets the pace: nobody walks"
+    );
+    // And the way follows: the same frames of walking cover half the ground at half the pace.
+    let scout = game.player().unwrap();
+    game.key(Key::Forward, true);
+    let start = game
+        .session()
+        .current_world()
+        .entity(scout)
+        .unwrap()
+        .position;
+    frames(&mut game, 60);
+    let end = game
+        .session()
+        .current_world()
+        .entity(scout)
+        .unwrap()
+        .position;
+    let whole = start[2] - end[2];
+    game.key(Key::Forward, false);
+    assert!(
+        whole > 0.8 && whole < 1.1 * 1.6,
+        "about a second north: {whole}"
+    );
+    game.wheel(false);
+    game.wheel(false);
+    frames(&mut game, 8);
+    assert_eq!(stored_pace(&mut game), Some(json!(0.5)));
+    game.key(Key::Forward, true);
+    let start = game
+        .session()
+        .current_world()
+        .entity(scout)
+        .unwrap()
+        .position;
+    frames(&mut game, 60);
+    let end = game
+        .session()
+        .current_world()
+        .entity(scout)
+        .unwrap()
+        .position;
+    let half = start[2] - end[2];
+    assert!(
+        half / whole > 0.42 && half / whole < 0.58,
+        "half the way: {half} against {whole}"
+    );
+}
+
+/// A field of the input stored for the player (`None` when nothing is stored), with the whole
+/// state in the message when the field is not there.
+fn stored_field(game: &mut Game, field: &str) -> Option<Value> {
+    let state = game.session_mut().run("sim.state", &json!({})).unwrap();
+    let player = game.player().unwrap().0;
+    state["inputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["entity"] == json!(player))
+        .and_then(|i| i.get(field).cloned())
+        .filter(|v| !v.is_null())
+        .or_else(|| panic!("no stored `{field}` for entity {player}: {state}"))
+}
+
+/// The pace stored for the player (`None` when nothing is stored).
+fn stored_pace(game: &mut Game) -> Option<Value> {
+    let state = game.session_mut().run("sim.state", &json!({})).unwrap();
+    let player = game.player().unwrap().0;
+    state["inputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["entity"] == json!(player))
+        .map(|i| i["pace"].clone())
 }
 
 #[test]

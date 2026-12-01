@@ -816,9 +816,10 @@ impl Game {
             .or(release)
     }
 
-    /// One notch of the mouse wheel, up or down: with Ctrl it adjusts the stance where
-    /// something binds that, and is free for another action otherwise; it changes the game
-    /// master's camera speed, or the choice in its list, while the mode has the pointer.
+    /// One notch of the mouse wheel, up or down: a step of the walking pace by default; with
+    /// Ctrl it adjusts the stance where something binds that; a pack or the user may bind
+    /// either to something else. It changes the game master's camera speed, or the choice in
+    /// its list, while the mode has the pointer.
     pub fn wheel(&mut self, up: bool) -> Option<Action> {
         self.refresh_controls();
         self.controls.wheel(up);

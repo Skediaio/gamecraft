@@ -811,7 +811,10 @@ Pulled forward on 2026-11-28 (the owner wants controls as rich as a military sim
   limited pace; `sim.input` takes `stance`, `stance_adjust`, `lean`, `lean_adjust`,
   `head_yaw_deg` and `head_pitch_deg`; the eye, the muzzle, the hit volume, the speed and the
   steadiness of a shot follow; `gm.order` gives behaviours a stance; hashed only when a character
-  is not at the default. **Open:** the model's visible crouch and prone pose (the pose maths is
+  is not at the default. Added 2026-11-30 at the owner's request: the **walking pace** (`pace`,
+  `pace_adjust`: a share of the walking speed in steps of a quarter, the whole walk by default;
+  the plain wheel steps it; `design/stance.md`, *The pace*), hashed only when it is not the
+  default. **Open:** the model's visible crouch and prone pose (the pose maths is
   built, see M6; nothing is drawn until VisionCraft skins), a lying
   body's length as a collider.
 - ~~**Vaulting over walls and onto blocks, the eye kept out of what is solid, jump stands a
@@ -868,7 +871,8 @@ Begun 2026-11-28 out of turn, at the owner's request: **the controls are data**
 bindings (a device input by its physical name, modifiers, a trigger, a scale), layered as the
 engine's defaults, a pack's `controls.json` and the user's own overrides; a resolver tells a
 hold, a toggle, a double tap and a long press apart, and Ctrl and the wheel adjust the stance
-while the plain wheel stays free. The host commands `input.actions`, `input.bind`,
+while the plain wheel steps the walking pace (`pace_adjust`, bound by default since 2026-11-30;
+nothing was on the plain wheel before). The host commands `input.actions`, `input.bind`,
 `input.unbind`, `input.reset` and `input.conflicts` read and change the map; the window's
 `Controls` reads it instead of matching keys. Wired into the integration branch 2026-11-29:
 `aim` is an action (the right mouse button and the pad's left trigger, which no longer runs),

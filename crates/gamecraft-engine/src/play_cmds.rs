@@ -9,6 +9,7 @@ use crate::params::Params;
 use crate::session::{Handler, Registration, Session};
 use crate::spec::{CommandSpec, ParamType as T, param, spec};
 use crate::triggers::{self, Happening};
+use gamecraft_sim::pace::{self, SLOWEST};
 use gamecraft_sim::stance::{HEAD_YAW_LIMIT_DEG, HEAD_YAW_LIMIT_PRONE_DEG};
 use gamecraft_sim::{
     Face, Input, Limbs, MAX_PITCH_DEG, MAX_STEP_TICKS, Posture, Sim, Stance, TICK_HZ,
@@ -48,13 +49,13 @@ const CHARACTERS_DOC: &str = "[{id, name, position, rotation_y_deg, pitch_deg (a
     water_depth_m: number | null (the water it stands in), health: {max, current, armor, down} | \
     null, behaviour: {state, ...} | null, magazine: {left, shots, ready_in_s, reloading} | \
     null, stance: \"stand\" | \"crouch\" | \"prone\", stance_height: 0 to 1, lean: -1 to 1, \
-    head_yaw_deg, head_pitch_deg, eye: [x, y, z], vault: {kind, height_m, ticks, done, from, to} | null \
-     (the move it is on, from the press to the landing), limbs?: {arm_left, arm_right, \
-     leg_left, leg_right}}";
+    head_yaw_deg, head_pitch_deg, eye: [x, y, z], pace: 0.25 to 1, vault: {kind, height_m, \
+     ticks, done, from, to} | null (the move it is on, from the press to the landing), \
+     limbs?: {arm_left, arm_right, leg_left, leg_right}}";
 
 const INPUT_DOC: &str = "{entity, forward, right, yaw_deg, pitch_deg, run, jump, interact, fire, \
     aiming, face: [x, z] | null, face_entity: id | null, face_pitch, stance, stance_height, \
-    stance_adjust, lean, lean_adjust, head_yaw_deg, head_pitch_deg, vault}";
+    stance_adjust, lean, lean_adjust, head_yaw_deg, head_pitch_deg, vault, pace, pace_adjust}";
 
 /// The stances `sim.input` and `gm.order` take by name.
 pub(crate) const STANCES: [&str; 3] = ["stand", "crouch", "prone"];
@@ -114,6 +115,7 @@ fn characters(sim: &Sim) -> Vec<Value> {
                 "head_yaw_deg": body.posture.head_yaw_deg,
                 "head_pitch_deg": body.posture.head_pitch_deg,
                 "eye": sim.eye(e.id),
+                "pace": sim.input(e.id).map_or(pace::DEFAULT, |i| i.pace),
                 "vault": vault_json(body.vaulting),
             });
             // Only while a limb is wounded: a sound body lists none.
@@ -419,7 +421,9 @@ fn input_spec() -> CommandSpec {
          behaviour is taken over: its behaviour stops deciding until sim.release. A character \
          that is down takes no input. The posture goes where `stance`, `stance_adjust`, `lean`, \
          `lean_adjust`, `head_yaw_deg` and `head_pitch_deg` ask, at its own pace: a crouch in \
-         about 0.4 s, the ground in 1.2 s, a lean in 0.25 s (design/stance.md). A lean and a \
+         about 0.4 s, the ground in 1.2 s, a lean in 0.25 s (design/stance.md). The walking \
+         pace is a share of the walking speed: `pace` sets it, `pace_adjust` moves it a step \
+         of 0.25 at a time; `run` overrides it while held. A lean and a \
          rise stop where the eye would come within 12 cm of a wall or the ground. `jump` while \
          the stance asked for is not standing asks for standing tall instead: the character \
          straightens up, and that press does not jump. `vault` is a press: the character \
@@ -508,6 +512,21 @@ fn input_spec() -> CommandSpec {
                  moves with it. Give 1 or -1 once for one notch; 0 (the default) stops.",
             ),
             param(
+                "pace",
+                T::Number,
+                "The walking pace: a share of the character's walking speed, 0.25 to 1 (1 is \
+                 its whole walk, the default). It multiplies what the stance leaves of the \
+                 speed, so a prone character crawls slower at a lower pace too, and it stays \
+                 until replaced. `run` overrides it while held.",
+            ),
+            param(
+                "pace_adjust",
+                T::Integer,
+                "While it is 1 or -1, one step of the pace ladder (0.25, 0.5, 0.75, 1) faster \
+                 or slower every tick, from the step nearest to `pace`, as far as its ends. \
+                 Give 1 or -1 once for one step; 0 (the default) stops.",
+            ),
+            param(
                 "lean",
                 T::Number,
                 "The lean the character keeps, -1 (left) to 1 (right).",
@@ -581,6 +600,8 @@ fn input_json(id: u64, i: &Input) -> Value {
         "head_yaw_deg": i.head_yaw_deg,
         "head_pitch_deg": i.head_pitch_deg,
         "vault": i.vault,
+        "pace": i.pace,
+        "pace_adjust": i.pace_adjust,
     })
 }
 
@@ -685,9 +706,19 @@ fn input(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
             record.stance_height = stance.default_height();
         }
     }
+    if let Some(v) = p.f64("pace")? {
+        if !(SLOWEST..=pace::DEFAULT).contains(&v) {
+            return Err(bad(format!(
+                "`pace` is {v}; it must be from {SLOWEST} to {}, a share of the walking speed",
+                pace::DEFAULT
+            )));
+        }
+        record.pace = v;
+    }
     for (name, field) in [
         ("stance_adjust", &mut record.stance_adjust),
         ("lean_adjust", &mut record.lean_adjust),
+        ("pace_adjust", &mut record.pace_adjust),
     ] {
         if let Some(v) = p.f64(name)? {
             if !(-1.0..=1.0).contains(&v) || v.fract() != 0.0 {
@@ -741,9 +772,9 @@ fn state_spec() -> CommandSpec {
         "sim.state",
         "Play State",
         "Whether a simulation runs and, if so, its tick, hash, characters (with health, \
-         behaviour, magazine, stance, lean, head and eye), the rigid bodies (pose, velocity, \
-         sleeping), what could not be done (`problems`: a body that could not be built), \
-         projectiles in flight, stored \
+         behaviour, magazine, stance, lean, head, eye and pace), the rigid bodies (pose, \
+         velocity, sleeping), what could not be done (`problems`: a body that could not be \
+         built), projectiles in flight, stored \
          inputs, objectives, timers \
          with how long they have left, the messages showing and the last 20 trigger errors. With `for`, the messages are those \
          that character sees: the ones for everyone, for it, or for a tag it has.",

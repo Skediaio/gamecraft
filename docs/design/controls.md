@@ -10,9 +10,9 @@ M10 will draw, and for an agent. Decided 2026-11-28 (`decisions.md`, *Controls a
 
 An action is a **button** (on or off: `jump`, `fire`), a **held axis** (a value from -1 to 1
 while it is held: `move_forward`) or a **relative axis** (a change per event, added up between
-two ticks: `look_x`, `stance_adjust`). Each has a label, a group, and says who acts on it:
-`input` (a field of `sim.input`) or `window` (the window itself: pause, restart, the view, the
-pointer). `input.actions` lists them all with their bindings.
+two ticks: `look_x`, `stance_adjust`, `pace_adjust`). Each has a label, a group, and says who
+acts on it: `input` (a field of `sim.input`) or `window` (the window itself: pause, restart,
+the view, the pointer). `input.actions` lists them all with their bindings.
 
 The actions are the engine's: a pack or a user binds them but cannot invent one (an unknown
 name is an error that names the nearest). The actions marked *not yet in `sim.input`* are in
@@ -28,7 +28,8 @@ stance `stand` in that record and is no jump (the character straightens up; a to
 or prone is turned off with it, so one press crouches again; the key held on says no jump
 until it is let go); a press of `stance_up` or `stance_down` and every whole
 notch of `stance_adjust` are a stance step (`stance_adjust`: one notch a tick, however many
-were asked for at once, the rest follow in the ticks after); `lean_left`, `lean_right` and
+were asked for at once, the rest follow in the ticks after); every whole step of `pace_adjust`
+is a pace step, the same way (`pace_adjust`: `design/stance.md`, *The pace*); `lean_left`, `lean_right` and
 `lean_adjust` lean on (`lean_adjust`: -1 left, 1 right, 0 back to the lean set); while
 `free_look` is held the look turns the head (`head_yaw_deg`, `head_pitch_deg`), not the body,
 and the view follows the head. `vault` is a tap of one tick in the record's `extra` (as
@@ -48,6 +49,7 @@ the field.
 | `stance_up` | button | `sim.input` (`stance_adjust`) | Movement | none |
 | `stance_down` | button | `sim.input` (`stance_adjust`) | Movement | none |
 | `stance_adjust` | relative axis | `sim.input` (`stance_adjust`) | Movement | none |
+| `pace_adjust` | relative axis | `sim.input` (`pace_adjust`) | Movement | `WheelUp` 1, `WheelDown` -1 |
 | `lean_left` | button | `sim.input` (`lean_adjust`) | Movement | none |
 | `lean_right` | button | `sim.input` (`lean_adjust`) | Movement | none |
 | `lean_adjust` | held axis | `sim.input` (`lean_adjust`) | Movement | none |
@@ -70,7 +72,12 @@ the field.
 | `gm_place`, `gm_rotate`, `gm_confirm` | button | window (the game master's mode) | Game master | none; `Tab`, `KeyR`, `Enter` and `NumpadEnter` while the mode is on |
 | `gm_list_up`, `gm_list_down`, `gm_erase` | button | window (the game master's mode) | Game master | none; `ArrowUp`, `ArrowDown`, `Backspace` while the mode is on |
 
-The defaults are the window's keys of before, unchanged, so nothing moves for anybody.
+The defaults are the window's keys of before, unchanged, and one binding added 2026-11-30 to
+an input nothing was on: the plain wheel steps the walking pace (`pace_adjust`). So nothing
+moves for anybody who never turns the wheel while walking; a pack or a user who wants the plain
+wheel for something else (reload) takes the pace off it (`input.unbind {action:
+"pace_adjust"}`) or binds the pace elsewhere, and until then both act and `input.conflicts`
+reports the two.
 
 ### A mode's layer
 
@@ -110,9 +117,10 @@ A device input is named as a file names it, the same whoever reads the key:
 A binding is an input, the modifiers it wants, a trigger and, for an axis, a scale:
 
 - **Modifiers**: `ctrl`, `shift`, `alt` (either key). A binding with modifiers wins over the
-  same input without them, so Ctrl and the wheel adjust the stance and the plain wheel stays
-  free for another action. A binding's modifiers must all be held; extra ones held do it no
-  harm (Shift+W still walks). The release of a key goes to the binding that won its press,
+  same input without them, so where a pack binds Ctrl and the wheel to `stance_adjust` (the
+  example below), that notch is the stance's alone and the pace's plain-wheel binding hears
+  nothing of it. A binding's modifiers must all be held; extra ones held do it no harm (Shift+W
+  still walks). The release of a key goes to the binding that won its press,
   whatever is held by then.
 - **Triggers** (buttons only): `press` (the default: on while held, fires when pressed),
   `release` (fires when let go), `hold` (on from 200 ms after the press until it is let go; a
@@ -141,7 +149,8 @@ For each action, the top layer that has it gives its **whole list** of bindings:
 
 1. **The defaults** of the engine (the table above).
 2. **A pack's `controls.json`**: a game sets its own (R reloads, Ctrl and the wheel
-   adjust the stance, Q and E lean). When a project is opened (`project.open`) or a world file
+   adjust the stance, Q and E lean; a pack that wants the plain wheel unbinds `pace_adjust`
+   from it). When a project is opened (`project.open`) or a world file
    with a pack (`file.open`), the `controls.json` of every pack in load order is read; a later
    pack's list of an action replaces an earlier one's. A file with an error adds nothing and is
    a warning in the answer that names the pack and the entry.
@@ -167,11 +176,15 @@ A controls file (a pack's or the user's) is JSON with a stable order, so it diff
     "reload": ["KeyR"],
     "stance_adjust": ["ctrl+WheelUp", {"input": "WheelDown", "modifiers": ["ctrl"], "scale": -1}],
     "lean_left": [{"input": "KeyQ", "trigger": "hold"}],
-    "interact": []
+    "interact": [],
+    "pace_adjust": []
   }
 }
 ```
 
+(That pack lets Ctrl and the wheel adjust the stance and takes the pace off the plain wheel:
+`[]` binds an action to nothing. With the pace still on it, a `reload` bound to `WheelUp` would
+both reload and step the pace.)
 - `gamecraft_controls` is the version of the file (1).
 - `bindings` is by action; each is a list of bindings, and `[]` binds the action to nothing.
 - A binding is the **short form**, a string whose last item is the input and the ones before it

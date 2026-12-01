@@ -57,6 +57,29 @@ fn every_action_is_listed_with_its_default_bindings_and_the_commands_too() {
     let stance = find(&listed, "stance_adjust");
     assert_eq!(stance["kind"], "relative");
     assert_eq!(stance["bindings"], json!([]), "nothing binds it by default");
+    // The plain wheel is the pace's by default: a step faster up, slower down, and nothing
+    // else of the defaults is on it.
+    let pace = find(&listed, "pace_adjust");
+    assert_eq!(
+        (
+            pace["kind"].as_str().unwrap(),
+            pace["group"].as_str().unwrap()
+        ),
+        ("relative", "movement")
+    );
+    let inputs: Vec<&str> = pace["bindings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["input"].as_str().unwrap())
+        .collect();
+    assert_eq!(inputs, ["WheelUp", "WheelDown"]);
+    assert_eq!(pace["bindings"][0]["scale"], 1.0);
+    assert_eq!(pace["bindings"][1]["scale"], -1.0);
+    assert_eq!(
+        ok(&mut h, "input.conflicts", json!({}))["conflicts"],
+        json!([])
+    );
     assert_eq!(find(&listed, "release")["output"], "window");
     assert!(listed["actions"].as_array().unwrap().len() >= 20);
     assert_eq!(listed["revision"], 0);
@@ -192,6 +215,60 @@ fn bind_unbind_and_reset_change_the_users_layer_and_report_conflicts() {
     assert_eq!(find(&after, "interact")["source"], "default");
     assert_eq!(inputs(find(&after, "interact")), ["KeyE", "PadWest"]);
     assert!(after["revision"].as_u64().unwrap() > 0);
+}
+
+#[test]
+fn the_plain_wheel_bound_to_something_else_is_a_conflict_with_the_pace() {
+    let mut h = host();
+    // Reload on the plain wheel, as a user may want it: reported against the pace's default
+    // binding, and both stay bound (nothing is overwritten).
+    let bound = ok(
+        &mut h,
+        "input.bind",
+        json!({"action": "reload", "binding": "WheelUp"}),
+    );
+    assert_eq!(bound["conflicts"].as_array().unwrap().len(), 1);
+    let conflict = &bound["conflicts"][0];
+    assert_eq!(conflict["input"], "WheelUp");
+    assert_eq!(conflict["modifiers"], json!([]));
+    let ids: Vec<&str> = conflict["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["action"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["pace_adjust", "reload"]);
+    let listed = ok(&mut h, "input.actions", json!({}));
+    assert_eq!(find(&listed, "pace_adjust")["source"], "default");
+    assert_eq!(
+        find(&listed, "pace_adjust")["bindings"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    // The pace off the wheel: the conflict is gone, and it is bound to nothing.
+    let off = ok(&mut h, "input.unbind", json!({"action": "pace_adjust"}));
+    assert_eq!(off["changed"], true);
+    assert_eq!(off["bindings"], json!([]));
+    assert_eq!(
+        ok(&mut h, "input.conflicts", json!({}))["conflicts"],
+        json!([])
+    );
+    // The wheel down alone stays, and conflicts with nothing.
+    let kept = ok(
+        &mut h,
+        "input.bind",
+        json!({"action": "pace_adjust", "binding": "WheelDown", "replace": true}),
+    );
+    let inputs: Vec<&str> = kept["bindings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["input"].as_str().unwrap())
+        .collect();
+    assert_eq!(inputs, ["WheelDown"]);
+    assert_eq!(kept["conflicts"], json!([]));
 }
 
 #[test]

@@ -137,9 +137,10 @@ true}` makes it the document, as one undo step.
   (`design/stance.md`). It takes time (a crouch 0.38 s, the ground 1.15 s, a lean 0.25 s), so it
   can be seen and countered. Crouched it walks at 0.6 of its speed and shoots steadier, prone it
   crawls at 0.25, shoots steadiest and may not run or jump; the eye, the muzzle and what it
-  *sees* follow the posture, and a free look turns what it sees without turning its body. What a
-  step answers says how it stands (`stance`, `stance_height`, `lean`, `head_yaw_deg`,
-  `head_pitch_deg`, `eye`).
+  *sees* follow the posture, and a free look turns what it sees without turning its body. The
+  walking pace is a share of the walking speed in steps of a quarter (`pace`, `pace_adjust`;
+  the whole walk by default), and `run` overrides it. What a step answers says how it stands
+  (`stance`, `stance_height`, `lean`, `head_yaw_deg`, `head_pitch_deg`, `eye`, `pace`).
 
   ```jsonl
   {"id": 1, "method": "engine.execute", "params": {"command": "sim.input", "params": {"entity": "Scout", "stance": "crouch", "lean": 1}, "intent": "crouch behind the wall and lean round it"}}
