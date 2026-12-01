@@ -1,17 +1,33 @@
 //! The samples the window plays: a pack's, by the model of a launcher's weapon, the calibre
 //! of its round and the distance band or miss distance of a `heard` event
-//! (`docs/design/sound.md`, *The samples a pack gives*); the window's own where the pack
-//! gives none. A sample that cannot be read is told once and the window's own is played in
-//! its place.
+//! (`docs/design/sound.md`, *The samples a pack gives*), and its sound events as layers
+//! (*Layers*: [`EventSamples`]); the window's own where the pack gives none. A sample that
+//! cannot be read is told once and the window's own is played in its place.
 
 use std::sync::Arc;
 
-use gamecraft_project::Sounds;
+use gamecraft_project::{LayerFile, SoundEvent, Sounds};
 use gamecraft_sim::DistanceBand;
 use gamecraft_world::Entity;
 
+use super::layers::LayerFiles;
 use super::sample::{Sample, decode};
 use super::synth;
+
+/// A sound event of a pack as the bank holds it: the event and, per layer, its files read
+/// ([`LayerFiles`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct EventSamples {
+    /// The event's name, as the pack names it.
+    pub name: String,
+    /// The event.
+    pub event: SoundEvent,
+    /// Per layer of the event: its files.
+    pub layers: Vec<LayerFiles>,
+}
+
+/// The name a crack event takes by convention: `crack.<calibre in mm>`.
+pub const CRACK_EVENT_PREFIX: &str = "crack.";
 
 /// The blasts of one weapon: its model (every launcher when `None`) and a sample per band.
 type BlastSet = (Option<String>, [usize; 3]);
@@ -35,6 +51,8 @@ pub struct Bank {
     /// A step and an impact of the pack, when it gives them.
     step: Option<usize>,
     impact: Option<usize>,
+    /// The pack's sound events, by name.
+    events: Vec<EventSamples>,
     /// What could not be read, each once.
     problems: Vec<String>,
 }
@@ -52,6 +70,7 @@ impl Bank {
             own_impact: 0,
             step: None,
             impact: None,
+            events: Vec::new(),
             problems: Vec::new(),
         };
         // One blast for every band: the level says how loud it is.
@@ -93,7 +112,38 @@ impl Bank {
         }
         bank.step = bank.read_or(sounds.step.as_deref(), &mut load);
         bank.impact = bank.read_or(sounds.impact.as_deref(), &mut load);
+        bank.read_events(sounds, &mut load);
         bank
+    }
+
+    /// Reads every file of every layer of the pack's events, each once.
+    fn read_events(
+        &mut self,
+        sounds: &Sounds,
+        load: &mut impl FnMut(&str) -> Result<Vec<u8>, String>,
+    ) {
+        self.events = sounds
+            .events
+            .iter()
+            .map(|(name, event)| EventSamples {
+                name: name.clone(),
+                event: event.clone(),
+                layers: event
+                    .layers
+                    .iter()
+                    .map(|layer| LayerFiles {
+                        files: layer
+                            .files
+                            .iter()
+                            .filter_map(|file| {
+                                self.read(file.path(), load)
+                                    .map(|sample| (sample, gain_of(sounds, file)))
+                            })
+                            .collect(),
+                    })
+                    .collect(),
+            })
+            .collect();
     }
 
     fn add(&mut self, sample: Sample) -> usize {
@@ -143,6 +193,11 @@ impl Bank {
     /// Whether it holds no sample (it never does: the window's own are always there).
     pub fn is_empty(&self) -> bool {
         self.samples.is_empty()
+    }
+
+    /// The sample `id` of the bank, when it holds it.
+    pub fn sample(&self, id: usize) -> Option<Arc<Sample>> {
+        self.samples.get(id).cloned()
     }
 
     fn get(&self, id: usize) -> Arc<Sample> {
@@ -204,6 +259,67 @@ impl Bank {
         id.map_or_else(|| self.get(self.own_crack), |id| self.get(id))
     }
 
+    /// The event a launcher's `sound_event` names: the event and its files.
+    pub fn event(&self, name: &str) -> Option<(&SoundEvent, &[LayerFiles])> {
+        let index = self.event_index(name)?;
+        self.parts(index)
+    }
+
+    /// Where the bank holds the event `name`.
+    pub fn event_index(&self, name: &str) -> Option<usize> {
+        self.events.iter().position(|e| e.name == name)
+    }
+
+    /// The event at `index` and its files.
+    pub fn parts(&self, index: usize) -> Option<(&SoundEvent, &[LayerFiles])> {
+        self.events
+            .get(index)
+            .map(|e| (&e.event, e.layers.as_slice()))
+    }
+
+    /// The crack event of a shot's event: the one its `crack_event` names, else the event
+    /// named `crack.<calibre>` within a per cent of `calibre_mm`, else the nearest of those.
+    pub fn crack_event(&self, shot: &SoundEvent, calibre_mm: f64) -> Option<&str> {
+        if let Some(named) = &shot.crack_event
+            && let Some(found) = self.event_index(named)
+        {
+            return self.events.get(found).map(|e| e.name.as_str());
+        }
+        let apart = |diameter: f64| (calibre_mm.max(1e-6).ln() - diameter.max(1e-6).ln()).abs();
+        let mut by_calibre: Vec<(f64, &str)> = self
+            .events
+            .iter()
+            .filter(|e| e.name.starts_with(CRACK_EVENT_PREFIX))
+            .filter_map(|e| {
+                e.name[CRACK_EVENT_PREFIX.len()..]
+                    .trim()
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|d| d.is_finite() && *d > 0.0)
+                    .map(|d| (apart(d), e.name.as_str()))
+            })
+            .collect();
+        by_calibre.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(b.1)));
+        by_calibre.first().map(|(_, name)| *name)
+    }
+
+    /// The event of an impact on `material`: `impact.<material>`, else `impact`.
+    pub fn impact_event(&self, material: Option<&str>) -> Option<(&SoundEvent, &[LayerFiles])> {
+        material
+            .and_then(|m| self.event(&format!("impact.{m}")))
+            .or_else(|| self.event("impact"))
+    }
+
+    /// The event of a step, when the pack names one.
+    pub fn step_event(&self) -> Option<(&SoundEvent, &[LayerFiles])> {
+        self.event("step")
+    }
+
+    /// Every event, by name.
+    pub fn events(&self) -> impl Iterator<Item = &EventSamples> {
+        self.events.iter()
+    }
+
     /// A step.
     pub fn step(&self) -> Arc<Sample> {
         self.get(self.step.unwrap_or(self.own_step))
@@ -213,6 +329,12 @@ impl Bank {
     pub fn impact(&self) -> Arc<Sample> {
         self.get(self.impact.unwrap_or(self.own_impact))
     }
+}
+
+/// The gain a file of a layer plays at: its own when it says one, else the pack's table.
+fn gain_of(sounds: &Sounds, file: &LayerFile) -> f64 {
+    file.gain_db()
+        .unwrap_or_else(|| sounds.file_gain_db(file.path()))
 }
 
 /// The model of the weapon a launcher's entity fires: the first model mounted on a

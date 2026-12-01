@@ -1,7 +1,8 @@
 //! How a cue reaches a speaker: the browser's Web Audio, a speaker through `cpal` (the cargo
 //! feature `native-audio`), or nothing ([`NullBackend`]: tests, and a build without an output).
 //! The window computes what to play and when before any of them is asked
-//! ([`super::Audio`]): a backend only plays a sample at a time, a gain and a pan.
+//! ([`super::Audio`]): a backend only plays a [`Cue`], a sample at a time, a gain, a pan, a
+//! low-pass and a rate.
 
 use std::sync::Arc;
 #[cfg(all(not(target_arch = "wasm32"), feature = "native-audio"))]
@@ -14,6 +15,39 @@ use super::sample::Sample;
 /// Most samples sounding at once through the native mixer; a cue beyond them is left out.
 pub const MAX_VOICES: usize = 48;
 
+/// One voice asked of a [`Backend`]: a sample at a time, at a gain, from a side, through the
+/// air's low-pass, at a rate.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Cue {
+    /// What plays.
+    pub sample: Arc<Sample>,
+    /// On the backend's clock; now when that is past.
+    pub when_s: f64,
+    /// 0 to 1.
+    pub gain: f32,
+    /// -1 at the left ear, 1 at the right.
+    pub pan: f32,
+    /// A second-order low-pass at this many hertz (the air beyond a layer's design distance,
+    /// or its `lowpass_beyond_m`); `None` plays the file as it is.
+    pub lowpass_hz: Option<f32>,
+    /// The rate the file plays at: 1 is its own, 1.03 a third of a semitone up.
+    pub rate: f32,
+}
+
+impl Cue {
+    /// The cue of `sample` at `when_s`, `gain` and `pan`, as it is: no filter, its own rate.
+    pub fn plain(sample: Arc<Sample>, when_s: f64, gain: f32, pan: f32) -> Cue {
+        Cue {
+            sample,
+            when_s,
+            gain,
+            pan,
+            lowpass_hz: None,
+            rate: 1.0,
+        }
+    }
+}
+
 /// An output: what [`super::Audio`] plays through.
 pub trait Backend {
     /// Its name, for the console (`null`, `webaudio`, `cpal`).
@@ -22,15 +56,21 @@ pub trait Backend {
     /// Its clock now, seconds: [`Backend::play`] measures `when_s` on it.
     fn now_s(&self) -> f64;
 
-    /// Plays `sample` from `when_s` on its clock (now when that is past) at `gain` (0 to 1),
-    /// panned from -1 (left) to 1 (right). A backend that cannot says so on the console once
-    /// and goes on: sound is never a reason to stop a game.
-    fn play(&mut self, sample: Arc<Sample>, when_s: f64, gain: f32, pan: f32);
+    /// Plays `cue` from its time on the backend's clock (now when that is past). A backend
+    /// that cannot says so on the console once and goes on: sound is never a reason to stop
+    /// a game.
+    fn play(&mut self, cue: Cue);
 
     /// What it was asked to play, for the tests: only the null backend keeps it.
     fn played(&self) -> &[Played] {
         &[]
     }
+
+    /// Forgets what it was asked to play (the tests' null output).
+    fn clear(&mut self) {}
+
+    /// Moves its clock to `now_s` (the tests' null output).
+    fn advance_to(&mut self, _now_s: f64) {}
 
     /// Lets a browser's context sound after the user's first click or key (Web Audio); does
     /// nothing elsewhere.
@@ -45,7 +85,7 @@ pub struct NullBackend {
     pub played: Vec<Played>,
 }
 
-/// One play asked of a [`NullBackend`].
+/// One play asked of a [`NullBackend`]: the [`Cue`] by the sample's name.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Played {
     /// The sample's name.
@@ -54,6 +94,10 @@ pub struct Played {
     pub when_s: f64,
     pub gain: f32,
     pub pan: f32,
+    /// The low-pass asked, hertz.
+    pub lowpass_hz: Option<f32>,
+    /// The rate asked.
+    pub rate: f32,
 }
 
 impl NullBackend {
@@ -82,17 +126,27 @@ impl Backend for NullBackend {
         self.now_s
     }
 
-    fn play(&mut self, sample: Arc<Sample>, when_s: f64, gain: f32, pan: f32) {
+    fn play(&mut self, cue: Cue) {
         self.played.push(Played {
-            sample: sample.name.clone(),
-            when_s,
-            gain,
-            pan,
+            sample: cue.sample.name.clone(),
+            when_s: cue.when_s,
+            gain: cue.gain,
+            pan: cue.pan,
+            lowpass_hz: cue.lowpass_hz,
+            rate: cue.rate,
         });
     }
 
     fn played(&self) -> &[Played] {
         &self.played
+    }
+
+    fn clear(&mut self) {
+        self.played.clear();
+    }
+
+    fn advance_to(&mut self, now_s: f64) {
+        self.now_s = now_s;
     }
 }
 
@@ -175,7 +229,15 @@ impl Backend for WebAudio {
         WebAudio::resume(self);
     }
 
-    fn play(&mut self, sample: Arc<Sample>, when_s: f64, gain: f32, pan: f32) {
+    fn play(&mut self, cue: Cue) {
+        let Cue {
+            sample,
+            when_s,
+            gain,
+            pan,
+            lowpass_hz,
+            rate,
+        } = cue;
         let frames = u32::try_from(sample.frames()).unwrap_or(u32::MAX);
         let channels = u32::try_from(sample.channels.len().clamp(1, 2)).unwrap_or(1);
         let Ok(buffer) = self
@@ -200,12 +262,29 @@ impl Backend for WebAudio {
             return;
         };
         source.set_buffer(Some(&buffer));
+        source.playback_rate().set_value(rate.clamp(0.25, 4.0));
         node_gain.gain().set_value(gain.clamp(0.0, 4.0));
         panner.pan().set_value(pan.clamp(-1.0, 1.0));
-        if source.connect_with_audio_node(&node_gain).is_err()
-            || node_gain.connect_with_audio_node(&panner).is_err()
-            || panner.connect_with_audio_node(&self.master).is_err()
-        {
+        // The air: a second-order low-pass, flat to its cutoff (Butterworth: Q of 0.707).
+        let filter = lowpass_hz
+            .filter(|hz| hz.is_finite() && *hz > 0.0)
+            .and_then(|hz| {
+                let node = self.context.create_biquad_filter().ok()?;
+                node.set_type(web_sys::BiquadFilterType::Lowpass);
+                node.frequency().set_value(hz);
+                node.q().set_value(std::f32::consts::FRAC_1_SQRT_2);
+                Some(node)
+            });
+        // source -> gain -> (the air) -> panner -> master.
+        let mut wired = source.connect_with_audio_node(&node_gain).is_ok();
+        wired &= match &filter {
+            Some(filter) => {
+                node_gain.connect_with_audio_node(filter).is_ok()
+                    && filter.connect_with_audio_node(&panner).is_ok()
+            }
+            None => node_gain.connect_with_audio_node(&panner).is_ok(),
+        };
+        if !wired || panner.connect_with_audio_node(&self.master).is_err() {
             return;
         }
         let start = when_s.max(self.context.current_time());
@@ -323,18 +402,30 @@ impl Backend for Cpal {
         self.started.elapsed().as_secs_f64()
     }
 
-    fn play(&mut self, sample: Arc<Sample>, when_s: f64, gain: f32, pan: f32) {
+    fn play(&mut self, cue: Cue) {
         let Ok(mut mixer) = self.mixer.lock() else {
             return;
         };
-        let wait_s = (when_s - self.now_s()).max(0.0);
+        let wait_s = (cue.when_s - self.now_s()).max(0.0);
         mixer.push(Voice {
-            sample,
+            sample: cue.sample,
             at: 0.0,
             step: 0.0,
             wait: (wait_s * f64::from(mixer.rate_hz)) as u64,
-            gain,
-            pan,
+            gain: cue.gain,
+            pan: cue.pan,
+            // Per channel, two one-pole sections at 1.55 times the cutoff: -3 dB there and
+            // 12 dB an octave beyond, as the browser's second-order filter.
+            air: cue
+                .lowpass_hz
+                .filter(|hz| hz.is_finite() && *hz > 0.0)
+                .map(|hz| {
+                    [
+                        AirFilter::new(hz, mixer.rate_hz),
+                        AirFilter::new(hz, mixer.rate_hz),
+                    ]
+                }),
+            rate: cue.rate.clamp(0.25, 4.0),
         });
     }
 }
@@ -351,6 +442,38 @@ struct Voice {
     wait: u64,
     gain: f32,
     pan: f32,
+    /// The air's low-pass through the voice, per channel, if any.
+    air: Option<[AirFilter; 2]>,
+    /// The rate the file plays at.
+    rate: f32,
+}
+
+/// Two one-pole low-pass sections in cascade at `cutoff_hz / 1.55`: -3 dB at `cutoff_hz`
+/// and 12 dB an octave beyond, the native form of a cue's `lowpass_hz`.
+#[cfg(all(not(target_arch = "wasm32"), feature = "native-audio"))]
+struct AirFilter {
+    a: f32,
+    y1: f32,
+    y2: f32,
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "native-audio"))]
+impl AirFilter {
+    fn new(cutoff_hz: f32, rate_hz: u32) -> AirFilter {
+        let a = 1.0
+            - (-2.0 * std::f32::consts::PI * cutoff_hz / f32::from(rate_hz.max(1)) * 0.6436).exp();
+        AirFilter {
+            a: a.clamp(0.0, 1.0),
+            y1: 0.0,
+            y2: 0.0,
+        }
+    }
+
+    fn feed(&mut self, x: f32) -> f32 {
+        self.y1 += (x - self.y1) * self.a;
+        self.y2 += (self.y1 - self.y2) * self.a;
+        self.y2
+    }
 }
 
 /// The native mixer: sums its voices into interleaved frames, resampling each voice linearly
@@ -383,6 +506,7 @@ impl Mixer {
         if voice.step <= 0.0 || !voice.step.is_finite() {
             return;
         }
+        voice.step *= f64::from(voice.rate);
         if self.voices.len() >= MAX_VOICES {
             self.voices.remove(0);
         }
@@ -403,6 +527,10 @@ impl Mixer {
                 }
                 let (l, r) = voice.sample.at(voice.at as usize);
                 voice.at += voice.step;
+                let (l, r) = match voice.air.as_mut() {
+                    Some([left_air, right_air]) => (left_air.feed(l), right_air.feed(r)),
+                    None => (l, r),
+                };
                 let (gl, gr) = pan_gains(voice.pan);
                 left += l * gl * voice.gain;
                 right += r * gr * voice.gain;
@@ -437,6 +565,8 @@ mod tests {
             wait: 0,
             gain: 1.0,
             pan: -1.0,
+            air: None,
+            rate: 1.0,
         });
         mixer.push(Voice {
             sample: b,
@@ -445,6 +575,8 @@ mod tests {
             wait: 2,
             gain: 1.0,
             pan: 1.0,
+            air: None,
+            rate: 1.0,
         });
         let mut out = vec![9.0f32; 12];
         mixer.render(&mut out);
