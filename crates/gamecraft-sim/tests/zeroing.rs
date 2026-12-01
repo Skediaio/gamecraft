@@ -40,6 +40,7 @@ fn m855() -> Launcher {
         penetrator: 1.0,
         tissue_depth_m: None,
         sound_db: None,
+        sound_event: None,
     }
 }
 

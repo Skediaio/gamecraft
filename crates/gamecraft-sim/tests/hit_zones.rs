@@ -38,6 +38,7 @@ fn m855(depth: Option<f64>) -> Launcher {
         penetrator: 0.6,
         tissue_depth_m: depth,
         sound_db: None,
+        sound_event: None,
     }
 }
 

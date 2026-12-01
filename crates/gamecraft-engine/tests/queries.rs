@@ -739,7 +739,8 @@ fn component_list_describes_every_component_and_its_examples_parse() {
             "material",
             "hit_zones",
             "plates",
-            "body"
+            "body",
+            "audio_zone"
         ]
     );
     for c in list {

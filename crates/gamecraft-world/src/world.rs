@@ -1,6 +1,7 @@
 //! The world document and its `.gamecraft` JSON format.
 
 use crate::attachments::{Socket, Sockets};
+use crate::audio::AudioEnvironment;
 use crate::error::Ctx;
 use crate::format::{Format, Read};
 use crate::held::{HeldModel, HeldModels};
@@ -99,6 +100,10 @@ pub struct World {
     /// with [`World::put_prefab`] and [`World::remove_prefab`], which keep the instances in
     /// step.
     pub prefabs: Vec<Prefab>,
+    /// Where a sound is heard: the environment outside every `audio_zone` and the window's
+    /// HDR mix (`audio_environment`, `docs/design/sound.md`, *Zones*). `None`: the defaults,
+    /// and the file writes none.
+    pub audio_environment: Option<AudioEnvironment>,
     /// The materials of the world, by name: what its surfaces are made of where a projectile
     /// meets them, and how hard each is to go through ([`crate::material`]). Named by a
     /// `material` component, by the terrain and by the collider nodes of model assets. Empty:
@@ -195,6 +200,10 @@ pub struct Document {
     /// always wrote.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sound: Option<Sound>,
+    /// Absent when the world says nothing about where sound is heard, so it writes the text
+    /// it always wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_environment: Option<AudioEnvironment>,
 }
 
 /// The format version of a document that does not say it: the first version.
@@ -414,6 +423,7 @@ impl World {
             timers: Vec::new(),
             triggers: Vec::new(),
             sound: None,
+            audio_environment: None,
             prefabs: Vec::new(),
             materials: BTreeMap::new(),
             entities: EntityMap::default(),
@@ -1247,6 +1257,9 @@ impl World {
         if let Some(sound) = &self.sound {
             sound.validate()?;
         }
+        if let Some(audio) = &self.audio_environment {
+            audio.validate(Ctx::WORLD)?;
+        }
         if self.entities.len() > MAX_ENTITIES {
             return Err(WorldError::TooManyEntities {
                 count: self.entities.len(),
@@ -1616,6 +1629,7 @@ impl World {
             timers: self.timers.clone(),
             materials: self.materials.clone(),
             sound: self.sound.clone(),
+            audio_environment: self.audio_environment.clone(),
         };
         serde_json::to_string_pretty(&file).map_err(|e| WorldError::Serialize {
             message: e.to_string(),
@@ -1773,6 +1787,7 @@ impl World {
             prefabs: document.prefabs,
             materials: document.materials,
             sound: document.sound,
+            audio_environment: document.audio_environment,
             entities,
             next_entity_id,
             model_bounds: BTreeMap::new(),

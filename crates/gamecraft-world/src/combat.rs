@@ -117,6 +117,12 @@ pub struct Launcher {
     /// `sound_range_m`, whatever this says. Written only when set. Default none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sound_db: Option<f64>,
+    /// The sound event of this launcher's shot, the name of one in a pack's `sounds.events`
+    /// (`m4.shot`): the layers the window mixes where it hears the shot
+    /// (`docs/design/sound.md`, *Layers*). Left out: the one sample of the pack's
+    /// `sounds.blast` for the weapon, as before. Written only when set. Default none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sound_event: Option<String>,
 }
 
 impl Launcher {
@@ -150,6 +156,7 @@ impl Default for Launcher {
             penetrator: 1.0,
             tissue_depth_m: None,
             sound_db: None,
+            sound_event: None,
         }
     }
 }
@@ -273,8 +280,30 @@ impl Launcher {
         if let Some(level) = self.sound_db {
             ctx.range("launcher.sound_db", level, 0.0, LEVEL_MAX_DB, " decibels")?;
         }
+        if let Some(event) = &self.sound_event
+            && !is_event_name(event)
+        {
+            return Err(ctx.invalid(
+                "launcher.sound_event",
+                event,
+                "the name of a sound event of a pack's `sounds.events`: 1 to 64 ASCII \
+                 letters, digits, `-`, `_` and `.`, like m4.shot",
+            ));
+        }
         Ok(())
     }
+}
+
+/// Whether `name` can name a sound event (`m4.shot`, `crack.5.56`): 1 to 64 ASCII letters,
+/// digits, `-`, `_` and `.`, not starting with a dot and never climbing.
+pub fn is_event_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && !name.starts_with('.')
+        && !name.contains("..")
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.')
 }
 
 /// What hits take away. A hit takes `energy_j * damage_per_joule - armor` (at least 0) from
