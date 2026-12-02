@@ -214,11 +214,16 @@ fn circle_pixels(radius: f64) -> usize {
     n
 }
 
-fn save(name: &str, p: &Picture) {
-    let dir = std::env::var_os("GAMECRAFT_OUT_DIR").map_or_else(
+/// Where the plates and their numbers go: `GAMECRAFT_OUT_DIR`, else the workspace's `out/`.
+fn out_dir() -> std::path::PathBuf {
+    std::env::var_os("GAMECRAFT_OUT_DIR").map_or_else(
         || std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../out"),
         std::path::PathBuf::from,
-    );
+    )
+}
+
+fn save(name: &str, p: &Picture) {
+    let dir = out_dir();
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join(name);
     std::fs::write(&path, encode_png(&p.rgba, p.width, p.height).unwrap()).unwrap();
@@ -285,9 +290,10 @@ fn a_raised_view_draws_its_overlay_over_the_world_and_keeps_its_aspect() {
     // pixel but the few on the circle's edge.
     let (inside_changed, outside_green, outside) = counts(&raised, &base, 0.3);
     // The numbers, beside the stills, for the report.
+    let dir = out_dir();
+    std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../out/render-held-view-numbers.txt"),
+        dir.join("render-held-view-numbers.txt"),
         format!(
             "raised: inside the circle {inside_changed} of {} pixels differ from the base; outside \
              it {outside_green} of {outside} are the overlay's green ({:.2} %)\n",
