@@ -87,7 +87,11 @@ What is mounted on the weapon is drawn on its own sockets as before, on that fra
 kick moves the whole weapon (2 degrees up, 5 cm back, the spring of *Animation*), and its
 moving parts are not kicked again while it is held. Its muzzle flash shows at the weapon's
 `muzzle` socket (the last one along what is mounted on the muzzles), else at the front of its
-box; with neither known, the first person shows no quad at all and the light alone. Seen from
+box, on the weapon's frame as drawn with the kick of the shot that lit it (hip or aimed, the
+sway's lag, the bob); with neither known, the first person shows no quad at all and the light
+alone. The window's own tracers start at that drawn muzzle too, and come onto the
+simulation's path over `TRACER_CONVERGE_M` (15 m), as a view model's do in other engines
+(`decisions.md`, 2026-12-02); everybody else's start where the simulation puts them. Seen from
 behind, the eye a few tens of centimetres from the muzzle, that quad is small: it spans what
 the engine's 0.35 m quad spans at `FLASH_HELD_DISTANCE_M` 4 m (5 degrees), as every other
 flash looks from there, and it is depth-tested like anything else, so the weapon's own body

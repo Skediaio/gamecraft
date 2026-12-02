@@ -20,7 +20,7 @@
     clippy::disallowed_methods
 )]
 
-use gamecraft_math::{DVec3, deg_to_rad};
+use gamecraft_math::{DMat4, DVec3, deg_to_rad};
 use gamecraft_render::held::{
     AIM_FOV_SHARE, Held, carried as what_it_carries, fov_deg, root_frame,
 };
@@ -1837,6 +1837,56 @@ fn the_flash_of_the_held_weapon_is_small_at_its_muzzle_and_another_s_shows_at_a_
         lit > 300,
         "the light of the flash shows at night: {lit} pixels"
     );
+}
+
+/// The flash of the held weapon is at the muzzle socket of the weapon as drawn: its frame
+/// (turned with the look, at the hip or aimed, hung by the sway's lag, bobbing) and the kick of
+/// the shot that lit it, which rotates the weapon about its origin and slides it back. The
+/// rifle is mounted on the character's model, with an optic on its rail.
+#[test]
+fn the_flash_of_the_held_weapon_sits_on_the_drawn_muzzle_with_sway_and_recoil() {
+    let Some((_guard, mut r)) = renderer() else {
+        return;
+    };
+    r.resize(WIDTH, HEIGHT);
+    for (path, bytes) in FILES {
+        r.provide_asset(path, bytes());
+    }
+    let scene = followed(Weapon::Rifle { optic: true }, |_| {});
+    let entity = scene.world.entity(scene.walker).unwrap();
+    let carried = what_it_carries(&scene.world, entity).expect("it carries a weapon");
+    let sight = Hold {
+        sight_m: carried.sight_m,
+        ..carried.hold
+    };
+    let muzzle = DVec3::from_array(carried.muzzle_m.expect("the rifle has a muzzle socket"));
+    for (n, aiming) in [false, true].into_iter().enumerate() {
+        let held = Held {
+            lag_deg: [1.5, -2.5],
+            bob_m: [0.01, 0.02],
+            ..Held::settled(aiming)
+        };
+        let view = camera(aiming);
+        // The shot is 20 ms old: the kick is up, the weapon is back.
+        let (fired_s, at_s) = (1.0 + n as f64, 1.02 + n as f64);
+        let _ = picture_of(&mut r, &scene, &View::Eyes(held), view, at_s, |r| {
+            r.shot(scene.walker, Shot::Fire, fired_s, [0.0, 1.62, 0.0], None)
+        });
+        let (pitch, back) = r.playback().recoil_of(scene.walker, at_s);
+        assert!(pitch > 0.1 && back > 0.001, "a kick: {pitch} degrees, {back} m");
+        let eye = DVec3::from_array(view.position);
+        let ahead = DVec3::from_array(view.target) - eye;
+        let root = root_frame(eye, ahead, held, &sight).unwrap();
+        let kick = DMat4::from_rotation_x(deg_to_rad(pitch))
+            * DMat4::from_translation(DVec3::new(0.0, 0.0, back));
+        let drawn = (root * kick).transform_point3(muzzle);
+        let flash = DVec3::from_array(r.held_muzzle().expect("a muzzle was placed"));
+        println!("aiming {aiming}: the flash {flash:?}, the drawn muzzle {drawn:?}");
+        assert!(
+            (flash - drawn).length() < 1e-6,
+            "aiming {aiming}: the flash {flash:?} is not at the drawn muzzle {drawn:?}"
+        );
+    }
 }
 
 /// Where the red of the optic's lens is on row `y`: the mean x of its red pixels, from the

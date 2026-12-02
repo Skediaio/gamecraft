@@ -2182,9 +2182,13 @@ fn firing_with_the_mouse_puts_tracers_in_the_air_and_puffs_where_they_hit() {
     for _ in 0..240 {
         game.frame(DT);
         let effects = game.effects();
-        tracers = tracers.max(effects.tracers.len());
+        tracers = tracers.max(effects.tracers.len() + effects.own_tracers.len());
         impacts = impacts.max(effects.impacts.len());
-        for t in &effects.tracers {
+        let streaks = effects
+            .tracers
+            .iter()
+            .chain(effects.own_tracers.iter().map(|o| &o.tracer));
+        for t in streaks {
             let length = t
                 .from
                 .iter()
@@ -2204,6 +2208,41 @@ fn firing_with_the_mouse_puts_tracers_in_the_air_and_puffs_where_they_hit() {
     // A second after the last hit the puffs are gone; a restart clears at once.
     game.restart();
     assert_eq!(game.effects(), gamecraft_render::Effects::default());
+}
+
+#[test]
+fn the_window_s_own_tracers_are_its_own_in_the_first_person_and_everybody_s_otherwise() {
+    let flight = |first_person: bool| {
+        let mut game = Game::new(skirmish());
+        if (game.view() == ViewMode::FirstPerson) != first_person {
+            game.key(Key::ToggleView, true);
+            game.key(Key::ToggleView, false);
+        }
+        game.fire(true);
+        for _ in 0..30 {
+            game.frame(DT);
+            let effects = game.effects();
+            if !effects.own_tracers.is_empty() || !effects.tracers.is_empty() {
+                return (game.player().unwrap(), game.display_world(), effects);
+            }
+        }
+        panic!("no tracer in the air");
+    };
+    // Through its eyes the player's own projectile is an own tracer, launched near the player.
+    let (player, world, effects) = flight(true);
+    assert!(!effects.own_tracers.is_empty(), "{effects:?}");
+    let at = world.entity(player).unwrap().position;
+    for own in &effects.own_tracers {
+        let d = (0..3)
+            .map(|i| (own.launch[i] - at[i]).powi(2))
+            .sum::<f64>()
+            .sqrt();
+        assert!(d < 3.0, "launched at the player's muzzle, not {d} m away");
+    }
+    // From outside there is no drawn muzzle: the player's streaks are the simulation's.
+    let (_, _, effects) = flight(false);
+    assert!(effects.own_tracers.is_empty(), "{effects:?}");
+    assert!(!effects.tracers.is_empty());
 }
 
 #[test]

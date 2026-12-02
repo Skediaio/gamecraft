@@ -411,7 +411,8 @@ fn firing_in_first_person_shows_a_crosshair_and_tracers() {
     let mut flying = 0;
     for _ in 0..4 {
         game.frame(DT);
-        flying = flying.max(game.effects().tracers.len());
+        let effects = game.effects();
+        flying = flying.max(effects.tracers.len() + effects.own_tracers.len());
         view.provide_assets(game.take_assets());
         let mut encoder = device.create_command_encoder(&Default::default());
         let problems = view.draw(&mut game, &surface, &mut encoder).unwrap();

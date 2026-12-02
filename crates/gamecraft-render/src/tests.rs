@@ -1481,6 +1481,51 @@ mod combat {
         assert!(old[1].rgba[3] > 0, "but still there");
     }
 
+    fn own(from: [f64; 3], to: [f64; 3]) -> effects::OwnTracer {
+        effects::OwnTracer {
+            tracer: Tracer {
+                from,
+                to,
+                age_s: 0.0,
+            },
+            launch: [0.0, 1.62, 0.0],
+        }
+    }
+
+    /// The tracer of the view's own character leaves the drawn muzzle (10 cm right, 6.5 cm
+    /// under the true bore here), is the true path from the convergence distance on, and in
+    /// between its gap to the true path only shrinks along the flight.
+    #[test]
+    fn an_own_tracer_leaves_the_drawn_muzzle_and_comes_onto_the_true_path() {
+        use crate::effects::{TRACER_CONVERGE_M, converge};
+        let drawn = [0.1, 1.555, -0.2];
+        let launch = [0.0, 1.62, 0.0];
+        // At the launch point the streak starts at the drawn muzzle.
+        let t = converge(&own(launch, [0.0, 1.62, -5.0]), drawn);
+        assert!(
+            (glam::DVec3::from_array(t.from) - glam::DVec3::from_array(drawn)).length() < 1e-9,
+            "{:?}",
+            t.from
+        );
+        // From the distance on, it is the true path.
+        let far_from = [0.0, 1.62, -TRACER_CONVERGE_M];
+        let far_to = [0.0, 1.62, -40.0];
+        let t = converge(&own(far_from, far_to), drawn);
+        assert_eq!((t.from, t.to), (far_from, far_to));
+        let t = converge(&own([0.0, 1.62, -TRACER_CONVERGE_M - 3.0], far_to), drawn);
+        assert_eq!(t.from, [0.0, 1.62, -TRACER_CONVERGE_M - 3.0]);
+        // In between: the gap shrinks with every metre.
+        let mut last = f64::INFINITY;
+        for k in 0..=30 {
+            let at = [0.0, 1.62, -f64::from(k) * 0.5];
+            let moved = converge(&own(at, at), drawn).from;
+            let gap = glam::DVec3::from_array(moved) - glam::DVec3::from_array(at);
+            assert!(gap.length() <= last + 1e-12, "monotone at {k}: {gap:?}");
+            last = gap.length();
+        }
+        assert!(last < 1e-9, "closed at the end: {last}");
+    }
+
     #[test]
     fn a_tracer_that_is_not_finite_is_left_out() {
         let mut t = tracer(0.0);
