@@ -427,14 +427,22 @@ fn environment_set_spec() -> CommandSpec {
                  clock runs; without one it runs only when this is not 1, and then the time of \
                  day moves but no date rolls over.",
             ),
+            param(
+                "dark_night",
+                T::Boolean,
+                "Whether the night is dark: with the sun down nothing lights the ground but \
+                 the moon and the world's lamps, a moonless night is black, and the exposure \
+                 follows the moon. null (the default, written only when set) follows the clock: \
+                 on where the world's clock runs, off in a world without one.",
+            ),
         ],
         &format!(
             "{{environment: {{time_of_day_h, day_of_year, latitude_deg, date, longitude_deg, \
-             utc_offset_h, time_scale, wind_direction_deg, wind_speed_mps, cloud_cover, mist, \
-             rain, temperature_c, sea_level_m, exposure}}, sun: {{azimuth_deg, elevation_deg}}, \
-             moon: {MOON_DOC}, sidereal_deg}}"
+             utc_offset_h, time_scale, dark_night, wind_direction_deg, wind_speed_mps, \
+             cloud_cover, mist, rain, temperature_c, sea_level_m, exposure}}, sun: \
+             {{azimuth_deg, elevation_deg}}, moon: {MOON_DOC}, sidereal_deg}}"
         ),
-        json!({"time_of_day_h": 18.5, "cloud_cover": 0.6, "rain": 0.2, "exposure": 0.5}),
+        json!({"time_of_day_h": 18.5, "cloud_cover": 0.6, "rain": 0.2, "exposure": 0.5, "dark_night": true}),
     )
 }
 
@@ -480,8 +488,9 @@ pub(crate) fn clock_json(env: &Environment) -> Value {
 }
 
 /// The environment as JSON, every field shown (a file leaves out the defaults that are not
-/// written: the air's, the exposure's and the clock's), and the day of the year as the date
-/// gives it when there is one.
+/// written: the air's, the exposure's, the clock's and the dark night's), the day of the year
+/// as the date gives it when there is one, and the dark night as the world says it (null:
+/// the clock's rule).
 pub(crate) fn environment_json(env: &Environment) -> Result<Value, CommandError> {
     let mut v = serde_json::to_value(env).map_err(failed)?;
     if let Value::Object(m) = &mut v {
@@ -498,6 +507,10 @@ pub(crate) fn environment_json(env: &Environment) -> Result<Value, CommandError>
         m.insert("longitude_deg".into(), json!(env.longitude_deg));
         m.insert("utc_offset_h".into(), json!(env.utc_offset_h));
         m.insert("time_scale".into(), json!(env.time_scale));
+        m.insert(
+            "dark_night".into(),
+            env.dark_night.map(Value::from).unwrap_or(Value::Null),
+        );
     }
     Ok(v)
 }
@@ -549,6 +562,12 @@ fn environment_set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandE
     }
     if let Some(v) = p.f64("time_scale")? {
         env.time_scale = v;
+    }
+    // null takes the world's word back: the clock decides whether the night is dark.
+    if p.is_null("dark_night") {
+        env.dark_night = None;
+    } else if let Some(v) = p.bool("dark_night")? {
+        env.dark_night = Some(v);
     }
     // The date says the day of the year.
     if let Some(date) = env.date {

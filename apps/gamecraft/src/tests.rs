@@ -608,7 +608,7 @@ fn the_eye_keeps_more_than_the_near_plane_of_a_picture_from_what_is_solid() {
             "a leaning or rising eye stays beyond the near plane"
         );
     };
-    assert_eq!(gamecraft_render::NEAR_EYE_M, 0.1);
+    assert_eq!(gamecraft_render::NEAR_EYE_M, 0.01);
 }
 
 #[test]

@@ -160,26 +160,51 @@ const PLATE: [f64; 3] = [1.0, 0.5, 0.05];
 
 /// A rifle at a cheek weld: its hold puts the eye 2 cm behind the rear sight's point, so the
 /// receiver's rear face is 6 cm from the eye (the default relief is 20 cm), and an orange
-/// plate 40 x 20 mm stands on that face between 60 and 80 mm over the receiver's base: the
-/// near end of the receiver, 6 cm from the eye.
+/// plate 40 x 16 mm stands 2 mm proud of that face, between 68 and 84 mm up (above the
+/// stock's neck, whose top is 70 mm up): the near end of the receiver, 6 cm from the eye. The
+/// rear sight is a post 6 mm across, as a real one is thin: the test rifle's block of a sight
+/// would cover the whole rear face from an eye 2 cm behind it; the post covers the plate's
+/// middle and leaves its two wings.
 fn rifle_cheek() -> Vec<u8> {
     let mut parts = rifle_parts(json!({
         "hip_deg": [0.0, 2.0, 4.0],
         "sight": "rear_sight_point",
         "eye_relief_m": 0.02,
     }));
+    parts.retain(|p| p.name != "rear_sight");
+    parts.push(Part::cube(
+        "rear_sight",
+        [0.0, 0.075, 0.19],
+        [0.006, 0.025, 0.006],
+        GUN,
+    ));
     parts.push(Part::cube(
         "rear_plate",
-        [0.0, 0.06, 0.151],
-        [0.04, 0.02, 0.002],
+        [0.0, 0.068, 0.151],
+        [0.04, 0.016, 0.002],
         PLATE,
     ));
     glb(&parts)
 }
 
-/// The same rifle declaring only the hip turn: it is aimed on the default sight line.
+/// A rifle that declares only the hip turn, so it is aimed on the default sight line, 70 mm
+/// over its origin (`DEFAULT_SIGHT_M`): where the iron sights of most rifles meet the eye, so
+/// its receiver (60 mm at the top) and its stock (50 mm) sit under that line and it has no rear
+/// sight block: the line clears the model. Since the near plane of a view through the eyes is
+/// 1 cm (2026-12-01) the receiver's rear face, 5 cm from the eye at the default relief, is
+/// drawn under the middle of the view, where the 10 cm plane cut it; a model whose receiver
+/// rises over the line declares its sight, as [`rifle`] does.
 fn rifle_default() -> Vec<u8> {
-    glb(&rifle_parts(json!({"hip_deg": [0.0, 2.0, 4.0]})))
+    let mut parts = rifle_parts(json!({"hip_deg": [0.0, 2.0, 4.0]}));
+    parts.retain(|p| p.name != "rear_sight" && p.name != "rear_sight_point");
+    for p in &mut parts {
+        match p.name {
+            "receiver" => p.at = [0.0, -0.01, -0.1],
+            "stock" => p.at = [0.0, 0.0, 0.205],
+            _ => {}
+        }
+    }
+    glb(&parts)
 }
 
 /// The clear radius of the test optics' lens, metres (the bore is 24 mm across).
@@ -473,7 +498,7 @@ enum Weapon {
     /// The rifle with the optic of nearly clear glass, on the default sight line of the
     /// optic's lens: the dot of its reticle is seen against what is ahead.
     RifleClearOptic,
-    /// The rifle on the default sight line.
+    /// The rifle on the default sight line, its receiver under it.
     DefaultSight,
     /// The rifle at a cheek weld: its rear sight 2 cm from the eye, its receiver's rear
     /// face 6 cm from it, with the orange plate on that face.
@@ -727,7 +752,9 @@ fn a_first_person_picture_holds_the_rifle_at_the_hip_and_aims_it() {
     );
 
     // A rifle that declares no sight point is aimed on the default line, 70 mm up: its
-    // barrel's top then shows just under the middle of the view, and nothing over it.
+    // barrel's top then shows just under the middle of the view, and nothing over it. With
+    // the near plane at 1 cm the receiver's rear face (5 cm from the eye) is drawn from 11
+    // degrees under the middle down, where the 10 cm plane cut it.
     let default = show(
         &mut r,
         Weapon::DefaultSight,
@@ -742,6 +769,13 @@ fn a_first_person_picture_holds_the_rifle_at_the_hip_and_aims_it() {
     assert!(
         changed(&default, &free, cx - 8, cy - 20, cx + 8, cy - 1) == 0,
         "nothing over the middle"
+    );
+    // The receiver's rear face, 5 cm from the eye, its top 10 mm under the line: drawn, grey,
+    // where the 10 cm plane cut it (the lower middle of the view, 11 degrees down).
+    let rear = pixel(&default, cx, cy + 70);
+    assert!(
+        rear[2] < rear[0] + 0.03 && (rear[0] - rear[1]).abs() < 0.03 && rear[0] < 0.7,
+        "the receiver's rear face under the middle: {rear:?}"
     );
 }
 
@@ -1213,14 +1247,12 @@ fn orange_pixels(p: &Picture) -> usize {
 }
 
 /// A rifle at a cheek weld, aimed: its receiver's rear face is 6 cm from the eye, and the
-/// orange plate on it is drawn: the near end of the weapon is whole. Known to fail: the near
-/// plane of a view through the eyes is 10 cm (`camera.rs`), which cuts everything nearer, so
-/// with this depth buffer the plate and the receiver's rear are not drawn
-/// (`docs/decisions.md`). The test stays ignored until the depth buffer lets that near plane
-/// be 1 cm (`cargo test -- --ignored` runs it meanwhile): it is the picture that must change
-/// then.
+/// orange plate on it is drawn: the near end of the weapon is whole. Until 2026-12-01 the near
+/// plane of a view through the eyes was 10 cm (`camera.rs`), which cut everything nearer, so
+/// the plate and the receiver's rear were not drawn; VisionCraft's depth buffer is reversed-Z
+/// since v0.2.4 and the near plane is 1 cm (`docs/decisions.md`, 2026-12-01), and this is the
+/// picture that turned: `render-held-cheek-weld.png`.
 #[test]
-#[ignore = "blocked on a reversed-Z depth buffer in VisionCraft (docs/decisions.md, 2026-11-30)"]
 fn a_rifle_at_a_cheek_weld_is_drawn_to_its_rear_face() {
     let Some((_guard, mut r)) = renderer() else {
         return;
@@ -1241,9 +1273,11 @@ fn a_rifle_at_a_cheek_weld_is_drawn_to_its_rear_face() {
         &carried.hold,
     )
     .expect("finite numbers");
-    let plate = root.transform_point3(gamecraft_math::DVec3::new(0.0, 0.07, 0.152));
+    // The plate's centre (the rear face 6 cm from the eye, 2 mm proud): 5.9 cm in the view,
+    // 2.4 cm under the sight's line.
+    let plate = root.transform_point3(gamecraft_math::DVec3::new(0.0, 0.076, 0.151));
     assert!(
-        (plate.z + 0.058).abs() < 1e-6 && (plate.y + 0.03).abs() < 1e-6,
+        (plate.z + 0.059).abs() < 1e-6 && (plate.y + 0.024).abs() < 1e-6,
         "the plate's centre in the view's axes: {plate:?}"
     );
 
@@ -1257,15 +1291,19 @@ fn a_rifle_at_a_cheek_weld_is_drawn_to_its_rear_face() {
     let weld = show(&mut r, Weapon::CheekWeld, Some(Held::settled(true)), true);
     save("render-held-cheek-weld.png", &weld);
     let orange = orange_pixels(&weld);
+    // The plate's centre, 2.4 cm under the sight's line and 5.9 cm ahead, is 19.5 degrees below
+    // the view's axis: the row (0.5 + tan(19.5) / tan(35) / 2) x 360 = 285.
     println!(
         "cheek weld: {orange} orange pixels; the pixel where the plate's centre is projected: \
          {:?}",
-        pixel(&weld, WIDTH / 2, 320)
+        pixel(&weld, WIDTH / 2, 285)
     );
+    // The plate's two wings beside the sight post, which covers its middle: 7394 pixels
+    // measured at 640 x 360; the whole plate would be twice that.
     assert!(
-        orange > 8_000,
+        orange > 5_000,
         "the plate on the receiver's rear face, 6 cm from the eye, is not drawn: {orange} \
-         orange pixels; the near plane through the eyes is 10 cm"
+         orange pixels; the near plane through the eyes is 1 cm"
     );
 }
 

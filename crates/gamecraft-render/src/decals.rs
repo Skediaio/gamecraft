@@ -34,8 +34,12 @@ use glam::{DMat4, DQuat, DVec3, Mat4};
 /// Depth quanta a decal is lifted at the distance it is seen from: one more than the three
 /// that separate two faces in practice.
 pub const LIFT_QUANTA: f64 = 4.0;
-/// The smallest near plane the engine's cameras have, metres (`camera.rs`): the lift is
-/// computed with it, so it is enough for every camera, whatever its near plane really is.
+/// The near plane the lift is computed with, metres: the 5 cm of a camera inside the scene
+/// (`camera.rs`), which the standard depth buffer made the smallest worth planning for. A view
+/// through the eyes has had 1 cm since 2026-12-01, and the lift is still enough there: the
+/// buffer is reversed-Z, which needs about `2^-24 x distance` whatever the near plane, where
+/// this lift is `2^-24 x distance^2 / 0.05` (twenty times more at a metre, more beyond). Sized
+/// by the reversed quantum: open, not done (`decisions.md`, 2026-12-01).
 pub const NEAR_FLOOR_M: f64 = 0.05;
 /// Smallest lift, metres: the ladder ends here, a micrometre.
 pub const LIFT_MIN_M: f64 = 1e-6;

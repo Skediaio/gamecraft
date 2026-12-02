@@ -18,6 +18,7 @@ mod instance;
 mod layer;
 mod materials;
 mod model;
+mod night;
 mod orientation;
 mod prefab;
 mod road;

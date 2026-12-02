@@ -55,7 +55,9 @@ is read first, an older document is brought up and a newer one refused: `design/
   `date` (and `longitude_deg`, `utc_offset_h`, `time_scale`) has a clock that runs while it
   plays: the simulation writes the time into the running world's environment every tick, and
   `gamecraft-world`'s `sky` gives the sun, the moon and the sidereal time of that moment
-  (`design/clock.md`); a world without one is as it was.
+  (`design/clock.md`); a world without one is as it was. `dark_night` (absent: on where the
+  clock runs) says whether the night is dark, which the renderer draws (`design/clock.md`,
+  *The night*).
 - **`entities`.** Each has a numeric id that is never reused, a name, a position (its base: the
   point it stands on), a rotation about the vertical axis, a scale (one number when it is the
   same on every axis, else one along each of its own axes; `design/journal.md`), and components, at
@@ -158,8 +160,10 @@ and the steps with their ticks and hashes, so a directed session replays to the 
 (the CLI's is `gamecraft-render` on a headless wgpu device) to draw the world of the running
 simulation, or else the document. The adapter turns the height field into terrain chunks, each
 plant into meshes and textures from VisionCraft's generator, each shape into a mesh, and the
-environment into sun, sky, clouds, mist, wind and exposure (the automatic exposure and the
-environment's `exposure` in stops, unless the picture has one of its own), each attachment at
+environment into sun, sky, the moon and the stars of its clock, clouds, mist, wind and
+exposure (the automatic exposure, which follows the sun and in a dark night the moon and the
+lamps at the eye, and the environment's `exposure` in stops, unless the picture has one of its
+own), each attachment at
 its socket's full rotation, then reads the frame back and encodes a PNG. A picture taken in a
 character's eyes
 leaves that character's own body out, by the rule the window follows too

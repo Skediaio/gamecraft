@@ -8,6 +8,103 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-01: The night of a world is drawn: the moon and the stars of its clock, a dark night, an exposure that follows the light and adapts like an eye, and the near plane through the eyes at 1 cm
+
+A game asked for a real night (the first prototype, a valley at night; a night battle in a real
+place): the moon and the stars of the date, a moonless night that is black, and moonlight one
+can see by. VisionCraft v0.2.4 has the knobs (`set_moon`, `set_stars`, `set_ambient_floor`;
+checked present at the tag `3976346`); its exposure is manual, so the policy is GameCraft's.
+Everything here is in `gamecraft-render/src/light.rs`, the maths without a GPU, and
+`design/clock.md` (*The night*) says it in the guide's words. **ESTIMATES** are marked.
+
+- **The moon is `environment.moon()`'s**: direction, lit fraction and waxing, and a light on the
+  ground of `moon_lux`: VisionCraft's `sky::moon_illuminance` for the lit fraction (0.27 lux
+  for a full moon at the zenith, an eleventh at the quarter, 7e-5 at the new moon) through the
+  air of the moon's elevation relative to the zenith (`sky::Sun::from_angles`: Kasten & Young's
+  air mass and the optical depths of a clear day; 0.84 of the zenith at 30 degrees, 0.46 at
+  10, 0.056 at 2). `None` below the horizon. Chosen over VisionCraft's `Moon::sunlight()`
+  (the colour and a dimming of its own) so that one air-mass model serves the sun and the moon
+  and the zenith is `moon_illuminance` to the bit. A world without a date has the nominal moon
+  it reports, drawn where it stands, as its sun is.
+- **The stars turn with the local sidereal time** where the world's clock runs: the field's
+  pole star on the celestial pole (over north, raised by the latitude: `[0, sin φ, -cos φ]` in
+  world axes), the field turned about it by the sidereal angle,
+  `Quat::from_rotation_y(θ) * Quat::from_rotation_arc(pole, +Y)` for VisionCraft's "a world
+  direction d shows the field's star at rotation * d"; the sign is pinned by a test (an
+  equatorial star culminates at sidereal time 0, is at the west horizon at 90 degrees and at
+  the east horizon at 270). Brightness is a smooth step from none at the end of civil twilight
+  (the sun 6 degrees down) to all at the end of astronomical twilight (18 degrees down). A
+  world without a clock keeps the field as it was always drawn: fixed and whole (the day sky
+  and the exposure hide it), so no plate of such a world moves for the stars. The field is
+  procedural: the motion is right, the constellations are not real.
+- **`environment.dark_night`** (`true`, `false`, or absent): a dark night has no floor of
+  night-sky light under it (`set_ambient_floor(0)`; the floor was 0.057 lux, a quarter of a
+  full moon), so with the moon down and no lamp the night is black but for the stars. Absent
+  follows the clock: on where it runs (`clock_runs`: a date, or a time scale other than 1),
+  off in a world without one, whose night keeps the faint light of the sky it always had. An
+  `Option<bool>`, written only when set, so no world's file text or hash moves (`cargo xtask
+  wasm-hash`: 21 scenarios, 537 hashes, unmoved); `environment.set {dark_night}` sets it and
+  `null` takes the world's word back. Chosen over "dark in every world" because a world
+  without a clock is the world of before, whose look stays; chosen over a switch in the
+  renderer because the night is world data (rule 2), reported with the rest.
+- **The exposure follows the light of the scene** (`light::scene_ev`), calibrated to the numbers
+  VisionCraft measured for its renderer and **estimated** elsewhere:
+  - by day and in twilight the sun's curve, as before; the night of a world that is not dark
+    keeps it too, the sky's floor under it, the moon or not (its light is simply added);
+  - in a dark night the rows of the night take over where the sun's curve falls through them,
+    about 10 degrees under the horizon: the **full moon EV -3** (its ground 54/255 of the
+    display), a **quarter moon -4** (7/255), a stop of exposure per 3.5 stops of the moon's
+    light (0.29 per stop: **an estimate**, chosen to hit these two), and no darker than -4 for
+    a thinner crescent (below EV -4 the stars of the field grow into a grey veil, VisionCraft:
+    below -5); a low moon is darker, its light being that of its elevation;
+  - with the moon down, the **starlit sky EV -2.5**: black but for the stars, which show as
+    points from there;
+  - **a lamp's light at the eye** is metered as it is, wherever it is more than the row: each
+    light's candela over the square of its distance within its range, EV `log2(E / 2.5)`, so
+    a lamp of 100 cd three metres away is EV 2 (lamps carry a night at 1 to 3); a lantern in
+    the hand is counted from two metres, the ground ahead of it (never nearer: at 0.8 m a
+    60 cd lantern would be 94 lux, EV 5.3, and black out everything but its own pool); never
+    more than noon. The renderer's lamps are physical, so no correction: a calibration probe
+    (a 100 cd lamp 2.95 m over a box of albedo 0.5, read at EV 0, 2 and -2 on the software
+    adapter, through the renderer's AgX and the natural grade inverted) gave 1.96 cd/m² at each
+    of the three against `E x albedo / π` = 1.83, a tenth of a stop; its unlit box at EV -2.5
+    read 0.08 lux against the night sky's 0.058 (the night vision's lift of blue). A lantern of 8 m range therefore lights a pace or two of
+    ground and the night beyond it is black, as its still shows. A lamp far away changes
+    nothing, and where lamps shine the dusk and the night stay darker for their pools, as
+    before (`lamp_ev`: 2 EV in the blue hour, 0.8 at night).
+  - The world's `exposure` in stops is on top; a picture's own replaces it.
+  Chosen over metering the moon as a 0.27 lux sun with the night floor under it (a full moon
+  would be EV -0.5, its ground mid grey: not what VisionCraft's renders show readable), and
+  over an auto-exposure in VisionCraft (rule 13 keeps the renderer's exposure manual; what a
+  game shows is the game's).
+- **Like an eye**: the window's exposure approaches its target on the picture's clock, half the
+  way into the dark in 3 s and into the light in a quarter of a second (**estimates**: a real
+  eye takes minutes, which a game does not wait for). A picture (a still) takes its target at
+  once and leaves the window's adaptation alone.
+- **The near plane through the eyes is 1 cm, and such a view has no far plane**: the entry of
+  2026-11-30 below is done. `NEAR_EYE_M` 0.01 and `Mat4::perspective_infinite_rh` for a view
+  through the eyes (VisionCraft's recommendation once the near plane is under 5 cm); every
+  other camera keeps its finite planes and its picture bit for bit. GameCraft reads no depth
+  buffer back: the six `copy_texture_to_buffer` of the tree (the render tests `gpu.rs` and
+  `reticle.rs`, the window's `offscreen`, `far_levels` and `gm_pictures`, and its own picture)
+  copy colour targets, and `Depth32Float` is named in comments only; the host's own matrix
+  serves picking, raycasts and culling (`culling::outside` handles the infinite projection, as
+  a test says). The far world's depth tests hold with it (`tests/depth.rs`): the reversed
+  buffer resolves `2^-24 x distance` at any near plane. The figure the pin entry corrected,
+  2.4 cm at 400 m, is 0.024 mm by that rule; `projection::depth_resolution` measures 0.029 mm
+  through the eyes at 400 m (the step of an f32 at depth 0.01 / 400, between 2^-24 and 2^-23 of
+  the distance). The picture of a rifle at a cheek weld is no longer ignored and shows the
+  receiver's rear face, 6 cm from the eye. The shadow cascades of a first-person view start at
+  1 cm instead of 10 (their splits move by about a metre: the first-person plates move at their
+  edges and in their shadows). **Open:** the lift of the decals, still sized for the standard
+  buffer (`decals.rs`: `2^-24 x distance² / 0.05`, twenty times the reversed buffer's quantum
+  at a metre and more beyond, so more than enough until it shrinks).
+- **Checked** in stills of the valley of the first prototype, at the place of its file and
+  midnight: the full moon of 28 October 2004 (99.99 % lit, high in the south) and the moonless
+  night of 12 November 2004 (`crates/gamecraft-render/tests/night.rs`, by its numbers: the
+  mean luminance and the share of near-black pixels of each still, and the moon's disc where
+  its direction projects).
+
 ### 2026-12-01: VisionCraft v0.2.4 is pinned: a reversed-Z depth buffer, occlusion by the material, a real night's knobs and a still's skinned pipelines
 
 Both `visioncraft-*` entries of the root `Cargo.toml` move from `v0.2.2` to `v0.2.4` (a light tag
@@ -31,7 +128,8 @@ What each change of VisionCraft is, and how it was followed:
   `src/tests.rs`. They are what the entry of 2026-11-30 lists as the changes *then*: unblocked
   now, a task of their own, and the picture of a rifle at a cheek weld stays ignored with its
   reason until it. (The table of that entry said 2.4 cm at 400 m for a reversed buffer; it is
-  0.024 mm: 400 m x 2^-24.)
+  0.024 mm: 400 m x 2^-24; `projection::depth_resolution` measures 0.029 mm there.) Both are
+  done the same day: the entry *The night of a world is drawn*.
 - **v22, glTF occlusion.** The fix is in VisionCraft's own loader (`apps/visioncraft`,
   `material_of`), which GameCraft does not use; its renderer gained the two knobs. GameCraft's
   parser already does what the fix asks of the red channel of a metallic-roughness map
@@ -383,6 +481,11 @@ So:
   `src/tests.rs`); the shadow cascades' splits, read from the projection, which should keep
   starting where they do; and the picture of a rifle at a cheek weld in `tests/held.rs`, which
   is kept ignored with its reason until then.
+- **Done 2026-12-01** (VisionCraft v0.2.4 is reversed-Z): the near plane through the eyes is
+  1 cm with no far plane, the cheek-weld picture passes, the depth tests of the far world hold
+  and the resolution is measured by `projection::depth_resolution`; all of it in the entry
+  *The night of a world is drawn* of that day. The decal lift by the reversed quantum is the
+  one piece left open.
 
 ### 2026-11-29: Rigid bodies stand on the entity's base, exist only where a body is, and are a problem when they cannot be built
 

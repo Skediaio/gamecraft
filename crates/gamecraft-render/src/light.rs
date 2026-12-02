@@ -3,14 +3,20 @@
 //! The exposure follows VisionCraft's studio (`apps/visioncraft/src/studio.rs`: `auto_ev`,
 //! `look_grade`, `haze_extinction`, `MIST_EV`), and the daylight illuminance its sun module
 //! (`crates/visioncraft-core/src/sun.rs`: `daylight_lux`, `usno_atmos`, after USNO Circular
-//! 171), ported to the inputs GameCraft has (no moon, the "natural" look). The world's
-//! `light` components become point lights here ([`spots`]), and lamps change the exposure as
+//! 171), ported to the inputs GameCraft has (the "natural" look). The world's `light`
+//! components become point lights here ([`spots`]), and lamps change the exposure as
 //! VisionCraft's studio does it ([`lamp_ev`]). The environment's `exposure` ([`exposure_ev`])
-//! and a picture's own ([`exposure_ev_for`]) are stops on top of the automatic exposure, as
-//! the studio's exposure compensation and `view.render`'s `exposure_offset_ev` are.
+//! and a picture's own are stops on top of the automatic exposure ([`automatic_ev`]), as the
+//! studio's exposure compensation and `view.render`'s `exposure_offset_ev` are.
+//!
+//! The night is here too (`design/clock.md`): the moon as the renderer takes it
+//! ([`moon_light`]), the turn of the stars ([`star_rotation`], [`stars`]), and the exposure of a
+//! dark night ([`scene_ev`]), which follows the moon and the lamps near the eye and adapts as
+//! an eye does ([`adapt_exposure`]).
 
-use gamecraft_math::{DVec3, yaw_forward};
+use gamecraft_math::{DQuat, DVec3, Portable, deg_to_rad, yaw_forward};
 use gamecraft_world::{Entity, Environment};
+use visioncraft_render as vc;
 
 /// Cloud cover above which the layer is a closed grey overcast.
 pub(crate) const OVERCAST_COVER: f64 = 0.85;
@@ -55,8 +61,17 @@ pub(crate) fn daylight_lux(elevation_deg: f64) -> f64 {
 /// reads it (EV = log2(E / 2.5)), kept darker than the meter's mid grey the less light there
 /// is (1 stop at sunset, 2 at the end of civil twilight, about 3.4 on a moonless night), never
 /// brighter than EV -2.5. Ported from VisionCraft's `apps/visioncraft/src/studio.rs`
-/// (`auto_ev`) without the moon and the garden lamps.
+/// (`auto_ev`) without the moon and the garden lamps. The night sky's floor of light is under
+/// it ([`NIGHT_SKY_LUX`]), as in the studio. Tests only: the scene's exposure goes through
+/// [`scene_ev`].
+#[cfg(test)]
 pub(crate) fn auto_ev(elevation_deg: f64) -> f64 {
+    auto_ev_of(elevation_deg, NIGHT_SKY_LUX)
+}
+
+/// [`auto_ev`] with the night sky's floor replaced by `floor_lux`: 0 in a dark night, where
+/// the curve falls through the twilight until the rows of the night take over ([`scene_ev`]).
+fn auto_ev_of(elevation_deg: f64, floor_lux: f64) -> f64 {
     let e = elevation_deg;
     if !e.is_finite() {
         return 15.0;
@@ -67,7 +82,7 @@ pub(crate) fn auto_ev(elevation_deg: f64) -> f64 {
     if e >= 10.0 {
         return 13.5 + 1.5 * (e - 10.0) / 35.0;
     }
-    let lux = daylight_lux(e) + NIGHT_SKY_LUX;
+    let lux = daylight_lux(e) + floor_lux;
     let metered = (lux / 2.5).log2();
     // Stops darker than the meter, by log10(lux).
     const DARKER: [(f64, f64); 6] = [
@@ -90,7 +105,10 @@ pub(crate) fn auto_ev(elevation_deg: f64) -> f64 {
             _ => None,
         })
         .unwrap_or(d_max);
-    (metered + darker).max(-2.5)
+    let ev = metered + darker;
+    // Without the floor the curve falls on through the night, to where the rows of a dark
+    // night take over (`scene_ev`); with it, it stops at the moonless night's.
+    if floor_lux > 0.0 { ev.max(-2.5) } else { ev }
 }
 
 /// The "natural" look's daylight lift in stops (a camera meters an average scene to mid grey,
@@ -117,22 +135,293 @@ pub(crate) fn lamp_ev(elevation_deg: f64) -> f64 {
     dusk * (2.0 - 1.2 * night)
 }
 
-/// The exposure (EV100) for an environment: the automatic exposure for the sun's elevation,
-/// the natural look's lift by day, opened up in mist, and kept darker at dusk and night when
-/// `lamps` shine ([`lamp_ev`]); the environment's `exposure` in stops on top of that.
-pub(crate) fn exposure_ev(env: &Environment, lamps: bool) -> f64 {
-    exposure_ev_for(env, lamps, env.exposure)
+/// EV100 of a night lit by a full moon: the ground reads from here, 54/255 of the display on
+/// open ground (VisionCraft's `set_exposure`). An ESTIMATE of what a game shows, not a meter's.
+pub(crate) const FULL_MOON_EV: f64 = -3.0;
+/// Stops of exposure a stop of the moon's light moves in a dark night: 0.29, so that a quarter
+/// moon, an eleventh of the full moon's light at these magnitudes, is a stop darker (EV -4,
+/// where its ground still reads, 7/255) and not the three and a half a meter would give. The
+/// eye's brightness at these levels is compressed, as is the display's.
+const MOON_EV_PER_STOP: f64 = 0.29;
+/// The darkest the moon's rows go, from about a quarter moon down to a crescent: below EV -4
+/// the stars of the field grow into a grey veil (VisionCraft's `set_exposure`: below -5).
+pub(crate) const CRESCENT_EV: f64 = -4.0;
+/// EV100 of a moonless dark night: black but for the stars, which show as points from here.
+pub(crate) const STARLIT_EV: f64 = -2.5;
+/// The exposure at noon ([`auto_ev`]), the brightest a lamp at the eye can ask for.
+const NOON_EV: f64 = 15.0;
+/// The sun's elevation at the end of civil twilight, degrees: a sky of about 3 lux, in which
+/// the first stars show.
+const STARS_NONE_DEG: f64 = -6.0;
+/// The sun's elevation at the end of astronomical twilight, degrees: the sky about 0.005 lux,
+/// every star that is going to show has.
+const STARS_FULL_DEG: f64 = -18.0;
+/// A lamp is metered where it lights what is a pace or two away, never nearer than this to
+/// the eye, metres: a lantern in the hand lights the ground ahead of it, not the eye (a 60 cd
+/// lantern 0.8 m away would be 94 lux at the eye, EV 5, and black out everything but its own
+/// pool; at 2 m it is 15 lux, EV 2.6, and the pool carries the night).
+const LAMP_METER_NEAR_M: f64 = 2.0;
+
+/// The moon as the renderer takes it (`visioncraft_render::sky::Moon`), in plain numbers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct MoonLight {
+    /// Unit vector from the ground towards the moon, world axes.
+    pub direction: [f64; 3],
+    /// Lit fraction of the disc, 0 (new) to 1 (full).
+    pub illuminated: f64,
+    /// Whether the lit part grows night by night.
+    pub waxing: bool,
+    /// Illuminance on open ground (lux) at the moon's elevation ([`moon_lux`]).
+    pub lux: f64,
 }
 
-/// The exposure (EV100) of a picture with an exposure compensation of its own, `stops`, in
-/// place of the environment's (a `view.render` picture): the automatic exposure for the
-/// environment, and the stops on top. A stop brighter is an EV lower.
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-pub(crate) fn exposure_ev_for(env: &Environment, lamps: bool, stops: f64) -> f64 {
-    let elevation = env.sun().elevation_deg;
-    let lamp = if lamps { lamp_ev(elevation) } else { 0.0 };
-    (auto_ev(elevation) - natural_lift(elevation) - MIST_EV * env.mist.clamp(0.0, 1.0) + lamp)
-        - stops
+/// The moon of the world's sky for the renderer ([`Environment::moon`]): `None` below the
+/// horizon, or when its numbers are not finite.
+pub(crate) fn moon_light(env: &Environment) -> Option<MoonLight> {
+    let moon = env.moon();
+    let lux = moon_lux(moon.illuminated, moon.elevation_deg);
+    let finite = lux > 0.0 && moon.direction.iter().all(|v| v.is_finite());
+    (moon.above_horizon && finite).then_some(MoonLight {
+        direction: moon.direction,
+        illuminated: moon.illuminated,
+        waxing: moon.waxing,
+        lux,
+    })
+}
+
+/// Illuminance on open ground (lux) from the moon whose disc is lit `illuminated` (0 new, 1
+/// full) at `elevation_deg`: VisionCraft's `sky::moon_illuminance` (the visual magnitude of the
+/// moon at its phase as illuminance outside the atmosphere, about 0.27 lux for a full moon)
+/// through the same clear air as the sun's light at that elevation (`sky::Sun::from_angles`:
+/// Kasten & Young's air mass and the optical depths of a clear day: 0.84 of the zenith at 30
+/// degrees, 0.46 at 10, 0.056 at 2), relative to the air at the zenith, so that at the zenith
+/// it is `moon_illuminance` itself; nothing at or below the horizon, and 0 for a number that
+/// is not one.
+pub(crate) fn moon_lux(illuminated: f64, elevation_deg: f64) -> f64 {
+    if !(illuminated.is_finite() && elevation_deg.is_finite()) {
+        return 0.0;
+    }
+    let lit = illuminated.clamp(0.0, 1.0);
+    let through = |elevation: f32| f64::from(vc::sky::Sun::from_angles(0.0, elevation).illuminance);
+    let zenith = through(90.0);
+    if zenith <= 0.0 {
+        return 0.0;
+    }
+    f64::from(vc::moon_illuminance(lit as f32)) * through(elevation_deg.clamp(-90.0, 90.0) as f32)
+        / zenith
+}
+
+/// How bright the star field is drawn, 0 (none) to 1 (all), for the sun's elevation: none down
+/// to the end of civil twilight ([`STARS_NONE_DEG`]), all from the end of astronomical twilight
+/// ([`STARS_FULL_DEG`]), and a smooth step in between (half at the end of nautical twilight).
+/// The exposure hides the rest, as a real sky does.
+pub(crate) fn star_brightness(sun_elevation_deg: f64) -> f64 {
+    if !sun_elevation_deg.is_finite() {
+        return 0.0;
+    }
+    let t =
+        ((STARS_NONE_DEG - sun_elevation_deg) / (STARS_NONE_DEG - STARS_FULL_DEG)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// The turn that shows the star field of a place at a moment: the celestial pole (over north,
+/// raised by the latitude) shows the field's pole star, and about that pole the field has
+/// turned by the local sidereal time, so that a star rises in the east (+X) and sets in the
+/// west as the time grows. VisionCraft shows, in a world direction `d`, the field's star at
+/// `rotation * d`; so this is a turn of the field's pole onto the celestial pole, then one
+/// about the world's up by the sidereal angle. A number that is not one keeps the field as
+/// drawn (the identity).
+pub(crate) fn star_rotation(latitude_deg: f64, sidereal_deg: f64) -> DQuat {
+    if !(latitude_deg.is_finite() && sidereal_deg.is_finite()) {
+        return DQuat::IDENTITY;
+    }
+    let (sin_lat, cos_lat) = deg_to_rad(latitude_deg.clamp(-90.0, 90.0)).psin_cos();
+    let pole = DVec3::new(0.0, sin_lat, -cos_lat).normalize_or(DVec3::Y);
+    DQuat::from_rotation_y(deg_to_rad(sidereal_deg)) * DQuat::from_rotation_arc(pole, DVec3::Y)
+}
+
+/// How the star field is drawn: its brightness (0 none, 1 all) and the turn given it
+/// ([`star_rotation`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Stars {
+    pub brightness: f64,
+    pub rotation: DQuat,
+}
+
+/// The stars of the world's sky. A world whose clock runs has the sky of its time and place,
+/// turned with the local sidereal time and out from civil twilight on ([`star_brightness`]).
+/// A world without a clock keeps the field as it was always drawn: fixed to the world axes,
+/// brightness 1 (the day sky and the exposure hide it).
+pub(crate) fn stars(env: &Environment) -> Stars {
+    if !env.clock_runs() {
+        return Stars {
+            brightness: 1.0,
+            rotation: DQuat::IDENTITY,
+        };
+    }
+    Stars {
+        brightness: star_brightness(env.sun().elevation_deg),
+        rotation: star_rotation(env.latitude_deg, env.sidereal_rotation()),
+    }
+}
+
+/// The light of the world's lamps at `eye`, in lux on a surface facing them: each light's
+/// candela (its lumens over the whole sphere) over the square of its distance, counted while
+/// it is within its range and as if no nearer than [`LAMP_METER_NEAR_M`]. A light whose
+/// position or the eye is not finite is left out; so is none at all.
+pub(crate) fn lamp_lux(spots: &[Spot], eye: DVec3) -> f64 {
+    if !eye.is_finite() {
+        return 0.0;
+    }
+    spots
+        .iter()
+        .filter(|s| s.position.iter().all(|v| v.is_finite()) && s.lumens.is_finite())
+        .filter(|s| {
+            let distance = (DVec3::from_array(s.position) - eye).length();
+            distance.is_finite() && distance <= s.range_m
+        })
+        .map(|s| {
+            let distance = (DVec3::from_array(s.position) - eye)
+                .length()
+                .max(LAMP_METER_NEAR_M);
+            s.lumens.max(0.0) / std::f64::consts::TAU / 2.0 / (distance * distance)
+        })
+        .filter(|lux| lux.is_finite())
+        .sum()
+}
+
+/// The exposure (EV100) a lamp's light at the eye asks for, in lux ([`lamp_lux`]): what an
+/// incident meter reads of it, log2(E / 2.5), at most the noon exposure; without bound (minus
+/// infinity) with no light, so that [`scene_ev`] is the scene's own.
+pub(crate) fn lamp_meter_ev(lux: f64) -> f64 {
+    if !(lux.is_finite() && lux > 0.0) {
+        return f64::NEG_INFINITY;
+    }
+    (lux / 2.5).log2().min(NOON_EV)
+}
+
+/// The moon's row of a dark night: [`FULL_MOON_EV`] for the full moon at the zenith, a stop
+/// darker at the quarter ([`MOON_EV_PER_STOP`]) and no darker than [`CRESCENT_EV`]; without
+/// light, the starlit sky's row.
+pub(crate) fn moon_ev_row(lux: f64) -> f64 {
+    if !(lux.is_finite() && lux > 0.0) {
+        return STARLIT_EV;
+    }
+    (FULL_MOON_EV + MOON_EV_PER_STOP * (lux / moon_lux(1.0, 90.0)).log2()).max(CRESCENT_EV)
+}
+
+/// The exposure (EV100) a scene asks for, before the eye's adaptation and the world's or a
+/// picture's stops, for the sun at `sun_elevation_deg`, a mist of 0 to 1 and a moon of `lux`
+/// on open ground (`None`: none up):
+///
+///- By day and in twilight the sun's curve ([`auto_ev`]), less the natural look's lift, and
+///  where lamps shine kept darker for their pools as before ([`lamp_ev`]).
+///- A world whose night is not dark keeps that curve at night, the sky's floor under it, moon
+///  or not: the look it always had, with the moon's light added.
+///- A dark night ([`Environment::night_is_dark`]): the sky's floor is gone, the sun's curve
+///  falls through the twilight and the night's rows take over where it drops below them, about
+///  10 degrees under: the moon's row when the moon is above the horizon ([`moon_ev_row`]), else
+///  the starlit sky's ([`STARLIT_EV`]).
+///- A lamp's light at the eye ([`lamp_lux`], [`lamp_meter_ev`]) is metered as it is and wins where it
+///  is more than the scene's own row; a lamp far away leaves the rows as they are.
+///- Mist opens the exposure by [`MIST_EV`] stops, everywhere.
+pub(crate) fn scene_ev(
+    sun_elevation_deg: f64,
+    mist: f64,
+    dark: bool,
+    lux: Option<f64>,
+    lamp_at_eye: f64,
+    lamps: bool,
+) -> f64 {
+    let elevation = sun_elevation_deg;
+    let sun = auto_ev_of(elevation, if dark { 0.0 } else { NIGHT_SKY_LUX });
+    let night = if dark {
+        moon_ev_row(lux.unwrap_or(0.0))
+    } else {
+        f64::NEG_INFINITY
+    };
+    let scene = if lamps {
+        sun.max(night) + lamp_ev(elevation)
+    } else {
+        sun.max(night)
+    };
+    scene.max(lamp_meter_ev(lamp_at_eye)) - natural_lift(elevation) - MIST_EV * mist.clamp(0.0, 1.0)
+}
+
+/// The automatic exposure (EV100) of an environment at the moment of its sky, before any
+/// stops: [`scene_ev`] for the world's sun, moon and dark night, with the light of the world's
+/// lamps at the eye (`lamp_at_eye`, 0 without a metre of it) and `lamps` shining somewhere. A
+/// picture's own exposure compensation is taken off it, in place of the world's.
+pub(crate) fn automatic_ev(
+    env: &Environment,
+    moon: Option<&MoonLight>,
+    lamp_at_eye: f64,
+    lamps: bool,
+) -> f64 {
+    scene_ev(
+        env.sun().elevation_deg,
+        env.mist,
+        env.night_is_dark(),
+        moon.map(|m| m.lux),
+        lamp_at_eye,
+        lamps,
+    )
+}
+
+/// The exposure (EV100) for an environment at the moment of its sky, with the light of the
+/// world's lamps at the eye (`lamp_at_eye` in lux, 0 without a metre of it): the automatic
+/// exposure ([`scene_ev`]) and the environment's `exposure` in stops on top (a stop brighter
+/// is an EV lower).
+pub(crate) fn exposure_at(
+    env: &Environment,
+    moon: Option<&MoonLight>,
+    lamp_at_eye: f64,
+    lamps: bool,
+) -> f64 {
+    automatic_ev(env, moon, lamp_at_eye, lamps) - env.exposure
+}
+
+/// The exposure (EV100) for an environment without a lamp at the eye: [`exposure_at`] with no
+/// lamp metered.
+pub(crate) fn exposure_ev(env: &Environment, lamps: bool) -> f64 {
+    exposure_at(env, moon_light(env).as_ref(), 0.0, lamps)
+}
+
+/// The half-life of the eye's adaptation to darkness, seconds of the picture's clock: stepping
+/// from a lit room into the night, half the way in 3 s, all of it in about 15. An ESTIMATE:
+/// a real eye takes minutes, which a game does not wait for.
+pub(crate) const DARK_HALF_LIFE_S: f64 = 3.0;
+/// The half-life of the eye's adaptation to light, seconds: out of the dark into the sun, half
+/// the way in a quarter of a second. An ESTIMATE.
+pub(crate) const LIGHT_HALF_LIFE_S: f64 = 0.25;
+/// The longest step of the clock the adaptation counts: after a pause the eye has had its
+/// time.
+const ADAPT_DT_MAX_S: f64 = 60.0;
+
+/// The exposure (EV100) of a view that was at `ev` and has been in the light of `target` for
+/// `dt_s` seconds of the clock: an exponential approach with the half-life of the way it goes,
+/// slow into the dark (the EV falls) and fast into the light ([`DARK_HALF_LIFE_S`],
+/// [`LIGHT_HALF_LIFE_S`]). A clock that stands still or runs backwards adapts nothing; a view
+/// that had no exposure yet takes the target; a number that is not one never spreads.
+pub(crate) fn adapt_exposure(ev: f64, target: f64, dt_s: f64) -> f64 {
+    if !target.is_finite() {
+        return if ev.is_finite() { ev } else { NOON_EV };
+    }
+    if !ev.is_finite() {
+        return target;
+    }
+    let half_life = if target > ev {
+        LIGHT_HALF_LIFE_S
+    } else {
+        DARK_HALF_LIFE_S
+    };
+    let dt = if dt_s.is_finite() {
+        dt_s.clamp(0.0, ADAPT_DT_MAX_S)
+    } else {
+        0.0
+    };
+    let share = 1.0 - (-std::f64::consts::LN_2 * dt / half_life).exp();
+    ev + (target - ev) * share
 }
 
 /// A lantern carried by a character hangs at this share of its height (about a hand's height).

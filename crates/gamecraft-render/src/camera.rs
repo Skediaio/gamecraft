@@ -41,11 +41,14 @@ const DEFAULT_FOCUS_HEIGHT_M: f64 = 1.0;
 /// Above this share of a full turn up or down, the view's up vector is north instead of +Y.
 const STRAIGHT_UP_DOWN: f64 = 0.999;
 /// Near plane of a view through a character's eyes (a first-person view, whose own body is
-/// left out of the picture), metres. Ten centimetres in front of the eyes there is nothing to
-/// see: what the character holds starts lower and further. The simulation keeps a leaning
-/// or rising eye at least this far from what is solid
-/// (`gamecraft_sim::stance::EYE_CLEARANCE_M`), so this plane never cuts into a wall.
-pub const NEAR_EYE_M: f64 = 0.1;
+/// left out of the picture), metres: one centimetre, so that what the character holds is
+/// drawn to its rear face (a rifle at a cheek weld puts its receiver's rear 5 to 10 cm from
+/// the eye). VisionCraft's depth buffer is reversed-Z since v0.2.4, which resolves
+/// `2^-24 x distance` at any near plane, so the near plane costs the far world nothing, and
+/// such a view has no far plane ([`Planes::infinite_far`]) (`decisions.md`, 2026-12-01). The
+/// simulation keeps a leaning or rising eye at least `gamecraft_sim::stance::EYE_CLEARANCE_M`
+/// (12 cm) from what is solid, so this plane never cuts into a wall.
+pub const NEAR_EYE_M: f64 = 0.01;
 /// Near plane of any other camera inside the scene, metres. Anything may be right in front
 /// of it: a third-person boom is pulled in to 0.4 m, which leaves 9 cm between the camera and
 /// the shoulder of the character it looks at.
@@ -63,8 +66,12 @@ const FAR_SHARE: f64 = 2.0;
 pub(crate) struct Planes {
     /// Nearer than this nothing is drawn.
     pub near: f64,
-    /// Farther than this nothing is drawn.
+    /// Farther than this nothing is drawn; ignored, and still where it would be, when the far
+    /// plane is at infinity.
     pub far: f64,
+    /// Whether the projection has no far plane (an infinite one): a view through a character's
+    /// eyes, whose near plane is the nearest of all ([`Camera::planes`]).
+    pub infinite_far: bool,
 }
 
 /// A perspective camera in world coordinates (metres, Y up).
@@ -285,27 +292,28 @@ impl Camera {
     /// the planes drawn without end under or over it (the ground, the sea), and
     /// `from_the_eyes` whether this is a view through a character's eyes.
     ///
-    /// VisionCraft's depth buffer is `Depth32Float`. With the standard depth 0 to 1 it had
-    /// until v0.2.4 two surfaces are told apart at a distance only when they are further apart
-    /// than about `2^-24 x distance^2 / near`: 0.2 mm at 14 m and 19 cm at 400 m for a near
-    /// plane of 5 cm. The buffer is reversed-Z since v0.2.4 (`2^-24 x distance` at any near
-    /// plane), and these planes are still chosen for the standard one: farther than they need
-    /// to be, which loses nothing until they follow (`decisions.md`, 2026-11-30). The near plane
-    /// is therefore as far as what stands in front of the camera allows:
+    /// VisionCraft's depth buffer is `Depth32Float`, reversed-Z since v0.2.4: two surfaces are
+    /// told apart from about `2^-24 x distance` on, whatever the near plane (0.06 mm at 1 m,
+    /// 0.6 mm at 10 m, 0.024 mm at 400 m; `visioncraft_render::projection::depth_resolution`),
+    /// where the standard buffer needed `2^-24 x distance^2 / near` (9.6 cm at 400 m for the
+    /// 10 cm this plane was; `decisions.md`, 2026-11-30 and 2026-12-01). So the near plane is
+    /// only as far as what stands in front of the camera allows:
     ///
-    /// - through a character's eyes: [`NEAR_EYE_M`];
+    /// - through a character's eyes: [`NEAR_EYE_M`], 1 cm, and no far plane
+    ///   ([`Planes::infinite_far`]: `Mat4::perspective_infinite_rh`, as exact at 5 km as at
+    ///   1 m, and what VisionCraft recommends once the near plane is under about 5 cm);
     /// - inside the scene's box, or without a scene: [`NEAR_SCENE_M`], since anything may be
     ///   right in front of the camera;
     /// - outside the scene: [`NEAR_APPROACH_SHARE`] of the way to its box and to the nearest
-    ///   endless plane, whichever is shorter, and never less than [`NEAR_SCENE_M`]. An
-    ///   overview of a large scene seen from kilometres away so resolves millimetres where
-    ///   the distance to the point looked at gave centimetres.
+    ///   endless plane, whichever is shorter, and never less than the near plane of what the
+    ///   camera is for. An overview of a large scene seen from kilometres away so resolves
+    ///   millimetres where the distance to the point looked at gave centimetres.
     ///
-    /// The far plane is [`FAR_SHARE`] times the distance to the farthest corner of the scene,
-    /// at least [`FAR_MIN_M`]: the far plane of a float depth buffer hardly matters for its
-    /// resolution, and the ground must keep running to the horizon. A scene box or a scene so
-    /// far that the numbers are not finite counts as no scene, and the near plane never
-    /// reaches half the far plane.
+    /// The far plane of these is [`FAR_SHARE`] times the distance to the farthest corner of
+    /// the scene, at least [`FAR_MIN_M`]: the far plane of a float depth buffer hardly matters
+    /// for its resolution, and the ground must keep running to the horizon. A scene box or a
+    /// scene so far that the numbers are not finite counts as no scene, and the near plane
+    /// never reaches half the far plane.
     pub(crate) fn planes(
         &self,
         scene: Option<(DVec3, DVec3)>,
@@ -322,6 +330,7 @@ impl Camera {
             return Planes {
                 near: inside,
                 far: FAR_MIN_M,
+                infinite_far: from_the_eyes,
             };
         };
         let mut near = inside;
@@ -333,8 +342,9 @@ impl Camera {
             .filter(|y| y.is_finite())
             .map(|y| (eye.y - y).abs())
             .fold(approach, f64::min);
+        // Half the way, and never less than the camera's own near plane.
         if reach.is_finite() {
-            near = near.max((reach * NEAR_APPROACH_SHARE).max(NEAR_SCENE_M));
+            near = near.max(reach * NEAR_APPROACH_SHARE);
         }
         let farthest = (0..8)
             .map(|k| {
@@ -358,12 +368,15 @@ impl Camera {
                 inside
             },
             far,
+            infinite_far: from_the_eyes,
         }
     }
 
-    /// The view and projection matrices (depth 0 to 1, between `planes`) and the eye, for a
-    /// picture of width / height `aspect`. The camera must be valid and `planes` finite with
-    /// `0 < near < far`.
+    /// The view and projection matrices (depth 0 to 1, between `planes`; to infinity when
+    /// the far plane is) and the eye, for a picture of width / height `aspect`. The camera
+    /// must be valid and `planes` finite with `0 < near < far`. Both projections are the
+    /// standard right-handed ones VisionCraft takes (`projection::perspective`): it keeps this
+    /// matrix for its own CPU work and gives the GPU a reversed copy.
     pub(crate) fn matrices(
         &self,
         aspect: f64,
@@ -373,12 +386,12 @@ impl Camera {
         let target = DVec3::from_array(self.target);
         let forward = (target - eye).normalize_or(DVec3::NEG_Z);
         let view = glam::DMat4::look_at_rh(eye, target, view_up(forward));
-        let proj = glam::DMat4::perspective_rh(
-            deg_to_rad(self.fov_y_deg),
-            aspect,
-            planes.near,
-            planes.far,
-        );
+        let fov = deg_to_rad(self.fov_y_deg);
+        let proj = if planes.infinite_far {
+            glam::DMat4::perspective_infinite_rh(fov, aspect, planes.near)
+        } else {
+            glam::DMat4::perspective_rh(fov, aspect, planes.near, planes.far)
+        };
         (view.as_mat4(), proj.as_mat4(), eye.as_vec3())
     }
 }

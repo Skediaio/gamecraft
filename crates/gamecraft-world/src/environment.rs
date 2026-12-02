@@ -77,6 +77,14 @@ pub struct Environment {
     /// pass in a second, 0 freezes the clock. Default 1. Written only when not the default.
     #[serde(skip_serializing_if = "is_default_time_scale")]
     pub time_scale: f64,
+    /// Whether the night is dark: with the sun down, nothing lights the ground but the moon
+    /// and the world's lamps (the stars light nothing), and a moonless night is black. `None`
+    /// (the default, written only when set): on where the world's clock runs
+    /// ([`Environment::clock_runs`]), off in every other world, whose night keeps the faint
+    /// light of the sky it always had. Set it to keep a dated world's nights as bright as
+    /// before, or to make a world without a clock dark ([`Environment::night_is_dark`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dark_night: Option<bool>,
 }
 
 /// The time scale of a world whose clock runs at the rate of real time.
@@ -122,6 +130,7 @@ impl Default for Environment {
             longitude_deg: 0.0,
             utc_offset_h: 0.0,
             time_scale: REAL_TIME_SCALE,
+            dark_night: None,
         }
     }
 }
@@ -300,6 +309,13 @@ impl Environment {
     /// always did, and nothing of the clock is in the state hash.
     pub fn clock_runs(&self) -> bool {
         self.date.is_some() || self.time_scale.to_bits() != REAL_TIME_SCALE.to_bits()
+    }
+
+    /// Whether the night is dark ([`Environment::dark_night`]): what the world says, else on
+    /// where its clock runs ([`Environment::clock_runs`]) and off elsewhere. The renderer
+    /// leaves out the night sky's floor of light when it is.
+    pub fn night_is_dark(&self) -> bool {
+        self.dark_night.unwrap_or_else(|| self.clock_runs())
     }
 
     /// Whether the two environments set the clock the same way: the date, the time of day and
