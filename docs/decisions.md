@@ -4287,6 +4287,30 @@ launcher fire modes (`fire_modes`, the `fire_mode` press) without a lever.
   was: blending from the pose before is VisionCraft's playback's to do, not a second set of
   clips here.
 
+### 2026-12-02: Lamp stills are read through a median: the software adapter's speckle at the lamp
+
+Found when `feat/lamp-metering` was merged on `integration/s45`: its test failed on the
+build server's software adapter and passed on the Intel GPU it was written on, with the same
+exposure and the same falloff along the row through the hot spot (131 at the centre, 118, 96,
+61 and 12 at 0.19, 0.24, 0.29 and 0.34 m from it on the GPU; 132, 117, 93, 55 and 4 on
+llvmpipe).
+
+- **The fact.** On llvmpipe, when the eye is at the lamp (a torch carried at a character's
+  eyes, a weapon light at the eye), about a fifth of the lit pixels of the wall 10 m away are
+  black, in a pattern that is the same at every run and mirror-symmetric about the beam's
+  axis; an eye 5 cm beside the lamp shows four such pixels, one 50 cm behind or 2 m to the
+  side none, and the same scene by day is clean. A compute probe on the same adapter finds
+  `inverseSqrt`, `normalize` and the spot's cone factor exact (to 1e-4) and `pow` of a
+  negative base finite, so the lighting arithmetic is not it: the cause is in VisionCraft's
+  forward pass and is open there. A scan along one row stops at the first black pixel, which
+  read the 1.1 m pool as 0.43 m.
+- **The decision.** `gamecraft-render/tests/lamp_metering.rs` reads the hot spot and its width
+  through a 5 x 5 median and a disc's median, counts the isolated black pixels and prints the
+  count with the numbers, and asserts the same thresholds on every adapter: it is not skipped
+  on software, because the release gate's picture tests run on llvmpipe and the pool's
+  geometry is the same there. A renderer that drops a fifth of its lit pixels is a defect to
+  fix at VisionCraft, not a number to test for here.
+
 ## Open
 
 ### Physics: own or an existing library (blocks M4)

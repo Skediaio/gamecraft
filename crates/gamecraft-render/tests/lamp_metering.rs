@@ -11,10 +11,16 @@
 //!   to 3.5 m from it at least 24/255), and the ground beyond 6 m is black (at least 80 % of it
 //!   under 8/255).
 //!
-//! Each still's exposure (EV100) is printed with its numbers, and the lantern's ground by ring
-//! of distance. The stills are `out/lamp-*.png`.
+//! Each still's exposure (EV100) is printed with its numbers, the isolated black pixels in
+//! its hot spot, and the lantern's ground by ring of distance. The stills are `out/lamp-*.png`.
 //! The tests skip with one printed line without an adapter, and fail instead with
 //! `GAMECRAFT_REQUIRE_GPU=1`.
+//!
+//! The hot spot and its width are read through a median: on the software adapter (llvmpipe),
+//! with the eye at the lamp as in the first two scenes, the renderer drops about a fifth of
+//! the lit pixels to black (`docs/decisions.md`, 2026-12-02); a real GPU drops none, and the
+//! count is printed either way. A mean or a scan along one row would read that speckle as
+//! darkness; a median reads the pool.
 
 // Integration tests are compiled as their own crate, outside `cfg(test)`, so clippy.toml's
 // test allowances do not reach them. Picture statistics are not part of the deterministic core.
@@ -238,6 +244,61 @@ fn luminance(p: &Picture, x: u32, y: u32) -> f64 {
     0.2126 * r + 0.7152 * g + 0.0722 * b
 }
 
+/// The luminance (0 to 255) of (`x`, `y`) through a 5 x 5 median: that of the middle pixel of
+/// the window's luminances, so isolated pixels of a different brightness (the software
+/// adapter's black speckle) do not count. Zero outside the picture.
+fn smoothed(p: &Picture, x: i64, y: i64) -> f64 {
+    let mut window = Vec::with_capacity(25);
+    for wy in y - 2..=y + 2 {
+        for wx in x - 2..=x + 2 {
+            let inside =
+                (0..i64::from(p.width)).contains(&wx) && (0..i64::from(p.height)).contains(&wy);
+            window.push(if inside {
+                255.0 * luminance(p, wx as u32, wy as u32)
+            } else {
+                0.0
+            });
+        }
+    }
+    window.sort_by(f64::total_cmp);
+    window[12]
+}
+
+/// The median luminance (0 to 255) of the disc of `radius` pixels around (`cx`, `cy`), and how
+/// many pixels in it are isolated black ones: under half the median while the pixels 3 away on
+/// each side are over it.
+fn disc_median(p: &Picture, cx: i64, cy: i64, radius: i64) -> (f64, usize) {
+    let mut values = Vec::new();
+    for y in cy - radius..=cy + radius {
+        for x in cx - radius..=cx + radius {
+            if (x - cx) * (x - cx) + (y - cy) * (y - cy) > radius * radius {
+                continue;
+            }
+            assert!(
+                (0..i64::from(p.width)).contains(&x) && (0..i64::from(p.height)).contains(&y),
+                "({x}, {y}) is inside the picture"
+            );
+            values.push(255.0 * luminance(p, x as u32, y as u32));
+        }
+    }
+    values.sort_by(f64::total_cmp);
+    let median = values[values.len() / 2];
+    let mut black = 0;
+    for y in cy - radius..=cy + radius {
+        for x in cx - radius..=cx + radius {
+            if (x - cx) * (x - cx) + (y - cy) * (y - cy) > radius * radius {
+                continue;
+            }
+            let at = |x: i64, y: i64| 255.0 * luminance(p, x as u32, y as u32);
+            let neighbours = [at(x - 3, y), at(x + 3, y), at(x, y - 3), at(x, y + 3)];
+            if at(x, y) < median / 2.0 && neighbours.iter().all(|n| *n > median / 2.0) {
+                black += 1;
+            }
+        }
+    }
+    (median, black)
+}
+
 /// Mean luminance (0 to 255) of every pixel of `p`.
 fn mean_luminance(p: &Picture) -> f64 {
     let mut sum = 0.0;
@@ -278,11 +339,11 @@ fn pixel_of(p: &Picture, camera: &Camera, point: [f64; 3]) -> (i64, i64) {
 }
 
 /// The width, in metres along the wall, of the lit patch of row `cy` at half the luminance of
-/// its peak at `cx`: where the luminance falls under half the peak on each side, between the
-/// pixels.
+/// its peak at `cx`: where the luminance (through the median) falls under half the peak on
+/// each side, between the pixels.
 fn width_at_half_peak(p: &Picture, cx: i64, cy: i64, peak: f64, px_per_m: f64) -> f64 {
     let half = peak / 2.0;
-    let at = |x: i64| 255.0 * luminance(p, x as u32, cy as u32);
+    let at = |x: i64| smoothed(p, x, cy);
     // The first pixel under half the peak on each side, and the one before it.
     let under = |step: i64| -> f64 {
         let mut x = cx;
@@ -434,7 +495,7 @@ fn a_weapon_light_a_torch_and_a_lantern_read_on_a_dark_night() {
     let weapon = r.render(&request(camera, None)).unwrap();
     assert!(weapon.problems.is_empty(), "{:?}", weapon.problems);
     save("lamp-weapon-light.png", &weapon);
-    let (weapon_hot, weapon_width, weapon_mean) = hot_spot(&weapon, &camera);
+    let (weapon_hot, weapon_width, weapon_black, weapon_mean) = hot_spot(&weapon, &camera);
 
     // ---- (b) the torch carried by a character, along its look ----
     let (world, walker) = torch_scene();
@@ -447,7 +508,7 @@ fn a_weapon_light_a_torch_and_a_lantern_read_on_a_dark_night() {
     let torch = r.render(&request(camera, None)).unwrap();
     assert!(torch.problems.is_empty(), "{:?}", torch.problems);
     save("lamp-torch.png", &torch);
-    let (torch_hot, torch_width, torch_mean) = hot_spot(&torch, &camera);
+    let (torch_hot, torch_width, torch_black, torch_mean) = hot_spot(&torch, &camera);
 
     // ---- (c) the lantern and the figure ----
     let world = lantern_scene();
@@ -469,14 +530,15 @@ fn a_weapon_light_a_torch_and_a_lantern_read_on_a_dark_night() {
 
     println!(
         "weapon light, {} lm in a {} degree cone, on the wall at {WALL_M} m: exposure EV \
-         {ev_weapon:.2}, hot spot {weapon_hot:.1}/255, {weapon_width:.2} m across at half its \
-         peak, the still's mean {weapon_mean:.2}",
+         {ev_weapon:.2}, hot spot {weapon_hot:.1}/255 (median), {weapon_width:.2} m across at \
+         half its peak, {weapon_black} isolated black pixels in it, the still's mean \
+         {weapon_mean:.2}",
         WEAPON_LIGHT_LM, WEAPON_LIGHT_CONE_DEG
     );
     println!(
         "torch, the same light carried at a character's eyes: exposure EV {ev_torch:.2}, hot \
-         spot {torch_hot:.1}/255, {torch_width:.2} m across at half its peak, the still's mean \
-         {torch_mean:.2}"
+         spot {torch_hot:.1}/255 (median), {torch_width:.2} m across at half its peak, \
+         {torch_black} isolated black pixels in it, the still's mean {torch_mean:.2}"
     );
     println!(
         "lantern, {LANTERN_CD} cd {LANTERN_HEIGHT_M} m over the ground, the eye 1.7 m away: \
@@ -527,16 +589,18 @@ fn a_weapon_light_a_torch_and_a_lantern_read_on_a_dark_night() {
     );
 }
 
-/// The hot spot of a still from `camera`: its luminance at the centre of the wall (the mean of
-/// a small disc), its width at half its peak in metres, and the still's mean luminance.
-fn hot_spot(p: &Picture, camera: &Camera) -> (f64, f64, f64) {
+/// The hot spot of a still from `camera`: its luminance at the centre of the wall (the median
+/// of a small disc), its width at half its peak in metres, the isolated black pixels in a disc
+/// of 22 pixels around the centre, and the still's mean luminance.
+fn hot_spot(p: &Picture, camera: &Camera) -> (f64, f64, usize, f64) {
     let (cx, cy) = pixel_of(p, camera, [0.0, 1.65, -WALL_M]);
-    let hot = disc_mean(p, cx, cy, 5);
+    let (hot, _) = disc_median(p, cx, cy, 5);
+    let black = disc_median(p, cx, cy, 22).1;
     let aspect = f64::from(p.width) / f64::from(p.height);
     let px_per_m =
         f64::from(p.width) / 2.0 / (WALL_M * (camera.fov_y_deg / 2.0).to_radians().tan() * aspect);
     let width = width_at_half_peak(p, cx, cy, hot, px_per_m);
-    (hot, width, mean_luminance(p))
+    (hot, width, black, mean_luminance(p))
 }
 
 /// The lantern's pool at other exposures, for the record (run with `--ignored`): the automatic
