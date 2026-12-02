@@ -344,11 +344,15 @@ fn notes_are_strokes_and_markers_with_short_text() {
     value["gamecraft_map_notes"] = json!(2);
     assert!(MapNotes::parse(&value.to_string()).unwrap_err().contains("gamecraft_map_notes"));
     value.as_object_mut().unwrap().remove("gamecraft_map_notes");
+    // A file without the key is version 1, as every format's is.
+    assert_eq!(MapNotes::parse(&value.to_string()).unwrap(), notes);
+    value.as_object_mut().unwrap().remove("strokes");
+    value["markers"][0]["extra"] = json!(1);
     assert!(
         MapNotes::parse(&value.to_string())
             .unwrap_err()
-            .contains("gamecraft_map_notes"),
-        "every file written has the key"
+            .contains("markers[0].extra"),
+        "a marker's unknown key names the marker"
     );
     // Numbers that are not finite cannot come from a file; a program's are refused.
     let mut notes = MapNotes::default();

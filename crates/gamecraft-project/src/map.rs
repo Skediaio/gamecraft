@@ -342,7 +342,7 @@ pub struct Marker {
 /// A player's private notes on one sheet: freehand lines and markers with short text. Kept by
 /// the window in the user's state, per world; never in the document and never in the
 /// simulation, so no hash covers them (`docs/design/map.md`, *The tools*).
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct MapNotes {
     /// The format version, 1.
     pub gamecraft_map_notes: u32,
@@ -352,6 +352,13 @@ pub struct MapNotes {
     /// The markers. Default none.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub markers: Vec<Marker>,
+}
+
+impl Default for MapNotes {
+    /// Empty notes of the current format version ([`MapNotes::new`]).
+    fn default() -> MapNotes {
+        MapNotes::new()
+    }
 }
 
 impl<'de> Deserialize<'de> for MapNotes {
