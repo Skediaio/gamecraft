@@ -3,7 +3,8 @@ name: release
 # A pushed tag `v*` is a release (docs/releasing.md), in four jobs:
 #   verify  `cargo xtask release-check`: the tag is `v` and the manifest's version (or a
 #           pre-release of it), it is annotated, a release is on main; it writes the notes.
-#   gate    the gate of ci.yml, on the tagged commit and without build caches.
+#   gate    the gate of ci.yml (check, gpu-tests shards, wasm-hash, deny), on the tagged commit
+#           and without build caches; the job is done when all of those passed.
 #   build   gamecraft-cli and the gamecraft window for Linux x86_64, their AppImage, and
 #           SHA256SUMS over all of them.
 #   publish all of it as one GitHub release, a pre-release when the tag has a hyphen. It runs

@@ -234,7 +234,9 @@ cargo test -p gamecraft-engine --test panic_hunt   # if you added or changed com
 ```
 
 `cargo xtask ci` runs fmt, clippy, the tests, layers and wasm in one go; it is the gate, and CI
-runs the same, on a branch and again on a tagged commit in the release pipeline
+runs the same (split in jobs: `cargo xtask ci --no-gpu-tests` and the picture tests in four shards
+of `cargo xtask gpu-tests --shard N/4`; a new integration test file that draws must be listed in
+`xtask/src/gpu_tests.rs`, where a unit test fails for a file in no list), on a branch and again on a tagged commit in the release pipeline
 (`docs/releasing.md`). While iterating, run the tests of the crates you touched and keep the full gate
 for the end of a piece of work. Tests that need a GPU skip themselves, saying so, when no adapter
 exists; with `GAMECRAFT_REQUIRE_GPU=1` a missing adapter is a failure.
