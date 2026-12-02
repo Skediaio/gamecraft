@@ -43,6 +43,9 @@ fn rifle() -> Launcher {
         parts: None,
         ejects: None,
         drops: None,
+        ammo: None,
+        loadout: None,
+        pattern: None,
     }
 }
 

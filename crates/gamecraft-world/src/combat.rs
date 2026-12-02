@@ -3,7 +3,6 @@
 //! They name no weapon or soldier: a pack fills them in for a rifle, a bow or a mortar
 //! (`docs/design/ballistics.md`).
 
-use crate::WorldError;
 use crate::error::Ctx;
 use crate::limits::{
     AIM_ERROR_MAX_MRAD, BALLISTIC_COEFFICIENT_MAX, BEHAVIOUR_RANGE_MAX_M, BEHAVIOUR_TIME_MAX_S,
@@ -15,6 +14,7 @@ use crate::limits::{
     PROJECTILE_DIAMETER_MAX_MM, PROJECTILE_MASS_MAX_KG, SHAPE_SIZE_MAX_M, SIGHT_HEIGHT_MAX_M,
     SOUND_RANGE_MAX_M, TISSUE_DEPTH_MAX_M, ZERO_RANGE_MAX_M,
 };
+use crate::{AmmoRun, WorldError};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -170,6 +170,15 @@ pub struct Launcher {
     /// it, else on the first. Left out: `zero_m` alone, fixed. Not written when left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub zeros_m: Option<Vec<f64>>,
+    /// Default ammunition id, when the projectile is defined by a catalog.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ammo: Option<String>,
+    /// Runs of ammunition in firing order, without repetition.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loadout: Option<Vec<AmmoRun>>,
+    /// Runs of ammunition in firing order, repeated through the magazine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pattern: Option<Vec<AmmoRun>>,
 }
 
 /// Most fire modes a launcher declares.
@@ -286,6 +295,9 @@ impl Default for Launcher {
             fire_modes: None,
             burst_shots: None,
             zeros_m: None,
+            ammo: None,
+            loadout: None,
+            pattern: None,
         }
     }
 }
@@ -324,6 +336,7 @@ impl Launcher {
 
 impl Launcher {
     pub(crate) fn validate(&self, ctx: Ctx) -> Result<(), WorldError> {
+        crate::ammo::validate_loadout(self, ctx)?;
         above_zero(
             ctx,
             "launcher.muzzle_velocity_mps",
