@@ -125,7 +125,8 @@ pub use body::{
 pub use cable::{Cable, PlacedCable};
 pub use camera::{CAMERA_FOV_DEFAULT_DEG, Camera};
 pub use combat::{
-    Behaviour, BehaviourMode, FireMode, Fragmentation, Health, Launcher, WalkStyle, is_event_name,
+    Behaviour, BehaviourMode, FireMode, Fragmentation, Health, Launcher, WalkStyle, WeaponSlot,
+    Weapons, is_event_name,
 };
 pub use component::{
     Character, Component, Interactable, Light, Plant, Shape, ShapeCollider, ShapeKind, Tags, Zone,

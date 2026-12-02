@@ -5,7 +5,7 @@ use crate::audio::AudioZone;
 use crate::body::{Body, HitZones, Plates};
 use crate::cable::Cable;
 use crate::camera::Camera;
-use crate::combat::{Behaviour, Health, Launcher};
+use crate::combat::{Behaviour, Health, Launcher, Weapons};
 use crate::decal::Decal;
 use crate::error::Ctx;
 use crate::limits::{
@@ -43,6 +43,8 @@ pub enum Component {
     Tags(Tags),
     /// Something that fires projectiles.
     Launcher(Launcher),
+    /// Weapons carried in named slots.
+    Weapons(Weapons),
     /// What hits take away.
     Health(Health),
     /// A small state machine that patrols, reacts and fires.
@@ -74,7 +76,7 @@ pub enum Component {
 
 impl Component {
     /// Every component type name, in the order the engine lists them.
-    pub const KINDS: [&'static str; 21] = [
+    pub const KINDS: [&'static str; 22] = [
         "shape",
         "plant",
         "character",
@@ -83,6 +85,7 @@ impl Component {
         "light",
         "tags",
         "launcher",
+        "weapons",
         "health",
         "behaviour",
         "model",
@@ -99,7 +102,7 @@ impl Component {
     ];
 
     /// The type name of this component (`shape`, `plant`, `character`, `zone`,
-    /// `interactable`, `light`, `tags`, `launcher`, `health`, `behaviour`, `model`, `road`,
+    /// `interactable`, `light`, `tags`, `launcher`, `weapons`, `health`, `behaviour`, `model`, `road`,
     /// `water`, `camera`, `cable`, `decal`, `material`, `hit_zones`, `plates` or `body`),
     /// as in JSON.
     pub fn kind(&self) -> &'static str {
@@ -112,6 +115,7 @@ impl Component {
             Component::Light(_) => "light",
             Component::Tags(_) => "tags",
             Component::Launcher(_) => "launcher",
+            Component::Weapons(_) => "weapons",
             Component::Health(_) => "health",
             Component::Behaviour(_) => "behaviour",
             Component::Model(_) => "model",
@@ -139,6 +143,7 @@ impl Component {
             Component::Light(l) => l.validate(ctx),
             Component::Tags(t) => t.validate(ctx),
             Component::Launcher(l) => l.validate(ctx),
+            Component::Weapons(w) => w.validate(ctx),
             Component::Health(h) => h.validate(ctx),
             Component::Behaviour(b) => b.validate(ctx),
             Component::Model(m) => m.validate(ctx),

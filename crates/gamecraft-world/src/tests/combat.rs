@@ -3,8 +3,8 @@
 
 use super::EXAMPLE_PRETTY;
 use crate::{
-    Behaviour, BehaviourMode, Component, EntityDraft, EntityRef, Environment, Health, Launcher,
-    Trigger, WalkStyle, When, World,
+    Behaviour, BehaviourMode, Character, Component, EntityDraft, EntityRef, Environment, Health,
+    Launcher, Trigger, WalkStyle, When, World,
 };
 
 fn armed_world() -> World {
@@ -198,6 +198,130 @@ fn default_air_is_not_written() {
 
 fn invalid(w: &World) -> String {
     w.validate().unwrap_err().to_string()
+}
+
+#[test]
+fn carried_weapons_round_trip_and_wrap() {
+    let c: Component = serde_json::from_str(
+        r#"{"type":"weapons","slots":[
+            {"name":"rifle","launcher":{"magazine":5},"model":"models/rifle.glb",
+             "held_socket":"hands","stowed_socket":"back"},
+            {"name":"pistol","launcher":{"magazine":8}}
+        ]}"#,
+    )
+    .unwrap();
+    let mut w = World::new("Carried", 1);
+    w.add_entity(EntityDraft {
+        components: vec![Component::Character(Character::default()), c.clone()],
+        ..EntityDraft::default()
+    })
+    .unwrap();
+    let back = World::from_json(&w.to_json().unwrap()).unwrap();
+    assert_eq!(back, w);
+    let Component::Weapons(mut weapons) = c else {
+        panic!()
+    };
+    assert_eq!(weapons.active, 0);
+    assert_eq!(weapons.active_launcher().magazine, 5);
+    weapons.active = 1;
+    assert_eq!(weapons.active_launcher().magazine, 8);
+    assert_eq!(weapons.index_of("pistol"), Some(1));
+    assert_eq!(weapons.index_of("missing"), None);
+    let mut third = weapons.slots[0].clone();
+    third.name = "third".into();
+    weapons.slots.push(third);
+    assert_eq!(weapons.next_index(2), 0);
+    assert_eq!(weapons.previous_index(0), 2);
+    assert_eq!(weapons.next_index(usize::MAX), (usize::MAX % 3 + 1) % 3);
+    weapons.slots.clear();
+    assert_eq!(weapons.active_launcher(), &Launcher::default());
+    assert_eq!(weapons.next_index(usize::MAX), 0);
+    assert_eq!(weapons.previous_index(0), 0);
+}
+
+#[test]
+fn carried_weapons_refuse_bad_data_and_name_fields() {
+    let validate = |json: &str| {
+        let c: Component = serde_json::from_str(json).unwrap();
+        let mut w = World::new("Carried", 1);
+        w.add_entity(EntityDraft {
+            components: vec![c],
+            ..EntityDraft::default()
+        })
+        .unwrap_err()
+        .to_string()
+    };
+    let nine = format!(
+        r#"{{"type":"weapons","slots":[{}]}}"#,
+        (0..9)
+            .map(|i| format!(r#"{{"name":"{i}","launcher":{{}}}}"#))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    let long_name = format!(
+        r#"{{"type":"weapons","slots":[{{"name":"{}","launcher":{{}}}}]}}"#,
+        "x".repeat(33)
+    );
+    for (json, field) in [
+        (r#"{"type":"weapons","slots":[]}"#, "weapons.slots"),
+        (nine.as_str(), "weapons.slots"),
+        (
+            r#"{"type":"weapons","slots":[{"name":"rifle","launcher":{}},{"name":"rifle","launcher":{}}]}"#,
+            "weapons.slots[1].name",
+        ),
+        (
+            r#"{"type":"weapons","slots":[{"name":"rifle","launcher":{}}],"active":1}"#,
+            "weapons.active",
+        ),
+        (
+            r#"{"type":"weapons","slots":[{"name":"","launcher":{}}]}"#,
+            "weapons.slots[0].name",
+        ),
+        (long_name.as_str(), "weapons.slots[0].name"),
+        (
+            r#"{"type":"weapons","slots":[{"name":"rifle","launcher":{"magazine":0}}]}"#,
+            "weapons.slots[0].launcher.magazine",
+        ),
+    ] {
+        let error = validate(json);
+        assert!(error.contains(field), "{error}");
+        if json.contains(r#""name":"rifle","launcher":{}},{"name":"rifle""#) {
+            assert!(error.contains("rifle"), "{error}");
+        }
+    }
+    for json in [
+        r#"{"type":"weapons","slots":[],"unknown":1}"#,
+        r#"{"type":"weapons","slots":[{"name":"rifle","launcher":{},"unknown":1}]}"#,
+        r#"{"type":"weapons","slots":[{"name":"rifle","launcher":{"unknown":1}}]}"#,
+    ] {
+        let error = serde_json::from_str::<Component>(json)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("unknown"), "{error}");
+    }
+}
+
+#[test]
+fn character_cannot_have_launcher_and_carried_weapons() {
+    let weapons: Component =
+        serde_json::from_str(r#"{"type":"weapons","slots":[{"name":"rifle","launcher":{}}]}"#)
+            .unwrap();
+    let mut w = World::new("Carried", 1);
+    let error = w
+        .add_entity(EntityDraft {
+            components: vec![
+                Component::Character(Character::default()),
+                Component::Launcher(Launcher::default()),
+                weapons,
+            ],
+            ..EntityDraft::default()
+        })
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("launcher") && error.contains("weapons"),
+        "{error}"
+    );
 }
 
 #[test]

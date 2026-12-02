@@ -728,6 +728,7 @@ fn component_list_describes_every_component_and_its_examples_parse() {
             "light",
             "tags",
             "launcher",
+            "weapons",
             "health",
             "behaviour",
             "model",

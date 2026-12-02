@@ -5,7 +5,7 @@ use crate::limits::{BODY_MASS_MAX_KG, BODY_MASS_MIN_KG, MAX_COORDINATE_M};
 use crate::{
     AudioZone, Behaviour, Body, Cable, Camera, Character, Component, Decal, Health, HitZone,
     HitZones, Interactable, Launcher, Light, MadeOf, Model, Plant, Plates, Road, Scale, Shape,
-    ShapeCollider, Water, WorldError, Zone,
+    ShapeCollider, Water, Weapons, WorldError, Zone,
 };
 use gamecraft_math::{MAX_TILT_DEG, Orientation};
 use serde::{Deserialize, Serialize};
@@ -338,6 +338,14 @@ impl Entity {
         })
     }
 
+    /// The carried weapons component, if any.
+    pub fn weapons(&self) -> Option<&Weapons> {
+        self.components.iter().find_map(|c| match c {
+            Component::Weapons(w) => Some(w),
+            _ => None,
+        })
+    }
+
     /// The health component, if any.
     pub fn health(&self) -> Option<&Health> {
         self.components.iter().find_map(|c| match c {
@@ -620,6 +628,13 @@ impl Entity {
         }
         for c in &self.components {
             c.validate(ctx)?;
+        }
+        if self.character().is_some() && self.launcher().is_some() && self.weapons().is_some() {
+            return Err(ctx.invalid(
+                "components.launcher",
+                "set with weapons",
+                "a character must have either `launcher` or `weapons`, not both",
+            ));
         }
         // Hit zones and plates belong to a character, and a plate covers one of its zones.
         for kind in ["hit_zones", "plates"] {

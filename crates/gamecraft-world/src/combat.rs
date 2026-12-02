@@ -14,6 +14,7 @@ use crate::limits::{
     SHAPE_SIZE_MAX_M, SIGHT_HEIGHT_MAX_M, SOUND_RANGE_MAX_M, TISSUE_DEPTH_MAX_M, ZERO_RANGE_MAX_M,
 };
 use serde::{Deserialize, Serialize};
+use std::sync::LazyLock;
 
 /// The default of [`Launcher::penetrator`]: a plain lead-core ball round.
 fn one() -> f64 {
@@ -148,6 +149,123 @@ pub struct Launcher {
     /// it, else on the first. Left out: `zero_m` alone, fixed. Not written when left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub zeros_m: Option<Vec<f64>>,
+}
+
+/// Most weapons a character can carry.
+pub const WEAPON_SLOTS_MAX: usize = 8;
+/// Most characters in a weapon slot's name.
+pub const WEAPON_NAME_MAX_CHARS: usize = 32;
+
+/// One named carried weapon and its optional visual placement.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WeaponSlot {
+    /// A unique name of 1 to 32 characters.
+    pub name: String,
+    /// The projectile launcher carried in this slot.
+    pub launcher: Launcher,
+    /// Optional model asset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Optional socket used while held.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_socket: Option<String>,
+    /// Optional socket used while stowed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stowed_socket: Option<String>,
+}
+
+/// Named weapons carried by a character, with the active slot's index.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Weapons {
+    /// One to eight uniquely named slots.
+    pub slots: Vec<WeaponSlot>,
+    /// The active slot, default 0.
+    #[serde(default)]
+    pub active: usize,
+}
+
+impl Weapons {
+    /// The active launcher. Invalid, unvalidated data falls back to the first slot or a
+    /// default launcher if the list is empty; world validation rejects both cases.
+    pub fn active_launcher(&self) -> &Launcher {
+        static DEFAULT: LazyLock<Launcher> = LazyLock::new(Launcher::default);
+        self.slots
+            .get(self.active)
+            .or_else(|| self.slots.first())
+            .map_or(&DEFAULT, |slot| &slot.launcher)
+    }
+
+    /// The next slot, wrapping around. An empty, unvalidated list yields 0.
+    pub fn next_index(&self, from: usize) -> usize {
+        let len = self.slots.len();
+        if len == 0 {
+            return 0;
+        }
+        let at = from % len;
+        if at == len - 1 { 0 } else { at + 1 }
+    }
+
+    /// The previous slot, wrapping around. An empty, unvalidated list yields 0.
+    pub fn previous_index(&self, from: usize) -> usize {
+        let len = self.slots.len();
+        if len == 0 {
+            return 0;
+        }
+        let at = from % len;
+        if at == 0 { len - 1 } else { at - 1 }
+    }
+
+    /// The index of a named slot.
+    pub fn index_of(&self, name: &str) -> Option<usize> {
+        self.slots.iter().position(|slot| slot.name == name)
+    }
+
+    pub(crate) fn validate(&self, ctx: Ctx) -> Result<(), WorldError> {
+        if !(1..=WEAPON_SLOTS_MAX).contains(&self.slots.len()) {
+            return Err(ctx.invalid(
+                "weapons.slots",
+                self.slots.len(),
+                format!("it must have 1 to {WEAPON_SLOTS_MAX} slots"),
+            ));
+        }
+        if self.active >= self.slots.len() {
+            return Err(ctx.invalid(
+                "weapons.active",
+                self.active,
+                format!("it must be an index from 0 to {}", self.slots.len() - 1),
+            ));
+        }
+        for (i, slot) in self.slots.iter().enumerate() {
+            if !(1..=WEAPON_NAME_MAX_CHARS).contains(&slot.name.chars().count()) {
+                return Err(ctx.invalid(
+                    format!("weapons.slots[{i}].name"),
+                    &slot.name,
+                    format!("it must have 1 to {WEAPON_NAME_MAX_CHARS} characters"),
+                ));
+            }
+            if self
+                .slots
+                .iter()
+                .take(i)
+                .any(|other| other.name == slot.name)
+            {
+                return Err(ctx.invalid(
+                    format!("weapons.slots[{i}].name"),
+                    &slot.name,
+                    format!("the name `{}` is already used by another slot", slot.name),
+                ));
+            }
+            slot.launcher.validate(ctx).map_err(|mut error| {
+                if let WorldError::Invalid { field, .. } = &mut error {
+                    *field = format!("weapons.slots[{i}].{field}");
+                }
+                error
+            })?;
+        }
+        Ok(())
+    }
 }
 
 /// Most fire modes a launcher declares.
