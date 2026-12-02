@@ -65,6 +65,20 @@ from the reference and no drift further than 2.2 mm. What separates the two is n
 two models that differ a little: gravity 9.81 against 9.80665 m/s2, dry air 1.2250 against
 1.2255 kg/m3, straight pieces against a spline through the G7 table.
 
+### Flight table
+
+A pure function `gamecraft_sim::ballistics::flight_table(muzzle_velocity_mps,
+ballistic_coefficient, air, step_m, max_range_m) -> Vec<FlightRow>`
+(`crates/gamecraft-sim/src/ballistics.rs`) flies one level shot along `-Z` through `air` using
+the simulation's own `advance()` substep and samples it at `0.0` and each multiple of `step_m`
+up to `max_range_m` (stopping at 60 s or 100,000 rows). Each `FlightRow` holds `range_m`,
+`time_s`, `speed_mps` and `drop_m` (positive downwards), linearly interpolated between the two
+substeps that bracket each step. Invalid inputs (non-finite values, non-positive muzzle
+velocity, ballistic coefficient or `step_m`, `max_range_m < step_m`, or negative air density or
+speed of sound) return an empty `Vec`. In sea-level standard air at 900 m/s and G7
+coefficient 150 kg/m2, the 100 m row is 0.117 s, 806 m/s and 6.5 cm drop
+(`crates/gamecraft-sim/tests/flight_table.rs`).
+
 ## The sight: its height over the bore and its zero
 
 A real launcher's sight line does not run along its bore: it passes a few centimetres over it,
