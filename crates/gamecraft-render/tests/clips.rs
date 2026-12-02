@@ -399,7 +399,7 @@ fn a_shots_clip_is_fitted_to_the_launchers_cycle_and_shown_in_the_picture() {
     let (x1, y1) = pixel(&camera, bolt_at(BACK_M));
     let shift_px = x0 as i64 - x1 as i64;
     println!("BOLT rest at ({x0}, {y0}), back at ({x1}, {y1}): {shift_px} px for {BACK_M} m");
-    assert!(shift_px >= 28 && shift_px <= 36, "{shift_px} px");
+    assert!((28..=36).contains(&shift_px), "{shift_px} px");
     assert_eq!(y0, y1, "it travels along the picture's rows");
 
     let cycle = Cycle {
