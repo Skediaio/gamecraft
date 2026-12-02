@@ -16,8 +16,9 @@ name no theme (AGENTS.md rule 16):
   - `interactable {reach_m = 2, prompt = ""}`: a character whose input asks to interact, and whose
     eye is within reach and facing it (within 45 degrees), produces an `interact` event for the
     nearest such entity.
-  - `light {color, intensity_cd, range_m, on}`: a point light that the renderer draws and that a
-    trigger turns on and off. On a character it moves with it.
+  - `light {color, intensity_cd, range_m, on}` (or `lumens` instead of `intensity_cd`;
+    `cone_deg` makes it a spot: `design/controls.md`, *The flashlight*): a light that the
+    renderer draws and that a trigger turns on and off. On a character it moves with it.
   - `tags ["..."]`: free labels that triggers and queries filter by (`team:red`, `beacon`).
 - **Variables**: `vars`, a map of names to numbers, booleans or strings in the world. Commands set
   them; conditions read them.

@@ -74,6 +74,7 @@ fn night() -> (
                 Component::Light(Light {
                     color: [1.0, 0.95, 0.85],
                     intensity_cd: 400.0,
+                    lumens: None,
                     range_m: 20.0,
                     on: false,
                     cone_deg: Some(40.0),
@@ -211,45 +212,47 @@ of the wall (lit pixels, mean): {by_third:?}"
         "the night alone lights no pixel of the wall this much"
     );
     assert!(
-        lit_on > 5000,
+        lit_on > 3500,
         "the wall is lit with the lamp on: {lit_on} pixels over {LIT_ABOVE}"
     );
-    // The patch is bright, and brighter than the wall was with the lamp off and than the wall
-    // beside it in the same picture; the rectangle's mean rises only a little, because outside
-    // the pool the night has gone dark (below). Measured: the middle third 0.75 against 0.35
-    // with the lamp off and 0.20 for the sides.
+    // The patch reads, and is brighter than the wall beside it in the same picture: the middle
+    // third well over half (11 lux on a wall of 50 % at 6 m, metered by its beam at 10 m), the
+    // sides a third of it. The rectangle's mean need not rise over the lamp-off picture: the
+    // eye has stopped down for the beam and the night outside the pool has gone dark (below).
+    // Measured: the middle third 0.60, the sides 0.16 and 0.17, the rectangle 0.31 against
+    // 0.35 with the lamp off. (Until 2026-12-02 the spot drew a thousand times too bright and
+    // the patch was clipped white: `decisions.md`, 2026-12-02.)
     assert!(
-        mean_on > mean_off,
-        "mean luminance {mean_on} against {mean_off} with the lamp off"
-    );
-    assert!(
-        by_third[1].1 > mean_off + 0.3,
-        "the middle third with the lamp on: {} against {mean_off} with it off",
+        by_third[1].1 > 0.45,
+        "the middle third with the lamp on: {}",
         by_third[1].1
     );
     assert!(
-        by_third[1].1 > (by_third[0].1 + by_third[2].1) / 2.0 + 0.4,
+        by_third[1].1 > (by_third[0].1 + by_third[2].1) / 2.0 + 0.3,
         "the middle third against the sides with the lamp on: {by_third:?}"
     );
+    println!(
+        "the wall's mean luminance with the lamp on: {mean_on:.4} against {mean_off:.4} with it off"
+    );
     // The exposure follows the lamp (the real night's policy, `design/clock.md`, *The night*):
-    // a flashlight at the eye is metered, from two metres, and is the scene's brightest light,
-    // so the eye stops down for it and the sky outside its cone goes dark: measured 0.0003
-    // against 0.357 with the lamp off. How dark is an estimate of the policy's: the test says
-    // a quarter of the sky's luminance at the most.
+    // a flashlight at the eye is metered by what its beam lights 10 m along it, and is the
+    // scene's brightest light, so the eye stops down for it and the sky outside its cone goes
+    // dark: measured 0.044 against 0.357 with the lamp off (three stops). How dark is an
+    // estimate of the policy's: the test says a quarter of the sky's luminance at the most.
     assert!(sky_off > 0.004, "the night alone shows a sky: {sky_off}");
     assert!(
         sky_on < 0.25 * sky_off,
         "with the flashlight on the eye adapts to the lamp: the sky {sky_on} against {sky_off} with it off"
     );
     // The patch is where the look points: ahead it fills the middle third of the wall and
-    // spills a little into the sides (only the disc's core is over the threshold, the eye
-    // having stopped down: measured 3905 and 1042 lit pixels); looking 25 degrees west it
-    // fills the left third and has left the middle.
+    // spills a little into the sides (only the disc's core is over the threshold: measured
+    // 3737 in the middle and about 640 in each side); looking 25 degrees west it fills the
+    // left third and has left the middle.
     let ahead = [by_third[0].0, by_third[1].0, by_third[2].0];
     let west = thirds().map(|rect| stats(&left, rect, LIT_ABOVE).0);
     println!("lit pixels by third of the wall (west, middle, east): on {ahead:?}, left {west:?}");
     assert!(
-        ahead[1] > 3000 && ahead[0] > 800,
+        ahead[1] > 3000 && ahead[0] > 400,
         "ahead: the middle {ahead:?}"
     );
     assert!(

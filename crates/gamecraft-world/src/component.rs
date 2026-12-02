@@ -9,16 +9,18 @@ use crate::combat::{Behaviour, Health, Launcher};
 use crate::decal::Decal;
 use crate::error::Ctx;
 use crate::limits::{
-    INTERACT_REACH_MAX_M, LIGHT_INTENSITY_MAX_CD, LIGHT_RANGE_MAX_M, MAX_NAME_CHARS,
-    MAX_SLOPE_MAX_DEG, MAX_SLOPE_MIN_DEG, MAX_TAGS, MAX_TEXT_CHARS, SHAPE_SIZE_MAX_M,
-    SHAPE_SIZE_MIN_M,
+    INTERACT_REACH_MAX_M, LIGHT_FLUX_MAX_LM, LIGHT_INTENSITY_MAX_CD, LIGHT_RANGE_MAX_M,
+    MAX_NAME_CHARS, MAX_SLOPE_MAX_DEG, MAX_SLOPE_MIN_DEG, MAX_TAGS, MAX_TEXT_CHARS,
+    SHAPE_SIZE_MAX_M, SHAPE_SIZE_MIN_M,
 };
 use crate::material::MadeOf;
 use crate::model::Model;
 use crate::road::Road;
 use crate::scale::Scale;
 use crate::water::Water;
-use serde::{Deserialize, Serialize};
+use gamecraft_math::{Portable, deg_to_rad};
+use serde::ser::SerializeStruct;
+use serde::{Deserialize, Serialize, Serializer};
 
 /// One component of an entity. An entity has at most one component of each type.
 ///
@@ -604,13 +606,26 @@ fn default_light_color() -> [f32; 3] {
 /// along the entity's facing (a character: along its look). On a character it moves with it,
 /// and its `flashlight` action switches it (`docs/design/controls.md`, *The flashlight*).
 /// The renderer draws it; it does not change the simulation beyond who switched it.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+///
+/// Its strength is given one way: `intensity_cd` (candela: of a point light over the whole
+/// sphere, of a spot along the middle of its beam) or `lumens` (the flux: over the whole
+/// sphere, or inside the spot's cone), never both. The candela are [`Light::candela`] and the
+/// flux [`Light::flux_lm`], whichever way the text gave them.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(try_from = "LightRepr")]
 pub struct Light {
     /// Linear RGB, each channel 0 to 1. Default warm white `[1, 0.85, 0.6]`.
     pub color: [f32; 3],
-    /// Luminous intensity, candela, 0 to 1e7. Default 100.
+    /// Luminous intensity, candela, 0 to 1e7: of a point light over the whole sphere, of a spot
+    /// along the middle of its beam. Default 100. With `lumens` it is not read and not written:
+    /// the candela come from the flux ([`Light::candela`]).
     pub intensity_cd: f64,
+    /// Luminous flux, lumens, 0 to 1e8, instead of `intensity_cd`: over the whole sphere for a
+    /// point light, inside its cone for a spot, where the candela along the beam are the flux
+    /// over the cone's solid angle ([`cone_solid_angle`]: a weapon light of 65 lm in a 10 degree
+    /// cone is 5400 cd). Left out: the strength is in `intensity_cd`; given with it, refused.
+    /// Not written when left out.
+    pub lumens: Option<f64>,
     /// Distance beyond which it lights nothing, metres, above 0 and at most 10000. Default 10.
     pub range_m: f64,
     /// Whether it shines. Default true. While the world plays, the simulation's word stands
@@ -619,7 +634,6 @@ pub struct Light {
     /// The full angle of the cone a spot throws, degrees, above 1 and at most 179: full
     /// intensity inside the cone's inner half, fading to nothing at its edge. Left out: a
     /// point light, shining every way. Not written when left out.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cone_deg: Option<f64>,
     /// Where the light sits from the entity's position, metres in the entity's own axes (x
     /// right, y up, -z forward), turned by its facing. Each -1000 to 1000. Left out: a spot on
@@ -640,10 +654,149 @@ impl Default for Light {
         Light {
             color: default_light_color(),
             intensity_cd: 100.0,
+            lumens: None,
             range_m: 10.0,
             on: true,
             cone_deg: None,
             offset_m: None,
+        }
+    }
+}
+
+/// The solid angle of a spot's cone of `cone_deg` (its full angle), steradians, as the renderer
+/// weighs it: the cone with its edge squared, full inside the inner half of its half angle and
+/// falling to nothing at the edge, `2 pi ((1 - cos inner) + (cos inner - cos outer) / 3)`.
+/// A cone of 10 degrees is 0.01196 sr, one of 40 degrees 0.190 sr, one of 120 degrees 1.61 sr.
+/// A spot's lumens are its candela along the beam times this, so that the renderer, which
+/// spreads the flux over the same cone, draws the candela the document names. A cone of 0
+/// degrees or less has no angle (0): a spot's cone is above 1 degree ([`Light::validate`]).
+pub fn cone_solid_angle(cone_deg: f64) -> f64 {
+    let outer = deg_to_rad(cone_deg / 2.0);
+    let inner = outer / 2.0;
+    let cos_outer = outer.pcos();
+    let cos_inner = inner.pcos();
+    std::f64::consts::TAU * ((1.0 - cos_inner) + (cos_inner - cos_outer) / 3.0)
+}
+
+impl Light {
+    /// Its luminous intensity in candela: [`Light::intensity_cd`], or for a light given in
+    /// `lumens` what its flux comes to over the whole sphere (a point light) or inside its
+    /// cone (a spot, [`cone_solid_angle`]). Never below zero.
+    pub fn candela(&self) -> f64 {
+        match self.lumens {
+            Some(lumens) => Self::candela_of(lumens, self.cone_deg),
+            None => self.intensity_cd,
+        }
+        .max(0.0)
+    }
+
+    /// Its luminous flux in lumens, as the renderer takes it: `lumens`, or the candela over
+    /// the whole sphere (a point light: times `4 pi`) or times the cone's solid angle (a spot).
+    pub fn flux_lm(&self) -> f64 {
+        match (self.lumens, self.cone_deg) {
+            (Some(lumens), _) => lumens,
+            (None, Some(cone)) => self.intensity_cd.max(0.0) * cone_solid_angle(cone),
+            (None, None) => self.intensity_cd.max(0.0) * 4.0 * std::f64::consts::PI,
+        }
+    }
+
+    /// The candela that `lumens` come to over the whole sphere (a point light: `cone_deg`
+    /// left out) or inside a spot's cone of that full angle in degrees.
+    pub fn candela_of(lumens: f64, cone_deg: Option<f64>) -> f64 {
+        lumens / cone_deg.map_or(4.0 * std::f64::consts::PI, cone_solid_angle)
+    }
+}
+
+impl Serialize for Light {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let extra = usize::from(self.cone_deg.is_some()) + usize::from(self.offset_m.is_some());
+        let mut s = serializer.serialize_struct("Light", 5 + extra)?;
+        s.serialize_field("color", &self.color)?;
+        if let Some(lumens) = self.lumens {
+            s.serialize_field("lumens", &lumens)?;
+        } else {
+            s.serialize_field("intensity_cd", &self.intensity_cd)?;
+        }
+        s.serialize_field("range_m", &self.range_m)?;
+        s.serialize_field("on", &self.on)?;
+        if let Some(cone) = self.cone_deg {
+            s.serialize_field("cone_deg", &cone)?;
+        }
+        if let Some(offset) = self.offset_m {
+            s.serialize_field("offset_m", &offset)?;
+        }
+        s.end()
+    }
+}
+
+/// A light as its text gives it, with `intensity_cd` and `lumens` apart so that one of them
+/// can be the strength ([`TryFrom<LightRepr> for Light`]).
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct LightRepr {
+    color: [f32; 3],
+    intensity_cd: Option<f64>,
+    lumens: Option<f64>,
+    range_m: f64,
+    on: bool,
+    cone_deg: Option<f64>,
+    offset_m: Option<[f64; 3]>,
+}
+
+impl Default for LightRepr {
+    /// The light's defaults, but neither way of giving the strength: a text that gives neither
+    /// has the default's 100 cd, and one that gives `lumens` alone must not read as both.
+    fn default() -> Self {
+        let light = Light::default();
+        LightRepr {
+            color: light.color,
+            intensity_cd: None,
+            lumens: None,
+            range_m: light.range_m,
+            on: light.on,
+            cone_deg: light.cone_deg,
+            offset_m: light.offset_m,
+        }
+    }
+}
+
+impl TryFrom<LightRepr> for Light {
+    type Error = String;
+
+    /// Neither given: the default's 100 cd. Both given: refused, naming both fields.
+    fn try_from(r: LightRepr) -> Result<Self, String> {
+        let LightRepr {
+            color,
+            intensity_cd,
+            lumens,
+            range_m,
+            on,
+            cone_deg,
+            offset_m,
+        } = r;
+        match (intensity_cd, lumens) {
+            (Some(intensity_cd), None) => Ok(Light {
+                color,
+                intensity_cd,
+                lumens: None,
+                range_m,
+                on,
+                cone_deg,
+                offset_m,
+            }),
+            (None, lumens) => Ok(Light {
+                color,
+                intensity_cd: Light::default().intensity_cd,
+                lumens,
+                range_m,
+                on,
+                cone_deg,
+                offset_m,
+            }),
+            (Some(intensity_cd), Some(lumens)) => Err(format!(
+                "light.lumens: {lumens} is given with light.intensity_cd: {intensity_cd}; give \
+                 one of them, the lumens or the candela"
+            )),
         }
     }
 }
@@ -659,13 +812,32 @@ impl Light {
                 " (linear RGB)",
             )?;
         }
-        ctx.range(
-            "light.intensity_cd",
-            self.intensity_cd,
-            0.0,
-            LIGHT_INTENSITY_MAX_CD,
-            " candela",
-        )?;
+        if let Some(lumens) = self.lumens {
+            ctx.range("light.lumens", lumens, 0.0, LIGHT_FLUX_MAX_LM, " lumens")?;
+            let candela = Self::candela_of(lumens, self.cone_deg);
+            if candela.is_finite() && candela > LIGHT_INTENSITY_MAX_CD {
+                let over = match self.cone_deg {
+                    Some(cone) => format!("in a cone of {cone} degrees it comes to {candela:.0}"),
+                    None => format!("over the whole sphere it comes to {candela:.0}"),
+                };
+                return Err(ctx.invalid(
+                    "light.lumens",
+                    lumens,
+                    format!(
+                        "{over} candela, above the {LIGHT_INTENSITY_MAX_CD} a light may have: a \
+                         wider cone, or less flux"
+                    ),
+                ));
+            }
+        } else {
+            ctx.range(
+                "light.intensity_cd",
+                self.intensity_cd,
+                0.0,
+                LIGHT_INTENSITY_MAX_CD,
+                " candela",
+            )?;
+        }
         if !(self.range_m.is_finite() && self.range_m > 0.0 && self.range_m <= LIGHT_RANGE_MAX_M) {
             return Err(ctx.invalid(
                 "light.range_m",

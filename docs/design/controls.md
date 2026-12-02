@@ -362,7 +362,18 @@ a point light, or with `cone_deg` (the full angle of the cone, above 1 and at mo
 look. `offset_m` says where it sits from the entity's position in its own axes (x right, y up,
 -z forward); left out, a spot on a character sits at its eye height, anything else as the
 renderer places a point light (a lantern at the hand, over the top of a shape, a metre over the
-base). `intensity_cd`, `range_m` and `color` are as before.
+base).
+
+**Its strength is given one way.** `intensity_cd` is the luminous intensity in candela: for a
+point light over the whole sphere, for a spot along the middle of its beam. `lumens` is the flux
+instead (`Light::candela`, `Light::flux_lm`): over the whole sphere for a point light, inside its
+cone for a spot, where the candela along the beam are the flux over the cone's solid angle
+(`cone_solid_angle`, as the renderer weighs the cone, its edge squared: 0.012 sr for 10 degrees).
+Both at once are refused, naming the field; a light in lumens is written in lumens. Typical
+values: a weapon light or a hand torch of the 6 V incandescent class is 60 to 80 lm in a cone of
+about 10 degrees (a hot spot 1.2 m across at 10 m, 5400 cd); a lantern is about 60 cd as a point
+light; a street lamp is thousands of candela. Until 2026-12-02 a spot's `intensity_cd` was drawn
+`4 pi` over the cone's solid angle times too bright (`decisions.md`, 2026-12-02).
 
 The `flashlight` action (a button, `KeyL` by default; a pack binds it as a `press` or a
 `toggle` as it likes) switches the `light` the character carries: on to off, off to on. The

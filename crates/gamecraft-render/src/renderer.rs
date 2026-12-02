@@ -2775,6 +2775,14 @@ impl WorldRenderer {
         }
     }
 
+    /// The exposure (EV100) a picture from `eye` is drawn at: what its scene asks for at once
+    /// with `stops` of its own in place of the world's ([`light::exposure_at`]; `None`: the
+    /// world's), not the live view's adapted value. For a host or a test that says how dark
+    /// the night was.
+    pub fn picture_exposure(&self, eye: [f64; 3], stops: Option<f64>) -> f64 {
+        self.exposure_target(DVec3::from_array(eye), stops)
+    }
+
     /// The exposure of a live frame: [`Self::exposure_target`] for `eye`, approached from the
     /// frame before over `time_s` of the clock as an eye does ([`light::adapt_exposure`]):
     /// slowly into the dark, fast into the light. A first frame takes its target at once.

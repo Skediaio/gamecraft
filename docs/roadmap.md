@@ -618,14 +618,19 @@ from the engine, as mechanisms with no game in them, in the order they are sched
     clock keeps the sky it had. `environment.dark_night` (on where the clock runs, off
     otherwise, written only when set) leaves out the night sky's floor, so a moonless night is
     black but for the lamps. The exposure follows the sun by day and in a dark night the moon
-    (full EV -3, quarter -4), the starlit sky (-2.5) or a lamp at the eye (1 to 3), and the
-    window's adapts as an eye does (half the way into the dark in 3 s, into the light in a
-    quarter of a second: estimates). With it the near plane through the eyes became 1 cm with
-    no far plane, on VisionCraft's reversed-Z buffer (v0.2.4), and a rifle at a cheek weld is
-    drawn to its rear face (below; `decisions.md`, 2026-11-30 done). Checked in stills of the
-    valley at full-moon midnight and at moonless midnight, by their numbers
+    (full EV -3, quarter -4), the starlit sky (-2.5) or a lamp by what it lights (0.8 for a
+    lantern in the hand, 5.8 for a weapon light's wall; 1 to 3 at the eye until 2026-12-02),
+    and the window's adapts as an eye does (half the way into the dark in 3 s, into the light
+    in a quarter of a second: estimates). With it the near plane through the eyes became 1 cm
+    with no far plane, on VisionCraft's reversed-Z buffer (v0.2.4), and a rifle at a cheek weld
+    is drawn to its rear face (below; `decisions.md`, 2026-11-30 done). Checked in stills of
+    the valley at full-moon midnight and at moonless midnight, by their numbers
     (`crates/gamecraft-render/tests/night.rs`). Open: the lift of the decals, still sized for
-    the standard depth buffer.
+    the standard depth buffer. Followed up 2026-12-02 for lamps: a lamp is metered by the
+    ground it lights, a spot's strength is candela along its beam or lumens in its cone (a spot
+    in candela drew `4 pi` over its cone's angle times too bright), checked in stills of a
+    weapon light, a torch and a lantern on a moonless night
+    (`crates/gamecraft-render/tests/lamp_metering.rs`; `decisions.md`, 2026-12-02).
 
 ## M4: Physics
 

@@ -344,7 +344,17 @@ const LIGHT_FIELDS: &[Field] = &[
         "intensity_cd",
         "number",
         Some("cd"),
-        "Luminous intensity, 0 to 1e7 candela.",
+        "Luminous intensity, 0 to 1e7 candela: of a point light over the whole sphere, of a spot \
+         along the middle of its beam. One of `intensity_cd` and `lumens`, not both.",
+    ),
+    field(
+        "lumens",
+        "number",
+        Some("lm"),
+        "Luminous flux, 0 to 1e8 lumens, instead of `intensity_cd`: over the whole sphere for a \
+         point light, inside its cone for a spot, where the candela along the beam are the flux \
+         over the cone's solid angle (a weapon light of 65 lm in a 10 degree cone is 5400 cd). \
+         Written only when set.",
     ),
     field(
         "range_m",
@@ -1017,11 +1027,12 @@ const KINDS: &[Kind] = &[
     Kind {
         kind: "light",
         summary: "A light at the entity's position (it moves with a character): a point light, \
-                  or with cone_deg a spot along its facing. The `flashlight` action switches it \
+                  or with cone_deg a spot along its facing. Its strength is intensity_cd (candela, \
+                  100 by default) or lumens, never both. The `flashlight` action switches it \
                   while the world plays; a trigger can turn it on and off in the document.",
         fields: LIGHT_FIELDS,
         minimal: || json!({"type": "light"}),
-        example: || json!({"type": "light", "color": [1.0, 0.6, 0.2], "intensity_cd": 400, "range_m": 20, "on": false, "cone_deg": 40, "offset_m": [0.1, 1.6, -0.2]}),
+        example: || json!({"type": "light", "color": [1.0, 0.6, 0.2], "lumens": 76, "range_m": 20, "on": false, "cone_deg": 40, "offset_m": [0.1, 1.6, -0.2]}),
     },
     Kind {
         kind: "tags",

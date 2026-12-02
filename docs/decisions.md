@@ -8,6 +8,59 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-02: A lamp is metered by what it lights, and a spot's strength is candela along its beam or lumens in its cone
+
+The first game asked for lamps that read right on a moonless night: a weapon light of 60 to
+80 lumens in a tight spot that lights a doorway 10 m away at about street-light brightness,
+a hand torch of the same class, and a lantern of 60 cd with a warm pool of three to four
+metres' radius, black beyond. Measured first (`crates/gamecraft-render/tests/lamp_metering.rs`,
+still of flat ground on the moonless night of 12 November 2004), two faults were found and
+both are undone here. Everything is in `gamecraft-render/src/light.rs` (the maths without a
+GPU) and `gamecraft-world` (`Light`); `design/clock.md`, *The night*, and
+`design/controls.md`, *The flashlight*, say it in the guide's words.
+
+- **A spot's `intensity_cd` is its candela along the middle of its beam; `lumens` is its flux
+  inside the cone.** Until now the renderer handed VisionCraft `intensity_cd x 4 pi` as the
+  flux of every light, and VisionCraft spreads a spot's flux over its cone's solid angle: a
+  spot drew `4 pi / Omega` times too bright (1053 times in a cone of 10 degrees, 1755 in one of
+  8), and the 65 lm weapon light was clipped white (254.6/255) with the exposure stopped down
+  to EV -0.95 for it. A light now gives its strength one way, `intensity_cd` or `lumens`, never
+  both (refused, naming the field), and a spot's candela are its flux over
+  `gamecraft_world::cone_solid_angle`, the renderer's own angle (inner half the outer, the edge
+  squared: 0.012 sr for 10 degrees, so 65 lm is 5400 cd; 0.0077 sr for 8, 8500 cd). Chosen over
+  a field for a spot's flux only because flux is how lamps are sold (lumens) and candela how
+  beams are aimed (throw): both are one number a person knows. A document that does not use
+  `lumens` is written as it was.
+- **A lamp is metered by the ground the eye reads, not by the lamp.** The meter was a grey card
+  facing the lamp 2 m from the eye: a lantern in the hand (60 cd, 0.8 m away) read 15 lux and
+  EV 2.6, and its pool was two metres wide with the picture black around it (a still of the
+  valley: 0.99/255 mean). A point light is now read on the ground two paces from it
+  (`LAMP_METER_NEAR_M`): a ground of 12 % (`LAMP_METER_GROUND_ALBEDO`) at its grazing angle to
+  a lamp a metre up (`LAMP_METER_GRASS_COS`, 0.447), 4.5 lux for that lantern, **EV 0.8**. A
+  spot is read on what its beam lights 10 m along it (`SPOT_METER_M`), a surface of 30 %
+  (`SPOT_METER_ALBEDO`) facing it: the weapon light's 8500 cd are 141 lux there, **EV 5.8**, so
+  its hot spot is about mid grey; a spot is read where its beam lands, which for one carried is
+  as far ahead of the eye, and for one standing further off by the eye's distance to that
+  place. Chosen over metering at the eye (1/d², which makes a carried lantern black out the
+  world) and over a fixed allowance because the eye's pupil follows the ground it looks at,
+  and a lantern's ground is seen at a grazing angle. The 12 % and 0.447 are estimates.
+- **Measured after**, the same stills: the weapon light and the torch, 65 lm in an 8 degree
+  cone on a wall 10 m away: EV 5.8, the hot spot 127.6/255 and 1.10 m across at half its peak
+  (was 254.6 and 1.35 m, clipped). The lantern, 60 cd a metre over the ground: EV 0.84 (was
+  2.58), the pool within 3 m 118.6/255 (was 67.9), the ground by ring of distance 171, 113, 61,
+  27, 8, 1.5 and 0.2 (was 114, 59, 21, 4, 0.7, 0.2 and 0: a pool of three metres' radius, now
+  four), the figure 2 m from it 204/255 on its lit side (was 152), the ground beyond 5 m black
+  in every pixel. The flashlight's plate (`tests/flashlight.rs`, 400 cd in 40 degrees on a wall
+  6 m away) reads its patch at 0.60, where it was 0.77 with the eye stopped down to EV 5.6 for
+  it; the eye still stops down three stops (the sky 0.044 against 0.357).
+- **What does not move:** the sun's, moon's and starlit rows, `lamp_ev` (where lamps shine the
+  dusk and the night stay 0.8 to 2 EV darker for their pools), a world's own `exposure`, the
+  night stills of the valley without lamps, and the file text and hash of every world that
+  does not say `lumens`.
+- Open: the bloom of a bright pool at night (none measured on these stills: VisionCraft's
+  bloom of 0.025 left the ground beyond the pool at 0), and the window's adaptation curve,
+  an estimate still.
+
 ### 2026-12-01: The night of a world is drawn: the moon and the stars of its clock, a dark night, an exposure that follows the light and adapts like an eye, and the near plane through the eyes at 1 cm
 
 A game asked for a real night (the first prototype, a valley at night; a night battle in a real

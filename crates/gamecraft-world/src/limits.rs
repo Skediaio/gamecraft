@@ -122,6 +122,8 @@ pub const INTERACT_REACH_MAX_M: f64 = 100.0;
 pub const LIGHT_INTENSITY_MAX_CD: f64 = 1e7;
 /// Largest range of a light, metres.
 pub const LIGHT_RANGE_MAX_M: f64 = 10_000.0;
+/// Largest flux of a light given in lumens.
+pub const LIGHT_FLUX_MAX_LM: f64 = 1.0e8;
 /// Narrowest vertical field of view of a camera, degrees (the renderer's narrowest).
 pub const CAMERA_FOV_MIN_DEG: f64 = 5.0;
 /// Widest vertical field of view of a camera, degrees (the renderer's widest).

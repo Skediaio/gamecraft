@@ -160,16 +160,22 @@ stars and the exposure are set again every frame, at the exact time.
     low moon is darker: its light through the air of its elevation;
   - with the moon down, the **starlit sky's row, EV -2.5**: black but for the stars, which
     show as points from there;
-  - a **lamp's light at the eye** is metered as it is wherever it is more than the row: each
-    light's candela over the square of its distance, as EV `log2(E / 2.5)`, so a lamp of
-    100 cd three metres away is EV 2, and a lantern carried in the hand is counted from
-    two metres, the ground it lights ahead of it (EV 2.3 for the example's 60 cd), never
-    from its own 0.8 m, which would black out everything but its pool. The renderer's lamps
-    are physical (measured: a 100 cd lamp 2.95 m over a box of albedo 0.5 reads 1.96 cd/m² at
-    EV 0, 2 and -2 against `E x albedo / π` = 1.83), so a lantern of 8 m range lights a pace or
-    two of ground and the night beyond it is black, as the lantern's still shows. A lamp far
-    away changes nothing, and where lamps shine the dusk and the night stay darker for their
-    pools, as before (`lamp_ev`: 2 EV in the blue hour, 0.8 at night).
+  - a **lamp** is metered by what it lights, wherever that is more than the row
+    (`light::lamp_lux`), as EV `log2(E / 2.5)` of what reaches the meter's grey card: a point
+    light by the ground two paces from it, a ground of 12 % at its grazing angle to a lamp a
+    metre up (a lantern of 60 cd in the hand is 15 lux on a card facing it at 2 m and 4.5 as
+    the eye reads that ground: **EV 0.8**), a spot by what its beam lights 10 m along it, on a
+    surface of 30 % facing it (a weapon light of 65 lm in an 8 degree cone is 8500 cd, 85 lux
+    on a wall at 10 m, 141 as the meter reads that surface: **EV 5.8**). A lamp is counted from
+    no nearer than that to the eye and further off by its distance. Until 2026-12-02 a lamp
+    was metered by the light it put on a card facing it 2 m away (the lantern: EV 2.6, a pool
+    two metres wide; a spot by its flux as if it shone every way), and a spot declared in
+    candela was drawn `4 pi` over its cone's solid angle times too bright
+    (`decisions.md`, 2026-12-02). The renderer's lamps are physical (measured: a 100 cd lamp
+    2.95 m over a box of albedo 0.5 reads 1.96 cd/m² at EV 0, 2 and -2 against
+    `E x albedo / π` = 1.83), so the night beyond a lantern's pool is black. A lamp far away
+    changes nothing, and where lamps shine the dusk and the night stay darker for their pools,
+    as before (`lamp_ev`: 2 EV in the blue hour, 0.8 at night).
   - The world's `exposure` in stops is on top of it, and a picture's own replaces the world's.
 - **Like an eye**: the window's exposure adapts to the light over time, on the picture's
   clock (`WorldRenderer::draw`): slowly into the dark, half the way in 3 s; fast into the
@@ -180,6 +186,11 @@ Numbers of the valley of the first prototype at midnight (`crates/gamecraft-rend
 the full moon of 28 October 2004 and the moonless night of 12 November 2004, each looking at
 the moon's place and level over the valley, with the mean luminance and the share of
 near-black pixels of each still, and the moon's disc found where its direction projects.
+Numbers of lamps on the same moonless night, on flat ground (`crates/gamecraft-render/tests/lamp_metering.rs`):
+a weapon light and a torch of 65 lm in an 8 degree cone on a wall 10 m away (the hot spot's
+luminance and its width at half its peak), and a lantern of 60 cd with a figure 2 m from it
+(the pool within 3 m, the ground by ring of distance out to its range, the near-black ground
+beyond 6 m), each with the exposure it was drawn at.
 
 ## The reference numbers
 

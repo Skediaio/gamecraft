@@ -1120,9 +1120,23 @@ fn lamp(position: [f64; 3], candela: f64, range_m: f64) -> light::Spot {
     light::Spot {
         position,
         color: [1.0; 3],
+        candela,
         lumens: candela * std::f64::consts::TAU * 2.0,
         range_m,
         cone: None,
+    }
+}
+
+/// A spot of `candela` along the middle of its beam at `position`, its cone of `cone_deg`
+/// pointing north, of `range_m`: its flux is the candela over the cone's solid angle.
+fn spot(position: [f64; 3], candela: f64, range_m: f64, cone_deg: f64) -> light::Spot {
+    light::Spot {
+        position,
+        color: [1.0; 3],
+        candela,
+        lumens: candela * gamecraft_world::cone_solid_angle(cone_deg),
+        range_m,
+        cone: Some(([0.0, 0.0, -1.0], cone_deg)),
     }
 }
 
@@ -1206,44 +1220,61 @@ fn the_exposure_follows_the_sun_the_moon_and_the_lamps() {
         crossover(Some(full)).unwrap_or(f64::NAN),
         crossover(None).unwrap_or(f64::NAN)
     );
-    // A lamp of 100 cd three metres from the eye: its light there is metered as it is, EV
-    // log2(E / 2.5) for 11 lux, wherever it stands against the night's rows; a lamp far away
-    // leaves them, and where lamps shine the night stays 0.8 EV darker for their pools, as
-    // before.
-    let near = lamp([0.0, 1.7, -3.0], 100.0, 10.0);
+    // Where lamps shine the dusk and the night stay darker for their pools, as before, and a
+    // lamp's own row is by what it lights (`a_lamp_is_metered_by_what_it_lights`).
+    let dusk = -3.0;
+    assert!(
+        (light::scene_ev(dusk, 0.0, false, None, 0.0, true)
+            - (light::scene_ev(dusk, 0.0, false, None, 0.0, false) + light::lamp_ev(dusk)))
+        .abs()
+            < 1e-9
+    );
+    // Mist opens the exposure at night as by day; the lamps' allowance is by day none.
+    assert!(light::scene_ev(-60.0, 1.0, true, Some(full), 0.0, false) < -3.0);
+    assert_eq!(light::scene_ev(60.0, 0.0, false, None, 0.0, true), noon);
+}
+
+#[test]
+fn a_lamp_is_metered_by_what_it_lights() {
     let eye = DVec3::new(0.0, 1.7, 0.0);
+    // What reaches the meter's grey card from the ground two paces from a point light: the
+    // ground's grazing angle (a lamp a metre up) and its reflectance.
+    let ground = light::LAMP_METER_GRASS_COS * light::LAMP_METER_GROUND_ALBEDO / 0.18;
+    // A lantern in the hand, 0.8 m from the eye: counted from 2 m, where a card facing it has
+    // 15 lux and the eye reads the ground at 4.47 lux: EV 0.84 on a moonless night, where its
+    // pool reads within 3 m. (By the card's 15 lux it was EV 2.6, and the pool was two metres
+    // wide: `decisions.md`, 2026-12-02.)
+    let hand = light::lamp_lux(&[lamp([0.0, 1.2, 0.5], 60.0, 8.0)], eye);
+    assert!((hand - 15.0 * ground).abs() < 1e-9, "{hand}");
+    let carried = light::scene_ev(-60.0, 0.0, true, None, hand, true);
+    assert!(
+        (carried - (15.0 * ground / 2.5).log2()).abs() < 1e-9 && (carried - 0.84).abs() < 0.01,
+        "{carried}"
+    );
+    // Inside the lamp: the same, never infinite.
+    let inside = light::lamp_lux(&[lamp([0.0, 1.7, 0.0], 60.0, 8.0)], eye);
+    assert!((inside - hand).abs() < 1e-9, "{inside}");
+    // A lamp of 100 cd three metres from the eye is metered by its distance: 100 / 9 lux on a
+    // card facing it, a third of that as the eye reads the ground: EV 0.4, more than the
+    // starlit row and its allowance for pools, so the lamp's row.
+    let near = lamp([0.0, 1.7, -3.0], 100.0, 10.0);
     let lux = light::lamp_lux(std::slice::from_ref(&near), eye);
-    assert!((lux - 100.0 / 9.0).abs() < 1e-9, "{lux}");
+    assert!((lux - 100.0 / 9.0 * ground).abs() < 1e-9, "{lux}");
     let lamp_lit = light::scene_ev(-60.0, 0.0, true, None, lux, true);
-    assert!(lamp_lit > 1.0 && lamp_lit < 3.0, "a lamp at 3 m {lamp_lit}");
-    assert!((lamp_lit - (100.0_f64 / 9.0 / 2.5).log2()).abs() < 1e-9);
+    assert!((lamp_lit - (lux / 2.5).log2()).abs() < 1e-9 && lamp_lit > 0.3 && lamp_lit < 0.5);
+    // A lamp 300 m away leaves the starlit row, kept darker for the pools.
     let far = lamp([0.0, 1.7, -300.0], 100.0, 400.0);
     let faint = light::lamp_lux(&[far], eye);
-    assert!((faint - 100.0 / 90_000.0).abs() < 1e-12, "{faint}");
+    assert!((faint - 100.0 / 90_000.0 * ground).abs() < 1e-12, "{faint}");
     assert_eq!(
         light::scene_ev(-60.0, 0.0, true, None, faint, true),
         -2.5 + 0.8,
         "a lamp 300 m away: the starlit row, kept darker for the pools"
     );
-    // Out of range: nothing. A spot that is not where it says is skipped.
+    // Out of range: nothing. A light that is not where it says is skipped; none at all, nothing.
     assert_eq!(
         light::lamp_lux(&[lamp([0.0, 1.7, -30.0], 100.0, 10.0)], eye),
         0.0
-    );
-    // Inside the lamp: counted as if 2 m away, never infinite. A lantern in the hand, 60 cd
-    // 0.8 m from the eye, is metered the same way, so that its pool carries a moonless night
-    // (EV 2 to 3) and the night beyond stays black.
-    let close = light::lamp_lux(&[lamp([0.0, 1.7, 0.0], 100.0, 10.0)], eye);
-    assert!(
-        close.is_finite() && (close - 100.0 / 4.0).abs() < 1e-9,
-        "{close}"
-    );
-    let hand = light::lamp_lux(&[lamp([0.0, 1.2, 0.5], 60.0, 8.0)], eye);
-    assert!((hand - 60.0 / 4.0).abs() < 1e-9, "{hand}");
-    let carried = light::scene_ev(-60.0, 0.0, true, None, hand, true);
-    assert!(
-        carried > 2.0 && carried < 3.0,
-        "a lantern carried: {carried}"
     );
     assert_eq!(
         light::lamp_lux(&[lamp([f64::NAN, 0.0, 0.0], 100.0, 10.0)], eye),
@@ -1254,6 +1285,44 @@ fn the_exposure_follows_the_sun_the_moon_and_the_lamps() {
         light::lamp_lux(std::slice::from_ref(&near), DVec3::new(f64::NAN, 0.0, 0.0)),
         0.0
     );
+    // A spot is metered by its beam, on a surface facing it 10 m along: its candela over 100,
+    // as a surface of 30 % reads. A weapon light of 65 lm in an 8 degree cone is 8493 cd: 85 lux
+    // on the wall at 10 m, 141 as the meter reads that surface, EV 5.8, where the hot spot is
+    // about mid grey.
+    let weapon = 65.0 / gamecraft_world::cone_solid_angle(8.0);
+    assert!((weapon - 8492.8).abs() < 0.1, "{weapon}");
+    let torch = spot(eye.to_array(), weapon, 60.0, 8.0);
+    let facing = light::SPOT_METER_ALBEDO / 0.18;
+    let beam = light::lamp_lux(std::slice::from_ref(&torch), eye);
+    assert!((beam - weapon / 100.0 * facing).abs() < 1e-9, "{beam}");
+    let aimed = light::scene_ev(-60.0, 0.0, true, None, beam, true);
+    assert!(aimed > 5.7 && aimed < 5.9, "{aimed}");
+    // The same spot 90 m away lights what is 100 m from the eye: a hundredth of the light as
+    // the eye reads that patch (EV -0.8). A spot is read where its beam lands, and no closer
+    // than 10 m: half a metre ahead of the eye, at 10.5 m.
+    let away = spot([0.0, 1.7, -90.0], weapon, 200.0, 8.0);
+    let far_beam = light::lamp_lux(std::slice::from_ref(&away), eye);
+    assert!(
+        (far_beam - weapon / 10_000.0 * facing).abs() < 1e-9,
+        "{far_beam}"
+    );
+    assert!((light::scene_ev(-60.0, 0.0, true, None, far_beam, true) + 0.82).abs() < 0.01);
+    let ahead = spot([0.0, 1.7, -0.5], weapon, 200.0, 8.0);
+    assert!(
+        (light::lamp_lux(std::slice::from_ref(&ahead), eye) - weapon / (10.5_f64 * 10.5) * facing)
+            .abs()
+            < 1e-9
+    );
+    // Out of range where it lands: nothing.
+    assert_eq!(
+        light::lamp_lux(&[spot([0.0, 1.7, -55.0], weapon, 60.0, 8.0)], eye),
+        0.0
+    );
+    // Two lamps: the sum of what they light.
+    let both = light::lamp_lux(&[lamp([0.0, 1.2, 0.5], 60.0, 8.0), torch], eye);
+    assert!((both - hand - beam).abs() < 1e-9, "{both}");
+    // The grey card's row is the meter's: log2(E / 2.5) by day, at most the noon exposure;
+    // without light, minus infinity, so that the scene's own row stands.
     assert!(
         light::lamp_meter_ev(0.0).is_infinite() && light::lamp_meter_ev(f64::NAN).is_infinite()
     );
@@ -1262,9 +1331,6 @@ fn the_exposure_follows_the_sun_the_moon_and_the_lamps() {
         "{}",
         light::lamp_meter_ev(1e9)
     );
-    // Mist opens the exposure at night as by day; the lamps' allowance is by day none.
-    assert!(light::scene_ev(-60.0, 1.0, true, Some(full), 0.0, false) < -3.0);
-    assert_eq!(light::scene_ev(60.0, 0.0, false, None, 0.0, true), noon);
 }
 
 #[test]
@@ -1413,6 +1479,7 @@ fn every_light_that_is_on_becomes_a_spot_at_a_sensible_height() {
     assert!(side > c.radius_m, "the lantern is outside the body: {side}");
     assert!(z > 0.0 && (x - 10.0).abs() < 1e-9, "{:?}", carried.position);
     assert_eq!(carried.color, [1.0, 0.8, 0.5]);
+    assert_eq!(carried.candela, 50.0, "a point light: its candela");
     assert!((carried.lumens - 50.0 * 4.0 * std::f64::consts::PI).abs() < 1e-9);
     assert_eq!(carried.range_m, 8.0);
 
@@ -1433,6 +1500,86 @@ fn every_light_that_is_on_becomes_a_spot_at_a_sensible_height() {
     world.entity_mut(id).unwrap().position = [20.0, 2.0, 0.0];
     let moved = light::spots(&world);
     assert!((moved[0].position[0] - 20.0).abs() < 1e-9);
+}
+
+#[test]
+fn a_spot_keeps_the_candela_of_its_document_whichever_way_it_gives_them() {
+    let mut world = World::new("spots", 1);
+    let mut add = |light: Light| {
+        world
+            .add_entity(EntityDraft {
+                position: [0.0, 0.0, 0.0],
+                components: vec![Component::Light(light)],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+    };
+    add(Light {
+        intensity_cd: 1000.0,
+        cone_deg: Some(10.0),
+        ..Light::default()
+    });
+    add(Light {
+        lumens: Some(65.0),
+        cone_deg: Some(10.0),
+        ..Light::default()
+    });
+    add(Light::default());
+    let spots = light::spots(&world);
+    let cone = gamecraft_world::cone_solid_angle(10.0);
+    let [candela, lumens, point] = [&spots[0], &spots[1], &spots[2]];
+    // In candela: 1000 cd along the beam, and for the renderer the flux that its cone takes,
+    // so that it spreads the flux over the cone and draws 1000 cd (before, the flux was the
+    // candela over the whole sphere, 4 pi / Omega = 1050 times too bright).
+    assert!(
+        (candela.candela - 1000.0).abs() < 1e-9,
+        "{}",
+        candela.candela
+    );
+    assert!(
+        (candela.lumens - 1000.0 * cone).abs() < 1e-9,
+        "{}",
+        candela.lumens
+    );
+    // In lumens: 65 lm in the cone, 5436 cd along the beam.
+    assert!((lumens.lumens - 65.0).abs() < 1e-9, "{}", lumens.lumens);
+    assert!(
+        (lumens.candela - 65.0 / cone).abs() < 1e-9,
+        "{}",
+        lumens.candela
+    );
+    assert!((lumens.candela - 5436.3).abs() < 0.1, "{}", lumens.candela);
+    // A point light: 100 cd, its flux over the sphere.
+    assert_eq!((point.candela, point.cone), (100.0, None));
+    assert!((point.lumens - 100.0 * 4.0 * std::f64::consts::PI).abs() < 1e-9);
+}
+
+#[test]
+fn the_cone_solid_angle_is_the_renderer_s() {
+    // The renderer (VisionCraft, `lights.rs`) spreads a spot's lumens over its cone with the
+    // edge squared, inner half the outer half angle, and names the candela along the beam as
+    // the flux over that solid angle. GameCraft's is the same angle, so a spot given in lumens
+    // draws the candela its document derives, and one given in candela draws them.
+    for cone in [1.0_f64, 8.0, 10.0, 40.0, 120.0, 179.0] {
+        let drawn = vc::Light {
+            position: glam::Vec3::ZERO,
+            kind: vc::LightKind::Spot {
+                direction: glam::Vec3::NEG_Y,
+                inner: (cone / 4.0).to_radians() as f32,
+                outer: (cone / 2.0).to_radians() as f32,
+            },
+            color: glam::Vec3::ONE,
+            intensity: 65.0,
+            range_m: 10.0,
+        };
+        let theirs = f64::from(drawn.candela());
+        let ours = 65.0 / gamecraft_world::cone_solid_angle(cone);
+        // To half a per cent: the renderer sums its cone in f32, which is coarse for a degree.
+        assert!(
+            (theirs / ours - 1.0).abs() < 5e-3,
+            "{cone} degrees: the renderer {theirs}, here {ours}"
+        );
+    }
 }
 
 #[test]
