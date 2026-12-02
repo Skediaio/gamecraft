@@ -411,6 +411,21 @@ pub enum When {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         on: Option<bool>,
     },
+    /// A character switched the `weapons` it carries: another slot came into its hands
+    /// (`docs/design/controls.md`, *Carried weapons*). `who` is the character; the event has
+    /// no `target`. `from` and `to` keep only the switches out of and into the slots of
+    /// those names; both when left out.
+    Weapon {
+        /// Only this character, or characters with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        who: Option<EntityRef>,
+        /// Only from the slot of this name.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
+        /// Only into the slot of this name.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to: Option<String>,
+    },
 }
 
 impl When {
@@ -436,6 +451,7 @@ impl When {
             When::Treated { .. } => "treated",
             When::Action { .. } => "action",
             When::Lamp { .. } => "lamp",
+            When::Weapon { .. } => "weapon",
         }
     }
 
@@ -458,13 +474,14 @@ impl When {
                 | When::Treated { .. }
                 | When::Action { .. }
                 | When::Lamp { .. }
+                | When::Weapon { .. }
         )
     }
 
     /// Whether events of this kind are about an entity (`$target`): the zone or the target.
-    /// An `action` event is about its character alone, like a fall.
+    /// An `action` or a `weapon` event is about its character alone, like a fall.
     pub fn has_target(&self) -> bool {
-        self.has_who() && !matches!(self, When::Action { .. })
+        self.has_who() && !matches!(self, When::Action { .. } | When::Weapon { .. })
     }
 
     fn validate(&self, ctx: Ctx, at: &str) -> Result<(), WorldError> {
@@ -497,6 +514,26 @@ impl When {
             When::Lamp { target, who, .. } => {
                 if let Some(target) = target {
                     target.validate(ctx, &field("target"))?;
+                }
+                if let Some(who) = who {
+                    who.validate(ctx, &field("who"))?;
+                }
+            }
+            When::Weapon { who, from, to } => {
+                for (name, slot) in [("from", from), ("to", to)] {
+                    let Some(slot) = slot else { continue };
+                    let chars = slot.chars().count();
+                    if slot.is_empty() || chars > crate::combat::WEAPON_NAME_MAX_CHARS {
+                        return Err(ctx.invalid(
+                            field(name),
+                            slot,
+                            format!(
+                                "a slot's name: 1 to {} characters, as the character's `weapons` \
+                                 declares it",
+                                crate::combat::WEAPON_NAME_MAX_CHARS
+                            ),
+                        ));
+                    }
                 }
                 if let Some(who) = who {
                     who.validate(ctx, &field("who"))?;

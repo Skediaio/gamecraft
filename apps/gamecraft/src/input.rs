@@ -67,6 +67,77 @@ const OWN_FIELDS: [&str; 21] = [
 /// is nothing that fires: `focus` ([`Controls::focusing`]).
 const LEVELS: [&str; 1] = ["focus"];
 
+/// What a press of the map asks of the weapons a character carries, as the `weapon` of
+/// `sim.input` says it ([`InputRecord::weapon`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WeaponAsk {
+    /// The next slot, around to the first (`weapon_switch`).
+    Next,
+    /// The previous slot, around to the last (`weapon_previous`).
+    Previous,
+    /// The slot at the index (`weapon_slot_1` to `weapon_slot_8`: 0 the first).
+    Slot(u8),
+}
+
+impl WeaponAsk {
+    /// The ask the engine action `id` makes (`weapon_switch`, `weapon_previous`,
+    /// `weapon_slot_n`); `None` for any other action.
+    pub fn of(id: &str) -> Option<WeaponAsk> {
+        Some(match id {
+            "weapon_switch" => WeaponAsk::Next,
+            "weapon_previous" => WeaponAsk::Previous,
+            other => WeaponAsk::Slot(
+                other
+                    .strip_prefix("weapon_slot_")?
+                    .parse::<u8>()
+                    .ok()
+                    .filter(|n| (1..=8).contains(n))?
+                    - 1,
+            ),
+        })
+    }
+
+    /// The engine action that makes this ask.
+    pub fn action(&self) -> &'static str {
+        match self {
+            WeaponAsk::Next => "weapon_switch",
+            WeaponAsk::Previous => "weapon_previous",
+            WeaponAsk::Slot(0) => "weapon_slot_1",
+            WeaponAsk::Slot(1) => "weapon_slot_2",
+            WeaponAsk::Slot(2) => "weapon_slot_3",
+            WeaponAsk::Slot(3) => "weapon_slot_4",
+            WeaponAsk::Slot(4) => "weapon_slot_5",
+            WeaponAsk::Slot(5) => "weapon_slot_6",
+            WeaponAsk::Slot(6) => "weapon_slot_7",
+            WeaponAsk::Slot(_) => "weapon_slot_8",
+        }
+    }
+
+    /// The `weapon` of `sim.input`: `"next"`, `"previous"` or the slot's index.
+    pub fn to_value(&self) -> Value {
+        match self {
+            WeaponAsk::Next => json!("next"),
+            WeaponAsk::Previous => json!("previous"),
+            WeaponAsk::Slot(index) => json!(index),
+        }
+    }
+}
+
+/// The weapon actions in the order a press of two of them in one tick is taken: a slot's
+/// press wins over the next, and that over the previous.
+const WEAPON_ACTIONS: [&str; 10] = [
+    "weapon_slot_1",
+    "weapon_slot_2",
+    "weapon_slot_3",
+    "weapon_slot_4",
+    "weapon_slot_5",
+    "weapon_slot_6",
+    "weapon_slot_7",
+    "weapon_slot_8",
+    "weapon_switch",
+    "weapon_previous",
+];
+
 /// How far the head looks up or down, degrees, as the simulation allows it.
 pub use gamecraft_sim::MAX_PITCH_DEG as HEAD_PITCH_LIMIT_DEG;
 /// How far the head turns apart from the body, degrees, as the simulation allows it standing
@@ -245,6 +316,11 @@ pub struct InputRecord {
     /// one that is off is absent ([`Controls::record`]). The whole set is sent as `sim.input`'s
     /// `actions` and replaces the one before: `{}` turns them all off.
     pub actions: BTreeMap<String, Value>,
+    /// The switch of the weapon in the character's hands a press asked for since the last
+    /// tick ([`WeaponAsk`]), as `sim.input`'s `weapon`: the next, the previous or a slot's
+    /// index. One a tick, a slot's press first; `None` without a press. The simulation spends
+    /// the ask on its tick.
+    pub weapon: Option<WeaponAsk>,
 }
 
 impl InputRecord {
@@ -298,6 +374,11 @@ impl InputRecord {
                     object.insert((*name).to_string(), value.clone());
                 }
             }
+            if let Some(ask) = self.weapon
+                && listed("weapon")
+            {
+                object.insert("weapon".into(), ask.to_value());
+            }
         }
         params
     }
@@ -307,7 +388,11 @@ impl InputRecord {
     fn extras(value: impl Fn(&'static str, Kind) -> Value) -> BTreeMap<&'static str, Value> {
         ACTIONS
             .iter()
-            .filter(|a| a.output == Output::Input && !OWN_FIELDS.contains(&a.id.as_ref()))
+            .filter(|a| {
+                a.output == Output::Input
+                    && !OWN_FIELDS.contains(&a.id.as_ref())
+                    && WeaponAsk::of(a.id.as_ref()).is_none()
+            })
             .map(|a: &'static gamecraft_engine::controls::Action| {
                 (a.id.as_ref(), value(a.id.as_ref(), a.kind))
             })
@@ -346,6 +431,7 @@ impl InputRecord {
             }),
             zero_adjust: 0,
             actions: BTreeMap::new(),
+            weapon: None,
         }
     }
 
@@ -817,7 +903,18 @@ impl Controls {
             zero_adjust: i8::from(self.resolver.level("zero_up"))
                 - i8::from(self.resolver.level("zero_down")),
             actions: self.declared_on(),
+            weapon: self.weapon_asked(),
         }
+    }
+
+    /// The switch of the weapon in the hands a press asked for since the last tick
+    /// ([`InputRecord::weapon`]): the first of [`WEAPON_ACTIONS`] pressed since the tick,
+    /// `None` without one.
+    pub fn weapon_asked(&self) -> Option<WeaponAsk> {
+        WEAPON_ACTIONS
+            .iter()
+            .find(|id| self.pressed_since_tick(id))
+            .and_then(|id| WeaponAsk::of(id))
     }
 
     /// A tick ran with the current record: the taps have been seen, the relative axes start

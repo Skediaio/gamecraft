@@ -68,12 +68,16 @@ const CHARACTERS_DOC: &str = "[{id, name, position, rotation_y_deg, heading_deg 
      fire_mode?: \"safe\" | \"semi\" | \"burst\" | \"auto\" (its launcher declares modes), \
      zero_m?: number (the zero it aims with), breath?: {held_s, recover_s, spread} (only while \
      it holds its breath or gets it back), lamp_on?: boolean (only while it carries a light), \
-     actions?: {name: value} (the actions a pack declares that are on)}]";
+     actions?: {name: value} (the actions a pack declares that are on), weapons?: {active, \
+     switching_s?, slots: [{name, rounds}]} (the weapons it carries, `design/held-weapon.md`, \
+     *Carried in slots*: the slot in its hands, the switch under way while one is, and the \
+     rounds left in each)}]";
 
 const INPUT_DOC: &str = "{entity, forward, right, yaw_deg, pitch_deg, run, jump, interact, fire, \
     aiming, face: [x, z] | null, face_entity: id | null, face_pitch, stance, stance_height, \
     stance_adjust, lean, lean_adjust, head_yaw_deg, head_pitch_deg, vault, pace, pace_adjust, \
-    fire_mode, zero_adjust, hold_breath, flashlight, actions?: {name: value}}";
+    fire_mode, zero_adjust, hold_breath, flashlight, weapon?: \"next\" | \"previous\" | <slot name> \
+    | <index>, actions?: {name: value}}";
 
 /// The `treat` of `sim.input`, as its parameter says it.
 const TREAT_DOC: &str = "{target, zone, kind, duration_s}: a treatment the character applies to \
@@ -197,6 +201,33 @@ fn characters(sim: &Sim) -> Vec<Value> {
             }
             if let Some(on) = sim.actions_on(id) {
                 fields.insert("actions".to_owned(), json!(on));
+            }
+            // The weapons it carries: the slot in the hands (the simulation's word once a
+            // switch moved it), the switch under way and the rounds left in each slot.
+            if let Some(weapons) = e.weapons() {
+                let carried = sim.carried(id);
+                let mut said = json!({
+                    "active": carried.map_or(weapons.active, |kept| kept.active),
+                    "slots": weapons
+                        .slots
+                        .iter()
+                        .enumerate()
+                        .map(|(index, slot)| {
+                            json!({
+                                "name": slot.name,
+                                "rounds": sim
+                                    .slot_magazine(id, index)
+                                    .map_or(slot.launcher.magazine, |kept| kept.left),
+                            })
+                        })
+                        .collect::<Vec<_>>(),
+                });
+                if let Some(switching) = carried.and_then(|kept| kept.switching)
+                    && let Value::Object(fields) = &mut said
+                {
+                    fields.insert("switching_s".to_owned(), json!(switching.left_s()));
+                }
+                fields.insert("weapons".to_owned(), said);
             }
             // Only while it keeps a record of blood lost: from its first bleeding wound or
             // its first tourniquet until it is down. The loss is counted to the end of the
@@ -712,6 +743,19 @@ fn input_spec() -> CommandSpec {
                  (design/controls.md, *The flashlight*).",
             ),
             param(
+                "weapon",
+                T::Any,
+                "A press, for a character that carries `weapons`: the next slot (\"next\"), the \
+                 previous one (\"previous\"), around to the first and the last, or a slot by its \
+                 name or its index (0 the first). The tick that takes it starts the switch, which \
+                 lasts the slot drawn's `switch_s` (0.8 s by default) and clears the field, a \
+                 change or none: during it the character fires nothing, and a reload of the slot \
+                 put away is cancelled. Each slot keeps its own rounds, fire mode and zero. \
+                 Refused, naming the slot and the slots it carries, for one it does not have; \
+                 nothing for a character with a plain `launcher` (sim.state shows what is carried \
+                 as `weapons`; design/held-weapon.md, *Carried in slots*).",
+            ),
+            param(
                 "actions",
                 T::Object,
                 "The actions a pack declares that are on, by name: `true` or 1 for a button, a \
@@ -770,6 +814,12 @@ fn input_json(id: u64, i: &Input) -> Value {
         && let Value::Object(fields) = &mut map
     {
         fields.insert("actions".into(), json!(i.actions));
+    }
+    // Only while a press waits for its tick: the tick that takes it clears the field.
+    if let Some(ask) = &i.weapon
+        && let Value::Object(fields) = &mut map
+    {
+        fields.insert("weapon".into(), json!(ask));
     }
     map
 }
@@ -903,7 +953,8 @@ fn input(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     if let Some(target) = face_entity {
         record.face = Some(Face::Entity {
             id: target,
-            pitch: entity.launcher().is_some() && !p.has("pitch_deg"),
+            pitch: (entity.launcher().is_some() || entity.weapons().is_some())
+                && !p.has("pitch_deg"),
         });
     } else if p.has("pitch_deg")
         && let Some(Face::Entity { id: target, .. }) = record.face
@@ -1008,6 +1059,15 @@ fn input(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     }
     if let Some(v) = p.bool("flashlight")? {
         record.flashlight = v;
+    }
+    if let Some(given) = p.value("weapon") {
+        record.weapon = Some(serde_json::from_value(given.clone()).map_err(|_| {
+            bad(format!(
+                "`weapon` is {}; it must be \"next\", \"previous\", a slot's name or its index \
+                 (0 the first)",
+                kind_of(given)
+            ))
+        })?);
     }
     if let Some(given) = p.value("actions") {
         record.actions = actions_on(given, "actions")?;

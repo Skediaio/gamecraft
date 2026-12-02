@@ -35,9 +35,11 @@ name no theme (AGENTS.md rule 16):
     `{event: "timer", timer}` (a timer ran down to zero), `{event: "var", name}` (a variable
     changed), `{event: "start"}`, `{event: "action", "name", "on"?, "who"?}` (an action a pack
     declares turned on or off for a character, `controls.md`, *A pack's own actions*; `on`
-    picks the turn) and `{event: "lamp", "on"?, "who"?, "target"?}` (the `flashlight` action
-    switched a light). `zone` and `target` are entity references; `who` filters the acting
-    entity by reference or by tag (`"tag:player"`).
+    picks the turn), `{event: "lamp", "on"?, "who"?, "target"?}` (the `flashlight` action
+    switched a light) and `{event: "weapon", "who"?, "from"?, "to"?}` (a character switched the
+    `weapons` it carries: `from` and `to` keep only the switches out of and into the slots of
+    those names; `held-weapon.md`, *Carried in slots*). `zone` and `target` are entity
+    references; `who` filters the acting entity by reference or by tag (`"tag:player"`).
   - `if` is an optional condition over variables: `{var, op: "==" | "!=" | "<" | "<=" | ">" | ">=", value}`,
     `{objective, status}`, `{all: [...]}` and `{any: [...]}` of those, or `{expr: "..."}`, the
     text of an expression (*Expressions*).

@@ -1986,6 +1986,121 @@ pub fn actions(hashes: &mut Hashes) -> Result<(), String> {
     Ok(())
 }
 
+/// A character with two weapons in slots (`held-weapon.md`, *Carried in slots*): a round of
+/// the rifle on semi, a switch to the sidearm (0.5 s, a trigger on the `weapon` event counts
+/// it), a round of the sidearm, and back to the rifle by index with its mode and zero kept;
+/// hashed after each, and the state read at the end.
+pub fn weapon_switch(hashes: &mut Hashes) -> Result<(), String> {
+    let mut session = Session::new(World::new("weapons", 41));
+    run(
+        &mut session,
+        "terrain.set",
+        &json!({"kind": "flat", "size_m": 64, "cell_m": 1}),
+    )?;
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Scout", "at": [0, 0], "components": [
+            {"type": "character"},
+            {"type": "weapons", "active": 0, "slots": [
+                {"name": "rifle", "launcher": {"muzzle_velocity_mps": 922, "ballistic_coefficient": 135,
+                 "dispersion_mrad": 0, "sight_height_m": 0.065, "zero_m": 200, "magazine": 30,
+                 "zeros_m": [100, 200, 300], "fire_modes": ["safe", "semi", "auto"]}},
+                {"name": "sidearm", "switch_s": 0.5,
+                 "launcher": {"muzzle_velocity_mps": 360, "ballistic_coefficient": 20,
+                              "dispersion_mrad": 0, "sight_height_m": 0.065, "magazine": 8}}]}]}),
+    )?;
+    run(
+        &mut session,
+        "trigger.add",
+        &json!({"id": "drawn", "once": false, "when": {"event": "weapon", "to": "sidearm"},
+        "do": [{"command": "var.set", "params": {"name": "drawn", "add": 1}}]}),
+    )?;
+    run(
+        &mut session,
+        "var.set",
+        &json!({"name": "drawn", "value": 0}),
+    )?;
+    let mut play = Play::start(session.document().clone(), hashes)?;
+    let input = |fields: Value| {
+        let mut params = json!({"entity": "Scout"});
+        if let (Some(object), Some(extra)) = (params.as_object_mut(), fields.as_object()) {
+            for (key, value) in extra {
+                object.insert(key.to_string(), value.clone());
+            }
+        }
+        params
+    };
+    // The rifle on semi: one round of thirty.
+    run(
+        &mut play.session,
+        "sim.input",
+        &input(json!({"fire_mode": true})),
+    )?;
+    run(
+        &mut play.session,
+        "sim.input",
+        &input(json!({"fire": true})),
+    )?;
+    play.step(10)?;
+    run(
+        &mut play.session,
+        "sim.input",
+        &input(json!({"fire": false})),
+    )?;
+    play.mark("rifle fired")?;
+    // The next weapon: the sidearm, in the hands at once, drawn in 0.5 s.
+    run(
+        &mut play.session,
+        "sim.input",
+        &input(json!({"weapon": "next"})),
+    )?;
+    play.step(1)?;
+    play.mark("switch started")?;
+    play.step(29)?;
+    play.mark("sidearm in hands")?;
+    run(
+        &mut play.session,
+        "sim.input",
+        &input(json!({"fire": true})),
+    )?;
+    play.step(10)?;
+    run(
+        &mut play.session,
+        "sim.input",
+        &input(json!({"fire": false})),
+    )?;
+    play.mark("sidearm fired")?;
+    // Back to the rifle by its index: 0.8 s, its mode and rounds as they were left.
+    run(&mut play.session, "sim.input", &input(json!({"weapon": 0})))?;
+    play.step(47)?;
+    play.mark("rifle coming up")?;
+    play.step(1)?;
+    play.mark("rifle in hands")?;
+    play.step(60)?;
+    let inspect = run(&mut play.session, "scenario.inspect", &json!({}))?;
+    let vars = inspect
+        .get("vars")
+        .ok_or("scenario.inspect lists no vars")?;
+    let state = run(&mut play.session, "sim.state", &json!({"hash": false}))?;
+    let scout_state = state
+        .get("characters")
+        .and_then(Value::as_array)
+        .and_then(|list| list.iter().find(|c| c["name"] == "Scout"))
+        .ok_or("sim.state lists no Scout")?;
+    let text = json!([
+        vars,
+        scout_state.get("weapons"),
+        scout_state.get("magazine"),
+        scout_state.get("fire_mode"),
+        scout_state.get("zero_m")
+    ])
+    .to_string();
+    play.hashes
+        .push(("weapons and vars".to_owned(), hash_text(&text)));
+    Ok(())
+}
+
 pub fn scatter(hashes: &mut Hashes) -> Result<(), String> {
     let mut session = Session::new(example_world());
     let calls = [

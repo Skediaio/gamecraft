@@ -33,7 +33,7 @@ pub mod zones;
 use gamecraft_math::wrap_deg_signed;
 use gamecraft_project::Sounds;
 use gamecraft_sim::{DT, DistanceBand, sound::calibre_mm};
-use gamecraft_world::Entity;
+use gamecraft_world::{Entity, Launcher};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -100,11 +100,12 @@ pub struct Shooter {
 }
 
 impl Shooter {
-    /// Of the launcher's entity, from the running world.
-    pub fn of(entity: &Entity) -> Shooter {
-        let launcher = entity.launcher();
+    /// Of the launcher's entity, from the running world: `launcher` is the one that fired (the
+    /// entity's own, or for a character that carries `weapons` the launcher of the slot in its
+    /// hands) and `model` the weapon's model ([`bank::weapon_model_in`]).
+    pub fn of(entity: &Entity, launcher: Option<&Launcher>, model: Option<&str>) -> Shooter {
         Shooter {
-            weapon: bank::weapon_model(entity).map(str::to_owned),
+            weapon: model.map(str::to_owned),
             calibre_mm: launcher.map(calibre_mm),
             event: launcher.and_then(|l| l.sound_event.clone()),
             shot_db: launcher.map(|l| gamecraft_sim::sound::shot_level_db(entity, l)),

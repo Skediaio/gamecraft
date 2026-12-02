@@ -85,9 +85,10 @@ pub(crate) fn behaviour_json(sim: &Sim, id: EntityId) -> Value {
     v
 }
 
-/// `{left, shots, ready_in_s, reloading}` of a launcher while playing, null without one.
+/// `{left, shots, ready_in_s, reloading}` of the launcher in the entity's hands while playing
+/// (the slot in its hands where it carries `weapons`), null without one.
 pub(crate) fn magazine_json(sim: &Sim, id: EntityId) -> Value {
-    match sim.magazine(id) {
+    match sim.magazine_of(id) {
         Some(m) => json!({
             "left": m.left,
             "shots": m.shots,

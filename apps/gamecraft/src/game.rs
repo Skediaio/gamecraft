@@ -1290,6 +1290,25 @@ impl Game {
         (Some(carried), ahead)
     }
 
+    /// What the entity `id` fires, read from the running world: its launcher and its weapon's
+    /// model ([`Shooter::of`]), and for a character that carries `weapons` the slot in its
+    /// hands (the simulation's word while it plays).
+    fn shooter(&self, id: EntityId) -> Option<Shooter> {
+        let entity = self.session().current_world().entity(id)?;
+        let slot = self
+            .session()
+            .live()
+            .and_then(|sim| sim.weapon_in_hands(id));
+        let launcher = slot
+            .map(|slot| &slot.launcher)
+            .or_else(|| entity.launcher());
+        Some(Shooter::of(
+            entity,
+            launcher,
+            crate::audio::bank::weapon_model_in(entity, slot),
+        ))
+    }
+
     /// What the player carries, as the host measured it ([`gamecraft_render::held::carried`])
     /// in the world shown.
     fn carried(&self) -> Option<Carried> {
@@ -1766,13 +1785,11 @@ impl Game {
                 .and_then(|p| self.struck_material(p));
             // What the event's shooter fires, read from the running world before the sound
             // is asked to play.
-            let world = self.session().current_world();
             let shooter = event
                 .get("target")
                 .and_then(Value::as_u64)
                 .map(EntityId)
-                .and_then(|id| world.entity(id))
-                .map(Shooter::of);
+                .and_then(|id| self.shooter(id));
             hearings.push(Hearing {
                 listener_environment: listener_environment.clone(),
                 source_environment,
@@ -1788,10 +1805,9 @@ impl Game {
             if Some(shot.entity) != player {
                 continue;
             }
-            let Some(entity) = self.session().current_world().entity(shot.entity) else {
+            let Some(shooter) = self.shooter(shot.entity) else {
                 continue;
             };
-            let shooter = Shooter::of(entity);
             let count = self
                 .session()
                 .live()
@@ -2258,7 +2274,9 @@ impl Game {
         let pressed_again = SPENT_PRESSES.iter().any(|id| {
             record.extra.get(*id) == Some(&Value::Bool(true))
                 && self.controls.pressed_since_tick(id)
-        });
+        }) || record
+            .weapon
+            .is_some_and(|ask| self.controls.pressed_since_tick(ask.action()));
         if !pressed_again
             && self
                 .sent

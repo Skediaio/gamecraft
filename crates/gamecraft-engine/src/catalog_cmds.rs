@@ -1198,11 +1198,12 @@ const KINDS: &[Kind] = &[
 const WEAPONS_FIELDS: &[Field] = &[
     field(
         "slots",
-        "[{name, launcher, model?, held_socket?, stowed_socket?}, ...]",
+        "[{name, launcher, model?, held_socket?, stowed_socket?, switch_s?}, ...]",
         None,
         "1 to 8 carried weapons. Each: `name` (1 to 32 characters, unique), `launcher` (a launcher \
          component's fields), `model` (an asset path), `held_socket` and `stowed_socket` (socket \
-         names on the character). Required.",
+         names on the character), `switch_s` (how long drawing it takes, 0.8 by default). \
+         Required.",
     ),
     field(
         "active",
