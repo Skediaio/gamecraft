@@ -369,7 +369,10 @@ pub fn fov_focused_deg(base_deg: f64, aim: f64, focus: f64, hip: Focus, sight: F
 /// The weapon's lag behind a fast turn ([`Sway`]), steadied while the view focuses: scaled
 /// by `hip.steady` at the hip and `sight.steady` on the sights, met along the aim's way, by
 /// `focus` of the way (0 to 1). Nothing focuses, or nothing is declared, and the lag is the
-/// sway's own. The hook for a hold-breath stamina later: nothing of it reaches the simulation.
+/// sway's own. A held breath is not a focus: the window scales the lag it gets here by the
+/// simulation's own share of the dispersion (`gamecraft_sim::weapon::Breath::spread`), so the
+/// picture follows where the shots go, steadier while the breath is held and worse once it is
+/// spent.
 pub fn steadied(lag_deg: [f64; 2], aim: f64, focus: f64, hip: Focus, sight: Focus) -> [f64; 2] {
     if !(focus.is_finite() && aim.is_finite() && hip.is_valid() && sight.is_valid()) {
         return lag_deg;

@@ -1122,6 +1122,7 @@ fn lamp(position: [f64; 3], candela: f64, range_m: f64) -> light::Spot {
         color: [1.0; 3],
         lumens: candela * std::f64::consts::TAU * 2.0,
         range_m,
+        cone: None,
     }
 }
 
@@ -1340,6 +1341,8 @@ fn lit_world() -> World {
         intensity_cd: 50.0,
         range_m: 8.0,
         on: true,
+
+        ..Light::default()
     };
     // 1: a character carrying a lantern, facing east (yaw -90).
     add(

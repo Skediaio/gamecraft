@@ -33,8 +33,11 @@ name no theme (AGENTS.md rule 16):
   - `when` is one event pattern: `{event: "enter" | "leave", zone, who?}`,
     `{event: "interact", target?, who?}`, `{event: "time", at_s}` (simulated time since start),
     `{event: "timer", timer}` (a timer ran down to zero), `{event: "var", name}` (a variable
-    changed), `{event: "start"}`. `zone` and `target` are entity references; `who` filters the
-    acting entity by reference or by tag (`"tag:player"`).
+    changed), `{event: "start"}`, `{event: "action", "name", "on"?, "who"?}` (an action a pack
+    declares turned on or off for a character, `controls.md`, *A pack's own actions*; `on`
+    picks the turn) and `{event: "lamp", "on"?, "who"?, "target"?}` (the `flashlight` action
+    switched a light). `zone` and `target` are entity references; `who` filters the acting
+    entity by reference or by tag (`"tag:player"`).
   - `if` is an optional condition over variables: `{var, op: "==" | "!=" | "<" | "<=" | ">" | ">=", value}`,
     `{objective, status}`, `{all: [...]}` and `{any: [...]}` of those, or `{expr: "..."}`, the
     text of an expression (*Expressions*).
@@ -89,7 +92,10 @@ expected, may be the text of an expression instead of a value.
   parameters (one that the event has no entity for, such as the target of a hit on the
   terrain, is an error that names it); `variable("name")` is a variable; `health(e)`,
   `position(e)` (as `[x, y, z]`), `distance(a, b)` (two entities, two points, or one of
-  each), `ground(x, z)` and `count("tag")` (the characters with the tag) read the running
+  each), `ground(x, z)`, `count("tag")` (the characters with the tag), `action(e, "name")`
+  (the value of an action a pack declares for the character: 1 for a button that is on, an
+  axis's value, 0 when off) and `action_went_on(e, "name")` (1 in the tick it turned on, else
+  0; `controls.md`, *A pack's own actions*) read the running
   world, read-only, as it is when the expression is evaluated: the condition when the event is
   handled, a parameter when its step runs. An entity is given by its id or its name, resolved
   as the commands resolve it. An expression writes nothing: it answers with a value, and the

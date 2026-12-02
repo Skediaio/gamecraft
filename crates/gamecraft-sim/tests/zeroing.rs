@@ -42,6 +42,7 @@ fn m855() -> Launcher {
         sound_db: None,
         fragmentation: None,
         sound_event: None,
+        ..Launcher::default()
     }
 }
 
@@ -260,7 +261,7 @@ fn the_bore_is_the_sight_point_lowered_by_the_sight_height() {
     let p = sim.projectiles()[0].clone();
     let bore = [eye[0], eye[1] - 0.065, eye[2]];
     assert_eq!(p.position, bore, "{p:?} vs {bore:?}");
-    let elevation = sim.zero_elevation_deg(&zeroed(300.0));
+    let elevation = sim.zero_elevation_deg(shooter, &zeroed(300.0));
     assert!(elevation > 0.13 && elevation < 0.15, "{elevation}");
     let raised = aim_direction(0.0, elevation);
     for i in 0..3 {
@@ -382,7 +383,7 @@ fn a_held_entity_facing_aims_a_zeroed_launcher_through_the_elevation() {
     let me = sim.world().entity(shooter).unwrap();
     let eye = sim.eye(shooter).unwrap();
     let bore = [eye[0], eye[1] - 0.065, eye[2]];
-    let elevation = sim.zero_elevation_deg(me.launcher().unwrap());
+    let elevation = sim.zero_elevation_deg(shooter, me.launcher().unwrap());
     let want =
         gamecraft_sim::behaviour::aim_pitch_deg(bore, chest(&sim, target), 922.0) - elevation;
     assert!((sim.input(shooter).unwrap().pitch_deg - want).abs() < 1e-12);
@@ -401,7 +402,7 @@ fn the_zero_is_derived_and_never_hashed() {
         let gun = add_gun(&mut w, launcher.clone());
         let mut sim = Sim::new(w).unwrap();
         if prime {
-            sim.zero_elevation_deg(&launcher);
+            sim.zero_elevation_deg(gun, &launcher);
         }
         let mut out = vec![sim.state_hash()];
         sim.fire(gun, Some(0.0), Some(0.0)).unwrap();

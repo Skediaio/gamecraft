@@ -37,7 +37,11 @@ The brief asked for one in each `sim.step`. Every entry has one because inputs a
 are part of the state hash at once (an input record, a held facing, the world's text in its
 static part): a journal edited by hand diverges at the edited entry itself, so the first tick
 named is the tick of the change, not the end of the next step. The cost is one hash per command,
-which is small next to a step.
+which is small next to a step. What an input sets (a launcher's fire mode and zero, a held
+breath, a switched lamp: `design/controls.md`, `design/ballistics.md`) and the actions a pack
+declares (`sim.input`'s `actions`) are state the same way, hashed only from the moment they are
+used, so the journal of a world without them is unchanged; a replay sets them again from the
+recorded `sim.input`.
 
 A host that steps every frame and never replays (the window) turns the per-entry hashes off with
 `Session::set_journal_hashes(false)`. The hash visits every entity that has health, which in a

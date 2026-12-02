@@ -15,10 +15,12 @@ acts on it: `input` (a field of `sim.input`) or `window` (the window itself: pau
 the view, the pointer, the focus of the view). `input.actions` lists them all with their
 bindings, and says how long a hold is (`hold_ms`).
 
-The actions are the engine's: a pack or a user binds them but cannot invent one (an unknown
-name is an error that names the nearest). The actions marked *not yet in `sim.input`* are in
-the map already and passed to `sim.input` only once the engine lists the field; until then the
-engine does not know them, and nothing else moves.
+The actions are the engine's, and the ones a controls file declares (*A pack's own
+actions*): a pack or a user binds both, and a pack declares its own for what the engine has no
+action for (the radio, the inventory, a gesture). An unknown name is an error that names the
+nearest. The actions marked *not yet in `sim.input`* are in the map already and passed to
+`sim.input` only once the engine lists the field; until then the engine does not know them,
+and nothing else moves.
 
 **From the actions to the simulation's fields.** The simulation's input has fields of its own
 for most actions (`forward`, `run`, `fire`, `aiming`, ...), and the window turns the stance, the
@@ -67,6 +69,10 @@ the field. `raise_held` is the window's own: whether it is on is read every fram
 | `focus` | button | window (the view's field of view and the steadiness of what it holds, `held-weapon.md`) | Combat | `MouseRight` hold |
 | `raise_held` | button | window (the held view: `design/held-weapon.md`, *Held view*) | Combat | `KeyB`, `PadNorth`; a `toggle` where a pack or the user binds it so |
 | `reload` | button | not yet in `sim.input` | Combat | none |
+| `fire_mode` | button | `sim.input` (`fire_mode`): a press steps the launcher's fire mode to the next it declares, around to the first (`ballistics.md`, *Fire modes and zeroes*); a launcher without modes changes nothing | Combat | none |
+| `zero_up`, `zero_down` | button | `sim.input` (`zero_adjust`: 1 further, -1 nearer): one setting a tick while on, through the launcher's `zeros_m` (`ballistics.md`) | Combat | none |
+| `hold_breath` | button | `sim.input` (`hold_breath`): held, the aim steadies while it aims for a limit, then sways worse until the breath is back (`ballistics.md`, *Hold breath*) | Combat | none |
+| `flashlight` | button | `sim.input` (`flashlight`): a press switches the `light` the character carries on or off (*The flashlight*) | Combat | `KeyL` |
 | `look_x` | relative axis (pixels right) | `sim.input` (`yaw_deg`) | View | `MouseX` 1, `PadRightStickX` 1 |
 | `look_y` | relative axis (pixels down) | `sim.input` (`pitch_deg`) | View | `MouseY` 1, `PadRightStickY` 1 |
 | `free_look` | button | `sim.input` (`head_yaw_deg`, `head_pitch_deg`) | View | `AltLeft` hold, `AltLeft` double tap, `AltRight` hold, `AltRight` double tap |
@@ -273,6 +279,101 @@ drives them over a window's control
 channel (`gamecraft --stdin` or `--control`), and the window's keys follow at once. In the
 browser nothing changes the map until the controls menu exists (M10); the page keeps what it
 is given.
+
+### A pack's own actions
+
+A game's layout needs about twenty actions the engine has none for (radio, voice, inventory,
+inspect weapon, low ready, melee, a grenade, a watch, ...). The engine's answer is the one
+other engines give: **a controls file declares its own actions, and the few with engine meaning
+are engine actions** (the table above). A declaration lives under `actions` in a pack's
+`controls.json` (or the user's), with its bindings:
+
+```json
+{
+  "gamecraft_controls": 1,
+  "actions": [
+    {"name": "radio_talk", "kind": "button", "label": "Talk on the radio", "group": "equipment",
+     "bindings": [{"input": "KeyT"}]},
+    {"name": "lean_axis", "kind": "axis", "label": "Lean", "bindings": [{"input": "PadLeftStickX"}]},
+    {"name": "map_zoom", "kind": "relative", "label": "Zoom the map",
+     "bindings": [{"input": "WheelUp"}]}
+  ],
+  "bindings": {"reload": ["KeyR"]}
+}
+```
+
+- `name` is the action's name everywhere: in `bindings`, in the input record (`actions`), in
+  an `action` event and in an expression. 1 to 64 characters, a lowercase letter, then lowercase
+  letters, digits and `_`. **Never an engine action's id**: a file that declares `jump` again is
+  refused (`actions[0].name` is `jump`: an engine action, which a file cannot declare again),
+  so a pack can never shadow the engine. A name declared twice in one file is refused too.
+- `kind` is `button`, `axis` (held: -1 to 1) or `relative` (a change per event); a bad kind is
+  refused naming `actions[i].kind`. `label` is 1 to 64 characters. `group` is one of the
+  engine's by name (`movement`, `combat`, ...) or the pack's own (left out: `other`): where the
+  listing shows it. Unknown keys are refused.
+- `bindings` are the action's own, in the forms above. A declared action is bound in its
+  declaration, never under `bindings` too (refused). At most 64 actions a file.
+- A declared action feeds `sim.input`, as every action the simulation knows: the window turns its
+  bindings into the record, and a tap of its button reaches one tick.
+
+**The layers** apply as to the engine's actions: the top layer that has a declared action gives
+its whole list of bindings; a later pack's declaration of a name starts the action over (its
+label, its kind and its bindings), and the user's file may rebind it knowing what it is (the
+pack's layer says of a name whether it is a button or an axis). `input.actions` lists the
+declared actions after the engine's with `owner: "pack"` (the engine's have `owner: "engine"`);
+`input.bind`, `input.unbind` and `input.reset` take them by name.
+
+**The record.** What is on reaches the simulation in the input record as `actions`, a set by
+name with a value: a button that is on is `true` (1 to the simulation), a held axis its value,
+a relative axis its change over the tick; one that is off is absent, and the whole set replaces
+the one before (`{}` turns them all off), as every field of the record:
+
+```json
+{"entity": "Scout", "actions": {"radio_talk": true, "lean_axis": 0.5}}
+```
+
+`sim.input` refuses a name that is not an action's name and a value that is not `true`,
+`false` or a number, naming `actions.<name>`; at most 32 actions are on at a time. What is on
+is **simulation state** (`sim.state` lists a character's `actions` while any is on), so other
+characters, the journal and a replay see it. It is part of the state hash **only while any is
+on**: every world without declared actions keeps its hashes, and a world where all are turned
+off hashes as one that never had one.
+
+**Triggers and scripts** read a declared action without engine code (`scenarios.md`): the
+event `action` (who, name, on, value) on every turn, `{"event": "action", "name": "radio_talk",
+"on": true, "who"?}` as a trigger's `when`; the expression `action(entity, "name")` gives the
+value (0 when off) and `action_went_on(entity, "name")` 1 in the tick it turned on, else 0.
+So a game makes "inspect weapon" play a clip with a trigger on `{"event": "action", "name":
+"inspect_weapon"}` that starts the clip on `$who`, and shows a sign while `radio_talk` is on
+with a trigger whose `do` sets a variable from `action($who, "radio_talk")` and one on the turn
+off that clears it.
+
+**A pack action is not an engine action.** It has no engine meaning: the simulation keeps what
+is on and tells the world, nothing more. A capability (to switch a fire mode, to hold one's
+breath, to light a lamp) is an engine action with engine meaning; a thing in a game (the radio)
+stays in the pack, and moves into the engine only when a second, unrelated pack needs it
+(`AGENTS.md`, *Mechanisms in the engine*).
+
+### The flashlight
+
+A `light` component (`entity.set_component`, `{"type": "light"}`) on a character or an item is
+a point light, or with `cone_deg` (the full angle of the cone, above 1 and at most 179) a
+**spot** that shines along the entity's facing; on a character while the world plays, along its
+look. `offset_m` says where it sits from the entity's position in its own axes (x right, y up,
+-z forward); left out, a spot on a character sits at its eye height, anything else as the
+renderer places a point light (a lantern at the hand, over the top of a shape, a metre over the
+base). `intensity_cd`, `range_m` and `color` are as before.
+
+The `flashlight` action (a button, `KeyL` by default; a pack binds it as a `press` or a
+`toggle` as it likes) switches the `light` the character carries: on to off, off to on. The
+document's `on` is the start value; **on and off is simulation state from the first press**:
+`sim.state` says `lamp_on` for a character that carries a light, an `action`-like event `lamp`
+(who, target: the character, on) tells the turn, `{"event": "lamp", "on": true}` is a trigger's
+`when`, the journal replays it and everybody in the world sees the same light. The simulation's
+word is hashed only where it differs from the document's: a lamp the document says is off and
+nobody switched hashes as before. The renderer draws the spot from the socket along the look
+(`gamecraft-render`'s `light.rs`): VisionCraft's spot light, full intensity inside half the
+cone's half angle, fading to nothing at its edge.
 
 ## The modifier keys
 

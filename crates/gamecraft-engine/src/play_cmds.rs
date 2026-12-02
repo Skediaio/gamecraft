@@ -8,7 +8,7 @@ use crate::combat_cmds::{
 use crate::error::{CommandError, bad, failed};
 use crate::params::Params;
 use crate::session::{Handler, Registration, Session};
-use crate::spec::{CommandSpec, ParamType as T, param, spec};
+use crate::spec::{CommandSpec, ParamType as T, kind_of, param, spec};
 use crate::triggers::{self, Happening};
 use gamecraft_sim::pace::{self, SLOWEST};
 use gamecraft_sim::stance::{HEAD_YAW_LIMIT_DEG, HEAD_YAW_LIMIT_PRONE_DEG};
@@ -64,11 +64,16 @@ const CHARACTERS_DOC: &str = "[{id, name, position, rotation_y_deg, heading_deg 
      number (what its bleeding wounds cost so far and how fast it bleeds; from its first \
      bleeding wound or tourniquet until it is down: `design/ballistics.md`, *Bleeding*), \
      tourniquets?: [zone, ...] (only while it has one), treating?: {treater, zone, kind, \
-     done_at_tick} (the treatment on it that will be done first; only while one is applied)}";
+     done_at_tick} (the treatment on it that will be done first; only while one is applied), \
+     fire_mode?: \"safe\" | \"semi\" | \"burst\" | \"auto\" (its launcher declares modes), \
+     zero_m?: number (the zero it aims with), breath?: {held_s, recover_s, spread} (only while \
+     it holds its breath or gets it back), lamp_on?: boolean (only while it carries a light), \
+     actions?: {name: value} (the actions a pack declares that are on)}]";
 
 const INPUT_DOC: &str = "{entity, forward, right, yaw_deg, pitch_deg, run, jump, interact, fire, \
     aiming, face: [x, z] | null, face_entity: id | null, face_pitch, stance, stance_height, \
-    stance_adjust, lean, lean_adjust, head_yaw_deg, head_pitch_deg, vault, pace, pace_adjust}";
+    stance_adjust, lean, lean_adjust, head_yaw_deg, head_pitch_deg, vault, pace, pace_adjust, \
+    fire_mode, zero_adjust, hold_breath, flashlight, actions?: {name: value}}";
 
 /// The `treat` of `sim.input`, as its parameter says it.
 const TREAT_DOC: &str = "{target, zone, kind, duration_s}: a treatment the character applies to \
@@ -165,6 +170,33 @@ fn characters(sim: &Sim) -> Vec<Value> {
                 && let Value::Object(fields) = &mut listed
             {
                 fields.insert("down_at_tick".to_owned(), json!(pending.at_tick));
+            }
+            let Value::Object(fields) = &mut listed else {
+                return Some(listed);
+            };
+            // The settings of its launcher and its breath, only where there is something to
+            // say (a launcher without modes has none, a breath at rest is not kept).
+            if let Some(mode) = sim.fire_mode(id) {
+                fields.insert("fire_mode".to_owned(), json!(mode.name()));
+            }
+            if let Some(zero_m) = sim.zero_range(id) {
+                fields.insert("zero_m".to_owned(), json!(zero_m));
+            }
+            if let Some(breath) = sim.breath(id) {
+                fields.insert(
+                    "breath".to_owned(),
+                    json!({
+                        "held_s": breath.held_s,
+                        "recover_s": breath.recover_s,
+                        "spread": breath.spread(),
+                    }),
+                );
+            }
+            if sim.world().entity(id).is_some_and(|e| e.light().is_some()) {
+                fields.insert("lamp_on".to_owned(), json!(sim.lamp_on(id)));
+            }
+            if let Some(on) = sim.actions_on(id) {
+                fields.insert("actions".to_owned(), json!(on));
             }
             // Only while it keeps a record of blood lost: from its first bleeding wound or
             // its first tourniquet until it is down. The loss is counted to the end of the
@@ -645,6 +677,50 @@ fn input_spec() -> CommandSpec {
                  higher wall; while it lasts the character cannot fire or aim \
                  (design/vault.md).",
             ),
+            param(
+                "fire_mode",
+                T::Boolean,
+                "True for one tick: the character's launcher steps to the next of the fire \
+                 modes it declares (`fire_modes`: safe, semi, burst, auto), around to the \
+                 first. A launcher without modes keeps firing as it did, and the press changes \
+                 nothing (sim.state shows the mode as `fire_mode`; design/ballistics.md, *Fire \
+                 modes and zeroes*).",
+            ),
+            param(
+                "zero_adjust",
+                T::Integer,
+                "While it is 1 or -1, the zero of the character's launcher moves one setting \
+                 further or nearer every tick, through the ranges it declares (`zeros_m`); \
+                 nothing without a list. Give 1 or -1 once for one setting; 0 (the default) \
+                 stops. The bore is raised over the aim for the setting in use (sim.state shows \
+                 it as `zero_m`).",
+            ),
+            param(
+                "hold_breath",
+                T::Boolean,
+                "Held: while the character also aims, its shots steady to 0.4 of their spread \
+                 over 0.3 s, for up to 8 s; held longer they sway 1.6 times as wide until its \
+                 breath is back (6 s for a whole breath, less for less). Without `aiming` it \
+                 does nothing (design/ballistics.md, *Hold breath*; the numbers are estimates).",
+            ),
+            param(
+                "flashlight",
+                T::Boolean,
+                "True for one tick: the character switches the `light` it carries on or off \
+                 (a `lamp` event). The tick that tries it clears the field, a change or none: \
+                 true again for another. Without a light nothing happens \
+                 (design/controls.md, *The flashlight*).",
+            ),
+            param(
+                "actions",
+                T::Object,
+                "The actions a pack declares that are on, by name: `true` or 1 for a button, a \
+                 held axis's value (-1 to 1), a relative axis's change over the tick. The \
+                 whole set replaces the one before; `{}` turns all off, a name left out is \
+                 off. An event `action` is given for each that turns on or off, and a trigger \
+                 reads them (`action`, `action_went_on`; design/controls.md, *A pack's own \
+                 actions*). Part of the state hash only while any is on.",
+            ),
             param("treat", T::Object, TREAT_DOC),
         ],
         &format!("{INPUT_DOC}: the stored input"),
@@ -654,7 +730,7 @@ fn input_spec() -> CommandSpec {
 }
 
 fn input_json(id: u64, i: &Input) -> Value {
-    json!({
+    let mut map = json!({
         "entity": id,
         "forward": i.forward,
         "right": i.right,
@@ -684,7 +760,18 @@ fn input_json(id: u64, i: &Input) -> Value {
         "vault": i.vault,
         "pace": i.pace,
         "pace_adjust": i.pace_adjust,
-    })
+        "fire_mode": i.fire_mode,
+        "zero_adjust": i.zero_adjust,
+        "hold_breath": i.hold_breath,
+        "flashlight": i.flashlight,
+    });
+    // Only while any is on: an input without them lists none.
+    if !i.actions.is_empty()
+        && let Value::Object(fields) = &mut map
+    {
+        fields.insert("actions".into(), json!(i.actions));
+    }
+    map
 }
 
 /// What the getters of a `treat` field say, with `treat.` in front of the field's name.
@@ -770,7 +857,7 @@ fn input(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         sim.check_treat(id, treat).map_err(failed)?;
     }
     let [ex, _, ez] = entity.position;
-    let mut record = sim.input(id).copied().unwrap_or(Input {
+    let mut record = sim.input(id).cloned().unwrap_or(Input {
         yaw_deg: entity.rotation_y_deg,
         ..Input::default()
     });
@@ -869,6 +956,7 @@ fn input(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         ("stance_adjust", &mut record.stance_adjust),
         ("lean_adjust", &mut record.lean_adjust),
         ("pace_adjust", &mut record.pace_adjust),
+        ("zero_adjust", &mut record.zero_adjust),
     ] {
         if let Some(v) = p.f64(name)? {
             if !(-1.0..=1.0).contains(&v) || v.fract() != 0.0 {
@@ -912,12 +1000,63 @@ fn input(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     if let Some(v) = p.bool("vault")? {
         record.vault = v;
     }
-    sim.set_input(id, record).map_err(failed)?;
+    if let Some(v) = p.bool("fire_mode")? {
+        record.fire_mode = v;
+    }
+    if let Some(v) = p.bool("hold_breath")? {
+        record.hold_breath = v;
+    }
+    if let Some(v) = p.bool("flashlight")? {
+        record.flashlight = v;
+    }
+    if let Some(given) = p.value("actions") {
+        record.actions = actions_on(given, "actions")?;
+    }
+    sim.set_input(id, record.clone()).map_err(failed)?;
     if let Some(treat) = treat {
         sim.treat(id, treat).map_err(failed)?;
     }
-    let stored = sim.input(id).copied().unwrap_or(record);
+    let stored = sim.input(id).cloned().unwrap_or(record);
     Ok(input_json(id.0, &stored))
+}
+
+/// The actions a pack declares that an input says are on, from the object `given` of the
+/// parameter `name`: a name and `true`, `false` or a number each. `false` is off, so left out;
+/// a name that is not an action's name or a value that is not a boolean or a finite number is
+/// an error naming it.
+fn actions_on(given: &Value, name: &str) -> Result<gamecraft_sim::actions::On, CommandError> {
+    let Some(pairs) = given.as_object() else {
+        return Err(bad(format!(
+            "`{name}` must be an object of an action's name and true, false or a number, got {}",
+            kind_of(given)
+        )));
+    };
+    let mut on = gamecraft_sim::actions::On::new();
+    for (action, value) in pairs {
+        if !gamecraft_sim::actions::is_action_name(action) {
+            return Err(bad(format!(
+                "`{name}.{action}` is not an action's name: 1 to {} characters, a lowercase \
+                 letter, then lowercase letters, digits and `_`",
+                gamecraft_sim::actions::MAX_NAME_CHARS
+            )));
+        }
+        let value = match value {
+            Value::Bool(v) if *v => 1.0,
+            Value::Bool(_) => continue,
+            Value::Number(n) => n
+                .as_f64()
+                .filter(|v| v.is_finite())
+                .ok_or_else(|| bad(format!("`{name}.{action}` must be true, false or a number")))?,
+            other => {
+                return Err(bad(format!(
+                    "`{name}.{action}` must be true, false or a number, got {}",
+                    kind_of(other)
+                )));
+            }
+        };
+        on.insert(action.clone(), value);
+    }
+    Ok(on)
 }
 
 fn listen_spec() -> CommandSpec {

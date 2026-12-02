@@ -1047,6 +1047,23 @@ and the window turns the stance's, the lean's and the free look's actions into t
 - in the browser, a pack's `controls.json` beside a fetched world (today only a project or a
   world file with a pack brings one), and something that changes the map there (the menu).
 
+Added 2026-12-02: **a pack declares its own actions, four engine actions, and a flashlight**
+(`design/controls.md`, *A pack's own actions* and *The flashlight*; `design/ballistics.md`,
+*Fire modes and zeroes* and *Hold breath*; `decisions.md`, 2026-12-02). A controls file
+declares actions under `actions` (name, kind, label, group, bindings; never an engine action's
+id), listed by `input.actions` with `owner: "pack"` and bindable like any action; what is on
+reaches `sim.input` as `actions {name: value}` and is simulation state, hashed only while any
+is on, with an `action` event for triggers and `action()` / `action_went_on()` in expressions.
+The engine actions `fire_mode` (through a launcher's `fire_modes`: safe, semi, burst, auto),
+`zero_up` / `zero_down` (through its `zeros_m`, one setting a tick) and `hold_breath` (steadier
+while it aims for 8 s, then worse until recovered; estimates) are fields of `sim.input`, hashed
+only when used; `flashlight` (L) switches the `light` the character carries, simulation state
+hashed only where it differs from the document, drawn as a spot along the look when the light
+declares `cone_deg`. Open: `weapon_switch` (a character carries one launcher today: a `weapons`
+list or one launcher entity per weapon is the missing piece), the held-breath numbers to be
+matched by a play test, the window's picture of a spent breath beyond the sway (a sound, a
+blur), `reload` as a field of `sim.input` (above).
+
 Found in the owner's first-person play test (2026-11-29), in order of priority:
 
 - **Vaulting and climbing over walls**: a movement action (Arma's `V`) that, in front of an

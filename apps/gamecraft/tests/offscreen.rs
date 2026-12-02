@@ -1,7 +1,8 @@
 //! The window's frame path without a window: the example world played for 120 frames with W
 //! held, drawn through `GameView` into a texture as into a window's surface. Writes
 //! `out/window-third.png` and `out/window-first.png`, a night walk with a lantern
-//! `out/window-night.png`, a shot in the first person `out/window-fire.png`, and the first
+//! `out/window-night.png` (and `out/window-night-{off,on}.png` with the flashlight switched),
+//! a shot in the first person `out/window-fire.png`, and the first
 //! person from the hip, focused by a held aim button and aimed by a click
 //! `out/window-first-hip.png`, `out/window-first-focus.png`, `out/window-first-aim.png`, at
 //! the workspace root to look at.
@@ -24,6 +25,7 @@ use gamecraft::game::Game;
 use gamecraft::input::Key;
 use gamecraft::rig::ViewMode;
 use gamecraft::view::GameView;
+use gamecraft_engine::controls::Input;
 use gamecraft_engine::example_world;
 use gamecraft_render::{Quality, encode_png, headless_gpu};
 use gamecraft_sim::DT;
@@ -263,6 +265,7 @@ fn a_lantern_carried_at_night_lights_the_way() {
             intensity_cd: 60.0,
             range_m: 10.0,
             on: true,
+            ..Light::default()
         }));
     let texture = target(&device);
     let surface = texture.create_view(&Default::default());
@@ -311,6 +314,75 @@ fn a_lantern_carried_at_night_lights_the_way() {
     assert!(
         near > 2.0 * far + 10.0,
         "the lantern lights the ground round it"
+    );
+    // The flashlight button (L by default) switches the light the character carries, through
+    // the window's own frame path: the simulation's word, handed to the renderer with the
+    // lamps before the next picture. Off: the ground round the character is as dark as far
+    // off; on again: lit as before.
+    let frames = |game: &mut Game, view: &mut GameView, count: usize| {
+        for _ in 0..count {
+            game.frame(DT);
+            let mut encoder = device.create_command_encoder(&Default::default());
+            view.draw(game, &surface, &mut encoder).unwrap();
+            queue.submit([encoder.finish()]);
+        }
+    };
+    // Pressed again before the frame after its release: still a new press.
+    game.input(Input::KeyL, true);
+    frames(&mut game, &mut view, 3);
+    game.input(Input::KeyL, false);
+    let (lamps, _) = game.lamps();
+    assert_eq!(lamps.get(&scout), Some(&false), "switched off");
+    let dark = read_back(&device, &queue, &texture);
+    save("window-night-off.png", &dark);
+    let mean_of = |rgba: &[u8], x0: usize, y0: usize, x1: usize, y1: usize| {
+        let mut sum = 0.0;
+        let mut n = 0.0;
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let i = (y * WIDTH as usize + x) * 4;
+                sum += 0.2126 * f64::from(rgba[i])
+                    + 0.7152 * f64::from(rgba[i + 1])
+                    + 0.0722 * f64::from(rgba[i + 2]);
+                n += 1.0;
+            }
+        }
+        sum / n
+    };
+    let near_off = mean_of(&dark, w / 3, 3 * h / 4, 2 * w / 3, h);
+    println!("night, the lamp switched off: near {near_off:.1}");
+    assert!(
+        near_off < far + 10.0,
+        "the lantern is out: {near_off:.1} against {far:.1} far off"
+    );
+    game.input(Input::KeyL, true);
+    frames(&mut game, &mut view, 3);
+    game.input(Input::KeyL, false);
+    // Back on: the document's word again, so the simulation keeps nothing of it.
+    let (lamps, _) = game.lamps();
+    let lamp_on = game
+        .session_mut()
+        .run("sim.state", &json!({"hash": false}))
+        .unwrap()["characters"]
+        .as_array()
+        .and_then(|list| {
+            list.iter()
+                .find(|c| c["id"] == json!(scout.0))
+                .map(|c| c["lamp_on"].clone())
+        });
+    println!("on again: lamps {lamps:?}, lamp_on {lamp_on:?}");
+    // Back on: the document's word again, so the simulation keeps nothing of it.
+    assert!(
+        !lamps.contains_key(&scout) && lamp_on == Some(json!(true)),
+        "on again: the document's word"
+    );
+    let lit = read_back(&device, &queue, &texture);
+    save("window-night-on.png", &lit);
+    let near_on = mean_of(&lit, w / 3, 3 * h / 4, 2 * w / 3, h);
+    println!("night, the lamp switched on again: near {near_on:.1}");
+    assert!(
+        near_on > 2.0 * far + 10.0,
+        "the lantern lights the ground round it again: {near_on:.1}"
     );
 }
 

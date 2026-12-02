@@ -32,6 +32,7 @@ fn armed_world() -> World {
                 sound_db: None,
                 fragmentation: None,
                 sound_event: None,
+                ..Launcher::default()
             }),
             Component::Health(Health {
                 max: 120.0,

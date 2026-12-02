@@ -10,6 +10,7 @@ use gamecraft_engine::Session;
 use gamecraft_project::Project;
 use gamecraft_world::{EntityId, HeightField, World};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// The default of [`Access::max_world_bytes`]: the largest world file `file.open` reads (and
@@ -240,6 +241,13 @@ pub struct RenderRequest {
     /// as the window does (`gamecraft_render::WorldRenderer::set_bodies`); a character left
     /// out stands tall and still.
     pub bodies: Vec<(EntityId, BodyState)>,
+    /// The lamps the running simulation switched on or off against the document's word, by
+    /// entity (`gamecraft_sim::Sim::lamps_switched`), and where the character the camera
+    /// follows in first person looks (`gamecraft_sim::Sim::look`), while the world plays; empty
+    /// and `None` when nothing plays. A renderer applies them as
+    /// `gamecraft_render::WorldRenderer::set_lamps` and `set_lamp_look`.
+    pub lamps: BTreeMap<EntityId, bool>,
+    pub lamp_look: Option<(EntityId, [f64; 3])>,
 }
 
 /// A picture: PNG bytes and what the renderer says about it.

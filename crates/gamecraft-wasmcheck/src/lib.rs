@@ -31,6 +31,10 @@
 //! The vault (`vault-wall`) walks the arc of a move over a wall and onto a block through the
 //! commands, hashing every ten ticks.
 //!
+//! The actions (`actions-pressed`) step a launcher's fire modes and zeroes by presses, hold a
+//! breath past its limit, switch a flashlight twice and turn a pack's action on and off
+//! (a trigger and an expression read it), hashing after each.
+//!
 //! Everything here is pure: the prototype worlds and playthroughs are included at compile
 //! time, so the WebAssembly module needs no file system.
 
@@ -147,6 +151,10 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "sound-crack",
         run: scenarios::sound_crack,
+    },
+    Scenario {
+        name: "actions-pressed",
+        run: scenarios::actions,
     },
 ];
 

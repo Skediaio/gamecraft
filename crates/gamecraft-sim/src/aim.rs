@@ -85,12 +85,18 @@ impl Zero {
     /// The zero of `launcher`: `None` when it has no `zero_m`, so its bore is raised by
     /// nothing.
     pub fn of(launcher: &Launcher) -> Option<Zero> {
-        launcher.zero_m.map(|zero_m| Zero {
+        launcher.zero_m.map(|zero_m| Zero::at(launcher, zero_m))
+    }
+
+    /// The zero of `launcher` at the range `zero_m` (the setting of its `zeros_m` a character
+    /// chose, or its `zero_m`): the same round and the same sight, zeroed for that range.
+    pub fn at(launcher: &Launcher, zero_m: f64) -> Zero {
+        Zero {
             muzzle_velocity_mps: launcher.muzzle_velocity_mps,
             ballistic_coefficient: launcher.ballistic_coefficient,
             sight_height_m: launcher.sight_height_m.unwrap_or(0.0),
             zero_m,
-        })
+        }
     }
 
     /// This zero as a simulation keeps it ([`crate::Sim::zero_elevation_deg`]): the bits of

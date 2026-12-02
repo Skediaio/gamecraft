@@ -41,6 +41,7 @@ fn m855() -> Launcher {
         sound_db: None,
         fragmentation: None,
         sound_event: None,
+        ..Launcher::default()
     }
 }
 

@@ -605,7 +605,7 @@ impl Mind<'_> {
 }
 
 /// What one decision came to.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Decision {
     /// The input it writes.
     pub input: Input,

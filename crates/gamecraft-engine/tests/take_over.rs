@@ -172,8 +172,8 @@ fn the_same_commands_both_ways_give_the_same_state_and_index() {
             &json!({"entity": id.0, "forward": input.forward, "yaw_deg": input.yaw_deg, "interact": input.interact}),
         )
         .unwrap();
-        listed.set_input(*id, *input).unwrap();
-        whole.set_input(*id, *input).unwrap();
+        listed.set_input(*id, input.clone()).unwrap();
+        whole.set_input(*id, input.clone()).unwrap();
     }
     let mut tower = 0;
     let mut lamp = 0;

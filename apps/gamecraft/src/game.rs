@@ -53,6 +53,17 @@ mod gm;
 // A held item's view of its own (binoculars, a compass): the window's state and hooks.
 mod held_view;
 
+/// The button actions whose press the simulation spends on its tick and clears from the
+/// record it keeps (`vault`, `fire_mode`, `flashlight`): the window sends such a press again
+/// when the button is pressed again ([`Game::send_input`]).
+const SPENT_PRESSES: [&str; 3] = ["vault", "fire_mode", "flashlight"];
+
+/// What the renderer is handed about lamps before each sync ([`Game::lamps`],
+/// [`gamecraft_render::WorldRenderer::set_lamps`] and [`gamecraft_render::WorldRenderer::set_lamp_look`]):
+/// the lamps the running simulation switched against the document's word, by entity, and where
+/// the player's character looks (its spot points that way).
+pub type Lamps = (BTreeMap<EntityId, bool>, Option<(EntityId, [f64; 3])>);
+
 /// How long the start of a game took, in milliseconds ([`Game::start_timings`],
 /// [`Game::open_line`]): what `project.open` reports of its own phases, the whole open, and the
 /// start of the simulation (the document validated, hashed once, its solids and the spatial
@@ -1050,7 +1061,10 @@ impl Game {
         let Some(text) = text else {
             return;
         };
-        match Layer::parse(&text) {
+        // The page's file may rebind an action a pack declares: the pack layer says of a
+        // name what it is.
+        let declared = |name: &str| self.host.controls().pack().declared(name).map(|d| d.kind);
+        match Layer::parse_knowing(&text, &declared) {
             Ok(layer) => self.host.controls_mut().set_user(layer),
             Err(why) => self.told.push(format!(
                 "GameCraft: the controls kept by this page are not used, and the defaults \
@@ -1418,6 +1432,40 @@ impl Game {
             self.view_focus.0,
             self.view_focus.1,
         );
+        // The breath the character holds (`hold_breath`, the simulation's) steadies the weapon
+        // by the simulation's own share of the dispersion, and sways it worse once it is spent:
+        // the picture follows where the shots go.
+        let breath = self.breath_share();
+        if breath != 1.0 {
+            self.lag_deg = [self.lag_deg[0] * breath, self.lag_deg[1] * breath];
+        }
+    }
+
+    /// The share of its dispersion the player's character shoots with from its breath
+    /// ([`gamecraft_sim::weapon::Breath::spread`]): 1 with nothing held and nothing to
+    /// recover, under 1 while the held breath steadies it, over 1 once it is spent.
+    fn breath_share(&self) -> f64 {
+        let share = self
+            .player()
+            .and_then(|id| self.session().live().and_then(|sim| sim.breath(id)))
+            .map_or(1.0, |b| b.spread());
+        if share.is_finite() {
+            share.clamp(0.0, 4.0)
+        } else {
+            1.0
+        }
+    }
+
+    /// The lamps the running simulation switched against the document's word, and where the
+    /// player's character looks (its spot points that way): what the renderer is given
+    /// before each sync ([`gamecraft_render::WorldRenderer::set_lamps`]). Nothing while no
+    /// world plays.
+    pub fn lamps(&self) -> Lamps {
+        let Some(sim) = self.session().live() else {
+            return (BTreeMap::new(), None);
+        };
+        let look = self.player().and_then(|id| sim.look(id).map(|v| (id, v)));
+        (sim.lamps_switched().clone(), look)
     }
 
     /// The window lost the keyboard: every key is let go.
@@ -2183,7 +2231,8 @@ impl Game {
     }
 
     /// Stores the controls' record for the player when it differs from the last one sent
-    /// (standing still while the game master's camera is up: the keys fly it then).
+    /// (standing still while the game master's camera is up: the keys fly it then), or when
+    /// a press the simulation spends was made again since the last tick.
     fn send_input(&mut self) {
         let Some(player) = self.player() else {
             return;
@@ -2202,10 +2251,19 @@ impl Game {
             record.aiming = false;
             record.run = false;
         }
-        if self
-            .sent
-            .as_ref()
-            .is_some_and(|(id, sent)| *id == player && *sent == record)
+        // A press the simulation spends on its tick (a vault, the fire mode, the lamp) is sent
+        // again when its button was pressed again since the last tick, though the record is
+        // the same: the simulation let the press it had go, and the last record sent still
+        // says it.
+        let pressed_again = SPENT_PRESSES.iter().any(|id| {
+            record.extra.get(*id) == Some(&Value::Bool(true))
+                && self.controls.pressed_since_tick(id)
+        });
+        if !pressed_again
+            && self
+                .sent
+                .as_ref()
+                .is_some_and(|(id, sent)| *id == player && *sent == record)
         {
             return;
         }

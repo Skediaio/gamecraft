@@ -111,6 +111,9 @@ true}` makes it the document, as one undo step.
   aims a launcher's pitch at a character's chest; `yaw_deg` replaces them and `face: null`
   clears them. The record holds until it is replaced; fields left out
   keep their last value. Any character can be driven; whoever writes the record does not matter.
+  The actions a pack declares go in as `actions: {"name": true | value}` (the whole set at
+  once; `design/controls.md`, *A pack's own actions*), and a `light` the character carries is
+  switched with `flashlight: true`.
 - **Steps.** `sim.step {ticks}` or `{seconds}` advances whole ticks of 1/60 s, at most 36 000
   ticks (10 minutes) per call. Nothing moves between calls: the simulation is not tied to a
   clock, and runs as fast as it is stepped.
@@ -470,7 +473,10 @@ Fighting is three components and two commands; they name no weapon, a pack fills
   pitch_deg?}`. With `aiming: true` the character aims down its sights: its shots disperse over
   a quarter of the cone, and a first-person picture shows its weapon at the eye
   (`design/held-weapon.md`). Spread (`dispersion_mrad`) is drawn from the world's seed, so the
-  same world and inputs give the same shots. `query.aim {from, to, launcher?}` gives the yaw and pitch that
+  same world and inputs give the same shots. A launcher that declares `fire_modes` and
+  `zeros_m` takes `fire_mode: true` (one press steps to the next mode) and `zero_adjust: 1 |
+  -1` (one setting a tick); `hold_breath: true` while aiming steadies the shots for a while,
+  then spoils them (`design/ballistics.md`). `query.aim {from, to, launcher?}` gives the yaw and pitch that
   hit a point or an entity in the current air and wind (`reachable`, `time_of_flight_s`,
   `drop_m`, `drift_m`); `sim.input {face_entity}` keeps a character facing a target with the
   pitch for the drop.
@@ -520,8 +526,9 @@ Fighting is three components and two commands; they name no weapon, a pack fills
   `search_s`, then returns. Its state is in `sim.step`, `sim.state` and `entity.get`
   (`behaviour: {state, target?, ...}`). It writes the same inputs a player does: send it
   `sim.input` and you play it, until `sim.release {entity}`.
-- **Scenarios** react with triggers on `hit`, `penetrate`, `ricochet`, `down`, `wounded`, `bleeding`, `treated`, `heard`
-  and `vault`; `who` and `target` filter by
+- **Scenarios** react with triggers on `hit`, `penetrate`, `ricochet`, `down`, `wounded`, `bleeding`, `treated,
+  `heard`, `vault`, `action` (a pack's own action turned on or off) and `lamp` (the `flashlight` switched
+  a light); `who` and `target` filter by
   entity or `"tag:<tag>"`. "When the last enemy is down": a trigger on `{"event": "down",
   "target": "tag:enemy"}` that adds 1 to a variable, and one on that variable reaching the count
   that sets the objective done.

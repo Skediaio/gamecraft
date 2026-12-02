@@ -4138,6 +4138,40 @@ simulation* (`feat/sim-clips`); built by a worker. `docs/design/clips.md` has th
   `magazine_well`, `sight`) and the six agreed clips plus `dry`. Engine-generic: no game's,
   product's or real place's name in it.
 
+### 2026-12-02: A pack declares its own actions as input, hashed only while on; fire mode, zeroing, held breath and the flashlight are engine actions; a lamp is simulation state
+
+A game's control layout needs about twenty actions the engine had none for (radio, voice,
+inventory, inspect weapon, low ready, a watch, ...). Two questions, decided once, engine-generic.
+
+- **A controls file declares actions; the engine's actions keep engine meaning.** A declared
+  action (`actions` in a pack's or the user's `controls.json`: name, kind, label, group,
+  bindings) is input like any action: the window turns its bindings into the record, `sim.input`
+  carries what is on as `actions {name: value}`, and the simulation keeps it as state, with an
+  `action` event on every turn and `action(e, "name")` / `action_went_on(e, "name")` in the
+  expression language, so a game reacts without engine code. Chosen over "a pack's script
+  handles its keys" because the engine's rule is that everything is a command and input is
+  data: an agent, a replay and the journal must see a pack's action as they see `jump`. A
+  declared action's name can never be an engine action's id (refused), so a pack cannot shadow
+  the engine, and the top layer's declaration of a name wins.
+- **Input, hashed only while on.** What is on is simulation state (everybody in a shared world
+  sees the same), and part of the state hash only while any declared action is on for any
+  character, like the posture and the pace: every world, script and journal without them keeps
+  its hashes, and a world where all are turned off hashes as one that never had one. The
+  binding (a key, a hold, a toggle) is the host's, never the document's, never hashed.
+- **The four with engine meaning are engine actions, each hashed only when used.** `fire_mode`
+  steps a launcher's declared `fire_modes` (the trigger of a launcher with modes is state from
+  the first tick `fire` is held); `zero_up`/`zero_down` step its declared `zeros_m` (`zero_adjust`
+  one setting a tick; the setting is state from the first step); `hold_breath` is a held button
+  whose breath (held time, recovery) is state only while something of it is kept. `weapon_switch`
+  is not built: the engine has one held weapon today (one `launcher` on the character), so the
+  action is left out of the map until a character can carry several.
+- **A flashlight is simulation state, drawn by the renderer.** The `flashlight` press switches
+  the `light` the character carries; the document's `on` is the start value and the simulation's
+  word stands over it from the first press, hashed only where it differs, so a replay and every
+  player see the same lamp. A `light` with `cone_deg` is a spot along the character's look
+  (VisionCraft's spot light); where it points is derived (the host hands the look of the
+  character it follows), never state.
+
 ## Open
 
 ### Physics: own or an existing library (blocks M4)

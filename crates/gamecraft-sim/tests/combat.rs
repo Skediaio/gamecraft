@@ -39,6 +39,7 @@ fn rifle() -> Launcher {
         sound_db: None,
         fragmentation: None,
         sound_event: None,
+        ..Launcher::default()
     }
 }
 
@@ -744,8 +745,8 @@ fn shots_are_told_with_their_tick_and_change_no_hash() {
         fire: true,
         ..Input::default()
     };
-    sim.set_input(shooter, input).unwrap();
-    quiet.set_input(shooter, input).unwrap();
+    sim.set_input(shooter, input.clone()).unwrap();
+    quiet.set_input(shooter, input.clone()).unwrap();
     let mut seen = Vec::new();
     for _ in 0..5 {
         sim.step(30);
@@ -770,12 +771,12 @@ fn shots_are_told_with_their_tick_and_change_no_hash() {
     assert!(sim.take_fired().is_empty(), "once per pull");
     // Released and pulled again on the empty magazine: told again, at the tick of the pull.
     let off = Input::default();
-    sim.set_input(shooter, off).unwrap();
+    sim.set_input(shooter, off.clone()).unwrap();
     quiet.set_input(shooter, off).unwrap();
     sim.step(1);
     quiet.step(1);
     assert!(sim.take_fired().is_empty());
-    sim.set_input(shooter, input).unwrap();
+    sim.set_input(shooter, input.clone()).unwrap();
     quiet.set_input(shooter, input).unwrap();
     sim.step(1);
     quiet.step(1);

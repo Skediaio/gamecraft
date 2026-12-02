@@ -68,6 +68,7 @@ fn world() -> (World, EntityId) {
                     sound_db: None,
                     fragmentation: None,
                     sound_event: None,
+                    ..Launcher::default()
                 }),
             ],
             ..EntityDraft::default()

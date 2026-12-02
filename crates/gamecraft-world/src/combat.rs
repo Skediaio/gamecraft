@@ -130,6 +130,65 @@ pub struct Launcher {
     /// `sounds.blast` for the weapon, as before. Written only when set. Default none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sound_event: Option<String>,
+    /// The fire modes the launcher has, in the order the `fire_mode` action steps through them
+    /// (`safe`, `semi`, `burst`, `auto`), each at most once: 1 to 4. It starts on the first.
+    /// Without a `fire_modes` a launcher fires while `fire` is held, as every launcher did
+    /// before modes, and `fire_mode` changes nothing. Left out: not said. Not written when
+    /// left out (`docs/design/ballistics.md`, *Fire modes and zeroes*).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fire_modes: Option<Vec<FireMode>>,
+    /// Shots of one press in the `burst` mode, 1 to 1000. Default
+    /// [`Launcher::DEFAULT_BURST_SHOTS`], 3. Written only when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub burst_shots: Option<u32>,
+    /// The settings of the sight's zero, metres, 1 to [`ZERO_SETTINGS_MAX`], each above 0 and
+    /// at most 2000 and each further than the one before: the `zero_up` and `zero_down`
+    /// actions step through them and the bore is raised over the aim by the elevation of the
+    /// one chosen. A character starts on the setting that is its `zero_m` when the list has
+    /// it, else on the first. Left out: `zero_m` alone, fixed. Not written when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zeros_m: Option<Vec<f64>>,
+}
+
+/// Most fire modes a launcher declares.
+pub const FIRE_MODES_MAX: usize = 4;
+/// Most settings of a zero a launcher declares.
+pub const ZERO_SETTINGS_MAX: usize = 32;
+/// Most shots one burst counts.
+pub const BURST_SHOTS_MAX: u32 = 1000;
+
+/// A fire mode of a launcher ([`Launcher::fire_modes`]): what a press and a hold of `fire` do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FireMode {
+    /// Nothing fires, however `fire` is held.
+    Safe,
+    /// One shot for each press of `fire` (a hold gives one).
+    Semi,
+    /// [`Launcher::burst_shots`] shots for each press, at `rate_s`, then the press is spent.
+    Burst,
+    /// Shots every `rate_s` while `fire` is held.
+    Auto,
+}
+
+impl FireMode {
+    /// Every mode, in the order a file names them.
+    pub const ALL: &'static [FireMode] = &[
+        FireMode::Safe,
+        FireMode::Semi,
+        FireMode::Burst,
+        FireMode::Auto,
+    ];
+
+    /// Its name, as in JSON.
+    pub const fn name(self) -> &'static str {
+        match self {
+            FireMode::Safe => "safe",
+            FireMode::Semi => "semi",
+            FireMode::Burst => "burst",
+            FireMode::Auto => "auto",
+        }
+    }
 }
 
 /// How a round of a [`Launcher`] breaks up in a body (`docs/design/ballistics.md`, *Bodies*):
@@ -199,6 +258,41 @@ impl Default for Launcher {
             sound_db: None,
             fragmentation: None,
             sound_event: None,
+            fire_modes: None,
+            burst_shots: None,
+            zeros_m: None,
+        }
+    }
+}
+
+impl Launcher {
+    /// The shots of one burst when `burst_shots` is left out.
+    pub const DEFAULT_BURST_SHOTS: u32 = 3;
+
+    /// The shots of one press in the `burst` mode.
+    pub fn burst(&self) -> u32 {
+        self.burst_shots.unwrap_or(Self::DEFAULT_BURST_SHOTS)
+    }
+
+    /// The setting of the zero a character with this launcher starts on: the index of its
+    /// `zero_m` in `zeros_m` when the list has it, else 0. `None` without a list.
+    pub fn default_zero(&self) -> Option<u8> {
+        let zeros = self.zeros_m.as_ref()?;
+        Some(
+            self.zero_m
+                .and_then(|zero| zeros.iter().position(|z| *z == zero))
+                .map_or(0, |at| at.min(u8::MAX as usize) as u8),
+        )
+    }
+
+    /// The zero in use, metres: the setting `zero` names when there is a list (the nearest
+    /// one when `zero` is past the end), else `zero_m`.
+    pub fn zero_at(&self, zero: u8) -> Option<f64> {
+        match self.zeros_m.as_ref() {
+            Some(zeros) => zeros
+                .get(usize::from(zero).min(zeros.len().saturating_sub(1)))
+                .copied(),
+            None => self.zero_m,
         }
     }
 }
@@ -293,6 +387,64 @@ impl Launcher {
         }
         if let Some(zero) = self.zero_m {
             above_zero(ctx, "launcher.zero_m", zero, ZERO_RANGE_MAX_M, " metres")?;
+        }
+        if let Some(modes) = &self.fire_modes {
+            if modes.is_empty() || modes.len() > FIRE_MODES_MAX {
+                return Err(ctx.invalid(
+                    "launcher.fire_modes",
+                    modes
+                        .iter()
+                        .map(|m| m.name())
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    format!("it must list 1 to {FIRE_MODES_MAX} of safe, semi, burst and auto"),
+                ));
+            }
+            for (at, mode) in modes.iter().enumerate() {
+                if modes.get(..at).is_some_and(|before| before.contains(mode)) {
+                    return Err(ctx.invalid(
+                        "launcher.fire_modes",
+                        mode.name(),
+                        format!("`{}` is listed twice", mode.name()),
+                    ));
+                }
+            }
+        }
+        if let Some(shots) = self.burst_shots
+            && (shots == 0 || shots > BURST_SHOTS_MAX)
+        {
+            return Err(ctx.invalid(
+                "launcher.burst_shots",
+                shots,
+                format!("it must be 1 to {BURST_SHOTS_MAX}"),
+            ));
+        }
+        if let Some(zeros) = &self.zeros_m {
+            if zeros.is_empty() || zeros.len() > ZERO_SETTINGS_MAX {
+                return Err(ctx.invalid(
+                    "launcher.zeros_m",
+                    zeros
+                        .iter()
+                        .map(f64::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    format!("it must list 1 to {ZERO_SETTINGS_MAX} ranges"),
+                ));
+            }
+            for (at, zero) in zeros.iter().enumerate() {
+                above_zero(ctx, "launcher.zeros_m", *zero, ZERO_RANGE_MAX_M, " metres")?;
+                if at > 0 && zeros.get(at - 1).is_some_and(|before| before >= zero) {
+                    return Err(ctx.invalid(
+                        "launcher.zeros_m",
+                        zeros
+                            .iter()
+                            .map(f64::to_string)
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                        "each setting must be further than the one before",
+                    ));
+                }
+            }
         }
         if let Some(diameter) = self.diameter_mm {
             above_zero(

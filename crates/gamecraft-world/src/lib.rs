@@ -125,7 +125,7 @@ pub use body::{
 pub use cable::{Cable, PlacedCable};
 pub use camera::{CAMERA_FOV_DEFAULT_DEG, Camera};
 pub use combat::{
-    Behaviour, BehaviourMode, Fragmentation, Health, Launcher, WalkStyle, is_event_name,
+    Behaviour, BehaviourMode, FireMode, Fragmentation, Health, Launcher, WalkStyle, is_event_name,
 };
 pub use component::{
     Character, Component, Interactable, Light, Plant, Shape, ShapeCollider, ShapeKind, Tags, Zone,
@@ -153,6 +153,7 @@ pub use held_view::{
     ZOOM_MIN, format_of, views_of,
 };
 pub use instance::ChildEdit;
+pub use limits::is_action_name;
 pub use material::{MadeOf, Material, is_material_name};
 pub use model::{
     EMISSIVE_STRENGTH_MAX, Emissive, IMAGE_EXTENSIONS, MAX_ASSET_PATH_CHARS, MAX_MODEL_LOD_LEVELS,

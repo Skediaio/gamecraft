@@ -367,8 +367,11 @@ const WHEN_DOC: &str = "The event: {\"event\": \"enter\"|\"leave\", \"zone\", \"
     {\"event\": \"interact\", \"target\"?, \"who\"?}, {\"event\": \"time\", \"at_s\"}, \
     {\"event\": \"timer\", \"timer\"} (the timer's id), {\"event\": \"var\", \"name\"}, {\"event\": \"start\"}, or {\"event\": \"hit\"|\"down\", \
     \"who\"? (the shooter), \"target\"? (the entity hit or downed)}, {\"event\": \"heard\", \
-    \"who\"? (the listener), \"target\"? (the shooter)} and {\"event\": \"vault\", \"who\"? (the character), \"target\"? (the obstacle)}. `zone`, `target` and `who` are entity \
-    ids or names, or \"tag:<tag>\".";
+    \"who\"? (the listener), \"target\"? (the shooter)}, {\"event\": \"vault\", \"who\"? (the character), \"target\"? (the obstacle)}, \
+    {\"event\": \"action\", \"name\", \"on\"?, \"who\"?} (an action the pack declares turned on or \
+    off for a character: `on` true or false picks the turn) and {\"event\": \"lamp\", \"target\"?, \
+    \"who\"?, \"on\"?} (the `flashlight` action switched a light). `zone`, `target` and `who` \
+    are entity ids or names, or \"tag:<tag>\".";
 const IF_DOC: &str = "A condition over the variables: {\"var\", \"op\": \
     \"==\"|\"!=\"|\"<\"|\"<=\"|\">\"|\">=\", \"value\"}, {\"objective\", \"status\"}, {\"all\": [...]}, {\"any\": [...]} \
     or {\"expr\": \"...\"}, the text of an expression that gives true or false \
@@ -378,7 +381,7 @@ const DO_DOC: &str = "The commands to run, in order, as one transaction: [{\"com
     parameter takes a number, a boolean or any value, {\"expr\": \"...\"} is the text of an \
     expression evaluated when the step runs. A parameter \
     that takes an entity may be \"$who\" (the entity that caused the event) or \"$target\" (the zone or the target; \
-    for hit, down, heard and vault the event's `target`).";
+    for hit, down, heard, vault and lamp the event's `target`).";
 
 fn trigger_add_spec() -> CommandSpec {
     spec(

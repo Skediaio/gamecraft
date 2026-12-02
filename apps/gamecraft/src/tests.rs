@@ -16,10 +16,11 @@ use gamecraft_math::{DVec3, yaw_forward};
 use gamecraft_render::{Camera, Quality};
 use gamecraft_sim::DT;
 use gamecraft_world::{
-    AudioEnvironment, AudioZone, Character, Component, EntityDraft, EntityId, Launcher, Objective,
-    ObjectiveStatus, Sound, Tags, Terrain, TerrainSource, View, ViewMode, World,
+    AudioEnvironment, AudioZone, Character, Component, EntityDraft, EntityId, FireMode, Launcher,
+    Light, Objective, ObjectiveStatus, Sound, Tags, Terrain, TerrainSource, View, ViewMode, World,
 };
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use winit::keyboard::{KeyCode, PhysicalKey};
 
@@ -339,6 +340,307 @@ fn a_hold_a_toggle_and_the_ctrl_wheel_read_through_the_map() {
         !matches!(name, "stance_adjust" | "reload")
     });
     assert!(known.get("stance_adjust").is_none() && known.get("jump").is_some());
+}
+
+#[test]
+fn the_weapon_s_settings_the_breath_the_lamp_and_a_pack_s_actions_reach_the_record() {
+    let mut map = ActionMap::defaults();
+    map.set_user(
+        Layer::parse(
+            r#"{"gamecraft_controls": 1,
+            "actions": [
+                {"name": "radio_talk", "kind": "button", "label": "Talk on the radio",
+                 "group": "equipment", "bindings": [{"input": "KeyT"}]},
+                {"name": "map_zoom", "kind": "relative", "label": "Zoom the map",
+                 "bindings": [{"input": "ctrl+WheelUp"}, {"input": "ctrl+WheelDown", "scale": -1}]}],
+            "bindings": {"fire_mode": ["KeyV"], "zero_up": ["PageUp"], "zero_down": ["PageDown"],
+                "hold_breath": ["ShiftLeft"]}}"#,
+        )
+        .unwrap(),
+    );
+    let mut c = Controls::with_map(0.0, Arc::new(map));
+    // The fire mode is a press (on while the key is, as the simulation's press is spent on its
+    // tick): a tap shorter than a tick lasts that tick.
+    c.input(Input::KeyV, true);
+    assert_eq!(c.record().extra["fire_mode"], json!(true));
+    c.input(Input::KeyV, false);
+    assert_eq!(c.record().extra["fire_mode"], json!(true), "the tick's");
+    assert!(
+        c.pressed_since_tick("fire_mode"),
+        "pressed since the last tick"
+    );
+    c.ticked();
+    assert_eq!(c.record().extra["fire_mode"], json!(false));
+    assert!(!c.pressed_since_tick("fire_mode"), "nothing pressed since");
+    // Held on: one press, not one a tick; let go and pressed again within a tick: a new press,
+    // told from the same level by `pressed_since_tick`.
+    c.input(Input::KeyV, true);
+    c.ticked();
+    assert_eq!(c.record().extra["fire_mode"], json!(true), "held on");
+    assert!(
+        !c.pressed_since_tick("fire_mode"),
+        "held on is no new press"
+    );
+    c.input(Input::KeyV, false);
+    c.input(Input::KeyV, true);
+    assert!(
+        c.pressed_since_tick("fire_mode"),
+        "pressed again within the tick"
+    );
+    c.input(Input::KeyV, false);
+    c.ticked();
+    // The zero is a field of the record's own: one setting for a press of either button, and
+    // both at once is nothing.
+    c.input(Input::PageUp, true);
+    assert_eq!(c.record().zero_adjust, 1);
+    c.input(Input::PageUp, false);
+    c.ticked();
+    assert_eq!(c.record().zero_adjust, 0, "one tick");
+    c.input(Input::PageDown, true);
+    assert_eq!(c.record().zero_adjust, -1);
+    c.input(Input::PageUp, true);
+    assert_eq!(c.record().zero_adjust, 0, "both: neither");
+    c.ticked();
+    c.input(Input::PageUp, false);
+    c.input(Input::PageDown, false);
+    // The breath is held: on while the key is.
+    c.input(Input::ShiftLeft, true);
+    assert_eq!(c.record().extra["hold_breath"], json!(true));
+    c.ticked();
+    assert_eq!(c.record().extra["hold_breath"], json!(true), "held on");
+    c.input(Input::ShiftLeft, false);
+    assert_eq!(c.record().extra["hold_breath"], json!(false));
+    // The lamp is bound to L by default: a press.
+    c.input(Input::KeyL, true);
+    assert_eq!(c.record().extra["flashlight"], json!(true));
+    c.input(Input::KeyL, false);
+    c.ticked();
+    assert_eq!(c.record().extra["flashlight"], json!(false));
+    // A pack's declared action: its button while it is on, its relative axis for the tick of
+    // its change, with its sign; nothing of it while off.
+    assert!(c.record().actions.is_empty(), "nothing declared is on");
+    c.input(Input::KeyT, true);
+    assert_eq!(
+        c.record().actions,
+        BTreeMap::from([("radio_talk".to_string(), json!(true))])
+    );
+    c.ticked();
+    assert!(
+        c.record().actions.contains_key("radio_talk"),
+        "a button stays on until it is let go"
+    );
+    c.input(Input::KeyT, false);
+    assert!(c.record().actions.is_empty(), "let go: off");
+    c.input(Input::ControlLeft, true);
+    c.wheel(false);
+    assert_eq!(
+        c.record().actions,
+        BTreeMap::from([("map_zoom".to_string(), json!(-1.0))])
+    );
+    c.ticked();
+    assert!(c.record().actions.is_empty(), "the change was the tick's");
+    c.input(Input::ControlLeft, false);
+    // The record the engine gets carries the whole set, also empty, and the rest with what
+    // its `sim.input` lists.
+    c.input(Input::KeyT, true);
+    let some = c.record().params_for(EntityId(1), |name| name == "actions");
+    assert_eq!(some["actions"], json!({"radio_talk": true}));
+    assert!(some.get("zero_adjust").is_none() && some.get("fire").is_some());
+    let known = c.record().params_for(EntityId(1), |name| name != "actions");
+    assert!(known.get("actions").is_none() && known.get("jump").is_some());
+    let all = c.record().params_for(EntityId(1), |_| true);
+    assert!(all.get("actions").is_some() && all.get("hold_breath").is_some());
+}
+
+/// A world with one character at the origin on flat ground, facing north: it carries a rifle
+/// with fire modes and zero settings, and a lamp that is off.
+fn armed_world() -> World {
+    let mut world = World::new("armed", 1);
+    world.terrain = Some(Terrain {
+        size_m: 64.0,
+        cell_m: 1.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        ..Default::default()
+    });
+    world
+        .add_entity(EntityDraft {
+            name: "Scout".into(),
+            position: [0.0, 0.0, 0.0],
+            components: vec![
+                Component::Character(Character::default()),
+                Component::Launcher(Launcher {
+                    fire_modes: Some(vec![FireMode::Safe, FireMode::Semi, FireMode::Auto]),
+                    zeros_m: Some(vec![100.0, 300.0]),
+                    ..Launcher::default()
+                }),
+                Component::Light(Light {
+                    cone_deg: Some(40.0),
+                    on: false,
+                    ..Light::default()
+                }),
+            ],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    world
+}
+
+#[test]
+fn the_engine_actions_and_a_pack_s_reach_the_simulation_through_the_window() {
+    let mut game = Game::open(
+        armed_world(),
+        &Start {
+            view: Some(ViewMode::FirstPerson),
+            ..Start::default()
+        },
+    )
+    .unwrap();
+    let player = game.player().expect("a character to follow");
+    let state = |game: &mut Game| -> Value {
+        let reply = game
+            .session_mut()
+            .run("sim.state", &json!({"hash": false}))
+            .unwrap();
+        reply["characters"]
+            .as_array()
+            .and_then(|list| list.iter().find(|c| c["id"] == json!(player.0)).cloned())
+            .unwrap_or(Value::Null)
+    };
+    // The actions without a default binding, bound in the user's overrides, which declare one
+    // of their own; the window reads the map again on its next frame.
+    game.read_user_controls(Some(
+        r#"{"gamecraft_controls": 1,
+            "actions": [{"name": "radio_talk", "kind": "button", "label": "Talk on the radio",
+                         "bindings": [{"input": "KeyT"}]}],
+            "bindings": {"fire_mode": ["KeyV"], "zero_up": ["PageUp"], "zero_down": ["PageDown"],
+                         "hold_breath": ["KeyB"]}}"#
+            .to_string(),
+    ));
+    let told = game.take_notices();
+    assert!(told.is_empty(), "the file is used: {told:?}");
+    game.frame(DT);
+    let before = state(&mut game);
+    assert_eq!(before["fire_mode"], json!("safe"), "the first mode");
+    assert_eq!(before["zero_m"], json!(100.0), "the first setting");
+    assert_eq!(before["lamp_on"], json!(false));
+    assert!(before.get("breath").is_none(), "no breath kept");
+    // A press of V steps the mode; a press of PageDown the other way (the settings run from
+    // near to far, so "down" is a setting further); the lamp switches on L.
+    game.input(Input::KeyV, true);
+    game.frame(DT);
+    assert_eq!(state(&mut game)["fire_mode"], json!("semi"));
+    game.input(Input::KeyV, false);
+    game.input(Input::PageUp, true);
+    game.frame(DT);
+    assert_eq!(state(&mut game)["zero_m"], json!(300.0));
+    game.input(Input::PageUp, false);
+    game.input(Input::KeyL, true);
+    game.frame(DT);
+    assert_eq!(state(&mut game)["lamp_on"], json!(true));
+    game.input(Input::KeyL, false);
+    // A pack's own action: on while its key is, in the simulation's state for the character.
+    game.input(Input::KeyT, true);
+    game.frame(DT);
+    assert_eq!(state(&mut game)["actions"], json!({"radio_talk": 1.0}));
+    game.input(Input::KeyT, false);
+    game.frame(DT);
+    assert!(state(&mut game).get("actions").is_none(), "let go: off");
+    // What the renderer is handed: the lamp switched against the document's word, and where
+    // the player looks (its spot points that way).
+    let (lamps, look) = game.lamps();
+    assert_eq!(lamps.get(&player), Some(&true));
+    assert_eq!(look.map(|(id, _)| id), Some(player));
+    // A second press, let go and pressed again before the next frame: the record is the one
+    // sent before (the press is on for its tick), and still it reaches the simulation, which
+    // spent the press it had.
+    game.input(Input::KeyL, false);
+    game.input(Input::KeyL, true);
+    game.frame(DT);
+    assert_eq!(state(&mut game)["lamp_on"], json!(false), "a second press");
+    game.input(Input::KeyL, false);
+    game.frame(DT);
+    // Back on the document's word (off): the simulation keeps nothing of it, and the renderer
+    // draws the component as it stands.
+    assert!(
+        !game.lamps().0.contains_key(&player),
+        "the document's word again: {:?}",
+        game.lamps().0
+    );
+}
+
+#[test]
+fn the_held_weapon_sways_with_the_breath_the_simulation_holds() {
+    let mut game = Game::open(
+        armed_world(),
+        &Start {
+            view: Some(ViewMode::FirstPerson),
+            ..Start::default()
+        },
+    )
+    .unwrap();
+    execute(
+        &mut game,
+        "input.bind",
+        json!({"action": "hold_breath", "binding": "KeyB"}),
+    );
+    game.frame(DT);
+    // A click of the aim button toggles the aim: the breath steadies only while it aims.
+    game.aim(true);
+    game.aim(false);
+    game.frame(DT);
+    let aiming = |game: &mut Game| {
+        game.session_mut()
+            .run("sim.state", &json!({"hash": false}))
+            .unwrap()["inputs"][0]["aiming"]
+            == json!(true)
+    };
+    assert!(aiming(&mut game), "aiming");
+    // The view turns steadily (the mouse right every frame): the weapon's look hangs behind
+    // by a lag the simulation's share of the dispersion scales.
+    let turn = |game: &mut Game, frames: usize| {
+        for _ in 0..frames {
+            game.look(10.0, 0.0);
+            game.frame(DT);
+        }
+        game.held().expect("a held weapon").lag_deg
+    };
+    let spread = |game: &mut Game| {
+        game.session_mut()
+            .run("sim.state", &json!({"hash": false}))
+            .unwrap()["characters"][0]["breath"]["spread"]
+            .as_f64()
+            .unwrap_or(1.0)
+    };
+    let plain = turn(&mut game, 30);
+    let scale = plain[1].abs();
+    println!("lag with nothing held: {plain:?}");
+    assert!(scale > 0.5, "the turn hangs the weapon behind: {plain:?}");
+    assert_eq!(spread(&mut game), 1.0);
+    // Held for half a second: the ease is over, the share is 0.4.
+    game.input(Input::KeyB, true);
+    let held = turn(&mut game, 30);
+    assert_eq!(spread(&mut game), 0.4);
+    println!("lag with the breath held: {held:?}");
+    assert!(
+        close(held[1], 0.4 * plain[1], 0.05 * scale),
+        "held: {held:?} against {plain:?}"
+    );
+    // Held past the limit (8 s): spent, the share 1.6, worse than before.
+    let spent = turn(&mut game, 480 + 30);
+    assert_eq!(spread(&mut game), 1.6);
+    println!("lag with the breath spent: {spent:?}");
+    assert!(
+        close(spent[1], 1.6 * plain[1], 0.1 * scale),
+        "spent: {spent:?} against {plain:?}"
+    );
+    // Let go: the breath comes back over 6 s, and with it the lag.
+    game.input(Input::KeyB, false);
+    let back = turn(&mut game, 360 + 30);
+    assert_eq!(spread(&mut game), 1.0, "recovered");
+    assert!(
+        close(back[1], plain[1], 0.05 * scale),
+        "back: {back:?} against {plain:?}"
+    );
 }
 
 #[test]

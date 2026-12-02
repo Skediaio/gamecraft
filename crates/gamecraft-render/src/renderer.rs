@@ -1387,12 +1387,21 @@ fn update_spots(
     map: &mut Option<BTreeMap<EntityId, light::Spot>>,
     world: &World,
     changed: Option<&[EntityId]>,
+    lamps: &BTreeMap<EntityId, light::Lamp>,
+    look: Option<(EntityId, [f64; 3])>,
 ) -> bool {
+    let spot_of = |e: &gamecraft_world::Entity| {
+        light::spot_of(
+            e,
+            lamps.get(&e.id),
+            look.filter(|(id, _)| *id == e.id).map(|(_, v)| v),
+        )
+    };
     match (map.as_mut(), changed) {
         (Some(map), Some(changed)) => {
             let mut any = false;
             for &id in changed {
-                match world.entity(id).and_then(light::spot_of) {
+                match world.entity(id).and_then(spot_of) {
                     Some(spot) => any |= map.insert(id, spot.clone()).as_ref() != Some(&spot),
                     None => any |= map.remove(&id).is_some(),
                 }
@@ -1403,7 +1412,7 @@ fn update_spots(
             *map = Some(
                 world
                     .entities()
-                    .filter_map(|e| Some((e.id, light::spot_of(e)?)))
+                    .filter_map(|e| Some((e.id, spot_of(e)?)))
                     .collect(),
             );
             true
@@ -1552,6 +1561,13 @@ pub struct WorldRenderer {
     /// The lights of the world by entity, kept between syncs and updated for the entities
     /// that changed; `None` until a sync walked the world once.
     light_spots: Option<BTreeMap<EntityId, light::Spot>>,
+    /// The lamps the running simulation switched against the document's word (with the look
+    /// handed over for one of them), as the last sync had them
+    /// ([`WorldRenderer::set_lamps`], [`WorldRenderer::set_lamp_look`]); the entities whose
+    /// lamp or look changed since wait for the next sync.
+    lamps: BTreeMap<EntityId, light::Lamp>,
+    lamp_look: Option<(EntityId, [f64; 3])>,
+    lamps_changed: Vec<EntityId>,
     /// The environment the water surface was last planned under: with the water entities
     /// unchanged and this environment unchanged, the plan stands.
     water_env: Option<Environment>,
@@ -1957,6 +1973,9 @@ impl WorldRenderer {
             synced: None,
             last_world: None,
             light_spots: None,
+            lamps: BTreeMap::new(),
+            lamp_look: None,
+            lamps_changed: Vec::new(),
             water_env: None,
             problems: setup_problems.clone(),
             setup_problems,
@@ -2024,7 +2043,28 @@ impl WorldRenderer {
         changed: Option<&[EntityId]>,
     ) -> Vec<String> {
         let mut spot_map = self.light_spots.take();
-        let spots_changed = update_spots(&mut spot_map, world, changed);
+        let spots_changed = match changed {
+            Some(changed) if !self.lamps_changed.is_empty() => {
+                let mut ids: Vec<EntityId> = changed.to_vec();
+                for id in self.lamps_changed.drain(..) {
+                    if !ids.contains(&id) {
+                        ids.push(id);
+                    }
+                }
+                let ids = ids.into_boxed_slice();
+                update_spots(
+                    &mut spot_map,
+                    world,
+                    Some(&ids),
+                    &self.lamps,
+                    self.lamp_look,
+                )
+            }
+            _ => {
+                self.lamps_changed.clear();
+                update_spots(&mut spot_map, world, changed, &self.lamps, self.lamp_look)
+            }
+        };
         let spots: Vec<light::Spot> = if spots_changed {
             spot_map.iter().flat_map(|m| m.values().cloned()).collect()
         } else {
@@ -2093,6 +2133,9 @@ impl WorldRenderer {
     pub fn release_world(&mut self) {
         self.last_world = None;
         self.light_spots = None;
+        self.lamps.clear();
+        self.lamp_look = None;
+        self.lamps_changed.clear();
         self.water_env = None;
         self.synced = None;
         // Nothing plays in a world that is closed: another opened starts at rest.
@@ -2208,6 +2251,81 @@ impl WorldRenderer {
     /// light still shines. No rebuild.
     pub fn set_hidden_character(&mut self, id: Option<EntityId>) {
         self.hidden = id;
+    }
+
+    /// The lamps the running simulation switched on or off against the document's word, by
+    /// entity ([`gamecraft_sim::Sim::lamps_switched`]): a `light` of one of them shines as the
+    /// simulation says from the next [`WorldRenderer::sync`] on; a light of no entry as its
+    /// component says. An empty map is the document's word everywhere. A world that is not
+    /// played hands over nothing. A look handed over ([`WorldRenderer::set_lamp_look`]) stays.
+    pub fn set_lamps(&mut self, lamps: &BTreeMap<EntityId, bool>) {
+        let mut next: BTreeMap<EntityId, light::Lamp> = BTreeMap::new();
+        for (id, on) in lamps {
+            let look = self.lamps.get(id).and_then(|l| l.look);
+            next.insert(
+                *id,
+                light::Lamp {
+                    on: Some(*on),
+                    look,
+                },
+            );
+        }
+        // A character whose look was handed over and that the map no longer names keeps the
+        // look and goes back to its component's word: the map is the simulation's switched
+        // lamps, the look is the host's.
+        for (id, lamp) in &self.lamps {
+            if let Some(look) = lamp.look
+                && !next.contains_key(id)
+            {
+                next.insert(
+                    *id,
+                    light::Lamp {
+                        on: None,
+                        look: Some(look),
+                    },
+                );
+            }
+        }
+        for (id, lamp) in &next {
+            if self.lamps.get(id) != Some(lamp) {
+                self.lamps_changed.push(*id);
+            }
+        }
+        self.lamps = next;
+    }
+
+    /// Where the character `id` looks while the world plays (a unit vector): the spot it
+    /// carries points that way from the next [`WorldRenderer::sync`] on, where a character's
+    /// spot otherwise points along its facing, level. The host knows the look (the camera
+    /// the picture is taken through); `None` forgets it.
+    pub fn set_lamp_look(&mut self, look: Option<(EntityId, [f64; 3])>) {
+        let clean = look.filter(|(_, v)| v.iter().all(|c| c.is_finite()));
+        if clean != self.lamp_look {
+            let ids: Vec<EntityId> = clean
+                .iter()
+                .chain(self.lamp_look.iter())
+                .map(|(id, _)| *id)
+                .collect();
+            self.lamps_changed.extend(ids);
+            if let Some((id, v)) = clean {
+                let lamp = self.lamps.entry(id).or_insert(light::Lamp {
+                    on: None,
+                    look: None,
+                });
+                lamp.look = Some(v);
+            } else if let Some((id, _)) = self.lamp_look
+                && let Some(lamp) = self.lamps.get_mut(&id)
+                && lamp.on.is_none()
+            {
+                // Forgotten, and the simulation has no word for it: nothing is kept.
+                self.lamps.remove(&id);
+            } else if let Some((id, _)) = self.lamp_look
+                && let Some(lamp) = self.lamps.get_mut(&id)
+            {
+                lamp.look = None;
+            }
+            self.lamp_look = clean;
+        }
     }
 
     /// Names the character the camera follows from the next [`WorldRenderer::sync`] on (a
@@ -4846,7 +4964,19 @@ fn vc_light(s: &light::Spot) -> vc::Light {
     let [r, g, b] = s.color;
     vc::Light {
         position: Vec3::new(x as f32, y as f32, z as f32),
-        kind: vc::LightKind::Point,
+        kind: match s.cone {
+            None => vc::LightKind::Point,
+            Some(([x, y, z], cone_deg)) => {
+                // Full intensity inside half the cone's half angle, fading to nothing at the
+                // cone's edge.
+                let outer = (cone_deg / 2.0).to_radians() as f32;
+                vc::LightKind::Spot {
+                    direction: Vec3::new(x as f32, y as f32, z as f32),
+                    inner: outer / 2.0,
+                    outer,
+                }
+            }
+        },
         color: Vec3::new(r, g, b),
         intensity: s.lumens as f32,
         range_m: s.range_m as f32,
@@ -6993,7 +7123,11 @@ mod tests {
             })
             .unwrap();
         let mut map = None;
-        assert!(update_spots(&mut map, &world, None), "the first time: all");
+        let no_lamps = BTreeMap::new();
+        assert!(
+            update_spots(&mut map, &world, None, &no_lamps, None),
+            "the first time: all"
+        );
         assert_eq!(map.as_ref().unwrap().len(), 1);
         let planned = world.environment.clone();
         assert!(water_dirty(None, &world, None, None));
@@ -7009,7 +7143,13 @@ mod tests {
         let changed = next.changed_entities_since(&world).unwrap();
         assert_eq!(changed, vec![walker]);
         let walks = entity_walks();
-        assert!(update_spots(&mut map, &next, Some(&changed)));
+        assert!(update_spots(
+            &mut map,
+            &next,
+            Some(&changed),
+            &no_lamps,
+            None
+        ));
         assert!(!water_dirty(
             Some(&planned),
             &next,
@@ -7026,7 +7166,13 @@ mod tests {
         let first = box_moved.entities().next().unwrap().id;
         box_moved.entity_mut(first).unwrap().position[0] += 1.0;
         let changed = box_moved.changed_entities_since(&next).unwrap();
-        assert!(!update_spots(&mut map, &box_moved, Some(&changed)));
+        assert!(!update_spots(
+            &mut map,
+            &box_moved,
+            Some(&changed),
+            &no_lamps,
+            None
+        ));
         assert!(!water_dirty(
             Some(&planned),
             &box_moved,
@@ -7043,7 +7189,13 @@ mod tests {
             }));
         dark.entity_mut(pond).unwrap().position[0] = 9.0;
         let changed = dark.changed_entities_since(&box_moved).unwrap();
-        assert!(update_spots(&mut map, &dark, Some(&changed)));
+        assert!(update_spots(
+            &mut map,
+            &dark,
+            Some(&changed),
+            &no_lamps,
+            None
+        ));
         assert!(map.as_ref().unwrap().is_empty());
         assert!(water_dirty(
             Some(&planned),
