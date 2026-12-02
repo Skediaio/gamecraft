@@ -17,9 +17,9 @@ use common::flat_world;
 use gamecraft_math::Portable;
 use gamecraft_sim::{Input, Sim};
 use gamecraft_world::{
-    Component, DROPS_ON, Drops, Ejects, EntityDraft, EntityId, Launcher, LocalFrame, Model,
-    ModelBounds, NodeBounds, NodePart, NodeParts, Part, PartRole, PartStates, Parts, SelectorPart,
-    Socket, Sockets, World,
+    Component, DROPS_ON, Drops, Ejects, EntityDraft, EntityId, FireMode, Launcher, LocalFrame,
+    Model, ModelBounds, NodeBounds, NodePart, NodeParts, Part, PartRole, PartStates, Parts,
+    SelectorPart, Socket, Sockets, World,
 };
 use serde_json::json;
 
@@ -679,4 +679,176 @@ fn a_part_starts_with_the_weapon_s_speed() {
         "{:?}",
         case.velocity
     );
+}
+
+/// The example weapon's selector, as the parts tests of the renderer declare it: the lever
+/// with a state per fire mode, `safe` at rest (no clip), `semi` and `auto` where their clips
+/// end.
+fn with_the_selector(launcher: &mut Launcher, modes: Vec<FireMode>, states: &[&str]) {
+    launcher.fire_modes = Some(modes);
+    let parts = launcher.parts.as_mut().expect("the rifle declares parts");
+    parts.selector = Some(SelectorPart {
+        node: "selector".into(),
+        at_start: "safe".into(),
+        states: states
+            .iter()
+            .map(|mode| {
+                (
+                    mode.to_string(),
+                    (*mode != "safe").then(|| format!("selector_{mode}")),
+                )
+            })
+            .collect(),
+    });
+}
+
+/// An input that presses `fire_mode`.
+fn pressing() -> Input {
+    Input {
+        fire_mode: true,
+        ..Input::default()
+    }
+}
+
+/// The state hash of a world without parts whose only launcher has three fire modes and is
+/// told `fire_mode` three times (safe to semi, to auto, to safe), three ticks per press: what
+/// the merged tree hashed before the selector followed anything (the red run of
+/// `integration/s45` at `5c6fe48`), so the lever changed nothing for a launcher without parts.
+const HASH_WITHOUT_PARTS: u64 = 7_213_647_085_206_671_610;
+
+/// The selector follows the fire mode (`feat/parts` met `feat/actions`): each press of
+/// `fire_mode` puts the lever at the state of the mode the launcher stepped to, where the
+/// launcher declares the lever with a state of that name; and a launcher without parts hashes
+/// as it did before the lever followed anything.
+#[test]
+fn the_selector_follows_the_fire_mode_and_a_world_without_parts_hashes_as_before() {
+    let modes = vec![FireMode::Safe, FireMode::Semi, FireMode::Auto];
+    let mut levered = rifle(3);
+    with_the_selector(&mut levered, modes.clone(), &["safe", "semi", "auto"]);
+    let (mut sim, id) = armed(levered);
+    assert_eq!(
+        states(&sim, id)[&PartRole::Selector],
+        "safe",
+        "where it starts"
+    );
+    for mode in [FireMode::Semi, FireMode::Auto, FireMode::Safe] {
+        sim.set_input(id, pressing()).unwrap();
+        sim.step(1);
+        assert_eq!(sim.fire_mode(id), Some(mode));
+        assert_eq!(
+            states(&sim, id)[&PartRole::Selector],
+            mode.name(),
+            "the lever follows the mode"
+        );
+        // The press is spent: holding it on changes nothing more.
+        sim.step(2);
+        assert_eq!(states(&sim, id)[&PartRole::Selector], mode.name());
+    }
+    // A mode the lever has no state for (burst, here) leaves it where it is; and the lever
+    // starts on the first mode where it has a state for it, not on `at_start` (here `safe`,
+    // a mode the list does not have).
+    let mut two_modes = rifle(3);
+    with_the_selector(
+        &mut two_modes,
+        vec![FireMode::Semi, FireMode::Burst],
+        &["safe", "semi"],
+    );
+    let (mut sim, other) = armed(two_modes);
+    assert_eq!(sim.fire_mode(other), Some(FireMode::Semi));
+    assert_eq!(
+        states(&sim, other)[&PartRole::Selector],
+        "semi",
+        "where it starts"
+    );
+    sim.set_input(other, pressing()).unwrap();
+    sim.step(1);
+    assert_eq!(sim.fire_mode(other), Some(FireMode::Burst));
+    assert_eq!(
+        states(&sim, other)[&PartRole::Selector],
+        "semi",
+        "no state for burst: the lever stays"
+    );
+    // A launcher without parts keeps none of this: no held state, and the hash of the same
+    // presses is what it was before the selector followed the fire mode.
+    let mut plain = plain();
+    plain.fire_modes = Some(modes);
+    let (mut sim, id) = armed(plain);
+    for mode in [FireMode::Semi, FireMode::Auto, FireMode::Safe] {
+        sim.set_input(id, pressing()).unwrap();
+        sim.step(3);
+        assert_eq!(sim.fire_mode(id), Some(mode));
+    }
+    assert!(sim.held_parts().next().is_none());
+    assert_eq!(hash(&sim), HASH_WITHOUT_PARTS, "unchanged without parts");
+}
+
+/// The picture is told of the change: `take_fired` hands out one `selector` shot with the mode
+/// it moved to, at the muzzle, and only when the lever moved (not when it was there already,
+/// nor for a mode it has no state for); the change is in the state hash as held state, and
+/// two runs of the same presses hash the same.
+#[test]
+fn the_selector_change_is_told_to_the_picture_with_its_mode() {
+    let mut levered = rifle(3);
+    with_the_selector(
+        &mut levered,
+        vec![FireMode::Safe, FireMode::Semi, FireMode::Auto],
+        &["safe", "semi", "auto"],
+    );
+    let (mut sim, id) = armed(levered);
+    let before = hash(&sim);
+    sim.set_input(id, pressing()).unwrap();
+    sim.step(1);
+    let told = sim.take_fired();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(
+        told[0].fired.selects() && !told[0].fired.fires(),
+        "{:?}",
+        told[0].fired
+    );
+    assert_eq!(told[0].selector, Some(FireMode::Semi));
+    assert_eq!((told[0].entity, told[0].tick), (id, 1));
+    assert!(
+        told[0].point.iter().all(|v| v.is_finite()) && told[0].point[1] > 1.4,
+        "told where the muzzle is: {:?}",
+        told[0].point
+    );
+    assert!(sim.take_fired().is_empty(), "told once");
+    let after = hash(&sim);
+    assert_ne!(after, before, "the lever is held state, in the hash");
+    sim.set_input(id, pressing()).unwrap();
+    sim.step(1);
+    let told = sim.take_fired();
+    assert_eq!(
+        (told.len(), told[0].selector),
+        (1, Some(FireMode::Auto)),
+        "{told:?}"
+    );
+    // Already there: `launcher.part` put the lever on `safe`, and the next press steps the
+    // mode to it: the state stands and nothing is told.
+    sim.set_part(id, PartRole::Selector, "safe").unwrap();
+    assert!(
+        sim.take_fired().is_empty(),
+        "`launcher.part` tells the picture nothing"
+    );
+    sim.set_input(id, pressing()).unwrap();
+    sim.step(1);
+    assert_eq!(sim.fire_mode(id), Some(FireMode::Safe));
+    assert!(sim.take_fired().is_empty(), "the lever did not move");
+    assert_eq!(states(&sim, id)[&PartRole::Selector], "safe");
+    // A second run of the same presses is told the same, at the same place.
+    let mut same = rifle(3);
+    with_the_selector(
+        &mut same,
+        vec![FireMode::Safe, FireMode::Semi, FireMode::Auto],
+        &["safe", "semi", "auto"],
+    );
+    let (mut again, other) = armed(same);
+    again.set_input(other, pressing()).unwrap();
+    again.step(1);
+    let first = again.take_fired()[0];
+    assert_eq!(
+        (first.fired, first.selector),
+        (told[0].fired, Some(FireMode::Semi))
+    );
+    assert_eq!(first.point, [0.0, 1.65, 0.0], "at the muzzle, the same");
 }

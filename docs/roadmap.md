@@ -861,7 +861,7 @@ Open, in this order:
 - ~~**Named clips driven by the simulation**~~ done 2026-12-02 (`design/clips.md`): a play
   names any clip of the model (`WorldRenderer::play`); a launcher's events map to the agreed
   names (`fire`; `reload_empty` when the model has it, else `reload`; `dry`;
-  `selector_<mode>` when the simulation has fire modes, which this base has not); a clip
+  `selector_<mode>` when the fire mode changes, since `feat/actions` met `feat/parts`); a clip
   longer than the simulation's duration is sped up to end with it (`rate_s` for a shot,
   `reload_s` for a reload) and never slowed; the pose is a function of the clip, the event's
   tick, the launcher's data and the clock, so a replayed journal gives the same poses and
@@ -870,14 +870,16 @@ Open, in this order:
 - ~~**Separable parts**~~ done 2026-12-02 (`design/clips.md`, *Held part states* and *Loose
   parts*): `launcher.parts` holds, by simulation state, the node of a cover (opened by the
   first shot), a bolt (held back on an empty magazine, through the reload, until
-  `launcher.charge`) and a selector (`launcher.part`, data on this base); `launcher.ejects`
+  `launcher.charge`) and a selector (it follows the fire mode, `launcher.part` by hand;
+  *The selector and the fire mode*); `launcher.ejects`
   throws the spent case out of `eject_port` on every shot, with the weapon's own speed, and
   `launcher.drops` lets the magazine fall on an empty reload, as rigid bodies of their own
   small physics world (the terrain under them, the solids within reach) for `life_s`; the
   weapon's model hides the node while its part is loose; the states and the parts are in the
   state hash only where a launcher declares them. The example weapon declares all of them in
-  the engine's tests. Open: a selector that follows a fire mode (M5), loose parts from the
-  held weapon's frame in the first person.
+  the engine's tests. The selector follows the fire mode since 2026-12-02, when `feat/actions`
+  met `feat/parts` (`design/clips.md`, *The selector and the fire mode*). Open: loose parts from
+  the held weapon's frame in the first person.
 
 ## M7: Navigation and AI
 

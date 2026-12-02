@@ -117,7 +117,7 @@ pub struct Launcher {
     pub tissue_depth_m: Option<f64>,
     /// The parts of the weapon that hold a pose the simulation chooses between clips: a port
     /// cover opened by the first shot, a bolt carrier held back on an empty magazine, a
-    /// selector set by `launcher.part` (`docs/design/clips.md`, *Held part states*). Their
+    /// selector that follows the fire mode (`docs/design/clips.md`, *Held part states*). Their
     /// states are simulation state, in the state hash only while a launcher declares them.
     /// Left out, the weapon has none and every hash stays as it was. Written only when set.
     /// Default none. Boxed, as `ejects` and `drops` are: a launcher is a component, and the
@@ -156,8 +156,9 @@ pub struct Launcher {
     /// The fire modes the launcher has, in the order the `fire_mode` action steps through them
     /// (`safe`, `semi`, `burst`, `auto`), each at most once: 1 to 4. It starts on the first.
     /// Without a `fire_modes` a launcher fires while `fire` is held, as every launcher did
-    /// before modes, and `fire_mode` changes nothing. Left out: not said. Not written when
-    /// left out (`docs/design/ballistics.md`, *Fire modes and zeroes*).
+    /// before modes, and `fire_mode` changes nothing. A declared selector lever
+    /// ([`Parts::selector`]) follows the mode. Left out: not said. Not written when left out
+    /// (`docs/design/ballistics.md`, *Fire modes and zeroes*).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fire_modes: Option<Vec<FireMode>>,
     /// Shots of one press in the `burst` mode, 1 to 1000. Default
@@ -307,7 +308,8 @@ pub const ZERO_SETTINGS_MAX: usize = 32;
 pub const BURST_SHOTS_MAX: u32 = 1000;
 
 /// A fire mode of a launcher ([`Launcher::fire_modes`]): what a press and a hold of `fire` do.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// Ordered as [`FireMode::ALL`] lists them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum FireMode {
     /// Nothing fires, however `fire` is held.
@@ -759,8 +761,8 @@ pub struct Parts {
     /// reload ends or `launcher.charge` sends it home. A weapon without a catch declares none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bolt: Option<Part>,
-    /// The selector lever: at the fire mode's position. Fire modes are not on this base, so
-    /// it starts at `at_start` and only `launcher.part` moves it.
+    /// The selector lever: at the fire mode's position. It starts at `at_start` and follows
+    /// the fire mode where the lever has a state of that mode; `launcher.part` moves it too.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selector: Option<SelectorPart>,
 }
@@ -828,15 +830,18 @@ impl Part {
     }
 }
 
-/// The selector lever of a [`Parts`]: where the fire mode puts it. A launcher has no fire
-/// modes on this base, so the simulation does not move it: it starts at `at_start` and
-/// `launcher.part` sets it; when fire modes come, their change sets it.
+/// The selector lever of a [`Parts`]: where the fire mode puts it. Where the launcher declares
+/// [`Launcher::fire_modes`], the simulation moves the lever with each change of mode and it
+/// starts on the first of them; `at_start` stands for a launcher without modes or without a
+/// state for that mode, and `launcher.part` sets it by hand (`docs/design/clips.md`, *The
+/// selector and the fire mode*).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SelectorPart {
     /// The node's base name, as [`Part::node`].
     pub node: String,
-    /// The state it starts in: a fire mode's name, one of `states`.
+    /// The state it starts in where the fire mode does not say (no modes, or none for its
+    /// first mode): a fire mode's name, one of `states`.
     pub at_start: String,
     /// Each fire mode with the clip whose last pose puts the lever there
     /// (`selector_semi`, `selector_auto`, ...), as [`Part::states`].

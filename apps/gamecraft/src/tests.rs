@@ -3607,6 +3607,91 @@ fn the_launchers_numbers_go_with_its_shots_to_the_renderer() {
     assert_eq!(Shot::Reload.fit(Some(cycle)), Some(2.4));
 }
 
+/// A change of fire mode goes to the renderer as the lever's clip with its mode: the window
+/// turns the step's `selector` shot, with `mode`, into `Shot::Selector`, at the tick it
+/// happened; it is as authored (the simulation takes no time over it), whatever the
+/// launcher's numbers.
+#[test]
+fn a_selector_change_goes_to_the_renderer_with_its_mode() {
+    use gamecraft_render::Shot;
+    use gamecraft_world::{Parts, SelectorPart};
+    let mut world = World::new("Lever", 1);
+    world.terrain = Some(Terrain {
+        size_m: 2048.0,
+        cell_m: 32.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        ..Default::default()
+    });
+    world
+        .add_entity(EntityDraft {
+            name: "Gun".to_owned(),
+            position: [0.0, 0.0, 0.0],
+            components: vec![
+                Component::Character(Default::default()),
+                Component::Launcher(Launcher {
+                    muzzle_velocity_mps: 900.0,
+                    ballistic_coefficient: 100_000.0,
+                    dispersion_mrad: 0.0,
+                    rate_s: 0.075,
+                    magazine: 2,
+                    reload_s: 2.4,
+                    max_flight_s: 3.0,
+                    fire_modes: Some(vec![FireMode::Safe, FireMode::Semi, FireMode::Auto]),
+                    parts: Some(Box::new(Parts {
+                        selector: Some(SelectorPart {
+                            node: "selector".to_owned(),
+                            at_start: "safe".to_owned(),
+                            states: BTreeMap::from([
+                                ("safe".to_owned(), None),
+                                ("semi".to_owned(), Some("selector_semi".to_owned())),
+                            ]),
+                        }),
+                        ..Parts::default()
+                    })),
+                    ..Launcher::default()
+                }),
+            ],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let mut game = Game::new(world);
+    game.set_audio(Audio::silent(Bank::own()));
+    game.frame(DT);
+    assert!(game.take_shots().is_empty(), "nothing before a change");
+    game.session_mut()
+        .run("sim.input", &json!({"entity": "Gun", "fire_mode": true}))
+        .unwrap();
+    game.frame(DT);
+    let shots = game.take_shots();
+    let kept: Vec<(f64, Shot)> = shots.iter().map(|s| (s.at_s, s.kind)).collect();
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(kept[0].1, Shot::Selector(FireMode::Semi), "{kept:?}");
+    let state = game
+        .session_mut()
+        .run("sim.state", &json!({"hash": false}))
+        .unwrap();
+    assert_eq!(
+        kept[0].0,
+        state["tick"].as_u64().unwrap() as f64 * DT,
+        "told at the tick it happened"
+    );
+    assert_eq!(state["characters"][0]["fire_mode"], "semi", "{state}");
+    assert_eq!(
+        state["characters"][0]["parts"]["selector"], "semi",
+        "{state}"
+    );
+    assert!(
+        shots[0]
+            .cycle
+            .is_some_and(|c| c.rate_s == 0.075 && c.reload_s == 2.4),
+        "the launcher's numbers go along"
+    );
+    assert_eq!(shots[0].kind.fit(shots[0].cycle), None, "and fit nothing");
+    // Told once: the next ticks say nothing more.
+    game.frame(DT);
+    assert!(game.take_shots().is_empty());
+}
+
 // ---- sound: the window plays what its listener hears ----
 
 /// The world of `examples/sound-range`: a gun post at the origin whose round flies 900 m/s,

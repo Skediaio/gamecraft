@@ -3350,7 +3350,8 @@ impl WorldRenderer {
 
     /// A launcher's shot, as the simulation reports it: from `at_s` on the clock every model
     /// of `entity` that has a clip for the shot plays it (its own model and its attachments;
-    /// `fire`, `reload_empty` or `reload`, `dry`, as [`Clip::name`] chooses), a shot kicks
+    /// `fire`, `reload_empty` or `reload`, `dry`, `selector_<mode>` for a change of fire mode,
+    /// as [`Clip::name`] chooses), a shot kicks
     /// what fired it ([`Self::recoil_deg`]) and lights a muzzle flash at `muzzle`; when
     /// `entity` is the hidden character of a view through its eyes, its flash shows at its
     /// held weapon's muzzle instead, small, and with no muzzle known its light alone. Nothing
@@ -3575,8 +3576,9 @@ impl WorldRenderer {
                 pose_row(renderer, row, movers, None, Some(kick), posed);
             }
         }
-        // What the simulation holds and what is out in the world win over the plays.
-        self.hold_parts();
+        // What the simulation holds and what is out in the world win over the plays, except
+        // a part a play is moving at this time: its clip shows until it is over.
+        self.hold_parts(time_s);
         self.hide_out();
         self.place_loose();
     }
@@ -3585,7 +3587,9 @@ impl WorldRenderer {
     /// ([`Self::set_held_parts`]): the items that move with the part's node, or with a node
     /// under it, and no other, so a play that moves the rest of the model stands. A state
     /// without a clip, a clip the model has not or a node the file has not draws as it did.
-    fn hold_parts(&mut self) {
+    /// While a play live at `time_s` moves the part's node ([`playing_node`]) the play shows
+    /// it: the selector lever turns with its clip, and the state holds it from the clip's end.
+    fn hold_parts(&mut self, time_s: f64) {
         if self.held_parts.is_empty() {
             return;
         }
@@ -3593,6 +3597,7 @@ impl WorldRenderer {
             renderer,
             built,
             models,
+            playback,
             posed,
             held_parts,
             ..
@@ -3616,6 +3621,9 @@ impl WorldRenderer {
                     let Some(node) = node_of(animation, &part.node) else {
                         continue;
                     };
+                    if playing_node(playback, *entity, animation, node, time_s) {
+                        continue;
+                    }
                     let held =
                         keyframes::sample(&animation.rig, clip, f64::from(clip.duration), false);
                     let space = animation.rig.space(&held);
@@ -5128,6 +5136,34 @@ fn node_of(animation: &model::Animation, base: &str) -> Option<usize> {
             .names
             .get(i)
             .is_some_and(|name| parts::base_name(name) == base)
+    })
+}
+
+/// Whether a play of `entity` live at `time_s` has a channel on the node `node` of
+/// `animation`: the clip of the play, in this model, keys the node and is not over (a clip
+/// that has not started does not count). What the simulation holds for the node waits for it.
+pub(crate) fn playing_node(
+    playback: &Playback,
+    entity: EntityId,
+    animation: &model::Animation,
+    node: usize,
+    time_s: f64,
+) -> bool {
+    playback.plays().iter().any(|play| {
+        if play.entity != entity {
+            return false;
+        }
+        let since = time_s - play.start_s;
+        if !since.is_finite() || since < 0.0 {
+            return false;
+        }
+        let name = play.clip.name(|n| animation.clip(n).is_some());
+        let Some(clip) = animation.clip(name).and_then(|c| animation.clips.get(c)) else {
+            return false;
+        };
+        let fit = playback::fit(f64::from(clip.duration), play.fit_s);
+        (play.looped || !fit.over(since))
+            && clip.channels.iter().any(|channel| channel.node == node)
     })
 }
 

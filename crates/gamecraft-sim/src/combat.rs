@@ -202,6 +202,9 @@ impl Fired {
     pub const RELOAD: Fired = Fired(2);
     /// The trigger was pulled on an empty magazine.
     pub const DRY: Fired = Fired(4);
+    /// The selector lever moved: the fire mode changed ([`crate::Sim::fire_mode`]). The mode
+    /// itself is state; this only tells the picture, which plays the lever's clip.
+    pub const SELECTOR: Fired = Fired(8);
 
     pub fn fires(self) -> bool {
         self.0 & Self::FIRE.0 != 0
@@ -213,6 +216,11 @@ impl Fired {
 
     pub fn is_dry(self) -> bool {
         self.0 & Self::DRY.0 != 0
+    }
+
+    /// The selector lever moved to another fire mode.
+    pub fn selects(self) -> bool {
+        self.0 & Self::SELECTOR.0 != 0
     }
 
     pub(crate) fn with(self, other: Fired) -> Fired {

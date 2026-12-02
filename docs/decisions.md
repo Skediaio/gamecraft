@@ -4265,6 +4265,28 @@ built on `feat/sim-clips`; built by a worker. `docs/design/clips.md` has the who
 - **Engine-generic.** A cover, a bolt, a selector, a case and a magazine: no game's, product's
   or real weapon's name in the engine's code or example model.
 
+### 2026-12-02: The selector lever follows the fire mode, and its change is told like a shot
+
+Decided when `feat/parts` and `feat/actions` met on `integration/s45` (showcase.14): the parts
+branch built the lever as data a pack sets by `launcher.part`; the actions branch gave a
+launcher fire modes (`fire_modes`, the `fire_mode` press) without a lever.
+`docs/design/clips.md`, *The selector and the fire mode*, has the whole.
+
+- **The lever follows the mode, where the launcher declares it.** Each change of fire mode puts
+  the selector at the state of the new mode when `launcher.parts.selector` has a state of that
+  name; a mode it has no state for leaves it, and so does a launcher without parts (which
+  hashes as before: a pinned hash of three presses in `gamecraft-sim/tests/parts.rs`).
+  `launcher.part` still moves it by hand, and at the start the lever is on the launcher's
+  first mode where it has a state for it. Chosen over "the lever is the pack's to move": a
+  lever that says `semi` while the simulation fires automatic is a lie in the picture, and
+  nothing else knows the mode but the simulation.
+- **The change is told like a pull on an empty magazine: once, in `shots`.** `sim.step` hands
+  out `shot: ["selector"]` with `mode` when the lever moved, not while it stands; a play of
+  `selector_<mode>` is the picture's, as authored, and never in the hash. The clip is authored
+  from the rest pose, so the lever starts it at the clip's first frame rather than where it
+  was: blending from the pose before is VisionCraft's playback's to do, not a second set of
+  clips here.
+
 ## Open
 
 ### Physics: own or an existing library (blocks M4)

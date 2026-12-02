@@ -358,3 +358,99 @@ fn a_launcher_without_parts_refuses() {
     let state = s.run("sim.state", &json!({})).unwrap();
     assert!(state["loose"].as_array().unwrap().is_empty());
 }
+
+/// Where the parts branch met the actions branch (`docs/design/clips.md`, *The selector and
+/// the fire mode*): the lever follows the fire mode, `sim.step` tells the picture of it in
+/// `shots` with the mode and only when the lever moved, `launcher.part` still moves it by
+/// hand, and a mode the lever has no state for leaves it.
+#[test]
+fn the_selector_follows_the_fire_mode_and_the_step_tells_it() {
+    let mut s = range();
+    s.run(
+        "entity.set_component",
+        &json!({"id": "Rifleman", "component": {"type": "launcher", "rate_s": 0.1,
+            "magazine": 2, "reload_s": 1, "dispersion_mrad": 0,
+            "fire_modes": ["safe", "semi", "auto", "burst"],
+            "parts": {"selector": {"node": "selector", "at_start": "safe", "states": {
+                "safe": null, "semi": "selector_semi", "auto": "selector_auto"}}}}}),
+    )
+    .unwrap();
+    s.run("sim.start", &json!({})).unwrap();
+    let step = |s: &mut Session, ticks: u64| s.run("sim.step", &json!({"ticks": ticks})).unwrap();
+    step(&mut s, 1);
+    assert!(step(&mut s, 1)["shots"].as_array().unwrap().is_empty());
+    let press = |s: &mut Session| {
+        s.run(
+            "sim.input",
+            &json!({"entity": "Rifleman", "fire_mode": true}),
+        )
+        .unwrap();
+    };
+    // Safe to semi: told once, with the mode, at the muzzle; the lever is where the state
+    // holds it, for `sim.state` and `entity.get` alike.
+    press(&mut s);
+    let told = step(&mut s, 1);
+    let shots = told["shots"].as_array().unwrap();
+    assert_eq!(shots.len(), 1, "{told}");
+    assert_eq!(shots[0]["tick"], 3, "{told}");
+    assert_eq!(
+        shots[0]["at_s"].as_f64(),
+        Some(shots[0]["tick"].as_u64().unwrap() as f64 * gamecraft_sim::DT),
+        "{told}"
+    );
+    assert_eq!(shots[0]["shot"], json!(["selector"]), "{told}");
+    assert_eq!(shots[0]["mode"], "semi", "{told}");
+    assert_eq!(shots[0]["point"].as_array().unwrap().len(), 3, "{told}");
+    let state = s.run("sim.state", &json!({})).unwrap();
+    let c = &state["characters"][0];
+    assert_eq!(shots[0]["entity"], c["id"], "{told} {c}");
+    assert_eq!(
+        (c["fire_mode"].clone(), c["parts"]["selector"].clone()),
+        (json!("semi"), json!("semi")),
+        "{c}"
+    );
+    let got = s.run("entity.get", &json!({"id": "Rifleman"})).unwrap();
+    assert_eq!(got["parts"]["selector"], "semi", "{got}");
+    // Told once: the next step without a press says nothing.
+    assert!(step(&mut s, 1)["shots"].as_array().unwrap().is_empty());
+    // Semi to auto: told.
+    press(&mut s);
+    let told = step(&mut s, 1);
+    assert_eq!(
+        (
+            told["shots"][0]["shot"].clone(),
+            told["shots"][0]["mode"].clone()
+        ),
+        (json!(["selector"]), json!("auto")),
+        "{told}"
+    );
+    // Auto to burst: the lever has no state for burst, so it stays and nothing is told.
+    press(&mut s);
+    let told = step(&mut s, 1);
+    assert!(told["shots"].as_array().unwrap().is_empty(), "{told}");
+    let state = s.run("sim.state", &json!({})).unwrap();
+    let c = &state["characters"][0];
+    assert_eq!(
+        (c["fire_mode"].clone(), c["parts"]["selector"].clone()),
+        (json!("burst"), json!("auto")),
+        "{c}"
+    );
+    // By hand to where the next press puts the mode (safe): the lever is there already, so
+    // the press moves nothing and says nothing, and the state is where it was put.
+    s.run(
+        "launcher.part",
+        &json!({"entity": "Rifleman", "part": "selector", "state": "safe"}),
+    )
+    .unwrap();
+    assert!(step(&mut s, 1)["shots"].as_array().unwrap().is_empty());
+    press(&mut s);
+    let told = step(&mut s, 1);
+    assert!(told["shots"].as_array().unwrap().is_empty(), "{told}");
+    let state = s.run("sim.state", &json!({})).unwrap();
+    let c = &state["characters"][0];
+    assert_eq!(
+        (c["fire_mode"].clone(), c["parts"]["selector"].clone()),
+        (json!("safe"), json!("safe")),
+        "{c}"
+    );
+}

@@ -6,7 +6,8 @@
 //! The held parts are plain state, in the state hash, moved by the shots: the cover opens at
 //! the first shot and is closed again only by `launcher.part`; the bolt goes back on the shot
 //! that empties the magazine and home when the reload ends or `launcher.charge` sends it; the
-//! selector starts where the document says and only `launcher.part` moves it.
+//! selector starts where the document says and follows the fire mode, and `launcher.part`
+//! moves it too.
 //!
 //! A loose part is a rigid body behind the physics adapter ([`crate::physics`]), in a world of
 //! its own that exists only while a part is loose: the ground under where the last part was
@@ -22,8 +23,10 @@ use crate::{DT, SpatialIndex, colliders};
 use gamecraft_math::{DMat4, DQuat, DVec3, Portable, Rng, StateHasher, deg_to_rad};
 use gamecraft_world::attachments::{self, Shown};
 use gamecraft_world::{
-    DROPS_ON, Entity, EntityId, HeightField, NodePart, Part, PartRole, PartStates, World,
+    DROPS_ON, Entity, EntityId, FireMode, HeightField, Launcher, NodePart, Part, PartRole,
+    PartStates, World,
 };
+use std::collections::BTreeMap;
 
 /// The label of the seeded stream a throw draws its spread and its spin from (`Rng::fork`):
 /// apart from the dispersion's.
@@ -152,6 +155,35 @@ pub(crate) fn on_shot(states: &mut PartStates, fired: Fired) {
     {
         *bolt = Part::BACK.to_string();
     }
+}
+
+/// Puts the selector lever of the launcher `id` at the state of the fire mode `mode`, in the
+/// held parts of the running world: when the launcher declares the lever with a state of that
+/// name and the simulation keeps its parts. `false` when nothing moved: no selector declared,
+/// no state of that mode, the lever not kept, or already there (then no clip is played either).
+pub(crate) fn follow_selector(
+    held: &mut BTreeMap<EntityId, PartStates>,
+    id: EntityId,
+    launcher: &Launcher,
+    mode: FireMode,
+) -> bool {
+    let Some((_, states)) = launcher.part(PartRole::Selector) else {
+        return false;
+    };
+    if !states.contains_key(mode.name()) {
+        return false;
+    }
+    let Some(held) = held.get_mut(&id) else {
+        return false;
+    };
+    if held
+        .get(&PartRole::Selector)
+        .is_some_and(|state| state == mode.name())
+    {
+        return false;
+    }
+    held.insert(PartRole::Selector, mode.name().to_string());
+    true
 }
 
 /// The world of the loose parts: nothing at all while none is loose.

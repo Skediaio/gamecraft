@@ -35,7 +35,7 @@ use gamecraft_sim::ray;
 use gamecraft_sim::{DT, Posture, Sim};
 use gamecraft_world::Focus;
 use gamecraft_world::held::Hold;
-use gamecraft_world::{Character, Entity, EntityId, HeightField, World};
+use gamecraft_world::{Character, Entity, EntityId, FireMode, HeightField, World};
 use serde_json::{Value, json};
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -2146,6 +2146,11 @@ impl Game {
             };
             // The launcher's numbers, for the fit of its clips to the simulation's durations.
             let cycle = self.cycle_of(entity);
+            // The fire mode the selector lever moved to, while `shot` says `selector`.
+            let mode = s
+                .get("mode")
+                .and_then(Value::as_str)
+                .and_then(|name| FireMode::ALL.iter().find(|m| m.name() == name).copied());
             for kind in s
                 .get("shot")
                 .and_then(Value::as_array)
@@ -2156,6 +2161,10 @@ impl Game {
                     Some("fire") => Shot::Fire,
                     Some("reload") => Shot::Reload,
                     Some("dry") => Shot::Dry,
+                    Some("selector") => match mode {
+                        Some(mode) => Shot::Selector(mode),
+                        None => continue,
+                    },
                     _ => continue,
                 };
                 let shot = WeaponShot {

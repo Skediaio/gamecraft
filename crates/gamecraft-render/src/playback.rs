@@ -1,6 +1,7 @@
 //! What plays on the renderer's models between frames, as plain data on the clock the
 //! pictures are drawn with: clips started by an event (a shot, a reload, a trigger pulled on
-//! an empty magazine) or played by name, the recoil that follows a shot, and muzzle flashes.
+//! an empty magazine, a change of fire mode) or played by name, the recoil that follows a
+//! shot, and muzzle flashes.
 //! The host hands the moments over ([`crate::WorldRenderer::shot`], [`crate::WorldRenderer::play`]);
 //! nothing here reads a clock, so a film made of pictures at given times and a live frame at
 //! the same time show the same thing. All of it is forgotten with the world it belonged to.
@@ -14,7 +15,7 @@
 //! start at a time given in `f64` seconds, a flash lives one or two frames whatever the frame
 //! rate, and both are capped.
 
-use gamecraft_world::EntityId;
+use gamecraft_world::{EntityId, FireMode};
 
 /// Plays kept at once, over every entity and clip: a play past the cap is refused.
 pub const MAX_PLAYS: usize = 256;
@@ -49,8 +50,10 @@ impl Clip {
     }
 
     /// The clip of a change of fire mode, `selector_<mode>` (`selector_semi`,
-    /// `selector_auto`). No simulation event starts one on this base: a launcher has no fire
-    /// modes yet. A host that knows of one plays it by this name.
+    /// `selector_auto`): what [`Shot::Selector`] plays ([`Clip::of`]). The simulation reports
+    /// the change of a launcher that declares a selector lever with a state of the new mode
+    /// (`gamecraft_sim::Fired::SELECTOR`); a host that knows of another change plays it by
+    /// this name.
     pub fn selector(mode: &str) -> Clip {
         Clip::Named(format!("selector_{mode}"))
     }
@@ -58,13 +61,20 @@ impl Clip {
     /// The name of the clip in a model, `has` saying which clips it has: `fire` for a shot
     /// and `dry` for a pull on an empty magazine, whatever the model has; for a reload
     /// `reload_empty` when the model has it (the magazine ran empty: the only reload the
-    /// simulation reports) and else `reload`. A model without the clip the name gives plays
-    /// nothing. A clip by name is taken as named.
+    /// simulation reports) and else `reload`; `selector_<mode>` for a change of fire mode, a
+    /// model without it plays nothing and the lever is simply where its state holds it. A
+    /// model without the clip the name gives plays nothing. A clip by name is taken as named.
     pub fn name(&self, has: impl Fn(&str) -> bool) -> &str {
         match self {
             Clip::Named(name) => name,
             Clip::Of(Shot::Fire) => "fire",
             Clip::Of(Shot::Dry) => "dry",
+            Clip::Of(Shot::Selector(mode)) => match mode {
+                FireMode::Safe => "selector_safe",
+                FireMode::Semi => "selector_semi",
+                FireMode::Burst => "selector_burst",
+                FireMode::Auto => "selector_auto",
+            },
             Clip::Of(Shot::Reload) => {
                 if has("reload_empty") {
                     "reload_empty"
@@ -291,18 +301,21 @@ pub enum Shot {
     Reload,
     /// The trigger was pulled on an empty magazine: the clip `dry`.
     Dry,
+    /// The selector lever moved to a fire mode: the clip `selector_<mode>`, as authored. No
+    /// flash and no kick.
+    Selector(FireMode),
 }
 
 impl Shot {
     /// The duration the clip is fitted to for a launcher of `cycle` ([`Cycle`]): a shot's
-    /// cycle `rate_s`, a reload's `reload_s`; nothing for a dry pull, which the simulation
-    /// takes no time over; nothing without a launcher's numbers.
+    /// cycle `rate_s`, a reload's `reload_s`; nothing for a dry pull or a change of fire mode,
+    /// which the simulation takes no time over; nothing without a launcher's numbers.
     pub fn fit(self, cycle: Option<Cycle>) -> Option<f64> {
         let cycle = cycle?;
         match self {
             Self::Fire => Some(cycle.rate_s),
             Self::Reload => Some(cycle.reload_s),
-            Self::Dry => None,
+            Self::Dry | Self::Selector(_) => None,
         }
     }
 }
@@ -609,6 +622,22 @@ mod tests {
             "no `reload_empty`: the plain clip"
         );
         assert_eq!(Clip::of(Shot::Reload).name(none), "reload");
+        // A change of fire mode: the lever's clip of the mode it moved to, whatever the model
+        // has (one without it plays nothing: the lever is where its state holds it).
+        for mode in FireMode::ALL {
+            assert_eq!(
+                Clip::of(Shot::Selector(*mode)).name(none),
+                Clip::selector(mode.name()).name(none)
+            );
+        }
+        assert_eq!(
+            Clip::of(Shot::Selector(FireMode::Semi)).name(none),
+            "selector_semi"
+        );
+        assert_eq!(
+            Clip::of(Shot::Selector(FireMode::Burst)).name(none),
+            "selector_burst"
+        );
         // A model without the clip: no play of it is kept (`WorldRenderer::pose` forgets it).
         let mut p = Playback::default();
         assert!(p.play(Play {
@@ -732,6 +761,8 @@ mod tests {
         assert_eq!(Shot::Fire.fit(Some(cycle)), Some(0.075));
         assert_eq!(Shot::Reload.fit(Some(cycle)), Some(2.4));
         assert_eq!(Shot::Dry.fit(Some(cycle)), None);
+        // A change of fire mode is as authored too: the simulation takes no time over it.
+        assert_eq!(Shot::Selector(FireMode::Auto).fit(Some(cycle)), None);
         assert_eq!(Shot::Fire.fit(None), None);
     }
 

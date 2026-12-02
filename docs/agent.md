@@ -474,7 +474,9 @@ Fighting is three components and two commands; they name no weapon, a pack fills
   a quarter of the cone, and a first-person picture shows its weapon at the eye
   (`design/held-weapon.md`). Spread (`dispersion_mrad`) is drawn from the world's seed, so the
   same world and inputs give the same shots. A launcher that declares `fire_modes` and
-  `zeros_m` takes `fire_mode: true` (one press steps to the next mode) and `zero_adjust: 1 |
+  `zeros_m` takes `fire_mode: true` (one press steps to the next mode; where its
+  `parts.selector` has a state of that mode the lever follows it, and `sim.step` says so in
+  `shots`) and `zero_adjust: 1 |
   -1` (one setting a tick); `hold_breath: true` while aiming steadies the shots for a while,
   then spoils them (`design/ballistics.md`). `query.aim {from, to, launcher?}` gives the yaw and pitch that
   hit a point or an entity in the current air and wind (`reachable`, `time_of_flight_s`,

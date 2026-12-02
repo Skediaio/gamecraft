@@ -213,7 +213,8 @@ use gamecraft_math::{
 };
 use gamecraft_world::limits::MAX_COORDINATE_M;
 use gamecraft_world::{
-    Entity, EntityId, Ground, HeightField, Launcher, Part, PartRole, PartStates, WalkStyle, World,
+    Entity, EntityId, FireMode, Ground, HeightField, Launcher, Part, PartRole, PartStates,
+    WalkStyle, World,
 };
 pub use index::SpatialIndex;
 use serde::{Deserialize, Serialize};
@@ -706,6 +707,10 @@ pub struct Shots {
     pub fired: Fired,
     /// Where its muzzle was, world metres: where a flash shows.
     pub point: [f64; 3],
+    /// The fire mode the selector lever moved to, while `fired` says `selector`
+    /// ([`Fired::SELECTOR`]): the picture plays the lever's clip of that mode.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selector: Option<FireMode>,
 }
 
 /// How the substeps of projectiles find the characters they may hit. The two give the same
@@ -1307,6 +1312,17 @@ impl Sim {
                 states.entry(role).or_insert_with(|| state.clone());
             }
         }
+        // At the start of a world the selector lever is where the launcher's first fire mode
+        // puts it, when the launcher has modes and the lever a state of that mode; `at_start`
+        // stands for a launcher without modes or without that state, and at a take-over the
+        // lever is where it was.
+        if before.is_none()
+            && let Some(launcher) = entity.launcher()
+            && launcher.fire_modes.is_some()
+        {
+            let mode = Settings::new(launcher).mode(launcher);
+            parts::follow_selector(&mut self.part_states, entity.id, launcher, mode);
+        }
     }
 
     /// Notes what launcher `id` did in `tick`.
@@ -1321,8 +1337,22 @@ impl Sim {
                     tick,
                     fired,
                     point,
+                    selector: None,
                 },
             );
+        }
+    }
+
+    /// What the host is told when the selector lever of launcher `id` moved to the fire mode
+    /// `mode` in `tick` ([`combat::Fired::SELECTOR`]): told like a pull on an empty magazine,
+    /// only while nothing was fired since the host last asked.
+    fn selector_shots(id: EntityId, tick: u64, mode: FireMode, point: [f64; 3]) -> Shots {
+        Shots {
+            entity: id,
+            tick,
+            fired: combat::Fired::SELECTOR,
+            point,
+            selector: Some(mode),
         }
     }
 
@@ -2727,7 +2757,18 @@ impl Sim {
                             .copied()
                             .unwrap_or_else(|| Settings::new(launcher));
                         settings.next_mode(launcher);
+                        let mode = settings.mode(launcher);
                         self.settings.insert(id, settings);
+                        // The selector lever follows the fire mode where the launcher declares
+                        // it, and the picture is told, to play the lever's clip.
+                        if parts::follow_selector(&mut self.part_states, id, launcher, mode) {
+                            let posture = self.posture_or_default(id);
+                            let point = combat::muzzle(entity, launcher, &posture);
+                            let tick = self.tick.saturating_add(1);
+                            self.fired
+                                .entry(id)
+                                .or_insert_with(|| Self::selector_shots(id, tick, mode, point));
+                        }
                     }
                     if i.flashlight && entity.light().is_some() {
                         if let Some(stored) = self.inputs.get_mut(&id) {

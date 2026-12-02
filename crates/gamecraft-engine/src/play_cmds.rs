@@ -416,8 +416,9 @@ fn step_spec() -> CommandSpec {
         &format!(
             "{{tick, time_s, hash?, characters: {CHARACTERS_DOC}, bodies: [{BODY_DOC}], \
              problems: [sentences], problems_omitted?, projectiles: [{PROJECTILE_DOC}], \
-             events: [{{tick, event, who?, zone?, plate?, target?, at_s?, name?, timer?, \
-             projectile?, shooter?, point?, normal?, speed_mps?, energy_j?, material?, \
+             shots: [{{entity, tick, at_s, point, shot: [fire?, reload?, dry?, selector?], \
+             mode?}}], events: [{{tick, event, who?, zone?, plate?, target?, at_s?, name?, \
+             timer?, projectile?, shooter?, point?, normal?, speed_mps?, energy_j?, material?, \
              depth_m?, exit?, thickness_m?, entry_speed_mps?, entry_energy_j?}}], fired: \
              [{{trigger, tick, event, ok, error?}}]}}"
         ),
@@ -494,8 +495,9 @@ fn step(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     Ok(Value::Object(result))
 }
 
-/// What the launchers did in the steps, for the picture: a weapon's clips, a flash, a kick.
-/// Never part of the state hash.
+/// What the launchers did in the steps, for the picture: a weapon's clips, a flash, a kick,
+/// and the fire mode its selector lever moved to (`selector`, with `mode`). Never part of the
+/// state hash.
 fn shots_json(shots: &[gamecraft_sim::Shots]) -> Vec<Value> {
     shots
         .iter()
@@ -510,13 +512,22 @@ fn shots_json(shots: &[gamecraft_sim::Shots]) -> Vec<Value> {
             if s.fired.is_dry() {
                 shot.push("dry");
             }
-            json!({
+            if s.fired.selects() {
+                shot.push("selector");
+            }
+            let mut row = json!({
                 "entity": s.entity,
                 "tick": s.tick,
                 "at_s": s.tick as f64 * gamecraft_sim::DT,
                 "point": s.point,
                 "shot": shot,
-            })
+            });
+            if let Some(mode) = s.selector
+                && let Some(object) = row.as_object_mut()
+            {
+                object.insert("mode".into(), json!(mode.name()));
+            }
+            row
         })
         .collect()
 }

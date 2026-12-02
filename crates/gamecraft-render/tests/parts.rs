@@ -5,7 +5,8 @@
 //! drawn loose; a held part is drawn at the last pose of its state's clip; a node that is out
 //! draws nothing; a loose part is drawn with its node's mesh where its body lies. The GPU
 //! test skips without an adapter (and fails with `GAMECRAFT_REQUIRE_GPU=1`). The stills are
-//! written next to the example weapon's (`render-parts-{rest,held,out,loose}.png`).
+//! written next to the example weapon's (`render-parts-{rest,held,out,loose}.png`), and the
+//! selector's with them (`render-parts-selector-{semi,auto,mid}.png`).
 
 #![allow(
     clippy::unwrap_used,
@@ -16,9 +17,10 @@
 
 use gamecraft_render::model;
 use gamecraft_render::{
-    Camera, HeldPart, LoosePart, Picture, PictureRequest, WorldRenderer, encode_png, headless_gpu,
+    Camera, HeldPart, LoosePart, Picture, PictureRequest, Shot, WorldRenderer, encode_png,
+    headless_gpu,
 };
-use gamecraft_world::{Component, EntityDraft, EntityId, Model, World};
+use gamecraft_world::{Component, EntityDraft, EntityId, FireMode, Model, World};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, OnceLock};
@@ -112,6 +114,19 @@ fn whole() -> Camera {
     }
 }
 
+/// From the weapon's left side, 25 cm from the selector lever (which sticks out to the left
+/// of the receiver, pointing back from its pivot): close enough that its 30-degree turn is
+/// tens of pixels. The lever's pivot, 12 cm over the origin and 3 cm behind it.
+const LEVER: [f64; 3] = [-0.02, AT[1] + 0.12, 0.03];
+
+fn lever() -> Camera {
+    Camera {
+        position: [LEVER[0] - 0.25, LEVER[1], LEVER[2] + 0.015],
+        target: [LEVER[0], LEVER[1], LEVER[2] + 0.015],
+        fov_y_deg: 40.0,
+    }
+}
+
 fn picture(r: &mut WorldRenderer, camera: Camera, time_s: f64) -> Picture {
     r.render(&PictureRequest {
         width: W as u32,
@@ -159,6 +174,40 @@ fn differing(a: &Picture, b: &Picture) -> usize {
         .zip(b.rgba.as_chunks::<4>().0)
         .filter(|(p, q)| p.iter().zip(q.iter()).any(|(x, y)| x.abs_diff(*y) > 2))
         .count()
+}
+
+/// How many pixels of `a` and `b` differ, how many of those lie within `radius` pixels of the
+/// pixel of `point` in a picture of `camera` (the lever's neighbourhood), and how many of the
+/// rest are stray: outside it and not below it, where a part's shadow falls onto what is under
+/// it.
+fn differing_near(
+    a: &Picture,
+    b: &Picture,
+    camera: &Camera,
+    point: [f64; 3],
+    radius: usize,
+) -> (usize, usize, usize) {
+    let (cx, cy) = pixel(camera, point);
+    let mut inside = 0;
+    let mut total = 0;
+    let mut stray = 0;
+    for row in 0..a.height as usize {
+        for col in 0..a.width as usize {
+            let i = (row * a.width as usize + col) * 4;
+            let differs = (0..4).any(|c| a.rgba[i + c].abs_diff(b.rgba[i + c]) > 2);
+            if differs {
+                total += 1;
+                let dx = col as i64 - cx as i64;
+                let dy = row as i64 - cy as i64;
+                if dx * dx + dy * dy <= (radius * radius) as i64 {
+                    inside += 1;
+                } else if dy <= 0 {
+                    stray += 1;
+                }
+            }
+        }
+    }
+    (inside, total, stray)
 }
 
 fn save(name: &str, p: &Picture) {
@@ -525,4 +574,79 @@ fn held_out_and_loose_parts_show_in_the_picture() {
     moved.entity_mut(id).expect("the weapon").position = [AT[0], AT[1] + 0.01, AT[2]];
     assert_eq!(r.sync(&moved, None), Vec::<String>::new());
     assert_eq!(r.loose_items(), 0, "freed with the build");
+}
+
+/// The selector follows the fire mode (`feat/parts` met `feat/actions`,
+/// `docs/design/clips.md`): a change told by the simulation plays the lever's clip and the
+/// picture shows the lever turning, between where it was and where the state holds it; from
+/// the clip's end on the state holds it; nothing else in the picture moves.
+#[test]
+fn a_selector_change_plays_its_clip_and_then_the_state_holds_it() {
+    let Some((_guard, device, queue)) = gpu() else {
+        return;
+    };
+    let (w, id) = world("front_sight");
+    let mut r = WorldRenderer::new(device, queue);
+    r.provide_asset(ASSET, weapon());
+    assert_eq!(r.sync(&w, None), Vec::<String>::new());
+    let camera = lever();
+    let held = |state: &str| {
+        BTreeMap::from([(
+            id,
+            vec![HeldPart {
+                node: "selector".into(),
+                clip: Some(format!("selector_{state}")),
+            }],
+        )])
+    };
+    // Where the lever rests for each mode: the end of its clip.
+    r.set_held_parts(held("semi"));
+    let semi = picture(&mut r, camera, 1.0);
+    r.set_held_parts(held("auto"));
+    let auto = picture(&mut r, camera, 1.0);
+    save("render-parts-selector-semi.png", &semi);
+    save("render-parts-selector-auto.png", &auto);
+    let (inside, total, stray) = differing_near(&semi, &auto, &camera, LEVER, 80);
+    println!(
+        "LEVER pivot at pixel {:?}: {inside} pixels near the lever, {total} in all, {stray} \
+         stray",
+        pixel(&camera, LEVER)
+    );
+    assert!(inside >= 60, "the lever turned 30 degrees: {inside}");
+    assert_eq!(
+        stray, 0,
+        "nothing moved above or beside the lever: only its shadow"
+    );
+    // The simulation changed the mode to semi and told it at 1.0 s: the clip turns the lever
+    // for 0.25 s and the picture shows it on the way, from where it was (auto) towards where
+    // the state now holds it (semi).
+    r.shot(id, Shot::Selector(FireMode::Semi), 1.0, AT, None);
+    r.set_held_parts(held("semi"));
+    let early = picture(&mut r, camera, 1.05);
+    let mid = picture(&mut r, camera, 1.125);
+    let (early_auto, _, _) = differing_near(&early, &auto, &camera, LEVER, 80);
+    let (mid_auto, _, mid_stray) = differing_near(&mid, &auto, &camera, LEVER, 80);
+    let (mid_semi, _, _) = differing_near(&mid, &semi, &camera, LEVER, 80);
+    println!(
+        "LEVER playing: 0.05 s from auto {early_auto}; 0.125 s from auto {mid_auto}, from semi \
+         {mid_semi}"
+    );
+    assert!(
+        early_auto >= 20,
+        "the lever is leaving where it was: {early_auto}"
+    );
+    assert!(
+        mid_auto >= 40 && mid_semi >= 40,
+        "the lever is between the two"
+    );
+    assert_eq!(
+        mid_stray, 0,
+        "nothing moved above or beside the lever while it plays"
+    );
+    save("render-parts-selector-mid.png", &mid);
+    // From the clip's end on, the state holds it: exactly the picture of the state.
+    let after = picture(&mut r, camera, 1.25);
+    assert_eq!(differing(&after, &semi), 0, "the state holds the lever");
+    save("render-parts-selector-semi.png", &semi);
+    save("render-parts-selector-auto.png", &auto);
 }

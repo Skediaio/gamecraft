@@ -19,7 +19,7 @@ other clip too, which a host plays by name.
 | `reload_empty` | the magazine ran empty and the reload began (`shots`: `reload`), when the model has this clip | `reload_s` |
 | `reload` | the same, when the model has no `reload_empty` | `reload_s` |
 | `dry` | the trigger was pulled on an empty magazine (`shots`: `dry`) | nothing |
-| `selector_<mode>` (`selector_semi`, `selector_auto`, ...) | a change of fire mode | nothing |
+| `selector_<mode>` (`selector_semi`, `selector_auto`, ...) | a change of fire mode, where the launcher's selector declares a state of the new mode (`shots`: `selector`, `mode`) | nothing |
 | `charge`, anything else | a host plays it by name ([`WorldRenderer::play`]) | what the host gives |
 
 - Every model of the entity that has the clip plays it (its own and its attachments): a
@@ -28,9 +28,11 @@ other clip too, which a host plays by name.
   `animation.md`). On this base the simulation reports a reload only when the magazine ran
   empty, so a reload is always the empty one; a tactical reload (rounds left) would be a
   second event, and the mapping is ready for it (`playback::Shot` gains a variant).
-- **A launcher has no fire modes on this base.** The `selector_<mode>` name is agreed and
-  [`Clip::selector`] makes it; a host that knows a fire mode change plays it. When the
-  simulation gains fire modes, their change is an event like `dry` and maps to the name.
+- **A change of fire mode plays `selector_<mode>`.** The simulation puts the selector lever
+  at the state of the new mode where the launcher declares the lever with a state of that
+  name, and tells the change in `sim.step`'s `shots` (`shot: ["selector"]`, `mode`: an event
+  like `dry`, told once), which maps to the name. While the clip plays the picture shows the
+  lever turning; from its end on the state holds it (*The selector and the fire mode*).
 - `asset.list` lists a model's clips (`animations`: name, duration, channels), its nodes and
   its levels, which is the model check of today.
 
@@ -121,9 +123,9 @@ its weapon's model and the states it holds:
   back**, and it stays back through the reload (`reload_empty` ends on that pose) until
   `launcher.charge` sends it home, as a hand racks the charging handle; the next shot that
   empties the magazine holds it back again.
-- `selector`: `at_start` and one state per fire mode, each with its clip. Fire modes are not on
-  this base: the selector is data a pack declares and a clip shows. It moves only by
-  `launcher.part`.
+- `selector`: `at_start` and one state per fire mode, each with its clip. **The lever follows
+  the fire mode** (*The selector and the fire mode*): each change of mode puts it at the state
+  of the new mode, where the launcher declares one; `launcher.part` moves it by hand too.
 
 The simulation keeps the state of every declared part (`gamecraft_sim::parts::PartStates`) and
 moves it by what the launcher does; the states are in the state hash, under the mark
@@ -136,9 +138,42 @@ follow the shots, there is nothing to set.
 In the picture, the pose of the weapon is made as before, then `hold_parts` poses each declared
 node on the last pose of its state's clip (`Animation::separable` made the node a list of its
 own when no clip moves it): the bolt carrier 10 cm back, the cover swung up 110 degrees about
-the hinge on its top edge. `crates/gamecraft-engine/tests/parts_cmds.rs` covers the commands,
+the hinge on its top edge. A play live at the time that keys the node shows instead, so a
+state's clip is seen turning before the state holds it (the selector below).
+`crates/gamecraft-engine/tests/parts_cmds.rs` covers the commands,
 the refusal sentences, the undo step and the journal replay; `crates/gamecraft-sim/tests/parts.rs`
 the states and the hash.
+
+## The selector and the fire mode
+
+Built 2026-12-02, when `feat/parts` met `feat/actions` on `integration/s45`: the parts branch
+made the lever data a pack sets by `launcher.part`, and the actions branch gave a launcher fire
+modes (`fire_modes`, the `fire_mode` press, `docs/decisions.md` 2026-12-02) without a lever.
+They meet in the simulation:
+
+- **The lever follows the mode.** Each press of `fire_mode` steps the mode
+  (`Settings::next_mode`) and puts the selector at the state of the new mode when
+  `launcher.parts.selector` declares a state of that mode's name (`semi`, `auto`, ...). At the
+  start of a world the lever is on the launcher's first mode the same way, so `at_start` stands
+  only for a launcher without modes or without a state for its first mode. A mode the lever
+  has no state for leaves it where it is; a lever already there moves nothing. The
+  state is held state as before: in the hash, shown by `sim.state` and `entity.get`, and
+  `launcher.part` still moves it by hand. A launcher without parts keeps none of this and
+  hashes as it did before (a pinned hash in `crates/gamecraft-sim/tests/parts.rs`).
+- **The change is told once, in `shots`.** `sim.step` hands out `{entity, tick, at_s, point,
+  shot: ["selector"], mode}` when the lever moved, as a pull on an empty magazine is told:
+  not again while nothing else was fired, and never while the lever stands. The window turns
+  it into `Shot::Selector(mode)`, every model of the entity with `selector_<mode>` plays it,
+  as authored (no cycle to fit to), and from the clip's end on the state holds the lever. A
+  model without the clip simply shows the lever where the state holds it.
+- **The clip is authored from the rest pose** (`selector_semi`: 0 to 30 degrees in 0.25 s,
+  `selector_auto`: 0 to 60), so the lever starts a play at the clip's first frame, not where it
+  was. Blending from the pose before is the playback's to do (VisionCraft), not a second set of
+  clips per pair of modes.
+
+`crates/gamecraft-sim/tests/parts.rs` has the states, the telling and the hash;
+`crates/gamecraft-engine/tests/parts_cmds.rs` the commands and `shots` through `sim.step`;
+`crates/gamecraft-render/tests/parts.rs` the picture (`render-parts-selector-{semi,auto,mid}.png`).
 
 ## Loose parts
 
@@ -180,7 +215,7 @@ the magazine's while an empty reload is under way (`Sim::out_nodes`). An out nod
 ## Open
 
 - Loose parts in first person from the held weapon's own frame (above).
-- A selector that follows a fire mode: the fire modes are not on this base; the selector is
-  data and a clip until they are.
+- A change of fire mode blending from where the lever was (it starts at the clip's first
+  frame today): the playback's to do, with a clip per pair of modes as the way of last resort.
 - A slower-than-authored clip on request of the data (a `rate` in `extras.gamecraft`), when a
   game asks for it.
