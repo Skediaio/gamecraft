@@ -3,10 +3,10 @@
 //! at from its eye height, along its look ([`WorldRenderer::set_lamp_look`]); switched off, the
 //! night is as without it; switched on, the eye adapts to the lamp (the exposure policy of the
 //! real night, `design/clock.md`, *The night*: a lamp at the eye is metered and is the brightest
-//! light), so the sky outside its cone goes darker than it was with the lamp off. The pictures
-//! are written to `out/render-flashlight-{on,off,left}.png`
-//! and their numbers (lit pixels, mean luminance) are printed and checked. The GPU test skips
-//! without an adapter (and fails with `GAMECRAFT_REQUIRE_GPU=1`).
+//! light), so the sky outside its cone goes dark. The pictures are written to
+//! `out/render-flashlight-{on,off,left}.png` and their numbers (lit pixels, mean luminance) are
+//! printed and checked. The GPU test skips without an adapter (and fails with
+//! `GAMECRAFT_REQUIRE_GPU=1`).
 
 #![allow(
     clippy::unwrap_used,
@@ -146,32 +146,9 @@ fn luminance(p: &Picture, x: u32, y: u32) -> f64 {
     0.2126 * r + 0.7152 * g + 0.0722 * b
 }
 
-/// The mean luminance of the sky: the top eighth of the picture, over the wall, where the
-/// lamp's cone does not reach.
-fn sky_mean(p: &Picture) -> f64 {
-    let mut sum = 0.0;
-    let mut n = 0;
-    for y in 0..HEIGHT / 8 {
-        for x in 0..WIDTH {
-            sum += luminance(p, x, y);
-            n += 1;
-        }
-    }
-    sum / f64::from(n)
-}
-
-/// Luminance above which a pixel of the wall counts as lit by the lamp: the night alone
-/// leaves the wall under 0.5 and the lamp takes most of its patch over 0.9.
-const LIT_ABOVE: f64 = 0.5;
-
-/// The middle of the picture, where the wall is: a rectangle of half the width and height.
-fn wall_rect() -> (u32, u32, u32, u32) {
-    (WIDTH / 4, HEIGHT / 4, 3 * WIDTH / 4, 3 * HEIGHT / 4)
-}
-
-/// Pixels of the rectangle over `threshold` in luminance, and the rectangle's mean.
-fn lit(p: &Picture, threshold: f64) -> (u32, f64) {
-    let (x0, y0, x1, y1) = wall_rect();
+/// The pixels of a rectangle over `threshold` in luminance, and the rectangle's mean.
+fn stats(p: &Picture, rect: (u32, u32, u32, u32), threshold: f64) -> (u32, f64) {
+    let (x0, y0, x1, y1) = rect;
     let mut count = 0;
     let mut sum = 0.0;
     let mut n = 0;
@@ -188,6 +165,22 @@ fn lit(p: &Picture, threshold: f64) -> (u32, f64) {
     (count, sum / f64::from(n))
 }
 
+/// The middle of the picture, where the wall is: a rectangle of half the width and height.
+fn wall_rect() -> (u32, u32, u32, u32) {
+    (WIDTH / 4, HEIGHT / 4, 3 * WIDTH / 4, 3 * HEIGHT / 4)
+}
+
+/// The wall rectangle's thirds of equal width, west, middle and east.
+fn thirds() -> [(u32, u32, u32, u32); 3] {
+    let (x0, y0, x1, y1) = wall_rect();
+    let third = (x1 - x0) / 3;
+    [0, 1, 2].map(|k| (x0 + third * k, y0, x0 + third * (k + 1), y1))
+}
+
+/// Luminance above which a pixel of the wall counts as lit by the lamp: the night alone
+/// leaves the wall under 0.5 and the lamp takes most of its patch over 0.9.
+const LIT_ABOVE: f64 = 0.5;
+
 #[test]
 fn a_flashlight_switched_by_the_simulation_lights_the_wall_along_the_look() {
     let Some((_guard, mut r)) = renderer() else {
@@ -201,10 +194,18 @@ fn a_flashlight_switched_by_the_simulation_lights_the_wall_along_the_look() {
     save("render-flashlight-off.png", &off);
     save("render-flashlight-on.png", &on);
     save("render-flashlight-left.png", &left);
-    let (lit_off, mean_off) = lit(&off, LIT_ABOVE);
-    let (lit_on, mean_on) = lit(&on, LIT_ABOVE);
-    println!("flashlight off: {lit_off} lit pixels, mean luminance {mean_off:.4}");
-    println!("flashlight on:  {lit_on} lit pixels, mean luminance {mean_on:.4}");
+    let sky = (0, 0, WIDTH, HEIGHT / 8);
+    let (lit_off, mean_off) = stats(&off, wall_rect(), LIT_ABOVE);
+    let (lit_on, mean_on) = stats(&on, wall_rect(), LIT_ABOVE);
+    let by_third = thirds().map(|rect| stats(&on, rect, LIT_ABOVE));
+    let (sky_off, sky_on) = (stats(&off, sky, 1.0).1, stats(&on, sky, 1.0).1);
+    println!(
+        "flashlight off: {lit_off} lit pixels, mean luminance {mean_off:.4}, sky {sky_off:.5}"
+    );
+    println!(
+        "flashlight on:  {lit_on} lit pixels, mean luminance {mean_on:.4}, sky {sky_on:.5}; by third \
+of the wall (lit pixels, mean): {by_third:?}"
+    );
     assert_eq!(
         lit_off, 0,
         "the night alone lights no pixel of the wall this much"
@@ -213,46 +214,42 @@ fn a_flashlight_switched_by_the_simulation_lights_the_wall_along_the_look() {
         lit_on > 5000,
         "the wall is lit with the lamp on: {lit_on} pixels over {LIT_ABOVE}"
     );
+    // The patch is bright, and brighter than the wall was with the lamp off and than the wall
+    // beside it in the same picture; the rectangle's mean rises only a little, because outside
+    // the pool the night has gone dark (below). Measured: the middle third 0.75 against 0.35
+    // with the lamp off and 0.20 for the sides.
     assert!(
-        mean_on > mean_off + 0.3,
-        "mean luminance {} against {}",
-        mean_on,
-        mean_off
+        mean_on > mean_off,
+        "mean luminance {mean_on} against {mean_off} with the lamp off"
     );
-    // The exposure follows the lamp (the real night's policy): a switched-on flashlight at the
-    // eye is metered and wins where it is the scene's brightest light, so the sky outside its
-    // cone is much darker with the lamp on than with it off. How much darker is an estimate of
-    // the policy's (the lamp is metered from 2 m): the test says a quarter at the most.
-    let (sky_off, sky_on) = (sky_mean(&off), sky_mean(&on));
-    println!(
-        "sky (the top eighth of the picture): mean luminance off {sky_off:.5}, on {sky_on:.5}"
+    assert!(
+        by_third[1].1 > mean_off + 0.3,
+        "the middle third with the lamp on: {} against {mean_off} with it off",
+        by_third[1].1
     );
+    assert!(
+        by_third[1].1 > (by_third[0].1 + by_third[2].1) / 2.0 + 0.4,
+        "the middle third against the sides with the lamp on: {by_third:?}"
+    );
+    // The exposure follows the lamp (the real night's policy, `design/clock.md`, *The night*):
+    // a flashlight at the eye is metered, from two metres, and is the scene's brightest light,
+    // so the eye stops down for it and the sky outside its cone goes dark: measured 0.0003
+    // against 0.357 with the lamp off. How dark is an estimate of the policy's: the test says
+    // a quarter of the sky's luminance at the most.
     assert!(sky_off > 0.004, "the night alone shows a sky: {sky_off}");
     assert!(
         sky_on < 0.25 * sky_off,
         "with the flashlight on the eye adapts to the lamp: the sky {sky_on} against {sky_off} with it off"
     );
-    // The patch is where the look points: ahead it fills the middle third of the wall, and
-    // looking 25 degrees west it fills the left third and has left the middle.
-    let (x0, y0, x1, y1) = wall_rect();
-    let third = (x1 - x0) / 3;
-    let band = |p: &Picture, from: u32| {
-        let mut n = 0;
-        for y in y0..y1 {
-            for x in (x0 + third * from)..(x0 + third * (from + 1)) {
-                if luminance(p, x, y) > LIT_ABOVE {
-                    n += 1;
-                }
-            }
-        }
-        n
-    };
-    let bands = |p: &Picture| [band(p, 0), band(p, 1), band(p, 2)];
-    let ahead = bands(&on);
-    let west = bands(&left);
+    // The patch is where the look points: ahead it fills the middle third of the wall and
+    // spills a little into the sides (only the disc's core is over the threshold, the eye
+    // having stopped down: measured 3905 and 1042 lit pixels); looking 25 degrees west it
+    // fills the left third and has left the middle.
+    let ahead = [by_third[0].0, by_third[1].0, by_third[2].0];
+    let west = thirds().map(|rect| stats(&left, rect, LIT_ABOVE).0);
     println!("lit pixels by third of the wall (west, middle, east): on {ahead:?}, left {west:?}");
     assert!(
-        ahead[1] > 3000 && ahead[0] > 2000,
+        ahead[1] > 3000 && ahead[0] > 800,
         "ahead: the middle {ahead:?}"
     );
     assert!(

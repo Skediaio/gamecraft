@@ -18,12 +18,13 @@
 use gamecraft::game::Game;
 use gamecraft::input::{Key, LOOK_DEG_PER_PIXEL, MAX_LOOK_PIXELS};
 use gamecraft::rig::ViewMode;
+use gamecraft_engine::controls::Input;
 use gamecraft_engine::example_world;
 use gamecraft_render::Cycle;
 use gamecraft_sim::DT;
 use gamecraft_world::Focus;
 use gamecraft_world::attachments::Attachment;
-use gamecraft_world::{Component, EntityId, Launcher, Model, World};
+use gamecraft_world::{Component, EntityId, Launcher, Light, Model, World};
 use serde_json::{Value, json};
 
 fn close(a: f64, b: f64, tolerance: f64) -> bool {
@@ -268,6 +269,90 @@ fn world_with_binoculars_and_a_gun() -> World {
             ..Launcher::default()
         }));
     world
+}
+
+/// The example world with Scout carrying the binoculars and a flashlight that is off.
+fn world_with_binoculars_and_a_flashlight() -> World {
+    let mut world = world_with(binoculars());
+    let scout = world.find("Scout").unwrap();
+    world
+        .entity_mut(scout)
+        .unwrap()
+        .set_component(Component::Light(Light {
+            cone_deg: Some(40.0),
+            on: false,
+            ..Light::default()
+        }));
+    world
+}
+
+/// Whether the player's flashlight shines by the simulation's word (`None` while it carries
+/// no light).
+fn lamp_on(game: &mut Game, player: EntityId) -> Option<bool> {
+    let reply = game
+        .session_mut()
+        .run("sim.state", &json!({"hash": false}))
+        .unwrap();
+    reply["characters"]
+        .as_array()
+        .and_then(|list| list.iter().find(|c| c["id"] == json!(player.0)))
+        .and_then(|c| c.get("lamp_on"))
+        .and_then(Value::as_bool)
+}
+
+/// The raised view keeps the player's hands off the trigger and the sights, not off the rest
+/// of what they carry (`game.rs`, `send_input`): a press of the flashlight's key switches the
+/// lamp while the view is raised and the renderer is handed the switched lamp, while the
+/// trigger held all along fires nothing.
+#[test]
+fn while_a_view_is_raised_the_flashlight_switches_and_the_trigger_still_fires_nothing() {
+    let mut game = playing(world_with_binoculars_and_a_flashlight());
+    let player = scout(&game);
+    assert_eq!(
+        lamp_on(&mut game, player),
+        Some(false),
+        "off, as the document says"
+    );
+    game.fire(true);
+    game.key(Key::RaiseHeld, true);
+    frames(&mut game, 0.1);
+    assert!(game.held_view_asked_now());
+    game.input(Input::KeyL, true);
+    frames(&mut game, 0.1);
+    assert_eq!(
+        stored(&game)["fire"],
+        json!(false),
+        "raised: the trigger held fires nothing"
+    );
+    assert_eq!(
+        lamp_on(&mut game, player),
+        Some(true),
+        "and the press of the flashlight still reaches the simulation"
+    );
+    let (lamps, look) = game.lamps();
+    assert_eq!(lamps.get(&player), Some(&true), "handed to the renderer");
+    assert_eq!(
+        look.map(|(id, _)| id),
+        Some(player),
+        "along the player's look"
+    );
+    game.input(Input::KeyL, false);
+    frames(&mut game, 0.1);
+    assert_eq!(
+        lamp_on(&mut game, player),
+        Some(true),
+        "let go: the lamp stays on"
+    );
+    game.input(Input::KeyL, true);
+    frames(&mut game, 0.1);
+    assert_eq!(
+        lamp_on(&mut game, player),
+        Some(false),
+        "a second press, raised or not: off"
+    );
+    game.input(Input::KeyL, false);
+    game.key(Key::RaiseHeld, false);
+    game.fire(false);
 }
 
 /// The two rules of the window's field of view meet (the merge of the held view with the
