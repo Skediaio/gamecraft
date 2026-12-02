@@ -61,10 +61,51 @@ fn session_with_body(playing: bool) -> Session {
     s
 }
 
+/// Commands whose example needs a launcher with held parts: the example world's Scout
+/// declares none (giving it some would change its hash), so they run on the example world
+/// with the parts declared on Scout's launcher before the session starts, which is no undo
+/// step.
+const NEEDS_PARTS: &str = "launcher.";
+
+fn session_with_parts(playing: bool) -> Session {
+    use gamecraft_world::{Component, EntityId, Part, Parts, SelectorPart};
+    let mut world = example().document().clone();
+    let states = |list: &[(&str, Option<&str>)]| {
+        list.iter()
+            .map(|(s, c)| (s.to_string(), c.map(str::to_string)))
+            .collect()
+    };
+    let scout = world.entity_mut(EntityId(3)).unwrap();
+    let mut launcher = scout.launcher().unwrap().clone();
+    launcher.parts = Some(Box::new(Parts {
+        cover: Some(Part {
+            node: "port_cover".into(),
+            states: states(&[("open", Some("cover_open"))]),
+        }),
+        bolt: Some(Part {
+            node: "bolt_carrier".into(),
+            states: states(&[("back", Some("bolt_back"))]),
+        }),
+        selector: Some(SelectorPart {
+            node: "selector".into(),
+            at_start: "semi".into(),
+            states: states(&[("semi", None), ("auto", Some("selector_auto"))]),
+        }),
+    }));
+    scout.set_component(Component::Launcher(launcher));
+    let mut s = Session::new(world);
+    if playing {
+        s.run("sim.start", &serde_json::json!({})).unwrap();
+    }
+    s
+}
+
 fn session_for(name: &str, scope: Scope) -> Session {
     let needs_timer = name.starts_with(NEEDS_TIMER) && name != "timer.add";
     if needs_timer {
         session_with_timer(scope == Scope::Play)
+    } else if name.starts_with(NEEDS_PARTS) {
+        session_with_parts(scope == Scope::Play)
     } else if name.starts_with(NEEDS_BODY) {
         session_with_body(scope == Scope::Play)
     } else if scope == Scope::Play && !RUN_WITHOUT_SIMULATION.contains(&name) {

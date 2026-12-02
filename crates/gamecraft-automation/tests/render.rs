@@ -12,8 +12,9 @@
 mod common;
 
 use common::*;
-use gamecraft_automation::{CameraRequest, base64};
-use gamecraft_world::EntityId;
+use gamecraft_automation::{CameraRequest, Host, base64};
+use gamecraft_engine::{LooseState, PartState};
+use gamecraft_world::{EntityId, LocalFrame, ModelBounds, NodeBounds, NodePart, Socket};
 use serde_json::json;
 
 #[test]
@@ -498,4 +499,211 @@ fn a_playing_character_is_seen_from_where_its_posture_puts_its_eyes() {
     );
     // The head turns 50 degrees left of the facing (prone, it may turn 60).
     assert_eq!(eye.looking_deg, scout.rotation_y_deg + 50.0);
+}
+
+/// A rifleman with the example weapon's parts on a flat range, its model measured by the
+/// host: the muzzle, the port and the well, the case and the magazine.
+fn range() -> Host {
+    let mut h = empty_host();
+    ok(
+        &mut h,
+        "terrain.set",
+        json!({"kind": "flat", "size_m": 256, "cell_m": 4}),
+    );
+    ok(
+        &mut h,
+        "entity.add",
+        json!({"name": "Rifleman", "at": [0, 0], "components": [
+            {"type": "character"},
+            {"type": "model", "asset": "models/rifle.glb"},
+            {"type": "launcher", "rate_s": 0.1, "magazine": 2, "reload_s": 1, "dispersion_mrad": 0,
+             "parts": {
+                "cover": {"node": "port_cover", "states": {"closed": null, "open": "cover_open"}},
+                "bolt": {"node": "bolt_carrier", "states": {"home": null, "back": "bolt_back"}},
+                "selector": {"node": "selector", "at_start": "semi",
+                             "states": {"semi": null, "auto": "selector_auto"}}},
+             "ejects": {"node": "case", "socket": "eject_port", "speed_mps": 3, "spin_rps": 4,
+                        "mass_kg": 0.01, "life_s": 10},
+             "drops": {"node": "magazine", "mass_kg": 0.2, "life_s": 30}}]}),
+    );
+    let s = h.session_mut();
+    s.set_model_bounds(
+        [(
+            "models/rifle.glb".to_string(),
+            ModelBounds {
+                min: [-0.05, -0.1, -0.8],
+                max: [0.05, 0.2, 0.05],
+            },
+        )]
+        .into(),
+    );
+    s.set_model_nodes(
+        [(
+            "models/rifle.glb".to_string(),
+            [
+                (
+                    "case".to_string(),
+                    NodePart {
+                        position: [0.02, 0.155, -0.10],
+                        rotation: [0.0, 0.0, 0.0, 1.0],
+                        bounds: Some(NodeBounds {
+                            min: [0.015, 0.135, -0.12],
+                            max: [0.025, 0.175, -0.08],
+                        }),
+                    },
+                ),
+                (
+                    "magazine".to_string(),
+                    NodePart {
+                        position: [0.0, 0.1, -0.08],
+                        rotation: [0.0, 0.0, 0.0, 1.0],
+                        bounds: Some(NodeBounds {
+                            min: [-0.015, 0.0, -0.11],
+                            max: [0.015, 0.2, -0.05],
+                        }),
+                    },
+                ),
+            ]
+            .into(),
+        )]
+        .into(),
+    );
+    let socket = |position: [f64; 3]| Socket {
+        position,
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        joint: None,
+        local: LocalFrame::IDENTITY,
+        hides: Vec::new(),
+        covers: Vec::new(),
+    };
+    s.set_model_sockets(
+        [(
+            "models/rifle.glb".to_string(),
+            [
+                ("muzzle".to_string(), socket([0.0, 0.13, -0.75])),
+                ("eject_port".to_string(), socket([0.02, 0.155, -0.10])),
+                ("magazine_well".to_string(), socket([0.0, 0.1, -0.08])),
+            ]
+            .into(),
+        )]
+        .into(),
+    );
+    h
+}
+
+fn part(node: &str, clip: Option<&str>) -> PartState {
+    PartState {
+        node: node.into(),
+        clip: clip.map(str::to_string),
+    }
+}
+
+/// A picture takes what the simulation has of the launchers' separable parts
+/// (`docs/design/clips.md`): the parts held by state with the clip whose last pose they hold,
+/// the loose parts where their bodies lie, and the nodes of the weapon's model that are out.
+#[test]
+fn a_picture_takes_the_parts_the_simulation_holds_and_throws() {
+    let (mut h, seen) = host_with_pictures(range());
+    let id = EntityId(1);
+    // Nothing plays: nothing to draw.
+    ok(&mut h, "view.render", json!({}));
+    assert_eq!(
+        seen.borrow().last().unwrap().request.parts,
+        Default::default()
+    );
+    ok(&mut h, "sim.start", json!({}));
+    // Two shots empty the magazine: the cover is held open, the bolt held back, a case came
+    // out of each shot and the magazine dropped; the weapon's case and magazine are out.
+    ok(&mut h, "sim.fire", json!({"entity": "Rifleman"}));
+    ok(&mut h, "sim.step", json!({"ticks": 7}));
+    ok(&mut h, "sim.fire", json!({"entity": "Rifleman"}));
+    ok(&mut h, "view.render", json!({}));
+    let request = seen.borrow().last().unwrap().request.clone();
+    assert_eq!(
+        request.parts.held,
+        vec![(
+            id,
+            vec![
+                part("port_cover", Some("cover_open")),
+                part("bolt_carrier", Some("bolt_back")),
+                part("selector", None),
+            ]
+        )],
+        "{:?}",
+        request.parts.held
+    );
+    let nodes: Vec<&str> = request
+        .parts
+        .loose
+        .iter()
+        .map(|p| p.node.as_str())
+        .collect();
+    assert_eq!(
+        nodes,
+        ["case", "case", "magazine"],
+        "{:?}",
+        request.parts.loose
+    );
+    assert_eq!(
+        request.parts.out,
+        vec![(id, vec!["case".to_string(), "magazine".to_string()])]
+    );
+    // Where the simulation has them, exactly.
+    let live = h.session().live().unwrap();
+    let loose: Vec<LooseState> = live
+        .loose_parts()
+        .iter()
+        .map(|p| LooseState {
+            asset: p.asset.clone(),
+            node: p.node.clone(),
+            position: p.pose.position,
+            rotation: p.pose.rotation,
+        })
+        .collect();
+    assert_eq!(request.parts.loose, loose);
+    assert_eq!(request.parts.loose[0].asset, "models/rifle.glb");
+    // Before anything moved: the second case is at the port and the magazine at the well,
+    // where a picture draws the rifle: on the entity's frame, the model's origin at the
+    // entity (the port 15.5 cm above it, 2 cm to the right and 10 cm behind; the well 5.5 cm
+    // lower).
+    let (second, magazine) = (
+        request.parts.loose[1].position,
+        request.parts.loose[2].position,
+    );
+    let near = |a: [f64; 3], b: [f64; 3]| {
+        (a[0] - b[0]).abs() < 1e-6 && (a[1] - b[1]).abs() < 1e-6 && (a[2] - b[2]).abs() < 1e-6
+    };
+    assert!(near(second, [0.02, 0.155, -0.10]), "{second:?}");
+    assert!(near(magazine, [0.0, 0.10, -0.08]), "{magazine:?}");
+    // The reload ends: the new magazine is in (only the cases are out), the bolt is still
+    // held back until it is charged.
+    ok(&mut h, "sim.step", json!({"ticks": 60}));
+    ok(&mut h, "view.render", json!({}));
+    let request = seen.borrow().last().unwrap().request.clone();
+    assert_eq!(request.parts.out, vec![(id, vec!["case".to_string()])]);
+    assert!(
+        request.parts.held[0]
+            .1
+            .contains(&part("bolt_carrier", Some("bolt_back")))
+    );
+    ok(&mut h, "launcher.charge", json!({"entity": "Rifleman"}));
+    ok(&mut h, "view.render", json!({}));
+    let request = seen.borrow().last().unwrap().request.clone();
+    assert!(
+        request.parts.held[0]
+            .1
+            .contains(&part("bolt_carrier", None))
+    );
+    // Ten seconds on the cases are gone: the weapon is whole again.
+    ok(&mut h, "sim.step", json!({"seconds": 11}));
+    ok(&mut h, "view.render", json!({}));
+    let request = seen.borrow().last().unwrap().request.clone();
+    let nodes: Vec<&str> = request
+        .parts
+        .loose
+        .iter()
+        .map(|p| p.node.as_str())
+        .collect();
+    assert_eq!(nodes, ["magazine"]);
+    assert!(request.parts.out.is_empty(), "{:?}", request.parts.out);
 }

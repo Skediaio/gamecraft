@@ -125,7 +125,8 @@ pub use body::{
 pub use cable::{Cable, PlacedCable};
 pub use camera::{CAMERA_FOV_DEFAULT_DEG, Camera};
 pub use combat::{
-    Behaviour, BehaviourMode, FireMode, Fragmentation, Health, Launcher, WalkStyle, is_event_name,
+    Behaviour, BehaviourMode, DROPS_ON, Drops, Ejects, FireMode, Fragmentation, Health, Launcher,
+    Part, PartRole, PartStates, Parts, SelectorPart, WalkStyle, is_event_name,
 };
 pub use component::{
     Character, Component, Interactable, Light, Plant, Shape, ShapeCollider, ShapeKind, Tags, Zone,
@@ -157,8 +158,8 @@ pub use limits::is_action_name;
 pub use material::{MadeOf, Material, is_material_name};
 pub use model::{
     EMISSIVE_STRENGTH_MAX, Emissive, IMAGE_EXTENSIONS, MAX_ASSET_PATH_CHARS, MAX_MODEL_LOD_LEVELS,
-    MODEL_EXTENSIONS, Model, ModelBounds, ModelBox, ModelCollider, is_asset_path, is_image_path,
-    is_model_path,
+    MAX_MODEL_NODES, MODEL_EXTENSIONS, Model, ModelBounds, ModelBox, ModelCollider, NodeBounds,
+    NodePart, NodeParts, Nodes, is_asset_path, is_image_path, is_model_path,
 };
 pub use prefab::{GroundBox, Prefab, PrefabChild, Spawn, Spawned, components_box, prefab_box};
 pub use road::{

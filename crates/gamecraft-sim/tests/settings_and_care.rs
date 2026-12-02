@@ -40,6 +40,9 @@ fn rifle() -> Launcher {
         fragmentation: None,
         sound_event: None,
         burst_shots: None,
+        parts: None,
+        ejects: None,
+        drops: None,
     }
 }
 

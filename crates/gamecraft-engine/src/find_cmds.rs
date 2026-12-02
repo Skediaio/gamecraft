@@ -3,6 +3,7 @@
 use crate::combat_cmds::{BEHAVIOUR_DOC, behaviour_json, health_json, magazine_json};
 use crate::error::{CommandError, bad, failed};
 use crate::params::Params;
+use crate::parts_cmds::{LOOSE_DOC, PARTS_DOC};
 use crate::session::{Handler, Registration, Session};
 use crate::spec::{CommandSpec, ParamType as T, param, spec};
 use gamecraft_world::{Component, Entity};
@@ -32,7 +33,7 @@ fn get_spec() -> CommandSpec {
         "Everything about one entity of the current world (the running world while playing): \
          its placement, its layer, its prefab and overrides, its parent and children, its effective \
          components, the ground beneath it, its health, and while playing a \
-         character's body and stored input, its behaviour's state and its launcher's magazine.",
+         character's body and stored input, its behaviour's state, and its launcher's          magazine, held parts and the loose parts in the world.",
         vec![
             param(
                 "id",
@@ -52,7 +53,9 @@ fn get_spec() -> CommandSpec {
              {{forward, right, yaw_deg, pitch_deg, run, jump, interact, fire}} (the input \
              stored for a character while playing), health: null | {{max, current, armor, \
              down}}, behaviour: null | {BEHAVIOUR_DOC} (while playing), magazine: null | \
-             {{left, shots, ready_in_s, reloading}} (a launcher while playing)}}"
+             {{left, shots, ready_in_s, reloading}} (a launcher while playing), parts: null | \
+             {{{PARTS_DOC}}} (a launcher's held parts while it declares them), loose: \
+             [{LOOSE_DOC}] (the spent cases and magazines in the world, while playing)}}"
         ),
         json!({"id": "Scout"}),
     )
@@ -75,7 +78,7 @@ fn get(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
         Some(i) => serde_json::to_value(i).map_err(failed)?,
         None => Value::Null,
     };
-    Ok(json!({
+    let mut answer = json!({
         "id": id.0,
         "name": entity.name,
         "position": entity.position,
@@ -97,7 +100,14 @@ fn get(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
         "health": health_json(entity),
         "behaviour": session.live().map_or(Value::Null, |sim| behaviour_json(sim, id)),
         "magazine": session.live().map_or(Value::Null, |sim| magazine_json(sim, id)),
-    }))
+    });
+    // Only a launcher with held parts lists their state.
+    if let Some(sim) = session.live()
+        && let Value::Object(fields) = &mut answer
+    {
+        crate::parts_cmds::put_parts(fields, sim, id);
+    }
+    Ok(answer)
 }
 
 fn find_spec() -> CommandSpec {

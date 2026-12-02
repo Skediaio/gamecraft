@@ -679,11 +679,16 @@ the store in place*).
   parts that move are **nodes of their own**, named `bolt_carrier`, `charging_handle`,
   `trigger`, `selector`, `port_cover`, `magazine`, `mag_follower`, `round_top`,
   `round_chambered`, `case`, with a `_LOD<n>` suffix where the part has levels (one channel on
-  the finest level drives every level); the **sockets** are empty nodes `muzzle`, `eject_port`
-  (+X the ejection direction), `magazine_well` and `sight`; the **clips** are `fire`, `dry`,
-  `reload`, `reload_empty`, `charge` and `selector_<mode>`, keyframes on the part nodes from
-  frame 0, and the engine plays each when the launcher does the thing, fitted to `rate_s` and
-  `reload_s`. The file is Y up, in metres, the barrel along -Z, a part's origin at its pivot;
+  the finest level drives every level); the **sockets** are the `socket_<name>` nodes of
+  `attachments.md`: `socket_muzzle`, `socket_eject_port` (+X the ejection direction),
+  `socket_magazine_well` and `socket_sight`, read by name without the prefix (the engine reads
+  `sight` for the hold and `eject_port` and `magazine_well` for the loose parts); the **clips**
+  are `fire`, `dry`, `reload`, `reload_empty`, `charge` and `selector_<mode>`, keyframes on the
+  part nodes from frame 0, and the engine plays each when the launcher does the thing, fitted
+  to `rate_s` and `reload_s`. What the launcher **separates** it declares in its data: `parts`
+  (the cover, the bolt, the selector: a node and the states it holds), `ejects` (a spent case
+  out of the port on every shot) and `drops` (the magazine on an empty reload), with the clips
+  of the states (`cover_open`, `bolt_back`); `clips.md`, *Held part states* and *Loose parts*. The file is Y up, in metres, the barrel along -Z, a part's origin at its pivot;
   the exporter's defaults (Blender's glTF exporter, +Y up) need no conversion. The engine's own
   example is `examples/models/example-weapon.glb`, made by `tools/models/example_weapon.py`.
 

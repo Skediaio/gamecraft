@@ -66,11 +66,17 @@ clip is read from the model at the time it plays.
   with the same translation at the same time, and a clip that targets a node absent from a
   level (a `charging_handle` that only the finest level draws) is fine: nothing moves there.
   A clip with a channel on two levels of one part keeps the first and says so in `problems`.
-- **Sockets** are empty nodes, never drawn, in the model's own axes: `muzzle`, `eject_port`
-  (its +X is the ejection direction), `magazine_well`, `sight` (-Z the sight line, as the
-  hold's). They are the convention's places, for a pack and its scripts; the engine reads
-  `sight` for the hold (`held-weapon.md`) and the others are listed with the nodes. Mount
-  points for attachments are the `socket_<name>` nodes of `attachments.md`, another thing.
+- **Sockets** are the `socket_<name>` nodes of `attachments.md`, read by name without the
+  prefix: `socket_muzzle`, `socket_eject_port` (its +X is the ejection direction),
+  `socket_magazine_well`, `socket_sight` (-Z the sight line, as the hold's), empty nodes in
+  the model's own axes, never drawn. They are the convention's places, for a pack and its
+  scripts: the engine reads `sight` for the hold (`held-weapon.md`), `eject_port` and
+  `magazine_well` for the loose parts (*Loose parts*), and lists them with the nodes. A bare
+  `muzzle` or `eject_port` node is not a socket: the host reads no socket without the prefix.
+- **A named part is a list of its own** ([`Animation::separable`]): the nodes a launcher
+  names in its `parts`, `ejects` or `drops` are separated from the model's prims whether a
+  clip moves them or not, so a state can hold their pose and a loose part can be drawn on its
+  own; their coarser levels stand in for the finest, as for a channel.
 - The frame is glTF's: Y up, metres, the barrel along -Z as an entity faces, the origin of a
   part at its pivot.
 
@@ -78,11 +84,15 @@ clip is read from the model at the time it plays.
 
 `examples/models/example-weapon.glb` is made by `tools/models/example_weapon.py` (headless
 Blender 5.2 LTS, the version the build server keeps; the same bytes on every run, checked
-with `cmp`): nineteen boxes, two levels for the receiver, the barrel, the stock, the grip,
-the bolt carrier and the magazine, the four sockets, and the clips `fire` (0.12 s), `dry`
-(0.15 s), `reload` (0.9 s), `reload_empty` (1.5 s), `charge` (0.5 s), `selector_semi` and
+with `cmp`): twenty boxes, two levels for the receiver, the barrel, the stock, the grip,
+the bolt carrier, the port cover and the magazine, the four sockets (`socket_muzzle`,
+`socket_eject_port`, `socket_magazine_well`, `socket_sight`), and the nine clips `fire`
+(0.12 s), `dry` (0.15 s), `reload` (0.9 s), `reload_empty` (1.5 s, ending with the bolt held
+back), `charge` (0.5 s), `cover_open` (0.08 s), `bolt_back` (0.2 s), `selector_semi` and
 `selector_auto` (0.25 s), keyed on `bolt_carrier_LOD0`, `charging_handle`, `trigger`,
-`selector`, `magazine_LOD0` and `case`. No body, no hands. `crates/gamecraft-render/tests/clips.rs`
+`selector`, `port_cover`, `magazine_LOD0` and `case`. No body, no hands. Its tests declare
+the cover, the bolt and the selector as parts, and the case and the magazine as loose parts
+(`crates/gamecraft-render/tests/parts.rs`). `crates/gamecraft-render/tests/clips.rs`
 reads it, lists what `asset.list` says of it, checks that both levels of the bolt carrier
 move with one channel and that the top round rides its magazine, and draws it at the start
 and the middle of `fire` (33 px of travel for 10 cm at 1 m, `out/render-example-weapon-{rest,middle}.png`).
@@ -95,12 +105,82 @@ and the middle of `fire` (33 px of travel for 10 cm at 1 m, `out/render-example-
   `shots` (`Game::note_shots`) and hands them over with each.
 - A play starts at the event's time (the tick times the step), never "now", and the picture
   at that time shows what a live frame shows then (`animation.md`).
+- The separable parts of a picture come from one place, `gamecraft_engine::parts_state(sim)`
+  (`PartsState {held, loose, out}`; `Session::parts()`), filled into the host's `RenderRequest`
+  by `commands.rs` and handed over by whoever draws: `WorldRenderer::set_held_parts`,
+  `set_loose_parts` and `set_out_nodes` (*Held part states*, *Loose parts*).
+
+## Held part states
+
+Built 2026-12-02 (M6, *Separable parts*). A launcher's `parts` declare, per role, a node of
+its weapon's model and the states it holds:
+
+- `cover`: `closed` (the rest pose, no clip) and `open` (`cover_open`). **The first shot opens
+  the cover**; only `launcher.part` closes it again.
+- `bolt`: `home` and `back` (`bolt_back`). **The shot that empties the magazine holds the bolt
+  back**, and it stays back through the reload (`reload_empty` ends on that pose) until
+  `launcher.charge` sends it home, as a hand racks the charging handle; the next shot that
+  empties the magazine holds it back again.
+- `selector`: `at_start` and one state per fire mode, each with its clip. Fire modes are not on
+  this base: the selector is data a pack declares and a clip shows. It moves only by
+  `launcher.part`.
+
+The simulation keeps the state of every declared part (`gamecraft_sim::parts::PartStates`) and
+moves it by what the launcher does; the states are in the state hash, under the mark
+`HASH_MARK_HELD_PARTS`, and only while a launcher declares parts: a world without them hashes
+as it always did (the 537 pinned hashes of `gamecraft-wasmcheck` do not move). `launcher.part`
+sets a state while the world plays; without a running simulation it sets where the selector
+starts in the document (`at_start`, one undo step), and refuses the cover and the bolt: they
+follow the shots, there is nothing to set.
+
+In the picture, the pose of the weapon is made as before, then `hold_parts` poses each declared
+node on the last pose of its state's clip (`Animation::separable` made the node a list of its
+own when no clip moves it): the bolt carrier 10 cm back, the cover swung up 110 degrees about
+the hinge on its top edge. `crates/gamecraft-engine/tests/parts_cmds.rs` covers the commands,
+the refusal sentences, the undo step and the journal replay; `crates/gamecraft-sim/tests/parts.rs`
+the states and the hash.
+
+## Loose parts
+
+Built 2026-12-02, with the held states. A launcher declares what comes loose:
+
+- `ejects`: `node` (the spent case), `socket` (`eject_port`), `speed_mps` (at most 100),
+  `spread_deg` (the cone's half-angle, at most 90), `spin_rps` (at most 7: the physics caps a
+  body at a quarter turn a tick), `mass_kg`, `life_s` (at most 600). **Every shot throws a case**
+  out of the port, along the socket's +X within the cone, at its speed and spinning about an
+  axis drawn from the world's seed and the launcher's shot number: the same shot throws the
+  same way on every run.
+- `drops`: `node` (the magazine), `socket` (`magazine_well`), `on` (`reload_empty`), `mass_kg`,
+  `life_s`. **The shot that starts an empty reload lets the magazine fall** at half a metre a
+  second, turning at 1.5 turns a second.
+
+Both **start with the weapon's own speed**: a walking shooter's case flies on with the walk.
+The part leaves the socket where a picture draws the weapon that has it
+(`gamecraft_sim::parts::weapon_of`): the launcher's own model, on the entity's frame, else the
+first attachment shown on it that has the socket (a character's rifle in its hand, placed as
+`attachments.md` places it); the node's frame is where the node stands in the model. In first
+person the held weapon is drawn on the eye's frame (`held-weapon.md`), and its parts still
+leave the mounted weapon's sockets: open.
+
+A loose part is a rigid body behind the physics adapter, in **a world of its own**
+(`gamecraft_sim::parts::LooseWorld`): the main physics is untouched. It holds the parts, a
+patch of the terrain's triangles under where the last one was thrown (8 cells), and the solids
+within 6 m (at most 256); the body is a cuboid of the node's bounds with the node's mass,
+friction 0.6 and restitution 0.2, and it falls, bounces, rolls, sleeps and lives `life_s` in
+ticks. At most 64 are loose; the oldest goes. While they live they are in the state hash under
+`HASH_MARK_LOOSE`; nothing is kept in a document.
+
+The picture: `set_loose_parts` draws each part as an instance of the node's own list, with its
+levels of detail (at most 256 drawn); `set_out_nodes` takes the nodes **out of the weapon's
+model** while their parts are in the world: the case's while a case of that launcher is loose,
+the magazine's while an empty reload is under way (`Sim::out_nodes`). An out node is shrunk by
+`OUT_SCALE` (1e-5) rather than scaled to zero: VisionCraft's instance matrices must be affine.
+`sim.state`, `entity.get` and `sim.fire` list what is loose (`loose`) and what is held (`parts`).
 
 ## Open
 
-- A part moved by the simulation's *state* rather than an event (a selector that stays where
-  the fire mode put it, a bolt held open on an empty magazine between clips): *Separable
-  parts*, `roadmap.md`.
-- A spent case or a magazine let fall as its own physics entity: the same item.
+- Loose parts in first person from the held weapon's own frame (above).
+- A selector that follows a fire mode: the fire modes are not on this base; the selector is
+  data and a clip until they are.
 - A slower-than-authored clip on request of the data (a `rate` in `extras.gamecraft`), when a
   game asks for it.

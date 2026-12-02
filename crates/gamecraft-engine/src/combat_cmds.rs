@@ -154,6 +154,8 @@ fn fire(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         "entity": id.0,
         "projectile": projectile,
         "magazine": magazine_json(sim, id),
+        "parts": crate::parts_cmds::parts_json(sim, id),
+        "loose": crate::parts_cmds::loose_json(sim),
     }))
 }
 

@@ -214,6 +214,13 @@ pub struct Animation {
     pub clips: Vec<keyframes::Clip>,
     /// The nodes a clip moves.
     pub animated: BTreeSet<usize>,
+    /// The nodes a launcher's parts name that no clip needs to move for their triangles to be
+    /// a list of their own ([`gamecraft_project`'s `parse_parts`]): a part held by a state, a
+    /// part that comes loose. A primitive under one of them moves with it ([`Self::mover_of`]).
+    pub separable: BTreeSet<usize>,
+    /// The file's nodes' names, in the rig's order: an unnamed node is `node {i}`. What the
+    /// separable nodes were looked up by, and what a host names a node by.
+    pub names: Vec<String>,
     /// For each node of the file, the node it is drawn under: its parent in the file, or the
     /// finest node of its level-of-detail group when the walk draws it in that node's place.
     drawn_under: Vec<Option<usize>>,
@@ -221,13 +228,14 @@ pub struct Animation {
 
 impl Animation {
     /// The animated node a primitive of node `node` moves with: the first one up from the node
-    /// it is drawn under, or `None` when no clip moves anything above it.
+    /// it is drawn under, or `None` when no clip moves anything above it and no separable part
+    /// is there either.
     pub fn mover_of(&self, node: usize) -> Option<usize> {
         let mut at = Some(node);
         // Bounded: a file's node tree is walked once, loops included.
         for _ in 0..=self.drawn_under.len() {
             let i = at?;
-            if self.animated.contains(&i) {
+            if self.animated.contains(&i) || self.separable.contains(&i) {
                 return Some(i);
             }
             at = self.drawn_under.get(i).copied().flatten();
@@ -336,10 +344,21 @@ where
         }
         rest.push(node_trs(&n.transform()));
     }
+    let names = nodes
+        .iter()
+        .enumerate()
+        .map(|(i, n)| {
+            n.name()
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("node {i}"))
+        })
+        .collect();
     let mut animation = Animation {
         rig: keyframes::Rig { rest, parents },
         clips: Vec::new(),
         animated: BTreeSet::new(),
+        separable: BTreeSet::new(),
+        names,
         drawn_under: Vec::new(),
     };
     for (index, a) in doc.animations().enumerate() {
@@ -562,6 +581,19 @@ pub fn parse_hidden(
     resource: &dyn Fn(&str) -> Option<Vec<u8>>,
     hidden: &[String],
 ) -> Result<ModelData, String> {
+    parse_parts(bytes, resource, hidden, &[])
+}
+
+/// [`parse_hidden`] with the nodes `parts` read as *separable*: the parts a launcher holds
+/// by state and the parts that come loose ([`Animation::separable`]), by base name. Whether
+/// or not a clip moves them, their triangles are a list of their own ([`Prim::mover`]), so a
+/// picture can pose, hide or draw one entity's apart from the rest of the model.
+pub fn parse_parts(
+    bytes: &[u8],
+    resource: &dyn Fn(&str) -> Option<Vec<u8>>,
+    hidden: &[String],
+    parts: &[String],
+) -> Result<ModelData, String> {
     let (doc, blob) = open(bytes)?;
     let mut buffers: Vec<Option<Vec<u8>>> = Vec::new();
     for b in doc.buffers() {
@@ -654,6 +686,18 @@ pub fn parse_hidden(
             }
         }
         animation.on_finest(&nodes, plan.stand_ins(), &mut warnings);
+        // The separable nodes, by base name: drawn apart whether a clip moves them or not. A
+        // coarser level of such a part is not one itself: it stands in for the group's finest
+        // node and moves with it, as it does with a clip.
+        let finest: BTreeMap<usize, usize> = plan.stand_ins().collect();
+        animation.separable = (0..animation.names.len())
+            .filter(|&i| {
+                let name = animation.names.get(i).map_or("", String::as_str);
+                let base = lod::lod_name(name).map_or(name, |(base, _)| base);
+                parts.iter().any(|part| part == base)
+            })
+            .map(|i| finest.get(&i).copied().unwrap_or(i))
+            .collect();
         animation
     });
     // The skins, read once over every primitive the walk reaches ([`skin::read`]), as the host

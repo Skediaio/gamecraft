@@ -4171,6 +4171,46 @@ inventory, inspect weapon, low ready, a watch, ...). Two questions, decided once
   player see the same lamp. A `light` with `cone_deg` is a spot along the character's look
   (VisionCraft's spot light); where it points is derived (the host hands the look of the
   character it follows), never state.
+### 2026-12-02: Separable parts are held by simulation state, and come loose in a physics world of their own
+
+Decided by the orchestrator's brief of 2026-12-02 for M6's *Separable parts* (`feat/parts`),
+built on `feat/sim-clips`; built by a worker. `docs/design/clips.md` has the whole.
+
+- **Held by state, not by an event.** A launcher's `parts` declare a node and its states per
+  role: `cover` (`closed`, `open`), `bolt` (`home`, `back`) and `selector` (`at_start`, a fire
+  mode each). The simulation keeps the state and moves it by what the launcher does: the cover
+  opens at the first shot; the bolt goes back on the shot that empties the magazine; the
+  selector only by `launcher.part`. A state names the clip whose last pose the part holds, and
+  a node a launcher names is separable (its prims a list of their own), so the pose holds
+  between clips. Chosen over posing from the events of `shots`, which know a shot and a reload
+  but not "still open".
+- **The bolt stays back through the reload, until `launcher.charge`.** The brief said "until
+  `launcher.charge` (stays back through the reload)": `reload_empty` of the example weapon ends
+  on the held pose, and only the command (a hand racking the charging handle) or a kept world
+  sends the bolt home. A first version that released the bolt at the end of the reload was
+  dropped the same day for that reason.
+- **Hashed only where declared.** The held states and the loose parts are in the state hash
+  under two marks, and only for a launcher that declares them: a world without parts hashes as
+  before (the 537 pinned hashes of `gamecraft-wasmcheck` are the same bytes).
+- **A physics world of their own.** A loose part (a spent case on every shot, the magazine on
+  an empty reload) is a Rapier body behind the adapter, in a small world that holds the parts,
+  the terrain's triangles under where the last one was thrown and the solids within 6 m. It
+  starts with the weapon's own speed. Chosen over bodies in the main world: a world that never
+  declares parts pays nothing, and the main world's colliders and its hash are untouched.
+- **It leaves the socket where a picture draws the weapon.** The frame is the entity's own
+  model's, or the first attachment shown on it that has the socket (a character's rifle in its
+  hand, placed as attachments are), never "the muzzle over the bore": a first version stood the
+  model on the bore, and a still through the CLI showed the case leave 75 cm from the drawn
+  port. Open: the first person, where the held weapon is drawn on the eye's frame.
+- **The sockets are `socket_<name>` nodes.** The host reads no socket without the prefix of
+  `attachments.md`, so the example weapon's `muzzle`, `eject_port`, `magazine_well` and `sight`
+  were renamed `socket_muzzle`, `socket_eject_port`, `socket_magazine_well` and `socket_sight`
+  (and the docs of the clips decision above say bare names). The engine still names them
+  without the prefix.
+- **An out node is shrunk, not zeroed.** The weapon's model hides the node whose part is loose
+  by an instance matrix scaled by 1e-5: a zero matrix is not affine and VisionCraft refuses it.
+- **Engine-generic.** A cover, a bolt, a selector, a case and a magazine: no game's, product's
+  or real weapon's name in the engine's code or example model.
 
 ## Open
 

@@ -15,7 +15,11 @@ Decisions in `decisions.md` (*Weapon animation without a skeleton*).
   trigger is pulled on an empty magazine, each fitted to the simulation's duration; any other
   clip is played by name by a host. The names, the fit rule and the parts' naming are
   `clips.md` (2026-12-02). A model without the clip does nothing; a model with several of these
-  clips plays each on its own event.
+  clips plays each on its own event. A node a launcher names in its `parts`, `ejects` or
+  `drops` is **separable** (`Animation::separable`): its prims are a list of their own whether
+  a clip moves them or not, so the renderer holds the node on the last pose of a state's clip
+  between clips and draws a loose part (the node's mesh, as its own body) on its own; the
+  coarser levels of a named part stand in for the finest (`clips.md`).
 - The triangles under an animated node (or under anything below one) are drawn by an item of
   their own, in the model's own axes as the rest pose has them. While a clip plays, the item's
   instances are turned by how far the play moved the node and every animated node above it;

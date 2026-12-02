@@ -92,6 +92,7 @@ pub mod locomotion;
 pub mod mesh;
 pub mod model;
 pub mod obstruct;
+pub mod parts;
 mod plants;
 pub mod playback;
 pub mod pose;
@@ -126,6 +127,7 @@ pub use held_view::{
 pub use image::encode_png;
 pub use light::wind_towards;
 pub use obstruct::{Ahead, Obstruct, Obstruction, lift, target};
+pub use parts::{HeldPart, LOOSE_DRAWN_MAX, LoosePart};
 pub use playback::{
     Clip, Cycle, FLASH_LIFE_S, Fit, Flash, MAX_FLASHES, MAX_PLAYS, Play, Playback, Shot, fit,
     recoil_offset, recoil_share,

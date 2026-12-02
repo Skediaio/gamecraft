@@ -39,6 +39,9 @@ fn m855(depth: Option<f64>) -> Launcher {
         diameter_mm: Some(5.7),
         penetrator: 0.6,
         tissue_depth_m: depth,
+        parts: None,
+        ejects: None,
+        drops: None,
         sound_db: None,
         fragmentation: None,
         sound_event: None,
@@ -55,6 +58,9 @@ fn m193(block: Fragmentation) -> Launcher {
         mass_kg: 0.00356,
         ballistic_coefficient: 107.0,
         tissue_depth_m: Some(0.25),
+        parts: None,
+        ejects: None,
+        drops: None,
         fragmentation: Some(block),
         ..m855(Some(0.25))
     }

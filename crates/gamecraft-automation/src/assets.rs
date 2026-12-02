@@ -168,6 +168,18 @@ pub(crate) fn sockets(catalog: &Catalog) -> BTreeMap<String, BTreeMap<String, So
         .collect()
 }
 
+/// The named nodes the catalog's models could be read with (by asset path, then by base
+/// name): where a launcher's loose parts start from and what they collide as.
+pub(crate) fn nodes(catalog: &Catalog) -> gamecraft_world::Nodes {
+    catalog
+        .iter()
+        .filter_map(|(path, a)| match &a.summary {
+            Some(Ok(s)) if !s.node_parts.is_empty() => Some((path.clone(), s.node_parts.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
 /// What the catalog's models declare for the first person (a hold, a lens):
 /// [`gamecraft_world::held`], for the world to draw a character's weapon from.
 pub(crate) fn held(catalog: &Catalog) -> gamecraft_world::HeldModels {
@@ -1254,6 +1266,8 @@ impl Host {
             .set_model_sockets(crate::assets::sockets(&self.assets));
         self.session
             .set_model_holds(crate::assets::held(&self.assets));
+        self.session
+            .set_model_nodes(crate::assets::nodes(&self.assets));
         Ok(answer)
     }
 }

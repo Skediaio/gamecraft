@@ -29,13 +29,16 @@ pub struct Loaded {
     pub materials: BTreeMap<String, Vec<Option<String>>>,
     /// The sockets of each model loaded, where attachments mount.
     pub sockets: BTreeMap<String, BTreeMap<String, Socket>>,
+    /// The named nodes of each model loaded (by base name): where a launcher's loose parts
+    /// start from and what they collide as.
+    pub nodes: gamecraft_world::Nodes,
 }
 
 /// Loads the models `assets` (their paths inside a pack's `assets/`) through `fetch`, which
 /// gives the bytes of a path (the caller prefixes the folder they are served from) or says why
 /// it cannot. A model that cannot be fetched or read, or whose buffer or texture cannot be, is
 /// in [`Loaded::failed`] with a sentence that names the file; the others are measured
-/// ([`Loaded::bounds`], [`Loaded::parts`], [`Loaded::sockets`]) and their files listed for the
+/// ([`Loaded::bounds`], [`Loaded::parts`], [`Loaded::sockets`], [`Loaded::nodes`]) and their files listed for the
 /// renderer, a file shared by several models once.
 pub async fn load<F, Fut>(assets: BTreeSet<String>, mut fetch: F) -> Loaded
 where
@@ -100,6 +103,7 @@ where
                     .insert(asset.clone(), summary.collider.materials);
                 out.parts.insert(asset.clone(), summary.collider.parts);
                 out.sockets.insert(asset.clone(), summary.sockets);
+                out.nodes.insert(asset.clone(), summary.node_parts);
                 used.extend(files);
                 out.files.push((asset, bytes));
             }
@@ -268,6 +272,7 @@ mod tests {
                 "{asset}"
             );
             assert_eq!(loaded.sockets.get(asset), Some(&embedded.sockets));
+            assert_eq!(loaded.nodes.get(asset), Some(&embedded.node_parts));
         }
         // A world takes them as it does from a native host.
         let mut world = World::new("browser", 1);

@@ -22,6 +22,7 @@ mod materials;
 mod model;
 mod night;
 mod orientation;
+mod parts;
 mod prefab;
 mod road;
 mod scale;

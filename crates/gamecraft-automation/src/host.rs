@@ -248,6 +248,12 @@ pub struct RenderRequest {
     /// `gamecraft_render::WorldRenderer::set_lamps` and `set_lamp_look`.
     pub lamps: BTreeMap<EntityId, bool>,
     pub lamp_look: Option<(EntityId, [f64; 3])>,
+    /// What the simulation has of the launchers' separable parts
+    /// (`gamecraft_engine::PartsState`): held by state, loose in the world, and the nodes of
+    /// a weapon's model that are out. A renderer applies it as
+    /// `gamecraft_render::WorldRenderer::set_held_parts`, `set_loose_parts` and
+    /// `set_out_nodes`. Empty when nothing plays.
+    pub parts: gamecraft_engine::PartsState,
 }
 
 /// A picture: PNG bytes and what the renderer says about it.

@@ -181,6 +181,41 @@ impl GameView {
         // What the simulation has of each character's body, for the renderer to pose a model
         // skinned on the canonical skeleton: the stance, and the locomotion from the motion.
         self.renderer.set_bodies(game.bodies());
+        // What the simulation has of the launchers' separable parts: the cover and the bolt
+        // held by state, the cases and magazines loose in the world, and the nodes of a
+        // weapon's model that are out while their parts are.
+        let parts = game.parts();
+        self.renderer.set_held_parts(
+            parts
+                .held
+                .iter()
+                .map(|(id, held)| {
+                    (
+                        *id,
+                        held.iter()
+                            .map(|part| gamecraft_render::HeldPart {
+                                node: part.node.clone(),
+                                clip: part.clip.clone(),
+                            })
+                            .collect(),
+                    )
+                })
+                .collect(),
+        );
+        self.renderer.set_loose_parts(
+            parts
+                .loose
+                .iter()
+                .map(|part| gamecraft_render::LoosePart {
+                    asset: part.asset.clone(),
+                    node: part.node.clone(),
+                    position: part.position,
+                    rotation: part.rotation,
+                })
+                .collect(),
+        );
+        self.renderer
+            .set_out_nodes(parts.out.iter().cloned().collect());
         // What the player carries, held to the eye while the view is through them, kept out
         // of the walls and off the ground: a ray from the camera along the weapon.
         self.renderer.set_held(game.held_from(&camera));

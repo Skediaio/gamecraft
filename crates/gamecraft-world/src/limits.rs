@@ -341,6 +341,24 @@ pub const DECAL_SIZE_MAX_M: f64 = 1000.0;
 /// counts.
 pub const DECAL_NORMAL_MIN: f64 = 1e-6;
 
+/// Fastest a launcher's `ejects` throws a part out of its socket, metres per second (a spent
+/// case leaves a port at 5 to 10).
+pub const EJECT_SPEED_MAX_MPS: f64 = 100.0;
+/// Widest cone of a launcher's `ejects.spread_deg`, degrees: a half-angle, so 90 is every way
+/// sideways.
+pub const EJECT_SPREAD_MAX_DEG: f64 = 90.0;
+/// Fastest a launcher's `ejects.spin_rps` tumbles a part, turns per second: what the physics
+/// turns a body in a tick (a quarter turn at 60 ticks a second) comes to, under it.
+pub const EJECT_SPIN_MAX_RPS: f64 = 7.0;
+/// Longest a loose part of a launcher (`ejects.life_s`, `drops.life_s`) is part of the world,
+/// seconds.
+pub const LOOSE_LIFE_MAX_S: f64 = 600.0;
+/// Most characters in the name of a held part's state (a cover's `open`, a selector's `auto`).
+pub const LOOSE_PART_STATE_MAX_CHARS: usize = 64;
+/// Most loose parts (ejected and dropped) in one world at once; one more takes the oldest out,
+/// so a long fight cannot fill the world.
+pub const LOOSE_PARTS_MAX: usize = 64;
+
 /// Least mass a rigid body has, kilograms: a gram.
 pub const BODY_MASS_MIN_KG: f64 = 0.001;
 /// Most mass a rigid body has, kilograms: a million tonnes, a loaded ship.

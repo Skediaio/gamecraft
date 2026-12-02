@@ -168,6 +168,7 @@ const MODULES: &[&[Registration]] = &[
     crate::entity_cmds::SPECS,
     crate::play_cmds::SPECS,
     crate::combat_cmds::SPECS,
+    crate::parts_cmds::SPECS,
     crate::inspect_cmds::SPECS,
     crate::find_cmds::SPECS,
     crate::geometry_cmds::SPECS,
@@ -555,6 +556,12 @@ impl Session {
     /// The running simulation while playing.
     pub fn live(&self) -> Option<&Sim> {
         self.live.as_ref()
+    }
+
+    /// What the running simulation has of the launchers' separable parts for a picture
+    /// ([`crate::parts_state`]): nothing while nothing plays.
+    pub fn parts(&self) -> crate::PartsState {
+        self.live().map(crate::parts_state).unwrap_or_default()
     }
 
     /// Whether a simulation runs.
@@ -1053,6 +1060,44 @@ impl Session {
             running.set_model_holds(held);
             let _ = sim.replace_world(running);
         }
+    }
+
+    /// Hands over the named nodes the host measured of the model assets (by asset path,
+    /// then by base name; [`gamecraft_world::Nodes`], [`World::set_model_nodes`]): they
+    /// replace those of the document, of every world in the history and of the running
+    /// world, where a launcher's loose parts start from and collide as from the next shot.
+    /// Derived data: neither revision changes and nothing is undone by it.
+    pub fn set_model_nodes(&mut self, nodes: gamecraft_world::Nodes) {
+        self.document.set_model_nodes(nodes.clone());
+        for world in self.undo.iter_mut().chain(self.redo.iter_mut()) {
+            world.set_model_nodes(nodes.clone());
+        }
+        if let Some(sim) = self.live.as_mut() {
+            let mut running = sim.world().clone();
+            running.set_model_nodes(nodes);
+            let _ = sim.replace_world(running);
+        }
+    }
+
+    /// Changes the document through `change`, as a command of the Play scope does when what
+    /// it sets is declared in the document rather than in a running simulation: the change is
+    /// validated as a change of the document, becomes one undo step and makes the next view
+    /// another. Nothing while a simulation runs (the running world is the document's then,
+    /// and the caller says why).
+    pub(crate) fn change_document(
+        &mut self,
+        change: impl FnOnce(&mut World) -> Result<(), CommandError>,
+    ) -> Result<(), CommandError> {
+        let mut world = self.document.clone();
+        change(&mut world)?;
+        world
+            .validate_change(&self.document)
+            .map_err(crate::error::failed)?;
+        self.validated = Some(world.clone());
+        if world != self.document {
+            self.set_document(world, None);
+        }
+        Ok(())
     }
 
     /// A host opened a file or started a new world: stops any simulation, makes `world` the

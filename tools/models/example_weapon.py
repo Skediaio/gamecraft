@@ -14,16 +14,21 @@ Blender's frame here (Blender x, y, z is glTF x, -z, y). The origin of a part is
 
 Parts (a `_LOD<n>` suffix is a level of the same part; every level moves with one channel,
 authored on the finest): `receiver`, `barrel`, `stock`, `grip`, `bolt_carrier`,
-`charging_handle`, `trigger`, `selector`, `magazine` (with `round_top` on it), `case`, the
-sights. Sockets, empty nodes: `muzzle`, `eject_port` (its +X is the ejection direction),
-`magazine_well`, `sight` (-Z the sight line).
+`charging_handle`, `trigger`, `selector`, `magazine` (with `round_top` on it), `case`,
+`port_cover` (hinged along its top edge, over the port), the sights. Sockets, empty nodes as
+`attachments.md` names them: `socket_muzzle`, `socket_eject_port` (its +X is the ejection
+direction), `socket_magazine_well`, `socket_sight` (-Z the sight line).
 
 Clips, keyframes on the part nodes from frame 0 (100 frames a second, so a key is a whole
 frame; a clip lasts until its last key): `fire` (0.12 s: the bolt carrier back 10 cm and home,
 the trigger pulled, a case out of the port), `dry` (0.15 s), `reload` (0.9 s: the magazine out
 25 cm and back), `reload_empty` (1.5 s: the magazine falls out, a fresh one in, the charging
-handle pulled and let go), `charge` (0.5 s), `selector_semi` and `selector_auto` (0.25 s: the
-lever turned 30 and 60 degrees).
+handle pulled and held: the bolt ends back), `charge` (0.5 s), `selector_semi` and
+`selector_auto` (0.25 s: the lever turned 30 and 60 degrees).
+
+Clips that are one pose to hold (the last pose of the clip is the state of a part the
+simulation keeps between clips, `docs/design/clips.md`): `cover_open` (0.08 s: the port cover
+swung up and out) and `bolt_back` (0.2 s: the bolt carrier held back).
 """
 
 import argparse
@@ -53,6 +58,9 @@ MAGAZINE_FALL_M = 0.50
 
 SELECTOR_DEG = {"semi": 30.0, "auto": 60.0}
 """Where the selector lever points for each fire mode, degrees from its rest."""
+
+COVER_OPEN_DEG = 110.0
+"""How far the port cover swings up and out about its hinge, degrees."""
 
 
 def to_blender(x, y, z):
@@ -152,9 +160,9 @@ class Clip:
                         out.extend(bag.fcurves)
         return out
 
-    def key(self, obj, t, xyz=None, rot_x_deg=None):
+    def key(self, obj, t, xyz=None, rot_x_deg=None, rot_z_deg=None):
         """Keys `obj` at `t` seconds: where its origin is (glTF's frame) and how far it is
-        turned about x. Only what is given is keyed; keys fall on whole frames."""
+        turned about x or about z. Only what is given is keyed; keys fall on whole frames."""
         if obj.animation_data is None:
             obj.animation_data_create()
         slot = self.slots.get(obj.name)
@@ -167,8 +175,13 @@ class Clip:
         if xyz is not None:
             obj.location = to_blender(*xyz)
             obj.keyframe_insert("location", frame=frame)
-        if rot_x_deg is not None:
-            obj.rotation_euler = (math.radians(rot_x_deg), 0.0, 0.0)
+        if rot_x_deg is not None or rot_z_deg is not None:
+            # A turn about glTF's z is a turn about Blender's -y.
+            obj.rotation_euler = (
+                math.radians(rot_x_deg or 0.0),
+                -math.radians(rot_z_deg or 0.0),
+                0.0,
+            )
             obj.keyframe_insert("rotation_euler", frame=frame)
         self.first = frame if self.first is None else min(self.first, frame)
         self.last = frame if self.last is None else max(self.last, frame)
@@ -235,14 +248,18 @@ def build():
     part("round_top", (-0.006, -0.012, -0.015), (0.006, 0.0, 0.015), (0.0, -0.004, 0.0), round_mat, magazine)
     # A case sits in the port (inside the bolt carrier, out of sight) until `fire` throws it.
     case = part("case", (-0.005, -0.005, -0.02), (0.005, 0.005, 0.02), (0.0, 0.155, -0.10), brass)
+    # The port cover is a flap over the top edge of the port, on the right, hinged along its
+    # top edge: closed it hangs beside the carrier's upper edge (a picture from the right
+    # still shows the carrier whole), open it has swung up and out about the hinge (glTF's z).
+    cover = part("port_cover", (-0.002, -0.006, -0.025), (0.002, 0.0, 0.025), (0.022, 0.176, -0.10), steel)
     # The sights: a post on the barrel's end, a leaf on the receiver's rear.
     part("front_sight", (-0.004, 0.0, -0.004), (0.004, 0.04, 0.004), (0, 0.14, -0.72), steel)
     part("rear_sight", (-0.015, 0.0, -0.01), (0.015, 0.04, 0.01), (0, 0.14, 0.05), steel)
     # The sockets of the clips convention.
-    socket("muzzle", (0.0, 0.13, -0.75))
-    socket("eject_port", (0.02, 0.155, -0.10))
-    socket("magazine_well", (0.0, 0.10, -0.08))
-    socket("sight", (0.0, 0.18, 0.05))
+    socket("socket_muzzle", (0.0, 0.13, -0.75))
+    socket("socket_eject_port", (0.02, 0.155, -0.10))
+    socket("socket_magazine_well", (0.0, 0.10, -0.08))
+    socket("socket_sight", (0.0, 0.18, 0.05))
 
     # Every part's origin as built, in Blender's frame: where the keys start from.
     rest = {o.name: tuple(o.location) for o in PARTS}
@@ -280,13 +297,23 @@ def build():
         reload.key(magazine, t, shift(MAG, dy=dy))
 
     # reload_empty: the magazine falls out, a full one comes up, then the charging handle is
-    # pulled and let go, with the bolt.
+    # pulled and held: the bolt ends back, where the simulation keeps it until `charge`.
     empty = action("reload_empty")
     for t, dy in ((0.0, 0.0), (0.15, -MAGAZINE_FALL_M), (0.9, -MAGAZINE_FALL_M), (1.1, 0.0)):
         empty.key(magazine, t, shift(MAG, dy=dy))
-    for t, dz in ((0.0, 0.0), (1.1, 0.0), (1.3, BACK_M), (1.5, 0.0)):
+    for t, dz in ((0.0, 0.0), (1.1, 0.0), (1.3, BACK_M), (1.5, BACK_M)):
         empty.key(bolt, t, shift(BOLT, dz=dz))
         empty.key(handle, t, shift(HANDLE, dz=dz))
+
+    # cover_open: the port cover swings up and out, and stays there.
+    opened = action("cover_open")
+    opened.key(cover, 0.0, rot_z_deg=0.0)
+    opened.key(cover, 0.08, rot_z_deg=COVER_OPEN_DEG)
+
+    # bolt_back: the bolt carrier held back, from the first key to the last.
+    held = action("bolt_back")
+    held.key(bolt, 0.0, shift(BOLT, dz=BACK_M))
+    held.key(bolt, 0.2, shift(BOLT, dz=BACK_M))
 
     # charge: the charging handle back 10 cm and home, the bolt with it.
     charge = action("charge")
@@ -303,7 +330,7 @@ def build():
 
     # Every part back where it was built, its clips stashed in their tracks: the rest pose is
     # the first key of every clip, and the scene stands there for the export.
-    clips = [fire, dry, reload, empty, charge] + [
+    clips = [fire, dry, reload, empty, opened, held, charge] + [
         clip for clip in CLIPS if clip.name.startswith("selector_")
     ]
     for clip in clips:

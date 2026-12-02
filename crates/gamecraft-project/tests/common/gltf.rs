@@ -92,6 +92,7 @@ impl Node {
 }
 
 /// A model: its meshes, its nodes and the nodes its scene shows.
+#[derive(Clone)]
 pub struct Model {
     pub meshes: Vec<Mesh>,
     /// The name of each mesh, where it has one (shorter than `meshes`: the rest are unnamed).

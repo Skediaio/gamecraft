@@ -832,7 +832,9 @@ Open, in this order:
   scripts, their glTF built from them, with a test that the script's output matches the file.
   ~~The example weapon~~ done 2026-12-02: `tools/models/example_weapon.py` (headless Blender
   5.2 LTS, the same bytes on every run) makes `examples/models/example-weapon.glb` with the
-  parts, two levels, the sockets and the seven clips of `design/clips.md`; its tests read the
+  parts, two levels, the sockets and the nine clips of `design/clips.md` (the port cover, the
+  cover and bolt clips and the `socket_` names of the sockets came with the separable parts);
+  its tests read the
   committed file (`crates/gamecraft-render/tests/clips.rs`). Open: the mannequin by script, and
   a test that regenerates the file where a Blender is (the build server's, not CI's).
 - **Import guarantees** (first, because every later item stands on them): state and test what
@@ -860,10 +862,17 @@ Open, in this order:
   tick, the launcher's data and the clock, so a replayed journal gives the same poses and
   nothing enters the hash. One channel on the finest level of a part drives every `_LOD<n>`
   level of it. Open: a part moved by the simulation's state between clips (the next item).
-- **Separable parts**: a part of a model moved by its node name from the simulation or a
-  command (a bolt, a trigger, a selector), and a node detached into its own physics entity
-  with the model's mesh for that node (a spent case thrown out of the port, a magazine let
-  fall), with its own mass and collider; the parent then hides that node.
+- ~~**Separable parts**~~ done 2026-12-02 (`design/clips.md`, *Held part states* and *Loose
+  parts*): `launcher.parts` holds, by simulation state, the node of a cover (opened by the
+  first shot), a bolt (held back on an empty magazine, through the reload, until
+  `launcher.charge`) and a selector (`launcher.part`, data on this base); `launcher.ejects`
+  throws the spent case out of `eject_port` on every shot, with the weapon's own speed, and
+  `launcher.drops` lets the magazine fall on an empty reload, as rigid bodies of their own
+  small physics world (the terrain under them, the solids within reach) for `life_s`; the
+  weapon's model hides the node while its part is loose; the states and the parts are in the
+  state hash only where a launcher declares them. The example weapon declares all of them in
+  the engine's tests. Open: a selector that follows a fire mode (M5), loose parts from the
+  held weapon's frame in the first person.
 
 ## M7: Navigation and AI
 
