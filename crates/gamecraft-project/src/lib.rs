@@ -38,6 +38,7 @@
 //!
 //! Pure: no files, no clock. The host reads and writes the files (`gamecraft-automation`).
 
+pub mod ammo;
 pub mod assets;
 pub mod bake;
 pub mod cells;
@@ -60,6 +61,7 @@ mod terrain;
 mod text;
 pub mod textures;
 
+pub use ammo::{AMMO_FILE, AmmoCatalog, MAX_AMMO_ENTRIES, NamedLoadout};
 pub use assets::{
     ASSETS_DIR, AssetRecord, License, PackAsset, RECORD_SUFFIX, check_assets, credits, record_path,
 };

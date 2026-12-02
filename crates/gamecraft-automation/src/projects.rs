@@ -435,7 +435,7 @@ pub(crate) fn writable(access: &Access, dir: &Path) -> bool {
         .is_some_and(|root| dir.starts_with(root))
 }
 
-/// Reads the files of the pack in `dir` (resolved, inside `real_root`). Only `pack.json`,
+/// Reads the files of the pack in `dir` (resolved, inside `real_root`). Only `pack.json`, `ammo.json`,
 /// `prefabs/*.json`, `worlds/*/world.json`, `worlds/*/layers/*.json`,
 /// `worlds/*/terrain/edits.json` and (for the licence gate) the asset records, the `.gltf`
 /// documents and the JSON chunks of the `.glb` models are read (the terrain's tile cache is
@@ -456,6 +456,9 @@ fn read_pack(dir: &Path, budget: &mut u64, cap: u64, worlds: bool) -> Result<Pac
         assets: BTreeMap::new(),
     };
     read_pack_text(dir, cap, "pack.json", &mut source, budget)?;
+    if worlds && dir.join(gamecraft_project::AMMO_FILE).exists() {
+        read_pack_text(dir, cap, gamecraft_project::AMMO_FILE, &mut source, budget)?;
+    }
     // The pack's controls, when it has them (`crate::controls`): small, and read with the rest.
     if dir
         .join(gamecraft_engine::controls::CONTROLS_FILE)

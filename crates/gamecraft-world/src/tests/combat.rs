@@ -9,7 +9,8 @@ use crate::{
 
 fn ammo(id: &str) -> Ammo {
     serde_json::from_value(serde_json::json!({
-        "id": id, "muzzle_velocity_mps": 800.0, "mass_kg": 0.01,
+        "id": id, "name": "a round", "calibre": "standard",
+        "muzzle_velocity_mps": 800.0, "mass_kg": 0.01,
         "ballistic_coefficient": 200.0
     }))
     .unwrap()
@@ -18,7 +19,8 @@ fn ammo(id: &str) -> Ammo {
 #[test]
 fn ammo_round_trip_and_validation() {
     let json = serde_json::json!({
-        "id": "tracer", "muzzle_velocity_mps": 800.0, "mass_kg": 0.01,
+        "id": "tracer", "name": "a tracer round", "calibre": "standard",
+        "muzzle_velocity_mps": 800.0, "mass_kg": 0.01,
         "ballistic_coefficient": 200.0, "diameter_mm": 7.0,
         "penetrator": 0.8, "tissue_depth_m": 0.3, "sound_event": "shot",
         "tracer": {"color": [1.0, 0.2, 0.0], "ignite_m": 10.0, "burnout_m": 300.0},
@@ -107,6 +109,39 @@ fn ammo_round_trip_and_validation() {
     bad["unexpected"] = true.into();
     let error = serde_json::from_value::<Ammo>(bad).unwrap_err().to_string();
     assert!(error.contains("unexpected"), "{error}");
+}
+
+#[test]
+fn ammo_case_round_trips_with_and_without_a_node() {
+    let mut round = ammo("ball");
+    for case in [
+        serde_json::json!({"asset": "assets/cases/round.glb"}),
+        serde_json::json!({"asset": "assets/cases/round.glb", "node": "case_mesh"}),
+    ] {
+        round.case = Some(serde_json::from_value(case.clone()).unwrap());
+        round.validate().unwrap();
+        let json = serde_json::to_value(&round).unwrap();
+        assert_eq!(json["case"], case);
+        assert_eq!(serde_json::from_value::<Ammo>(json).unwrap(), round);
+    }
+    for node in ["".to_string(), "x".repeat(65)] {
+        round.case.as_mut().unwrap().node = Some(node);
+        let error = round.validate().unwrap_err().to_string();
+        assert!(error.contains("ammo.case.node"), "{error}");
+    }
+    round.case.as_mut().unwrap().node = Some("x".repeat(64));
+    round.validate().unwrap();
+    for asset in ["../case.glb", "case.gltf", "/case.glb"] {
+        round.case.as_mut().unwrap().asset = asset.into();
+        let error = round.validate().unwrap_err().to_string();
+        assert!(error.contains("ammo.case.asset"), "{error}");
+    }
+    let error = serde_json::from_value::<crate::AmmoCase>(
+        serde_json::json!({"asset": "case.glb", "unknown": true}),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("unknown"), "{error}");
 }
 
 #[test]

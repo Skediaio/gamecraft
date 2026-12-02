@@ -109,7 +109,7 @@ mod world;
 #[cfg(test)]
 mod tests;
 
-pub use ammo::{Ammo, AmmoCase, AmmoRun, Tracer, round_at, validate_ammo_refs};
+pub use ammo::{Ammo, AmmoCase, AmmoMeta, AmmoRun, Tracer, round_at, validate_ammo_refs};
 pub use attachments::{
     Attachment, LocalFrame, MAX_ATTACHMENT_DEPTH, MAX_ATTACHMENTS, MAX_HIDDEN_NODES,
     MAX_NODE_NAME_CHARS, MAX_SOCKET_NAME_CHARS, SOCKET_PREFIX, Socket, Sockets, hidden_nodes,

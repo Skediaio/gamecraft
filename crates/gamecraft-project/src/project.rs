@@ -1,7 +1,6 @@
 //! A project: a root pack and its dependencies, layered into one world, with where everything
 //! came from, so that a changed world is written back to the files it belongs to.
 
-use crate::ProjectError;
 use crate::assets::{PackAsset, check_assets};
 use crate::cells::{Cell, cell_path, check_cell_size};
 use crate::fields::{PROJECT_KEYS, WORLD_FORMAT, WORLD_KEYS, diff, world_fields};
@@ -12,6 +11,7 @@ use crate::paths::{is_plain_name, is_prefab_file_id, layer_path, prefab_path, wo
 use crate::resolve::{Resolved, Slot, build_world, ordered, resolve};
 use crate::terrain::{edits_path, edits_text};
 use crate::text::{pretty_ordered, pretty_typed};
+use crate::{AmmoCatalog, ProjectError};
 use gamecraft_world::{Entity, EntityId, TerrainEdit, World};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -58,6 +58,15 @@ pub struct PackInfo {
     pub manifest: Manifest,
     /// Where it is, as the host named it.
     pub location: String,
+    /// The pack's ammunition catalog.
+    pub ammo_catalog: AmmoCatalog,
+}
+
+impl PackInfo {
+    /// Finds an ammunition type in this pack.
+    pub fn ammo(&self, id: &str) -> Option<&gamecraft_world::Ammo> {
+        self.ammo_catalog.ammo(id)
+    }
 }
 
 /// An asset of the project: the pack that gives it (the last one in load order with that path)
@@ -311,6 +320,7 @@ impl Project {
                 .map(|p| PackInfo {
                     manifest: p.manifest.clone(),
                     location: p.location.clone(),
+                    ammo_catalog: p.ammo.clone(),
                 })
                 .collect(),
             worlds,
@@ -380,6 +390,7 @@ impl Project {
             packs: vec![PackInfo {
                 manifest: manifest.clone(),
                 location: String::new(),
+                ammo_catalog: AmmoCatalog::default(),
             }],
             worlds: vec![world_name.to_string()],
             default_layer: DEFAULT_LAYER.to_string(),

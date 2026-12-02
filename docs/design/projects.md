@@ -11,6 +11,7 @@ games*; *One JSON file is M0's format*; *Text files are the source*).
 ```text
 skirmish/                      a pack (a game is a pack too)
   pack.json                    the manifest
+  ammo.json                    optional ammunition catalog and named loadouts
   worlds/
     village/
       world.json               terrain recipe, environment, view, scenario (vars, objectives, triggers, timers), materials
@@ -35,6 +36,14 @@ skirmish/                      a pack (a game is a pack too)
 ```
 
 A **game** is a pack with `worlds`. A **mod** is a pack that depends on the game and changes it.
+
+An optional `ammo.json` holds `{"ammo": [...], "loadouts": {...}}`. Each ammunition entry
+has an `id`, `name` (1–64 characters), `calibre` (1–32 characters), projectile data and
+optional `meta` (an uninterpreted JSON object of at most 4096 bytes). The catalog holds at
+most 256 unique ids. An optional `case` gives `asset`, a pack-relative GLB path, and optionally
+`node`, a 1–64 character node name in that GLB. A named loadout contains either `loadout` or `pattern`, a list of
+`{"ammo": "ball", "n": 4}` runs referencing this pack's catalog. Prefab launchers, including
+those on children, also refer to their own pack's catalog; missing ids prevent the pack loading.
 
 ### A large world is stored in cells
 

@@ -81,6 +81,29 @@ fn game(dir: &TempDir) -> Host {
 }
 
 #[test]
+fn project_open_reads_the_pack_ammo_catalog() {
+    let dir = TempDir::new("project-ammo");
+    let mut h = game(&dir);
+    fs::write(
+        dir.join("game/ammo.json"),
+        r#"{"ammo":[{"id":"ball","name":"a round","calibre":"standard","muzzle_velocity_mps":800.0,"mass_kg":0.01,"ballistic_coefficient":200.0}]}"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("game/prefabs/item.json"),
+        r#"{"id":"item","components":[{"type":"launcher","ammo":"ball"}]}"#,
+    )
+    .unwrap();
+    ok(&mut h, "project.open", json!({"path": "game"}));
+    fs::write(dir.join("game/ammo.json"), r#"{"ammo":[]}"#).unwrap();
+    let error = err(&mut h, "project.open", json!({"path": "game"}));
+    assert!(
+        error.to_string().contains("item") && error.to_string().contains("ball"),
+        "{error}"
+    );
+}
+
+#[test]
 fn project_new_writes_the_folder_and_the_project_is_open_and_clean() {
     let dir = TempDir::new("project-new");
     let mut h = game(&dir);
