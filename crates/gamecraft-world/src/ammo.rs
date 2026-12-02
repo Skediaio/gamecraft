@@ -1,10 +1,11 @@
 //! Ammunition definitions and the firing order of a full magazine.
 
 use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
 
 use crate::error::Ctx;
 use crate::limits::MAGAZINE_MAX;
-use crate::{Fragmentation, Launcher, WorldError};
+use crate::{Fragmentation, Launcher, WorldError, is_asset_path};
 
 /// A projectile type, independent of the launcher that fires it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -12,6 +13,17 @@ use crate::{Fragmentation, Launcher, WorldError};
 pub struct Ammo {
     /// Catalog id.
     pub id: String,
+    /// Display name, 1 to 64 characters.
+    pub name: String,
+    /// Magazine compatibility label, 1 to 32 characters.
+    pub calibre: String,
+    /// Uninterpreted JSON object, at most 4 KiB as written.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "meta_option"
+    )]
+    pub meta: Option<AmmoMeta>,
     /// Muzzle velocity, metres per second.
     pub muzzle_velocity_mps: f64,
     /// Projectile mass, kilograms.
@@ -44,6 +56,45 @@ pub struct Ammo {
     pub case: Option<AmmoCase>,
 }
 
+/// An uninterpreted JSON object, retaining its original JSON text.
+#[derive(Clone, Debug)]
+pub struct AmmoMeta(Box<RawValue>);
+
+impl AmmoMeta {
+    /// The original JSON text of the object.
+    pub fn as_json(&self) -> &str {
+        self.0.get()
+    }
+}
+
+impl PartialEq for AmmoMeta {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_json() == other.as_json()
+    }
+}
+
+impl Serialize for AmmoMeta {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for AmmoMeta {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = Box::<RawValue>::deserialize(deserializer)?;
+        if !value.get().starts_with('{') {
+            return Err(serde::de::Error::custom("ammo.meta must be a JSON object"));
+        }
+        Ok(Self(value))
+    }
+}
+
+fn meta_option<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<AmmoMeta>, D::Error> {
+    AmmoMeta::deserialize(deserializer).map(Some)
+}
+
 fn one() -> f64 {
     1.0
 }
@@ -64,12 +115,15 @@ pub struct Tracer {
     pub burnout_m: f64,
 }
 
-/// The asset of a spent case.
+/// The asset and optional node of a spent case.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AmmoCase {
-    /// Asset name.
+    /// GLB path relative to the pack.
     pub asset: String,
+    /// Name of a node in the GLB, 1 to 64 characters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
 }
 
 /// A consecutive run of one ammunition type.
@@ -87,6 +141,24 @@ impl Ammo {
     pub fn validate(&self) -> Result<(), WorldError> {
         let ctx = Ctx::WORLD;
         ctx.id("ammo.id", &self.id)?;
+        for (field, text, max) in [
+            ("ammo.name", self.name.as_str(), 64),
+            ("ammo.calibre", self.calibre.as_str(), 32),
+        ] {
+            if text.trim().is_empty() {
+                return Err(ctx.invalid(field, "empty", "it must contain a non-space character"));
+            }
+            ctx.text(field, text, max)?;
+        }
+        if let Some(meta) = &self.meta
+            && meta.as_json().len() > 4096
+        {
+            return Err(ctx.invalid(
+                "ammo.meta",
+                format!("{} bytes", meta.as_json().len()),
+                "the JSON object must be at most 4096 bytes",
+            ));
+        }
         let launcher = Launcher {
             muzzle_velocity_mps: self.muzzle_velocity_mps,
             mass_kg: self.mass_kg,
@@ -131,6 +203,25 @@ impl Ammo {
         }
         if let Some(tip) = self.tip_color {
             color(ctx, "ammo.tip_color", tip)?;
+        }
+        if let Some(case) = &self.case {
+            if !is_asset_path(&case.asset) || !case.asset.ends_with(".glb") {
+                return Err(ctx.invalid(
+                    "ammo.case.asset",
+                    &case.asset,
+                    "it must be a relative pack path ending in .glb",
+                ));
+            }
+            if let Some(node) = &case.node {
+                if node.is_empty() {
+                    return Err(ctx.invalid(
+                        "ammo.case.node",
+                        "empty",
+                        "it must be 1 to 64 characters long",
+                    ));
+                }
+                ctx.text("ammo.case.node", node, 64)?;
+            }
         }
         Ok(())
     }

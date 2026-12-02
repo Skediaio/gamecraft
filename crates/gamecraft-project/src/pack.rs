@@ -1,13 +1,13 @@
 //! One pack's files, parsed: its manifest, prefab files and worlds with their layers.
 
-use crate::ProjectError;
 use crate::assets::{PackAsset, check_assets};
 use crate::cells::Cell;
 use crate::fields::parse_world;
 use crate::layer::Layer;
 use crate::manifest::Manifest;
 use crate::paths::{FileKind, classify};
-use gamecraft_world::{Prefab, TerrainEdit};
+use crate::{AMMO_FILE, AmmoCatalog, ProjectError};
+use gamecraft_world::{Component, Prefab, TerrainEdit, validate_ammo_refs};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -20,7 +20,7 @@ pub const MAX_LAYERS: usize = 1024;
 pub struct PackSource {
     /// Where the pack is, for people (a folder path); errors name files as `location/path`.
     pub location: String,
-    /// Path to text: `pack.json`, `prefabs/<id>.json`, `worlds/<world>/world.json`,
+    /// Path to text: `pack.json`, `ammo.json`, `prefabs/<id>.json`, `worlds/<world>/world.json`,
     /// `worlds/<world>/layers/<layer>.json`, `worlds/<world>/terrain/edits.json`. Other paths
     /// are not read. Also the licence records (`assets/**.license.json`) and the glTF documents
     /// of the models under `assets/` (a `.gltf` as it is, a `.glb`'s JSON chunk), which
@@ -62,6 +62,7 @@ pub(crate) struct Pack {
     pub worlds: BTreeMap<String, WorldDir>,
     /// The pack's assets with their records, checked.
     pub assets: Vec<PackAsset>,
+    pub ammo: AmmoCatalog,
 }
 
 impl Pack {
@@ -97,6 +98,10 @@ pub(crate) fn parse_pack(
         prefabs: BTreeMap::new(),
         worlds: BTreeMap::new(),
         assets: check_assets(source)?,
+        ammo: match source.files.get(AMMO_FILE) {
+            Some(text) => AmmoCatalog::parse(text, &format!("{}/{AMMO_FILE}", source.location))?,
+            None => AmmoCatalog::default(),
+        },
     };
     for (path, text) in &source.files {
         let file = pack.file(path);
@@ -152,6 +157,26 @@ pub(crate) fn parse_pack(
                     ));
                 }
                 dir.cells.entry(layer).or_default().insert(cell, parsed);
+            }
+        }
+    }
+    for (id, entry) in &pack.prefabs {
+        if let PrefabEntry::Prefab(prefab) = entry {
+            let components = prefab.components.iter().chain(
+                prefab
+                    .children
+                    .iter()
+                    .flat_map(|child| child.components.iter()),
+            );
+            for component in components {
+                if let Component::Launcher(launcher) = component {
+                    validate_ammo_refs(launcher, &pack.ammo.ammo).map_err(|error| {
+                        ProjectError::in_file(
+                            &pack.file(&format!("prefabs/{id}.json")),
+                            format!("prefab {id:?}: {error}"),
+                        )
+                    })?;
+                }
             }
         }
     }
