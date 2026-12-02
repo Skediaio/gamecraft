@@ -4172,6 +4172,23 @@ inventory, inspect weapon, low ready, a watch, ...). Two questions, decided once
   (VisionCraft's spot light); where it points is derived (the host hands the look of the
   character it follows), never state.
 
+### 2026-12-02: Aimed, the eye follows a share of the weapon's sway, so a red dot drifts
+
+Decided by the orchestrator's brief of 2026-12-02 (`feat/dot-drift`), from a play test: aimed
+through a red dot, the dot sat on the middle of the view, because the camera and the sight turned
+together. A collimated dot shows where the weapon points, which is only worth anything if the
+weapon can point somewhere else than the eye looks.
+
+- The weapon's sway (the lag behind a turn, a small walk sway, scaled by the focus and by the
+  breath's share of the dispersion) turns the weapon about the eye by its whole angle; aimed,
+  the camera follows `AIM_EYE_FOLLOW` of it times the aim's amount. The dot's offset from the
+  middle is `1 - AIM_EYE_FOLLOW` of the sway; hold breath shrinks it to 0.4 and a spent breath
+  grows it to 1.6, as the dispersion does.
+- The reticle is unchanged (2026-11-28): drawn on the sight's axis at infinity. Nothing of the
+  simulation moves: a shot leaves along the simulation's aim, and nothing new is hashed.
+- **Estimates, to be tuned by play:** `AIM_EYE_FOLLOW` 0.6 (a lag of 4 degrees drifts the dot
+  1.6 degrees: clearly visible, small) and `WALK_SWAY_DEG` 0.3 degrees at a walk.
+
 ## Open
 
 ### Physics: own or an existing library (blocks M4)

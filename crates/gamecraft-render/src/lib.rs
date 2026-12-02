@@ -114,8 +114,8 @@ use gamecraft_world::limits::EXPOSURE_STOPS_MAX;
 pub use camera::{Camera, FOV_MAX_DEG, FOV_MIN_DEG, NEAR_EYE_M};
 pub use effects::{Effects, Impact, Tracer};
 pub use held::{
-    AIM_FOV_SHARE, AIM_TIME_S, Aim, Carried, Held, Sway, bob_m, carried, fov_deg, root_frame,
-    view_frame,
+    AIM_EYE_FOLLOW, AIM_FOV_SHARE, AIM_TIME_S, Aim, Carried, Held, Sway, WALK_SWAY_DEG, bob_m,
+    carried, eye_follow, fov_deg, root_frame, view_frame, walk_sway_deg,
 };
 pub use held_view::{
     HeldViewFrame, NEEDLE_DAMPING, NEEDLE_MAX_STEP_S, NEEDLE_SETTLE_RATE, Needle, Quad, Raise,

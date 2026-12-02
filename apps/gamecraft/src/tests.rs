@@ -12,7 +12,7 @@ use crate::pose::{self, Pose, Poses};
 use crate::rig;
 use gamecraft_engine::controls::{ActionMap, HOLD_MS, Input, LONG_PRESS_MS, Layer};
 use gamecraft_engine::example_world;
-use gamecraft_math::{DVec3, yaw_forward};
+use gamecraft_math::{DVec3, yaw_forward, yaw_of};
 use gamecraft_render::{Camera, Quality};
 use gamecraft_sim::DT;
 use gamecraft_world::{
@@ -640,6 +640,56 @@ fn the_held_weapon_sways_with_the_breath_the_simulation_holds() {
     assert!(
         close(back[1], plain[1], 0.05 * scale),
         "back: {back:?} against {plain:?}"
+    );
+}
+
+#[test]
+fn aimed_the_eye_follows_a_share_of_the_sway_and_the_weapon_hangs_by_the_rest() {
+    use gamecraft_render::held::AIM_EYE_FOLLOW;
+    let mut game = Game::open(
+        armed_world(),
+        &Start {
+            view: Some(ViewMode::FirstPerson),
+            ..Start::default()
+        },
+    )
+    .unwrap();
+    game.frame(DT);
+    // The view turns steadily (the mouse right every frame). The camera's yaw is measured off
+    // the view's own: the eye's part of the sway, the weapon hanging by the rest.
+    let measure = |game: &mut Game| {
+        for _ in 0..30 {
+            game.look(10.0, 0.0);
+            game.frame(DT);
+        }
+        let camera = game.camera(1.0);
+        let ahead = DVec3::from_array(camera.target) - DVec3::from_array(camera.position);
+        let eye = yaw_of(ahead.x, ahead.z).unwrap();
+        let view = game.controls().view_yaw_deg();
+        let wrap = |a: f64| (a + 180.0).rem_euclid(360.0) - 180.0;
+        (
+            wrap(eye - view),
+            game.held().expect("a held weapon").lag_deg[1],
+        )
+    };
+    let (hip_eye, hip_weapon) = measure(&mut game);
+    assert!(
+        hip_eye.abs() < 1e-9 && hip_weapon.abs() > 0.5,
+        "at the hip the eye follows nothing: {hip_eye} and {hip_weapon}"
+    );
+    game.aim(true);
+    game.aim(false);
+    let (eye, weapon) = measure(&mut game);
+    println!("aimed: the eye turns {eye} degrees, the weapon hangs {weapon} off it");
+    let sway = eye + weapon;
+    assert!(sway.abs() > 0.5, "{sway}");
+    assert!(
+        close(eye, AIM_EYE_FOLLOW * sway, 0.02 * sway.abs()),
+        "the eye follows {AIM_EYE_FOLLOW} of {sway}: {eye}"
+    );
+    assert!(
+        close(weapon, (1.0 - AIM_EYE_FOLLOW) * sway, 0.02 * sway.abs()),
+        "the weapon hangs by the rest: {weapon}"
     );
 }
 
