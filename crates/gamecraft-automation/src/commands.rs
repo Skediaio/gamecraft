@@ -608,7 +608,10 @@ impl Host {
         // Whether the picture looks through the character's eyes raised into what it carries.
         let mut held_view = false;
         // The map screen over the picture (`follow.map`): the camera is nothing then.
+        #[cfg(not(target_arch = "wasm32"))]
         let mut map = None;
+        #[cfg(target_arch = "wasm32")]
+        let map = None;
         let camera = match (p.get("camera"), p.get("follow")) {
             (Some(_), Some(_)) => {
                 return Err(
@@ -617,6 +620,7 @@ impl Host {
                 );
             }
             (Some(camera), None) => camera_request(camera, self.session.current_world())?,
+            #[cfg(not(target_arch = "wasm32"))]
             (None, Some(follow)) if follow.get("map").is_some() => {
                 map = Some(crate::map::request(
                     follow,
@@ -624,6 +628,13 @@ impl Host {
                     self.session.current_world(),
                 )?);
                 CameraRequest::Framing
+            }
+            #[cfg(target_arch = "wasm32")]
+            (None, Some(follow)) if follow.get("map").is_some() => {
+                return Err(
+                    "`follow.map` needs a native host with an open project; run gamecraft-cli"
+                        .into(),
+                );
             }
             (None, Some(follow)) => {
                 let (camera, raised) = follow_camera(follow, self.session.current_world())?;

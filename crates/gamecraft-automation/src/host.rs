@@ -543,10 +543,14 @@ impl Host {
         ))
     }
 
-    /// The open project and its folder, if the document came from one.
-    #[cfg(not(target_arch = "wasm32"))]
+    /// The open project and its folder, if the document came from one on a native host.
     pub fn project(&self) -> Option<(&Project, &Path)> {
-        self.project.as_ref().map(|p| (&p.project, p.dir.as_path()))
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.project.as_ref().map(|p| (&p.project, p.dir.as_path()))
+        }
+        #[cfg(target_arch = "wasm32")]
+        None
     }
 
     /// The same host, drawing pictures with `pictures`.

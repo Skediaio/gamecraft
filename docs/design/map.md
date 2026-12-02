@@ -51,7 +51,8 @@ margin of 4 % (`FIT_MARGIN` 0.96). `resolve` keeps the view on the sheet: the zo
 the fit nor over `ZOOM_MAX` (8), and the middle of the picture never leaves the image (a sheet
 that fits whole in a direction is centred on it). One notch of the wheel multiplies the zoom by
 `ZOOM_STEP` (1.25) about the cursor (`zoomed`); a drag moves the paper with the cursor
-(`panned`). Everything is laid out in image pixels and scaled by the zoom, so the grid, the
+(`panned`). At fit the entire sheet stays centred. Zoom in to pan along an axis.
+Everything is laid out in image pixels and scaled by the zoom, so the grid, the
 lines drawn and the compass stay on the paper when the sheet is turned (`Screen`: a point of
 the world to the picture and back; `metres_per_px`).
 
@@ -136,6 +137,8 @@ renderer reads the sheet's image from the files handed over (`Host::hand_over_as
 sheets' images over as it does a model's files); an image it cannot read is a problem of the
 picture, never a crash. The stills of `crates/gamecraft-render/tests/map.rs`
 (`out/render-map-*.png`) are made that way.
+
+`map.list` and `view.render` with `follow.map` require a native host with an open project.
 
 ## Open
 

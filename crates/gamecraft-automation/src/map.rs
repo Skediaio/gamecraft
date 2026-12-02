@@ -30,7 +30,6 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
 
 impl Host {
     /// `map.list`: the sheets of the open project's packs, by name.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn map_list(&self) -> Result<Value, String> {
         let Some((project, _)) = self.project() else {
             return Err(

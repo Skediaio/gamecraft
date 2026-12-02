@@ -4284,21 +4284,22 @@ fn lines_and_markers_are_drawn_with_the_mouse_and_kept_per_sheet() {
     let (tmp, mut game) = game_with_a_map("draw", None);
     game.key(Key::Map, true);
     game.key(Key::Map, false);
-    // No tool: a drag of the left button pans.
-    let whole = game.map_frame(480, 360, &mut sheet_pixels).unwrap().view;
+    // At fit the sheet is centred. Zoom about its centre to make room to pan.
+    game.map_frame(480, 360, &mut sheet_pixels).unwrap();
+    game.cursor(240.0, 180.0, 480.0, 360.0);
+    game.wheel(true);
+    // No tool: a drag of the left button moves the paper by (12, 6) screen pixels.
     game.cursor(100.0, 100.0, 480.0, 360.0);
     game.input(Input::MouseLeft, true);
     assert!(
         game.pointer_confined(),
         "the cursor stays in the window while it drags"
     );
-    game.cursor(160.0, 130.0, 480.0, 360.0);
+    game.cursor(112.0, 106.0, 480.0, 360.0);
     game.input(Input::MouseLeft, false);
     assert!(!game.pointer_confined());
-    let panned = game.map_frame(480, 360, &mut sheet_pixels).unwrap().view;
-    assert_ne!(panned, whole);
     // The pencil: a drag draws a line, kept in the notes and in their file.
-    for _ in 0..2 {
+    for _ in 0..3 {
         game.key(Key::MapTool, true);
         game.key(Key::MapTool, false);
     }
@@ -4334,6 +4335,7 @@ fn lines_and_markers_are_drawn_with_the_mouse_and_kept_per_sheet() {
     game.text("bri");
     game.text("dge");
     game.key(Key::Map, true);
+    game.key(Key::Map, false);
     assert!(game.map_open(), "the typing has the keys");
     game.input(Input::Backspace, true);
     game.input(Input::Backspace, false);
@@ -4344,10 +4346,12 @@ fn lines_and_markers_are_drawn_with_the_mouse_and_kept_per_sheet() {
     let frame = game.map_frame(480, 360, &mut sheet_pixels).unwrap();
     assert_eq!(frame.notes.markers.len(), 1);
     assert_eq!(frame.notes.markers[0].text, "bridgs");
-    assert_eq!(
-        frame.notes.markers[0].at[0], 500.0,
-        "the middle of the sheet, panned"
-    );
+    // The sheet centre (500, 375) moved to (252, 186). At 2.88 screen pixels per
+    // image pixel and 0.2 image pixels per metre, the click is 48 px east and 14 px south.
+    let pixels_per_metre = 2.88 * 0.2;
+    let [x, z] = frame.notes.markers[0].at;
+    assert!((x - (500.0 + 48.0 / pixels_per_metre)).abs() < 1e-9);
+    assert!((z - (375.0 + 14.0 / pixels_per_metre)).abs() < 1e-9);
     // Delete erases the marker, then the line.
     game.key(Key::MapErase, true);
     game.key(Key::MapErase, false);
@@ -4382,8 +4386,6 @@ fn lines_and_markers_are_drawn_with_the_mouse_and_kept_per_sheet() {
     let frame = game.map_frame(480, 360, &mut sheet_pixels).unwrap();
     assert_eq!(frame.notes.strokes.len(), 1, "kept across the close");
     // Esc with the ruler out puts it away first, and closes at the second press.
-    game.key(Key::MapTool, true);
-    game.key(Key::MapTool, false);
     assert_eq!(game.map_tool(), gamecraft_render::Tool::None);
     game.key(Key::MapTool, true);
     game.key(Key::MapTool, false);
@@ -4406,6 +4408,9 @@ fn lines_and_markers_are_drawn_with_the_mouse_and_kept_per_sheet() {
             .ruler_m
             .is_none()
     );
+    game.key(Key::Release, true);
+    game.key(Key::Release, false);
+    assert!(!game.map_open());
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
