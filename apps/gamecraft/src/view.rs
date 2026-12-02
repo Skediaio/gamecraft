@@ -158,7 +158,7 @@ impl GameView {
         // What the launchers did in the steps: clips, kicks and flashes, on the clock drawn with.
         for shot in game.take_shots() {
             self.renderer
-                .shot(shot.entity, shot.kind, shot.at_s, shot.point);
+                .shot(shot.entity, shot.kind, shot.at_s, shot.point, shot.cycle);
         }
         self.renderer.set_crosshair(
             game.view() == ViewMode::FirstPerson && game.player().is_some() && game.crosshair(),

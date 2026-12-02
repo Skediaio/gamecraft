@@ -15,7 +15,8 @@
 use gamecraft_project::textures::pack_glb;
 use gamecraft_render::model;
 use gamecraft_render::{
-    Camera, Picture, PictureRequest, Play, Playback, Quality, Shot, WorldRenderer, headless_gpu,
+    Camera, Clip, Picture, PictureRequest, Play, Playback, Quality, Shot, WorldRenderer,
+    headless_gpu,
 };
 use gamecraft_world::{Character, Component, Emissive, EntityDraft, EntityId, Model, World};
 use serde_json::json;
@@ -370,7 +371,7 @@ fn a_clip_starts_on_its_event_and_the_model_returns_to_rest() {
 
     // A reload at 10 s: nothing shows before it, the slide is out in the middle of the clip,
     // and only that rifle moves.
-    r.shot(a, Shot::Reload, 10.0, [0.0, 1.2, 0.0]);
+    r.shot(a, Shot::Reload, 10.0, [0.0, 1.2, 0.0], None);
     assert_eq!(r.playback().plays().len(), 1);
     assert_eq!(
         differing(&picture(&mut r, on_a, 9.0), &rest_a),
@@ -387,7 +388,7 @@ fn a_clip_starts_on_its_event_and_the_model_returns_to_rest() {
         "the other rifle"
     );
     // A later shot of the same clip replaces the play.
-    r.shot(a, Shot::Reload, 10.4, [0.0, 1.2, 0.0]);
+    r.shot(a, Shot::Reload, 10.4, [0.0, 1.2, 0.0], None);
     assert_eq!(r.playback().plays().len(), 1);
     assert_eq!(r.playback().plays().first().unwrap().start_s, 10.4);
     assert!(
@@ -406,11 +407,11 @@ fn a_clip_starts_on_its_event_and_the_model_returns_to_rest() {
         r.playback()
     );
     // A dry pull: the file's `dry` clip is broken, so nothing moves and the play is forgotten.
-    r.shot(b, Shot::Dry, 20.0, [5.0, 1.2, 0.0]);
+    r.shot(b, Shot::Dry, 20.0, [5.0, 1.2, 0.0], None);
     assert_eq!(differing(&picture(&mut r, on_b, 20.0), &rest_b), 0);
     assert!(r.playback().plays().is_empty());
     // A world closed starts with nothing playing.
-    r.shot(a, Shot::Fire, 30.0, [0.0, 1.2, 0.0]);
+    r.shot(a, Shot::Fire, 30.0, [0.0, 1.2, 0.0], None);
     r.release_world();
     assert_eq!(r.playback(), &Playback::default());
 }
@@ -424,7 +425,7 @@ fn a_shot_kicks_the_weapon_and_the_camera_and_springs_back() {
     let rest_a = picture(&mut r, on_a, 0.0);
     let rest_b = picture(&mut r, on_b, 0.0);
 
-    r.shot(a, Shot::Fire, 10.0, [0.0, 1.2, -0.5]);
+    r.shot(a, Shot::Fire, 10.0, [0.0, 1.2, -0.5], None);
     // The camera of the entity that fired is held up by the kick: near its top 24 ms in,
     // nothing before the shot and from half a second on; another entity's camera does not move.
     assert_eq!(r.recoil_deg(a, 9.0), 0.0);
@@ -492,7 +493,8 @@ fn each_character_is_posed_by_his_own_play_beside_a_hidden_one() {
     let play = |r: &mut WorldRenderer, entity: EntityId, clip: &str, start_s: f64| {
         assert!(r.playback_mut_for_test().play(Play {
             entity,
-            clip: clip.into(),
+            clip: Clip::named(clip),
+            fit_s: None,
             start_s,
             looped: false,
         }));
@@ -667,8 +669,9 @@ fn a_frame_with_a_play_draws_what_a_frame_at_rest_draws() {
     // A looped play for the measurement: `Playback` takes one, the window's shots never do.
     r.playback_mut_for_test().play(Play {
         entity: a,
-        clip: "fire".into(),
+        clip: Clip::named("fire"),
         start_s: 0.0,
+        fit_s: None,
         looped: true,
     });
     type Passes = Vec<(&'static str, u32)>;

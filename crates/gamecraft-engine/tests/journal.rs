@@ -137,6 +137,56 @@ fn a_replay_gives_the_same_hash_at_every_recorded_entry() {
     assert_eq!(back.replay(None).unwrap().divergence, None);
 }
 
+/// What the launchers did is the picture's and never hashed, but a replay says the same of
+/// it, tick by tick: the `shots` of every `sim.step` answer (entity, tick, kind, muzzle) in a
+/// hand-run replay of the journal are the recorded session's, in order. The window makes its
+/// plays from them, so the poses of a replay are the poses of the run (`design/clips.md`).
+#[test]
+fn a_replayed_journal_reports_the_same_shots_tick_by_tick() {
+    let mut s = example();
+    run(&mut s, "sim.start", json!({}));
+    // Fire held for a while, then a pull on the empty magazine: shots, the reload, a dry pull.
+    run(
+        &mut s,
+        "sim.input",
+        json!({"entity": "Scout", "fire": true, "face": [0, -60]}),
+    );
+    let mut shots = Vec::new();
+    for _ in 0..120 {
+        let answer = run(&mut s, "sim.step", json!({"ticks": 1}));
+        shots.push(answer["shots"].clone());
+    }
+    run(
+        &mut s,
+        "sim.input",
+        json!({"entity": "Scout", "fire": false}),
+    );
+    let journal = s.journal().expect("a journal while playing");
+    let fired: usize = shots.iter().map(|v| v.as_array().map_or(0, Vec::len)).sum();
+    assert!(fired >= 4, "{fired} shots in the run");
+    assert!(
+        shots.iter().any(|v| v.to_string().contains("\"reload\"")),
+        "the magazine ran empty: {:?}",
+        shots
+    );
+    // The replay by hand: a new session on the journal's world, `sim.start` (which the
+    // journal leaves out, as it begins with it), then every recorded entry in order, the
+    // `shots` of every step answer kept.
+    let mut replay = Session::new(journal.world.clone());
+    run(&mut replay, "sim.start", json!({}));
+    let mut again = Vec::new();
+    for entry in &journal.entries {
+        let answer = run(&mut replay, &entry.command, entry.params.clone());
+        if entry.command == "sim.step" {
+            again.push(answer["shots"].clone());
+        }
+    }
+    assert_eq!(again.len(), shots.len(), "as many steps as the run");
+    assert_eq!(again, shots, "the same shots, tick by tick");
+    // The recorded way says the same: no divergence.
+    assert_eq!(journal.replay(None).unwrap().divergence, None);
+}
+
 #[test]
 fn a_journal_edited_by_hand_diverges_at_the_edited_tick() {
     let s = directed();

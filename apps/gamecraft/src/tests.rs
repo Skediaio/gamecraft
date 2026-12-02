@@ -3225,6 +3225,86 @@ fn a_window_without_a_size_is_no_reason_to_resize() {
     assert_eq!(resizes_of(&mut screen), vec![(640, 360)]);
 }
 
+// ---- clips: the launcher's numbers go with its shots to the renderer ----
+
+/// A gun of two rounds, 75 ms apart, 2.4 s to reload: every shot the window keeps for the
+/// renderer carries the launcher's numbers (`rate_s`, `reload_s`) for the fit of its clips,
+/// at the tick it happened; the shot that empties the magazine brings its reload along, with
+/// the same numbers. (Without a launcher on the entity the numbers are `None`, and the clip
+/// plays as authored: `crates/gamecraft-render/tests/clips.rs`.)
+#[test]
+fn the_launchers_numbers_go_with_its_shots_to_the_renderer() {
+    use gamecraft_render::{Cycle, Shot};
+    let mut world = World::new("Cycle", 1);
+    world.terrain = Some(Terrain {
+        size_m: 2048.0,
+        cell_m: 32.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        ..Default::default()
+    });
+    world
+        .add_entity(EntityDraft {
+            name: "Gun".to_owned(),
+            position: [0.0, 0.0, 0.0],
+            components: vec![Component::Launcher(Launcher {
+                muzzle_velocity_mps: 900.0,
+                ballistic_coefficient: 100_000.0,
+                dispersion_mrad: 0.0,
+                rate_s: 0.075,
+                magazine: 2,
+                reload_s: 2.4,
+                max_flight_s: 3.0,
+                ..Launcher::default()
+            })],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let mut game = Game::new(world);
+    game.set_audio(Audio::silent(Bank::own()));
+    assert!(game.take_shots().is_empty(), "nothing before a shot");
+    let fire = |game: &mut Game| {
+        game.session_mut()
+            .run(
+                "sim.fire",
+                &json!({"entity": "Gun", "yaw_deg": 0, "pitch_deg": 0}),
+            )
+            .unwrap();
+    };
+    fire(&mut game);
+    let mut shots = Vec::new();
+    for _ in 0..5 {
+        game.frame(DT);
+        shots.extend(game.take_shots());
+    }
+    fire(&mut game);
+    for _ in 0..2 {
+        game.frame(DT);
+        shots.extend(game.take_shots());
+    }
+    // (when, what): the first shot at the start, the second 5 ticks on with its reload.
+    let cycle = Cycle {
+        rate_s: 0.075,
+        reload_s: 2.4,
+    };
+    let kept: Vec<(f64, Shot)> = shots.iter().map(|s| (s.at_s, s.kind)).collect();
+    assert_eq!(
+        kept,
+        vec![
+            (0.0, Shot::Fire),
+            (5.0 * DT, Shot::Fire),
+            (5.0 * DT, Shot::Reload),
+        ],
+        "{kept:?}"
+    );
+    assert!(
+        shots.iter().all(|s| s.cycle == Some(cycle)),
+        "{:?}",
+        shots.iter().map(|s| s.cycle).collect::<Vec<_>>()
+    );
+    assert_eq!(Shot::Fire.fit(Some(cycle)), Some(0.075));
+    assert_eq!(Shot::Reload.fit(Some(cycle)), Some(2.4));
+}
+
 // ---- sound: the window plays what its listener hears ----
 
 /// The world of `examples/sound-range`: a gun post at the origin whose round flies 900 m/s,

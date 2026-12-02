@@ -1,9 +1,14 @@
 //! What plays on the renderer's models between frames, as plain data on the clock the
 //! pictures are drawn with: clips started by an event (a shot, a reload, a trigger pulled on
-//! an empty magazine), the recoil that follows a shot, and muzzle flashes. The host hands the
-//! moments over ([`crate::WorldRenderer::shot`]); nothing here reads a clock, so a film made
-//! of pictures at given times and a live frame at the same time show the same thing. All of it
-//! is forgotten with the world it belonged to.
+//! an empty magazine) or played by name, the recoil that follows a shot, and muzzle flashes.
+//! The host hands the moments over ([`crate::WorldRenderer::shot`], [`crate::WorldRenderer::play`]);
+//! nothing here reads a clock, so a film made of pictures at given times and a live frame at
+//! the same time show the same thing. All of it is forgotten with the world it belonged to.
+//!
+//! A play of what a launcher did is fitted to the simulation's numbers ([`Cycle`], [`fit`]):
+//! the clip is sped up to end when the simulation says the cycle ends, never slowed, so the
+//! pose at a time is a function of the clip, the event's tick, the launcher's data and the
+//! clock alone (`docs/design/clips.md`).
 //!
 //! The same rules as VisionCraft's playback (`visioncraft-core`, MIT): a play and a flash
 //! start at a time given in `f64` seconds, a flash lives one or two frames whatever the frame
@@ -21,16 +26,142 @@ pub const MAX_STORED_FLASHES: usize = 256;
 /// shows it in one frame, never none within that time).
 pub const FLASH_LIFE_S: f64 = 2.0 / 60.0;
 
+/// The clip a play plays: one of the file's by name, or what a launcher did, which is a clip
+/// of the file by the agreed naming ([`Clip::name`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Clip {
+    /// The clip of this name, as the file names it.
+    Named(String),
+    /// What a launcher did ([`Shot`]): chosen per model, so a model with `reload_empty` plays
+    /// that for a reload and one without plays `reload`.
+    Of(Shot),
+}
+
+impl Clip {
+    /// The clip of this name, as the file names it.
+    pub fn named(name: impl Into<String>) -> Clip {
+        Clip::Named(name.into())
+    }
+
+    /// What a launcher did.
+    pub fn of(shot: Shot) -> Clip {
+        Clip::Of(shot)
+    }
+
+    /// The clip of a change of fire mode, `selector_<mode>` (`selector_semi`,
+    /// `selector_auto`). No simulation event starts one on this base: a launcher has no fire
+    /// modes yet. A host that knows of one plays it by this name.
+    pub fn selector(mode: &str) -> Clip {
+        Clip::Named(format!("selector_{mode}"))
+    }
+
+    /// The name of the clip in a model, `has` saying which clips it has: `fire` for a shot
+    /// and `dry` for a pull on an empty magazine, whatever the model has; for a reload
+    /// `reload_empty` when the model has it (the magazine ran empty: the only reload the
+    /// simulation reports) and else `reload`. A model without the clip the name gives plays
+    /// nothing. A clip by name is taken as named.
+    pub fn name(&self, has: impl Fn(&str) -> bool) -> &str {
+        match self {
+            Clip::Named(name) => name,
+            Clip::Of(Shot::Fire) => "fire",
+            Clip::Of(Shot::Dry) => "dry",
+            Clip::Of(Shot::Reload) => {
+                if has("reload_empty") {
+                    "reload_empty"
+                } else {
+                    "reload"
+                }
+            }
+        }
+    }
+}
+
+/// A launcher's numbers as the simulation keeps them, for the fit rule ([`fit`]): what a shot
+/// cycle and a reload take.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Cycle {
+    /// Seconds between two shots while firing is held (`rate_s`).
+    pub rate_s: f64,
+    /// Seconds a reload takes (`reload_s`).
+    pub reload_s: f64,
+}
+
+impl Cycle {
+    /// From the launcher component.
+    pub fn of(launcher: &gamecraft_world::Launcher) -> Cycle {
+        Cycle {
+            rate_s: launcher.rate_s,
+            reload_s: launcher.reload_s,
+        }
+    }
+}
+
+/// How a clip runs in a play: the fit rule's answer for one clip and one duration.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fit {
+    /// Seconds the play takes on the clock from its start: the simulation's duration when
+    /// the play has one, else the clip's own.
+    pub played_s: f64,
+    /// Seconds of clip a second of the clock runs: 1, or more when the clip is longer than
+    /// the simulation's duration. Never under 1: a clip is never played slower than authored.
+    pub rate: f64,
+}
+
+/// The fit rule. With `fit_s`, the simulation's duration of what started the play, a clip of
+/// `authored_s` longer than it is sped up to end with it: a 0.12 s `fire` on a launcher of
+/// `rate_s` 0.075 runs 1.6 times as fast and is over at 0.075 s; a 3.0 s `reload` on
+/// `reload_s` 2.4 ends at 2.4 s, and the pose at 1.2 s is the authored pose at 1.5 s. A clip
+/// shorter than the duration plays as authored and holds its last key until the duration is
+/// over (a cycle's last key is its rest pose). Without a duration, or with one that is not a
+/// positive finite number, the clip plays as authored.
+pub fn fit(authored_s: f64, fit_s: Option<f64>) -> Fit {
+    let authored = if authored_s.is_finite() && authored_s > 0.0 {
+        authored_s
+    } else {
+        0.0
+    };
+    let Some(duration) = fit_s.filter(|d| d.is_finite() && *d > 0.0) else {
+        return Fit {
+            played_s: authored,
+            rate: 1.0,
+        };
+    };
+    Fit {
+        played_s: duration,
+        rate: if authored > duration {
+            authored / duration
+        } else {
+            1.0
+        },
+    }
+}
+
+impl Fit {
+    /// The time into the clip `since` seconds after the play started; the keys' end holds
+    /// past the clip (the last key's).
+    pub fn clip_time(self, since: f64) -> f64 {
+        since * self.rate
+    }
+
+    /// Whether the play is over at `since`: from the end of its duration on.
+    pub fn over(self, since: f64) -> bool {
+        since.is_finite() && since >= self.played_s
+    }
+}
+
 /// A clip playing on an entity's models from a moment on the clock: every model of the entity
 /// (its own and its attachments) that has a clip of this name plays it, its other copies
 /// elsewhere at rest.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Play {
     pub entity: EntityId,
-    /// The clip's name, as the file names it: `fire`, `reload` or `dry` for a weapon.
-    pub clip: String,
-    /// Seconds on the clock when the clip started.
+    /// The clip, by name or as the event that started the play.
+    pub clip: Clip,
+    /// Seconds on the clock when the clip started: the tick of the event, never "now".
     pub start_s: f64,
+    /// The simulation's duration of what started the play, seconds ([`fit`]): a shot's
+    /// `rate_s`, a reload's `reload_s`. `None` (and for any clip by name): as authored.
+    pub fit_s: Option<f64>,
     pub looped: bool,
 }
 
@@ -150,25 +281,28 @@ pub fn recoil_offset(tau_s: f64) -> (f64, f64) {
     (RECOIL_PITCH_DEG * share, RECOIL_BACK_M * share)
 }
 
-/// What a launcher did when it fired, as the picture takes it: the name of the clip a weapon
-/// plays for it.
+/// What a launcher did when it fired, as the picture takes it: the event a weapon's clip is
+/// chosen for ([`Clip::name`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Shot {
     /// A projectile left the muzzle: the clip `fire`, a kick and a muzzle flash.
     Fire,
-    /// The magazine ran empty and is refilled: the clip `reload`.
+    /// The magazine ran empty and is refilled: the clip `reload_empty`, else `reload`.
     Reload,
     /// The trigger was pulled on an empty magazine: the clip `dry`.
     Dry,
 }
 
 impl Shot {
-    /// The clip a weapon plays for the shot, as a glTF file names its animation.
-    pub fn clip(self) -> &'static str {
+    /// The duration the clip is fitted to for a launcher of `cycle` ([`Cycle`]): a shot's
+    /// cycle `rate_s`, a reload's `reload_s`; nothing for a dry pull, which the simulation
+    /// takes no time over; nothing without a launcher's numbers.
+    pub fn fit(self, cycle: Option<Cycle>) -> Option<f64> {
+        let cycle = cycle?;
         match self {
-            Self::Fire => "fire",
-            Self::Reload => "reload",
-            Self::Dry => "dry",
+            Self::Fire => Some(cycle.rate_s),
+            Self::Reload => Some(cycle.reload_s),
+            Self::Dry => None,
         }
     }
 }
@@ -401,20 +535,23 @@ mod tests {
         let mut p = Playback::default();
         assert!(p.play(Play {
             entity: E,
-            clip: "fire".into(),
+            clip: Clip::named("fire"),
             start_s: 1.0,
+            fit_s: None,
             looped: false
         }));
         assert!(p.play(Play {
             entity: E,
-            clip: "fire".into(),
+            clip: Clip::named("fire"),
             start_s: 4.0,
+            fit_s: None,
             looped: false
         }));
         assert!(p.play(Play {
             entity: EntityId(8),
-            clip: "dry".into(),
+            clip: Clip::named("dry"),
             start_s: 2.0,
+            fit_s: None,
             looped: true
         }));
         assert_eq!(p.plays().len(), 2);
@@ -424,7 +561,8 @@ mod tests {
         p.flash(Flash::muzzle(4.09, [0.0; 3]));
         // At 4.1 s the dry clip that ended at 4.05 goes, the flash and the kick stay.
         assert_eq!(
-            p.forget(4.1, |play| play.clip == "dry" && play.start_s < 4.05),
+            p.forget(4.1, |play| play.clip == Clip::named("dry")
+                && play.start_s < 4.05),
             1
         );
         assert_eq!(
@@ -448,5 +586,223 @@ mod tests {
         assert_eq!(p.recoil_deg(EntityId(9), 1.02), at);
         p.recoil(E, 1.5);
         assert_eq!(p.recoil_deg(E, 1.02), 0.0, "the earlier shot was replaced");
+    }
+
+    /// A play by any name is a play; what a launcher did is one of three names, with the
+    /// reload choosing `reload_empty` where the model has it; a change of fire mode names
+    /// `selector_<mode>`; a model without the clip plays nothing.
+    #[test]
+    fn a_play_names_any_clip_and_an_event_names_one_of_the_agreed_clips() {
+        let none = |_: &str| false;
+        assert_eq!(Clip::named("charge").name(none), "charge");
+        assert_eq!(Clip::named("selector_semi").name(none), "selector_semi");
+        assert_eq!(Clip::selector("auto").name(none), "selector_auto");
+        assert_eq!(Clip::of(Shot::Fire).name(none), "fire");
+        assert_eq!(Clip::of(Shot::Dry).name(none), "dry");
+        let with_empty = |n: &str| n == "reload_empty" || n == "fire";
+        assert_eq!(Clip::of(Shot::Reload).name(with_empty), "reload_empty");
+        assert_eq!(Clip::of(Shot::Fire).name(with_empty), "fire");
+        let with_plain = |n: &str| n == "reload";
+        assert_eq!(
+            Clip::of(Shot::Reload).name(with_plain),
+            "reload",
+            "no `reload_empty`: the plain clip"
+        );
+        assert_eq!(Clip::of(Shot::Reload).name(none), "reload");
+        // A model without the clip: no play of it is kept (`WorldRenderer::pose` forgets it).
+        let mut p = Playback::default();
+        assert!(p.play(Play {
+            entity: E,
+            clip: Clip::of(Shot::Reload),
+            start_s: 1.0,
+            fit_s: Some(2.4),
+            looped: false
+        }));
+        // A shot's play replaces the entity's shot, not its reload; a play by name is its own.
+        assert!(p.play(Play {
+            entity: E,
+            clip: Clip::of(Shot::Fire),
+            start_s: 1.0,
+            fit_s: Some(0.075),
+            looped: false
+        }));
+        assert!(p.play(Play {
+            entity: E,
+            clip: Clip::named("fire"),
+            start_s: 1.0,
+            fit_s: None,
+            looped: false
+        }));
+        assert!(p.play(Play {
+            entity: E,
+            clip: Clip::of(Shot::Fire),
+            start_s: 1.075,
+            fit_s: Some(0.075),
+            looped: false
+        }));
+        let plays: Vec<(&Clip, f64)> = p.plays().iter().map(|q| (&q.clip, q.start_s)).collect();
+        assert_eq!(
+            plays,
+            vec![
+                (&Clip::of(Shot::Reload), 1.0),
+                (&Clip::of(Shot::Fire), 1.075),
+                (&Clip::named("fire"), 1.0),
+            ]
+        );
+    }
+
+    /// The fit rule's numbers: a 0.12 s `fire` on a `rate_s` of 0.075 is over at 0.075 s, at
+    /// 1.6 times its speed; a 3.0 s `reload` on `reload_s` 2.4 is over at 2.4 s, at 1.25
+    /// times; at half the duration the clip is at half its own length. A clip shorter than
+    /// the duration runs as authored and holds its end for the rest of it. No duration, or one
+    /// that is not a positive number, plays as authored.
+    #[test]
+    fn a_clip_is_sped_up_to_the_simulation_and_never_slowed() {
+        let fire = fit(0.12, Some(0.075));
+        assert_eq!(
+            fire,
+            Fit {
+                played_s: 0.075,
+                rate: 1.6
+            }
+        );
+        assert!(!fire.over(0.0749) && fire.over(0.075));
+        assert!((fire.clip_time(0.0375) - 0.06).abs() < 1e-12, "half way");
+        let reload = fit(3.0, Some(2.4));
+        assert_eq!(
+            reload,
+            Fit {
+                played_s: 2.4,
+                rate: 1.25
+            }
+        );
+        assert!(!reload.over(2.399) && reload.over(2.4));
+        assert!((reload.clip_time(1.2) - 1.5).abs() < 1e-12, "half way");
+        assert!(
+            (reload.clip_time(2.4) - 3.0).abs() < 1e-12,
+            "its last key at the end"
+        );
+        // Shorter than the simulation's duration: as authored, held to the end of the duration.
+        let held = fit(0.05, Some(0.1));
+        assert_eq!(
+            held,
+            Fit {
+                played_s: 0.1,
+                rate: 1.0
+            }
+        );
+        assert_eq!(
+            held.clip_time(0.1),
+            0.1,
+            "past the clip: the last key holds"
+        );
+        assert!(!held.over(0.099) && held.over(0.1));
+        // Nothing to fit to.
+        assert_eq!(
+            fit(0.12, None),
+            Fit {
+                played_s: 0.12,
+                rate: 1.0
+            }
+        );
+        for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(
+                fit(3.0, Some(bad)),
+                Fit {
+                    played_s: 3.0,
+                    rate: 1.0
+                },
+                "{bad}"
+            );
+        }
+        assert_eq!(
+            fit(f64::NAN, Some(2.0)),
+            Fit {
+                played_s: 2.0,
+                rate: 1.0
+            }
+        );
+        assert_eq!(fit(0.0, Some(2.0)).rate, 1.0);
+        // A shot's duration is its launcher's: the cycle for a shot, the reload for a reload,
+        // nothing for a pull on an empty magazine.
+        let cycle = Cycle {
+            rate_s: 0.075,
+            reload_s: 2.4,
+        };
+        assert_eq!(Shot::Fire.fit(Some(cycle)), Some(0.075));
+        assert_eq!(Shot::Reload.fit(Some(cycle)), Some(2.4));
+        assert_eq!(Shot::Dry.fit(Some(cycle)), None);
+        assert_eq!(Shot::Fire.fit(None), None);
+    }
+
+    /// The same events twice give the same plays, and the same plays the same pose frame by
+    /// frame: the pose is a function of the clip, the start, the duration and the time.
+    #[test]
+    fn the_same_events_twice_give_the_same_plays_and_poses() {
+        use crate::keyframes::{self, Clip as Keyframes, Path};
+        let clip = Keyframes {
+            name: "fire".into(),
+            duration: 0.12,
+            channels: vec![keyframes::Channel {
+                node: 0,
+                path: Path::Translation,
+                interpolation: keyframes::Interpolation::Linear,
+                times: vec![0.0, 0.03, 0.09, 0.12],
+                values: vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.1, 0.0, 0.0, 0.1, 0.0, 0.0, 0.0],
+            }],
+        };
+        let rig = keyframes::Rig {
+            rest: vec![keyframes::Trs::IDENTITY],
+            parents: vec![None],
+        };
+        let cycle = Some(Cycle {
+            rate_s: 0.075,
+            reload_s: 2.4,
+        });
+        let events = |p: &mut Playback| {
+            for (shot, at_s) in [(Shot::Fire, 1.0), (Shot::Fire, 1.075), (Shot::Reload, 1.15)] {
+                p.play(Play {
+                    entity: E,
+                    clip: Clip::of(shot),
+                    start_s: at_s,
+                    fit_s: shot.fit(cycle),
+                    looped: false,
+                });
+            }
+        };
+        let pose = |p: &Playback, t: f64| -> Vec<[f64; 3]> {
+            p.plays()
+                .iter()
+                .map(|play| {
+                    let f = fit(f64::from(clip.duration), play.fit_s);
+                    let since = t - play.start_s;
+                    let v = keyframes::sample(&rig, &clip, f.clip_time(since), play.looped);
+                    v.first()
+                        .map_or([f64::NAN; 3], |t| t.translation.map(f64::from))
+                })
+                .collect()
+        };
+        let (mut a, mut b) = (Playback::default(), Playback::default());
+        events(&mut a);
+        events(&mut b);
+        assert_eq!(a, b);
+        for i in 0..=150 {
+            let t = 1.0 + i as f64 * 0.001;
+            let (pa, pb) = (pose(&a, t), pose(&b, t));
+            assert_eq!(pa.len(), pb.len());
+            for (x, y) in pa.iter().zip(&pb) {
+                for k in 0..3 {
+                    assert!((x[k] - y[k]).abs() <= 1e-9, "{t}: {x:?} against {y:?}");
+                }
+            }
+        }
+        // The fitted shot cycle ends with the simulation's: at 0.075 s the bolt is home, where
+        // the authored clip is at 0.12 s; at half the cycle it is at the authored half.
+        let f = fit(0.12, Shot::Fire.fit(cycle));
+        let home = keyframes::sample(&rig, &clip, f.clip_time(0.075), false)[0].translation;
+        assert_eq!(home, [0.0, 0.0, 0.0]);
+        let half = keyframes::sample(&rig, &clip, f.clip_time(0.0375), false)[0].translation;
+        let authored = keyframes::sample(&rig, &clip, 0.06, false)[0].translation;
+        assert_eq!(half, authored);
     }
 }

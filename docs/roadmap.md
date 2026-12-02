@@ -813,6 +813,11 @@ Open, in this order:
   sockets, regions and stance clips), and one example weapon with separable parts (bolt,
   trigger, magazine, a case) and the clips `fire`, `reload`, `dry`; both in the repository as
   scripts, their glTF built from them, with a test that the script's output matches the file.
+  ~~The example weapon~~ done 2026-12-02: `tools/models/example_weapon.py` (headless Blender
+  5.2 LTS, the same bytes on every run) makes `examples/models/example-weapon.glb` with the
+  parts, two levels, the sockets and the seven clips of `design/clips.md`; its tests read the
+  committed file (`crates/gamecraft-render/tests/clips.rs`). Open: the mannequin by script, and
+  a test that regenerates the file where a Blender is (the build server's, not CI's).
 - **Import guarantees** (first, because every later item stands on them): state and test what
   is assumed (Y up, metres, -Z forward, no conversion); read `KHR_texture_transform`, emissive
   textures and `KHR_materials_transmission` instead of ignoring them silently; read the file's
@@ -829,10 +834,15 @@ Open, in this order:
 - **Skinned import on the canonical skeleton**: drawing skinned meshes (the skinned walk of
   2026-12-01 is the start), the canonical names checked at import, and a refusal or a named
   mapping for a rig that does not match, instead of drawing it as today.
-- **Named clips driven by the simulation**: a weapon's or a character's clip started by name
-  (not only `fire`, `reload`, `dry`), with its speed and phase set from the simulation's
-  numbers (a reload clip stretched to the weapon's `reload_s`, a shot cycle to its rate of
-  fire). The pose stays a pure function of the simulation's time, so nothing enters the hash.
+- ~~**Named clips driven by the simulation**~~ done 2026-12-02 (`design/clips.md`): a play
+  names any clip of the model (`WorldRenderer::play`); a launcher's events map to the agreed
+  names (`fire`; `reload_empty` when the model has it, else `reload`; `dry`;
+  `selector_<mode>` when the simulation has fire modes, which this base has not); a clip
+  longer than the simulation's duration is sped up to end with it (`rate_s` for a shot,
+  `reload_s` for a reload) and never slowed; the pose is a function of the clip, the event's
+  tick, the launcher's data and the clock, so a replayed journal gives the same poses and
+  nothing enters the hash. One channel on the finest level of a part drives every `_LOD<n>`
+  level of it. Open: a part moved by the simulation's state between clips (the next item).
 - **Separable parts**: a part of a model moved by its node name from the simulation or a
   command (a bolt, a trigger, a selector), and a node detached into its own physics entity
   with the model's mesh for that node (a spent case thrown out of the port, a magazine let

@@ -3957,6 +3957,45 @@ day). Decided by the orchestrator's brief; built by a worker.
   the defaults have no inner zone. (3) `Launcher::default()` has a dispersion: a scratch shot
   without `dispersion_mrad: 0.0` lands 1.8 mm off the line at 10 m.
 
+### 2026-12-02: Clips are the picture's, fitted to the simulation's numbers, and are named by convention
+
+Decided by the orchestrator's brief of 2026-12-02 for M6's *Named clips driven by the
+simulation* (`feat/sim-clips`); built by a worker. `docs/design/clips.md` has the whole.
+
+- **The names.** A game's detailed weapons (made in Blender, exported as glTF) bring their own
+  clips, and the engine and the game agree on their names: `fire` (one shot cycle), `dry`,
+  `reload`, `reload_empty`, `charge`, `selector_<mode>`, with keyframes on the part nodes from
+  frame 0 (`bolt_carrier`, `charging_handle`, `trigger`, `selector`, `port_cover`, `magazine`,
+  `mag_follower`, `round_top`, `round_chambered`, `case`; a `_LOD<n>` suffix is allowed and
+  matched by the base name). The engine's events map to them: a shot plays `fire`; a reload
+  plays `reload_empty` when the model has it and the magazine ran empty (the only reload the
+  simulation reports today), else `reload`; a pull on an empty magazine plays `dry`. A missing
+  clip is silently not played, as it always was. Fire modes are not on this base: the
+  `selector_<mode>` name is agreed and nothing starts it yet.
+- **Fitted, never slowed.** A clip longer than the simulation's duration is sped up to end
+  with it: `fire` to the launcher's `rate_s`, a reload to `reload_s` (a 0.12 s `fire` on
+  `rate_s` 0.075 is over at 0.075 s; a 3.0 s `reload` on `reload_s` 2.4 at 2.4 s, and the pose
+  at half the one is the pose at half the other). A clip shorter than the duration plays as
+  authored and holds its end: a slower-than-authored play is not the engine's default (it
+  looks wrong, and is data when a game wants it). Chosen over stretching both ways, which would
+  slow every short clip down.
+- **Nothing enters the state hash.** The `shots` of `sim.step` never did; the clip and the
+  launcher's numbers are read when the play poses, and the pose is a function of the clip, the
+  event's tick, the numbers and the clock. The same events twice, or a replayed journal, give
+  the same poses frame by frame (to 1e-9). The wasm-hash report is the base's own bytes.
+- **One channel, every level.** A clip's channel on any level of a part is read on the group's
+  finest node, which every coarser level stands in for (`animation.md`), so a clip authored on
+  `bolt_carrier_LOD0` moves `_LOD1` alike. Chosen over a channel per level, which would have
+  every animator key the same motion twice; a clip keyed on two levels keeps the first channel
+  and says so.
+- **The example weapon** is an engine-owned file made by a versioned headless `bpy` script
+  (`tools/models/example_weapon.py`, Blender 5.2 LTS, the same bytes on every run), committed
+  with its script as a test asset: boxes for a receiver, a bolt carrier, a charging handle, a
+  trigger, a selector, a magazine with its top round, a case and the sights, two levels for the
+  big parts, the four sockets (`muzzle`, `eject_port` with +X the ejection direction,
+  `magazine_well`, `sight`) and the six agreed clips plus `dry`. Engine-generic: no game's,
+  product's or real place's name in it.
+
 ## Open
 
 ### Physics: own or an existing library (blocks M4)

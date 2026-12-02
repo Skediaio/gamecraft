@@ -16,7 +16,7 @@ use crate::locomotion::LocomotionState;
 use crate::mesh::{self, MeshData};
 use crate::model::{self, Alpha, ModelMaterial, TexRef};
 use crate::plants::{self, PartKind, PlantImage};
-use crate::playback::{self, Playback, Shot};
+use crate::playback::{self, Clip, Cycle, Play, Playback, Shot};
 use crate::pose::Motion;
 use crate::reticle;
 use crate::rig::{BodyMotion, CharacterRig};
@@ -2979,21 +2979,32 @@ impl WorldRenderer {
     }
 
     /// A launcher's shot, as the simulation reports it: from `at_s` on the clock every model
-    /// of `entity` that has a clip named for the shot plays it (its own model and its
-    /// attachments; `fire`, `reload` or `dry`), a shot kicks what fired it
-    /// ([`Self::recoil_deg`]) and lights a muzzle flash at `muzzle`; when `entity` is the
-    /// hidden character of a view through its eyes, its flash shows at its held weapon's
-    /// muzzle instead, small, and with no muzzle known its light alone. Nothing changes for a
-    /// model without the clip. The frames from `at_s` on show it until the clip ends, and a
-    /// picture at `at_s` shows the same as a live frame then.
-    pub fn shot(&mut self, entity: EntityId, shot: Shot, at_s: f64, muzzle: [f64; 3]) {
+    /// of `entity` that has a clip for the shot plays it (its own model and its attachments;
+    /// `fire`, `reload_empty` or `reload`, `dry`, as [`Clip::name`] chooses), a shot kicks
+    /// what fired it ([`Self::recoil_deg`]) and lights a muzzle flash at `muzzle`; when
+    /// `entity` is the hidden character of a view through its eyes, its flash shows at its
+    /// held weapon's muzzle instead, small, and with no muzzle known its light alone. Nothing
+    /// changes for a model without the clip. With `cycle`, the launcher's numbers, the clip is
+    /// fitted to the simulation's duration ([`playback::fit`]): a shot's cycle ends at
+    /// `rate_s`, a reload at `reload_s`; without it plays as authored. The frames from `at_s`
+    /// on show it until the clip ends, and a picture at `at_s` shows the same as a live frame
+    /// then.
+    pub fn shot(
+        &mut self,
+        entity: EntityId,
+        shot: Shot,
+        at_s: f64,
+        muzzle: [f64; 3],
+        cycle: Option<Cycle>,
+    ) {
         if !at_s.is_finite() || !muzzle.iter().all(|v| v.is_finite()) {
             return;
         }
-        self.playback.play(playback::Play {
+        self.play(Play {
             entity,
-            clip: shot.clip().to_string(),
+            clip: Clip::of(shot),
             start_s: at_s,
+            fit_s: shot.fit(cycle),
             looped: false,
         });
         if shot == Shot::Fire {
@@ -3004,6 +3015,18 @@ impl WorldRenderer {
             flash.held = (Some(entity) == self.hidden).then_some(entity);
             self.playback.flash(flash);
         }
+    }
+
+    /// Starts `play` on the renderer's clock: a clip by any name ([`Clip::named`]), from its
+    /// `start_s`, fitted to `fit_s` or as authored. Every model of the entity that has the
+    /// clip plays it; a model without it plays nothing, and the play is forgotten once no
+    /// model of the entity has it. `false` when [`playback::MAX_PLAYS`] play already and none
+    /// is replaced. [`Self::shot`] starts a play this way for what a launcher did.
+    pub fn play(&mut self, play: Play) -> bool {
+        if !play.start_s.is_finite() {
+            return false;
+        }
+        self.playback.play(play)
     }
 
     /// How many degrees up the latest shot of `entity` holds a camera at `time_s`: what a
@@ -3108,9 +3131,10 @@ impl WorldRenderer {
 
     /// Puts back every instance a play or a kick moved at the frame before, then moves those
     /// of the plays that show at `time_s` and of the kicks then: the parts that move with an
-    /// animated node by the clip, from where it stands `time_s` after its start, and what
-    /// fired a shot by its kick. A clip that has not started, or that no model of the entity
-    /// has, draws nothing; a play whose every clip is over is forgotten.
+    /// animated node by the clip, from where it stands `time_s` after its start (fitted to
+    /// the simulation's duration, [`playback::fit`]), and what fired a shot by its kick. A
+    /// clip that has not started, or that no model of the entity has, draws nothing; a play
+    /// whose every clip is over is forgotten.
     fn pose(&mut self, time_s: f64) {
         for (item, index, rest) in std::mem::take(&mut self.posed) {
             self.renderer.set_instance(item, index as usize, rest);
@@ -3138,19 +3162,19 @@ impl WorldRenderer {
                     let Some(animation) = &m.animation else {
                         continue;
                     };
-                    let Some(clip) = animation
-                        .clip(&play.clip)
-                        .and_then(|c| animation.clips.get(c))
+                    let name = play.clip.name(|n| animation.clip(n).is_some());
+                    let Some(clip) = animation.clip(name).and_then(|c| animation.clips.get(c))
                     else {
                         continue;
                     };
-                    if play.looped || since < f64::from(clip.duration) {
+                    let fit = playback::fit(f64::from(clip.duration), play.fit_s);
+                    if play.looped || !fit.over(since) {
                         lives = true;
                         pose_row(
                             renderer,
                             row,
                             &m.movers,
-                            Some((&animation.rig, clip, since, play.looped)),
+                            Some((&animation.rig, clip, fit.clip_time(since), play.looped)),
                             None,
                             posed,
                         );
