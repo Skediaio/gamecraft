@@ -450,9 +450,15 @@ impl Manifest {
         Ok(())
     }
 
-    /// The images of the pack's map sheets, paths inside `assets/`, each once, in order.
+    /// The images and fonts of the pack's map sheets, paths inside `assets/`, each once, in order.
     pub fn map_images(&self) -> Vec<&str> {
-        let mut out: Vec<&str> = self.maps.iter().map(|m| m.image.as_str()).collect();
+        let mut out: Vec<&str> = self
+            .maps
+            .iter()
+            .flat_map(|m| {
+                std::iter::once(m.image.as_str()).chain(m.font.as_ref().map(|f| f.image.as_str()))
+            })
+            .collect();
         out.sort();
         out.dedup();
         out

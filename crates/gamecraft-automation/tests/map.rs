@@ -123,6 +123,56 @@ fn map_list_names_the_sheets_of_the_project_s_packs() {
 }
 
 #[test]
+fn map_list_exposes_the_grid_frame() {
+    let (dir, _, _) = project_with_a_map("map-grid-frame");
+    let path = dir.join("demo/pack.json");
+    let mut pack: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    pack["maps"][0]["grid"] = json!({
+        "world_to_grid": {"a_m": [0, 0], "a_grid": [500, 1000],
+                          "b_m": [1000, 0], "b_grid": [1500, 1000]},
+        "square_m": 200, "figures": 6
+    });
+    std::fs::write(&path, serde_json::to_string(&pack).unwrap()).unwrap();
+    let mut host = host_in(&dir);
+    ok(&mut host, "project.open", json!({"path": "demo"}));
+    let result = ok(&mut host, "map.list", json!({}));
+    let grid = &result["maps"][1]["grid"];
+    assert_eq!(
+        grid["world_to_grid"],
+        json!({
+            "a_m": [0.0, 0.0], "a_grid": [500.0, 1000.0],
+            "b_m": [1000.0, 0.0], "b_grid": [1500.0, 1000.0]
+        })
+    );
+    assert!(grid.get("origin_m").is_none());
+}
+
+#[test]
+fn sheet_font_is_listed_and_handed_over() {
+    let (dir, _, _) = project_with_a_map("sheet-font");
+    let path = dir.join("demo/pack.json");
+    let mut pack: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    pack["maps"][0]["font"] = json!({"image": "maps/font.png", "chars": "0123456789 °"});
+    std::fs::write(&path, serde_json::to_string(&pack).unwrap()).unwrap();
+    std::fs::write(dir.join("demo/assets/maps/font.png"), PNG_1X1).unwrap();
+    std::fs::write(
+        dir.join("demo/assets/maps/font.png.license.json"),
+        r#"{"license": "CC0-1.0", "author": "Ada", "source_url": "x"}"#,
+    )
+    .unwrap();
+    let mut host = host_in(&dir);
+    ok(&mut host, "project.open", json!({"path": "demo"}));
+    let result = ok(&mut host, "map.list", json!({}));
+    assert_eq!(result["maps"][1]["font"]["chars"], "0123456789 °");
+    let mut paths = Vec::new();
+    host.hand_over_assets(&mut |path, _| paths.push(path.to_owned()));
+    assert!(
+        paths.iter().any(|path| path == "maps/font.png"),
+        "{paths:?}"
+    );
+}
+
+#[test]
 fn a_picture_of_the_map_hands_the_renderer_the_sheet_and_its_image() {
     let (_dir, recorder, mut h) = project_with_a_map("map-picture");
     ok(

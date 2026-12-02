@@ -510,11 +510,55 @@ fn camera_for(
 
 #[cfg(test)]
 mod tests {
-    use super::{camera_for, raised_view_of};
-    use gamecraft_automation::CameraRequest;
+    use super::{camera_for, map_frame, raised_view_of};
+    use gamecraft_automation::{CameraRequest, MapRequest};
     use gamecraft_world::Camera as CameraComponent;
     use gamecraft_world::attachments::Attachment;
     use gamecraft_world::{Component, EntityDraft, Model, World};
+
+    #[test]
+    fn a_map_sheet_font_works_when_the_first_attachment_has_no_view() {
+        let mut world = World::new("sheet", 0);
+        let id = world.add_entity(EntityDraft::default()).unwrap();
+        let mut model = Model::of("models/character.glb");
+        model
+            .attachments
+            .push(Attachment::new("hands", "models/item.glb"));
+        world
+            .entity_mut(id)
+            .unwrap()
+            .set_component(Component::Model(model));
+        let sheet = serde_json::from_value(serde_json::json!({
+            "name": "sheet", "image": "maps/sheet.png",
+            "world_to_image": {"a": [0, 0], "a_px": [0, 0], "b": [1000, 0], "b_px": [200, 0]},
+            "grid": {"origin_m": [0, 0], "square_m": 200, "figures": 6},
+            "font": {"image": "ui/digits.png", "chars": "0123456789"}
+        }))
+        .unwrap();
+        let mut request = MapRequest {
+            sheet,
+            centre_m: None,
+            zoom: None,
+            cursor_px: Some([240.0, 180.0]),
+            notes: gamecraft_project::MapNotes::new(),
+            ruler_m: None,
+            protractor_m: None,
+            entity: Some(id),
+            compass_at_m: None,
+        };
+        let draw = |request: &MapRequest| {
+            let frame = map_frame(request, &world).unwrap();
+            gamecraft_render::map_quads(&frame, [480.0, 360.0], &mut |image| match image {
+                "maps/sheet.png" => Some((200, 150)),
+                "ui/digits.png" => Some((100, 10)),
+                _ => None,
+            })
+            .0
+        };
+        assert!(draw(&request).iter().any(|q| q.image == "ui/digits.png"));
+        request.sheet.font = None;
+        assert!(!draw(&request).iter().any(|q| q.image == "ui/digits.png"));
+    }
 
     /// A picture raised into what the character carries looks through the first mount alone, as
     /// the window raises it: a view declared on a second mount is not looked through, wherever

@@ -88,7 +88,7 @@ pub use manifest::{
 };
 pub use map::{
     MAX_MARKER_TEXT_CHARS, MAX_MARKERS, MAX_STROKE_POINTS, MAX_STROKES, MapGrid, MapNotes,
-    MapSheet, Marker, NOTES_FORMAT, Stroke, WorldToImage, bearing, distance_m,
+    MapSheet, Marker, NOTES_FORMAT, Stroke, WorldToGrid, WorldToImage, bearing, distance_m,
 };
 pub use model::{
     COLLIDER_SUFFIXES, Collider, ColliderSource, MAX_MODEL_PARTS, MAX_NAMED_COLLIDERS,

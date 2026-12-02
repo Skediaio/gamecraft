@@ -473,8 +473,8 @@ pub struct MapFrame {
     pub ruler_m: Option<[[f64; 2]; 2]>,
     /// The protractor.
     pub protractor: Option<Protractor>,
-    /// The font the readouts are written in (the held view's of what the character carries);
-    /// without one nothing is written.
+    /// The fallback font (the held view's of what the character carries); the sheet's own
+    /// font takes precedence, and without either nothing is written.
     pub font: Option<Arc<BitmapFont>>,
     /// The compass laid on the sheet, when the character carries one and the player laid it.
     pub compass: Option<CompassOnSheet>,
@@ -602,9 +602,9 @@ pub fn quads(
             PENCIL,
         ));
     }
-    let font = frame.font.as_ref().and_then(|f| {
+    let font = sheet.font.as_ref().or(frame.font.as_deref()).and_then(|f| {
         size_of(&f.image).map(|pixels| Font {
-            font: f.as_ref(),
+            font: f,
             size: pixels,
         })
     });
@@ -780,8 +780,13 @@ fn polyline(points: &[[f64; 2]], core_px: f64, tint: [f64; 4]) -> Vec<Quad> {
 /// whose world does not come out.
 fn grid(screen: &Screen<'_>, iw: f64, ih: f64) -> Vec<Quad> {
     let sheet = screen.sheet;
+    if sheet.grid.world_to_grid.is_some() {
+        return framed_grid(screen, iw, ih);
+    }
     let square = sheet.grid.square_m;
-    let [ox, oz] = sheet.grid.origin_m;
+    let Some([ox, oz]) = sheet.grid.origin_m else {
+        return Vec::new();
+    };
     if !(square.is_finite() && square > 0.0 && ox.is_finite() && oz.is_finite()) {
         return Vec::new();
     }
@@ -841,6 +846,64 @@ fn grid(screen: &Screen<'_>, iw: f64, ih: f64) -> Vec<Quad> {
             core,
         ) {
             out.push(quad);
+        }
+    }
+    out
+}
+
+/// Draw the grid in its own easting/northing frame.
+fn framed_grid(screen: &Screen<'_>, iw: f64, ih: f64) -> Vec<Quad> {
+    let sheet = screen.sheet;
+    let square = sheet.grid.square_m;
+    if !(square.is_finite() && square > 0.0) {
+        return Vec::new();
+    }
+    let mut low = [f64::INFINITY; 2];
+    let mut high = [f64::NEG_INFINITY; 2];
+    for [u, v] in [[0.0, 0.0], [iw, 0.0], [iw, ih], [0.0, ih]] {
+        let [x, z] = sheet.image_to_world(u, v);
+        let [e, n] = sheet.world_to_grid(x, z);
+        if !(e.is_finite() && n.is_finite()) {
+            return Vec::new();
+        }
+        low[0] = low[0].min(e);
+        low[1] = low[1].min(n);
+        high[0] = high[0].max(e);
+        high[1] = high[1].max(n);
+    }
+    let lines = |lo: f64, hi: f64| -> Option<(f64, usize)> {
+        let first = (lo / square).floor();
+        let last = (hi / square).floor();
+        if !(first.is_finite() && last.is_finite()) {
+            return None;
+        }
+        Some((
+            first,
+            (last - first + 1.0).clamp(0.0, MAX_GRID_LINES) as usize,
+        ))
+    };
+    let Some((ke, ne)) = lines(low[0], high[0]) else {
+        return Vec::new();
+    };
+    let Some((kn, nn)) = lines(low[1], high[1]) else {
+        return Vec::new();
+    };
+    let step = ne.saturating_add(nn).div_ceil(MAX_GRID_QUADS).max(1);
+    let core = (GRID_CORE_PX * screen.zoom()).max(GRID_CORE_PX);
+    let mut out = Vec::new();
+    for (first, count, east) in [(ke, ne, true), (kn, nn, false)] {
+        for i in (0..count).step_by(step) {
+            let coordinate = (first + i as f64) * square;
+            let (a, b) = if east {
+                ([coordinate, low[1]], [coordinate, high[1]])
+            } else {
+                ([low[0], coordinate], [high[0], coordinate])
+            };
+            let a = sheet.grid_to_world(a[0], a[1]);
+            let b = sheet.grid_to_world(b[0], b[1]);
+            if let Some(quad) = grid_line(screen, a, [b[0] - a[0], b[1] - a[1]], iw, ih, core) {
+                out.push(quad);
+            }
         }
     }
     out
@@ -955,8 +1018,13 @@ fn ruler_quads(
         out.extend(line(along(t, -half), along(t, half), TOOL_CORE_PX, TOOL));
     }
     let (degrees, mils) = bearing(from, to);
+    let mil_suffix = if font.is_some_and(|f| " mil".chars().all(|c| f.font.chars.contains(c))) {
+        " mil"
+    } else {
+        ""
+    };
     let text = format!(
-        "{:.0}  {:03.0}  {:04.0}",
+        "{:.0}  {:03.0}  {:04.0}{mil_suffix}",
         distance_m(from, to),
         degrees,
         mils
@@ -1027,7 +1095,17 @@ fn protractor_quads(
         let e = screen.world_to_screen(arm);
         out.extend(line(c, e, TOOL_CORE_PX, TOOL));
         let (degrees, mils) = bearing(protractor.centre_m, arm);
-        let text = format!("{degrees:03.0} {mils:04.0}");
+        let degree = if font.is_some_and(|f| f.font.chars.contains('°')) {
+            "°"
+        } else {
+            ""
+        };
+        let mil_suffix = if font.is_some_and(|f| " mil".chars().all(|c| f.font.chars.contains(c))) {
+            " mil"
+        } else {
+            ""
+        };
+        let text = format!("{degrees:03.0}{degree} {mils:04.0}{mil_suffix}");
         readout(font, size, &text, [e[0] + 4.0, e[1] - 18.0], out);
     }
 }
@@ -1036,6 +1114,57 @@ fn protractor_quads(
 mod tests {
     use super::*;
     use gamecraft_world::held_view::HeldView;
+
+    #[test]
+    fn sheet_font_writes_a_reference_without_a_carried_font() {
+        let mut value = serde_json::to_value(a_sheet()).unwrap();
+        value["font"] = serde_json::json!({"image": "ui/digits.png", "chars": "0123456789"});
+        let sheet: MapSheet = serde_json::from_value(value).unwrap();
+        let mut frame = MapFrame::new(Arc::new(sheet));
+        frame.cursor_px = Some([240.0, 180.0]);
+        let (with_font, _) = quads(&frame, SIZE, &mut sizes);
+        assert!(with_font.iter().any(|q| q.image == "ui/digits.png"));
+        frame.sheet = Arc::new(a_sheet());
+        let (without_font, _) = quads(&frame, SIZE, &mut sizes);
+        assert!(!without_font.iter().any(|q| q.image == "ui/digits.png"));
+    }
+
+    #[test]
+    fn protractor_uses_degree_and_mil_glyphs_when_available() {
+        let sheet = a_sheet();
+        let screen = Screen::new(&sheet, MapView::WHOLE, SIZE, Some(PIXELS));
+        let font = BitmapFont {
+            image: "ui/font.png".into(),
+            chars: "0123456789 °mil".into(),
+            height: 0.05,
+        };
+        let font_view = Font {
+            font: &font,
+            size: (150, 10),
+        };
+        let mut out = Vec::new();
+        let arm = [600.0, 375.0];
+        protractor_quads(
+            Protractor {
+                centre_m: [500.0, 375.0],
+                arm_m: Some(arm),
+            },
+            &screen,
+            Some(font_view),
+            SIZE,
+            &mut out,
+        );
+        let e = screen.world_to_screen(arm);
+        let expected = held_view::text_quads(
+            &font,
+            (150, 10),
+            "090° 1600 mil",
+            [e[0] + 4.0, e[1] - 18.0],
+            font.height * SIZE[1],
+            1.0,
+        );
+        assert_eq!(&out[out.len() - expected.len()..], expected.as_slice());
+    }
 
     fn close(actual: [f64; 2], expected: [f64; 2]) {
         assert!(
