@@ -408,23 +408,25 @@ fn clock_ms() -> f64 {
         * 1000.0
 }
 
-/// A session with the clock above: its `ms` (how long `nav.build` took, ...) are null
-/// without one.
+/// The session's clock (`Session::set_clock`): the machine's on a native host, none in the
+/// page, where a command's `ms` (how long `nav.build` took, ...) are null.
 #[cfg(not(target_arch = "wasm32"))]
-fn timed(mut session: Session) -> Session {
-    session.set_clock(Some(clock_ms));
-    session
+fn session_clock() -> Option<fn() -> f64> {
+    Some(clock_ms)
+}
+
+/// The session's clock in the page: none.
+#[cfg(target_arch = "wasm32")]
+fn session_clock() -> Option<fn() -> f64> {
+    None
 }
 
 impl Host {
     /// A host editing `world`, with no open file and no renderer: `view.render` answers with an
     /// error that says a renderer is needed.
     pub fn new(world: World, access: Access) -> Host {
-        #[cfg(not(target_arch = "wasm32"))]
-        let session = timed(Session::new(world));
-        // No clock in the page: the session's `ms` stay null.
-        #[cfg(target_arch = "wasm32")]
-        let session = Session::new(world);
+        let mut session = Session::new(world);
+        session.set_clock(session_clock());
         Host {
             saved_revision: session.revision(),
             session,

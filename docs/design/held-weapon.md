@@ -32,7 +32,7 @@ picture (a rifle baked into the body's mesh leaves the picture with the body).
 |---|---|---|
 | `hip_m` | where the model's origin sits at the hip, metres in the view's axes (+X right, +Y up, -Z forward: the glTF axes) | `[0.14, -0.2, -0.2]`: 14 cm right, 20 cm below, 20 cm ahead of the eye |
 | `hip_deg` | its turn there, `[pitch, yaw, roll]` about the view's X, Y and Z, applied as yaw, then pitch, then roll; up, to the left and with the top to the left are positive | `[0, 2, 4]`: level, the muzzle converging 2 degrees, the top tilted 4 degrees towards the eye |
-| `eye_relief_m` | aimed, how far the eye is behind the sight point | `0.2`: twice the near plane of a view through the eyes (0.1 m), so the rear of a sight up to 10 cm deep stays in the picture |
+| `eye_relief_m` | aimed, how far the eye is behind the sight point | `0.2`: a comfortable weld; the near plane of a view through the eyes is 1 cm since 2026-12-01, so the rear of a sight is in the picture at any real relief (5 cm and more) |
 | `sight` | the name of the node whose origin is the model's sight point | none: the default sight line |
 | `focus_zoom` | while the aim button is held past a click (*Focus*), the share of the view's field of view that is left, 0.3 to 1.0 (1: no zoom): at the hip, and through the model's own sights when no optic is mounted | `FOCUS_ZOOM_DEFAULT` 0.67: an estimate, to be matched by a play test |
 | `focus_steady` | then, the share of the weapon's sway that is left, 0 to 1 | `1.0`: no change |
@@ -93,13 +93,17 @@ the engine's 0.35 m quad spans at `FLASH_HELD_DISTANCE_M` 4 m (5 degrees), as ev
 flash looks from there, and it is depth-tested like anything else, so the weapon's own body
 hides what of it lies behind the receiver (2026-11-29, from a play test: the engine's quad
 62 cm from the eye filled the view behind the optic). The near plane of a view through the
-eyes is 10 cm: the stock and the rear of a receiver behind it are simply not in the picture.
-So a hold's eye relief must leave what the model shows in the view beyond 10 cm: a real cheek
-weld (5 to 10 cm) is cut today. Measured 2026-11-30 (`decisions.md`): with VisionCraft's depth
-buffer as it was then (0 to 1) a near plane of 1 cm would cost the far world ten times its
-depth resolution, so the 1 cm waits for a reversed-Z buffer in VisionCraft: there since v0.2.4
-(2026-12-01), so the change is unblocked and open. `crates/gamecraft-render/tests/held.rs`
-holds the picture of a rifle at a cheek weld that must change then (ignored until then).
+eyes is 1 cm since 2026-12-01, with no far plane, and a real cheek weld is drawn to the rear
+face of the receiver (`crates/gamecraft-render/tests/held.rs`,
+`a_rifle_at_a_cheek_weld_is_drawn_to_its_rear_face`). It was 10 cm until then: the stock and
+the rear of a receiver behind it were simply not in the picture. Measured 2026-11-30
+(`decisions.md`): with VisionCraft's depth buffer as it was then (0 to 1) a near plane of 1 cm
+would have cost the far world ten times its depth resolution (a room 7 m behind a facade showed
+through from 2 km), so the 1 cm waited for a reversed-Z buffer in VisionCraft: there since
+v0.2.4, which resolves `2^-24 x distance` at any near plane (0.03 mm at 400 m), and the far
+world's depth tests hold with it (`tests/depth.rs`). The simulation keeps the eye 12 cm from
+what is solid (`EYE_CLEARANCE_M`), so the nearer plane never looks into a wall. What still
+follows: the lift of the decals, sized for the standard buffer (`decals.rs`), can shrink.
 
 ## The motions
 
@@ -376,10 +380,10 @@ after the world and before anything else a screen draws.
 - A pack's model whose muzzle is not known (no `muzzle` socket, no measured bounds) is not
   kept out of anything: the window casts to no reach.
   only.
-- **A cheek weld**: the eye relief a real hold declares (5 to 10 cm) is cut by the 10 cm near
-  plane of a view through the eyes until VisionCraft's depth buffer is reversed-Z; it is since
-  v0.2.4 (2026-12-01), and the near plane still has to become 1 cm (`decisions.md`,
-  2026-11-30 and 2026-12-01): open.
+- ~~**A cheek weld**: the eye relief a real hold declares (5 to 10 cm) is cut by the 10 cm near
+  plane of a view through the eyes until VisionCraft's depth buffer is reversed-Z.~~ Done
+  2026-12-01: the near plane is 1 cm and the picture of a rifle at a cheek weld shows its
+  receiver whole (`decisions.md`, 2026-11-30 and 2026-12-01).
 - The eye relief per optic: a stated constant until a pack needs an optic with its own. The
   field of view per optic is the focus's `focus_zoom` (2026-12-01, *Focus*); a true
   magnification (a picture seen through the optic at a narrower field than the eye's view

@@ -1562,6 +1562,12 @@ pub struct WorldRenderer {
     bodies: BTreeMap<EntityId, BodyMotion>,
     /// The clock of the picture before, for how far a character's clips ran.
     last_time_s: Option<f64>,
+    /// The moon of the last environment set ([`light::moon_light`]): `None` below the horizon.
+    moon: Option<light::MoonLight>,
+    /// The exposure (EV100) the live frames are adapted to, with the clock they were drawn at
+    /// ([`WorldRenderer::draw`]): an eye's, it follows the light slowly. `None` before the
+    /// first frame. A picture takes its target at once and leaves this alone.
+    adapted: Option<(f64, f64)>,
     /// Asset files the host handed over, by path inside a pack's `assets/` folder.
     asset_files: BTreeMap<String, Vec<u8>>,
     /// The cooked far levels of the open project ([`far_cache`]): the host's folder when it
@@ -1956,6 +1962,8 @@ impl WorldRenderer {
             setup_problems,
             bodies: BTreeMap::new(),
             last_time_s: None,
+            moon: None,
+            adapted: None,
             asset_files: BTreeMap::new(),
             far_cache: far_cache::FarCache::new(),
             assets_revision: 0,
@@ -2042,6 +2050,10 @@ impl WorldRenderer {
         });
         if environment_changed {
             self.apply_environment(&world.environment, lamps);
+        } else if let Some((set, _)) = self.environment.as_mut() {
+            // The sun, the moon and the water wait for the next step of the clock; the stars
+            // and the exposure, set every frame, take the time as it is.
+            *set = world.environment.clone();
         }
         // The sea and its waves follow the world's water and the environment; the renderer
         // keeps a surface that did not change, and plans it again only when the water or the
@@ -2560,8 +2572,10 @@ impl WorldRenderer {
     /// The target is a colour texture view in its texture's own format (a window's surface,
     /// or any single-sampled texture made with `RENDER_ATTACHMENT`); an sRGB format and a
     /// plain one give the same picture. The frame is drawn at the size of
-    /// [`WorldRenderer::resize`]. Errors name what is wrong: a bad camera or clock, a target
-    /// that cannot be drawn into.
+    /// [`WorldRenderer::resize`]. The stars are those of the world's time, and the exposure
+    /// follows the light that reaches the eye, adapting as an eye does over the clock since
+    /// the frame before (`design/clock.md`). Errors name what is wrong: a bad camera or clock,
+    /// a target that cannot be drawn into.
     pub fn draw(
         &mut self,
         camera: &Camera,
@@ -2585,6 +2599,8 @@ impl WorldRenderer {
         self.show_flashes(time_s, view, eye);
         self.place_far_cells(eye, self.lod_scale, false);
         self.place_reticle_dots(camera, aspect, self.size.1, time_s);
+        self.set_stars();
+        self.adapt_exposure(DVec3::from_array(camera.position), time_s);
         self.renderer.set_camera(view, proj, eye);
         let sights: Vec<vc::LineVertex> = if self.crosshair {
             effects::crosshair_segments(camera, self.size.1)
@@ -2609,6 +2625,49 @@ impl WorldRenderer {
             forward_triangles: forward_triangles(&stats),
         });
         Ok(())
+    }
+
+    /// The environment of the last sync with whether lamps shone, or the defaults before one.
+    fn scene_light(&self) -> (Environment, bool) {
+        self.environment
+            .clone()
+            .unwrap_or_else(|| (Environment::default(), false))
+    }
+
+    /// The stars of the world's sky for the renderer ([`light::stars`]): turned with the local
+    /// sidereal time of a world whose clock runs, out from civil twilight on; fixed and whole
+    /// in a world without a clock, as they were always drawn. Set for every frame and picture,
+    /// at the exact time of the world.
+    fn set_stars(&mut self) {
+        let (env, _) = self.scene_light();
+        let stars = light::stars(&env);
+        self.renderer
+            .set_stars(stars.brightness as f32, stars.rotation.as_quat());
+    }
+
+    /// The exposure (EV100) the scene asks for at `eye`, now: the automatic exposure for the
+    /// environment of the last sync, the light of the world's lamps at the eye metered too
+    /// ([`light::exposure_at`]), and the picture's own `stops` in place of the world's.
+    fn exposure_target(&self, eye: DVec3, stops: Option<f64>) -> f64 {
+        let (env, lamps) = self.scene_light();
+        let at_eye = light::lamp_lux(&self.spots, eye);
+        match stops {
+            Some(stops) => light::automatic_ev(&env, self.moon.as_ref(), at_eye, lamps) - stops,
+            None => light::exposure_at(&env, self.moon.as_ref(), at_eye, lamps),
+        }
+    }
+
+    /// The exposure of a live frame: [`Self::exposure_target`] for `eye`, approached from the
+    /// frame before over `time_s` of the clock as an eye does ([`light::adapt_exposure`]):
+    /// slowly into the dark, fast into the light. A first frame takes its target at once.
+    fn adapt_exposure(&mut self, eye: DVec3, time_s: f64) {
+        let target = self.exposure_target(eye, None);
+        let ev = match self.adapted {
+            Some((ev, before)) => light::adapt_exposure(ev, target, time_s - before),
+            None => target,
+        };
+        self.adapted = Some((ev, time_s));
+        self.renderer.set_exposure(ev as f32);
     }
 
     /// Shadows and the clock for a view from `camera`; its matrices and eye. Shadows reach
@@ -3469,8 +3528,9 @@ impl WorldRenderer {
     }
 
     /// Draws the synced scene and waits for the pixels (native only). A picture with an
-    /// exposure of its own is drawn with it in place of the world's; the world's is back on
-    /// the renderer after the picture, drawn or not.
+    /// exposure of its own is drawn with it in place of the world's. Its exposure is the one
+    /// its scene asks for at its own eye, at once; the live view's is back on the renderer
+    /// after the picture, drawn or not.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn render(&mut self, request: &PictureRequest) -> Result<Picture, RenderError> {
         request.validate()?;
@@ -3491,25 +3551,24 @@ impl WorldRenderer {
         // A picture is settled: every far cell by its distance alone, at the highest quality.
         self.place_far_cells(eye, 1.0, true);
         self.place_reticle_dots(&request.camera, aspect, height, request.time_s);
-        // The picture's exposure and the world's, in EV100; both only for a picture with an
-        // exposure of its own. The environment of the last sync is the one the scene shows.
-        let exposures = request.exposure.map(|stops| {
-            let default = (Environment::default(), false);
-            let (env, lamps) = self.environment.as_ref().unwrap_or(&default);
-            (
-                light::exposure_ev_for(env, *lamps, stops) as f32,
-                light::exposure_ev(env, *lamps) as f32,
-            )
-        });
-        if let Some((own, _)) = exposures {
-            self.renderer.set_exposure(own);
-        }
+        // The stars of the world at the time of the last sync, as a frame has them.
+        self.set_stars();
+        // A picture takes the exposure its scene asks for at its own eye, at once (no eye has
+        // adapted to it), with the picture's own stops in place of the world's when it has
+        // some. The environment of the last sync is the one the scene shows. The live view's
+        // exposure, the one it is adapted to, is back on the renderer after the picture.
+        let (env, lamps) = self.scene_light();
+        let live = self.adapted.map_or_else(
+            || light::exposure_ev(&env, lamps) as f32,
+            |(ev, _)| ev as f32,
+        );
+        let own = self.exposure_target(DVec3::from_array(request.camera.position), request.exposure)
+            as f32;
+        self.renderer.set_exposure(own);
         // A still or a photo with a skinned item draws with skinned pipelines of the picture's
         // own quality (VisionCraft v0.2.4): the live quality is not swapped around a picture.
         let rgba = self.still(width, height, view, proj, eye, request.shadow_filter);
-        if let Some((_, world)) = exposures {
-            self.renderer.set_exposure(world);
-        }
+        self.renderer.set_exposure(live);
         let mut rgba = rgba?;
         // The held view over the world, as a live frame draws it.
         self.composite_sprites(width, height, &mut rgba);
@@ -3768,8 +3827,8 @@ impl WorldRenderer {
         self.colour_materials.len()
     }
 
-    /// Sun, sky, clouds, mist, rain, wind, haze and exposure from the environment; `lamps`
-    /// when lights shine (the exposure keeps dusk and night darker so their pools read).
+    /// Sun, sky, the moon, clouds, mist, rain, wind, haze and exposure from the environment;
+    /// `lamps` when lights shine (the exposure keeps dusk and night darker so their pools read).
     fn apply_environment(&mut self, env: &Environment, lamps: bool) {
         self.environment = Some((env.clone(), lamps));
         let r = &mut self.renderer;
@@ -3804,6 +3863,16 @@ impl WorldRenderer {
             sun_glow: (SUN_GLOW * (1.0 - night)) as f32,
             clear_m: 0.0,
         });
+        // The moon of the world's clock (`design/clock.md`): its disc and its light where the
+        // world says it stands, nothing below the horizon. Its light on the ground is
+        // `moon_illuminance` through the air of its elevation (`light::moon_lux`).
+        let moon = light::moon_light(env);
+        self.moon = moon;
+        r.set_moon(moon.as_ref().map(vc_moon));
+        // A dark night has no floor of night-sky light under it: a moonless night is black
+        // but for the lamps and the stars.
+        r.set_ambient_floor(if env.night_is_dark() { 0.0 } else { 1.0 });
+        // The exposure the scene asks for at once; a live frame adapts to it as an eye does.
         r.set_exposure(light::exposure_ev(env, lamps) as f32);
         // A changed sky is met at once, not spread over the next frames (a live frame would
         // otherwise show the old sky in its haze and reflections for a while).
@@ -4757,6 +4826,18 @@ pub(crate) fn still_quality(filter: ShadowFilter) -> vc::Quality {
 /// `lod_scale` figures it, for a view distance GameCraft never changes from 1.
 fn quality_lod_scale(quality: &vc::Quality) -> f32 {
     quality.lod_distance_percent.max(1) as f32 / 100.0
+}
+
+/// The moon for the renderer: its direction as the world gives it, its phase, and its light on
+/// the ground in lux (`light::moon_lux`), which scales its light, its disc and its sky.
+fn vc_moon(m: &light::MoonLight) -> vc::Moon {
+    let [x, y, z] = m.direction;
+    vc::Moon {
+        direction: Vec3::new(x as f32, y as f32, z as f32),
+        illuminated: m.illuminated as f32,
+        waxing: m.waxing,
+        illuminance_lux: m.lux as f32,
+    }
 }
 
 /// A light for the renderer.

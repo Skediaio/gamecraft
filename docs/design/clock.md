@@ -2,8 +2,9 @@
 
 A world has a date and a time that run while it plays; the sun, the moon and the stars follow
 from the clock and the map's place on Earth. Status: built 2026-11-30 (`decisions.md`, *A world
-has a clock only when it has a date*). The renderer does not draw the moon or the stars yet:
-VisionCraft v21 (`set_moon`, `set_stars`, `set_ambient_floor`) is not tagged.
+has a clock only when it has a date*); the night is drawn since 2026-12-01, on VisionCraft
+v0.2.4: the moon, the stars, the dark night and its exposure (`decisions.md`, *The night of a
+world is drawn...*).
 
 ## The clock in the document
 
@@ -16,6 +17,7 @@ the default, so a world that says nothing about them keeps its file text byte fo
 | `longitude_deg` | where the map is on Earth, east positive | -180 to 180; 0 |
 | `utc_offset_h` | the time zone `time_of_day_h` is given in, hours ahead of UTC | -12 to 14; 0 |
 | `time_scale` | game seconds per real second while the world plays | 0 to 3600; 1 (0 freezes) |
+| `dark_night` | whether the night is dark: no light but the moon, the stars (which light nothing) and the lamps | true or false; absent: on where the clock runs, off otherwise |
 
 `time_of_day_h` stays the local time: local solar time without a date, the clock time of the
 time zone with one. **The date wins over `day_of_year`**: with a date the day of the year is what
@@ -60,9 +62,10 @@ The clock runs while the world plays **when the world has a date, or a `time_sca
   time scale alone does not move the time.
 - `sim.stop {keep: true}` makes the time it stopped at the document's.
 
-Commands: `clock.set`, and `environment.set {date, longitude_deg, utc_offset_h, time_scale}`
-(`control-protocol.md`). `sim.state` has `clock: {date, time_of_day_h, time_scale}`; the answers
-of `clock.set` and `environment.set`, and `world.inspect`, have the sun, the moon (`azimuth_deg`,
+Commands: `clock.set`, and `environment.set {date, longitude_deg, utc_offset_h, time_scale,
+dark_night}` (`control-protocol.md`; `dark_night: null` takes the world's word back, and the
+clock decides). `sim.state` has `clock: {date, time_of_day_h, time_scale}`; the answers of
+`clock.set` and `environment.set`, and `world.inspect`, have the sun, the moon (`azimuth_deg`,
 `elevation_deg`, `direction`, `above_horizon`, `illuminated`, `waxing`, `phase_angle_deg`) and
 `sidereal_deg`.
 
@@ -113,6 +116,71 @@ worst 3.9 degrees, although its page promises one to two arc minutes. Meeus's 60
 the worked example 12.a), plus the longitude. A star of right ascension `ra` stands at hour angle
 `sidereal_rotation - ra`.
 
+## The night
+
+The renderer draws the night of a world (`gamecraft-render`, `light.rs`; `decisions.md`,
+2026-12-01). The moon and the sky follow the clock in steps of a minute, as the sun does; the
+stars and the exposure are set again every frame, at the exact time.
+
+- **The moon** is drawn where `environment.moon()` puts it and lights the ground with
+  `moon_lux`: VisionCraft's `moon_illuminance` for the lit fraction (about 0.27 lux for a full
+  moon at the zenith, a twelfth of that at the quarter), through the same clear air as the
+  sun's at the moon's elevation (Kasten & Young's air mass: 0.84 of the zenith at 30 degrees,
+  0.46 at 10, 0.056 at 2), relative to the zenith. It is a disc of 0.52 degrees with its phase,
+  the one light and shadow set once the sun is down, and the sky's source when its light
+  exceeds the sun's twilight. Below the horizon it is not drawn and lights nothing. A world
+  without a date has the nominal moon it reports, drawn where it stands.
+- **The stars** turn with the local sidereal time in a world whose clock runs: the celestial
+  pole (over north, raised by the latitude; in world axes `[0, sin latitude, -cos latitude]`)
+  shows the field's pole star, and the field has turned about it by `sidereal_rotation`, so a
+  star rises in the east (+X) and sets in the west as the time grows. The field is procedural,
+  not a catalogue: the motion is right, the constellations are not real. The stars come out
+  between the end of civil twilight (the sun 6 degrees down: none) and the end of astronomical
+  twilight (18 degrees down: all), a smooth step in between, half at the end of nautical
+  twilight. A world without a clock keeps the field as it was always drawn: fixed to the world
+  axes and whole, hidden by the day sky and the exposure. They light nothing (0.0003 lux in
+  all).
+- **A dark night** (`environment.dark_night`) has no floor of night-sky light under it
+  (VisionCraft's `set_ambient_floor(0)`, a floor of 0.057 lux, a quarter of a full moon,
+  until then): with the moon down and no lamp, the night is black but for the stars. The
+  clock decides by default: on where the world's clock runs ([`clock_runs`](#what-runs): a
+  date, or a time scale other than 1), off in a world without one, which keeps the faint light
+  of the sky it always had, moon or no moon. The world says so itself with `dark_night` in
+  its environment or `environment.set {dark_night}`; it is written only when set, so a world
+  that says nothing keeps its file text and its hashes.
+- **The exposure** follows the light of the scene (`light::scene_ev`):
+  - by day and in twilight the sun's curve, as before; in a world whose night is not dark it
+    is also the night's, the sky's floor under it;
+  - in a dark night, where the sun's curve falls through the night's rows (about 10 degrees
+    under the horizon), the moon's row: a full moon high up **EV -3**, where its ground reads
+    at 54/255 of the display (VisionCraft's measurement); a quarter moon **-4**, a stop
+    darker for an eleventh of the light (the compression, 0.29 EV per stop of light, is an
+    estimate that hits these two numbers), where its ground is 7/255; and no darker than -4
+    for a thinner crescent, since below EV -4 the stars of the field grow into a grey veil. A
+    low moon is darker: its light through the air of its elevation;
+  - with the moon down, the **starlit sky's row, EV -2.5**: black but for the stars, which
+    show as points from there;
+  - a **lamp's light at the eye** is metered as it is wherever it is more than the row: each
+    light's candela over the square of its distance, as EV `log2(E / 2.5)`, so a lamp of
+    100 cd three metres away is EV 2, and a lantern carried in the hand is counted from
+    two metres, the ground it lights ahead of it (EV 2.3 for the example's 60 cd), never
+    from its own 0.8 m, which would black out everything but its pool. The renderer's lamps
+    are physical (measured: a 100 cd lamp 2.95 m over a box of albedo 0.5 reads 1.96 cd/m² at
+    EV 0, 2 and -2 against `E x albedo / π` = 1.83), so a lantern of 8 m range lights a pace or
+    two of ground and the night beyond it is black, as the lantern's still shows. A lamp far
+    away changes nothing, and where lamps shine the dusk and the night stay darker for their
+    pools, as before (`lamp_ev`: 2 EV in the blue hour, 0.8 at night).
+  - The world's `exposure` in stops is on top of it, and a picture's own replaces the world's.
+- **Like an eye**: the window's exposure adapts to the light over time, on the picture's
+  clock (`WorldRenderer::draw`): slowly into the dark, half the way in 3 s; fast into the
+  light, half in a quarter of a second. ESTIMATES: a real eye takes minutes to adapt to
+  darkness, which a game does not wait for. A picture takes its target at once.
+
+Numbers of the valley of the first prototype at midnight (`crates/gamecraft-render/tests/night.rs`):
+the full moon of 28 October 2004 and the moonless night of 12 November 2004, each looking at
+the moon's place and level over the valley, with the mean luminance and the share of
+near-black pixels of each still, and the moon's disc found where its direction projects.
+
 ## The reference numbers
 
 JPL Horizons (`https://ssd.jpl.nasa.gov/api/horizons.api`), solar system model DE441, queried on
@@ -139,8 +207,7 @@ that set in the afternoon and rose in the east before dawn.
 
 ## Not yet
 
-- Drawing it: the moon's disc and light, the stars turning with `sidereal_rotation` and the
-  ambient floor of a moonlit night wait for VisionCraft v21.
+- The star field is procedural, no catalogue, and the stars do not twinkle.
 - Refraction of the sun at the horizon (0.57 degree at the horizon, 0.14 at 10 degrees).
 - A time zone by name (`Europe/Brussels`) with its daylight saving time, instead of a fixed
   `utc_offset_h`.

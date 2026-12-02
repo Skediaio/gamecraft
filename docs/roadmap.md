@@ -609,6 +609,23 @@ from the engine, as mechanisms with no game in them, in the order they are sched
     at its first scene: loaded per frame by distance, as the horizon blocks are merged.
     Outside `scene_ms`, `WorldRenderer::new` compiles VisionCraft's pipelines: 40 to 76 s on
     the software adapter, most of the time to a first picture there.
+21. ~~**A real night: the moon and the stars of the world's clock, a dark night, and an exposure
+    that follows the light and adapts like an eye**~~ done 2026-12-01, from the first game's
+    wish (a valley at night) and a night battle in a real place (`design/clock.md`, *The
+    night*; `decisions.md`, 2026-12-01). The moon of `environment.moon()` is drawn and lights
+    the ground with `moon_illuminance` through the air of its elevation; the stars turn with
+    the sidereal time and come out between civil and astronomical twilight; a world without a
+    clock keeps the sky it had. `environment.dark_night` (on where the clock runs, off
+    otherwise, written only when set) leaves out the night sky's floor, so a moonless night is
+    black but for the lamps. The exposure follows the sun by day and in a dark night the moon
+    (full EV -3, quarter -4), the starlit sky (-2.5) or a lamp at the eye (1 to 3), and the
+    window's adapts as an eye does (half the way into the dark in 3 s, into the light in a
+    quarter of a second: estimates). With it the near plane through the eyes became 1 cm with
+    no far plane, on VisionCraft's reversed-Z buffer (v0.2.4), and a rifle at a cheek weld is
+    drawn to its rear face (below; `decisions.md`, 2026-11-30 done). Checked in stills of the
+    valley at full-moon midnight and at moonless midnight, by their numbers
+    (`crates/gamecraft-render/tests/night.rs`). Open: the lift of the decals, still sized for
+    the standard depth buffer.
 
 ## M4: Physics
 
@@ -1042,17 +1059,13 @@ Found in the owner's first-person play test (2026-11-29), in order of priority:
   bore as before. Drawing only, unless the simulation must refuse the shot (decide then).
 - **The held weapon when prone**: the hold of a lying character puts the weapon on the shoulder
   at the eye's height, never into the ground in front of it.
-- **The receiver of the held rifle is cut at a cheek weld** (the sharp wedges at the sights'
+- ~~**The receiver of the held rifle is cut at a cheek weld** (the sharp wedges at the sights'
   base): the near plane of a view through the eyes is 10 cm and a cheek weld puts the
-  receiver's rear 5 to 10 cm from the eye. Measured 2026-11-30: with VisionCraft's depth buffer
-  (0 to 1, not reversed) a near plane of 1 cm costs the far world ten times its depth
-  resolution (a box 12 cm inside a wall shows through at 400 m), and a separate pass for what
-  is held is a pass in VisionCraft. So it waits for a reversed-Z buffer there; then the near
-  plane becomes 1 cm and the ignored picture test of `tests/held.rs` is the one that turns
-  (`decisions.md`, 2026-11-30). **The buffer is reversed-Z since VisionCraft v0.2.4
-  (2026-12-01), so this is unblocked and open:** `NEAR_EYE_M` to 1 cm, the decal lift by the
-  reversed quantum, the resolution formula's tests and the cascades' splits, as that entry
-  lists (`decisions.md`, 2026-12-01). Until then a hold's eye relief stays 0.2 m or more.
+  receiver's rear 5 to 10 cm from the eye.~~ Done 2026-12-01 with the real night (item 21
+  above): the buffer is reversed-Z since VisionCraft v0.2.4, the near plane through the eyes
+  is 1 cm with no far plane, and `a_rifle_at_a_cheek_weld_is_drawn_to_its_rear_face` in
+  `tests/held.rs` passes (`decisions.md`, 2026-11-30 and 2026-12-01). Open from it: the decal
+  lift by the reversed quantum.
 - **Space stands up from prone or crouch**, as in military simulators, instead of jumping.
 - **The eye never enters a wall**: a lean (and a raised stance) stops where the head would
   touch a solid, with a margin of at least the camera's near distance (today the view can look

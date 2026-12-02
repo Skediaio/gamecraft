@@ -434,3 +434,48 @@ fn a_running_clock_moves_the_hash_and_a_world_without_one_hashes_as_before() {
     let set_back = run(&mut a, "sim.state", json!({}))["hash"].clone();
     assert_ne!(set_back, hash, "the running clock is in the hash");
 }
+
+#[test]
+fn environment_set_takes_whether_the_night_is_dark_and_null_follows_the_clock() {
+    let mut s = example();
+    // The example world has no clock: its nights are not dark until it says so.
+    assert_eq!(s.document().environment.dark_night, None);
+    let r = run(&mut s, "environment.set", json!({"dark_night": true}));
+    assert_eq!(s.document().environment.dark_night, Some(true));
+    assert_eq!(r["environment"]["dark_night"], json!(true));
+    let text = s.document().to_json().unwrap();
+    assert!(text.contains("\"dark_night\": true"), "{text}");
+    // The word travels with the document.
+    let back = World::from_json(&text).unwrap();
+    assert_eq!(back.environment.dark_night, Some(true));
+    // null takes the word back: the clock decides, and nothing is written.
+    let r = run(&mut s, "environment.set", json!({"dark_night": null}));
+    assert_eq!(s.document().environment.dark_night, None);
+    assert_eq!(r["environment"]["dark_night"], Value::Null);
+    assert!(!s.document().to_json().unwrap().contains("dark_night"));
+    // On a running world too, as every environment field: the running world has it at once.
+    let mut p = playing();
+    run(
+        &mut p,
+        "environment.set",
+        json!({"date": "2004-10-28", "dark_night": false}),
+    );
+    assert_eq!(p.current_world().environment.dark_night, Some(false));
+    // Not a boolean: refused, naming the parameter, and nothing else changes.
+    refuse(
+        &mut s,
+        "environment.set",
+        json!({"dark_night": "yes"}),
+        &["`dark_night` must be boolean", "yes"],
+    );
+    // The command says what it takes.
+    let spec = s
+        .specs()
+        .into_iter()
+        .find(|c| c.name == "environment.set")
+        .expect("environment.set is a command");
+    assert!(
+        spec.params.iter().any(|p| p.name == "dark_night"),
+        "{spec:?}"
+    );
+}

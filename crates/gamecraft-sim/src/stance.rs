@@ -79,7 +79,7 @@ pub const HEAD_YAW_LIMIT_PRONE_DEG: f64 = 60.0;
 pub const MOTION_SPREAD: f64 = 0.5;
 /// How far the eye keeps from what is solid and from the ground, metres: a lean and a rise
 /// stop where the head would come closer. At least the near plane of a picture through a
-/// character's eyes (the renderer's 0.1 m, which a test of the renderer compares with this),
+/// character's eyes (the renderer's 0.01 m, which a test of the window compares with this),
 /// so the near plane never cuts into a wall.
 pub const EYE_CLEARANCE_M: f64 = 0.12;
 

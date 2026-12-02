@@ -2,7 +2,8 @@
 //! raised view draws its overlay over the world: a plain green image with a transparent
 //! circle is counted inside the circle (the world, untouched) and outside it (green, and a
 //! blend at half raised); the overlay keeps its aspect and stretches its edge over the bars; an
-//! image that is not handed over is a problem line, never a crash. The compass face laid by a
+//! image that is not handed over is a problem line, never a crash; a picture with an exposure
+//! of its own keeps the overlay as authored over the world as exposed. The compass face laid by a
 //! transform that is the window's own matches the raised view's pixel for pixel, a card's
 //! north mark points at the world's north for a character facing east, and another transform
 //! moves it. The GPU tests skip without an adapter (and fail with `GAMECRAFT_REQUIRE_GPU=1`).
@@ -504,4 +505,76 @@ fn the_compass_face_matches_the_raised_view_and_its_north_points_at_the_world_s_
     let faded = picture(&mut r, camera());
     assert!(changed(&faded, &base, 0) > 10_000);
     assert!(changed(&faded, &raised, 0) > 10_000);
+}
+
+/// The mean luminance (0 to 255) of a picture.
+fn mean_luma(p: &Picture) -> f64 {
+    let mut sum = 0.0;
+    for px in p.rgba.as_chunks::<4>().0 {
+        sum += 0.2126 * f64::from(px[0]) + 0.7152 * f64::from(px[1]) + 0.0722 * f64::from(px[2]);
+    }
+    sum / f64::from(p.width * p.height)
+}
+
+/// A picture of `camera` three stops darker than the scene asks for.
+fn dark_picture(r: &mut WorldRenderer) -> Picture {
+    r.render(&PictureRequest {
+        width: W,
+        height: H,
+        camera: camera(),
+        time_s: 0.0,
+        exposure: Some(-3.0),
+        shadow_filter: None,
+    })
+    .unwrap()
+}
+
+/// A picture with an exposure of its own (the real night: a still takes its target at once and
+/// the live view's exposure is back on the renderer after it, `design/clock.md`, *The night*)
+/// under a raised view (the merge of the two): the world in the circle is the un-raised
+/// picture's at that exposure, pixel for pixel; the overlay outside it is as authored, not
+/// darkened with the world; and with the view lowered, a picture of the world's own exposure is
+/// the one from before the dark ones, pixel for pixel.
+#[test]
+fn a_picture_with_an_exposure_of_its_own_keeps_the_raised_view_s_overlay_as_authored() {
+    let Some((_guard, mut r)) = renderer() else {
+        return;
+    };
+    let (world, hf) = flat();
+    r.provide_asset(OVERLAY, overlay_png(W, H, 0.3, 0));
+    let base = settled(&mut r, &world, &hf);
+    let _ = dark_picture(&mut r);
+    let base_dark = dark_picture(&mut r);
+    save("render-held-view-exposure-base.png", &base_dark);
+    let (luma, luma_dark) = (mean_luma(&base), mean_luma(&base_dark));
+    println!("the picture's own exposure, -3 stops: mean luminance {luma} -> {luma_dark}");
+    assert!(
+        luma_dark < 0.75 * luma && changed(&base_dark, &base, 2) > (W * H / 2) as usize,
+        "{luma} -> {luma_dark}: the picture's exposure is applied"
+    );
+    let binoculars = view(serde_json::json!({"fov_deg": 8.0, "overlay": OVERLAY}));
+    let values = Values::of_yaw(0.0, [0.0; 3]);
+    r.set_held_view(Some(frame(
+        binoculars,
+        1.0,
+        0.0,
+        values,
+        Transform::window(f64::from(W), f64::from(H)),
+        true,
+    )));
+    let raised_dark = dark_picture(&mut r);
+    save("render-held-view-exposure-raised.png", &raised_dark);
+    let (inside_changed, outside_green, outside) = counts(&raised_dark, &base_dark, 0.3);
+    assert_eq!(
+        inside_changed, 0,
+        "the world shows inside the circle, as exposed"
+    );
+    assert!(
+        outside_green >= outside - 200 && outside_green <= outside,
+        "{outside_green} green of {outside} outside the circle: the overlay as authored"
+    );
+    // Lowered, with the world's own exposure: the picture from before the dark ones.
+    r.set_held_view(None);
+    let live = picture(&mut r, camera());
+    assert_eq!(changed(&live, &base, 0), 0);
 }

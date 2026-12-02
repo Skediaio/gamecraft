@@ -4,12 +4,13 @@ use crate::mesh::{self, MeshData};
 use crate::{
     Camera, PictureRequest, Quality, RenderError, encode_png, light, plants, wind_towards,
 };
-use gamecraft_math::{DVec3, Rng, yaw_forward};
+use gamecraft_math::{DQuat, DVec3, Portable, Rng, deg_to_rad, yaw_forward};
 use gamecraft_world::{
-    Character, Component, EntityDraft, HeightField, Light, Shape, ShapeKind, Terrain,
+    Character, Component, Date, EntityDraft, HeightField, Light, Shape, ShapeKind, Terrain,
     TerrainSource, World,
 };
 use std::collections::BTreeMap;
+use visioncraft_render as vc;
 
 fn noise_terrain(size_m: f64, cell_m: f64) -> Terrain {
     Terrain {
@@ -791,8 +792,11 @@ fn exposure_follows_the_light() {
         );
     }
     env.exposure = 2.0;
+    // A picture's own exposure is taken off the automatic one, in place of the environment's.
+    let automatic_only = light::automatic_ev(&env, light::moon_light(&env).as_ref(), 0.0, false);
+    assert_eq!(automatic_only, automatic, "the environment's exposure is 0");
     assert!(
-        (light::exposure_ev_for(&env, false, -1.0) - (automatic + 1.0)).abs() < 1e-9,
+        ((automatic_only - (-1.0)) - (automatic + 1.0)).abs() < 1e-9,
         "a picture's own exposure replaces the environment's"
     );
 }
@@ -922,6 +926,401 @@ fn lamps_keep_the_blue_hour_and_the_night_darker() {
     let without = light::exposure_ev(&env, false);
     let with = light::exposure_ev(&env, true);
     assert!(with > without && with - without < 1.0, "{without} {with}");
+}
+
+// ------------------------------------------------------------------------- the night
+
+/// A world at midnight at the default place (the latitude of the defaults, the longitude of
+/// Greenwich, UT), with the date given: its clock runs, so its night is dark.
+fn midnight(date: &str) -> gamecraft_world::Environment {
+    gamecraft_world::Environment {
+        date: Some(Date::parse(date).expect("a date")),
+        time_of_day_h: 0.0,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn the_moon_s_light_is_the_zenith_s_through_the_air_of_its_elevation() {
+    let zenith = light::moon_lux(1.0, 90.0);
+    // At the zenith it is VisionCraft's `moon_illuminance`, to the bit.
+    assert_eq!(zenith, f64::from(vc::moon_illuminance(1.0)));
+    assert!(
+        zenith > 0.25 && zenith < 0.28,
+        "a full moon high up: {zenith} lux"
+    );
+    // Lower, the same clear air that dims a low sun dims it: Kasten & Young's air mass with
+    // the optical depths of VisionCraft's `Sun::from_angles` (0.84 of the zenith at 30 degrees,
+    // 0.46 at 10, 0.056 at 2), and nothing at or below the horizon.
+    let share = |elevation: f64| light::moon_lux(1.0, elevation) / zenith;
+    assert!(share(30.0) > 0.83 && share(30.0) < 0.86, "{}", share(30.0));
+    assert!(share(10.0) > 0.45 && share(10.0) < 0.48, "{}", share(10.0));
+    assert!(share(2.0) > 0.05 && share(2.0) < 0.062, "{}", share(2.0));
+    for e in [0.0, -1.0, -60.0] {
+        assert_eq!(light::moon_lux(1.0, e), 0.0, "the moon at {e} degrees");
+    }
+    // Full, quarter, new: a twelfth of the light at the quarter, three thousandths at the new
+    // moon (the fit's floor, earthshine's order).
+    // (an eleventh of the full moon's at these magnitudes)
+    let quarter = light::moon_lux(0.5, 90.0);
+    assert!(
+        quarter * 10.0 < zenith && quarter * 12.0 > zenith,
+        "{quarter}"
+    );
+    let new = light::moon_lux(0.0, 90.0);
+    assert!(new > 0.0 && new < zenith / 2000.0, "{new}");
+    // More light than a full moon, none at all: clamped, never a panic or a NaN.
+    assert_eq!(light::moon_lux(1.7, 90.0), zenith);
+    assert_eq!(light::moon_lux(-1.0, 90.0), new);
+    for (lit, elevation) in [(f64::NAN, 90.0), (0.5, f64::NAN), (0.5, f64::INFINITY)] {
+        assert_eq!(light::moon_lux(lit, elevation), 0.0, "{lit} at {elevation}");
+    }
+}
+
+#[test]
+fn the_moon_of_the_world_is_ours_above_the_horizon_and_none_below_it() {
+    // The night of the eclipse: full moon at 03:00 UT on 28 October 2004, so at midnight the
+    // moon is high in the south, all but full (`design/clock.md`'s reference numbers).
+    let full = midnight("2004-10-28");
+    let reported = full.moon();
+    let moon = light::moon_light(&full).expect("the full moon is up at midnight");
+    for k in 0..3 {
+        assert_eq!(moon.direction[k], reported.direction[k], "axis {k}");
+    }
+    assert_eq!(moon.waxing, reported.waxing);
+    assert!(moon.illuminated > 0.99, "{}", moon.illuminated);
+    assert!(reported.elevation_deg > 40.0, "{:?}", reported);
+    // Its light is the zenith's through the air at its elevation.
+    let expected = light::moon_lux(reported.illuminated, reported.elevation_deg);
+    assert_eq!(moon.lux, expected);
+    assert!(
+        moon.lux > 0.2 && moon.lux <= light::moon_lux(1.0, 90.0),
+        "{}",
+        moon.lux
+    );
+    // The night of the new moon of 12 November 2004 (14:11 UT): the moon is with the sun,
+    // far under the horizon at midnight.
+    let new = midnight("2004-11-12");
+    assert!(!new.moon().above_horizon, "{:?}", new.moon());
+    assert!(light::moon_light(&new).is_none());
+    // A world without a date has the nominal moon it reports, drawn where it stands.
+    let plain = gamecraft_world::Environment::default();
+    let reported = plain.moon();
+    assert_eq!(
+        light::moon_light(&plain).is_some(),
+        reported.above_horizon,
+        "{:?}",
+        reported
+    );
+}
+
+#[test]
+fn the_stars_rise_in_the_east_and_set_in_the_west_as_the_sidereal_time_grows() {
+    // An equatorial star of right ascension 0, at the latitude of the defaults: by the
+    // hour-angle formula (`Environment::sun`: east, up, north) it stands at hour angle H = the
+    // sidereal time, since its right ascension is 0.
+    let latitude = 50.85;
+    let true_place = |sidereal_deg: f64| {
+        let h = deg_to_rad(sidereal_deg);
+        let (sin_lat, cos_lat) = deg_to_rad(latitude).psin_cos();
+        DVec3::new(-h.sin(), cos_lat * h.cos(), sin_lat * h.cos()).normalize()
+    };
+    // VisionCraft shows, in a world direction d, the field's star at rotation * d. The star
+    // seen at sidereal time 0 in d0 is the field's star at rotation(0) * d0; later it is seen
+    // wherever the turn of that time sends it back.
+    let field_star = light::star_rotation(latitude, 0.0) * true_place(0.0);
+    for t in [0.0, 30.0, 45.0, 90.0, 135.0, 180.0, 270.0, 300.0, 359.5] {
+        let seen = light::star_rotation(latitude, t).inverse() * field_star;
+        let expected = true_place(t);
+        assert!(
+            (seen - expected).length() < 1e-9,
+            "{t}: {seen} against {expected}"
+        );
+    }
+    // It rises in the east (+X) six hours before it culminates and sets in the west (-X) six
+    // hours after.
+    let east = light::star_rotation(latitude, 270.0).inverse() * field_star;
+    assert!(
+        east.x > 0.999 && east.y.abs() < 1e-6 && east.z.abs() < 1e-6,
+        "{east}"
+    );
+    let west = light::star_rotation(latitude, 90.0).inverse() * field_star;
+    assert!(west.x < -0.999 && west.y.abs() < 1e-6, "{west}");
+    // At the latitude it culminates south of the zenith, 39 degrees up.
+    let top = light::star_rotation(latitude, 0.0).inverse() * field_star;
+    assert!(
+        (top.y - deg_to_rad(latitude).cos()).abs() < 1e-9 && top.z > 0.6,
+        "{top}"
+    );
+    // The pole star stays put: the field's pole (+Y) is shown at the celestial pole, the
+    // pole raised by the latitude over north (-Z), at every hour.
+    let (sin_lat, cos_lat) = deg_to_rad(latitude).psin_cos();
+    let pole = DVec3::new(0.0, sin_lat, -cos_lat);
+    for t in [0.0, 45.0, 100.0, 200.0, 359.0] {
+        let shown = light::star_rotation(latitude, t) * pole;
+        assert!((shown - DVec3::Y).length() < 1e-9, "{t}: {shown}");
+    }
+    // A full turn is no turn at all.
+    // (A turn of 360 degrees is the identity, up to the sign a quaternion does not show.)
+    let turn =
+        light::star_rotation(latitude, 0.0).inverse() * light::star_rotation(latitude, 360.0);
+    assert!((turn * DVec3::X - DVec3::X).length() < 1e-9, "{turn:?}");
+    // A southern latitude tilts the pole below the north horizon: as far under it as the
+    // latitude says, still over north.
+    let south = light::star_rotation(-35.0, 0.0).inverse() * DVec3::Y;
+    assert!(
+        (south.y - (-35f64).to_radians().sin()).abs() < 1e-9,
+        "{south}"
+    );
+    assert!(
+        (south.z + (-35f64).to_radians().cos()).abs() < 1e-9 && south.z < 0.0,
+        "{south}"
+    );
+    // At the poles the pole star is at the zenith or under foot: a unit turn, never a NaN.
+    for lat in [-90.0, 90.0] {
+        let r = light::star_rotation(lat, 123.0);
+        let len = r.length();
+        assert!(len > 0.999 && len < 1.001, "{lat}: {r:?}");
+        // The pole star at the zenith, or under foot.
+        let up = r.inverse() * DVec3::Y;
+        assert!((up.y - deg_to_rad(lat).sin()).abs() < 1e-6, "{lat}: {up}");
+    }
+    // A number that is not one keeps today's field.
+    for (lat, t) in [(f64::NAN, 10.0), (50.0, f64::NAN), (f64::INFINITY, 0.0)] {
+        assert_eq!(light::star_rotation(lat, t), DQuat::IDENTITY, "{lat} {t}");
+    }
+    // The stars of a world: turned with its clock, fixed without one; out between the end of
+    // civil twilight and the end of astronomical twilight.
+    assert_eq!(light::star_brightness(10.0), 0.0);
+    assert_eq!(light::star_brightness(-6.0), 0.0);
+    assert_eq!(light::star_brightness(-18.0), 1.0);
+    assert_eq!(light::star_brightness(-60.0), 1.0);
+    assert!((light::star_brightness(-12.0) - 0.5).abs() < 1e-9);
+    assert_eq!(light::star_brightness(f64::NAN), 0.0);
+    // (the sun rises from 18 under: the stars go out, never the other way)
+    let mut previous = 1.0;
+    for tenth in -180..=-60 {
+        let b = light::star_brightness(f64::from(tenth) / 10.0);
+        assert!(b <= previous && b >= 0.0, "{tenth}: {b}");
+        previous = b;
+    }
+    let dated = midnight("2004-10-28");
+    let stars = light::stars(&dated);
+    assert_eq!(stars.brightness, 1.0, "full out at midnight");
+    assert_eq!(
+        stars.rotation,
+        light::star_rotation(dated.latitude_deg, dated.sidereal_rotation())
+    );
+    let plain = light::stars(&gamecraft_world::Environment::default());
+    assert_eq!((plain.brightness, plain.rotation), (1.0, DQuat::IDENTITY));
+}
+
+/// A point light of `candela` at `position` with a range of `range_m`.
+fn lamp(position: [f64; 3], candela: f64, range_m: f64) -> light::Spot {
+    light::Spot {
+        position,
+        color: [1.0; 3],
+        lumens: candela * std::f64::consts::TAU * 2.0,
+        range_m,
+    }
+}
+
+#[test]
+fn the_exposure_follows_the_sun_the_moon_and_the_lamps() {
+    // By day and in twilight, and in every night of a world that is not dark, the exposure is
+    // the curve it was: noon, the end of civil twilight, a moonless night under the sky's floor.
+    let noon = light::scene_ev(60.0, 0.0, false, None, 0.0, false);
+    assert!(noon > 13.5 && noon < 14.1, "noon {noon}");
+    let civil = light::scene_ev(-6.0, 0.0, false, None, 0.0, false);
+    assert!(civil > 1.5 && civil < 3.0, "civil twilight {civil}");
+    let floored = light::scene_ev(-60.0, 0.0, false, None, 0.0, false);
+    assert!(
+        floored > -2.2 && floored < -2.0,
+        "a moonless night with the floor {floored}"
+    );
+    assert_eq!(
+        light::scene_ev(-6.0, 0.0, false, Some(0.27), 0.0, false),
+        civil,
+        "the moon changes no exposure where the night is not dark"
+    );
+    // A dark night: the moon's rows. A full moon high up is EV -3, the ground readable; a
+    // quarter moon a stop darker, at -4; and no darker than that for a thinner crescent.
+    let full = light::moon_lux(1.0, 90.0);
+    let ev = |lux: Option<f64>| light::scene_ev(-60.0, 0.0, true, lux, 0.0, false);
+    assert_eq!(ev(Some(full)), -3.0);
+    let quarter = ev(Some(light::moon_lux(0.5, 90.0)));
+    assert!(
+        quarter < -3.98 && quarter > -4.02,
+        "a quarter moon {quarter}"
+    );
+    assert_eq!(
+        ev(Some(light::moon_lux(0.0, 90.0))),
+        -4.0,
+        "a new moon's crescent"
+    );
+    assert_eq!(ev(Some(f64::NAN)), light::STARLIT_EV);
+    assert_eq!(ev(Some(0.0)), light::STARLIT_EV);
+    // A moonless midnight is black but for the stars, which show from EV -2.5.
+    assert_eq!(ev(None), -2.5);
+    // Through twilight the sun's curve hands over to the moon's row where it falls below it:
+    // the full moon's row from about the end of nautical twilight, the starlit row never
+    // brighter than the twilight before it.
+    // The sun rises from 18 degrees under: the exposure never grows brighter for it.
+    let (mut was_moonlit, mut was_moonless) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+    for tenth in -180..=60 {
+        let e = f64::from(tenth) / 10.0;
+        let moonlit = light::scene_ev(e, 0.0, true, Some(full), 0.0, false);
+        let moonless = light::scene_ev(e, 0.0, true, None, 0.0, false);
+        assert!(
+            moonlit >= was_moonlit - 1e-9 && moonless >= was_moonless - 1e-9,
+            "{e}: {moonlit} {moonless}"
+        );
+        (was_moonlit, was_moonless) = (moonlit, moonless);
+    }
+    // The full moon's row takes over where the sun's curve falls through it, at about 10
+    // degrees under; the starlit row where it falls through -2.5, about the same place.
+    let late = light::scene_ev(-13.0, 0.0, true, Some(full), 0.0, false);
+    assert_eq!(late, -3.0, "the full moon's row at -13 degrees: {late}");
+    let early = light::scene_ev(-9.0, 0.0, true, Some(full), 0.0, false);
+    assert!(
+        early > -1.5 && early < -1.3,
+        "nautical twilight is the sun's: {early}"
+    );
+    assert_eq!(
+        light::scene_ev(-13.0, 0.0, true, None, 0.0, false),
+        -2.5,
+        "the starlit row at -13 degrees"
+    );
+    let crossover = |lux: Option<f64>| {
+        (-150..=0)
+            .rev()
+            .find(|tenth| {
+                light::scene_ev(f64::from(*tenth) / 10.0, 0.0, true, lux, 0.0, false)
+                    > light::moon_ev_row(lux.unwrap_or(0.0))
+            })
+            .map(|tenth| f64::from(tenth) / 10.0)
+    };
+    println!(
+        "the moon's row takes over at {:.1} degrees under (full), the starlit row at {:.1}",
+        crossover(Some(full)).unwrap_or(f64::NAN),
+        crossover(None).unwrap_or(f64::NAN)
+    );
+    // A lamp of 100 cd three metres from the eye: its light there is metered as it is, EV
+    // log2(E / 2.5) for 11 lux, wherever it stands against the night's rows; a lamp far away
+    // leaves them, and where lamps shine the night stays 0.8 EV darker for their pools, as
+    // before.
+    let near = lamp([0.0, 1.7, -3.0], 100.0, 10.0);
+    let eye = DVec3::new(0.0, 1.7, 0.0);
+    let lux = light::lamp_lux(std::slice::from_ref(&near), eye);
+    assert!((lux - 100.0 / 9.0).abs() < 1e-9, "{lux}");
+    let lamp_lit = light::scene_ev(-60.0, 0.0, true, None, lux, true);
+    assert!(lamp_lit > 1.0 && lamp_lit < 3.0, "a lamp at 3 m {lamp_lit}");
+    assert!((lamp_lit - (100.0_f64 / 9.0 / 2.5).log2()).abs() < 1e-9);
+    let far = lamp([0.0, 1.7, -300.0], 100.0, 400.0);
+    let faint = light::lamp_lux(&[far], eye);
+    assert!((faint - 100.0 / 90_000.0).abs() < 1e-12, "{faint}");
+    assert_eq!(
+        light::scene_ev(-60.0, 0.0, true, None, faint, true),
+        -2.5 + 0.8,
+        "a lamp 300 m away: the starlit row, kept darker for the pools"
+    );
+    // Out of range: nothing. A spot that is not where it says is skipped.
+    assert_eq!(
+        light::lamp_lux(&[lamp([0.0, 1.7, -30.0], 100.0, 10.0)], eye),
+        0.0
+    );
+    // Inside the lamp: counted as if 2 m away, never infinite. A lantern in the hand, 60 cd
+    // 0.8 m from the eye, is metered the same way, so that its pool carries a moonless night
+    // (EV 2 to 3) and the night beyond stays black.
+    let close = light::lamp_lux(&[lamp([0.0, 1.7, 0.0], 100.0, 10.0)], eye);
+    assert!(
+        close.is_finite() && (close - 100.0 / 4.0).abs() < 1e-9,
+        "{close}"
+    );
+    let hand = light::lamp_lux(&[lamp([0.0, 1.2, 0.5], 60.0, 8.0)], eye);
+    assert!((hand - 60.0 / 4.0).abs() < 1e-9, "{hand}");
+    let carried = light::scene_ev(-60.0, 0.0, true, None, hand, true);
+    assert!(
+        carried > 2.0 && carried < 3.0,
+        "a lantern carried: {carried}"
+    );
+    assert_eq!(
+        light::lamp_lux(&[lamp([f64::NAN, 0.0, 0.0], 100.0, 10.0)], eye),
+        0.0
+    );
+    assert_eq!(light::lamp_lux(&[], eye), 0.0);
+    assert_eq!(
+        light::lamp_lux(std::slice::from_ref(&near), DVec3::new(f64::NAN, 0.0, 0.0)),
+        0.0
+    );
+    assert!(
+        light::lamp_meter_ev(0.0).is_infinite() && light::lamp_meter_ev(f64::NAN).is_infinite()
+    );
+    assert!(
+        light::lamp_meter_ev(1e9) <= 15.0,
+        "{}",
+        light::lamp_meter_ev(1e9)
+    );
+    // Mist opens the exposure at night as by day; the lamps' allowance is by day none.
+    assert!(light::scene_ev(-60.0, 1.0, true, Some(full), 0.0, false) < -3.0);
+    assert_eq!(light::scene_ev(60.0, 0.0, false, None, 0.0, true), noon);
+}
+
+#[test]
+fn a_world_s_own_exposure_wins_over_the_automatic_one_in_a_dark_night() {
+    let mut env = midnight("2004-10-28");
+    // The world of the night of the eclipse: the full moon's row, its light at its elevation.
+    let moon = light::moon_light(&env).expect("the moon is up");
+    let automatic = light::exposure_ev(&env, false);
+    assert!(
+        (automatic - (-3.0 + 0.29 * (moon.lux / light::moon_lux(1.0, 90.0)).log2())).abs() < 1e-9
+    );
+    for stops in [-8.0, -1.0, 2.0, 8.0] {
+        env.exposure = stops;
+        assert!(
+            (light::exposure_ev(&env, false) - (automatic - stops)).abs() < 1e-9,
+            "{stops}"
+        );
+    }
+    // A picture's own stops replace the world's: with 3 on the world, -1 on the picture.
+    env.exposure = 3.0;
+    let picture = light::automatic_ev(&env, Some(&moon), 0.0, false) - (-1.0);
+    assert!((picture - (automatic + 1.0)).abs() < 1e-9, "{picture}");
+    // The world says its nights are not dark: the exposure it always had, the moon or not.
+    env.exposure = 0.0;
+    env.dark_night = Some(false);
+    assert_eq!(
+        light::exposure_ev(&env, false),
+        light::scene_ev(env.sun().elevation_deg, 0.0, false, None, 0.0, false)
+    );
+}
+
+#[test]
+fn the_eye_adapts_slowly_to_the_dark_and_fast_to_the_light() {
+    // A step from a lit room (EV 6) into a moonless night (EV -2.5): half the way in 3 s of
+    // the clock, all of it in practice (within a thirty-second of the step) after 15 s.
+    let (bright, dark) = (6.0, -2.5);
+    assert_eq!(light::adapt_exposure(bright, dark, 0.0), bright);
+    let half = light::adapt_exposure(bright, dark, light::DARK_HALF_LIFE_S);
+    assert!((half - (bright + dark) / 2.0).abs() < 1e-9, "{half}");
+    let full = light::adapt_exposure(bright, dark, 5.0 * light::DARK_HALF_LIFE_S);
+    assert!(
+        (full - dark).abs() <= (bright - dark) / 32.0 + 1e-9,
+        "{full}"
+    );
+    assert!(light::adapt_exposure(bright, dark, 600.0) < dark + 1e-4);
+    // The other way, into the light: half the way in a quarter of a second.
+    let half = light::adapt_exposure(dark, bright, light::LIGHT_HALF_LIFE_S);
+    assert!((half - (bright + dark) / 2.0).abs() < 1e-9, "{half}");
+    // A clock that stands still or runs backwards adapts nothing; a number that is not one
+    // gives the target; the exposure stays finite.
+    assert_eq!(light::adapt_exposure(bright, dark, -1.0), bright);
+    assert_eq!(light::adapt_exposure(bright, dark, f64::NAN), bright);
+    assert_eq!(light::adapt_exposure(f64::NAN, dark, 1.0), dark);
+    assert_eq!(light::adapt_exposure(bright, f64::NAN, 1.0), bright);
+    assert_eq!(light::adapt_exposure(f64::NAN, f64::NAN, 1.0), 15.0);
+    // No step, no move.
+    assert_eq!(light::adapt_exposure(dark, dark, 1.0), dark);
 }
 
 fn lit_world() -> World {
@@ -1398,9 +1797,17 @@ fn the_near_plane_inside_the_scene_is_fixed_and_the_far_plane_reaches_the_scene(
         "nothing is closer than 5 cm: {seen:?}"
     );
     let eyes = inside.planes(Some(SCENE), [], true);
-    assert_eq!((eyes.near, eyes.far), (0.1, 20_000.0), "{eyes:?}");
+    assert_eq!(
+        (eyes.near, eyes.far, eyes.infinite_far),
+        (0.01, 20_000.0, true),
+        "{eyes:?}"
+    );
     let nowhere = inside.planes(None, [], false);
     assert_eq!((nowhere.near, nowhere.far), (0.05, 20_000.0), "{nowhere:?}");
+    assert!(
+        !seen.infinite_far && !nowhere.infinite_far,
+        "only a view through the eyes"
+    );
     // The same view from 15 km south: the far plane follows the scene's farthest corner.
     let far = plane_camera([0.0, 1.7, 15_000.0]).planes(Some(SCENE), [], false);
     let eye = gamecraft_math::DVec3::new(0.0, 1.7, 15_000.0);
@@ -1432,7 +1839,7 @@ fn a_camera_outside_the_scene_keeps_half_the_way_to_it_in_front_of_its_near_plan
     // nearest thing drawn, not the scene 100 m away.
     let low = plane_camera([0.0, 2.0, -2100.0]).planes(Some(SCENE), [0.0], false);
     assert_eq!(low.near, 1.0, "{low:?}");
-    // Through the eyes the near plane is never less than 10 cm, wherever the eye is.
+    // Through the eyes the near plane is never less than 1 cm, wherever the eye is.
     let eyes = plane_camera([0.0, 2.0, -2100.0]).planes(Some(SCENE), [0.0], true);
     assert_eq!(eyes.near, 1.0, "{eyes:?}");
     // The sea counts as a plane too: 1 m under the eye, it keeps the near plane at 0.5 m.
@@ -1507,6 +1914,7 @@ fn the_depth_resolution_formula_is_the_real_projection_s_to_within_half_a_percen
         let planes = crate::camera::Planes {
             near,
             far: 20_000.0,
+            infinite_far: false,
         };
         let (_, proj, _) = plane_camera([0.0, 1.7, 0.0]).matrices(16.0 / 9.0, planes);
         let depth = |d: f64| {
@@ -1531,4 +1939,72 @@ fn the_depth_resolution_formula_is_the_real_projection_s_to_within_half_a_percen
             "{metres} m, near 0.01: a gap of the formula moves the depth {narrow:.4} units"
         );
     }
+}
+
+#[test]
+fn through_the_eyes_the_far_plane_is_infinite_and_the_depth_resolves_at_any_near_plane() {
+    // VisionCraft's buffer is reversed-Z since v0.2.4, and a view through the eyes passes an
+    // infinite projection (`camera.rs`): the near and far planes read back as 1 cm and
+    // infinity, and `depth_resolution` gives about `2^-24 x distance` whatever the near plane.
+    let eye = plane_camera([0.0, 1.7, 0.0]);
+    let (_, proj, _) = eye.matrices(16.0 / 9.0, eye.planes(Some(SCENE), [], true));
+    let (near, far) = vc::shadow::near_far(proj);
+    assert!(
+        (near - 0.01).abs() < 1e-6 && far.is_infinite(),
+        "{near} {far}"
+    );
+    for metres in [1.0, 14.0, 100.0, 400.0, 2000.0] {
+        let resolved = f64::from(vc::depth_resolution(proj, metres as f32));
+        let formula = 2.0_f64.powi(-24) * metres;
+        // One step of an f32 at the depth of the distance: between 2^-24 and 2^-23 of it.
+        assert!(
+            resolved > 0.9 * formula && resolved < 2.1 * formula,
+            "{metres} m: {resolved:e} against {formula:e}"
+        );
+    }
+    // The figure the decision of 2026-11-30 asked to have corrected: 2.4 cm at 400 m with the
+    // standard buffer and a near plane of 5 cm is, by the rule `2^-24 x distance`, 0.024 mm
+    // with the reversed buffer; `depth_resolution` measures 0.029 mm there (the step of an f32
+    // at depth 0.01 / 400: 2.9e-5).
+    let at_400 = f64::from(vc::depth_resolution(proj, 400.0));
+    assert!(at_400 > 2.3e-5 && at_400 < 5.0e-5, "{} m at 400 m", at_400);
+    println!("depth resolution at 400 m through the eyes: {at_400:e} m");
+    // A camera inside the scene keeps its finite planes and resolves the same.
+    let scene = plane_camera([0.0, 1.7, 0.0]);
+    let (_, finite, _) = scene.matrices(16.0 / 9.0, scene.planes(Some(SCENE), [], false));
+    let (near, far) = vc::shadow::near_far(finite);
+    assert!(
+        (near - 0.05).abs() < 1e-6 && (far - 20_000.0).abs() < 30.0,
+        "{near} {far}"
+    );
+    let resolved = f64::from(vc::depth_resolution(finite, 400.0));
+    assert!(resolved > 2.3e-5 && resolved < 5.0e-5, "{}", resolved);
+}
+
+#[test]
+fn the_infinite_projection_of_a_view_through_the_eyes_culls_as_the_others_do() {
+    // With no far plane nothing in front of the eye is beyond it: a cell 50 km ahead is in
+    // view, one behind the eye or beside it is not.
+    let eye = plane_camera([0.0, 1.7, 0.0]);
+    let (view, proj, _) = eye.matrices(16.0 / 9.0, eye.planes(Some(SCENE), [], true));
+    let view_proj = proj * view;
+    let in_view =
+        |lo: [f32; 3], hi: [f32; 3]| !crate::culling::outside(view_proj, (lo.into(), hi.into()));
+    assert!(
+        in_view([-5.0, 0.0, -50_005.0], [5.0, 10.0, -49_995.0]),
+        "50 km ahead"
+    );
+    assert!(in_view([-5.0, 0.0, -15.0], [5.0, 10.0, -5.0]), "ahead");
+    assert!(
+        !in_view([-5.0, 0.0, 5.0], [5.0, 10.0, 15.0]),
+        "behind the eye"
+    );
+    assert!(
+        !in_view([500.0, 0.0, -10.0], [510.0, 10.0, -5.0]),
+        "far to the side"
+    );
+    assert!(
+        !in_view([-5.0, 0.0, -0.005], [5.0, 10.0, -0.001]),
+        "nearer than 1 cm"
+    );
 }

@@ -6,8 +6,9 @@
 //! The numbers in the comments below are the measurements of 2026-11-30, when VisionCraft's
 //! buffer was a standard `Depth32Float` (0 to 1). It is reversed-Z since v0.2.4 (2026-12-01)
 //! and resolves `2^-24 x distance` at any near plane: better everywhere than those numbers, so
-//! every bound here holds with room to spare. The near plane through the eyes stays at 10 cm
-//! until it follows (`decisions.md`, 2026-11-30 and 2026-12-01).
+//! every bound here holds with room to spare. The near plane through the eyes is 1 cm since
+//! 2026-12-01 (`camera.rs`, `decisions.md`): the reversed buffer resolves the same at any near
+//! plane, so the far world holds with it.
 //!
 //! The box is magenta and the wall grey, so the pixels where the box shows through are counted
 //! by colour. Every test first puts the box in front of the wall and counts it, to prove that
@@ -269,7 +270,9 @@ fn a_box_3_cm_inside_a_wall_does_not_show_through_from_14_m() {
 /// window frame, a collision box) seen a little from the side. A float depth buffer in the
 /// usual 0..1 range resolves about `near / distance` of its range next to 1: with a near
 /// plane of 5 cm that is 19 cm at 400 m, too coarse for 12 cm; the near plane of a
-/// first-person view is 10 cm, which resolves 9.6 cm.
+/// first-person view was 10 cm, which resolved 9.6 cm. The buffer is reversed-Z since
+/// VisionCraft v0.2.4 and the near plane through the eyes is 1 cm: 0.03 mm at 400 m, whatever
+/// the near plane.
 #[test]
 fn a_box_12_cm_inside_a_wall_does_not_show_through_from_400_m_in_first_person() {
     let Some((_gpu, mut r)) = renderer() else {
@@ -302,17 +305,18 @@ fn a_box_12_cm_inside_a_wall_does_not_show_through_from_400_m_in_first_person() 
 }
 
 /// The same at 2 km, through a character's eyes: the far world of a battlefield seen from a
-/// hill, the facade at 30 degrees. The first-person near plane of 10 cm resolves
-/// `2^-24 x d^2 / near` (`camera.rs`): 2.4 m at 2 km, on the test GPU up to about three times
-/// that when the faces' vertices differ, so a room 7 m behind a facade stays hidden. This is the
-/// far world's side of the trade the near plane through the eyes is (`docs/decisions.md`,
-/// 2026-11-30), and it must hold whatever that near plane becomes: measured with a near plane
-/// of 1 cm, which a held weapon drawn to the eye would need with this depth buffer, the room
-/// showed through in stripes, 882 of its 3044 pixels. At 5 km the buffer is at its limit today
-/// (the first pixels of a room 45 m behind a facade show through with 10 cm), so no inset there
-/// tells the two near planes apart and the test keeps to 2 km. The box in front for the control
-/// stands a quarter of the way nearer, far enough to be told from the wall with either near
-/// plane.
+/// hill, the facade at 30 degrees. This is the far world's side of the trade the near plane
+/// through the eyes is (`docs/decisions.md`, 2026-11-30). With the standard depth buffer the
+/// near plane of 10 cm resolved `2^-24 x d^2 / near` (`camera.rs`): 2.4 m at 2 km, on the test
+/// GPU up to about three times that, so a room 7 m behind a facade stayed hidden; measured with
+/// a near plane of 1 cm, which a held weapon drawn to the eye needs, the room showed through in
+/// stripes, 882 of its 3044 pixels. The buffer is reversed-Z since VisionCraft v0.2.4 and the
+/// near plane through the eyes is 1 cm (`decisions.md`, 2026-12-01): `2^-24 x distance` at any
+/// near plane, 0.12 mm at 2 km, and the room stays hidden with the near plane the weapon needs.
+/// At 5 km the standard buffer was at its limit (the first pixels of a room 45 m behind a
+/// facade show through with 10 cm), so no inset there tells two near planes apart and the test
+/// keeps to 2 km. The box in front for the control stands a quarter of the way nearer, far
+/// enough to be told from the wall with either buffer.
 #[test]
 fn a_room_7_m_behind_a_facade_stays_hidden_from_2_km_in_first_person() {
     let Some((_gpu, mut r)) = renderer() else {
