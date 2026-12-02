@@ -7,15 +7,134 @@ use crate::play_cmds::posture_of;
 use crate::session::{Handler, Registration, Session};
 use crate::spec::{CommandSpec, ParamType as T, param, spec};
 use gamecraft_sim::aim::{AIM_TOLERANCE_M, Zero, aim_point_at, solve};
+use gamecraft_sim::ballistics::{air_at, flight_table};
 use gamecraft_sim::combat::muzzle;
-use gamecraft_world::{EntityId, World};
+use gamecraft_world::{Component, EntityId, Environment, World};
 use serde_json::{Value, json};
 
 /// The commands of this module.
-pub(crate) const SPECS: &[Registration] = &[Registration {
-    spec: aim_spec,
-    handler: Handler::Query(aim),
-}];
+pub(crate) const SPECS: &[Registration] = &[
+    Registration {
+        spec: aim_spec,
+        handler: Handler::Query(aim),
+    },
+    Registration {
+        spec: flight_table_spec,
+        handler: Handler::Query(query_flight_table),
+    },
+];
+
+fn flight_table_spec() -> CommandSpec {
+    spec(
+        "query.flight_table",
+        "Flight table",
+        "Sample one level shot from a launcher in still standard or world air, using the \
+         simulation's flight model. The table stops at the requested range, 60 seconds or \
+         100,000 rows, whichever comes first.",
+        vec![
+            param(
+                "launcher",
+                T::Any,
+                "A launcher component object, or the id or name of an entity with a launcher.",
+            )
+            .required(),
+            param("step_m", T::Number, "Spacing between rows, above 0.")
+                .unit("m")
+                .default(json!(100)),
+            param(
+                "max_range_m",
+                T::Number,
+                "Maximum range, at least step_m and at most 5000.",
+            )
+            .unit("m")
+            .default(json!(1000)),
+            param(
+                "air",
+                T::String,
+                "Sea-level standard air or the current world's air at the origin, without wind.",
+            )
+            .allowed(&["standard", "world"])
+            .default(json!("standard")),
+        ],
+        "{rows: [{range_m, time_s, speed_mps, drop_m}], muzzle_velocity_mps, \
+         ballistic_coefficient}",
+        json!({"launcher": {"type": "launcher", "muzzle_velocity_mps": 900,
+                            "ballistic_coefficient": 150}}),
+    )
+    .query()
+}
+
+fn query_flight_table(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
+    let world = session.current_world();
+    let value = p
+        .value("launcher")
+        .ok_or_else(|| bad("missing `launcher`, a launcher component or entity"))?;
+    let launcher = if value.is_object() {
+        match crate::params::component(value, "launcher")? {
+            Component::Launcher(launcher) => launcher,
+            _ => return Err(bad("`launcher` must be a component of type `launcher`")),
+        }
+    } else {
+        let id = p
+            .entity_named("launcher", world)?
+            .ok_or_else(|| bad("missing `launcher`, a launcher component or entity"))?;
+        let entity = world
+            .entity(id)
+            .ok_or_else(|| failed(format!("`launcher`: no entity {id}")))?;
+        entity.launcher().cloned().ok_or_else(|| {
+            bad(format!(
+                "`launcher` names entity {id} (\"{}\"), which has no `launcher` component",
+                entity.name
+            ))
+        })?
+    };
+    if !launcher.muzzle_velocity_mps.is_finite() || launcher.muzzle_velocity_mps <= 0.0 {
+        return Err(bad("`launcher.muzzle_velocity_mps` must be above 0"));
+    }
+    if !launcher.ballistic_coefficient.is_finite() || launcher.ballistic_coefficient <= 0.0 {
+        return Err(bad("`launcher.ballistic_coefficient` must be above 0"));
+    }
+    let step = p.f64("step_m")?.unwrap_or(100.0);
+    if step <= 0.0 {
+        return Err(bad("`step_m` must be above 0"));
+    }
+    let max_range = p.f64("max_range_m")?.unwrap_or(1000.0);
+    if max_range < step || max_range > 5000.0 {
+        return Err(bad(
+            "`max_range_m` must be at least `step_m` and at most 5000",
+        ));
+    }
+    let standard = Environment::default();
+    let env = if p.str("air")?.unwrap_or("standard") == "world" {
+        &world.environment
+    } else {
+        &standard
+    };
+    let mut air = air_at(env, None, [0.0; 3]);
+    air.wind_mps = [0.0; 3];
+    let rows: Vec<_> = flight_table(
+        launcher.muzzle_velocity_mps,
+        launcher.ballistic_coefficient,
+        &air,
+        step,
+        max_range,
+    )
+    .into_iter()
+    .map(|r| {
+        json!({
+            "range_m": r.range_m,
+            "time_s": r.time_s,
+            "speed_mps": r.speed_mps,
+            "drop_m": r.drop_m,
+        })
+    })
+    .collect();
+    Ok(json!({
+        "rows": rows,
+        "muzzle_velocity_mps": launcher.muzzle_velocity_mps,
+        "ballistic_coefficient": launcher.ballistic_coefficient,
+    }))
+}
 
 fn aim_spec() -> CommandSpec {
     spec(
