@@ -1,6 +1,7 @@
 //! A held item's view of its own in the window (`docs/design/held-weapon.md`, *Held view*),
 //! GPU-free: raising eases the field of view from the view's own to the item's over the item's
-//! time; while raised the character walks and neither fires nor aims nor runs; the compass card
+//! time; while raised the character walks and neither fires nor aims nor runs; the raised view
+//! is exactly the item's field over an aim and over a focus, and keeps no shot; the compass card
 //! follows the character's heading and settles within half a degree; a controls file may make
 //! the key a toggle; the view lowers with a swap of the item, with the third person and with a
 //! restart; and a press with nothing to raise is said.
@@ -192,7 +193,10 @@ fn while_raised_the_character_walks_and_neither_fires_nor_aims_nor_runs() {
     game.key(Key::Forward, true);
     game.key(Key::Run, true);
     game.fire(true);
+    // A click of the aim button toggles the aim; a hold past the click would focus the view
+    // instead, without toggling it (`held-weapon.md`, *Focus*).
     game.aim(true);
+    game.aim(false);
     frames(&mut game, 0.5);
     let free = stored(&game);
     assert_eq!(
@@ -201,15 +205,7 @@ fn while_raised_the_character_walks_and_neither_fires_nor_aims_nor_runs() {
         "before the raise everything goes through"
     );
     let aimed_fov = game.camera(aspect).fov_y_deg;
-    // Half a second of the aim button is past its click: the view is on the sights and focused
-    // (`held-weapon.md`, *Focus*): the base times the aim's share times the focus's.
-    let plain = Focus::default();
-    let focused = gamecraft_render::held::fov_focused_deg(70.0, 1.0, 1.0, plain, plain);
-    assert_eq!(game.focus(), 1.0);
-    assert!(
-        close(aimed_fov, focused, 1e-9),
-        "{aimed_fov} against {focused}"
-    );
+    assert!(close(aimed_fov, 70.0 * 0.88, 1e-9), "{aimed_fov}");
     game.key(Key::RaiseHeld, true);
     frames(&mut game, 0.5);
     assert_eq!(
@@ -250,7 +246,6 @@ fn while_raised_the_character_walks_and_neither_fires_nor_aims_nor_runs() {
         json!({"fire": true, "aiming": true, "run": true, "forward": 1.0})
     );
     game.fire(false);
-    game.aim(false);
     game.key(Key::Forward, false);
     game.key(Key::Run, false);
 }
@@ -275,59 +270,65 @@ fn world_with_binoculars_and_a_gun() -> World {
     world
 }
 
-/// The two rules of the window's field of view meet (the merge of the held view and the focus,
-/// with the shots the window keeps for the renderer): raised, the view is exactly the item's own
-/// field, never the focus's multiple of it, because the window sends no `aiming` while raised;
-/// let down with the aim button still held past its click, the focused field comes back. The
-/// trigger held fires, and the shots kept carry the launcher's numbers for the fit of its clips
+/// The two rules of the window's field of view meet (the merge of the held view with the
+/// focus, and with the shots the window keeps for the renderer). A click of the aim button
+/// toggles the aim (the view eases to the sights); the button held past its click focuses the
+/// view instead, without toggling the aim. Raised, the view is exactly the item's own field,
+/// never the focus's share of the way to it, because the window sends no `aiming` while
+/// raised; let down, the view comes back to what the button asks for still. The trigger held
+/// fires, and every shot kept carries the launcher's numbers for the fit of its clips
 /// ([`gamecraft_render::Cycle`]); raised, the trigger is the player's hands and nothing is kept.
 #[test]
-fn a_raised_view_is_the_item_s_own_field_over_a_focused_aim_and_keeps_no_shots() {
+fn a_raised_view_is_the_item_s_own_field_over_an_aim_and_a_focus_and_keeps_no_shots() {
     let mut game = playing(world_with_binoculars_and_a_gun());
     let aspect = 16.0 / 9.0;
     let plain = Focus::default();
-    let focused = gamecraft_render::held::fov_focused_deg(70.0, 1.0, 1.0, plain, plain);
+    let on_the_sights = gamecraft_render::held::fov_focused_deg(70.0, 1.0, 0.0, plain, plain);
+    let focused_at_the_hip = gamecraft_render::held::fov_focused_deg(70.0, 0.0, 1.0, plain, plain);
+    assert!(close(on_the_sights, 70.0 * 0.88, 1e-9));
+    assert!(close(focused_at_the_hip, 70.0 * 0.67, 1e-9));
     let cycle = Some(Cycle {
         rate_s: 0.075,
         reload_s: 2.4,
     });
-    // The aim button held past its click: on the sights and focused; the trigger held fires,
-    // and every shot kept for the renderer carries the launcher's numbers.
+    // On the sights by a click, the trigger held: the shots kept carry the launcher's numbers.
     game.aim(true);
+    game.aim(false);
     game.fire(true);
     frames(&mut game, 0.5);
+    assert_eq!(game.focus(), 0.0, "a click does not focus");
     assert!(
-        close(game.camera(aspect).fov_y_deg, focused, 1e-9),
-        "{} against {focused}",
+        close(game.camera(aspect).fov_y_deg, on_the_sights, 1e-9),
+        "{} against {on_the_sights}",
         game.camera(aspect).fov_y_deg
     );
     let shots = game.take_shots();
     assert!(shots.len() >= 4, "{} shots in half a second", shots.len());
     assert!(shots.iter().all(|shot| shot.cycle == cycle), "{shots:?}");
-    // Raised: exactly the item's field, with the aim button still held; no shot is kept.
+    // Raised: exactly the item's field; no fire and no shot kept.
     game.key(Key::RaiseHeld, true);
     frames(&mut game, 0.5);
     assert_eq!(game.held_view_raised(), 1.0);
     assert_eq!(
         game.camera(aspect).fov_y_deg,
         8.0,
-        "the item's own field, not the focus's share of the way to it"
+        "the item's own field, not the sights' share of the way to it"
     );
+    assert_eq!(stored(&game)["fire"], json!(false));
     let kept = game.take_shots();
     assert!(kept.is_empty(), "raised: {kept:?}");
-    // Let down with the aim button and the trigger still held: the focus is the aim button's
-    // still, so the focused field comes back, and the shots with their numbers.
+    // Let down with the trigger held: back on the sights, and the shots with their numbers.
     game.key(Key::RaiseHeld, false);
     frames(&mut game, 1.0);
     assert_eq!(game.held_view_raised(), 0.0);
     assert_eq!(
-        game.focus(),
-        1.0,
-        "the aim button is still held past its click"
+        stored(&game)["aiming"],
+        json!(true),
+        "the aim is still toggled on"
     );
     assert!(
-        close(game.camera(aspect).fov_y_deg, focused, 1e-9),
-        "{} against {focused}",
+        close(game.camera(aspect).fov_y_deg, on_the_sights, 1e-9),
+        "{} against {on_the_sights}",
         game.camera(aspect).fov_y_deg
     );
     let again = game.take_shots();
@@ -337,7 +338,48 @@ fn a_raised_view_is_the_item_s_own_field_over_a_focused_aim_and_keeps_no_shots()
         again.len()
     );
     game.fire(false);
+    // A second click: off the sights.
+    game.aim(true);
     game.aim(false);
+    frames(&mut game, 0.5);
+    assert_eq!(stored(&game)["aiming"], json!(false));
+    assert_eq!(game.camera(aspect).fov_y_deg, 70.0);
+    // The button held past its click: the view focuses, at the hip, and the aim is not toggled.
+    game.aim(true);
+    frames(&mut game, 0.5);
+    assert!(game.focusing());
+    assert_eq!(game.focus(), 1.0);
+    assert_eq!(
+        stored(&game)["aiming"],
+        json!(false),
+        "a hold does not toggle the aim"
+    );
+    assert!(
+        close(game.camera(aspect).fov_y_deg, focused_at_the_hip, 1e-9),
+        "{} against {focused_at_the_hip}",
+        game.camera(aspect).fov_y_deg
+    );
+    // Raised with the button still held: exactly the item's field again; let down, the focus
+    // is the button's still, so the focused field comes back; let go, the view's own.
+    game.key(Key::RaiseHeld, true);
+    frames(&mut game, 0.5);
+    assert_eq!(game.camera(aspect).fov_y_deg, 8.0);
+    game.key(Key::RaiseHeld, false);
+    frames(&mut game, 1.0);
+    assert_eq!(
+        game.focus(),
+        1.0,
+        "the aim button is still held past its click"
+    );
+    assert!(
+        close(game.camera(aspect).fov_y_deg, focused_at_the_hip, 1e-9),
+        "{} against {focused_at_the_hip}",
+        game.camera(aspect).fov_y_deg
+    );
+    game.aim(false);
+    frames(&mut game, 0.5);
+    assert!(!game.focusing());
+    assert_eq!(game.camera(aspect).fov_y_deg, 70.0);
 }
 
 #[test]
