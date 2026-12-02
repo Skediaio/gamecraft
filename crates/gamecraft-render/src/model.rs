@@ -256,6 +256,7 @@ impl Animation {
         if finest.is_empty() {
             return;
         }
+        let anchors: BTreeSet<usize> = finest.values().copied().collect();
         let name = |i: usize| {
             nodes
                 .get(i)
@@ -266,15 +267,19 @@ impl Animation {
             let mut seen = BTreeSet::new();
             let mut kept = Vec::with_capacity(clip.channels.len());
             for mut channel in std::mem::take(&mut clip.channels) {
-                if let Some(&anchor) = finest.get(&channel.node) {
+                // The finest node of the part the channel's node is a level of, if it is one.
+                let part = finest
+                    .get(&channel.node)
+                    .copied()
+                    .or_else(|| anchors.contains(&channel.node).then_some(channel.node));
+                if let Some(anchor) = part {
                     if !seen.insert((anchor, channel.path)) {
                         warnings.push(format!(
                             "animation `{}` has a channel on {} and on {}, two levels of one \
-                             part: the one on {} plays",
+                             part: the first plays",
                             clip.name,
                             name(anchor),
-                            name(channel.node),
-                            name(anchor)
+                            name(channel.node)
                         ));
                         continue;
                     }
