@@ -4311,6 +4311,67 @@ llvmpipe).
   geometry is the same there. A renderer that drops a fifth of its lit pixels is a defect to
   fix at VisionCraft, not a number to test for here.
 
+### 2026-12-02: Carried weapons switch in the simulation: the slot in the hands acts, each slot keeps its own state, hashed only when used; `switch_s` is an estimate; three engine actions
+
+Part 1 gave a character `weapons` (named slots, each with a launcher). Decided once,
+engine-generic:
+
+- **The slot in the hands acts, and each slot keeps its own state.** Wherever the simulation
+  read a character's launcher it now takes the launcher of the slot in its hands
+  (`Sim::launcher_of`): shots, magazine and reload, fire mode, zero, `query.aim`, the flight of
+  a shot. A slot's magazine, trigger and zero are its own (`slot_magazines`, `slot_settings`),
+  so switching away and back keeps the rounds left; a reload of the slot put away is cancelled
+  and starts again once that slot is drawn empty. A character with a plain `launcher` keeps
+  its maps and its behaviour unchanged. Chosen over "one launcher entity per weapon" (the
+  alternative noted on 2026-12-02 above) because the data of part 1 is one component and the
+  simulation then needs no second entity to find; the state per slot is a map keyed by
+  (character, slot), kept only while it is not what the document gives.
+- **Hashed only when used.** The slot in the hands is the simulation's word, hashed only for a
+  character with `weapons` and only once a switch moved it off the document's `active`; a
+  switch under way is state from its first tick; what a slot keeps is state from its first
+  shot or press. Every existing world keeps its hash (none carries `weapons`), and a
+  character back on its document's slot with nothing fired hashes as one that never switched.
+  The `weapon` press itself is never hashed: what it set is. The lamp of 2026-12-02 is the
+  pattern.
+- **`switch_s` is an estimate** (0.8 s, the slot drawn's; a sidearm faster than a rifle), to be
+  matched by a play test like the breath's numbers. During it nothing fires and `sim.fire`
+  waits, saying how long; the tick the switch ends in is the first that may fire.
+- **Three engine actions, each one `weapon` ask of `sim.input`**: `weapon_switch` (next, `KeyQ`
+  by default: the wheel is the pace's, and Q is where layouts keep the last-weapon key),
+  `weapon_previous` (nothing by default) and `weapon_slot_1` to `weapon_slot_8` (the number
+  keys). Chosen over one action with a parameter because an action is a button and the record
+  maps one id to one field (`crouch`/`prone` name `stance` the same way); the window takes one
+  ask a tick, a slot's press first. A `weapon` event (who, from, to) is a trigger's `when`
+  with `from`/`to` filters, and the journal replays it.
+- **The picture is not in this step.** The renderer's instances are an entity's own model or
+  an attachment by path; a slot's model at a socket is a third kind of source through the
+  items, the character groups, `place_held`, the shadows and the far levels. Written up as
+  open in `design/held-weapon.md` with the design; the sound of a shot already takes the slot
+  in the hands.
+
+### 2026-12-02: The held parts of a carried weapon are those of the launcher in the hands, and a switch starts the parts of the slot drawn
+
+Decided when `feat/weapon-switch` met `feat/parts` on `integration/s45` (showcase.17): the
+switch branch made the slot in the hands the launcher that acts; the parts branch gave a
+launcher held parts and loose parts, read from the entity's own `launcher` only.
+`docs/design/clips.md`, *The parts of a carried weapon*, has the whole.
+
+- **One rule, everywhere.** Wherever the simulation read a launcher's parts it takes the
+  launcher that acts for the character (`Sim::launcher_of`): the slot in the hands where it
+  carries `weapons`, else its own. The held state, the lever that follows the fire mode, the
+  nodes that come loose, `launcher.part` and `launcher.charge` (and, without a simulation, the
+  `at_start` of the slot the document puts in the hands) all follow it. Chosen over "a
+  character with `weapons` has no parts until its slot's model is drawn": the simulation's
+  state must not depend on what a picture can show.
+- **A switch starts the parts of the slot drawn; they are not kept per slot.** Drawn, a slot's
+  parts start where its launcher declares, as what the slot keeps of its magazine says (the
+  cover open where it has fired, the bolt back where it is empty), and the lever at that
+  slot's fire mode. The parts of the slot put away are not kept, so a cover or bolt set by
+  hand starts over when the slot is drawn again. Chosen as the small cut for the merge: a map
+  of held parts keyed by (character, slot), as the magazines and the settings are, is the
+  follow-up (`clips.md`, *Open*). The states hash as held state as before; a world whose
+  slots declare no part hashes as it did.
+
 ## Open
 
 ### Physics: own or an existing library (blocks M4)

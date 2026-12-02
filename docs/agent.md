@@ -112,8 +112,10 @@ true}` makes it the document, as one undo step.
   clears them. The record holds until it is replaced; fields left out
   keep their last value. Any character can be driven; whoever writes the record does not matter.
   The actions a pack declares go in as `actions: {"name": true | value}` (the whole set at
-  once; `design/controls.md`, *A pack's own actions*), and a `light` the character carries is
-  switched with `flashlight: true`.
+  once; `design/controls.md`, *A pack's own actions*), a `light` the character carries is
+  switched with `flashlight: true`, and a character with `weapons` switches the slot in its
+  hands with `weapon: "next" | "previous" | <slot name> | <index>` (`sim.state` lists what it
+  carries as `weapons`; `design/held-weapon.md`, *Carried in slots*).
 - **Steps.** `sim.step {ticks}` or `{seconds}` advances whole ticks of 1/60 s, at most 36 000
   ticks (10 minutes) per call. Nothing moves between calls: the simulation is not tied to a
   clock, and runs as fast as it is stepped.
@@ -529,8 +531,9 @@ Fighting is three components and two commands; they name no weapon, a pack fills
   (`behaviour: {state, target?, ...}`). It writes the same inputs a player does: send it
   `sim.input` and you play it, until `sim.release {entity}`.
 - **Scenarios** react with triggers on `hit`, `penetrate`, `ricochet`, `down`, `wounded`, `bleeding`, `treated,
-  `heard`, `vault`, `action` (a pack's own action turned on or off) and `lamp` (the `flashlight` switched
-  a light); `who` and `target` filter by
+  `heard`, `vault`, `action` (a pack's own action turned on or off), `lamp` (the `flashlight` switched
+  a light) and `weapon` (a character switched the slot in its hands; `from` and `to` filter by
+  the slots' names); `who` and `target` filter by
   entity or `"tag:<tag>"`. "When the last enemy is down": a trigger on `{"event": "down",
   "target": "tag:enemy"}` that adds 1 to a variable, and one on that variable reaching the count
   that sets the objective done.

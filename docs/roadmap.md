@@ -1075,10 +1075,24 @@ The engine actions `fire_mode` (through a launcher's `fire_modes`: safe, semi, b
 while it aims for 8 s, then worse until recovered; estimates) are fields of `sim.input`, hashed
 only when used; `flashlight` (L) switches the `light` the character carries, simulation state
 hashed only where it differs from the document, drawn as a spot along the look when the light
-declares `cone_deg`. Open: `weapon_switch` (a character carries one launcher today: a `weapons`
-list or one launcher entity per weapon is the missing piece), the held-breath numbers to be
-matched by a play test, the window's picture of a spent breath beyond the sway (a sound, a
-blur), `reload` as a field of `sim.input` (above).
+declares `cone_deg`. Open: the held-breath numbers to be matched by a play test, the window's
+picture of a spent breath beyond the sway (a sound, a blur), `reload` as a field of `sim.input`
+(above).
+
+Added 2026-12-02: **carried weapons switch in the simulation** (`design/held-weapon.md`,
+*Carried in slots*; `design/controls.md`, *Carried weapons*; `decisions.md`, 2026-12-02). A
+character's `weapons` component (named slots, each with a launcher, a model and sockets;
+`switch_s`, an estimate) is played: the slot in the hands acts wherever the simulation read a
+launcher, each slot keeps its own rounds, fire mode and zero, `sim.input`'s `weapon` (next,
+previous, by name or index) switches in `switch_s` during which nothing fires and a reload of
+the slot put away is cancelled, state hashed only once a switch moved the slot off the
+document's `active`, a `weapon` event for triggers, `sim.state`'s `weapons`, the journal
+replaying it, and the held parts of the launcher in the hands following a switch
+(`design/clips.md`, *The parts of a carried weapon*); the engine actions `weapon_switch` (`KeyQ`), `weapon_previous` and
+`weapon_slot_1` to `weapon_slot_8` (the number keys) deliver it from the window. Open: the
+picture of it (the slot in the hands' model held, the others stowed, lowered and raised over a
+switch: the renderer's instances know only an entity's own model and its attachments;
+`design/held-weapon.md`, *Open*), `switch_s` to be matched by a play test.
 
 Found in the owner's first-person play test (2026-11-29), in order of priority:
 

@@ -8,7 +8,7 @@ use crate::params::Params;
 use crate::session::{Handler, Registration, Session};
 use crate::spec::{CommandSpec, ParamType as T, param, spec};
 use gamecraft_sim::Sim;
-use gamecraft_world::{Component, Entity, EntityId, PartRole};
+use gamecraft_world::{Component, EntityId, PartRole};
 use serde_json::{Value, json};
 
 /// The commands of this module.
@@ -180,7 +180,8 @@ fn part_spec() -> CommandSpec {
             param(
                 "entity",
                 T::Entity,
-                "The entity with the `launcher` component: its id or name.",
+                "The entity with the `launcher` component, or with `weapons`: then the slot \
+                 in its hands. Its id or name.",
             )
             .required(),
             param(
@@ -229,17 +230,29 @@ fn part(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     }))
 }
 
-/// Without a simulation: where the selector starts in the document, as one undo step.
+/// Without a simulation: where the selector starts in the document, as one undo step. The
+/// launcher is the one the entity draws: its own, else the slot in its hands (the `active`
+/// slot of the `weapons` it carries).
 fn set_start(
     session: &mut Session,
     id: EntityId,
     role: PartRole,
     state: &str,
 ) -> Result<Value, CommandError> {
-    let launcher = session
-        .current_world()
-        .entity(id)
-        .and_then(Entity::launcher)
+    let (launcher, slot) = {
+        let entity = session
+            .current_world()
+            .entity(id)
+            .ok_or_else(|| failed(format!("no entity {id}")))?;
+        match entity.weapons() {
+            Some(weapons) => (
+                weapons.slots.get(weapons.active).map(|slot| &slot.launcher),
+                Some(weapons.active),
+            ),
+            None => (entity.launcher(), None),
+        }
+    };
+    let launcher = launcher
         .ok_or_else(|| {
             failed(format!(
                 "entity {id} has no launcher component; add one with component.add"
@@ -281,14 +294,41 @@ fn set_start(
             let entity = world
                 .entity_mut(id)
                 .ok_or_else(|| failed(format!("entity {id} is no longer in the world")))?;
-            let mut launcher = entity
-                .launcher()
-                .ok_or_else(|| failed(format!("entity {id} has no launcher component")))?
-                .clone();
-            if let Some(selector) = launcher.parts.as_mut().and_then(|p| p.selector.as_mut()) {
-                selector.at_start = state.to_string();
+            // Where the selector starts, in the launcher the entity draws: that of the
+            // slot the document puts in its hands, or its own.
+            match slot {
+                Some(slot) => {
+                    let mut weapons = entity
+                        .weapons()
+                        .ok_or_else(|| failed(format!("entity {id} no longer carries weapons")))?
+                        .clone();
+                    let Some(carried) = weapons.slots.get_mut(slot) else {
+                        return Err(failed(format!("entity {id} has no weapons slot {slot}")));
+                    };
+                    let Some(selector) = carried
+                        .launcher
+                        .parts
+                        .as_mut()
+                        .and_then(|p| p.selector.as_mut())
+                    else {
+                        return Ok(());
+                    };
+                    selector.at_start = state.to_string();
+                    entity.set_component(Component::Weapons(weapons));
+                }
+                None => {
+                    let mut launcher = entity
+                        .launcher()
+                        .ok_or_else(|| failed(format!("entity {id} has no launcher component")))?
+                        .clone();
+                    if let Some(selector) =
+                        launcher.parts.as_mut().and_then(|p| p.selector.as_mut())
+                    {
+                        selector.at_start = state.to_string();
+                    }
+                    entity.set_component(Component::Launcher(launcher));
+                }
             }
-            entity.set_component(Component::Launcher(launcher));
             Ok(())
         })
         .map_err(failed)?;
@@ -306,12 +346,15 @@ fn charge_spec() -> CommandSpec {
          magazine, during the reload and after it, as a hand does that racks the charging \
          handle. A \
          picture poses the bolt by the last pose of the clip of `home` from then on, and the \
-         next shot that empties the magazine holds it back again.",
+         next shot that empties the magazine holds it back again. The launcher is the one in \
+         the entity's hands: its own, or for a character with `weapons` the slot it has \
+         drawn.",
         vec![
             param(
                 "entity",
                 T::Entity,
-                "The entity with the `launcher` component: its id or name.",
+                "The entity with the `launcher` component, or with `weapons`: then the slot \
+                 in its hands. Its id or name.",
             )
             .required(),
         ],

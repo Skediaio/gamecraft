@@ -452,6 +452,165 @@ fn the_weapon_s_settings_the_breath_the_lamp_and_a_pack_s_actions_reach_the_reco
     assert!(all.get("actions").is_some() && all.get("hold_breath").is_some());
 }
 
+#[test]
+fn the_weapon_presses_reach_the_record_as_one_weapon_ask() {
+    let mut c = Controls::with_map(0.0, Arc::new(ActionMap::defaults()));
+    assert_eq!(c.record().weapon, None, "nothing pressed");
+    // Every engine action that asks a switch is known here, and nothing else is.
+    for action in gamecraft_engine::controls::ACTIONS {
+        let ask = crate::input::WeaponAsk::of(action.id.as_ref());
+        assert_eq!(
+            ask.is_some(),
+            action.id.starts_with("weapon_"),
+            "{}",
+            action.id
+        );
+        if let Some(ask) = ask {
+            assert_eq!(
+                gamecraft_engine::controls::action_of(ask.action())
+                    .unwrap()
+                    .id,
+                action.id
+            );
+        }
+    }
+    // KeyQ is the next weapon by default, the number keys the slots: a press is one ask,
+    // for the tick it was pressed in, whether the key is let go before it or held on.
+    c.input(Input::KeyQ, true);
+    assert_eq!(c.record().weapon, Some(crate::input::WeaponAsk::Next));
+    c.input(Input::KeyQ, false);
+    assert_eq!(
+        c.record().weapon,
+        Some(crate::input::WeaponAsk::Next),
+        "the tick's"
+    );
+    c.ticked();
+    assert_eq!(c.record().weapon, None, "spent: the next tick asks nothing");
+    c.input(Input::Digit2, true);
+    c.ticked();
+    assert_eq!(
+        c.record().weapon,
+        None,
+        "held on is no new press: one switch, not one a tick"
+    );
+    c.input(Input::Digit2, false);
+    c.input(Input::Digit2, true);
+    assert_eq!(
+        c.record().weapon,
+        Some(crate::input::WeaponAsk::Slot(1)),
+        "pressed again within the tick"
+    );
+    c.input(Input::Digit2, false);
+    c.ticked();
+    // A slot's press wins over the next, and that over the previous.
+    c.input(Input::KeyQ, true);
+    assert_eq!(c.record().weapon, Some(crate::input::WeaponAsk::Next));
+    c.input(Input::Digit1, true);
+    assert_eq!(
+        c.record().weapon,
+        Some(crate::input::WeaponAsk::Slot(0)),
+        "a slot's press first"
+    );
+    c.input(Input::Digit1, false);
+    c.input(Input::KeyQ, false);
+    c.ticked();
+    assert_eq!(c.record().weapon, None);
+    // The ask goes with the record as `weapon` when the engine lists the field, and the
+    // actions are no extra of their own.
+    c.input(Input::KeyQ, true);
+    let record = c.record();
+    let params = record.params_for(EntityId(1), |name| name == "weapon");
+    assert_eq!(params["weapon"], json!("next"));
+    let params = record.params_for(EntityId(1), |name| name == "weapon_switch");
+    assert!(params.get("weapon_switch").is_none() && params.get("weapon").is_none());
+    assert!(!record.extra.contains_key("weapon_switch"));
+    c.input(Input::KeyQ, false);
+    // Let go of everything: no ask.
+    c.release_all();
+    c.ticked();
+    assert_eq!(c.record().weapon, None);
+}
+
+/// A world with one character at the origin on flat ground, facing north: it carries two
+/// weapons in slots, a rifle and a sidearm.
+fn slotted_world() -> World {
+    let mut world = World::new("slotted", 1);
+    world.terrain = Some(Terrain {
+        size_m: 64.0,
+        cell_m: 1.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        ..Default::default()
+    });
+    let slot = |name: &str, magazine: u32| {
+        serde_json::from_value(json!({"name": name, "launcher": {"magazine": magazine}})).unwrap()
+    };
+    world
+        .add_entity(EntityDraft {
+            name: "Scout".into(),
+            position: [0.0, 0.0, 0.0],
+            components: vec![
+                Component::Character(Character::default()),
+                Component::Weapons(gamecraft_world::Weapons {
+                    slots: vec![slot("rifle", 30), slot("sidearm", 8)],
+                    active: 0,
+                }),
+            ],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    world
+}
+
+#[test]
+fn the_weapon_switches_reach_the_simulation_through_the_window() {
+    let mut game = Game::open(
+        slotted_world(),
+        &Start {
+            view: Some(ViewMode::FirstPerson),
+            ..Start::default()
+        },
+    )
+    .unwrap();
+    let player = game.player().expect("a character to follow");
+    let carried = |game: &mut Game| -> Value {
+        let reply = game
+            .session_mut()
+            .run("sim.state", &json!({"hash": false}))
+            .unwrap();
+        let list = reply["characters"].as_array().unwrap();
+        let c = list.iter().find(|c| c["id"] == json!(player.0)).unwrap();
+        c["weapons"].clone()
+    };
+    game.frame(DT);
+    assert_eq!(
+        carried(&mut game),
+        json!({"active": 0, "slots": [{"name": "rifle", "rounds": 30}, {"name": "sidearm", "rounds": 8}]})
+    );
+    // KeyQ: the next weapon; the switch is under way from the frame's tick on.
+    game.input(Input::KeyQ, true);
+    game.frame(DT);
+    assert_eq!(carried(&mut game)["active"], 1, "{}", carried(&mut game));
+    assert!(carried(&mut game).get("switching_s").is_some());
+    game.input(Input::KeyQ, false);
+    game.frame(DT);
+    // Digit1: the first slot again.
+    game.input(Input::Digit1, true);
+    game.frame(DT);
+    assert_eq!(carried(&mut game)["active"], 0);
+    game.input(Input::Digit1, false);
+    // The record sent says nothing of a press once its tick is over.
+    game.frame(DT);
+    let state = game.session_mut().run("sim.state", &json!({})).unwrap();
+    let stored: Vec<&Value> = state["inputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["entity"] == json!(player.0))
+        .collect();
+    assert_eq!(stored.len(), 1, "one record, replaced");
+    assert!(stored[0].get("weapon").is_none(), "{stored:?}");
+}
+
 /// A world with one character at the origin on flat ground, facing north: it carries a rifle
 /// with fire modes and zero settings, and a lamp that is off.
 fn armed_world() -> World {

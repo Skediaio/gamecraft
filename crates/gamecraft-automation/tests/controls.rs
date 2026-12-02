@@ -26,6 +26,16 @@ fn find<'a>(listed: &'a Value, id: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("{id} is not listed: {listed}"))
 }
 
+/// The inputs of the bindings of a listed action, in order.
+fn inputs_of_action(listed: &Value) -> Vec<&str> {
+    listed["bindings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["input"].as_str().unwrap())
+        .collect()
+}
+
 /// The inputs of the bindings in a change's answer, in order.
 fn inputs(change: &Value) -> Vec<&str> {
     change["bindings"]
@@ -80,6 +90,27 @@ fn every_action_is_listed_with_its_default_bindings_and_the_commands_too() {
         ok(&mut h, "input.conflicts", json!({}))["conflicts"],
         json!([])
     );
+    // The weapons a character carries: the next weapon on KeyQ, the slots on the number keys,
+    // the previous weapon on nothing; each a press the simulation spends (`weapon` of
+    // `sim.input`).
+    let next = find(&listed, "weapon_switch");
+    assert_eq!(
+        (
+            next["kind"].as_str().unwrap(),
+            next["group"].as_str().unwrap(),
+            next["output"].as_str().unwrap()
+        ),
+        ("button", "combat", "input")
+    );
+    assert_eq!(inputs_of_action(next), ["KeyQ"]);
+    assert_eq!(find(&listed, "weapon_previous")["bindings"], json!([]));
+    for (n, key) in (1..=8).zip([
+        "Digit1", "Digit2", "Digit3", "Digit4", "Digit5", "Digit6", "Digit7", "Digit8",
+    ]) {
+        let slot = find(&listed, &format!("weapon_slot_{n}"));
+        assert_eq!(inputs_of_action(slot), [key], "slot {n}");
+        assert_eq!(slot["output"], "input");
+    }
     assert_eq!(find(&listed, "release")["output"], "window");
     assert!(listed["actions"].as_array().unwrap().len() >= 20);
     assert_eq!(listed["revision"], 0);

@@ -416,6 +416,17 @@ pub enum EventKind {
         /// On, or off.
         on: bool,
     },
+    /// The character `who` put the weapon of the slot `from` away and started drawing the
+    /// one of the slot `to`, both by name (`weapons` docs): the tick the `weapon` input was
+    /// taken, the first of the switch. The event is about `who` alone.
+    Weapon {
+        /// The character (`$who`).
+        who: EntityId,
+        /// The slot put away, by name (`rifle`).
+        from: String,
+        /// The slot drawn, by name (`pistol`).
+        to: String,
+    },
 }
 
 /// An event and the tick it happened in.
@@ -453,6 +464,7 @@ impl EventKind {
             EventKind::Fracture { .. } => "fracture",
             EventKind::Action { .. } => "action",
             EventKind::Lamp { .. } => "lamp",
+            EventKind::Weapon { .. } => "weapon",
         }
     }
 
@@ -471,7 +483,8 @@ impl EventKind {
             | EventKind::Fall { who, .. }
             | EventKind::Vault { who, .. }
             | EventKind::Action { who, .. }
-            | EventKind::Lamp { who, .. } => Some(*who),
+            | EventKind::Lamp { who, .. }
+            | EventKind::Weapon { who, .. } => Some(*who),
             EventKind::Heard { who, .. } => *who,
             EventKind::Hit { shooter, .. }
             | EventKind::Penetrate { shooter, .. }
@@ -503,7 +516,7 @@ impl EventKind {
             EventKind::Hit { target, .. } | EventKind::Ricochet { target, .. } => *target,
             EventKind::Lamp { target, .. } => Some(*target),
             EventKind::Time { .. } | EventKind::Timer { .. } | EventKind::Fall { .. } => None,
-            EventKind::Action { .. } => None,
+            EventKind::Action { .. } | EventKind::Weapon { .. } => None,
         }
     }
 }
