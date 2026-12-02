@@ -38,6 +38,7 @@ const PACKAGES: [Package; 3] = [
 /// An integration test file that creates a renderer or a wgpu adapter (it honours
 /// `GAMECRAFT_REQUIRE_GPU`), and its rough weight: its number of tests, a benchmark counted
 /// as three.
+#[derive(Debug)]
 struct Gpu {
     package: &'static str,
     file: &'static str,
@@ -96,6 +97,65 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-cli", "reimport", 2),
     gpu("gamecraft-cli", "world_file_pack", 4),
 ];
+
+pub fn nextest_filter() -> String {
+    GPU.iter()
+        .map(|g| format!("binary_id(={}::{})", g.package, g.file))
+        .collect::<Vec<_>>()
+        .join(" | ")
+}
+
+fn select_gpu(args: impl Iterator<Item = String>) -> Result<Vec<&'static Gpu>, String> {
+    let usage = "usage: cargo xtask ci-gpu [--only <binary>...]";
+    let mut only = Vec::new();
+    let mut accepting_names = false;
+    for arg in args {
+        if arg == "--only" {
+            if accepting_names {
+                return Err(format!("Missing binary after --only. {usage}"));
+            }
+            accepting_names = true;
+        } else if arg.starts_with('-') || (!accepting_names && only.is_empty()) {
+            return Err(format!("Unknown argument `{arg}`. {usage}"));
+        } else {
+            accepting_names = false;
+            only.push(arg);
+        }
+    }
+    if accepting_names {
+        return Err(format!("Missing binary after --only. {usage}"));
+    }
+    if only.is_empty() {
+        return Ok(GPU.iter().collect());
+    }
+    for name in &only {
+        if !GPU
+            .iter()
+            .any(|g| name == g.file || *name == format!("{}::{}", g.package, g.file))
+        {
+            let valid = GPU
+                .iter()
+                .map(|g| format!("{}::{}", g.package, g.file))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(format!(
+                "Unknown GPU binary `{name}`. Valid names: {valid}. {usage}"
+            ));
+        }
+    }
+    Ok(GPU
+        .iter()
+        .filter(|g| {
+            only.iter()
+                .any(|name| name == g.file || *name == format!("{}::{}", g.package, g.file))
+        })
+        .collect())
+}
+
+pub fn ci_gpu(args: impl Iterator<Item = String>) -> Result<(), String> {
+    let selected = select_gpu(args)?;
+    run_gpu(&selected, &[]).map_err(|e| format!("ci-gpu failed.\n{e}"))
+}
 
 /// The test files that need no GPU, as (package, file): they run with the rest of the tests.
 const CPU: &[(&str, &str)] = &[
@@ -195,6 +255,10 @@ pub fn main(args: impl Iterator<Item = String>) -> Result<(), String> {
     if dry_run {
         return Ok(());
     }
+    run_gpu(&mine, &harness).map_err(|e| format!("gpu-tests: shard {n}/{m} failed.\n{e}"))
+}
+
+fn run_gpu(mine: &[&Gpu], harness: &[String]) -> Result<(), String> {
     // One cargo run per package; every package runs even when an earlier one failed.
     let mut failed = Vec::new();
     for package in &PACKAGES {
@@ -222,10 +286,7 @@ pub fn main(args: impl Iterator<Item = String>) -> Result<(), String> {
     if failed.is_empty() {
         Ok(())
     } else {
-        Err(format!(
-            "gpu-tests: shard {n}/{m} failed.\n{}",
-            failed.join("\n")
-        ))
+        Err(failed.join("\n"))
     }
 }
 
@@ -264,6 +325,49 @@ mod tests {
     use super::*;
     use std::collections::BTreeSet;
     use std::path::Path;
+
+    #[test]
+    fn nextest_gpu_filter_matches_list() {
+        let config = include_str!("../../.config/nextest.toml");
+        let expected = format!(
+            "[test-groups.gpu]\nmax-threads = 2\n\n[profile.gate]\n\n[[profile.gate.overrides]]\nfilter = '''\n{}\n'''\ntest-group = 'gpu'\n",
+            nextest_filter().replace(" | ", " |\n")
+        );
+        assert_eq!(config, expected);
+    }
+
+    #[test]
+    fn ci_gpu_arguments() {
+        let parse = |args: &[&str]| select_gpu(args.iter().map(|s| (*s).to_owned()));
+        assert_eq!(parse(&[]).unwrap().len(), GPU.len());
+        let selected = parse(&[
+            "--only",
+            "gamecraft-render::gpu",
+            "night",
+            "--only",
+            "gamecraft-cli::gpu",
+        ])
+        .unwrap();
+        assert_eq!(selected.len(), 3);
+        assert_eq!(parse(&["--only", "gpu"]).unwrap().len(), 2);
+        assert!(
+            parse(&["--only", "missing"])
+                .unwrap_err()
+                .contains("gamecraft-render::gpu")
+        );
+        for args in [
+            &["--wat"][..],
+            &["--only"][..],
+            &["--only", "--only"][..],
+            &["night"][..],
+        ] {
+            assert!(
+                parse(args)
+                    .unwrap_err()
+                    .contains("usage: cargo xtask ci-gpu")
+            );
+        }
+    }
 
     /// The directory of each package, relative to the workspace root.
     fn dir(name: &str) -> &'static str {

@@ -10,16 +10,22 @@ mod wasm_hash;
 use std::collections::BTreeMap;
 use std::process::{Command, ExitCode};
 
-const USAGE: &str = "usage: cargo xtask <layers|wasm|wasm-hash|ci|gpu-tests|release-check|appimage>
+const USAGE: &str = "usage: cargo xtask <layers|wasm|wasm-hash|check|ci-fast|ci-gpu|ci|gpu-tests|release-check|appimage>
   layers        check the layer table, forbidden dependencies and workspace lints
   wasm          cargo check --target wasm32-unknown-unknown for layers L0 to L4 and the
                 window app (its page is wasm-only code), the window again without its
                 default features (an extension off)
   wasm-hash     the determinism scenarios natively and as wasm in Node, every hash compared
                 (needs Node and the wasm-bindgen CLI 0.2.129, on PATH or in GAMECRAFT_WASM_BINDGEN)
-  ci [--no-gpu-tests]
+  check         T0: fmt (applied) and clippy, after every edit round
+  ci-fast       T1: the gate without GPU binaries, before a commit
+  ci-gpu [--only <binary>...]
+                T1g: picture tests when render, window or CLI pictures change
+  ci [--no-gpu-tests] [--nextest]
+                T2: full gate, once per integration batch, not per task
                 fmt, clippy, tests, layers and wasm, stopping at the first failure; with
-                --no-gpu-tests the GPU-heavy test binaries (xtask/src/gpu_tests.rs) are left out
+                --no-gpu-tests (alias for ci-fast) GPU binaries are left out; --nextest uses
+                cargo-nextest and runs doc tests separately
   gpu-tests --shard N/M [--dry-run] [-- <test harness args>]
                 one of M shards of those GPU-heavy test binaries (CI runs them as parallel jobs)
   release-check <tag> [--main-ref <ref>]
@@ -39,6 +45,22 @@ fn main() -> ExitCode {
         (Some("layers"), None) => run_layers(),
         (Some("wasm"), None) => run_wasm(),
         (Some("wasm-hash"), None) => wasm_hash::run(&cargo()),
+        (Some("check"), extra) => {
+            no_extra(extra.as_ref().map(|(arg, _)| arg.as_str())).and_then(|()| run_check())
+        }
+        (Some("ci-fast"), extra) => {
+            no_extra(extra.as_ref().map(|(arg, _)| arg.as_str())).and_then(|()| {
+                run_ci(CiFlags {
+                    with_gpu: false,
+                    nextest: false,
+                })
+            })
+        }
+        (Some("ci-gpu"), extra) => gpu_tests::ci_gpu(
+            extra
+                .into_iter()
+                .flat_map(|(first, rest)| std::iter::once(first).chain(rest)),
+        ),
         (Some("ci"), extra) => ci_flags(
             extra
                 .into_iter()
@@ -165,23 +187,82 @@ fn run_wasm() -> Result<(), String> {
     Ok(())
 }
 
-/// The arguments of `cargo xtask ci`: whether the GPU-heavy test binaries run too.
-fn ci_flags(args: impl Iterator<Item = String>) -> Result<bool, String> {
-    let mut with_gpu = true;
+#[derive(Debug, PartialEq, Eq)]
+struct CiFlags {
+    with_gpu: bool,
+    nextest: bool,
+}
+
+fn no_extra(arg: Option<&str>) -> Result<(), String> {
+    match arg {
+        Some(arg) => Err(format!("Unknown argument `{arg}`.\n{USAGE}")),
+        None => Ok(()),
+    }
+}
+
+fn ci_flags(args: impl Iterator<Item = String>) -> Result<CiFlags, String> {
+    let mut flags = CiFlags {
+        with_gpu: true,
+        nextest: false,
+    };
     for arg in args {
         match arg.as_str() {
-            "--no-gpu-tests" => with_gpu = false,
+            "--no-gpu-tests" => flags.with_gpu = false,
+            "--nextest" => flags.nextest = true,
             _ => return Err(format!("Unknown argument `{arg}`.\n{USAGE}")),
         }
     }
-    Ok(with_gpu)
+    Ok(flags)
+}
+
+fn run_clippy() -> Result<(), String> {
+    run_cargo(&[
+        "clippy",
+        "--workspace",
+        "--all-targets",
+        "--",
+        "-D",
+        "warnings",
+    ])
+}
+
+fn run_check() -> Result<(), String> {
+    run_cargo(&["fmt", "--all"])?;
+    run_clippy()
+}
+
+fn run_nextest(with_gpu: bool) -> Result<(), String> {
+    let installed = Command::new(cargo())
+        .args(["nextest", "--version"])
+        .output()
+        .is_ok_and(|output| output.status.success());
+    if !installed {
+        return Err("cargo-nextest is not available; install it with `cargo install cargo-nextest --locked` (see https://nexte.st/docs/installation/).".to_owned());
+    }
+    let filter = format!("not ({})", gpu_tests::nextest_filter());
+    let mut args = vec!["nextest", "run", "--workspace", "--profile", "gate"];
+    if !with_gpu {
+        args.extend(["-E", &filter]);
+    }
+    run_cargo(&args)?;
+    run_cargo(&["test", "--workspace", "--doc"])
 }
 
 /// `cargo xtask ci`; without `with_gpu` the test step leaves out the binaries of
 /// [`gpu_tests`], which `cargo xtask gpu-tests` runs.
-fn run_ci(with_gpu: bool) -> Result<(), String> {
+fn run_ci(flags: CiFlags) -> Result<(), String> {
     type Step = (&'static str, fn() -> Result<(), String>);
-    let tests: Step = if with_gpu {
+    let tests: Step = if flags.nextest && flags.with_gpu {
+        (
+            "cargo nextest run --workspace --profile gate and doc tests",
+            || run_nextest(true),
+        )
+    } else if flags.nextest {
+        (
+            "cargo nextest run without GPU binaries and doc tests",
+            || run_nextest(false),
+        )
+    } else if flags.with_gpu {
         ("cargo test --workspace", || {
             run_cargo(&["test", "--workspace"])
         })
@@ -197,16 +278,7 @@ fn run_ci(with_gpu: bool) -> Result<(), String> {
         }),
         (
             "cargo clippy --workspace --all-targets -- -D warnings",
-            || {
-                run_cargo(&[
-                    "clippy",
-                    "--workspace",
-                    "--all-targets",
-                    "--",
-                    "-D",
-                    "warnings",
-                ])
-            },
+            run_clippy,
         ),
         tests,
         ("cargo xtask layers", run_layers),
@@ -221,6 +293,38 @@ fn run_ci(with_gpu: bool) -> Result<(), String> {
             )
         })?;
     }
+
     println!("ci: all steps passed");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ci_arguments() {
+        let parse = |args: &[&str]| ci_flags(args.iter().map(|s| (*s).to_owned()));
+        assert_eq!(
+            parse(&[]),
+            Ok(CiFlags {
+                with_gpu: true,
+                nextest: false
+            })
+        );
+        assert_eq!(
+            parse(&["--no-gpu-tests", "--nextest"]),
+            Ok(CiFlags {
+                with_gpu: false,
+                nextest: true
+            })
+        );
+        assert!(parse(&["--unknown"]).unwrap_err().contains(USAGE));
+    }
+
+    #[test]
+    fn check_and_ci_fast_take_no_flags() {
+        assert_eq!(no_extra(None), Ok(()));
+        assert!(no_extra(Some("--unknown")).unwrap_err().contains(USAGE));
+    }
 }

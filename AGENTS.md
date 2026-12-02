@@ -224,22 +224,19 @@ When you finish a roadmap item, update its status in `docs/roadmap.md` with the 
 
 ## 5. Before you finish a task
 
-```sh
-cargo fmt --all
-cargo test -p <crates you touched>
-cargo clippy -p <crates you touched> --all-targets -- -D warnings
-cargo xtask layers
-cargo xtask wasm            # if you touched L0 to L4 or apps/gamecraft (the page is wasm-only)
-cargo test -p gamecraft-engine --test panic_hunt   # if you added or changed commands
-```
+| Tier | Command | When |
+|---|---|---|
+| T0 | `cargo xtask check` | After every edit round: apply fmt, then clippy. |
+| T1 | `cargo xtask ci-fast` | Before a commit: fmt check, clippy, non-GPU tests, layers and wasm. |
+| T1g | `cargo xtask ci-gpu [--only <binary>...]` | When the diff touches `gamecraft-render`, the window or the CLI's pictures. |
+| T2 | `cargo xtask ci` | Full gate, once per integration batch by the orchestrator, never per task. |
 
-`cargo xtask ci` runs fmt, clippy, the tests, layers and wasm in one go; it is the gate, and CI
-runs the same (split in jobs: `cargo xtask ci --no-gpu-tests` and the picture tests in four shards
-of `cargo xtask gpu-tests --shard N/4`; a new integration test file that draws must be listed in
-`xtask/src/gpu_tests.rs`, where a unit test fails for a file in no list), on a branch and again on a tagged commit in the release pipeline
-(`docs/releasing.md`). While iterating, run the tests of the crates you touched and keep the full gate
-for the end of a piece of work. Tests that need a GPU skip themselves, saying so, when no adapter
-exists; with `GAMECRAFT_REQUIRE_GPU=1` a missing adapter is a failure.
+Run `cargo test -p gamecraft-engine --test panic_hunt` if you added or changed commands.
+CI runs T1 (`cargo xtask ci --no-gpu-tests` is its alias) and the pictures in four
+`cargo xtask gpu-tests --shard N/4` jobs, on a branch and again on a tagged commit
+(`docs/releasing.md`). List every new integration test of the affected packages in
+`xtask/src/gpu_tests.rs`; a unit test checks the lists. Tests that need a GPU skip when no
+adapter exists; with `GAMECRAFT_REQUIRE_GPU=1` a missing adapter is a failure.
 
 A new command comes with: its spec with a runnable example, a test of what it does, a test that
 bad parameters give an error that names the parameter, and a line in `docs/control-protocol.md`.
