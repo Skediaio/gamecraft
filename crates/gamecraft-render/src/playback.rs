@@ -60,7 +60,7 @@ impl Clip {
     /// `reload_empty` when the model has it (the magazine ran empty: the only reload the
     /// simulation reports) and else `reload`. A model without the clip the name gives plays
     /// nothing. A clip by name is taken as named.
-    pub fn name<'a>(&'a self, has: impl Fn(&str) -> bool) -> &'a str {
+    pub fn name(&self, has: impl Fn(&str) -> bool) -> &str {
         match self {
             Clip::Named(name) => name,
             Clip::Of(Shot::Fire) => "fire",
