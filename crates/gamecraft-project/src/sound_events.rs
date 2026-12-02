@@ -210,7 +210,7 @@ impl SoundEvent {
         if !is_event_name(name) {
             return Err(format!(
                 "{at}: the event's name is not a name: 1 to 64 ASCII letters, digits, `-`, `_` \
-                 and `.`, as `m4.shot` or `impact.concrete`"
+                 and `.`, as `rifle.shot` or `impact.concrete`"
             ));
         }
         check_range(

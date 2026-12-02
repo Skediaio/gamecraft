@@ -198,11 +198,11 @@ fn a_zone_round_trips_and_a_launcher_its_event() {
             .unwrap()
             .contains("sound_event")
     );
-    launcher.sound_event = Some("m4.shot".into());
+    launcher.sound_event = Some("rifle.shot".into());
     assert!(
         serde_json::to_string(&launcher)
             .unwrap()
-            .contains("\"sound_event\":\"m4.shot\"")
+            .contains("\"sound_event\":\"rifle.shot\"")
     );
     let l: Launcher = serde_json::from_str(r#"{"sound_event": "crack.5.56"}"#).unwrap();
     assert_eq!(l.sound_event.as_deref(), Some("crack.5.56"));
@@ -340,6 +340,6 @@ fn what_is_wrong_is_refused_naming_the_field() {
         let e = launcher(name).unwrap_err().to_string();
         assert!(e.contains(needle), "{needle}: {e}");
     }
-    assert!(launcher("m4.shot").is_ok());
+    assert!(launcher("rifle.shot").is_ok());
     assert!(launcher("crack_5.56-x").is_ok());
 }

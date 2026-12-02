@@ -726,7 +726,7 @@ mod tests {
     /// that plays in 60 % of the passes at +-8 dB and a tail per environment.
     const LAYERS: &str = r#"{"id": "range", "worlds": ["range"], "sounds": {
       "events": {
-        "m4.shot": {"loudness_db": 164.0, "environment_from_shooter_beyond_m": 150,
+        "rifle.shot": {"loudness_db": 164.0, "environment_from_shooter_beyond_m": 150,
           "layers": [
             {"name": "body_close", "files": ["assets/s/close_a.wav", "assets/s/close_b.wav"],
              "distance_m": [0, 0, 15, 80], "pitch_var": 0.03, "gain_var_db": 1.5},
@@ -805,7 +805,7 @@ mod tests {
         Shooter {
             weapon: Some("assets/models/rifle.glb".to_owned()),
             calibre_mm: Some(5.56),
-            event: Some("m4.shot".to_owned()),
+            event: Some("rifle.shot".to_owned()),
             shot_db: Some(160.0),
             unsilenced_db: Some(160.0),
             speed_mps: Some(900.0),
@@ -1486,7 +1486,7 @@ mod tests {
         assert!((audio.played()[0].gain - gain_of(60.0 - 20.0 * 2.0f64.log10())).abs() < 1e-7);
         // The bank finds a crack event by the calibre its name says.
         let bank = layered_bank();
-        let (shot, _) = bank.event("m4.shot").unwrap();
+        let (shot, _) = bank.event("rifle.shot").unwrap();
         assert_eq!(bank.crack_event(shot, 5.56), Some("crack.5.56"));
         assert_eq!(
             bank.crack_event(shot, 5.63),

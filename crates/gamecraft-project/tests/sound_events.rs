@@ -27,7 +27,7 @@ fn the_draft_of_a_game_loads_as_it_is() {
     let m = Manifest::parse(&pack(&format!(r#"{{"events": {DRAFT}}}"#)), "pack.json").unwrap();
     let events = &m.sounds.events;
     assert_eq!(events.len(), 8, "{:?}", events.keys());
-    let shot: &SoundEvent = &events["m4.shot"];
+    let shot: &SoundEvent = &events["rifle.shot"];
     assert!((shot.loudness_db - 164.125).abs() < 1e-3);
     assert_eq!(
         shot.environment_from_shooter_beyond_m,
