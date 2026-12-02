@@ -78,6 +78,8 @@ velocity, ballistic coefficient or `step_m`, `max_range_m < step_m`, or negative
 speed of sound) return an empty `Vec`. In sea-level standard air at 900 m/s and G7
 coefficient 150 kg/m2, the 100 m row is 0.117 s, 806 m/s and 6.5 cm drop
 (`crates/gamecraft-sim/tests/flight_table.rs`).
+The `query.flight_table` command exposes these samples for a launcher component or entity in
+still standard air or the current world's air at the origin.
 
 ## The sight: its height over the bore and its zero
 
