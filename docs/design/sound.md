@@ -259,7 +259,7 @@ hash and no rule moves.
 ```json
 "sounds": {
   "events": {
-    "m4.shot": {
+    "rifle.shot": {
       "loudness_db": 164.1, "environment_from_shooter_beyond_m": 150,
       "layers": [
         {"name": "body_close", "files": ["assets/sounds/m4_body_close_a.wav", "..."],

@@ -71,7 +71,7 @@ pub const MAX_CRACK_SAMPLES: usize = 16;
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Sounds {
-    /// Sound events by name (`m4.shot`, `crack.5.56`, `impact.concrete`): what a launcher's
+    /// Sound events by name (`rifle.shot`, `crack.5.56`, `impact.concrete`): what a launcher's
     /// `sound_event` names, played as layers. A kind with an event of the pack plays that;
     /// else the one sample of this manifest's older lists.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

@@ -147,7 +147,7 @@ pub struct Launcher {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fragmentation: Option<Fragmentation>,
     /// The sound event of this launcher's shot, the name of one in a pack's `sounds.events`
-    /// (`m4.shot`): the layers the window mixes where it hears the shot
+    /// (`rifle.shot`): the layers the window mixes where it hears the shot
     /// (`docs/design/sound.md`, *Layers*). Left out: the one sample of the pack's
     /// `sounds.blast` for the weapon, as before. Written only when set. Default none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -518,7 +518,7 @@ impl Launcher {
                 "launcher.sound_event",
                 event,
                 "the name of a sound event of a pack's `sounds.events`: 1 to 64 ASCII \
-                 letters, digits, `-`, `_` and `.`, like m4.shot",
+                 letters, digits, `-`, `_` and `.`, like rifle.shot",
             ));
         }
         Ok(())
@@ -1007,7 +1007,7 @@ impl Fragmentation {
     }
 }
 
-/// Whether `name` can name a sound event (`m4.shot`, `crack.5.56`): 1 to 64 ASCII letters,
+/// Whether `name` can name a sound event (`rifle.shot`, `crack.5.56`): 1 to 64 ASCII letters,
 /// digits, `-`, `_` and `.`, not starting with a dot and never climbing.
 pub fn is_event_name(name: &str) -> bool {
     !name.is_empty()

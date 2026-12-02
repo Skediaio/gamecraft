@@ -3724,7 +3724,7 @@ fn the_hosts_ear_hears_for_the_camera_while_nobody_is_followed() {
 /// A pack of sound events for the window's tests: a shot with three bodies, a mechanism, a
 /// first-person layer, and reflections and a tail per environment; every file a tone.
 const LAYERED_PACK: &str = r#"{"id": "range", "worlds": ["range"], "sounds": {"events": {
-  "m4.shot": {"loudness_db": 164.0, "layers": [
+  "rifle.shot": {"loudness_db": 164.0, "layers": [
     {"name": "body_close", "files": ["assets/s/close.wav"], "distance_m": [0, 0, 15, 80]},
     {"name": "body_mid", "files": ["assets/s/mid.wav"], "distance_m": [15, 80, 100, 500]},
     {"name": "body_far", "files": ["assets/s/far.wav"], "distance_m": [100, 500, 3000, 3300]},
@@ -3762,7 +3762,7 @@ fn layered_street(gun_at: [f64; 3]) -> (Game, String) {
         rate_s: 3.0,
         magazine: 1000,
         max_flight_s: 3.0,
-        sound_event: Some("m4.shot".to_owned()),
+        sound_event: Some("rifle.shot".to_owned()),
         ..Launcher::default()
     };
     world
