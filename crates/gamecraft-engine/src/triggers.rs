@@ -224,7 +224,11 @@ impl Happening {
             | (Happening::Sim(EventKind::Fragment { .. }), When::Fragment { .. })
             | (Happening::Sim(EventKind::Vault { .. }), When::Vault { .. })
             | (Happening::Sim(EventKind::Wounded { .. }), When::Wounded { .. })
+            | (Happening::Sim(EventKind::Lamp { .. }), When::Lamp { .. })
             | (Happening::Start, When::Start) => true,
+            (Happening::Sim(EventKind::Action { name, .. }), When::Action { name: n, .. }) => {
+                name == n
+            }
             (Happening::Sim(EventKind::Timer { timer }), When::Timer { timer: t }) => timer == t,
             (Happening::Sim(EventKind::Time { at_s }), When::Time { at_s: t }) => at_s == t,
             (Happening::Var(name), When::Var { name: n }) => name == n,
@@ -453,8 +457,20 @@ fn matches(world: &World, when: &When, happening: &Happening) -> Result<Option<P
         // waits for one of those.
         return Ok(None);
     }
+    // An `action` or `lamp` event waits for its turn: on, off, or both.
+    let turn = |event: bool| match when {
+        When::Action {
+            on: Some(wanted), ..
+        }
+        | When::Lamp {
+            on: Some(wanted), ..
+        } => event == *wanted,
+        _ => true,
+    };
     let (wanted, filter, field) = match when {
         When::Enter { zone, who } | When::Leave { zone, who } => (Some(zone), who.as_ref(), "zone"),
+        When::Lamp { target, who, .. } => (target.as_ref(), who.as_ref(), "target"),
+        When::Action { who, .. } => (None, who.as_ref(), "who"),
         When::Interact { target, who }
         | When::Hit { who, target }
         | When::Down { who, target }
@@ -466,7 +482,14 @@ fn matches(world: &World, when: &When, happening: &Happening) -> Result<Option<P
         | When::Wounded { who, target } => (target.as_ref(), who.as_ref(), "target"),
         _ => return Ok(Some((who, subject))),
     };
-    if !passes(world, subject, wanted, field)? || !passes(world, who, filter, "who")? {
+    let turned = match kind {
+        EventKind::Action { on, .. } | EventKind::Lamp { on, .. } => Some(*on),
+        _ => None,
+    };
+    if turned.is_some_and(|on| !turn(on))
+        || !passes(world, subject, wanted, field)?
+        || !passes(world, who, filter, "who")?
+    {
         return Ok(None);
     }
     Ok(Some((who, subject)))

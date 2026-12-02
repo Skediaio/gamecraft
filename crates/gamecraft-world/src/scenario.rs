@@ -361,6 +361,33 @@ pub enum When {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target: Option<EntityRef>,
     },
+    /// An action a pack declares turned on or off for a character
+    /// (`docs/design/controls.md`, *A pack's own actions*). `who` is the character; the
+    /// event has no `target`. The expressions `action` and `action_went_on` read what is on.
+    Action {
+        /// The action, as the pack declares it (`radio_talk`).
+        name: String,
+        /// Only when it turns on (true) or off (false); both when left out.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        on: Option<bool>,
+        /// Only this character, or characters with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        who: Option<EntityRef>,
+    },
+    /// A character switched a `light` on or off with the `flashlight` action
+    /// (`docs/design/controls.md`, *The flashlight*). `who` is the character, `target` the
+    /// entity that carries the light.
+    Lamp {
+        /// Only this entity, or entities with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<EntityRef>,
+        /// Only this character, or characters with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        who: Option<EntityRef>,
+        /// Only when it turns on (true) or off (false); both when left out.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        on: Option<bool>,
+    },
 }
 
 impl When {
@@ -382,6 +409,8 @@ impl When {
             When::Fragment { .. } => "fragment",
             When::Vault { .. } => "vault",
             When::Wounded { .. } => "wounded",
+            When::Action { .. } => "action",
+            When::Lamp { .. } => "lamp",
         }
     }
 
@@ -400,12 +429,15 @@ impl When {
                 | When::Fragment { .. }
                 | When::Vault { .. }
                 | When::Wounded { .. }
+                | When::Action { .. }
+                | When::Lamp { .. }
         )
     }
 
     /// Whether events of this kind are about an entity (`$target`): the zone or the target.
+    /// An `action` event is about its character alone, like a fall.
     pub fn has_target(&self) -> bool {
-        self.has_who()
+        self.has_who() && !matches!(self, When::Action { .. })
     }
 
     fn validate(&self, ctx: Ctx, at: &str) -> Result<(), WorldError> {
@@ -428,6 +460,30 @@ impl When {
             | When::Wounded { who, target } => {
                 if let Some(target) = target {
                     target.validate(ctx, &field("target"))?;
+                }
+                if let Some(who) = who {
+                    who.validate(ctx, &field("who"))?;
+                }
+            }
+            When::Lamp { target, who, .. } => {
+                if let Some(target) = target {
+                    target.validate(ctx, &field("target"))?;
+                }
+                if let Some(who) = who {
+                    who.validate(ctx, &field("who"))?;
+                }
+            }
+            When::Action { name, who, .. } => {
+                if !crate::limits::is_action_name(name) {
+                    return Err(ctx.invalid(
+                        field("name"),
+                        name,
+                        format!(
+                            "it must be 1 to {} characters: a lowercase letter, then lowercase \
+                             letters, digits and `_`, as the pack declares it",
+                            crate::limits::MAX_ACTION_NAME_CHARS
+                        ),
+                    ));
                 }
                 if let Some(who) = who {
                     who.validate(ctx, &field("who"))?;

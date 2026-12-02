@@ -18,7 +18,7 @@ use std::path::PathBuf;
 // The browser has no files: no packs read from folders, and no user's file (the page keeps
 // the user's layer in its local storage).
 #[cfg(not(target_arch = "wasm32"))]
-use gamecraft_engine::controls::{CONTROLS_FILE, Layer, MAX_CONTROLS_BYTES, action_of};
+use gamecraft_engine::controls::{CONTROLS_FILE, Layer, MAX_CONTROLS_BYTES};
 #[cfg(not(target_arch = "wasm32"))]
 use gamecraft_project::PackSource;
 #[cfg(not(target_arch = "wasm32"))]
@@ -42,10 +42,13 @@ pub(crate) fn specs() -> Vec<gamecraft_engine::CommandSpec> {
              an axis (`move_forward`, `look_x`), has a label and a group, and feeds `sim.input` \
              or the window; a binding is a device input with optional modifiers, a trigger and, \
              for an axis, a scale. For each action the top layer that has it gives its whole \
-             list.",
+             list. `owner` is `engine` for the engine's actions and `pack` for the ones a \
+             controls file declares under `actions` (their name is never an engine action's \
+             id): those reach `sim.input` as `actions.{name}`, for the simulation and triggers.",
             vec![],
             "{revision, hold_ms, actions: [{id, label, group, kind: \"button\" | \"axis\" | \
-             \"relative\", output: \"input\" | \"window\", source: \"default\" | \"pack\" | \
+             \"relative\", output: \"input\" | \"window\", owner: \"engine\" | \"pack\", \
+             source: \"default\" | \"pack\" | \
              \"user\", bindings: [{input, modifiers: [names], trigger, scale, source}]}]}; \
              `hold_ms` is how long a button must be held for a `hold` (and past which a press \
              is no `click`): the top layer that says it, else 200",
@@ -157,25 +160,28 @@ pub(crate) fn run(host: &mut Host, command: &str, p: &Fields) -> Result<Value, S
                 .collect::<Vec<_>>(),
         })),
         "input.bind" => {
-            let action = action_param(p)?;
+            let action = action_param(host, p)?;
             let replace = p.bool("replace").map_err(strip_owner)?.unwrap_or(false);
-            let binding = binding_param(action, p, true)?.ok_or_else(|| p.missing("binding"))?;
+            let binding = binding_param(&action, p, true)?.ok_or_else(|| p.missing("binding"))?;
             host.controls_mut()
-                .bind(action.id, binding, replace)
+                .bind(&action.id, binding, replace)
                 .map(|change| change.to_json())
         }
         "input.unbind" => {
-            let action = action_param(p)?;
-            let binding = binding_param(action, p, false)?;
+            let action = action_param(host, p)?;
+            let binding = binding_param(&action, p, false)?;
             host.controls_mut()
-                .unbind(action.id, binding.as_ref())
+                .unbind(&action.id, binding.as_ref())
                 .map(|change| change.to_json())
         }
         "input.reset" => {
             let action = p.str("action").map_err(strip_owner)?;
             let changes = host.controls_mut().reset(action)?;
             Ok(json!({
-                "reset": changes.iter().map(|c: &Change| c.action.id).collect::<Vec<_>>(),
+                "reset": changes
+                    .iter()
+                    .map(|c: &Change| c.action.id.to_string())
+                    .collect::<Vec<_>>(),
                 "actions": changes.iter().map(Change::to_json).collect::<Vec<_>>(),
             }))
         }
@@ -183,15 +189,18 @@ pub(crate) fn run(host: &mut Host, command: &str, p: &Fields) -> Result<Value, S
     }
 }
 
-/// The action `p` names, or the error with the nearest id.
+/// The action `p` names in the host's map (the engine's or one a pack declares), or the
+/// error with the nearest id.
 #[cfg(not(target_arch = "wasm32"))]
-fn action_param(p: &Fields) -> Result<&'static Action, String> {
+fn action_param(host: &Host, p: &Fields) -> Result<Action, String> {
     let id = p.required_str("action").map_err(strip_owner)?;
-    action_of(id).ok_or_else(|| gamecraft_engine::controls::unknown_action(id))
+    host.controls()
+        .action(id)
+        .ok_or_else(|| gamecraft_engine::controls::unknown_action(id))
 }
 
 #[cfg(target_arch = "wasm32")]
-fn action_param(_p: &Fields) -> Result<&'static Action, String> {
+fn action_param(_host: &Host, _p: &Fields) -> Result<Action, String> {
     // The browser has no control lines and no menu yet: nothing reaches this; the map is read
     // through input.actions when something does.
     Err("no action was named".to_string())
@@ -200,11 +209,7 @@ fn action_param(_p: &Fields) -> Result<&'static Action, String> {
 /// The `binding` parameter for `action`: the short form or the object, checked against the
 /// action. `None` when it is left out, an error when `required`.
 #[cfg(not(target_arch = "wasm32"))]
-fn binding_param(
-    action: &'static Action,
-    p: &Fields,
-    required: bool,
-) -> Result<Option<Binding>, String> {
+fn binding_param(action: &Action, p: &Fields, required: bool) -> Result<Option<Binding>, String> {
     let Some(value) = p.get("binding") else {
         return if required {
             Err(p.missing("binding"))
@@ -212,14 +217,14 @@ fn binding_param(
             Ok(None)
         };
     };
-    Binding::parse(action, value)
+    Binding::parse(&action.id, action.kind, value)
         .map(Some)
         .map_err(|why| format!("`binding`: {why}"))
 }
 
 #[cfg(target_arch = "wasm32")]
 fn binding_param(
-    _action: &'static Action,
+    _action: &Action,
     _p: &Fields,
     _required: bool,
 ) -> Result<Option<Binding>, String> {
@@ -258,16 +263,21 @@ impl Host {
         match read_small(path) {
             Err(why) => Some(why),
             Ok(None) => None,
-            Ok(Some(text)) => match Layer::parse(&text) {
-                Ok(layer) => {
-                    self.controls.set_user(layer);
-                    None
+            Ok(Some(text)) => {
+                // The user's file may rebind an action a pack declares: the merged pack
+                // layer's declarations say of a name what it is.
+                let declared = |name: &str| self.controls.pack().declared(name).map(|d| d.kind);
+                match Layer::parse_knowing(&text, &declared) {
+                    Ok(layer) => {
+                        self.controls.set_user(layer);
+                        None
+                    }
+                    Err(why) => Some(format!(
+                        "the controls file {} is not used, and the defaults are: {why}",
+                        path.display()
+                    )),
                 }
-                Err(why) => Some(format!(
-                    "the controls file {} is not used, and the defaults are: {why}",
-                    path.display()
-                )),
-            },
+            }
         }
     }
 
@@ -358,10 +368,17 @@ pub(crate) fn of_packs(packs: &BTreeMap<String, PackSource>) -> (Layer, Vec<Stri
         let Some(text) = source.files.get(CONTROLS_FILE) else {
             continue;
         };
-        match Layer::parse(text) {
+        // A later pack may bind an action an earlier one declares, and its declaration of a
+        // name starts that action over.
+        let declared = |name: &str| merged.declared(name).map(|d| d.kind);
+        match Layer::parse_knowing(text, &declared) {
             Ok(layer) => {
                 for (action, bindings) in layer.iter() {
                     merged.set(action, bindings.to_vec());
+                }
+                for decl in layer.declares() {
+                    let bindings = layer.get(&decl.name).unwrap_or(&[]).to_vec();
+                    merged.declare(decl.clone(), bindings);
                 }
                 // The hold's time of a later pack replaces an earlier one's, as its lists do.
                 if layer.hold_ms().is_some() {

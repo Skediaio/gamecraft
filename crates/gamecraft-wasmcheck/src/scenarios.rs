@@ -74,6 +74,13 @@ impl<'a> Play<'a> {
         Ok(())
     }
 
+    /// Records the hash now under a name of its own (after a press, a turn).
+    fn mark(&mut self, label: &str) -> Result<(), String> {
+        let (_, hash) = self.state()?;
+        self.hashes.push((label.to_owned(), hex(hash)));
+        Ok(())
+    }
+
     /// Steps `ticks`, stopping at every multiple of [`CHECKPOINT_TICKS`] to record the hash.
     fn step(&mut self, ticks: u64) -> Result<(), String> {
         let (mut tick, _) = self.state()?;
@@ -758,7 +765,7 @@ pub fn zeroed(hashes: &mut Hashes) -> Result<(), String> {
     let elevation = play
         .live()
         .ok_or_else(|| "the simulation stopped during the play".to_owned())?
-        .zero_elevation_deg(&elevation);
+        .zero_elevation_deg(gamecraft_world::EntityId(post), &elevation);
     hashes.push((
         "elevation".to_owned(),
         hash_text(&json!(elevation).to_string()),
@@ -1791,6 +1798,172 @@ pub fn expressions(hashes: &mut Hashes) -> Result<(), String> {
 
 /// Two scatters on the example world, one over the whole terrain with a minimum distance and
 /// a slope limit, one in a circle with a clearing: each answer, then the document's text.
+/// The actions (`actions-pressed`): a launcher's fire modes and zeroes stepped by presses, a
+/// breath held past its limit and let go, a flashlight switched twice, and a pack's action
+/// read by a trigger and an expression, hashed after each and every 60 ticks.
+pub fn actions(hashes: &mut Hashes) -> Result<(), String> {
+    let mut session = Session::new(World::new("actions", 31));
+    run(
+        &mut session,
+        "terrain.set",
+        &json!({"kind": "flat", "size_m": 64, "cell_m": 1}),
+    )?;
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Scout", "at": [0, 0], "components": [
+            {"type": "character"},
+            {"type": "launcher", "muzzle_velocity_mps": 922, "ballistic_coefficient": 135,
+             "dispersion_mrad": 0, "sight_height_m": 0.065, "zero_m": 200,
+             "zeros_m": [100, 200, 300], "fire_modes": ["safe", "semi", "auto"]},
+            {"type": "light", "cone_deg": 40, "on": false}]}),
+    )?;
+    // A pack's action, read as a game would: the turn on sets a variable from its value.
+    run(
+        &mut session,
+        "trigger.add",
+        &json!({"id": "radio", "once": false, "when": {"event": "action", "name": "radio_talk"},
+        "do": [{"command": "var.set", "params": {"name": "said",
+                "value": {"expr": "action($who, \"radio_talk\") + action_went_on($who, \"radio_talk\")"}}}]}),
+    )?;
+    run(
+        &mut session,
+        "trigger.add",
+        &json!({"id": "lamp", "once": false, "when": {"event": "lamp", "on": true},
+        "do": [{"command": "var.set", "params": {"name": "lit", "value": 1}}]}),
+    )?;
+    run(
+        &mut session,
+        "var.set",
+        &json!({"name": "said", "value": 0}),
+    )?;
+    run(&mut session, "var.set", &json!({"name": "lit", "value": 0}))?;
+    let mut play = Play::start(session.document().clone(), hashes)?;
+    let scout = json!({"entity": "Scout"});
+    let input = |fields: Value| {
+        let mut params = scout.clone();
+        if let (Some(object), Some(extra)) = (params.as_object_mut(), fields.as_object()) {
+            for (key, value) in extra {
+                object.insert(key.clone(), value.clone());
+            }
+        }
+        params
+    };
+    // The fire mode: two presses, around the declared list.
+    for label in ["mode semi", "mode auto"] {
+        run(
+            &mut play.session,
+            "sim.input",
+            &input(json!({"fire_mode": true})),
+        )?;
+        play.step(1)?;
+        play.mark(label)?;
+    }
+    // The zero: two settings further in two ticks, one back.
+    run(
+        &mut play.session,
+        "sim.input",
+        &input(json!({"zero_adjust": 1})),
+    )?;
+    play.step(2)?;
+    play.mark("zero 300")?;
+    run(
+        &mut play.session,
+        "sim.input",
+        &input(json!({"zero_adjust": -1})),
+    )?;
+    play.step(1)?;
+    play.mark("zero 200")?;
+    run(
+        &mut play.session,
+        "sim.input",
+        &input(json!({"zero_adjust": 0})),
+    )?;
+    // The breath: held while aiming to the limit and past it, let go, recovered.
+    run(
+        &mut play.session,
+        "sim.input",
+        &input(json!({"aiming": true, "hold_breath": true})),
+    )?;
+    play.step(30)?;
+    play.mark("breath steady")?;
+    play.step(600)?;
+    play.mark("breath spent")?;
+    run(
+        &mut play.session,
+        "sim.input",
+        &input(json!({"aiming": true, "hold_breath": false})),
+    )?;
+    play.step(1)?;
+    play.mark("breath recovering")?;
+    play.step(600)?;
+    play.mark("breath back")?;
+    run(
+        &mut play.session,
+        "sim.input",
+        &input(json!({"aiming": false, "hold_breath": false})),
+    )?;
+    play.step(1)?;
+    // The flashlight: on, held on (nothing), a new press off.
+    run(
+        &mut play.session,
+        "sim.input",
+        &input(json!({"flashlight": true})),
+    )?;
+    play.step(1)?;
+    play.mark("lamp on")?;
+    play.step(3)?;
+    run(
+        &mut play.session,
+        "sim.input",
+        &input(json!({"flashlight": false})),
+    )?;
+    play.step(1)?;
+    run(
+        &mut play.session,
+        "sim.input",
+        &input(json!({"flashlight": true})),
+    )?;
+    play.step(1)?;
+    play.mark("lamp off")?;
+    // The pack's action: on with an axis, then all off.
+    run(
+        &mut play.session,
+        "sim.input",
+        &input(json!({"actions": {"radio_talk": true, "lean_axis": 0.5}})),
+    )?;
+    play.step(1)?;
+    play.mark("radio on")?;
+    run(
+        &mut play.session,
+        "sim.input",
+        &input(json!({"actions": {}})),
+    )?;
+    play.step(1)?;
+    play.mark("radio off")?;
+    play.step(60)?;
+    let inspect = run(&mut play.session, "scenario.inspect", &json!({}))?;
+    let vars = inspect
+        .get("vars")
+        .ok_or("scenario.inspect lists no vars")?;
+    let state = run(&mut play.session, "sim.state", &json!({"hash": false}))?;
+    let scout_state = state
+        .get("characters")
+        .and_then(Value::as_array)
+        .and_then(|list| list.iter().find(|c| c["name"] == "Scout"))
+        .ok_or("sim.state lists no Scout")?;
+    let text = json!([
+        vars,
+        scout_state.get("fire_mode"),
+        scout_state.get("zero_m"),
+        scout_state.get("lamp_on")
+    ])
+    .to_string();
+    play.hashes
+        .push(("settings and vars".to_owned(), hash_text(&text)));
+    Ok(())
+}
+
 pub fn scatter(hashes: &mut Hashes) -> Result<(), String> {
     let mut session = Session::new(example_world());
     let calls = [

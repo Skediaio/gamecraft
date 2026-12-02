@@ -128,6 +128,56 @@ hash; and the zero of a real sight is the one py-ballisticcalc solves
 library's, the shot crosses the sight line within 2 µm at 100 m, and the path over the sight
 line from 25 to 300 m is within 0.1 mm of the library's.
 
+### Fire modes and zeroes
+
+A launcher declares what its trigger and its sight can do, as data; each left out leaves the
+launcher as every launcher was (fires while `fire` is held, one fixed zero), so no world moves
+and no hash moves:
+
+| Field | Meaning | Typical |
+|---|---|---|
+| `fire_modes` | 1 to 4 of `safe`, `semi`, `burst`, `auto`, each once, in the order the `fire_mode` action steps through them; the launcher starts on the first. `safe` fires nothing, `semi` one shot for each press of `fire` (a hold gives one), `burst` its `burst_shots` for each press at `rate_s`, `auto` while `fire` is held | `["safe", "semi", "auto"]` for a modern rifle; a machine gun `["safe", "auto"]` |
+| `burst_shots` | Shots of one press in `burst`, 1 to 1000. Left out: 3 | 3 |
+| `zeros_m` | 1 to 32 settings of the zero, metres, each above 0 and at most 2000 and further than the one before: the `zero_up` and `zero_down` actions step through them, and the bore is raised over the aim by the elevation of the one chosen. A character starts on the setting that is its `zero_m` when the list has it, else on the first. Left out: `zero_m` alone, fixed | `[100, 200, 300]` for iron sights; an optic `[100, 300, 500, 800]` |
+
+The **trigger** of a launcher with modes is kept from the first tick `fire` is held: whether
+`fire` was held the tick before, and the shots a burst still has to fire. A press during a
+burst adds nothing; let go or not, the burst runs out; a press after it is a new burst. The
+launcher's **setting** of the zero is kept from the first tick `zero_adjust` is set. Both are
+simulation state, and part of the state hash only from the moment they are kept: a world that
+never holds `fire` on a launcher with modes, and never steps a zero, hashes as before.
+`sim.state` says a character's `fire_mode` (its launcher declares modes) and `zero_m` (the
+setting it aims with); `query.aim` and every shot use the elevation of the setting in use.
+
+The impact moves by the range times the difference of the two settings' tangents: between the
+100 m and the 300 m setting of the M855 with a sight 6.5 cm over the bore, a screen at 100 m is
+hit 4.2 cm higher with the far setting, and one at 300 m 12.5 cm higher (the drop is the same
+shot; `crates/gamecraft-sim/tests/weapon_settings.rs` checks it to 2 cm and 2 percent).
+
+### Hold breath
+
+A character that holds its breath (`hold_breath`, a held button) **while it aims** shoots
+steadier for a limit, then worse until the breath is back. The simulation knows nothing of the
+window's focus (`held-weapon.md`): what steadies is the aiming, so a hold at the hip does
+nothing. The share of its launcher's dispersion a character shoots with (`Breath::spread`),
+with **estimates** to be matched by a play test:
+
+| Moment | Share | Constant |
+|---|---|---|
+| Nothing held, nothing to recover | 1 | - |
+| Easing in over the first 0.3 s | 1 to 0.4, linearly | `BREATH_EASE_S` 0.3 |
+| Held, up to the limit | 0.4 | `BREATH_STEADY` 0.4, `BREATH_LIMIT_S` 8 s |
+| Held past the limit | 1.6 (worse than before) | `BREATH_SPENT` 1.6 |
+| Let go after a whole breath: recovering | 1.6 easing back to 1 over 6 s | `BREATH_RECOVER_S` 6 s |
+
+The recovery takes in proportion to what was used: a tenth of the limit, a tenth of the time.
+Holding again while the breath recovers steadies nothing, and the recovery waits until the
+breath is let go. A character that is down holds nothing. The breath (how long held, how long
+before it is back) is simulation state, hashed only while something of it is kept; `sim.state`
+says it as `breath {held_s, recover_s, spread}` while it is, and the window's picture of the
+held weapon sways with the same share (the lag `steadied` gives, times the share;
+`held-weapon.md`).
+
 ## Health and damage
 
 `health {max, current, armor}`: a hit takes `energy_j * damage_per_joule - armor` (at least 0)

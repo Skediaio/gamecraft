@@ -32,6 +32,8 @@ fn scenario_world() -> World {
                 intensity_cd: 200.0,
                 range_m: 12.0,
                 on: false,
+
+                ..Light::default()
             }),
             Component::Tags(Tags {
                 tags: vec!["beacon".into()],

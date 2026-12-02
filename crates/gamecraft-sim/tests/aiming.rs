@@ -67,6 +67,8 @@ fn world() -> (World, EntityId) {
                     tissue_depth_m: None,
                     sound_db: None,
                     fragmentation: None,
+
+                    ..Launcher::default()
                 }),
             ],
             ..EntityDraft::default()

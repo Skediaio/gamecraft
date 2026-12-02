@@ -47,6 +47,8 @@ fn armed(world: &mut World, position: [f64; 3]) -> EntityId {
                     fragmentation: None,
                     sight_height_m: None,
                     zero_m: None,
+
+                    ..Launcher::default()
                 }),
             ],
             ..EntityDraft::default()
@@ -398,7 +400,7 @@ fn a_crouched_character_stands_up_as_it_vaults() {
         stance_height: Stance::Crouch.default_height(),
         ..Input::default()
     };
-    sim.set_input(a, crouch).unwrap();
+    sim.set_input(a, crouch.clone()).unwrap();
     until(&mut sim, 60, |s| {
         s.posture(a).unwrap().upright == Stance::Crouch.upright_at(Stance::Crouch.default_height())
     });
@@ -407,7 +409,7 @@ fn a_crouched_character_stands_up_as_it_vaults() {
         a,
         Input {
             vault: true,
-            ..crouch
+            ..crouch.clone()
         },
     )
     .unwrap();
@@ -653,7 +655,7 @@ fn jump_while_crouched_or_prone_stands_up_instead() {
             stance_height: stance.default_height(),
             ..Input::default()
         };
-        sim.set_input(a, asked).unwrap();
+        sim.set_input(a, asked.clone()).unwrap();
         until(&mut sim, 240, |s| {
             s.posture(a).unwrap().upright == stance.upright_at(stance.default_height())
         });
@@ -661,7 +663,7 @@ fn jump_while_crouched_or_prone_stands_up_instead() {
             a,
             Input {
                 jump: true,
-                ..asked
+                ..asked.clone()
             },
         )
         .unwrap();
@@ -671,7 +673,7 @@ fn jump_while_crouched_or_prone_stands_up_instead() {
             body.grounded && body.velocity[1] == 0.0,
             "{stance:?}: no jump"
         );
-        let stored = *sim.input(a).unwrap();
+        let stored = sim.input(a).unwrap().clone();
         assert_eq!(
             (stored.stance, stored.stance_height),
             (Stance::Stand, 1.0),

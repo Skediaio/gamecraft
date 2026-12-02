@@ -125,7 +125,7 @@ fn aim(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
     // The solution is the bore's; a launcher with a zero raises its bore over the look it is
     // given, so that much comes off the pitch.
     let elevation = match session.live() {
-        Some(sim) => sim.zero_elevation_deg(launcher),
+        Some(sim) => sim.zero_elevation_deg(from_id, launcher),
         None => Zero::of(launcher).map_or(0.0, Zero::elevation_deg),
     };
     Ok(json!({

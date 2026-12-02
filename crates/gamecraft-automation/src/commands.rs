@@ -664,6 +664,18 @@ impl Host {
                 .live()
                 .and_then(|sim| camera.followed().and_then(|(id, _)| sim.input(id)))
                 .is_some_and(|i| i.aiming);
+        // The lamps the `flashlight` action switched, and where the character seen through
+        // looks: its spot points that way.
+        let (lamps, lamp_look) = self.session.live().map_or_else(
+            || (std::collections::BTreeMap::new(), None),
+            |sim| {
+                let look = camera
+                    .followed()
+                    .filter(|(_, in_eyes)| *in_eyes)
+                    .and_then(|(id, _)| sim.look(id).map(|v| (id, v)));
+                (sim.lamps_switched().clone(), look)
+            },
+        );
         let request = RenderRequest {
             width,
             height,
@@ -674,6 +686,8 @@ impl Host {
             shadow_filter,
             shadow_radius_m,
             exposure,
+            lamps,
+            lamp_look,
         };
         #[cfg(not(target_arch = "wasm32"))]
         self.provide_assets();

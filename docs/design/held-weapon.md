@@ -151,9 +151,13 @@ its default:
 - A value out of its range or not a number is refused: the reader of the hold or of the
   reticle says so in the model's warnings, naming the field, and the default is used.
 
-**Hold breath** is what this is for: `focus_steady` is the hook a stamina limit will use later
-(a long hold leaving the weapon sway again, or the focus ending). There is no stamina now: a
-hold lasts as long as the button is held.
+**Hold breath** (`design/ballistics.md`, *Hold breath*, 2026-12-02) is the simulation's: the
+`hold_breath` action is a field of `sim.input`, the breath (held, spent, recovering) is state,
+and the window's picture follows the simulation's own share of the dispersion
+(`gamecraft_sim::weapon::Breath::spread`): the lag `steadied` gives is multiplied by that share,
+under 1 while the breath is held and over 1 once it is spent, so what the player sees and where
+the shots go agree. A long hold leaves the weapon sway again.
+The `focus` itself has no stamina: a focus lasts as long as the button is held.
 
 **The field of view** of a first-person frame is the base times the aim's share times the
 focus's (`gamecraft_render::held::fov_focused_deg`):

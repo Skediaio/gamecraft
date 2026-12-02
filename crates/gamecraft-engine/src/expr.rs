@@ -41,7 +41,7 @@ use rhai::{
     Array, Dynamic, Engine, EvalAltResult, INT, Module, OptimizationLevel, Position, Scope, Shared,
 };
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 /// Most operations one expression may cost (Rhai's counter: about one per expression node,
@@ -120,6 +120,15 @@ pub(crate) const FUNCTIONS: &[(&str, &str)] = &[
     ),
     ("ground", "ground(x, z): the height of the ground at [x, z]"),
     ("count", "count(\"tag\"): how many characters have the tag"),
+    (
+        "action",
+        "action(entity, \"name\"): the value of an action a pack declares for a character: 1 \
+         for a button that is on, an axis's value, 0 when it is off",
+    ),
+    (
+        "action_went_on",
+        "action_went_on(entity, \"name\"): whether the action turned on in this tick",
+    ),
 ];
 
 /// What Rhai's arithmetic and logic packages register, besides the operators: exact
@@ -474,6 +483,10 @@ pub(crate) struct Host {
     ground: Option<Arc<gamecraft_world::HeightField>>,
     /// The characters of the running world, in id order, for `count`.
     characters: Vec<EntityId>,
+    /// The actions a pack declares that are on for a character (`action`), by character.
+    on: BTreeMap<EntityId, BTreeMap<String, f64>>,
+    /// The actions that turned on in the tick that just ran (`action_went_on`).
+    went_on: BTreeSet<(EntityId, String)>,
 }
 
 impl Host {
@@ -483,6 +496,8 @@ impl Host {
             world: World::new("", 0),
             ground: None,
             characters: Vec::new(),
+            on: BTreeMap::new(),
+            went_on: BTreeSet::new(),
         }
     }
 
@@ -493,12 +508,21 @@ impl Host {
                 world: session.current_world().clone(),
                 ground: session.current_ground().map(|g| g.field),
                 characters: Vec::new(),
+                on: BTreeMap::new(),
+                went_on: BTreeSet::new(),
             };
         };
+        let characters: Vec<EntityId> = sim.bodies().map(|(id, _)| id).collect();
+        let on = characters
+            .iter()
+            .filter_map(|id| Some((*id, sim.actions_on(*id)?.clone())))
+            .collect();
         Host {
             world: sim.world().clone(),
             ground: sim.ground().map(|g| g.field),
-            characters: sim.bodies().map(|(id, _)| id).collect(),
+            characters,
+            on,
+            went_on: sim.actions_went_on().clone(),
         }
     }
 }
@@ -801,6 +825,49 @@ fn with_host(mut engine: Engine, host: &Arc<Mutex<Host>>) -> Engine {
                     .iter()
                     .filter(|id| host.world.entity(**id).is_some_and(|e| e.has_tag(&tag)))
                     .count() as INT)
+            },
+        );
+    }
+    {
+        let host = Arc::clone(host);
+        engine.register_fn(
+            "action",
+            move |value: Dynamic, name: rhai::ImmutableString| -> Result<f64, Box<EvalAltResult>> {
+                let host = lock(&host)?;
+                let id = entity_of(&host, &value).map_err(runtime)?;
+                if !gamecraft_world::is_action_name(name.as_str()) {
+                    return Err(runtime(format!(
+                        "`{}` is not an action's name: 1 to {} characters, a lowercase letter, \
+                         then lowercase letters, digits and `_`",
+                        name,
+                        gamecraft_world::limits::MAX_ACTION_NAME_CHARS
+                    )));
+                }
+                Ok(host
+                    .on
+                    .get(&id)
+                    .and_then(|on| on.get(name.as_str()))
+                    .copied()
+                    .unwrap_or(0.0))
+            },
+        );
+    }
+    {
+        let host = Arc::clone(host);
+        engine.register_fn(
+            "action_went_on",
+            move |value: Dynamic, name: rhai::ImmutableString| -> Result<INT, Box<EvalAltResult>> {
+                let host = lock(&host)?;
+                let id = entity_of(&host, &value).map_err(runtime)?;
+                if !gamecraft_world::is_action_name(name.as_str()) {
+                    return Err(runtime(format!(
+                        "`{}` is not an action's name: 1 to {} characters, a lowercase letter, \
+                         then lowercase letters, digits and `_`",
+                        name,
+                        gamecraft_world::limits::MAX_ACTION_NAME_CHARS
+                    )));
+                }
+                Ok(i64::from(host.went_on.contains(&(id, name.to_string()))))
             },
         );
     }

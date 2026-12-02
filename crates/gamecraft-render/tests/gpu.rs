@@ -571,6 +571,8 @@ fn a_night_valley_is_lit_where_the_lights_are_on() {
                         intensity_cd: 150.0,
                         range_m: 9.0,
                         on,
+
+                        ..Light::default()
                     }),
                 ],
                 ..EntityDraft::default()

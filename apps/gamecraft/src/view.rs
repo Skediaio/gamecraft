@@ -141,6 +141,9 @@ impl GameView {
         let clock = Instant::now();
         self.renderer.set_hidden_character(game.hidden_character());
         self.renderer.set_followed_character(game.player());
+        let (lamps, look) = game.lamps();
+        self.renderer.set_lamps(&lamps);
+        self.renderer.set_lamp_look(look);
         let problems = self.renderer.sync(&world, game.heights());
         let scene_ms = clock.elapsed().as_secs_f64() * 1000.0;
         let clock = Instant::now();

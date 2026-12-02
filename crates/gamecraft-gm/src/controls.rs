@@ -182,7 +182,7 @@ mod tests {
         for command in Command::ALL {
             let action = gamecraft_engine::controls::action_of(command.id())
                 .unwrap_or_else(|| panic!("`{}` is not an action", command.id()));
-            assert_eq!(Command::of(action.id), Some(*command));
+            assert_eq!(Command::of(action.id.as_ref()), Some(*command));
             assert_eq!(
                 action.group,
                 gamecraft_engine::controls::Group::GameMaster,

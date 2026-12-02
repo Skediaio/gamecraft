@@ -917,14 +917,16 @@ impl Surroundings<'_> {
                 (room, leg) => room.or(leg),
             };
             // A vaulting body stands up as it goes, whatever stance it is asked for.
-            let asked = if body.vaulting.is_some() {
-                Input {
+            let over;
+            let asked: &Input = if body.vaulting.is_some() {
+                over = Input {
                     stance: Stance::Stand,
                     stance_height: 1.0,
-                    ..*i
-                }
+                    ..i.clone()
+                };
+                &over
             } else {
-                *i
+                i
             };
             // What is asked for, as far as a ceiling allows: where the posture is bound for.
             let target_upright = match room {
@@ -932,7 +934,7 @@ impl Surroundings<'_> {
                 _ => wanted,
             };
             let mut next = body.posture;
-            next.step(&asked, room, DT);
+            next.step(asked, room, DT);
             let head = Head {
                 p: [x0, z0],
                 feet: y0,
@@ -945,7 +947,7 @@ impl Surroundings<'_> {
                 body.posture,
                 next,
                 target_upright,
-                Posture::lean_target(&asked),
+                Posture::lean_target(asked),
             );
         }
         let posture = body.posture;
@@ -1168,7 +1170,10 @@ mod tests {
         // The default pace is the walk of before, exactly.
         assert_eq!(velocity(&walking, &standing), (0.0, -c.walk_speed_mps));
         for pace in [0.5, 0.25, 0.75] {
-            let input = Input { pace, ..walking };
+            let input = Input {
+                pace,
+                ..walking.clone()
+            };
             assert_eq!(velocity(&input, &standing), (0.0, -c.walk_speed_mps * pace));
             assert!(
                 (speed(&input, &lying) - 0.25 * c.walk_speed_mps * pace).abs() < 1e-12,
@@ -1180,11 +1185,14 @@ mod tests {
         let slow_run = Input {
             run: true,
             pace: 0.25,
-            ..walking
+            ..walking.clone()
         };
         assert_eq!(velocity(&slow_run, &standing), (0.0, -c.run_speed_mps));
         for (pace, share) in [(f64::NAN, 1.0), (7.0, 1.0), (-1.0, 0.25)] {
-            let input = Input { pace, ..walking };
+            let input = Input {
+                pace,
+                ..walking.clone()
+            };
             assert_eq!(
                 velocity(&input, &standing),
                 (0.0, -c.walk_speed_mps * share)

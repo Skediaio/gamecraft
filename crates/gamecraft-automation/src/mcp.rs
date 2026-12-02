@@ -59,6 +59,7 @@ Open and save with command_run file.open / file.save; undo with edit.undo. The r
 To direct a running game as its game master, read gm.overview, act with world commands and gm.order, and step: the prompt direct_scenario and the resource gamecraft://guide/game-master brief you.";
 
 /// What `initialize` says over the bridge: the commands run in a window a person is in.
+#[cfg_attr(not(unix), allow(dead_code))]
 const BRIDGE_INSTRUCTIONS: &str = "You are attached to a GameCraft window over the bridge (gamecraft-cli mcp --bridge): a person is in this world at the window, walking a character, and every tool call runs in that window's session between two of its frames, so what you change is what the person sees from the next frame on. Every action is a command with a stable id and JSON params. \
 Start with command_list {\"brief\": true} (its `enabled` says what the window allows) and doc_inspect: the running world while the person plays. \
 Act with command_run or command_batch: world commands (entity.add, entity.set, environment.set, clock.set, terrain.set, ...), gm.order, message.show, var.set and objective.set steer the running game; to direct it as its game master, read the resource gamecraft://guide/game-master. \

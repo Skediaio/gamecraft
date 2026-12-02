@@ -39,6 +39,8 @@ fn m855(depth: f64) -> Launcher {
         tissue_depth_m: Some(depth),
         sound_db: None,
         fragmentation: None,
+
+        ..Launcher::default()
     }
 }
 

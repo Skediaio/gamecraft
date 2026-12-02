@@ -51,8 +51,56 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "hurting-fall",
             "expressions",
             "sound-crack",
+            "actions-pressed",
         ]
     );
+}
+
+#[test]
+fn the_actions_scenario_hashes_each_press_and_the_settings_and_vars_at_the_end() {
+    let o = outcome("actions-pressed");
+    assert_eq!(o.error, None, "{o:?}");
+    let labels: Vec<&str> = o.hashes.iter().map(|(l, _)| l.as_str()).collect();
+    for wanted in [
+        "tick 0",
+        "mode semi",
+        "mode auto",
+        "zero 300",
+        "zero 200",
+        "breath steady",
+        "tick 60",
+        "breath spent",
+        "breath recovering",
+        "breath back",
+        "lamp on",
+        "lamp off",
+        "radio on",
+        "radio off",
+        "settings and vars",
+    ] {
+        assert!(labels.contains(&wanted), "{wanted} is not among {labels:?}");
+    }
+    // A press is state: the hash after each differs from the one before it.
+    let after = |label: &str| {
+        o.hashes
+            .iter()
+            .position(|(l, _)| l == label)
+            .and_then(|i| o.hashes.get(i + 1))
+            .map(|(_, h)| h.clone())
+            .unwrap_or_default()
+    };
+    let at = |label: &str| {
+        o.hashes
+            .iter()
+            .find(|(l, _)| l == label)
+            .map(|(_, h)| h.clone())
+            .unwrap_or_default()
+    };
+    assert_ne!(at("mode semi"), at("tick 0"));
+    assert_ne!(at("mode auto"), at("mode semi"));
+    assert_ne!(at("lamp on"), at("breath back"));
+    assert_ne!(at("radio on"), at("lamp off"));
+    assert_ne!(after("radio on"), at("radio on"));
 }
 
 /// The native hashes of the rigid-body scene, pinned on 2026-11-29: fourteen bodies thrown

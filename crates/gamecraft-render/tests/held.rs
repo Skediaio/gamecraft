@@ -1800,3 +1800,75 @@ fn the_flash_of_the_held_weapon_is_small_at_its_muzzle_and_another_s_shows_at_a_
         "the light of the flash shows at night: {lit} pixels"
     );
 }
+
+/// Where the red of the optic's lens is on row `y`: the mean x of its red pixels, from the
+/// middle of the view (to the right when positive).
+fn lens_x(p: &Picture, y: u32) -> Option<f64> {
+    let xs: Vec<f64> = (0..p.width)
+        .filter(|&x| {
+            let c = pixel(p, x, y);
+            c[0] > c[1] + 0.2 && c[0] > c[2] + 0.2
+        })
+        .map(f64::from)
+        .collect();
+    (!xs.is_empty()).then(|| xs.iter().sum::<f64>() / xs.len() as f64 - f64::from(WIDTH / 2))
+}
+
+/// The sway of the held weapon under a held breath, as the window hands it to the renderer:
+/// the lag of a turn scaled by the simulation's share of the dispersion
+/// ([`gamecraft_sim::weapon::BREATH_STEADY`] while the breath is held,
+/// [`gamecraft_sim::weapon::BREATH_SPENT`] once it is spent; the window's `held_motion`), with
+/// the 4 degrees of the turn above: the lens hangs 1.6 degrees with the breath held and 6.4
+/// once it is spent, so it hangs 4 degrees' 21 pixels, 8 and 34. The window's own test says
+/// it hands these lags (`apps/gamecraft`, *the held weapon sways with the breath*). Writes
+/// `out/render-held-breath-{plain,held,spent}.png`.
+#[test]
+fn a_held_breath_sways_the_held_weapon_less_and_a_spent_breath_more() {
+    use gamecraft_sim::weapon::{BREATH_SPENT, BREATH_STEADY};
+    let Some((_guard, mut r)) = renderer() else {
+        return;
+    };
+    r.resize(WIDTH, HEIGHT);
+    for (path, bytes) in FILES {
+        r.provide_asset(path, bytes());
+    }
+    let cy = HEIGHT / 2;
+    let mut hang = |name: &str, share: f64| {
+        let lag = -4.0 * share;
+        let p = show(
+            &mut r,
+            Weapon::Rifle { optic: true },
+            Some(Held {
+                lag_deg: [0.0, lag],
+                ..Held::settled(true)
+            }),
+            true,
+        );
+        save(name, &p);
+        (
+            lag,
+            lens_x(&p, cy).expect("the lens is on the row of the middle"),
+        )
+    };
+    let (plain_lag, plain) = hang("render-held-breath-plain.png", 1.0);
+    let (held_lag, held) = hang("render-held-breath-held.png", BREATH_STEADY);
+    let (spent_lag, spent) = hang("render-held-breath-spent.png", BREATH_SPENT);
+    println!(
+        "the lens hangs {plain} pixels at {plain_lag} degrees, {held} at {held_lag} (the \
+         breath held), {spent} at {spent_lag} (spent)"
+    );
+    assert!(
+        (plain - 21.0).abs() < 3.0,
+        "4 degrees hang 21 pixels: {plain}"
+    );
+    assert!(
+        (held - BREATH_STEADY * plain).abs() < 2.0,
+        "held: {held} against {}",
+        BREATH_STEADY * plain
+    );
+    assert!(
+        (spent - BREATH_SPENT * plain).abs() < 3.0,
+        "spent: {spent} against {}",
+        BREATH_SPENT * plain
+    );
+}

@@ -107,7 +107,7 @@ impl Game {
             return;
         }
         for id in fired {
-            let Some(command) = Command::of(id) else {
+            let Some(command) = Command::of(&id) else {
                 continue;
             };
             // The window's view: F10 starts the free camera where the window looked.

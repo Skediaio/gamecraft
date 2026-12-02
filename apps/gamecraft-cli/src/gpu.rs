@@ -8,6 +8,7 @@ use gamecraft_render::{
 };
 use gamecraft_world::{EntityId, HeightField, World};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// The host's [`Pictures`]. Without an adapter every picture is an error that says so.
@@ -44,6 +45,11 @@ impl FarLevelFiles for FarLevelFolder {
     }
 }
 
+/// The lamps and the look the renderer was last given (`RenderRequest`): the lamps the running
+/// simulation switched against the document's word, by entity, and where the character seen
+/// through looks.
+type Lamps = (BTreeMap<EntityId, bool>, Option<(EntityId, [f64; 3])>);
+
 struct Gpu {
     renderer: WorldRenderer,
     /// The `view_revision` the renderer's scene was last synced to.
@@ -58,6 +64,8 @@ struct Gpu {
     /// `asset.reimport`): the scene is checked against them before the next picture, whatever
     /// the world's revision.
     assets_given: bool,
+    /// The lamps and the look the renderer was last given (`RenderRequest`).
+    lamps: Lamps,
 }
 
 fn open_gpu() -> Result<Gpu, String> {
@@ -69,6 +77,7 @@ fn open_gpu() -> Result<Gpu, String> {
             followed: None,
             hidden: None,
             assets_given: false,
+            lamps: (BTreeMap::new(), None),
         }),
         Err(RenderError::NoGpu(why)) => Err(format!(
             "no GPU was found ({why}); pictures need a GPU adapter or a software Vulkan \
@@ -152,8 +161,17 @@ impl Pictures for GpuPictures {
         };
         // The scene is built (or checked against the world) here: how long that took is said
         // with the picture, as the window says of its first frame.
+        // The lamps the running world switched, and where the character seen through looks:
+        // a light that changed is checked against the scene before the next picture, whatever
+        // the world's revision.
+        let lamps = gpu.lamps.0 != request.lamps || gpu.lamps.1 != request.lamp_look;
+        if lamps {
+            gpu.lamps = (request.lamps.clone(), request.lamp_look);
+            gpu.renderer.set_lamps(&request.lamps);
+            gpu.renderer.set_lamp_look(request.lamp_look);
+        }
         let mut scene_ms = None;
-        if gpu.synced != Some(view_revision) || refollowed || rehidden || assets_changed {
+        if gpu.synced != Some(view_revision) || refollowed || rehidden || assets_changed || lamps {
             let clock = std::time::Instant::now();
             gpu.renderer.sync(world, heights);
             scene_ms = Some(clock.elapsed().as_secs_f64() * 1000.0);

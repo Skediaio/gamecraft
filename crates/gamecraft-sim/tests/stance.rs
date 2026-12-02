@@ -41,6 +41,8 @@ fn rifle(dispersion_mrad: f64) -> Launcher {
         tissue_depth_m: None,
         sound_db: None,
         fragmentation: None,
+
+        ..Launcher::default()
     }
 }
 
@@ -1034,7 +1036,7 @@ fn bad_posture_input_names_the_field() {
         },
     )
     .unwrap();
-    let stored = *sim.input(a).unwrap();
+    let stored = sim.input(a).unwrap().clone();
     assert_eq!((stored.lean, stored.stance_height), (1.0, 1.0));
     assert_eq!(stored.head_pitch_deg, 89.0);
     assert_eq!(stored.head_yaw_deg, 100.0);

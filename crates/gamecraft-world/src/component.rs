@@ -593,8 +593,10 @@ fn default_light_color() -> [f32; 3] {
     [1.0, 0.85, 0.6]
 }
 
-/// A point light at the entity's position; on a character it moves with it. The renderer draws
-/// it; it does not change the simulation.
+/// A light at the entity's position: a point light, or with `cone_deg` a spot that shines
+/// along the entity's facing (a character: along its look). On a character it moves with it,
+/// and its `flashlight` action switches it (`docs/design/controls.md`, *The flashlight*).
+/// The renderer draws it; it does not change the simulation beyond who switched it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Light {
@@ -604,9 +606,27 @@ pub struct Light {
     pub intensity_cd: f64,
     /// Distance beyond which it lights nothing, metres, above 0 and at most 10000. Default 10.
     pub range_m: f64,
-    /// Whether it shines. Default true.
+    /// Whether it shines. Default true. While the world plays, the simulation's word stands
+    /// over it from the moment the `flashlight` action switches the light.
     pub on: bool,
+    /// The full angle of the cone a spot throws, degrees, above 1 and at most 179: full
+    /// intensity inside the cone's inner half, fading to nothing at its edge. Left out: a
+    /// point light, shining every way. Not written when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cone_deg: Option<f64>,
+    /// Where the light sits from the entity's position, metres in the entity's own axes (x
+    /// right, y up, -z forward), turned by its facing. Each -1000 to 1000. Left out: a spot on
+    /// a character at its eye height over its feet; anything else as the renderer places a
+    /// point light (a lantern at the hand, over the top of a shape, a metre over the base). Not
+    /// written when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset_m: Option<[f64; 3]>,
 }
+
+/// The widest cone a spot light throws, degrees: under a hemisphere, so a cone is a cone.
+pub const LIGHT_CONE_MAX_DEG: f64 = 179.0;
+/// How far a light may sit from its entity's position, metres.
+pub const LIGHT_OFFSET_MAX_M: f64 = 1000.0;
 
 impl Default for Light {
     fn default() -> Self {
@@ -615,6 +635,8 @@ impl Default for Light {
             intensity_cd: 100.0,
             range_m: 10.0,
             on: true,
+            cone_deg: None,
+            offset_m: None,
         }
     }
 }
@@ -644,7 +666,32 @@ impl Light {
                 format!("it must be above 0 and at most {LIGHT_RANGE_MAX_M} metres"),
             ));
         }
+        if let Some(cone) = self.cone_deg {
+            ctx.range(
+                "light.cone_deg",
+                cone,
+                1.0,
+                LIGHT_CONE_MAX_DEG,
+                " degrees (the cone's full angle)",
+            )?;
+        }
+        if let Some(offset) = self.offset_m {
+            for (axis, v) in offset.iter().enumerate() {
+                ctx.range(
+                    || format!("light.offset_m[{axis}]"),
+                    *v,
+                    -LIGHT_OFFSET_MAX_M,
+                    LIGHT_OFFSET_MAX_M,
+                    " metres",
+                )?;
+            }
+        }
         Ok(())
+    }
+
+    /// Whether it is a spot: a cone is declared.
+    pub fn is_spot(&self) -> bool {
+        self.cone_deg.is_some()
     }
 }
 

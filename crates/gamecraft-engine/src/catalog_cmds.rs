@@ -302,7 +302,30 @@ const LIGHT_FIELDS: &[Field] = &[
         Some("m"),
         "Distance beyond which it lights nothing, above 0 and at most 10000.",
     ),
-    field("on", "boolean", None, "Whether it shines."),
+    field(
+        "on",
+        "boolean",
+        None,
+        "Whether it shines. While the world plays, the `flashlight` action switches it, and the \
+         simulation's word stands over this from then on.",
+    ),
+    field(
+        "cone_deg",
+        "number",
+        Some("deg"),
+        "The full angle of a spot's cone, above 1 and at most 179: full intensity inside half \
+         of it, fading to nothing at its edge, shining along the entity's facing (a character's \
+         look while it plays). Written only when set: a point light shines every way.",
+    ),
+    field(
+        "offset_m",
+        "[x, y, z]",
+        Some("m"),
+        "Where the light sits from the entity's position, metres in its own axes (x right, y \
+         up, -z forward), each -1000 to 1000. Written only when set: a spot on a character \
+         then sits at its eye height, anything else as the renderer places it (a lantern at \
+         the hand, over the top of a shape, a metre over the base).",
+    ),
 ];
 
 const CAMERA_FIELDS: &[Field] = &[
@@ -739,6 +762,33 @@ const LAUNCHER_FIELDS: &[Field] = &[
          0.6) of the energy. The fragments stay in the body; a `fragment` event says where \
          (design/ballistics.md, Bodies).",
     ),
+    field(
+        "fire_modes",
+        "[safe | semi | burst | auto]",
+        None,
+        "The fire modes of the launcher, 1 to 4, each once, in the order the `fire_mode` action \
+         steps through them (around to the first); it starts on the first. `safe` fires \
+         nothing, `semi` one shot for each press of `fire`, `burst` its `burst_shots` for each \
+         press, `auto` while `fire` is held. Written only when set: without a list the launcher \
+         fires while `fire` is held and `fire_mode` changes nothing \
+         (design/ballistics.md, Fire modes and zeroes).",
+    ),
+    field(
+        "burst_shots",
+        "integer",
+        None,
+        "Shots of one press in the `burst` mode, 1 to 1000; written only when set. Default 3.",
+    ),
+    field(
+        "zeros_m",
+        "[m, ...]",
+        None,
+        "The settings of the sight's zero, metres, 1 to 32, each above 0 and at most 2000 and \
+         each further than the one before: `zero_up` and `zero_down` step through them, one \
+         setting a tick while held, and the bore is raised over the aim by the elevation of the \
+         one chosen. A character starts on the setting that is its `zero_m` when the list has \
+         it, else on the first. Written only when set: without a list `zero_m` stands, fixed.",
+    ),
 ];
 
 const HEALTH_FIELDS: &[Field] = &[
@@ -907,11 +957,12 @@ const KINDS: &[Kind] = &[
     },
     Kind {
         kind: "light",
-        summary: "A point light at the entity's position (it moves with a character); a \
-                  trigger can turn it on and off. It does not change the simulation.",
+        summary: "A light at the entity's position (it moves with a character): a point light, \
+                  or with cone_deg a spot along its facing. The `flashlight` action switches it \
+                  while the world plays; a trigger can turn it on and off in the document.",
         fields: LIGHT_FIELDS,
         minimal: || json!({"type": "light"}),
-        example: || json!({"type": "light", "color": [1.0, 0.6, 0.2], "intensity_cd": 400, "range_m": 20, "on": false}),
+        example: || json!({"type": "light", "color": [1.0, 0.6, 0.2], "intensity_cd": 400, "range_m": 20, "on": false, "cone_deg": 40, "offset_m": [0.1, 1.6, -0.2]}),
     },
     Kind {
         kind: "tags",
@@ -927,7 +978,7 @@ const KINDS: &[Kind] = &[
                   gravity, G7 drag, air density and wind, and hit terrain, shapes and characters.",
         fields: LAUNCHER_FIELDS,
         minimal: || json!({"type": "launcher"}),
-        example: || json!({"type": "launcher", "muzzle_velocity_mps": 790, "mass_kg": 0.0109, "ballistic_coefficient": 200, "dispersion_mrad": 0.3, "rate_s": 1.2, "magazine": 5, "reload_s": 3, "sight_height_m": 0.065, "zero_m": 300, "diameter_mm": 5.7, "penetrator": 0.6, "tissue_depth_m": 0.25, "sound_db": 160, "fragmentation": {"reliable_above_mps": 823, "none_below_mps": 762, "after_depth_m": 0.12, "fragments": 4, "point_share": 0.6, "spread_m": 0.07, "fragment_depth_m": 0.08}}),
+        example: || json!({"type": "launcher", "muzzle_velocity_mps": 790, "mass_kg": 0.0109, "ballistic_coefficient": 200, "dispersion_mrad": 0.3, "rate_s": 1.2, "magazine": 5, "reload_s": 3, "sight_height_m": 0.065, "zero_m": 300, "zeros_m": [100, 300], "fire_modes": ["semi", "auto"], "burst_shots": 3, "diameter_mm": 5.7, "penetrator": 0.6, "tissue_depth_m": 0.25, "sound_db": 160, "fragmentation": {"reliable_above_mps": 823, "none_below_mps": 762, "after_depth_m": 0.12, "fragments": 4, "point_share": 0.6, "spread_m": 0.07, "fragment_depth_m": 0.08}}),
     },
     Kind {
         kind: "health",

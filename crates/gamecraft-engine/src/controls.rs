@@ -20,13 +20,21 @@
 //! `input.conflicts` (`gamecraft-automation`) read and change the map of a host; the file
 //! format is in `docs/design/controls.md`.
 //!
+//! The engine's actions are not all a game needs (a radio, an inventory, a weapon inspected).
+//! A controls file declares its own actions too ([`Decl`], `docs/design/controls.md`, *A
+//! pack's own actions*): a name, a kind, a label and a group, with bindings like any other.
+//! A declared action never shadows an engine action (its name is refused), feeds `sim.input`
+//! as one of the record's `actions`, and is known to the simulation by name and value alone.
+//!
 //! Pure data and logic (layer L3): no device, no window, no file and no clock. A key is named
 //! as winit names the physical key (`KeyW`, `F1`, `ShiftLeft`), whatever the layout, and the
 //! window maps its device library's codes onto [`Input`]. Time is handed in milliseconds by
 //! the caller, which makes every trigger testable with a fake clock.
 
 use crate::spec::nearest;
+use gamecraft_sim::actions::{is_action_name, is_group_name};
 use serde_json::{Map, Value};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The name of the file a pack or a user keeps a layer in.
@@ -37,10 +45,18 @@ pub const FILE_KEY: &str = "gamecraft_controls";
 pub const FILE_VERSION: u64 = 1;
 /// The key of the bindings in a controls file.
 pub const BINDINGS_KEY: &str = "bindings";
+/// The key of the actions a controls file declares.
+pub const ACTIONS_KEY: &str = "actions";
 /// The largest controls file read, bytes: a safety net, not a limit of the design.
 pub const MAX_CONTROLS_BYTES: usize = 1024 * 1024;
 /// Most bindings one action may have.
 pub const MAX_BINDINGS: usize = 16;
+/// Most actions one controls file declares.
+pub const MAX_DECLARED: usize = 64;
+/// Most characters of a declared action's label.
+pub const MAX_LABEL_CHARS: usize = 64;
+/// The group a declared action is shown under when its file names none.
+pub const DEFAULT_GROUP: &str = "other";
 
 /// How long a `hold` binding must be held before it turns on, milliseconds, unless a
 /// controls file says otherwise ([`ActionMap::hold_ms`]).
@@ -550,9 +566,9 @@ impl Binding {
     }
 
     /// The binding of a file's entry or a command's parameter (the short form or the
-    /// object) for `action`. The error says what is wrong, not where: the caller puts the
-    /// entry's path in front.
-    pub fn parse(action: &Action, value: &Value) -> Result<Binding, String> {
+    /// object) for the action `id` of `kind`. The error says what is wrong, not where: the
+    /// caller puts the entry's path in front.
+    pub fn parse(id: &str, action_kind: Kind, value: &Value) -> Result<Binding, String> {
         let (input_name, modifiers, trigger, scale) = match value {
             Value::String(text) => (text.as_str(), None, None, None),
             Value::Object(object) => {
@@ -585,16 +601,16 @@ impl Binding {
             other => {
                 return Err(format!(
                     "a binding is a string (\"KeyW\", \"ctrl+WheelUp\") or an object, got {}",
-                    kind(other)
+                    value_kind(other)
                 ));
             }
         };
-        let mut binding = parse_written(action, input_name)?;
+        let mut binding = parse_written(id, action_kind, input_name)?;
         if let Some(modifiers) = modifiers {
             let list = modifiers.as_array().ok_or_else(|| {
                 format!(
                     "`modifiers` is a list of names (ctrl, shift, alt), which has {}",
-                    kind(modifiers)
+                    value_kind(modifiers)
                 )
             })?;
             binding.modifiers = Modifiers::NONE;
@@ -603,7 +619,7 @@ impl Binding {
                 let name = item.as_str().ok_or_else(|| {
                     format!(
                         "`modifiers` is a list of names (ctrl, shift, alt), which has {}",
-                        kind(item)
+                        value_kind(item)
                     )
                 })?;
                 match Modifier::parse(name) {
@@ -622,7 +638,7 @@ impl Binding {
             let name = trigger.as_str().ok_or_else(|| {
                 format!(
                     "`trigger` is a name (press, release, ...), which has {}",
-                    kind(trigger)
+                    value_kind(trigger)
                 )
             })?;
             let parsed = Trigger::parse(name).map_err(|near| match near {
@@ -641,18 +657,18 @@ impl Binding {
             let number = scale.as_f64().filter(|s| s.is_finite()).ok_or_else(|| {
                 format!(
                     "`scale` is a number (1, -1, 0.5), which has {}",
-                    kind(scale)
+                    value_kind(scale)
                 )
             })?;
             binding.scale = number;
         }
-        check_fits(action, &binding)?;
+        check_fits(id, action_kind, &binding)?;
         Ok(binding)
     }
 }
 
 /// The kind of a JSON value, as the end of the sentence "..., which has ...".
-fn kind(value: &Value) -> &'static str {
+fn value_kind(value: &Value) -> &'static str {
     match value {
         Value::Null => "null",
         Value::Bool(_) => "a boolean",
@@ -663,9 +679,10 @@ fn kind(value: &Value) -> &'static str {
     }
 }
 
-/// The short form of a binding for `action`: `KeyW`, `ctrl+WheelUp`. The last item is the
-/// input, the ones before it are modifiers; each unknown one names its nearest.
-fn parse_written(action: &Action, text: &str) -> Result<Binding, String> {
+/// The short form of a binding for the action `id` of `kind`: `KeyW`, `ctrl+WheelUp`. The
+/// last item is the input, the ones before it are modifiers; each unknown one names its
+/// nearest.
+fn parse_written(id: &str, action_kind: Kind, text: &str) -> Result<Binding, String> {
     let parts: Vec<&str> = text.split('+').map(str::trim).collect();
     let (input_name, modifier_names) = match parts.split_last() {
         Some((input, modifiers)) => (*input, modifiers),
@@ -681,7 +698,7 @@ fn parse_written(action: &Action, text: &str) -> Result<Binding, String> {
             )
         })?);
     }
-    check_fits(action, &Binding::with(input, modifiers))?;
+    check_fits(id, action_kind, &Binding::with(input, modifiers))?;
     Ok(Binding::with(input, modifiers))
 }
 
@@ -697,9 +714,10 @@ fn unknown_input(name: &str) -> String {
     }
 }
 
-/// Checks that `binding` fits `action`; the error names the action, the input and what fits.
-fn check_fits(action: &Action, binding: &Binding) -> Result<(), String> {
-    let fits = match action.kind {
+/// Checks that `binding` fits the action `id` of `kind`; the error names the action, the input
+/// and what fits.
+fn check_fits(id: &str, action_kind: Kind, binding: &Binding) -> Result<(), String> {
+    let fits = match action_kind {
         Kind::Button => matches!(binding.input.kind(), InputKind::Button | InputKind::Wheel),
         Kind::Axis => matches!(binding.input.kind(), InputKind::Button | InputKind::Stick),
         Kind::Relative => matches!(
@@ -712,8 +730,8 @@ fn check_fits(action: &Action, binding: &Binding) -> Result<(), String> {
             "`{}` is {} and cannot be bound to `{}`, which is {}",
             binding.input.name(),
             binding.input.kind().name(),
-            action.id,
-            match action.kind {
+            id,
+            match action_kind {
                 Kind::Button => {
                     "a button: bind a key, a mouse button, the wheel or a pad button"
                 }
@@ -724,16 +742,14 @@ fn check_fits(action: &Action, binding: &Binding) -> Result<(), String> {
             }
         ));
     }
-    if action.kind != Kind::Button && binding.trigger != Trigger::Press {
+    if action_kind != Kind::Button && binding.trigger != Trigger::Press {
         return Err(format!(
-            "`trigger` goes with a button's binding; `{}` is an axis",
-            action.id
+            "`trigger` goes with a button's binding; `{id}` is an axis"
         ));
     }
-    if action.kind == Kind::Button && binding.scale != 1.0 {
+    if action_kind == Kind::Button && binding.scale != 1.0 {
         return Err(format!(
-            "`scale` goes with an axis's binding; `{}` is a button",
-            action.id
+            "`scale` goes with an axis's binding; `{id}` is a button"
         ));
     }
     if binding.scale != 1.0 && binding.scale.abs() < 1e-9 {
@@ -764,6 +780,19 @@ impl Kind {
             Kind::Axis => "axis",
             Kind::Relative => "relative",
         }
+    }
+
+    /// Every kind, in the order a file names them.
+    pub const ALL: &'static [Kind] = &[Kind::Button, Kind::Axis, Kind::Relative];
+
+    /// The kind of a name; `Err` with the nearest one for any other.
+    pub fn parse(name: &str) -> Result<Kind, Option<&'static str>> {
+        for kind in Kind::ALL {
+            if kind.name() == name {
+                return Ok(*kind);
+            }
+        }
+        Err(nearest(name, Kind::ALL.iter().map(|k| k.name())))
     }
 }
 
@@ -801,6 +830,9 @@ pub enum Group {
     /// The game master's mode of the window: bound only while the world turns the mode on
     /// (`docs/design/controls.md`, *A mode's layer*).
     GameMaster,
+    /// A group the engine does not have, of an action a controls file declares: every such
+    /// group shares the device ownership of its held axes ([`Resolver::stick`]).
+    Other,
 }
 
 impl Group {
@@ -812,28 +844,81 @@ impl Group {
             Group::View => "view",
             Group::Interface => "interface",
             Group::GameMaster => "game_master",
+            Group::Other => "other",
+        }
+    }
+
+    /// The engine's group of a name a controls file gives; `None` for a group of the pack's own.
+    pub fn parse(name: &str) -> Option<Group> {
+        match name {
+            "movement" => Some(Group::Movement),
+            "combat" => Some(Group::Combat),
+            "view" => Some(Group::View),
+            "interface" => Some(Group::Interface),
+            "game_master" => Some(Group::GameMaster),
+            _ => None,
+        }
+    }
+
+    /// Where the listing shows the group among the others.
+    pub const fn rank(self) -> u8 {
+        match self {
+            Group::Movement => 0,
+            Group::Combat => 1,
+            Group::View => 2,
+            Group::Interface => 3,
+            Group::GameMaster => 4,
+            Group::Other => 5,
         }
     }
 }
 
-/// An action a person or an agent can ask for by name.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// Who declares an action: the engine, or a controls file (`docs/design/controls.md`, *A
+/// pack's own actions*).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Owner {
+    /// One of the engine's [`ACTIONS`].
+    Engine,
+    /// One a pack's or the user's `controls.json` declares ([`Decl`]).
+    Pack,
+}
+
+impl Owner {
+    /// Its name, as the listing gives it.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Owner::Engine => "engine",
+            Owner::Pack => "pack",
+        }
+    }
+}
+
+/// An action a person or an agent can ask for by name: the engine's own or one a controls file
+/// declares. The engine's are [`ACTIONS`], with ids and labels that live as long as the program;
+/// a declared one's are the file's.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Action {
     /// Its id, as a file and a command name it.
-    pub id: &'static str,
+    pub id: Cow<'static, str>,
     /// What a menu would show.
-    pub label: &'static str,
-    /// The part of the listing it is shown under.
+    pub label: Cow<'static, str>,
+    /// The group it belongs to: where the listing shows it, and whose held axes it shares
+    /// with ([`Resolver::stick`]). A declared action in a group of the pack's own is [`Group::Other`].
     pub group: Group,
+    /// The part of the listing it is shown under, as the file names it: the engine's group,
+    /// or the pack's own.
+    pub group_name: Cow<'static, str>,
     /// Button, held axis or relative axis.
     pub kind: Kind,
     /// Who acts on it.
     pub output: Output,
     /// Whether a tap shorter than a tick still counts for one tick ([`Resolver::level`]):
-    /// true of what a tap must do (`jump`, `interact`, `reload`), false of what is held
-    /// (`run`, `fire` follows the key at once).
+    /// true of what a tap must do (`jump`, `interact`, `reload`, the stance and leaning), false
+    /// of what is held (`run`, `fire` follows the key at once).
     pub tap: bool,
-    /// The built-in bindings.
+    /// Who declares it.
+    pub owner: Owner,
+    /// The built-in bindings; none for a declared action (its file gives its own).
     pub defaults: &'static [Binding],
 }
 
@@ -847,13 +932,50 @@ const fn action(
     defaults: &'static [Binding],
 ) -> Action {
     Action {
-        id,
-        label,
+        id: Cow::Borrowed(id),
+        label: Cow::Borrowed(label),
         group,
+        group_name: Cow::Borrowed(group.name()),
         kind,
         output,
         tap,
+        owner: Owner::Engine,
         defaults,
+    }
+}
+
+/// An action a controls file declares (`docs/design/controls.md`, *A pack's own actions*):
+/// what the file says of it, without its bindings (those are the layer's, like any action's).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Decl {
+    /// Its name, as `sim.input`'s `actions` and a trigger's `action` event name it: 1 to
+    /// [`gamecraft_sim::actions::MAX_NAME_CHARS`] characters, a lowercase letter, then lowercase
+    /// letters, digits and `_`; never an engine action's id.
+    pub name: String,
+    /// What a menu would show: 1 to [`MAX_LABEL_CHARS`] characters.
+    pub label: String,
+    /// The part of the listing it is shown under: one of the engine's groups by name, or the
+    /// pack's own ([`DEFAULT_GROUP`] when the file names none).
+    pub group: String,
+    /// Button, held axis or relative axis.
+    pub kind: Kind,
+}
+
+impl Decl {
+    /// The action as the map and the resolver hold it: it feeds `sim.input`, as every declared
+    /// action does, and a tap of its button reaches one tick.
+    pub fn action(&self) -> Action {
+        Action {
+            id: Cow::Owned(self.name.clone()),
+            label: Cow::Owned(self.label.clone()),
+            group: Group::parse(&self.group).unwrap_or(Group::Other),
+            group_name: Cow::Owned(self.group.clone()),
+            kind: self.kind,
+            output: Output::Input,
+            tap: true,
+            owner: Owner::Pack,
+            defaults: &[],
+        }
     }
 }
 
@@ -1047,6 +1169,56 @@ pub const ACTIONS: &[Action] = &[
         Output::Input,
         true,
         &[],
+    ),
+    // The launcher's settings (`docs/design/ballistics.md`, *Fire modes and zeroes*): each
+    // is a press the simulation turns into state. Nothing is bound by default: a pack or a
+    // player binds them where their weapon wants them.
+    action(
+        "fire_mode",
+        "Next fire mode of the weapon (safe, semi, burst, auto, as it declares them)",
+        Group::Combat,
+        Kind::Button,
+        Output::Input,
+        true,
+        &[],
+    ),
+    action(
+        "zero_up",
+        "Zero the sights one setting further",
+        Group::Combat,
+        Kind::Button,
+        Output::Input,
+        true,
+        &[],
+    ),
+    action(
+        "zero_down",
+        "Zero the sights one setting nearer",
+        Group::Combat,
+        Kind::Button,
+        Output::Input,
+        true,
+        &[],
+    ),
+    action(
+        "hold_breath",
+        "Hold the breath (held): the aim steadies for a while, then sways until it recovers",
+        Group::Combat,
+        Kind::Button,
+        Output::Input,
+        false,
+        &[],
+    ),
+    // The light a character or an item carries (`docs/design/controls.md`, *The flashlight*):
+    // a press switches it.
+    action(
+        "flashlight",
+        "Switch the light carried on or off",
+        Group::Combat,
+        Kind::Button,
+        Output::Input,
+        true,
+        &[Binding::press(Input::KeyL)],
     ),
     action(
         "look_x",
@@ -1280,11 +1452,15 @@ pub fn action_of(id: &str) -> Option<&'static Action> {
 
 /// The error of an unknown action id, with the nearest one.
 pub fn unknown_action(id: &str) -> String {
-    match nearest(id, ACTIONS.iter().map(|a| a.id)) {
+    match nearest(id, ACTIONS.iter().map(|a| a.id.as_ref())) {
         Some(near) => format!("unknown action `{id}`; did you mean `{near}`?"),
         None => format!(
             "unknown action `{id}`; input.actions lists them: {}",
-            ACTIONS.iter().map(|a| a.id).collect::<Vec<_>>().join(", ")
+            ACTIONS
+                .iter()
+                .map(|a| a.id.as_ref())
+                .collect::<Vec<_>>()
+                .join(", ")
         ),
     }
 }
@@ -1315,8 +1491,9 @@ impl Source {
 }
 
 /// One layer of the map: the actions it binds, each with its whole list of bindings (an
-/// empty list unbinds the action), and the time a button must be held to be a hold
-/// (`hold_ms`, when the file gives it). A pack's or a user's `controls.json` is one.
+/// empty list unbinds the action), the time a button must be held to be a `hold`
+/// (`hold_ms`, when the file gives it), and the actions its file declares ([`Decl`]), whose
+/// bindings are its own. A pack's or a user's `controls.json` is one.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Layer {
     /// The bindings by action id.
@@ -1324,6 +1501,8 @@ pub struct Layer {
     /// How long a press must last to be a `hold` (and past which it is no `click`),
     /// milliseconds; `None` leaves it to the layer below.
     hold_ms: Option<f64>,
+    /// The actions the layer's file declares, in the file's order.
+    declared: Vec<Decl>,
 }
 
 impl Layer {
@@ -1337,9 +1516,9 @@ impl Layer {
         self.bindings.get(action).map(Vec::as_slice)
     }
 
-    /// Whether the layer says nothing: no binding and no hold's time.
+    /// Whether the layer says nothing: no binding, no hold's time and no declared action.
     pub fn is_empty(&self) -> bool {
-        self.bindings.is_empty() && self.hold_ms.is_none()
+        self.bindings.is_empty() && self.hold_ms.is_none() && self.declared.is_empty()
     }
 
     /// How many bindings the layer holds.
@@ -1376,33 +1555,77 @@ impl Layer {
         self.hold_ms = hold_ms;
     }
 
+    /// The actions the layer's file declares, in the file's order.
+    pub fn declares(&self) -> &[Decl] {
+        &self.declared
+    }
+
+    /// The declaration of the action `name`, `None` when this layer's file does not declare it.
+    pub fn declared(&self, name: &str) -> Option<&Decl> {
+        self.declared.iter().find(|d| d.name == name)
+    }
+
+    /// Declares `decl` with `bindings` in this layer, in place of an earlier declaration of
+    /// the same name (a later pack's declaration starts the action over).
+    pub fn declare(&mut self, decl: Decl, bindings: Vec<Binding>) {
+        self.declared.retain(|d| d.name != decl.name);
+        self.bindings.insert(decl.name.clone(), bindings);
+        self.declared.push(decl);
+    }
+
     /// The layer of a controls file's text (`docs/design/controls.md`). A bad entry is an
     /// error that names it: `bindings.jump[1]: unknown input ...`. Nothing is taken from a
-    /// file that has an error.
+    /// file that has an error. The file may bind the engine's actions and the ones it declares
+    /// itself; for one a lower layer declares, see [`Layer::parse_knowing`].
     pub fn parse(text: &str) -> Result<Layer, String> {
         let value: Value = serde_json::from_str(text)
             .map_err(|e| format!("the controls file is not valid JSON: {e}"))?;
         Layer::from_json(&value)
     }
 
+    /// As [`Layer::parse`], where `declared` says of a name that a layer below declares
+    /// whether it is a button, a held axis or a relative axis: the file may bind those too
+    /// (a user's file rebinds a pack's action).
+    pub fn parse_knowing(
+        text: &str,
+        declared: &dyn Fn(&str) -> Option<Kind>,
+    ) -> Result<Layer, String> {
+        let value: Value = serde_json::from_str(text)
+            .map_err(|e| format!("the controls file is not valid JSON: {e}"))?;
+        Layer::from_json_knowing(&value, declared)
+    }
+
     /// The layer of a controls file read as JSON; as [`Layer::parse`].
     pub fn from_json(value: &Value) -> Result<Layer, String> {
+        Layer::from_json_knowing(value, &|_| None)
+    }
+
+    /// The layer of a controls file read as JSON, as [`Layer::parse_knowing`] reads text.
+    pub fn from_json_knowing(
+        value: &Value,
+        declared: &dyn Fn(&str) -> Option<Kind>,
+    ) -> Result<Layer, String> {
         let Value::Object(object) = value else {
             return Err(format!(
                 "a controls file is an object ({{\"{FILE_KEY}\": 1, \"bindings\": {{...}}}}), \
                  got {}",
-                kind(value)
+                value_kind(value)
             ));
         };
         for key in object.keys() {
-            if !matches!(key.as_str(), FILE_KEY | BINDINGS_KEY | HOLD_MS_KEY) {
-                return Err(match nearest(key, [FILE_KEY, BINDINGS_KEY].into_iter()) {
-                    Some(near) => format!("unknown key `{key}`; did you mean `{near}`?"),
-                    None => format!(
-                        "unknown key `{key}`; a controls file has {FILE_KEY}, `{HOLD_MS_KEY}` \
-                         and {BINDINGS_KEY}"
-                    ),
-                });
+            if !matches!(
+                key.as_str(),
+                FILE_KEY | BINDINGS_KEY | HOLD_MS_KEY | ACTIONS_KEY
+            ) {
+                return Err(
+                    match nearest(key, [FILE_KEY, BINDINGS_KEY, ACTIONS_KEY].into_iter()) {
+                        Some(near) => format!("unknown key `{key}`; did you mean `{near}`?"),
+                        None => format!(
+                            "unknown key `{key}`; a controls file has {FILE_KEY}, `{HOLD_MS_KEY}`, \
+                         `{ACTIONS_KEY}` and {BINDINGS_KEY}"
+                        ),
+                    },
+                );
             }
         }
         match object.get(FILE_KEY).and_then(Value::as_u64) {
@@ -1421,7 +1644,7 @@ impl Layer {
                 format!(
                     "`{HOLD_MS_KEY}` is a number of milliseconds above 0 and at most \
                      {HOLD_MS_MAX}, which has {}",
-                    kind(value)
+                    value_kind(value)
                 )
             })?;
             if hold_ms <= 0.0 || hold_ms > HOLD_MS_MAX {
@@ -1432,49 +1655,63 @@ impl Layer {
             }
             layer.hold_ms = Some(hold_ms);
         }
+        // The actions the file declares, each with its bindings.
+        if let Some(value) = object.get(ACTIONS_KEY).filter(|v| !v.is_null()) {
+            let Value::Array(list) = value else {
+                return Err(format!(
+                    "`{ACTIONS_KEY}` must be a list of declared actions, got {}",
+                    value_kind(value)
+                ));
+            };
+            if list.len() > MAX_DECLARED {
+                return Err(format!(
+                    "`{ACTIONS_KEY}` declares {} actions; at most {MAX_DECLARED}",
+                    list.len()
+                ));
+            }
+            for (index, value) in list.iter().enumerate() {
+                let (decl, bindings) = decl_from_json(index, value)?;
+                if layer.declared.iter().any(|d| d.name == decl.name) {
+                    return Err(format!(
+                        "`actions[{index}].name` is `{}`, declared twice in this file",
+                        decl.name
+                    ));
+                }
+                layer.declare(decl, bindings);
+            }
+        }
         let empty = Map::new();
+        let no_bindings = Vec::new();
         let bindings = match object.get(BINDINGS_KEY) {
             None | Some(Value::Null) => &empty,
             Some(Value::Object(map)) => map,
             Some(other) => {
                 return Err(format!(
                     "`{BINDINGS_KEY}` must be an object by action, got {}",
-                    kind(other)
+                    value_kind(other)
                 ));
             }
         };
         for (id, list) in bindings {
-            let action = action_of(id).ok_or_else(|| unknown_action(id))?;
-            let empty = Vec::new();
+            if layer.declared(id).is_some() {
+                return Err(format!(
+                    "`bindings.{id}`: `{id}` is declared in `actions` and bound there; give \
+                     its bindings in one place"
+                ));
+            }
             let list = match list {
                 Value::Array(list) => list,
-                Value::Null => &empty,
+                Value::Null => &no_bindings,
                 other => {
                     return Err(format!(
                         "`bindings.{id}` must be a list of bindings, got {}",
-                        kind(other)
+                        value_kind(other)
                     ));
                 }
             };
-            if list.len() > MAX_BINDINGS {
-                return Err(format!(
-                    "`bindings.{id}` has {} bindings; at most {MAX_BINDINGS}",
-                    list.len()
-                ));
-            }
-            let mut parsed = Vec::with_capacity(list.len());
-            for (index, value) in list.iter().enumerate() {
-                let path = format!("bindings.{id}[{index}]");
-                let binding =
-                    Binding::parse(action, value).map_err(|why| format!("`{path}`: {why}"))?;
-                if parsed.contains(&binding) {
-                    return Err(format!(
-                        "`{path}`: `{id}` binds `{}` twice",
-                        binding.input.name()
-                    ));
-                }
-                parsed.push(binding);
-            }
+            let action = known_action(id, &layer, declared).ok_or_else(|| unknown_action(id))?;
+            let path = format!("bindings.{id}");
+            let parsed = parse_bindings(&path, &action, list)?;
             layer.set(id, parsed);
         }
         Ok(layer)
@@ -1485,6 +1722,9 @@ impl Layer {
     pub fn to_json(&self) -> Value {
         let mut bindings = Map::new();
         for (id, list) in &self.bindings {
+            if self.declared(id).is_some() {
+                continue;
+            }
             let list: Vec<Value> = list.iter().map(Binding::to_json).collect();
             bindings.insert(id.clone(), Value::Array(list));
         }
@@ -1492,6 +1732,30 @@ impl Layer {
         file.insert(FILE_KEY.into(), Value::from(FILE_VERSION));
         if let Some(hold_ms) = self.hold_ms {
             file.insert(HOLD_MS_KEY.into(), Value::from(hold_ms));
+        }
+        if !self.declared.is_empty() {
+            let empty = Vec::new();
+            let actions: Vec<Value> = self
+                .declared
+                .iter()
+                .map(|d| {
+                    let list: Vec<Value> = self
+                        .bindings
+                        .get(&d.name)
+                        .unwrap_or(&empty)
+                        .iter()
+                        .map(Binding::to_json)
+                        .collect();
+                    serde_json::json!({
+                        "name": d.name,
+                        "kind": d.kind.name(),
+                        "label": d.label,
+                        "group": d.group,
+                        "bindings": list,
+                    })
+                })
+                .collect();
+            file.insert(ACTIONS_KEY.into(), Value::Array(actions));
         }
         file.insert(BINDINGS_KEY.into(), Value::Object(bindings));
         Value::Object(file)
@@ -1503,11 +1767,181 @@ impl Layer {
     }
 }
 
+/// The action `id` names for a file that declares the actions of `layer`, above layers whose
+/// declared actions `declared` knows by kind: the engine's, the file's own, or one of those
+/// as a bare id and kind (enough to check a binding against it). `None` for no known action.
+fn known_action(
+    id: &str,
+    layer: &Layer,
+    declared: &dyn Fn(&str) -> Option<Kind>,
+) -> Option<Action> {
+    if let Some(a) = action_of(id) {
+        return Some(a.clone());
+    }
+    if let Some(d) = layer.declared(id) {
+        return Some(d.action());
+    }
+    declared(id).map(|kind| Action {
+        id: Cow::Owned(id.to_string()),
+        label: Cow::Borrowed(""),
+        group: Group::Other,
+        group_name: Cow::Borrowed(""),
+        kind,
+        output: Output::Input,
+        tap: true,
+        owner: Owner::Pack,
+        defaults: &[],
+    })
+}
+
+/// The declared action `actions[index]` of a controls file, with its bindings. The error
+/// names the field.
+fn decl_from_json(index: usize, value: &Value) -> Result<(Decl, Vec<Binding>), String> {
+    let path = format!("actions[{index}]");
+    let Value::Object(object) = value else {
+        return Err(format!(
+            "`{path}` must be an object ({{name, kind, label, group, bindings}}), got {}",
+            value_kind(value)
+        ));
+    };
+    for key in object.keys() {
+        if !matches!(
+            key.as_str(),
+            "name" | "kind" | "label" | "group" | "bindings"
+        ) {
+            return Err(
+                match nearest(
+                    key,
+                    ["name", "kind", "label", "group", "bindings"].into_iter(),
+                ) {
+                    Some(near) => format!(
+                        "`{path}`: unknown key `{key}`; did you mean `{near}`? A declared action \
+                     has name, kind, label, group and bindings"
+                    ),
+                    None => format!(
+                        "`{path}`: unknown key `{key}`; a declared action has name, kind, label, \
+                     group and bindings"
+                    ),
+                },
+            );
+        }
+    }
+    let name = object.get("name").and_then(Value::as_str).ok_or_else(|| {
+        format!(
+            "`{path}.name` is missing: a declared action is named (1 to {} characters: a \
+             lowercase letter, then lowercase letters, digits and `_`)",
+            gamecraft_sim::actions::MAX_NAME_CHARS
+        )
+    })?;
+    if !is_action_name(name) {
+        return Err(format!(
+            "`{path}.name` is `{name}`; a name is 1 to {} characters: a lowercase letter, \
+             then lowercase letters, digits and `_`",
+            gamecraft_sim::actions::MAX_NAME_CHARS
+        ));
+    }
+    if action_of(name).is_some() {
+        return Err(format!(
+            "`{path}.name` is `{name}`: an engine action, which a file cannot declare again \
+             (a pack binds the engine's actions and declares its own)"
+        ));
+    }
+    let kind_name = object
+        .get("kind")
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("`{path}.kind` is missing: button, axis or relative"))?;
+    let kind = Kind::parse(kind_name).map_err(|near| match near {
+        Some(near) => format!(
+            "`{path}.kind` `{kind_name}` is not a kind; did you mean `{near}`? The kinds are: \
+             button, axis, relative"
+        ),
+        None => format!(
+            "`{path}.kind` `{kind_name}` is not a kind; the kinds are: button, axis, relative"
+        ),
+    })?;
+    let label = object
+        .get("label")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && l.chars().count() <= MAX_LABEL_CHARS)
+        .ok_or_else(|| {
+            format!(
+                "`{path}.label` must be a text of 1 to {MAX_LABEL_CHARS} characters, which has {}",
+                object.get("label").map_or("nothing", value_kind)
+            )
+        })?;
+    let group = match object.get("group").filter(|g| !g.is_null()) {
+        None => DEFAULT_GROUP.to_string(),
+        Some(Value::String(group)) => {
+            if !is_group_name(group) {
+                return Err(format!(
+                    "`{path}.group` is `{group}`; a group is 1 to {} characters: a lowercase \
+                     letter, then lowercase letters, digits and `_` (movement, combat, view, \
+                     interface, game_master, or the pack's own)",
+                    gamecraft_sim::actions::MAX_GROUP_CHARS
+                ));
+            }
+            group.clone()
+        }
+        Some(other) => {
+            return Err(format!(
+                "`{path}.group` is a name (`combat`, `equipment`), which has {}",
+                value_kind(other)
+            ));
+        }
+    };
+    let decl = Decl {
+        name: name.to_string(),
+        label: label.to_string(),
+        group,
+        kind,
+    };
+    let bindings = match object.get("bindings").filter(|b| !b.is_null()) {
+        None => Vec::new(),
+        Some(Value::Array(list)) => {
+            parse_bindings(&format!("{path}.bindings"), &decl.action(), list)?
+        }
+        Some(other) => {
+            return Err(format!(
+                "`{path}.bindings` must be a list of bindings, got {}",
+                value_kind(other)
+            ));
+        }
+    };
+    Ok((decl, bindings))
+}
+
+/// The bindings of a list for the action (checked against its kind): the short form or the
+/// object, at most [`MAX_BINDINGS`], none twice. `path` names the list (`bindings.jump`,
+/// `actions[0]`).
+fn parse_bindings(path: &str, action: &Action, list: &[Value]) -> Result<Vec<Binding>, String> {
+    if list.len() > MAX_BINDINGS {
+        return Err(format!(
+            "`{path}` has {} bindings; at most {MAX_BINDINGS}",
+            list.len()
+        ));
+    }
+    let mut parsed = Vec::with_capacity(list.len());
+    for (index, value) in list.iter().enumerate() {
+        let at = format!("{path}[{index}]");
+        let binding = Binding::parse(&action.id, action.kind, value)
+            .map_err(|why| format!("`{at}`: {why}"))?;
+        if parsed.contains(&binding) {
+            return Err(format!(
+                "`{at}`: `{}` binds `{}` twice",
+                action.id,
+                binding.input.name()
+            ));
+        }
+        parsed.push(binding);
+    }
+    Ok(parsed)
+}
 /// An action as `input.actions` lists it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Listed {
-    /// The action.
-    pub action: &'static Action,
+    /// The action: the engine's or one a controls file declares.
+    pub action: Action,
     /// Where its bindings come from.
     pub source: Source,
     /// Its bindings, each with its source (the same as the list's).
@@ -1515,14 +1949,16 @@ pub struct Listed {
 }
 
 impl Listed {
-    /// The listing as JSON: `{id, label, group, kind, output, source, bindings: [...]}`.
+    /// The listing as JSON: `{id, label, group, kind, output, owner, source, bindings: [...]}`.
+    /// `owner` is `engine` or `pack`: who declares the action.
     pub fn to_json(&self) -> Value {
         serde_json::json!({
             "id": self.action.id,
             "label": self.action.label,
-            "group": self.action.group.name(),
+            "group": self.action.group_name,
             "kind": self.action.kind.name(),
             "output": self.action.output.name(),
+            "owner": self.action.owner.name(),
             "source": self.source.name(),
             "bindings": self.bindings.iter().map(|(b, s)| b.describe(*s, true)).collect::<Vec<_>>(),
         })
@@ -1531,7 +1967,7 @@ impl Listed {
 
 /// What one input with its modifiers is bound to, while the conflicts are found: the action,
 /// where the binding comes from, and its trigger.
-type Bound = Vec<(&'static str, Source, Trigger)>;
+type Bound = Vec<(String, Source, Trigger)>;
 
 /// Two actions bound to the same input with the same modifiers: both act when it is pressed.
 /// Reported ([`ActionMap::conflicts`]), never resolved by overwriting one.
@@ -1542,7 +1978,7 @@ pub struct Conflict {
     /// The modifiers both want.
     pub modifiers: Modifiers,
     /// The actions bound to it, each with its source, in the listing's order.
-    pub actions: Vec<(&'static str, Source)>,
+    pub actions: Vec<(String, Source)>,
 }
 
 impl Conflict {
@@ -1563,7 +1999,7 @@ impl Conflict {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Change {
     /// The action that was changed.
-    pub action: &'static Action,
+    pub action: Action,
     /// Where its bindings come from now.
     pub source: Source,
     /// Whether anything changed.
@@ -1586,13 +2022,17 @@ impl Change {
         })
     }
 }
-
 /// The action map of a host: every action's bindings, layered. For each action the top
 /// layer that has it gives its whole list: the user's overrides, else a pack's
 /// `controls.json`, else a mode's own layer (while the world turns that mode on), else the
 /// built-in defaults ([`ACTIONS`]). The first change to an action in the user layer starts
 /// from a copy of the list below it, so binding one key moves nothing else; `input.reset`
 /// gives the action back to the layers below.
+///
+/// The engine's actions are always there. The ones the files declare ([`Decl`]) are known
+/// while their layer is: the user's file's and the packs' ([`ActionMap::action`],
+/// [`ActionMap::declared`]); a declared action's bindings are its file's, so the pack's layer
+/// gives them, or the user's where the user rebinds it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ActionMap {
     pack: Layer,
@@ -1683,10 +2123,60 @@ impl ActionMap {
         self.modes.iter().map(|(id, layer)| (id.as_str(), layer))
     }
 
+    /// The action `id` names: one of the engine's, or one a controls file declares (the
+    /// user's file first, else the last mode installed that declares it, else a pack's);
+    /// `None` for no known action. The engine's always win: nothing can shadow them.
+    pub fn action(&self, id: &str) -> Option<Action> {
+        if let Some(a) = action_of(id) {
+            return Some(a.clone());
+        }
+        let decl = self
+            .user
+            .declared(id)
+            .or_else(|| {
+                self.modes
+                    .iter()
+                    .rev()
+                    .find_map(|(_, layer)| layer.declared(id))
+            })
+            .or_else(|| self.pack.declared(id));
+        decl.map(Decl::action)
+    }
+
+    /// The kind of the known action `id` ([`ActionMap::action`]).
+    pub fn known(&self, id: &str) -> Option<Kind> {
+        self.action(id).map(|a| a.kind)
+    }
+
+    /// Every action the layers' files declare, each once by name: the user's declaration
+    /// wins over a pack's of the same name. In the order the listing shows them: by group,
+    /// then by name.
+    pub fn declared(&self) -> Vec<Action> {
+        let mut names: BTreeSet<&str> = self
+            .pack
+            .declares()
+            .iter()
+            .map(|d| d.name.as_str())
+            .collect();
+        for (_, layer) in &self.modes {
+            names.extend(layer.declares().iter().map(|d| d.name.as_str()));
+        }
+        names.extend(self.user.declares().iter().map(|d| d.name.as_str()));
+        let mut actions: Vec<Action> = names.into_iter().map_while(|n| self.action(n)).collect();
+        actions.sort_by(|a, b| {
+            (a.group.rank(), a.group_name.as_ref(), a.id.as_ref()).cmp(&(
+                b.group.rank(),
+                b.group_name.as_ref(),
+                b.id.as_ref(),
+            ))
+        });
+        actions
+    }
+
     /// The bindings of `action` and where they come from; `None` for no such action.
     pub fn bindings(&self, action: &str) -> Option<(&[Binding], Source)> {
-        let id = action_of(action)?.id;
-        Some(self.bindings_of(id))
+        self.action(action)?;
+        Some(self.bindings_of(action))
     }
 
     /// How long a press must be held to be a `hold`, and past which it is no `click`:
@@ -1707,7 +2197,7 @@ impl ActionMap {
 
     /// The bindings of a known action: the top layer that has it gives the whole list.
     /// The user's overrides, else a pack's, else the last mode installed that has the action,
-    /// else the defaults.
+    /// else the defaults (none, for a declared action).
     fn bindings_of(&self, id: &str) -> (&[Binding], Source) {
         if let Some(list) = self.user.get(id) {
             return (list, Source::User);
@@ -1721,19 +2211,26 @@ impl ActionMap {
         (action_of(id).map_or(&[], |a| a.defaults), Source::Default)
     }
 
-    /// Every action with its bindings and their source, in the listing's order.
+    /// Every action with its bindings and their source: the engine's in the listing's order,
+    /// then the declared ones ([`ActionMap::declared`]).
     pub fn listed(&self) -> Vec<Listed> {
-        ACTIONS
-            .iter()
-            .map(|action| {
-                let (bindings, source) = self.bindings_of(action.id);
-                Listed {
-                    action,
-                    source,
-                    bindings: bindings.iter().map(|b| (*b, source)).collect(),
-                }
-            })
-            .collect()
+        let engine = ACTIONS.iter().map(|action| {
+            let (bindings, source) = self.bindings_of(action.id.as_ref());
+            Listed {
+                action: action.clone(),
+                source,
+                bindings: bindings.iter().map(|b| (*b, source)).collect(),
+            }
+        });
+        let declared = self.declared().into_iter().map(|action| {
+            let (bindings, source) = self.bindings_of(action.id.as_ref());
+            Listed {
+                source,
+                bindings: bindings.iter().map(|b| (*b, source)).collect(),
+                action,
+            }
+        });
+        engine.chain(declared).collect()
     }
 
     /// The conflicts of the map: every input with modifiers that two different actions are
@@ -1748,7 +2245,7 @@ impl ActionMap {
                 by_key
                     .entry((binding.input, binding.modifiers))
                     .or_default()
-                    .push((listed.action.id, source, binding.trigger));
+                    .push((listed.action.id.to_string(), source, binding.trigger));
             }
         }
         by_key
@@ -1757,18 +2254,19 @@ impl ActionMap {
                 // A binding is in conflict with one of another action that is not its
                 // click-and-hold complement.
                 let clashing = |me: usize| {
-                    let Some((mine, _, own)) = bound.get(me).copied() else {
+                    let Some((mine, own)) = bound.get(me).map(|(id, _, t)| (id.as_str(), *t))
+                    else {
                         return false;
                     };
                     bound.iter().enumerate().any(|(other, (id, _, trigger))| {
-                        other != me && *id != mine && !shares_a_press(*trigger, own)
+                        other != me && id != mine && !shares_a_press(*trigger, own)
                     })
                 };
-                let actions: Vec<(&'static str, Source)> = bound
+                let actions: Vec<(String, Source)> = bound
                     .iter()
                     .enumerate()
                     .filter(|(index, _)| clashing(*index))
-                    .map(|(_, (id, source, _))| (*id, *source))
+                    .map(|(_, (id, source, _))| (id.clone(), *source))
                     .collect();
                 let first = actions
                     .first()
@@ -1786,7 +2284,7 @@ impl ActionMap {
     fn conflicts_of(&self, id: &str) -> Vec<Conflict> {
         self.conflicts()
             .into_iter()
-            .filter(|c| c.actions.iter().any(|(a, _)| *a == id))
+            .filter(|c| c.actions.iter().any(|(a, _)| a == id))
             .collect()
     }
 
@@ -1822,18 +2320,18 @@ impl ActionMap {
         binding: Binding,
         replace: bool,
     ) -> Result<Change, String> {
-        let a = action_of(action).ok_or_else(|| unknown_action(action))?;
-        check_fits(a, &binding)?;
-        let before = self.bindings_of(a.id).0.to_vec();
-        let mut list = self.user_list(a.id);
+        let a = self.action(action).ok_or_else(|| unknown_action(action))?;
+        let id = a.id.to_string();
+        check_fits(&id, a.kind, &binding)?;
+        let before = self.bindings_of(&id).0.to_vec();
+        let mut list = self.user_list(&id);
         if replace {
             list = vec![binding];
         } else if !list.contains(&binding) {
             if list.len() >= MAX_BINDINGS {
                 return Err(format!(
-                    "`{}` already has {} bindings, the most; unbind one first (input.unbind \
+                    "`{id}` already has {} bindings, the most; unbind one first (input.unbind \
                      {{action, binding}})",
-                    a.id,
                     list.len()
                 ));
             }
@@ -1846,17 +2344,17 @@ impl ActionMap {
     /// ([`Binding::same_key`]), or every binding when `binding` is `None`. A binding it does
     /// not have is an error that names the ones it has.
     pub fn unbind(&mut self, action: &str, binding: Option<&Binding>) -> Result<Change, String> {
-        let a = action_of(action).ok_or_else(|| unknown_action(action))?;
-        let before = self.bindings_of(a.id).0.to_vec();
-        let mut list = self.user_list(a.id);
+        let a = self.action(action).ok_or_else(|| unknown_action(action))?;
+        let id = a.id.to_string();
+        let before = self.bindings_of(&id).0.to_vec();
+        let mut list = self.user_list(&id);
         match binding {
             Some(wanted) => {
                 let was = list.len();
                 list.retain(|b| !b.same_key(wanted));
                 if list.len() == was {
                     return Err(format!(
-                        "`{}` has no binding of `{}`; {}",
-                        a.id,
+                        "`{id}` has no binding of `{}`; {}",
                         wanted.input.written(wanted.modifiers),
                         describe_bindings(&before)
                     ));
@@ -1871,16 +2369,18 @@ impl ActionMap {
     /// layers below give their bindings again. Answers the actions that were reset, in the
     /// listing's order. An unknown action is an error.
     pub fn reset(&mut self, action: Option<&str>) -> Result<Vec<Change>, String> {
-        let ids: Vec<&'static Action> = match action {
-            Some(id) => vec![action_of(id).ok_or_else(|| unknown_action(id))?],
-            None => ACTIONS
-                .iter()
-                .filter(|a| self.user.get(a.id).is_some())
+        let ids: Vec<Action> = match action {
+            Some(id) => vec![self.action(id).ok_or_else(|| unknown_action(id))?],
+            None => self
+                .listed()
+                .into_iter()
+                .map(|l| l.action)
+                .filter(|a| self.user.get(a.id.as_ref()).is_some())
                 .collect(),
         };
-        let reset: Vec<&'static Action> = ids
+        let reset: Vec<Action> = ids
             .into_iter()
-            .filter(|a| self.user.remove(a.id).is_some())
+            .filter(|a| self.user.remove(a.id.as_ref()).is_some())
             .collect();
         let mut changed = !reset.is_empty();
         if action.is_none() && self.user.hold_ms().is_some() {
@@ -1896,18 +2396,13 @@ impl ActionMap {
 
     /// Puts `list` in the user layer when it differs from what the layers below give (else
     /// the action is left to them), and answers the action as it is bound now.
-    fn keep_user(
-        &mut self,
-        a: &'static Action,
-        list: Vec<Binding>,
-        before: Vec<Binding>,
-    ) -> Change {
+    fn keep_user(&mut self, a: Action, list: Vec<Binding>, before: Vec<Binding>) -> Change {
         let changed = list != before;
         if changed {
-            if list == self.below(a.id) {
-                self.user.remove(a.id);
+            if list == self.below(a.id.as_ref()) {
+                self.user.remove(a.id.as_ref());
             } else {
-                self.user.set(a.id, list);
+                self.user.set(a.id.as_ref(), list);
             }
             self.revision = self.revision.saturating_add(1);
         }
@@ -1915,18 +2410,18 @@ impl ActionMap {
     }
 
     /// The answer for `a` as it is bound now.
-    fn change(&self, a: &'static Action, changed: bool) -> Change {
-        let (bindings, source) = self.bindings_of(a.id);
+    fn change(&self, a: Action, changed: bool) -> Change {
+        let (bindings, source) = self.bindings_of(a.id.as_ref());
+        let id = a.id.to_string();
         Change {
             action: a,
             source,
             changed,
             bindings: bindings.iter().map(|b| (*b, source)).collect(),
-            conflicts: self.conflicts_of(a.id),
+            conflicts: self.conflicts_of(&id),
         }
     }
 }
-
 /// Whether a press of one input can act on both `a` and `b`: it cannot for a `click` and a
 /// `hold` (the click is over before the hold begins, and a press that lasts is no click).
 fn shares_a_press(a: Trigger, b: Trigger) -> bool {
@@ -1963,10 +2458,10 @@ pub struct Resolver {
     /// The revision of the map this holds.
     revision: u64,
     /// Every effective binding, in the listing's order, with its action.
-    effective: Vec<(&'static Action, Binding)>,
+    effective: Vec<(Action, Binding)>,
     /// For each input, the bindings that take it, and for each action those it has.
     by_input: BTreeMap<Input, Vec<usize>>,
-    by_action: BTreeMap<&'static str, Vec<usize>>,
+    by_action: BTreeMap<String, Vec<usize>>,
     /// The state of each binding, by the same index as `effective`.
     state: Vec<BindingState>,
     /// The inputs held now.
@@ -1979,9 +2474,9 @@ pub struct Resolver {
     /// or moved a stick off centre there.
     owner: BTreeMap<Group, Device>,
     /// The change of each relative axis since it was last read.
-    pending: BTreeMap<&'static str, f64>,
-    /// The window actions that turned on since the last take, in order.
-    fired: Vec<&'static str>,
+    pending: BTreeMap<String, f64>,
+    /// The window actions that turned on since the last take, in order, by id.
+    fired: Vec<String>,
     /// The last time the caller mentioned.
     now_ms: f64,
     /// How long a press must be held to be a `hold`, and past which it is no `click`:
@@ -2058,7 +2553,7 @@ impl Resolver {
         for listed in map.listed() {
             for (binding, _) in listed.bindings {
                 let index = resolver.effective.len();
-                resolver.effective.push((listed.action, binding));
+                resolver.effective.push((listed.action.clone(), binding));
                 resolver.state.push(BindingState::default());
                 resolver
                     .by_input
@@ -2067,7 +2562,7 @@ impl Resolver {
                     .push(index);
                 resolver
                     .by_action
-                    .entry(listed.action.id)
+                    .entry(listed.action.id.to_string())
                     .or_default()
                     .push(index);
             }
@@ -2203,11 +2698,11 @@ impl Resolver {
             return;
         }
         for index in self.winners(input, Modifiers::of(&self.held)) {
-            let Some((action, binding)) = self.effective.get(index).copied() else {
+            let Some((action, binding)) = self.effective.get(index).cloned() else {
                 continue;
             };
             if action.kind == Kind::Relative {
-                *self.pending.entry(action.id).or_insert(0.0) += change * binding.scale;
+                *self.pending.entry(action.id.to_string()).or_insert(0.0) += change * binding.scale;
             }
         }
     }
@@ -2222,7 +2717,7 @@ impl Resolver {
             if !state.held {
                 continue;
             }
-            let Some((_, binding)) = self.effective.get(index).copied() else {
+            let Some(binding) = self.effective.get(index).map(|(_, b)| *b) else {
                 continue;
             };
             match binding.trigger {
@@ -2244,7 +2739,7 @@ impl Resolver {
 
     /// What a press at `now_ms` does to the binding `index`.
     fn press(&mut self, index: usize, now_ms: f64, quiet: bool) {
-        let Some((_, binding)) = self.effective.get(index).copied() else {
+        let Some(binding) = self.effective.get(index).map(|(_, b)| *b) else {
             return;
         };
         let mut state = self.state.get(index).copied().unwrap_or_default();
@@ -2301,7 +2796,7 @@ impl Resolver {
     /// What a release at `now_ms` does to the binding `index`; `forced` when the window let
     /// the button go itself (the pointer was released), which is nobody's click.
     fn release(&mut self, index: usize, now_ms: f64, forced: bool) {
-        let Some((_, binding)) = self.effective.get(index).copied() else {
+        let Some(binding) = self.effective.get(index).map(|(_, b)| *b) else {
             return;
         };
         let mut state = self.state.get(index).copied().unwrap_or_default();
@@ -2354,9 +2849,13 @@ impl Resolver {
     /// The binding turns on: tapped until the next tick, fired for the window, a step for
     /// a relative axis.
     fn turn_on(&mut self, index: usize, quiet: bool) {
-        let Some((action, binding)) = self.effective.get(index).copied() else {
+        let Some((action, binding)) = self.effective.get(index) else {
             return;
         };
+        // Read before anything of `self` is written: the id, who acts on it, its kind.
+        let id = action.id.to_string();
+        let window = action.output == Output::Window;
+        let relative = action.kind == Kind::Relative;
         if let Some(state) = self.state.get_mut(index) {
             state.on = true;
             state.tapped = state.tapped || !quiet;
@@ -2364,11 +2863,12 @@ impl Resolver {
         if quiet {
             return;
         }
-        if action.output == Output::Window {
-            self.fired.push(action.id);
+        if window {
+            self.fired.push(id);
+            return;
         }
-        if action.kind == Kind::Relative {
-            *self.pending.entry(action.id).or_insert(0.0) += binding.scale;
+        if relative {
+            *self.pending.entry(id).or_insert(0.0) += binding.scale;
         }
     }
 
@@ -2444,6 +2944,20 @@ impl Resolver {
         self.held.contains(&input)
     }
 
+    /// Whether button `action` was pressed since the last tick ([`Resolver::ticked`]), whatever
+    /// is on now: so a press let go and made again within a tick is told from one held on
+    /// (its level is the same). For a window whose record of a press the simulation spends
+    /// (a vault, the fire mode, the lamp) is sent again only when it changed.
+    pub fn pressed_since_tick(&self, action: &str) -> bool {
+        let Some(indices) = self.by_action.get(action) else {
+            return false;
+        };
+        indices
+            .iter()
+            .filter_map(|index| self.state.get(*index))
+            .any(|state| state.tapped)
+    }
+
     /// The change of relative axis `action` since the last tick (the wheel's steps), read
     /// without starting it over: [`Resolver::ticked`] does.
     pub fn relative(&self, action: &str) -> f64 {
@@ -2457,7 +2971,7 @@ impl Resolver {
     }
 
     /// The window actions that turned on since the last call, in order.
-    pub fn take_fired(&mut self) -> Vec<&'static str> {
+    pub fn take_fired(&mut self) -> Vec<String> {
         std::mem::take(&mut self.fired)
     }
 
@@ -2624,7 +3138,11 @@ mod tests {
             (conflicts[0].input, conflicts[0].modifiers),
             (Input::WheelUp, Modifiers::NONE)
         );
-        let ids: Vec<&str> = conflicts[0].actions.iter().map(|(id, _)| *id).collect();
+        let ids: Vec<String> = conflicts[0]
+            .actions
+            .iter()
+            .map(|(id, _)| id.clone())
+            .collect();
         assert_eq!(ids, ["pace_adjust", "reload"]);
         assert_eq!(
             pack.bindings("pace_adjust").unwrap().0.len(),
@@ -2888,7 +3406,11 @@ mod tests {
             (conflicts[0].input, conflicts[0].modifiers),
             (Input::MouseRight, Modifiers::NONE)
         );
-        let ids: Vec<&str> = conflicts[0].actions.iter().map(|(id, _)| *id).collect();
+        let ids: Vec<String> = conflicts[0]
+            .actions
+            .iter()
+            .map(|(id, _)| id.clone())
+            .collect();
         assert_eq!(ids, ["aim", "focus", "reload"]);
         // Two clicks, or two holds, of other actions on one key are a conflict; a click and a
         // hold are not, whichever actions they are on.
@@ -2905,16 +3427,25 @@ mod tests {
             )
             .unwrap(),
         );
-        let conflicts: Vec<(Input, Vec<&str>)> = map
+        let conflicts: Vec<(Input, Vec<String>)> = map
             .conflicts()
             .into_iter()
-            .map(|c| (c.input, c.actions.iter().map(|(id, _)| *id).collect()))
+            .map(|c| {
+                (
+                    c.input,
+                    c.actions
+                        .iter()
+                        .map(|(id, _)| id.clone())
+                        .collect::<Vec<_>>(),
+                )
+            })
             .collect();
+        let names = |a: &str, b: &str| vec![a.to_string(), b.to_string()];
         assert_eq!(
             conflicts,
             [
-                (Input::KeyX, vec!["reload", "interact"]),
-                (Input::KeyZ, vec!["run", "jump"])
+                (Input::KeyX, names("reload", "interact")),
+                (Input::KeyZ, names("run", "jump"))
             ]
         );
         // A click and a hold on one action are two bindings of one action, as ever.
@@ -3102,7 +3633,10 @@ mod tests {
         assert_eq!(conflict.input, Input::KeyE);
         assert_eq!(
             conflict.actions,
-            [("lean_right", Source::User), ("interact", Source::Default)]
+            [
+                ("lean_right".to_string(), Source::User),
+                ("interact".to_string(), Source::Default)
+            ]
         );
         // Both are still bound: neither overwrote the other, and both act.
         assert_eq!(map.conflicts(), change.conflicts);
@@ -3676,7 +4210,10 @@ mod tests {
             .expect("the mode's E is a reported conflict");
         assert_eq!(
             e.actions,
-            [("interact", Source::Default), ("gm_up", Source::Mode)]
+            [
+                ("interact".to_string(), Source::Default),
+                ("gm_up".to_string(), Source::Mode)
+            ]
         );
         let mut r = Resolver::new(&map);
         r.button(Input::KeyE, true, 0.0);

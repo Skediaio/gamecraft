@@ -297,6 +297,30 @@ pub enum EventKind {
         /// Where the round met the bone, world metres.
         point: [f64; 3],
     },
+    /// The action `name` a pack declares turned on or off for the character `who`
+    /// ([`crate::actions`]): `on` says which, `value` is what it is on with (1 for a button,
+    /// a held axis's value, a relative axis's change) or what it last was when it went off.
+    /// One per action that turned, in name order within a character.
+    Action {
+        /// The character (`$who`).
+        who: EntityId,
+        /// The action, as the pack declares it (`radio_talk`).
+        name: String,
+        /// On, or off.
+        on: bool,
+        /// Its value.
+        value: f64,
+    },
+    /// The character `who` switched the `light` of `target` (itself, or the item it carries
+    /// the light on) on or off with the `flashlight` action.
+    Lamp {
+        /// The character (`$who`).
+        who: EntityId,
+        /// The entity that carries the light (`$target`).
+        target: EntityId,
+        /// On, or off.
+        on: bool,
+    },
 }
 
 /// An event and the tick it happened in.
@@ -328,6 +352,8 @@ impl EventKind {
             EventKind::Fragment { .. } => "fragment",
             EventKind::Vault { .. } => "vault",
             EventKind::Fracture { .. } => "fracture",
+            EventKind::Action { .. } => "action",
+            EventKind::Lamp { .. } => "lamp",
         }
     }
 
@@ -340,7 +366,9 @@ impl EventKind {
             | EventKind::Down { who, .. }
             | EventKind::Wounded { who, .. }
             | EventKind::Fall { who, .. }
-            | EventKind::Vault { who, .. } => Some(*who),
+            | EventKind::Vault { who, .. }
+            | EventKind::Action { who, .. }
+            | EventKind::Lamp { who, .. } => Some(*who),
             EventKind::Heard { who, .. } => *who,
             EventKind::Hit { shooter, .. }
             | EventKind::Penetrate { shooter, .. }
@@ -366,7 +394,9 @@ impl EventKind {
             | EventKind::Fracture { target, .. } => Some(*target),
             EventKind::Penetrate { target, .. } => Some(*target),
             EventKind::Hit { target, .. } | EventKind::Ricochet { target, .. } => *target,
+            EventKind::Lamp { target, .. } => Some(*target),
             EventKind::Time { .. } | EventKind::Timer { .. } | EventKind::Fall { .. } => None,
+            EventKind::Action { .. } => None,
         }
     }
 }

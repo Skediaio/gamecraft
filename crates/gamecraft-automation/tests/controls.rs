@@ -451,3 +451,114 @@ fn the_users_file_round_trips_and_a_bad_one_keeps_the_defaults() {
     // The config folder is found, or honestly not (this test does not depend on the machine).
     let _ = gamecraft_automation::config_dir();
 }
+
+#[test]
+fn a_pack_declares_its_own_actions_which_are_listed_bound_and_rebound_as_the_engines() {
+    let dir = TempDir::new("controls-declared");
+    let mut h = host_in(&dir);
+    ok(&mut h, "file.new", json!({"name": "Game", "seed": 3}));
+    ok(
+        &mut h,
+        "project.new",
+        json!({"path": "game", "id": "game", "name": "Game"}),
+    );
+    let root = dir.path().join("game");
+    fs::write(
+        root.join("controls.json"),
+        r#"{"gamecraft_controls": 1, "actions": [
+            {"name": "radio_talk", "kind": "button", "label": "Talk on the radio",
+             "group": "equipment", "bindings": [{"input": "KeyT"}]},
+            {"name": "lean_axis", "kind": "axis", "label": "Lean", "bindings": [
+                {"input": "PadLeftStickX"}]}],
+         "bindings": {"reload": ["KeyR"]}}"#,
+    )
+    .unwrap();
+    let opened = ok(&mut h, "project.open", json!({"path": "game"}));
+    assert_eq!(opened["warnings"], json!([]), "{opened}");
+    let listed = ok(&mut h, "input.actions", json!({}));
+    let radio = find(&listed, "radio_talk");
+    assert_eq!(radio["owner"], "pack");
+    assert_eq!(radio["label"], "Talk on the radio");
+    assert_eq!(radio["group"], "equipment");
+    assert_eq!(radio["kind"], "button");
+    assert_eq!(radio["output"], "input");
+    assert_eq!(inputs(radio), ["KeyT"]);
+    let lean = find(&listed, "lean_axis");
+    assert_eq!(lean["owner"], "pack");
+    assert_eq!(lean["kind"], "axis");
+    assert_eq!(find(&listed, "jump")["owner"], "engine");
+    // The engine's actions come first, then the declared ones.
+    let ids: Vec<&str> = listed["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["id"].as_str().unwrap())
+        .collect();
+    let jump = ids.iter().position(|id| *id == "jump").unwrap();
+    let radio = ids.iter().position(|id| *id == "radio_talk").unwrap();
+    assert!(jump < radio, "{ids:?}");
+    // The user binds and unbinds a pack's action as any other, and the pack layer stays.
+    let added = ok(
+        &mut h,
+        "input.bind",
+        json!({"action": "radio_talk", "binding": "KeyY"}),
+    );
+    assert_eq!(inputs(&added), ["KeyT", "KeyY"]);
+    assert_eq!(added["source"], "user");
+    let why = err(
+        &mut h,
+        "input.bind",
+        json!({"action": "radio_talk", "binding": {"input": "KeyU", "scale": 2}}),
+    );
+    assert!(why.contains("`binding`") && why.contains("scale"), "{why}");
+    // The user's own file, read by another host of the same pack: it rebinds the pack's
+    // action, knowing what it is from the pack's declaration.
+    let file = dir.path().join("user.json");
+    fs::write(
+        &file,
+        r#"{"gamecraft_controls": 1, "bindings": {"radio_talk": [{"input": "KeyU", "trigger": "hold"}]}}"#,
+    )
+    .unwrap();
+    assert_eq!(h.read_user_controls(&file), None);
+    let listed = ok(&mut h, "input.actions", json!({}));
+    assert_eq!(inputs(find(&listed, "radio_talk")), ["KeyU"]);
+    assert_eq!(
+        find(&listed, "radio_talk")["bindings"][0]["trigger"],
+        "hold"
+    );
+    // Without the pack's declaration the same file names an unknown action.
+    let mut bare = host();
+    let warning = bare.read_user_controls(&file).unwrap();
+    assert!(warning.contains("unknown action `radio_talk`"), "{warning}");
+    ok(&mut h, "input.reset", json!({"action": "radio_talk"}));
+    assert_eq!(
+        inputs(find(&ok(&mut h, "input.actions", json!({})), "radio_talk")),
+        ["KeyT"]
+    );
+    // A declaration that shadows an engine action, or names a bad kind, is not used: the
+    // warning names the field.
+    for (bad, needle) in [
+        (
+            r#"{"name": "jump", "kind": "button", "label": "Hop", "bindings": []}"#,
+            "`actions[0].name` is `jump`: an engine action",
+        ),
+        (
+            r#"{"name": "radio_talk", "kind": "lever", "label": "Talk", "bindings": []}"#,
+            "`actions[0].kind`",
+        ),
+        (
+            r#"{"name": "radio_talk", "kind": "button", "label": "Talk", "bindings": [], "colour": "red"}"#,
+            "`actions[0]`",
+        ),
+    ] {
+        fs::write(
+            root.join("controls.json"),
+            format!(r#"{{"gamecraft_controls": 1, "actions": [{bad}], "bindings": {{}}}}"#),
+        )
+        .unwrap();
+        let opened = ok(&mut h, "project.open", json!({"path": "game"}));
+        let warnings = opened["warnings"].as_array().unwrap();
+        assert_eq!(warnings.len(), 1, "{opened}");
+        assert!(warnings[0].as_str().unwrap().contains(needle), "{opened}");
+    }
+}

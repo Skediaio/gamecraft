@@ -137,6 +137,9 @@ pub(crate) fn exposure_ev_for(env: &Environment, lamps: bool, stops: f64) -> f64
 
 /// A lantern carried by a character hangs at this share of its height (about a hand's height).
 pub(crate) const HAND_HEIGHT_SHARE: f64 = 0.55;
+/// A spot carried by a character (a flashlight) sits at this share of its height: the eyes of
+/// a standing figure are at about 93 percent of its height.
+pub(crate) const EYE_HEIGHT_SHARE: f64 = 0.93;
 /// How far beyond the body's radius a carried lantern hangs, at the right hand, metres: outside
 /// the body, so it lights the body and the ground instead of shining from inside it.
 const HAND_REACH_M: f64 = 0.15;
@@ -146,7 +149,7 @@ const OVER_TOP_M: f64 = 0.25;
 /// The height over its base of a light on an entity without a shape or a body, metres.
 const BARE_LIGHT_HEIGHT_M: f64 = 1.0;
 
-/// A point light ready for the renderer, in plain numbers.
+/// A light ready for the renderer, in plain numbers: a point light, or a spot with its cone.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Spot {
     /// Where it shines from, metres.
@@ -157,35 +160,90 @@ pub(crate) struct Spot {
     pub lumens: f64,
     /// Where it has faded to nothing, metres.
     pub range_m: f64,
+    /// A spot: where it points (a unit vector) and the full angle of its cone, degrees. `None`:
+    /// a point light, shining every way.
+    pub cone: Option<([f64; 3], f64)>,
 }
 
-/// Every `light` component of `world` that is on, in entity order, as a point light: a lantern
-/// at hand height beside a character (it moves with it), over the top of a shape, else a metre
-/// over the entity's base. Lights with a non-finite position are left out.
+/// Whether the entity's light shines while the world plays, and where a character's look
+/// points: the simulation's word over the `light` component's `on` ([`crate::WorldRenderer::set_lamps`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Lamp {
+    /// Whether it shines: the simulation's word, `None` the component's own `on`.
+    pub on: Option<bool>,
+    /// The unit vector of the look of the character carrying it: a spot on a character points
+    /// that way. `None`: the entity's facing, level.
+    pub look: Option<[f64; 3]>,
+}
+
+/// Every `light` component of `world` that is on, in entity order, as the document has them
+/// (see [`spot_of`]).
 #[cfg(test)]
 pub(crate) fn spots(world: &gamecraft_world::World) -> Vec<Spot> {
-    world.entities().filter_map(spot_of).collect()
+    world
+        .entities()
+        .filter_map(|e| spot_of(e, None, None))
+        .collect()
 }
 
-/// The point light of one entity: `None` without a `light` component, when it is off or its
-/// position is not finite (see [`spots`]).
-pub(crate) fn spot_of(e: &Entity) -> Option<Spot> {
+/// The light of one entity as the document and the running world have it: `None` without a
+/// `light` component, when it is off (the lamp `lamp` says, else the component's `on`) or its
+/// position is not finite. A lantern at hand height beside a character (it moves with it),
+/// `offset_m` from the entity where the component says, over the top of a shape, else a metre
+/// over the entity's base. With a `cone_deg` it is a spot along the character's look (the
+/// lamp's `look`, else the entity's facing, level).
+pub(crate) fn spot_of(e: &Entity, lamp: Option<&Lamp>, look: Option<[f64; 3]>) -> Option<Spot> {
     let light = e.light()?;
-    if !light.on {
+    let on = lamp.and_then(|l| l.on).unwrap_or(light.on);
+    if !on {
         return None;
     }
-    let position = light_position(e);
-    position.is_finite().then(|| Spot {
+    let position = light_position(e, light);
+    if !position.is_finite() {
+        return None;
+    }
+    let cone = light.cone_deg.map(|cone| {
+        let look = look
+            .or_else(|| lamp.and_then(|l| l.look))
+            .filter(|v| v.iter().all(|c| c.is_finite()))
+            .map(DVec3::from_array)
+            .filter(|v| v.length() > 1e-9)
+            .map_or_else(|| level_facing(e.rotation_y_deg), |v| v.normalize());
+        (look.to_array(), cone)
+    });
+    Some(Spot {
         position: position.to_array(),
         color: light.color,
         lumens: light.intensity_cd.max(0.0) * 4.0 * std::f64::consts::PI,
         range_m: light.range_m,
+        cone,
     })
 }
 
-/// Where an entity's light shines from (see [`spots`]).
-fn light_position(e: &Entity) -> DVec3 {
+/// The unit vector of a facing, degrees counter-clockwise from north, level.
+fn level_facing(yaw_deg: f64) -> DVec3 {
+    let f = yaw_forward(yaw_deg);
+    DVec3::new(f.x, 0.0, f.z).normalize()
+}
+
+/// Where an entity's light shines from: `offset_m` from the entity's position in its own axes
+/// (x right, y up, -z forward) where the component says so (a spot on a character sits at its
+/// eye height over its feet when it names no offset); else a lantern at hand height beside a
+/// character, over the top of a shape, a metre over the base.
+fn light_position(e: &Entity, light: &gamecraft_world::Light) -> DVec3 {
     let base = DVec3::from_array(e.position);
+    if let Some(offset) = light.offset_m {
+        // Right of the facing: the facing turned a quarter clockwise seen from above.
+        let right = yaw_forward(e.rotation_y_deg - 90.0);
+        let forward = yaw_forward(e.rotation_y_deg);
+        return base + right * offset[0] + DVec3::Y * offset[1] - forward * offset[2];
+    }
+    if light.is_spot()
+        && let Some(c) = e.character()
+    {
+        // The eyes of a standing character, over its feet.
+        return base + DVec3::Y * c.height_m * EYE_HEIGHT_SHARE;
+    }
     if let Some(c) = e.character() {
         // Right of the facing: the facing turned a quarter clockwise seen from above.
         let right = yaw_forward(e.rotation_y_deg - 90.0);

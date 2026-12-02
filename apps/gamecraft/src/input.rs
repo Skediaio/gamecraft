@@ -39,7 +39,7 @@ pub use gamecraft_engine::controls::{LOOK_DEG_PER_PIXEL, MAX_LOOK_PIXELS, PITCH_
 /// turns `yaw_deg` and `pitch_deg`, or the head's while `free_look` is on; the stance's, the
 /// lean's and the pace's buttons and axes are turned into the simulation's fields); every
 /// other action that feeds `sim.input` is in [`InputRecord::extra`].
-const OWN_FIELDS: [&str; 19] = [
+const OWN_FIELDS: [&str; 21] = [
     "move_forward",
     "move_right",
     "look_x",
@@ -59,6 +59,8 @@ const OWN_FIELDS: [&str; 19] = [
     "lean_right",
     "lean_adjust",
     "free_look",
+    "zero_up",
+    "zero_down",
 ];
 
 /// The window's actions the window reads as a level from frame to frame, so their turning on
@@ -220,11 +222,21 @@ pub struct InputRecord {
     pub head_yaw_deg: f64,
     /// Free look: where the head looks, up from level, while `free_look` is held; 0 otherwise.
     pub head_pitch_deg: f64,
-    /// The other actions of the map that feed `sim.input` (`reload`, ...) that are no field of
-    /// the record's own, by name: a button is true or false, an axis its value. They are
-    /// stored only when the engine's `sim.input` lists the field ([`InputRecord::send`]):
-    /// until it does, the engine does not know them.
+    /// The other actions of the map that feed `sim.input` (`reload`, `fire_mode`,
+    /// `hold_breath`, `flashlight`, ...) that are no field of the record's own, by name: a
+    /// button is true or false, an axis its value. They are stored only when the engine's
+    /// `sim.input` lists the field ([`InputRecord::send`]): until it does, the engine does
+    /// not know them.
     pub extra: BTreeMap<&'static str, Value>,
+    /// One zero setting further (1) or nearer (-1) in this tick, as `zero_up` and `zero_down`
+    /// are on ([`Controls::record`]); 0 for none. The simulation moves the launcher's zero
+    /// one setting a tick while it is set.
+    pub zero_adjust: i8,
+    /// The actions a pack declares that are on now, by name with their value: a button that is
+    /// on is `true`, a held axis its value, a relative axis its change since the last tick;
+    /// one that is off is absent ([`Controls::record`]). The whole set is sent as `sim.input`'s
+    /// `actions` and replaces the one before: `{}` turns them all off.
+    pub actions: BTreeMap<String, Value>,
 }
 
 impl InputRecord {
@@ -258,6 +270,7 @@ impl InputRecord {
                 ("lean_adjust", json!(self.lean_adjust)),
                 ("head_yaw_deg", json!(self.head_yaw_deg)),
                 ("head_pitch_deg", json!(self.head_pitch_deg)),
+                ("zero_adjust", json!(self.zero_adjust)),
             ];
             if let Some(stance) = self.stance {
                 gated.push(("stance", json!(stance)));
@@ -266,6 +279,11 @@ impl InputRecord {
                 if listed(name) {
                     object.insert(name.to_string(), value);
                 }
+            }
+            // The pack's actions: the whole set, also empty, as the simulation replaces the
+            // one before with it.
+            if listed("actions") {
+                object.insert("actions".into(), json!(self.actions));
             }
             for (name, value) in &self.extra {
                 if listed(name) {
@@ -281,8 +299,10 @@ impl InputRecord {
     fn extras(value: impl Fn(&'static str, Kind) -> Value) -> BTreeMap<&'static str, Value> {
         ACTIONS
             .iter()
-            .filter(|a| a.output == Output::Input && !OWN_FIELDS.contains(&a.id))
-            .map(|a| (a.id, value(a.id, a.kind)))
+            .filter(|a| a.output == Output::Input && !OWN_FIELDS.contains(&a.id.as_ref()))
+            .map(|a: &'static gamecraft_engine::controls::Action| {
+                (a.id.as_ref(), value(a.id.as_ref(), a.kind))
+            })
             .collect()
     }
 
@@ -316,6 +336,8 @@ impl InputRecord {
                 Kind::Button => Value::Bool(false),
                 Kind::Axis | Kind::Relative => json!(0.0),
             }),
+            zero_adjust: 0,
+            actions: BTreeMap::new(),
         }
     }
 
@@ -359,7 +381,18 @@ pub struct Controls {
     actions: VecDeque<Action>,
     /// The modes' actions that fired and were not taken yet
     /// ([`Controls::take_mode_fired`]).
-    mode_fired: VecDeque<&'static str>,
+    mode_fired: VecDeque<String>,
+    /// The actions the map's files declare ([`ActionMap::declared`]), by name with their
+    /// kind: what [`Controls::record`] reads as `actions`.
+    declared: Vec<(String, Kind)>,
+}
+
+/// The actions the layers of `map` declare, by name with their kind, in the listing's order.
+fn declared_of(map: &ActionMap) -> Vec<(String, Kind)> {
+    map.declared()
+        .into_iter()
+        .map(|a| (a.id.to_string(), a.kind))
+        .collect()
 }
 
 impl Default for Controls {
@@ -376,6 +409,7 @@ impl Controls {
 
     /// As [`Controls::new`], with the map of a host (what its layers say).
     pub fn with_map(yaw_deg: f64, map: Arc<ActionMap>) -> Controls {
+        let declared = declared_of(&map);
         Controls {
             resolver: Resolver::new(&map),
             map,
@@ -394,6 +428,7 @@ impl Controls {
             jump_muted: false,
             actions: VecDeque::new(),
             mode_fired: VecDeque::new(),
+            declared,
         }
     }
 
@@ -406,6 +441,7 @@ impl Controls {
     /// Holds `map` from now on: a key held stays held, and nothing fires.
     pub fn set_map(&mut self, map: Arc<ActionMap>) {
         self.resolver.rebind(map.as_ref());
+        self.declared = declared_of(&map);
         self.map = map;
     }
 
@@ -624,8 +660,32 @@ impl Controls {
     /// The other actions of the window that fired since the last take, by id, in order: those
     /// no window action of this file stands for, as the keys of a mode of the window that is
     /// on (the game master's, `gamecraft-gm`). A mode reads them here and acts on them itself.
-    pub fn take_mode_fired(&mut self) -> Vec<&'static str> {
+    pub fn take_mode_fired(&mut self) -> Vec<String> {
         self.mode_fired.drain(..).collect()
+    }
+
+    /// The actions the map's files declare that are on now, by name with their value: a
+    /// button that is on is `true`, a held axis its value (-1 to 1, at rest 0), a relative
+    /// axis its change since the last tick; one that is off (a button let go, an axis at
+    /// rest, no change) is absent.
+    fn declared_on(&self) -> BTreeMap<String, Value> {
+        self.declared
+            .iter()
+            .filter_map(|(name, kind)| {
+                let value = match kind {
+                    Kind::Button => Value::Bool(self.resolver.level(name)),
+                    Kind::Axis => json!(self.resolver.axis(name)),
+                    Kind::Relative => json!(self.resolver.relative(name)),
+                };
+                let on = match kind {
+                    Kind::Button => value.as_bool().unwrap_or(false),
+                    Kind::Axis | Kind::Relative => {
+                        value.as_f64().is_some_and(|v| v.is_finite() && v != 0.0)
+                    }
+                };
+                on.then(|| (name.clone(), value))
+            })
+            .collect()
     }
 
     /// Whether the button action `action` is on now: held, toggled on, or inside its hold
@@ -640,6 +700,12 @@ impl Controls {
     /// ([`crate::keys::modifiers_changed`]) from one the window already has.
     pub fn is_held(&self, input: Input) -> bool {
         self.resolver.is_held(input)
+    }
+
+    /// Whether button `action` was pressed since the last tick, whatever is on now
+    /// ([`Resolver::pressed_since_tick`]): a press the simulation spends is sent again for it.
+    pub fn pressed_since_tick(&self, action: &str) -> bool {
+        self.resolver.pressed_since_tick(action)
     }
 
     /// Whether the aim button is held past a click: the window's `focus` action, on from the
@@ -667,12 +733,12 @@ impl Controls {
     /// action the window reads as a level ([`LEVELS`]) fires nothing here.
     fn collect(&mut self) {
         for id in self.resolver.take_fired() {
-            if LEVELS.contains(&id) {
+            if LEVELS.contains(&id.as_str()) {
                 continue;
             }
-            if let Some(action) = Action::of(id) {
+            if let Some(action) = Action::of(&id) {
                 self.actions.push_back(action);
-            } else if action_of(id).is_some_and(|a| a.output == Output::Window) {
+            } else if action_of(&id).is_some_and(|a| a.output == Output::Window) {
                 self.mode_fired.push_back(id);
             }
         }
@@ -738,6 +804,11 @@ impl Controls {
                 0.0
             },
             extra,
+            // The zero: one setting a tick while `zero_up` or `zero_down` is on (a press of
+            // either is one tick: both at once is nothing).
+            zero_adjust: i8::from(self.resolver.level("zero_up"))
+                - i8::from(self.resolver.level("zero_down")),
+            actions: self.declared_on(),
         }
     }
 

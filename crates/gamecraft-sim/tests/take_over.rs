@@ -728,7 +728,7 @@ fn a_hit_between_two_take_overs_is_in_the_hash() {
 /// Gives both simulations the same input and steps them the same.
 fn play(listed: &mut Sim, whole: &mut Sim, player: EntityId, input: Input, ticks: u32) {
     for sim in [listed, whole] {
-        sim.set_input(player, input).unwrap();
+        sim.set_input(player, input.clone()).unwrap();
         sim.step(ticks);
     }
 }

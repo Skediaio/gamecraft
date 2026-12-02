@@ -210,6 +210,7 @@ use gamecraft_world::{Entity, EntityId, Ground, HeightField, Launcher, WalkStyle
 pub use index::SpatialIndex;
 use serde::{Deserialize, Serialize};
 
+pub mod actions;
 pub mod aim;
 pub mod avoid;
 pub mod ballistics;
@@ -236,6 +237,7 @@ pub mod vault;
 pub mod vegetation;
 pub mod walk;
 pub mod water;
+pub mod weapon;
 pub mod zones;
 
 pub use behaviour::{Brain, BrainState};
@@ -251,6 +253,7 @@ pub use vault::{Vault, VaultKind};
 pub use vegetation::PlantSpecies;
 pub use walk::{MAX_WALK_CORNERS, MAX_WALK_REASON_CHARS, Stretch, Walk};
 pub use water::{WADE_FREE_DEPTH_M, WADE_MAX_DEPTH_M, WADE_SLOWEST_SHARE, refused, wade_share};
+pub use weapon::{Breath, Settings};
 
 use motion::{State, Stepped, Surroundings, clamp_to_disc};
 pub use zones::Limbs;
@@ -323,6 +326,18 @@ const HASH_MARK_TISSUE: u64 = 0x7155_0E00_7155_0E00;
 const HASH_MARK_BROKEN: u64 = 0xB406_3E47_B406_3E47;
 /// Marks the incapacitations a wound's clock still counts down to in the state hash.
 const HASH_MARK_PENDING_DOWN: u64 = 0xDA7A_CC10_5C0C_DA7A;
+/// Marks the actions a pack declares that are on for a character in the state hash (only
+/// while any is, so every world without them hashes as it did).
+const HASH_MARK_ACTIONS: u64 = 0xAC70_1A5A_C70A_1C75;
+/// Marks the settings of the launchers whose fire mode or zero an action set, and their
+/// triggers, in the state hash (only where any is kept).
+const HASH_MARK_SETTINGS: u64 = 0x5E77_1156_5E77_1156;
+/// Marks the breath held by characters and their recovery in the state hash (only while any
+/// is).
+const HASH_MARK_BREATH: u64 = 0xB8EA_7B8E_A7B8_EA70;
+/// Marks the lamps the simulation switched, against the document's word, in the state hash
+/// (only while any is).
+const HASH_MARK_LAMPS: u64 = 0x1A3D_1A3D_C0FF_EE01;
 
 /// Where a timer's countdown stands ([`Sim::start_timer`], [`Sim::stop_timer`]). Not in the
 /// document: a stopped simulation keeps none of it.
@@ -390,7 +405,7 @@ pub enum Face {
 }
 
 /// What a character is asked to do, until the record is replaced.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Input {
     /// -1 (back) to 1 (forward), along the facing.
@@ -452,6 +467,28 @@ pub struct Input {
     /// moves one step of the ladder ([`pace::STEPS`]) from the step nearest to it, as far as
     /// the ends. Default 0.
     pub pace_adjust: i8,
+    /// A press: the character's launcher steps to its next fire mode
+    /// (`docs/design/ballistics.md`, *Fire modes and zeroes*). True for the tick it is tried
+    /// and cleared then, whether or not the launcher has modes; a launcher without them keeps
+    /// firing as it did. Not part of the state hash: what it set is. Default false.
+    pub fire_mode: bool,
+    /// -1 (one setting nearer), 0 or 1 (one setting further): every tick it is set, the zero
+    /// of the character's launcher moves one setting along the list it declares
+    /// (`zeros_m`), as far as its ends; nothing without a list. Default 0.
+    pub zero_adjust: i8,
+    /// Held: the character holds its breath while it aims ([`weapon::BREATH_LIMIT_S`]): its
+    /// shots steady, then sway worse until its breath is back ([`weapon`] docs). Default
+    /// false.
+    pub hold_breath: bool,
+    /// A press: the character switches the `light` it carries on or off
+    /// (`docs/design/controls.md`, *The flashlight*). True for the tick it is tried and
+    /// cleared then, whether or not it carries one. Default false.
+    pub flashlight: bool,
+    /// The actions a pack declares that are on ([`actions`] docs): a button that is on is 1,
+    /// a held axis its value, a relative axis its change over the tick; one that is off is
+    /// absent. The whole set is the record's and holds until replaced. Empty by default, and
+    /// part of the state hash only while any is on for any character.
+    pub actions: actions::On,
 }
 
 impl Default for Input {
@@ -479,6 +516,11 @@ impl Default for Input {
             vault: false,
             pace: pace::DEFAULT,
             pace_adjust: 0,
+            fire_mode: false,
+            zero_adjust: 0,
+            hold_breath: false,
+            flashlight: false,
+            actions: actions::On::new(),
         }
     }
 }
@@ -699,6 +741,23 @@ pub struct Sim {
     /// the running world's text in pieces and the assets that collide. Shared while the
     /// simulation is only copied.
     still: Option<Arc<still::Still>>,
+    /// The actions a pack declares that are on for a character, in id order, kept from the
+    /// tick that saw them on ([`actions`]): only the characters with any. Part of the state
+    /// hash only while there is any ([`Sim::actions_on`]).
+    on: BTreeMap<EntityId, actions::On>,
+    /// The actions that turned on in the tick that just ran, `(who, name)`: what a trigger's
+    /// `action_went_on` reads ([`Sim::action_went_on`]). The tick's own; never hashed.
+    went_on: BTreeSet<(EntityId, String)>,
+    /// The settings of a launcher whose fire mode or zero an action set, or whose trigger
+    /// counts a burst, in id order ([`weapon::Settings`]): only where any is kept.
+    settings: BTreeMap<EntityId, Settings>,
+    /// The breath held by a character and its recovery ([`weapon::Breath`]): only the
+    /// characters with any.
+    breaths: BTreeMap<EntityId, Breath>,
+    /// The lamps the simulation switched against the document's word (`on`), by entity: what
+    /// [`Sim::lamp_on`] answers over the `light` component's own `on`. A lamp the document
+    /// says another thing of than it did goes back to the document's word.
+    lamps: BTreeMap<EntityId, bool>,
     /// The clock of the running world while it runs ([`clock`]): `None` for a world without a
     /// date and with the time scale 1, whose time stands still as it always did.
     clock: Option<clock::Clock>,
@@ -919,6 +978,11 @@ impl Sim {
             projectiles: Vec::new(),
             next_projectile: 1,
             magazines: BTreeMap::new(),
+            on: BTreeMap::new(),
+            went_on: BTreeSet::new(),
+            settings: BTreeMap::new(),
+            breaths: BTreeMap::new(),
+            lamps: BTreeMap::new(),
             fired: BTreeMap::new(),
             dry_pulled: BTreeSet::new(),
             brains: BTreeMap::new(),
@@ -1112,10 +1176,12 @@ impl Sim {
                 )));
             }
         }
+        let actions = actions::clean(&input.actions).map_err(SimError::BadInput)?;
         for (field, value) in [
             ("stance_adjust", input.stance_adjust),
             ("lean_adjust", input.lean_adjust),
             ("pace_adjust", input.pace_adjust),
+            ("zero_adjust", input.zero_adjust),
         ] {
             if !(-1..=1).contains(&value) {
                 return Err(SimError::BadInput(format!(
@@ -1158,6 +1224,7 @@ impl Sim {
                 } else {
                     pace::DEFAULT
                 },
+                actions,
                 ..input
             },
         );
@@ -1171,7 +1238,7 @@ impl Sim {
     /// Turns the input of `id` towards what it holds in `face`, if anything (see the crate
     /// docs, *Facing*).
     fn turn(&mut self, id: EntityId) {
-        let Some(input) = self.inputs.get(&id).copied() else {
+        let Some(input) = self.inputs.get(&id).cloned() else {
             return;
         };
         let Some(face) = input.face else {
@@ -1179,11 +1246,7 @@ impl Sim {
         };
         if matches!(face, Face::Entity { pitch: true, .. }) {
             // Before `me` is borrowed: the elevation of the launcher's zero is solved and kept.
-            let zero = self
-                .world
-                .entity(id)
-                .and_then(Entity::launcher)
-                .and_then(aim::Zero::of);
+            let zero = self.zero_in_use(id);
             self.cached_elevation(zero);
         }
         let Some(me) = self.world.entity(id) else {
@@ -1199,14 +1262,14 @@ impl Sim {
                 None => return,
             },
         };
-        let mut turned = input;
+        let mut turned = input.clone();
         if let Some(yaw) = behaviour::yaw_towards(me.position, to) {
             turned.yaw_deg = yaw;
         }
         if pitch && let Some(launcher) = me.launcher() {
             let from = combat::muzzle(me, launcher, &self.posture_or_default(id));
             // The allowance is the bore's; a zero already raises the bore over the look.
-            let elevation = self.zero_elevation_deg(launcher);
+            let elevation = self.zero_elevation_deg(id, launcher);
             turned.pitch_deg =
                 behaviour::aim_pitch_deg(from, to, launcher.muzzle_velocity_mps) - elevation;
         }
@@ -1397,18 +1460,63 @@ impl Sim {
         ))
     }
 
-    /// The elevation of the zero of `launcher`, degrees: how far its bore is raised over the
-    /// look so that its shot crosses the sight line at `zero_m` in still standard air
-    /// ([`aim::zero_elevation_deg`]); 0 without a `zero_m`. Solved the first time these
-    /// numbers are asked for and kept from then on ([`aim::Zero`]); derived data, never part
-    /// of the state hash.
-    pub fn zero_elevation_deg(&self, launcher: &Launcher) -> f64 {
-        aim::Zero::of(launcher).map_or(0.0, |zero| {
+    /// Where the character `id` looks while the world plays: the unit vector of its facing
+    /// turned with its head ([`Sim::looking_deg`]) and the tilt of its stored input
+    /// (`pitch_deg`), level without one; `None` when it is not a character. What the spot it
+    /// carries points along ([`Sim::lamps_switched`]).
+    pub fn look(&self, id: EntityId) -> Option<[f64; 3]> {
+        let yaw = self.looking_deg(id)?;
+        let pitch = self.inputs.get(&id).map_or(0.0, |i| {
+            if i.pitch_deg.is_finite() {
+                i.pitch_deg
+            } else {
+                0.0
+            }
+        });
+        Some(combat::aim_direction(yaw, pitch))
+    }
+
+    /// The elevation of the zero of the launcher of entity `id`, degrees: how far its bore is
+    /// raised over the look so that its shot crosses the sight line at the zero in use
+    /// (`zero_m`, or the setting of `zeros_m` the character's `zero_up` and `zero_down` chose:
+    /// [`Sim::zero_in_use`]) in still standard air ([`aim::zero_elevation_deg`]); 0 without a
+    /// zero. Solved the first time these numbers are asked for and kept from then on
+    /// ([`aim::Zero`]); derived data, never part of the state hash.
+    pub fn zero_elevation_deg(&self, id: EntityId, launcher: &Launcher) -> f64 {
+        self.zero_in_use_with(id, launcher).map_or(0.0, |zero| {
             self.zeros
                 .get(&zero.key())
                 .copied()
                 .unwrap_or_else(|| zero.elevation_deg())
         })
+    }
+
+    /// The zero the launcher of entity `id` aims with: the setting of its `zeros_m` the
+    /// character chose ([`weapon::Settings`]), else `zero_m`; `None` when it has neither or
+    /// when what the character chose is past the list.
+    fn zero_in_use_with(&self, id: EntityId, launcher: &Launcher) -> Option<aim::Zero> {
+        // Without kept settings the character is on the ones it starts on: the launcher's own
+        // zero, else the first of its list.
+        let zero_m = match self.settings.get(&id) {
+            Some(settings) => settings.zero_m(launcher)?,
+            None => Settings::new(launcher).zero_m(launcher)?,
+        };
+        Some(aim::Zero::at(launcher, zero_m))
+    }
+
+    /// [`Sim::zero_in_use_with`] for the entity's own launcher.
+    fn zero_in_use(&self, id: EntityId) -> Option<aim::Zero> {
+        self.world
+            .entity(id)
+            .and_then(Entity::launcher)
+            .and_then(|launcher| self.zero_in_use_with(id, launcher))
+    }
+
+    /// The range of the zero the launcher of entity `id` aims with, metres: the setting of its
+    /// `zeros_m` the character's `zero_up` and `zero_down` chose, else its `zero_m`; `None`
+    /// without a zero.
+    pub fn zero_range(&self, id: EntityId) -> Option<f64> {
+        self.zero_in_use(id).map(|zero| zero.zero_m)
     }
 
     /// [`Sim::zero_elevation_deg`] from the numbers of a zero (`None`: nothing to raise),
@@ -1456,7 +1564,15 @@ impl Sim {
             .entity(id)
             .and_then(Entity::character)
             .map_or(0.0, |c| c.walk_speed_mps);
-        body.posture.spread(speed, walk)
+        // The breath the character holds: a share of exactly 1 with nothing held and nothing
+        // to recover, so a world that never holds it shoots as it did, bit for bit.
+        body.posture.spread(speed, walk) * self.breath_share(id)
+    }
+
+    /// The multiple of the spread the character `id`'s shots take from its breath
+    /// ([`weapon::Breath::spread`]): exactly 1 while it holds none and has none to recover.
+    fn breath_share(&self, id: EntityId) -> f64 {
+        self.breaths.get(&id).map_or(1.0, Breath::spread)
     }
 
     /// The index of what a ray or a character can meet in the running world
@@ -1584,11 +1700,7 @@ impl Sim {
         pitch_deg: Option<f64>,
     ) -> Result<u64, SimError> {
         // Before the entity is borrowed: the elevation of its zero is solved and kept.
-        let zero = self
-            .world
-            .entity(id)
-            .and_then(Entity::launcher)
-            .and_then(aim::Zero::of);
+        let zero = self.zero_in_use(id);
         let elevation_deg = self.cached_elevation(zero);
         let entity = self.world.entity(id).ok_or(SimError::NoEntity(id))?;
         let launcher = entity.launcher().ok_or(SimError::NoLauncher(id))?;
@@ -1856,11 +1968,7 @@ impl Sim {
                 continue;
             }
             // Before `me` is borrowed: the elevation of its zero is solved and kept.
-            let zero = self
-                .world
-                .entity(id)
-                .and_then(Entity::launcher)
-                .and_then(aim::Zero::of);
+            let zero = self.zero_in_use(id);
             let elevation_deg = self.cached_elevation(zero);
             let Some(brain) = self.brains.get(&id) else {
                 continue;
@@ -1928,20 +2036,15 @@ impl Sim {
         }
     }
 
-    /// The launchers wait a tick, and those whose character holds `fire` shoot.
+    /// The launchers wait a tick, and those whose character holds `fire` shoot: as their mode
+    /// says ([`weapon::Trigger::pull`]) where they declare modes, else while `fire` is held.
     fn shoot(&mut self) -> Vec<EventKind> {
         let mut events = Vec::new();
         let ids: Vec<EntityId> = self.magazines.keys().copied().collect();
         for id in ids {
-            let Some(zero) = self
-                .world
-                .entity(id)
-                .and_then(Entity::launcher)
-                .map(aim::Zero::of)
-            else {
-                continue;
-            };
-            // Before the entity is borrowed: the elevation of its zero is solved and kept.
+            // Before the entity is borrowed: the elevation of its zero is solved and kept
+            // (`None`: a launcher without a zero raises its bore by nothing).
+            let zero = self.zero_in_use(id);
             let elevation_deg = self.cached_elevation(zero);
             let Some(entity) = self.world.entity(id) else {
                 continue;
@@ -1953,21 +2056,41 @@ impl Sim {
                 continue;
             };
             magazine.wait(DT, launcher);
-            let input = self.inputs.get(&id).copied();
+            let input = self.inputs.get(&id).cloned();
             let posture = self.posture_or_default(id);
             // A wounded arm shoots worse and cannot aim; sound limbs change nothing (a share
-            // of exactly 1).
+            // of exactly 1). The breath the character holds steadies the shot, or sways it
+            // once spent.
             let limbs = self.limbs_of(id);
             let spread = self.spread(id) * limbs.spread_share();
             // A body on a vault fires nothing and aims at nothing.
             let vaulting = self.bodies.get(&id).is_some_and(|b| b.vaulting.is_some());
-            let wants = entity.character().is_some()
+            let live = entity.character().is_some()
                 && !entity.is_down()
                 && !vaulting
-                && input.is_some_and(|i| i.fire)
                 && self.projectiles.len() < combat::MAX_PROJECTILES;
+            let held = input.as_ref().is_some_and(|i| i.fire);
+            // A launcher with fire modes has a trigger: what its mode makes of the press and
+            // the hold. It is kept (and hashed) from the first tick `fire` is held.
+            let mut trigger: Option<(Settings, weapon::Pull, bool)> = None;
+            let wants =
+                if launcher.fire_modes.is_some() && (held || self.settings.contains_key(&id)) {
+                    let mut kept = self
+                        .settings
+                        .get(&id)
+                        .copied()
+                        .unwrap_or_else(|| Settings::new(launcher));
+                    let pull = kept
+                        .trigger
+                        .pull(held, kept.mode(launcher), launcher.burst());
+                    let fires = live && pull.fires();
+                    trigger = Some((kept, pull, fires));
+                    fires
+                } else {
+                    live && held
+                };
             if wants
-                && let Some(i) = input
+                && let Some(i) = input.as_ref()
                 && let Some((projectile, fired)) = combat::try_fire(
                     &self.field(),
                     entity,
@@ -1990,6 +2113,9 @@ impl Sim {
                 let source = self.shot_source(entity, launcher, point);
                 self.next_projectile = self.next_projectile.saturating_add(1);
                 self.projectiles.push(projectile);
+                if let Some((kept, pull, _)) = trigger.as_mut() {
+                    kept.trigger.shot(*pull);
+                }
                 self.record(id, self.tick.saturating_add(1), fired, point);
                 self.reveal(id);
                 // Heard from the start of the tick, when the round starts flying.
@@ -2002,6 +2128,9 @@ impl Sim {
                 }
             } else {
                 self.dry_pulled.remove(&id);
+            }
+            if let Some((kept, _, _)) = trigger {
+                self.settings.insert(id, kept);
             }
             self.magazines.insert(id, magazine);
         }
@@ -2087,6 +2216,84 @@ impl Sim {
         self.bodies.get(&id)
     }
 
+    /// The actions a pack declares that are on for the character `id`, by name with their
+    /// values ([`actions`] docs); `None` while none is.
+    pub fn actions_on(&self, id: EntityId) -> Option<&actions::On> {
+        self.on.get(&id)
+    }
+
+    /// The value of the action `name` of the character `id`: 1 for a button that is on, an
+    /// axis's value, 0 when it is off or the entity is no character.
+    pub fn action_value(&self, id: EntityId, name: &str) -> f64 {
+        self.on
+            .get(&id)
+            .and_then(|on| on.get(name))
+            .copied()
+            .unwrap_or(0.0)
+    }
+
+    /// Whether the action `name` of the character `id` turned on in the tick that just ran
+    /// ([`Sim::step`]): false before the first tick, for one that stayed on, and for one that
+    /// is off.
+    pub fn action_went_on(&self, id: EntityId, name: &str) -> bool {
+        self.went_on.contains(&(id, name.to_string()))
+    }
+
+    /// Every `(character, name)` of the actions that turned on in the tick that just ran, in
+    /// id and name order: what an expression's `action_went_on` reads.
+    pub fn actions_went_on(&self) -> &BTreeSet<(EntityId, String)> {
+        &self.went_on
+    }
+
+    /// The settings of the launcher of entity `id` as far as an action set them or its
+    /// trigger counts ([`weapon::Settings`]): `None` while none is kept (nothing was pressed
+    /// and `fire` was never held with modes declared).
+    pub fn settings(&self, id: EntityId) -> Option<Settings> {
+        self.settings.get(&id).copied()
+    }
+
+    /// The fire mode the launcher of entity `id` is on: the first of its `fire_modes`, or
+    /// the one the `fire_mode` action stepped to; `None` for a launcher without modes.
+    pub fn fire_mode(&self, id: EntityId) -> Option<gamecraft_world::FireMode> {
+        let launcher = self.world.entity(id).and_then(Entity::launcher)?;
+        launcher.fire_modes.as_ref()?;
+        let settings = self
+            .settings
+            .get(&id)
+            .copied()
+            .unwrap_or_else(|| Settings::new(launcher));
+        Some(settings.mode(launcher))
+    }
+
+    /// The breath of the character `id`: how long it has held it and how long before it is
+    /// back ([`weapon::Breath`]); `None` while nothing is held and nothing is to recover.
+    pub fn breath(&self, id: EntityId) -> Option<Breath> {
+        self.breaths.get(&id).copied()
+    }
+
+    /// Whether the lamp of entity `id` shines while the world plays: the word of the
+    /// simulation where the `flashlight` action switched it, else the `light` component's own
+    /// `on`; `false` without a light.
+    pub fn lamp_on(&self, id: EntityId) -> bool {
+        self.lamp_on_in(&self.world, id)
+    }
+
+    /// [`Sim::lamp_on`] of the entities of `world` as it stands.
+    fn lamp_on_in(&self, world: &gamecraft_world::World, id: EntityId) -> bool {
+        self.lamps.get(&id).copied().unwrap_or_else(|| {
+            world
+                .entity(id)
+                .and_then(Entity::light)
+                .is_some_and(|light| light.on)
+        })
+    }
+
+    /// Every lamp the simulation switched against the document's word, by entity with whether
+    /// it shines: what whoever draws the running world asks [`Sim::lamp_on`] with.
+    pub fn lamps_switched(&self) -> &BTreeMap<EntityId, bool> {
+        &self.lamps
+    }
+
     /// The incapacitation a wound's clock counts down to for the character `id`
     /// ([`PendingDown`]): `None` while none runs for it (sound, or down already).
     pub fn pending_down(&self, id: EntityId) -> Option<&PendingDown> {
@@ -2110,12 +2317,16 @@ impl Sim {
             // before anything is decided or moved: from this tick on the character is down.
             let stepping = self.tick.saturating_add(1);
             let mut downs = self.expire_pending(stepping);
+            // The actions that turn on in this tick are this tick's.
+            self.went_on.clear();
             // A reveal ends with the tick it was counted to.
             self.revealed.retain(|_, until| *until > self.tick);
             self.think();
             self.turn_all();
             self.adjust_stances();
             self.adjust_paces();
+            self.adjust_zeroes();
+            self.breathe();
             self.stand_to_jump();
             // The characters that steer give way to the others this tick ([`avoid`]).
             let crowd = avoid::Crowd::gather(
@@ -2136,6 +2347,8 @@ impl Sim {
                 water: &self.water,
             };
             let mut vaults: Vec<EventKind> = Vec::new();
+            // The lamps the `flashlight` action switched in this tick.
+            let mut lamps: Vec<EventKind> = Vec::new();
             // Who landed from a fall in this tick, and how fast.
             let mut landings: Vec<(EntityId, f64)> = Vec::new();
             for &id in &ids {
@@ -2156,9 +2369,9 @@ impl Sim {
                     state.body.vaulting = None;
                     None
                 } else {
-                    self.inputs.get(&id).copied()
+                    self.inputs.get(&id).cloned()
                 };
-                if let Some(i) = input
+                if let Some(i) = input.as_ref()
                     && i.vault
                 {
                     // The press is spent on this tick, a vault or none: held on, it does
@@ -2180,6 +2393,42 @@ impl Sim {
                             height_m: vault.height_m(),
                         });
                         state.body.vaulting = Some(vault);
+                    }
+                }
+                // The presses of the fire mode and of the lamp are spent on this tick, a
+                // change or none: held on, they do nothing until they are true again.
+                if let Some(i) = input.as_ref() {
+                    if i.fire_mode
+                        && let Some(launcher) = entity.launcher()
+                        && launcher.fire_modes.is_some()
+                    {
+                        if let Some(stored) = self.inputs.get_mut(&id) {
+                            stored.fire_mode = false;
+                        }
+                        let mut settings = self
+                            .settings
+                            .get(&id)
+                            .copied()
+                            .unwrap_or_else(|| Settings::new(launcher));
+                        settings.next_mode(launcher);
+                        self.settings.insert(id, settings);
+                    }
+                    if i.flashlight && entity.light().is_some() {
+                        if let Some(stored) = self.inputs.get_mut(&id) {
+                            stored.flashlight = false;
+                        }
+                        let on = !self.lamp_on_in(&self.world, id);
+                        // Back on the document's word: nothing is kept (or hashed) for it.
+                        if entity.light().is_some_and(|light| light.on == on) {
+                            self.lamps.remove(&id);
+                        } else {
+                            self.lamps.insert(id, on);
+                        }
+                        lamps.push(EventKind::Lamp {
+                            who: id,
+                            target: id,
+                            on,
+                        });
                     }
                 }
                 // One that gives way walks the course chosen for it and is kept out of the
@@ -2217,6 +2466,7 @@ impl Sim {
             // taken this tick (gathered first, started last, so the cap counts the shots and
             // the impacts before them).
             let steps = self.footsteps();
+            let actions = self.sync_actions();
             let shots = self.shoot();
             let hits = self.fly();
             let cracks = std::mem::take(&mut self.cracks);
@@ -2232,6 +2482,12 @@ impl Sim {
                 self.push_event(tick, kind);
             }
             for kind in vaults {
+                self.push_event(tick, kind);
+            }
+            for kind in actions {
+                self.push_event(tick, kind);
+            }
+            for kind in lamps {
                 self.push_event(tick, kind);
             }
             for kind in falls {
@@ -2532,6 +2788,100 @@ impl Sim {
                 input.pace = pace;
             }
         }
+    }
+
+    /// Every tick an input holds `zero_adjust`, the zero of its character's launcher moves one
+    /// setting along the list the launcher declares, as far as its ends ([`weapon`] docs). A
+    /// launcher without a list keeps its fixed zero, and nothing is kept for it.
+    fn adjust_zeroes(&mut self) {
+        let steps: Vec<(EntityId, i8)> = self
+            .inputs
+            .iter()
+            .filter(|(_, i)| i.zero_adjust != 0)
+            .filter(|(id, _)| self.world.entity(**id).is_some_and(|e| !e.is_down()))
+            .map(|(id, i)| (*id, i.zero_adjust))
+            .collect();
+        for (id, step) in steps {
+            let Some(launcher) = self.world.entity(id).and_then(Entity::launcher) else {
+                continue;
+            };
+            if launcher.zeros_m.is_none() {
+                continue;
+            }
+            let mut settings = self
+                .settings
+                .get(&id)
+                .copied()
+                .unwrap_or_else(|| Settings::new(launcher));
+            settings.step_zero(launcher, step);
+            self.settings.insert(id, settings);
+        }
+    }
+
+    /// Every character that holds its breath, or has a breath to get back, takes one tick of
+    /// it ([`weapon::Breath::step`]): the breath steadies while the character holds it and
+    /// aims, and is spent and recovered as its own rule says. A character that is down holds
+    /// nothing. A breath back to nothing is not kept.
+    fn breathe(&mut self) {
+        let steps: Vec<(EntityId, bool)> = self
+            .inputs
+            .iter()
+            .filter(|(id, i)| i.hold_breath || self.breaths.contains_key(id))
+            .filter(|(id, i)| {
+                !i.hold_breath || self.world.entity(**id).is_some_and(|e| !e.is_down())
+            })
+            .map(|(id, i)| (*id, i.hold_breath && i.aiming))
+            .collect();
+        for (id, holding) in steps {
+            let mut breath = self.breaths.get(&id).copied().unwrap_or_default();
+            breath.step(holding);
+            if breath.is_default() {
+                self.breaths.remove(&id);
+            } else {
+                self.breaths.insert(id, breath);
+            }
+        }
+    }
+
+    /// The actions a pack declares, brought up to date with the inputs of the tick: what is
+    /// on for each character is kept ([`Sim::actions_on`]), and for every action that turned
+    /// on or off since the tick before an `action` event, in id order of the characters and
+    /// name order within one. A character that is down has none on. The ones that turned on
+    /// are this tick's ([`Sim::action_went_on`]).
+    fn sync_actions(&mut self) -> Vec<EventKind> {
+        let mut events = Vec::new();
+        let ids: Vec<EntityId> = self
+            .bodies
+            .keys()
+            .copied()
+            .chain(self.on.keys().copied())
+            .collect::<BTreeSet<EntityId>>()
+            .into_iter()
+            .collect();
+        for id in ids {
+            let after = match self.world.entity(id).filter(|e| !e.is_down()) {
+                Some(_) => self.inputs.get(&id).map_or_default(|i| i.actions.clone()),
+                None => actions::On::new(),
+            };
+            let before = self.on.get(&id).cloned().unwrap_or_default();
+            for (name, on, value) in actions::edges(&before, &after) {
+                if on {
+                    self.went_on.insert((id, name.clone()));
+                }
+                events.push(EventKind::Action {
+                    who: id,
+                    name,
+                    on,
+                    value,
+                });
+            }
+            if after.is_empty() {
+                self.on.remove(&id);
+            } else {
+                self.on.insert(id, after);
+            }
+        }
+        events
     }
 
     /// `jump` held while the stance asked for is not standing asks for standing tall instead,
@@ -2904,6 +3254,33 @@ impl Sim {
         let zone_ids: BTreeSet<EntityId> = self.watch.zones.iter().copied().collect();
         self.inside
             .retain(|(who, zone)| self.bodies.contains_key(who) && zone_ids.contains(zone));
+        // The actions on for a character, its breath and its launcher's settings belong to
+        // what still has them; the settings of a launcher that no longer declares modes or
+        // zeroes are not kept.
+        self.on
+            .retain(|id, on| !on.is_empty() && self.bodies.contains_key(id));
+        self.breaths
+            .retain(|id, b| !b.is_default() && self.bodies.contains_key(id));
+        self.settings.retain(|id, _| {
+            world
+                .entity(*id)
+                .and_then(Entity::launcher)
+                .is_some_and(|l| l.fire_modes.is_some() || l.zeros_m.is_some())
+        });
+        // A lamp the simulation switched follows the document again when the document says
+        // another thing than it did (a command set the light), or the entity lost its light.
+        self.lamps.retain(|id, on| {
+            let Some(light) = world.entity(*id).and_then(Entity::light) else {
+                return false;
+            };
+            if *on == light.on {
+                return false;
+            }
+            !running
+                .entity(*id)
+                .and_then(Entity::light)
+                .is_some_and(|before| before.on != light.on)
+        });
         self.held.retain(|who| self.bodies.contains_key(who));
         // The index changes only for the entities the change touched, and is built again
         // when nothing can be kept.
@@ -3545,6 +3922,10 @@ impl Sim {
         self.hash_stance(&mut hasher);
         self.hash_pace(&mut hasher);
         self.hash_aiming(&mut hasher);
+        self.hash_actions(&mut hasher);
+        self.hash_settings(&mut hasher);
+        self.hash_breaths(&mut hasher);
+        self.hash_lamps(&mut hasher);
         self.hash_limbs(&mut hasher);
         self.hash_fractures(&mut hasher);
         self.hash_pending_downs(&mut hasher);
@@ -3686,7 +4067,7 @@ impl Sim {
             .bodies
             .iter()
             .filter_map(|(id, body)| {
-                let input = self.inputs.get(id).copied().unwrap_or_default();
+                let input = self.inputs.get(id).cloned().unwrap_or_default();
                 let asked = input.stance != Stance::Stand
                     || input.stance_height != 1.0
                     || input.stance_adjust != 0
@@ -3773,6 +4154,72 @@ impl Sim {
         hasher.write_u64(HASH_MARK_AIMING);
         for id in &aiming {
             hasher.write_u64(id.0);
+        }
+    }
+
+    /// The actions a pack declares that are on for a character, in id order with each name and
+    /// value in name order, written only while any is on: a world, script or journal without
+    /// them hashes as it did before they existed ([`actions`] docs).
+    fn hash_actions(&self, hasher: &mut StateHasher) {
+        if self.on.is_empty() {
+            return;
+        }
+        hasher.write_u64(HASH_MARK_ACTIONS);
+        hasher.write_u64(self.on.len() as u64);
+        for (id, on) in &self.on {
+            hasher.write_u64(id.0);
+            hasher.write_u64(on.len() as u64);
+            for (name, value) in on {
+                hasher.write_str(name);
+                hasher.write_f64(*value);
+            }
+        }
+    }
+
+    /// The settings of the launchers whose fire mode or zero an action set, and their
+    /// triggers, in id order, written only where any is kept: a world that never presses them
+    /// hashes as it did ([`weapon::Settings`]).
+    fn hash_settings(&self, hasher: &mut StateHasher) {
+        if self.settings.is_empty() {
+            return;
+        }
+        hasher.write_u64(HASH_MARK_SETTINGS);
+        hasher.write_u64(self.settings.len() as u64);
+        for (id, settings) in &self.settings {
+            hasher.write_u64(id.0);
+            hasher.write_u64(u64::from(settings.mode));
+            hasher.write_u64(u64::from(settings.zero));
+            hasher.write_bool(settings.trigger.held_before);
+            hasher.write_u64(u64::from(settings.trigger.burst_left));
+        }
+    }
+
+    /// The breath held by each character and its recovery, in id order, written only while any
+    /// is: a world that never holds its breath hashes as it did ([`weapon::Breath`]).
+    fn hash_breaths(&self, hasher: &mut StateHasher) {
+        if self.breaths.is_empty() {
+            return;
+        }
+        hasher.write_u64(HASH_MARK_BREATH);
+        hasher.write_u64(self.breaths.len() as u64);
+        for (id, breath) in &self.breaths {
+            hasher.write_u64(id.0);
+            hasher.write_f64(breath.held_s);
+            hasher.write_f64(breath.recover_s);
+        }
+    }
+
+    /// The lamps the simulation switched against the document's word, in id order, written
+    /// only while any is: a world where nobody switches a lamp hashes as it did.
+    fn hash_lamps(&self, hasher: &mut StateHasher) {
+        if self.lamps.is_empty() {
+            return;
+        }
+        hasher.write_u64(HASH_MARK_LAMPS);
+        hasher.write_u64(self.lamps.len() as u64);
+        for (id, on) in &self.lamps {
+            hasher.write_u64(id.0);
+            hasher.write_bool(*on);
         }
     }
 

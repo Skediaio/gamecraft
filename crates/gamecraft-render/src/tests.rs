@@ -941,6 +941,8 @@ fn lit_world() -> World {
         intensity_cd: 50.0,
         range_m: 8.0,
         on: true,
+
+        ..Light::default()
     };
     // 1: a character carrying a lantern, facing east (yaw -90).
     add(

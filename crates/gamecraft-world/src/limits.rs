@@ -337,3 +337,30 @@ pub const BODY_MASS_MIN_KG: f64 = 0.001;
 pub const BODY_MASS_MAX_KG: f64 = 1.0e9;
 /// Most friction a rigid body's component names (rubber on dry concrete is about 1.2).
 pub const BODY_FRICTION_MAX: f64 = 2.0;
+
+/// Most characters in the name of an action a pack declares (`docs/design/controls.md`, *A
+/// pack's own actions*).
+pub const MAX_ACTION_NAME_CHARS: usize = 64;
+
+/// Whether `name` is the name of an action a pack declares: 1 to [`MAX_ACTION_NAME_CHARS`]
+/// characters, a lowercase letter, then lowercase letters, digits and `_`. The same rule for a
+/// controls file, an input's `actions` and a trigger's `action` event.
+pub fn is_action_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !first.is_ascii_lowercase() {
+        return false;
+    }
+    let mut len = 1;
+    for c in chars {
+        len += 1;
+        if len > MAX_ACTION_NAME_CHARS
+            || !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        {
+            return false;
+        }
+    }
+    true
+}
