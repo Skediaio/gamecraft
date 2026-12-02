@@ -310,3 +310,120 @@ pub fn advance(flight: Flight, bc: f64, air: &Air) -> Flight {
         velocity: [nx, ny, nz],
     }
 }
+
+/// Longest simulated flight of [`flight_table`], seconds.
+const MAX_FLIGHT_TABLE_TIME_S: f64 = 60.0;
+/// Cap on rows returned by [`flight_table`], so a tiny `step_m` never exhausts memory.
+const MAX_FLIGHT_TABLE_ROWS: usize = 100_000;
+
+/// One row of a launcher's flight table at a horizontal range.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FlightRow {
+    /// Horizontal range downrange from the muzzle, metres.
+    pub range_m: f64,
+    /// Time of flight from the muzzle to `range_m`, seconds.
+    pub time_s: f64,
+    /// Projectile speed magnitude at `range_m`, metres per second.
+    pub speed_mps: f64,
+    /// Vertical drop below the muzzle's height, metres (positive downwards).
+    pub drop_m: f64,
+}
+
+/// Speed magnitude of velocity `v`, metres per second.
+fn speed_mps(v: [f64; 3]) -> f64 {
+    let [vx, vy, vz] = v;
+    (vx * vx + vy * vy + vz * vz).sqrt()
+}
+
+/// Flies one level shot from the origin along `-Z` through still `air` using [`advance`]
+/// (substep [`SUBSTEP_S`]) and returns a row at each multiple of `step_m` up to
+/// `max_range_m` (including `0.0`), stopping once the horizontal range passes `max_range_m`
+/// or the flight time passes 60 s.
+///
+/// Linearly interpolates time, speed magnitude and vertical drop between the two substeps that
+/// bracket each multiple of `step_m`. Returns an empty `Vec` on invalid input (any non-finite
+/// number, `step_m <= 0`, `max_range_m < step_m`, `muzzle_velocity_mps <= 0`,
+/// `ballistic_coefficient <= 0`, or negative air density or speed of sound).
+pub fn flight_table(
+    muzzle_velocity_mps: f64,
+    ballistic_coefficient: f64,
+    air: &Air,
+    step_m: f64,
+    max_range_m: f64,
+) -> Vec<FlightRow> {
+    let air_valid = air.density_kg_m3.is_finite()
+        && air.density_kg_m3 >= 0.0
+        && air.speed_of_sound_mps.is_finite()
+        && air.speed_of_sound_mps >= 0.0
+        && air.wind_mps.iter().all(|w| w.is_finite());
+    if !(muzzle_velocity_mps.is_finite()
+        && muzzle_velocity_mps > 0.0
+        && ballistic_coefficient.is_finite()
+        && ballistic_coefficient > 0.0
+        && step_m.is_finite()
+        && step_m > 0.0
+        && max_range_m.is_finite()
+        && max_range_m >= step_m
+        && air_valid)
+    {
+        return Vec::new();
+    }
+
+    let mut rows = vec![FlightRow {
+        range_m: 0.0,
+        time_s: 0.0,
+        speed_mps: muzzle_velocity_mps,
+        drop_m: 0.0,
+    }];
+
+    let mut flight = Flight {
+        position: [0.0, 0.0, 0.0],
+        velocity: [0.0, 0.0, -muzzle_velocity_mps],
+    };
+    let mut substep: u32 = 0;
+    let mut next_index: u32 = 1;
+
+    loop {
+        let t0 = f64::from(substep) * SUBSTEP_S;
+        if t0 >= MAX_FLIGHT_TABLE_TIME_S {
+            break;
+        }
+        let next = advance(flight, ballistic_coefficient, air);
+        let [_, y0, z0] = flight.position;
+        let [_, y1, z1] = next.position;
+        let r0 = -z0;
+        let r1 = -z1;
+        let s0 = speed_mps(flight.velocity);
+        let s1 = speed_mps(next.velocity);
+        let drop0 = -y0;
+        let drop1 = -y1;
+        if !(r1.is_finite() && s1.is_finite() && drop1.is_finite()) || r1 <= r0 {
+            break;
+        }
+        let dr = r1 - r0;
+        loop {
+            if rows.len() >= MAX_FLIGHT_TABLE_ROWS {
+                return rows;
+            }
+            let target_range = f64::from(next_index) * step_m;
+            if target_range > max_range_m || target_range > r1 {
+                break;
+            }
+            let k = (target_range - r0) / dr;
+            rows.push(FlightRow {
+                range_m: target_range,
+                time_s: t0 + k * SUBSTEP_S,
+                speed_mps: s0 + k * (s1 - s0),
+                drop_m: drop0 + k * (drop1 - drop0),
+            });
+            next_index += 1;
+        }
+        if r1 > max_range_m || f64::from(next_index) * step_m > max_range_m {
+            break;
+        }
+        flight = next;
+        substep += 1;
+    }
+
+    rows
+}
