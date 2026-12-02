@@ -15,6 +15,8 @@ The VisionCraft crates are fetched by Cargo from <https://github.com/Skediaio/vi
 
 ```sh
 cargo xtask ci        # fmt, clippy, tests, layers, wasm: the gate
+cargo xtask ci --no-gpu-tests   # the same without the picture tests (CI's `check` job)
+cargo xtask gpu-tests --shard 1/4   # a fourth of the picture tests (CI's `gpu-tests` job)
 cargo xtask layers    # the layering and dependency rules of AGENTS.md
 cargo xtask wasm      # cargo check for wasm32-unknown-unknown, layers L0 to L4 and the window app
 cargo xtask release-check v0.1.0   # a release tag against the manifest, with its notes

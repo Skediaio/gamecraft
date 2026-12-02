@@ -1,7 +1,8 @@
-//! `cargo xtask layers | wasm | wasm-hash | ci | release-check | appimage`: the workspace's own
+//! `cargo xtask layers | wasm | wasm-hash | ci | gpu-tests | release-check | appimage`: the workspace's own
 //! checks, and the AppImage of a release.
 
 mod appimage;
+mod gpu_tests;
 mod layers;
 mod release_check;
 mod wasm_hash;
@@ -9,14 +10,18 @@ mod wasm_hash;
 use std::collections::BTreeMap;
 use std::process::{Command, ExitCode};
 
-const USAGE: &str = "usage: cargo xtask <layers|wasm|wasm-hash|ci|release-check|appimage>
+const USAGE: &str = "usage: cargo xtask <layers|wasm|wasm-hash|ci|gpu-tests|release-check|appimage>
   layers        check the layer table, forbidden dependencies and workspace lints
   wasm          cargo check --target wasm32-unknown-unknown for layers L0 to L4 and the
                 window app (its page is wasm-only code), the window again without its
                 default features (an extension off)
   wasm-hash     the determinism scenarios natively and as wasm in Node, every hash compared
                 (needs Node and the wasm-bindgen CLI 0.2.129, on PATH or in GAMECRAFT_WASM_BINDGEN)
-  ci            fmt, clippy, tests, layers and wasm, stopping at the first failure
+  ci [--no-gpu-tests]
+                fmt, clippy, tests, layers and wasm, stopping at the first failure; with
+                --no-gpu-tests the GPU-heavy test binaries (xtask/src/gpu_tests.rs) are left out
+  gpu-tests --shard N/M [--dry-run] [-- <test harness args>]
+                one of M shards of those GPU-heavy test binaries (CI runs them as parallel jobs)
   release-check <tag> [--main-ref <ref>]
                 check a release tag against the manifest of its commit and print the release
                 notes (docs/releasing.md); with --main-ref, a release tag's commit must be on
@@ -34,7 +39,17 @@ fn main() -> ExitCode {
         (Some("layers"), None) => run_layers(),
         (Some("wasm"), None) => run_wasm(),
         (Some("wasm-hash"), None) => wasm_hash::run(&cargo()),
-        (Some("ci"), None) => run_ci(),
+        (Some("ci"), extra) => ci_flags(
+            extra
+                .into_iter()
+                .flat_map(|(first, rest)| std::iter::once(first).chain(rest)),
+        )
+        .and_then(run_ci),
+        (Some("gpu-tests"), extra) => gpu_tests::main(
+            extra
+                .into_iter()
+                .flat_map(|(first, rest)| std::iter::once(first).chain(rest)),
+        ),
         // The two commands with arguments of their own.
         (Some("release-check"), Some((first, rest))) => {
             release_check::main(std::iter::once(first).chain(rest))
@@ -150,8 +165,32 @@ fn run_wasm() -> Result<(), String> {
     Ok(())
 }
 
-fn run_ci() -> Result<(), String> {
+/// The arguments of `cargo xtask ci`: whether the GPU-heavy test binaries run too.
+fn ci_flags(args: impl Iterator<Item = String>) -> Result<bool, String> {
+    let mut with_gpu = true;
+    for arg in args {
+        match arg.as_str() {
+            "--no-gpu-tests" => with_gpu = false,
+            _ => return Err(format!("Unknown argument `{arg}`.\n{USAGE}")),
+        }
+    }
+    Ok(with_gpu)
+}
+
+/// `cargo xtask ci`; without `with_gpu` the test step leaves out the binaries of
+/// [`gpu_tests`], which `cargo xtask gpu-tests` runs.
+fn run_ci(with_gpu: bool) -> Result<(), String> {
     type Step = (&'static str, fn() -> Result<(), String>);
+    let tests: Step = if with_gpu {
+        ("cargo test --workspace", || {
+            run_cargo(&["test", "--workspace"])
+        })
+    } else {
+        (
+            "cargo test --workspace, without the GPU test binaries",
+            gpu_tests::run_without_gpu,
+        )
+    };
     let steps: [Step; 5] = [
         ("cargo fmt --all --check", || {
             run_cargo(&["fmt", "--all", "--check"])
@@ -169,9 +208,7 @@ fn run_ci() -> Result<(), String> {
                 ])
             },
         ),
-        ("cargo test --workspace", || {
-            run_cargo(&["test", "--workspace"])
-        }),
+        tests,
         ("cargo xtask layers", run_layers),
         ("cargo xtask wasm", run_wasm),
     ];
