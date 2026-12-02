@@ -72,7 +72,7 @@ fn example() -> (Declared<Parts>, Declared<Ejects>, Declared<Drops>) {
             socket: "eject_port".into(),
             speed_mps: 6.0,
             spread_deg: 8.0,
-            spin_rps: 12.0,
+            spin_rps: 7.0,
             mass_kg: 0.008,
             life_s: 20.0,
         })),
