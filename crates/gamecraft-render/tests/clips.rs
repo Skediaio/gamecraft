@@ -371,6 +371,97 @@ fn a_clip_authored_on_the_finest_level_moves_every_level() {
     assert!((round_by.y + 0.25).abs() < 1e-5, "{round_by:?}");
 }
 
+/// A clip keyed on a coarser level is the part's clip: a small file with `bolt_LOD0` and
+/// `bolt_LOD1`, `fire` keyed on both levels (the finest's channel plays, the other goes with a
+/// line) and `charge` keyed on the coarse level alone (moved to the finest node); every level
+/// of the bolt moves with that node.
+#[test]
+fn a_clip_keyed_on_a_coarser_level_is_the_parts_clip() {
+    use gamecraft_project::textures::pack_glb;
+    use serde_json::json;
+    let mut bin: Vec<u8> = Vec::new();
+    let mut views = Vec::new();
+    let mut accessors = Vec::new();
+    let mut push = |values: &[f32], kind: &str, count: usize, bounds: Option<[f32; 3]>| -> usize {
+        let offset = bin.len();
+        for v in values {
+            bin.extend_from_slice(&v.to_le_bytes());
+        }
+        views.push(json!({"buffer": 0, "byteOffset": offset, "byteLength": bin.len() - offset}));
+        let mut accessor = json!({"bufferView": views.len() - 1, "componentType": 5126, "count": count, "type": kind});
+        if let Some(b) = bounds {
+            accessor["min"] = json!(b);
+            accessor["max"] = json!(b.map(|c| c + 1.0));
+        }
+        accessors.push(accessor);
+        accessors.len() - 1
+    };
+    let cube_at = |x: f32| -> Vec<f32> {
+        let corner = |i: u32| [x + (i & 1) as f32, (i >> 1 & 1) as f32, (i >> 2 & 1) as f32];
+        [
+            1, 0, 2, 3, 2, 0, 4, 5, 6, 7, 6, 5, 2, 0, 4, 6, 4, 0, 5, 1, 7, 3, 7, 1, 6, 7, 2, 3, 2,
+            7, 0, 1, 4, 5, 4, 1,
+        ]
+        .iter()
+        .flat_map(|&i| corner(i))
+        .collect()
+    };
+    let lod0 = push(&cube_at(0.0), "VEC3", 36, Some([0.0; 3]));
+    let lod1 = push(&cube_at(2.0), "VEC3", 36, Some([2.0, 0.0, 0.0]));
+    let times = push(&[0.0, 0.1], "SCALAR", 2, None);
+    let values = push(&[0.0, 0.0, 0.0, 0.0, 0.0, 0.1], "VEC3", 2, None);
+    let channel =
+        |node: usize| json!({"sampler": 0, "target": {"node": node, "path": "translation"}});
+    let sampler = json!({"input": times, "output": values, "interpolation": "LINEAR"});
+    let doc = json!({
+        "asset": {"version": "2.0"},
+        "scene": 0,
+        "scenes": [{"nodes": [0]}],
+        "nodes": [
+            {"name": "weapon", "children": [1, 2]},
+            {"name": "bolt_LOD0", "mesh": 0},
+            {"name": "bolt_LOD1", "mesh": 1},
+        ],
+        "meshes": [
+            {"primitives": [{"attributes": {"POSITION": lod0}}]},
+            {"primitives": [{"attributes": {"POSITION": lod1}}]},
+        ],
+        "animations": [
+            {"name": "fire", "samplers": [sampler], "channels": [channel(1), channel(2)]},
+            {"name": "charge", "samplers": [sampler], "channels": [channel(2)]},
+        ],
+        "buffers": [{"byteLength": bin.len()}],
+        "bufferViews": views,
+        "accessors": accessors,
+    });
+    let bytes = pack_glb(&serde_json::to_vec(&doc).unwrap(), Some(&bin)).unwrap();
+    let data = model::parse(&bytes, &|_: &str| None).expect("it reads");
+    let a = data.animation.as_ref().expect("animated");
+    assert_eq!(
+        data.warnings,
+        vec![
+            "animation `fire` has a channel on bolt_LOD0 and on bolt_LOD1, two levels of one part: the first plays"
+        ]
+    );
+    let (fire, charge) = (
+        &a.clips[a.clip("fire").unwrap()],
+        &a.clips[a.clip("charge").unwrap()],
+    );
+    assert_eq!(fire.channels.len(), 1, "the coarser level's channel went");
+    assert_eq!(charge.channels.len(), 1);
+    assert_eq!(
+        (fire.channels[0].node, charge.channels[0].node),
+        (1, 1),
+        "both on the finest"
+    );
+    assert_eq!(a.animated, [1].into_iter().collect());
+    assert_eq!(a.mover_of(2), Some(1), "LOD1 moves with LOD0");
+    assert_eq!(a.mover_of(1), Some(1));
+    let keyed = keyframes::sample(&a.rig, charge, 0.1, false);
+    assert_eq!(keyed[1].translation, [0.0, 0.0, 0.1]);
+    assert_eq!(keyed[2].translation, a.rig.rest[2].translation);
+}
+
 // ------------------------------------------------------------------------- on the GPU
 
 /// A shot of a launcher of `rate_s` 0.075 fits the 0.12 s `fire` to 0.075 s: the play says
