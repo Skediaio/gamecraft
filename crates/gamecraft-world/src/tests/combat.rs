@@ -3,9 +3,223 @@
 
 use super::EXAMPLE_PRETTY;
 use crate::{
-    Behaviour, BehaviourMode, Component, EntityDraft, EntityRef, Environment, Health, Launcher,
-    Trigger, WalkStyle, When, World,
+    Ammo, Behaviour, BehaviourMode, Component, EntityDraft, EntityRef, Environment, Health,
+    Launcher, Trigger, WalkStyle, When, World, round_at, validate_ammo_refs,
 };
+
+fn ammo(id: &str) -> Ammo {
+    serde_json::from_value(serde_json::json!({
+        "id": id, "muzzle_velocity_mps": 800.0, "mass_kg": 0.01,
+        "ballistic_coefficient": 200.0
+    }))
+    .unwrap()
+}
+
+#[test]
+fn ammo_round_trip_and_validation() {
+    let json = serde_json::json!({
+        "id": "tracer", "muzzle_velocity_mps": 800.0, "mass_kg": 0.01,
+        "ballistic_coefficient": 200.0, "diameter_mm": 7.0,
+        "penetrator": 0.8, "tissue_depth_m": 0.3, "sound_event": "shot",
+        "tracer": {"color": [1.0, 0.2, 0.0], "ignite_m": 10.0, "burnout_m": 300.0},
+        "tip_color": [1.0, 0.0, 0.0], "case": {"asset": "cases/round.glb"}
+    });
+    let round: Ammo = serde_json::from_value(json.clone()).unwrap();
+    round.validate().unwrap();
+    assert_eq!(serde_json::to_value(&round).unwrap(), json);
+    assert_eq!(serde_json::from_value::<Ammo>(json.clone()).unwrap(), round);
+
+    for (field, value) in [
+        ("muzzle_velocity_mps", 0.0),
+        ("mass_kg", -1.0),
+        ("ballistic_coefficient", 0.0),
+        ("diameter_mm", 0.0),
+        ("penetrator", -1.0),
+        ("tissue_depth_m", 0.0),
+    ] {
+        let mut bad = json.clone();
+        bad[field] = value.into();
+        let error = serde_json::from_value::<Ammo>(bad)
+            .unwrap()
+            .validate()
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(&format!("ammo.{field}")), "{error}");
+    }
+    let mut bad = json.clone();
+    bad["sound_event"] = "bad event".into();
+    let error = serde_json::from_value::<Ammo>(bad)
+        .unwrap()
+        .validate()
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("ammo.sound_event"), "{error}");
+    let mut bad = json.clone();
+    bad["fragmentation"] = serde_json::json!({
+        "reliable_above_mps": 800.0, "none_below_mps": 900.0,
+        "after_depth_m": 0.1, "fragments": 3, "point_share": 0.6,
+        "spread_m": 0.04, "fragment_depth_m": 0.08
+    });
+    let error = serde_json::from_value::<Ammo>(bad)
+        .unwrap()
+        .validate()
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("ammo.fragmentation.none_below_mps")
+            && error.contains("ammo.fragmentation.reliable_above_mps"),
+        "{error}"
+    );
+    for (path, value, field) in [
+        ("ignite_m", -1.0, "ammo.tracer.ignite_m"),
+        ("burnout_m", 10.0, "ammo.tracer.burnout_m"),
+    ] {
+        let mut bad = json.clone();
+        bad["tracer"][path] = value.into();
+        let error = serde_json::from_value::<Ammo>(bad)
+            .unwrap()
+            .validate()
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(field), "{error}");
+    }
+    for field in ["tracer", "tip_color"] {
+        let mut bad = json.clone();
+        if field == "tracer" {
+            bad["tracer"]["color"][0] = 1.1.into();
+        } else {
+            bad["tip_color"][0] = (-0.1).into();
+        }
+        let error = serde_json::from_value::<Ammo>(bad)
+            .unwrap()
+            .validate()
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(field), "{error}");
+    }
+    for field in ["tracer", "case"] {
+        let mut bad = json.clone();
+        bad[field]["unexpected"] = true.into();
+        let error = serde_json::from_value::<Ammo>(bad).unwrap_err().to_string();
+        assert!(error.contains("unexpected"), "{error}");
+    }
+    let mut bad = json;
+    bad["unexpected"] = true.into();
+    let error = serde_json::from_value::<Ammo>(bad).unwrap_err().to_string();
+    assert!(error.contains("unexpected"), "{error}");
+}
+
+#[test]
+fn magazine_loadouts_and_patterns_fire_in_order() {
+    let loadout: Launcher = serde_json::from_value(serde_json::json!({
+        "magazine": 30, "loadout": [{"ammo": "ball", "n": 25}, {"ammo": "tracer", "n": 5}]
+    }))
+    .unwrap();
+    loadout.validate(crate::error::Ctx::WORLD).unwrap();
+    for index in 0..30 {
+        assert_eq!(
+            round_at(&loadout, index),
+            Some(if index < 25 { "ball" } else { "tracer" })
+        );
+    }
+    assert_eq!(round_at(&loadout, 30), None);
+    let pattern: Launcher = serde_json::from_value(serde_json::json!({
+        "magazine": 100, "pattern": [{"ammo": "ball", "n": 4}, {"ammo": "tracer", "n": 1}]
+    }))
+    .unwrap();
+    pattern.validate(crate::error::Ctx::WORLD).unwrap();
+    for index in [4, 9, 99] {
+        assert_eq!(round_at(&pattern, index), Some("tracer"));
+    }
+    for index in [0, 98] {
+        assert_eq!(round_at(&pattern, index), Some("ball"));
+    }
+    assert_eq!(round_at(&pattern, 100), None);
+    let catalog = [ammo("ball"), ammo("tracer")];
+    validate_ammo_refs(&loadout, &catalog).unwrap();
+    validate_ammo_refs(&pattern, &catalog).unwrap();
+    let error = validate_ammo_refs(&pattern, &catalog[..1])
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("launcher.pattern") && error.contains("tracer"),
+        "{error}"
+    );
+
+    let default: Launcher =
+        serde_json::from_value(serde_json::json!({"magazine": 2, "ammo": "ball"})).unwrap();
+    assert_eq!(round_at(&default, 0), Some("ball"));
+    assert_eq!(round_at(&default, 2), None);
+    assert_eq!(round_at(&Launcher::default(), 0), None);
+    assert!(
+        validate_ammo_refs(&default, &[])
+            .unwrap_err()
+            .to_string()
+            .contains("ball")
+    );
+    let short: Launcher = serde_json::from_value(serde_json::json!({
+        "magazine": 5, "loadout": [{"ammo": "ball", "n": 1}]
+    }))
+    .unwrap();
+    assert_eq!(round_at(&short, 1), None);
+}
+
+#[test]
+fn invalid_loadouts_name_the_field() {
+    for (json, field) in [
+        (
+            serde_json::json!({"loadout": [{"ammo":"ball","n":1}], "pattern": [{"ammo":"ball","n":1}]}),
+            "launcher.pattern",
+        ),
+        (serde_json::json!({"pattern": []}), "launcher.pattern"),
+        (
+            serde_json::json!({"loadout": [{"ammo":"ball","n":0}]}),
+            "launcher.loadout[0].n",
+        ),
+        (
+            serde_json::json!({"pattern": [{"ammo":"ball","n":1001}]}),
+            "launcher.pattern[0].n",
+        ),
+        (
+            serde_json::json!({"loadout": [{"ammo":"","n":1}]}),
+            "launcher.loadout[0].ammo",
+        ),
+    ] {
+        let launcher: Launcher = serde_json::from_value(json).unwrap();
+        let error = launcher
+            .validate(crate::error::Ctx::WORLD)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(field), "{error}");
+    }
+    let bad: Launcher = serde_json::from_value(serde_json::json!({
+        "pattern": [{"ammo": "ball", "n": 0}]
+    }))
+    .unwrap();
+    assert_eq!(round_at(&bad, 0), None);
+    let mut world = armed_world();
+    let id = world.entities().next().unwrap().id;
+    world
+        .entity_mut(id)
+        .unwrap()
+        .set_component(Component::Launcher(bad));
+    let error = world.validate().unwrap_err().to_string();
+    assert!(error.contains("launcher.pattern[0].n"), "{error}");
+}
+
+#[test]
+fn old_launcher_serializes_exactly_as_before() {
+    let json = r#"{"type":"launcher","muzzle_velocity_mps":900.0,"mass_kg":0.01,"ballistic_coefficient":200.0,"dispersion_mrad":0.5,"rate_s":0.1,"magazine":10,"reload_s":2.5,"damage_per_joule":0.05,"muzzle_height_m":1.5,"max_flight_s":10.0,"sound_range_m":500.0}"#;
+    let launcher: Component = serde_json::from_str(json).unwrap();
+    assert_eq!(
+        launcher,
+        Component::Launcher(Launcher {
+            muzzle_velocity_mps: 900.0,
+            ..Launcher::default()
+        })
+    );
+    assert_eq!(serde_json::to_string(&launcher).unwrap(), json);
+}
 
 fn armed_world() -> World {
     let mut w = World::new("Skirmish", 5);

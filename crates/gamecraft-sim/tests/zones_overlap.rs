@@ -44,6 +44,9 @@ fn m855(depth: Option<f64>) -> Launcher {
         fire_modes: None,
         burst_shots: None,
         zeros_m: None,
+        ammo: None,
+        loadout: None,
+        pattern: None,
     }
 }
 

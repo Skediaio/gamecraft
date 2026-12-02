@@ -66,6 +66,7 @@
 //! No GPU, no files, no clock: everything here is deterministic. Conventions: metres, Y up,
 //! the ground plane is x and z, north is -Z and east is +X; an entity's position is its base.
 
+mod ammo;
 pub mod attachments;
 pub mod audio;
 mod bake;
@@ -108,6 +109,7 @@ mod world;
 #[cfg(test)]
 mod tests;
 
+pub use ammo::{Ammo, AmmoCase, AmmoRun, Tracer, round_at, validate_ammo_refs};
 pub use attachments::{
     Attachment, LocalFrame, MAX_ATTACHMENT_DEPTH, MAX_ATTACHMENTS, MAX_HIDDEN_NODES,
     MAX_NODE_NAME_CHARS, MAX_SOCKET_NAME_CHARS, SOCKET_PREFIX, Socket, Sockets, hidden_nodes,
