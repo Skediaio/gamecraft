@@ -4328,6 +4328,25 @@ weapon can point somewhere else than the eye looks.
 - **Estimates, to be tuned by play:** `AIM_EYE_FOLLOW` 0.6 (a lag of 4 degrees drifts the dot
   1.6 degrees: clearly visible, small) and `WALK_SWAY_DEG` 0.3 degrees at a walk.
 
+### 2026-12-02: The window's own tracers start at the drawn muzzle and converge onto the true path over 15 m; the flash follows the kick
+
+A first-person weapon is drawn at the hip, about 10 cm right and 6.5 cm under the eye's axis,
+while the simulation's bore is the eye's axis lowered by the sight height. A play test
+measured the gap on a 960x540 frame at the hip: the tracer started about 65 pixels left of
+and 43 above the drawn muzzle. Decided (rendering only, as other engines do for a view
+model): the streaks of the projectiles the view's own character fired
+(`Effects::own_tracers`, from `Game::effects`) are drawn from the muzzle of the weapon as
+drawn this frame (`WorldRenderer::held_muzzle`), and each point of the streak is moved by the
+gap between that muzzle and the simulation's launch point, linearly less with its distance
+from the launch point, none from `TRACER_CONVERGE_M` = 15 m on: the streak leaves the drawn
+muzzle and from 15 m on is the true path exactly, the gap only shrinking along the flight.
+The launch point is the straight line back along the velocity over the projectile's age,
+which is exact where the gap is not zero (the first 15 m). Other characters' streaks, and
+every streak when no weapon is held, are the simulation's. The simulation, its hashes and its
+hit points do not change. The muzzle the flash shows at now includes the kick of the shot
+that lit it, as the weapon is drawn (it did not, and a kick of 2 degrees moves a muzzle half
+a metre ahead by 2 cm).
+
 ## Open
 
 ### Physics: own or an existing library (blocks M4)

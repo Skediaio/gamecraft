@@ -43,6 +43,45 @@ pub struct Tracer {
     pub age_s: f64,
 }
 
+/// How far from its launch a view's own tracer has come onto the true path, metres: the
+/// streak leaves the drawn muzzle and, over this distance, closes the gap to where the
+/// simulation's projectile flies, as a first-person view model does in other engines.
+pub const TRACER_CONVERGE_M: f64 = 15.0;
+
+/// The streak of a projectile the view's own character fired: as the simulation has it
+/// (`tracer`), and the point it was launched from (`launch`, the simulation's bore), which is
+/// not where the first-person weapon is drawn. See [`converge`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OwnTracer {
+    /// The streak on the true path.
+    pub tracer: Tracer,
+    /// The true launch point, world metres.
+    pub launch: [f64; 3],
+}
+
+/// The streak of `own` as drawn when the weapon's muzzle is at `drawn`: each end of the true
+/// streak is moved by the gap from the launch point to `drawn`, less of it the farther the
+/// end is from the launch, none from [`TRACER_CONVERGE_M`] on (linearly, so the gap only
+/// shrinks along the flight). At the launch point it is `drawn` itself; past the distance it
+/// is the true path, exactly. Not finite numbers are left as they are.
+pub fn converge(own: &OwnTracer, drawn: [f64; 3]) -> Tracer {
+    let launch = DVec3::from_array(own.launch);
+    let gap = DVec3::from_array(drawn) - launch;
+    let moved = |p: [f64; 3]| {
+        let p = DVec3::from_array(p);
+        let share = (1.0 - (p - launch).length() / TRACER_CONVERGE_M).clamp(0.0, 1.0);
+        if !share.is_finite() || !gap.is_finite() {
+            return p.to_array();
+        }
+        (p + gap * share).to_array()
+    };
+    Tracer {
+        from: moved(own.tracer.from),
+        to: moved(own.tracer.to),
+        age_s: own.tracer.age_s,
+    }
+}
+
 /// Where a projectile hit: a puff that swells and shrinks away.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Impact {
@@ -59,6 +98,9 @@ pub struct Impact {
 pub struct Effects {
     /// The projectiles' streaks.
     pub tracers: Vec<Tracer>,
+    /// The streaks of the projectiles the view's own character fired, drawn from its weapon's
+    /// muzzle when it holds one ([`converge`]); the others are in `tracers`.
+    pub own_tracers: Vec<OwnTracer>,
     /// The recent impacts.
     pub impacts: Vec<Impact>,
 }

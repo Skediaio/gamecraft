@@ -880,6 +880,7 @@ fn tracers_and_puffs_are_drawn_and_cleared() {
             normal: [0.0, 0.0, 1.0],
             age_s: 0.12,
         }],
+        ..Effects::default()
     });
     let with = r.render(&req).unwrap();
     let (bbox, count) = difference(&plain, &with, 12).expect("the effects change the picture");
@@ -907,6 +908,7 @@ fn tracers_and_puffs_are_drawn_and_cleared() {
                 age_s: 0.1,
             }],
             impacts: Vec::new(),
+            ..Effects::default()
         });
         r.render(&req).unwrap()
     };
@@ -1051,6 +1053,7 @@ fn the_skirmish_mid_fight_and_the_lantern_at_night() {
             normal: [0.0, 1.0, 0.0],
             age_s: 0.12,
         }],
+        ..Effects::default()
     });
     let camera = Camera {
         position: [3.5, ground(3.5, 64.0) + 4.0, 64.0],

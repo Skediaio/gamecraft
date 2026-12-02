@@ -31,7 +31,7 @@ use crate::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 use crate::{Picture, PictureRequest, PictureStats};
-use gamecraft_math::{DQuat, DVec3, Orientation, deg_to_rad};
+use gamecraft_math::{DMat4, DQuat, DVec3, Orientation, deg_to_rad};
 use gamecraft_project::lod::{Levels, LodDistances, LodOverride, follows_scale};
 use gamecraft_project::model::resolve_uri;
 use gamecraft_world::Emissive;
@@ -40,7 +40,7 @@ use gamecraft_world::{
     Cable, Character, Decal, DecalBlend, Entity, EntityId, Environment, HeightField, Model, Plant,
     Road, Scale, Shape, ShapeKind, Terrain, TerrainLayer, Water, World,
 };
-use glam::{DMat4, Mat4, Vec3};
+use glam::{Mat4, Vec3};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{BuildHasherDefault, Hasher};
@@ -1548,6 +1548,9 @@ pub struct WorldRenderer {
     puff_instances: Vec<Mat4>,
     /// The effects' overlay lines now.
     tracer_lines: Vec<vc::LineVertex>,
+    /// The effects last handed over ([`Self::set_effects`]): the streaks of the view's own
+    /// projectiles are drawn from them once the frame has placed the weapon.
+    effects: Effects,
     /// The dots of the reticles in view, as last placed for a frame or a picture.
     reticle_lines: Vec<vc::LineVertex>,
     /// The overlay lines tested against the scene (the tracers' and the reticles'), as last
@@ -1998,6 +2001,7 @@ impl WorldRenderer {
             puffs,
             puff_instances: Vec::new(),
             tracer_lines: Vec::new(),
+            effects: Effects::default(),
             reticle_lines: Vec::new(),
             tested_lines: Vec::new(),
             crosshair: false,
@@ -2397,13 +2401,8 @@ impl WorldRenderer {
     /// and impacts small glowing puffs that swell and shrink away. Replaces the last effects;
     /// empty ones clear them. Cheap enough for every frame; no rebuild.
     pub fn set_effects(&mut self, effects: &Effects) {
-        self.tracer_lines = effects
-            .tracers
-            .iter()
-            .flat_map(effects::tracer_segments)
-            .flat_map(|s| line_pair(&s))
-            .collect();
-        self.set_tested_lines();
+        self.effects = effects.clone();
+        self.place_tracers();
         let instances: Vec<Mat4> = effects
             .impacts
             .iter()
@@ -2422,6 +2421,28 @@ impl WorldRenderer {
     /// plus with a gap, drawn over everything. Off by default; pictures never carry one.
     pub fn set_crosshair(&mut self, on: bool) {
         self.crosshair = on;
+    }
+
+    /// Draws the tracers of the last effects: those of the view's own projectiles
+    /// ([`Effects::own_tracers`]) from the muzzle of the weapon as drawn this frame, coming
+    /// onto their true path ([`effects::converge`]), the rest where the simulation has them.
+    /// With no weapon held there is no drawn muzzle, and every streak is the true one.
+    fn place_tracers(&mut self) {
+        let drawn = self.held_muzzle;
+        let own = self.effects.own_tracers.iter().map(|o| match drawn {
+            Some(muzzle) => effects::converge(o, muzzle),
+            None => o.tracer,
+        });
+        self.tracer_lines = self
+            .effects
+            .tracers
+            .iter()
+            .copied()
+            .chain(own)
+            .flat_map(|t| effects::tracer_segments(&t))
+            .flat_map(|s| line_pair(&s))
+            .collect();
+        self.set_tested_lines();
     }
 
     /// Hands the renderer the overlay lines that are tested against the scene: the tracers'
@@ -2747,6 +2768,7 @@ impl WorldRenderer {
         let cascades = live_quality(self.quality, self.shadow_filter).cascades;
         let (view, proj, eye) = self.aim(camera, aspect, time_s, self.lod_scale, cascades);
         self.place_held(camera, time_s);
+        self.place_tracers();
         self.pose(time_s);
         self.skin(time_s);
         self.show_flashes(time_s, view, eye);
@@ -3449,12 +3471,24 @@ impl WorldRenderer {
         let Some(root) = held::root_frame(eye, ahead, held, &sight) else {
             return;
         };
-        self.held_muzzle = carried
-            .muzzle_m
-            .map(|m| root.transform_point3(DVec3::from_array(m)).to_array());
         let (pitch, back) = self.playback.recoil_of(hidden, time_s);
         let kick = Mat4::from_rotation_x(deg_to_rad(pitch) as f32)
             * Mat4::from_translation(Vec3::new(0.0, 0.0, back as f32));
+        // The muzzle on the frame the weapon is drawn on below: the weapon's own frame on the
+        // body's model, then the kick of the latest shot (the flash of that shot is lit while
+        // it still holds the weapon up).
+        let weapon_frame = self
+            .held_frames
+            .iter()
+            .find(|(p, _)| *p == carried.weapon)
+            .map_or(DMat4::IDENTITY, |(_, f)| *f);
+        let kick_d = DMat4::from_rotation_x(deg_to_rad(pitch))
+            * DMat4::from_translation(DVec3::new(0.0, 0.0, back));
+        self.held_muzzle = carried.muzzle_m.map(|m| {
+            (root * weapon_frame * kick_d)
+                .transform_point3(DVec3::from_array(m))
+                .to_array()
+        });
         let moved: Vec<(usize, usize, Mat4)> = self
             .built
             .characters
@@ -3948,6 +3982,7 @@ impl WorldRenderer {
             vc::Quality::HIGH.cascades,
         );
         self.place_held(&request.camera, request.time_s);
+        self.place_tracers();
         self.pose(request.time_s);
         self.skin(request.time_s);
         self.show_flashes(request.time_s, view, eye);

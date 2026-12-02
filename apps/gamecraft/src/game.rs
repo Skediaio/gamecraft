@@ -33,7 +33,7 @@ use gamecraft_render::held::{
 };
 use gamecraft_render::obstruct::{self, Ahead, Obstruction};
 use gamecraft_render::rig::BodyMotion;
-use gamecraft_render::{Camera, Cycle, Effects, Impact, Shot, Tracer};
+use gamecraft_render::{Camera, Cycle, Effects, Impact, OwnTracer, Shot, Tracer};
 use gamecraft_sim::ray;
 use gamecraft_sim::{DT, Posture, Sim};
 use gamecraft_world::Focus;
@@ -2013,23 +2013,37 @@ impl Game {
             return Effects::default();
         };
         let ahead = self.step.alpha() * DT;
-        let tracers = sim
-            .projectiles()
-            .iter()
-            .filter_map(|p| {
-                let [vx, vy, vz] = p.velocity;
-                let [px, py, pz] = p.position;
-                let at = |t: f64| [px + vx * t, py + vy * t, pz + vz * t];
-                let head = at(ahead);
-                let shown = TRACER_STREAK_S.min(p.age_s + ahead);
-                let tail = at(ahead - shown);
-                (head != tail).then_some(Tracer {
-                    from: tail,
-                    to: head,
-                    age_s: p.age_s + ahead,
-                })
-            })
-            .collect();
+        let own = self.hidden_character();
+        let mut tracers = Vec::new();
+        let mut own_tracers = Vec::new();
+        for p in sim.projectiles() {
+            let [vx, vy, vz] = p.velocity;
+            let [px, py, pz] = p.position;
+            let at = |t: f64| [px + vx * t, py + vy * t, pz + vz * t];
+            let head = at(ahead);
+            let shown = TRACER_STREAK_S.min(p.age_s + ahead);
+            let tail = at(ahead - shown);
+            if head == tail {
+                continue;
+            }
+            let tracer = Tracer {
+                from: tail,
+                to: head,
+                age_s: p.age_s + ahead,
+            };
+            // The window's own character, seen through its eyes: its streak leaves the
+            // weapon as drawn and comes onto the true path ([`gamecraft_render::converge`]).
+            // The launch point is where the flight so far (a straight line back) began: the
+            // streak is on the true path by the time that is not exact.
+            if own == Some(p.shooter) {
+                own_tracers.push(OwnTracer {
+                    tracer,
+                    launch: at(-p.age_s),
+                });
+            } else {
+                tracers.push(tracer);
+            }
+        }
         let now = self.time_s();
         let impacts = self
             .hits
@@ -2040,7 +2054,11 @@ impl Game {
                 age_s: (now - at).max(0.0),
             })
             .collect();
-        Effects { tracers, impacts }
+        Effects {
+            tracers,
+            own_tracers,
+            impacts,
+        }
     }
 
     /// The world as shown: the running world (or the document) with every character between
