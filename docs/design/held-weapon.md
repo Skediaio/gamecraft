@@ -116,6 +116,8 @@ All of it is for the picture only: the simulation never hears of it.
 | the field of view while focused | `focus_zoom` of what is carried times the view's, eased over `FOCUS_EASE_S` 0.2 s and back (*Focus*): the default 0.67 makes 46.9 degrees of 70 from the hip and 41.27 of the 61.6 on iron sights; a sight with `focus_zoom` 1.0 leaves the aimed view as it is |
 | the sway while focused | `focus_steady` of itself (the default 1: no change), met along the aim's way between the weapon's and its sight's (*Focus*) |
 | the lag behind a fast turn | the weapon's look hangs `SWAY_LAG_S` 0.05 s behind the view's (100 degrees a second: 5 degrees), at most `SWAY_MAX_DEG` 5 degrees, back with a time constant of `SWAY_SETTLE_S` 0.1 s; a clock that jumps more than 0.25 s swings nothing |
+| the eye aimed | `AIM_EYE_FOLLOW` 0.6 (an **estimate**): aimed, the camera turns by that share of the weapon's sway (times the aim's amount) and the weapon by the whole of it, so the sight's axis is `1 - AIM_EYE_FOLLOW` of the sway off the view's axis (*Aimed, the eye is steadier than the weapon*) |
+| the walk's sway | `WALK_SWAY_DEG` 0.3 degrees (an **estimate**) at `WALK_SPEED_MPS`, aimed only (times the aim's amount), on the bob's cadence and its cap (`BOB_RUN_SHARE`); added to the lag |
 | the bob of walking | `BOB_M` 12 mm at `WALK_SPEED_MPS` 1.6 m/s (a swing to each step and a lift on each footfall), the walk's steps following at its speed over `BOB_STRIDE_M` 0.75 m (2.13 a second); faster, at most `BOB_RUN_SHARE` 1.25 times the walk's bob, however fast, and the steps at the walk's cadence times the ratio of the speed to it, to the `BOB_CADENCE_POWER` 0.3 (a runner's cadence is 1.4 times a walker's: 3 steps a second at the default 5 m/s, where the stride grows to 1.67 m); and `BOB_AIM_SHARE` 0.3 of it while aimed. The camera itself does not bob or roll |
 | lowered while the character vaults | while the player's body is on a vault ([`vault.md`](vault.md)) the weapon drops `LOWER_M` 0.2 m and its muzzle comes down `LOWER_DEG` 40 degrees, over `AIM_TIME_S`, off the sights whatever the aim button says, and comes back when it lands (2026-11-29) |
 | the move out of a solid | below: a time constant of `OBSTRUCT_IN_S` 0.05 s into it and `OBSTRUCT_OUT_S` 0.15 s out of it |
@@ -128,6 +130,35 @@ a firmer stride.
 The window owns the aim and the lag over its own clock (one that goes on while the simulation
 is paused, so nothing jumps when it resumes); a picture (`view.render`) is settled: fully at
 the hip or fully aimed, still.
+
+## Aimed, the eye is steadier than the weapon
+
+Built 2026-12-02 from a play test: aimed through a red dot, the dot was always on the middle of
+the view, because the picture held the eye and the sight together. A real reflex sight's dot is
+collimated along the sight's axis (`attachments.md`, *A reticle*): when the weapon sways against
+the eye, the dot drifts across the view and shows where the weapon points.
+
+**The rule.** The sway (the lag behind a turn, the walk's sway below, all of it scaled by
+`steadied` and by the simulation's share of the dispersion of a held or spent breath) turns the
+weapon about the eye by its whole angle. Aimed, the camera follows `AIM_EYE_FOLLOW` of it, times
+`Aim::amount` (`held::eye_follow`: the camera's turn and the weapon's remainder, which add up to
+the sway). So the sight's axis is `1 - AIM_EYE_FOLLOW` of the sway off the view's middle: at the
+default 0.6 a lag of 4 degrees drifts the dot 1.6 degrees (about 28 pixels of a 1080 line view
+aimed), and at the hip the eye follows nothing, as it always did. The collimated reticle is
+unchanged: it is drawn on the sight's axis at infinity, so its screen position is the projection
+of that axis, which now differs from the middle by the sway the eye did not follow. The pivot is
+the eye (the eye relief point is where the eye is, aimed).
+
+**Hold breath** scales the sway before it is shared, so the drift is 0.4 of the plain drift while
+the breath is held and 1.6 of it once it is spent, as the shots' dispersion is.
+
+**The walk's sway.** Aimed and walking, `held::walk_sway_deg` turns the weapon by up to
+`WALK_SWAY_DEG` 0.3 degrees times the speed over the walk's (at most `BOB_RUN_SHARE`), on the
+bob's cadence and the window's clock, so it is deterministic and zero standing still.
+
+Nothing of it is the simulation's: a shot leaves along the simulation's aim, whatever the dot
+shows, and nothing is hashed. `AIM_EYE_FOLLOW` is an estimate to be tuned by play (`decisions.md`,
+2026-12-02).
 
 ## Focus
 

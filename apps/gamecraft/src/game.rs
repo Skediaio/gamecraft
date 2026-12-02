@@ -27,7 +27,10 @@ use gamecraft_engine::Session;
 use gamecraft_engine::controls::{Input, Layer};
 use gamecraft_math::{DVec3, yaw_of};
 use gamecraft_render::effects::IMPACT_LIFE_S;
-use gamecraft_render::held::{Aim, Carried, Focusing, Held, Sway, fov_focused_deg, steadied};
+use gamecraft_render::held::{
+    AIM_EYE_FOLLOW, Aim, Carried, Focusing, Held, Sway, eye_follow, fov_focused_deg, steadied,
+    walk_sway_deg,
+};
 use gamecraft_render::obstruct::{self, Ahead, Obstruction};
 use gamecraft_render::rig::BodyMotion;
 use gamecraft_render::{Camera, Cycle, Effects, Impact, Shot, Tracer};
@@ -1204,10 +1207,23 @@ impl Game {
         Some(
             Held {
                 lower: lowered,
-                ..Held::at(aim, self.lag_deg, self.player_speed_mps(), self.time_s())
+                ..Held::at(
+                    aim,
+                    self.eye_split().1,
+                    self.player_speed_mps(),
+                    self.time_s(),
+                )
             }
             .lying(lying),
         )
+    }
+
+    /// The weapon's sway as the eye and the weapon share it while aimed
+    /// ([`gamecraft_render::held::eye_follow`]): how far the camera turns with it, and how far
+    /// the weapon is turned off the camera (`[pitch, yaw]` degrees). The sight's axis is off the
+    /// view's middle by the second, which is where a collimated dot is seen.
+    fn eye_split(&self) -> ([f64; 2], [f64; 2]) {
+        eye_follow(self.lag_deg, self.aim.amount(), AIM_EYE_FOLLOW)
     }
 
     /// Whether the player's body is on a vault ([`gamecraft_sim::Sim::vault`]): the window
@@ -1439,6 +1455,9 @@ impl Game {
             self.view_focus.0,
             self.view_focus.1,
         );
+        // Walking aimed sways the weapon a little, on the window's clock.
+        let [walk_pitch, walk_yaw] = walk_sway_deg(self.player_speed_mps(), aim, self.clock_s);
+        self.lag_deg = [self.lag_deg[0] + walk_pitch, self.lag_deg[1] + walk_yaw];
         // The breath the character holds (`hold_breath`, the simulation's) steadies the weapon
         // by the simulation's own share of the dispersion, and sways it worse once it is spent:
         // the picture follows where the shots go.
@@ -1972,9 +1991,10 @@ impl Game {
         });
         // Where the view looks: the body's facing and tilt, with the head's while free look is
         // held (the body and the muzzle stay; the simulation's head follows within a tick).
+        let ([eye_pitch, eye_yaw], _) = self.eye_split();
         let (yaw, pitch) = (
-            self.controls.view_yaw_deg(),
-            self.controls.view_pitch_deg() + kick_deg,
+            self.controls.view_yaw_deg() + eye_yaw,
+            self.controls.view_pitch_deg() + kick_deg + eye_pitch,
         );
         // The eye by the posture (stance, lean, lying), turned to where the body looks: it
         // follows the mouse within a tick.
