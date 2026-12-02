@@ -433,6 +433,16 @@ impl Project {
         self.packs.last().map(|p| &p.manifest)
     }
 
+    /// The map sheets of every pack, by name (`docs/design/map.md`): a later pack's sheet of
+    /// the same name replaces an earlier one's, as its asset of the same path replaces it.
+    pub fn maps(&self) -> BTreeMap<&str, &crate::map::MapSheet> {
+        self.packs
+            .iter()
+            .flat_map(|pack| pack.manifest.maps.iter())
+            .map(|sheet| (sheet.name.as_str(), sheet))
+            .collect()
+    }
+
     /// The layer entities without a layer are saved to.
     pub fn default_layer(&self) -> &str {
         &self.default_layer

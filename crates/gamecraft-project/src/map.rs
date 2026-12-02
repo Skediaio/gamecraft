@@ -1,6 +1,8 @@
-//! A pack's map sheet, its world-to-image transform and grid references.
+//! A pack's map sheet, its world-to-image transform and grid references, and the notes a
+//! player draws on a sheet in private (`docs/design/map.md`).
 
 use gamecraft_math::{Portable, rad_to_deg};
+use gamecraft_world::format::Format;
 use serde::{Deserialize, Deserializer, Serialize, de};
 use serde_json::{Map, Value};
 
@@ -56,7 +58,7 @@ impl MapSheet {
         serde_json::from_str(text).map_err(|e| format!("map sheet: {e}"))
     }
 
-    fn from_value(value: &Value) -> Result<Self, String> {
+    pub(crate) fn from_value(value: &Value) -> Result<Self, String> {
         let root = object(value, "map", &["name", "image", "world_to_image", "grid"])?;
         let transform = object(
             field(root, "world_to_image", "world_to_image")?,
@@ -112,7 +114,7 @@ impl MapSheet {
             ("world_to_image.b_px", t.b_px),
             ("grid.origin_m", self.grid.origin_m),
         ] {
-            if !point.into_iter().all(f64::is_finite) {
+            if !point.iter().all(|v| v.is_finite()) {
                 return Err(format!("{field} must contain finite numbers"));
             }
         }
@@ -262,4 +264,171 @@ pub fn bearing(from: [f64; 2], to: [f64; 2]) -> (f64, f64) {
 pub fn distance_m(from: [f64; 2], to: [f64; 2]) -> f64 {
     let [dx, dz] = delta(from, to);
     dx.phypot(dz)
+}
+
+/// The format of a sheet's notes file (`gamecraft_map_notes`): its version key, the version
+/// this engine writes, and the steps from older versions (there are none).
+pub const NOTES_FORMAT: Format = Format {
+    kind: "a sheet's notes",
+    key: "gamecraft_map_notes",
+    current: 1,
+    steps: &[],
+};
+
+/// Most strokes one sheet's notes hold.
+pub const MAX_STROKES: usize = 64;
+/// Most points one stroke holds.
+pub const MAX_STROKE_POINTS: usize = 256;
+/// Most markers one sheet's notes hold.
+pub const MAX_MARKERS: usize = 64;
+/// Most characters of a marker's text.
+pub const MAX_MARKER_TEXT_CHARS: usize = 32;
+
+/// A freehand line drawn on a sheet: its points in world metres (`[x, z]`), in drawing order.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Stroke {
+    /// The line's points, at least two, each finite.
+    pub points: Vec<[f64; 2]>,
+}
+
+/// A mark on a sheet at a world point, with a short text.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Marker {
+    /// Where it stands, world metres `[x, z]`.
+    pub at: [f64; 2],
+    /// What it says: 1 to [`MAX_MARKER_TEXT_CHARS`] characters, none a control character.
+    pub text: String,
+}
+
+/// A player's private notes on one sheet: freehand lines and markers with short text. Kept by
+/// the window in the user's state, per world; never in the document and never in the
+/// simulation, so no hash covers them (`docs/design/map.md`, *The tools*).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MapNotes {
+    /// The format version, 1.
+    pub gamecraft_map_notes: u32,
+    /// The freehand lines. Default none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub strokes: Vec<Stroke>,
+    /// The markers. Default none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub markers: Vec<Marker>,
+}
+
+impl MapNotes {
+    /// New, empty notes (format version 1).
+    pub fn new() -> MapNotes {
+        MapNotes {
+            gamecraft_map_notes: NOTES_FORMAT.current,
+            strokes: Vec::new(),
+            markers: Vec::new(),
+        }
+    }
+
+    /// Reads notes from the text of their file, the format version first (a file of another
+    /// version is refused as such), then the fields: an unknown key, a bad value or a list
+    /// past its cap is refused naming the field (`markers[0].text`).
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let mut probe: Value =
+            serde_json::from_str(text).map_err(|e| format!("not valid JSON: {e}"))?;
+        if let Value::Object(map) = &mut probe {
+            NOTES_FORMAT.read(map).map_err(|e| e.to_string())?;
+        }
+        let notes: MapNotes = serde_json::from_value(probe).map_err(|e| e.to_string())?;
+        notes.validate()?;
+        Ok(notes)
+    }
+
+    /// Checks the rules of [`MapNotes::parse`] on notes built in code: the lists within their
+    /// caps, a stroke of two finite points or more, a marker at a finite point with a text of
+    /// 1 to [`MAX_MARKER_TEXT_CHARS`] characters and no control character.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.strokes.len() > MAX_STROKES {
+            return Err(format!(
+                "strokes holds {}; a sheet's notes hold at most {MAX_STROKES} strokes",
+                self.strokes.len()
+            ));
+        }
+        for (i, stroke) in self.strokes.iter().enumerate() {
+            let n = stroke.points.len();
+            if !(2..=MAX_STROKE_POINTS).contains(&n) {
+                return Err(format!(
+                    "strokes[{i}] has {n} points; a stroke has 2 to {MAX_STROKE_POINTS}"
+                ));
+            }
+            for (j, point) in stroke.points.iter().enumerate() {
+                if !point.iter().all(|v| v.is_finite()) {
+                    return Err(format!("strokes[{i}][{j}] must contain finite numbers"));
+                }
+            }
+        }
+        if self.markers.len() > MAX_MARKERS {
+            return Err(format!(
+                "markers holds {}; a sheet's notes hold at most {MAX_MARKERS} markers",
+                self.markers.len()
+            ));
+        }
+        for (i, marker) in self.markers.iter().enumerate() {
+            if !marker.at.iter().all(|v| v.is_finite()) {
+                return Err(format!("markers[{i}].at must contain finite numbers"));
+            }
+            let chars = marker.text.chars().count();
+            if chars == 0 || chars > MAX_MARKER_TEXT_CHARS {
+                return Err(format!(
+                    "markers[{i}].text is {chars} characters; it must be 1 to \
+                     {MAX_MARKER_TEXT_CHARS}"
+                ));
+            }
+            if marker.text.chars().any(char::is_control) {
+                return Err(format!(
+                    "markers[{i}].text has a control character; it must be text in one line"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// The notes as the text of their file: the version, then each stroke on one line of its
+    /// own and each marker on one line, in a stable order, a newline at the end.
+    pub fn to_text(&self) -> Result<String, String> {
+        self.validate()?;
+        let mut out = format!("{{\n  \"gamecraft_map_notes\": {}", self.gamecraft_map_notes);
+        out.push_str(",\n  \"strokes\": [");
+        for (i, stroke) in self.strokes.iter().enumerate() {
+            out.push_str(if i == 0 { "\n    " } else { ",\n    " });
+            out.push_str(&points_line(&stroke.points)?);
+        }
+        if !self.strokes.is_empty() {
+            out.push_str("\n  ");
+        }
+        out.push_str("],\n  \"markers\": [");
+        for (i, marker) in self.markers.iter().enumerate() {
+            out.push_str(if i == 0 { "\n    " } else { ",\n    " });
+            let text = serde_json::to_string(&marker.text)
+                .map_err(|e| format!("markers[{i}].text cannot be written: {e}"))?;
+            out.push_str(&format!(
+                "{{\"at\": {}, \"text\": {text}}}",
+                points_line(&[marker.at])?
+            ));
+        }
+        if !self.markers.is_empty() {
+            out.push_str("\n  ");
+        }
+        out.push_str("]\n}\n");
+        Ok(out)
+    }
+}
+
+/// `[[x, z], [x, z]]` on one line: the numbers as JSON writes them.
+fn points_line(points: &[[f64; 2]]) -> Result<String, String> {
+    let mut parts = Vec::with_capacity(points.len());
+    for [x, z] in points {
+        let x = serde_json::to_string(x).map_err(|e| e.to_string())?;
+        let z = serde_json::to_string(z).map_err(|e| e.to_string())?;
+        parts.push(format!("[{x}, {z}]"));
+    }
+    Ok(format!("[{}]", parts.join(", ")))
 }
