@@ -634,7 +634,7 @@ fn a_character_s_optic_draws_its_dot_where_it_carries_it_and_it_rises_with_a_sho
     assert!(count < 400, "{count} pixels");
     // A shot kicks the optic up: the dot rises with it, by the kick at a sixtieth of a second
     // (1.84 degrees: 5.3 pixels here). The muzzle is out of the frame.
-    r.shot(walker, Shot::Fire, 0.0, [0.0, 0.9, -0.6]);
+    r.shot(walker, Shot::Fire, 0.0, [0.0, 0.9, -0.6], None);
     let with = frame(&mut r, &device, &queue, &view);
     r.provide_asset("models/optic.glb", optic(false));
     problems.extend(r.sync(&world, Some(&hf)));

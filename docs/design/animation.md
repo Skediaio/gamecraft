@@ -10,9 +10,11 @@ Decisions in `decisions.md` (*Weapon animation without a skeleton*).
 ## The file
 
 - An animation of the glTF file is a clip, named as the file names it (else `animation N`). A
-  weapon plays the clip `fire` when its launcher fires, `reload` when its magazine runs empty
-  (it starts in the tick of the shot that empties it) and `dry` when the trigger is pulled on
-  an empty magazine. A model without the clip does nothing; a model with several of these
+  weapon plays the clip `fire` when its launcher fires, `reload_empty` (else `reload`) when its
+  magazine runs empty (it starts in the tick of the shot that empties it) and `dry` when the
+  trigger is pulled on an empty magazine, each fitted to the simulation's duration; any other
+  clip is played by name by a host. The names, the fit rule and the parts' naming are
+  `clips.md` (2026-12-02). A model without the clip does nothing; a model with several of these
   clips plays each on its own event.
 - The triangles under an animated node (or under anything below one) are drawn by an item of
   their own, in the model's own axes as the rest pose has them. While a clip plays, the item's

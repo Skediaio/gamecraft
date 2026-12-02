@@ -1694,7 +1694,7 @@ fn the_flash_of_the_held_weapon_is_small_at_its_muzzle_and_another_s_shows_at_a_
     // and its picture is taken with it, so what the shots before left does not show then.
     let rest = picture_of(&mut r, &scene, &aimed, camera(true), 0.0, |_| {});
     let firing = picture_of(&mut r, &scene, &aimed, camera(true), 1.0, |r| {
-        r.shot(scene.walker, Shot::Fire, 1.0, bore)
+        r.shot(scene.walker, Shot::Fire, 1.0, bore, None)
     });
     save("render-held-fire-aim.png", &firing);
     let middle = flash_pixels(&firing, &rest, cx - 60, cy - 60, cx + 61, cy + 61);
@@ -1713,7 +1713,7 @@ fn the_flash_of_the_held_weapon_is_small_at_its_muzzle_and_another_s_shows_at_a_
     let at = projected(&camera(false), held_muzzle(&scene, false));
     let rest = picture_of(&mut r, &scene, &hip, camera(false), 2.0, |_| {});
     let firing = picture_of(&mut r, &scene, &hip, camera(false), 3.0, |r| {
-        r.shot(scene.walker, Shot::Fire, 3.0, bore)
+        r.shot(scene.walker, Shot::Fire, 3.0, bore, None)
     });
     save("render-held-fire-hip.png", &firing);
     let all = whole(&firing, &rest);
@@ -1735,7 +1735,7 @@ fn the_flash_of_the_held_weapon_is_small_at_its_muzzle_and_another_s_shows_at_a_
     let at = projected(&from_the_side, muzzle);
     let rest = picture_of(&mut r, &scene, &outside, from_the_side, 4.0, |_| {});
     let firing = picture_of(&mut r, &scene, &outside, from_the_side, 5.0, |r| {
-        r.shot(scene.walker, Shot::Fire, 5.0, muzzle)
+        r.shot(scene.walker, Shot::Fire, 5.0, muzzle, None)
     });
     save("render-held-fire-outside.png", &firing);
     let all = whole(&firing, &rest);
@@ -1761,7 +1761,7 @@ fn the_flash_of_the_held_weapon_is_small_at_its_muzzle_and_another_s_shows_at_a_
     let at = projected(&camera(true), muzzle);
     let rest = picture_of(&mut r, &scene, &aimed, camera(true), 6.0, |_| {});
     let firing = picture_of(&mut r, &scene, &aimed, camera(true), 7.0, |r| {
-        r.shot(other, Shot::Fire, 7.0, muzzle)
+        r.shot(other, Shot::Fire, 7.0, muzzle, None)
     });
     save("render-held-fire-other.png", &firing);
     let all = whole(&firing, &rest);
@@ -1777,7 +1777,7 @@ fn the_flash_of_the_held_weapon_is_small_at_its_muzzle_and_another_s_shows_at_a_
     let scene = followed(Weapon::None, |_| {});
     let rest = picture_of(&mut r, &scene, &hip, camera(false), 8.0, |_| {});
     let firing = picture_of(&mut r, &scene, &hip, camera(false), 9.0, |r| {
-        r.shot(scene.walker, Shot::Fire, 9.0, bore)
+        r.shot(scene.walker, Shot::Fire, 9.0, bore, None)
     });
     save("render-held-fire-no-muzzle.png", &firing);
     let all = whole(&firing, &rest);
@@ -1789,7 +1789,7 @@ fn the_flash_of_the_held_weapon_is_small_at_its_muzzle_and_another_s_shows_at_a_
     scene.world.environment.time_of_day_h = 2.0;
     let rest = picture_of(&mut r, &scene, &hip, camera(false), 10.0, |_| {});
     let firing = picture_of(&mut r, &scene, &hip, camera(false), 11.0, |r| {
-        r.shot(scene.walker, Shot::Fire, 11.0, bore)
+        r.shot(scene.walker, Shot::Fire, 11.0, bore, None)
     });
     save("render-held-fire-light-night.png", &firing);
     save("render-held-fire-night-rest.png", &rest);

@@ -24,7 +24,7 @@ use gamecraft_project::lod::{self, Levels, LodSource};
 use gamecraft_project::model::{check_accessor, check_primitive, decode_uri, open};
 use gamecraft_project::skin;
 use glam::{Mat3, Mat4, Vec3};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Largest side of a texture image, pixels.
 pub const MAX_TEXTURE_SIDE: u32 = 8192;
@@ -238,6 +238,57 @@ impl Animation {
     /// The index of the clip named `name`.
     pub fn clip(&self, name: &str) -> Option<usize> {
         self.clips.iter().position(|c| c.name == name)
+    }
+
+    /// One channel for every level of a part: each clip channel on a coarser level of a part
+    /// (`stand_ins`: that level's node and the group's finest) is moved to the finest node,
+    /// which every level stands in for ([`Self::drawn_under`]), so a clip authored on any
+    /// level of `bolt_carrier` moves `bolt_carrier_LOD0`, `_LOD1`, ... alike
+    /// (`docs/design/clips.md`). A second channel of one property on one part (one authored
+    /// on each level) goes, said with the part's name.
+    fn on_finest(
+        &mut self,
+        nodes: &[gltf::Node],
+        stand_ins: impl Iterator<Item = (usize, usize)>,
+        warnings: &mut Vec<String>,
+    ) {
+        let finest: BTreeMap<usize, usize> = stand_ins.collect();
+        if finest.is_empty() {
+            return;
+        }
+        let name = |i: usize| {
+            nodes
+                .get(i)
+                .and_then(|n| n.name())
+                .map_or_else(|| format!("node {i}"), str::to_string)
+        };
+        for clip in &mut self.clips {
+            let mut seen = BTreeSet::new();
+            let mut kept = Vec::with_capacity(clip.channels.len());
+            for mut channel in std::mem::take(&mut clip.channels) {
+                if let Some(&anchor) = finest.get(&channel.node) {
+                    if !seen.insert((anchor, channel.path)) {
+                        warnings.push(format!(
+                            "animation `{}` has a channel on {} and on {}, two levels of one \
+                             part: the one on {} plays",
+                            clip.name,
+                            name(anchor),
+                            name(channel.node),
+                            name(anchor)
+                        ));
+                        continue;
+                    }
+                    channel.node = anchor;
+                }
+                kept.push(channel);
+            }
+            clip.channels = kept;
+        }
+        self.animated = self
+            .clips
+            .iter()
+            .flat_map(|c| c.channels.iter().map(|ch| ch.node))
+            .collect();
     }
 }
 
@@ -588,6 +639,7 @@ pub fn parse_hidden(
     let reticles = lod::declared_in_json(&doc, json, &mut warnings)
         .map(|declared| declared.reticles)
         .unwrap_or_default();
+    let nodes: Vec<gltf::Node> = doc.nodes().collect();
     let animation = read_animation(&doc, data, &mut warnings).map(|mut animation| {
         // A coarser level stands in the place of its group's finest node: it is drawn under it.
         animation.drawn_under = animation.rig.parents.clone();
@@ -596,13 +648,13 @@ pub fn parse_hidden(
                 *under = Some(anchor);
             }
         }
+        animation.on_finest(&nodes, plan.stand_ins(), &mut warnings);
         animation
     });
     // The skins, read once over every primitive the walk reaches ([`skin::read`]), as the host
     // reads them: a skinned primitive keeps the positions of the file and its joints and
     // weights. A skin that was refused is said ([`ModelData::warnings`]) and its primitives
     // are rigid ones, as before.
-    let nodes: Vec<gltf::Node> = doc.nodes().collect();
     let visits = lod::walk(&doc, &plan)?;
     let skeleton = doc
         .skins()

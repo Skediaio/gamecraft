@@ -119,7 +119,8 @@ pub use image::encode_png;
 pub use light::wind_towards;
 pub use obstruct::{Ahead, Obstruct, Obstruction, lift, target};
 pub use playback::{
-    FLASH_LIFE_S, Flash, MAX_FLASHES, MAX_PLAYS, Play, Playback, Shot, recoil_offset, recoil_share,
+    Clip, Cycle, FLASH_LIFE_S, Fit, Flash, MAX_FLASHES, MAX_PLAYS, Play, Playback, Shot, fit,
+    recoil_offset, recoil_share,
 };
 pub use renderer::WorldRenderer;
 pub use renderer::far_cache::{FarCacheStats, FarLevelFiles};

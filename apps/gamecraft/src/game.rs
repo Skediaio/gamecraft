@@ -30,7 +30,7 @@ use gamecraft_render::effects::IMPACT_LIFE_S;
 use gamecraft_render::held::{Aim, Carried, Focusing, Held, Sway, fov_focused_deg, steadied};
 use gamecraft_render::obstruct::{self, Ahead, Obstruction};
 use gamecraft_render::rig::BodyMotion;
-use gamecraft_render::{Camera, Effects, Impact, Shot, Tracer};
+use gamecraft_render::{Camera, Cycle, Effects, Impact, Shot, Tracer};
 use gamecraft_sim::ray;
 use gamecraft_sim::{DT, Posture, Sim};
 use gamecraft_world::Focus;
@@ -354,6 +354,9 @@ pub struct WeaponShot {
     pub at_s: f64,
     /// The muzzle, world metres.
     pub point: [f64; 3],
+    /// The launcher's numbers at the time, to fit the clip to (`rate_s`, `reload_s`); `None`
+    /// when the world no longer has a launcher on the entity, and the clip plays as authored.
+    pub cycle: Option<Cycle>,
 }
 
 /// A point of a `sim.step` answer's event, `[x, y, z]`.
@@ -2073,6 +2076,8 @@ impl Game {
             ) else {
                 continue;
             };
+            // The launcher's numbers, for the fit of its clips to the simulation's durations.
+            let cycle = self.cycle_of(entity);
             for kind in s
                 .get("shot")
                 .and_then(Value::as_array)
@@ -2090,6 +2095,7 @@ impl Game {
                     kind,
                     at_s,
                     point,
+                    cycle,
                 };
                 if kind == Shot::Fire {
                     self.own_shots.push(shot.clone());
@@ -2103,6 +2109,16 @@ impl Game {
             .live()
             .map_or(0.0, gamecraft_sim::Sim::time_s);
         self.own_shots.retain(|s| now - s.at_s < 1.0);
+    }
+
+    /// The launcher on `entity` of the world being played, as the fit rule takes it; `None`
+    /// without one.
+    fn cycle_of(&self, entity: EntityId) -> Option<Cycle> {
+        self.session()
+            .current_world()
+            .entity(entity)
+            .and_then(gamecraft_world::Entity::launcher)
+            .map(Cycle::of)
     }
 
     /// Starts the simulation and puts the controls, the step and the poses at its start.

@@ -215,8 +215,9 @@ puts an ear of the host's somewhere else); a behaviour that is not fighting sear
 it; `sound.audible` lists at a point what the last 60 ticks left audible there.
 
 What the launchers did in the steps is in `sim.step`'s `shots`: the window plays a weapon's
-clips on them (a model's glTF node animations: `fire`, `reload`, `dry`), kicks what fired and
-lights a muzzle flash; render-side only, so no hash moves (`design/animation.md`).
+clips on them (a model's glTF node animations: `fire`, `reload_empty` else `reload`, `dry`,
+each fitted to the launcher's `rate_s` or `reload_s`), kicks what fired and lights a muzzle
+flash; render-side only, so no hash moves (`design/animation.md`, `design/clips.md`).
 
 ### Scenarios
 

@@ -50,7 +50,7 @@ impl Default for Trs {
 }
 
 /// The property a channel animates.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Path {
     Translation,
     Rotation,

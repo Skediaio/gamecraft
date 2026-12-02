@@ -250,6 +250,14 @@ button, not a property of the action: a `press` binding of `aim` (a pack's or a 
 follows its key as ever. The controls editor to come (roadmap M10) binds them like any other
 action.
 
+## Its clips
+
+The held weapon's own clips are named and driven like any weapon's (`clips.md`): `fire` plays
+from the shot, fitted to the launcher's `rate_s`, a reload from the shot that emptied the
+magazine, fitted to `reload_s`, and the moving parts (a bolt carrier, a charging handle, a
+trigger, a selector) are nodes of the file by name. They pose the weapon after it is placed in
+the hands and kicked whole (`place_held`): the kick moves the root, the clip its parts.
+
 ## Pictures
 
 `view.render` with `follow: {view: "first_person"}` draws what the followed character carries
