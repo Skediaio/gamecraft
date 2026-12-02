@@ -218,6 +218,12 @@ pub struct RenderRequest {
     /// the view narrowed ([`gamecraft_render::held`]). A renderer applies it as
     /// `gamecraft_render::WorldRenderer::set_held` with a settled pose.
     pub aiming: bool,
+    /// Whether the picture looks through the followed character's held view, raised
+    /// (`view.render`'s `follow.held_view: "raised"`): what it carries narrows the field of
+    /// view, and its overlay and compass face are drawn over the picture
+    /// (`gamecraft_render::held_view`). A renderer applies it as
+    /// `gamecraft_render::WorldRenderer::set_held_view` with a settled frame.
+    pub held_view: bool,
     /// `view.render`'s `shadow_filter`: the sun's shadow filter of this picture, over the
     /// preset's own; `None` as the preset does.
     pub shadow_filter: Option<PictureShadowFilter>,
@@ -402,15 +408,21 @@ fn clock_ms() -> f64 {
         * 1000.0
 }
 
+/// A session with the clock above: its `ms` (how long `nav.build` took, ...) are null
+/// without one.
+#[cfg(not(target_arch = "wasm32"))]
+fn timed(mut session: Session) -> Session {
+    session.set_clock(Some(clock_ms));
+    session
+}
+
 impl Host {
     /// A host editing `world`, with no open file and no renderer: `view.render` answers with an
     /// error that says a renderer is needed.
     pub fn new(world: World, access: Access) -> Host {
-        // The session's `ms` (how long `nav.build` took, ...) are null without a clock.
         #[cfg(not(target_arch = "wasm32"))]
-        let mut session = Session::new(world);
-        #[cfg(not(target_arch = "wasm32"))]
-        session.set_clock(Some(clock_ms));
+        let session = timed(Session::new(world));
+        // No clock in the page: the session's `ms` stay null.
         #[cfg(target_arch = "wasm32")]
         let session = Session::new(world);
         Host {

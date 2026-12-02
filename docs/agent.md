@@ -115,7 +115,8 @@ true}` makes it the document, as one undo step.
   ticks (10 minutes) per call. Nothing moves between calls: the simulation is not tied to a
   clock, and runs as fast as it is stepped.
 - **What a step answers.** `{tick, time_s, hash, characters: [{id, name, position,
-  rotation_y_deg, pitch_deg, roll_deg (both always 0: a character stands upright), velocity,
+  rotation_y_deg, heading_deg (the same facing as a compass bearing: degrees clockwise from
+  north), pitch_deg, roll_deg (both always 0: a character stands upright), velocity,
   grounded}]}`. `sim.state` answers the same, with the stored inputs,
   at any time (and `{playing: false}` when nothing runs).
 - **The state hash.** `hash` (16 hex digits) covers the tick, the running world and every

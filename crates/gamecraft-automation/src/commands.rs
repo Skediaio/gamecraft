@@ -140,8 +140,12 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
                     "follow",
                     T::Object,
                     "{\"entity\": id or name, \"view\": \"first_person\"|\"third_person\" = \
-                     \"third_person\", \"distance_m\": 0.5 to 1000 = 6}: through the entity's \
-                     eyes, or behind it at distance_m (third_person only).",
+                     \"third_person\", \"distance_m\": 0.5 to 1000 = 6, \"held_view\": \
+                     \"raised\"}: through the entity's eyes, or behind it at distance_m \
+                     (third_person only); held_view (first_person only) looks through what the \
+                     character carries, raised as the window's raise_held key raises it: the \
+                     field of view narrowed, the overlay and the compass face over the picture \
+                     (design/held-weapon.md, *Held view*).",
                 ),
                 param(
                     "time_s",
@@ -591,6 +595,8 @@ impl Host {
     fn view_render(&mut self, p: &Fields) -> Result<Value, String> {
         let width = picture_side(p, "width", RENDER_DEFAULT_WIDTH)?;
         let height = picture_side(p, "height", RENDER_DEFAULT_HEIGHT)?;
+        // Whether the picture looks through the character's eyes raised into what it carries.
+        let mut held_view = false;
         let camera = match (p.get("camera"), p.get("follow")) {
             (Some(_), Some(_)) => {
                 return Err(
@@ -600,7 +606,9 @@ impl Host {
             }
             (Some(camera), None) => camera_request(camera, self.session.current_world())?,
             (None, Some(follow)) => {
-                let mut camera = follow_camera(follow, self.session.current_world())?;
+                let (camera, raised) = follow_camera(follow, self.session.current_world())?;
+                held_view = raised;
+                let mut camera = camera;
                 // A running character is seen from where its posture puts its eyes, looking
                 // where its head looks; a standing body in a document from its `eye_height_m`.
                 if let CameraRequest::FirstPerson { entity, eye } = &mut camera
@@ -699,6 +707,7 @@ impl Host {
             time_s,
             hidden,
             aiming,
+            held_view,
             shadow_filter,
             shadow_radius_m,
             exposure,
@@ -927,13 +936,26 @@ fn look_at(c: &Fields) -> Result<CameraRequest, String> {
 }
 
 /// The `follow` object of `view.render`, its entity looked up in `world`.
-fn follow_camera(value: &Value, world: &World) -> Result<CameraRequest, String> {
+fn follow_camera(value: &Value, world: &World) -> Result<(CameraRequest, bool), String> {
     let f = Fields::new(
         "`follow`",
         "key",
         Some(value),
-        &["entity", "view", "distance_m"],
+        &["entity", "view", "distance_m", "held_view"],
     )?;
+    // Through the character's eyes, raised into what it carries (the second of the pair).
+    let raised = match f.str("held_view")? {
+        None => false,
+        Some("raised") => true,
+        Some(other) => {
+            return Err(format!(
+                "`follow`: `held_view` must be \"raised\" (the picture looks through what the \
+                 character carries, as the window's raise_held key raises it) or left out, got \
+                 \"{}\"",
+                shorten(other)
+            ));
+        }
+    };
     let entity = match f.get("entity") {
         None => return Err(f.missing("entity")),
         Some(v) => entity_of("`follow`", v, world)?,
@@ -949,9 +971,20 @@ fn follow_camera(value: &Value, world: &World) -> Result<CameraRequest, String> 
                         .into(),
                 );
             }
-            Ok(CameraRequest::FirstPerson { entity, eye: None })
+            if raised {
+                Ok((CameraRequest::FirstPerson { entity, eye: None }, true))
+            } else {
+                Ok((CameraRequest::FirstPerson { entity, eye: None }, false))
+            }
         }
         "third_person" => {
+            if raised {
+                return Err(
+                    "`follow`: `held_view` belongs to view \"first_person\"; leave it out for \
+                     \"third_person\""
+                        .into(),
+                );
+            }
             let distance_m = distance.unwrap_or(DEFAULT_FOLLOW_DISTANCE_M);
             if !(MIN_FOLLOW_DISTANCE_M..=MAX_FOLLOW_DISTANCE_M).contains(&distance_m) {
                 return Err(format!(
@@ -959,7 +992,7 @@ fn follow_camera(value: &Value, world: &World) -> Result<CameraRequest, String> 
                      {MIN_FOLLOW_DISTANCE_M} to {MAX_FOLLOW_DISTANCE_M} metres"
                 ));
             }
-            Ok(CameraRequest::ThirdPerson { entity, distance_m })
+            Ok((CameraRequest::ThirdPerson { entity, distance_m }, false))
         }
         other => Err(format!(
             "`follow`: `view` must be \"first_person\" or \"third_person\", got \"{}\"",

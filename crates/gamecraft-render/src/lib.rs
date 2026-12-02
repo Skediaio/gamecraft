@@ -83,6 +83,7 @@ mod culling;
 pub mod decals;
 pub mod effects;
 pub mod held;
+pub mod held_view;
 pub mod hlod;
 pub mod image;
 pub mod keyframes;
@@ -100,6 +101,7 @@ pub mod rig;
 pub mod road_surface;
 pub mod roads;
 mod shadows;
+mod sprites;
 mod water;
 
 #[cfg(test)]
@@ -115,6 +117,12 @@ pub use held::{
     AIM_FOV_SHARE, AIM_TIME_S, Aim, Carried, Held, Sway, bob_m, carried, fov_deg, root_frame,
     view_frame,
 };
+pub use held_view::{
+    HeldViewFrame, NEEDLE_DAMPING, NEEDLE_MAX_STEP_S, NEEDLE_SETTLE_RATE, Needle, Quad, Raise,
+    Transform, Values, card_deg_of, face, fov_deg as held_view_fov_deg, quads as held_view_quads,
+    readout_text,
+};
+
 pub use image::encode_png;
 pub use light::wind_towards;
 pub use obstruct::{Ahead, Obstruct, Obstruction, lift, target};

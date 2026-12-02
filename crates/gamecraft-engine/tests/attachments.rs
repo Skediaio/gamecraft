@@ -1405,3 +1405,114 @@ fn covering_is_mutual_whichever_socket_is_filled_first() {
         .unwrap();
     assert_eq!(added["covers"], json!([]), "{added}");
 }
+
+#[test]
+fn an_attachment_declares_a_view_of_its_own() {
+    let mut s = with_base();
+    let view = json!({"fov_deg": 8.0, "overlay": "ui/binocular_reticle.png"});
+    // Mounted with its view; the answer, the list and the file say it.
+    let r = s
+        .run(
+            "attachment.add",
+            &json!({"entity": "Base", "socket": "rail_left", "asset": "models/torch.glb",
+                    "held_view": view}),
+        )
+        .unwrap();
+    assert_eq!(r["held_view"], view);
+    let listed = s
+        .run("attachment.list", &json!({"entity": "Base"}))
+        .unwrap();
+    assert_eq!(listed["entities"][0]["attachments"][0]["held_view"], view);
+    let text = s.document().to_json().unwrap();
+    let flat: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    assert!(
+        flat.contains(r#""held_view":{"fov_deg":8.0,"overlay":"ui/binocular_reticle.png"}"#),
+        "{text}"
+    );
+    // Swapped: the view stays with the item unless one is given; null takes it off.
+    s.run(
+        "attachment.set",
+        &json!({"entity": "Base", "path": ["rail_left"],
+            "asset": "models/suppressor.glb"}),
+    )
+    .unwrap();
+    let listed = s
+        .run("attachment.list", &json!({"entity": "Base"}))
+        .unwrap();
+    assert_eq!(listed["entities"][0]["attachments"][0]["held_view"], view);
+    s.run("attachment.set", &json!({"entity": "Base", "path": ["rail_left"],
+            "asset": "models/suppressor.glb",
+            "held_view": {"zoom": 1, "needle": {"image": "ui/compass_card.png", "centre": [0.5, 0.5],
+            "radius": 0.4, "turns_with": "heading"}, "readouts": [{"value": "heading_deg",
+            "at": [0.5, 0.82]}], "font": {"image": "ui/digits.png", "chars": "0123456789"}}}))
+        .unwrap();
+    let listed = s.run("attachment.list", &json!({})).unwrap();
+    let said = &listed["entities"][0]["attachments"][0]["held_view"];
+    assert_eq!(said["zoom"], json!(1.0));
+    assert_eq!(said["needle"]["turns_with"], json!("heading"));
+    assert!(
+        said["readouts"][0].get("format").is_none(),
+        "a default is not written: {said}"
+    );
+    assert!(
+        said["needle"].get("settle_s").is_none(),
+        "a default is not written"
+    );
+    s.run(
+        "attachment.set",
+        &json!({"entity": "Base", "path": ["rail_left"], "asset": "models/suppressor.glb",
+                "held_view": null}),
+    )
+    .unwrap();
+    let listed = s
+        .run("attachment.list", &json!({"entity": "Base"}))
+        .unwrap();
+    assert!(
+        listed["entities"][0]["attachments"][0]
+            .get("held_view")
+            .is_none()
+    );
+    assert!(!s.document().to_json().unwrap().contains("held_view"));
+    // What is broken is refused, naming the field, and nothing changes. The mount that is
+    // refused would be the model's second attachment (after the one on `rail_left`), so its
+    // field is named at `model.attachments[1]`.
+    common::refuse(
+        &mut s,
+        "attachment.add",
+        json!({"entity": "Base", "socket": "rail_top", "asset": "models/torch.glb",
+                "held_view": {"fov_deg": 8.0, "overlays": "ui/x.png"}}),
+        &["held_view", "unknown field `overlays`"],
+    );
+    common::refuse(
+        &mut s,
+        "attachment.add",
+        json!({"entity": "Base", "socket": "rail_top", "asset": "models/torch.glb",
+                "held_view": {"zoom": 0.5}}),
+        &["model.attachments[1].held_view.zoom"],
+    );
+    common::refuse(
+        &mut s,
+        "attachment.add",
+        json!({"entity": "Base", "socket": "rail_top", "asset": "models/torch.glb",
+                "held_view": {"overlay": "ui/x.png"}}),
+        &["model.attachments[1].held_view.fov_deg", "missing"],
+    );
+    common::refuse(
+        &mut s,
+        "attachment.add",
+        json!({"entity": "Base", "socket": "rail_top", "asset": "models/torch.glb",
+                "held_view": {"fov_deg": 8.0, "readouts": [{"value": "grid", "at": [0.5, 0.8]}]}}),
+        &["held_view", "unknown variant `grid`"],
+    );
+    // Null only takes a view off an attachment that is there (attachment.set): on
+    // attachment.add it is as left out, and the item mounts without a view.
+    let mounted = s
+        .run(
+            "attachment.add",
+            &json!({"entity": "Base", "socket": "rail_top", "asset": "models/torch.glb",
+                    "held_view": null}),
+        )
+        .unwrap();
+    assert!(mounted.get("held_view").is_none(), "{mounted}");
+    assert!(!s.document().to_json().unwrap().contains("held_view"));
+}

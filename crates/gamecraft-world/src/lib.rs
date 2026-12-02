@@ -31,6 +31,8 @@
 //! component, placed by sockets the host measures ([`World::set_model_sockets`]).
 //! What a character carries that way is held relative to the eye in a first-person view
 //! ([`held`]): how, a model declares in its file and the host measures ([`World::set_model_holds`]).
+//! An attachment may declare a view of its own to look through ([`held_view`]): binoculars,
+//! a compass.
 //!
 //! A `water` component is an area covered by a flat surface at one level; where it is water and
 //! how deep follows from its outline, its level and the ground ([`water`]). A `camera` component
@@ -83,6 +85,7 @@ mod grid_heights;
 pub mod ground;
 pub mod heightmap;
 pub mod held;
+pub mod held_view;
 mod instance;
 pub mod limits;
 mod material;
@@ -143,6 +146,11 @@ pub use held::{
     DEFAULT_EYE_RELIEF_M, DEFAULT_HIP_DEG, DEFAULT_HIP_M, DEFAULT_SIGHT_M, EYE_RELIEF_MAX_M,
     EYE_RELIEF_MIN_M, FOCUS_STEADY_MAX, FOCUS_STEADY_MIN, FOCUS_ZOOM_DEFAULT, FOCUS_ZOOM_MAX,
     FOCUS_ZOOM_MIN, Focus, HeldModel, HeldModels, Hold, MAX_HIP_DEG, MAX_HOLD_OFFSET_M,
+};
+pub use held_view::{
+    BitmapFont, DEFAULT_RAISE_S, DEFAULT_SETTLE_S, DEFAULT_TEXT_FORMAT, FOV_MAX_DEG, FOV_MIN_DEG,
+    HeldView, MAX_READOUTS, MILS_PER_TURN, Needle, Readout, ReadoutValue, TurnsWith, ZOOM_MAX,
+    ZOOM_MIN, format_of, views_of,
 };
 pub use instance::ChildEdit;
 pub use material::{MadeOf, Material, is_material_name};

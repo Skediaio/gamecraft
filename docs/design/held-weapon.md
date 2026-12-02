@@ -7,9 +7,10 @@ held past the click, and kept out of the walls and off the ground. Status: built
 (roadmap M10, pulled forward by a play test: the rifle sat right in front of the eye, never
 turned with the look, and could not be held at the hip nor aimed); kept out of what is in
 front of the eye on 2026-11-29, from the owner's play test (*Out of the walls and off the
-ground*); the focus on 2026-12-01, from a play test (*Focus*). Decisions in `decisions.md`
-(*A first-person view holds what the character carries relative to the eye*; *One button, a
-click and a hold*, 2026-12-01).
+ground*); the focus on 2026-12-01, from a play test (*Focus*); an item looked through raises a
+view of its own since 2026-12-01 (*Held view*). Decisions in `decisions.md` (*A first-person
+view holds what the character carries relative to the eye*; *One button, a click and a hold*,
+2026-12-01; *A held item's view is the item's data*, 2026-12-01).
 
 ## The recipe
 
@@ -265,8 +266,109 @@ as the window does: at the hip, or aimed when the character's stored input holds
 answer's camera then has the narrowed field of view). A picture has no solids index: nothing
 keeps the weapon out of a wall in it (below).
 
+## Held view: looking through what the character carries
+
+Built 2026-12-01 (roadmap M10, a game's request): an item may be a thing one looks through.
+Binoculars, an optic that magnifies, a compass held up: each narrows the view or lays something
+over the picture, and the engine draws it in the first person of the window and in a picture.
+What is drawn is the pack's (the overlay image, the compass card, a bitmap font); the engine
+keeps the rule: how the view is raised, where the card and the text lie and what the readouts
+say. Decisions in `decisions.md` (*A held item's view is the item's data*).
+
+### The data
+
+The item is the first model mounted on the character's own model, the one this document draws
+relative to the eye (*The recipe*); its attachment declares a `held_view`
+(`attachment.add {held_view: {...}}`, `attachment.set`, `docs/design/attachments.md`; written
+only when set, so a world without one keeps its text and its hash):
+
+```json
+{"socket": "hands", "asset": "models/binoculars.glb", "held_view": {
+  "fov_deg": 8.0, "overlay": "ui/binocular_reticle.png", "raise_s": 0.35}}
+{"socket": "hands", "asset": "models/compass.glb", "held_view": {
+  "zoom": 1, "needle": {"image": "ui/compass_card.png", "centre": [0.5, 0.5], "radius": 0.4,
+    "turns_with": "heading", "settle_s": 0.6},
+  "readouts": [{"value": "heading_deg", "at": [0.5, 0.82], "format": "000"}],
+  "font": {"image": "ui/digits.png", "chars": "0123456789-", "height": 0.04}}}
+```
+
+| Field | Means | Default |
+|---|---|---|
+| `fov_deg` or `zoom` | exactly one: the vertical field of view the view narrows to (1 to 120 degrees), or a factor on the view's own (1 to 50: 7 turns 70 into 10) | one of them must be given |
+| `overlay` | an image of the pack drawn over the whole picture while raised: its aspect kept, as large as fits, centred; the rest of the picture stretches the image's edge pixels (a black-rimmed optic gives black bars, a transparent rim gives none) | none: the world alone |
+| `raise_s` | the time the view takes to raise and to lower, eased (the field of view and the opacity of everything drawn follow it) | 0.35 s |
+| `needle` | a compass card: `image` (a square image, its north mark up), `centre` `[x, y]` and `radius` (shares of the picture's width and height; the card is twice `radius` of the height across), `turns_with`: `heading`, and `settle_s` (*The card*) | none |
+| `readouts` | up to 16 values drawn as text at `at` `[x, y]` (shares of the picture), in a `format` of zeros: `"000"` zero-pads to three digits, `"0000.0"` rounds to one decimal | none |
+| `font` | the readouts' bitmap font: `image` (its `chars` in a row, each one cell), `chars` (1 to 64 distinct printable ASCII characters), `height` (a share of the picture's height); needed when there is a readout | `height` 0.04 |
+
+A readout's `value` is one of `heading_deg`, `heading_mils` (6400 to the turn), `position_x`,
+`position_z`, all of the followed character. `grid` is refused until the engine has a grid
+reference: the map screen decides it (`roadmap.md`). An unknown key, a value out of range or a
+view without exactly one of `fov_deg` and `zoom` is refused naming the field, as every component
+is (`model.attachments[0].held_view.needle.radius`). The images are assets of the pack like a
+decal's (a licence record beside each): the host hands them to the renderer, the browser fetches
+them beside the models; one that is missing is not drawn and is a problem line.
+
+### The input
+
+`raise_held` (B, the pad's north button: a key nothing was on, the first letter of what the view
+is for; held by default, a `toggle` where a controls file binds it so, `controls.md`) raises the
+view while it is on. The window raises it when the player looks through its own character's eyes
+(the first person, not the game master's camera), the character's hands are free (not on a
+vault) and it is not down; the stance does not matter, lying is how binoculars are used in the
+field. It lowers with the key, with another item in the hands (a swap), with the third person,
+with going down and with a restart. While raised the character walks at its pace and the window
+sends no `fire`, no `aiming` and no `run`: the player's hands, as for a weapon kept out of a
+wall (*Out of the walls and off the ground*), and the only thing the rule changes. The
+simulation is not told: nothing of the raised view is in a state hash, and a script that sends
+`fire` itself still fires. A press when nothing in the hands has a view is said once.
+
+### The card
+
+The needle follows **the character's heading**: the body's facing, degrees clockwise from the
+world's north (the north the sun's azimuth and the wind's direction count from,
+`environment.rs`), not the head's free look and not the camera's. The card turns the other way,
+so its north mark points at the world's north: facing east, the mark is on the left of the
+picture. It follows as a damped card does (`gamecraft_render::held_view::Needle`): a
+second-order follow damped to `NEEDLE_DAMPING` 0.6 of critical (it swings past by about a
+twelfth of the turn and comes back), each frame the exact step of that motion over the frame's
+time, so the same seconds give the same card at any frame rate, and a turn is within half a
+degree of a full circle after `settle_s` (`NEEDLE_SETTLE_RATE` 11.4 of its swings die down in
+that time). A clock that jumps (a restart, a pause) puts it on the heading at once. The heading
+and the place the readouts show are `sim.state`'s too (`heading_deg`, `position`), for a script
+or an agent.
+
+### Readouts
+
+The window draws no text of its own (that is the versatile engine track), so a readout is drawn
+from the pack's bitmap font: `chars` in a row, each one cell of the image; a glyph is `height` of
+the picture tall and as wide as its cell; the text is centred on `at`, left to right; a
+character the font lacks is a blank that still takes its place. `heading_deg` and `heading_mils`
+are whole numbers, zero-padded to the format's zeros; a position is rounded to the zeros after
+the point.
+
+### The face, for another screen
+
+The card and the readouts of an item are its *face*
+(`gamecraft_render::held_view::face`): everything but the overlay. It is laid out for a frame of
+a picture's size and put on the picture by a transform (its middle, a scale and a turn:
+`Transform`), as a `Face` says: the picture's size, the card's turn, what the readouts say, the
+opacity and the transform. So a raised view draws it over the whole window and the map screen
+to come can lay the held compass on the sheet at any place, size and rotation (`roadmap.md`):
+the same frame gives the same pixels, whichever screen asks.
+
+### Pictures
+
+`view.render` with `follow: {view: "first_person", held_view: "raised"}` looks through the item
+as the window does, settled: the field of view narrowed, the overlay and the face over the
+picture, the card on the character's heading. The stills of
+`crates/gamecraft-render/tests/held_view.rs` (`out/render-held-view-*.png`) are made that way,
+after the world and before anything else a screen draws.
+
 ## Open
 
+- A held view's readouts are bitmap fonts of the pack; text of the engine's own waits for the
+  versatile engine track's text drawing. `grid` as a readout waits for a grid reference.
 - A visible lean or pose of the arms: the weapon is placed by the eye, the look and (lying)
   the height of its sight, nothing else.
 - `view.render` does not keep the weapon out of a wall: a picture has no solids index. The

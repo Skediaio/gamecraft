@@ -197,13 +197,42 @@ impl Pictures for GpuPictures {
             .hidden
             .map(|_| gamecraft_render::held::Held::settled(request.aiming));
         gpu.renderer.set_held(held);
-        let camera = match held {
+        let mut camera = match held {
             Some(held) => Camera {
                 fov_y_deg: gamecraft_render::held::fov_deg(camera.fov_y_deg, held.aim),
                 ..camera
             },
             None => camera,
         };
+        // Raised into what the character carries: the first model mounted on its own model
+        // when it declares a held view, the item the window raises with `raise_held`
+        // ([`raised_view_of`], never a deeper mount's): the field of view narrowed, the
+        // overlay and the compass face over the picture, the card settled on the character's
+        // heading.
+        let raised = request
+            .held_view
+            .then(|| {
+                let entity = followed.and_then(|id| world.entity(id))?;
+                let view = raised_view_of(entity)?;
+                let values = gamecraft_render::held_view::Values::of_yaw(
+                    entity.rotation_y_deg,
+                    entity.position,
+                );
+                camera.fov_y_deg = gamecraft_render::held_view_fov_deg(camera.fov_y_deg, view, 1.0);
+                Some(gamecraft_render::HeldViewFrame {
+                    view: std::sync::Arc::new(view.clone()),
+                    raise: 1.0,
+                    card_deg: gamecraft_render::held_view::card_deg_of(values.heading_deg),
+                    values,
+                    place: gamecraft_render::Transform::window(
+                        f64::from(request.width),
+                        f64::from(request.height),
+                    ),
+                    overlay: true,
+                })
+            })
+            .flatten();
+        gpu.renderer.set_held_view(raised);
         // The scene is built (or checked against the world) here: how long that took is said
         // with the picture, as the window says of its first frame.
         let mut scene_ms = None;
@@ -304,6 +333,15 @@ impl Pictures for GpuPictures {
     }
 }
 
+/// The held view a picture is raised into: the one the first model mounted on the character's
+/// own model declares, the item the window raises with `raise_held` (`docs/design/held-weapon.md`,
+/// *Held view*); a view on any other mount is not the window's to raise, so not a picture's.
+fn raised_view_of(
+    entity: &gamecraft_world::Entity,
+) -> Option<&gamecraft_world::held_view::HeldView> {
+    entity.model()?.attachments.first()?.held_view.as_ref()
+}
+
 /// The camera a request means, in `world`.
 fn camera_for(
     world: &World,
@@ -366,10 +404,45 @@ fn camera_for(
 
 #[cfg(test)]
 mod tests {
-    use super::camera_for;
+    use super::{camera_for, raised_view_of};
     use gamecraft_automation::CameraRequest;
     use gamecraft_world::Camera as CameraComponent;
-    use gamecraft_world::{Component, EntityDraft, World};
+    use gamecraft_world::attachments::Attachment;
+    use gamecraft_world::{Component, EntityDraft, Model, World};
+
+    /// A picture raised into what the character carries looks through the first mount alone, as
+    /// the window raises it: a view declared on a second mount is not looked through, wherever
+    /// it is mounted.
+    #[test]
+    fn a_raised_picture_looks_through_the_first_mount_alone_as_the_window_raises_it() {
+        let mut world = World::new("raised", 0);
+        let scout = world.add_entity(EntityDraft::default()).unwrap();
+        let mut model = Model::of("models/soldier.glb");
+        model
+            .attachments
+            .push(Attachment::new("hands", "models/torch.glb"));
+        model.attachments.push(Attachment {
+            held_view: Some(serde_json::from_value(serde_json::json!({"fov_deg": 8.0})).unwrap()),
+            ..Attachment::new("hands", "models/binoculars.glb")
+        });
+        world
+            .entity_mut(scout)
+            .unwrap()
+            .set_component(Component::Model(model));
+        assert!(
+            raised_view_of(world.entity(scout).unwrap()).is_none(),
+            "a view on the second mount is not raised"
+        );
+        // The same view on the first mount: looked through.
+        let mut model = world.entity(scout).unwrap().model().unwrap().clone();
+        model.attachments.swap(0, 1);
+        world
+            .entity_mut(scout)
+            .unwrap()
+            .set_component(Component::Model(model));
+        let view = raised_view_of(world.entity(scout).unwrap()).unwrap();
+        assert_eq!(view.field_of_view_deg(70.0), 8.0);
+    }
 
     /// A stored camera gives the same view as the same camera given as `position`, `target`
     /// and `fov_y_deg`: number for number, so the picture is the same.

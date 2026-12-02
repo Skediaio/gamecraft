@@ -518,7 +518,7 @@ pub fn tool_names() -> Vec<String> {
 
 fn tools(bridged: bool) -> Vec<Value> {
     let camera = json!({"type": "object", "description": "{position: [x, y, z], target: [x, y, z], fov_y_deg?: 60}: a camera at position looking at target (metres, degrees)."});
-    let follow = json!({"type": "object", "description": "{entity: id or name, view?: \"first_person\" | \"third_person\" (default), distance_m?: 6}: through an entity's eyes, or behind it."});
+    let follow = json!({"type": "object", "description": "{entity: id or name, view?: \"first_person\" | \"third_person\" (default), distance_m?: 6, held_view?: \"raised\"}: through an entity's eyes, or behind it; held_view looks through what the character carries, raised (first_person only)."});
     vec![
         json!({
             "name": "command_list",

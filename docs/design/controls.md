@@ -42,7 +42,9 @@ test: holding the crouch key past the long press's time asked prone, and the tic
 the crouch back). `vault` is a tap of one tick in the record's `extra` (as
 `reload` is held there) and goes with a record when the engine's `sim.input` lists the field
 (it does: `design/vault.md`). These go with a record only when the engine's `sim.input` lists
-the field.
+the field. `raise_held` is the window's own: whether it is on is read every frame
+(`Controls::held`), and while it is the record carries no `fire`, no `aiming` and no `run`
+(`design/held-weapon.md`, *Held view*).
 
 | Action | Kind | Acts on | Group | Default bindings |
 |---|---|---|---|---|
@@ -63,6 +65,7 @@ the field.
 | `fire` | button | `sim.input` (`fire`) | Combat | `MouseLeft`, `PadRightTrigger2` |
 | `aim` | button | `sim.input` (`aiming`) | Combat | `MouseRight` click, `PadLeftTrigger2` |
 | `focus` | button | window (the view's field of view and the steadiness of what it holds, `held-weapon.md`) | Combat | `MouseRight` hold |
+| `raise_held` | button | window (the held view: `design/held-weapon.md`, *Held view*) | Combat | `KeyB`, `PadNorth`; a `toggle` where a pack or the user binds it so |
 | `reload` | button | not yet in `sim.input` | Combat | none |
 | `look_x` | relative axis (pixels right) | `sim.input` (`yaw_deg`) | View | `MouseX` 1, `PadRightStickX` 1 |
 | `look_y` | relative axis (pixels down) | `sim.input` (`pitch_deg`) | View | `MouseY` 1, `PadRightStickY` 1 |

@@ -67,6 +67,7 @@ fn chain() -> Model {
             scale: 2.0,
             draw_distance: DrawDistance::Own,
             silences_db: None,
+            held_view: None,
             attachments: vec![Attachment {
                 socket: "top".to_string(),
                 asset: "models/optic.glb".to_string(),
@@ -74,6 +75,7 @@ fn chain() -> Model {
                 attachments: Vec::new(),
                 draw_distance: DrawDistance::Own,
                 silences_db: None,
+                held_view: None,
             }],
         }],
         ..Model::of("models/base.glb")

@@ -70,6 +70,8 @@ pub struct GameView {
     /// The folder of cooked far levels the renderer was last given
     /// ([`far_level_cache`]); compared with the game's before every frame.
     far_cache: Option<(PathBuf, bool)>,
+    /// What the renderer could not draw of the held view at the last frame, told once.
+    held_view_told: Option<String>,
 }
 
 impl GameView {
@@ -92,6 +94,7 @@ impl GameView {
             problems: Vec::new(),
             timings: (0.0, 0.0),
             far_cache: None,
+            held_view_told: None,
         }
     }
 
@@ -144,7 +147,7 @@ impl GameView {
         let problems = self.renderer.sync(&world, game.heights());
         let scene_ms = clock.elapsed().as_secs_f64() * 1000.0;
         let clock = Instant::now();
-        let fresh: Vec<String> = problems
+        let mut fresh: Vec<String> = problems
             .iter()
             .filter(|p| !self.problems.contains(p))
             .cloned()
@@ -178,8 +181,21 @@ impl GameView {
         // What the player carries, held to the eye while the view is through them, kept out
         // of the walls and off the ground: a ray from the camera along the weapon.
         self.renderer.set_held(game.held_from(&camera));
+        // What the player looks through, raised: the overlay over the frame and its compass
+        // face, drawn after the world (`game/held_view.rs`).
+        self.renderer
+            .set_held_view(game.held_view_frame(width, height));
         self.renderer
             .draw(&camera, game.time_s(), target, encoder)?;
+        // An image of the view the renderer cannot draw is told once, like a sync problem.
+        if let Some(problem) = self.renderer.held_view_problem() {
+            if self.held_view_told.as_deref() != Some(problem) {
+                self.held_view_told = Some(problem.to_string());
+                fresh.push(problem.to_string());
+            }
+        } else {
+            self.held_view_told = None;
+        }
         self.timings = (scene_ms, clock.elapsed().as_secs_f64() * 1000.0);
         Ok(fresh)
     }

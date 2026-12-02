@@ -953,8 +953,8 @@ Pulled forward in part (2026-11-28, play tests):
   optic), and running bobs the weapon by a quarter more than walking at 1.4 times its cadence
   (it swung twice as far, three times as fast); the camera itself does not bob.
   Open: a visible pose of
-  the arms, a magnifying optic's own picture (its field of view while the aim button is held
-  is the focus's since 2026-12-01, below), a second hold for a sidearm.
+  the arms, a second hold for a sidearm. An optic's field of view while the aim button is held
+  is the focus's, its own view is its held view's (both 2026-12-01, below).
 - ~~**The held weapon stays out of the walls, and lies on the ground**~~: done 2026-11-29,
   from the owner's play test (walking into a wall drew the optic and the receiver through its
   face; lying split the weapon, its lower part under the terrain)
@@ -991,6 +991,23 @@ Pulled forward in part (2026-11-28, play tests):
   storeys) and loses all of it from 16 m/s; a `fall` event, and `down` as a hit gives it. No
   document field and no pinned hash moved. Open: hit zones (the legs), a trigger on `fall`,
   water that softens a landing.
+- ~~**A held item's view of its own: binoculars, a compass**~~ (a game's request): done
+  2026-12-01 (`design/held-weapon.md`, *Held view*). An attachment declares a `held_view`:
+  `fov_deg` or `zoom`, an `overlay` image over the picture, `raise_s`, a compass `needle` that
+  follows the character's heading (a damped second-order follow, exact at any frame rate,
+  settled within half a degree in `settle_s`), `readouts` (heading in degrees and in 6400-mil
+  mils, position) in a bitmap `font` of the pack. The `raise_held` action (B, the pad's north
+  button; a toggle where a controls file says so) raises it in the first person while the hands
+  are free and the character is not down; while raised the character walks and neither fires,
+  aims nor runs; the simulation hears nothing and no pinned hash moved. The card and readouts
+  are a *face* a screen lays with a transform (for the map screen); `view.render` with
+  `follow.held_view: "raised"` makes a picture of it; `sim.state` gives `heading_deg`.
+- **Map screen** (open, next): full screen on a key, a pack image with a world-to-image
+  transform, pan, zoom, the held compass laid on the sheet (the held view's face,
+  `gamecraft_render::held_view::face`), ruler and protractor, drawing and markers with short
+  text, the grid reference under the cursor, private markers first (shared later with
+  multiplayer), no marker of the player's own position; later: a map-reading pose. To decide
+  first: the grid reference (the world has no georeference; a readout `grid` waits for it).
 
 Begun 2026-11-28 out of turn, at the owner's request: **the controls are data**
 (`design/controls.md`, `decisions.md`). Named actions (buttons, held axes, relative axes) with

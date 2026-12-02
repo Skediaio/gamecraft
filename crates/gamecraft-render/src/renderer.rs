@@ -9,6 +9,7 @@ use crate::culling;
 use crate::decals::{self, DecalKey};
 use crate::effects::{self, Effects, Segment};
 use crate::held::{self, Carried, Held};
+use crate::held_view::{HeldViewFrame, Quad as SpriteQuad, quads as held_view_quads};
 use crate::hlod::{self, Cell, CellPlan, Content, FAR_M, HORIZON_M, Merged, NEAR_MIN_M};
 use crate::keyframes;
 use crate::light;
@@ -23,6 +24,7 @@ use crate::rig::{BodyMotion, CharacterRig};
 use crate::road_surface::{self, FailedSurface, ResidentSurface};
 use crate::roads::RoadLook;
 use crate::shadows::{self, ShadowFilter};
+use crate::sprites::{self, SpriteTextures, Sprites};
 use crate::{
     Camera, FrameStats, HlodStats, LevelCount, ModelStats, Quality, RenderError, WaterStats,
 };
@@ -1466,7 +1468,20 @@ struct PlantTextures {
 pub struct WorldRenderer {
     renderer: vc::Renderer,
     device: wgpu::Device,
+    /// The queue the device's textures are written with (the sprites' images).
+    queue: wgpu::Queue,
     blit: Blit,
+    /// The pipeline of the sprites drawn over a frame (a held view's overlay and face,
+    /// [`crate::sprites`]).
+    sprites: Sprites,
+    /// The images the sprites show, decoded and uploaded once.
+    sprite_textures: SpriteTextures,
+    /// What to draw of a held item's view over every live frame and picture
+    /// ([`WorldRenderer::set_held_view`]).
+    held_view: Option<HeldViewFrame>,
+    /// What could not be drawn of the held view in the last frame, as a sentence; `None` when
+    /// everything was.
+    held_view_problem: Option<String>,
     /// The live targets' size, pixels.
     size: (u32, u32),
     /// The environment and whether lamps shone at the last sync: unchanged, nothing is set.
@@ -1896,8 +1911,13 @@ impl WorldRenderer {
         let (power, saturation) = light::NATURAL_GRADE;
         renderer.set_grade(power, saturation);
         let mut world_renderer = WorldRenderer {
+            sprites: Sprites::new(&device),
+            sprite_textures: SpriteTextures::default(),
+            held_view: None,
+            held_view_problem: None,
             renderer,
             device,
+            queue,
             blit,
             size: LIVE_SIZE,
             environment: None,
@@ -2068,14 +2088,107 @@ impl WorldRenderer {
         self.posed.clear();
     }
 
-    /// The problems of the last sync, the lights' included.
+    /// The problems of the last sync, the lights' and the held view's included.
     fn problems(&self) -> Vec<String> {
         let mut problems = self.problems.clone();
+        problems.extend(self.held_view_problem.iter().cloned());
         problems.extend(self.light_problem.iter().cloned());
         problems.extend(self.water_problems.iter().cloned());
         problems.extend(self.cable_problems.iter().cloned());
         problems.extend(self.far_cache.notes());
         problems
+    }
+
+    /// What to draw of a held item's view over every live frame ([`WorldRenderer::draw`]) and
+    /// every picture ([`WorldRenderer::render`]) from now on, or `None` to draw nothing: the
+    /// overlay over the whole target and the item's compass face
+    /// ([`crate::held_view`]), after the world and before anything else. The field of view is
+    /// the caller's to narrow ([`crate::held_view::fov_deg`]): a picture's camera is given,
+    /// and the window narrows its own. An image whose file was not handed over
+    /// ([`WorldRenderer::provide_asset`]) is not drawn and is a problem of the frames
+    /// ([`WorldRenderer::held_view_problem`]).
+    pub fn set_held_view(&mut self, frame: Option<HeldViewFrame>) {
+        self.held_view = frame;
+    }
+
+    /// What could not be drawn of the held view in the last frame, as a sentence; `None` when
+    /// everything was, or nothing was to be drawn.
+    pub fn held_view_problem(&self) -> Option<&str> {
+        self.held_view_problem.as_deref()
+    }
+
+    /// The quads of the held view on a picture of `width` x `height` pixels and, from the
+    /// images' side, what of them cannot be drawn (the first thing).
+    fn held_view_on(&mut self, width: u32, height: u32) -> (Vec<SpriteQuad>, Vec<String>) {
+        let Some(frame) = self.held_view.clone() else {
+            return (Vec::new(), Vec::new());
+        };
+        let files = &self.asset_files;
+        let textures = &mut self.sprite_textures;
+        let mut size_of = |image: &str| textures.size_of(image, files);
+        let (quads, problems) = held_view_quads(
+            &frame,
+            f64::from(width.max(1)),
+            f64::from(height.max(1)),
+            &mut size_of,
+        );
+        let unreadable = quads
+            .iter()
+            .find_map(|quad| self.sprite_textures.problem(&quad.image));
+        (quads, problems.into_iter().chain(unreadable).collect())
+    }
+
+    /// Draws the held view's sprites over `target` (of `format`), on top of the frame.
+    fn draw_sprites(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        format: wgpu::TextureFormat,
+    ) {
+        let (width, height) = self.size;
+        let (quads, problems) = self.held_view_on(width, height);
+        let draws = sprites::draws(
+            &quads,
+            width,
+            height,
+            &sprites::Gpu {
+                device: &self.device,
+                queue: &self.queue,
+                files: &self.asset_files,
+            },
+            &self.sprites,
+            &mut self.sprite_textures,
+        );
+        self.sprites
+            .record(&self.device, encoder, target, format, &draws);
+        self.held_view_problem = problems.into_iter().next();
+    }
+
+    /// The held view's sprites composited onto the pixels of a still (native only).
+    #[cfg(not(target_arch = "wasm32"))]
+    fn composite_sprites(&mut self, width: u32, height: u32, rgba: &mut [u8]) {
+        let (quads, problems) = self.held_view_on(width, height);
+        let problem = if quads.is_empty() {
+            problems.into_iter().next()
+        } else {
+            match sprites::composite_still(
+                &sprites::Gpu {
+                    device: &self.device,
+                    queue: &self.queue,
+                    files: &self.asset_files,
+                },
+                &mut self.sprites,
+                &mut self.sprite_textures,
+                width,
+                height,
+                rgba,
+                &quads,
+            ) {
+                Err(e) => Some(format!("The held view was not drawn on the picture: {e}.")),
+                Ok(()) => problems.into_iter().next(),
+            }
+        };
+        self.held_view_problem = problem;
     }
 
     /// Leaves character `id` out of the picture from the next [`WorldRenderer::sync`] on (a
@@ -2365,6 +2478,8 @@ impl WorldRenderer {
         if let Some(Ok(image)) = self.decal_images.remove(path) {
             self.renderer.remove_texture(image.texture);
         }
+        // And one a sprite shows (a held view's overlay, card or font).
+        self.sprite_textures.forget(path);
     }
 
     /// How many models were read and uploaded so far: one per asset, however many entities
@@ -2486,6 +2601,7 @@ impl WorldRenderer {
             let output = self.renderer.render(encoder);
             self.blit
                 .record(&self.device, encoder, output, target, format);
+            self.draw_sprites(encoder, target, format);
             self.renderer.stats()
         };
         self.live_stats = Some(FrameStats {
@@ -3394,7 +3510,9 @@ impl WorldRenderer {
         if let Some((_, world)) = exposures {
             self.renderer.set_exposure(world);
         }
-        let rgba = rgba?;
+        let mut rgba = rgba?;
+        // The held view over the world, as a live frame draws it.
+        self.composite_sprites(width, height, &mut rgba);
 
         let expected = (width as usize) * (height as usize) * 4;
         if rgba.len() != expected {

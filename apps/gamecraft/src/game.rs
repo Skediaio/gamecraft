@@ -50,6 +50,8 @@ mod gm;
 #[cfg(not(feature = "game-master"))]
 #[path = "game/no_gm.rs"]
 mod gm;
+// A held item's view of its own (binoculars, a compass): the window's state and hooks.
+mod held_view;
 
 /// How long the start of a game took, in milliseconds ([`Game::start_timings`],
 /// [`Game::open_line`]): what `project.open` reports of its own phases, the whole open, and the
@@ -399,6 +401,9 @@ pub struct Game {
     /// and what asked at the frame before.
     lower: Aim,
     lowering_asked: Option<bool>,
+    /// The held view: how far what the player carries is raised, and its compass card
+    /// (`game/held_view.rs`).
+    raised: held_view::Raised,
     /// Seconds of frames so far: the clock of the held weapon's motions (the simulation's
     /// stops when it is paused; this one goes on, so nothing jumps when it resumes).
     clock_s: f64,
@@ -707,6 +712,7 @@ impl Game {
             obstructed: false,
             lower: Aim::HIP,
             lowering_asked: None,
+            raised: held_view::Raised::default(),
             clock_s: 0.0,
             asked_view: asked,
             follow,
@@ -1080,6 +1086,7 @@ impl Game {
                 self.told
                     .push(if self.paused { "Paused" } else { "Resumed" }.to_string());
             }
+            Some(Action::RaiseHeld) => self.held_view_pressed(),
             // Esc also calls off what the game master was placing.
             Some(Action::Release) => self.gm_cancel(),
             Some(Action::Mute) => {
@@ -1371,8 +1378,10 @@ impl Game {
     /// asks from the moment it asked, and the weapon's look hangs behind the view's turn.
     fn held_motion(&mut self) {
         let vaulting = self.player_vaulting();
-        // Against a solid the player does not aim: the view leaves the sights; nor on a vault.
-        let aiming = self.controls.record().aiming && !self.obstructed && !vaulting;
+        // Against a solid the player does not aim: the view leaves the sights; nor on a vault,
+        // nor through a raised view of its own.
+        let aiming =
+            self.controls.record().aiming && !self.obstructed && !vaulting && !self.raised.asked();
         if self.aiming_asked != Some(aiming) {
             self.aim.hold(aiming, self.clock_s);
             self.aiming_asked = Some(aiming);
@@ -1437,6 +1446,9 @@ impl Game {
         // held weapon's motions read what is on.
         self.controls.advance_ms(frame_s_to_ms(frame_s));
         self.held_motion();
+        // A held item's view of its own is raised on the same controls' time, after the weapon's
+        // motions (`docs/design/held-weapon.md`, *Held view*).
+        self.held_view_motion();
         self.acted();
         self.keep_controls();
         if !self.session().is_playing() || self.paused {
@@ -1847,16 +1859,17 @@ impl Game {
         // Aimed, a first-person view narrows by the stated share, with the weapon's move; the
         // aim button held past a click narrows it further by what is carried
         // (`docs/design/held-weapon.md`, *Focus*): the base times the aim's share times the
-        // focus's.
+        // focus's; a held view raised narrows towards its item's own field (while raised the
+        // window sends no `aiming`, so the two never narrow at once).
         let camera = if self.view == ViewMode::FirstPerson {
             Camera {
-                fov_y_deg: fov_focused_deg(
+                fov_y_deg: self.held_view_fov_deg(fov_focused_deg(
                     camera.fov_y_deg,
                     self.aim.amount(),
                     self.focus.amount(),
                     self.view_focus.0,
                     self.view_focus.1,
-                ),
+                )),
                 ..camera
             }
         } else {
@@ -2150,6 +2163,7 @@ impl Game {
         self.obstructed = false;
         self.lower = Aim::HIP;
         self.lowering_asked = None;
+        self.raised.reset();
         // The game master's mode plays again, and the rule is honoured as it stands.
         self.gm_restart();
         let ids = self.character_ids();
@@ -2180,6 +2194,13 @@ impl Game {
         // obstruction.
         if self.obstructed {
             record.aiming = false;
+        }
+        // Through a raised view the character walks and neither fires nor aims: an input the
+        // player could give anyway, as for the obstruction (`game/held_view.rs`).
+        if self.raised.asked() {
+            record.fire = false;
+            record.aiming = false;
+            record.run = false;
         }
         if self
             .sent
