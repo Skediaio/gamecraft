@@ -1051,6 +1051,17 @@ const KINDS: &[Kind] = &[
         example: || json!({"type": "launcher", "muzzle_velocity_mps": 790, "mass_kg": 0.0109, "ballistic_coefficient": 200, "dispersion_mrad": 0.3, "rate_s": 1.2, "magazine": 5, "reload_s": 3, "sight_height_m": 0.065, "zero_m": 300, "zeros_m": [100, 300], "fire_modes": ["semi", "auto"], "burst_shots": 3, "diameter_mm": 5.7, "penetrator": 0.6, "tissue_depth_m": 0.25, "sound_db": 160, "fragmentation": {"reliable_above_mps": 823, "none_below_mps": 762, "after_depth_m": 0.12, "fragments": 4, "point_share": 0.6, "spread_m": 0.07, "fragment_depth_m": 0.08}, "sound_event": "rifle.shot"}),
     },
     Kind {
+        kind: "weapons",
+        summary: "The weapons a character carries, one of them in its hands: 1 to 8 named slots, \
+                  each with its own launcher (the same fields as a `launcher` component), an \
+                  optional model and the sockets it is held at and stowed on. `active` is the slot \
+                  in the hands. A character has either a `launcher` or `weapons`, never both. On a \
+                  character only.",
+        fields: WEAPONS_FIELDS,
+        minimal: || json!({"type": "weapons", "slots": [{"name": "rifle", "launcher": {}}]}),
+        example: || json!({"type": "weapons", "slots": [{"name": "rifle", "launcher": {"muzzle_velocity_mps": 920, "magazine": 30}, "model": "models/rifle.glb", "held_socket": "hands", "stowed_socket": "back"}, {"name": "pistol", "launcher": {"muzzle_velocity_mps": 360, "magazine": 15}, "stowed_socket": "hip"}], "active": 0}),
+    },
+    Kind {
         kind: "health",
         summary: "What hits take away; at 0 the entity is down (`down` event) and a character \
                   stops.",
@@ -1193,6 +1204,23 @@ const KINDS: &[Kind] = &[
         minimal: || json!({"type": "audio_zone", "environment": "street"}),
         example: || json!({"type": "audio_zone", "shape": "polygon", "polygon": [[-6, -8], [6, -8], [6, 8], [-6, 8]], "height_m": 3, "depth_m": 0.2, "environment": "interior_small", "priority": 2}),
     },
+];
+
+const WEAPONS_FIELDS: &[Field] = &[
+    field(
+        "slots",
+        "[{name, launcher, model?, held_socket?, stowed_socket?}, ...]",
+        None,
+        "1 to 8 carried weapons. Each: `name` (1 to 32 characters, unique), `launcher` (a launcher \
+         component's fields), `model` (an asset path), `held_socket` and `stowed_socket` (socket \
+         names on the character). Required.",
+    ),
+    field(
+        "active",
+        "integer",
+        None,
+        "The index of the slot in the hands. Left out: 0.",
+    ),
 ];
 
 const HIT_ZONES_FIELDS: &[Field] = &[field(
