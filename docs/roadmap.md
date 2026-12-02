@@ -971,6 +971,17 @@ Pulled forward on 2026-11-28 (the owner wants controls as rich as a military sim
   seconds within 300 m. `query.line_of_sight` says `visibility`, `gm.sight` and `gm.overview`
   say `revealed`. Nothing in the state hash. **Open:** a density per plant, the season (a
   crown out of leaf), `query.raycast` reporting the leaves along its way.
+- ~~**The map screen: a paper map of the pack**~~ (#22): done 2026-12-02
+  (`design/map.md`). A pack declares sheets in its `pack.json` (`maps`: an image, its transform
+  from world metres to image pixels, a grid of its own in metres); the window's `map` key (M,
+  the pad's east button) opens the first one full-screen over a dark table: panned and zoomed
+  with the mouse, the grid reference under the cursor in the carried item's font, the held
+  compass laid on the sheet and turning with the heading, and the private tools (`map_tool`:
+  ruler, protractor, pencil, marker with short text; `map_erase`) whose notes are the player's
+  own state outside the project. `map.list` names the sheets, `view.render {follow: {map}}`
+  takes a picture of the screen. Nothing says where the player is (a decision). The sound's
+  `mute` moved to Ctrl+M. Open: a key for the other sheets of a pack, the pad's pan and zoom,
+  the engine's own text.
 - **Controls as data** (actions, bindings, layered defaults; the window's keys and the gamepad):
   in progress, another branch.
 
@@ -1035,12 +1046,13 @@ Pulled forward in part (2026-11-28, play tests):
   aims nor runs; the simulation hears nothing and no pinned hash moved. The card and readouts
   are a *face* a screen lays with a transform (for the map screen); `view.render` with
   `follow.held_view: "raised"` makes a picture of it; `sim.state` gives `heading_deg`.
-- **Map screen** (open, next): full screen on a key, a pack image with a world-to-image
-  transform, pan, zoom, the held compass laid on the sheet (the held view's face,
-  `gamecraft_render::held_view::face`), ruler and protractor, drawing and markers with short
-  text, the grid reference under the cursor, private markers first (shared later with
-  multiplayer), no marker of the player's own position; later: a map-reading pose. To decide
-  first: the grid reference (the world has no georeference; a readout `grid` waits for it).
+- **Map screen** (done 2026-12-02, `design/map.md`): full screen on a key, a pack image with
+  a world-to-image transform, pan, zoom, the held compass laid on the sheet (the held view's
+  face, `gamecraft_render::held_view::face`), ruler and protractor, drawing and markers with
+  short text, the grid reference under the cursor, private markers first (shared later with
+  multiplayer), no marker of the player's own position; later: a map-reading pose. The grid
+  reference is the sheet's own grid in world metres, without a georeference
+  (`decisions.md`, 2026-12-02).
 
 Begun 2026-11-28 out of turn, at the owner's request: **the controls are data**
 (`design/controls.md`, `decisions.md`). Named actions (buttons, held axes, relative axes) with

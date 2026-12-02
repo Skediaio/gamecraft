@@ -55,6 +55,8 @@ mod gm;
 mod gm;
 // A held item's view of its own (binoculars, a compass): the window's state and hooks.
 mod held_view;
+// The map screen (the pack's paper map): the window's state and hooks.
+mod map;
 
 /// The button actions whose press the simulation spends on its tick and clears from the
 /// record it keeps (`vault`, `fire_mode`, `flashlight`): the window sends such a press again
@@ -418,6 +420,11 @@ pub struct Game {
     /// The held view: how far what the player carries is raised, and its compass card
     /// (`game/held_view.rs`).
     raised: held_view::Raised,
+    /// The map screen: the sheet shown, its view, the tools and the notes (`game/map.rs`).
+    map: map::MapScreen,
+    /// Where the map's notes are kept instead of the config folder (a test, a tool); `None`:
+    /// the config folder, natively.
+    map_notes_dir: Option<std::path::PathBuf>,
     /// Seconds of frames so far: the clock of the held weapon's motions (the simulation's
     /// stops when it is paused; this one goes on, so nothing jumps when it resumes).
     clock_s: f64,
@@ -727,6 +734,8 @@ impl Game {
             lower: Aim::HIP,
             lowering_asked: None,
             raised: held_view::Raised::default(),
+            map: map::MapScreen::default(),
+            map_notes_dir: None,
             clock_s: 0.0,
             asked_view: asked,
             follow,
@@ -956,6 +965,8 @@ impl Game {
         let was_free = self.pointer_is_free();
         self.refresh_controls();
         self.controls.input(input, pressed);
+        self.map_key(input, pressed);
+        self.map_button(input, pressed);
         if self.gm_camera().is_some() {
             // The game master's camera has the mouse: its right button orders and selects, and
             // a click of it must not leave the window's own character aiming once the camera
@@ -982,6 +993,11 @@ impl Game {
     /// its list, while the mode has the pointer.
     pub fn wheel(&mut self, up: bool) -> Option<Action> {
         self.refresh_controls();
+        if self.map_open() {
+            // The sheet's zoom: the pace's axis does not step while the map is open.
+            self.map_wheel(up);
+            return self.acted();
+        }
         self.controls.wheel(up);
         self.gm_wheel(up);
         self.acted()
@@ -993,7 +1009,7 @@ impl Game {
     /// window's own actions wait, except the one that releases the pointer (Esc), which ends
     /// the typing too.
     fn acted(&mut self) -> Option<Action> {
-        let typing = self.gm_typing();
+        let typing = self.gm_typing() || self.map_typing();
         let mut release = false;
         for action in self.controls.take_actions() {
             if typing && action != Action::Release {
@@ -1058,6 +1074,12 @@ impl Game {
         self.keeps_controls = on;
     }
 
+    /// Keeps the notes drawn on the map screens in `dir` (a file per project and sheet)
+    /// instead of the config folder: for a test or a tool.
+    pub fn set_map_notes_dir(&mut self, dir: Option<std::path::PathBuf>) {
+        self.map_notes_dir = dir;
+    }
+
     /// The user's own overrides as the text of a controls file: what the page's local storage
     /// kept. A file that cannot be used is told, and the defaults stand.
     pub fn read_user_controls(&mut self, text: Option<String>) {
@@ -1104,8 +1126,14 @@ impl Game {
                     .push(if self.paused { "Paused" } else { "Resumed" }.to_string());
             }
             Some(Action::RaiseHeld) => self.held_view_pressed(),
-            // Esc also calls off what the game master was placing.
-            Some(Action::Release) => self.gm_cancel(),
+            Some(Action::Map) => self.map_pressed(),
+            Some(Action::MapTool) => self.map_tool_pressed(),
+            Some(Action::MapErase) => self.map_erase_pressed(),
+            // Esc also calls off what the game master was placing, and closes the map.
+            Some(Action::Release) => {
+                self.gm_cancel();
+                self.map_cancel();
+            }
             Some(Action::Mute) => {
                 self.toggle_mute();
             }
@@ -1498,12 +1526,14 @@ impl Game {
     pub fn release_keys(&mut self) {
         self.controls.release_all();
         self.gm_release_mouse();
+        self.map_release();
     }
 
     /// The pointer was released: the mouse's buttons are let go, the keys stay.
     pub fn release_mouse(&mut self) {
         self.controls.release_mouse();
         self.gm_release_mouse();
+        self.map_release();
     }
 
     /// A frame of `frame_s` seconds passed: honours the world's view rule as it stands now,
@@ -1523,6 +1553,7 @@ impl Game {
         // A held item's view of its own is raised on the same controls' time, after the weapon's
         // motions (`docs/design/held-weapon.md`, *Held view*).
         self.held_view_motion();
+        self.map_motion();
         self.acted();
         self.keep_controls();
         if !self.session().is_playing() || self.paused {
@@ -2304,6 +2335,16 @@ impl Game {
             record.fire = false;
             record.aiming = false;
             record.run = false;
+        }
+        // Over the map screen the character walks and neither fires, nor aims, nor runs (the
+        // mouse is on the sheet); a marker being typed, it stands still (`game/map.rs`).
+        if self.map_open() {
+            record.fire = false;
+            record.aiming = false;
+            record.run = false;
+        }
+        if self.map_typing() {
+            record = InputRecord::still(self.controls.yaw_deg());
         }
         // A press the simulation spends on its tick (a vault, the fire mode, the lamp) is sent
         // again when its button was pressed again since the last tick, though the record is

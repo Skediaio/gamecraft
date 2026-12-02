@@ -129,10 +129,17 @@ pub enum Key {
     Pause,
     /// Esc: release the pointer.
     Release,
-    /// M: mute or unmute the sound.
+    /// Ctrl+M: mute or unmute the sound (hold a Control key with it; the plain M is the
+    /// map's).
     Mute,
     /// B: raise the held item's view of its own (binoculars, a compass), or lower it.
     RaiseHeld,
+    /// M: open or close the map screen.
+    Map,
+    /// Tab: the map's next tool.
+    MapTool,
+    /// Delete: the map's last line or marker erased.
+    MapErase,
 }
 
 impl Key {
@@ -152,6 +159,9 @@ impl Key {
             Key::Release => Input::Escape,
             Key::Mute => Input::KeyM,
             Key::RaiseHeld => Input::KeyB,
+            Key::Map => Input::KeyM,
+            Key::MapTool => Input::Tab,
+            Key::MapErase => Input::Delete,
         }
     }
 }
@@ -173,6 +183,12 @@ pub enum Action {
     /// compass), or lower it. The window reads whether it is on from frame to frame
     /// ([`Controls::held`]); this is its press.
     RaiseHeld,
+    /// M (the pad's east button): open the map screen, or close it (`game/map.rs`).
+    Map,
+    /// Tab: the map's next tool.
+    MapTool,
+    /// Delete: the map's last line or marker erased.
+    MapErase,
 }
 
 impl Action {
@@ -185,6 +201,9 @@ impl Action {
             "release" => Action::Release,
             "mute" => Action::Mute,
             "raise_held" => Action::RaiseHeld,
+            "map" => Action::Map,
+            "map_tool" => Action::MapTool,
+            "map_erase" => Action::MapErase,
             _ => return None,
         })
     }

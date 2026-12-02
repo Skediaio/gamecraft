@@ -1294,6 +1294,41 @@ pub const ACTIONS: &[Action] = &[
         false,
         &[Binding::press(Input::KeyP), Binding::press(Input::PadStart)],
     ),
+    // The map screen (`docs/design/map.md`): the key opens and closes it, the tool key
+    // cycles the tool in the player's hand, the erase key undoes the last line or marker.
+    action(
+        "map",
+        "Open or close the map screen (the pack's paper map)",
+        Group::Interface,
+        Kind::Button,
+        Output::Window,
+        false,
+        &[Binding::press(Input::KeyM), Binding::press(Input::PadEast)],
+    ),
+    action(
+        "map_tool",
+        "The map's next tool: none, the ruler, the protractor, the pencil, the marker",
+        Group::Interface,
+        Kind::Button,
+        Output::Window,
+        false,
+        &[
+            Binding::press(Input::Tab),
+            Binding::press(Input::PadDpadRight),
+        ],
+    ),
+    action(
+        "map_erase",
+        "Erase the last line drawn or marker put on the map",
+        Group::Interface,
+        Kind::Button,
+        Output::Window,
+        false,
+        &[
+            Binding::press(Input::Delete),
+            Binding::press(Input::PadDpadLeft),
+        ],
+    ),
     action(
         "mute",
         "Mute or unmute the sound",
@@ -1301,7 +1336,8 @@ pub const ACTIONS: &[Action] = &[
         Kind::Button,
         Output::Window,
         false,
-        &[Binding::press(Input::KeyM)],
+        // Ctrl+M: the plain M is the map's (`map`), and a binding with its modifier wins.
+        &[Binding::with(Input::KeyM, Modifiers::only(Modifier::Ctrl))],
     ),
     action(
         "restart",
@@ -3801,6 +3837,12 @@ mod tests {
             ("pace_adjust", Input::WheelDown),
             ("raise_held", Input::KeyB),
             ("raise_held", Input::PadNorth),
+            ("map", Input::KeyM),
+            ("map", Input::PadEast),
+            ("map_tool", Input::Tab),
+            ("map_tool", Input::PadDpadRight),
+            ("map_erase", Input::Delete),
+            ("map_erase", Input::PadDpadLeft),
         ] {
             let (bindings, _) = defaults.bindings(id).unwrap();
             assert!(
@@ -3862,6 +3904,20 @@ mod tests {
         r.button(Input::F1, true, 4.0);
         r.button(Input::Escape, true, 5.0);
         assert_eq!(r.take_fired(), ["toggle_view", "release"]);
+        // The sound's mute is Ctrl+M: the plain M opens the map, and with Ctrl held the
+        // binding that wants it fires, not the map's.
+        assert_eq!(
+            defaults.bindings("mute").unwrap().0,
+            &[Binding::with(Input::KeyM, Modifiers::only(Modifier::Ctrl))][..]
+        );
+        r.button(Input::KeyM, true, 10.0);
+        assert_eq!(r.take_fired(), ["map"]);
+        r.button(Input::KeyM, false, 11.0);
+        r.button(Input::ControlLeft, true, 12.0);
+        r.button(Input::KeyM, true, 13.0);
+        assert_eq!(r.take_fired(), ["mute"]);
+        r.button(Input::KeyM, false, 14.0);
+        r.button(Input::ControlLeft, false, 15.0);
         // No default binding is a conflict, and every action is listed.
         assert!(map.conflicts().is_empty());
         assert_eq!(map.listed().len(), ACTIONS.len());

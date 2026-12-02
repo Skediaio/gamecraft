@@ -83,20 +83,24 @@ impl Game {
     /// Nothing moves.
     pub fn place_free_camera(&mut self, _position: DVec3, _target: DVec3) {}
 
-    /// Nothing.
-    pub fn cursor(&mut self, _x: f64, _y: f64, _width: f64, _height: f64) {}
-
-    /// Nothing.
-    pub fn text(&mut self, _text: &str) {}
-
-    /// The pointer is never the mode's.
-    pub fn pointer_is_free(&self) -> bool {
-        false
+    /// Nothing of the mode's: the map screen has the cursor while it is open.
+    pub fn cursor(&mut self, x: f64, y: f64, width: f64, height: f64) {
+        self.map_cursor(x, y, width, height);
     }
 
-    /// Never.
+    /// Nothing of the mode's: a marker's text typed on the map is the map's.
+    pub fn text(&mut self, text: &str) {
+        self.map_text(text);
+    }
+
+    /// The pointer is the map screen's while it is open; never the mode's.
+    pub fn pointer_is_free(&self) -> bool {
+        self.map_open()
+    }
+
+    /// While the map screen drags something; never the mode's.
     pub fn pointer_confined(&self) -> bool {
-        false
+        self.map_dragging()
     }
 
     /// No text.

@@ -8,13 +8,19 @@
 //! a picture has them composited onto its pixels ([`composite_still`]), through the same
 //! pipeline, so a still and a window show the same thing. An sRGB target blends in linear
 //! light; a plain one gets the encoded colour, as the copy does.
+//!
+//! Two images are the engine's own, whatever the packs hold: [`WHITE`], one opaque white
+//! pixel, for a quad in its tint alone (a backing, a dark table), and [`LINE`], one pixel wide
+//! and four tall with the alpha 0, 1, 1, 0, for a line with a soft edge: a quad a core wide
+//! and two pixels more shows a line of that core ([`crate::map`]). Their paths lie under
+//! `gamecraft/` inside `assets/`, a folder the packs leave to the engine.
 
 use crate::held_view::Quad;
 use crate::model::{self, Rgba};
 use std::collections::BTreeMap;
 
 /// A quad to draw: its corners in normalised device coordinates (-1 to 1, y up), where each
-/// samples its image (u right, v down), and its opacity.
+/// samples its image (u right, v down), its opacity, and what the image is multiplied by.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Sprite {
     /// The image's top left, top right, bottom right and bottom left corners.
@@ -23,7 +29,15 @@ pub(crate) struct Sprite {
     pub uv: [[f32; 2]; 4],
     /// The opacity, 0 to 1, on top of the image's own alpha.
     pub alpha: f32,
+    /// The image multiplied by this (red, green, blue, alpha), each 0 to 1.
+    pub tint: [f32; 4],
 }
+
+/// The engine's own white pixel: one image, opaque white, for a quad in its tint alone.
+pub(crate) const WHITE: &str = "gamecraft/white.png";
+/// The engine's own line profile: one pixel wide and four tall, alpha 0, 1, 1, 0 top to
+/// bottom, for a line with a soft edge.
+pub(crate) const LINE: &str = "gamecraft/line.png";
 
 const SHADER: &str = r"
 @group(0) @binding(0) var source: texture_2d<f32>;
@@ -33,12 +47,14 @@ struct Vertex {
     @location(0) position: vec2<f32>,
     @location(1) uv: vec2<f32>,
     @location(2) alpha: f32,
+    @location(3) tint: vec4<f32>,
 };
 
 struct Varyings {
     @builtin(position) position: vec4<f32>,
     @location(0) uv: vec2<f32>,
     @location(1) alpha: f32,
+    @location(2) tint: vec4<f32>,
 };
 
 @vertex
@@ -47,13 +63,14 @@ fn vs_main(v: Vertex) -> Varyings {
     out.position = vec4<f32>(v.position, 0.0, 1.0);
     out.uv = v.uv;
     out.alpha = v.alpha;
+    out.tint = v.tint;
     return out;
 }
 
 @fragment
 fn fs_copy(in: Varyings) -> @location(0) vec4<f32> {
     let c = textureSample(source, linear_clamp, in.uv);
-    return vec4<f32>(c.rgb, c.a * in.alpha);
+    return vec4<f32>(c.rgb * in.tint.rgb, c.a * in.alpha * in.tint.a);
 }
 
 fn srgb_encode(c: vec3<f32>) -> vec3<f32> {
@@ -64,12 +81,15 @@ fn srgb_encode(c: vec3<f32>) -> vec3<f32> {
 @fragment
 fn fs_encode(in: Varyings) -> @location(0) vec4<f32> {
     let c = textureSample(source, linear_clamp, in.uv);
-    return vec4<f32>(srgb_encode(c.rgb), c.a * in.alpha);
+    return vec4<f32>(srgb_encode(c.rgb * in.tint.rgb), c.a * in.alpha * in.tint.a);
 }
 ";
 
 /// The format of the sprites' images: sRGB RGBA8, as the renderer's output.
 pub(crate) const IMAGE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+
+/// Floats in a sprite's vertex: x, y, u, v, alpha, red, green, blue, tint alpha.
+const VERTEX_FLOATS: usize = 9;
 
 /// The sprite shader, its layouts and sampler, and a pipeline per target format met so far.
 pub(crate) struct Sprites {
@@ -167,12 +187,13 @@ impl Sprites {
         };
         // Six vertices a quad: two triangles, the image's top left, top right, bottom right,
         // bottom left in the order of [`Sprite::corners`].
-        let mut vertices: Vec<[f32; 5]> = Vec::with_capacity(draws.len() * 6);
+        let mut vertices: Vec<[f32; 9]> = Vec::with_capacity(draws.len() * 6);
         for (_, sprite) in draws {
-            let v = |i: usize| -> Option<[f32; 5]> {
+            let v = |i: usize| -> Option<[f32; 9]> {
                 let p = sprite.corners.get(i)?;
                 let t = sprite.uv.get(i)?;
-                Some([p[0], p[1], t[0], t[1], sprite.alpha])
+                let [r, g, b, a] = sprite.tint;
+                Some([p[0], p[1], t[0], t[1], sprite.alpha, r, g, b, a])
             };
             for i in [0, 1, 2, 0, 2, 3] {
                 if let Some(v) = v(i) {
@@ -182,11 +203,12 @@ impl Sprites {
         }
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("gamecraft sprites"),
-            size: (vertices.len() * 5 * core::mem::size_of::<f32>()) as u64,
+            size: (vertices.len() * VERTEX_FLOATS * core::mem::size_of::<f32>()) as u64,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: true,
         });
-        let mut bytes = Vec::with_capacity(vertices.len() * 5 * core::mem::size_of::<f32>());
+        let mut bytes =
+            Vec::with_capacity(vertices.len() * VERTEX_FLOATS * core::mem::size_of::<f32>());
         for vertex in &vertices {
             for value in vertex {
                 bytes.extend_from_slice(&value.to_ne_bytes());
@@ -239,7 +261,7 @@ impl Sprites {
                 entry_point: Some("vs_main"),
                 compilation_options: Default::default(),
                 buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: 5 * core::mem::size_of::<f32>() as u64,
+                    array_stride: (VERTEX_FLOATS * core::mem::size_of::<f32>()) as u64,
                     step_mode: wgpu::VertexStepMode::Vertex,
                     attributes: &[
                         wgpu::VertexAttribute {
@@ -256,6 +278,11 @@ impl Sprites {
                             format: wgpu::VertexFormat::Float32,
                             offset: 16,
                             shader_location: 2,
+                        },
+                        wgpu::VertexAttribute {
+                            format: wgpu::VertexFormat::Float32x4,
+                            offset: 20,
+                            shader_location: 3,
                         },
                     ],
                 })],
@@ -311,14 +338,23 @@ pub(crate) fn sprite_of(quad: &Quad, width: u32, height: u32) -> Sprite {
             if v.is_finite() { v as f32 } else { 0.0 },
         ]
     });
+    let unit = |v: f64| {
+        if v.is_finite() {
+            v.clamp(0.0, 1.0) as f32
+        } else {
+            1.0
+        }
+    };
+    let [r, g, b, a] = quad.tint;
     Sprite {
         corners,
         uv,
         alpha: if quad.alpha.is_finite() {
-            quad.alpha as f32
+            quad.alpha.clamp(0.0, 1.0) as f32
         } else {
             1.0
         },
+        tint: [unit(r), unit(g), unit(b), unit(a)],
     }
 }
 
@@ -343,14 +379,28 @@ impl SpriteTextures {
         files: &BTreeMap<String, Vec<u8>>,
     ) -> Option<(u32, u32)> {
         if !self.images.contains_key(path) {
-            let decoded = files
-                .get(path)
-                .ok_or_else(|| {
-                    "its file was not handed to the renderer (the host reads it from the open \
-                     project's packs; asset.list shows what they hold)"
-                        .to_string()
-                })
-                .and_then(|bytes| model::decode_image(bytes));
+            let decoded = match path {
+                WHITE => Ok(model::Rgba {
+                    width: 1,
+                    height: 1,
+                    pixels: vec![255; 4],
+                }),
+                LINE => Ok(model::Rgba {
+                    width: 1,
+                    height: 4,
+                    pixels: vec![
+                        255, 255, 255, 0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0,
+                    ],
+                }),
+                _ => files
+                    .get(path)
+                    .ok_or_else(|| {
+                        "its file was not handed to the renderer (the host reads it from the open \
+                         project's packs; asset.list shows what they hold)"
+                            .to_string()
+                    })
+                    .and_then(|bytes| model::decode_image(bytes)),
+            };
             self.images.insert(path.to_string(), decoded);
         }
         self.images

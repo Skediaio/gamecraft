@@ -42,6 +42,7 @@ mod files;
 mod heightmap;
 mod host;
 mod lines;
+mod map;
 pub mod mcp;
 #[cfg(not(target_arch = "wasm32"))]
 mod projects;
@@ -58,6 +59,7 @@ pub use controls::{config_dir, user_controls_file};
 pub use docs::{CommandDoc, ParamDoc};
 pub use host::{
     Access, BodyState, CameraRequest, DEFAULT_MAX_WORLD_BYTES, Eye, Frame, Host, Indexer,
+    MapRequest,
     PictureShadowFilter, Pictures, ProjectIndex, RenderRequest, Rendered, hidden_body,
 };
 pub use lines::{Line, read_line};

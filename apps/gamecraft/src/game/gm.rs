@@ -321,6 +321,10 @@ impl Game {
     /// button is held the cursor's own motion turns the camera (on a platform that does not
     /// lock the pointer).
     pub fn cursor(&mut self, x: f64, y: f64, width: f64, height: f64) {
+        if self.map_open() {
+            self.map_cursor(x, y, width, height);
+            return;
+        }
         if !self.gm.gm.state().is_camera() {
             return;
         }
@@ -346,6 +350,9 @@ impl Game {
 
     /// Characters typed (the search of the list of prefabs, while it is open).
     pub fn text(&mut self, text: &str) {
+        if self.map_text(text) {
+            return;
+        }
         if !self.gm.gm.is_typing() {
             return;
         }
@@ -364,14 +371,14 @@ impl Game {
     /// Whether the pointer is the mode's to click the world with (the free camera is up): the
     /// window then does not lock it on a click.
     pub fn pointer_is_free(&self) -> bool {
-        self.gm.gm.pointer_is_free()
+        self.map_open() || self.gm.gm.pointer_is_free()
     }
 
     /// Whether the mode looks with the mouse now (the right button is held in the free
     /// camera): the platform that can keeps the cursor inside the window meanwhile, so a long
     /// drag does not leave it.
     pub fn pointer_confined(&self) -> bool {
-        self.gm.gm.is_looking()
+        self.map_dragging() || self.gm.gm.is_looking()
     }
 
     /// The text of the mode's panel (its title first) for the page's corner, empty when the

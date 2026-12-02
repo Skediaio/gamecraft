@@ -278,12 +278,21 @@ mod tests {
         controls.ticked();
         let r = controls.record();
         assert!(!r.run && !r.jump && !r.interact && !r.fire && !r.aiming);
-        // A button the map binds to nothing (the east button, by default) does nothing.
+        // The east button opens the map (a window action): nothing reaches the record.
         let east = PadState {
             east: true,
             ..PadState::default()
         };
-        assert!(mapper.update(&east, 0.016, &mut controls).is_empty());
+        assert_eq!(mapper.update(&east, 0.016, &mut controls), [Action::Map]);
+        let r = controls.record();
+        assert!(!r.jump && !r.fire && !r.run && !r.interact && !r.aiming);
+        mapper.update(&PadState::default(), 0.016, &mut controls);
+        // A button the map binds to nothing (the mode button, by default) does nothing.
+        let mode = PadState {
+            mode: true,
+            ..PadState::default()
+        };
+        assert!(mapper.update(&mode, 0.016, &mut controls).is_empty());
         let r = controls.record();
         assert!(!r.jump && !r.fire && !r.run && !r.interact && !r.aiming);
         mapper.update(&PadState::default(), 0.016, &mut controls);

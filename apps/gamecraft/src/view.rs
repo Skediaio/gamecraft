@@ -72,6 +72,8 @@ pub struct GameView {
     far_cache: Option<(PathBuf, bool)>,
     /// What the renderer could not draw of the held view at the last frame, told once.
     held_view_told: Option<String>,
+    /// What the renderer could not draw of the map screen at the last frame, told once.
+    map_told: Option<String>,
 }
 
 impl GameView {
@@ -95,6 +97,7 @@ impl GameView {
             timings: (0.0, 0.0),
             far_cache: None,
             held_view_told: None,
+            map_told: None,
         }
     }
 
@@ -223,6 +226,10 @@ impl GameView {
         // face, drawn after the world (`game/held_view.rs`).
         self.renderer
             .set_held_view(game.held_view_frame(width, height));
+        // The map screen, over everything: the sheet, its notes and tools, the compass laid on
+        // it (`game/map.rs`); the renderer's knowledge of the sheet's image sets the view.
+        let map = game.map_frame(width, height, &mut |image| self.renderer.image_size(image));
+        self.renderer.set_map(map);
         self.renderer
             .draw(&camera, game.time_s(), target, encoder)?;
         // An image of the view the renderer cannot draw is told once, like a sync problem.
@@ -233,6 +240,14 @@ impl GameView {
             }
         } else {
             self.held_view_told = None;
+        }
+        if let Some(problem) = self.renderer.map_problem() {
+            if self.map_told.as_deref() != Some(problem) {
+                self.map_told = Some(problem.to_string());
+                fresh.push(problem.to_string());
+            }
+        } else {
+            self.map_told = None;
         }
         self.timings = (scene_ms, clock.elapsed().as_secs_f64() * 1000.0);
         Ok(fresh)

@@ -313,8 +313,8 @@ pub fn readout_text(readout: &Readout, values: &Values) -> String {
 
 /// One image drawn over a picture: where its four corners fall in pixels (x right, y down:
 /// the image's top left, top right, bottom right and bottom left), where each corner samples
-/// the image (u right, v down, 0 to 1 within it; outside, the image's edge is stretched), and
-/// how opaque it is.
+/// the image (u right, v down, 0 to 1 within it; outside, the image's edge is stretched), how
+/// opaque it is, and what the image is multiplied by.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Quad {
     /// The image, by its path inside a pack's `assets/` folder.
@@ -325,6 +325,33 @@ pub struct Quad {
     pub uv: [[f64; 2]; 4],
     /// The opacity, 0 to 1, on top of the image's own alpha.
     pub alpha: f64,
+    /// The image's colour multiplied by this, red, green, blue and alpha (each 0 to 1), in
+    /// linear light: opaque white ([`Quad::AS_IS`]) leaves it as it is. A line or a backing is
+    /// the renderer's own white pixel ([`crate::sprites::WHITE`]) tinted.
+    pub tint: [f64; 4],
+}
+
+impl Quad {
+    /// A tint that changes nothing: opaque white.
+    pub const AS_IS: [f64; 4] = [1.0, 1.0, 1.0, 1.0];
+
+    /// A quad of `image` (by its path inside a pack's `assets/` folder) as the image is:
+    /// its corners, where each samples it, and its opacity.
+    pub fn new(image: &str, corners: [[f64; 2]; 4], uv: [[f64; 2]; 4], alpha: f64) -> Quad {
+        Quad {
+            image: image.to_string(),
+            corners,
+            uv,
+            alpha,
+            tint: Quad::AS_IS,
+        }
+    }
+
+    /// The same quad with its image multiplied by `tint` ([`Quad::tint`]).
+    pub fn tinted(mut self, tint: [f64; 4]) -> Quad {
+        self.tint = tint;
+        self
+    }
 }
 
 /// Where a face lies on a picture: the face is laid out for a frame of its own (the window's
@@ -420,12 +447,7 @@ pub fn overlay_quad(
     let uv_at = |x: f64, y: f64| [(x - x0) / shown_w, (y - y0) / shown_h];
     let corners = [[0.0, 0.0], [width, 0.0], [width, height], [0.0, height]];
     let uv = corners.map(|[x, y]| uv_at(x, y));
-    Some(Quad {
-        image: image.to_string(),
-        corners,
-        uv,
-        alpha,
-    })
+    Some(Quad::new(image, corners, uv, alpha))
 }
 
 /// The card of a needle, a square of the picture's height `radius` either way (twice that
@@ -459,12 +481,26 @@ pub fn card_quad(
         turn([half, half]),
         turn([-half, half]),
     ];
-    Some(Quad {
-        image: needle.image.clone(),
+    Some(Quad::new(
+        &needle.image,
         corners,
-        uv: [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+        [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
         alpha,
-    })
+    ))
+}
+
+/// How wide `text` is in a bitmap `font` (its image `size` pixels wide and tall, its
+/// characters in a row, each one cell) at `height_px` tall: a glyph is `height_px` tall and
+/// as wide as its cell, and a character the font lacks takes its place all the same. `0` for
+/// a font of no size or a height that is not above 0.
+pub fn text_width(font: &BitmapFont, size: (u32, u32), text: &str, height_px: f64) -> f64 {
+    let (iw, ih) = (f64::from(size.0), f64::from(size.1));
+    let cells = font.chars.chars().count() as f64;
+    if !(iw > 0.0 && ih > 0.0 && height_px > 0.0 && cells > 0.0) {
+        return 0.0;
+    }
+    let glyph_w = height_px * (iw / cells) / ih;
+    glyph_w * text.chars().count() as f64
 }
 
 /// The text `text` in a bitmap `font` (its image `size` pixels wide and tall, its characters
@@ -490,24 +526,24 @@ pub fn text_quads(
     let cell_w = iw / cells;
     let glyph_w = height_px * cell_w / ih;
     let shown: Vec<char> = text.chars().collect();
-    let total = glyph_w * shown.len() as f64;
+    let total = text_width(font, size, text, height_px);
     let mut x = centre[0] - total * 0.5;
     let y = centre[1] - height_px * 0.5;
     let mut quads = Vec::new();
     for c in &shown {
         if let Some(i) = chars.iter().position(|k| k == c) {
             let (u0, u1) = (i as f64 / cells, (i + 1) as f64 / cells);
-            quads.push(Quad {
-                image: font.image.clone(),
-                corners: [
+            quads.push(Quad::new(
+                &font.image,
+                [
                     [x, y],
                     [x + glyph_w, y],
                     [x + glyph_w, y + height_px],
                     [x, y + height_px],
                 ],
-                uv: [[u0, 0.0], [u1, 0.0], [u1, 1.0], [u0, 1.0]],
+                [[u0, 0.0], [u1, 0.0], [u1, 1.0], [u0, 1.0]],
                 alpha,
-            });
+            ));
         }
         x += glyph_w;
     }
