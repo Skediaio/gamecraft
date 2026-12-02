@@ -27,8 +27,8 @@
 use super::{Game, held_view::Raised};
 use gamecraft_engine::controls::Input;
 use gamecraft_project::{
-    MAX_MARKER_TEXT_CHARS, MAX_MARKERS, MAX_STROKE_POINTS, MAX_STROKES, MapNotes, MapSheet,
-    Marker, Stroke,
+    MAX_MARKER_TEXT_CHARS, MAX_MARKERS, MAX_STROKE_POINTS, MAX_STROKES, MapNotes, MapSheet, Marker,
+    Stroke,
 };
 use gamecraft_render::COMPASS_SCALE;
 use gamecraft_render::held_view::{Needle, Values};
@@ -169,12 +169,16 @@ impl Game {
             .host
             .path()
             .and_then(|p| p.file_stem().map(|n| n.to_string_lossy().into_owned()));
-        let from = project
-            .or(world)
-            .unwrap_or_else(|| "world".to_string());
+        let from = project.or(world).unwrap_or_else(|| "world".to_string());
         let plain = |s: &str| -> String {
             s.chars()
-                .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                        c
+                    } else {
+                        '_'
+                    }
+                })
                 .take(64)
                 .collect()
         };
@@ -185,10 +189,9 @@ impl Game {
     /// or the whole of the folder given for that ([`Game::set_map_notes_dir`]).
     #[cfg(not(target_arch = "wasm32"))]
     fn notes_file(&self, key: &str) -> Option<PathBuf> {
-        let dir = self
-            .map_notes_dir
-            .clone()
-            .or_else(|| gamecraft_automation::controls::config_dir().map(|d| d.join("gamecraft")))?;
+        let dir = self.map_notes_dir.clone().or_else(|| {
+            gamecraft_automation::controls::config_dir().map(|d| d.join("gamecraft"))
+        })?;
         Some(dir.join("maps").join(format!("{key}.json")))
     }
 
@@ -197,11 +200,12 @@ impl Game {
     fn load_notes(&mut self, key: &str) -> MapNotes {
         #[cfg(not(target_arch = "wasm32"))]
         let read: Option<Result<String, String>> =
-            self.notes_file(key).map(|path| match std::fs::read_to_string(&path) {
-                Ok(text) => Ok(text),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
-                Err(e) => Err(format!("{}: {e}", path.display())),
-            });
+            self.notes_file(key)
+                .map(|path| match std::fs::read_to_string(&path) {
+                    Ok(text) => Ok(text),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+                    Err(e) => Err(format!("{}: {e}", path.display())),
+                });
         #[cfg(target_arch = "wasm32")]
         let read: Option<Result<String, String>> =
             crate::web::local_storage_get(&format!("gamecraft.maps.{key}")).map(Ok);
@@ -240,15 +244,14 @@ impl Game {
         };
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(path) = self.notes_file(&key) {
-            let written = std::fs::create_dir_all(path.parent().unwrap_or(&path))
-                .and_then(|()| {
-                    let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
-                    std::fs::write(&tmp, &text)
-                        .and_then(|()| std::fs::rename(&tmp, &path))
-                        .inspect_err(|_| {
-                            let _ = std::fs::remove_file(&tmp);
-                        })
-                });
+            let written = std::fs::create_dir_all(path.parent().unwrap_or(&path)).and_then(|()| {
+                let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
+                std::fs::write(&tmp, &text)
+                    .and_then(|()| std::fs::rename(&tmp, &path))
+                    .inspect_err(|_| {
+                        let _ = std::fs::remove_file(&tmp);
+                    })
+            });
             if let Err(e) = written {
                 self.error(format!(
                     "the notes of the map are kept for this session only: {}: {e}",
@@ -258,7 +261,9 @@ impl Game {
         }
         #[cfg(target_arch = "wasm32")]
         if let Err(e) = crate::web::local_storage_set(&format!("gamecraft.maps.{key}"), &text) {
-            self.error(format!("the notes of the map are kept for this session only: {e}"));
+            self.error(format!(
+                "the notes of the map are kept for this session only: {e}"
+            ));
         }
     }
 
@@ -300,10 +305,7 @@ impl Game {
         // The click that closed nothing must not leave the weapon aiming (the right button is
         // the pan on the sheet).
         self.controls.unlatch("aim");
-        let count = self
-            .host
-            .project()
-            .map_or(0, |(p, _)| p.maps().len());
+        let count = self.host.project().map_or(0, |(p, _)| p.maps().len());
         self.told.push(format!(
             "Map open: the sheet `{}`{} of this project's packs. M or Esc closes it, Tab \
              cycles the tools ({}), Delete erases the last line or marker, the wheel zooms, a \
@@ -344,13 +346,11 @@ impl Game {
         }
     }
 
-    /// The `map_tool` key was pressed: the next tool, and what it does.
+    /// The `map_tool` key was pressed while the map is open: the next tool, and what it does.
+    /// While the map is closed it does nothing and tells nothing: a pack may bind the key to
+    /// one that is free in play, and a press in play must stay silent.
     pub(super) fn map_tool_pressed(&mut self) {
         if !self.map_open() {
-            self.told.push(
-                "The map's tools are for the map screen: open it with the `map` key first."
-                    .to_string(),
-            );
             return;
         }
         self.map.tool = self.map.tool.next();
@@ -358,7 +358,8 @@ impl Game {
             .push(format!("Map tool: {}", self.map.tool.label()));
     }
 
-    /// The `map_erase` key was pressed: the last line or marker put, in the order they were.
+    /// The `map_erase` key was pressed while the map is open: the last line or marker put, in
+    /// the order they were. While the map is closed it does nothing and tells nothing.
     pub(super) fn map_erase_pressed(&mut self) {
         if !self.map_open() {
             return;
@@ -628,7 +629,8 @@ impl Game {
     /// Keeps a marker with text: in the notes, and saved.
     fn map_keep_marker(&mut self, marker: Marker) {
         if marker.text.trim().is_empty() {
-            self.told.push("The marker is not put: it has no text".to_string());
+            self.told
+                .push("The marker is not put: it has no text".to_string());
             return;
         }
         if self.map.notes.markers.len() >= MAX_MARKERS {
@@ -701,10 +703,7 @@ impl Game {
             screen.screen_to_world([self.map.picture[0] * 0.5, self.map.picture[1] * 0.5])
         });
         let carried = Raised::view_of(self.session().current_world(), self.player());
-        let compass_view = carried
-            .as_ref()
-            .filter(|v| v.needle.is_some())
-            .cloned();
+        let compass_view = carried.as_ref().filter(|v| v.needle.is_some()).cloned();
         if compass_view.is_some() && self.map.compass_at_m.is_none() {
             self.map.compass_at_m = middle_m;
         }
@@ -712,8 +711,9 @@ impl Game {
             .player()
             .and_then(|id| self.session().current_world().entity(id))
             .map_or([0.0; 3], |e| e.position);
-        let compass = compass_view.zip(self.map.compass_at_m).map(|(view, at_m)| {
-            CompassOnSheet {
+        let compass = compass_view
+            .zip(self.map.compass_at_m)
+            .map(|(view, at_m)| CompassOnSheet {
                 view,
                 card_deg: self.map.needle.card_deg(),
                 values: Values {
@@ -721,8 +721,7 @@ impl Game {
                     position,
                 },
                 at_m,
-            }
-        });
+            });
         Some(MapFrame {
             sheet,
             view: self.map.view,
@@ -737,4 +736,3 @@ impl Game {
         })
     }
 }
-

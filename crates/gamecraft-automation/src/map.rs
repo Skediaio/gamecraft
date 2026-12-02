@@ -79,12 +79,12 @@ impl Host {
         let known: Vec<String> = maps.keys().map(|k| format!("`{k}`")).collect();
         let known = match known.split_last() {
             Some((last, [])) => format!("the project's packs declare one sheet, {last}"),
-            Some((last, head)) => format!(
-                "the project's packs declare {} and {last}",
-                head.join(", ")
-            ),
-            None => "the project's packs declare no sheet (a `maps` list in a pack.json)"
-                .to_string(),
+            Some((last, head)) => {
+                format!("the project's packs declare {} and {last}", head.join(", "))
+            }
+            None => {
+                "the project's packs declare no sheet (a `maps` list in a pack.json)".to_string()
+            }
         };
         Err(format!(
             "`follow`: `map` names the sheet `{name}`, which is not one of them: {known}              (map.list)"
@@ -125,7 +125,7 @@ pub(crate) fn request(follow: &Value, host: &Host, world: &World) -> Result<MapR
                 "map",
                 "the name of a sheet (map.list) or an object {sheet: name, ...}",
                 other,
-            ))
+            ));
         }
     };
     let mut request = MapRequest {
@@ -241,7 +241,10 @@ mod tests {
     fn a_point_is_two_finite_numbers_and_names_itself() {
         assert_eq!(point(&json!([1.5, -2.0]), "centre_m").unwrap(), [1.5, -2.0]);
         let e = point(&json!([1.0]), "centre_m").unwrap_err();
-        assert!(e.contains("`follow`: `map.centre_m` must be a point"), "{e}");
+        assert!(
+            e.contains("`follow`: `map.centre_m` must be a point"),
+            "{e}"
+        );
         let e = point(&json!([1.0, f64::NAN.to_string()]), "at").unwrap_err();
         assert!(e.contains("map.at"), "{e}");
         assert_eq!(

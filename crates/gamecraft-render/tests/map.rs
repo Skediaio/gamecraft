@@ -16,8 +16,8 @@
 
 use gamecraft_project::{MapNotes, MapSheet, Marker, Stroke};
 use gamecraft_render::{
-    COMPASS_SCALE, CompassOnSheet, MapFrame, MapView, Picture, PictureRequest, Protractor,
-    Tool, Values, WorldRenderer, encode_png, headless_gpu, panned, resolve, zoomed,
+    COMPASS_SCALE, CompassOnSheet, MapFrame, MapView, Picture, PictureRequest, Protractor, Tool,
+    Values, WorldRenderer, encode_png, headless_gpu, panned, resolve, zoomed,
 };
 use gamecraft_world::{
     HeightField, HeldView, Terrain, TerrainSource, World, held_view::BitmapFont,
@@ -272,7 +272,10 @@ fn the_map_shows_the_pack_s_sheet_where_the_view_puts_it() {
     // 10 to 14, paper inside, the legend where its image has it (image 5..25 -> picture
     // 21..67 across, 19..65 down).
     assert!(is(pixel(&map, 5, 180), table, 6), "outside the sheet");
-    assert!(is(pixel(&map, 11, 180), SHEET_BORDER, 6), "the sheet's border");
+    assert!(
+        is(pixel(&map, 11, 180), SHEET_BORDER, 6),
+        "the sheet's border"
+    );
     assert!(is(pixel(&map, 44, 40), LEGEND, 6), "the legend");
     assert!(is(pixel(&map, 300, 200), PAPER, 4), "the paper");
     // The grid the sheet declares: a line every 200 m, dark over the paper (the line of
@@ -288,7 +291,10 @@ fn the_map_shows_the_pack_s_sheet_where_the_view_puts_it() {
     let cross = pixel(&map, 240, 186);
     assert!(cross[0] > 240 && cross[2] > 235, "{cross:?}");
     assert!(is(pixel(&map, 12, 341), [0, 0, 0, 255], 6), "a zero");
-    assert!(is(pixel(&map, 55, 341), [125, 125, 125, 255], 6), "the five");
+    assert!(
+        is(pixel(&map, 55, 341), [125, 125, 125, 255], 6),
+        "the five"
+    );
     assert!(is(pixel(&map, 109, 341), [75, 75, 75, 255], 6), "the three");
     // The whole sheet's view: the fit, 2.304 times its pixels.
     let whole = resolve(&sheet(), MapView::WHOLE, SIZE, Some((200, 150)));
@@ -296,19 +302,21 @@ fn the_map_shows_the_pack_s_sheet_where_the_view_puts_it() {
     // Zooming about a point of the picture keeps the world point under it, and the sheet
     // grows past the picture: paper at the point, at the middle, and in the corners.
     let mut zoomed_frame = frame();
-    zoomed_frame.view = zoomed(
-        &sheet(),
-        whole,
-        whole.zoom,
-        [100.0, 90.0],
-        SIZE,
-        4.0,
-    );
+    zoomed_frame.view = zoomed(&sheet(), whole, whole.zoom, [100.0, 90.0], SIZE, 4.0);
     r.set_map(Some(zoomed_frame));
     let closer = picture(&mut r);
-    assert!(is(pixel(&closer, 100, 90), PAPER, 4), "the point zoomed about stays paper");
-    assert!(is(pixel(&closer, 239, 180), PAPER, 4), "paper at the middle");
-    assert!(is(pixel(&closer, 477, 357), PAPER, 4), "paper in the corner");
+    assert!(
+        is(pixel(&closer, 100, 90), PAPER, 4),
+        "the point zoomed about stays paper"
+    );
+    assert!(
+        is(pixel(&closer, 239, 180), PAPER, 4),
+        "paper at the middle"
+    );
+    assert!(
+        is(pixel(&closer, 477, 357), PAPER, 4),
+        "paper in the corner"
+    );
     // A pan by a third of the picture to the right, at the zoom of the whole sheet.
     let moved = panned(&sheet(), whole, [f64::from(W) / 3.0, 0.0], whole.zoom);
     let mut panned_frame = frame();
@@ -317,7 +325,11 @@ fn the_map_shows_the_pack_s_sheet_where_the_view_puts_it() {
     let shifted = picture(&mut r);
     // The sheet fits whole across at that zoom, so the middle stays centred on it: nothing
     // moved (the picture is the first one's, pixel for pixel).
-    assert_eq!(changed(&shifted, &map, 0), 0, "a sheet that fits whole does not move");
+    assert_eq!(
+        changed(&shifted, &map, 0),
+        0,
+        "a sheet that fits whole does not move"
+    );
     // The map closes: the world again, pixel for pixel.
     r.set_map(None);
     assert_eq!(changed(&picture(&mut r), &base, 0), 0);
@@ -362,21 +374,36 @@ fn the_notes_and_the_tools_are_drawn_in_their_colours() {
     // The pencil: red, through the picture's middle (read beside the ruler, which is drawn
     // over it there).
     let pencil = pixel(&map, 200, 210);
-    assert!(pencil[0] > 200 && pencil[1] < 110 && pencil[2] < 100, "{pencil:?}");
+    assert!(
+        pencil[0] > 200 && pencil[1] < 110 && pencil[2] < 100,
+        "{pencil:?}"
+    );
     // The marker's cross: a darker red at picture 90, 67; its text "12" to the right, at
     // x from 98, grey 25 and 50.
     let marker = pixel(&map, 90, 67);
-    assert!(marker[0] > 200 && marker[1] < 130 && marker[2] < 110, "{marker:?}");
+    assert!(
+        marker[0] > 200 && marker[1] < 130 && marker[2] < 110,
+        "{marker:?}"
+    );
     assert!(is(pixel(&map, 107, 67), [25, 25, 25, 255], 5), "the one");
     assert!(is(pixel(&map, 125, 67), [50, 50, 50, 255], 5), "the two");
     // The ruler: light, at x 240 between y 180 and the top, with its readout above it.
     let ruler = pixel(&map, 240, 100);
-    assert!(ruler[0] > 225 && ruler[1] > 215 && ruler[2] > 190, "{ruler:?}");
-    assert!(is(pixel(&map, 310, 100), PAPER, 4), "the paper beside the ruler");
+    assert!(
+        ruler[0] > 225 && ruler[1] > 215 && ruler[2] > 190,
+        "{ruler:?}"
+    );
+    assert!(
+        is(pixel(&map, 310, 100), PAPER, 4),
+        "the paper beside the ruler"
+    );
     // The protractor's ring: light at 90 pixels left of 390, 67.
     let ring = pixel(&map, 300, 67);
     assert!(ring[0] > 225 && ring[2] > 190, "{ring:?}");
-    assert!(is(pixel(&map, 430, 67), PAPER, 4), "the paper inside the ring, off its ticks");
+    assert!(
+        is(pixel(&map, 430, 67), PAPER, 4),
+        "the paper inside the ring, off its ticks"
+    );
     // The tools cycle in the order of the key.
     assert_eq!(Tool::None.next(), Tool::Ruler);
     assert_eq!(Tool::Marker.next(), Tool::None);
@@ -400,7 +427,10 @@ fn the_compass_lies_where_it_was_laid_and_its_card_turns() {
     frame.cursor_px = None;
     frame.compass = Some(compass(0.0, [750.0, 375.0]));
     let (laid, radius) = frame.compass_card_px(SIZE, Some((200, 150))).unwrap();
-    assert!((laid[0] - 355.2).abs() < 1e-9 && (laid[1] - 180.0).abs() < 1e-9, "{laid:?}");
+    assert!(
+        (laid[0] - 355.2).abs() < 1e-9 && (laid[1] - 180.0).abs() < 1e-9,
+        "{laid:?}"
+    );
     assert!((radius - 0.4 * 360.0 * COMPASS_SCALE).abs() < 1e-9 && (radius - 50.4).abs() < 1e-9);
     r.set_map(Some(frame.clone()));
     let north = picture(&mut r);
@@ -408,14 +438,20 @@ fn the_compass_lies_where_it_was_laid_and_its_card_turns() {
     assert!(r.map_problem().is_none(), "{:?}", r.map_problem());
     // Facing north: the card's red north mark is up, its grey body below the middle.
     assert!(is(pixel(&north, 355, 136), RED, 8), "the north mark up");
-    assert!(is(pixel(&north, 355, 220), CARD_GREY, 8), "the card's body down");
+    assert!(
+        is(pixel(&north, 355, 220), CARD_GREY, 8),
+        "the card's body down"
+    );
     // Facing south: the mark is down.
     frame.compass = Some(compass(180.0, [750.0, 375.0]));
     r.set_map(Some(frame));
     let south = picture(&mut r);
     save("render-map-compass-south.png", &south);
     assert!(is(pixel(&south, 355, 223), RED, 8), "the north mark down");
-    assert!(is(pixel(&south, 355, 139), CARD_GREY, 8), "the card's body up");
+    assert!(
+        is(pixel(&south, 355, 139), CARD_GREY, 8),
+        "the card's body up"
+    );
     assert!(changed(&south, &north, 8) > 800, "the mark moved");
 }
 

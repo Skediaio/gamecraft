@@ -618,7 +618,11 @@ impl Host {
             }
             (Some(camera), None) => camera_request(camera, self.session.current_world())?,
             (None, Some(follow)) if follow.get("map").is_some() => {
-                map = Some(crate::map::request(follow, self, self.session.current_world())?);
+                map = Some(crate::map::request(
+                    follow,
+                    self,
+                    self.session.current_world(),
+                )?);
                 CameraRequest::Framing
             }
             (None, Some(follow)) => {

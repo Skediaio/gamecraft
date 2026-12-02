@@ -79,8 +79,8 @@ storage. The default map:
 | `focus` | right mouse button held (200 ms) | focus while the aim button is held past a click: the view's field of view eases to 0.67 of what it was (what the weapon and its sight declare; an optic may declare no zoom) and the weapon's sway steadies; the aim is not toggled and the simulation hears nothing of it (`docs/design/held-weapon.md`, *Focus*) |
 | `raise_held` | B, north button | raise the held item's view of its own (`design/held-weapon.md`, *Held view*): binoculars narrow the field of view and lay their reticle over the picture, a compass swings its card; while raised the character walks and neither fires nor aims; a `toggle` where a controls file binds it so |
 | `map` | M, east button | open the map screen (`design/map.md`): the pack's sheet full-screen, panned and zoomed with the mouse, its grid read under the cursor, the held compass laid on it, the tools cycled with `map_tool`; M or Esc closes it; while it is open the character walks and neither fires nor aims |
-| `map_tool` | Tab, direction pad right | the map's next tool: none (a drag pans), ruler, protractor, pencil (draws on the sheet), marker (press, type its text, Enter) |
-| `map_erase` | Delete, direction pad left | erase the last line or marker put on the map |
+| `map_tool` | Tab, direction pad right | while the map is open (silent otherwise): the map's next tool: none (a drag pans), ruler, protractor, pencil (draws on the sheet), marker (press, type its text, Enter) |
+| `map_erase` | Delete, direction pad left | while the map is open: erase the last line or marker put on the map |
 | `mute` | Ctrl+M | mute or unmute the sound (the plain M is the map's) |
 | `reload` | nothing by default | reload (`reload`, not yet in `sim.input`) |
 | `look_x`, `look_y` | the mouse's movement, the right stick | turn (the input's `yaw_deg`) and look up and down (the camera, and the input's `pitch_deg` for a launcher); click the window to lock the pointer |

@@ -82,8 +82,8 @@ no `fire`, no `aiming` and no `run` either.
 | `interact` | button | `sim.input` (`interact`) | Interface | `KeyE`, `PadWest` |
 | `pause` | button | window | Interface | `KeyP`, `PadStart` |
 | `map` | button | window (the map screen: `design/map.md`) | Interface | `KeyM`, `PadEast` |
-| `map_tool` | button | window (the map's next tool: `design/map.md`, *The tools*) | Interface | `Tab`, `PadDpadRight` |
-| `map_erase` | button | window (the map's last line or marker: `design/map.md`, *The tools*) | Interface | `Delete`, `PadDpadLeft` |
+| `map_tool` | button | window (while the map is open, its next tool; silent otherwise: `design/map.md`, *The tools*) | Interface | `Tab`, `PadDpadRight` |
+| `map_erase` | button | window (while the map is open, its last line or marker: `design/map.md`, *The tools*) | Interface | `Delete`, `PadDpadLeft` |
 | `mute` | button | window (the sound of what the listener hears, `sound.md`) | Interface | `ctrl+KeyM` (the plain `KeyM` is the map's; a binding with its modifier wins) |
 | `restart` | button | window | Interface | `F5` |
 | `release` | button | window | Interface | `Escape` |

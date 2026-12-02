@@ -252,10 +252,9 @@ fn a_project_lists_the_sheets_of_its_packs_by_name_and_a_later_pack_replaces_one
     );
     let game = pack(
         "game",
-        &[
-            (
-                "pack.json",
-                r#"{"gamecraft_pack": 1, "id": "game", "depends": [{"id": "land"}],
+        &[(
+            "pack.json",
+            r#"{"gamecraft_pack": 1, "id": "game", "depends": [{"id": "land"}],
                     "maps": [
                       {"name": "aerial", "image": "maps/aerial.jpg",
                        "world_to_image": {"a": [0, 0], "a_px": [0, 0], "b": [1000, 0], "b_px": [4000, 0]},
@@ -263,8 +262,7 @@ fn a_project_lists_the_sheets_of_its_packs_by_name_and_a_later_pack_replaces_one
                       {"name": "valley", "image": "maps/valley_v2.png",
                        "world_to_image": {"a": [0, 0], "a_px": [0, 0], "b": [1000, 0], "b_px": [3000, 0]},
                        "grid": {"origin_m": [0, 0], "square_m": 1000, "figures": 6}}]}"#,
-            ),
-        ],
+        )],
     );
     let all = packs(vec![("land", land), ("game", game)]);
     let (project, _world) = Project::load("game", &all, None).unwrap();
@@ -291,12 +289,18 @@ fn notes_are_strokes_and_markers_with_short_text() {
       "markers": [{"at": [100.0, -50.0], "text": "bridge"}]}"#;
     let notes = MapNotes::parse(text).unwrap();
     assert_eq!(notes.strokes.len(), 2);
-    assert_eq!(notes.strokes[1].points, [[0.0, 0.0], [1.0, 1.0], [2.0, 0.0]]);
+    assert_eq!(
+        notes.strokes[1].points,
+        [[0.0, 0.0], [1.0, 1.0], [2.0, 0.0]]
+    );
     assert_eq!(notes.markers[0].text, "bridge");
     assert_eq!(notes.markers[0].at, [100.0, -50.0]);
     // Written with a stable order and read back the same; empty notes are two empty lists.
     let written = notes.to_text().unwrap();
-    assert!(written.starts_with("{\n  \"gamecraft_map_notes\": 1"), "{written}");
+    assert!(
+        written.starts_with("{\n  \"gamecraft_map_notes\": 1"),
+        "{written}"
+    );
     assert_eq!(MapNotes::parse(&written).unwrap(), notes);
     assert_eq!(
         MapNotes::default().to_text().unwrap(),
@@ -304,8 +308,7 @@ fn notes_are_strokes_and_markers_with_short_text() {
     );
     // The limits, each refusal naming its field.
     let point = |x: i32| json!([x, x]);
-    let long_stroke: Vec<Value> = (0..257).map(|i| point(i)).collect();
-    let _ = &point;
+    let long_stroke: Vec<Value> = (0..257).map(point).collect();
     let many_strokes: Vec<Value> = (0..65).map(|_| json!([[0, 0], [1, 1]])).collect();
     let many_markers: Vec<Value> = (0..65)
         .map(|i| json!({"at": [0, 0], "text": format!("m{i}")}))
@@ -342,7 +345,11 @@ fn notes_are_strokes_and_markers_with_short_text() {
     }
     let mut value: Value = serde_json::from_str(text).unwrap();
     value["gamecraft_map_notes"] = json!(2);
-    assert!(MapNotes::parse(&value.to_string()).unwrap_err().contains("gamecraft_map_notes"));
+    assert!(
+        MapNotes::parse(&value.to_string())
+            .unwrap_err()
+            .contains("gamecraft_map_notes")
+    );
     value.as_object_mut().unwrap().remove("gamecraft_map_notes");
     // A file without the key is version 1, as every format's is.
     assert_eq!(MapNotes::parse(&value.to_string()).unwrap(), notes);
@@ -356,8 +363,8 @@ fn notes_are_strokes_and_markers_with_short_text() {
     );
     // Numbers that are not finite cannot come from a file; a program's are refused.
     let mut notes = MapNotes::default();
-    notes
-        .strokes
-        .push(gamecraft_project::Stroke { points: vec![[0.0, f64::NAN], [1.0, 1.0]] });
+    notes.strokes.push(gamecraft_project::Stroke {
+        points: vec![[0.0, f64::NAN], [1.0, 1.0]],
+    });
     assert!(notes.validate().unwrap_err().contains("strokes[0][0]"));
 }

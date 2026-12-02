@@ -284,9 +284,7 @@ impl<'a> Screen<'a> {
     /// The view in effect.
     pub fn view(&self) -> MapView {
         MapView {
-            centre_m: self
-                .sheet
-                .image_to_world(self.centre[0], self.centre[1]),
+            centre_m: self.sheet.image_to_world(self.centre[0], self.centre[1]),
             zoom: self.zoom,
         }
     }
@@ -514,10 +512,7 @@ impl MapFrame {
         if !(centre[0].is_finite() && centre[1].is_finite()) {
             return None;
         }
-        Some((
-            centre,
-            card.radius * size[1].max(0.0) * COMPASS_SCALE,
-        ))
+        Some((centre, card.radius * size[1].max(0.0) * COMPASS_SCALE))
     }
 }
 
@@ -553,7 +548,12 @@ pub fn quads(
     out.push(
         Quad::new(
             WHITE,
-            [[0.0, 0.0], [size[0], 0.0], [size[0], size[1]], [0.0, size[1]]],
+            [
+                [0.0, 0.0],
+                [size[0], 0.0],
+                [size[0], size[1]],
+                [0.0, size[1]],
+            ],
             [[0.5, 0.5]; 4],
             1.0,
         )
@@ -637,11 +637,15 @@ pub fn quads(
     }
     // The cursor, and under it the grid reference.
     if let Some(cursor) = frame.cursor_px
-        && cursor[0].is_finite() && cursor[1].is_finite()
+        && cursor[0].is_finite()
+        && cursor[1].is_finite()
     {
         for (dx, dy) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
             if let Some(quad) = line(
-                [cursor[0] + dx * CURSOR_GAP_PX, cursor[1] + dy * CURSOR_GAP_PX],
+                [
+                    cursor[0] + dx * CURSOR_GAP_PX,
+                    cursor[1] + dy * CURSOR_GAP_PX,
+                ],
                 [
                     cursor[0] + dx * (CURSOR_GAP_PX + CURSOR_ARM_PX),
                     cursor[1] + dy * (CURSOR_GAP_PX + CURSOR_ARM_PX),
@@ -654,7 +658,8 @@ pub fn quads(
         }
         let world = screen.screen_to_world(cursor);
         let reference = sheet.grid_reference(world[0], world[1]);
-        if screen.on_sheet(cursor) && !reference.is_empty()
+        if screen.on_sheet(cursor)
+            && !reference.is_empty()
             && let Some((width, height)) = font.and_then(|f| text_box(f, size, &reference))
         {
             readout(
@@ -726,12 +731,7 @@ fn readout(
         .tinted([BACKING[0], BACKING[1], BACKING[2], 1.0]),
     );
     out.extend(held_view::text_quads(
-        font.font,
-        font.size,
-        text,
-        centre,
-        height,
-        1.0,
+        font.font, font.size, text, centre, height, 1.0,
     ));
 }
 
@@ -804,7 +804,10 @@ fn grid(screen: &Screen<'_>, iw: f64, ih: f64) -> Vec<Quad> {
         if !(first.is_finite() && last.is_finite()) {
             return None;
         }
-        Some((first, (last - first + 1.0).clamp(0.0, MAX_GRID_LINES) as usize))
+        Some((
+            first,
+            (last - first + 1.0).clamp(0.0, MAX_GRID_LINES) as usize,
+        ))
     };
     let Some((kx, nx)) = lines(low[0], high[0], ox) else {
         return Vec::new();
@@ -864,12 +867,7 @@ fn grid_line(
     }
     let [ux, uy] = [dx / len, dy / len];
     let (mut t0, mut t1) = (f64::NEG_INFINITY, f64::INFINITY);
-    for (p, q) in [
-        (-ux, a[0]),
-        (ux, iw - a[0]),
-        (-uy, a[1]),
-        (uy, ih - a[1]),
-    ] {
+    for (p, q) in [(-ux, a[0]), (ux, iw - a[0]), (-uy, a[1]), (uy, ih - a[1])] {
         if p == 0.0 {
             if q < 0.0 {
                 return None;
@@ -883,7 +881,7 @@ fn grid_line(
             }
         }
     }
-    if !(t1 > t0) {
+    if t1.partial_cmp(&t0) != Some(std::cmp::Ordering::Greater) {
         return None;
     }
     line(
@@ -1013,20 +1011,24 @@ fn protractor_quads(
             TOOL,
         ));
     }
-    out.extend(line([c[0] - 3.0, c[1]], [c[0] + 3.0, c[1]], TOOL_CORE_PX, TOOL));
-    out.extend(line([c[0], c[1] - 3.0], [c[0], c[1] + 3.0], TOOL_CORE_PX, TOOL));
+    out.extend(line(
+        [c[0] - 3.0, c[1]],
+        [c[0] + 3.0, c[1]],
+        TOOL_CORE_PX,
+        TOOL,
+    ));
+    out.extend(line(
+        [c[0], c[1] - 3.0],
+        [c[0], c[1] + 3.0],
+        TOOL_CORE_PX,
+        TOOL,
+    ));
     if let Some(arm) = protractor.arm_m {
         let e = screen.world_to_screen(arm);
         out.extend(line(c, e, TOOL_CORE_PX, TOOL));
         let (degrees, mils) = bearing(protractor.centre_m, arm);
         let text = format!("{degrees:03.0} {mils:04.0}");
-        readout(
-            font,
-            size,
-            &text,
-            [e[0] + 4.0, e[1] - 18.0],
-            out,
-        );
+        readout(font, size, &text, [e[0] + 4.0, e[1] - 18.0], out);
     }
 }
 
@@ -1079,18 +1081,34 @@ mod tests {
         // A zoom is never under the fit nor over ZOOM_MAX.
         let view = MapView::at([500.0, 375.0], 0.5);
         assert!((resolve(&sheet, view, SIZE, Some(PIXELS)).zoom - fit).abs() < 1e-12);
-        assert!((resolve(&sheet, MapView::at([500.0, 375.0], 99.0), SIZE, Some(PIXELS)).zoom
-            - ZOOM_MAX)
-            .abs()
-            < 1e-12);
+        assert!(
+            (resolve(
+                &sheet,
+                MapView::at([500.0, 375.0], 99.0),
+                SIZE,
+                Some(PIXELS)
+            )
+            .zoom
+                - ZOOM_MAX)
+                .abs()
+                < 1e-12
+        );
         // The middle of the picture never leaves the sheet: at zoom 4 the picture shows 120
         // x 90 pixels of the image, so the middle stays between 60 and 140 across.
         let view = MapView::at([-5000.0, 90000.0], 4.0);
         let kept = resolve(&sheet, view, SIZE, Some(PIXELS));
         let [cu, cv] = sheet.world_to_image(kept.centre_m[0], kept.centre_m[1]);
-        assert!((cu - 60.0).abs() < 1e-9 && (cv - 105.0).abs() < 1e-9, "{kept:?}");
+        assert!(
+            (cu - 60.0).abs() < 1e-9 && (cv - 105.0).abs() < 1e-9,
+            "{kept:?}"
+        );
         // A sheet that fits whole in a direction is centred on it.
-        let wide = resolve(&sheet, MapView::at([0.0, 0.0], fit), [960.0, 200.0], Some(PIXELS));
+        let wide = resolve(
+            &sheet,
+            MapView::at([0.0, 0.0], fit),
+            [960.0, 200.0],
+            Some(PIXELS),
+        );
         let [cu, cv] = sheet.world_to_image(wide.centre_m[0], wide.centre_m[1]);
         assert!((cu - 100.0).abs() < 1e-9, "whole across: {cu}");
         let half = 100.0 / fit;
@@ -1157,7 +1175,10 @@ mod tests {
         // Nothing moves for a centre that is not a number.
         let nowhere = MapView::at([f64::NAN, 0.0], 3.0);
         let still = panned(&sheet, nowhere, [10.0, 10.0], 3.0);
-        assert_eq!((still.zoom, still.centre_m[0].is_nan(), still.centre_m[1]), (3.0, true, 0.0));
+        assert_eq!(
+            (still.zoom, still.centre_m[0].is_nan(), still.centre_m[1]),
+            (3.0, true, 0.0)
+        );
         assert!(zoomed(&sheet, nowhere, 3.0, [10.0, 10.0], SIZE, 6.0).centre_m[0].is_nan());
     }
 
@@ -1285,8 +1306,18 @@ mod tests {
         // of the font: "bridge" and "ab" have none (a digits font), the ruler's
         // "375  000  0000" has 10, the protractor's "090 1600" 7, the compass's readout 3,
         // the cursor's grid reference "005003" 6.
-        assert_eq!(of(LINE), 10 + 2 + 1 + 2 + 2 + 6 + 72 + 24 + 2 + 1 + 4, "{}", of(LINE));
-        assert_eq!(of("ui/digits.png"), 10 + 7 + 3 + 6, "{}", of("ui/digits.png"));
+        assert_eq!(
+            of(LINE),
+            10 + 2 + 1 + 2 + 2 + 6 + 72 + 24 + 2 + 1 + 4,
+            "{}",
+            of(LINE)
+        );
+        assert_eq!(
+            of("ui/digits.png"),
+            10 + 7 + 3 + 6,
+            "{}",
+            of("ui/digits.png")
+        );
         // The readouts' backings: the ruler's, the protractor's and the cursor's.
         assert_eq!(out.iter().filter(|q| q.image == WHITE).count(), 4);
         assert_eq!(of("ui/card.png"), 1);
@@ -1299,8 +1330,8 @@ mod tests {
             (card.corners[0][1] + card.corners[2][1]) * 0.5,
         ];
         close(middle, [390.0, 292.5]);
-        let across = (card.corners[1][0] - card.corners[0][0]).hypot(card.corners[1][1]
-            - card.corners[0][1]);
+        let across = (card.corners[1][0] - card.corners[0][0])
+            .hypot(card.corners[1][1] - card.corners[0][1]);
         assert!((across - 100.8).abs() < 1e-9, "{across}");
         let (laid, radius) = frame.compass_card_px(SIZE, Some(PIXELS)).unwrap();
         close(laid, [390.0, 292.5]);
@@ -1340,10 +1371,7 @@ mod tests {
                 .count(),
             0
         );
-        assert_eq!(
-            mute_out.iter().filter(|q| q.image == WHITE).count(),
-            1
-        );
+        assert_eq!(mute_out.iter().filter(|q| q.image == WHITE).count(), 1);
         // The sheet's image not handed over: the table alone, and a problem naming it.
         let (missing, problems) = quads(&frame, SIZE, &mut |_: &str| None);
         assert_eq!(missing.len(), 1);
@@ -1356,7 +1384,13 @@ mod tests {
     #[test]
     fn the_tools_cycle_and_are_named() {
         let mut tool = Tool::None;
-        for next in [Tool::Ruler, Tool::Protractor, Tool::Pencil, Tool::Marker, Tool::None] {
+        for next in [
+            Tool::Ruler,
+            Tool::Protractor,
+            Tool::Pencil,
+            Tool::Marker,
+            Tool::None,
+        ] {
             tool = tool.next();
             assert_eq!(tool, next);
         }

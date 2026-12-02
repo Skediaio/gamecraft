@@ -247,7 +247,7 @@ impl Pictures for GpuPictures {
         // laid where asked, its card settled on the heading; the readouts in its font. The
         // renderer reads the sheet's image itself and says when it cannot.
         gpu.renderer
-            .set_map(request.map.as_ref().and_then(|map| map_frame(map, world, request)));
+            .set_map(request.map.as_ref().and_then(|map| map_frame(map, world)));
         // The scene is built (or checked against the world) here: how long that took is said
         // with the picture, as the window says of its first frame.
         // The lamps the running world switched, and where the character seen through looks:
@@ -361,7 +361,7 @@ impl Pictures for GpuPictures {
 /// `docs/design/map.md`): the frame the renderer draws. The compass lies at `compass_at_m`
 /// when the entity carries one and the request says where; without the place there is no
 /// compass, and the font of what it carries writes the readouts all the same.
-fn map_frame(map: &MapRequest, world: &World, request: &RenderRequest) -> Option<MapFrame> {
+fn map_frame(map: &MapRequest, world: &World) -> Option<MapFrame> {
     let view = match (map.centre_m, map.zoom) {
         (Some(centre_m), Some(zoom)) => MapView::at(centre_m, zoom),
         _ => MapView::WHOLE,
@@ -377,7 +377,10 @@ fn map_frame(map: &MapRequest, world: &World, request: &RenderRequest) -> Option
         .map(|((view, entity), at_m)| CompassOnSheet {
             view: std::sync::Arc::new(view.clone()),
             card_deg: gamecraft_render::held_view::card_deg_of(entity.rotation_y_deg),
-            values: gamecraft_render::held_view::Values::of_yaw(entity.rotation_y_deg, entity.position),
+            values: gamecraft_render::held_view::Values::of_yaw(
+                entity.rotation_y_deg,
+                entity.position,
+            ),
             at_m,
         });
     let protractor_m = map.protractor_m;
@@ -393,7 +396,9 @@ fn map_frame(map: &MapRequest, world: &World, request: &RenderRequest) -> Option
             centre_m,
             arm_m: Some(arm_m),
         }),
-        font: carried.and_then(|view| view.font.clone()).map(std::sync::Arc::new),
+        font: carried
+            .and_then(|view| view.font.clone())
+            .map(std::sync::Arc::new),
         compass,
     })
 }

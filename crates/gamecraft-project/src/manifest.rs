@@ -434,7 +434,12 @@ impl Manifest {
                     sheet.image
                 ));
             }
-            if self.maps.iter().take(i).any(|other| other.name == sheet.name) {
+            if self
+                .maps
+                .iter()
+                .take(i)
+                .any(|other| other.name == sheet.name)
+            {
                 return Err(format!(
                     "maps[{i}].name is {:?}, declared twice in `maps`: a sheet's name tells \
                      the sheets apart",

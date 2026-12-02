@@ -207,7 +207,8 @@ impl Sprites {
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: true,
         });
-        let mut bytes = Vec::with_capacity(vertices.len() * VERTEX_FLOATS * core::mem::size_of::<f32>());
+        let mut bytes =
+            Vec::with_capacity(vertices.len() * VERTEX_FLOATS * core::mem::size_of::<f32>());
         for vertex in &vertices {
             for value in vertex {
                 bytes.extend_from_slice(&value.to_ne_bytes());
@@ -387,7 +388,9 @@ impl SpriteTextures {
                 LINE => Ok(model::Rgba {
                     width: 1,
                     height: 4,
-                    pixels: vec![255, 255, 255, 0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0],
+                    pixels: vec![
+                        255, 255, 255, 0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0,
+                    ],
                 }),
                 _ => files
                     .get(path)

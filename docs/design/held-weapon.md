@@ -310,8 +310,9 @@ only when set, so a world without one keeps its text and its hash):
 | `font` | the readouts' bitmap font: `image` (its `chars` in a row, each one cell), `chars` (1 to 64 distinct printable ASCII characters), `height` (a share of the picture's height); needed when there is a readout | `height` 0.04 |
 
 A readout's `value` is one of `heading_deg`, `heading_mils` (6400 to the turn), `position_x`,
-`position_z`, all of the followed character. `grid` is refused until the engine has a grid
-reference: the map screen decides it (`roadmap.md`). An unknown key, a value out of range or a
+`position_z`, all of the followed character. `grid` is refused: a grid reference is a map
+sheet's to give (`map.md`), written by the map screen under its cursor, not a character's to
+read off a compass. An unknown key, a value out of range or a
 view without exactly one of `fov_deg` and `zoom` is refused naming the field, as every component
 is (`model.attachments[0].held_view.needle.radius`). The images are assets of the pack like a
 decal's (a licence record beside each): the host hands them to the renderer, the browser fetches
@@ -362,8 +363,8 @@ The card and the readouts of an item are its *face*
 a picture's size and put on the picture by a transform (its middle, a scale and a turn:
 `Transform`), as a `Face` says: the picture's size, the card's turn, what the readouts say, the
 opacity and the transform. So a raised view draws it over the whole window and the map screen
-to come can lay the held compass on the sheet at any place, size and rotation (`roadmap.md`):
-the same frame gives the same pixels, whichever screen asks.
+lays the held compass on the sheet at any place, size and rotation (`map.md`): the same frame
+gives the same pixels, whichever screen asks.
 
 ### Pictures
 
@@ -376,7 +377,8 @@ after the world and before anything else a screen draws.
 ## Open
 
 - A held view's readouts are bitmap fonts of the pack; text of the engine's own waits for the
-  versatile engine track's text drawing. `grid` as a readout waits for a grid reference.
+  versatile engine track's text drawing. `grid` as a raised view's readout waits for a way to
+  name the sheet a card refers to (the map screen writes the reference itself, `map.md`).
 - A visible lean or pose of the arms: the weapon is placed by the eye, the look and (lying)
   the height of its sight, nothing else.
 - `view.render` does not keep the weapon out of a wall: a picture has no solids index. The

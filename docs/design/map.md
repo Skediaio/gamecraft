@@ -67,10 +67,15 @@ one nothing is written. The window draws no text of its own.
 | Action | Default | Does |
 |---|---|---|
 | `map` | `KeyM`, `PadEast` | opens the screen on the first sheet of the project's packs (by name), or closes it; without a sheet it is said once per press; with the game master's camera up it is refused in a sentence |
-| `map_tool` | `Tab`, `PadDpadRight` | the next tool, around: none, ruler, protractor, pencil, marker; said in a notice |
-| `map_erase` | `Delete`, `PadDpadLeft` | the last line or marker put, in the order they were put |
+| `map_tool` | `Tab`, `PadDpadRight` | while the map is open: the next tool, around: none, ruler, protractor, pencil, marker; said in a notice |
+| `map_erase` | `Delete`, `PadDpadLeft` | while the map is open: the last line or marker put, in the order they were put |
 | `release` | `Escape` | the typing of a marker ends without it; else the ruler and the protractor are put away; else the screen closes |
 | `mute` | `ctrl+KeyM` | the sound: the plain M is the map's, and a binding with its modifier wins |
+
+`map_tool` and `map_erase` act only while the map is open: with the map closed a press does
+nothing and says nothing, so a pack may bind them to keys that are free in play (a `controls.json`
+with `"map": ["Tab"], "map_tool": ["KeyT"]`: Tab opens the map, T cycles the tool while it is
+open, and T in play stays silent).
 
 While the screen is open the pointer is free (the window does not lock it on a click): the
 wheel zooms, a drag of the right button pans whatever the tool, the left button uses the tool,

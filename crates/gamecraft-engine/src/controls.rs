@@ -1312,7 +1312,10 @@ pub const ACTIONS: &[Action] = &[
         Kind::Button,
         Output::Window,
         false,
-        &[Binding::press(Input::Tab), Binding::press(Input::PadDpadRight)],
+        &[
+            Binding::press(Input::Tab),
+            Binding::press(Input::PadDpadRight),
+        ],
     ),
     action(
         "map_erase",
@@ -1321,7 +1324,10 @@ pub const ACTIONS: &[Action] = &[
         Kind::Button,
         Output::Window,
         false,
-        &[Binding::press(Input::Delete), Binding::press(Input::PadDpadLeft)],
+        &[
+            Binding::press(Input::Delete),
+            Binding::press(Input::PadDpadLeft),
+        ],
     ),
     action(
         "mute",

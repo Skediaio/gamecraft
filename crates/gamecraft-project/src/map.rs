@@ -189,9 +189,7 @@ fn object<'a>(
     path: &str,
     allowed: &[&str],
 ) -> Result<&'a Map<String, Value>, String> {
-    let map = value
-        .as_object()
-        .ok_or_else(|| path_object(path))?;
+    let map = value.as_object().ok_or_else(|| path_object(path))?;
     for key in map.keys() {
         if !allowed.contains(&key.as_str()) {
             return Err(format!("{path}.{key} is not a known field"));
@@ -393,9 +391,7 @@ impl MapNotes {
     /// Reads notes from JSON, every refusal naming the field (`markers[0].text`): the version
     /// key, then `strokes` and `markers`.
     pub(crate) fn from_value(value: &Value) -> Result<Self, String> {
-        let root = value
-            .as_object()
-            .ok_or_else(|| path_object(""))?;
+        let root = value.as_object().ok_or_else(|| path_object(""))?;
         for key in root.keys() {
             if !["gamecraft_map_notes", "strokes", "markers"].contains(&key.as_str()) {
                 return Err(format!("{key} is not a known field"));
@@ -416,14 +412,14 @@ impl MapNotes {
             markers: Vec::new(),
         };
         if let Some(strokes) = root.get("strokes") {
-            let strokes = strokes
-                .as_array()
-                .ok_or_else(|| "strokes must be a list of strokes, each a list of points".to_string())?;
+            let strokes = strokes.as_array().ok_or_else(|| {
+                "strokes must be a list of strokes, each a list of points".to_string()
+            })?;
             for (i, stroke) in strokes.iter().enumerate() {
                 let path = format!("strokes[{i}]");
-                notes
-                    .strokes
-                    .push(Stroke { points: points_of(stroke, &path)? });
+                notes.strokes.push(Stroke {
+                    points: points_of(stroke, &path)?,
+                });
             }
         }
         if let Some(markers) = root.get("markers") {
@@ -432,9 +428,7 @@ impl MapNotes {
                 .ok_or_else(|| "markers must be a list of {at, text}".to_string())?;
             for (i, marker) in markers.iter().enumerate() {
                 let path = format!("markers[{i}]");
-                let map = marker
-                    .as_object()
-                    .ok_or_else(|| path_object(&path))?;
+                let map = marker.as_object().ok_or_else(|| path_object(&path))?;
                 for key in map.keys() {
                     if !["at", "text"].contains(&key.as_str()) {
                         return Err(format!("{path}.{key} is not a known field"));
@@ -447,14 +441,16 @@ impl MapNotes {
                 let text: String = map
                     .get("text")
                     .ok_or_else(|| format!("{path}.text is missing"))
-                    .and_then(|v| serde_json::from_value(v.clone()).map_err(|_| format!("{path}.text must be a string")))?;
+                    .and_then(|v| {
+                        serde_json::from_value(v.clone())
+                            .map_err(|_| format!("{path}.text must be a string"))
+                    })?;
                 notes.markers.push(Marker { at, text });
             }
         }
         notes.validate()?;
         Ok(notes)
     }
-
 
     /// Checks the rules of [`MapNotes::parse`] on notes built in code: the lists within their
     /// caps, a stroke of two finite points or more, a marker at a finite point with a text of
@@ -509,7 +505,10 @@ impl MapNotes {
     /// own and each marker on one line, in a stable order, a newline at the end.
     pub fn to_text(&self) -> Result<String, String> {
         self.validate()?;
-        let mut out = format!("{{\n  \"gamecraft_map_notes\": {}", self.gamecraft_map_notes);
+        let mut out = format!(
+            "{{\n  \"gamecraft_map_notes\": {}",
+            self.gamecraft_map_notes
+        );
         out.push_str(",\n  \"strokes\": [");
         for (i, stroke) in self.strokes.iter().enumerate() {
             out.push_str(if i == 0 { "\n    " } else { ",\n    " });

@@ -133,7 +133,11 @@ fn a_picture_of_the_map_hands_the_renderer_the_sheet_and_its_image() {
     {
         let recorder = recorder.borrow();
         let request = recorder.seen.last().unwrap();
-        assert_eq!(request.camera, CameraRequest::Framing, "the camera is nothing");
+        assert_eq!(
+            request.camera,
+            CameraRequest::Framing,
+            "the camera is nothing"
+        );
         assert!(!request.held_view);
         let map = request.map.as_ref().unwrap();
         assert_eq!(map.sheet.name, "paper");
@@ -175,11 +179,7 @@ fn a_picture_of_the_map_hands_the_renderer_the_sheet_and_its_image() {
 #[test]
 fn a_map_picture_says_what_is_wrong_with_its_request() {
     let (_dir, _recorder, mut h) = project_with_a_map("map-errors");
-    let e = err(
-        &mut h,
-        "view.render",
-        json!({"follow": {"map": "nowhere"}}),
-    );
+    let e = err(&mut h, "view.render", json!({"follow": {"map": "nowhere"}}));
     assert!(
         e.contains("`nowhere`") && e.contains("`paper`") && e.contains("`aerial`"),
         "{e}"
@@ -195,13 +195,19 @@ fn a_map_picture_says_what_is_wrong_with_its_request() {
         "view.render",
         json!({"follow": {"map": {"sheet": "paper", "centre_m": [500]}}}),
     );
-    assert!(e.contains("`follow`: `map.centre_m` must be a point"), "{e}");
+    assert!(
+        e.contains("`follow`: `map.centre_m` must be a point"),
+        "{e}"
+    );
     let e = err(
         &mut h,
         "view.render",
         json!({"follow": {"map": {"sheet": "paper", "notes": {"strokes": 3}}}}),
     );
-    assert!(e.contains("`follow`: `map.notes` is not a sheet's notes"), "{e}");
+    assert!(
+        e.contains("`follow`: `map.notes` is not a sheet's notes"),
+        "{e}"
+    );
     let e = err(
         &mut h,
         "view.render",
@@ -214,11 +220,7 @@ fn a_map_picture_says_what_is_wrong_with_its_request() {
         json!({"follow": {"map": "paper", "view": "third_person"}}),
     );
     assert!(e.contains("`follow`"), "{e}");
-    let e = err(
-        &mut h,
-        "view.render",
-        json!({"follow": {"map": 3}}),
-    );
+    let e = err(&mut h, "view.render", json!({"follow": {"map": 3}}));
     assert!(e.contains("the name of a sheet"), "{e}");
     let e = err(
         &mut h,
