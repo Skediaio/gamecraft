@@ -191,6 +191,42 @@ impl Pictures for GpuPictures {
             .collect();
         gpu.facings = facings;
         gpu.renderer.set_bodies(motions);
+        // What the simulation has of the launchers' separable parts: held by state, loose in
+        // the world, and the nodes of a weapon's model that are out.
+        gpu.renderer.set_held_parts(
+            request
+                .parts
+                .held
+                .iter()
+                .map(|(id, parts)| {
+                    (
+                        *id,
+                        parts
+                            .iter()
+                            .map(|part| gamecraft_render::HeldPart {
+                                node: part.node.clone(),
+                                clip: part.clip.clone(),
+                            })
+                            .collect(),
+                    )
+                })
+                .collect(),
+        );
+        gpu.renderer.set_loose_parts(
+            request
+                .parts
+                .loose
+                .iter()
+                .map(|part| gamecraft_render::LoosePart {
+                    asset: part.asset.clone(),
+                    node: part.node.clone(),
+                    position: part.position,
+                    rotation: part.rotation,
+                })
+                .collect(),
+        );
+        gpu.renderer
+            .set_out_nodes(request.parts.out.iter().cloned().collect());
         // Through that character's eyes its weapon is held to the eye: aimed when its input
         // says so, and the view narrowed with it.
         let held = request

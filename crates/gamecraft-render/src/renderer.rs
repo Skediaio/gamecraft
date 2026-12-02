@@ -15,6 +15,7 @@ use crate::light;
 use crate::locomotion::LocomotionState;
 use crate::mesh::{self, MeshData};
 use crate::model::{self, Alpha, ModelMaterial, TexRef};
+use crate::parts;
 use crate::plants::{self, PartKind, PlantImage};
 use crate::playback::{self, Clip, Cycle, Play, Playback, Shot};
 use crate::pose::Motion;
@@ -37,7 +38,7 @@ use gamecraft_world::{
     Cable, Character, Decal, DecalBlend, Entity, EntityId, Environment, HeightField, Model, Plant,
     Road, Scale, Shape, ShapeKind, Terrain, TerrainLayer, Water, World,
 };
-use glam::{Mat4, Vec3};
+use glam::{DMat4, Mat4, Vec3};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{BuildHasherDefault, Hasher};
@@ -1545,6 +1546,19 @@ pub struct WorldRenderer {
     setup_problems: Vec<String>,
     /// What the simulation has of the characters' bodies, by entity ([`Self::set_bodies`]).
     bodies: BTreeMap<EntityId, BodyMotion>,
+    /// The parts each launcher's model holds at a state, by entity
+    /// ([`Self::set_held_parts`]).
+    held_parts: BTreeMap<EntityId, Vec<parts::HeldPart>>,
+    /// The loose parts in the world, in the order the simulation lists them
+    /// ([`Self::set_loose_parts`]).
+    loose: Vec<parts::LoosePart>,
+    /// The nodes of each launcher's model that are out in the world, by entity and base
+    /// name ([`Self::set_out_nodes`]).
+    out: BTreeMap<EntityId, Vec<String>>,
+    /// The item that draws the loose parts of one node of a model, per (asset, node): made
+    /// the first time a part of it is loose, freed with the scene at the next build
+    /// ([`Self::place_loose`]).
+    loose_items: Vec<LooseItem>,
     /// The clock of the picture before, for how far a character's clips ran.
     last_time_s: Option<f64>,
     /// Asset files the host handed over, by path inside a pack's `assets/` folder.
@@ -1621,6 +1635,20 @@ pub struct WorldRenderer {
     flash_instances: Vec<Mat4>,
 }
 
+/// The item that draws the loose parts of one node of a model ([`crate::parts::LoosePart`]),
+/// and the instances it had at the last frame: made the first time a part of that node is
+/// loose, with the node's mesh at every level of detail the model draws, and freed with the
+/// scene at the next build.
+struct LooseItem {
+    asset: String,
+    node: String,
+    /// World space from the node's own axes, as the model rests: an instance is the loose
+    /// part's frame ([`crate::parts::LoosePart::frame`]) after it.
+    from_node: DMat4,
+    item: vc::ItemId,
+    instances: Vec<Mat4>,
+}
+
 /// A model that could not be read or uploaded: why, and the asset files it was being read
 /// from (a new version of one of them tries again, as for a model that was drawn).
 struct FailedModel {
@@ -1632,6 +1660,9 @@ struct FailedModel {
 struct ResidentModel {
     /// The asset, by its path inside a pack's `assets/` folder.
     asset: String,
+    /// The separable nodes the file was read with ([`model::Animation::separable`]), by base
+    /// name: a variant of the model is read with the same.
+    separable: Vec<String>,
     /// One entry per level of detail, finest first. A model without any has one.
     levels: Vec<ResidentLevel>,
     /// The box of every level's vertices, the model's own axes (the box the renderer
@@ -1935,6 +1966,10 @@ impl WorldRenderer {
             problems: setup_problems.clone(),
             setup_problems,
             bodies: BTreeMap::new(),
+            held_parts: BTreeMap::new(),
+            loose: Vec::new(),
+            out: BTreeMap::new(),
+            loose_items: Vec::new(),
             last_time_s: None,
             asset_files: BTreeMap::new(),
             far_cache: far_cache::FarCache::new(),
@@ -2698,6 +2733,40 @@ impl WorldRenderer {
         self.bodies = bodies;
     }
 
+    /// The parts each launcher's model holds at a state, by entity
+    /// (`docs/design/clips.md`, *Held parts*): from the next frame on, a part is drawn at
+    /// the last pose of its state's clip, over what a play or a kick put. Replaces what was
+    /// set; nothing is set at first.
+    pub fn set_held_parts(&mut self, parts: BTreeMap<EntityId, Vec<parts::HeldPart>>) {
+        self.held_parts = parts;
+    }
+
+    /// The loose parts in the world, in the order the simulation lists them: from the next
+    /// frame on, each is drawn with its node's mesh where its body lies. At most
+    /// [`parts::LOOSE_DRAWN_MAX`] are drawn. Replaces what was set; nothing is set at first.
+    pub fn set_loose_parts(&mut self, parts: Vec<parts::LoosePart>) {
+        self.loose = parts;
+    }
+
+    /// The nodes of each launcher's model that are out in the world, by entity and base
+    /// name (the case while a case of it is loose, the magazine until the new one is in):
+    /// from the next frame on, that entity's instance of the node draws nothing. Replaces
+    /// what was set; nothing is set at first.
+    pub fn set_out_nodes(&mut self, out: BTreeMap<EntityId, Vec<String>>) {
+        self.out = out;
+    }
+
+    /// How many items draw loose parts now (a count for tests).
+    pub fn loose_items(&self) -> usize {
+        self.loose_items.len()
+    }
+
+    /// The instances each item that draws loose parts has (a count for tests), in the
+    /// items' order.
+    pub fn loose_instances(&self) -> Vec<usize> {
+        self.loose_items.iter().map(|i| i.instances.len()).collect()
+    }
+
     /// The joint palette the last frame or picture gave the body of the character `entity`,
     /// in the order of its skeleton's joints ([`rig::CharacterRig`]): what the renderer handed
     /// VisionCraft. `None` when its model is not posed, or before the first frame.
@@ -3205,6 +3274,206 @@ impl WorldRenderer {
                 pose_row(renderer, row, movers, None, Some(kick), posed);
             }
         }
+        // What the simulation holds and what is out in the world win over the plays.
+        self.hold_parts();
+        self.hide_out();
+        self.place_loose();
+    }
+
+    /// Puts every held part of a launcher's model at the last pose of its state's clip
+    /// ([`Self::set_held_parts`]): the items that move with the part's node, or with a node
+    /// under it, and no other, so a play that moves the rest of the model stands. A state
+    /// without a clip, a clip the model has not or a node the file has not draws as it did.
+    fn hold_parts(&mut self) {
+        if self.held_parts.is_empty() {
+            return;
+        }
+        let Self {
+            renderer,
+            built,
+            models,
+            posed,
+            held_parts,
+            ..
+        } = self;
+        for (entity, parts) in held_parts {
+            for row in built.rows_of(*entity, true, true) {
+                let Some(Ok(m)) = models.get(row.asset) else {
+                    continue;
+                };
+                let Some(animation) = &m.animation else {
+                    continue;
+                };
+                for part in &*parts {
+                    let Some(name) = part.clip.as_deref() else {
+                        continue;
+                    };
+                    let Some(clip) = animation.clip(name).and_then(|c| animation.clips.get(c))
+                    else {
+                        continue;
+                    };
+                    let Some(node) = node_of(animation, &part.node) else {
+                        continue;
+                    };
+                    let held =
+                        keyframes::sample(&animation.rig, clip, f64::from(clip.duration), false);
+                    let space = animation.rig.space(&held);
+                    for item in row.items {
+                        let Some(mover) = mover_of(m, item) else {
+                            continue;
+                        };
+                        if mover.node != node && !mover.chain.contains(&node) {
+                            continue;
+                        }
+                        let (Some(&index), Some(&rest)) =
+                            (item.order.get(row.at), row.instances.get(row.at))
+                        else {
+                            continue;
+                        };
+                        let matrix = rest * mover.motion(&space);
+                        if matrix != rest {
+                            renderer.set_instance(item.item, index as usize, matrix);
+                            posed.push((item.item, index, rest));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Draws nothing of the nodes that are out of a launcher's model
+    /// ([`Self::set_out_nodes`]): the instances of the items that move with such a node (or
+    /// with a node under it) are shrunk to nothing, put back by the next frame's pose.
+    fn hide_out(&mut self) {
+        if self.out.is_empty() {
+            return;
+        }
+        let Self {
+            renderer,
+            built,
+            models,
+            posed,
+            out,
+            ..
+        } = self;
+        for (entity, nodes) in out {
+            for row in built.rows_of(*entity, true, true) {
+                let Some(Ok(m)) = models.get(row.asset) else {
+                    continue;
+                };
+                for item in row.items {
+                    let Some(mover) = mover_of(m, item) else {
+                        continue;
+                    };
+                    if !mover_is(m, mover, nodes) {
+                        continue;
+                    }
+                    let (Some(&index), Some(&rest)) =
+                        (item.order.get(row.at), row.instances.get(row.at))
+                    else {
+                        continue;
+                    };
+                    // Shrunk to a hundred-thousandth (a zero matrix is not affine, and the
+                    // renderer refuses one): nothing a picture shows.
+                    renderer.set_instance(
+                        item.item,
+                        index as usize,
+                        rest * Mat4::from_scale(Vec3::splat(OUT_SCALE)),
+                    );
+                    posed.push((item.item, index, rest));
+                }
+            }
+        }
+    }
+
+    /// Gives every loose part ([`Self::set_loose_parts`]) its instance on the item that
+    /// draws its node of its model: the item is made the first time a part of that node is
+    /// loose, with the node's mesh at every level of detail the model draws; an item no part
+    /// uses any more draws nothing until the next build frees it.
+    fn place_loose(&mut self) {
+        let mut groups: BTreeMap<(String, String), Vec<DMat4>> = BTreeMap::new();
+        for part in self.loose.iter().take(parts::LOOSE_DRAWN_MAX) {
+            groups
+                .entry((part.asset.clone(), part.node.clone()))
+                .or_default()
+                .push(part.frame());
+        }
+        for item in &mut self.loose_items {
+            let used = groups.contains_key(&(item.asset.clone(), item.node.clone()));
+            if !used && !item.instances.is_empty() {
+                self.renderer.set_instances(item.item, &[]);
+                item.instances.clear();
+            }
+        }
+        for (asset, node) in groups.keys() {
+            let made = self
+                .loose_items
+                .iter()
+                .any(|i| &i.asset == asset && &i.node == node);
+            if !made && let Some(item) = self.loose_item(asset, node) {
+                self.loose_items.push(item);
+            }
+        }
+        for ((asset, node), frames) in groups {
+            let Some(item) = self
+                .loose_items
+                .iter_mut()
+                .find(|i| i.asset == asset && i.node == node)
+            else {
+                continue;
+            };
+            let from_node = item.from_node;
+            let instances: Vec<Mat4> = frames
+                .iter()
+                .map(|frame| (*frame * from_node).as_mat4())
+                .collect();
+            if item.instances != instances {
+                self.renderer.set_instances(item.item, &instances);
+                item.instances = instances;
+            }
+        }
+    }
+
+    /// The item that draws a loose part of `node` (by base name) of the resident model
+    /// `asset`, with no instance: `None` when the model is not resident or has no animation
+    /// (a model without clips has no parts apart), or names no such node with triangles.
+    fn loose_item(&mut self, asset: &str, node: &str) -> Option<LooseItem> {
+        let m = self.models.get(asset)?.as_ref().ok()?;
+        let animation = m.animation.as_ref()?;
+        let index = node_of(animation, node)?;
+        let mover = m.movers.iter().find(|mover| mover.node == index)?;
+        let distances = LodDistances::resolve(
+            m.read.levels,
+            m.size_m,
+            m.read.file.as_ref(),
+            Some(&LodOverride::default()),
+        )
+        .0;
+        let until_m = m.read.drawn_ends(&distances.ends_m());
+        let drawn = mover_parts(mover, &until_m, |material| material);
+        if drawn.is_empty() {
+            return None;
+        }
+        let rest = animation
+            .rig
+            .rest_space()
+            .get(index)
+            .copied()
+            .unwrap_or(Mat4::IDENTITY);
+        let from_node = DMat4::from_cols_array(&rest.to_cols_array().map(f64::from)).inverse();
+        if !from_node.is_finite() {
+            return None;
+        }
+        let item = self.renderer.add_lod_item(&drawn, &[]);
+        self.renderer.set_item_cull_fade(item, MODEL_CULL_FADE);
+        self.built.items.push(item);
+        Some(LooseItem {
+            asset: asset.to_string(),
+            node: node.to_string(),
+            from_node,
+            item,
+            instances: Vec::new(),
+        })
     }
 
     /// The flashes that show at `time_s` from `view`, taken by `eye`: their lights beside
@@ -3717,8 +3986,10 @@ impl WorldRenderer {
             &self.asset_files,
         );
         free(&mut self.renderer, &mut self.built);
-        // Every item of the scene is new: nothing posed is left to put back.
+        // Every item of the scene is new: nothing posed is left to put back, and the items
+        // that drew loose parts are gone ([`WorldRenderer::place_loose`] makes them again).
         self.posed.clear();
+        self.loose_items.clear();
         let mut problems = self.setup_problems.clone();
         problems.extend(hidden_problems);
         problems.append(&mut self.hlod_notes.clone());
@@ -3997,6 +4268,28 @@ fn shown_with_hidden(model: &Model, sockets: &Sockets) -> Vec<(String, Vec<Strin
     .collect()
 }
 
+/// The separable nodes of every model a world shows, by asset
+/// ([`gamecraft_world::Launcher::part_nodes`] of the launcher on an entity whose model it is):
+/// what the model is read with, so that the parts are lists of their own.
+fn separable_of(world: &World) -> BTreeMap<String, Vec<String>> {
+    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for e in world.entities() {
+        let Some(model) = e.visible_model() else {
+            continue;
+        };
+        let Some(launcher) = e.launcher() else {
+            continue;
+        };
+        let nodes = out.entry(model.asset.clone()).or_default();
+        nodes.extend(launcher.part_nodes().into_iter().map(str::to_string));
+    }
+    for nodes in out.values_mut() {
+        nodes.sort();
+        nodes.dedup();
+    }
+    out
+}
+
 /// The set of levels that draw prim `at` of `data`. With the prim's material, it is the key
 /// the material of an uploaded prim is kept under ([`ResidentModel::prim_materials`]): what a
 /// variant of the model draws its prims with.
@@ -4078,9 +4371,11 @@ fn missing_room(
     wanted: &BTreeMap<String, BTreeSet<Vec<String>>>,
     resident: &BTreeMap<String, Result<ResidentModel, FailedModel>>,
     files: &BTreeMap<String, Vec<u8>>,
+    separable: &BTreeMap<String, Vec<String>>,
 ) -> MeshRoom {
     let mut room = MeshRoom::default();
     for (asset, sets) in wanted {
+        let parts = separable.get(asset).map_or(&[][..], Vec::as_slice);
         // A model that could not be read or uploaded is not tried again: nothing is uploaded.
         if resident.get(asset).is_some_and(Result::is_err) {
             continue;
@@ -4089,7 +4384,7 @@ fn missing_room(
         // What a variant of the model draws with: the keys of its prims' materials.
         let keys: BTreeSet<(usize, u8)> = match model {
             Some(model) => model.prim_materials.keys().copied().collect(),
-            None => match read_model(asset, files, &[]) {
+            None => match read_model(asset, files, &[], parts) {
                 Ok((data, _)) => {
                     room.add(model_room(&data));
                     model_keys(&data)
@@ -4101,7 +4396,7 @@ fn missing_room(
             if model.is_some_and(|model| model.variants.contains_key(hidden)) {
                 continue;
             }
-            if let Ok((data, _)) = read_model(asset, files, hidden) {
+            if let Ok((data, _)) = read_model(asset, files, hidden, parts) {
                 room.add(variant_room(&data, &keys));
             }
         }
@@ -4137,17 +4432,19 @@ fn upload_missing(
             wanted.entry(asset).or_default().insert(hidden);
         }
     }
+    let separable = separable_of(world);
     let mut problems = Vec::new();
     // Room for every mesh the uploads below take, asked for once before the first of them.
     *reserved = None;
-    let room = missing_room(&wanted, resident, files);
+    let room = missing_room(&wanted, resident, files, &separable);
     if !room.is_empty() {
         r.reserve_meshes(room.vertices, room.indices);
         *reserved = Some(room);
     }
     for (asset, sets) in wanted {
         if !resident.contains_key(&asset) {
-            let made = upload_model(r, &asset, files, textures);
+            let parts = separable.get(&asset).map_or(&[][..], Vec::as_slice);
+            let made = upload_model(r, &asset, files, textures, parts);
             if made.is_ok() {
                 *uploads += 1;
             }
@@ -4506,6 +4803,43 @@ fn pose_row(
     }
 }
 
+/// How big the instance of a node that is out still is, as a share of the model's: small
+/// enough that nothing of it shows (the renderer wants an affine matrix, so not zero).
+const OUT_SCALE: f32 = 1e-5;
+
+/// The node of `animation` whose base name is `base` ([`crate::parts::base_name`]): the first
+/// one, in the file's order; `None` when the file has none.
+fn node_of(animation: &model::Animation, base: &str) -> Option<usize> {
+    (0..animation.names.len()).find(|&i| {
+        animation
+            .names
+            .get(i)
+            .is_some_and(|name| parts::base_name(name) == base)
+    })
+}
+
+/// The mover an item's parts move with, among the model's; `None` for the parts at rest, a
+/// skinned prim, or a mover the model has not (a variant that leaves its node out).
+fn mover_of<'a>(m: &'a ResidentModel, item: &RowItem) -> Option<&'a Mover> {
+    let node = item.mover?;
+    m.movers.iter().find(|mover| mover.node == node)
+}
+
+/// Whether a mover draws a node among `nodes` (by base name): its own node, or a node under
+/// one of them (the mover's chain ends with that node).
+fn mover_is(m: &ResidentModel, mover: &Mover, nodes: &[String]) -> bool {
+    let Some(animation) = &m.animation else {
+        return false;
+    };
+    let named = |i: usize| {
+        animation
+            .names
+            .get(i)
+            .is_some_and(|name| nodes.iter().any(|n| n == parts::base_name(name)))
+    };
+    named(mover.node) || mover.chain.iter().any(|&i| named(i))
+}
+
 /// The parts of `mover` for an item of its own: a mesh, its material as `of` gives it (the
 /// asset's own, or the variant an emissive override makes of it) and where its level ends.
 fn mover_parts(
@@ -4852,6 +5186,7 @@ fn read_model(
     path: &str,
     files: &BTreeMap<String, Vec<u8>>,
     hidden: &[String],
+    parts: &[String],
 ) -> Result<(model::ModelData, Vec<String>), FailedModel> {
     let not_handed = |why: String, files: Vec<String>| Err(FailedModel { why, files });
     let bytes = match files.get(path) {
@@ -4869,7 +5204,7 @@ fn read_model(
     let used = std::cell::RefCell::new(vec![path.to_string()]);
     // Why a file the model refers to could not be had, for the error (the first reason wins).
     let missing = std::cell::RefCell::new(None::<String>);
-    let data = model::parse_hidden(
+    let data = model::parse_parts(
         bytes,
         &|f: &str| {
             // A URI is against the model's folder; a texture of the store is `../textures/...`.
@@ -4892,6 +5227,7 @@ fn read_model(
             found
         },
         hidden,
+        parts,
     );
     let data = match data {
         Ok(data) => data,
@@ -5012,10 +5348,12 @@ fn upload_model(
     path: &str,
     files: &BTreeMap<String, Vec<u8>>,
     textures: &mut TextureCache,
+    parts: &[String],
 ) -> Result<ResidentModel, FailedModel> {
-    let (data, used) = read_model(path, files, &[])?;
+    let (data, used) = read_model(path, files, &[], parts)?;
     let mut out = ResidentModel {
         asset: path.to_string(),
+        separable: parts.to_vec(),
         levels: Vec::new(),
         bounds: (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
         size_m: data.lods.size_m,
@@ -5160,7 +5498,8 @@ fn build_variant(
     files: &BTreeMap<String, Vec<u8>>,
     hidden: &[String],
 ) -> Result<Variant, String> {
-    let (data, _) = read_model(path, files, hidden).map_err(|failed| failed.why)?;
+    let (data, _) =
+        read_model(path, files, hidden, &model.separable).map_err(|failed| failed.why)?;
     let mut uploaded: Vec<Option<(vc::MeshId, vc::MaterialId, u64)>> = Vec::new();
     let mut cpu: Vec<Option<CpuMesh>> = Vec::new();
     let mut meshes: Vec<vc::MeshId> = Vec::new();
@@ -7448,9 +7787,12 @@ mod tests {
         expected.add(variant_room(&rail, &model_keys(&whole)));
         // The fence as it is, the two-node model as it is and with its post left out; a model
         // that was not handed over takes nothing, as its upload fails.
-        assert_eq!(missing_room(&wanted, &none, &files), expected);
         assert_eq!(
-            missing_room(&BTreeMap::new(), &none, &files),
+            missing_room(&wanted, &none, &files, &BTreeMap::new()),
+            expected
+        );
+        assert_eq!(
+            missing_room(&BTreeMap::new(), &none, &files, &BTreeMap::new()),
             MeshRoom::default()
         );
         // A model that could not be uploaded before is not tried again: the fence's room goes.
@@ -7466,6 +7808,9 @@ mod tests {
         let mut without_fence = MeshRoom::default();
         without_fence.add(model_room(&whole));
         without_fence.add(variant_room(&rail, &model_keys(&whole)));
-        assert_eq!(missing_room(&wanted, &failed, &files), without_fence);
+        assert_eq!(
+            missing_room(&wanted, &failed, &files, &BTreeMap::new()),
+            without_fence
+        );
     }
 }

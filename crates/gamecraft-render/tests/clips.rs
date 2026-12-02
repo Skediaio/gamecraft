@@ -165,9 +165,10 @@ fn save(name: &str, p: &Picture) {
 
 // ------------------------------------------------------------------------- on the CPU
 
-/// The script's file lists its seven clips with their lengths and channels, its parts with
-/// two levels for the big ones, its sockets, and nothing is wrong with it (`asset.list`
-/// says the same).
+/// The script's file lists its nine clips with their lengths and channels (the seven a
+/// launcher's events play and the two a held part keeps: `cover_open`, `bolt_back`), its
+/// parts with two levels for the big ones, its sockets, and nothing is wrong with it
+/// (`asset.list` says the same).
 #[test]
 fn the_example_weapon_lists_its_clips_parts_and_sockets() {
     let bytes = weapon();
@@ -183,7 +184,9 @@ fn the_example_weapon_lists_its_clips_parts_and_sockets() {
     assert_eq!(
         sorted,
         vec![
+            ("bolt_back", 1),
             ("charge", 2),
+            ("cover_open", 1),
             ("dry", 1),
             ("fire", 3),
             ("reload", 1),
@@ -194,12 +197,14 @@ fn the_example_weapon_lists_its_clips_parts_and_sockets() {
     );
     assert_eq!(
         clips.first().map(|c| c.0),
-        Some("charge"),
+        Some("bolt_back"),
         "the file's order"
     );
     // The durations are the files' f32 seconds: within a hair of the script's.
     for (name, seconds) in [
+        ("bolt_back", 0.2),
         ("charge", 0.5),
+        ("cover_open", 0.08),
         ("dry", 0.15),
         ("fire", 0.12),
         ("reload", 0.9),
@@ -233,10 +238,11 @@ fn the_example_weapon_lists_its_clips_parts_and_sockets() {
         "magazine_LOD1",
         "round_top",
         "case",
-        "muzzle",
-        "eject_port",
-        "magazine_well",
-        "sight",
+        "port_cover",
+        "socket_muzzle",
+        "socket_eject_port",
+        "socket_magazine_well",
+        "socket_sight",
     ] {
         assert!(
             summary.nodes.iter().any(|n| n == part),
@@ -260,7 +266,9 @@ fn the_example_weapon_lists_its_clips_parts_and_sockets() {
     assert_eq!(
         names,
         [
+            "bolt_back",
             "charge",
+            "cover_open",
             "dry",
             "fire",
             "reload",

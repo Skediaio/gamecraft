@@ -692,6 +692,13 @@ impl Host {
                     .collect()
             })
             .unwrap_or_default();
+        // What the simulation has of the launchers' separable parts: held by state, loose in
+        // the world, and the nodes of a weapon's model that are out.
+        let parts = self
+            .session
+            .live()
+            .map(gamecraft_engine::parts_state)
+            .unwrap_or_default();
         let request = RenderRequest {
             width,
             height,
@@ -703,6 +710,7 @@ impl Host {
             shadow_radius_m,
             exposure,
             bodies,
+            parts,
         };
         #[cfg(not(target_arch = "wasm32"))]
         self.provide_assets();
@@ -1105,6 +1113,7 @@ impl Host {
                 );
                 world.set_model_sockets(crate::assets::sockets(&catalog));
                 world.set_model_holds(crate::assets::held(&catalog));
+                world.set_model_nodes(crate::assets::nodes(&catalog));
                 let dir_text = dir.display().to_string();
                 let mut described = json!({
                     "path": dir_text, "id": root, "packs": packs, "found": found, "assets": count,

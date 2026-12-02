@@ -19,6 +19,7 @@ use crate::limits::{SCALE_MAX, SCALE_MIN};
 use crate::{Entity, WorldError};
 use gamecraft_math::Orientation;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// Longest asset path, in bytes.
 pub const MAX_ASSET_PATH_CHARS: usize = 200;
@@ -372,6 +373,90 @@ impl ModelBounds {
             .all(|(lo, hi)| lo.is_finite() && hi.is_finite() && lo <= hi)
     }
 }
+
+/// The box around the triangles of a model's named node, where the rest pose has them: in
+/// the asset's own axes, over every level of detail of the node. What a loose part's collider
+/// is derived from ([`gamecraft_world::combat::Ejects`], `docs/design/clips.md`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NodeBounds {
+    /// The smallest x, y and z of the node's triangles.
+    pub min: [f64; 3],
+    /// The largest x, y and z of the node's triangles.
+    pub max: [f64; 3],
+}
+
+impl NodeBounds {
+    /// Whether every number is finite and `min <= max` on every axis.
+    pub fn is_valid(&self) -> bool {
+        self.min
+            .iter()
+            .zip(&self.max)
+            .all(|(lo, hi)| lo.is_finite() && hi.is_finite() && lo <= hi)
+    }
+
+    /// The middle of the box.
+    pub fn center(&self) -> [f64; 3] {
+        let mut out = [0.0; 3];
+        for k in 0..3 {
+            if let (Some(lo), Some(hi), Some(c)) =
+                (self.min.get(k), self.max.get(k), out.get_mut(k))
+            {
+                *c = (lo + hi) / 2.0;
+            }
+        }
+        out
+    }
+
+    /// Half the box's size on each axis.
+    pub fn half(&self) -> [f64; 3] {
+        let mut out = [0.0; 3];
+        for k in 0..3 {
+            if let (Some(lo), Some(hi), Some(h)) =
+                (self.min.get(k), self.max.get(k), out.get_mut(k))
+            {
+                *h = (hi - lo) / 2.0;
+            }
+        }
+        out
+    }
+}
+
+/// A named node of a model asset, as the host measured it in the asset's own axes: where the
+/// rest pose puts its origin and how it is turned there, and the box around its triangles
+/// ([`NodeBounds`]) when it has any (`None` for an empty node, a socket). A node with levels
+/// of detail (`case_LOD0`, `case_LOD1`, ...) is one entry under its base name, at its finest
+/// level's frame. What a launcher's loose parts start from and collide as
+/// ([`crate::World::set_model_nodes`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NodePart {
+    /// The node's origin, metres.
+    pub position: [f64; 3],
+    /// Its turn, a unit quaternion `[x, y, z, w]`.
+    pub rotation: [f64; 4],
+    /// The box around its triangles; `None` for a node without geometry.
+    pub bounds: Option<NodeBounds>,
+}
+
+impl NodePart {
+    /// Whether its frame is finite and its box, when it has one, is valid.
+    pub fn is_valid(&self) -> bool {
+        self.position
+            .iter()
+            .chain(&self.rotation)
+            .all(|v| v.is_finite())
+            && self.bounds.is_none_or(|b| b.is_valid())
+    }
+}
+
+/// The named nodes of one model asset, by base name.
+pub type NodeParts = BTreeMap<String, NodePart>;
+
+/// Every named node the host measured of every model asset: by asset path, then by base name.
+pub type Nodes = BTreeMap<String, NodeParts>;
+
+/// Most named nodes measured of one asset; more are not kept (a model of thousands of named
+/// nodes has none beyond the first, said by the host).
+pub const MAX_MODEL_NODES: usize = 4096;
 
 /// A model's collider in the world: a box turned like its entity. The parts of an asset are
 /// boxes in the asset's own axes, unturned (every angle 0).

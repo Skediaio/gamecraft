@@ -356,6 +356,30 @@ fn every_listed_example_runs() {
                 .session_mut()
                 .replace_document(common::mounts::world());
         }
+        // The launcher's part commands' examples name parts the example world's Scout does
+        // not declare (giving it any would change its hash): the session's Scout declares
+        // them before the simulation starts, which is no undo step.
+        if id.starts_with("launcher.") {
+            let mut world = fresh.session().document().clone();
+            if let Some(scout) = world.entity_mut(gamecraft_world::EntityId(3))
+                && let Some(mut launcher) = scout.launcher().cloned()
+            {
+                launcher.parts = Some(
+                    serde_json::from_value(json!({
+                        "cover": {"node": "port_cover",
+                                  "states": {"closed": null, "open": "cover_open"}},
+                        "bolt": {"node": "bolt_carrier",
+                                 "states": {"home": null, "back": "bolt_back"}},
+                        "selector": {"node": "selector", "at_start": "semi",
+                                     "states": {"semi": null, "auto": "selector_auto"}}
+                    }))
+                    .unwrap(),
+                );
+                scout.set_component(gamecraft_world::Component::Launcher(launcher));
+            }
+            fresh.session_mut().replace_document(world);
+            ok(&mut fresh, "sim.start", json!({}));
+        }
         // The window's frame is the window's to give (the bridge tests give one too).
         if id == "view.screenshot" {
             fresh = common::host_with_frame(fresh, json!({"view": "third_person"}));

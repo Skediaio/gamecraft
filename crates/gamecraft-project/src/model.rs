@@ -40,7 +40,10 @@
 
 use crate::lod::{self, colliders, levels_of};
 pub use crate::lod::{COLLIDER_SUFFIXES, is_collider_name};
-use gamecraft_world::{ModelBounds, ModelBox, is_asset_path};
+use gamecraft_math::DQuat;
+use gamecraft_world::{
+    MAX_MODEL_NODES, ModelBounds, ModelBox, NodeBounds, NodePart, NodeParts, is_asset_path,
+};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -86,6 +89,14 @@ pub struct ModelSummary {
     /// `hides` can name. A node without a name goes by its mesh's name; a node with neither
     /// is left out.
     pub nodes: Vec<String>,
+    /// The named nodes of the scene the walk reaches, by base name, each where the rest pose
+    /// puts its finest level and with the box around everything drawn under it (its own
+    /// triangles and those of the nodes below it, at every level of detail); an empty node
+    /// (a socket such as `eject_port`) has a frame and no box. What a launcher's loose parts
+    /// start from and collide as (`gamecraft_world::Ejects`,
+    /// [`gamecraft_world::World::set_model_nodes`]). At most [`gamecraft_world::MAX_MODEL_NODES`]
+    /// names, the first in the walk's order.
+    pub node_parts: NodeParts,
     /// The reticles of the model ([`crate::reticle`]): the nodes that declare one in
     /// `extras.gamecraft.reticle`, in the order of the file. Empty for a model without.
     pub reticles: Vec<crate::reticle::Reticle>,
@@ -388,6 +399,8 @@ pub fn inspect(
     let from_colliders = !plan.colliders.is_empty();
     let mut part_lo: BTreeMap<usize, [f64; 3]> = BTreeMap::new();
     let mut part_hi: BTreeMap<usize, [f64; 3]> = BTreeMap::new();
+    // The named nodes of the scene: each base name's box and its finest level's frame.
+    let mut named = NamedNodes::of(doc);
     // The skins, read once over every primitive the walks reach ([`crate::skin`]): a skinned
     // primitive is measured in the bind pose.
     let has_skins = doc.skins().next().is_some();
@@ -475,6 +488,9 @@ pub fn inspect(
             let hi = part_hi.entry(visit.node).or_insert([f64::NEG_INFINITY; 3]);
             measure(visit.node, &p, &visit.world, &positions, lo, hi);
         }
+        named.measure(visit.node, &mut |lo, hi| {
+            measure(visit.node, &p, &visit.world, &positions, lo, hi)
+        });
     } // A collider node with a skin is measured in the bind pose too.
     if from_colliders {
         for visit in &collider_visits {
@@ -573,11 +589,168 @@ pub fn inspect(
         lod,
         lod_source: plan.source,
         nodes: crate::lod::node_names(doc),
+        node_parts: named.finish(),
         reticles: declared.reticles,
         held,
         skeleton: skeleton.map(|s| s.summary(doc)),
         animations: crate::skin::read_animations(doc, &data),
     })
+}
+
+/// The named nodes of a scene as [`inspect`] measures them: for every base name (a name
+/// without its `_LOD<n>` suffix, [`crate::lod::lod_name`]) the frame of its finest level,
+/// where the default scene has it (the level every coarser one stands in for, as the walk
+/// draws it), and the box around everything the walk draws under a node of that name: its
+/// own triangles and those of the nodes below it, named or not, at every level of detail. A
+/// node without a name goes by its mesh's name, as the sockets' `hides` does; a node with
+/// neither belongs to its nearest named ancestor alone. A named node nothing is drawn under
+/// (a socket such as `eject_port`) has a frame and no box. At most
+/// [`MAX_MODEL_NODES`] names, the first in the tree's order.
+struct NamedNodes {
+    /// Each node's base name, else `None`.
+    base: Vec<Option<String>>,
+    /// Each node's parent.
+    parents: Vec<Option<usize>>,
+    /// What is measured, by base name.
+    measured: BTreeMap<String, NodePart>,
+}
+
+impl NamedNodes {
+    /// Every named node of the default scene's tree, with its frame.
+    fn of(doc: &gltf::Document) -> NamedNodes {
+        let nodes: Vec<gltf::Node<'_>> = doc.nodes().collect();
+        let mut parents = vec![None; nodes.len()];
+        let base: Vec<Option<String>> = nodes
+            .iter()
+            .enumerate()
+            .map(|(i, node)| {
+                for c in node.children() {
+                    if let Some(p) = parents.get_mut(c.index()) {
+                        *p = Some(i);
+                    }
+                }
+                let name = node
+                    .name()
+                    .filter(|n| !n.is_empty())
+                    .or_else(|| node.mesh().and_then(|m| m.name()))
+                    .filter(|n| !n.is_empty())?;
+                Some(
+                    lod::lod_name(name)
+                        .map_or(name, |(base, _)| base)
+                        .to_string(),
+                )
+            })
+            .collect();
+        let mut measured: BTreeMap<String, NodePart> = BTreeMap::new();
+        if let Some(scene) = doc.default_scene().or_else(|| doc.scenes().next()) {
+            // A node, its parent's matrix and turn, and its depth; the finest level seen of a
+            // name so far, so that only the level every other stands in for gives the frame.
+            // The turn is the turns of the chain, multiplied, as the sockets' reader takes it.
+            let mut stack: Vec<(usize, [f64; 16], DQuat, usize)> = scene
+                .nodes()
+                .map(|n| (n.index(), IDENTITY, DQuat::IDENTITY, 0))
+                .collect();
+            let mut visits = 0usize;
+            let mut finest: BTreeMap<String, u32> = BTreeMap::new();
+            while let Some((index, parent, parent_turn, depth)) = stack.pop() {
+                visits += 1;
+                if visits > MAX_NODE_VISITS || depth > MAX_NODE_DEPTH {
+                    break;
+                }
+                let Some(node) = nodes.get(index) else {
+                    continue;
+                };
+                let world = mul(&parent, &to_f64(&node.transform().matrix()));
+                let own = DQuat::from_array(node.transform().decomposed().1.map(f64::from));
+                let own_sq = own.length_squared();
+                if !own_sq.is_finite() || own_sq <= 1e-24 {
+                    continue;
+                }
+                let turn = parent_turn * (own * (1.0 / own_sq.sqrt()));
+                stack.extend(
+                    node.children()
+                        .map(|c| (c.index(), world, turn, depth.saturating_add(1))),
+                );
+                let Some(name) = base.get(index).and_then(Option::as_deref) else {
+                    continue;
+                };
+                let level = node
+                    .name()
+                    .and_then(lod::lod_name)
+                    .map_or(0, |(_, number)| number);
+                let seen = finest.entry(name.to_string()).or_insert(u32::MAX);
+                if level > *seen || (level == *seen && measured.contains_key(name)) {
+                    continue;
+                }
+                *seen = level;
+                let (position, rotation) = (
+                    [
+                        world.get(12).copied().unwrap_or(0.0),
+                        world.get(13).copied().unwrap_or(0.0),
+                        world.get(14).copied().unwrap_or(0.0),
+                    ],
+                    turn.to_array(),
+                );
+                if !(position.iter().chain(&rotation).all(|v| v.is_finite())) {
+                    continue;
+                }
+                if let Some(part) = measured.get_mut(name) {
+                    part.position = position;
+                    part.rotation = rotation;
+                } else if measured.len() < MAX_MODEL_NODES {
+                    measured.insert(
+                        name.to_string(),
+                        NodePart {
+                            position,
+                            rotation,
+                            bounds: None,
+                        },
+                    );
+                } else {
+                    break;
+                }
+            }
+        }
+        NamedNodes {
+            base,
+            parents,
+            measured,
+        }
+    }
+
+    /// The primitive of `node` the walk draws: the box of every named node above it, itself
+    /// included, grows over it (`measure` grows a box). A name with no box yet gets one when
+    /// its triangles give a usable one.
+    fn measure(&mut self, node: usize, measure: &mut dyn FnMut(&mut [f64; 3], &mut [f64; 3])) {
+        let mut at = Some(node);
+        // Bounded: every node of the file once.
+        for _ in 0..=self.parents.len() {
+            let Some(i) = at else {
+                return;
+            };
+            if let Some(base) = self.base.get(i).and_then(Option::as_deref)
+                && let Some(part) = self.measured.get_mut(base)
+            {
+                let (mut lo, mut hi) = part
+                    .bounds
+                    .map(|b| (b.min, b.max))
+                    .unwrap_or(([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]));
+                measure(&mut lo, &mut hi);
+                let bounds = NodeBounds { min: lo, max: hi };
+                if bounds.is_valid() {
+                    part.bounds = Some(bounds);
+                }
+            }
+            at = self.parents.get(i).copied().flatten();
+        }
+    }
+
+    fn finish(self) -> NodeParts {
+        self.measured
+            .into_iter()
+            .filter(|(_, part)| part.is_valid())
+            .collect()
+    }
 }
 
 /// The sentence about the collider nodes the default scene does not reach

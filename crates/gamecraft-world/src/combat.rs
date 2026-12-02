@@ -7,13 +7,16 @@ use crate::WorldError;
 use crate::error::Ctx;
 use crate::limits::{
     AIM_ERROR_MAX_MRAD, BALLISTIC_COEFFICIENT_MAX, BEHAVIOUR_RANGE_MAX_M, BEHAVIOUR_TIME_MAX_S,
-    BLEED_DOWN_SHARE_MAX, BLEED_DOWN_SHARE_MIN, BLOOD_VOLUME_MAX_ML, DAMAGE_PER_JOULE_MAX,
-    DISPERSION_MAX_MRAD, FRAGMENTS_MAX, HEALTH_MAX, LAUNCHER_TIME_MAX_S, LEVEL_MAX_DB,
-    MAGAZINE_MAX, MAX_COORDINATE_M, MAX_FLIGHT_MAX_S, MAX_NAME_CHARS, MAX_ROUTE_POINTS,
-    MUZZLE_VELOCITY_MAX_MPS, PENETRATOR_MAX, PROJECTILE_DIAMETER_MAX_MM, PROJECTILE_MASS_MAX_KG,
-    SHAPE_SIZE_MAX_M, SIGHT_HEIGHT_MAX_M, SOUND_RANGE_MAX_M, TISSUE_DEPTH_MAX_M, ZERO_RANGE_MAX_M,
+    BLEED_DOWN_SHARE_MAX, BLEED_DOWN_SHARE_MIN, BLOOD_VOLUME_MAX_ML, BODY_MASS_MAX_KG,
+    BODY_MASS_MIN_KG, DAMAGE_PER_JOULE_MAX, DISPERSION_MAX_MRAD, EJECT_SPEED_MAX_MPS,
+    EJECT_SPIN_MAX_RPS, EJECT_SPREAD_MAX_DEG, FRAGMENTS_MAX, HEALTH_MAX, LAUNCHER_TIME_MAX_S,
+    LEVEL_MAX_DB, LOOSE_LIFE_MAX_S, LOOSE_PART_STATE_MAX_CHARS, MAGAZINE_MAX, MAX_COORDINATE_M,
+    MAX_FLIGHT_MAX_S, MAX_NAME_CHARS, MAX_ROUTE_POINTS, MUZZLE_VELOCITY_MAX_MPS, PENETRATOR_MAX,
+    PROJECTILE_DIAMETER_MAX_MM, PROJECTILE_MASS_MAX_KG, SHAPE_SIZE_MAX_M, SIGHT_HEIGHT_MAX_M,
+    SOUND_RANGE_MAX_M, TISSUE_DEPTH_MAX_M, ZERO_RANGE_MAX_M,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// The default of [`Launcher::penetrator`]: a plain lead-core ball round.
 fn one() -> f64 {
@@ -111,6 +114,25 @@ pub struct Launcher {
     /// out: not said. Not written when left out (`docs/design/ballistics.md`, *Bodies*).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tissue_depth_m: Option<f64>,
+    /// The parts of the weapon that hold a pose the simulation chooses between clips: a port
+    /// cover opened by the first shot, a bolt carrier held back on an empty magazine, a
+    /// selector set by `launcher.part` (`docs/design/clips.md`, *Held part states*). Their
+    /// states are simulation state, in the state hash only while a launcher declares them.
+    /// Left out, the weapon has none and every hash stays as it was. Written only when set.
+    /// Default none. Boxed, as `ejects` and `drops` are: a launcher is a component, and the
+    /// component enum stays small.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parts: Option<Box<Parts>>,
+    /// What the launcher throws out of a socket on every shot: a spent case out of the
+    /// ejection port, a loose part of the simulation that falls and rests
+    /// (`docs/design/clips.md`, *Loose parts*). Left out, nothing comes loose. Written only
+    /// when set. Default none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ejects: Option<Box<Ejects>>,
+    /// What the launcher lets fall on an empty reload: its magazine at the well. Left out,
+    /// nothing is dropped. Written only when set. Default none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drops: Option<Box<Drops>>,
     /// Sound pressure level of a shot at 1 m from the muzzle, decibels, 0 to 200. Left out:
     /// [`Launcher::DEFAULT_SHOT_DB`], the 160 of a rifle of about 5.56 to 7.62 mm (other
     /// calibres: `docs/design/sound.md`); a suppressor is a mount's `silences_db`. Only a
@@ -196,6 +218,9 @@ impl Default for Launcher {
             diameter_mm: None,
             penetrator: 1.0,
             tissue_depth_m: None,
+            parts: None,
+            ejects: None,
+            drops: None,
             sound_db: None,
             fragmentation: None,
             sound_event: None,
@@ -319,6 +344,15 @@ impl Launcher {
                 " metres",
             )?;
         }
+        if let Some(parts) = &self.parts {
+            parts.validate(ctx)?;
+        }
+        if let Some(ejects) = &self.ejects {
+            ejects.validate(ctx)?;
+        }
+        if let Some(drops) = &self.drops {
+            drops.validate(ctx)?;
+        }
         if let Some(level) = self.sound_db {
             ctx.range("launcher.sound_db", level, 0.0, LEVEL_MAX_DB, " decibels")?;
         }
@@ -337,6 +371,416 @@ impl Launcher {
         }
         Ok(())
     }
+}
+
+impl Launcher {
+    /// Every node a part of this launcher names, held, ejected or dropped, by base name, each
+    /// once, and the sockets a loose part comes out of are not among them: the nodes the host
+    /// measures ([`crate::World::set_model_nodes`]) and a picture poses, hides or draws loose.
+    /// Empty for a launcher with none.
+    pub fn part_nodes(&self) -> Vec<&str> {
+        let held = self.parts.iter().flat_map(|p| p.nodes());
+        let loose = self
+            .ejects
+            .iter()
+            .map(|e| e.node.as_str())
+            .chain(self.drops.iter().map(|d| d.node.as_str()));
+        let mut out: Vec<&str> = held.chain(loose).collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
+    /// The held part of this launcher with the role `role` ([`PartRole`]): its node's base
+    /// name and its states. `None` when it declares none.
+    pub fn part(&self, role: PartRole) -> Option<(&str, &BTreeMap<String, Option<String>>)> {
+        let parts = self.parts.as_ref()?;
+        match role {
+            PartRole::Cover => parts.cover.as_ref().map(|p| (p.node.as_str(), &p.states)),
+            PartRole::Bolt => parts.bolt.as_ref().map(|p| (p.node.as_str(), &p.states)),
+            PartRole::Selector => parts
+                .selector
+                .as_ref()
+                .map(|s| (s.node.as_str(), &s.states)),
+        }
+    }
+
+    /// The state each held part of this launcher starts in: the cover closed, the bolt home,
+    /// the selector where it is declared to start. `None` for a launcher without held parts
+    /// (it has no part state at all, and hashes as before).
+    pub fn start_states(&self) -> Option<PartStates> {
+        let parts = self.parts.as_ref()?;
+        let mut out = PartStates::new();
+        if parts.cover.is_some() {
+            out.insert(PartRole::Cover, Part::CLOSED.to_string());
+        }
+        if parts.bolt.is_some() {
+            out.insert(PartRole::Bolt, Part::HOME.to_string());
+        }
+        if let Some(selector) = &parts.selector {
+            out.insert(PartRole::Selector, selector.at_start.clone());
+        }
+        Some(out)
+    }
+}
+
+/// Which of a launcher's held parts a state is of ([`Parts`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PartRole {
+    /// The cover over the ejection port.
+    Cover,
+    /// The bolt carrier.
+    Bolt,
+    /// The selector lever.
+    Selector,
+}
+
+impl PartRole {
+    /// Every role, in the order the state hash and a sentence list them.
+    pub const ALL: [PartRole; 3] = [PartRole::Cover, PartRole::Bolt, PartRole::Selector];
+
+    /// How the role is named in a command and a document.
+    pub fn name(self) -> &'static str {
+        match self {
+            PartRole::Cover => "cover",
+            PartRole::Bolt => "bolt",
+            PartRole::Selector => "selector",
+        }
+    }
+
+    /// The role of the name `name` ([`Self::name`]), `None` for any other.
+    pub fn parse(name: &str) -> Option<PartRole> {
+        Self::ALL.into_iter().find(|r| r.name() == name)
+    }
+}
+
+/// The state of each held part of a launcher, by role: the name of the state it is in (a key
+/// of its [`Part::states`], or [`Part::CLOSED`], [`Part::HOME`]). What the simulation keeps
+/// of a launcher's parts between ticks ([`crate::Launcher::start_states`]), and what a
+/// picture poses them by.
+pub type PartStates = BTreeMap<PartRole, String>;
+
+/// The parts of a [`Launcher`] that hold a pose the simulation chooses between clips
+/// (`docs/design/clips.md`, *Held part states*): each is a node of the weapon's model by base
+/// name, with the states it holds and the clip of the model whose last pose each is. A
+/// launcher that declares none has no held part state and hashes as it always did.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Parts {
+    /// The cover over the ejection port: `closed` at the start, `open` from the first shot on,
+    /// closed again only by `launcher.part`. A weapon without one declares none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cover: Option<Part>,
+    /// The bolt carrier: `home`, and `back` from the shot that empties the magazine until the
+    /// reload ends or `launcher.charge` sends it home. A weapon without a catch declares none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bolt: Option<Part>,
+    /// The selector lever: at the fire mode's position. Fire modes are not on this base, so
+    /// it starts at `at_start` and only `launcher.part` moves it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selector: Option<SelectorPart>,
+}
+
+impl Parts {
+    /// The nodes of the declared parts, each once.
+    pub fn nodes(&self) -> impl Iterator<Item = &str> {
+        self.cover
+            .iter()
+            .chain(&self.bolt)
+            .map(|p| p.node.as_str())
+            .chain(self.selector.iter().map(|s| s.node.as_str()))
+    }
+
+    pub(crate) fn validate(&self, ctx: Ctx) -> Result<(), WorldError> {
+        if let Some(cover) = &self.cover {
+            cover.validate(ctx, "launcher.parts.cover")?;
+        }
+        if let Some(bolt) = &self.bolt {
+            bolt.validate(ctx, "launcher.parts.bolt")?;
+        }
+        if let Some(selector) = &self.selector {
+            selector.validate(ctx)?;
+        }
+        Ok(())
+    }
+}
+
+/// A part of a weapon that holds a pose between clips: a node by base name, and the states it
+/// can hold. The states the simulation moves it through are named ([`Part::CLOSED`],
+/// [`Part::OPEN`], [`Part::HOME`], [`Part::BACK`]); a selector's are its fire modes.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Part {
+    /// The node's base name: `port_cover` names it and every `_LOD<n>` level of it. Never a
+    /// level's own name.
+    pub node: String,
+    /// Each state the part holds, with the clip of the model whose last pose is it: the
+    /// cover's `open` is where the clip `cover_open` ends. A state left out, or one with no
+    /// clip, is the rest pose: the cover's `closed` and the bolt's `home` need no clip when
+    /// the weapon is modelled closed and home. Empty for a part whose every state is the rest.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub states: BTreeMap<String, Option<String>>,
+}
+
+impl Part {
+    /// The cover over the ejection port, shut: its state at the start.
+    pub const CLOSED: &'static str = "closed";
+    /// The cover over the ejection port, open: from the first shot on.
+    pub const OPEN: &'static str = "open";
+    /// The bolt carrier forward: its state at the start.
+    pub const HOME: &'static str = "home";
+    /// The bolt carrier held back by the catch, on an empty magazine.
+    pub const BACK: &'static str = "back";
+
+    /// The clip whose last pose is state `state`, `None` for the rest pose: a state the part
+    /// does not declare is the rest pose too.
+    pub fn pose_of(&self, state: &str) -> Option<&str> {
+        self.states.get(state).and_then(Option::as_deref)
+    }
+
+    pub(crate) fn validate(&self, ctx: Ctx, field: &'static str) -> Result<(), WorldError> {
+        node_name(ctx, field, &self.node)?;
+        validate_states(ctx, field, &self.states)
+    }
+}
+
+/// The selector lever of a [`Parts`]: where the fire mode puts it. A launcher has no fire
+/// modes on this base, so the simulation does not move it: it starts at `at_start` and
+/// `launcher.part` sets it; when fire modes come, their change sets it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SelectorPart {
+    /// The node's base name, as [`Part::node`].
+    pub node: String,
+    /// The state it starts in: a fire mode's name, one of `states`.
+    pub at_start: String,
+    /// Each fire mode with the clip whose last pose puts the lever there
+    /// (`selector_semi`, `selector_auto`, ...), as [`Part::states`].
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub states: BTreeMap<String, Option<String>>,
+}
+
+impl SelectorPart {
+    /// The clip whose last pose is the lever at mode `mode`, `None` for the rest pose.
+    pub fn pose_of(&self, mode: &str) -> Option<&str> {
+        self.states.get(mode).and_then(Option::as_deref)
+    }
+
+    pub(crate) fn validate(&self, ctx: Ctx) -> Result<(), WorldError> {
+        let field = "launcher.parts.selector";
+        node_name(ctx, field, &self.node)?;
+        validate_states(ctx, field, &self.states)?;
+        if !self.states.contains_key(&self.at_start) {
+            let mut known: Vec<&str> = self.states.keys().map(String::as_str).collect();
+            known.sort_unstable();
+            return Err(ctx.invalid(
+                format!("{field}.at_start"),
+                &self.at_start,
+                format!(
+                    "it must be one of the selector's states ({}); declare the state in \
+                     launcher.parts.selector.states or start it at one of these",
+                    known.join(", ")
+                ),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// A node's name as a part declares it: at least one character other than a space, at most
+/// [`MAX_NAME_CHARS`], and never a level of detail's own name (`port_cover`, not
+/// `port_cover_LOD0`: the levels of a part are found by the base name).
+fn node_name(ctx: Ctx, field: &str, name: &str) -> Result<(), WorldError> {
+    ctx.text(format!("{field}.node"), name, MAX_NAME_CHARS)?;
+    ctx.id(format!("{field}.node"), name)?;
+    if is_level_name(name) {
+        return Err(ctx.invalid(
+            format!("{field}.node"),
+            name,
+            "it is a level of detail's own name; give the part's base name, which names every \
+             `_LOD<n>` level of it (port_cover, not port_cover_LOD0)",
+        ));
+    }
+    Ok(())
+}
+
+/// Whether `name` is a level of detail's own name: it ends in `_LOD` and a number.
+fn is_level_name(name: &str) -> bool {
+    match name.rfind("_LOD") {
+        Some(at) => {
+            let digits = name.get(at + 4..).unwrap_or("");
+            !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+        }
+        None => false,
+    }
+}
+
+/// The states of a part: each a short name, each clip a name.
+fn validate_states(
+    ctx: Ctx,
+    field: &str,
+    states: &BTreeMap<String, Option<String>>,
+) -> Result<(), WorldError> {
+    for (state, clip) in states {
+        let at = format!("{field}.states.{state}");
+        if state.is_empty() || !state.trim().eq(state) || state.contains(',') {
+            return Err(ctx.invalid(
+                format!("{field}.states"),
+                state,
+                "a state is named by one word: give 1 to 64 ASCII letters, digits, `-` and `_`",
+            ));
+        }
+        ctx.text(at.clone(), state, LOOSE_PART_STATE_MAX_CHARS)?;
+        if let Some(clip) = clip {
+            ctx.id(at.clone(), clip)?;
+            ctx.text(at, clip, MAX_NAME_CHARS)?;
+        }
+    }
+    Ok(())
+}
+
+/// What a [`Launcher`] throws out on every shot (`docs/design/clips.md`, *Loose parts*): the
+/// node's mesh becomes a rigid body of the simulation at the socket's world frame, thrown
+/// along the socket's +X.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Ejects {
+    /// The node thrown out, by base name (its mesh at every level of detail).
+    pub node: String,
+    /// The socket it comes out of: a named empty node of the model whose frame the part
+    /// starts at (`eject_port`, whose +X is the ejection direction), as the host measured it
+    /// ([`crate::World::model_nodes`]).
+    pub socket: String,
+    /// How fast it leaves, metres per second, 0 to [`crate::limits::EJECT_SPEED_MAX_MPS`],
+    /// along the socket's +X.
+    pub speed_mps: f64,
+    /// The half-angle of the cone it is thrown within, degrees, 0 to
+    /// [`crate::limits::EJECT_SPREAD_MAX_DEG`], drawn from the world's seeded stream. Default 0.
+    pub spread_deg: f64,
+    /// How fast it tumbles about the socket's +Z, turns per second, 0 to
+    /// [`crate::limits::EJECT_SPIN_MAX_RPS`]. Default 0.
+    pub spin_rps: f64,
+    /// Its mass, kilograms.
+    pub mass_kg: f64,
+    /// How long it is part of the world, seconds, above 0 and at most
+    /// [`crate::limits::LOOSE_LIFE_MAX_S`]; then it is taken out.
+    pub life_s: f64,
+}
+
+impl Default for Ejects {
+    fn default() -> Self {
+        Ejects {
+            node: String::new(),
+            socket: String::new(),
+            speed_mps: 0.0,
+            spread_deg: 0.0,
+            spin_rps: 0.0,
+            mass_kg: 0.0,
+            life_s: 0.0,
+        }
+    }
+}
+
+impl Ejects {
+    pub(crate) fn validate(&self, ctx: Ctx) -> Result<(), WorldError> {
+        node_name(ctx, "launcher.ejects", &self.node)?;
+        node_name(ctx, "launcher.ejects.socket", &self.socket)?;
+        ctx.range(
+            "launcher.ejects.speed_mps",
+            self.speed_mps,
+            0.0,
+            EJECT_SPEED_MAX_MPS,
+            " metres per second",
+        )?;
+        ctx.range(
+            "launcher.ejects.spread_deg",
+            self.spread_deg,
+            0.0,
+            EJECT_SPREAD_MAX_DEG,
+            " degrees",
+        )?;
+        ctx.range(
+            "launcher.ejects.spin_rps",
+            self.spin_rps,
+            0.0,
+            EJECT_SPIN_MAX_RPS,
+            " turns per second",
+        )?;
+        loose_mass(ctx, "launcher.ejects.mass_kg", self.mass_kg)?;
+        loose_life(ctx, "launcher.ejects.life_s", self.life_s)
+    }
+}
+
+/// What a [`Launcher`] lets fall on an empty reload (`docs/design/clips.md`, *Loose parts*):
+/// the magazine, from the moment the reload begins until the new one is in.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Drops {
+    /// The node let fall, by base name.
+    pub node: String,
+    /// The reload it is dropped on: `reload_empty`, the only reload the simulation reports
+    /// on this base (the magazine ran empty).
+    pub on: String,
+    /// The socket it falls from, a named node of the model ([`Ejects::socket`]);
+    /// `magazine_well` when left out.
+    pub socket: String,
+    /// Its mass, kilograms.
+    pub mass_kg: f64,
+    /// How long it is part of the world, seconds, as [`Ejects::life_s`].
+    pub life_s: f64,
+}
+
+impl Default for Drops {
+    fn default() -> Self {
+        Drops {
+            node: String::new(),
+            on: DROPS_ON.to_string(),
+            socket: DROPS_SOCKET.to_string(),
+            mass_kg: 0.0,
+            life_s: 0.0,
+        }
+    }
+}
+
+/// The socket a [`Drops`] falls from when it names none: the convention's name of the well.
+pub const DROPS_SOCKET: &str = "magazine_well";
+
+impl Drops {
+    pub(crate) fn validate(&self, ctx: Ctx) -> Result<(), WorldError> {
+        node_name(ctx, "launcher.drops", &self.node)?;
+        if self.on != DROPS_ON {
+            return Err(ctx.invalid(
+                "launcher.drops.on",
+                &self.on,
+                "it must be reload_empty, the reload that follows an empty magazine: the only \
+                 reload the simulation reports on this base",
+            ));
+        }
+        node_name(ctx, "launcher.drops.socket", &self.socket)?;
+        loose_mass(ctx, "launcher.drops.mass_kg", self.mass_kg)?;
+        loose_life(ctx, "launcher.drops.life_s", self.life_s)
+    }
+}
+
+/// The reload a [`Drops`] is dropped on.
+pub const DROPS_ON: &str = "reload_empty";
+
+fn loose_mass(ctx: Ctx, field: &str, mass_kg: f64) -> Result<(), WorldError> {
+    if !mass_kg.is_finite() || !(BODY_MASS_MIN_KG..=BODY_MASS_MAX_KG).contains(&mass_kg) {
+        return Err(ctx.invalid(
+            field,
+            mass_kg,
+            format!(
+                "it must be a finite number from {BODY_MASS_MIN_KG} to {BODY_MASS_MAX_KG} kilograms"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn loose_life(ctx: Ctx, field: &str, life_s: f64) -> Result<(), WorldError> {
+    above_zero(ctx, field, life_s, LOOSE_LIFE_MAX_S, " seconds")
 }
 
 impl Fragmentation {

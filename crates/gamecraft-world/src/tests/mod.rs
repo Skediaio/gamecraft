@@ -20,6 +20,7 @@ mod layer;
 mod materials;
 mod model;
 mod orientation;
+mod parts;
 mod prefab;
 mod road;
 mod scale;

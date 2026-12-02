@@ -8,7 +8,7 @@ use crate::held::{HeldModel, HeldModels};
 use crate::instance::{ChildEdit, Lookup, Pending, Written, mark_written, place_derived};
 use crate::limits::{MAX_ENTITIES, MAX_HIERARCHY_DEPTH, MAX_MATERIALS, MAX_PREFABS};
 use crate::material::{Material, unknown_material};
-use crate::model::{MAX_MODEL_PARTS, ModelCollider};
+use crate::model::{MAX_MODEL_NODES, MAX_MODEL_PARTS, ModelCollider, NodePart, Nodes};
 use crate::prefab::{check_components, place_child, relative, same_turn};
 use crate::sound::Sound;
 use crate::store::EntityMap;
@@ -131,6 +131,10 @@ pub struct World {
     /// What the host measured of the model assets a character can carry in the first person
     /// (a declared hold, a lens): by asset path. Derived data, never written to the file.
     model_holds: HeldModels,
+    /// The named nodes of the model assets the host measured (where the rest pose puts each,
+    /// and the box around its triangles): by asset path, then by base name. What a launcher's
+    /// loose parts start from ([`crate::Ejects`]). Derived data, never written to the file.
+    model_nodes: Nodes,
 }
 
 /// A world document, typed: the `.gamecraft` file layout, in the order the fields are
@@ -433,6 +437,7 @@ impl World {
             model_part_materials: BTreeMap::new(),
             model_sockets: BTreeMap::new(),
             model_holds: BTreeMap::new(),
+            model_nodes: BTreeMap::new(),
         }
     }
 
@@ -602,6 +607,35 @@ impl World {
     /// out: it is then held by the defaults.
     pub fn set_model_holds(&mut self, held: HeldModels) {
         self.model_holds = held.into_iter().filter(|(_, m)| m.is_valid()).collect();
+    }
+
+    /// The named nodes of the model asset `asset` as the host measured them, by base name
+    /// ([`NodePart`]); `None` when the host gave none.
+    pub fn model_nodes(&self, asset: &str) -> Option<&BTreeMap<String, NodePart>> {
+        self.model_nodes.get(asset)
+    }
+
+    /// Every named node of every model asset the host measured, by asset path, then by name.
+    pub fn all_model_nodes(&self) -> &Nodes {
+        &self.model_nodes
+    }
+
+    /// Hands over the named nodes of the model assets (by asset path, then by base name),
+    /// which the host measured in each asset's own axes. Derived data: it is not written to
+    /// the file and does not change the document's text. A node whose frame is not finite, or
+    /// whose box is not valid, is left out, and so is an asset with more than
+    /// [`MAX_MODEL_NODES`] nodes.
+    pub fn set_model_nodes(&mut self, nodes: Nodes) {
+        self.model_nodes = nodes
+            .into_iter()
+            .filter(|(_, map)| map.len() <= MAX_MODEL_NODES)
+            .map(|(asset, map)| {
+                let map: BTreeMap<String, NodePart> =
+                    map.into_iter().filter(|(_, n)| n.is_valid()).collect();
+                (asset, map)
+            })
+            .filter(|(_, map)| !map.is_empty())
+            .collect();
     }
 
     /// Hands over the sockets of the model assets (by asset path), which the host derived from
@@ -1795,6 +1829,7 @@ impl World {
             model_part_materials: BTreeMap::new(),
             model_sockets: BTreeMap::new(),
             model_holds: BTreeMap::new(),
+            model_nodes: BTreeMap::new(),
         };
         world.validate()?;
         Ok(world)

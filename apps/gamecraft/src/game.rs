@@ -1367,6 +1367,13 @@ impl Game {
             .collect()
     }
 
+    /// What the simulation has of the launchers' separable parts for the picture
+    /// ([`PartsState`], for the renderer): held by state, loose in the world, and the nodes
+    /// of a weapon's model that are out while their parts are. Nothing when nothing plays.
+    pub fn parts(&self) -> gamecraft_engine::PartsState {
+        self.host.session().parts()
+    }
+
     /// Brings the held weapon's motions to this frame: the aim moves towards what the button
     /// asks from the moment it asked, and the weapon's look hangs behind the view's turn.
     fn held_motion(&mut self) {

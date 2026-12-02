@@ -7,6 +7,7 @@ use crate::combat_cmds::{
 };
 use crate::error::{CommandError, bad, failed};
 use crate::params::Params;
+use crate::parts_cmds::LOOSE_DOC;
 use crate::session::{Handler, Registration, Session};
 use crate::spec::{CommandSpec, ParamType as T, param, spec};
 use crate::triggers::{self, Happening};
@@ -54,7 +55,8 @@ const CHARACTERS_DOC: &str = "[{id, name, position, rotation_y_deg, pitch_deg (a
     character stands upright), roll_deg (0), velocity, grounded, \
     water_depth_m: number | null (the water it stands in), health: {max, current, armor, down} | \
     null, behaviour: {state, ...} | null, magazine: {left, shots, ready_in_s, reloading} | \
-    null, stance: \"stand\" | \"crouch\" | \"prone\", stance_height: 0 to 1, lean: -1 to 1, \
+    null, parts?: {cover, bolt, selector} (its launcher's held parts; only while it declares \
+    them), stance: \"stand\" | \"crouch\" | \"prone\", stance_height: 0 to 1, lean: -1 to 1, \
     head_yaw_deg, head_pitch_deg, eye: [x, y, z], pace: 0.25 to 1, vault: {kind, height_m, \
      ticks, done, from, to} | null (the move it is on, from the press to the landing), \
      limbs?: {arm_left, arm_right, leg_left, leg_right, broken?: [limb, ...]}, \
@@ -157,6 +159,10 @@ fn characters(sim: &Sim) -> Vec<Value> {
                 && let Value::Object(fields) = &mut listed
             {
                 fields.insert("limbs".to_owned(), limbs_json(body.limbs));
+            }
+            // Only a launcher with held parts lists their state.
+            if let Value::Object(fields) = &mut listed {
+                crate::parts_cmds::put_parts(fields, sim, e.id);
             }
             // Only while a wound's clock runs: it goes when the character is down.
             if let Some(pending) = sim.pending_down(id)
@@ -984,7 +990,7 @@ fn state_spec() -> CommandSpec {
         &format!(
             "{{playing: false}} or {{playing: true, tick, time_s, hash?, characters: \
              {CHARACTERS_DOC}, bodies: [{BODY_DOC}], problems: [sentences], problems_omitted?, \
-             projectiles: [{PROJECTILE_DOC}], inputs: [{INPUT_DOC}], \
+             projectiles: [{PROJECTILE_DOC}], loose: [{LOOSE_DOC}], inputs: [{INPUT_DOC}], \
              objectives: [{{id, title, status, hidden}}], timers: [{{id, duration_s, state, \
              remaining_s}}], messages: [{{text, to, recipients, shown_at_s, until_s}}], \
              trigger_errors: [{{trigger, tick, error}}], clock: {{date, time_of_day_h, \
@@ -1021,6 +1027,7 @@ fn state(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         "characters": characters(sim),
         "bodies": bodies_json(sim),
         "projectiles": projectiles_json(sim),
+        "loose": crate::parts_cmds::loose_json(sim),
         "inputs": inputs,
         "objectives": serde_json::to_value(&sim.world().objectives).map_err(failed)?,
         "clock": crate::world_cmds::clock_json(&sim.world().environment),

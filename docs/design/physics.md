@@ -427,6 +427,19 @@ Rapier's `KinematicCharacterController` (slopes, stairs, snapping, and impulses 
 bodies) is the fallback if the three additions grow hard; it would replace the movement code,
 and the M0 oracles would have to be re-pinned.
 
+### Loose parts: a world of their own (2026-12-02)
+
+The spent cases a launcher ejects and the magazines it drops are Rapier bodies too, behind the
+same adapter, but not in the main world: `gamecraft_sim::parts::LooseWorld` exists only while
+a part is loose and holds the parts, a patch of the terrain's triangles under where the last one
+was thrown (8 cells) and the solids within 6 m of it, rebuilt when the patch moves. A body is a
+cuboid of the node's bounds with the node's mass, friction 0.6 and restitution 0.2; it starts
+at the socket's frame on the weapon as a picture draws it, with the weapon's own speed plus the
+throw, and lives `life_s` in ticks (at most 64 parts, the oldest goes). While they live their
+poses are in the state hash under their own mark; a world whose launchers declare none has no
+such world and hashes as before. The main world's colliders, bodies and hash are untouched.
+`design/clips.md`, *Loose parts*.
+
 ### Commands, queries and events
 
 Every new behaviour is a command (rule 1), in a new module of the engine, each with a runnable

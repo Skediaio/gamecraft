@@ -255,7 +255,11 @@ action.
 The held weapon's own clips are named and driven like any weapon's (`clips.md`): `fire` plays
 from the shot, fitted to the launcher's `rate_s`, a reload from the shot that emptied the
 magazine, fitted to `reload_s`, and the moving parts (a bolt carrier, a charging handle, a
-trigger, a selector) are nodes of the file by name. They pose the weapon after it is placed in
+trigger, a selector) are nodes of the file by name. Its held parts (the cover the first shot
+opens, the bolt held back on an empty magazine) and its loose ones (spent cases, the magazine
+let fall) are drawn in the first person as in any picture (`clips.md`, *Held part states* and
+*Loose parts*), from the same `PartsState`; a loose part still leaves the mounted weapon's
+socket, not the held frame's. They pose the weapon after it is placed in
 the hands and kicked whole (`place_held`): the kick moves the root, the clip its parts.
 
 ## Pictures

@@ -212,7 +212,9 @@ use gamecraft_math::{
     DQuat, Orientation, Portable, StateHasher, deg_to_rad, rad_to_deg, wrap_deg, yaw_of,
 };
 use gamecraft_world::limits::MAX_COORDINATE_M;
-use gamecraft_world::{Entity, EntityId, Ground, HeightField, Launcher, WalkStyle, World};
+use gamecraft_world::{
+    Entity, EntityId, Ground, HeightField, Launcher, Part, PartRole, PartStates, WalkStyle, World,
+};
 pub use index::SpatialIndex;
 use serde::{Deserialize, Serialize};
 
@@ -232,6 +234,7 @@ pub mod falls;
 pub mod index;
 mod motion;
 pub mod pace;
+mod parts;
 pub mod penetrate;
 pub mod perception;
 pub mod physics;
@@ -254,6 +257,7 @@ pub use clock::{TICKS_PER_DAY, TICKS_PER_HOUR};
 pub use combat::{Fired, Magazine, Projectile};
 pub use events::{Cause, Event, EventKind};
 pub use falls::{FALL_DAMAGE_PER_MPS, FALL_DOWN_MPS, FALL_FATAL_MPS, FALL_SAFE_MPS};
+pub use parts::{LABEL_THROW, LOOSE_BIT, Loose, PartClip};
 pub use physics::{Dynamic, Impulse, Kind, Material, Pose, Shape, Velocity};
 pub use sound::{Arrival, Audible, DistanceBand, SoundKind, SoundSource};
 pub use stance::{Posture, Stance};
@@ -299,6 +303,8 @@ pub const AIM_DISPERSION_SHARE: f64 = 0.25;
 
 /// Marks the projectiles, launchers, health, behaviours and aim in the state hash.
 const HASH_MARK_COMBAT: u64 = 0xC0BA_7C0B_A7C0_BA7C;
+/// The mark of the held parts of launchers in the state hash (`gamecraft_sim::parts`).
+const HASH_MARK_HELD_PARTS: u64 = 0xDE2D_AEDD_4E2D_A37D;
 /// Marks the zone memberships in the state hash.
 const HASH_MARK_INSIDE: u64 = 0x5A0E_5A0E_5A0E_5A0E;
 /// Marks the held interactions in the state hash.
@@ -748,6 +754,12 @@ pub struct Sim {
     fired: BTreeMap<EntityId, Shots>,
     /// Launchers whose trigger is held on an empty magazine: a pull is told once.
     dry_pulled: BTreeSet<EntityId>,
+    /// The state of each held part of every launcher that declares any ([`parts`]): the
+    /// cover, the bolt, the selector. Empty for a world without, which hashes as before.
+    part_states: BTreeMap<EntityId, PartStates>,
+    /// The loose parts of the launchers that throw any, and the small physics world they
+    /// are bodies of: nothing at all while none is loose ([`parts::LooseWorld`]).
+    loose: parts::LooseWorld,
     /// The state of every behaviour of a character of the running world.
     brains: BTreeMap<EntityId, Brain>,
     /// The route of corners over the navigation mesh of every character handed one
@@ -953,6 +965,8 @@ impl Sim {
             magazines: BTreeMap::new(),
             fired: BTreeMap::new(),
             dry_pulled: BTreeSet::new(),
+            part_states: BTreeMap::new(),
+            loose: parts::LooseWorld::default(),
             brains: BTreeMap::new(),
             walks: BTreeMap::new(),
             steers: BTreeMap::new(),
@@ -1042,6 +1056,193 @@ impl Sim {
     /// leaves it out, and whether a host asks or not changes nothing.
     pub fn take_fired(&mut self) -> Vec<Shots> {
         std::mem::take(&mut self.fired).into_values().collect()
+    }
+
+    /// The state of each held part of the launcher `entity` ([`gamecraft_world::PartStates`]),
+    /// or `None` when it has no launcher or declares no held part.
+    pub fn part_states(&self, entity: EntityId) -> Option<&PartStates> {
+        self.part_states.get(&entity)
+    }
+
+    /// Every launcher with held parts and the state of each, in id order.
+    pub fn held_parts(&self) -> impl Iterator<Item = (EntityId, &PartStates)> {
+        self.part_states.iter().map(|(id, states)| (*id, states))
+    }
+
+    /// Sets the held part `role` of the launcher `entity` to the state `state`
+    /// (`launcher.part`): a state the part declares, and the rest pose for the cover's
+    /// `closed` and the bolt's `home` when their file has no clip for it. Without a running
+    /// simulation of that launcher, or without such a part, the error says what it found.
+    pub fn set_part(
+        &mut self,
+        entity: EntityId,
+        role: PartRole,
+        state: &str,
+    ) -> Result<(), SimError> {
+        let launcher = self
+            .world
+            .entity(entity)
+            .and_then(Entity::launcher)
+            .ok_or_else(|| SimError::BadInput(no_launcher(entity)))?;
+        let Some((node, states)) = launcher.part(role) else {
+            return Err(SimError::BadInput(format!(
+                "launcher {entity} has no {} part; declare launcher.parts.{} first",
+                role.name(),
+                role.name()
+            )));
+        };
+        let rest = matches!(
+            (role, state),
+            (PartRole::Cover, Part::CLOSED) | (PartRole::Bolt, Part::HOME)
+        );
+        if !rest && !states.contains_key(state) {
+            return Err(SimError::BadInput(format!(
+                "launcher {entity}: `{state}` is not a state of its {} part `{node}`; it \
+                 holds {}",
+                role.name(),
+                known_states(states, role),
+            )));
+        }
+        let Some(states_of) = self.part_states.get_mut(&entity) else {
+            return Err(SimError::BadInput(format!(
+                "launcher {entity} is not running; start the simulation (sim.start) to move \
+                 its {}",
+                role.name()
+            )));
+        };
+        states_of.insert(role, state.to_string());
+        Ok(())
+    }
+
+    /// Sends the bolt of the launcher `entity` home (`launcher.charge`): out of the `back`
+    /// it holds on an empty magazine. Without a running simulation of that launcher, or
+    /// without a bolt, the error says what it found.
+    pub fn charge(&mut self, entity: EntityId) -> Result<(), SimError> {
+        let launcher = self
+            .world
+            .entity(entity)
+            .and_then(Entity::launcher)
+            .ok_or_else(|| SimError::BadInput(no_launcher(entity)))?;
+        if launcher.part(PartRole::Bolt).is_none() {
+            return Err(SimError::BadInput(format!(
+                "launcher {entity} has no bolt part; declare launcher.parts.bolt first"
+            )));
+        }
+        let Some(states) = self.part_states.get_mut(&entity) else {
+            return Err(SimError::BadInput(format!(
+                "launcher {entity} is not running; start the simulation (sim.start) to \
+                 charge it"
+            )));
+        };
+        states.insert(PartRole::Bolt, Part::HOME.to_string());
+        Ok(())
+    }
+
+    /// The loose parts of the running world, in id order: what the picture draws where they
+    /// lie ([`Loose::pose`]) and what the state hash takes.
+    pub fn loose_parts(&self) -> &[Loose] {
+        self.loose.parts()
+    }
+
+    /// The nodes of each launcher's model that are out in the world, by base name, for
+    /// whoever draws (`docs/design/clips.md`, *Loose parts*): the node it ejects while a case
+    /// of it is loose, and the node it drops from the shot that emptied its magazine until
+    /// that reload ends and the new one is in. A world without loose parts has none.
+    pub fn out_nodes(&self) -> BTreeMap<EntityId, Vec<String>> {
+        let mut out: BTreeMap<EntityId, Vec<String>> = BTreeMap::new();
+        for part in self.loose.parts() {
+            let ejects = self
+                .world
+                .entity(part.entity)
+                .and_then(Entity::launcher)
+                .and_then(|l| l.ejects.as_ref())
+                .map(|e| e.node.as_str());
+            if ejects == Some(part.node.as_str()) {
+                out.entry(part.entity).or_default().push(part.node.clone());
+            }
+        }
+        for (id, magazine) in &self.magazines {
+            if !magazine.reloading || magazine.left != 0 {
+                continue;
+            }
+            let node = self
+                .world
+                .entity(*id)
+                .and_then(Entity::launcher)
+                .and_then(|l| l.drops.as_ref())
+                .map(|d| d.node.clone())
+                .unwrap_or_default();
+            if node.is_empty() {
+                continue;
+            }
+            let nodes = out.entry(*id).or_default();
+            if !nodes.contains(&node) {
+                nodes.push(node);
+            }
+        }
+        out.retain(|_, nodes| {
+            nodes.sort();
+            nodes.dedup();
+            !nodes.is_empty()
+        });
+        out
+    }
+
+    /// The held parts of every launcher as a picture draws them, by entity and in id order:
+    /// for each, the node's base name and the clip whose last pose it holds (`None`: a state
+    /// that is data only, drawn as the node rests). Empty while no launcher holds a part.
+    pub fn part_clips(&self) -> Vec<(EntityId, Vec<PartClip>)> {
+        let mut out = Vec::new();
+        for (id, states) in &self.part_states {
+            let Some(launcher) = self.world.entity(*id).and_then(Entity::launcher) else {
+                continue;
+            };
+            let parts: Vec<PartClip> = states
+                .iter()
+                .filter_map(|(role, state)| {
+                    let (node, declared) = launcher.part(*role)?;
+                    Some(PartClip {
+                        node: node.to_string(),
+                        clip: declared.get(state).cloned().flatten(),
+                    })
+                })
+                .collect();
+            if !parts.is_empty() {
+                out.push((*id, parts));
+            }
+        }
+        out
+    }
+
+    /// Keeps what the held parts of `entity` were (`before`: what they were at the take-over
+    /// before) or starts them where its launcher declares they start: for a launcher with
+    /// held parts, and for no other entity.
+    fn keep_held(&mut self, entity: &Entity, before: Option<&PartStates>) {
+        let Some(start) = entity.launcher().and_then(Launcher::start_states) else {
+            self.part_states.remove(&entity.id);
+            return;
+        };
+        let states = self.part_states.entry(entity.id).or_insert(start);
+        // A part the launcher no longer declares is no longer kept; a state it no longer
+        // holds is where it starts.
+        states.retain(|role, _| entity.launcher().is_some_and(|l| l.part(*role).is_some()));
+        if let Some(before) = before {
+            for (role, state) in before {
+                if let Some(part) = entity.launcher().and_then(|l| l.part(*role))
+                    && part.1.contains_key(state)
+                {
+                    states.insert(*role, state.clone());
+                }
+            }
+        }
+        for role in PartRole::ALL {
+            if entity.launcher().is_some_and(|l| l.part(role).is_some())
+                && let Some(start) = entity.launcher().and_then(Launcher::start_states)
+                && let Some(state) = start.get(&role)
+            {
+                states.entry(role).or_insert_with(|| state.clone());
+            }
+        }
     }
 
     /// Notes what launcher `id` did in `tick`.
@@ -1633,6 +1834,10 @@ impl Sim {
         let pitch = pitch_deg
             .or_else(|| self.inputs.get(&id).map(|i| i.pitch_deg))
             .unwrap_or(0.0);
+        // What the launcher throws and how fast it moves, read before anything else of `self`
+        // is borrowed.
+        let (ejects, drops) = (launcher.ejects.is_some(), launcher.drops.is_some());
+        let carrying = self.bodies.get(&id).map_or([0.0; 3], |b| b.velocity);
         for (field, value) in [("yaw_deg", yaw), ("pitch_deg", pitch)] {
             if !value.is_finite() {
                 return Err(SimError::BadInput(format!(
@@ -1700,6 +1905,23 @@ impl Sim {
         self.next_projectile = self.next_projectile.saturating_add(1);
         self.projectiles.push(projectile);
         self.reveal(id);
+        // The held parts move with the shot, and a launcher that throws parts throws them.
+        if let Some(states) = self.part_states.get_mut(&id) {
+            parts::on_shot(states, fired);
+        }
+        let thrown: Vec<_> = parts::thrown(parts::ThrowOf {
+            entity: id,
+            tick: self.tick,
+            fired,
+            ejects,
+            drops,
+            carrying,
+            number: magazine.shots,
+        })
+        .collect();
+        for t in &thrown {
+            self.throw(t);
+        }
         let tick = self.tick;
         for kind in self.start(Some(id), point, source, tick) {
             self.note_sound(&kind);
@@ -1965,6 +2187,8 @@ impl Sim {
     /// The launchers wait a tick, and those whose character holds `fire` shoot.
     fn shoot(&mut self) -> Vec<EventKind> {
         let mut events = Vec::new();
+        let mut thrown = Vec::new();
+        let mut acted_on: Vec<(EntityId, combat::Fired)> = Vec::new();
         let ids: Vec<EntityId> = self.magazines.keys().copied().collect();
         for id in ids {
             let Some(zero) = self
@@ -1986,7 +2210,12 @@ impl Sim {
             let Some(mut magazine) = self.magazines.get(&id).copied() else {
                 continue;
             };
+            // What the launcher throws and how fast it moves, read before anything else of
+            // `self` is borrowed.
+            let (ejects, drops) = (launcher.ejects.is_some(), launcher.drops.is_some());
+            let carrying = self.bodies.get(&id).map_or([0.0; 3], |b| b.velocity);
             magazine.wait(DT, launcher);
+            let mut acted: Option<combat::Fired> = None;
             let input = self.inputs.get(&id).copied();
             let posture = self.posture_or_default(id);
             // A wounded arm shoots worse and cannot aim; sound limbs change nothing (a share
@@ -2025,6 +2254,19 @@ impl Sim {
                 self.next_projectile = self.next_projectile.saturating_add(1);
                 self.projectiles.push(projectile);
                 self.record(id, self.tick.saturating_add(1), fired, point);
+                // The held parts move with what it did, and a launcher that throws parts
+                // throws them: once the shooter is no longer borrowed.
+                acted = Some(fired);
+                let tick = self.tick.saturating_add(1);
+                thrown.extend(parts::thrown(parts::ThrowOf {
+                    entity: id,
+                    tick,
+                    fired,
+                    ejects,
+                    drops,
+                    carrying,
+                    number: magazine.shots,
+                }));
                 self.reveal(id);
                 // Heard from the start of the tick, when the round starts flying.
                 events.extend(self.start(Some(id), point, source, self.tick));
@@ -2038,8 +2280,35 @@ impl Sim {
                 self.dry_pulled.remove(&id);
             }
             self.magazines.insert(id, magazine);
+            if let Some(fired) = acted {
+                acted_on.push((id, fired));
+            }
+        }
+        for (id, fired) in acted_on {
+            if let Some(states) = self.part_states.get_mut(&id) {
+                parts::on_shot(states, fired);
+            }
+        }
+        // What the shots threw, from the world as it stands: the parts are bodies of their
+        // own world from the next tick on.
+        for t in &thrown {
+            self.throw(t);
         }
         events
+    }
+
+    /// Throws the part of `t` from its launcher's model ([`parts::LooseWorld::throw`]); a
+    /// refusal of the physics is said once.
+    fn throw(&mut self, t: &parts::Thrown) {
+        let Some(entity) = self.world.entity(t.entity) else {
+            return;
+        };
+        if let Some(why) =
+            self.loose
+                .throw(&self.world, self.heights.as_deref(), &self.index, entity, t)
+        {
+            self.problem(why);
+        }
     }
 
     /// The projectiles fly one tick: their events, those that went through a layer counted.
@@ -2268,6 +2537,8 @@ impl Sim {
             let hits = self.fly();
             let cracks = std::mem::take(&mut self.cracks);
             self.tick = self.tick.saturating_add(1);
+            // The parts thrown in this tick fall from now on.
+            self.loose.step(self.tick);
             // The tick is over: what bleeds has bled a tick's worth.
             self.bleed_a_tick();
             // The clock stands at its end (a world without one keeps its time).
@@ -2850,6 +3121,7 @@ impl Sim {
                     std::mem::take(&mut self.magazines),
                     std::mem::take(&mut self.brains),
                 );
+                let old_held = std::mem::take(&mut self.part_states);
                 self.characters.clear();
                 self.rigids.clear();
                 self.healths.clear();
@@ -2864,6 +3136,7 @@ impl Sim {
                         old_magazines.remove(&entity.id),
                         old_brains.remove(&entity.id),
                     );
+                    self.keep_held(entity, old_held.get(&entity.id));
                     gather(
                         &mut self.bodies,
                         &mut self.inputs,
@@ -2903,6 +3176,7 @@ impl Sim {
                     })
                     .unwrap_or(touched.clone());
                 for &id in &touched {
+                    let held = self.part_states.remove(&id);
                     let kept = (
                         self.bodies.remove(&id),
                         self.inputs.remove(&id),
@@ -2922,6 +3196,7 @@ impl Sim {
                         }
                     }
                     if let Some(entity) = world.entity(id) {
+                        self.keep_held(entity, held.as_ref());
                         gather(
                             &mut self.bodies,
                             &mut self.inputs,
@@ -3989,6 +4264,8 @@ impl Sim {
             .map(|(id, i)| (*id, i))
             .collect();
         let any = !self.projectiles.is_empty()
+            || !self.part_states.is_empty()
+            || !self.loose.is_empty()
             || !self.magazines.is_empty()
             || !healths.is_empty()
             || !self.brains.is_empty()
@@ -4027,6 +4304,24 @@ impl Sim {
             hasher.write_u64(m.shots);
             hasher.write_f64(m.ready_in_s);
             hasher.write_bool(m.reloading);
+        }
+        // The held parts of the launchers that declare any, by role in order, under their
+        // own mark; and the loose parts' bodies under theirs. A world without either writes
+        // nothing more, and hashes as it always did.
+        if !self.part_states.is_empty() {
+            hasher.write_u64(HASH_MARK_HELD_PARTS);
+            hasher.write_u64(self.part_states.len() as u64);
+            for (id, states) in &self.part_states {
+                hasher.write_u64(id.0);
+                hasher.write_u64(states.len() as u64);
+                for (role, state) in states {
+                    hasher.write_u64(*role as u64);
+                    hasher.write_str(state);
+                }
+            }
+        }
+        if !self.loose.is_empty() {
+            self.loose.write_state(hasher);
         }
         hasher.write_u64(healths.len() as u64);
         for (id, current) in healths {
@@ -4316,6 +4611,25 @@ fn insert_sorted(list: &mut Vec<EntityId>, id: EntityId) {
 /// Whether the sorted list of ids holds `id`.
 fn sorted_has(list: &[EntityId], id: EntityId) -> bool {
     list.binary_search(&id).is_ok()
+}
+
+/// The sentence of a command that names an entity without a launcher.
+fn no_launcher(entity: EntityId) -> String {
+    format!("entity {entity} has no launcher component; add one with component.add")
+}
+
+/// The states a part holds, as a sentence for the nearest valid value: the declared ones,
+/// and for the cover and the bolt the rest pose's.
+fn known_states(states: &BTreeMap<String, Option<String>>, role: PartRole) -> String {
+    let mut known: Vec<&str> = states.keys().map(String::as_str).collect();
+    match role {
+        PartRole::Cover => known.push(Part::CLOSED),
+        PartRole::Bolt => known.push(Part::HOME),
+        PartRole::Selector => {}
+    }
+    known.sort_unstable();
+    known.dedup();
+    known.join(", ")
 }
 
 /// Whether a body's pose is a finite place within the world's coordinate limit.
