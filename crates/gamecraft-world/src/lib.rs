@@ -130,7 +130,7 @@ pub use combat::{
 };
 pub use component::{
     Character, Component, Interactable, Light, Plant, Shape, ShapeCollider, ShapeKind, Tags, Zone,
-    ZoneShape,
+    ZoneShape, cone_solid_angle,
 };
 pub use decal::{Decal, DecalBlend, TEXTURE_STORE_DIR};
 pub use entity::{Entity, EntityDraft, EntityId, MAX_LAYER_CHARS, is_layer_name};

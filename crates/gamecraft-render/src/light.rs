@@ -11,8 +11,8 @@
 //!
 //! The night is here too (`design/clock.md`): the moon as the renderer takes it
 //! ([`moon_light`]), the turn of the stars ([`star_rotation`], [`stars`]), and the exposure of a
-//! dark night ([`scene_ev`]), which follows the moon and the lamps near the eye and adapts as
-//! an eye does ([`adapt_exposure`]).
+//! dark night ([`scene_ev`]), which follows the moon and the lamps near the eye, each metered by
+//! what it lights ([`lamp_lux`]), and adapts as an eye does ([`adapt_exposure`]).
 
 use gamecraft_math::{DQuat, DVec3, Portable, deg_to_rad, yaw_forward};
 use gamecraft_world::{Entity, Environment};
@@ -156,11 +156,29 @@ const STARS_NONE_DEG: f64 = -6.0;
 /// The sun's elevation at the end of astronomical twilight, degrees: the sky about 0.005 lux,
 /// every star that is going to show has.
 const STARS_FULL_DEG: f64 = -18.0;
-/// A lamp is metered where it lights what is a pace or two away, never nearer than this to
-/// the eye, metres: a lantern in the hand lights the ground ahead of it, not the eye (a 60 cd
-/// lantern 0.8 m away would be 94 lux at the eye, EV 5, and black out everything but its own
-/// pool; at 2 m it is 15 lux, EV 2.6, and the pool carries the night).
-const LAMP_METER_NEAR_M: f64 = 2.0;
+/// A point light is metered by the ground it lights this far from it, never nearer to the
+/// eye, metres: a lantern in the hand lights the ground a pace or two ahead of it, not the eye
+/// (a 60 cd lantern 0.8 m away would be 94 lux at the eye, EV 5, and black out everything but
+/// its own pool). A lamp further away is metered by its distance from the eye: the light of
+/// what it lights reaches the eye from further off.
+pub(crate) const LAMP_METER_NEAR_M: f64 = 2.0;
+/// The cosine of the ground's angle to a point light a metre up and two paces away
+/// (`LAMP_METER_NEAR_M`), 1 over the square root of 5: the ground faces the sky, not the lamp,
+/// so it gets 0.447 of the light a surface facing the lamp would.
+pub(crate) const LAMP_METER_GRASS_COS: f64 = 0.447_213_595_499_957_9;
+/// The reflectance of the ground a point light is metered on: dark grass and soil (the
+/// renderer's ground is 10 to 27 %). An ESTIMATE of what a night's ground is.
+pub(crate) const LAMP_METER_GROUND_ALBEDO: f64 = 0.12;
+/// A spot is metered by what its beam lights this far along it, metres: a doorway across the
+/// street, the far wall of a room. Its beam lights what the eye looks at along it.
+pub(crate) const SPOT_METER_M: f64 = 10.0;
+/// The reflectance of the surface a spot is metered on, facing its beam: a wall, a road, the
+/// side of a vehicle. An ESTIMATE.
+pub(crate) const SPOT_METER_ALBEDO: f64 = 0.3;
+/// The reflectance of the card a light is metered as, as every row of the exposure is: the
+/// photographer's grey card (EV `log2(E / 2.5)` reads a card of 18 % facing the light as mid
+/// grey).
+const GREY_CARD: f64 = 0.18;
 
 /// The moon as the renderer takes it (`visioncraft_render::sky::Moon`), in plain numbers.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -265,26 +283,49 @@ pub(crate) fn stars(env: &Environment) -> Stars {
     }
 }
 
-/// The light of the world's lamps at `eye`, in lux on a surface facing them: each light's
-/// candela (its lumens over the whole sphere) over the square of its distance, counted while
-/// it is within its range and as if no nearer than [`LAMP_METER_NEAR_M`]. A light whose
-/// position or the eye is not finite is left out; so is none at all.
+/// The light of the world's lamps at `eye` as the eye reads what they light, in lux on the
+/// meter's grey card: what each lamp puts on the surface the eye reads, at the lamp's
+/// metering distance, by that surface's angle and reflectance, from no nearer than that
+/// distance to the eye:
+///
+///- a point light ([`Spot::cone`] `None`) lights the ground: a 12 % ground ([`LAMP_METER_GROUND_ALBEDO`])
+///  two paces from a lamp a metre up, at the ground's grazing angle ([`LAMP_METER_GRASS_COS`]).
+///  A 60 cd lantern in the hand is 15 lux on a card facing it at 2 m, and 4.5 lux as the eye
+///  reads the ground there: EV 0.8, where its pool reads and the night beyond is black (by the
+///  card's 15 lux, EV 2.6, the pool was two metres wide and the picture black);
+///- a spot lights what its beam falls on, facing it ([`SPOT_METER_M`], [`SPOT_METER_ALBEDO`]):
+///  its candela along the beam over the square of 10 m, as a 30 % surface reads. A weapon
+///  light of 65 lm in an 8 degree cone is 8500 cd, 85 lux at 10 m and 141 as that surface
+///  reads: EV 5.8, where the hot spot at 10 m is about mid grey. It is read where its beam
+///  lands, 10 m along it: as far ahead of the eye for one carried, and for one standing
+///  further off by the eye's distance to that place, as a lit patch takes less of the view.
+///
+/// A light is counted while what it lights is within its range of the eye. A light whose
+/// candela, position or direction, or the eye, is not finite is left out; so is none at all.
 pub(crate) fn lamp_lux(spots: &[Spot], eye: DVec3) -> f64 {
     if !eye.is_finite() {
         return 0.0;
     }
     spots
         .iter()
-        .filter(|s| s.position.iter().all(|v| v.is_finite()) && s.lumens.is_finite())
-        .filter(|s| {
-            let distance = (DVec3::from_array(s.position) - eye).length();
-            distance.is_finite() && distance <= s.range_m
-        })
-        .map(|s| {
-            let distance = (DVec3::from_array(s.position) - eye)
-                .length()
-                .max(LAMP_METER_NEAR_M);
-            s.lumens.max(0.0) / std::f64::consts::TAU / 2.0 / (distance * distance)
+        .filter(|s| s.position.iter().all(|v| v.is_finite()) && s.candela.is_finite())
+        .filter_map(|s| {
+            let from_lamp = eye - DVec3::from_array(s.position);
+            let (distance, near, reaching) = match s.cone {
+                Some((direction, _)) => (
+                    (from_lamp - DVec3::from_array(direction) * SPOT_METER_M).length(),
+                    SPOT_METER_M,
+                    SPOT_METER_ALBEDO / GREY_CARD,
+                ),
+                None => (
+                    from_lamp.length(),
+                    LAMP_METER_NEAR_M,
+                    LAMP_METER_GRASS_COS * LAMP_METER_GROUND_ALBEDO / GREY_CARD,
+                ),
+            };
+            let metered = distance.max(near);
+            (metered.is_finite() && metered <= s.range_m)
+                .then_some(s.candela.max(0.0) / (metered * metered) * reaching)
         })
         .filter(|lux| lux.is_finite())
         .sum()
@@ -445,7 +486,11 @@ pub(crate) struct Spot {
     pub position: [f64; 3],
     /// Linear RGB.
     pub color: [f32; 3],
-    /// Luminous flux, lumens: the component's candela over the full sphere (4 pi).
+    /// Luminous intensity, candela: along the middle of a spot's beam, any way for a point
+    /// light. What the exposure meters a lamp by ([`lamp_lux`]).
+    pub candela: f64,
+    /// Luminous flux, lumens, as the renderer takes it: for a point light the candela over the
+    /// full sphere (4 pi), for a spot over its cone ([`spot_of`]).
     pub lumens: f64,
     /// Where it has faded to nothing, metres.
     pub range_m: f64,
@@ -503,7 +548,8 @@ pub(crate) fn spot_of(e: &Entity, lamp: Option<&Lamp>, look: Option<[f64; 3]>) -
     Some(Spot {
         position: position.to_array(),
         color: light.color,
-        lumens: light.intensity_cd.max(0.0) * 4.0 * std::f64::consts::PI,
+        candela: light.candela(),
+        lumens: light.flux_lm(),
         range_m: light.range_m,
         cone,
     })

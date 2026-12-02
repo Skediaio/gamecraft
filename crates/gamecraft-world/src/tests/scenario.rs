@@ -176,6 +176,103 @@ fn the_new_components_take_their_defaults() {
     );
 }
 
+/// The light of a document of one entity with one light `component`.
+fn light_of(component: &str) -> (World, Light) {
+    let text = format!(
+        r#"{{"gamecraft": 1, "entities": [{{"id": 1, "name": "Lamp", "position": [0, 0, 0], "components": [{{"type": "light", {component}}}]}}]}}"#
+    );
+    let w = World::from_json(&text).unwrap();
+    let light = match w.entities().next().and_then(|e| e.light()) {
+        Some(l) => l.clone(),
+        None => panic!("no light in {text}"),
+    };
+    (w, light)
+}
+
+#[test]
+fn a_light_gives_its_strength_in_candela_or_in_lumens_never_both() {
+    // Candela, as before: read as given, written in the same place, no `lumens`.
+    let (w, light) = light_of("\"intensity_cd\": 60, \"range_m\": 8");
+    assert_eq!((light.intensity_cd, light.lumens), (60.0, None));
+    assert_eq!(
+        (light.candela(), light.flux_lm()),
+        (60.0, 60.0 * 4.0 * std::f64::consts::PI)
+    );
+    let text = w.to_json().unwrap();
+    assert!(
+        text.contains("\"intensity_cd\": 60.0") && !text.contains("lumens"),
+        "{text}"
+    );
+    assert_eq!(World::from_json(&text).unwrap(), w, "round trip");
+    // Neither given: the default's 100 cd.
+    let (_, light) = light_of("\"range_m\": 8");
+    assert_eq!(
+        (light.intensity_cd, light.lumens, light.candela()),
+        (100.0, None, 100.0)
+    );
+    // A spot in lumens: its candela are the flux over the cone's solid angle, and it is written
+    // in lumens, without `intensity_cd`; read back, it is the same light.
+    let (w, light) = light_of("\"lumens\": 65, \"cone_deg\": 10, \"range_m\": 60");
+    assert_eq!(light.lumens, Some(65.0));
+    let cone = crate::cone_solid_angle(10.0);
+    assert!((cone - 0.0119566).abs() < 1e-6, "{cone}");
+    assert!(
+        (light.candela() - 5436.3).abs() < 0.5,
+        "{}",
+        light.candela()
+    );
+    assert!((light.flux_lm() - 65.0).abs() < 1e-12);
+    let text = w.to_json().unwrap();
+    assert!(
+        text.contains("\"lumens\": 65.0")
+            && text.contains("\"cone_deg\": 10.0")
+            && !text.contains("intensity_cd"),
+        "{text}"
+    );
+    assert_eq!(World::from_json(&text).unwrap(), w, "round trip in lumens");
+    // The same spot in candela: the flux handed on is the candela times the cone's solid angle.
+    let (_, light) = light_of("\"intensity_cd\": 1000, \"cone_deg\": 10");
+    assert!((light.flux_lm() - 1000.0 * cone).abs() < 1e-9);
+    // A point light in lumens: over the whole sphere.
+    let (_, light) = light_of("\"lumens\": 753.9822368615503");
+    assert!((light.candela() - 60.0).abs() < 1e-9, "{}", light.candela());
+    // Both at once: refused, naming both fields.
+    let e = err(
+        r#"{"gamecraft": 1, "entities": [{"id": 1, "name": "Lamp", "position": [0, 0, 0], "components": [{"type": "light", "intensity_cd": 60, "lumens": 65}]}]}"#,
+    );
+    for needle in [
+        "light.lumens",
+        "65",
+        "light.intensity_cd",
+        "60",
+        "one of them",
+    ] {
+        assert!(e.contains(needle), "{needle:?} not in {e}");
+    }
+}
+
+#[test]
+fn a_light_in_lumens_is_checked_in_candela_naming_its_lumens() {
+    let cases = [
+        ("negative flux", "\"lumens\": -1", "light.lumens"),
+        ("flux over the largest", "\"lumens\": 1e9", "light.lumens"),
+        (
+            "too strong for its cone",
+            "\"lumens\": 1e8, \"cone_deg\": 1",
+            "light.lumens",
+        ),
+    ];
+    for (what, component, needle) in cases {
+        let text = format!(
+            r#"{{"gamecraft": 1, "entities": [{{"id": 1, "name": "Lamp", "position": [0, 0, 0], "components": [{{"type": "light", {component}}}]}}]}}"#
+        );
+        let e = err(&text);
+        assert!(e.contains(needle), "{what}: {needle:?} not in {e}");
+    }
+    // A point light of the largest flux is 8 million cd, under the 10 million: allowed.
+    light_of("\"lumens\": 1e8").0.validate().unwrap();
+}
+
 #[test]
 fn tags_are_matched_exactly() {
     let w = scenario_world();
