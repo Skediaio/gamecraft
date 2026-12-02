@@ -59,33 +59,40 @@ impl MapSheet {
     }
 
     pub(crate) fn from_value(value: &Value) -> Result<Self, String> {
-        let root = object(value, "map", &["name", "image", "world_to_image", "grid"])?;
+        Self::from_at(value, "map")
+    }
+
+    /// [`Self::from_value`] with every field named under `prefix`, as a manifest names a
+    /// sheet of its list (`maps[0].grid.figures`).
+    pub(crate) fn from_at(value: &Value, prefix: &str) -> Result<Self, String> {
+        let at = |key: &str| format!("{prefix}.{key}");
+        let root = object(value, prefix, &["name", "image", "world_to_image", "grid"])?;
         let transform = object(
-            field(root, "world_to_image", "world_to_image")?,
-            "world_to_image",
+            field(root, "world_to_image", &at("world_to_image"))?,
+            &at("world_to_image"),
             &["a", "a_px", "b", "b_px"],
         )?;
         let grid = object(
-            field(root, "grid", "grid")?,
-            "grid",
+            field(root, "grid", &at("grid"))?,
+            &at("grid"),
             &["origin_m", "square_m", "figures"],
         )?;
         let sheet = Self {
-            name: read(root, "name", "name")?,
-            image: read(root, "image", "image")?,
+            name: read(root, "name", &at("name"))?,
+            image: read(root, "image", &at("image"))?,
             world_to_image: WorldToImage {
-                a: read(transform, "a", "world_to_image.a")?,
-                a_px: read(transform, "a_px", "world_to_image.a_px")?,
-                b: read(transform, "b", "world_to_image.b")?,
-                b_px: read(transform, "b_px", "world_to_image.b_px")?,
+                a: read(transform, "a", &at("world_to_image.a"))?,
+                a_px: read(transform, "a_px", &at("world_to_image.a_px"))?,
+                b: read(transform, "b", &at("world_to_image.b"))?,
+                b_px: read(transform, "b_px", &at("world_to_image.b_px"))?,
             },
             grid: MapGrid {
-                origin_m: read(grid, "origin_m", "grid.origin_m")?,
-                square_m: read(grid, "square_m", "grid.square_m")?,
-                figures: read(grid, "figures", "grid.figures")?,
+                origin_m: read(grid, "origin_m", &at("grid.origin_m"))?,
+                square_m: read(grid, "square_m", &at("grid.square_m"))?,
+                figures: read(grid, "figures", &at("grid.figures"))?,
             },
         };
-        sheet.validate()?;
+        sheet.validate().map_err(|what| under(prefix, what))?;
         Ok(sheet)
     }
 
@@ -184,7 +191,7 @@ fn object<'a>(
 ) -> Result<&'a Map<String, Value>, String> {
     let map = value
         .as_object()
-        .ok_or_else(|| format!("{path} must be an object"))?;
+        .ok_or_else(|| path_object(path))?;
     for key in map.keys() {
         if !allowed.contains(&key.as_str()) {
             return Err(format!("{path}.{key} is not a known field"));
@@ -203,6 +210,25 @@ fn read<T: serde::de::DeserializeOwned>(
     path: &str,
 ) -> Result<T, String> {
     serde_json::from_value(field(map, key, path)?.clone()).map_err(|e| format!("{path}: {e}"))
+}
+
+/// "must be an object", as a field of the root names itself (`extra must be an object`; a
+/// named path says `maps[0] must be an object`).
+fn path_object(path: &str) -> String {
+    if path.is_empty() {
+        "the file must be an object".to_string()
+    } else {
+        format!("{path} must be an object")
+    }
+}
+
+/// A sheet's or a note's error `what` (its first word the field it is about: `grid.figures
+/// must be ...`) named under `prefix`: `maps[0].grid.figures must be ...`.
+pub(crate) fn under(prefix: &str, what: String) -> String {
+    match what.find(char::is_whitespace) {
+        Some(at) => format!("{prefix}.{}", &what[..at]) + &what[at..],
+        None => format!("{prefix}: {what}"),
+    }
 }
 
 fn delta(a: [f64; 2], b: [f64; 2]) -> [f64; 2] {
@@ -286,15 +312,26 @@ pub const MAX_MARKER_TEXT_CHARS: usize = 32;
 
 /// A freehand line drawn on a sheet: its points in world metres (`[x, z]`), in drawing order.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(from = "Vec<[f64; 2]>", into = "Vec<[f64; 2]>")]
 pub struct Stroke {
     /// The line's points, at least two, each finite.
     pub points: Vec<[f64; 2]>,
 }
 
+impl From<Vec<[f64; 2]>> for Stroke {
+    fn from(points: Vec<[f64; 2]>) -> Stroke {
+        Stroke { points }
+    }
+}
+
+impl From<Stroke> for Vec<[f64; 2]> {
+    fn from(stroke: Stroke) -> Vec<[f64; 2]> {
+        stroke.points
+    }
+}
+
 /// A mark on a sheet at a world point, with a short text.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Marker {
     /// Where it stands, world metres `[x, z]`.
     pub at: [f64; 2],
@@ -305,17 +342,23 @@ pub struct Marker {
 /// A player's private notes on one sheet: freehand lines and markers with short text. Kept by
 /// the window in the user's state, per world; never in the document and never in the
 /// simulation, so no hash covers them (`docs/design/map.md`, *The tools*).
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct MapNotes {
     /// The format version, 1.
     pub gamecraft_map_notes: u32,
     /// The freehand lines. Default none.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub strokes: Vec<Stroke>,
     /// The markers. Default none.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub markers: Vec<Marker>,
+}
+
+impl<'de> Deserialize<'de> for MapNotes {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = Value::deserialize(deserializer)?;
+        Self::from_value(&value).map_err(de::Error::custom)
+    }
 }
 
 impl MapNotes {
@@ -337,10 +380,74 @@ impl MapNotes {
         if let Value::Object(map) = &mut probe {
             NOTES_FORMAT.read(map).map_err(|e| e.to_string())?;
         }
-        let notes: MapNotes = serde_json::from_value(probe).map_err(|e| e.to_string())?;
+        Self::from_value(&probe)
+    }
+
+    /// Reads notes from JSON, every refusal naming the field (`markers[0].text`): the version
+    /// key, then `strokes` and `markers`.
+    pub(crate) fn from_value(value: &Value) -> Result<Self, String> {
+        let root = value
+            .as_object()
+            .ok_or_else(|| path_object(""))?;
+        for key in root.keys() {
+            if !["gamecraft_map_notes", "strokes", "markers"].contains(&key.as_str()) {
+                return Err(format!("{key} is not a known field"));
+            }
+        }
+        let version = root
+            .get("gamecraft_map_notes")
+            .ok_or_else(|| "gamecraft_map_notes is missing".to_string())
+            .and_then(|v| {
+                v.as_u64()
+                    .filter(|n| *n <= u64::from(u32::MAX))
+                    .map(|n| n as u32)
+                    .ok_or_else(|| "gamecraft_map_notes must be a whole number".to_string())
+            })?;
+        let mut notes = Self {
+            gamecraft_map_notes: version,
+            strokes: Vec::new(),
+            markers: Vec::new(),
+        };
+        if let Some(strokes) = root.get("strokes") {
+            let strokes = strokes
+                .as_array()
+                .ok_or_else(|| "strokes must be a list of strokes, each a list of points".to_string())?;
+            for (i, stroke) in strokes.iter().enumerate() {
+                let path = format!("strokes[{i}]");
+                notes
+                    .strokes
+                    .push(Stroke { points: points_of(stroke, &path)? });
+            }
+        }
+        if let Some(markers) = root.get("markers") {
+            let markers = markers
+                .as_array()
+                .ok_or_else(|| "markers must be a list of {at, text}".to_string())?;
+            for (i, marker) in markers.iter().enumerate() {
+                let path = format!("markers[{i}]");
+                let map = marker
+                    .as_object()
+                    .ok_or_else(|| path_object(&path))?;
+                for key in map.keys() {
+                    if !["at", "text"].contains(&key.as_str()) {
+                        return Err(format!("{path}.{key} is not a known field"));
+                    }
+                }
+                let at = map
+                    .get("at")
+                    .ok_or_else(|| format!("{path}.at is missing"))
+                    .and_then(|v| point_of(v, &format!("{path}.at")))?;
+                let text: String = map
+                    .get("text")
+                    .ok_or_else(|| format!("{path}.text is missing"))
+                    .and_then(|v| serde_json::from_value(v.clone()).map_err(|_| format!("{path}.text must be a string")))?;
+                notes.markers.push(Marker { at, text });
+            }
+        }
         notes.validate()?;
         Ok(notes)
     }
+
 
     /// Checks the rules of [`MapNotes::parse`] on notes built in code: the lists within their
     /// caps, a stroke of two finite points or more, a marker at a finite point with a text of
@@ -411,7 +518,7 @@ impl MapNotes {
                 .map_err(|e| format!("markers[{i}].text cannot be written: {e}"))?;
             out.push_str(&format!(
                 "{{\"at\": {}, \"text\": {text}}}",
-                points_line(&[marker.at])?
+                point_line(&marker.at)?
             ));
         }
         if !self.markers.is_empty() {
@@ -425,10 +532,49 @@ impl MapNotes {
 /// `[[x, z], [x, z]]` on one line: the numbers as JSON writes them.
 fn points_line(points: &[[f64; 2]]) -> Result<String, String> {
     let mut parts = Vec::with_capacity(points.len());
-    for [x, z] in points {
-        let x = serde_json::to_string(x).map_err(|e| e.to_string())?;
-        let z = serde_json::to_string(z).map_err(|e| e.to_string())?;
-        parts.push(format!("[{x}, {z}]"));
+    for point in points {
+        parts.push(point_line(point)?);
     }
     Ok(format!("[{}]", parts.join(", ")))
+}
+
+/// `[x, z]`: a point as JSON writes it.
+fn point_line([x, z]: &[f64; 2]) -> Result<String, String> {
+    let x = serde_json::to_string(x).map_err(|e| e.to_string())?;
+    let z = serde_json::to_string(z).map_err(|e| e.to_string())?;
+    Ok(format!("[{x}, {z}]"))
+}
+
+/// A list of points (`[[x, z], ...]`) as a stroke, or the refusal of one that is not.
+fn points_of(value: &Value, path: &str) -> Result<Vec<[f64; 2]>, String> {
+    let list = value
+        .as_array()
+        .ok_or_else(|| format!("{path} must be a list of points, each [x, z]"))?;
+    list.iter()
+        .enumerate()
+        .map(|(j, point)| point_of(point, &format!("{path}[{j}]")))
+        .collect()
+}
+
+/// One point `[x, z]` of two finite numbers, or the refusal of one that is not.
+fn point_of(value: &Value, path: &str) -> Result<[f64; 2], String> {
+    let list = value
+        .as_array()
+        .ok_or_else(|| format!("{path} must be a point [x, z] of two numbers"))?;
+    if list.len() != 2 {
+        return Err(format!("{path} must be a point [x, z] of two numbers"));
+    }
+    let mut out = [0.0; 2];
+    for (k, item) in list.iter().enumerate() {
+        let n = item
+            .as_f64()
+            .ok_or_else(|| format!("{path}[{k}] must be a number"))?;
+        if !n.is_finite() {
+            return Err(format!("{path}[{k}] must be a finite number"));
+        }
+        if let Some(slot) = out.get_mut(k) {
+            *slot = n;
+        }
+    }
+    Ok(out)
 }

@@ -159,7 +159,9 @@ fn a_pack_declares_its_map_sheets_in_its_manifest() {
     assert_eq!(m.maps.len(), 1);
     assert_eq!(m.maps[0].name, "valley");
     assert_eq!(m.maps[0].image, "maps/valley.png");
-    close(m.maps[0].world_to_image(500.0, -500.0), [1000.0, 1000.0]);
+    // East is +x and up the image is north (-z): two pixels a metre.
+    close(m.maps[0].world_to_image(500.0, 500.0), [1000.0, 1000.0]);
+    close(m.maps[0].world_to_image(500.0, -500.0), [1000.0, -1000.0]);
     // Written only when there are any, and read back the same.
     let plain = Manifest::new("land", "Land", vec!["valley".into()]);
     let text = plain.to_text().unwrap();
@@ -303,6 +305,7 @@ fn notes_are_strokes_and_markers_with_short_text() {
     // The limits, each refusal naming its field.
     let point = |x: i32| json!([x, x]);
     let long_stroke: Vec<Value> = (0..257).map(|i| point(i)).collect();
+    let _ = &point;
     let many_strokes: Vec<Value> = (0..65).map(|_| json!([[0, 0], [1, 1]])).collect();
     let many_markers: Vec<Value> = (0..65)
         .map(|i| json!({"at": [0, 0], "text": format!("m{i}")}))

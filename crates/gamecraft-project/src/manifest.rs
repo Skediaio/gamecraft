@@ -84,8 +84,7 @@ fn deserialize_maps<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Ma
         .into_iter()
         .enumerate()
         .map(|(i, sheet)| {
-            MapSheet::from_value(&sheet)
-                .map_err(|what| de::Error::custom(format!("maps[{i}].{what}")))
+            MapSheet::from_at(&sheet, &format!("maps[{i}]")).map_err(de::Error::custom)
         })
         .collect()
 }
@@ -426,7 +425,7 @@ impl Manifest {
         for (i, sheet) in self.maps.iter().enumerate() {
             sheet
                 .validate()
-                .map_err(|what| format!("maps[{i}].{what}"))?;
+                .map_err(|what| crate::map::under(&format!("maps[{i}]"), what))?;
             let lower = sheet.image.to_ascii_lowercase();
             if !(lower.ends_with(".png") || lower.ends_with(".jpg") || lower.ends_with(".jpeg")) {
                 return Err(format!(
