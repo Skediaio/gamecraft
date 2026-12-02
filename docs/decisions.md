@@ -8,6 +8,35 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-02: The map screen: a pack's sheet with its own grid in world metres, no georeference, and nothing says where the player is
+
+A paper map is a sheet of the pack (`pack.json`'s `maps`: an image, a similarity transform
+from world metres to image pixels, and a grid of `square_m` squares from an `origin_m` with 4,
+6, 8 or 10 figures), not a georeferenced product: no datum, no UTM zone, no real-place name,
+nothing a game would have to be true to the earth for. The grid reference counts squares at
+the figures' resolution and wraps every 100 km; up the image is the world's north unless the
+sheet's two points turn it.
+
+**Why.** A game world is its own place; a georeference would either be a lie or a commitment
+to real data in every pack. The transform is all a renderer and a grid need, and it is data
+that diffs.
+
+**Nothing says where the player is**: no own-position marker on the sheet, in the window or in
+a picture, ever. The player reads the grid like a soldier does, from the terrain and the
+compass; an agent that wants a position asks `sim.state`. The notes (lines, markers) are the
+player's private state outside the project, never hashed.
+
+**The keys.** `map` is M (and the pad's east button), the Arma key for it; `mute` moved to
+Ctrl+M (a binding with its modifier wins over the plain key). `map_tool` is Tab, `map_erase`
+is Delete, Esc closes what is open, the typing of a marker first.
+
+**Where things live.** The sheets in the manifest (layered by name, as assets are), the images
+inside `assets/` (handed to the renderer like a model's files), the notes in the config folder
+(`gamecraft/maps/<project>--<sheet>.json`) or the page's local storage. Readouts only in a
+carried item's bitmap font: the window draws no text of its own (M10's text is not built). The
+layout is `gamecraft-render`'s, GPU-free, so the window and `view.render` give the same pixels
+for the same frame.
+
 ### 2026-12-01: The night of a world is drawn: the moon and the stars of its clock, a dark night, an exposure that follows the light and adapts like an eye, and the near plane through the eyes at 1 cm
 
 A game asked for a real night (the first prototype, a valley at night; a night battle in a real

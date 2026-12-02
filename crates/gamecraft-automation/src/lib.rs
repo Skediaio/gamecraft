@@ -42,6 +42,7 @@ mod files;
 mod heightmap;
 mod host;
 mod lines;
+mod map;
 pub mod mcp;
 #[cfg(not(target_arch = "wasm32"))]
 mod projects;

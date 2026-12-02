@@ -694,6 +694,12 @@ impl Host {
             None => used(world).into_keys().collect(),
         };
         self.handed = Some(world.clone());
+        // The map sheets' images, whenever the project declares sheets (`docs/design/map.md`):
+        // handed over once, like a model's files.
+        let mut wanted = wanted;
+        if let Some((project, _)) = self.project() {
+            wanted.extend(project.maps().values().map(|s| s.image.clone()));
+        }
         for path in wanted {
             if self.provided.contains(&path) {
                 continue;

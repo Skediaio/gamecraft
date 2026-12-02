@@ -88,6 +88,7 @@ pub mod hlod;
 pub mod image;
 pub mod keyframes;
 mod light;
+pub mod map;
 pub mod locomotion;
 pub mod mesh;
 pub mod model;
@@ -125,6 +126,10 @@ pub use held_view::{
 
 pub use image::encode_png;
 pub use light::wind_towards;
+pub use map::{
+    COMPASS_SCALE, CompassOnSheet, MapFrame, MapView, Protractor, Screen, Tool, ZOOM_MAX,
+    ZOOM_STEP, fit_zoom, panned, quads as map_quads, resolve, sheet_scale, zoomed,
+};
 pub use obstruct::{Ahead, Obstruct, Obstruction, lift, target};
 pub use playback::{
     Clip, Cycle, FLASH_LIFE_S, Fit, Flash, MAX_FLASHES, MAX_PLAYS, Play, Playback, Shot, fit,

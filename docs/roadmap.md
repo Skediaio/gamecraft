@@ -955,6 +955,17 @@ Pulled forward on 2026-11-28 (the owner wants controls as rich as a military sim
   seconds within 300 m. `query.line_of_sight` says `visibility`, `gm.sight` and `gm.overview`
   say `revealed`. Nothing in the state hash. **Open:** a density per plant, the season (a
   crown out of leaf), `query.raycast` reporting the leaves along its way.
+- ~~**The map screen: a paper map of the pack**~~ (#22): done 2026-12-02
+  (`design/map.md`). A pack declares sheets in its `pack.json` (`maps`: an image, its transform
+  from world metres to image pixels, a grid of its own in metres); the window's `map` key (M,
+  the pad's east button) opens the first one full-screen over a dark table: panned and zoomed
+  with the mouse, the grid reference under the cursor in the carried item's font, the held
+  compass laid on the sheet and turning with the heading, and the private tools (`map_tool`:
+  ruler, protractor, pencil, marker with short text; `map_erase`) whose notes are the player's
+  own state outside the project. `map.list` names the sheets, `view.render {follow: {map}}`
+  takes a picture of the screen. Nothing says where the player is (a decision). The sound's
+  `mute` moved to Ctrl+M. Open: a key for the other sheets of a pack, the pad's pan and zoom,
+  the engine's own text.
 - **Controls as data** (actions, bindings, layered defaults; the window's keys and the gamepad):
   in progress, another branch.
 

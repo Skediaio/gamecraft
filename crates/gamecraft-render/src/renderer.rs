@@ -14,6 +14,7 @@ use crate::hlod::{self, Cell, CellPlan, Content, FAR_M, HORIZON_M, Merged, NEAR_
 use crate::keyframes;
 use crate::light;
 use crate::locomotion::LocomotionState;
+use crate::map::{MapFrame, quads as map_quads};
 use crate::mesh::{self, MeshData};
 use crate::model::{self, Alpha, ModelMaterial, TexRef};
 use crate::plants::{self, PartKind, PlantImage};
@@ -1491,6 +1492,12 @@ pub struct WorldRenderer {
     /// What could not be drawn of the held view in the last frame, as a sentence; `None` when
     /// everything was.
     held_view_problem: Option<String>,
+    /// What to draw of the map screen over every live frame and picture
+    /// ([`WorldRenderer::set_map`]).
+    map: Option<MapFrame>,
+    /// What could not be drawn of the map in the last frame, as a sentence; `None` when
+    /// everything was.
+    map_problem: Option<String>,
     /// The live targets' size, pixels.
     size: (u32, u32),
     /// The environment and whether lamps shone at the last sync: unchanged, nothing is set.
@@ -1937,6 +1944,8 @@ impl WorldRenderer {
             sprite_textures: SpriteTextures::default(),
             held_view: None,
             held_view_problem: None,
+            map: None,
+            map_problem: None,
             renderer,
             device,
             queue,
@@ -2143,10 +2152,11 @@ impl WorldRenderer {
         self.posed.clear();
     }
 
-    /// The problems of the last sync, the lights' and the held view's included.
+    /// The problems of the last sync, the lights', the held view's and the map's included.
     fn problems(&self) -> Vec<String> {
         let mut problems = self.problems.clone();
         problems.extend(self.held_view_problem.iter().cloned());
+        problems.extend(self.map_problem.iter().cloned());
         problems.extend(self.light_problem.iter().cloned());
         problems.extend(self.water_problems.iter().cloned());
         problems.extend(self.cable_problems.iter().cloned());
@@ -2172,6 +2182,64 @@ impl WorldRenderer {
         self.held_view_problem.as_deref()
     }
 
+    /// What to draw of the map screen (`docs/design/map.md`) over every live frame
+    /// ([`WorldRenderer::draw`]) and every picture ([`WorldRenderer::render`]) from now on, or
+    /// `None` to draw nothing: the pack's sheet, its grid, the notes drawn in private, the
+    /// tools, the compass laid on it and the cursor's grid reference ([`crate::map`]), after
+    /// the world and after the held view (the window drops the held view when the map opens).
+    /// An image whose file was not handed over ([`WorldRenderer::provide_asset`]) is not
+    /// drawn and is a problem of the frames ([`WorldRenderer::map_problem`]).
+    pub fn set_map(&mut self, frame: Option<MapFrame>) {
+        self.map = frame;
+    }
+
+    /// What could not be drawn of the map in the last frame, as a sentence; `None` when
+    /// everything was, or nothing was to be drawn.
+    pub fn map_problem(&self) -> Option<&str> {
+        self.map_problem.as_deref()
+    }
+
+    /// An image's pixels, read from the files handed over ([`WorldRenderer::provide_asset`])
+    /// the first time it is asked for and kept, as the sprites keep it: the window asks for
+    /// the sheet's before it lays the map out for a frame. `None` when the file was not
+    /// handed over or is not an image ([`WorldRenderer::map_problem`] says which once the
+    /// map was drawn).
+    pub fn image_size(&mut self, image: &str) -> Option<(u32, u32)> {
+        self.sprite_textures.size_of(image, &self.asset_files)
+    }
+
+    /// The quads of the held view and then of the map on a picture of `width` x `height`
+    /// pixels (in the order to draw them) and, from the images' side, what of them cannot be
+    /// drawn.
+    fn overlays_on(&mut self, width: u32, height: u32) -> (Vec<SpriteQuad>, Vec<String>) {
+        let (mut quads, mut problems) = self.held_view_on(width, height);
+        let (map_quads, map_problems) = self.map_on(width, height);
+        self.map_problem = map_problems.first().cloned();
+        quads.extend(map_quads);
+        problems.extend(map_problems);
+        (quads, problems)
+    }
+
+    /// The quads of the map on a picture of `width` x `height` pixels and, from the images'
+    /// side, what of them cannot be drawn (the first thing).
+    fn map_on(&mut self, width: u32, height: u32) -> (Vec<SpriteQuad>, Vec<String>) {
+        let Some(frame) = self.map.clone() else {
+            return (Vec::new(), Vec::new());
+        };
+        let files = &self.asset_files;
+        let textures = &mut self.sprite_textures;
+        let mut size_of = |image: &str| textures.size_of(image, files);
+        let (quads, problems) = map_quads(
+            &frame,
+            [f64::from(width.max(1)), f64::from(height.max(1))],
+            &mut size_of,
+        );
+        let unreadable = quads
+            .iter()
+            .find_map(|quad| self.sprite_textures.problem(&quad.image));
+        (quads, problems.into_iter().chain(unreadable).collect())
+    }
+
     /// The quads of the held view on a picture of `width` x `height` pixels and, from the
     /// images' side, what of them cannot be drawn (the first thing).
     fn held_view_on(&mut self, width: u32, height: u32) -> (Vec<SpriteQuad>, Vec<String>) {
@@ -2193,7 +2261,8 @@ impl WorldRenderer {
         (quads, problems.into_iter().chain(unreadable).collect())
     }
 
-    /// Draws the held view's sprites over `target` (of `format`), on top of the frame.
+    /// Draws the held view's and the map's sprites over `target` (of `format`), on top of the
+    /// frame.
     fn draw_sprites(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
@@ -2201,7 +2270,7 @@ impl WorldRenderer {
         format: wgpu::TextureFormat,
     ) {
         let (width, height) = self.size;
-        let (quads, problems) = self.held_view_on(width, height);
+        let (quads, problems) = self.overlays_on(width, height);
         let draws = sprites::draws(
             &quads,
             width,
@@ -2219,10 +2288,11 @@ impl WorldRenderer {
         self.held_view_problem = problems.into_iter().next();
     }
 
-    /// The held view's sprites composited onto the pixels of a still (native only).
+    /// The held view's and the map's sprites composited onto the pixels of a still (native
+    /// only).
     #[cfg(not(target_arch = "wasm32"))]
     fn composite_sprites(&mut self, width: u32, height: u32, rgba: &mut [u8]) {
-        let (quads, problems) = self.held_view_on(width, height);
+        let (quads, problems) = self.overlays_on(width, height);
         let problem = if quads.is_empty() {
             problems.into_iter().next()
         } else {
@@ -2239,7 +2309,10 @@ impl WorldRenderer {
                 rgba,
                 &quads,
             ) {
-                Err(e) => Some(format!("The held view was not drawn on the picture: {e}.")),
+                Err(e) => Some(format!(
+                    "The sprites over the picture (the held view's, the map's) were not drawn: \
+                     {e}."
+                )),
                 Ok(()) => problems.into_iter().next(),
             }
         };
