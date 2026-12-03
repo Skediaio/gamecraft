@@ -86,6 +86,7 @@ pub mod held;
 pub mod held_view;
 pub mod hlod;
 pub mod hud;
+pub mod inventory;
 pub mod image;
 pub mod keyframes;
 mod light;

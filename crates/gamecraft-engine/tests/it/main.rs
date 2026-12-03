@@ -70,6 +70,7 @@ mod timer_cmds;
 mod tourniquet;
 mod transfer;
 mod triggers;
+mod ui_screen;
 mod vault;
 mod view_cmds;
 mod walk;

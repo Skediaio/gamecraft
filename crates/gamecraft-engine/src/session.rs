@@ -201,6 +201,7 @@ const MODULES: &[&[Registration]] = &[
     crate::expr_cmds::SPECS,
     crate::inventory_cmds::SPECS,
     crate::hud_cmds::SPECS,
+    crate::ui_cmds::SPECS,
 ];
 
 /// The spec and scope of the built-in command `name`, without a session (for checking the
@@ -334,6 +335,9 @@ pub struct Session {
     /// The HUD profiles, the choice and the key names: the window's, outside the world, the
     /// hash and the journal (`hud_cmds`).
     pub(crate) hud: crate::hud_cmds::Setup,
+    /// The open screen of the window (the inventory screen) and its layout: the window's,
+    /// outside the world, the hash and the journal (`ui_cmds`).
+    pub(crate) ui: crate::ui_cmds::Screen,
 }
 
 /// What a transaction remembers of the journal: its length, end and truncation.
@@ -380,6 +384,7 @@ impl Session {
             nav: RefCell::new(None),
             clock: None,
             hud: crate::hud_cmds::Setup::default(),
+            ui: crate::ui_cmds::Screen::default(),
         }
     }
 
@@ -665,6 +670,24 @@ impl Session {
             self.record(command, params, tick);
         }
         outcome.map_err(|e| e.for_command(command))
+    }
+
+    /// Runs `command` as the outermost command would run, recorded in the journal while
+    /// playing, also when a Play command of the screen (`ui.act`) asks for it: the moves a
+    /// screen makes are the moves an agent sends, entry for entry. Deeper inside (a trigger's
+    /// commands) it runs nested as usual.
+    pub(crate) fn run_as_sent(
+        &mut self,
+        command: &str,
+        params: &Value,
+    ) -> Result<Value, CommandError> {
+        let depth = self.depth;
+        if depth == 1 {
+            self.depth = 0;
+        }
+        let outcome = self.run(command, params);
+        self.depth = depth;
+        outcome
     }
 
     fn run_world(&mut self, f: WorldFn, params: Params<'_>) -> Result<Value, CommandError> {

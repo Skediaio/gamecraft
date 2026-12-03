@@ -79,6 +79,7 @@ mod terrain_bake_cmds;
 mod terrain_cmds;
 mod timer_cmds;
 mod triggers;
+pub mod ui_cmds;
 mod view_cmds;
 mod walk;
 mod water_cmds;

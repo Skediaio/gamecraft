@@ -257,6 +257,9 @@ impl GameView {
         // The HUD of the chosen profile, over the world and the held view (`design/hud.md`).
         let hud = game.hud_frame();
         self.renderer.set_hud(hud);
+        // The inventory screen, in the HUD's place while it is open (`game/inventory.rs`).
+        self.renderer
+            .set_inventory(game.inventory_frame(width, height));
         // The map screen, over everything: the sheet, its notes and tools, the compass laid on
         // it (`game/map.rs`); the renderer's knowledge of the sheet's image sets the view.
         let map = game.map_frame(width, height, &mut |image| self.renderer.image_size(image));

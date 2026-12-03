@@ -47,6 +47,7 @@ mod fields;
 pub mod geotiff;
 pub mod heightmap;
 pub mod hud;
+pub mod inventory_ui;
 mod layer;
 pub mod lod;
 mod manifest;

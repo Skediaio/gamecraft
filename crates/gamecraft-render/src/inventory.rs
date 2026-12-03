@@ -1,0 +1,938 @@
+//! Draws the inventory screen over the frame (`docs/design/ui.md`): what the screen shows
+//! ([`gamecraft_project::inventory_ui::ScreenView`], worked out by the engine without pixels)
+//! laid out by the pack's layout, so a window and a headless picture draw the same screen.
+//!
+//! [`place`] lays the screen out on a picture, pure and without egui: the two panes, the
+//! slot boxes on the silhouette, the rows of the lists, the moves under way and the refusal
+//! line, each a rectangle in pixels. [`paint`] draws exactly those rectangles with egui
+//! ([`crate::ui`]), and the window hit-tests the same ones ([`Placed::hit`]) to turn a drag,
+//! a double click or a key into an operation of the screen. Without a layout the panes are
+//! plain lists.
+
+use crate::hud::ImageLookup;
+use egui::{Color32, FontId, Pos2, Rect, Stroke, StrokeKind, Vec2};
+use gamecraft_project::inventory_ui::{
+    ItemView, Layout, Pane, PaneKind, PaneView, ScreenView, SlotTarget,
+};
+use std::sync::Arc;
+
+/// The font's em size over the height of its capitals.
+const EM_OVER_CAPS: f32 = 1.4;
+/// A row's height over the height of the capitals.
+const ROW_OVER_CAPS: f32 = 2.0;
+/// The panes on the picture, shares of its width and height: own left, other right.
+const OWN_X: [f32; 2] = [0.03, 0.49];
+const OTHER_X: [f32; 2] = [0.51, 0.97];
+const PANES_Y: [f32; 2] = [0.06, 0.80];
+/// The band of the moves under way under the panes, and the refusal's line under it.
+const MOVING_Y: [f32; 2] = [0.815, 0.905];
+const REFUSAL_Y: f32 = 0.935;
+/// The list beside a pane's slot boxes starts at most this far into the pane (a share of its
+/// width), so that it keeps some room.
+const LIST_X_MAX: f32 = 0.6;
+/// Most characters of a line; the rest is left out.
+const MAX_CHARS: usize = 64;
+/// Most rows a pane places; the rest are summed up in one.
+const MAX_ROWS: usize = 256;
+
+/// A rectangle in pixels of the picture: its top left corner and its size.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Area {
+    /// Left, pixels.
+    pub x: f32,
+    /// Top, pixels.
+    pub y: f32,
+    /// Width, pixels.
+    pub w: f32,
+    /// Height, pixels.
+    pub h: f32,
+}
+
+impl Area {
+    /// Whether the point `[x, y]` is inside.
+    pub fn contains(&self, at: [f32; 2]) -> bool {
+        at[0] >= self.x && at[0] < self.x + self.w && at[1] >= self.y && at[1] < self.y + self.h
+    }
+
+    /// The centre, pixels.
+    pub fn centre(&self) -> [f32; 2] {
+        [self.x + self.w * 0.5, self.y + self.h * 0.5]
+    }
+
+    fn rect(&self) -> Rect {
+        Rect::from_min_size(Pos2::new(self.x, self.y), Vec2::new(self.w, self.h))
+    }
+}
+
+/// What a placed row is.
+#[derive(Clone, Debug, PartialEq)]
+pub enum RowKind {
+    /// A slot's name: a drop on it puts the item in the slot.
+    Slot(SlotTarget),
+    /// An item, in a slot (`slot`) or on the ground (`None`).
+    Item {
+        /// The item.
+        item: u64,
+        /// The slot it is in.
+        slot: Option<SlotTarget>,
+    },
+    /// The rows left out ("+N more").
+    More(usize),
+}
+
+/// One row of a list, or an item in a slot box, placed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Row {
+    /// Where.
+    pub area: Area,
+    /// The pane it is in.
+    pub pane: Pane,
+    /// What it is.
+    pub kind: RowKind,
+    /// How deep it is indented, in rows of the tree.
+    pub depth: u32,
+}
+
+/// A slot box of a layout, placed on its pane.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SlotBox {
+    /// Where.
+    pub area: Area,
+    /// The pane.
+    pub pane: Pane,
+    /// The slot.
+    pub target: SlotTarget,
+}
+
+/// The screen laid out on a picture: everything [`paint`] draws and [`Placed::hit`] finds.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Placed {
+    /// The picture's size, pixels.
+    pub size: [f32; 2],
+    /// The height of the text's capitals, pixels.
+    pub caps: f32,
+    /// The panes: the whole pane and its content under the title.
+    pub panes: Vec<(Pane, Area, Area)>,
+    /// The slot boxes.
+    pub boxes: Vec<SlotBox>,
+    /// The rows: slots' names, items, in the order drawn.
+    pub rows: Vec<Row>,
+    /// The rows of the moves under way.
+    pub moving: Vec<Area>,
+    /// The refusal's line.
+    pub refusal: Area,
+}
+
+/// What lies under a point of the picture.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Hit {
+    /// The pane.
+    pub pane: Option<Pane>,
+    /// The slot whose name, box or item row is there.
+    pub slot: Option<SlotTarget>,
+    /// The item.
+    pub item: Option<u64>,
+}
+
+impl Placed {
+    /// What lies at `at` (pixels of the picture): the item row or box item, the slot it is in
+    /// or whose name or box it is, and the pane.
+    pub fn hit(&self, at: [f32; 2]) -> Hit {
+        let mut hit = Hit {
+            pane: self
+                .panes
+                .iter()
+                .find(|(_, area, _)| area.contains(at))
+                .map(|(pane, _, _)| *pane),
+            ..Hit::default()
+        };
+        if let Some(row) = self.rows.iter().find(|r| r.area.contains(at)) {
+            match &row.kind {
+                RowKind::Slot(target) => hit.slot = Some(target.clone()),
+                RowKind::Item { item, slot } => {
+                    hit.item = Some(*item);
+                    hit.slot = slot.clone();
+                }
+                RowKind::More(_) => {}
+            }
+        }
+        if hit.slot.is_none()
+            && let Some(b) = self.boxes.iter().find(|b| b.area.contains(at))
+        {
+            hit.slot = Some(b.target.clone());
+        }
+        hit
+    }
+
+    /// The area of the row of `item` (the first placed), for a test or a tool to point at.
+    pub fn item_area(&self, item: u64) -> Option<Area> {
+        self.rows
+            .iter()
+            .find(|r| matches!(&r.kind, RowKind::Item { item: i, .. } if *i == item))
+            .map(|r| r.area)
+    }
+
+    /// The area of slot `slot` of `container`: its box, else its name's row.
+    pub fn slot_area(&self, container: u64, slot: &str) -> Option<Area> {
+        self.boxes
+            .iter()
+            .find(|b| b.target.container == container && b.target.slot == slot)
+            .map(|b| b.area)
+            .or_else(|| {
+                self.rows
+                    .iter()
+                    .find(|r| {
+                        matches!(&r.kind, RowKind::Slot(t)
+                            if t.container == container && t.slot == slot)
+                    })
+                    .map(|r| r.area)
+            })
+    }
+
+    /// The content area of `pane` (under its title).
+    pub fn pane_area(&self, pane: Pane) -> Option<Area> {
+        self.panes
+            .iter()
+            .find(|(p, _, _)| *p == pane)
+            .map(|(_, _, content)| *content)
+    }
+}
+
+/// What to draw: the screen, its layout, and where the pointer is and what it drags.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InventoryFrame {
+    /// What the screen shows.
+    pub view: Arc<ScreenView>,
+    /// The pack's layout; `None` for plain lists.
+    pub layout: Option<Arc<Layout>>,
+    /// The pointer, pixels of the picture.
+    pub pointer: Option<[f32; 2]>,
+    /// The item being dragged.
+    pub dragging: Option<u64>,
+}
+
+impl InventoryFrame {
+    /// The layout, or plain lists.
+    fn layout(&self) -> Layout {
+        self.layout.as_deref().cloned().unwrap_or_default()
+    }
+
+    /// Every image to draw: the panes' backgrounds and the items' icons, each once.
+    pub fn images(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        if let Some(layout) = &self.layout {
+            out.extend(layout.images().into_iter().map(str::to_string));
+        }
+        let mut add = |item: &ItemView| {
+            if let Some(icon) = &item.icon
+                && !out.contains(icon)
+            {
+                out.push(icon.clone());
+            }
+        };
+        for pane in [&self.view.own, &self.view.other] {
+            pane.ground.iter().for_each(&mut add);
+            pane.slots.iter().flat_map(|s| s.items.iter()).for_each(&mut add);
+        }
+        self.view.moving.iter().for_each(|m| add(&m.item));
+        out
+    }
+}
+
+fn area_of(size: [f32; 2], xs: [f32; 2], ys: [f32; 2]) -> Area {
+    Area {
+        x: xs[0] * size[0],
+        y: ys[0] * size[1],
+        w: (xs[1] - xs[0]) * size[0],
+        h: (ys[1] - ys[0]) * size[1],
+    }
+}
+
+/// Lays the screen of `view` out on a picture of `size` pixels with `layout` (plain lists
+/// without one).
+pub fn place(view: &ScreenView, layout: Option<&Layout>, size: [f32; 2]) -> Placed {
+    let plain = Layout::default();
+    let layout = layout.unwrap_or(&plain);
+    let mut out = Placed {
+        size,
+        ..Placed::default()
+    };
+    if !(size[0] > 0.0 && size[1] > 0.0 && size[0].is_finite() && size[1].is_finite()) {
+        return out;
+    }
+    let caps = (layout.text_size as f32 * size[1]).max(1.0);
+    out.caps = caps;
+    let row_h = caps * ROW_OVER_CAPS;
+    for (pane, xs) in [(Pane::Own, OWN_X), (Pane::Other, OTHER_X)] {
+        let whole = area_of(size, xs, PANES_Y);
+        let title_h = row_h * 1.3;
+        let content = Area {
+            x: whole.x,
+            y: whole.y + title_h,
+            w: whole.w,
+            h: (whole.h - title_h).max(0.0),
+        };
+        out.panes.push((pane, whole, content));
+        place_pane(
+            &mut out,
+            view.pane(pane),
+            pane,
+            layout.pane(pane).slot_boxes.iter(),
+            content,
+            row_h,
+        );
+    }
+    let band = area_of(size, [OWN_X[0], OTHER_X[1]], MOVING_Y);
+    let fits = ((band.h / row_h).floor().max(0.0)) as usize;
+    for i in 0..view.moving.len().min(fits) {
+        out.moving.push(Area {
+            x: band.x,
+            y: band.y + row_h * i as f32,
+            w: band.w,
+            h: row_h,
+        });
+    }
+    out.refusal = Area {
+        x: band.x,
+        y: REFUSAL_Y * size[1] - row_h * 0.5,
+        w: band.w,
+        h: row_h,
+    };
+    out
+}
+
+fn place_pane<'a>(
+    out: &mut Placed,
+    view: &PaneView,
+    pane: Pane,
+    boxes: impl Iterator<Item = (&'a String, &'a [f64; 4])>,
+    content: Area,
+    row_h: f32,
+) {
+    // The boxes of the slots of the pane's top container, on the background.
+    let mut boxed: Vec<String> = Vec::new();
+    let mut right = 0.0_f32;
+    if view.kind == PaneKind::Container
+        && let Some(entity) = view.entity
+    {
+        for (name, [x, y, w, h]) in boxes {
+            let Some(slot) = view
+                .slots
+                .iter()
+                .find(|s| s.depth == 0 && s.container == entity && &s.slot == name)
+            else {
+                continue;
+            };
+            let area = Area {
+                x: content.x + *x as f32 * content.w,
+                y: content.y + *y as f32 * content.h,
+                w: *w as f32 * content.w,
+                h: *h as f32 * content.h,
+            };
+            right = right.max((*x + *w) as f32);
+            let target = SlotTarget {
+                container: entity,
+                slot: name.clone(),
+            };
+            // Its items, one row each from the top of the box, as many as fit.
+            let item_h = row_h.min(area.h);
+            for (i, item) in slot.items.iter().enumerate() {
+                let y = area.y + item_h * i as f32;
+                if y + item_h > area.y + area.h + 0.5 {
+                    break;
+                }
+                out.rows.push(Row {
+                    area: Area {
+                        x: area.x,
+                        y,
+                        w: area.w,
+                        h: item_h,
+                    },
+                    pane,
+                    kind: RowKind::Item {
+                        item: item.id,
+                        slot: Some(target.clone()),
+                    },
+                    depth: 0,
+                });
+            }
+            out.boxes.push(SlotBox { area, pane, target });
+            boxed.push(name.clone());
+        }
+    }
+    // The list: every slot not in a box, and the ground.
+    let list_x = if boxed.is_empty() {
+        content.x
+    } else {
+        content.x + content.w * (right + 0.03).min(LIST_X_MAX)
+    };
+    let list_w = (content.x + content.w - list_x).max(0.0);
+    let mut rows: Vec<(RowKind, u32)> = Vec::new();
+    for slot in &view.slots {
+        if slot.depth == 0 && boxed.contains(&slot.slot) {
+            continue;
+        }
+        let target = SlotTarget {
+            container: slot.container,
+            slot: slot.slot.clone(),
+        };
+        rows.push((RowKind::Slot(target.clone()), slot.depth));
+        for item in &slot.items {
+            rows.push((
+                RowKind::Item {
+                    item: item.id,
+                    slot: Some(target.clone()),
+                },
+                slot.depth + 1,
+            ));
+        }
+    }
+    for item in &view.ground {
+        rows.push((
+            RowKind::Item {
+                item: item.id,
+                slot: None,
+            },
+            0,
+        ));
+    }
+    let fits = ((content.h / row_h).floor().max(0.0) as usize).min(MAX_ROWS);
+    let total = rows.len();
+    for (i, (kind, depth)) in rows.into_iter().enumerate() {
+        if i >= fits {
+            break;
+        }
+        let kind = if i + 1 == fits && total > fits {
+            RowKind::More(total - i)
+        } else {
+            kind
+        };
+        out.rows.push(Row {
+            area: Area {
+                x: list_x,
+                y: content.y + row_h * i as f32,
+                w: list_w,
+                h: row_h,
+            },
+            pane,
+            kind,
+            depth,
+        });
+    }
+}
+
+fn color32(color: [f64; 4], scale: f32) -> Color32 {
+    let byte = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let a = (color[3].clamp(0.0, 1.0) as f32 * scale.clamp(0.0, 1.0) * 255.0).round() as u8;
+    Color32::from_rgba_unmultiplied(byte(color[0]), byte(color[1]), byte(color[2]), a)
+}
+
+fn clipped(text: &str) -> String {
+    text.chars().take(MAX_CHARS).collect()
+}
+
+/// A line of text at capital height `caps`, its left edge at `x`, centred on `mid_y`; at most
+/// `max_w` wide (cut, never shrunk).
+fn text_at(
+    painter: &egui::Painter,
+    text: &str,
+    (x, mid_y): (f32, f32),
+    caps: f32,
+    color: Color32,
+    max_w: f32,
+) -> f32 {
+    if max_w <= 0.0 || text.is_empty() {
+        return 0.0;
+    }
+    let galley =
+        painter.layout_no_wrap(clipped(text), FontId::proportional(caps * EM_OVER_CAPS), color);
+    let at = Pos2::new(x, mid_y - galley.size().y * 0.5);
+    let width = galley.size().x;
+    let clip = Rect::from_min_size(
+        Pos2::new(x, mid_y - caps * 2.0),
+        Vec2::new(max_w, caps * 4.0),
+    );
+    painter.with_clip_rect(clip.intersect(painter.clip_rect())).galley(at, galley, color);
+    width.min(max_w)
+}
+
+/// Text placed at its right edge `right`, centred on `mid_y`.
+fn text_right(painter: &egui::Painter, text: &str, (right, mid_y): (f32, f32), caps: f32, color: Color32) -> f32 {
+    if text.is_empty() {
+        return 0.0;
+    }
+    let galley =
+        painter.layout_no_wrap(clipped(text), FontId::proportional(caps * EM_OVER_CAPS), color);
+    let width = galley.size().x;
+    painter.galley(
+        Pos2::new(right - width, mid_y - galley.size().y * 0.5),
+        galley,
+        color,
+    );
+    width
+}
+
+/// The label of a slot: its weapon key, its name with spaces, and the item it belongs to.
+pub fn slot_label(slot: &gamecraft_project::inventory_ui::SlotView) -> String {
+    let name = slot.slot.replace('_', " ");
+    let name = match slot.weapon_key {
+        Some(k) => format!("[{k}] {name}"),
+        None => name,
+    };
+    match &slot.of {
+        Some(of) => format!("{of}: {name}"),
+        None => name,
+    }
+}
+
+/// What the right of an item's row says: a magazine's feel or rounds, then its mass.
+pub fn item_detail(item: &ItemView) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if let (Some(r), Some(c)) = (item.rounds, item.capacity) {
+        parts.push(format!("{r}/{c}"));
+    } else if let Some(feel) = &item.feel {
+        parts.push(feel.clone());
+    }
+    parts.push(format!("{:.2} kg", item.mass_kg));
+    parts.join("   ")
+}
+
+/// The name an item's row says: its count of a stack, its name, and whether it is in the hands.
+pub fn item_label(item: &ItemView) -> String {
+    let mut out = String::new();
+    if item.count > 1 {
+        out.push_str(&format!("{} x ", item.count));
+    }
+    out.push_str(&item.name);
+    if item.held {
+        out.push_str("  (in hands)");
+    }
+    out
+}
+
+fn find_item(view: &ScreenView, id: u64) -> Option<&ItemView> {
+    [&view.own, &view.other].into_iter().find_map(|pane| {
+        pane.ground.iter().find(|i| i.id == id).or_else(|| {
+            pane.slots
+                .iter()
+                .flat_map(|s| s.items.iter())
+                .find(|i| i.id == id)
+        })
+    })
+}
+
+fn find_slot<'a>(
+    view: &'a ScreenView,
+    target: &SlotTarget,
+) -> Option<&'a gamecraft_project::inventory_ui::SlotView> {
+    [&view.own, &view.other].into_iter().find_map(|pane| {
+        pane.slots
+            .iter()
+            .find(|s| s.container == target.container && s.slot == target.slot)
+    })
+}
+
+/// Paints the screen of `frame` on `painter`, over a picture of `size` pixels, as [`place`]
+/// lays it out. `image` gives the egui texture and pixel size of a pack image (the host loaded
+/// the ones of [`InventoryFrame::images`] before); the sentences of what could not be drawn
+/// come back (a pane's background; an item without its icon gets a plain square).
+pub fn paint(
+    painter: &egui::Painter,
+    frame: &InventoryFrame,
+    size: [f32; 2],
+    image: &mut ImageLookup,
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    let layout = frame.layout();
+    let placed = place(&frame.view, frame.layout.as_deref(), size);
+    if placed.panes.is_empty() {
+        return problems;
+    }
+    let colors = &layout.colors;
+    let caps = placed.caps;
+    let text = color32(colors.text, 1.0);
+    let dim = color32(colors.dim, 1.0);
+    let highlight = color32(colors.highlight, 1.0);
+    let full = Rect::from_min_size(Pos2::ZERO, Vec2::new(size[0], size[1]));
+    // The world dims behind the screen.
+    painter.rect_filled(full, 0.0, Color32::from_black_alpha(90));
+    let hovered = frame.pointer.map(|at| placed.hit(at));
+    for (pane, whole, content) in &placed.panes {
+        painter.rect_filled(whole.rect(), 4.0, color32(colors.panel, 1.0));
+        if let Some(bg) = &layout.pane(*pane).background {
+            match image(bg) {
+                Some((id, _)) => {
+                    painter.image(
+                        id,
+                        content.rect(),
+                        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                        Color32::WHITE,
+                    );
+                }
+                None => problems.push(format!(
+                    "The inventory screen's background `{bg}` was not drawn: its file was not \
+                     handed to the renderer."
+                )),
+            }
+        }
+        let view = frame.view.pane(*pane);
+        let title = match (*pane, view.kind) {
+            (Pane::Own, _) => view.title.clone(),
+            (Pane::Other, PaneKind::Ground) => "Ground within reach".to_string(),
+            (Pane::Other, PaneKind::Container) => view.title.clone(),
+        };
+        let title_mid = whole.y + (content.y - whole.y) * 0.5;
+        text_at(
+            painter,
+            &title,
+            (whole.x + caps, title_mid),
+            caps * 1.15,
+            text,
+            whole.w * 0.6,
+        );
+        text_right(
+            painter,
+            &format!("{:.2} kg", view.mass_kg),
+            (whole.x + whole.w - caps, title_mid),
+            caps,
+            dim,
+        );
+        painter.line_segment(
+            [
+                Pos2::new(whole.x + caps * 0.5, content.y),
+                Pos2::new(whole.x + whole.w - caps * 0.5, content.y),
+            ],
+            Stroke::new(1.0, dim),
+        );
+        if *pane == Pane::Other && view.ground.is_empty() && view.slots.is_empty() {
+            text_at(
+                painter,
+                if view.kind == PaneKind::Ground {
+                    "Nothing within reach"
+                } else {
+                    "Empty"
+                },
+                (content.x + caps, content.y + caps * ROW_OVER_CAPS * 0.5),
+                caps,
+                dim,
+                content.w,
+            );
+        }
+    }
+    // The slot boxes on the silhouettes.
+    for b in &placed.boxes {
+        let over = hovered
+            .as_ref()
+            .is_some_and(|h| h.slot.as_ref() == Some(&b.target) && h.item.is_none());
+        painter.rect_filled(b.area.rect(), 3.0, color32(colors.slot, 0.75));
+        painter.rect_stroke(
+            b.area.rect(),
+            3.0,
+            Stroke::new(if over { 2.0 } else { 1.0 }, if over { highlight } else { dim }),
+            StrokeKind::Inside,
+        );
+        let empty = find_slot(&frame.view, &b.target).is_none_or(|s| s.items.is_empty());
+        if empty {
+            let label = find_slot(&frame.view, &b.target).map_or(b.target.slot.clone(), slot_label);
+            text_at(
+                painter,
+                &label,
+                (b.area.x + caps * 0.4, b.area.y + b.area.h * 0.5),
+                caps * 0.8,
+                dim,
+                b.area.w - caps * 0.8,
+            );
+        }
+    }
+    // The rows.
+    let row_h = caps * ROW_OVER_CAPS;
+    for row in &placed.rows {
+        let mid = row.area.y + row.area.h * 0.5;
+        let indent = caps * 1.2 * row.depth as f32;
+        let x = row.area.x + caps * 0.5 + indent;
+        let right = row.area.x + row.area.w - caps * 0.5;
+        match &row.kind {
+            RowKind::Slot(target) => {
+                let over = hovered
+                    .as_ref()
+                    .is_some_and(|h| h.slot.as_ref() == Some(target) && h.item.is_none());
+                let bar = Rect::from_min_size(
+                    Pos2::new(row.area.x + indent, row.area.y + row.area.h * 0.12),
+                    Vec2::new(row.area.w - indent, row.area.h * 0.76),
+                );
+                painter.rect_filled(bar, 2.0, color32(colors.slot, 1.0));
+                if over {
+                    painter.rect_stroke(bar, 2.0, Stroke::new(2.0, highlight), StrokeKind::Inside);
+                }
+                if let Some(slot) = find_slot(&frame.view, target) {
+                    let label = slot_label(slot);
+                    text_at(painter, &label, (x, mid), caps * 0.85, dim, right - x);
+                    if slot.items.is_empty() {
+                        text_right(painter, "empty", (right, mid), caps * 0.8, dim);
+                    } else if let Some(max) = slot.max_count {
+                        text_right(
+                            painter,
+                            &format!("{}/{max}", slot.items.len()),
+                            (right, mid),
+                            caps * 0.8,
+                            dim,
+                        );
+                    }
+                }
+            }
+            RowKind::Item { item, .. } => {
+                let Some(shown) = find_item(&frame.view, *item) else {
+                    continue;
+                };
+                let over = hovered.as_ref().is_some_and(|h| h.item == Some(*item));
+                let dragged = frame.dragging == Some(*item);
+                if over || dragged {
+                    painter.rect_stroke(
+                        row.area.rect().shrink(1.0),
+                        2.0,
+                        Stroke::new(1.5, highlight),
+                        StrokeKind::Inside,
+                    );
+                }
+                let side = (row.area.h * 0.8).min(row_h * 0.8);
+                let icon = Rect::from_min_size(Pos2::new(x, mid - side * 0.5), Vec2::splat(side));
+                draw_icon(painter, shown, icon, image, dim, if dragged { 0.4 } else { 1.0 });
+                let detail = item_detail(shown);
+                let used = text_right(painter, &detail, (right, mid), caps * 0.8, dim);
+                let name_x = icon.max.x + caps * 0.5;
+                text_at(
+                    painter,
+                    &item_label(shown),
+                    (name_x, mid),
+                    caps,
+                    if dragged { dim } else { text },
+                    (right - used - caps - name_x).max(0.0),
+                );
+            }
+            RowKind::More(n) => {
+                text_at(
+                    painter,
+                    &format!("+{n} more"),
+                    (x, mid),
+                    caps * 0.85,
+                    dim,
+                    right - x,
+                );
+            }
+        }
+    }
+    // The moves under way, with their progress.
+    for (area, moving) in placed.moving.iter().zip(frame.view.moving.iter()) {
+        let mid = area.y + area.h * 0.5;
+        let bar_w = area.w * 0.25;
+        let bar = Rect::from_min_size(
+            Pos2::new(area.x + area.w - bar_w, mid - caps * 0.35),
+            Vec2::new(bar_w, caps * 0.7),
+        );
+        painter.rect_filled(bar, 2.0, color32(colors.slot, 1.0));
+        let share = moving.progress.clamp(0.0, 1.0) as f32;
+        painter.rect_filled(
+            Rect::from_min_size(bar.min, Vec2::new(bar_w * share, bar.height())),
+            2.0,
+            color32(colors.progress, 1.0),
+        );
+        let to = match (&moving.to_slot, moving.kind.as_str()) {
+            (_, "drop") => "to the ground".to_string(),
+            (Some(slot), _) => format!("to {}", slot.replace('_', " ")),
+            (None, _) => String::new(),
+        };
+        text_at(
+            painter,
+            &format!("Moving {} {to}", moving.item.name),
+            (area.x + caps * 0.5, mid),
+            caps * 0.9,
+            text,
+            area.w - bar_w - caps * 1.5,
+        );
+    }
+    // The last refusal.
+    if let Some(refusal) = &frame.view.refusal {
+        let r = placed.refusal;
+        let galley = painter.layout_no_wrap(
+            clipped(&refusal.text),
+            FontId::proportional(caps * EM_OVER_CAPS),
+            color32(colors.refusal, 1.0),
+        );
+        let w = galley.size().x.min(r.w);
+        let at = Pos2::new(r.x + (r.w - w) * 0.5, r.y + (r.h - galley.size().y) * 0.5);
+        painter.rect_filled(
+            Rect::from_min_size(at, Vec2::new(w, galley.size().y)).expand(caps * 0.4),
+            3.0,
+            Color32::from_black_alpha(170),
+        );
+        painter.galley(at, galley, color32(colors.refusal, 1.0));
+    }
+    // What is dragged follows the pointer.
+    if let (Some(id), Some(at)) = (frame.dragging, frame.pointer)
+        && let Some(item) = find_item(&frame.view, id)
+    {
+        let side = row_h * 0.8;
+        let icon = Rect::from_min_size(Pos2::new(at[0] + 6.0, at[1] + 6.0), Vec2::splat(side));
+        draw_icon(painter, item, icon, image, dim, 1.0);
+        text_at(
+            painter,
+            &item.name,
+            (icon.max.x + caps * 0.4, icon.center().y),
+            caps,
+            highlight,
+            size[0],
+        );
+    }
+    problems
+}
+
+/// An item's icon in `rect`, or a plain square without one.
+fn draw_icon(
+    painter: &egui::Painter,
+    item: &ItemView,
+    rect: Rect,
+    image: &mut ImageLookup,
+    fallback: Color32,
+    alpha: f32,
+) {
+    let tint = Color32::from_white_alpha((alpha.clamp(0.0, 1.0) * 255.0) as u8);
+    match item.icon.as_deref().and_then(&mut *image) {
+        Some((id, [w, h])) if w > 0.0 && h > 0.0 => {
+            let fit = rect.width() / w.max(h);
+            let size = Vec2::new(w * fit, h * fit);
+            painter.image(
+                id,
+                Rect::from_center_size(rect.center(), size),
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                tint,
+            );
+        }
+        _ => {
+            painter.rect_stroke(rect.shrink(rect.width() * 0.15), 2.0, Stroke::new(1.0, fallback), StrokeKind::Inside);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+    use super::*;
+    use gamecraft_project::inventory_ui::SlotView;
+
+    fn item(id: u64, name: &str) -> ItemView {
+        ItemView {
+            id,
+            name: name.into(),
+            count: 1,
+            mass_kg: 1.0,
+            ..ItemView::default()
+        }
+    }
+
+    fn view() -> ScreenView {
+        let slot = |container, name: &str, depth, items| SlotView {
+            container,
+            slot: name.into(),
+            depth,
+            items,
+            ..SlotView::default()
+        };
+        ScreenView {
+            screen: "inventory".into(),
+            who: 1,
+            own: PaneView {
+                kind: PaneKind::Container,
+                entity: Some(1),
+                title: "Me".into(),
+                slots: vec![
+                    slot(1, "armour", 0, vec![item(10, "Vest")]),
+                    slot(10, "mag_1", 1, vec![item(11, "Mag"), item(12, "Mag")]),
+                    slot(1, "hands", 0, vec![]),
+                ],
+                ground: vec![],
+                mass_kg: 3.0,
+            },
+            other: PaneView {
+                kind: PaneKind::Ground,
+                entity: None,
+                title: "Ground".into(),
+                slots: vec![],
+                ground: vec![item(20, "Radio")],
+                mass_kg: 1.0,
+            },
+            moving: vec![],
+            refusal: None,
+            time_s: 0.0,
+        }
+    }
+
+    #[test]
+    fn plain_lists_place_every_slot_and_item_and_hit_them() {
+        let v = view();
+        let placed = place(&v, None, [1280.0, 720.0]);
+        assert_eq!(placed.panes.len(), 2);
+        assert!(placed.boxes.is_empty());
+        // 3 slot rows + 3 item rows in the own pane, 1 item row on the ground.
+        assert_eq!(placed.rows.len(), 7);
+        let radio = placed.item_area(20).unwrap();
+        let hit = placed.hit(radio.centre());
+        assert_eq!(hit.item, Some(20));
+        assert_eq!(hit.pane, Some(Pane::Other));
+        assert_eq!(hit.slot, None);
+        let mag = placed.item_area(12).unwrap();
+        let hit = placed.hit(mag.centre());
+        assert_eq!(hit.item, Some(12));
+        assert_eq!(hit.slot.unwrap().slot, "mag_1");
+        let hands = placed.slot_area(1, "hands").unwrap();
+        let hit = placed.hit(hands.centre());
+        assert_eq!(hit.item, None);
+        assert_eq!(hit.slot.unwrap().slot, "hands");
+        // Nothing outside the panes.
+        assert_eq!(placed.hit([2.0, 2.0]), Hit::default());
+    }
+
+    #[test]
+    fn a_layout_puts_worn_slots_in_boxes_and_the_rest_beside() {
+        let v = view();
+        let layout = Layout {
+            own: gamecraft_project::inventory_ui::PaneLayout {
+                background: None,
+                slot_boxes: [("armour".to_string(), [0.1, 0.2, 0.3, 0.2])].into(),
+            },
+            ..Layout::default()
+        };
+        let placed = place(&v, Some(&layout), [1280.0, 720.0]);
+        assert_eq!(placed.boxes.len(), 1);
+        let b = placed.boxes[0].area;
+        let content = placed.pane_area(Pane::Own).unwrap();
+        assert!((b.x - (content.x + 0.1 * content.w)).abs() < 1e-3);
+        assert!((b.w - 0.3 * content.w).abs() < 1e-3);
+        // The vest is drawn in its box; the list starts right of the boxes.
+        let vest = placed.item_area(10).unwrap();
+        assert!(b.contains(vest.centre()));
+        let mag_1 = placed.slot_area(10, "mag_1").unwrap();
+        assert!(mag_1.x >= b.x + b.w);
+        // A drop on the empty part of the box is a drop on the slot.
+        let hit = placed.hit([b.x + b.w * 0.5, b.y + b.h - 2.0]);
+        assert_eq!(hit.slot.unwrap().slot, "armour");
+        assert_eq!(hit.item, None);
+    }
+
+    #[test]
+    fn too_many_rows_end_in_a_count_and_nothing_overflows() {
+        let mut v = view();
+        v.other.ground = (0..200).map(|i| item(100 + i, "Thing")).collect();
+        let placed = place(&v, None, [640.0, 360.0]);
+        let content = placed.pane_area(Pane::Other).unwrap();
+        let other: Vec<&Row> = placed.rows.iter().filter(|r| r.pane == Pane::Other).collect();
+        assert!(other.len() < 200);
+        assert!(matches!(other.last().unwrap().kind, RowKind::More(_)));
+        assert!(other.iter().all(|r| r.area.y + r.area.h <= content.y + content.h + 0.5));
+    }
+
+    #[test]
+    fn a_picture_without_size_places_nothing() {
+        let placed = place(&view(), None, [0.0, f32::NAN]);
+        assert!(placed.panes.is_empty() && placed.rows.is_empty());
+    }
+}

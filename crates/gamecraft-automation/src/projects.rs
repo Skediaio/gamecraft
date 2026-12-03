@@ -513,6 +513,20 @@ fn read_pack(
             budget,
         )?;
     }
+    // The layout of the inventory screen, when the pack has one (`docs/design/ui.md`).
+    if worlds
+        && dir
+            .join(gamecraft_project::inventory_ui::LAYOUT_FILE)
+            .is_file()
+    {
+        read_pack_text(
+            dir,
+            cap.min(gamecraft_project::inventory_ui::MAX_LAYOUT_BYTES as u64),
+            gamecraft_project::inventory_ui::LAYOUT_FILE,
+            &mut source,
+            budget,
+        )?;
+    }
     read_pack_rest(dir, &mut source, budget, cap, worlds)?;
     Ok((source, manifest))
 }
@@ -1392,6 +1406,8 @@ impl Host {
         let assets = crate::assets::catalog(&project);
         let ammo = project.ammo_catalog();
         self.session.set_hud_catalog(project.hud_catalog());
+        self.session
+            .set_inventory_layout(project.inventory_layout());
         let mut world = world;
         world.set_ammo_catalog(ammo);
         world.set_model_bounds(crate::assets::bounds(&assets));

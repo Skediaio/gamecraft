@@ -4770,3 +4770,132 @@ fn raising_the_game_master_camera_closes_the_map() {
     assert!(game.pointer_is_free());
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+/// The looting world of the inventory screen (neutral ids): the window's player, Marine, with
+/// a primary slot and hands, and beside it a body that is down, Insurgent, with a rifle; the
+/// key `inventory` bound to KeyI.
+fn looting_game() -> (Game, EntityId, EntityId, u64) {
+    let mut world = World::new("loot", 1);
+    world.terrain = Some(Terrain {
+        size_m: 64.0,
+        cell_m: 1.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        ..Default::default()
+    });
+    let mut game = Game::new(world);
+    game.read_user_controls(Some(
+        r#"{"gamecraft_controls": 1, "bindings": {"inventory": ["KeyI"], "inventory_take_all": ["KeyG"]}}"#
+            .to_string(),
+    ));
+    execute(
+        &mut game,
+        "prefab.add",
+        json!({"id": "rifle_b", "name": "Rifle B", "components": [
+            {"type": "item", "mass_kg": 3.1, "volume_l": 4.5, "tags": ["weapon.long"]}]}),
+    );
+    let container = |slots: Value| json!({"type": "container", "slots": slots});
+    let marine = execute(
+        &mut game,
+        "entity.add",
+        json!({"name": "Marine", "at": [0, 0], "components": [{"type": "character"},
+            container(json!([
+                {"name": "primary", "accepts": {"all": ["weapon.long"]}, "max_count": 1,
+                 "access_s": 1.0},
+                {"name": "hands", "max_count": 1}]))]}),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    let insurgent = execute(
+        &mut game,
+        "entity.add",
+        json!({"name": "Insurgent", "at": [1.5, 0], "components": [{"type": "character"},
+            {"type": "health", "max": 100.0, "current": 0.0},
+            container(json!([{"name": "primary", "accepts": {"all": ["weapon.long"]},
+                              "max_count": 1}]))]}),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    let rifle = execute(
+        &mut game,
+        "inventory.spawn",
+        json!({"prefab": "rifle_b", "into": {"container": "Insurgent", "slot": "primary"}}),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    game.frame(DT);
+    (game, EntityId(marine), EntityId(insurgent), rifle)
+}
+
+#[test]
+fn the_inventory_key_opens_the_screen_frees_the_pointer_and_stills_the_character() {
+    let (mut game, marine, _, _) = looting_game();
+    assert_eq!(game.player(), Some(marine));
+    assert!(!game.inventory_open());
+    assert!(game.inventory_frame(1280, 720).is_none());
+    // KeyI opens it on the ground within reach: the pointer is the screen's.
+    assert_eq!(game.input(Input::KeyI, true), Some(Action::Release));
+    game.input(Input::KeyI, false);
+    assert!(game.inventory_open());
+    assert!(game.pointer_is_free());
+    assert_eq!(game.session().ui_open_for(), Some((marine, None)));
+    let frame = game.inventory_frame(1280, 720).unwrap();
+    assert_eq!(
+        frame.view.other.kind,
+        gamecraft_project::inventory_ui::PaneKind::Ground,
+        "the ground pane"
+    );
+    // The character stands still while the screen is open, whatever is held; the
+    // simulation runs on.
+    let ticks_before = game.session_mut().run("sim.state", &json!({})).unwrap()["tick"].clone();
+    game.input(Input::KeyW, true);
+    game.frame(DT);
+    assert_eq!(stored_input(&mut game)["forward"], json!(0.0));
+    let ticks_after = game.session_mut().run("sim.state", &json!({})).unwrap()["tick"].clone();
+    assert_ne!(ticks_before, ticks_after, "the simulation runs on");
+    // KeyI again closes it; W walks again.
+    game.input(Input::KeyI, true);
+    game.input(Input::KeyI, false);
+    assert!(!game.inventory_open());
+    game.frame(DT);
+    assert_eq!(stored_input(&mut game)["forward"], json!(1.0));
+    game.input(Input::KeyW, false);
+    // Escape closes it too.
+    game.input(Input::KeyI, true);
+    game.input(Input::KeyI, false);
+    assert!(game.inventory_open());
+    game.key(Key::Release, true);
+    game.key(Key::Release, false);
+    assert!(!game.inventory_open());
+}
+
+#[test]
+fn a_drag_on_the_screen_sends_the_move_an_agent_would() {
+    let (mut game, marine, insurgent, rifle) = looting_game();
+    game.session_mut().ui_open(marine, Some(insurgent)).unwrap();
+    assert!(game.inventory_open());
+    let _ = game.inventory_frame(1280, 720);
+    let placed = game.inventory_placed().unwrap();
+    let from = placed.item_area(rifle).unwrap().centre();
+    let to = placed.slot_area(marine.0, "primary").unwrap().centre();
+    // The window is 640 x 360 logical pixels: the cursor is scaled to the picture.
+    let logical = |p: [f32; 2]| (f64::from(p[0]) / 2.0, f64::from(p[1]) / 2.0);
+    let (x, y) = logical(from);
+    game.cursor(x, y, 640.0, 360.0);
+    game.input(Input::MouseLeft, true);
+    let (x, y) = logical(to);
+    game.cursor(x, y, 640.0, 360.0);
+    assert_eq!(game.inventory_frame(1280, 720).unwrap().dragging, Some(rifle));
+    game.input(Input::MouseLeft, false);
+    // The move is the agent's command, `who` the player, in the journal as sent.
+    let journal = game.session().journal().unwrap().entries.clone();
+    let last = journal.last().unwrap();
+    assert_eq!(last.command, "inventory.move");
+    assert_eq!(
+        last.params,
+        json!({"who": marine.0, "item": rifle, "to": {"container": marine.0, "slot": "primary"}})
+    );
+    let state = game.session_mut().run("ui.state", &json!({})).unwrap();
+    assert_eq!(state["moving"][0]["item"]["id"], json!(rifle), "{state}");
+    // No round was fired by the press: the screen had the button.
+    assert_eq!(stored_input(&mut game)["fire"], json!(false));
+}

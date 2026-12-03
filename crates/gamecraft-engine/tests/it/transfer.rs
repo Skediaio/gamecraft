@@ -56,7 +56,7 @@ fn curve() -> Value {
 /// on its back and a rifle in its primary slot; `Insurgent` 1.5 m east of it with a rig on and a
 /// rifle of its own, lootable while down; and a radio lying on the ground a step to the west.
 /// Every item has a neutral id.
-fn loot_world() -> Session {
+pub(crate) fn loot_world() -> Session {
     let mut w = World::new("Loot", 3);
     w.terrain = Some(Terrain {
         size_m: 128.0,
@@ -175,12 +175,12 @@ fn loot_world() -> Session {
 }
 
 /// The id of the entity called `name`.
-fn id_of(s: &Session, name: &str) -> u64 {
+pub(crate) fn id_of(s: &Session, name: &str) -> u64 {
     s.current_world().find(name).unwrap().0
 }
 
 /// The id of the item of prefab `prefab` held anywhere in `holder`'s tree (the first found).
-fn item_of(s: &mut Session, holder: &str, prefab: &str) -> u64 {
+pub(crate) fn item_of(s: &mut Session, holder: &str, prefab: &str) -> u64 {
     fn walk(slots: &Value, prefab: &str) -> Option<u64> {
         for slot in slots.as_array()? {
             for item in slot["items"].as_array()? {

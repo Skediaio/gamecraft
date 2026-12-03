@@ -194,6 +194,30 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
                      says {profile, drawn}. Left out: no HUD (design/hud.md).",
                 ),
                 param(
+                    "ui",
+                    T::String,
+                    "A screen of the window to draw over the picture: \"inventory\", the \
+                     inventory screen of the character `for` with the container `other` (or the \
+                     ground within reach) as ui.state reports it, drawn in the window's way with \
+                     the pack's layout (design/ui.md); the answer's `ui` says {screen, drawn}. \
+                     Left out: no screen.",
+                )
+                .allowed(&["inventory"]),
+                param(
+                    "for",
+                    T::Entity,
+                    "With `ui`: the character whose screen it is, its id or name. Default: the \
+                     open screen's, else the character the picture follows, else the first \
+                     character of the world.",
+                ),
+                param(
+                    "other",
+                    T::Entity,
+                    "With `ui`: the container of the other pane, its id or name, within the \
+                     character's reach. Default: the open screen's when it is that character's, \
+                     else the ground within reach.",
+                ),
+                param(
                     "exposure",
                     T::Number,
                     "This picture's exposure compensation in stops on top of the automatic \
@@ -797,6 +821,67 @@ impl Host {
             }
             None => None,
         };
+        // The inventory screen over the picture: what the engine says it shows, with the
+        // pack's layout.
+        let ui = match p.str("ui").map_err(strip_owner)? {
+            Some("inventory") => {
+                let world = self.session.current_world();
+                let entity = |key: &str| -> Result<Option<EntityId>, String> {
+                    match p.get(key) {
+                        None | Some(Value::Null) => Ok(None),
+                        Some(Value::Number(n)) => n
+                            .as_u64()
+                            .map(EntityId)
+                            .filter(|id| world.entity(*id).is_some())
+                            .map(Some)
+                            .ok_or_else(|| format!("`{key}`: no entity has the id {n}")),
+                        Some(Value::String(name)) => {
+                            world.find(name).map(Some).map_err(|e| format!("`{key}`: {e}"))
+                        }
+                        Some(_) => Err(format!("`{key}` must be an entity id or name")),
+                    }
+                };
+                let open = self.session.ui_open_for();
+                let who = match entity("for")? {
+                    Some(id) => id,
+                    None => open
+                        .map(|(w, _)| w)
+                        .or_else(|| camera.followed().map(|(id, _)| id))
+                        .or_else(|| self.session.hud_default_player())
+                        .ok_or("`for`: the world has no character whose screen to draw")?,
+                };
+                let other = match entity("other")? {
+                    Some(id) => Some(id),
+                    None => open.filter(|(w, _)| *w == who).and_then(|(_, o)| o),
+                };
+                let view = self
+                    .session
+                    .ui_view_for(who, other)
+                    .map_err(|why| format!("`ui`: {why}"))?;
+                Some(crate::host::UiRequest {
+                    view,
+                    layout: self.session.inventory_layout(),
+                })
+            }
+            Some(other) => {
+                return Err(format!("`ui` is {other:?}; the screens are inventory"));
+            }
+            None => {
+                if p.get("for").is_some() || p.get("other").is_some() {
+                    return Err("`for` and `other` go with `ui`: \"inventory\"".into());
+                }
+                None
+            }
+        };
+        let ui_info = ui.as_ref().map(|u| {
+            let items = |pane: &gamecraft_project::inventory_ui::PaneView| {
+                pane.ground.len() + pane.slots.iter().map(|s| s.items.len()).sum::<usize>()
+            };
+            json!({
+                "screen": u.view.screen,
+                "drawn": items(&u.view.own) + items(&u.view.other) + u.view.moving.len(),
+            })
+        });
         let hud_info = hud.as_ref().map(|h| {
             json!({
                 "profile": h.shown.profile.id,
@@ -841,6 +926,7 @@ impl Host {
                 .unwrap_or_default(),
             tick: self.session.live().map_or(0, gamecraft_sim::Sim::tick),
             hud,
+            ui,
         };
         #[cfg(not(target_arch = "wasm32"))]
         self.provide_assets();
@@ -893,6 +979,9 @@ impl Host {
         out.insert("height".into(), json!(height));
         if let Some(info) = hud_info {
             out.insert("hud".into(), info);
+        }
+        if let Some(info) = ui_info {
+            out.insert("ui".into(), info);
         }
         Ok(Value::Object(out))
     }

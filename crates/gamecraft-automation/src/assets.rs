@@ -745,6 +745,8 @@ impl Host {
         }
         // The images of the HUD profiles, once.
         wanted.extend(self.session.hud_images());
+        // And the inventory screen's: its layout's backgrounds and the items' icons.
+        wanted.extend(self.session.ui_images());
         for path in wanted {
             if self.provided.contains(&path) {
                 continue;

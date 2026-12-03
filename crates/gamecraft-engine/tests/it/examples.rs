@@ -146,12 +146,26 @@ fn session_with_parts(playing: bool) -> Session {
 /// Commands whose example needs a container with an item in it (`common::with_inventory`).
 const NEEDS_INVENTORY: &str = "inventory.";
 
+/// Commands of the window's screens: they need a character with an inventory.
+const NEEDS_SCREEN: &str = "ui.";
+
 fn session_for(name: &str, scope: Scope) -> Session {
     let needs_timer = name.starts_with(NEEDS_TIMER) && name != "timer.add";
     if needs_timer {
         session_with_timer(scope == Scope::Play)
     } else if name.starts_with(NEEDS_INVENTORY) {
         common::with_inventory(scope == Scope::Play)
+    } else if name.starts_with(NEEDS_SCREEN) {
+        // The screen's commands act on the inventory of Scout; `ui.act` on its open screen.
+        let mut s = common::with_inventory(scope == Scope::Play);
+        if name == "ui.act" {
+            s.run(
+                "ui.open",
+                &serde_json::json!({"screen": "inventory", "for": "Scout"}),
+            )
+            .unwrap();
+        }
+        s
     } else if name.starts_with(NEEDS_PARTS) {
         session_with_parts(scope == Scope::Play)
     } else if name.starts_with(NEEDS_BODY) {

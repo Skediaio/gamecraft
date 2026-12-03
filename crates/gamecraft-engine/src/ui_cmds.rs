@@ -1,0 +1,898 @@
+//! The window's screens, on the engine's side (`docs/design/ui.md`): the inventory screen that
+//! is open, for whom and with what as its other pane, the pack's layout of it, what it shows
+//! ([`ScreenView`], worked out from the world), and the operations a person makes on it
+//! ([`ScreenOp`]), with the commands `ui.open`, `ui.close`, `ui.state` and `ui.act`.
+//!
+//! **The screen has no door of its own into the world.** Every operation becomes the
+//! `inventory.move`, `inventory.pickup` or `inventory.drop` with `who` = the player that an
+//! agent would send, run as if sent from outside ([`Session::run_as_sent`]): the journal holds
+//! the same entries, entry for entry, and the state hash moves as it would.
+//!
+//! **The screen is the window's, not the world's.** Whether it is open, its last refusal and
+//! the progress it shows live in the session beside the HUD's choice of profile; nothing of it
+//! is in the world, the state hash or the journal, and the simulation runs on while it is open
+//! (the window sends the player's movement as zero and no fire meanwhile). After every tick the
+//! screen closes when the player is down or gone, or when the other container went out of the
+//! player's reach, was removed or stopped being lootable to it.
+
+use crate::error::{CommandError, bad, failed};
+use crate::params::Params;
+use crate::session::{Handler, Registration, Session};
+use crate::spec::{CommandSpec, ParamType as T, param, spec};
+use gamecraft_project::inventory_ui::{
+    ItemView, Layout, MovingView, Pane, PaneKind, PaneView, REASONS, RefusalView, SCREENS,
+    ScreenOp, ScreenView, SlotView,
+};
+use gamecraft_sim::{DT, Event, EventKind};
+use gamecraft_world::inventory::NESTING_MAX;
+use gamecraft_world::{Entity, EntityId, MassNotes, World};
+use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+/// The commands of this module.
+pub(crate) const SPECS: &[Registration] = &[
+    Registration {
+        spec: open_spec,
+        handler: Handler::Play(open),
+    },
+    Registration {
+        spec: close_spec,
+        handler: Handler::Play(close),
+    },
+    Registration {
+        spec: state_spec,
+        handler: Handler::Query(state),
+    },
+    Registration {
+        spec: act_spec,
+        handler: Handler::Play(act),
+    },
+];
+
+/// Most items `take_all` moves in one go (the queue of a character holds 8 under way; the
+/// rest are refused `busy`, and the screen shows the last refusal).
+pub const TAKE_ALL_MAX: usize = 64;
+
+/// The open inventory screen.
+#[derive(Clone, Debug)]
+struct Open {
+    /// The player.
+    who: EntityId,
+    /// The container of the other pane; `None`: the ground within reach.
+    other: Option<EntityId>,
+    /// The last refusal, shown until the next operation that goes through.
+    refusal: Option<RefusalView>,
+    /// When each move under way of the player was first seen, ticks: its progress.
+    started: BTreeMap<EntityId, u64>,
+}
+
+/// The window's screens: the layout of the inventory screen and the one open. Outside the
+/// world, the hash and the journal.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Screen {
+    layout: Option<Arc<Layout>>,
+    open: Option<Open>,
+    /// Why the last screen closed by itself (`out_of_reach`, `down`, `gone`, `not_lootable`),
+    /// until the next opens.
+    closed: Option<String>,
+}
+
+impl Session {
+    /// Hands over the layout of the inventory screen of the open project
+    /// ([`gamecraft_project::Project::inventory_layout`]); `None` draws plain lists.
+    pub fn set_inventory_layout(&mut self, layout: Option<Arc<Layout>>) {
+        self.ui.layout = layout;
+    }
+
+    /// The layout of the inventory screen, when a pack has one.
+    pub fn inventory_layout(&self) -> Option<Arc<Layout>> {
+        self.ui.layout.clone()
+    }
+
+    /// The player and the other container of the open inventory screen; `None` when it is
+    /// closed.
+    pub fn ui_open_for(&self) -> Option<(EntityId, Option<EntityId>)> {
+        self.ui.open.as_ref().map(|o| (o.who, o.other))
+    }
+
+    /// Why the last inventory screen closed by itself, until another opens.
+    pub fn ui_closed_because(&self) -> Option<&str> {
+        self.ui.closed.as_deref()
+    }
+
+    /// Opens the inventory screen of `who` with `other` as the other pane (`None`: the ground
+    /// within reach): what `ui.open` does. Refused with a sentence naming the parameter.
+    pub fn ui_open(&mut self, who: EntityId, other: Option<EntityId>) -> Result<(), String> {
+        check_open(self.current_world(), who, other)?;
+        self.ui.open = Some(Open {
+            who,
+            other,
+            refusal: None,
+            started: BTreeMap::new(),
+        });
+        self.ui.closed = None;
+        self.ui_note_moves();
+        Ok(())
+    }
+
+    /// Closes the inventory screen; whether it was open.
+    pub fn ui_close(&mut self) -> bool {
+        self.ui.open.take().is_some()
+    }
+
+    /// What the open inventory screen shows now; `None` when it is closed.
+    pub fn ui_view(&self) -> Option<ScreenView> {
+        let open = self.ui.open.as_ref()?;
+        let mut view = screen_view(self, open.who, open.other, &open.started).ok()?;
+        view.refusal = open.refusal.clone();
+        Some(view)
+    }
+
+    /// What the inventory screen of `who` with `other` would show now, open or not: what a
+    /// picture of it draws (`view.render {ui}`). The open screen's refusal shows when it is
+    /// that screen.
+    pub fn ui_view_for(&self, who: EntityId, other: Option<EntityId>) -> Result<ScreenView, String> {
+        check_open(self.current_world(), who, other)?;
+        let open = self
+            .ui
+            .open
+            .as_ref()
+            .filter(|o| o.who == who && o.other == other);
+        let empty = BTreeMap::new();
+        let mut view = screen_view(self, who, other, open.map_or(&empty, |o| &o.started))?;
+        view.refusal = open.and_then(|o| o.refusal.clone());
+        Ok(view)
+    }
+
+    /// The images the inventory screen may show, paths inside `assets/`: the layout's and
+    /// every item icon of the world and its prefabs. What a host hands the renderer.
+    pub fn ui_images(&self) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .ui
+            .layout
+            .as_ref()
+            .map(|l| l.images().into_iter().map(str::to_string).collect())
+            .unwrap_or_default();
+        let world = self.current_world();
+        let icons = world
+            .entities()
+            .filter_map(|e| e.item().and_then(|i| i.icon.clone()))
+            .chain(world.prefabs.iter().filter_map(|p| {
+                p.components.iter().find_map(|c| match c {
+                    gamecraft_world::Component::Item(i) => i.icon.clone(),
+                    _ => None,
+                })
+            }));
+        for icon in icons {
+            if !out.contains(&icon) {
+                out.push(icon);
+            }
+        }
+        out
+    }
+
+    /// Does what a person asks of the open inventory screen: the commands an agent would send
+    /// for it (`inventory.move`, `inventory.pickup`, `inventory.drop` with `who` = the player),
+    /// each recorded in the journal as if sent. Answers each command with its params and its
+    /// result or error; a refusal is kept and shown until an operation goes through. An error
+    /// for a closed screen or an item the screen does not show.
+    pub fn ui_apply(&mut self, op: &ScreenOp) -> Result<Vec<Value>, String> {
+        let Some(open) = self.ui.open.clone() else {
+            return Err("no screen is open; open the inventory screen with ui.open".into());
+        };
+        let view = screen_view(self, open.who, open.other, &open.started)?;
+        let sends = plan(self.current_world(), &view, &open, op)?;
+        let mut out = Vec::new();
+        for (command, params) in sends {
+            let outcome = self.run_as_sent(command, &params);
+            let mut entry = Map::new();
+            entry.insert("command".into(), json!(command));
+            entry.insert("params".into(), params.clone());
+            match outcome {
+                Ok(result) => {
+                    entry.insert("ok".into(), json!(true));
+                    entry.insert("result".into(), result);
+                    if let Some(o) = self.ui.open.as_mut() {
+                        o.refusal = None;
+                    }
+                }
+                Err(e) => {
+                    entry.insert("ok".into(), json!(false));
+                    entry.insert("error".into(), json!(e.to_string()));
+                    let refusal = self.refusal_of(&e, params.get("item").and_then(Value::as_u64));
+                    if let Some(o) = self.ui.open.as_mut() {
+                        o.refusal = Some(refusal);
+                    }
+                }
+            }
+            out.push(Value::Object(entry));
+        }
+        self.ui_note_moves();
+        Ok(out)
+    }
+
+    /// A refusal as the screen shows it: the reason when the error names one, the layout's
+    /// words for it, else the engine's sentence.
+    fn refusal_of(&self, e: &CommandError, item: Option<u64>) -> RefusalView {
+        let message = e.to_string();
+        let reason = match e {
+            CommandError::Refused(m) => m
+                .split(": ")
+                .next()
+                .filter(|r| REASONS.contains(r))
+                .map(str::to_string),
+            _ => None,
+        };
+        refusal_view(self.ui.layout.as_deref(), reason, message, item)
+    }
+
+    /// Remembers when the player's moves under way were first seen, for their progress, and
+    /// forgets the ones that landed.
+    fn ui_note_moves(&mut self) {
+        let now = self.live().map_or(0, gamecraft_sim::Sim::tick);
+        let Some(who) = self.ui.open.as_ref().map(|o| o.who) else {
+            return;
+        };
+        let items: Vec<EntityId> = self
+            .current_world()
+            .transfers_of(who)
+            .iter()
+            .map(|t| t.item)
+            .collect();
+        if let Some(open) = self.ui.open.as_mut() {
+            open.started.retain(|item, _| items.contains(item));
+            for item in items {
+                open.started.entry(item).or_insert(now);
+            }
+        }
+    }
+}
+
+fn refusal_view(
+    layout: Option<&Layout>,
+    reason: Option<String>,
+    message: String,
+    item: Option<u64>,
+) -> RefusalView {
+    let text = match layout {
+        Some(l) => l.refusal_text(reason.as_deref(), &message),
+        None => message.clone(),
+    };
+    RefusalView {
+        reason,
+        text,
+        message,
+        item,
+    }
+}
+
+/// What a tick's events mean for the open screen: a move of the player that failed when it
+/// landed is the refusal shown; then the screen closes when its other went out of reach.
+pub(crate) fn note(session: &mut Session, events: &[Event]) {
+    let Some(who) = session.ui.open.as_ref().map(|o| o.who) else {
+        return;
+    };
+    for event in events {
+        if let EventKind::InventoryFailed {
+            who: w,
+            item,
+            reason,
+            message,
+        } = &event.kind
+            && *w == who
+        {
+            let refusal = refusal_view(
+                session.ui.layout.as_deref(),
+                Some(reason.clone()),
+                format!("{reason}: {message}"),
+                Some(item.0),
+            );
+            if let Some(open) = session.ui.open.as_mut() {
+                open.refusal = Some(refusal);
+            }
+        }
+    }
+    session.ui_note_moves();
+    let Some(open) = session.ui.open.as_ref() else {
+        return;
+    };
+    if let Err(why) = still_open(session.current_world(), open.who, open.other) {
+        session.ui.open = None;
+        session.ui.closed = Some(why.to_string());
+    }
+}
+
+/// Whether the screen of `who` with `other` stays open: the reason it closes, if not.
+fn still_open(world: &World, who: EntityId, other: Option<EntityId>) -> Result<(), &'static str> {
+    let Some(player) = world.entity(who) else {
+        return Err("gone");
+    };
+    if player.is_down() {
+        return Err("down");
+    }
+    if let Some(other) = other {
+        if world.entity(other).is_none() {
+            return Err("gone");
+        }
+        if let Err(e) = world.access_check(who, other) {
+            let text = e.to_string();
+            return Err(if text.starts_with("out_of_reach") {
+                "out_of_reach"
+            } else if text.starts_with("not_lootable") {
+                "not_lootable"
+            } else if text.starts_with("down") {
+                "down"
+            } else {
+                "not_lootable"
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Whether the inventory screen of `who` with `other` can open: a character with a container
+/// that is not down, and another container it may reach and take from.
+fn check_open(world: &World, who: EntityId, other: Option<EntityId>) -> Result<(), String> {
+    let player = world
+        .entity(who)
+        .ok_or_else(|| format!("`for`: no entity has the id {who}"))?;
+    if player.character().is_none() {
+        return Err(format!("`for`: entity {who} is no character"));
+    }
+    if player.container().is_none() {
+        return Err(format!(
+            "`for`: character {who} has no `container` component, so it has no inventory to \
+             show"
+        ));
+    }
+    if player.is_down() {
+        return Err(format!("`for`: character {who} is down and acts on nothing"));
+    }
+    if let Some(other) = other {
+        if other == who {
+            return Err("`other` is the player itself; leave it out for the ground".into());
+        }
+        let entity = world
+            .entity(other)
+            .ok_or_else(|| format!("`other`: no entity has the id {other}"))?;
+        if entity.container().is_none() {
+            return Err(format!(
+                "`other`: entity {other} has no `container` component; leave `other` out to \
+                 show the ground within reach"
+            ));
+        }
+        world
+            .access_check(who, other)
+            .map_err(|e| format!("`other`: {e}"))?;
+    }
+    Ok(())
+}
+
+/// The name of an entity for people: its own, else its prefab's id, else its id.
+fn name_of(e: &Entity) -> String {
+    if !e.name.trim().is_empty() {
+        e.name.clone()
+    } else if let Some(prefab) = &e.prefab {
+        prefab.clone()
+    } else {
+        format!("entity {}", e.id.0)
+    }
+}
+
+/// What the screen shows of the items, given the HUD profile's words for a magazine's feel and
+/// whether it shows rounds.
+struct Show<'a> {
+    world: &'a World,
+    profile: Option<Arc<gamecraft_project::hud::Profile>>,
+    notes: MassNotes,
+}
+
+impl Show<'_> {
+    fn item(&mut self, id: EntityId, held: bool) -> Option<ItemView> {
+        let e = self.world.entity(id)?;
+        let item = e.item();
+        let mut view = ItemView {
+            id: id.0,
+            name: name_of(e),
+            prefab: e.prefab.clone(),
+            icon: item.and_then(|i| i.icon.clone()),
+            count: item.map_or(1, |i| i.count),
+            mass_kg: self.world.carried_mass_kg(id, &mut self.notes),
+            held,
+            ..ItemView::default()
+        };
+        if let Some(magazine) = e.magazine() {
+            let rounds = u32::try_from(magazine.round_count()).unwrap_or(u32::MAX);
+            let share = if magazine.capacity > 0 {
+                (f64::from(rounds) / f64::from(magazine.capacity)).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            if let Some(profile) = &self.profile {
+                view.feel = profile.magazine_feel(share).map(str::to_string);
+                if profile.inventory_rounds {
+                    view.rounds = Some(rounds);
+                    view.capacity = Some(magazine.capacity);
+                }
+            }
+        }
+        Some(view)
+    }
+
+    /// The slots of `holder` and, after each, the slots of the container items in it, in tree
+    /// order. Hidden slots (a weapon's well) are left out; items under way are not listed.
+    fn slots(&mut self, holder: &Entity, depth: u32, of: Option<String>, out: &mut Vec<SlotView>) {
+        let Some(container) = holder.container() else {
+            return;
+        };
+        for slot in container.slots.iter().filter(|s| !s.hidden) {
+            let held = container.held.as_deref() == Some(slot.name.as_str());
+            let items: Vec<ItemView> = slot
+                .items
+                .iter()
+                .filter(|id| !self.world.is_moving(**id))
+                .filter_map(|id| self.item(*id, held))
+                .collect();
+            out.push(SlotView {
+                container: holder.id.0,
+                slot: slot.name.clone(),
+                depth,
+                of: of.clone(),
+                worn: slot.worn,
+                weapon_key: slot.weapon_key,
+                items,
+                max_count: slot.max_count,
+            });
+            if (depth as usize) + 1 >= NESTING_MAX {
+                continue;
+            }
+            for id in &slot.items {
+                if self.world.is_moving(*id) {
+                    continue;
+                }
+                if let Some(inner) = self.world.entity(*id)
+                    && inner.container().is_some()
+                {
+                    self.slots(inner, depth + 1, Some(name_of(inner)), out);
+                }
+            }
+        }
+    }
+
+    fn container_pane(&mut self, holder: &Entity) -> PaneView {
+        let mut slots = Vec::new();
+        self.slots(holder, 0, None, &mut slots);
+        PaneView {
+            kind: PaneKind::Container,
+            entity: Some(holder.id.0),
+            title: name_of(holder),
+            slots,
+            ground: Vec::new(),
+            mass_kg: self.world.carried_mass_kg(holder.id, &mut self.notes),
+        }
+    }
+}
+
+/// What the inventory screen of `who` with `other` shows now.
+fn screen_view(
+    session: &Session,
+    who: EntityId,
+    other: Option<EntityId>,
+    started: &BTreeMap<EntityId, u64>,
+) -> Result<ScreenView, String> {
+    let world = session.current_world();
+    let player = world
+        .entity(who)
+        .ok_or_else(|| format!("no entity has the id {who}"))?;
+    let profile = session.hud_profile(&session.hud_current_id());
+    let mut show = Show {
+        world,
+        profile,
+        notes: MassNotes::default(),
+    };
+    let own = show.container_pane(player);
+    let other = match other.and_then(|id| world.entity(id)) {
+        Some(holder) => show.container_pane(holder),
+        None => {
+            let reach = World::reach_m_of(player);
+            let found = world
+                .find_in_reach(who, reach)
+                .map(|f| f.ground)
+                .unwrap_or_default();
+            let ground: Vec<ItemView> = found
+                .into_iter()
+                .filter(|id| !world.is_moving(*id))
+                .filter_map(|id| show.item(id, false))
+                .collect();
+            let mass_kg = ground.iter().map(|i| i.mass_kg).sum();
+            PaneView {
+                kind: PaneKind::Ground,
+                entity: None,
+                title: "Ground".into(),
+                slots: Vec::new(),
+                ground,
+                mass_kg,
+            }
+        }
+    };
+    let now = session.live().map_or(0, gamecraft_sim::Sim::tick);
+    let moving = world
+        .transfers_of(who)
+        .iter()
+        .filter_map(|t| {
+            let item = show.item(t.item, false)?;
+            let start = started.get(&t.item).copied().unwrap_or(now).min(now);
+            let span = t.done_tick.saturating_sub(start);
+            let progress = if span == 0 {
+                1.0
+            } else {
+                (now.saturating_sub(start) as f64 / span as f64).clamp(0.0, 1.0)
+            };
+            Some(MovingView {
+                item,
+                by: who.0,
+                kind: t.kind.name().to_string(),
+                to_container: t.to.as_ref().map(|to| to.container.0),
+                to_slot: t.to.as_ref().map(|to| to.slot.clone()),
+                done_at_s: t.done_tick as f64 * DT,
+                progress,
+            })
+        })
+        .collect();
+    Ok(ScreenView {
+        screen: "inventory".into(),
+        who: who.0,
+        own,
+        other,
+        moving,
+        refusal: None,
+        time_s: session.live().map_or(0.0, gamecraft_sim::Sim::time_s),
+    })
+}
+
+/// The first slot of `container` among `names` that takes `item` now; else the first of them
+/// (its refusal then says why), `None` for no names.
+fn slot_for(world: &World, item: EntityId, container: EntityId, names: &[String]) -> Option<String> {
+    let units = world.entity(item).and_then(Entity::item).map_or(1, |i| i.count);
+    names
+        .iter()
+        .find(|name| world.check_stow(item, container, name, units).is_ok())
+        .or_else(|| names.first())
+        .cloned()
+}
+
+/// The commands an operation comes to: `(command, params)`, in order; nothing for one that
+/// asks for what is so already (an own item dragged onto the own pane).
+fn plan(
+    world: &World,
+    view: &ScreenView,
+    open: &Open,
+    op: &ScreenOp,
+) -> Result<Vec<(&'static str, Value)>, String> {
+    let who = open.who.0;
+    let shown = |item: u64| -> Result<Pane, String> {
+        view.pane_of(item).ok_or_else(|| {
+            format!("`item`: item {item} is not on the screen; ui.state lists what it shows")
+        })
+    };
+    let to_pane = |item: u64, pane: Pane| -> Result<Vec<(&'static str, Value)>, String> {
+        let from = shown(item)?;
+        let id = EntityId(item);
+        let on_ground = world.inside(id).is_none();
+        match pane {
+            Pane::Own => {
+                if from == Pane::Own {
+                    return Ok(Vec::new());
+                }
+                if on_ground {
+                    return Ok(vec![("inventory.pickup", json!({"who": who, "item": item}))]);
+                }
+                let container = world
+                    .entity(open.who)
+                    .and_then(Entity::container)
+                    .ok_or("the player has no container")?;
+                let names: Vec<String> = if container.pickup_order.is_empty() {
+                    container
+                        .slots
+                        .iter()
+                        .filter(|s| !s.hidden)
+                        .map(|s| s.name.clone())
+                        .collect()
+                } else {
+                    container.pickup_order.clone()
+                };
+                let slot = slot_for(world, id, open.who, &names)
+                    .ok_or("the player's container has no slots to take it")?;
+                Ok(vec![(
+                    "inventory.move",
+                    json!({"who": who, "item": item, "to": {"container": who, "slot": slot}}),
+                )])
+            }
+            Pane::Other => {
+                if from == Pane::Other {
+                    return Ok(Vec::new());
+                }
+                match open.other {
+                    None => Ok(vec![("inventory.drop", json!({"who": who, "item": item}))]),
+                    Some(other) => {
+                        let names: Vec<String> = world
+                            .entity(other)
+                            .and_then(Entity::container)
+                            .map(|c| {
+                                c.slots
+                                    .iter()
+                                    .filter(|s| !s.hidden)
+                                    .map(|s| s.name.clone())
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        let slot = slot_for(world, id, other, &names)
+                            .ok_or("the other container has no slots to put it in")?;
+                        Ok(vec![(
+                            "inventory.move",
+                            json!({"who": who, "item": item,
+                                   "to": {"container": other.0, "slot": slot}}),
+                        )])
+                    }
+                }
+            }
+        }
+    };
+    match op {
+        ScreenOp::Move { item, to } => {
+            shown(*item)?;
+            let target = json!({"container": to.container, "slot": to.slot});
+            if world.inside(EntityId(*item)).is_none() {
+                Ok(vec![(
+                    "inventory.pickup",
+                    json!({"who": who, "item": item, "to": target}),
+                )])
+            } else {
+                Ok(vec![(
+                    "inventory.move",
+                    json!({"who": who, "item": item, "to": target}),
+                )])
+            }
+        }
+        ScreenOp::ToPane { item, pane } => to_pane(*item, *pane),
+        ScreenOp::Activate { item } => {
+            let other_side = match shown(*item)? {
+                Pane::Own => Pane::Other,
+                Pane::Other => Pane::Own,
+            };
+            to_pane(*item, other_side)
+        }
+        ScreenOp::Take { item } => to_pane(*item, Pane::Own),
+        ScreenOp::TakeAll => {
+            let mut out = Vec::new();
+            for item in view.takeable().into_iter().take(TAKE_ALL_MAX) {
+                out.extend(to_pane(item, Pane::Own)?);
+            }
+            Ok(out)
+        }
+        ScreenOp::Drop { item } => {
+            shown(*item)?;
+            if world.inside(EntityId(*item)).is_none() {
+                return Ok(Vec::new());
+            }
+            Ok(vec![("inventory.drop", json!({"who": who, "item": item}))])
+        }
+    }
+}
+
+/// `ui.state`'s answer.
+fn state_json(session: &Session) -> Value {
+    let layout = session.ui.layout.is_some();
+    match session.ui.open.as_ref() {
+        Some(open) => {
+            let mut out = Map::new();
+            out.insert("open".into(), json!(true));
+            out.insert("screen".into(), json!("inventory"));
+            out.insert("for".into(), json!(open.who.0));
+            out.insert("other".into(), json!(open.other.map(|o| o.0)));
+            out.insert("layout".into(), json!(layout));
+            match session.ui_view() {
+                Some(view) => {
+                    out.insert(
+                        "panes".into(),
+                        json!({"own": view.own, "other": view.other}),
+                    );
+                    out.insert("moving".into(), json!(view.moving));
+                    out.insert("refusal".into(), json!(view.refusal));
+                    out.insert("time_s".into(), json!(view.time_s));
+                }
+                None => {
+                    out.insert("panes".into(), Value::Null);
+                }
+            }
+            Value::Object(out)
+        }
+        None => json!({
+            "open": false,
+            "screen": Value::Null,
+            "layout": layout,
+            "closed": session.ui.closed,
+        }),
+    }
+}
+
+fn open_spec() -> CommandSpec {
+    spec(
+        "ui.open",
+        "Open Screen",
+        "Opens the window's inventory screen for a character: the own pane is its container \
+         tree (worn slots, what they hold, weapon slots, the held one marked), the other pane \
+         the container given in `other` (a body, a crate) or, without it, the items lying on the \
+         ground within its reach. The screen is the window's, not the world's: not in the \
+         state hash or the journal, and the simulation runs on (the window sends no movement \
+         and no fire while it is open). It closes by itself after a tick in which the character \
+         is down or gone, or the other went out of reach, was removed or is no longer lootable \
+         (ui.state's `closed` says why). Refused, naming the parameter, for a character without \
+         a container or down, and for another container out of reach or not lootable.",
+        vec![
+            param(
+                "screen",
+                T::String,
+                "The screen to open: \"inventory\".",
+            )
+            .required()
+            .allowed(&SCREENS),
+            param(
+                "for",
+                T::Entity,
+                "The character whose screen it is: its id or name. Default: the first character \
+                 of the world, as the window follows it.",
+            ),
+            param(
+                "other",
+                T::Entity,
+                "The container of the other pane: its id or name, within the character's reach \
+                 and lootable to it. Left out: the ground within reach.",
+            ),
+        ],
+        "ui.state's answer",
+        json!({"screen": "inventory", "for": "Scout"}),
+    )
+    .play()
+}
+
+fn open(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
+    let screen = p
+        .str("screen")?
+        .ok_or_else(|| bad("missing `screen`: \"inventory\""))?;
+    if !SCREENS.contains(&screen) {
+        return Err(bad(format!(
+            "`screen` is {:?}; the screens are {}",
+            crate::spec::excerpt(screen),
+            SCREENS.join(", ")
+        )));
+    }
+    let world = session.current_world();
+    let who = match p.entity_named("for", world)? {
+        Some(id) => id,
+        None => session
+            .hud_default_player()
+            .ok_or_else(|| failed("`for`: the world has no character to open the screen of"))?,
+    };
+    let other = p.entity_named("other", session.current_world())?;
+    session.ui_open(who, other).map_err(failed)?;
+    Ok(state_json(session))
+}
+
+fn close_spec() -> CommandSpec {
+    spec(
+        "ui.close",
+        "Close Screen",
+        "Closes the window's open screen (the inventory screen), as its key or Escape does. \
+         Nothing in the world changes; moves the screen started go on.",
+        vec![],
+        "{open: false, was_open}",
+        json!({}),
+    )
+    .play()
+}
+
+fn close(session: &mut Session, _p: Params<'_>) -> Result<Value, CommandError> {
+    let was = session.ui_close();
+    Ok(json!({"open": false, "was_open": was}))
+}
+
+fn state_spec() -> CommandSpec {
+    spec(
+        "ui.state",
+        "Screen State",
+        "What the window's open screen shows now, without pixels: the inventory screen's \
+         character and other container, its two panes (each slot in tree order with its \
+         container, name, depth, the item it belongs to, whether worn, its weapon key and the \
+         items in it; the ground pane's items), each item with its id, name, icon, count, mass \
+         and a magazine's weight by feel in the words of the HUD profile in use (its rounds \
+         only where the profile sets `inventory_rounds`), the player's moves under way with \
+         their progress, and the last refusal with the pack's words for its reason. What the \
+         renderer draws is exactly this. Closed: `open` false and, when it closed by itself, \
+         why (`out_of_reach`, `down`, `gone`, `not_lootable`).",
+        vec![],
+        "{open, screen, for, other, layout (whether a pack lays it out), panes: {own, other: \
+         {kind (container | ground), entity, title, slots: [{container, slot, depth, of, worn, \
+         weapon_key, items: [{id, name, prefab, icon, count, mass_kg, feel, rounds, capacity, \
+         held}], max_count}], ground: [items], mass_kg}}, moving: [{item, by, kind, \
+         to_container, to_slot, done_at_s, progress}], refusal: {reason, text, message, item} | \
+         null, time_s}, or closed {open: false, screen: null, layout, closed}",
+        json!({}),
+    )
+    .query()
+}
+
+fn state(session: &Session, _p: Params<'_>) -> Result<Value, CommandError> {
+    Ok(state_json(session))
+}
+
+fn act_spec() -> CommandSpec {
+    spec(
+        "ui.act",
+        "Act On Screen",
+        "Does on the open inventory screen what a drag, a double click or a key does in the \
+         window: `move` (an item dragged onto a slot), `to_pane` (onto a pane: the first slot \
+         that takes it, the own container's `pickup_order` first, or the ground for a ground \
+         pane), `activate` (a double click: to the other pane), `take` (into the own pane), \
+         `take_all` (everything of the other pane, one move each) and `drop` (onto the ground). \
+         Each becomes the inventory.move, inventory.pickup or inventory.drop with `who` = the \
+         screen's character that an agent would send, recorded in the journal as sent; the \
+         screen has no other door. A refusal is kept as the screen's (ui.state's `refusal`).",
+        vec![
+            param(
+                "op",
+                T::String,
+                "What to do: move, to_pane, activate, take, take_all or drop.",
+            )
+            .required()
+            .allowed(&["move", "to_pane", "activate", "take", "take_all", "drop"]),
+            param(
+                "item",
+                T::Entity,
+                "The item: its id as ui.state lists it, or its name.",
+            ),
+            param(
+                "to",
+                T::Object,
+                "For move: the slot, {\"container\": id or name, \"slot\": name}.",
+            ),
+            param(
+                "pane",
+                T::String,
+                "For to_pane: \"own\" or \"other\".",
+            )
+            .allowed(&["own", "other"]),
+        ],
+        "{sent: [{command, params, ok, result | error}], refusal: {reason, text, message, item} \
+         | null}",
+        json!({"op": "take_all"}),
+    )
+    .play()
+}
+
+fn act(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
+    // Names stand for ids: the item and the target container.
+    let mut map = p.map_of().cloned().unwrap_or_default();
+    if let Some(item) = p.entity_named("item", session.current_world())? {
+        map.insert("item".into(), json!(item.0));
+    }
+    if let Some(Value::Object(to)) = map.get("to").cloned() {
+        let inner = Params::new(Some(&to));
+        let container = inner.entity("container", session.current_world()).map_err(|e| {
+            match e {
+                CommandError::Failed(m) => failed(format!("`to.container`: {m}")),
+                other => other,
+            }
+        })?;
+        if let Some(id) = container {
+            let mut to = to.clone();
+            to.insert("container".into(), json!(id.0));
+            map.insert("to".into(), Value::Object(to));
+        }
+    }
+    let op = ScreenOp::from_params(&map).map_err(bad)?;
+    let sent = session.ui_apply(&op).map_err(failed)?;
+    let refusal = session.ui.open.as_ref().and_then(|o| o.refusal.clone());
+    Ok(json!({"sent": sent, "refusal": refusal}))
+}

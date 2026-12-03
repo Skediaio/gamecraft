@@ -1684,6 +1684,9 @@ pub struct WorldRenderer {
     held_view: Option<HeldViewFrame>,
     /// What the HUD shows, drawn over the world and the held view ([`WorldRenderer::set_hud`]).
     hud: Option<crate::hud::HudFrame>,
+    /// The inventory screen, drawn over everything in the HUD's place while it is open
+    /// ([`WorldRenderer::set_inventory`]).
+    inventory: Option<crate::inventory::InventoryFrame>,
     /// The interface layer: egui's context and painters and the pack images it shows.
     ui: crate::ui::Ui,
     /// What could not be drawn of the held view in the last frame, as a sentence; `None` when
@@ -2274,6 +2277,7 @@ impl WorldRenderer {
             held_view: None,
             hud: None,
             ui: crate::ui::Ui::new(),
+            inventory: None,
             held_view_problem: None,
             map: None,
             map_problems: Vec::new(),
@@ -2519,6 +2523,33 @@ impl WorldRenderer {
         self.hud = frame;
     }
 
+    /// The inventory screen to draw over every live frame and picture from now on, or `None`
+    /// for none (`docs/design/ui.md`): its panes, laid out by the pack's layout
+    /// ([`crate::inventory`]), in the place of the HUD's widgets (its screen effects stay
+    /// under it). An image whose file was not handed over is not drawn and is a problem of the
+    /// frames ([`WorldRenderer::held_view_problem`]).
+    pub fn set_inventory(&mut self, frame: Option<crate::inventory::InventoryFrame>) {
+        self.inventory = frame;
+    }
+
+    /// The egui textures of `paths` that the files handed over have, by path.
+    fn ui_images(&mut self, paths: Vec<String>) -> BTreeMap<String, (egui::TextureId, [f32; 2])> {
+        let mut found = BTreeMap::new();
+        for path in paths {
+            if self
+                .sprite_textures
+                .size_of(&path, &self.asset_files)
+                .is_none()
+            {
+                continue;
+            }
+            if let Some(pixels) = self.sprite_textures.pixels(&path) {
+                found.insert(path.clone(), self.ui.image(&path, pixels));
+            }
+        }
+        found
+    }
+
     /// What to draw of a held item's view over every live frame ([`WorldRenderer::draw`]) and
     /// every picture ([`WorldRenderer::render`]) from now on, or `None` to draw nothing: the
     /// overlay over the whole target and the item's compass face
@@ -2589,23 +2620,27 @@ impl WorldRenderer {
         width: u32,
         height: u32,
     ) -> Option<(crate::ui::UiFrame, Vec<String>)> {
-        let frame = self.hud.clone()?;
-        if self.map.is_some() || !crate::hud::has_widgets(&frame) {
+        if self.map.is_some() {
             return None;
         }
-        let mut found: BTreeMap<String, (egui::TextureId, [f32; 2])> = BTreeMap::new();
-        for path in crate::hud::images(&frame) {
-            if self
-                .sprite_textures
-                .size_of(&path, &self.asset_files)
-                .is_none()
-            {
-                continue;
-            }
-            if let Some(pixels) = self.sprite_textures.pixels(&path) {
-                found.insert(path.clone(), self.ui.image(&path, pixels));
-            }
+        if let Some(screen) = self.inventory.clone() {
+            let found = self.ui_images(screen.images());
+            let mut problems = Vec::new();
+            let built = self.ui.run([width.max(1), height.max(1)], |_, painter| {
+                problems = crate::inventory::paint(
+                    painter,
+                    &screen,
+                    [width.max(1) as f32, height.max(1) as f32],
+                    &mut |path| found.get(path).copied(),
+                );
+            });
+            return Some((built, problems));
         }
+        let frame = self.hud.clone()?;
+        if !crate::hud::has_widgets(&frame) {
+            return None;
+        }
+        let found = self.ui_images(crate::hud::images(&frame));
         let mut problems = Vec::new();
         let built = self.ui.run([width.max(1), height.max(1)], |_, painter| {
             problems = crate::hud::paint(

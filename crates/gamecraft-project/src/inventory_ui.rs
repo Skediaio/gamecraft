@@ -1,0 +1,789 @@
+//! The inventory screen as data (`docs/design/ui.md`): a pack's layout of the screen, what the
+//! screen shows (its two panes, what is moving, the last refusal) and the operations a person
+//! makes on it. Pure: no files, no clock, no pixels.
+//!
+//! - **The layout** is the file `ui/inventory.json` of a pack ([`LAYOUT_FILE`]): a background
+//!   image per pane, the worn slots as boxes on a silhouette (`slot_boxes`, shares of the pane),
+//!   the size of the text, colours, and the words of the refusals (`reasons`). A later pack's
+//!   file replaces an earlier one's. Without any, the screen is plain lists. The file is
+//!   hostile input: every error names the file and the field ([`Layout::parse`]).
+//! - **What the screen shows** ([`ScreenView`]) is worked out by the engine from the world
+//!   (`ui.state` reports it) and drawn by the renderer, so the window and a headless picture
+//!   draw the same screen.
+//! - **The operations** ([`ScreenOp`]) are what a drag, a double click or a key on the screen
+//!   asks for; the engine turns each into `inventory.move`, `inventory.pickup` or
+//!   `inventory.drop` with `who` = the player, the screen's only door into the world.
+
+use crate::ProjectError;
+use crate::hud::{Color, Where, color, image_path, number, short_text, shown};
+use gamecraft_world::format::Format;
+use serde::Serialize;
+use serde_json::{Map, Value};
+use std::collections::BTreeMap;
+
+/// Where a pack keeps its layout of the inventory screen.
+pub const LAYOUT_FILE: &str = "ui/inventory.json";
+/// The key of the layout file's version.
+pub const LAYOUT_KEY: &str = "gamecraft_inventory";
+/// The version of the layout format this crate reads.
+pub const LAYOUT_VERSION: u32 = 1;
+/// The layout format: its version key and the version this engine reads.
+pub const LAYOUT_FORMAT: Format = Format {
+    kind: "an inventory screen layout",
+    key: LAYOUT_KEY,
+    current: LAYOUT_VERSION,
+    steps: &[],
+};
+/// Largest layout file, bytes.
+pub const MAX_LAYOUT_BYTES: usize = 64 * 1024;
+/// Most slot boxes of a pane.
+pub const MAX_SLOT_BOXES: usize = 32;
+/// The smallest and the largest text, shares of the frame's height (the height of capitals).
+pub const TEXT_SIZE_RANGE: [f64; 2] = [0.008, 0.06];
+/// The text size of a screen without a layout, shares of the frame's height.
+pub const DEFAULT_TEXT_SIZE: f64 = 0.018;
+/// The refusals a layout may word: the reasons of `inventory.move`, `inventory.pickup` and
+/// `inventory.drop` (`docs/design/inventory.md`).
+pub const REASONS: [&str; 12] = [
+    "not_accepted",
+    "full_count",
+    "full_volume",
+    "full_mass",
+    "cycle",
+    "too_deep",
+    "out_of_reach",
+    "not_lootable",
+    "down",
+    "busy",
+    "moving",
+    "missing",
+];
+
+/// The screens there are: `ui.open`'s `screen`.
+pub const SCREENS: [&str; 1] = ["inventory"];
+
+/// A pane of the screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Pane {
+    /// The player's own container tree.
+    Own,
+    /// The container opened, or the ground within reach.
+    Other,
+}
+
+impl Pane {
+    /// The pane's name, as `ui.state` says it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Pane::Own => "own",
+            Pane::Other => "other",
+        }
+    }
+
+    /// The pane `name` names.
+    pub fn parse(name: &str) -> Option<Pane> {
+        match name {
+            "own" => Some(Pane::Own),
+            "other" => Some(Pane::Other),
+            _ => None,
+        }
+    }
+}
+
+/// How one pane is laid out.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PaneLayout {
+    /// The image behind the pane (a silhouette for the own pane), inside `assets/`.
+    pub background: Option<String>,
+    /// The boxes of slots by slot name, `[x, y, w, h]` as shares of the pane: an item in that
+    /// slot of the pane's top container is drawn in its box, on the background.
+    pub slot_boxes: BTreeMap<String, [f64; 4]>,
+}
+
+/// The colours of the screen.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Colors {
+    /// The words.
+    pub text: Color,
+    /// Secondary words: slot names, masses, feel.
+    pub dim: Color,
+    /// Behind each pane.
+    pub panel: Color,
+    /// A slot's box and the bar of a slot's name.
+    pub slot: Color,
+    /// What the pointer is over, and what is dragged.
+    pub highlight: Color,
+    /// The line of a refusal.
+    pub refusal: Color,
+    /// The bar of a move in progress.
+    pub progress: Color,
+}
+
+impl Default for Colors {
+    fn default() -> Colors {
+        Colors {
+            text: [0.92, 0.92, 0.88, 1.0],
+            dim: [0.68, 0.68, 0.64, 1.0],
+            panel: [0.05, 0.06, 0.06, 0.82],
+            slot: [0.22, 0.24, 0.24, 0.85],
+            highlight: [0.95, 0.82, 0.45, 1.0],
+            refusal: [1.0, 0.55, 0.4, 1.0],
+            progress: [0.55, 0.8, 0.55, 1.0],
+        }
+    }
+}
+
+/// A pack's layout of the inventory screen (`ui/inventory.json`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Layout {
+    /// The own pane.
+    pub own: PaneLayout,
+    /// The other pane.
+    pub other: PaneLayout,
+    /// The height of the text's capitals, a share of the frame's height.
+    pub text_size: f64,
+    /// The colours.
+    pub colors: Colors,
+    /// The words of a refusal by its reason (`not_accepted`: "Does not fit").
+    pub reasons: BTreeMap<String, String>,
+}
+
+impl Default for Layout {
+    /// Plain lists: no images, no boxes, the engine's sentences for refusals.
+    fn default() -> Layout {
+        Layout {
+            own: PaneLayout::default(),
+            other: PaneLayout::default(),
+            text_size: DEFAULT_TEXT_SIZE,
+            colors: Colors::default(),
+            reasons: BTreeMap::new(),
+        }
+    }
+}
+
+impl Layout {
+    /// Reads and checks a layout file; `file` names it in errors. Every error names the file
+    /// and the field, with what is allowed.
+    pub fn parse(text: &str, file: &str) -> Result<Layout, ProjectError> {
+        let at = Where { file };
+        if text.len() > MAX_LAYOUT_BYTES {
+            return Err(at.fail(
+                "the file",
+                format!(
+                    "is {} bytes; a layout is at most {MAX_LAYOUT_BYTES}",
+                    text.len()
+                ),
+            ));
+        }
+        let mut value: Value = serde_json::from_str(text).map_err(|e| {
+            ProjectError::in_file(file, format!("not valid JSON: {e}; a layout is an object"))
+        })?;
+        let Value::Object(map) = &mut value else {
+            return Err(ProjectError::in_file(
+                file,
+                "a layout is an object: {\"gamecraft_inventory\": 1, \"panes\": {...}, \
+                 \"reasons\": {...}}",
+            ));
+        };
+        LAYOUT_FORMAT
+            .read(map)
+            .map_err(|e| ProjectError::in_file(file, e))?;
+        const FIELDS: [&str; 5] = [LAYOUT_KEY, "panes", "text_size", "colors", "reasons"];
+        if let Some(unknown) = map.keys().find(|k| !FIELDS.contains(&k.as_str())) {
+            return Err(at.fail(
+                unknown,
+                "is not a field of a layout; the fields are gamecraft_inventory, panes, \
+                 text_size, colors and reasons",
+            ));
+        }
+        let mut layout = Layout::default();
+        if let Some(panes) = map.get("panes") {
+            let Value::Object(panes) = panes else {
+                return Err(at.fail(
+                    "panes",
+                    format!(
+                        "must be an object {{\"own\": {{...}}, \"other\": {{...}}}}, got {}",
+                        shown(panes)
+                    ),
+                ));
+            };
+            for (name, pane) in panes {
+                let path = format!("panes.{name}");
+                let parsed = parse_pane(&at, &path, pane)?;
+                match Pane::parse(name) {
+                    Some(Pane::Own) => layout.own = parsed,
+                    Some(Pane::Other) => layout.other = parsed,
+                    None => {
+                        return Err(at.fail(&path, "is not a pane; the panes are own and other"));
+                    }
+                }
+            }
+        }
+        if let Some(v) = map.get("text_size") {
+            layout.text_size = number(&at, "text_size", v, TEXT_SIZE_RANGE[0], TEXT_SIZE_RANGE[1])?;
+        }
+        if let Some(colors) = map.get("colors") {
+            let Value::Object(colors) = colors else {
+                return Err(at.fail(
+                    "colors",
+                    format!("must be an object of colours by name, got {}", shown(colors)),
+                ));
+            };
+            for (name, v) in colors {
+                let path = format!("colors.{name}");
+                let c = color(&at, &path, v)?;
+                let field = match name.as_str() {
+                    "text" => &mut layout.colors.text,
+                    "dim" => &mut layout.colors.dim,
+                    "panel" => &mut layout.colors.panel,
+                    "slot" => &mut layout.colors.slot,
+                    "highlight" => &mut layout.colors.highlight,
+                    "refusal" => &mut layout.colors.refusal,
+                    "progress" => &mut layout.colors.progress,
+                    _ => {
+                        return Err(at.fail(
+                            &path,
+                            "is not a colour of the screen; the colours are text, dim, panel, \
+                             slot, highlight, refusal and progress",
+                        ));
+                    }
+                };
+                *field = c;
+            }
+        }
+        if let Some(reasons) = map.get("reasons") {
+            let Value::Object(reasons) = reasons else {
+                return Err(at.fail(
+                    "reasons",
+                    format!(
+                        "must be an object of words by reason ({{\"not_accepted\": \"Does not \
+                         fit\"}}), got {}",
+                        shown(reasons)
+                    ),
+                ));
+            };
+            for (reason, words) in reasons {
+                let path = format!("reasons.{reason}");
+                if !REASONS.contains(&reason.as_str()) {
+                    return Err(at.fail(
+                        &path,
+                        format!("is not a reason; the reasons are {}", REASONS.join(", ")),
+                    ));
+                }
+                let words = short_text(&at, &path, words)?;
+                layout.reasons.insert(reason.clone(), words.to_string());
+            }
+        }
+        Ok(layout)
+    }
+
+    /// The layout of `pane`.
+    pub fn pane(&self, pane: Pane) -> &PaneLayout {
+        match pane {
+            Pane::Own => &self.own,
+            Pane::Other => &self.other,
+        }
+    }
+
+    /// Every image the layout names, paths inside `assets/`, each once.
+    pub fn images(&self) -> Vec<&str> {
+        let mut out: Vec<&str> = Vec::new();
+        for pane in [&self.own, &self.other] {
+            if let Some(image) = pane.background.as_deref()
+                && !out.contains(&image)
+            {
+                out.push(image);
+            }
+        }
+        out
+    }
+
+    /// The words of a refusal: the layout's for its reason, else the engine's sentence.
+    pub fn refusal_text(&self, reason: Option<&str>, sentence: &str) -> String {
+        reason
+            .and_then(|r| self.reasons.get(r))
+            .cloned()
+            .unwrap_or_else(|| sentence.to_string())
+    }
+}
+
+fn parse_pane(at: &Where<'_>, path: &str, value: &Value) -> Result<PaneLayout, ProjectError> {
+    let Value::Object(map) = value else {
+        return Err(at.fail(
+            path,
+            format!(
+                "must be an object {{\"background\": image, \"slot_boxes\": {{slot: [x, y, w, \
+                 h]}}}}, got {}",
+                shown(value)
+            ),
+        ));
+    };
+    if let Some(unknown) = map
+        .keys()
+        .find(|k| !matches!(k.as_str(), "background" | "slot_boxes"))
+    {
+        return Err(at.fail(
+            &format!("{path}.{unknown}"),
+            "is not a field of a pane; the fields are background and slot_boxes",
+        ));
+    }
+    let mut out = PaneLayout::default();
+    if let Some(v) = map.get("background") {
+        out.background = Some(image_path(at, &format!("{path}.background"), v)?);
+    }
+    if let Some(v) = map.get("slot_boxes") {
+        let here = format!("{path}.slot_boxes");
+        let Value::Object(boxes) = v else {
+            return Err(at.fail(
+                &here,
+                format!(
+                    "must be an object of boxes by slot name ({{\"armour\": [x, y, w, h]}}), \
+                     got {}",
+                    shown(v)
+                ),
+            ));
+        };
+        if boxes.len() > MAX_SLOT_BOXES {
+            return Err(at.fail(
+                &here,
+                format!(
+                    "has {} boxes; a pane has at most {MAX_SLOT_BOXES}",
+                    boxes.len()
+                ),
+            ));
+        }
+        for (slot, b) in boxes {
+            let p = format!("{here}.{slot}");
+            if slot.is_empty() || slot.chars().count() > 64 {
+                return Err(at.fail(&p, "a slot name is 1 to 64 characters"));
+            }
+            out.slot_boxes.insert(slot.clone(), slot_box(at, &p, b)?);
+        }
+    }
+    Ok(out)
+}
+
+/// A box `[x, y, w, h]`: shares of the pane, inside it, with an area.
+fn slot_box(at: &Where<'_>, path: &str, value: &Value) -> Result<[f64; 4], ProjectError> {
+    let want = "must be [x, y, w, h], shares of the pane from 0 to 1";
+    let Value::Array(items) = value else {
+        return Err(at.fail(path, format!("{want}, got {}", shown(value))));
+    };
+    if items.len() != 4 {
+        return Err(at.fail(path, format!("{want}; it has {} numbers", items.len())));
+    }
+    let mut out = [0.0; 4];
+    for (i, item) in items.iter().enumerate() {
+        let n = number(at, &format!("{path}[{i}]"), item, 0.0, 1.0)?;
+        if let Some(slot) = out.get_mut(i) {
+            *slot = n;
+        }
+    }
+    let [x, y, w, h] = out;
+    if w <= 0.0 || h <= 0.0 {
+        return Err(at.fail(path, "the box needs a width and a height above 0"));
+    }
+    if x + w > 1.0 + 1e-9 || y + h > 1.0 + 1e-9 {
+        return Err(at.fail(
+            path,
+            format!("the box reaches out of the pane (x + w = {}, y + h = {}; at most 1)", x + w, y + h),
+        ));
+    }
+    Ok(out)
+}
+
+// ------------------------------------------------------------------------- what is shown
+
+/// One item as the screen shows it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct ItemView {
+    /// The item's id.
+    pub id: u64,
+    /// Its name for people (its prefab's when it has none of its own).
+    pub name: String,
+    /// Its prefab.
+    pub prefab: Option<String>,
+    /// Its icon, inside `assets/` (`item.icon`).
+    pub icon: Option<String>,
+    /// Units of a stack.
+    pub count: u32,
+    /// What it carries, its contents included, kilograms.
+    pub mass_kg: f64,
+    /// A magazine's weight by feel, in the words of the HUD profile in use.
+    pub feel: Option<String>,
+    /// A magazine's rounds, only where the HUD profile shows them (`inventory_rounds`).
+    pub rounds: Option<u32>,
+    /// A magazine's capacity, only with `rounds`.
+    pub capacity: Option<u32>,
+    /// In the hands (the held weapon).
+    pub held: bool,
+}
+
+/// One slot of a container as the screen shows it: what is in it, and where it sits in the tree.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct SlotView {
+    /// The container the slot is of.
+    pub container: u64,
+    /// The slot's name.
+    pub slot: String,
+    /// How deep in the pane's tree: 0 for a slot of the pane's top container, 1 for a slot of
+    /// an item in one of those, ...
+    pub depth: u32,
+    /// The name of the item whose slot it is, for a nested slot.
+    pub of: Option<String>,
+    /// A worn slot.
+    pub worn: bool,
+    /// The weapon key (1 to 8) of a weapon slot.
+    pub weapon_key: Option<u8>,
+    /// The items in it, in order (those under way are under [`ScreenView::moving`]).
+    pub items: Vec<ItemView>,
+    /// How many it holds at most.
+    pub max_count: Option<u32>,
+}
+
+/// What a pane is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PaneKind {
+    /// A container: the player's own, a body's, a crate's.
+    Container,
+    /// The ground within the player's reach.
+    Ground,
+}
+
+/// One pane as the screen shows it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct PaneView {
+    /// What it is.
+    pub kind: PaneKind,
+    /// The container (`None` for the ground).
+    pub entity: Option<u64>,
+    /// Its title: the container's name, or "Ground".
+    pub title: String,
+    /// The slots, in tree order: each slot of the top container followed by the slots of the
+    /// items in it.
+    pub slots: Vec<SlotView>,
+    /// The items lying on the ground within reach (a ground pane).
+    pub ground: Vec<ItemView>,
+    /// Everything in the pane, kilograms.
+    pub mass_kg: f64,
+}
+
+/// A move under way, with its progress.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct MovingView {
+    /// The item.
+    pub item: ItemView,
+    /// The character that moves it.
+    pub by: u64,
+    /// `move`, `pickup` or `drop`.
+    pub kind: String,
+    /// Where it goes: the container and the slot, `None` for a drop.
+    pub to_container: Option<u64>,
+    /// The slot it goes into.
+    pub to_slot: Option<String>,
+    /// When it lands, the running world's time.
+    pub done_at_s: f64,
+    /// How far it is, 0 to 1.
+    pub progress: f64,
+}
+
+/// The last refusal, shown until the next operation.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct RefusalView {
+    /// The reason (`not_accepted`), when the refusal names one.
+    pub reason: Option<String>,
+    /// The words shown: the layout's for the reason, else the engine's sentence.
+    pub text: String,
+    /// The engine's sentence.
+    pub message: String,
+    /// The item it was about, when known.
+    pub item: Option<u64>,
+}
+
+/// What the inventory screen shows now.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ScreenView {
+    /// The screen: `inventory`.
+    pub screen: String,
+    /// The player whose screen it is.
+    pub who: u64,
+    /// The own pane.
+    pub own: PaneView,
+    /// The other pane.
+    pub other: PaneView,
+    /// The moves under way of the player, oldest first.
+    pub moving: Vec<MovingView>,
+    /// The last refusal.
+    pub refusal: Option<RefusalView>,
+    /// The running world's time (0 on a document).
+    pub time_s: f64,
+}
+
+impl ScreenView {
+    /// The pane `pane`.
+    pub fn pane(&self, pane: Pane) -> &PaneView {
+        match pane {
+            Pane::Own => &self.own,
+            Pane::Other => &self.other,
+        }
+    }
+
+    /// The pane an item is shown in, `None` for one the screen does not show.
+    pub fn pane_of(&self, item: u64) -> Option<Pane> {
+        [Pane::Own, Pane::Other].into_iter().find(|p| {
+            let pane = self.pane(*p);
+            pane.ground.iter().any(|i| i.id == item)
+                || pane
+                    .slots
+                    .iter()
+                    .any(|s| s.items.iter().any(|i| i.id == item))
+        })
+    }
+
+    /// The items of the other pane that `take_all` takes, in the order shown: what lies on
+    /// the ground, else the items of the container's slots (top level first, as listed).
+    pub fn takeable(&self) -> Vec<u64> {
+        let pane = &self.other;
+        let mut out: Vec<u64> = pane.ground.iter().map(|i| i.id).collect();
+        for slot in &pane.slots {
+            out.extend(slot.items.iter().map(|i| i.id));
+        }
+        out
+    }
+
+    /// The view as `ui.state` reports it under `panes` and beside.
+    pub fn to_json(&self) -> Value {
+        serde_json::to_value(self).unwrap_or(Value::Null)
+    }
+}
+
+// ------------------------------------------------------------------------------ operations
+
+/// A slot an operation names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SlotTarget {
+    /// The container.
+    pub container: u64,
+    /// The slot's name.
+    pub slot: String,
+}
+
+/// What a person asks of the inventory screen. The engine turns each into the commands an
+/// agent would send (`inventory.move`, `inventory.pickup`, `inventory.drop` with `who`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ScreenOp {
+    /// An item dragged onto a slot (a slot's name or box, or an item row in it).
+    Move {
+        /// The item.
+        item: u64,
+        /// The slot.
+        to: SlotTarget,
+    },
+    /// An item dragged onto a pane, not onto a slot of it: into the first slot that takes it
+    /// (the own container's `pickup_order`), or onto the ground for a ground pane.
+    ToPane {
+        /// The item.
+        item: u64,
+        /// The pane.
+        pane: Pane,
+    },
+    /// A double click: the item goes to the other pane.
+    Activate {
+        /// The item.
+        item: u64,
+    },
+    /// The `take` key over an item of the other pane: into the own pane.
+    Take {
+        /// The item.
+        item: u64,
+    },
+    /// The `take_all` key: everything of the other pane, one move each, in the order shown.
+    TakeAll,
+    /// The `drop` key over an own item, or an item dragged off both panes: onto the ground.
+    Drop {
+        /// The item.
+        item: u64,
+    },
+}
+
+impl ScreenOp {
+    /// Reads an operation of `ui.act`: `{op, item?, to?, pane?}`; errors name the field.
+    pub fn from_params(map: &Map<String, Value>) -> Result<ScreenOp, String> {
+        let op = map
+            .get("op")
+            .and_then(Value::as_str)
+            .ok_or("`op` is missing; it is move, to_pane, activate, take, take_all or drop")?;
+        let item = || -> Result<u64, String> {
+            map.get("item")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| format!("`item` (an item's id) is needed for the op {op:?}"))
+        };
+        match op {
+            "move" => {
+                let to = map
+                    .get("to")
+                    .and_then(Value::as_object)
+                    .ok_or("`to` ({\"container\": id, \"slot\": name}) is needed for move")?;
+                let container = to
+                    .get("container")
+                    .and_then(Value::as_u64)
+                    .ok_or("`to.container` must be a container's id")?;
+                let slot = to
+                    .get("slot")
+                    .and_then(Value::as_str)
+                    .ok_or("`to.slot` must be a slot's name")?;
+                Ok(ScreenOp::Move {
+                    item: item()?,
+                    to: SlotTarget {
+                        container,
+                        slot: slot.to_string(),
+                    },
+                })
+            }
+            "to_pane" => {
+                let pane = map
+                    .get("pane")
+                    .and_then(Value::as_str)
+                    .and_then(Pane::parse)
+                    .ok_or("`pane` must be \"own\" or \"other\" for to_pane")?;
+                Ok(ScreenOp::ToPane {
+                    item: item()?,
+                    pane,
+                })
+            }
+            "activate" => Ok(ScreenOp::Activate { item: item()? }),
+            "take" => Ok(ScreenOp::Take { item: item()? }),
+            "take_all" => Ok(ScreenOp::TakeAll),
+            "drop" => Ok(ScreenOp::Drop { item: item()? }),
+            other => Err(format!(
+                "`op` is {:?}; it is move, to_pane, activate, take, take_all or drop",
+                other.chars().take(40).collect::<String>()
+            )),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+    use super::*;
+    use serde_json::json;
+
+    fn parse(v: Value) -> Result<Layout, String> {
+        Layout::parse(&v.to_string(), "pack/ui/inventory.json").map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn a_full_layout_reads() {
+        let layout = parse(json!({
+            "gamecraft_inventory": 1,
+            "panes": {
+                "own": {"background": "ui/inventory/figure.png",
+                        "slot_boxes": {"armour": [0.3, 0.2, 0.4, 0.3], "back": [0, 0, 0.2, 0.2]}},
+                "other": {"background": "ui/inventory/figure.png"}
+            },
+            "text_size": 0.02,
+            "colors": {"text": [1, 1, 1], "refusal": [1, 0, 0, 0.5]},
+            "reasons": {"not_accepted": "Does not fit", "full_count": "No room"}
+        }))
+        .unwrap();
+        assert_eq!(layout.own.slot_boxes["armour"], [0.3, 0.2, 0.4, 0.3]);
+        assert_eq!(layout.images(), vec!["ui/inventory/figure.png"]);
+        assert_eq!(layout.colors.refusal, [1.0, 0.0, 0.0, 0.5]);
+        assert_eq!(
+            layout.refusal_text(Some("not_accepted"), "not_accepted: item 4 ..."),
+            "Does not fit"
+        );
+        assert_eq!(layout.refusal_text(Some("busy"), "busy: ..."), "busy: ...");
+        assert_eq!(layout.refusal_text(None, "gone"), "gone");
+    }
+
+    #[test]
+    fn an_empty_layout_is_plain_lists() {
+        let layout = parse(json!({})).unwrap();
+        assert_eq!(layout, Layout::default());
+    }
+
+    #[test]
+    fn every_bad_field_is_named() {
+        let cases = [
+            (json!([]), "a layout is an object"),
+            (json!({"panes": 1}), "panes: must be an object"),
+            (json!({"panes": {"left": {}}}), "panes.left: is not a pane"),
+            (json!({"panes": {"own": {"bg": "x.png"}}}), "panes.own.bg: is not a field"),
+            (
+                json!({"panes": {"own": {"background": "../x.png"}}}),
+                "panes.own.background: \"../x.png\" is not an image path",
+            ),
+            (
+                json!({"panes": {"own": {"slot_boxes": {"a": [0.5, 0, 0.6, 0.1]}}}}),
+                "panes.own.slot_boxes.a: the box reaches out of the pane",
+            ),
+            (
+                json!({"panes": {"own": {"slot_boxes": {"a": [0, 0, 0, 0.1]}}}}),
+                "panes.own.slot_boxes.a: the box needs a width",
+            ),
+            (
+                json!({"panes": {"own": {"slot_boxes": {"a": [0, 0, 1]}}}}),
+                "panes.own.slot_boxes.a: must be [x, y, w, h]",
+            ),
+            (
+                json!({"panes": {"own": {"slot_boxes": {"a": [0, 0, "x", 1]}}}}),
+                "panes.own.slot_boxes.a[2]: must be a number",
+            ),
+            (json!({"text_size": 1}), "text_size: 1 is outside"),
+            (json!({"colors": {"ink": [1, 1, 1]}}), "colors.ink: is not a colour"),
+            (json!({"colors": {"text": [2, 1, 1]}}), "colors.text[0]: 2 is outside"),
+            (json!({"reasons": {"nope": "x"}}), "reasons.nope: is not a reason"),
+            (json!({"reasons": {"busy": 3}}), "reasons.busy: must be text"),
+            (json!({"fonts": {}}), "fonts: is not a field of a layout"),
+            (json!({"gamecraft_inventory": 9}), "inventory screen layout"),
+        ];
+        for (value, needle) in cases {
+            let e = parse(value.clone()).expect_err(&value.to_string());
+            assert!(e.contains("pack/ui/inventory.json"), "{e}");
+            assert!(e.contains(needle), "{value}: `{e}` lacks `{needle}`");
+        }
+        let big = format!("{{\"reasons\": {{\"busy\": \"{}\"}}}}", "x".repeat(MAX_LAYOUT_BYTES));
+        assert!(
+            Layout::parse(&big, "f")
+                .unwrap_err()
+                .to_string()
+                .contains("bytes")
+        );
+    }
+
+    #[test]
+    fn operations_read_from_params_and_name_the_field() {
+        let op = |v: Value| ScreenOp::from_params(v.as_object().unwrap());
+        assert_eq!(
+            op(json!({"op": "move", "item": 4, "to": {"container": 2, "slot": "main"}})),
+            Ok(ScreenOp::Move {
+                item: 4,
+                to: SlotTarget {
+                    container: 2,
+                    slot: "main".into()
+                }
+            })
+        );
+        assert_eq!(op(json!({"op": "take_all"})), Ok(ScreenOp::TakeAll));
+        assert_eq!(
+            op(json!({"op": "to_pane", "item": 1, "pane": "own"})),
+            Ok(ScreenOp::ToPane {
+                item: 1,
+                pane: Pane::Own
+            })
+        );
+        assert!(op(json!({"op": "drop"})).unwrap_err().contains("`item`"));
+        assert!(op(json!({"op": "move", "item": 1})).unwrap_err().contains("`to`"));
+        assert!(
+            op(json!({"op": "to_pane", "item": 1, "pane": "left"}))
+                .unwrap_err()
+                .contains("`pane`")
+        );
+        assert!(op(json!({"op": "fly"})).unwrap_err().contains("`op`"));
+        assert!(op(json!({})).unwrap_err().contains("`op`"));
+    }
+}
