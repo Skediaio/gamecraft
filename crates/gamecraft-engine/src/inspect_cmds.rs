@@ -39,7 +39,9 @@ fn inspect_spec() -> CommandSpec {
          {size_m, cell_m, source, layers: [names], paint_rules, edits (counts; terrain.edits \
          lists them), cols, rows, min_height_m, max_height_m, material? (the ground's, when it \
          names one)}, materials?: {name: {resistance_mpa, hard, ricochet_deg, \
-         deflect_mrad_per_m, density_kg_m3}} (the world's table, when it has one, every field; \
+         deflect_mrad_per_m, density_kg_m3, wear?: {radius_m, loss_m_per_j, fails_after_j?}}} (the \
+         world's table, when it has one, every field, the wear only for a material that \
+         declares it; \
          design/ballistics.md), environment, sun: \
          {azimuth_deg, elevation_deg, direction, above_horizon}, moon: {azimuth_deg, \
          elevation_deg, direction, above_horizon, illuminated, waxing, phase_angle_deg}, \
@@ -60,13 +62,20 @@ fn inspect_spec() -> CommandSpec {
 
 /// A material with every field, as `world.inspect` lists it.
 fn material_json(m: &gamecraft_world::Material) -> Value {
-    json!({
+    let mut json = json!({
         "resistance_mpa": m.resistance_mpa,
         "hard": m.hard,
         "ricochet_deg": m.ricochet_deg,
         "deflect_mrad_per_m": m.deflect_mrad_per_m,
         "density_kg_m3": m.density_kg_m3,
-    })
+    });
+    // Only a material that declares how it wears says so, as the file does.
+    if let Some(wear) = &m.wear
+        && let Value::Object(fields) = &mut json
+    {
+        fields.insert("wear".to_owned(), json!(wear));
+    }
+    json
 }
 
 fn inspect(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {

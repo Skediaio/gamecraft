@@ -73,7 +73,11 @@ const CHARACTERS_DOC: &str = "[{id, name, position, rotation_y_deg, heading_deg 
      actions?: {name: value} (the actions a pack declares that are on), weapons?: {active, \
      switching_s?, slots: [{name, rounds}]} (the weapons it carries, `design/held-weapon.md`, \
      *Carried in slots*: the slot in its hands, the switch under way while one is, and the \
-     rounds left in each)}]";
+     rounds left in each), plates?: [{index, zone, material, thickness_m, wear, uniform, hits, \
+     absorbed_j, failed, spots: [{along, right, front, lost_m}]}] (the plates it wears whose \
+     material wears and that a round or a game master damaged: its wear, 0 to 1, is the \
+     greatest share of its thickness lost anywhere; `plate.set_wear`, `plate.replace`: \
+     design/ballistics.md, *Plates wear*)]";
 
 const INPUT_DOC: &str = "{entity, forward, right, yaw_deg, pitch_deg, run, jump, interact, fire, \
     aiming, face: [x, z] | null, face_entity: id | null, face_pitch, stance, stance_height, \
@@ -171,9 +175,11 @@ fn characters(sim: &Sim) -> Vec<Value> {
             {
                 fields.insert("limbs".to_owned(), limbs_json(body.limbs));
             }
-            // Only a launcher with held parts lists their state.
+            // Only a launcher with held parts lists their state; only a character whose
+            // plate took something, its plates.
             if let Value::Object(fields) = &mut listed {
                 crate::parts_cmds::put_parts(fields, sim, e.id);
+                crate::plate_cmds::put_plates(fields, sim, e.id);
             }
             // Only while a wound's clock runs: it goes when the character is down.
             if let Some(pending) = sim.pending_down(id)
@@ -261,6 +267,8 @@ fn characters(sim: &Sim) -> Vec<Value> {
                         }),
                     );
                 }
+                // Only while a plate that wears took something: a fresh one lists none.
+                crate::plate_cmds::put_plates(fields, sim, e.id);
             }
             Some(listed)
         })

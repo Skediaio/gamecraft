@@ -352,6 +352,42 @@ fn every_listed_example_runs() {
                 ok(&mut fresh, "sim.start", json!({}));
             }
         }
+        // The plate commands' examples need a plate that wears on the example world's Scout
+        // (it wears none: giving it one would change its hash), and a running simulation.
+        if id.starts_with("plate.") {
+            let mut world = fresh.session().document().clone();
+            world.materials.insert(
+                "ceramic".into(),
+                gamecraft_world::Material {
+                    resistance_mpa: 5000.0,
+                    hard: true,
+                    ricochet_deg: 0.0,
+                    deflect_mrad_per_m: 0.0,
+                    density_kg_m3: None,
+                    wear: Some(gamecraft_world::Wear {
+                        radius_m: 0.025,
+                        loss_m_per_j: 1e-5,
+                        fails_after_j: Some(6000.0),
+                    }),
+                },
+            );
+            world
+                .entity_mut(gamecraft_world::EntityId(3))
+                .unwrap()
+                .set_component(gamecraft_world::Component::Plates(
+                    gamecraft_world::Plates {
+                        plates: vec![gamecraft_world::Plate {
+                            zone: "thorax".into(),
+                            facing: gamecraft_world::PlateFacing::Front.into(),
+                            material: "ceramic".into(),
+                            thickness_m: 0.02,
+                            ..gamecraft_world::Plate::default()
+                        }],
+                    },
+                ));
+            fresh.session_mut().replace_document(world);
+            ok(&mut fresh, "sim.start", json!({}));
+        }
         // The attachment commands' examples name a model with measured sockets
         // and a mount on it (derived data a bare world lacks): the engine's test world.
         if id.starts_with("attachment.") {

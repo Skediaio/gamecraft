@@ -42,6 +42,7 @@ mod pace_cmds;
 mod panic_hunt;
 mod parts_cmds;
 mod penetration;
+mod plate_wear;
 mod play_cmds;
 mod prefab_children;
 mod prefab_cmds;
