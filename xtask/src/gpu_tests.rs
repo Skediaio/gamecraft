@@ -36,8 +36,8 @@ const PACKAGES: [Package; 3] = [
 ];
 
 /// An integration test file that creates a renderer or a wgpu adapter (it honours
-/// `GAMECRAFT_REQUIRE_GPU`), and its rough weight: its number of tests, a benchmark counted
-/// as three.
+/// `GAMECRAFT_REQUIRE_GPU`), and its weight: the seconds its tests take on a typical hosted
+/// runner ([`GPU`]).
 #[derive(Debug)]
 struct Gpu {
     package: &'static str,
@@ -53,52 +53,63 @@ const fn gpu(package: &'static str, file: &'static str, weight: u32) -> Gpu {
     }
 }
 
-/// The GPU-heavy test files. A new file that draws goes here, with its test count as weight.
+/// The GPU-heavy test files with their weight: the seconds the binary's tests take on a typical
+/// hosted runner with the GPU job's two test threads. They are the `finished in Ns` lines of
+/// the release gate of 2026-12-03 (the `gate` jobs of GitHub run 47011191504, tag
+/// v0.1.0-showcase.16.2, the first gate that ran two tests at a time), each shard's seconds
+/// divided by the speed of its runner. Those speeds come from the release gates of runs
+/// 46926712323, 46981106427 and 47002874511 (2026-12-02 and 2026-12-03), which ran the same
+/// binaries with four tests at a time (the tests are CPU-bound, so that changes little): hosted
+/// runners were up to 1.9 times as slow as the fastest, and the weights are in the seconds of
+/// the median runner. A weight balances; it does not predict a job: on the slowest runner a
+/// shard took 1.7 times its weight, and before its first binary a shard builds its packages'
+/// test binaries, 4 to 10 minutes per package on a clean checkout. A new file that draws goes
+/// here with the seconds its first gate reports, until then those of a comparable file.
 const GPU: &[Gpu] = &[
-    gpu("gamecraft-render", "animation", 7),
-    gpu("gamecraft-render", "attachment_lod", 2),
-    gpu("gamecraft-render", "attachments", 11),
-    gpu("gamecraft-render", "cables", 2),
-    gpu("gamecraft-render", "clips", 4),
-    gpu("gamecraft-render", "colliders", 3),
-    gpu("gamecraft-render", "decals", 5),
-    gpu("gamecraft-render", "depth", 4),
-    gpu("gamecraft-render", "emissive", 1),
-    gpu("gamecraft-render", "far_cache", 4),
-    gpu("gamecraft-render", "far_cells", 5),
-    gpu("gamecraft-render", "far_cells_bench", 3),
-    gpu("gamecraft-render", "far_items", 3),
-    gpu("gamecraft-render", "far_shadows", 2),
-    gpu("gamecraft-render", "flashlight", 1),
-    gpu("gamecraft-render", "gpu", 16),
-    gpu("gamecraft-render", "held", 10),
-    gpu("gamecraft-render", "held_view", 3),
-    gpu("gamecraft-render", "horizon_blocks", 5),
-    gpu("gamecraft-render", "lamp_metering", 2),
-    gpu("gamecraft-render", "lod", 21),
-    gpu("gamecraft-render", "lod_twins", 3),
-    gpu("gamecraft-render", "map", 4),
-    gpu("gamecraft-render", "models", 12),
-    gpu("gamecraft-render", "night", 1),
-    gpu("gamecraft-render", "orientation", 1),
-    gpu("gamecraft-render", "parts", 3),
-    gpu("gamecraft-render", "reticle", 2),
-    gpu("gamecraft-render", "shadow_in_the_air", 1),
-    gpu("gamecraft-render", "skinned", 17),
-    gpu("gamecraft-render", "sync_cost", 2),
-    gpu("gamecraft-render", "top_round", 2),
-    gpu("gamecraft-render", "tracers", 2),
-    gpu("gamecraft-render", "vault_picture", 1),
-    gpu("gamecraft-render", "water", 1),
-    gpu("gamecraft", "far_levels", 1),
-    gpu("gamecraft", "frame_bench", 6),
-    gpu("gamecraft", "gm_pictures", 1),
-    gpu("gamecraft", "offscreen", 4),
-    gpu("gamecraft-cli", "attachment_textures", 2),
-    gpu("gamecraft-cli", "gpu", 6),
-    gpu("gamecraft-cli", "guide", 1),
-    gpu("gamecraft-cli", "reimport", 2),
-    gpu("gamecraft-cli", "world_file_pack", 4),
+    gpu("gamecraft-render", "animation", 403),
+    gpu("gamecraft-render", "attachment_lod", 242),
+    gpu("gamecraft-render", "attachments", 700),
+    gpu("gamecraft-render", "cables", 137),
+    gpu("gamecraft-render", "clips", 113),
+    gpu("gamecraft-render", "colliders", 241),
+    gpu("gamecraft-render", "decals", 881),
+    gpu("gamecraft-render", "depth", 644),
+    gpu("gamecraft-render", "emissive", 44),
+    gpu("gamecraft-render", "far_cache", 382),
+    gpu("gamecraft-render", "far_cells", 123),
+    gpu("gamecraft-render", "far_cells_bench", 0),
+    gpu("gamecraft-render", "far_items", 72),
+    gpu("gamecraft-render", "far_shadows", 42),
+    gpu("gamecraft-render", "flashlight", 55),
+    gpu("gamecraft-render", "gpu", 828),
+    gpu("gamecraft-render", "held", 693),
+    gpu("gamecraft-render", "held_view", 339),
+    gpu("gamecraft-render", "horizon_blocks", 194),
+    gpu("gamecraft-render", "lamp_metering", 56),
+    gpu("gamecraft-render", "lod", 865),
+    gpu("gamecraft-render", "lod_twins", 100),
+    gpu("gamecraft-render", "map", 322),
+    gpu("gamecraft-render", "models", 382),
+    gpu("gamecraft-render", "night", 95),
+    gpu("gamecraft-render", "orientation", 92),
+    gpu("gamecraft-render", "parts", 211),
+    gpu("gamecraft-render", "reticle", 67),
+    gpu("gamecraft-render", "shadow_in_the_air", 66),
+    gpu("gamecraft-render", "skinned", 1335),
+    gpu("gamecraft-render", "sync_cost", 40),
+    gpu("gamecraft-render", "top_round", 90),
+    gpu("gamecraft-render", "tracers", 120),
+    gpu("gamecraft-render", "vault_picture", 44),
+    gpu("gamecraft-render", "water", 79),
+    gpu("gamecraft", "far_levels", 65),
+    gpu("gamecraft", "frame_bench", 0),
+    gpu("gamecraft", "gm_pictures", 38),
+    gpu("gamecraft", "offscreen", 181),
+    gpu("gamecraft-cli", "attachment_textures", 83),
+    gpu("gamecraft-cli", "gpu", 263),
+    gpu("gamecraft-cli", "guide", 69),
+    gpu("gamecraft-cli", "reimport", 104),
+    gpu("gamecraft-cli", "world_file_pack", 127),
 ];
 
 pub fn nextest_filter() -> String {
@@ -247,15 +258,25 @@ pub fn main(args: impl Iterator<Item = String>) -> Result<(), String> {
     let (n, m) = parse_shard(&shard)?;
     let all = shards(m);
     let mine = all.get(n - 1).cloned().unwrap_or_default();
-    let weight: u32 = mine.iter().map(|g| g.weight).sum();
+    let seconds: u32 = mine.iter().map(|g| g.weight).sum();
     println!(
-        "gpu-tests: shard {n}/{m}, {} test binaries, weight {weight}",
-        mine.len()
+        "gpu-tests: shard {n}/{m}, {} test binaries, expected {seconds} s of tests (about {} min)",
+        mine.len(),
+        seconds.div_ceil(60)
     );
     for g in &mine {
-        println!("  {}::{} (weight {})", g.package, g.file, g.weight);
+        println!("  {}::{} ({} s)", g.package, g.file, g.weight);
     }
     if dry_run {
+        let plan: Vec<String> = all
+            .iter()
+            .enumerate()
+            .map(|(index, shard)| {
+                let seconds: u32 = shard.iter().map(|g| g.weight).sum();
+                format!("{}: {seconds} s", index + 1)
+            })
+            .collect();
+        println!("gpu-tests: the plan for {m} shards: {}", plan.join(", "));
         return Ok(());
     }
     run_gpu(&mine, &harness).map_err(|e| format!("gpu-tests: shard {n}/{m} failed.\n{e}"))
@@ -471,6 +492,34 @@ mod tests {
                 .collect()
         };
         assert_eq!(names(4), names(4));
+    }
+
+    #[test]
+    fn the_two_heaviest_binaries_are_in_different_shards() {
+        let mut heaviest: Vec<&Gpu> = GPU.iter().collect();
+        heaviest.sort_by_key(|g| std::cmp::Reverse(g.weight));
+        let (Some(first), Some(second)) = (heaviest.first(), heaviest.get(1)) else {
+            return;
+        };
+        for count in 2..=6 {
+            let all = shards(count);
+            let shard_of = |g: &Gpu| {
+                all.iter().position(|shard| {
+                    shard
+                        .iter()
+                        .any(|x| x.package == g.package && x.file == g.file)
+                })
+            };
+            assert_ne!(
+                shard_of(first),
+                shard_of(second),
+                "{count} shards: {} ({} s) and {} ({} s) together",
+                first.file,
+                first.weight,
+                second.file,
+                second.weight
+            );
+        }
     }
 
     #[test]

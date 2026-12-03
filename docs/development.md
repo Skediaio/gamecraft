@@ -22,14 +22,16 @@ The VisionCraft crates are fetched by Cargo from <https://github.com/Skediaio/vi
 
 `ci --no-gpu-tests` is an alias for T1. `ci-gpu` runs all picture binaries by default;
 `--only` selects one or more names, repeated or space-separated. Use `package::binary` to
-disambiguate; a bare name selects all matching binaries. CI runs T1 and four GPU shards.
+disambiguate; a bare name selects all matching binaries. CI runs T1 and six GPU shards, with
+`RUST_TEST_THREADS=2`: two picture tests at a time, the memory of a hosted runner.
 Optionally `cargo xtask ci --nextest` uses [cargo-nextest](https://nexte.st/docs/installation/)
 for tests and runs doc tests separately. Install it with `cargo install cargo-nextest --locked`;
 it is not required in CI. The `gate` profile limits GPU tests to two at a time; update its
 filter in `.config/nextest.toml` along with the GPU list in `xtask/src/gpu_tests.rs`.
 
 ```sh
-cargo xtask gpu-tests --shard 1/4   # a fourth of the picture tests (CI's `gpu-tests` job)
+cargo xtask gpu-tests --shard 1/6   # a sixth of the picture tests (CI's `gpu-tests` job)
+cargo xtask gpu-tests --shard 1/6 --dry-run   # its binaries and the seconds expected per shard
 cargo xtask layers    # the layering and dependency rules of AGENTS.md
 cargo xtask wasm      # cargo check for wasm32-unknown-unknown, layers L0 to L4 and the window app
 cargo xtask release-check v0.1.0   # a release tag against the manifest, with its notes

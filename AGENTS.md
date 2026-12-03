@@ -232,9 +232,9 @@ When you finish a roadmap item, update its status in `docs/roadmap.md` with the 
 | T2 | `cargo xtask ci` | Full gate, once per integration batch by the orchestrator, never per task. |
 
 Run `cargo test -p gamecraft-engine --test panic_hunt` if you added or changed commands.
-CI runs T1 (`cargo xtask ci --no-gpu-tests` is its alias) and the pictures in four
-`cargo xtask gpu-tests --shard N/4` jobs, on a branch and again on a tagged commit
-(`docs/releasing.md`). List every new integration test of the affected packages in
+CI runs T1 (`cargo xtask ci --no-gpu-tests` is its alias) and the pictures in six
+`cargo xtask gpu-tests --shard N/6` jobs, two picture tests at a time, on a branch and again
+on a tagged commit (`docs/releasing.md`). List every new integration test of the affected packages in
 `xtask/src/gpu_tests.rs`; a unit test checks the lists. Tests that need a GPU skip when no
 adapter exists; with `GAMECRAFT_REQUIRE_GPU=1` a missing adapter is a failure.
 
