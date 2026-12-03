@@ -268,18 +268,14 @@ impl Game {
     }
 
     /// The `map` key was pressed: the screen opens on the first sheet of the project's packs,
-    /// or closes. Without a sheet it is said once per press.
+    /// or closes. Without a sheet it is said once per press. The game master's camera
+    /// quietly takes precedence over the map.
     pub(super) fn map_pressed(&mut self) {
-        if self.map_open() {
-            self.map_close();
+        if self.gm_camera().is_some() {
             return;
         }
-        if self.gm_camera().is_some() {
-            self.told.push(
-                "The map does not open while the game master's camera has the mouse: put the \
-                 camera down first (Esc)."
-                    .to_string(),
-            );
+        if self.map_open() {
+            self.map_close();
             return;
         }
         let Some(sheet) = self.first_sheet() else {

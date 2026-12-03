@@ -117,6 +117,9 @@ impl Game {
                 let mut ctx = Ctx { session, view };
                 self.gm.gm.handle(Event::Command(command), &mut ctx)
             };
+            if self.map_open() && self.gm.gm.state().is_camera() {
+                self.map_close();
+            }
             self.gm_apply(effects);
         }
         self.gm_told();

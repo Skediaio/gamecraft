@@ -67,7 +67,7 @@ one nothing is written. The window draws no text of its own.
 
 | Action | Default | Does |
 |---|---|---|
-| `map` | `KeyM`, `PadEast` | opens the screen on the first sheet of the project's packs (by name), or closes it; without a sheet it is said once per press; with the game master's camera up it is refused in a sentence |
+| `map` | `KeyM`, `PadEast` | opens the screen on the first sheet of the project's packs (by name), or closes it; without a sheet it is said once per press. Raising the game master's camera closes the map and saves its notes. The map silently ignores its actions while that camera is up. |
 | `map_tool` | `Tab`, `PadDpadRight` | while the map is open: the next tool, around: none, ruler, protractor, pencil, marker; said in a notice |
 | `map_erase` | `Delete`, `PadDpadLeft` | while the map is open: the last line or marker put, in the order they were put |
 | `release` | `Escape` | the typing of a marker ends without it; else the ruler and the protractor are put away; else the screen closes |

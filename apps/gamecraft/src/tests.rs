@@ -4493,3 +4493,80 @@ fn a_pack_binds_the_map_and_its_tool_key_where_it_wants_them() {
     game.input(Input::Tab, false);
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[cfg(feature = "game-master")]
+#[test]
+fn the_map_bindings_stay_silent_during_game_master_actions() {
+    let (tmp, mut game) = game_with_a_map(
+        "gm-bindings",
+        Some(
+            r#"{"gamecraft_controls": 1,
+                 "bindings": {"map": ["Tab"], "map_tool": ["KeyT"]}}"#,
+        ),
+    );
+    execute(&mut game, "view.set", json!({"game_master": true}));
+    execute(&mut game, "prefab.add", json!({"id": "map-test-crate"}));
+    game.frame(DT);
+    let press = |game: &mut Game, input| {
+        game.input(input, true);
+        game.input(input, false);
+    };
+    press(&mut game, Input::F10);
+    assert!(game.game_master().unwrap().state().is_camera());
+    game.take_notices();
+
+    press(&mut game, Input::Tab);
+    assert!(
+        game.game_master().unwrap().is_typing(),
+        "Tab opens placement"
+    );
+    assert!(!game.map_open());
+    let notices = game.take_notices();
+    assert!(
+        notices.iter().all(|n| n.starts_with("Game master")),
+        "Tab has no map notice: {notices:?}"
+    );
+    press(&mut game, Input::Tab);
+    assert!(!game.game_master().unwrap().is_typing());
+    game.take_notices();
+
+    press(&mut game, Input::KeyT);
+    assert!(game.hud_text().contains("Patrol: click the points"));
+    assert!(!game.map_open());
+    assert_eq!(game.map_tool().name(), "none");
+    let notices = game.take_notices();
+    assert!(
+        notices.iter().all(|n| n.starts_with("Game master")),
+        "T has no map notice: {notices:?}"
+    );
+
+    press(&mut game, Input::F10);
+    assert!(!game.game_master().unwrap().state().is_camera());
+    press(&mut game, Input::Tab);
+    assert!(game.map_open());
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[cfg(feature = "game-master")]
+#[test]
+fn raising_the_game_master_camera_closes_the_map() {
+    let (tmp, mut game) = game_with_a_map("gm-closes", None);
+    execute(&mut game, "view.set", json!({"game_master": true}));
+    game.frame(DT);
+    game.key(Key::Map, true);
+    game.key(Key::Map, false);
+    assert!(game.map_open());
+    game.key(Key::MapTool, true);
+    game.key(Key::MapTool, false);
+    assert_eq!(game.map_tool().name(), "ruler");
+    game.take_notices();
+
+    game.input(Input::F10, true);
+    game.input(Input::F10, false);
+    assert!(game.game_master().unwrap().state().is_camera());
+    assert!(!game.map_open());
+    assert_eq!(game.map_tool().name(), "none");
+    assert!(game.take_notices().iter().any(|n| n == "Map closed"));
+    assert!(game.pointer_is_free());
+    let _ = std::fs::remove_dir_all(&tmp);
+}
