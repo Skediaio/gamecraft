@@ -149,6 +149,18 @@ fn a_first_person_picture_is_aimed_when_the_character_aims() {
     let last = seen.borrow().last().unwrap().request.clone();
     assert_eq!(last.hidden, Some(EntityId(3)));
     assert!(last.aiming);
+    ok(
+        &mut h,
+        "view.render",
+        json!({"follow": {"entity": 3, "view": "first_person", "focus": 0.5}}),
+    );
+    assert_eq!(seen.borrow().last().unwrap().request.focus, 0.5);
+    for follow in [
+        json!({"entity": 3, "view": "first_person", "focus": 1.1}),
+        json!({"entity": 3, "view": "third_person", "focus": 1}),
+    ] {
+        assert!(err(&mut h, "view.render", json!({"follow": follow})).contains("focus"));
+    }
     // From behind, nobody's weapon is held: the picture is not an aimed one, whatever the
     // input.
     ok(&mut h, "view.render", behind);

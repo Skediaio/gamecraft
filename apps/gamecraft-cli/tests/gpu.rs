@@ -157,6 +157,44 @@ fn view_render_over_serve_follows_an_entity() {
     assert!(s.finish());
 }
 
+#[test]
+fn first_person_picture_reports_aim_and_focus_field_of_view() {
+    let dir = Temp::new("aim-fov");
+    let mut s = Server::start("serve", &[], &dir.0);
+    s.ok("file.new", json!({"name": "F"}));
+    s.ok(
+        "terrain.set",
+        json!({"kind": "flat", "size_m": 64, "cell_m": 2}),
+    );
+    s.ok(
+        "entity.add",
+        json!({"name": "Scout", "at": [0, 0], "components": [{"type": "character"}]}),
+    );
+    s.ok("sim.start", json!({}));
+    s.ok("sim.input", json!({"entity": "Scout", "aiming": true}));
+    let eyes =
+        json!({"width": 64, "height": 64, "follow": {"entity": "Scout", "view": "first_person"}});
+    let reply = s.reply("view.render", eyes.clone());
+    if reply["ok"] != true && !has_gpu(reply["error"].as_str().unwrap_or("")) {
+        return;
+    }
+    assert_eq!(reply["ok"], true, "{reply}");
+    let fov = reply["result"]["camera"]["fov_y_deg"].as_f64().unwrap();
+    assert!(
+        (fov - 70.0 * gamecraft_render::held::AIM_FOV_SHARE).abs() < 1e-9,
+        "{fov}"
+    );
+    let focused = s.ok("view.render", json!({"width": 64, "height": 64, "follow": {"entity": "Scout", "view": "first_person", "focus": 1}}));
+    let fov = focused["camera"]["fov_y_deg"].as_f64().unwrap();
+    let expected =
+        70.0 * gamecraft_render::held::AIM_FOV_SHARE * gamecraft_world::held::FOCUS_ZOOM_DEFAULT;
+    assert!((fov - expected).abs() < 1e-9, "{fov} != {expected}");
+    s.ok("sim.input", json!({"entity": "Scout", "aiming": false}));
+    let hip = s.ok("view.render", eyes);
+    assert_eq!(hip["camera"]["fov_y_deg"], 70.0);
+    assert!(s.finish());
+}
+
 /// Decodes a PNG into RGBA8 pixels (width, height, rgba).
 fn decode_rgba(bytes: &[u8]) -> (u32, u32, Vec<u8>) {
     let mut reader = png::Decoder::new(std::io::Cursor::new(bytes))

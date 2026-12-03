@@ -278,10 +278,34 @@ impl Pictures for GpuPictures {
             .map(|_| gamecraft_render::held::Held::settled(request.aiming));
         gpu.renderer.set_held(held);
         let mut camera = match held {
-            Some(held) => Camera {
-                fov_y_deg: gamecraft_render::held::fov_deg(camera.fov_y_deg, held.aim),
-                ..camera
-            },
+            Some(held) => {
+                let carried = followed.and_then(|id| world.entity(id)).and_then(|entity| {
+                    let slot = request.hands.get(&entity.id).map(|hands| {
+                        gamecraft_render::held::Hands {
+                            active: hands.active,
+                            switching: hands.switching.map(|(from, to, progress)| {
+                                gamecraft_render::held::Switch { from, to, progress }
+                            }),
+                        }
+                        .held()
+                    });
+                    gamecraft_render::held::carried_in(world, entity, slot)
+                });
+                let (hip, sight) = carried.map_or_else(
+                    || (Default::default(), Default::default()),
+                    |carried| (carried.focus_hip, carried.focus_sight),
+                );
+                Camera {
+                    fov_y_deg: gamecraft_render::held::fov_focused_deg(
+                        camera.fov_y_deg,
+                        held.aim,
+                        request.focus,
+                        hip,
+                        sight,
+                    ),
+                    ..camera
+                }
+            }
             None => camera,
         };
         // Raised into what the character carries: the first model mounted on its own model

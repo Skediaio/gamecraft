@@ -200,6 +200,16 @@ under 1 while the breath is held and over 1 once it is spent, so what the player
 the shots go agree. A long hold leaves the weapon sway again.
 The `focus` itself has no stamina: a focus lasts as long as the button is held.
 
+Headless pictures have no window-local focus state. `view.render` accepts a first-person
+`follow.focus` amount explicitly; it applies the same carried hold or sight zoom as the
+window. Defocusing nearby weapon parts through a lens remains open.
+
+A collimated dot keeps its true angular radius for geometry and placement, but its drawn core
+is at least 1.5 pixels in radius so that a subpixel sight remains perceptible. When brightness
+is nonzero the core is opaque; a 0.625-pixel raster allowance accounts for its antialiased
+edge. Brightness controls the alpha-blended two-pixel halo, while
+zero switches both off. The halo is drawn at the lens depth, not at screen centre.
+
 **The field of view** of a first-person frame is the base times the aim's share times the
 focus's (`gamecraft_render::held::fov_focused_deg`):
 

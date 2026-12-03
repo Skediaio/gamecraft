@@ -219,6 +219,9 @@ pub struct RenderRequest {
     /// the view narrowed ([`gamecraft_render::held`]). A renderer applies it as
     /// `gamecraft_render::WorldRenderer::set_held` with a settled pose.
     pub aiming: bool,
+    /// Settled or partial visual focus requested for a first-person picture, 0 to 1.
+    /// Focus is window-local, not simulation input.
+    pub focus: f64,
     /// Whether the picture looks through the followed character's held view, raised
     /// (`view.render`'s `follow.held_view: "raised"`): what it carries narrows the field of
     /// view, and its overlay and compass face are drawn over the picture
