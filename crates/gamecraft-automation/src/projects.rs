@@ -442,7 +442,12 @@ pub(crate) fn writable(access: &Access, dir: &Path) -> bool {
 /// read when the world is built); a file or folder that is a link leading out of the pack is
 /// refused. Without `worlds` the prefabs and worlds are left out: a world file inside the
 /// pack needs its assets only.
-fn read_pack(dir: &Path, budget: &mut u64, cap: u64, worlds: bool) -> Result<PackSource, String> {
+fn read_pack(
+    dir: &Path,
+    budget: &mut u64,
+    cap: u64,
+    worlds: bool,
+) -> Result<(PackSource, Manifest), String> {
     if !dir.join("pack.json").exists() {
         return Err(format!(
             "`{}` is not a pack: it has no pack.json ({{\"gamecraft_pack\": 1, \"id\": ..., \
@@ -456,6 +461,25 @@ fn read_pack(dir: &Path, budget: &mut u64, cap: u64, worlds: bool) -> Result<Pac
         assets: BTreeMap::new(),
     };
     read_pack_text(dir, cap, "pack.json", &mut source, budget)?;
+    let manifest = Manifest::parse(
+        source.files.get("pack.json").map_or("", String::as_str),
+        &format!("{}/pack.json", dir.display()),
+    )
+    .map_err(|e| e.to_string())?;
+    for (index, sheet) in manifest.maps.iter().enumerate() {
+        if let Some(path) = sheet.vector_path()
+            && !source.files.contains_key(path)
+        {
+            read_pack_text(
+                dir,
+                cap.min(gamecraft_project::map::MAX_MAP_VECTOR_BYTES as u64),
+                path,
+                &mut source,
+                budget,
+            )
+            .map_err(|e| format!("maps[{index}].vector: {e}"))?;
+        }
+    }
     if worlds && dir.join(gamecraft_project::AMMO_FILE).exists() {
         read_pack_text(dir, cap, gamecraft_project::AMMO_FILE, &mut source, budget)?;
     }
@@ -473,7 +497,7 @@ fn read_pack(dir: &Path, budget: &mut u64, cap: u64, worlds: bool) -> Result<Pac
         )?;
     }
     read_pack_rest(dir, &mut source, budget, cap, worlds)?;
-    Ok(source)
+    Ok((source, manifest))
 }
 
 /// The prefabs and worlds of the pack in `dir` (with `worlds`) and, always, its assets: every
@@ -870,27 +894,17 @@ fn read_packs(
         .ok_or("this server may not read files: no read root is set")?;
     let cap = access.max_world_bytes();
     let mut budget = cap.max(MAX_PROJECT_BYTES);
-    let root_source = read_pack(dir, &mut budget, cap, worlds)?;
-    let root_text = root_source
-        .files
-        .get("pack.json")
-        .cloned()
-        .unwrap_or_default();
-    let manifest = Manifest::parse(&root_text, &format!("{}/pack.json", dir.display()))
-        .map_err(|e| e.to_string())?
-        .id;
-    let mut packs = BTreeMap::from([(manifest.clone(), root_source)]);
-    let mut queue: VecDeque<String> = VecDeque::from([manifest.clone()]);
-    while let Some(id) = queue.pop_front() {
+    let (root_source, root_manifest) = read_pack(dir, &mut budget, cap, worlds)?;
+    let root_id = root_manifest.id.clone();
+    let mut packs = BTreeMap::from([(root_id.clone(), root_source)]);
+    let mut queue = VecDeque::from([root_manifest]);
+    while let Some(manifest) = queue.pop_front() {
+        let id = manifest.id;
         let Some(source) = packs.get(&id) else {
             continue;
         };
-        let text = source.files.get("pack.json").cloned().unwrap_or_default();
         let pack_dir = PathBuf::from(&source.location);
-        let Ok(m) = Manifest::parse(&text, &format!("{}/pack.json", source.location)) else {
-            continue;
-        };
-        for dep in m.depends {
+        for dep in manifest.depends {
             if packs.contains_key(&dep.id) {
                 continue;
             }
@@ -917,11 +931,14 @@ fn read_packs(
             if !real.join("pack.json").is_file() {
                 continue;
             }
-            packs.insert(dep.id.clone(), read_pack(&real, &mut budget, cap, worlds)?);
-            queue.push_back(dep.id);
+            let (source, manifest) = read_pack(&real, &mut budget, cap, worlds)?;
+            if manifest.id == dep.id {
+                queue.push_back(manifest);
+            }
+            packs.insert(dep.id, source);
         }
     }
-    Ok((manifest, packs))
+    Ok((root_id, packs))
 }
 
 /// What an index of the project is made from, as one number: the root pack, the world and the

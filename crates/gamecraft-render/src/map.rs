@@ -10,7 +10,7 @@
 //! a multiplier of the sheet's own scale (1: one pixel of the image is one pixel of the
 //! picture). A zoom that is not above 0 shows the whole sheet ([`fit_zoom`]);
 //! [`resolve`] applies that and keeps the view on the sheet: the zoom never under the fit nor
-//! over [`ZOOM_MAX`], and the middle of the picture never leaves the sheet.
+//! over the sheet's [`max_zoom`], and the middle of the picture never leaves the sheet.
 //!
 //! **The picture** ([`Screen`]): the sheet's image is a rectangle in image pixels (u right, v
 //! down); the world's turn is inside the sheet's transform, so on the picture the sheet is
@@ -22,6 +22,10 @@
 //! protractor's bearing) are drawn in a bitmap font of the pack ([`BitmapFont`], the held
 //! view's): the window draws no text of its own. Without a font nothing is written.
 
+mod vector;
+
+pub(crate) use vector::check_symbol_dimensions;
+
 use crate::held_view::{self, Face, Quad, Transform, Values};
 use crate::sprites::{LINE, WHITE};
 use gamecraft_math::{Portable, deg_to_rad};
@@ -29,7 +33,7 @@ use gamecraft_project::{MapNotes, MapSheet, Marker, bearing, distance_m};
 use gamecraft_world::held_view::BitmapFont;
 use std::sync::Arc;
 
-/// The most a sheet is enlarged over its own pixels.
+/// The default maximum enlargement over the sheet's own pixels.
 pub const ZOOM_MAX: f64 = 8.0;
 /// What one notch of the wheel multiplies the zoom by.
 pub const ZOOM_STEP: f64 = 1.25;
@@ -38,6 +42,10 @@ pub const ZOOM_STEP: f64 = 1.25;
 const FIT_MARGIN: f64 = 0.96;
 /// Most quads the grid draws: past it, every n-th line is drawn.
 const MAX_GRID_QUADS: usize = 4096;
+/// Budget for pieces of grid ink after clipping to a complex body.
+const MAX_CLIPPED_GRID_QUADS: usize = 65_536;
+/// The intersection of a quad and one triangle has at most seven corners.
+const MAX_PIECES_PER_CLIP: usize = 5;
 /// Most lines of one direction a grid is counted as, whatever the sheet and the square.
 const MAX_GRID_LINES: f64 = 1_000_000.0;
 /// The sheet's compass as a share of its size when it is raised (its face is laid out for the
@@ -45,6 +53,7 @@ const MAX_GRID_LINES: f64 = 1_000_000.0;
 pub const COMPASS_SCALE: f64 = 0.35;
 
 const BACKGROUND: [f64; 4] = [0.035, 0.03, 0.026, 1.0];
+const VECTOR_PAPER: [f64; 4] = [0.72, 0.67, 0.58, 1.0];
 const GRID: [f64; 4] = [0.12, 0.09, 0.06, 0.5];
 /// The core of a grid line at zoom 1, pixels; it grows with the zoom, as the print does.
 const GRID_CORE_PX: f64 = 0.6;
@@ -117,18 +126,58 @@ pub fn sheet_scale(sheet: &MapSheet) -> f64 {
 /// The zoom at which the whole sheet of `pixels` fits a picture of `size`, with a margin:
 /// [`MapView::WHOLE`] resolved. `1` for a picture of no size or an image of no pixels.
 pub fn fit_zoom(size: [f64; 2], pixels: Option<(u32, u32)>) -> f64 {
-    let Some((w, h)) = pixels else {
+    fit_dimensions(size, raster_size(pixels))
+}
+
+fn raster_size(pixels: Option<(u32, u32)>) -> Option<[f64; 2]> {
+    pixels.map(|(w, h)| [f64::from(w.max(1)), f64::from(h.max(1))])
+}
+
+fn sheet_size(sheet: &MapSheet, pixels: Option<(u32, u32)>) -> Option<[f64; 2]> {
+    if sheet.image.is_none() {
+        let [[x_min, z_min], [x_max, z_max]] = sheet.vector_layer()?.extent_m;
+        Some([x_max - x_min, z_max - z_min])
+    } else {
+        raster_size(pixels)
+    }
+}
+
+fn fit_dimensions(size: [f64; 2], dimensions: Option<[f64; 2]>) -> f64 {
+    let Some([iw, ih]) = dimensions else {
         return 1.0;
     };
-    let (iw, ih) = (f64::from(w.max(1)), f64::from(h.max(1)));
-    if !(size[0] > 0.0 && size[1] > 0.0) {
+    if !(size[0] > 0.0 && size[1] > 0.0 && iw > 0.0 && ih > 0.0) {
         return 1.0;
     }
     (size[0] / iw).min(size[1] / ih) * FIT_MARGIN
 }
 
+/// Maximum relative zoom from the sheet's world-scale cap, or the default enlargement.
+pub fn max_zoom(sheet: &MapSheet) -> f64 {
+    let Some(cap) = sheet.max_zoom_px_per_m else {
+        return ZOOM_MAX;
+    };
+    let zoom = cap / sheet_scale(sheet);
+    if zoom.is_finite() && zoom > 0.0 {
+        zoom
+    } else {
+        ZOOM_MAX
+    }
+}
+
+/// Fit the whole sheet while respecting its maximum world scale.
+pub fn fit_sheet_zoom(sheet: &MapSheet, size: [f64; 2], pixels: Option<(u32, u32)>) -> f64 {
+    let fit = fit_dimensions(size, sheet_size(sheet, pixels));
+    if sheet.image.is_some() && sheet.max_zoom_px_per_m.is_none() {
+        // Historically a small raster could start above the nominal enlargement limit.
+        fit
+    } else {
+        fit.min(max_zoom(sheet))
+    }
+}
+
 /// [`MapView::WHOLE`] made a view: a zoom that is not above 0 becomes the fit, a zoom is
-/// never under the fit nor over [`ZOOM_MAX`], and the centre is kept on the sheet (a sheet
+/// never under the fit nor over [`max_zoom`], and the centre is kept on the sheet (a sheet
 /// that fits whole in a direction is centred on it). Without the image's pixels the view is
 /// given as it is, its zoom made positive.
 pub fn resolve(
@@ -137,18 +186,17 @@ pub fn resolve(
     size: [f64; 2],
     pixels: Option<(u32, u32)>,
 ) -> MapView {
-    let Some((w, h)) = pixels else {
+    let Some([iw, ih]) = sheet_size(sheet, pixels) else {
         return MapView {
             centre_m: view.centre_m,
-            zoom: positive(view.zoom),
+            zoom: positive(view.zoom).min(max_zoom(sheet)),
         };
     };
-    let (iw, ih) = (f64::from(w.max(1)), f64::from(h.max(1)));
-    let fit = fit_zoom(size, pixels);
+    let fit = fit_sheet_zoom(sheet, size, pixels);
     let zoom = if view.whole() {
         fit
     } else {
-        view.zoom.clamp(fit, ZOOM_MAX.max(fit))
+        view.zoom.clamp(fit, max_zoom(sheet).max(fit))
     };
     if !(size[0] > 0.0 && size[1] > 0.0 && zoom > 0.0) {
         return MapView {
@@ -212,7 +260,15 @@ pub fn zoomed(
     size: [f64; 2],
     zoom: f64,
 ) -> MapView {
-    let (from_zoom, zoom) = (positive(from_zoom), positive(zoom));
+    let from_zoom = positive(from_zoom);
+    let mut ceiling = max_zoom(sheet);
+    if sheet.image.is_some() && sheet.max_zoom_px_per_m.is_none() {
+        ceiling = ceiling.max(from_zoom);
+    }
+    let zoom = positive(zoom).min(ceiling);
+    if zoom == from_zoom {
+        return MapView::at(from.centre_m, zoom);
+    }
     let [cu, cv] = sheet.world_to_image(from.centre_m[0], from.centre_m[1]);
     if !(cu.is_finite() && cv.is_finite() && at_px[0].is_finite() && at_px[1].is_finite()) {
         return from;
@@ -258,9 +314,7 @@ impl<'a> Screen<'a> {
         let centre = if centre[0].is_finite() && centre[1].is_finite() {
             centre
         } else {
-            pixels.map_or([0.0; 2], |(w, h)| {
-                [f64::from(w.max(1)) * 0.5, f64::from(h.max(1)) * 0.5]
-            })
+            sheet_size(sheet, pixels).map_or([0.0; 2], |size| size.map(|side| side * 0.5))
         };
         Screen {
             sheet,
@@ -331,14 +385,13 @@ impl<'a> Screen<'a> {
         }
     }
 
-    /// Whether `at_screen` lies on the sheet (inside its image), when the image's pixels are
-    /// known; never otherwise.
+    /// Whether `at_screen` lies inside the sheet's raster or vector-only extent.
     pub fn on_sheet(&self, at_screen: [f64; 2]) -> bool {
-        let Some((w, h)) = self.pixels else {
+        let Some([w, h]) = sheet_size(self.sheet, self.pixels) else {
             return false;
         };
         let [u, v] = self.to_image(at_screen);
-        u >= 0.0 && v >= 0.0 && u <= f64::from(w.max(1)) && v <= f64::from(h.max(1))
+        u >= 0.0 && v >= 0.0 && u <= w && v <= h
     }
 
     /// Unit vectors on the picture (pixels) of the world's east and north: the image's right
@@ -539,6 +592,16 @@ pub fn quads(
     size: [f64; 2],
     size_of: &mut dyn FnMut(&str) -> Option<(u32, u32)>,
 ) -> (Vec<Quad>, Vec<String>) {
+    quads_with_symbol_check(frame, size, size_of, &mut |_| Ok(()))
+}
+
+/// The actual renderer preflights symbol headers before loading their pixel data.
+pub(crate) fn quads_with_symbol_check(
+    frame: &MapFrame,
+    size: [f64; 2],
+    size_of: &mut dyn FnMut(&str) -> Option<(u32, u32)>,
+    check_symbol: &mut dyn FnMut(&str) -> Result<(), String>,
+) -> (Vec<Quad>, Vec<String>) {
     let mut out = Vec::new();
     let mut problems = Vec::new();
     if !(size[0] > 0.0 && size[1] > 0.0 && size[0].is_finite() && size[1].is_finite()) {
@@ -560,20 +623,40 @@ pub fn quads(
         .tinted(BACKGROUND),
     );
     let sheet = frame.sheet.as_ref();
-    let layout = match sheet.image.layout(size_of) {
-        Ok(layout) => layout,
-        Err(problem) => {
-            problems.push(format!(
-                "The sheet `{}` is not drawn: {problem}.",
-                sheet.name
-            ));
-            return (out, problems);
+    let (pixels, tiles) = if let Some(image) = &sheet.image {
+        match image.layout(size_of) {
+            Ok(layout) => (Some(layout.pixels), layout.tiles),
+            Err(problem) => {
+                problems.push(format!(
+                    "The sheet `{}` is not drawn: {problem}.",
+                    sheet.name
+                ));
+                return (out, problems);
+            }
         }
+    } else {
+        (None, Vec::new())
     };
-    let pixels = layout.pixels;
-    let (iw, ih) = (f64::from(pixels.0), f64::from(pixels.1));
-    let screen = Screen::new(sheet, frame.view, size, Some(pixels));
-    for tile in layout.tiles {
+    let Some([iw, ih]) = sheet_size(sheet, pixels) else {
+        problems.push(format!(
+            "The sheet `{}` has no available image or vector layer.",
+            sheet.name
+        ));
+        return (out, problems);
+    };
+    let screen = Screen::new(sheet, frame.view, size, pixels);
+    if sheet.image.is_none() {
+        out.push(
+            Quad::new(
+                WHITE,
+                [[0.0, 0.0], [iw, 0.0], [iw, ih], [0.0, ih]].map(|point| screen.to_screen(point)),
+                [[0.5; 2]; 4],
+                1.0,
+            )
+            .tinted(VECTOR_PAPER),
+        );
+    }
+    for tile in tiles {
         let [left, top] = tile.offset.map(f64::from);
         let [w, h] = tile.size.map(f64::from);
         let (right, bottom) = (left + w, top + h);
@@ -585,7 +668,34 @@ pub fn quads(
             1.0,
         ));
     }
-    out.extend(grid(&screen, iw, ih));
+    if let Some(layer) = sheet.vector_layer() {
+        vector::draw(
+            layer,
+            &screen,
+            size_of,
+            check_symbol,
+            &mut out,
+            &mut problems,
+        );
+    }
+    let body = sheet.body_image_triangles().map(|triangles| {
+        triangles
+            .into_iter()
+            .map(|triangle| triangle.map(|point| screen.to_screen(point)))
+            .collect::<Vec<_>>()
+    });
+    let max_grid_lines = body.as_ref().map_or(MAX_GRID_QUADS, |triangles| {
+        let pieces = triangles.len().saturating_mul(MAX_PIECES_PER_CLIP).max(1);
+        // Spacing is shared by the two grid axes. Their final lines can round up separately.
+        (MAX_CLIPPED_GRID_QUADS / pieces)
+            .saturating_sub(1)
+            .clamp(1, MAX_GRID_QUADS)
+    });
+    clip_grid_quads(
+        grid(&screen, iw, ih, max_grid_lines),
+        body.as_deref(),
+        &mut out,
+    );
     // What is drawn on the paper, in the pack's pencil, grows with the zoom as the paper does.
     let pencil_core = PENCIL_CORE_PX * screen.zoom().max(1.0);
     for stroke in &frame.notes.strokes {
@@ -666,19 +776,23 @@ pub fn quads(
         let world = screen.screen_to_world(cursor);
         let reference = sheet.grid_reference(world[0], world[1]);
         if screen.on_sheet(cursor)
+            && body
+                .as_ref()
+                .is_none_or(|tris| tris.iter().any(|tri| inside_triangle(cursor, *tri)))
             && !reference.is_empty()
             && let Some((width, height)) = font.and_then(|f| text_box(f, size, &reference))
         {
-            readout(
-                font,
-                size,
-                &reference,
+            let centre = if body.is_some() {
+                [cursor[0], cursor[1] + READOUT_MARGIN_PX + height * 0.5]
+            } else {
                 [
                     READOUT_MARGIN_PX + width * 0.5,
                     size[1] - READOUT_MARGIN_PX - height * 0.5,
-                ],
-                &mut out,
-            );
+                ]
+            };
+            let mut reference_quads = Vec::new();
+            readout(font, size, &reference, centre, &mut reference_quads);
+            clip_grid_quads(reference_quads, body.as_deref(), &mut out);
         }
     }
     (out, problems)
@@ -781,14 +895,98 @@ fn polyline(points: &[[f64; 2]], core_px: f64, tint: [f64; 4]) -> Vec<Quad> {
         .collect()
 }
 
+/// A screen point's signed distance from the directed edge, scaled by the edge length.
+fn edge_side(a: [f64; 2], b: [f64; 2], p: [f64; 2]) -> f64 {
+    (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])
+}
+
+fn inside_triangle(point: [f64; 2], [a, b, c]: [[f64; 2]; 3]) -> bool {
+    let sign = edge_side(a, b, c).signum();
+    [(a, b), (b, c), (c, a)]
+        .iter()
+        .all(|&(from, to)| edge_side(from, to, point) * sign >= 0.0)
+}
+
+#[derive(Clone, Copy)]
+struct GridVertex {
+    position: [f64; 2],
+    uv: [f64; 2],
+}
+
+impl GridVertex {
+    fn between(self, to: Self, t: f64) -> Self {
+        let lerp = |[x, y]: [f64; 2], [u, v]: [f64; 2]| [x + t * (u - x), y + t * (v - y)];
+        Self {
+            position: lerp(self.position, to.position),
+            uv: lerp(self.uv, to.uv),
+        }
+    }
+}
+
+/// Clip the full sprite, including its antialias fringe or glyph mask, and retain the
+/// interpolated UVs. Triangles partition a concave body without painting the margins.
+fn clip_grid_quads(quads: Vec<Quad>, body: Option<&[[[f64; 2]; 3]]>, out: &mut Vec<Quad>) {
+    let Some(body) = body else {
+        out.extend(quads);
+        return;
+    };
+    for quad in quads {
+        let [a, b, c, d] = quad.corners;
+        let [ua, ub, uc, ud] = quad.uv;
+        let vertices =
+            [(a, ua), (b, ub), (c, uc), (d, ud)].map(|(position, uv)| GridVertex { position, uv });
+        let mut polygon = Vec::with_capacity(7);
+        let mut clipped = Vec::with_capacity(7);
+        for &[a, b, c] in body {
+            let winding = edge_side(a, b, c);
+            if !winding.is_finite() || winding == 0.0 {
+                continue;
+            }
+            polygon.clear();
+            polygon.extend(vertices);
+            for (from, to) in [(a, b), (b, c), (c, a)] {
+                let Some(&last) = polygon.last() else { break };
+                let side =
+                    |vertex: GridVertex| edge_side(from, to, vertex.position) * winding.signum();
+                let (mut prev, mut old_side) = (last, side(last));
+                clipped.clear();
+                for &next in &polygon {
+                    let new_side = side(next);
+                    if (old_side < 0.0) != (new_side < 0.0) {
+                        clipped.push(prev.between(next, old_side / (old_side - new_side)));
+                    }
+                    if new_side >= 0.0 {
+                        clipped.push(next);
+                    }
+                    (prev, old_side) = (next, new_side);
+                }
+                std::mem::swap(&mut polygon, &mut clipped);
+            }
+            if let [first, rest @ ..] = polygon.as_slice() {
+                for edge in rest.windows(2) {
+                    let [second, third] = edge else { continue };
+                    if edge_side(first.position, second.position, third.position) == 0.0 {
+                        continue;
+                    }
+                    let corners = [first, second, third, third];
+                    let mut triangle = quad.clone();
+                    triangle.corners = corners.map(|vertex| vertex.position);
+                    triangle.uv = corners.map(|vertex| vertex.uv);
+                    out.push(triangle);
+                }
+            }
+        }
+    }
+}
+
 /// The grid the sheet declares (`grid.square_m` from `grid.origin_m`), drawn over the image
 /// (`iw` x `ih` pixels): the lines clipped to the image, a core that grows with the zoom.
-/// Every n-th line when there would be more than [`MAX_GRID_QUADS`]; nothing for a sheet
+/// Every n-th line when there would be more than the given limit; nothing for a sheet
 /// whose world does not come out.
-fn grid(screen: &Screen<'_>, iw: f64, ih: f64) -> Vec<Quad> {
+fn grid(screen: &Screen<'_>, iw: f64, ih: f64, max_grid_lines: usize) -> Vec<Quad> {
     let sheet = screen.sheet;
     if sheet.grid.world_to_grid.is_some() {
-        return framed_grid(screen, iw, ih);
+        return framed_grid(screen, iw, ih, max_grid_lines);
     }
     let square = sheet.grid.square_m;
     let Some([ox, oz]) = sheet.grid.origin_m else {
@@ -827,7 +1025,7 @@ fn grid(screen: &Screen<'_>, iw: f64, ih: f64) -> Vec<Quad> {
     let Some((kz, nz)) = lines(low[1], high[1], oz) else {
         return Vec::new();
     };
-    let step = nx.saturating_add(nz).div_ceil(MAX_GRID_QUADS).max(1);
+    let step = nx.saturating_add(nz).div_ceil(max_grid_lines).max(1);
     let core = (GRID_CORE_PX * screen.zoom()).max(GRID_CORE_PX);
     let mut out = Vec::new();
     // The easting lines run north to south; the northing lines west to east.
@@ -859,7 +1057,7 @@ fn grid(screen: &Screen<'_>, iw: f64, ih: f64) -> Vec<Quad> {
 }
 
 /// Draw the grid in its own easting/northing frame.
-fn framed_grid(screen: &Screen<'_>, iw: f64, ih: f64) -> Vec<Quad> {
+fn framed_grid(screen: &Screen<'_>, iw: f64, ih: f64, max_grid_lines: usize) -> Vec<Quad> {
     let sheet = screen.sheet;
     let square = sheet.grid.square_m;
     if !(square.is_finite() && square > 0.0) {
@@ -895,7 +1093,7 @@ fn framed_grid(screen: &Screen<'_>, iw: f64, ih: f64) -> Vec<Quad> {
     let Some((kn, nn)) = lines(low[1], high[1]) else {
         return Vec::new();
     };
-    let step = ne.saturating_add(nn).div_ceil(MAX_GRID_QUADS).max(1);
+    let step = ne.saturating_add(nn).div_ceil(max_grid_lines).max(1);
     let core = (GRID_CORE_PX * screen.zoom()).max(GRID_CORE_PX);
     let mut out = Vec::new();
     for (first, count, east) in [(ke, ne, true), (kn, nn, false)] {
@@ -1119,6 +1317,89 @@ fn protractor_quads(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn grid_quads_stop_at_a_concave_body_including_feather_and_reference() {
+        let mut data = serde_json::to_value(a_sheet()).unwrap();
+        data["body"] = serde_json::json!([
+            [20, 20],
+            [130, 20],
+            [130, 65],
+            [65, 65],
+            [65, 110],
+            [20, 110]
+        ]);
+        data["font"] = serde_json::json!({"image": "ui/digits.png", "chars": "0123456789"});
+        let sheet = Arc::new(serde_json::from_value(data).unwrap());
+        let screen = Screen::new(&sheet, MapView::WHOLE, SIZE, Some(PIXELS));
+        let original = grid(
+            &screen,
+            f64::from(PIXELS.0),
+            f64::from(PIXELS.1),
+            MAX_GRID_QUADS,
+        );
+        assert!(original.iter().flat_map(|quad| quad.corners).any(|p| {
+            let [x, y] = screen.to_image(p);
+            !(20.0..=130.0).contains(&x) || !(20.0..=110.0).contains(&y)
+        }));
+
+        let [x, bottom] = screen.to_screen([88.0, 65.0]);
+        let mut frame = MapFrame::new(Arc::clone(&sheet));
+        frame.cursor_px = Some([x, bottom - READOUT_MARGIN_PX - 2.0]);
+        let (draws, problems) = quads(&frame, SIZE, &mut sizes);
+        assert!(problems.is_empty(), "{problems:?}");
+        let mut clipped_ink = 0;
+        let mut clipped_glyphs = 0;
+        for quad in draws {
+            let glyph = quad.image == "ui/digits.png";
+            let ink = quad.image == LINE && quad.alpha == GRID[3];
+            if !(ink || glyph) {
+                continue;
+            }
+            clipped_ink += usize::from(ink);
+            clipped_glyphs += usize::from(glyph);
+            for p in quad.corners.map(|point| screen.to_image(point)) {
+                let [x, y] = p;
+                let tolerance = 1e-10;
+                assert!((20.0 - tolerance..=130.0 + tolerance).contains(&x), "{p:?}");
+                assert!((20.0 - tolerance..=110.0 + tolerance).contains(&y), "{p:?}");
+                assert!(x <= 65.0 + tolerance || y <= 65.0 + tolerance, "{p:?}");
+            }
+        }
+        assert!(clipped_ink > 0);
+        assert!(clipped_glyphs > 0);
+    }
+
+    #[test]
+    fn sheet_zoom_cap_is_in_screen_pixels_per_metre() {
+        let mut sheet = a_sheet();
+        sheet.max_zoom_px_per_m = Some(0.1);
+        let cap = max_zoom(&sheet);
+        let whole = resolve(&sheet, MapView::WHOLE, SIZE, Some(PIXELS));
+        let large = resolve(
+            &sheet,
+            MapView::at([500.0, 375.0], 10.0),
+            SIZE,
+            Some(PIXELS),
+        );
+        assert!(fit_zoom(SIZE, Some(PIXELS)) > cap);
+        assert!((sheet_scale(&sheet) * large.zoom - 0.1).abs() < 1e-12);
+        assert_eq!(whole.zoom, large.zoom);
+        let at_max = zoomed(
+            &sheet,
+            large,
+            large.zoom,
+            [25.0, 30.0],
+            SIZE,
+            large.zoom * ZOOM_STEP,
+        );
+        assert_eq!(at_max, large);
+
+        sheet.max_zoom_px_per_m = None;
+        let tiny = resolve(&sheet, MapView::WHOLE, SIZE, Some((4, 3)));
+        assert!(tiny.zoom > ZOOM_MAX);
+        assert_eq!(tiny.zoom, fit_zoom(SIZE, Some((4, 3))));
+    }
+
     use super::*;
     use gamecraft_world::held_view::HeldView;
 
@@ -1324,7 +1605,7 @@ mod tests {
         let screen = Screen::new(&sheet, MapView::WHOLE, SIZE, Some(PIXELS));
         // Lines every 200 m over 1000 x 750 m: 6 easting lines (0 to 1000) and 4 northing
         // lines (750 down to 150): ten, all of the line profile.
-        let quads = grid(&screen, 200.0, 150.0);
+        let quads = grid(&screen, 200.0, 150.0, MAX_GRID_QUADS);
         assert_eq!(quads.len(), 10, "{:?}", quads.len());
         assert!(quads.iter().all(|q| q.image == LINE));
         // The easting line of 200 m is at u = 40 pixels of the image: on the picture at
@@ -1341,15 +1622,18 @@ mod tests {
         // A square of 100 m: 11 + 8 lines, all drawn (under the cap).
         let mut fine = a_sheet();
         fine.grid.square_m = 100.0;
-        assert_eq!(grid(&screen, 200.0, 150.0).len(), 10);
+        assert_eq!(grid(&screen, 200.0, 150.0, MAX_GRID_QUADS).len(), 10);
         let fine_screen = Screen::new(&fine, MapView::WHOLE, SIZE, Some(PIXELS));
-        assert_eq!(grid(&fine_screen, 200.0, 150.0).len(), 11 + 8);
+        assert_eq!(
+            grid(&fine_screen, 200.0, 150.0, MAX_GRID_QUADS).len(),
+            11 + 8
+        );
         // A square of 10 cm: 10001 x 7501 lines, so every 43rd is drawn, and never more
         // than the cap allows.
         let mut absurd = a_sheet();
         absurd.grid.square_m = 0.1;
         let absurd_screen = Screen::new(&absurd, MapView::WHOLE, SIZE, Some(PIXELS));
-        let stepped = grid(&absurd_screen, 200.0, 150.0);
+        let stepped = grid(&absurd_screen, 200.0, 150.0, MAX_GRID_QUADS);
         assert!(
             stepped.len() > MAX_GRID_QUADS / 2 && stepped.len() <= MAX_GRID_QUADS + 2,
             "{}",
@@ -1359,7 +1643,7 @@ mod tests {
         let mut broken = a_sheet();
         broken.grid.square_m = f64::NAN;
         let broken_screen = Screen::new(&broken, MapView::WHOLE, SIZE, Some(PIXELS));
-        assert!(grid(&broken_screen, 200.0, 150.0).is_empty());
+        assert!(grid(&broken_screen, 200.0, 150.0, MAX_GRID_QUADS).is_empty());
     }
 
     fn font() -> Arc<BitmapFont> {

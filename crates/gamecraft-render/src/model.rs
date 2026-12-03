@@ -1008,6 +1008,15 @@ pub struct Rgba {
     pub pixels: Vec<u8>,
 }
 
+/// Read a sprite's dimensions without decoding its pixel buffer.
+pub(crate) fn image_dimensions(bytes: &[u8]) -> Result<(u32, u32), String> {
+    image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|error| format!("the image cannot be read: {error}"))?
+        .into_dimensions()
+        .map_err(|error| format!("the image header cannot be read: {error}"))
+}
+
 /// Decodes a PNG or JPEG image to RGBA8, at most [`MAX_TEXTURE_SIDE`] pixels per side.
 pub fn decode_image(bytes: &[u8]) -> Result<Rgba, String> {
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))

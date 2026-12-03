@@ -436,7 +436,11 @@ mod tests {
     ) -> Result<(Vec<Pack>, Resolved), ProjectError> {
         let parsed: Vec<Pack> = packs
             .iter()
-            .map(|(location, files)| parse_pack(&source(location, files), None))
+            .map(|(location, files)| {
+                let source = source(location, files);
+                let manifest = crate::pack::manifest_of(&source)?;
+                parse_pack(&source, None, manifest)
+            })
             .collect::<Result<_, _>>()?;
         let refs: Vec<&Pack> = parsed.iter().collect();
         let r = resolve(&refs, world)?;

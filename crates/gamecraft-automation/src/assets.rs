@@ -737,7 +737,7 @@ impl Host {
         let mut wanted = wanted;
         if let Some((project, _)) = self.project() {
             for sheet in project.maps().values() {
-                wanted.extend(sheet.image.paths().map(|(_, path)| path.to_string()));
+                wanted.extend(sheet.image_paths().map(|(_, path)| path.to_string()));
                 if let Some(font) = &sheet.font {
                     wanted.push(font.image.clone());
                 }
@@ -1055,7 +1055,7 @@ impl Host {
                 .map_err(|e| e.to_string())?;
             if let Some(open) = &self.project {
                 for (name, sheet) in open.project.maps() {
-                    if let Some((field, _)) = sheet.image.paths().find(|(_, path)| *path == to) {
+                    if let Some((field, _)) = sheet.image_paths().find(|(_, path)| *path == to) {
                         return Err(
                             font_only_error(to, &format!("maps[{name}].{field}")).to_string()
                         );

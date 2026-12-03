@@ -20,11 +20,11 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
          image (an asset path or a mosaic {tiles, tile_px}), its world_to_image (two points, a and b, in world \
          metres and in whole-sheet pixels: the sheet's scale and turn; up the image is the world's \
          north unless the points turn it), its grid (origin_m or world_to_grid, square_m, figures), \
-         and an optional font. \
+         and optional font, body, world zoom limit and vector layer counts and extent. \
          view.render {follow: {map: name}} draws one; the window's `map` key opens the first.",
         vec![],
-        "{maps: [{name, image, world_to_image: {a, a_px, b, b_px}, grid: {origin_m?, world_to_grid?, square_m, \
-         figures}, font?}]}",
+        "{maps: [{name, image?, world_to_image: {a, a_px, b, b_px}, grid: {origin_m?, world_to_grid?, square_m, \
+         figures}, font?, body?, max_zoom_px_per_m?, vector?, vector_extent_m?, vector_counts?}]}",
         json!({}),
     )]
 }
@@ -39,7 +39,15 @@ impl Host {
                     .into(),
             );
         };
-        let maps: Vec<Value> = project.maps().values().map(|sheet| json!(sheet)).collect();
+        let mut maps = Vec::new();
+        for sheet in project.maps().into_values() {
+            let mut value = serde_json::to_value(sheet).map_err(|e| e.to_string())?;
+            if let (Some(layer), Some(fields)) = (sheet.vector_layer(), value.as_object_mut()) {
+                fields.insert("vector_extent_m".into(), json!(layer.extent_m));
+                fields.insert("vector_counts".into(), json!(layer.counts()));
+            }
+            maps.push(value);
+        }
         Ok(json!({ "maps": maps }))
     }
 
@@ -130,7 +138,7 @@ pub(crate) fn request(follow: &Value, host: &Host, world: &World) -> Result<MapR
         Some(zoom) => {
             return Err(format!(
                 "`follow`: `map.zoom` is {zoom}; it must be above 0 (1 is the sheet's own \
-                 scale, 8 the most)"
+                 scale, subject to the sheet's zoom limit)"
             ));
         }
         None => {}

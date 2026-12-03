@@ -426,7 +426,7 @@ impl Manifest {
             sheet
                 .validate()
                 .map_err(|what| crate::map::under(&format!("maps[{i}]"), what))?;
-            for (field, path) in sheet.image.paths() {
+            for (field, path) in sheet.image_paths() {
                 let lower = path.to_ascii_lowercase();
                 if !(lower.ends_with(".png") || lower.ends_with(".jpg") || lower.ends_with(".jpeg"))
                 {
@@ -457,8 +457,7 @@ impl Manifest {
             .maps
             .iter()
             .flat_map(|m| {
-                m.image
-                    .paths()
+                m.image_paths()
                     .map(|(_, path)| path)
                     .chain(m.font.as_ref().map(|f| f.image.as_str()))
             })

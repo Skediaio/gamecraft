@@ -4439,6 +4439,46 @@ fn the_map_opens_on_the_pack_s_sheet_and_the_keys_do_their_work() {
 }
 
 #[test]
+fn vector_map_opens_and_zooms_without_a_raster_asset() {
+    let (tmp, _) = game_with_a_map("vector", None);
+    let path = tmp.join("pack.json");
+    let mut pack: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    pack["maps"] = json!([{
+        "name": "survey",
+        "grid": {"origin_m": [0, 750], "square_m": 200, "figures": 6},
+        "body": [[20, 20], [980, 730]],
+        "max_zoom_px_per_m": 1.5,
+        "vector": {
+            "extent_m": [[0, 0], [1000, 750]],
+            "features": [{"kind": "line", "points": [[100, 100], [900, 600]],
+                          "color": [0, 0, 0, 1], "width_px": 1}]
+        }
+    }]);
+    std::fs::write(&path, pack.to_string()).unwrap();
+
+    let mut game = Game::from_project(&tmp, &Start::default()).unwrap();
+    game.set_map_notes_dir(Some(tmp.join("notes")));
+    game.key(Key::Map, true);
+    game.key(Key::Map, false);
+    let mut no_images = |_: &str| None;
+    let fit = game.map_frame(480, 360, &mut no_images).unwrap();
+    assert!(fit.view.whole());
+    let (quads, problems) = gamecraft_render::map_quads(&fit, [480.0, 360.0], &mut no_images);
+    assert!(problems.is_empty(), "{problems:?}");
+    assert!(quads.len() > 3, "the table, paper, vector line and grid");
+
+    for _ in 0..15 {
+        game.wheel(true);
+    }
+    let zoomed = game.map_frame(480, 360, &mut no_images).unwrap();
+    assert_eq!(zoomed.view.zoom, 1.5);
+    let [x, z] = zoomed.view.centre_m;
+    assert!((x - 500.0).abs() < 1e-9 && (z - 375.0).abs() < 1e-9);
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
 fn lines_and_markers_are_drawn_with_the_mouse_and_kept_per_sheet() {
     let (tmp, mut game) = game_with_a_map("draw", None);
     game.key(Key::Map, true);

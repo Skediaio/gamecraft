@@ -108,6 +108,15 @@ GPU) and `gamecraft-world` (`Light`); `design/clock.md`, *The night*, and
   bloom of 0.025 left the ground beyond the pool at 0), and the window's adaptation curve,
   an estimate still.
 
+### 2026-12-03: Map vectors use world metres and labels stay constant on screen
+
+A sheet can combine mipmapped raster imagery with areas, lines, labels and symbols drawn at
+screen resolution. World coordinates keep features aligned with the grid, tools and notes
+across scans and zoom levels. Labels keep a fixed screen size, using integer multiples of
+bitmap glyphs for legibility. The body boundary clips the grid clear of sheet margins and
+legends. Sheets can specify maximum scale in screen pixels per world metre, so the closest
+view is independent of the raster's source resolution.
+
 ### 2026-12-03: Large map sheets use a rectangular tile mosaic
 
 A sheet can refer to multiple textures so it can exceed the 8192-pixel limit of one texture.

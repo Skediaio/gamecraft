@@ -15,8 +15,9 @@
 //! and two pixels more shows a line of that core ([`crate::map`]). Their paths lie under
 //! `gamecraft/` inside `assets/`, a folder the packs leave to the engine.
 
-use crate::held_view::Quad;
+use crate::held_view::{Quad, Sampling};
 use crate::model::{self, Rgba};
+use gamecraft_math::Portable;
 use std::collections::BTreeMap;
 
 /// A quad to draw: its corners in normalised device coordinates (-1 to 1, y up), where each
@@ -96,7 +97,9 @@ pub(crate) struct Sprites {
     module: wgpu::ShaderModule,
     bind_group_layout: wgpu::BindGroupLayout,
     pipeline_layout: wgpu::PipelineLayout,
-    sampler: wgpu::Sampler,
+    mip_sampler: wgpu::Sampler,
+    linear_sampler: wgpu::Sampler,
+    nearest_sampler: wgpu::Sampler,
     pipelines: Vec<(wgpu::TextureFormat, wgpu::RenderPipeline)>,
 }
 
@@ -133,19 +136,34 @@ impl Sprites {
             bind_group_layouts: &[Some(&bind_group_layout)],
             immediate_size: 0,
         });
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+        let mip_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("gamecraft sprites"),
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
             // The address mode is the default, clamp to edge: an overlay's bars stretch the
             // image's edge over them.
+            ..Default::default()
+        });
+        let linear_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("gamecraft bitmap text"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            lod_max_clamp: 0.0,
+            ..Default::default()
+        });
+        let nearest_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("gamecraft pixel-aligned sprites"),
+            lod_max_clamp: 0.0,
             ..Default::default()
         });
         Sprites {
             module,
             bind_group_layout,
             pipeline_layout,
-            sampler,
+            mip_sampler,
+            linear_sampler,
+            nearest_sampler,
             pipelines: Vec::new(),
         }
     }
@@ -155,9 +173,9 @@ impl Sprites {
         &self.bind_group_layout
     }
 
-    /// The sampler every sprite samples with.
+    /// The sampler for a whole sprite image.
     pub(crate) fn sampler(&self) -> &wgpu::Sampler {
-        &self.sampler
+        &self.mip_sampler
     }
 
     /// Records `draws` over `target` (a colour target of `format`, the one
@@ -366,7 +384,14 @@ pub(crate) struct SpriteTextures {
     images: BTreeMap<String, Result<Rgba, String>>,
     /// The decoded images on the GPU, with the bind group a sprite binds them with. Kept for
     /// as long as the image is shown (a texture is freed with its last handle).
-    uploaded: BTreeMap<String, (wgpu::Texture, wgpu::BindGroup)>,
+    uploaded: BTreeMap<String, UploadedSprite>,
+}
+
+struct UploadedSprite {
+    view: wgpu::TextureView,
+    mipmapped: Option<wgpu::BindGroup>,
+    linear: Option<wgpu::BindGroup>,
+    nearest: Option<wgpu::BindGroup>,
 }
 
 impl SpriteTextures {
@@ -432,30 +457,71 @@ impl SpriteTextures {
         queue: &wgpu::Queue,
         sprites: &Sprites,
         path: &str,
+        sampling: Sampling,
     ) -> Option<wgpu::BindGroup> {
-        if let Some((_, group)) = self.uploaded.get(path) {
-            return Some(group.clone());
-        }
         let image = self.images.get(path)?.as_ref().ok()?;
-        let size = wgpu::Extent3d {
-            width: image.width,
-            height: image.height,
-            depth_or_array_layers: 1,
+        let uploaded = self
+            .uploaded
+            .entry(path.to_string())
+            .or_insert_with(|| UploadedSprite {
+                view: upload(device, queue, image),
+                mipmapped: None,
+                linear: None,
+                nearest: None,
+            });
+        let (group, sampler) = match sampling {
+            Sampling::Mipmapped => (&mut uploaded.mipmapped, sprites.sampler()),
+            Sampling::Linear => (&mut uploaded.linear, &sprites.linear_sampler),
+            Sampling::Nearest => (&mut uploaded.nearest, &sprites.nearest_sampler),
         };
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("gamecraft sprite"),
-            size,
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: IMAGE_FORMAT,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
+        Some(
+            group
+                .get_or_insert_with(|| {
+                    device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("gamecraft sprite"),
+                        layout: sprites.bind_group_layout(),
+                        entries: &[
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: wgpu::BindingResource::TextureView(&uploaded.view),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: wgpu::BindingResource::Sampler(sampler),
+                            },
+                        ],
+                    })
+                })
+                .clone(),
+        )
+    }
+}
+
+fn upload(device: &wgpu::Device, queue: &wgpu::Queue, image: &Rgba) -> wgpu::TextureView {
+    // Halve both axes up to the first level whose shorter axis is one texel. Each level
+    // uses at most a quarter of the preceding level's bytes, including for skinny images.
+    // 1D engine textures (solid and line profile) keep their original sampling.
+    let mip_level_count = image.width.min(image.height).max(1).ilog2() + 1;
+    let size = |width, height| wgpu::Extent3d {
+        width,
+        height,
+        depth_or_array_layers: 1,
+    };
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("gamecraft sprite"),
+        size: size(image.width, image.height),
+        mip_level_count,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: IMAGE_FORMAT,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let write = |mip_level, image: &Rgba| {
         queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &texture,
-                mip_level: 0,
+                mip_level,
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
             },
@@ -465,26 +531,96 @@ impl SpriteTextures {
                 bytes_per_row: Some(image.width * 4),
                 rows_per_image: Some(image.height),
             },
-            size,
+            size(image.width, image.height),
         );
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("gamecraft sprite"),
-            layout: sprites.bind_group_layout(),
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(sprites.sampler()),
-                },
-            ],
-        });
-        self.uploaded
-            .insert(path.to_string(), (texture, group.clone()));
-        Some(group)
+    };
+    write(0, image);
+    if mip_level_count > 1 {
+        let filter = BoxFilter::new();
+        let mut mip = filter.downsample(image);
+        write(1, &mip);
+        for level in 2..mip_level_count {
+            mip = filter.downsample(&mip);
+            write(level, &mip);
+        }
+    }
+    texture.create_view(&wgpu::TextureViewDescriptor::default())
+}
+
+/// Exact box weights in the source image, including fractional edge texels at odd sizes.
+fn taps(dst: u32, src_len: u32, dst_len: u32) -> impl Iterator<Item = (u32, f64)> {
+    let low = dst * src_len;
+    let high = low + src_len;
+    (low / dst_len..high.div_ceil(dst_len)).map(move |src| {
+        let left = low.max(src * dst_len);
+        let right = high.min((src + 1) * dst_len);
+        (src, f64::from(right - left) / f64::from(src_len))
+    })
+}
+
+/// A separable box footprint with linear-light, alpha-weighted RGB. The lookup tables
+/// keep the colour conversions cheap for the largest tiles, even on a headless adapter.
+struct BoxFilter {
+    linear: [f64; 256],
+    thresholds: [f64; 255],
+}
+
+impl BoxFilter {
+    fn new() -> Self {
+        let decode = |srgb: f64| {
+            if srgb <= 0.04045 {
+                srgb / 12.92
+            } else {
+                ((srgb + 0.055) / 1.055).ppowf(2.4)
+            }
+        };
+        Self {
+            linear: std::array::from_fn(|i| decode(i as f64 / 255.0)),
+            thresholds: std::array::from_fn(|i| decode((i as f64 + 0.5) / 255.0)),
+        }
+    }
+
+    fn downsample(&self, image: &Rgba) -> Rgba {
+        let width = image.width / 2;
+        let height = image.height / 2;
+        let source = image.pixels.as_chunks::<4>().0;
+        let mut pixels = Vec::with_capacity((width * height * 4) as usize);
+        for y in 0..height {
+            for x in 0..width {
+                let mut rgb = [0.0; 3];
+                let mut alpha = 0.0;
+                for (sy, wy) in taps(y, image.height, height) {
+                    for (sx, wx) in taps(x, image.width, width) {
+                        let Some([r, g, b, a]) = source.get((sy * image.width + sx) as usize)
+                        else {
+                            continue;
+                        };
+                        let weight = f64::from(*a) * wx * wy;
+                        for (sum, byte) in rgb.iter_mut().zip([r, g, b]) {
+                            *sum += self.linear.get(usize::from(*byte)).copied().unwrap_or(0.0)
+                                * weight;
+                        }
+                        alpha += weight;
+                    }
+                }
+                let encoded = rgb.map(|sum| {
+                    if alpha > 0.0 {
+                        self.thresholds
+                            .partition_point(|threshold| *threshold <= sum / alpha)
+                            as u8
+                    } else {
+                        0
+                    }
+                });
+                pixels.extend(encoded);
+                pixels.push(alpha.round() as u8);
+            }
+        }
+        Rgba {
+            width,
+            height,
+            pixels,
+        }
     }
 }
 
@@ -502,7 +638,8 @@ pub(crate) fn draws(
         .iter()
         .filter_map(|quad| {
             textures.size_of(&quad.image, gpu.files)?;
-            let group = textures.bind_group(gpu.device, gpu.queue, sprites, &quad.image)?;
+            let group =
+                textures.bind_group(gpu.device, gpu.queue, sprites, &quad.image, quad.sampling)?;
             Some((group, sprite_of(quad, width, height)))
         })
         .collect()

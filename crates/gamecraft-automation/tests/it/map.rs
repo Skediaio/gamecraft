@@ -286,3 +286,46 @@ fn a_map_picture_says_what_is_wrong_with_its_request() {
     );
     assert!(e.contains("not both"), "{e}");
 }
+
+#[test]
+fn external_vector_sheet_is_listed_and_its_symbol_reaches_the_renderer() {
+    let (dir, recorder, mut host) = project_with_a_map("map-vector");
+    let path = dir.join("demo/pack.json");
+    let mut pack: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    pack["maps"] = json!([{
+        "name": "survey",
+        "vector": "maps/survey.json",
+        "grid": {"origin_m": [0, 100], "square_m": 20, "figures": 6},
+        "max_zoom_px_per_m": 4
+    }]);
+    std::fs::write(&path, pack.to_string()).unwrap();
+    std::fs::create_dir(dir.join("demo/maps")).unwrap();
+    std::fs::write(
+        dir.join("demo/maps/survey.json"),
+        json!({
+            "extent_m": [[0, 0], [100, 100]],
+            "features": [{"kind": "point", "at": [50, 50], "image": "maps/sheet.png", "size_px": 8}]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    ok(&mut host, "project.open", json!({"path": "demo"}));
+    let maps = ok(&mut host, "map.list", json!({}));
+    let sheet = &maps["maps"][0];
+    assert_eq!(
+        sheet["vector_extent_m"],
+        json!([[0.0, 0.0], [100.0, 100.0]])
+    );
+    assert_eq!(sheet["vector_counts"]["points"], 1);
+    assert_eq!(sheet["max_zoom_px_per_m"], 4.0);
+    for map in [
+        json!("survey"),
+        json!({"sheet": "survey", "centre_m": [50, 50], "zoom": 4}),
+    ] {
+        ok(&mut host, "view.render", json!({"follow": {"map": map}}));
+    }
+    let recorder = recorder.borrow();
+    assert_eq!(recorder.seen.len(), 2);
+    assert!(recorder.given.iter().any(|path| path == "maps/sheet.png"));
+}

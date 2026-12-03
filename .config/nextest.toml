@@ -32,6 +32,7 @@ binary_id(=gamecraft-render::lod) |
 binary_id(=gamecraft-render::lod_twins) |
 binary_id(=gamecraft-render::map) |
 binary_id(=gamecraft-render::map_tiles) |
+binary_id(=gamecraft-render::map_vector) |
 binary_id(=gamecraft-render::models) |
 binary_id(=gamecraft-render::night) |
 binary_id(=gamecraft-render::orientation) |

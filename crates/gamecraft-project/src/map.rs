@@ -9,6 +9,18 @@ use serde_json::{Map, Value};
 
 const GRID_WRAP_M: f64 = 100_000.0;
 
+mod vector;
+use vector::VectorSource;
+pub use vector::{
+    MAX_MAP_VECTOR_BYTES, MAX_MAP_VECTOR_DASHES, MAX_MAP_VECTOR_FEATURE_VERTICES,
+    MAX_MAP_VECTOR_FEATURES, MAX_MAP_VECTOR_HALO_WIDTH_PX, MAX_MAP_VECTOR_LABEL_CHARS,
+    MAX_MAP_VECTOR_POINT_IMAGE_BYTES, MAX_MAP_VECTOR_POINT_IMAGES, MAX_MAP_VECTOR_PRIMITIVES,
+    MAX_MAP_VECTOR_VERTICES, VectorCounts, VectorFeature, VectorKind, VectorLayer, VectorOutline,
+};
+
+const MAX_MAP_BODY_VERTICES: usize = 256;
+const MAX_MAP_ZOOM_PX_PER_M: f64 = 4096.0;
+
 /// Two corresponding points in world metres and image pixels.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct WorldToImage {
@@ -272,8 +284,19 @@ fn image_size(
 pub struct MapSheet {
     /// Plain name of the sheet.
     pub name: String,
-    /// Single image or mosaic in the pack.
-    pub image: MapImage,
+    /// Optional single image or mosaic in the pack.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image: Option<MapImage>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    vector: Option<VectorSource>,
+    /// Screen pixels per world metre at the highest permitted zoom.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_zoom_px_per_m: Option<f64>,
+    /// Grid body in sheet pixels for a raster, or world metres for a vector-only sheet.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    body: Option<Vec<[f64; 2]>>,
+    #[serde(skip)]
+    body_triangles: Vec<[[f64; 2]; 3]>,
     /// Control points of the similarity transform.
     pub world_to_image: WorldToImage,
     /// Grid displayed on the sheet.
@@ -307,13 +330,49 @@ impl MapSheet {
         let root = object(
             value,
             prefix,
-            &["name", "image", "world_to_image", "grid", "font"],
+            &[
+                "name",
+                "image",
+                "world_to_image",
+                "grid",
+                "font",
+                "vector",
+                "max_zoom_px_per_m",
+                "body",
+            ],
         )?;
-        let transform = object(
-            field(root, "world_to_image", &at("world_to_image"))?,
-            &at("world_to_image"),
-            &["a", "a_px", "b", "b_px"],
-        )?;
+        let vector = root
+            .get("vector")
+            .map(|value| VectorSource::from_at(value, &at("vector")))
+            .transpose()?;
+        let image = root
+            .get("image")
+            .map(|value| MapImage::from_at(value, &at("image")))
+            .transpose()?;
+        let transform = root
+            .get("world_to_image")
+            .map(|value| {
+                let path = at("world_to_image");
+                let transform = object(value, &path, &["a", "a_px", "b", "b_px"])?;
+                Ok::<_, String>(WorldToImage {
+                    a: read(transform, "a", &at("world_to_image.a"))?,
+                    a_px: read(transform, "a_px", &at("world_to_image.a_px"))?,
+                    b: read(transform, "b", &at("world_to_image.b"))?,
+                    b_px: read(transform, "b_px", &at("world_to_image.b_px"))?,
+                })
+            })
+            .transpose()?;
+        let world_to_image = match transform {
+            Some(t) => t,
+            None if image.is_none() => vector_transform([[0.0, 0.0], [1.0, 1.0]]),
+            None => return Err(format!("{} is missing", at("world_to_image"))),
+        };
+        let (body, body_triangles) = if let Some(value) = root.get("body") {
+            let (body, triangles) = parse_body(value, &at("body"))?;
+            (Some(body), triangles)
+        } else {
+            (None, Vec::new())
+        };
         let grid = object(
             field(root, "grid", &at("grid"))?,
             &at("grid"),
@@ -338,15 +397,17 @@ impl MapSheet {
         } else {
             None
         };
-        let sheet = Self {
+        let mut sheet = Self {
             name: read(root, "name", &at("name"))?,
-            image: MapImage::from_at(field(root, "image", &at("image"))?, &at("image"))?,
-            world_to_image: WorldToImage {
-                a: read(transform, "a", &at("world_to_image.a"))?,
-                a_px: read(transform, "a_px", &at("world_to_image.a_px"))?,
-                b: read(transform, "b", &at("world_to_image.b"))?,
-                b_px: read(transform, "b_px", &at("world_to_image.b_px"))?,
-            },
+            image,
+            vector,
+            world_to_image,
+            max_zoom_px_per_m: root
+                .contains_key("max_zoom_px_per_m")
+                .then(|| read(root, "max_zoom_px_per_m", &at("max_zoom_px_per_m")))
+                .transpose()?,
+            body,
+            body_triangles,
             grid: MapGrid {
                 origin_m: if world_to_grid.is_none() {
                     Some(read(grid, "origin_m", &at("grid.origin_m"))?)
@@ -374,7 +435,82 @@ impl MapSheet {
             },
         };
         sheet.validate().map_err(|what| under(prefix, what))?;
+        sheet.apply_vector_extent();
         Ok(sheet)
+    }
+
+    /// The prepared vector layer. File references are prepared when the pack opens.
+    pub fn vector_layer(&self) -> Option<&VectorLayer> {
+        match self.vector.as_ref()? {
+            VectorSource::Inline(layer) => Some(layer),
+            VectorSource::File { loaded, .. } => loaded.as_ref(),
+        }
+    }
+
+    /// A declared external vector file, relative to this pack's root.
+    pub fn vector_path(&self) -> Option<&str> {
+        match self.vector.as_ref()? {
+            VectorSource::File { path, .. } => Some(path),
+            VectorSource::Inline(_) => None,
+        }
+    }
+
+    /// Grid clipping geometry in sheet pixel coordinates, when a body was declared.
+    pub fn body_image_triangles(&self) -> Option<Vec<[[f64; 2]; 3]>> {
+        self.body.as_ref()?;
+        Some(if self.image.is_some() {
+            self.body_triangles.clone()
+        } else {
+            self.body_triangles
+                .iter()
+                .map(|triangle| triangle.map(|[x, z]| self.world_to_image(x, z)))
+                .collect()
+        })
+    }
+
+    /// Asset paths for vector symbols, with field names relative to the sheet.
+    pub fn vector_images(&self) -> impl Iterator<Item = (String, &str)> {
+        self.vector_layer()
+            .into_iter()
+            .flat_map(|layer| &layer.features)
+            .enumerate()
+            .filter_map(|(i, feature)| match &feature.kind {
+                VectorKind::Point { image, .. } => {
+                    Some((format!("vector.features[{i}].image"), image.as_str()))
+                }
+                _ => None,
+            })
+    }
+
+    /// Raster tile paths and vector symbol paths with field names relative to the sheet.
+    pub fn image_paths(&self) -> impl Iterator<Item = (String, &str)> {
+        self.image
+            .iter()
+            .flat_map(MapImage::paths)
+            .chain(self.vector_images())
+    }
+
+    pub(crate) fn load_vector(&mut self, text: &str) -> Result<(), String> {
+        let Some(VectorSource::File { loaded, .. }) = &mut self.vector else {
+            return Ok(());
+        };
+        if text.len() > MAX_MAP_VECTOR_BYTES {
+            return Err(format!(
+                "vector exceeds the {MAX_MAP_VECTOR_BYTES}-byte cap"
+            ));
+        }
+        let value = serde_json::from_str(text).map_err(|e| format!("vector: {e}"))?;
+        *loaded = Some(VectorLayer::from_at(&value, "vector")?);
+        self.apply_vector_extent();
+        self.validate()
+    }
+
+    fn apply_vector_extent(&mut self) {
+        if self.image.is_none()
+            && let Some(layer) = self.vector_layer()
+        {
+            self.world_to_image = vector_transform(layer.extent_m);
+        }
     }
 
     /// Checks the sheet, including values supplied programmatically.
@@ -387,17 +523,40 @@ impl MapSheet {
         if let Some(font) = &self.font {
             font.validate().map_err(|e| e.to_string())?;
         }
-        self.image.validate_shape()?;
-        for (field, path) in self.image.paths() {
-            if path.starts_with('/')
-                || path.contains('\\')
-                || path
-                    .split('/')
-                    .any(|p| p.is_empty() || p == "." || p == "..")
-            {
+        if let Some(image) = &self.image {
+            image.validate_shape()?;
+        } else if self.vector.is_none() {
+            return Err("image is required without vector".into());
+        }
+        if self
+            .max_zoom_px_per_m
+            .is_some_and(|zoom| !(zoom > 0.0 && zoom <= MAX_MAP_ZOOM_PX_PER_M))
+        {
+            return Err(format!(
+                "max_zoom_px_per_m must be finite and above 0, at most {MAX_MAP_ZOOM_PX_PER_M}"
+            ));
+        }
+        for (field, path) in self.image_paths() {
+            if !relative_path(path) {
                 return Err(format!(
                     "{field} must be a plain relative path inside the pack"
                 ));
+            }
+        }
+        if let Some(layer) = self.vector_layer() {
+            for (i, feature) in layer.features.iter().enumerate() {
+                if let VectorKind::Label { text, .. } = &feature.kind {
+                    let Some(font) = &self.font else {
+                        return Err(format!(
+                            "vector.features[{i}].text requires the sheet's font"
+                        ));
+                    };
+                    if let Some(c) = text.chars().find(|&c| c != ' ' && !font.chars.contains(c)) {
+                        return Err(format!(
+                            "vector.features[{i}].text uses a glyph missing from font.chars: {c:?}"
+                        ));
+                    }
+                }
             }
         }
         let t = &self.world_to_image;
@@ -468,6 +627,18 @@ impl MapSheet {
         let scale = image_len / world_len;
         if !scale.is_finite() || scale == 0.0 || !(1.0 / scale).is_finite() {
             return Err("world_to_image has a scale outside the representable range".into());
+        }
+        if self.max_zoom_px_per_m.is_some_and(|cap| {
+            let ratio = if self.image.is_some() {
+                cap / scale
+            } else {
+                cap
+            };
+            !ratio.is_finite() || !(1.0 / ratio).is_finite()
+        }) {
+            return Err(
+                "max_zoom_px_per_m gives a zoom ratio outside the representable range".into(),
+            );
         }
         if !self.grid.square_m.is_finite() || self.grid.square_m <= 0.0 {
             return Err("grid.square_m must be a finite number above 0".into());
@@ -552,6 +723,62 @@ impl MapSheet {
         let north = (northing / resolution).floor() as u32;
         format!("{east:0width$}{north:0width$}")
     }
+}
+
+fn vector_transform([min, max]: [[f64; 2]; 2]) -> WorldToImage {
+    WorldToImage {
+        a: min,
+        b: max,
+        a_px: [0.0, 0.0],
+        b_px: delta(min, max),
+    }
+}
+
+type BodyGeometry = (Vec<[f64; 2]>, Vec<[[f64; 2]; 3]>);
+
+fn parse_body(value: &Value, path: &str) -> Result<BodyGeometry, String> {
+    let count = value.as_array().map_or(0, Vec::len);
+    if !(2..=MAX_MAP_BODY_VERTICES).contains(&count) {
+        return Err(format!(
+            "{path} must have 2–{MAX_MAP_BODY_VERTICES} vertices"
+        ));
+    }
+    let body: Vec<[f64; 2]> =
+        serde_json::from_value(value.clone()).map_err(|e| format!("{path}: {e}"))?;
+    if !body.iter().flatten().all(|v| v.abs() <= 1e9) {
+        return Err(format!("{path} needs finite coordinates within ±1e9"));
+    }
+    let mut ring = match body.as_slice() {
+        &[[x0, y0], [x1, y1]] if x1 > x0 && y1 > y0 => {
+            vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+        }
+        [_, _] => {
+            return Err(format!(
+                "{path} needs strictly increasing rectangle corners"
+            ));
+        }
+        _ => body.clone(),
+    };
+    if ring.first() == ring.last() {
+        ring.pop();
+    }
+    if ring.len() < 3 || ring.windows(2).any(|p| matches!(p, [a, b] if a == b)) {
+        return Err(format!(
+            "{path} needs at least three vertices and no duplicate neighbours"
+        ));
+    }
+    let triangles =
+        vector::polygon::triangulate(&ring, &[]).map_err(|why| format!("{path}: {why}"))?;
+    Ok((body, triangles))
+}
+
+fn relative_path(path: &str) -> bool {
+    !path.starts_with('/')
+        && !path.contains(['\\', ':'])
+        && !path.chars().any(char::is_control)
+        && !path
+            .split('/')
+            .any(|p| p.is_empty() || p == "." || p == "..")
 }
 
 fn object<'a>(
