@@ -33,7 +33,7 @@ pub mod zones;
 use gamecraft_math::wrap_deg_signed;
 use gamecraft_project::Sounds;
 use gamecraft_sim::{DT, DistanceBand, sound::calibre_mm};
-use gamecraft_world::Entity;
+use gamecraft_world::{Ammo, Entity};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -81,14 +81,16 @@ pub fn pan_of(direction_deg: f64, yaw_deg: f64) -> f32 {
 /// What decides a shot's samples and layers: the weapon of the entity that fired, the
 /// calibre and speed of its round, the event its launcher names and the level the
 /// simulation hears its shot at ([`bank::weapon_model`], [`calibre_mm`],
-/// [`gamecraft_sim::sound::shot_level_db`]), or nothing for a shooter that is gone.
+/// [`gamecraft_sim::sound::shot_level_db`]), or nothing for a shooter that is gone. A round
+/// of the ammunition catalog the shot named comes first: its sound event, its calibre and
+/// its speed; the launcher's where it says none.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Shooter {
     /// The weapon's model, as a pack's `sounds.blast` names it.
     pub weapon: Option<String>,
     /// The round's calibre, millimetres, as a pack's `sounds.crack` names it.
     pub calibre_mm: Option<f64>,
-    /// The launcher's `sound_event`: the pack's event of its shot.
+    /// The round's `sound_event`, else the launcher's: the pack's event of its shot.
     pub event: Option<String>,
     /// The level at 1 m of its shot as the simulation hears it: the launcher's, less what a
     /// suppressor takes.
@@ -100,16 +102,30 @@ pub struct Shooter {
 }
 
 impl Shooter {
-    /// Of the launcher's entity, from the running world.
-    pub fn of(entity: &Entity) -> Shooter {
+    /// Of the launcher's entity, from the running world, with the round the shot named
+    /// (`round`: the catalog's card of it, when the launcher names ammunition; the launcher's
+    /// own numbers where it names none).
+    pub fn of(entity: &Entity, round: Option<&Ammo>) -> Shooter {
         let launcher = entity.launcher();
+        let own = |round: Option<f64>, of: fn(&gamecraft_world::Launcher) -> f64| {
+            round.or_else(|| launcher.map(of))
+        };
         Shooter {
             weapon: bank::weapon_model(entity).map(str::to_owned),
-            calibre_mm: launcher.map(calibre_mm),
-            event: launcher.and_then(|l| l.sound_event.clone()),
+            calibre_mm: own(
+                round
+                    .and_then(|r| r.diameter_mm)
+                    .filter(|d| d.is_finite() && *d > 0.0),
+                calibre_mm,
+            ),
+            event: round
+                .and_then(|r| r.sound_event.clone())
+                .or_else(|| launcher.and_then(|l| l.sound_event.clone())),
             shot_db: launcher.map(|l| gamecraft_sim::sound::shot_level_db(entity, l)),
             unsilenced_db: launcher.map(|l| l.shot_db()),
-            speed_mps: launcher.map(|l| l.muzzle_velocity_mps),
+            speed_mps: own(round.and_then(|r| r.muzzle_velocity_mps), |l| {
+                l.muzzle_velocity_mps
+            }),
         }
     }
 

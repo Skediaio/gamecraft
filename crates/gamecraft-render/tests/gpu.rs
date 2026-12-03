@@ -24,8 +24,8 @@
 
 use gamecraft_math::Rng;
 use gamecraft_render::{
-    Camera, Effects, Impact, Picture, PictureRequest, Quality, Tracer, WorldRenderer, encode_png,
-    headless_gpu,
+    Camera, Effects, Impact, Picture, PictureRequest, Quality, Tracer, TracerLook, WorldRenderer,
+    encode_png, headless_gpu,
 };
 use gamecraft_world::{
     Character, Component, EntityDraft, HeightField, Light, Plant, Road, RoadEnds, RoadMaterial,
@@ -874,6 +874,7 @@ fn tracers_and_puffs_are_drawn_and_cleared() {
             from: [-3.0, 1.5, 5.0],
             to: [-3.0, 1.5, -15.0],
             age_s: 0.1,
+            look: TracerLook::DEFAULT,
         }],
         impacts: vec![Impact {
             point: [3.0, 2.0, -29.5],
@@ -905,6 +906,7 @@ fn tracers_and_puffs_are_drawn_and_cleared() {
                 from: [-3.0, 1.5, 5.0],
                 to: [-3.0, 1.5, -15.0],
                 age_s: 0.1,
+                look: TracerLook::DEFAULT,
             }],
             impacts: Vec::new(),
         });
@@ -1038,12 +1040,14 @@ fn the_skirmish_mid_fight_and_the_lantern_at_night() {
                 from: at(-6.0, 53.5, 1.45),
                 to: at(-3.1, 36.0, 1.4),
                 age_s: 0.03,
+                look: TracerLook::DEFAULT,
             },
             // The enemy's answer, coming down on the wall.
             Tracer {
                 from: at(-3.4, 37.0, 1.6),
                 to: [-4.5, top, 47.9],
                 age_s: 0.05,
+                look: TracerLook::DEFAULT,
             },
         ],
         impacts: vec![Impact {

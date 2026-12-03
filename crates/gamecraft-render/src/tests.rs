@@ -1604,7 +1604,7 @@ mod combat {
     use crate::Camera;
     use crate::effects::{
         self, CROSSHAIR_INNER_PX, CROSSHAIR_OUTER_PX, IMPACT_LIFE_S, IMPACT_RADIUS_M, Impact,
-        Tracer,
+        Tracer, TracerLook,
     };
 
     fn tracer(age_s: f64) -> Tracer {
@@ -1612,6 +1612,7 @@ mod combat {
             from: [0.0, 1.0, 0.0],
             to: [0.0, 1.0, -20.0],
             age_s,
+            look: TracerLook::DEFAULT,
         }
     }
 
@@ -1633,6 +1634,33 @@ mod combat {
         let mut t = tracer(0.0);
         t.to[1] = f64::NAN;
         assert!(effects::tracer_segments(&t).is_empty());
+    }
+
+    /// A round's tracer glows in its colour, over a core the colour lightened to white
+    /// halfway: red reads as a pink-white line over red, green as a mint one over green. The
+    /// default look is the warm streak every projectile drew before.
+    #[test]
+    fn a_tracer_in_its_own_color_glows_in_it_over_a_lightened_core() {
+        let red = TracerLook::of_color([1.0, 0.0, 0.0]);
+        assert_eq!(red.glow_rgb, [255, 0, 0]);
+        assert_eq!(red.core_rgb, [255, 188, 188]);
+        let green = TracerLook::of_color([0.0, 1.0, 0.0]);
+        assert_eq!(green.core_rgb, [188, 255, 188]);
+        // The default: today's warm white over orange, segment for segment.
+        assert_eq!(
+            (TracerLook::DEFAULT.glow_rgb, TracerLook::DEFAULT.core_rgb),
+            (effects::TRACER_GLOW_RGB, effects::TRACER_CORE_RGB)
+        );
+        let mut own = tracer(0.0);
+        own.look = red;
+        let segments = effects::tracer_segments(&own);
+        assert_eq!((segments[0].rgba, segments[1].rgba).0[..3], [255, 0, 0]);
+        assert_eq!(&segments[1].rgba[..3], &[255, 188, 188]);
+        // Out of range and not finite: clamped, and 0 for what is not a number.
+        assert_eq!(
+            TracerLook::of_color([2.0, -1.0, f64::NAN]).glow_rgb,
+            [255, 0, 0]
+        );
     }
 
     fn impact(age_s: f64) -> Impact {

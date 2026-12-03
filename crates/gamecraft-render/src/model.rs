@@ -320,6 +320,7 @@ fn read_animation<'a, 's, F>(
     doc: &'a gltf::Document,
     data: F,
     warnings: &mut Vec<String>,
+    parts: bool,
 ) -> Option<Animation>
 where
     F: Clone + Fn(gltf::Buffer<'a>) -> Option<&'s [u8]>,
@@ -462,7 +463,10 @@ where
             Err(e) => warnings.push(format!("animation `{name}` is not played: {e}")),
         }
     }
-    if animation.clips.is_empty() {
+    // A file without a clip has no animation to play, but its nodes are a rig all the same
+    // where parts are read as separable (`parts`): they are posed, hidden or drawn loose by
+    // node ([`Animation::separable`]).
+    if animation.clips.is_empty() && !parts {
         return None;
     }
     animation.animated = animation
@@ -677,29 +681,30 @@ pub fn parse_parts(
         .map(|declared| declared.reticles)
         .unwrap_or_default();
     let nodes: Vec<gltf::Node> = doc.nodes().collect();
-    let animation = read_animation(&doc, data, &mut warnings).map(|mut animation| {
-        // A coarser level stands in the place of its group's finest node: it is drawn under it.
-        animation.drawn_under = animation.rig.parents.clone();
-        for (member, anchor) in plan.stand_ins() {
-            if let Some(under) = animation.drawn_under.get_mut(member) {
-                *under = Some(anchor);
+    let animation =
+        read_animation(&doc, data, &mut warnings, !parts.is_empty()).map(|mut animation| {
+            // A coarser level stands in the place of its group's finest node: it is drawn under it.
+            animation.drawn_under = animation.rig.parents.clone();
+            for (member, anchor) in plan.stand_ins() {
+                if let Some(under) = animation.drawn_under.get_mut(member) {
+                    *under = Some(anchor);
+                }
             }
-        }
-        animation.on_finest(&nodes, plan.stand_ins(), &mut warnings);
-        // The separable nodes, by base name: drawn apart whether a clip moves them or not. A
-        // coarser level of such a part is not one itself: it stands in for the group's finest
-        // node and moves with it, as it does with a clip.
-        let finest: BTreeMap<usize, usize> = plan.stand_ins().collect();
-        animation.separable = (0..animation.names.len())
-            .filter(|&i| {
-                let name = animation.names.get(i).map_or("", String::as_str);
-                let base = lod::lod_name(name).map_or(name, |(base, _)| base);
-                parts.iter().any(|part| part == base)
-            })
-            .map(|i| finest.get(&i).copied().unwrap_or(i))
-            .collect();
-        animation
-    });
+            animation.on_finest(&nodes, plan.stand_ins(), &mut warnings);
+            // The separable nodes, by base name: drawn apart whether a clip moves them or not. A
+            // coarser level of such a part is not one itself: it stands in for the group's finest
+            // node and moves with it, as it does with a clip.
+            let finest: BTreeMap<usize, usize> = plan.stand_ins().collect();
+            animation.separable = (0..animation.names.len())
+                .filter(|&i| {
+                    let name = animation.names.get(i).map_or("", String::as_str);
+                    let base = lod::lod_name(name).map_or(name, |(base, _)| base);
+                    parts.iter().any(|part| part == base)
+                })
+                .map(|i| finest.get(&i).copied().unwrap_or(i))
+                .collect();
+            animation
+        });
     // The skins, read once over every primitive the walk reaches ([`skin::read`]), as the host
     // reads them: a skinned primitive keeps the positions of the file and its joints and
     // weights. A skin that was refused is said ([`ModelData::warnings`]) and its primitives

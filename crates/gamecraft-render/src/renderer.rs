@@ -4590,8 +4590,10 @@ fn shown_with_hidden(model: &Model, sockets: &Sockets) -> Vec<(String, Vec<Strin
 }
 
 /// The separable nodes of every model a world shows, by asset
-/// ([`gamecraft_world::Launcher::part_nodes`] of the launcher on an entity whose model it is):
-/// what the model is read with, so that the parts are lists of their own.
+/// ([`gamecraft_world::Launcher::part_nodes`] of the launcher on an entity whose model it is,
+/// and the top round and its variants the host measured in it
+/// [`gamecraft_world::TOP_ROUND_NODE`]): what the model is read with, so that the parts are
+/// lists of their own.
 fn separable_of(world: &World) -> BTreeMap<String, Vec<String>> {
     let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for e in world.entities() {
@@ -4603,6 +4605,19 @@ fn separable_of(world: &World) -> BTreeMap<String, Vec<String>> {
         };
         let nodes = out.entry(model.asset.clone()).or_default();
         nodes.extend(launcher.part_nodes().into_iter().map(str::to_string));
+        // The magazine's visible top round is drawn and put out by the simulation, node by
+        // node: its nodes are parts too, where the host measured them.
+        nodes.extend(
+            world
+                .model_nodes(&model.asset)
+                .into_iter()
+                .flat_map(|measured| measured.keys())
+                .filter(|name| {
+                    name.as_str() == gamecraft_world::TOP_ROUND_NODE
+                        || name.starts_with(gamecraft_world::TOP_ROUND_VARIANT_PREFIX)
+                })
+                .cloned(),
+        );
     }
     for nodes in out.values_mut() {
         nodes.sort();

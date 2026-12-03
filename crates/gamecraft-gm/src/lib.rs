@@ -277,6 +277,7 @@ fn ring(centre: DVec3, radius: f64, out: &mut Vec<Tracer>) {
             from: point(k).to_array(),
             to: point(k + 1).to_array(),
             age_s: 0.0,
+            look: gamecraft_render::TracerLook::DEFAULT,
         });
     }
 }
@@ -1404,6 +1405,7 @@ impl Gm {
                         from: (last + DVec3::Y * RING_LIFT_M).to_array(),
                         to: (point + DVec3::Y * RING_LIFT_M).to_array(),
                         age_s: 0.0,
+                        look: gamecraft_render::TracerLook::DEFAULT,
                     });
                 }
                 previous = Some(point);
@@ -1417,12 +1419,14 @@ impl Gm {
                 from: at.to_array(),
                 to: (at + DVec3::Y * prefab.height_m).to_array(),
                 age_s: 0.0,
+                look: gamecraft_render::TracerLook::DEFAULT,
             });
             let heading = yaw_forward(ghost.yaw_deg) * prefab.radius_m;
             out.push(Tracer {
                 from: (at + DVec3::Y * RING_LIFT_M).to_array(),
                 to: (at + heading + DVec3::Y * RING_LIFT_M).to_array(),
                 age_s: 0.0,
+                look: gamecraft_render::TracerLook::DEFAULT,
             });
         }
         out

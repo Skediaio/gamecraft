@@ -30,7 +30,7 @@ use gamecraft_render::effects::IMPACT_LIFE_S;
 use gamecraft_render::held::{Aim, Carried, Focusing, Held, Sway, fov_focused_deg, steadied};
 use gamecraft_render::obstruct::{self, Ahead, Obstruction};
 use gamecraft_render::rig::BodyMotion;
-use gamecraft_render::{Camera, Cycle, Effects, Impact, Shot, Tracer};
+use gamecraft_render::{Camera, Cycle, Effects, Impact, Shot, Tracer, TracerLook};
 use gamecraft_sim::ray;
 use gamecraft_sim::{DT, Posture, Sim};
 use gamecraft_world::Focus;
@@ -354,8 +354,9 @@ fn solid(world: &World, id: EntityId) -> bool {
     })
 }
 
-/// How much of its flight a tracer shows behind its head, seconds: at 800 m/s about 32 m.
-pub const TRACER_STREAK_S: f64 = 0.04;
+/// How much of its flight a tracer shows behind its head, seconds: at 800 m/s about 32 m
+/// ([`gamecraft_sim::TRACER_STREAK_S`]).
+pub const TRACER_STREAK_S: f64 = gamecraft_sim::TRACER_STREAK_S;
 
 /// What a launcher did in a tick of the window's steps, for the renderer
 /// ([`gamecraft_render::WorldRenderer::shot`]).
@@ -370,6 +371,9 @@ pub struct WeaponShot {
     /// The launcher's numbers at the time, to fit the clip to (`rate_s`, `reload_s`); `None`
     /// when the world no longer has a launcher on the entity, and the clip plays as authored.
     pub cycle: Option<Cycle>,
+    /// The ammunition the launcher named for the shot, while it names any: what its sound
+    /// and its tracer are taken from.
+    pub round: Option<String>,
 }
 
 /// A point of a `sim.step` answer's event, `[x, y, z]`.
@@ -1772,14 +1776,19 @@ impl Game {
                 .flatten()
                 .and_then(|p| self.struck_material(p));
             // What the event's shooter fires, read from the running world before the sound
-            // is asked to play.
+            // is asked to play: the round's sound where the event names one (a shot heard),
+            // else the launcher's own.
             let world = self.session().current_world();
+            let round = event
+                .get("round")
+                .and_then(Value::as_str)
+                .and_then(|id| world.ammo(id));
             let shooter = event
                 .get("target")
                 .and_then(Value::as_u64)
                 .map(EntityId)
                 .and_then(|id| world.entity(id))
-                .map(Shooter::of);
+                .map(|e| Shooter::of(e, round));
             hearings.push(Hearing {
                 listener_environment: listener_environment.clone(),
                 source_environment,
@@ -1798,7 +1807,11 @@ impl Game {
             let Some(entity) = self.session().current_world().entity(shot.entity) else {
                 continue;
             };
-            let shooter = Shooter::of(entity);
+            let round = shot
+                .round
+                .as_deref()
+                .and_then(|id| self.session().current_world().ammo(id));
+            let shooter = Shooter::of(entity, round);
             let count = self
                 .session()
                 .live()
@@ -1986,8 +1999,9 @@ impl Game {
     }
 
     /// What is in flight and what just hit, for the renderer: a streak behind the head of each
-    /// projectile (between its last two ticks, like the characters) and a puff for each hit of
-    /// the last second.
+    /// projectile (between its last two ticks, like the characters: a round's tracer in its
+    /// colour from where it ignites to where it burnt out, nothing of a round without one, the
+    /// warm streak of every other shot) and a puff for each hit of the last second.
     pub fn effects(&self) -> Effects {
         let Some(sim) = self.session().live() else {
             return Effects::default();
@@ -1996,18 +2010,12 @@ impl Game {
         let tracers = sim
             .projectiles()
             .iter()
-            .filter_map(|p| {
-                let [vx, vy, vz] = p.velocity;
-                let [px, py, pz] = p.position;
-                let at = |t: f64| [px + vx * t, py + vy * t, pz + vz * t];
-                let head = at(ahead);
-                let shown = TRACER_STREAK_S.min(p.age_s + ahead);
-                let tail = at(ahead - shown);
-                (head != tail).then_some(Tracer {
-                    from: tail,
-                    to: head,
-                    age_s: p.age_s + ahead,
-                })
+            .filter_map(|p| p.streak(ahead, TRACER_STREAK_S))
+            .map(|s| Tracer {
+                from: s.from,
+                to: s.to,
+                age_s: s.age_s,
+                look: s.color.map_or(TracerLook::DEFAULT, TracerLook::of_color),
             })
             .collect();
         let now = self.time_s();
@@ -2146,6 +2154,7 @@ impl Game {
             };
             // The launcher's numbers, for the fit of its clips to the simulation's durations.
             let cycle = self.cycle_of(entity);
+            let round = s.get("round").and_then(Value::as_str).map(str::to_owned);
             // The fire mode the selector lever moved to, while `shot` says `selector`.
             let mode = s
                 .get("mode")
@@ -2173,6 +2182,7 @@ impl Game {
                     at_s,
                     point,
                     cycle,
+                    round: round.clone(),
                 };
                 if kind == Shot::Fire {
                     self.own_shots.push(shot.clone());

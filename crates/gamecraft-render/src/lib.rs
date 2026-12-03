@@ -113,7 +113,7 @@ use std::fmt;
 use gamecraft_world::limits::EXPOSURE_STOPS_MAX;
 
 pub use camera::{Camera, FOV_MAX_DEG, FOV_MIN_DEG, NEAR_EYE_M};
-pub use effects::{Effects, Impact, Tracer};
+pub use effects::{Effects, Impact, Tracer, TracerLook};
 pub use held::{
     AIM_FOV_SHARE, AIM_TIME_S, Aim, Carried, Held, Sway, bob_m, carried, fov_deg, root_frame,
     view_frame,
