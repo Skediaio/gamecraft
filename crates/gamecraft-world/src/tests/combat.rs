@@ -4,7 +4,7 @@
 use super::EXAMPLE_PRETTY;
 use crate::{
     Ammo, Behaviour, BehaviourMode, Character, Component, EntityDraft, EntityRef, Environment,
-    Health, Launcher, Trigger, WalkStyle, When, World, round_at, validate_ammo_refs,
+    Health, Launcher, Trigger, WalkStyle, WeaponSlot, When, World, round_at, validate_ammo_refs,
 };
 
 fn ammo(id: &str) -> Ammo {
@@ -489,6 +489,59 @@ fn carried_weapons_round_trip_and_wrap() {
     assert_eq!(weapons.active_launcher(), &Launcher::default());
     assert_eq!(weapons.next_index(usize::MAX), 0);
     assert_eq!(weapons.previous_index(0), 0);
+}
+
+#[test]
+fn a_slot_declares_how_long_switching_to_it_takes() {
+    // Left out, a slot takes the default and writes nothing of it.
+    let plain: Component =
+        serde_json::from_str(r#"{"type":"weapons","slots":[{"name":"rifle","launcher":{}}]}"#)
+            .unwrap();
+    let Component::Weapons(weapons) = &plain else {
+        panic!()
+    };
+    assert_eq!(weapons.slots[0].switch_s, WeaponSlot::DEFAULT_SWITCH_S);
+    let text = serde_json::to_string(&plain).unwrap();
+    assert!(!text.contains("switch_s"), "{text}");
+    // Said, it round-trips; the same bits as the default are not written.
+    let said: Component = serde_json::from_str(
+        r#"{"type":"weapons","slots":[{"name":"rifle","launcher":{},"switch_s":1.25},
+            {"name":"pistol","launcher":{},"switch_s":0.8}]}"#,
+    )
+    .unwrap();
+    let Component::Weapons(weapons) = &said else {
+        panic!()
+    };
+    assert_eq!(weapons.slots[0].switch_s, 1.25);
+    assert_eq!(weapons.slots[1].switch_s, 0.8);
+    let back: Component = serde_json::from_str(&serde_json::to_string(&said).unwrap()).unwrap();
+    assert_eq!(back, said);
+    let text = serde_json::to_string(&said).unwrap();
+    assert_eq!(text.matches("switch_s").count(), 1, "{text}");
+    // Out of range: refused, naming the slot's field.
+    let validate = |json: &str| {
+        let c: Component = serde_json::from_str(json).unwrap();
+        let mut w = World::new("Carried", 1);
+        w.add_entity(EntityDraft {
+            components: vec![c],
+            ..EntityDraft::default()
+        })
+        .unwrap_err()
+        .to_string()
+    };
+    for value in ["0", "-1", "60.5"] {
+        let json = format!(
+            r#"{{"type":"weapons","slots":[{{"name":"rifle","launcher":{{}},"switch_s":{value}}}]}}"#
+        );
+        let error = validate(&json);
+        assert!(
+            error.contains("weapons.slots[0].switch_s"),
+            "{value}: {error}"
+        );
+    }
+    // A number JSON cannot hold is refused as read, as everywhere.
+    let huge = r#"{"type":"weapons","slots":[{"name":"rifle","launcher":{},"switch_s":1e400}]}"#;
+    assert!(serde_json::from_str::<Component>(huge).is_err());
 }
 
 #[test]

@@ -35,6 +35,10 @@
 //! breath past its limit, switch a flashlight twice and turn a pack's action on and off
 //! (a trigger and an expression read it), hashing after each.
 //!
+//! The weapons (`weapon-switched`) fire a round of a rifle in a slot, switch to the sidearm
+//! by `weapon: "next"` (a trigger on the `weapon` event counts it), fire it, and draw the
+//! rifle again by index, hashing after each and the state read at the end.
+//!
 //! Everything here is pure: the prototype worlds and playthroughs are included at compile
 //! time, so the WebAssembly module needs no file system.
 
@@ -155,6 +159,10 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "actions-pressed",
         run: scenarios::actions,
+    },
+    Scenario {
+        name: "weapon-switched",
+        run: scenarios::weapon_switch,
     },
 ];
 

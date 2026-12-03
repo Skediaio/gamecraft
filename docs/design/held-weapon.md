@@ -413,6 +413,49 @@ picture, the card on the character's heading. The stills of
 `crates/gamecraft-render/tests/held_view.rs` (`out/render-held-view-*.png`) are made that way,
 after the world and before anything else a screen draws.
 
+## Carried in slots
+
+A character carries either a `launcher` or a `weapons` component: 1 to 8 named slots, each
+with its own launcher (the `launcher` component's fields), an optional `model` asset and the
+sockets of the character's model it is held at (`held_socket`) and stowed on (`stowed_socket`),
+plus `active`, the slot in the hands as the document stands (0). A slot's `switch_s` (above 0,
+at most 60; **0.8 s by default, an estimate** to be matched by a play test) is how long drawing
+it takes; the slot drawn gives the number, so a sidearm is drawn faster than a rifle.
+
+**The slot in the hands acts.** Wherever the simulation reads a character's launcher (its
+shots, its magazine and reload, its fire mode and zero, `query.aim` and the flight of a shot),
+a character with `weapons` uses the launcher of the slot in its hands; a character with a plain
+`launcher` behaves as it always did. **Each slot keeps its own state**: its rounds left, its
+fire mode and its zero, so switching away and back keeps them, and a reload under way in a slot
+put away is cancelled and starts again once that slot is drawn empty. The launcher's held parts
+are the slot in the hands' too, and a switch draws the parts of the slot drawn, its selector
+lever at that slot's fire mode (`clips.md`, *The parts of a carried weapon*).
+
+**The switch** is an input: `sim.input`'s `weapon` (`"next"`, `"previous"`, a slot's name or its
+index), a press spent on the tick that takes it, which puts the slot drawn in the hands at once
+and starts the switch. For `switch_s` the character fires nothing (a command's `sim.fire` waits
+too, saying how long); the tick the switch ends in is the first the weapon may fire. A `weapon`
+event (`who`, `from`, `to`: the slots by name) says a switch, `{"event": "weapon", "to":
+"sidearm"}` is a trigger's `when`, and the journal replays it. The actions `weapon_switch`
+(`KeyQ`), `weapon_previous` and `weapon_slot_1` to `weapon_slot_8` (the number keys) deliver it
+from the window (`controls.md`, *Carried weapons*).
+
+**State, hashed only when used.** The slot in the hands is the simulation's word, kept and
+hashed only for a character with `weapons` and only from the moment a switch moves it off the
+document's `active`; a switch under way is state from its first tick, and what each slot keeps
+(rounds, trigger, zero) is state from its first shot or press. Every world without a switch
+keeps its hashes, and a character back on its document's slot with nothing fired hashes as one
+that never switched. The document is not changed by a switch: a command that sets `active`
+while the world plays is followed again (nothing is kept from then on).
+
+**The picture.** The window's sound of a shot takes the launcher and the model of the slot in
+the hands. The held model of a slot is not drawn yet: the renderer draws a character's held
+weapon by re-placing the model *mounted* on the character's model, and a slot's `model` is not
+an attachment but a model at a socket; drawing it, the stowed models at their `stowed_socket`,
+and the lowering and raising over a switch (the held pose's `lower`, already there for a vault;
+`holster` and `draw` clips where the model has them) waits for that (*Open*). A slot's model
+declares no loose part either until it is drawn (`clips.md`, *The parts of a carried weapon*).
+
 ## Open
 
 - A held view's readouts are bitmap fonts of the pack; text of the engine's own waits for the
@@ -435,5 +478,16 @@ after the world and before anything else a screen draws.
   around it, a tube with a view of its own) is not built: the focus narrows the whole view.
 - Several things mounted on one character's model are all drawn on the one held frame: a
   sidearm beside a rifle needs a second hold (a name in the declaration) when a pack has both.
+- **The picture of carried weapons** (2026-12-02): the simulation switches slots (*Carried in
+  slots*), and the renderer does not draw them yet. Its instances are an entity's own model or
+  one of its attachments by path (`renderer.rs`, `Source`), placed per frame by the sockets of
+  that chain; a slot's `model` at its `held_socket` or `stowed_socket` is a third kind of
+  source (a model asset at a named socket of a character's model) to thread through the items,
+  the character groups, `place_held` (by slot index where it now finds a path), the shadows and
+  the far levels. Then: the slot in the hands' model on the held frame, lowered and raised
+  over the switch through the held pose's `lower` (a `holster` / `draw` clip of the model where
+  it has one), the other slots at their `stowed_socket` when they have one, else not drawn;
+  `held.rs`'s `carried` builds the hold, the sight and the muzzle of a slot's model as it does
+  of a mounted one.
 - In the browser the sockets of a world's models are not measured, so nothing is mounted there
   yet, held or not.

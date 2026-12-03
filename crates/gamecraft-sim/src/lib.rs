@@ -73,6 +73,16 @@
 //! within the launcher's `sound_range_m` as it always did, as the shot is made, and nothing
 //! else sounds. The host may listen with an ear of its own ([`Sim::listen`]).
 //!
+//! A character carries either a `launcher` or `weapons`: named slots, each with its own
+//! launcher, one of them in its hands ([`weapons`] docs, *Carried weapons*). Wherever the
+//! simulation reads a character's launcher it takes the one in the hands
+//! ([`Sim::launcher_of`]); an input's `weapon` switches to another slot (the next, the
+//! previous, one by name or index), which takes the slot drawn's `switch_s`, during which the
+//! character fires nothing; each slot keeps its own magazine, fire mode and zero; and a
+//! `weapon` event says who switched from which to which. The held parts of a weapon
+//! ([`parts`]) are those of the launcher in the hands as well: a switch starts the parts of
+//! the slot drawn where it declares them, its selector lever at that slot's fire mode.
+//!
 //! Perception (what a character sees) is described in [`perception`]; the ray maths it shares
 //! with the engine's queries is [`ray`]; the leaves of the plants along the line shorten the
 //! range ([`vegetation`]), a moving target is seen farther and a shot reveals its shooter for
@@ -252,6 +262,7 @@ pub mod vegetation;
 pub mod walk;
 pub mod water;
 pub mod weapon;
+pub mod weapons;
 pub mod zones;
 
 pub use behaviour::{Brain, BrainState};
@@ -271,6 +282,7 @@ pub use vegetation::PlantSpecies;
 pub use walk::{MAX_WALK_CORNERS, MAX_WALK_REASON_CHARS, Stretch, Walk};
 pub use water::{WADE_FREE_DEPTH_M, WADE_MAX_DEPTH_M, WADE_SLOWEST_SHARE, refused, wade_share};
 pub use weapon::{Breath, Settings};
+pub use weapons::{Carried, SlotAsk, Switch, Switching};
 
 use motion::{State, Stepped, Surroundings, clamp_to_disc};
 pub use zones::Limbs;
@@ -361,6 +373,10 @@ const HASH_MARK_BREATH: u64 = 0xB8EA_7B8E_A7B8_EA70;
 /// Marks the lamps the simulation switched, against the document's word, in the state hash
 /// (only while any is).
 const HASH_MARK_LAMPS: u64 = 0x1A3D_1A3D_C0FF_EE01;
+/// Marks the slot in the hands of the characters that carry `weapons` (only where it is not
+/// the document's or a switch runs), the switches under way and what each slot keeps, in the
+/// state hash (only while any is).
+const HASH_MARK_WEAPONS: u64 = 0x5E0A_F015_5107_5E01;
 
 /// Where a timer's countdown stands ([`Sim::start_timer`], [`Sim::stop_timer`]). Not in the
 /// document: a stopped simulation keeps none of it.
@@ -512,6 +528,14 @@ pub struct Input {
     /// absent. The whole set is the record's and holds until replaced. Empty by default, and
     /// part of the state hash only while any is on for any character.
     pub actions: actions::On,
+    /// A press: the character switches the weapon it carries to another slot
+    /// (`weapons` docs): the next or the previous one, around to the first, or one by its
+    /// name or its index. True for the tick it is tried and cleared then, a switch or none;
+    /// a character with a plain `launcher` has nothing to switch. An input naming a slot the
+    /// character does not carry is refused when it is stored. Never part of the state hash:
+    /// the slot in the hands and the switch under way are ([`Sim::carried`]). Default none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weapon: Option<Switch>,
 }
 
 impl Default for Input {
@@ -544,6 +568,7 @@ impl Default for Input {
             hold_breath: false,
             flashlight: false,
             actions: actions::On::new(),
+            weapon: None,
         }
     }
 }
@@ -750,6 +775,10 @@ pub struct Sim {
     /// The characters of the running world, in id order: they move every tick. The same
     /// entities as [`Sim::bodies`] names, as a list.
     characters: Vec<EntityId>,
+    /// The characters of the running world that carry `weapons`, in id order: the ones whose
+    /// slot in the hands acts ([`weapons`] docs), listed when the world is taken over as
+    /// [`Sim::bodies`] names the characters.
+    slotted: Vec<EntityId>,
     /// The characters by cell for the projectiles of a tick that flies any
     /// ([`cells`]): made again from the bodies after they moved, once per tick.
     character_cells: cells::CharacterCells,
@@ -813,6 +842,16 @@ pub struct Sim {
     next_projectile: u64,
     /// The state of every launcher of the running world.
     magazines: BTreeMap<EntityId, Magazine>,
+    /// The slot in the hands of the characters that carry `weapons`, and the switch under
+    /// way: only where the slot is not the document's `active` or a switch runs
+    /// ([`weapons`] docs).
+    carried: BTreeMap<EntityId, Carried>,
+    /// The state of the launcher of a slot a character drew (as [`Sim::magazines`] is a
+    /// plain launcher's): only where it is not as it started, in `(entity, slot)` order.
+    slot_magazines: BTreeMap<weapons::SlotKey, Magazine>,
+    /// The settings of a slot's launcher that an input set, or its trigger: only where any
+    /// is kept, in `(entity, slot)` order.
+    slot_settings: BTreeMap<weapons::SlotKey, Settings>,
     /// What each launcher did since the host last asked ([`Sim::take_fired`]): its latest
     /// shot, or else a pull on an empty magazine.
     fired: BTreeMap<EntityId, Shots>,
@@ -1036,6 +1075,10 @@ impl Sim {
             dry_pulled: BTreeSet::new(),
             part_states: BTreeMap::new(),
             loose: parts::LooseWorld::default(),
+            carried: BTreeMap::new(),
+            slot_magazines: BTreeMap::new(),
+            slot_settings: BTreeMap::new(),
+            slotted: Vec::new(),
             brains: BTreeMap::new(),
             walks: BTreeMap::new(),
             steers: BTreeMap::new(),
@@ -1127,8 +1170,9 @@ impl Sim {
         std::mem::take(&mut self.fired).into_values().collect()
     }
 
-    /// The state of each held part of the launcher `entity` ([`gamecraft_world::PartStates`]),
-    /// or `None` when it has no launcher or declares no held part.
+    /// The state of each held part of the launcher that acts for the `entity`
+    /// ([`gamecraft_world::PartStates`]: for a character that carries `weapons`, the slot in
+    /// its hands), or `None` when it has no launcher or declares no held part.
     pub fn part_states(&self, entity: EntityId) -> Option<&PartStates> {
         self.part_states.get(&entity)
     }
@@ -1140,8 +1184,10 @@ impl Sim {
 
     /// Sets the held part `role` of the launcher `entity` to the state `state`
     /// (`launcher.part`): a state the part declares, and the rest pose for the cover's
-    /// `closed` and the bolt's `home` when their file has no clip for it. Without a running
-    /// simulation of that launcher, or without such a part, the error says what it found.
+    /// `closed` and the bolt's `home` when their file has no clip for it. The launcher is the
+    /// one that acts for the entity ([`Sim::launcher_of`]: for a character that carries
+    /// `weapons`, the slot in its hands). Without a running simulation of that launcher, or
+    /// without such a part, the error says what it found.
     pub fn set_part(
         &mut self,
         entity: EntityId,
@@ -1149,9 +1195,7 @@ impl Sim {
         state: &str,
     ) -> Result<(), SimError> {
         let launcher = self
-            .world
-            .entity(entity)
-            .and_then(Entity::launcher)
+            .launcher_of(entity)
             .ok_or_else(|| SimError::BadInput(no_launcher(entity)))?;
         let Some((node, states)) = launcher.part(role) else {
             return Err(SimError::BadInput(format!(
@@ -1184,13 +1228,12 @@ impl Sim {
     }
 
     /// Sends the bolt of the launcher `entity` home (`launcher.charge`): out of the `back`
-    /// it holds on an empty magazine. Without a running simulation of that launcher, or
-    /// without a bolt, the error says what it found.
+    /// it holds on an empty magazine. The launcher is the one that acts for the entity
+    /// ([`Sim::launcher_of`]). Without a running simulation of that launcher, or without a
+    /// bolt, the error says what it found.
     pub fn charge(&mut self, entity: EntityId) -> Result<(), SimError> {
         let launcher = self
-            .world
-            .entity(entity)
-            .and_then(Entity::launcher)
+            .launcher_of(entity)
             .ok_or_else(|| SimError::BadInput(no_launcher(entity)))?;
         if launcher.part(PartRole::Bolt).is_none() {
             return Err(SimError::BadInput(format!(
@@ -1221,30 +1264,40 @@ impl Sim {
         let mut out: BTreeMap<EntityId, Vec<String>> = BTreeMap::new();
         for part in self.loose.parts() {
             let ejects = self
-                .world
-                .entity(part.entity)
-                .and_then(Entity::launcher)
+                .launcher_of(part.entity)
                 .and_then(|l| l.ejects.as_ref())
                 .map(|e| e.node.as_str());
             if ejects == Some(part.node.as_str()) {
                 out.entry(part.entity).or_default().push(part.node.clone());
             }
         }
-        for (id, magazine) in &self.magazines {
+        // The magazine of the launcher that acts for each entity: its own, or the slot in the
+        // hands of a character that carries `weapons`.
+        let ids: Vec<EntityId> = self
+            .magazines
+            .keys()
+            .copied()
+            .chain(self.slotted.iter().copied())
+            .collect();
+        for id in ids {
+            let Some(magazine) = self
+                .acting_slot(id)
+                .and_then(|keeping| self.magazine_kept(id, keeping))
+            else {
+                continue;
+            };
             if !magazine.reloading || magazine.left != 0 {
                 continue;
             }
             let node = self
-                .world
-                .entity(*id)
-                .and_then(Entity::launcher)
+                .launcher_of(id)
                 .and_then(|l| l.drops.as_ref())
                 .map(|d| d.node.clone())
                 .unwrap_or_default();
             if node.is_empty() {
                 continue;
             }
-            let nodes = out.entry(*id).or_default();
+            let nodes = out.entry(id).or_default();
             if !nodes.contains(&node) {
                 nodes.push(node);
             }
@@ -1263,7 +1316,9 @@ impl Sim {
     pub fn part_clips(&self) -> Vec<(EntityId, Vec<PartClip>)> {
         let mut out = Vec::new();
         for (id, states) in &self.part_states {
-            let Some(launcher) = self.world.entity(*id).and_then(Entity::launcher) else {
+            // The launcher that acts: the slot in the hands of a character that carries
+            // `weapons`, else its own.
+            let Some(launcher) = self.launcher_of(*id) else {
                 continue;
             };
             let parts: Vec<PartClip> = states
@@ -1284,47 +1339,51 @@ impl Sim {
     }
 
     /// Keeps what the held parts of `entity` were (`before`: what they were at the take-over
-    /// before) or starts them where its launcher declares they start: for a launcher with
-    /// held parts, and for no other entity.
+    /// before) or starts them where the launcher that acts for it declares they start
+    /// ([`Sim::launcher_of`]: for a character that carries `weapons`, the launcher of the
+    /// slot in its hands): for a launcher with held parts, and for no other entity.
     fn keep_held(&mut self, entity: &Entity, before: Option<&PartStates>) {
-        let Some(start) = entity.launcher().and_then(Launcher::start_states) else {
+        // The world taken over is not the simulation's yet: the launcher is read of the
+        // entity itself, at the slot the simulation has in its hands ([`Sim::take_over`]
+        // settles those before it calls this).
+        let hands = self.slot_in_hands(entity.id);
+        let Some(launcher) = launcher_of_entity(entity, hands) else {
+            self.part_states.remove(&entity.id);
+            return;
+        };
+        let Some(start) = launcher.start_states() else {
             self.part_states.remove(&entity.id);
             return;
         };
         let states = self.part_states.entry(entity.id).or_insert(start);
         // A part the launcher no longer declares is no longer kept; a state it no longer
         // holds is where it starts.
-        states.retain(|role, _| entity.launcher().is_some_and(|l| l.part(*role).is_some()));
+        states.retain(|role, _| launcher.part(*role).is_some());
         if let Some(before) = before {
             for (role, state) in before {
-                if let Some(part) = entity.launcher().and_then(|l| l.part(*role))
-                    && part.1.contains_key(state)
+                if let Some((_, declared)) = launcher.part(*role)
+                    && declared.contains_key(state)
                 {
                     states.insert(*role, state.clone());
                 }
             }
         }
         for role in PartRole::ALL {
-            if entity.launcher().is_some_and(|l| l.part(role).is_some())
-                && let Some(start) = entity.launcher().and_then(Launcher::start_states)
-                && let Some(state) = start.get(&role)
+            if launcher.part(role).is_some()
+                && let Some(state) = launcher.start_states().and_then(|s| s.get(&role).cloned())
             {
-                states.entry(role).or_insert_with(|| state.clone());
+                states.entry(role).or_insert(state);
             }
         }
         // At the start of a world the selector lever is where the launcher's first fire mode
         // puts it, when the launcher has modes and the lever a state of that mode; `at_start`
         // stands for a launcher without modes or without that state, and at a take-over the
         // lever is where it was.
-        if before.is_none()
-            && let Some(launcher) = entity.launcher()
-            && launcher.fire_modes.is_some()
-        {
+        if before.is_none() && launcher.fire_modes.is_some() {
             let mode = Settings::new(launcher).mode(launcher);
             parts::follow_selector(&mut self.part_states, entity.id, launcher, mode);
         }
     }
-
     /// Notes what launcher `id` did in `tick`.
     fn record(&mut self, id: EntityId, tick: u64, fired: combat::Fired, point: [f64; 3]) {
         // The latest shot stands for the period; a pull on an empty magazine is told only
@@ -1442,6 +1501,11 @@ impl Sim {
             }
         }
         let actions = actions::clean(&input.actions).map_err(SimError::BadInput)?;
+        // A press of `weapon` names a slot the character carries, by name or by index; a
+        // character with a plain launcher carries nothing to switch.
+        if let Some(ask) = &input.weapon {
+            self.check_switch(id, ask)?;
+        }
         for (field, value) in [
             ("stance_adjust", input.stance_adjust),
             ("lean_adjust", input.lean_adjust),
@@ -1531,7 +1595,7 @@ impl Sim {
         if let Some(yaw) = behaviour::yaw_towards(me.position, to) {
             turned.yaw_deg = yaw;
         }
-        if pitch && let Some(launcher) = me.launcher() {
+        if pitch && let Some(launcher) = launcher_in(&self.world, self.slot_in_hands(id), id) {
             let from = combat::muzzle(me, launcher, &self.posture_or_default(id));
             // The allowance is the bore's; a zero already raises the bore over the look.
             let elevation = self.zero_elevation_deg(id, launcher);
@@ -1620,9 +1684,344 @@ impl Sim {
         self.brains.iter().map(|(id, b)| (*id, b))
     }
 
-    /// The state of an entity's launcher, `None` without one.
+    /// The state of the entity's own `launcher` component, `None` without one (a character
+    /// that carries `weapons` has none: [`Sim::magazine_of`] and [`Sim::slot_magazine`]).
     pub fn magazine(&self, id: EntityId) -> Option<&Magazine> {
         self.magazines.get(&id)
+    }
+
+    /// The launcher that acts for the entity `id` while the world plays ([`weapons`] docs):
+    /// its own `launcher`, or for a character that carries `weapons` the launcher of the slot
+    /// in its hands ([`Sim::carried`]); `None` when it has neither. What its shots, its
+    /// magazine, its fire mode, its zero and `query.aim` are those of.
+    pub fn launcher_of(&self, id: EntityId) -> Option<&Launcher> {
+        launcher_in(&self.world, self.slot_in_hands(id), id)
+    }
+
+    /// The slot in the hands of the entity `id` where the simulation keeps it (`None`: the
+    /// document's `active`, or no `weapons`).
+    fn slot_in_hands(&self, id: EntityId) -> Option<usize> {
+        self.carried.get(&id).map(|kept| kept.active)
+    }
+
+    /// The slot in the hands of a character that carries `weapons`: where a switch put it,
+    /// else the document's `active`.
+    fn active_slot(&self, id: EntityId, weapons: &gamecraft_world::Weapons) -> usize {
+        self.carried
+            .get(&id)
+            .map_or(weapons.active, |kept| kept.active)
+    }
+
+    /// The slot of the `weapons` the entity `id` carries that is in its hands while the world
+    /// plays: the document's `active` until a switch moves it ([`Sim::carried`]); `None` for
+    /// an entity without `weapons`.
+    pub fn weapon_in_hands(&self, id: EntityId) -> Option<&gamecraft_world::WeaponSlot> {
+        let weapons = self.world.entity(id)?.weapons()?;
+        weapons.slots.get(self.active_slot(id, weapons))
+    }
+
+    /// The weapons a character carries while the world plays ([`weapons`] docs): the slot
+    /// in its hands and the switch under way, if any; `None` without a `weapons` component.
+    pub fn carried(&self, id: EntityId) -> Option<Carried> {
+        let weapons = self.world.entity(id)?.weapons()?;
+        let active = self.active_slot(id, weapons);
+        Some(Carried {
+            active,
+            switching: self.carried.get(&id).and_then(|kept| kept.switching),
+        })
+    }
+
+    /// The state of the launcher of the character's slot `slot`: as the simulation keeps it,
+    /// else as it starts (full and ready, as a slot never drawn is). `None` when the entity
+    /// is not a character that carries that slot.
+    pub fn slot_magazine(&self, id: EntityId, slot: usize) -> Option<Magazine> {
+        let launcher = &self.world.entity(id)?.weapons()?.slots.get(slot)?.launcher;
+        Some(
+            self.slot_magazines
+                .get(&weapons::key_of(id, slot)?)
+                .copied()
+                .unwrap_or_else(|| Magazine::full(launcher)),
+        )
+    }
+
+    /// The state of the launcher that acts for the entity `id` ([`Sim::launcher_of`]): the
+    /// rounds left, the shots fired and how long it waits; for a slot never drawn, as it
+    /// starts. `None` without a launcher to act.
+    pub fn magazine_of(&self, id: EntityId) -> Option<Magazine> {
+        let entity = self.world.entity(id)?;
+        if let Some(weapons) = entity.weapons() {
+            return self.slot_magazine(id, self.active_slot(id, weapons));
+        }
+        let launcher = entity.launcher()?;
+        Some(
+            self.magazines
+                .get(&id)
+                .copied()
+                .unwrap_or_else(|| Magazine::full(launcher)),
+        )
+    }
+
+    /// Where the launcher that acts for `id` keeps its state ([`Keeping`]); `None` when
+    /// nothing acts for it.
+    fn acting_slot(&self, id: EntityId) -> Option<Keeping> {
+        keeping_of(self.world.entity(id)?, self.slot_in_hands(id))
+    }
+
+    /// The magazine kept for the launcher of `id` that acts ([`Sim::acting_slot`]), `None`
+    /// when nothing is kept (a slot never drawn).
+    fn magazine_kept(&self, id: EntityId, keeping: Keeping) -> Option<Magazine> {
+        match keeping {
+            Keeping::Own => self.magazines.get(&id).copied(),
+            Keeping::Slot(slot) => self
+                .slot_magazines
+                .get(&weapons::key_of(id, slot)?)
+                .copied(),
+        }
+    }
+
+    /// Keeps `magazine` for the launcher of `id` that acts; a slot's (`fresh`: as it
+    /// started, [`weapons::is_fresh`]) is kept only while it is not.
+    fn put_magazine(&mut self, id: EntityId, keeping: Keeping, magazine: Magazine, fresh: bool) {
+        match keeping {
+            Keeping::Own => {
+                self.magazines.insert(id, magazine);
+            }
+            Keeping::Slot(slot) => {
+                if let Some(key) = weapons::key_of(id, slot) {
+                    if fresh {
+                        self.slot_magazines.remove(&key);
+                    } else {
+                        self.slot_magazines.insert(key, magazine);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The settings kept for the launcher of `id` that acts: the ones an input set or a
+    /// trigger counts, `None` while none is.
+    fn settings_kept(&self, id: EntityId, keeping: Keeping) -> Option<Settings> {
+        match keeping {
+            Keeping::Own => self.settings.get(&id).copied(),
+            Keeping::Slot(slot) => self.slot_settings.get(&weapons::key_of(id, slot)?).copied(),
+        }
+    }
+
+    /// Keeps `settings` for the launcher of `id` that acts.
+    fn put_settings(&mut self, id: EntityId, keeping: Keeping, settings: Settings) {
+        match keeping {
+            Keeping::Own => {
+                self.settings.insert(id, settings);
+            }
+            Keeping::Slot(slot) => {
+                if let Some(key) = weapons::key_of(id, slot) {
+                    self.slot_settings.insert(key, settings);
+                }
+            }
+        }
+    }
+
+    /// Whether the `weapon` press `ask` names a slot the character `id` carries: refused, as
+    /// a sentence naming the press, the character and the slots, when it does not, and when
+    /// the character has no `weapons` to switch.
+    fn check_switch(&self, id: EntityId, ask: &Switch) -> Result<(), SimError> {
+        let who = match self.world.entity(id).map(|entity| entity.name.as_str()) {
+            Some(name) if !name.is_empty() => format!("{id} (\"{name}\")"),
+            _ => format!("{id}"),
+        };
+        let Some(weapons) = self.world.entity(id).and_then(Entity::weapons) else {
+            return Err(SimError::BadInput(format!(
+                "`weapon` of the input for entity {who} asks for {}, but the entity has no \
+                 `weapons` component, so it carries nothing to switch; give it one with \
+                 entity.set_component",
+                ask.name()
+            )));
+        };
+        let names: Vec<&str> = weapons
+            .slots
+            .iter()
+            .map(|slot| slot.name.as_str())
+            .collect();
+        match ask {
+            Switch::Next | Switch::Previous => Ok(()),
+            Switch::Slot(SlotAsk::Name(name)) if weapons.index_of(name).is_some() => Ok(()),
+            Switch::Slot(SlotAsk::Index(index)) if weapons.slots.get(*index).is_some() => Ok(()),
+            Switch::Slot(SlotAsk::Name(name)) => Err(SimError::BadInput(format!(
+                "`weapon` of the input for entity {who} names the slot `{name}`, which it does \
+                 not carry; its slots are {}",
+                names
+                    .iter()
+                    .map(|n| format!("`{n}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ))),
+            Switch::Slot(SlotAsk::Index(index)) => Err(SimError::BadInput(format!(
+                "`weapon` of the input for entity {who} is the slot {index}; it carries {} \
+                 slots, 0 to {}",
+                weapons.slots.len(),
+                weapons.slots.len().saturating_sub(1)
+            ))),
+        }
+    }
+
+    /// The `weapon` press `ask` of the character `id`, taken this tick: the slot in the hands
+    /// becomes the one asked (the next, the previous, or the one named) from this tick on, the
+    /// switch takes the slot drawn's `switch_s` during which nothing fires, the reload of the
+    /// slot put away is cancelled, and the event says who and the two slots by name. Nothing
+    /// (and no event) for the slot already in the hands, a character that is down or one
+    /// without `weapons`.
+    fn switch_weapon(&mut self, id: EntityId, ask: &Switch) -> Option<EventKind> {
+        let entity = self.world.entity(id).filter(|e| !e.is_down())?;
+        let weapons = entity.weapons()?;
+        let from = self.active_slot(id, weapons);
+        let to = match ask {
+            Switch::Next => weapons.next_index(from),
+            Switch::Previous => weapons.previous_index(from),
+            Switch::Slot(SlotAsk::Name(name)) => weapons.index_of(name.as_str())?,
+            Switch::Slot(SlotAsk::Index(index)) => {
+                weapons.slots.get(*index)?;
+                *index
+            }
+        };
+        if to == from {
+            return None;
+        }
+        let ticks_total = weapons::switch_ticks(weapons.slots.get(to)?.switch_s);
+        let from_name = weapons.slots.get(from)?.name.clone();
+        let to_name = weapons.slots.get(to)?.name.clone();
+        let carried = self.carried.entry(id).or_insert(Carried {
+            active: from,
+            switching: None,
+        });
+        carried.active = to;
+        carried.switching = Some(Switching {
+            from,
+            to,
+            ticks_left: ticks_total,
+            ticks_total,
+        });
+        // The reload of the slot put away is cancelled: it starts again once that slot is
+        // drawn empty ([`Sim::count_switches`]).
+        if let Some(key) = weapons::key_of(id, from)
+            && let Some(magazine) = self.slot_magazines.get_mut(&key)
+            && magazine.reloading
+        {
+            magazine.reloading = false;
+            magazine.ready_in_s = 0.0;
+        }
+        // The held parts are the slot drawn's from now on.
+        self.draw_parts(id, to);
+        Some(EventKind::Weapon {
+            who: id,
+            from: from_name,
+            to: to_name,
+        })
+    }
+
+    /// The held parts of the character `id` become those of the slot `slot` it draws
+    /// ([`Sim::switch_weapon`]): started where the slot's launcher declares they start, as
+    /// what the slot keeps of its magazine says (the cover open where it has fired, the bolt
+    /// back where the magazine is empty), and the selector lever at that slot's fire mode
+    /// ([`Sim::fire_mode`]: the one an input stepped it to, else its first). The parts of the
+    /// slot put away are not kept: a part `launcher.part` set is where it started again once
+    /// the slot is drawn again. A slot whose launcher declares no held part has none.
+    fn draw_parts(&mut self, id: EntityId, slot: usize) {
+        let Some(launcher) = self
+            .world
+            .entity(id)
+            .and_then(Entity::weapons)
+            .and_then(|weapons| weapons.slots.get(slot))
+            .map(|carried| &carried.launcher)
+        else {
+            return;
+        };
+        let Some(mut states) = launcher.start_states() else {
+            self.part_states.remove(&id);
+            return;
+        };
+        let magazine = self.slot_magazine(id, slot);
+        if launcher.part(PartRole::Cover).is_some()
+            && magazine.as_ref().is_some_and(|m| m.shots > 0)
+        {
+            states.insert(PartRole::Cover, Part::OPEN.to_string());
+        }
+        if launcher.part(PartRole::Bolt).is_some() && magazine.as_ref().is_some_and(|m| m.left == 0)
+        {
+            states.insert(PartRole::Bolt, Part::BACK.to_string());
+        }
+        let mode = self
+            .settings_kept(id, Keeping::Slot(slot))
+            .unwrap_or_else(|| Settings::new(launcher))
+            .mode(launcher);
+        self.part_states.insert(id, states);
+        parts::follow_selector(&mut self.part_states, id, launcher, mode);
+    }
+
+    /// One tick of every switch under way: the last tick of one puts the slot drawn in the
+    /// hands, and a slot drawn empty starts its reload then (its reload was cancelled when it
+    /// was put away; a launcher always reloads when it is empty), said for the picture. The
+    /// slot in the hands is kept only while it is not the document's `active` or a switch
+    /// runs: back on the document's word, nothing is kept (or hashed) for it.
+    fn count_switches(&mut self) {
+        let done: Vec<EntityId> = self
+            .carried
+            .iter()
+            .filter(|(_, kept)| kept.switching.is_some_and(|s| s.ticks_left <= 1))
+            .map(|(id, _)| *id)
+            .collect();
+        for kept in self.carried.values_mut() {
+            if let Some(switching) = &mut kept.switching {
+                switching.ticks_left = switching.ticks_left.saturating_sub(1);
+            }
+        }
+        for id in done {
+            // Over from this tick on, whatever the document says of the slots now.
+            let Some(kept) = self.carried.get_mut(&id) else {
+                continue;
+            };
+            let Some(switching) = kept.switching.take() else {
+                continue;
+            };
+            let Some(entity) = self.world.entity(id) else {
+                continue;
+            };
+            let Some(launcher) = entity
+                .weapons()
+                .and_then(|weapons| weapons.slots.get(switching.to))
+                .map(|slot| &slot.launcher)
+            else {
+                continue;
+            };
+            let Some(key) = weapons::key_of(id, switching.to) else {
+                continue;
+            };
+            let mut magazine = self
+                .slot_magazines
+                .get(&key)
+                .copied()
+                .unwrap_or_else(|| Magazine::full(launcher));
+            if magazine.left == 0 && !magazine.reloading {
+                magazine.reloading = true;
+                magazine.ready_in_s = launcher.reload_s.max(launcher.rate_s);
+                let point = combat::muzzle(entity, launcher, &self.posture_or_default(id));
+                self.slot_magazines.insert(key, magazine);
+                self.record(
+                    id,
+                    self.tick.saturating_add(1),
+                    combat::Fired::RELOAD,
+                    point,
+                );
+            }
+        }
+        // Back on the document's word with no switch running: nothing is kept.
+        self.carried.retain(|id, kept| {
+            kept.switching.is_some()
+                || !self
+                    .world
+                    .entity(*id)
+                    .and_then(Entity::weapons)
+                    .is_some_and(|weapons| weapons.active == kept.active)
+        });
     }
 
     /// The projectiles in flight, in id order.
@@ -1762,18 +2161,19 @@ impl Sim {
     fn zero_in_use_with(&self, id: EntityId, launcher: &Launcher) -> Option<aim::Zero> {
         // Without kept settings the character is on the ones it starts on: the launcher's own
         // zero, else the first of its list.
-        let zero_m = match self.settings.get(&id) {
+        let kept = self
+            .acting_slot(id)
+            .and_then(|keeping| self.settings_kept(id, keeping));
+        let zero_m = match kept {
             Some(settings) => settings.zero_m(launcher)?,
             None => Settings::new(launcher).zero_m(launcher)?,
         };
         Some(aim::Zero::at(launcher, zero_m))
     }
 
-    /// [`Sim::zero_in_use_with`] for the entity's own launcher.
+    /// [`Sim::zero_in_use_with`] for the launcher that acts for the entity.
     fn zero_in_use(&self, id: EntityId) -> Option<aim::Zero> {
-        self.world
-            .entity(id)
-            .and_then(Entity::launcher)
+        self.launcher_of(id)
             .and_then(|launcher| self.zero_in_use_with(id, launcher))
     }
 
@@ -1968,9 +2368,22 @@ impl Sim {
         let zero = self.zero_in_use(id);
         let elevation_deg = self.cached_elevation(zero);
         let entity = self.world.entity(id).ok_or(SimError::NoEntity(id))?;
-        let launcher = entity.launcher().ok_or(SimError::NoLauncher(id))?;
+        let keeping = self.acting_slot(id);
+        let launcher =
+            launcher_in(&self.world, self.slot_in_hands(id), id).ok_or(SimError::NoLauncher(id))?;
         if entity.is_down() {
             return Err(SimError::Down(id));
+        }
+        if let Some(switching) = self.carried(id).and_then(|kept| kept.switching) {
+            return Err(SimError::NotReady(format!(
+                "the launcher of entity {id} is being switched to the slot \"{}\": it can \
+                 fire in {:.3} s",
+                entity
+                    .weapons()
+                    .and_then(|weapons| weapons.slots.get(switching.to))
+                    .map_or("", |slot| slot.name.as_str()),
+                switching.left_s()
+            )));
         }
         let yaw = yaw_deg.unwrap_or(entity.rotation_y_deg);
         let pitch = pitch_deg
@@ -2000,10 +2413,9 @@ impl Sim {
                 combat::MAX_PROJECTILES
             )));
         }
-        let mut magazine = self
-            .magazines
-            .get(&id)
-            .copied()
+        let capacity = launcher.magazine;
+        let mut magazine = keeping
+            .and_then(|keeping| self.magazine_kept(id, keeping))
             .unwrap_or_else(|| Magazine::full(launcher));
         if !magazine.ready() {
             let what = if magazine.reloading {
@@ -2043,7 +2455,12 @@ impl Sim {
             )));
         };
         self.record(id, self.tick, fired, point);
-        self.magazines.insert(id, magazine);
+        self.put_magazine(
+            id,
+            keeping.unwrap_or(Keeping::Own),
+            magazine,
+            weapons::is_fresh(&magazine, capacity),
+        );
         self.next_projectile = self.next_projectile.saturating_add(1);
         self.projectiles.push(projectile);
         self.reveal(id);
@@ -2280,10 +2697,16 @@ impl Sim {
                 characters: &self.characters,
                 me,
                 behaviour,
-                muzzle_velocity_mps: me.launcher().map(|l| l.muzzle_velocity_mps),
-                sight_height_m: me.launcher().and_then(|l| l.sight_height_m).unwrap_or(0.0),
+                muzzle_velocity_mps: launcher_in(&self.world, self.slot_in_hands(id), id)
+                    .map(|l| l.muzzle_velocity_mps),
+                sight_height_m: launcher_in(&self.world, self.slot_in_hands(id), id)
+                    .and_then(|l| l.sight_height_m)
+                    .unwrap_or(0.0),
                 elevation_deg,
-                shots: self.magazines.get(&id).map_or(0, |m| m.shots),
+                shots: self
+                    .acting_slot(id)
+                    .and_then(|keeping| self.magazine_kept(id, keeping))
+                    .map_or(0, |m| m.shots),
                 heard,
                 bodies: &self.bodies,
                 plants: &self.plants,
@@ -2324,23 +2747,37 @@ impl Sim {
 
     /// The launchers wait a tick, and those whose character holds `fire` shoot: as their mode
     /// says ([`weapon::Trigger::pull`]) where they declare modes, else while `fire` is held.
+    /// The entity's own launchers first, in id order, then the slot in the hands of each
+    /// character that carries `weapons` ([`weapons`] docs): a switch under way fires nothing.
     fn shoot(&mut self) -> Vec<EventKind> {
         let mut events = Vec::new();
         let mut thrown = Vec::new();
         let mut acted_on: Vec<(EntityId, combat::Fired)> = Vec::new();
-        let ids: Vec<EntityId> = self.magazines.keys().copied().collect();
+        let ids: Vec<EntityId> = self
+            .magazines
+            .keys()
+            .copied()
+            .chain(self.slotted.iter().copied())
+            .collect();
         for id in ids {
             // Before the entity is borrowed: the elevation of its zero is solved and kept
             // (`None`: a launcher without a zero raises its bore by nothing).
             let zero = self.zero_in_use(id);
             let elevation_deg = self.cached_elevation(zero);
+            let Some(keeping) = self.acting_slot(id) else {
+                continue;
+            };
             let Some(entity) = self.world.entity(id) else {
                 continue;
             };
-            let Some(launcher) = entity.launcher() else {
+            let Some(launcher) = launcher_in(&self.world, self.slot_in_hands(id), id) else {
                 continue;
             };
-            let Some(mut magazine) = self.magazines.get(&id).copied() else {
+            let capacity = launcher.magazine;
+            let Some(mut magazine) = self
+                .magazine_kept(id, keeping)
+                .or_else(|| Some(Magazine::full(launcher)))
+            else {
                 continue;
             };
             // What the launcher throws and how fast it moves, read before anything else of
@@ -2358,30 +2795,33 @@ impl Sim {
             let spread = self.spread(id) * limbs.spread_share();
             // A body on a vault fires nothing and aims at nothing.
             let vaulting = self.bodies.get(&id).is_some_and(|b| b.vaulting.is_some());
+            // A switch under way (a character that carries weapons) fires nothing.
+            let switching = keeping != Keeping::Own
+                && self
+                    .carried
+                    .get(&id)
+                    .is_some_and(|kept| kept.switching.is_some());
             let live = entity.character().is_some()
                 && !entity.is_down()
                 && !vaulting
+                && !switching
                 && self.projectiles.len() < combat::MAX_PROJECTILES;
             let held = input.as_ref().is_some_and(|i| i.fire);
             // A launcher with fire modes has a trigger: what its mode makes of the press and
             // the hold. It is kept (and hashed) from the first tick `fire` is held.
             let mut trigger: Option<(Settings, weapon::Pull, bool)> = None;
-            let wants =
-                if launcher.fire_modes.is_some() && (held || self.settings.contains_key(&id)) {
-                    let mut kept = self
-                        .settings
-                        .get(&id)
-                        .copied()
-                        .unwrap_or_else(|| Settings::new(launcher));
-                    let pull = kept
-                        .trigger
-                        .pull(held, kept.mode(launcher), launcher.burst());
-                    let fires = live && pull.fires();
-                    trigger = Some((kept, pull, fires));
-                    fires
-                } else {
-                    live && held
-                };
+            let kept = self.settings_kept(id, keeping);
+            let wants = if launcher.fire_modes.is_some() && (held || kept.is_some()) {
+                let mut kept = kept.unwrap_or_else(|| Settings::new(launcher));
+                let pull = kept
+                    .trigger
+                    .pull(held, kept.mode(launcher), launcher.burst());
+                let fires = live && pull.fires();
+                trigger = Some((kept, pull, fires));
+                fires
+            } else {
+                live && held
+            };
             if wants
                 && let Some(i) = input.as_ref()
                 && let Some((projectile, fired)) = combat::try_fire(
@@ -2435,10 +2875,11 @@ impl Sim {
             } else {
                 self.dry_pulled.remove(&id);
             }
+            let fresh = weapons::is_fresh(&magazine, capacity);
             if let Some((kept, _, _)) = trigger {
-                self.settings.insert(id, kept);
+                self.put_settings(id, keeping, kept);
             }
-            self.magazines.insert(id, magazine);
+            self.put_magazine(id, keeping, magazine, fresh);
             if let Some(fired) = acted {
                 acted_on.push((id, fired));
             }
@@ -2583,18 +3024,19 @@ impl Sim {
     /// trigger counts ([`weapon::Settings`]): `None` while none is kept (nothing was pressed
     /// and `fire` was never held with modes declared).
     pub fn settings(&self, id: EntityId) -> Option<Settings> {
-        self.settings.get(&id).copied()
+        self.acting_slot(id)
+            .and_then(|keeping| self.settings_kept(id, keeping))
     }
 
-    /// The fire mode the launcher of entity `id` is on: the first of its `fire_modes`, or
-    /// the one the `fire_mode` action stepped to; `None` for a launcher without modes.
+    /// The fire mode the launcher that acts for entity `id` is on ([`Sim::launcher_of`]):
+    /// the first of its `fire_modes`, or the one the `fire_mode` action stepped to; `None`
+    /// for a launcher without modes.
     pub fn fire_mode(&self, id: EntityId) -> Option<gamecraft_world::FireMode> {
-        let launcher = self.world.entity(id).and_then(Entity::launcher)?;
+        let launcher = self.launcher_of(id)?;
         launcher.fire_modes.as_ref()?;
         let settings = self
-            .settings
-            .get(&id)
-            .copied()
+            .acting_slot(id)
+            .and_then(|keeping| self.settings_kept(id, keeping))
             .unwrap_or_else(|| Settings::new(launcher));
         Some(settings.mode(launcher))
     }
@@ -2667,6 +3109,9 @@ impl Sim {
             treatments.extend(self.finish_treatments(stepping));
             // A reveal ends with the tick it was counted to.
             self.revealed.retain(|_, until| *until > self.tick);
+            // The switches under way count down: the one that ends in this tick puts its slot
+            // in the hands before anybody fires.
+            self.count_switches();
             self.think();
             self.turn_all();
             self.adjust_stances();
@@ -2695,6 +3140,10 @@ impl Sim {
             let mut vaults: Vec<EventKind> = Vec::new();
             // The lamps the `flashlight` action switched in this tick.
             let mut lamps: Vec<EventKind> = Vec::new();
+            // The `weapon` presses of this tick and the fire mode presses of characters that
+            // carry weapons: spent in the loop, made after it.
+            let mut switches: Vec<(EntityId, Switch)> = Vec::new();
+            let mut modes: Vec<EntityId> = Vec::new();
             // Who landed from a fall in this tick, and how fast.
             let mut landings: Vec<(EntityId, f64)> = Vec::new();
             for &id in &ids {
@@ -2769,6 +3218,23 @@ impl Sim {
                                 .entry(id)
                                 .or_insert_with(|| Self::selector_shots(id, tick, mode, point));
                         }
+                    } else if i.fire_mode && entity.weapons().is_some() {
+                        // The slot in the hands steps its own mode, after the loop (where
+                        // the selector lever follows it too).
+                        if let Some(stored) = self.inputs.get_mut(&id) {
+                            stored.fire_mode = false;
+                        }
+                        modes.push(id);
+                    }
+                    if let Some(ask) = &i.weapon
+                        && entity.weapons().is_some()
+                    {
+                        // The press is spent on this tick, a switch or none: the switch is
+                        // made after the loop.
+                        if let Some(stored) = self.inputs.get_mut(&id) {
+                            stored.weapon = None;
+                        }
+                        switches.push((id, ask.clone()));
                     }
                     if i.flashlight && entity.light().is_some() {
                         if let Some(stored) = self.inputs.get_mut(&id) {
@@ -2812,6 +3278,42 @@ impl Sim {
                 self.bodies.insert(id, next.body);
                 landings.extend(landing_mps.map(|speed_mps| (id, speed_mps)));
             }
+            // What the presses of the loop asked of a character's slots: the fire mode of the
+            // one in the hands, then the switches, in id order of the characters.
+            for id in modes {
+                let Some(keeping) = self.acting_slot(id) else {
+                    continue;
+                };
+                let Some(launcher) = launcher_in(&self.world, self.slot_in_hands(id), id)
+                    .filter(|launcher| launcher.fire_modes.is_some())
+                else {
+                    continue;
+                };
+                let mut settings = self
+                    .settings_kept(id, keeping)
+                    .unwrap_or_else(|| Settings::new(launcher));
+                settings.next_mode(launcher);
+                let mode = settings.mode(launcher);
+                // The selector lever follows the fire mode where the launcher declares it,
+                // and the picture is told, to play the lever's clip (as its own launcher's
+                // does in the loop).
+                let moved = parts::follow_selector(&mut self.part_states, id, launcher, mode);
+                if moved && let Some(entity) = self.world.entity(id) {
+                    let posture = self.posture_or_default(id);
+                    let point = combat::muzzle(entity, launcher, &posture);
+                    let tick = self.tick.saturating_add(1);
+                    self.fired
+                        .entry(id)
+                        .or_insert_with(|| Self::selector_shots(id, tick, mode, point));
+                }
+                self.put_settings(id, keeping, settings);
+            }
+            let mut switched: Vec<EventKind> = Vec::new();
+            for (id, ask) in switches {
+                if let Some(kind) = self.switch_weapon(id, &ask) {
+                    switched.push(kind);
+                }
+            }
             self.solid_tests = self.solid_tests.saturating_add(tests.get());
             self.step_rigids();
             // The landings hurt, in id order of the characters that landed; then the shots.
@@ -2851,6 +3353,9 @@ impl Sim {
                 self.push_event(tick, kind);
             }
             for kind in lamps {
+                self.push_event(tick, kind);
+            }
+            for kind in switched {
                 self.push_event(tick, kind);
             }
             for kind in falls {
@@ -3205,19 +3710,20 @@ impl Sim {
             .map(|(id, i)| (*id, i.zero_adjust))
             .collect();
         for (id, step) in steps {
-            let Some(launcher) = self.world.entity(id).and_then(Entity::launcher) else {
+            let Some(launcher) = launcher_in(&self.world, self.slot_in_hands(id), id) else {
                 continue;
             };
             if launcher.zeros_m.is_none() {
                 continue;
             }
+            let Some(keeping) = self.acting_slot(id) else {
+                continue;
+            };
             let mut settings = self
-                .settings
-                .get(&id)
-                .copied()
+                .settings_kept(id, keeping)
                 .unwrap_or_else(|| Settings::new(launcher));
             settings.step_zero(launcher, step);
-            self.settings.insert(id, settings);
+            self.put_settings(id, keeping, settings);
         }
     }
 
@@ -3501,6 +4007,42 @@ impl Sim {
             }
             None => self.still = Some(Arc::new(still::Still::of(&world)?)),
         }
+        // The world before the take-over.
+        let running = self.world.clone();
+        // The weapons a character carries go with its `weapons` component: the slot in the
+        // hands and a switch under way stay where a switch put them, unless the document
+        // moved `active` itself (a command set it) or no longer has that slot: then the
+        // document's word is followed again and nothing is kept. What a slot keeps goes with
+        // the slot and its launcher's declarations, and never holds more rounds than it may.
+        // Settled before anything is read of the taken-over world: the held parts of a
+        // character ([`Sim::keep_held`]) start at the slot that will be in its hands.
+        let weapons_of = |id: EntityId| world.entity(id).and_then(Entity::weapons);
+        self.carried.retain(|id, kept| {
+            let Some(weapons) = weapons_of(*id) else {
+                return false;
+            };
+            let moved = running
+                .entity(*id)
+                .and_then(Entity::weapons)
+                .is_none_or(|before| before.active != weapons.active);
+            !moved && kept.active < weapons.slots.len()
+        });
+        self.slot_settings.retain(|(id, slot), _| {
+            weapons_of(*id)
+                .and_then(|weapons| weapons.slots.get(usize::from(*slot)))
+                .is_some_and(|slot| {
+                    slot.launcher.fire_modes.is_some() || slot.launcher.zeros_m.is_some()
+                })
+        });
+        self.slot_magazines.retain(|(id, slot), magazine| {
+            let Some(carried) =
+                weapons_of(*id).and_then(|weapons| weapons.slots.get(usize::from(*slot)))
+            else {
+                return false;
+            };
+            magazine.left = magazine.left.min(carried.launcher.magazine);
+            !weapons::is_fresh(magazine, carried.launcher.magazine)
+        });
         let read = match &changes {
             // Everything: the entities in id order, each with what was kept of it.
             None => {
@@ -3514,6 +4056,7 @@ impl Sim {
                 );
                 let old_held = std::mem::take(&mut self.part_states);
                 self.characters.clear();
+                self.slotted.clear();
                 self.rigids.clear();
                 self.healths.clear();
                 self.watch = events::Watch::default();
@@ -3534,6 +4077,7 @@ impl Sim {
                         &mut self.magazines,
                         &mut self.brains,
                         &mut self.characters,
+                        &mut self.slotted,
                         &mut self.rigids,
                         &mut self.healths,
                         &mut self.watch,
@@ -3576,6 +4120,7 @@ impl Sim {
                     );
                     for list in [
                         &mut self.characters,
+                        &mut self.slotted,
                         &mut self.rigids,
                         &mut self.healths,
                         &mut self.watch.zones,
@@ -3594,6 +4139,7 @@ impl Sim {
                             &mut self.magazines,
                             &mut self.brains,
                             &mut self.characters,
+                            &mut self.slotted,
                             &mut self.rigids,
                             &mut self.healths,
                             &mut self.watch,
@@ -3610,7 +4156,6 @@ impl Sim {
         };
         // The index starts from the world it is as too (the simulation's while nothing was
         // derived since).
-        let running = self.world.clone();
         let index_from: &World = match &changes {
             Some(_) => as_of.as_ref().unwrap_or(&running),
             None => &running,
@@ -4245,7 +4790,9 @@ impl Sim {
     /// the default one ([`pace`]), the time of the clock where the clock runs ([`clock`])
     /// and, while any run, the clocks of wounds ([`PendingDown`]), what the characters that
     /// bleed have lost ([`bleed`]) and the tourniquets and treatments in progress
-    /// ([`treat`]). Events waiting to be
+    /// ([`treat`]), the slot in the hands of the characters that carry `weapons` where it is
+    /// not the document's, their switches under way and what each slot keeps
+    /// ([`weapons`] docs). Events waiting to be
     /// taken,
     /// the problem sentences ([`Sim::problems`]) and the elevations of
     /// zeros ([`Sim::zero_elevation_deg`], derived data) are not part of it. Equal histories
@@ -4345,6 +4892,7 @@ impl Sim {
         self.hash_settings(&mut hasher);
         self.hash_breaths(&mut hasher);
         self.hash_lamps(&mut hasher);
+        self.hash_weapons(&mut hasher);
         self.hash_limbs(&mut hasher);
         self.hash_fractures(&mut hasher);
         self.hash_pending_downs(&mut hasher);
@@ -4696,6 +5244,53 @@ impl Sim {
         }
     }
 
+    /// The slot in the hands of each character that carries `weapons` off the document's word
+    /// or with a switch under way (the slot put away and how many ticks remain, of how many),
+    /// then what each slot keeps (its magazine, its settings and its trigger), in id order
+    /// and by slot, written only while there is any of it: every world without a switch
+    /// hashes as it did ([`weapons`] docs).
+    fn hash_weapons(&self, hasher: &mut StateHasher) {
+        if self.carried.is_empty()
+            && self.slot_magazines.is_empty()
+            && self.slot_settings.is_empty()
+        {
+            return;
+        }
+        hasher.write_u64(HASH_MARK_WEAPONS);
+        hasher.write_u64(self.carried.len() as u64);
+        for (id, kept) in &self.carried {
+            hasher.write_u64(id.0);
+            hasher.write_u64(kept.active as u64);
+            match kept.switching {
+                Some(s) => {
+                    hasher.write_u64(s.from as u64);
+                    hasher.write_u64(s.to as u64);
+                    hasher.write_u64(u64::from(s.ticks_left));
+                    hasher.write_u64(u64::from(s.ticks_total));
+                }
+                None => hasher.write_u64(u64::MAX),
+            }
+        }
+        hasher.write_u64(self.slot_magazines.len() as u64);
+        for ((id, slot), m) in &self.slot_magazines {
+            hasher.write_u64(id.0);
+            hasher.write_u64(u64::from(*slot));
+            hasher.write_u64(u64::from(m.left));
+            hasher.write_u64(m.shots);
+            hasher.write_f64(m.ready_in_s);
+            hasher.write_bool(m.reloading);
+        }
+        hasher.write_u64(self.slot_settings.len() as u64);
+        for ((id, slot), settings) in &self.slot_settings {
+            hasher.write_u64(id.0);
+            hasher.write_u64(u64::from(*slot));
+            hasher.write_u64(u64::from(settings.mode));
+            hasher.write_u64(u64::from(settings.zero));
+            hasher.write_bool(settings.trigger.held_before);
+            hasher.write_u64(u64::from(settings.trigger.burst_left));
+        }
+    }
+
     /// The lamps the simulation switched against the document's word, in id order, written
     /// only while any is: a world where nobody switches a lamp hashes as it did.
     fn hash_lamps(&self, hasher: &mut StateHasher) {
@@ -4981,6 +5576,7 @@ fn gather(
     magazines: &mut BTreeMap<EntityId, Magazine>,
     brains: &mut BTreeMap<EntityId, Brain>,
     characters: &mut Vec<EntityId>,
+    slotted: &mut Vec<EntityId>,
     rigids: &mut Vec<EntityId>,
     healths: &mut Vec<EntityId>,
     watch: &mut events::Watch,
@@ -4994,6 +5590,9 @@ fn gather(
         bodies.insert(entity.id, body.unwrap_or_default());
         if let Some(input) = input {
             inputs.insert(entity.id, input);
+        }
+        if entity.weapons().is_some() {
+            insert_sorted(slotted, entity.id);
         }
     }
     if entity.body().is_some() {
@@ -5078,6 +5677,46 @@ fn merged_ids(mut a: Vec<EntityId>, mut b: Vec<EntityId>) -> Vec<EntityId> {
     a.sort_unstable();
     a.dedup();
     a
+}
+
+/// Where the launcher that acts for a character keeps its state while the world plays: the
+/// entity's own launcher, or a slot of the `weapons` it carries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Keeping {
+    /// The entity's own `launcher`.
+    Own,
+    /// The slot (by index) of the `weapons` the character carries.
+    Slot(usize),
+}
+
+/// The launcher that acts for the entity `id` of `world` ([`Sim::launcher_of`]): the one of
+/// the slot the simulation has in the character's hands (`hands`: `None` is the document's
+/// `active`), else the entity's own.
+fn launcher_in(world: &World, hands: Option<usize>, id: EntityId) -> Option<&Launcher> {
+    launcher_of_entity(world.entity(id)?, hands)
+}
+
+/// [`launcher_in`] for the entity itself, of the world taken over ([`Sim::keep_held`]): the
+/// launcher of the slot `hands` of the `weapons` it carries (`None`: its `active`), else its
+/// own; `None` when it has neither.
+fn launcher_of_entity(entity: &Entity, hands: Option<usize>) -> Option<&Launcher> {
+    if let Some(weapons) = entity.weapons() {
+        return weapons
+            .slots
+            .get(hands.unwrap_or(weapons.active))
+            .map(|slot| &slot.launcher);
+    }
+    entity.launcher()
+}
+
+/// Where the launcher that acts for the entity keeps its state ([`Keeping`]): the slot
+/// `hands` of the `weapons` it carries (`None`: its `active`), else its own launcher; `None`
+/// when nothing acts for it.
+fn keeping_of(entity: &Entity, hands: Option<usize>) -> Option<Keeping> {
+    if let Some(weapons) = entity.weapons() {
+        return Some(Keeping::Slot(hands.unwrap_or(weapons.active)));
+    }
+    entity.launcher().is_some().then_some(Keeping::Own)
 }
 
 /// A character that is not at the default posture, or whose input asks for another: what

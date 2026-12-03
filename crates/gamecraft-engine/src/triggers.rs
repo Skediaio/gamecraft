@@ -227,6 +227,7 @@ impl Happening {
             | (Happening::Sim(EventKind::Bleeding { .. }), When::Bleeding { .. })
             | (Happening::Sim(EventKind::Treated { .. }), When::Treated { .. })
             | (Happening::Sim(EventKind::Lamp { .. }), When::Lamp { .. })
+            | (Happening::Sim(EventKind::Weapon { .. }), When::Weapon { .. })
             | (Happening::Start, When::Start) => true,
             (Happening::Sim(EventKind::Action { name, .. }), When::Action { name: n, .. }) => {
                 name == n
@@ -459,6 +460,13 @@ fn matches(world: &World, when: &When, happening: &Happening) -> Result<Option<P
         // waits for one of those.
         return Ok(None);
     }
+    // A `weapon` event waits for its slots: out of the one and into the other.
+    if let (When::Weapon { from, to, .. }, EventKind::Weapon { from: f, to: t, .. }) = (when, kind)
+        && (from.as_ref().is_some_and(|wanted| wanted != f)
+            || to.as_ref().is_some_and(|wanted| wanted != t))
+    {
+        return Ok(None);
+    }
     // An `action` or `lamp` event waits for its turn: on, off, or both.
     let turn = |event: bool| match when {
         When::Action {
@@ -472,7 +480,7 @@ fn matches(world: &World, when: &When, happening: &Happening) -> Result<Option<P
     let (wanted, filter, field) = match when {
         When::Enter { zone, who } | When::Leave { zone, who } => (Some(zone), who.as_ref(), "zone"),
         When::Lamp { target, who, .. } => (target.as_ref(), who.as_ref(), "target"),
-        When::Action { who, .. } => (None, who.as_ref(), "who"),
+        When::Action { who, .. } | When::Weapon { who, .. } => (None, who.as_ref(), "who"),
         When::Interact { target, who }
         | When::Hit { who, target }
         | When::Down { who, target }
