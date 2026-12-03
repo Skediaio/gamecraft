@@ -57,7 +57,8 @@ is read first, an older document is brought up and a newer one refused: `design/
   `gamecraft-world`'s `sky` gives the sun, the moon and the sidereal time of that moment
   (`design/clock.md`); a world without one is as it was. `dark_night` (absent: on where the
   clock runs) says whether the night is dark, which the renderer draws (`design/clock.md`,
-  *The night*).
+  *The night*). `ground_albedo` (absent: the renderer's own choice) is the colour of the ground's
+  light bounce into the shade (`design/clock.md`, *The bounce*).
 - **`entities`.** Each has a numeric id that is never reused, a name, a position (its base: the
   point it stands on), a rotation about the vertical axis, a scale (one number when it is the
   same on every axis, else one along each of its own axes; `design/journal.md`), and components, at

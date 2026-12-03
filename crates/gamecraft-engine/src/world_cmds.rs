@@ -435,10 +435,20 @@ fn environment_set_spec() -> CommandSpec {
                  follows the moon. null (the default, written only when set) follows the clock: \
                  on where the world's clock runs, off in a world without one.",
             ),
+            param(
+                "ground_albedo",
+                T::Array,
+                "The albedo of the ground that bounces sun and sky light up into the shade: \
+                 [r, g, b], linear reflectance, each 0 to 1 (warm sand is about \
+                 [0.45, 0.36, 0.25]). Without it shadows get only blue sky light and a \
+                 grey bounce; with it they turn the colour of the ground. null (the default, \
+                 written only when set) leaves the renderer's choice: the endless ground's \
+                 colour, else a 0.2 grey. Works on a running world too.",
+            ),
         ],
         &format!(
             "{{environment: {{time_of_day_h, day_of_year, latitude_deg, date, longitude_deg, \
-             utc_offset_h, time_scale, dark_night, wind_direction_deg, wind_speed_mps, \
+             utc_offset_h, time_scale, dark_night, ground_albedo, wind_direction_deg, wind_speed_mps, \
              cloud_cover, mist, rain, temperature_c, sea_level_m, exposure}}, sun: \
              {{azimuth_deg, elevation_deg}}, moon: {MOON_DOC}, sidereal_deg}}"
         ),
@@ -511,6 +521,7 @@ pub(crate) fn environment_json(env: &Environment) -> Result<Value, CommandError>
             "dark_night".into(),
             env.dark_night.map(Value::from).unwrap_or(Value::Null),
         );
+        m.insert("ground_albedo".into(), json!(env.ground_albedo));
     }
     Ok(v)
 }
@@ -568,6 +579,12 @@ fn environment_set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandE
         env.dark_night = None;
     } else if let Some(v) = p.bool("dark_night")? {
         env.dark_night = Some(v);
+    }
+    // null takes the world's word back: the renderer picks the bounce.
+    if p.is_null("ground_albedo") {
+        env.ground_albedo = None;
+    } else if let Some(v) = p.rgb("ground_albedo")? {
+        env.ground_albedo = Some(v);
     }
     // The date says the day of the year.
     if let Some(date) = env.date {

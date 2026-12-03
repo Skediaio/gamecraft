@@ -159,6 +159,11 @@ impl<'a> Params<'a> {
         self.numbers::<2>(name, "[x, z]")
     }
 
+    /// `[r, g, b]`: three finite numbers (their range is the caller's to check).
+    pub fn rgb(&self, name: &str) -> Result<Option<[f64; 3]>, CommandError> {
+        self.numbers::<3>(name, "[r, g, b]")
+    }
+
     /// `[x, y, z]`.
     pub fn point3(&self, name: &str) -> Result<Option<[f64; 3]>, CommandError> {
         self.numbers::<3>(name, "[x, y, z]")

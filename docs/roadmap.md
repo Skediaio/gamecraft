@@ -633,6 +633,11 @@ from the engine, as mechanisms with no game in them, in the order they are sched
     in candela drew `4 pi` over its cone's angle times too bright), checked in stills of a
     weapon light, a torch and a lantern on a moonless night
     (`crates/gamecraft-render/tests/lamp_metering.rs`; `decisions.md`, 2026-12-02).
+  - ~~**Warm bounce in the shade**~~ done 2026-12-03: `environment.ground_albedo` (optional
+    `[r, g, b]`, linear, written only when given; `environment.set`, running worlds too) is the
+    albedo VisionCraft's `set_bounce_albedo` gets, so shade takes the colour of sand instead of
+    only the sky's blue (`design/clock.md`, *The bounce*;
+    `crates/gamecraft-render/tests/ground_bounce.rs`). Worlds without it draw as before.
 
 ## M4: Physics
 

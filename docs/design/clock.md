@@ -116,6 +116,19 @@ worst 3.9 degrees, although its page promises one to two arc minutes. Meeus's 60
 the worked example 12.a), plus the longitude. A star of right ascension `ra` stands at hour angle
 `sidereal_rotation - ra`.
 
+**The bounce** (`environment.ground_albedo`, an optional `[r, g, b]`, linear 0 to 1, written
+only when given, each component refused outside 0 to 1 with the field named): the albedo of the
+ground that bounces sun and sky light up into the below-horizon environment and the ambient
+irradiance (VisionCraft's `set_bounce_albedo`; GameCraft calls it only when the field is given).
+Left out, the renderer picks as before: the endless ground's colour (the first terrain layer's
+colour times 0.87, else the dark green `GROUND_COLOR` of an unpainted terrain), and a 0.2 grey
+when the world has no terrain. The bounce reaches surfaces that face down or sideways, not the
+ground itself: with a warm sand albedo `[0.45, 0.36, 0.25]` the shaded face of a grey wall went
+from sRGB (128, 135, 143) to (155, 153, 152) (R/B 0.89 to 1.02), while shadow on the ground
+(which faces up and is lit by the sky alone) moved only from R/B 0.81 to 0.83
+(`crates/gamecraft-render/tests/ground_bounce.rs`). A sky turbidity (VisionCraft v0.2.6) is
+meant to join as another optional environment field.
+
 ## The night
 
 The renderer draws the night of a world (`gamecraft-render`, `light.rs`; `decisions.md`,

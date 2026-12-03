@@ -76,3 +76,21 @@ fn a_document_of_before_keeps_its_text_and_one_that_says_it_is_read() {
         "{why}"
     );
 }
+
+#[test]
+fn a_ground_albedo_is_written_only_when_set_and_round_trips() {
+    let mut world = World::new("bounce", 1);
+    assert!(!world.to_json().unwrap().contains("ground_albedo"));
+    world.environment.ground_albedo = Some([0.45, 0.36, 0.25]);
+    let text = world.to_json().unwrap();
+    assert!(text.contains("ground_albedo"), "{text}");
+    let back = World::from_json(&text).unwrap();
+    assert_eq!(back.environment.ground_albedo, Some([0.45, 0.36, 0.25]));
+    // A refused value names the field and the range, per component.
+    let bad = text.replace("0.36", "1.2");
+    let err = World::from_json(&bad).unwrap_err().to_string();
+    assert!(
+        err.contains("environment.ground_albedo[1]") && err.contains("0 to 1"),
+        "{err}"
+    );
+}
