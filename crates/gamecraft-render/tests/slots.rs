@@ -24,7 +24,9 @@
 
 use gamecraft_math::{DVec3, deg_to_rad};
 use gamecraft_render::held::{AIM_FOV_SHARE, Hands, Held, Switch, fov_deg};
-use gamecraft_render::{Camera, Picture, PictureRequest, WorldRenderer, encode_png, headless_gpu};
+use gamecraft_render::{
+    Camera, HeldPart, Picture, PictureRequest, WorldRenderer, encode_png, headless_gpu,
+};
 use gamecraft_world::attachments::{Attachment, Socket};
 use gamecraft_world::held::HeldModels;
 use gamecraft_world::{
@@ -167,18 +169,25 @@ fn rifle() -> Vec<u8> {
 /// 18 mm. The slide declares the hold: at the hip it sits 12 cm right, 18 cm under and 28 cm
 /// ahead of the eye.
 fn sidearm() -> Vec<u8> {
-    glb(&[
-        Part::cube("grip", [0.0, -0.1, 0.012], [0.03, 0.1, 0.045], GUN),
-        Part::cube("slide", [0.0, 0.0, -0.07], [0.03, 0.035, 0.17], SIDEARM).extras(json!({
-            "gamecraft": {"hold": {"hip_m": [0.12, -0.18, -0.28], "hip_deg": [0.0, 2.0, 6.0],
-                                    "sight": "sight"}}
-        })),
-        Part::empty("sight", [0.0, 0.035, 0.0]).extras(json!({
-            "gamecraft": {"reticle": {"shape": "dot", "radius_moa": 2, "aperture_m": 0.012}}
-        })),
-        Part::cube("window", [0.0, 0.035, 0.0], [0.02, 0.02, 0.002], LENS),
-        Part::empty("socket_muzzle", [0.0, 0.018, -0.156]),
-    ])
+    glb_with_clips(
+        &[
+            Part::cube("grip", [0.0, -0.1, 0.012], [0.03, 0.1, 0.045], GUN),
+            Part::cube("slide", [0.0, 0.0, -0.07], [0.03, 0.035, 0.17], SIDEARM).extras(json!({
+                "gamecraft": {"hold": {"hip_m": [0.12, -0.18, -0.28], "hip_deg": [0.0, 2.0, 6.0],
+                                        "sight": "sight"}}
+            })),
+            Part::empty("sight", [0.0, 0.035, 0.0]).extras(json!({
+                "gamecraft": {"reticle": {"shape": "dot", "radius_moa": 2, "aperture_m": 0.012}}
+            })),
+            Part::cube("window", [0.0, 0.035, 0.0], [0.02, 0.02, 0.002], LENS),
+            Part::empty("socket_muzzle", [0.0, 0.018, -0.156]),
+        ],
+        &[
+            ("holster", [0.0, 0.0, -0.07], [0.08, 0.0, -0.07]),
+            ("draw", [0.0, 0.0, -0.07], [-0.08, 0.0, -0.07]),
+            ("slide_open", [0.0, 0.0, -0.07], [0.0, 0.08, -0.07]),
+        ],
+    )
 }
 
 /// The 36 corners of a box standing on the origin, 1 m on each side and centred on x and z.
@@ -220,6 +229,10 @@ fn cube() -> Vec<[f32; 3]> {
 /// The GLB of the parts: one mesh and one material per cube (its POSITION data only), the
 /// empty nodes as they are, with each node's `extras`.
 fn glb(parts: &[Part]) -> Vec<u8> {
+    glb_with_clips(parts, &[])
+}
+
+fn glb_with_clips(parts: &[Part], clips: &[(&str, [f32; 3], [f32; 3])]) -> Vec<u8> {
     let corners = cube();
     let mut bin: Vec<u8> = Vec::new();
     for p in &corners {
@@ -257,6 +270,38 @@ fn glb(parts: &[Part]) -> Vec<u8> {
         }
         nodes.push(node);
     }
+    let mut views = vec![json!({"buffer": 0, "byteOffset": 0, "byteLength": bin.len()})];
+    let mut accessors = vec![
+        json!({"bufferView": 0, "componentType": 5126, "count": count,
+        "type": "VEC3", "min": [-0.5, 0.0, -0.5], "max": [0.5, 1.0, 0.5]}),
+    ];
+    let mut animations = Vec::new();
+    for (name, start, end) in clips {
+        let time_view = views.len();
+        let time_offset = bin.len();
+        for value in [0.0_f32, 1.0] {
+            bin.extend_from_slice(&value.to_le_bytes());
+        }
+        views.push(json!({"buffer": 0, "byteOffset": time_offset, "byteLength": 8}));
+        let time_accessor = accessors.len();
+        accessors.push(
+            json!({"bufferView": time_view, "componentType": 5126, "count": 2,
+            "type": "SCALAR", "min": [0.0], "max": [1.0]}),
+        );
+        let value_view = views.len();
+        let value_offset = bin.len();
+        for value in start.iter().chain(end.iter()) {
+            bin.extend_from_slice(&value.to_le_bytes());
+        }
+        views.push(json!({"buffer": 0, "byteOffset": value_offset, "byteLength": 24}));
+        let value_accessor = accessors.len();
+        accessors.push(json!({"bufferView": value_view, "componentType": 5126,
+            "count": 2, "type": "VEC3"}));
+        let node = parts.iter().position(|part| part.name == "slide").unwrap();
+        animations.push(json!({"name": name, "samplers": [{"input": time_accessor,
+            "output": value_accessor, "interpolation": "LINEAR"}],
+            "channels": [{"sampler": 0, "target": {"node": node, "path": "translation"}}]}));
+    }
     let doc = serde_json::json!({
         "asset": {"version": "2.0"},
         "scene": 0,
@@ -265,9 +310,9 @@ fn glb(parts: &[Part]) -> Vec<u8> {
         "meshes": meshes,
         "materials": materials,
         "buffers": [{"byteLength": bin.len()}],
-        "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": bin.len()}],
-        "accessors": [{"bufferView": 0, "componentType": 5126, "count": count, "type": "VEC3",
-                       "min": [-0.5, 0.0, -0.5], "max": [0.5, 1.0, 0.5]}],
+        "bufferViews": views,
+        "accessors": accessors,
+        "animations": animations,
     });
     gamecraft_project::textures::pack_glb(&serde_json::to_vec(&doc).unwrap(), Some(&bin)).unwrap()
 }
@@ -547,6 +592,7 @@ fn the_slot_in_the_hands_is_held_and_the_other_is_stowed_at_its_socket() {
         pixel(&rifle, cx, cy)
     );
     let rifle_px = changed(&rifle, &free, cx, cy, WIDTH, HEIGHT);
+    println!("first-person rifle: {rifle_px} changed pixels");
     assert!(
         rifle_px > 3000,
         "the rifle is held, lower right: {rifle_px}"
@@ -561,6 +607,7 @@ fn the_slot_in_the_hands_is_held_and_the_other_is_stowed_at_its_socket() {
     let sidearm = show(&mut r, Carry::Slots(1), true, Some(Held::HIP), eyes(false));
     save("render-slots-first-sidearm.png", &sidearm);
     let sidearm_px = changed(&sidearm, &free, cx, cy, WIDTH, HEIGHT);
+    println!("first-person sidearm: {sidearm_px} changed pixels");
     assert!(
         sidearm_px > 200 && sidearm_px < rifle_px / 2,
         "the sidearm is held, lower right, and is the smaller: {sidearm_px} against the \
@@ -583,6 +630,11 @@ fn the_slot_in_the_hands_is_held_and_the_other_is_stowed_at_its_socket() {
     let hands = region(&view, HANDS, [HANDS[0], HANDS[1], HANDS[2] - 0.16], 20.0);
     let rifle_out = show(&mut r, Carry::Slots(0), false, None, view);
     save("render-slots-outside-rifle.png", &rifle_out);
+    println!(
+        "rifle held: chest {}, hip {}",
+        changed(&rifle_out, &bare, chest.0, chest.1, chest.2, chest.3),
+        changed(&rifle_out, &bare, hip.0, hip.1, hip.2, hip.3)
+    );
     assert!(
         changed(&rifle_out, &bare, chest.0, chest.1, chest.2, chest.3) > 150,
         "the rifle is at the chest"
@@ -602,6 +654,11 @@ fn the_slot_in_the_hands_is_held_and_the_other_is_stowed_at_its_socket() {
     // the rifle on the back, muzzle up.
     let sidearm_out = show(&mut r, Carry::Slots(1), false, None, view);
     save("render-slots-outside-sidearm.png", &sidearm_out);
+    println!(
+        "sidearm held: hands {}, back {}",
+        changed(&sidearm_out, &bare, hands.0, hands.1, hands.2, hands.3),
+        changed(&sidearm_out, &bare, back.0, back.1, back.2, back.3)
+    );
     assert!(
         changed(&sidearm_out, &bare, hands.0, hands.1, hands.2, hands.3) > 30,
         "the sidearm is in the hands"
@@ -633,7 +690,9 @@ fn a_plain_launcher_with_the_rifle_mounted_draws_as_before() {
     let hip = show(&mut r, Carry::Mounted, true, Some(Held::HIP), eyes(false));
     save("render-slots-mounted-hip.png", &hip);
     assert!(close(pixel(&hip, cx, cy), pixel(&free, cx, cy), 0.02));
-    assert!(changed(&hip, &free, cx, cy, WIDTH, HEIGHT) > 3000);
+    let hip_px = changed(&hip, &free, cx, cy, WIDTH, HEIGHT);
+    println!("plain launcher mounted rifle: {hip_px} changed pixels");
+    assert!(hip_px > 3000);
     assert_eq!(changed(&hip, &free, 0, 0, cx, cy), 0);
     let irons = show(
         &mut r,
@@ -684,6 +743,7 @@ fn switching_lowers_the_weapon_in_the_hands() {
     save("render-slots-switch-lowered.png", &lowered);
     let rest_y = centroid_y(&rest, &free, WIDTH / 2, HEIGHT / 2, WIDTH, HEIGHT).unwrap();
     let lower_y = centroid_y(&lowered, &free, WIDTH / 2, HEIGHT / 2, WIDTH, HEIGHT).unwrap();
+    println!("switch centroid: rest {rest_y}, lowered {lower_y}");
     assert!(lower_y > rest_y, "rest {rest_y}, lowered {lower_y}");
 }
 
@@ -699,4 +759,57 @@ fn each_slot_uses_its_own_sight_and_muzzle() {
     assert!(sidearm.muzzle_m.is_some());
     let (bare, _) = world(Carry::Bare);
     assert!(gamecraft_render::held::carried(&bare, bare.entities().next().unwrap()).is_none());
+}
+
+#[test]
+fn switch_clips_override_held_state_only_while_they_animate_the_part() {
+    let Some((_guard, mut r)) = renderer() else {
+        return;
+    };
+    r.resize(WIDTH, HEIGHT);
+    for (path, bytes) in FILES {
+        r.provide_asset(path, bytes());
+    }
+    let (world, hf) = world(Carry::Slots(1));
+    let id = world.entities().next().unwrap().id;
+    r.set_followed_character(Some(id));
+    r.set_hidden_character(Some(id));
+    assert!(r.sync(&world, Some(&hf)).is_empty());
+    r.set_held(Some(Held::HIP));
+    let set_state = |r: &mut WorldRenderer, enabled| {
+        r.set_held_parts(if enabled {
+            BTreeMap::from([(
+                id,
+                vec![HeldPart {
+                    node: "slide".into(),
+                    clip: Some("slide_open".into()),
+                }],
+            )])
+        } else {
+            BTreeMap::new()
+        });
+    };
+    set_state(&mut r, false);
+    let rest = shoot(&mut r, eyes(false));
+    set_state(&mut r, true);
+    let held = shoot(&mut r, eyes(false));
+    assert!(changed(&rest, &held, 0, 0, WIDTH, HEIGHT) > 20);
+    for (from, to, progress) in [(1, 0, 0.25), (0, 1, 0.75)] {
+        r.set_hands(BTreeMap::from([(
+            id,
+            Hands {
+                active: to,
+                switching: Some(Switch { from, to, progress }),
+            },
+        )]));
+        set_state(&mut r, false);
+        let animated = shoot(&mut r, eyes(false));
+        set_state(&mut r, true);
+        let animated_with_state = shoot(&mut r, eyes(false));
+        assert_eq!(
+            changed(&animated, &animated_with_state, 0, 0, WIDTH, HEIGHT),
+            0,
+            "switch clip should take precedence at {progress}"
+        );
+    }
 }

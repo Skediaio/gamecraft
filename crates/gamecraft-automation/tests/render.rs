@@ -160,6 +160,44 @@ fn a_first_person_picture_is_aimed_when_the_character_aims() {
     assert!(!seen.borrow().last().unwrap().request.aiming);
 }
 
+#[test]
+fn a_picture_receives_the_live_weapon_switch_and_its_progress() {
+    let (mut h, seen) = host_with_pictures(host());
+    let added = ok(
+        &mut h,
+        "entity.add",
+        json!({"name": "Carrier", "at": [0, 0], "components": [
+            {"type": "character"},
+            {"type": "weapons", "slots": [
+                {"name": "rifle", "launcher": {}},
+                {"name": "sidearm", "launcher": {}, "switch_s": 0.8}
+            ]}
+        ]}),
+    );
+    let id = EntityId(added["id"].as_u64().unwrap());
+    let eyes = json!({"follow": {"entity": "Carrier", "view": "first_person"}});
+    ok(&mut h, "view.render", eyes.clone());
+    assert!(seen.borrow().last().unwrap().request.hands.is_empty());
+    ok(&mut h, "sim.start", json!({}));
+    ok(
+        &mut h,
+        "sim.input",
+        json!({"entity": "Carrier", "weapon": "next"}),
+    );
+    ok(&mut h, "sim.step", json!({"ticks": 13}));
+    ok(&mut h, "view.render", eyes.clone());
+    let hands = seen.borrow().last().unwrap().request.hands[&id];
+    assert_eq!(hands.active, 1);
+    let (from, to, progress) = hands.switching.unwrap();
+    assert_eq!((from, to), (0, 1));
+    assert!((0.2..0.3).contains(&progress), "{progress}");
+    ok(&mut h, "sim.step", json!({"ticks": 48}));
+    ok(&mut h, "view.render", eyes);
+    let hands = seen.borrow().last().unwrap().request.hands[&id];
+    assert_eq!(hands.active, 1);
+    assert_eq!(hands.switching, None);
+}
+
 /// A camera of the world takes the picture: the request the renderer is handed names the
 /// entity, whichever way it was given, and nobody is left out.
 #[test]

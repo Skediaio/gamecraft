@@ -3950,11 +3950,7 @@ impl WorldRenderer {
                 if mount.slot() != Some(switch.held()) || !switch.progress.is_finite() {
                     continue;
                 }
-                let (name, phase) = if switch.progress < 0.5 {
-                    ("holster", switch.progress.clamp(0.0, 0.5) * 2.0)
-                } else {
-                    ("draw", (switch.progress.clamp(0.5, 1.0) - 0.5) * 2.0)
-                };
+                let (name, phase) = switch_clip(switch);
                 let Some(clip) = animation.clip(name).and_then(|i| animation.clips.get(i)) else {
                     continue;
                 };
@@ -3968,6 +3964,7 @@ impl WorldRenderer {
                         items: &group.items,
                         instances: &group.instances,
                         at,
+                        slot: mount.slot(),
                     },
                     &model.movers,
                     Some((
@@ -4033,7 +4030,22 @@ impl WorldRenderer {
                     let Some(node) = node_of(animation, &part.node) else {
                         continue;
                     };
-                    if playing_node(playback, *entity, animation, node, time_s) {
+                    let switching_node = row.slot.is_some_and(|slot| {
+                        hands
+                            .get(entity)
+                            .and_then(|hands| hands.switching)
+                            .filter(|switch| switch.progress.is_finite() && switch.held() == slot)
+                            .is_some_and(|switch| {
+                                let (name, _) = switch_clip(switch);
+                                animation
+                                    .clip(name)
+                                    .and_then(|i| animation.clips.get(i))
+                                    .is_some_and(|clip| {
+                                        clip.channels.iter().any(|channel| channel.node == node)
+                                    })
+                            })
+                    });
+                    if switching_node || playing_node(playback, *entity, animation, node, time_s) {
                         continue;
                     }
                     let held =
@@ -5455,6 +5467,7 @@ struct RowRef<'a> {
     /// Where the instance sits in the list: for an entry of a character group its place in
     /// the list ([`CharacterGroup::listed_at`]), which is not always its place among the ids.
     at: usize,
+    slot: Option<usize>,
 }
 
 impl Built {
@@ -5491,13 +5504,14 @@ impl Built {
                 })
                 .filter_map(move |(at, _)| {
                     // Its place in the list, not among the ids.
-                    g.listed_at(at)
+                    Some((g.listed_at(at)?, g.mounts.get(at).and_then(Mount::slot)))
                 })
-                .map(move |at| RowRef {
+                .map(move |(at, slot)| RowRef {
                     asset,
                     items: &g.items,
                     instances: &g.instances,
                     at,
+                    slot,
                 })
         });
         let own = self.models.iter().flat_map(move |row| {
@@ -5513,6 +5527,7 @@ impl Built {
                     items: &row.items,
                     instances: &row.instances,
                     at,
+                    slot: None,
                 })
         });
         held.chain(own)
@@ -5562,6 +5577,14 @@ fn pose_row(
             r.set_instance(item.item, index as usize, matrix);
             posed.push((item.item, index, rest));
         }
+    }
+}
+
+fn switch_clip(switch: held::Switch) -> (&'static str, f64) {
+    if switch.progress < 0.5 {
+        ("holster", switch.progress.clamp(0.0, 0.5) * 2.0)
+    } else {
+        ("draw", (switch.progress.clamp(0.5, 1.0) - 0.5) * 2.0)
     }
 }
 
