@@ -22,6 +22,11 @@ impl<'a> Params<'a> {
         Params { map }
     }
 
+    /// Every parameter as given.
+    pub(crate) fn map_of(&self) -> Option<&'a Map<String, Value>> {
+        self.map
+    }
+
     /// The value of `name`, `None` when left out or null.
     pub fn value(&self, name: &str) -> Option<&'a Value> {
         self.map?.get(name).filter(|v| !v.is_null())

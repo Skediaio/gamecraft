@@ -230,7 +230,7 @@ impl Session {
     }
 
     /// The profile `id` (any profile there is, allowed or not).
-    fn hud_profile(&self, id: &str) -> Option<Arc<Profile>> {
+    pub(crate) fn hud_profile(&self, id: &str) -> Option<Arc<Profile>> {
         self.hud_all()
             .into_iter()
             .find(|e| e.profile.id == id)

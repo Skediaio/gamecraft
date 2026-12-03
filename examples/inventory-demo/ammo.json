@@ -1,0 +1,5 @@
+{
+  "ammo": [
+    {"id": "ball", "name": "a ball round", "calibre": "standard", "muzzle_velocity_mps": 800.0, "mass_kg": 0.004, "ballistic_coefficient": 200.0, "cartridge_mass_kg": 0.0124}
+  ]
+}

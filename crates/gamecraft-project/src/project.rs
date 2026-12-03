@@ -62,6 +62,8 @@ pub struct PackInfo {
     pub ammo_catalog: AmmoCatalog,
     /// The pack's HUD profiles, parsed ([`crate::hud`]).
     pub hud: Vec<std::sync::Arc<crate::hud::Profile>>,
+    /// The pack's layout of the inventory screen (`ui/inventory.json`), parsed.
+    pub inventory_ui: Option<std::sync::Arc<crate::inventory_ui::Layout>>,
 }
 
 impl PackInfo {
@@ -378,6 +380,7 @@ impl Project {
                     location: p.location.clone(),
                     ammo_catalog: p.ammo.clone(),
                     hud: p.hud.clone(),
+                    inventory_ui: p.inventory_ui.clone(),
                 })
                 .collect(),
             worlds,
@@ -407,6 +410,17 @@ impl Project {
                         "the HUD profile `{}` names the image `{image}`, which no pack has under \
                          assets/; add it with its licence record",
                         entry.profile.id
+                    )));
+                }
+            }
+        }
+        if let Some(layout) = project.inventory_layout() {
+            for image in layout.images() {
+                if !project.assets.contains_key(image) {
+                    return Err(ProjectError::new(format!(
+                        "the inventory screen's layout ({}) names the image `{image}`, which no \
+                         pack has under assets/; add it with its licence record",
+                        crate::inventory_ui::LAYOUT_FILE
                     )));
                 }
             }
@@ -475,6 +489,7 @@ impl Project {
                 location: String::new(),
                 ammo_catalog: AmmoCatalog::default(),
                 hud: Vec::new(),
+                inventory_ui: None,
             }],
             worlds: vec![world_name.to_string()],
             default_layer: DEFAULT_LAYER.to_string(),
@@ -561,6 +576,12 @@ impl Project {
             catalog.add_pack(&pack.manifest.id, &pack.hud, default);
         }
         catalog
+    }
+
+    /// The layout of the inventory screen: the last pack's in load order that has a
+    /// `ui/inventory.json` (a later pack replaces an earlier one's); `None` for plain lists.
+    pub fn inventory_layout(&self) -> Option<std::sync::Arc<crate::inventory_ui::Layout>> {
+        self.packs.iter().rev().find_map(|p| p.inventory_ui.clone())
     }
 
     /// The root pack's manifest.

@@ -121,6 +121,12 @@ as before. Every character reports `load` in `sim.step`, `sim.state` and `entity
 game master needs `at`). `inventory.find` is capped at the reach. The pickup default slot comes
 from the container's `pickup_order`.
 
+## The inventory screen (slice 5)
+
+A two-pane screen over these containers, laid out by a pack and driven only by
+`inventory.move`, `inventory.pickup` and `inventory.drop` with `who` = its character:
+`design/ui.md`.
+
 ## Hashes
 
 The state hash includes the whole world text, so placement, counts and `rounds` are in it only

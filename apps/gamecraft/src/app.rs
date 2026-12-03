@@ -458,6 +458,12 @@ impl App {
         for line in game.take_notices() {
             tell(&line);
         }
+        // A screen the game opened by itself (the inventory on `interact`) wants the pointer.
+        let free_now = game.pointer_is_free();
+        if free_now && self.captured {
+            self.release();
+        }
+        let Some(game) = &mut self.game else { return };
         // The game master's panel, in the corner of the page (a native window has no text in
         // its picture yet: its title bar and its console carry the mode).
         #[cfg(target_arch = "wasm32")]

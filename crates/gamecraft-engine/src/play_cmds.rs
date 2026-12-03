@@ -563,6 +563,7 @@ fn step(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         let fired = sim.take_fired();
         note_marks(session, &events, &calibres);
         crate::hud_cmds::note(session, &events, &fired);
+        crate::ui_cmds::note(session, &events);
         shots.extend(fired);
         for event in events {
             triggers::happen(session, event.tick, Happening::Sim(event.kind));

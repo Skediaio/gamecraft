@@ -66,6 +66,8 @@ pub(crate) struct Pack {
     pub ammo: AmmoCatalog,
     /// The profile files the manifest names, parsed, in its order.
     pub hud: Vec<std::sync::Arc<Profile>>,
+    /// The layout of the inventory screen (`ui/inventory.json`), when the pack has one.
+    pub inventory_ui: Option<std::sync::Arc<crate::inventory_ui::Layout>>,
 }
 
 impl Pack {
@@ -119,7 +121,14 @@ pub(crate) fn parse_pack(
             None => AmmoCatalog::default(),
         },
         hud: Vec::new(),
+        inventory_ui: None,
     };
+    if let Some(text) = source.files.get(crate::inventory_ui::LAYOUT_FILE) {
+        let file = pack.file(crate::inventory_ui::LAYOUT_FILE);
+        pack.inventory_ui = Some(std::sync::Arc::new(crate::inventory_ui::Layout::parse(
+            text, &file,
+        )?));
+    }
     if let Some(spec) = pack.manifest.hud.clone() {
         for path in &spec.profiles {
             let file = pack.file(path);

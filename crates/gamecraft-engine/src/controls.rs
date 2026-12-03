@@ -1401,8 +1401,8 @@ pub const ACTIONS: &[Action] = &[
         &[Binding::press(Input::KeyP), Binding::press(Input::PadStart)],
     ),
     // The HUD (`docs/design/hud.md`): feeling the weight of the magazine shows the ammunition
-    // for a few seconds (`weapon.checking`, `hud.check`), and the inventory action will open
-    // the inventory screen (a later slice: until then it does nothing).
+    // for a few seconds (`weapon.checking`, `hud.check`), and the inventory action opens and
+    // closes the inventory screen (`ui.open`, `ui.close`).
     action(
         "check_magazine",
         "Check the magazine (feel its weight: the HUD shows the ammunition for a few seconds; bound by a pack or the player)",
@@ -1414,8 +1414,37 @@ pub const ACTIONS: &[Action] = &[
     ),
     action(
         "inventory",
-        "Open or close the inventory screen (not built yet: it does nothing until the \
-         inventory screen exists)",
+        "Open or close the inventory screen (the own container tree beside the ground within \
+         reach; bound by a pack or the player)",
+        Group::Interface,
+        Kind::Button,
+        Output::Window,
+        false,
+        &[],
+    ),
+    // The keys of the open inventory screen (`docs/design/ui.md`): over an item of the
+    // other pane, take it; take everything of the other pane; over an own item, drop it.
+    action(
+        "inventory_take",
+        "On the inventory screen: take the item under the pointer into the own pane",
+        Group::Interface,
+        Kind::Button,
+        Output::Window,
+        false,
+        &[],
+    ),
+    action(
+        "inventory_take_all",
+        "On the inventory screen: take everything of the other pane",
+        Group::Interface,
+        Kind::Button,
+        Output::Window,
+        false,
+        &[],
+    ),
+    action(
+        "inventory_drop",
+        "On the inventory screen: drop the item under the pointer onto the ground",
         Group::Interface,
         Kind::Button,
         Output::Window,

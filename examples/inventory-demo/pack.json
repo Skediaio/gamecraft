@@ -1,0 +1,10 @@
+{
+  "gamecraft_pack": 1,
+  "id": "inventory-demo",
+  "name": "Inventory demo",
+  "version": "0.1.0",
+  "worlds": [
+    "loot"
+  ],
+  "license": "MIT"
+}

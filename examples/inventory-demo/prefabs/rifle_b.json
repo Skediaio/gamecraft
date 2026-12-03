@@ -1,0 +1,16 @@
+{
+  "id": "rifle_b",
+  "name": "Rifle B",
+  "components": [
+    {
+      "type": "item",
+      "mass_kg": 3.1,
+      "volume_l": 4.5,
+      "tags": [
+        "weapon",
+        "weapon.long"
+      ],
+      "icon": "ui/inventory/rifle.png"
+    }
+  ]
+}

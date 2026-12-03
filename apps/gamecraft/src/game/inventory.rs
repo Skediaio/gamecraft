@@ -1,0 +1,281 @@
+//! The window's side of the inventory screen (`docs/design/ui.md`): opening and closing it,
+//! the pointer on it, and what a drag, a double click or a key on it asks for. Hooks of
+//! [`Game`]; what the screen shows and its operations are the engine's
+//! (`gamecraft_engine::ui_cmds`), its layout and drawing the renderer's
+//! (`gamecraft_render::inventory`).
+//!
+//! **The keys.** `inventory` (bound by a pack or the player) opens the screen with the ground
+//! within reach as its other pane, and closes it; `interact` on a body or a crate with a
+//! container opens it with that container; Escape closes it. While it is open the pointer is
+//! free, the character stands still and does not fire (the window sends no movement), and the
+//! simulation runs on. `inventory_take`, `inventory_take_all` and `inventory_drop` act on the
+//! item under the pointer.
+//!
+//! **The mouse.** A drag of the left button takes an item: let go on a slot (its name, its box
+//! or an item in it) it moves there, on the other pane anywhere else into the first slot that
+//! takes it, outside both panes onto the ground. A double click sends it to the other pane.
+//! Every one of these is a [`ScreenOp`], which the engine turns into the commands an agent
+//! would send: the screen has no other door.
+
+use super::Game;
+use gamecraft_engine::controls::Input;
+use gamecraft_project::inventory_ui::{Pane, ScreenOp};
+use gamecraft_render::inventory::{InventoryFrame, Placed, place};
+use serde_json::Value;
+use std::sync::Arc;
+
+/// How far the pointer moves, pixels of the picture, before a press becomes a drag.
+const DRAG_PX: f64 = 4.0;
+/// The most time between the two clicks of a double click, seconds of the window's clock.
+const DOUBLE_CLICK_S: f64 = 0.4;
+
+/// An item taken with the pointer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Drag {
+    item: u64,
+    from_px: [f64; 2],
+    moved: bool,
+}
+
+/// The window's state of the inventory screen: where the pointer is and what it holds. Whether
+/// the screen is open is the session's (`ui.open`, `ui.close`).
+#[derive(Clone, Debug, Default)]
+pub(super) struct InventoryScreen {
+    /// The cursor, in the window's logical pixels, and the window's logical size.
+    cursor: Option<([f64; 2], [f64; 2])>,
+    /// The picture's size in pixels as the renderer last drew the screen.
+    picture: [f64; 2],
+    drag: Option<Drag>,
+    /// The last click: the item and when.
+    click: Option<(u64, f64)>,
+}
+
+impl Game {
+    /// Whether the inventory screen of the player is open.
+    pub fn inventory_open(&self) -> bool {
+        let player = self.player();
+        self.session()
+            .ui_open_for()
+            .is_some_and(|(who, _)| player.is_some_and(|p| p == who))
+    }
+
+    /// The `inventory` key: opens the player's screen on the ground within reach, or closes it.
+    pub(super) fn inventory_pressed(&mut self) {
+        if self.inventory_open() {
+            self.inventory_close();
+            return;
+        }
+        let Some(player) = self.player() else {
+            return;
+        };
+        if let Err(why) = self.session_mut().ui_open(player, None) {
+            self.told
+                .push(format!("The inventory does not open: {why}"));
+        }
+        self.inventory = InventoryScreen {
+            cursor: self.inventory.cursor,
+            picture: self.inventory.picture,
+            ..InventoryScreen::default()
+        };
+    }
+
+    /// Closes the screen (the key again, Escape).
+    pub(super) fn inventory_close(&mut self) {
+        if self.inventory_open() {
+            self.session_mut().ui_close();
+        }
+        self.inventory.drag = None;
+    }
+
+    /// What a tick's answer means for the screen: the player's `interact` with a container
+    /// (a body that is down, a crate) opens the screen on it.
+    pub(super) fn inventory_note(&mut self, answer: &Value) {
+        let Some(player) = self.player() else {
+            return;
+        };
+        let events = answer.get("events").and_then(Value::as_array);
+        let target = events.into_iter().flatten().find_map(|e| {
+            (e.get("event").and_then(Value::as_str) == Some("interact")
+                && e.get("who").and_then(Value::as_u64) == Some(player.0))
+            .then(|| e.get("target").and_then(Value::as_u64))
+            .flatten()
+        });
+        let Some(target) = target.map(gamecraft_world::EntityId) else {
+            return;
+        };
+        let has_container = self
+            .session()
+            .current_world()
+            .entity(target)
+            .is_some_and(|e| e.container().is_some());
+        if !has_container {
+            return;
+        }
+        // A container the player may not take from stays shut; nothing is said (the prompt
+        // would not have shown).
+        if self.session_mut().ui_open(player, Some(target)).is_ok() {
+            self.inventory.drag = None;
+        }
+    }
+
+    /// The cursor moved: where it is, in the window's logical pixels and its size.
+    pub(super) fn inventory_cursor(&mut self, x: f64, y: f64, width: f64, height: f64) {
+        if !(x.is_finite() && y.is_finite()) {
+            return;
+        }
+        self.inventory.cursor = Some(([x, y], [width, height]));
+        let at = cursor_px(&self.inventory);
+        if let (Some(drag), Some(at)) = (self.inventory.drag.as_mut(), at) {
+            let (dx, dy) = (at[0] - drag.from_px[0], at[1] - drag.from_px[1]);
+            if (dx * dx + dy * dy).sqrt() > DRAG_PX {
+                drag.moved = true;
+            }
+        }
+    }
+
+    /// A mouse button while the screen is open: whether the screen took it.
+    pub(super) fn inventory_button(&mut self, input: Input, pressed: bool) -> bool {
+        if !self.inventory_open() || input != Input::MouseLeft {
+            return false;
+        }
+        let (Some(placed), Some(at)) = (self.inventory_placed(), cursor_px(&self.inventory)) else {
+            return true;
+        };
+        let hit = placed.hit([at[0] as f32, at[1] as f32]);
+        if pressed {
+            self.inventory.drag = hit.item.map(|item| Drag {
+                item,
+                from_px: at,
+                moved: false,
+            });
+            return true;
+        }
+        let Some(drag) = self.inventory.drag.take() else {
+            return true;
+        };
+        if !drag.moved {
+            // A click; the second on the same item soon after is a double click.
+            let now = self.clock_s;
+            match self.inventory.click {
+                Some((item, at_s)) if item == drag.item && now - at_s <= DOUBLE_CLICK_S => {
+                    self.inventory.click = None;
+                    self.inventory_op(&ScreenOp::Activate { item: drag.item });
+                }
+                _ => self.inventory.click = Some((drag.item, now)),
+            }
+            return true;
+        }
+        let view = self.session().ui_view();
+        let from = view.as_ref().and_then(|v| v.pane_of(drag.item));
+        let op = match (hit.slot, hit.pane) {
+            (Some(to), _) => Some(ScreenOp::Move {
+                item: drag.item,
+                to,
+            }),
+            (None, Some(pane)) if Some(pane) != from => Some(ScreenOp::ToPane {
+                item: drag.item,
+                pane,
+            }),
+            (None, Some(_)) => None,
+            (None, None) => Some(ScreenOp::Drop { item: drag.item }),
+        };
+        if let Some(op) = op {
+            self.inventory_op(&op);
+        }
+        true
+    }
+
+    /// The pointer was let go: what it dragged is put back.
+    pub(super) fn inventory_release(&mut self) {
+        self.inventory.drag = None;
+    }
+
+    /// The keys of the screen: take or drop the item under the pointer, take everything.
+    pub(super) fn inventory_key(&mut self, op: InventoryKey) {
+        if !self.inventory_open() {
+            return;
+        }
+        let under = self
+            .inventory_placed()
+            .zip(cursor_px(&self.inventory))
+            .and_then(|(placed, at)| placed.hit([at[0] as f32, at[1] as f32]).item);
+        let op = match (op, under) {
+            (InventoryKey::TakeAll, _) => ScreenOp::TakeAll,
+            (InventoryKey::Take, Some(item)) => ScreenOp::Take { item },
+            (InventoryKey::Drop, Some(item)) => ScreenOp::Drop { item },
+            (_, None) => return,
+        };
+        self.inventory_op(&op);
+    }
+
+    /// Does `op` on the open screen: the engine sends the commands. A refusal is shown on the
+    /// screen; anything else that goes wrong is told.
+    pub fn inventory_op(&mut self, op: &ScreenOp) {
+        if let Err(why) = self.session_mut().ui_apply(op) {
+            self.told.push(format!("The inventory: {why}"));
+        }
+        self.player_stale = true;
+    }
+
+    /// The screen laid out on the picture as the renderer last drew it; `None` while closed.
+    pub fn inventory_placed(&self) -> Option<Placed> {
+        if !self.inventory_open() {
+            return None;
+        }
+        let view = self.session().ui_view()?;
+        let layout = self.session().inventory_layout();
+        let size = self.inventory.picture;
+        if !(size[0] > 0.0 && size[1] > 0.0) {
+            return None;
+        }
+        Some(place(
+            &view,
+            layout.as_deref(),
+            [size[0] as f32, size[1] as f32],
+        ))
+    }
+
+    /// What the renderer draws of the screen on a picture of `width` x `height` pixels, with the
+    /// pointer and what it drags; `None` while it is closed.
+    pub fn inventory_frame(&mut self, width: u32, height: u32) -> Option<InventoryFrame> {
+        self.inventory.picture = [f64::from(width.max(1)), f64::from(height.max(1))];
+        if !self.inventory_open() {
+            self.inventory.drag = None;
+            return None;
+        }
+        let view = self.session().ui_view()?;
+        Some(InventoryFrame {
+            view: Arc::new(view),
+            layout: self.session().inventory_layout(),
+            pointer: cursor_px(&self.inventory).map(|p| [p[0] as f32, p[1] as f32]),
+            dragging: self.inventory.drag.filter(|d| d.moved).map(|d| d.item),
+        })
+    }
+
+    /// The pane the item under the pointer is in, for a test or a tool.
+    pub fn inventory_pane_under_pointer(&self) -> Option<Pane> {
+        let placed = self.inventory_placed()?;
+        let at = cursor_px(&self.inventory)?;
+        placed.hit([at[0] as f32, at[1] as f32]).pane
+    }
+}
+
+/// A key of the screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum InventoryKey {
+    Take,
+    TakeAll,
+    Drop,
+}
+
+/// The cursor in pixels of the picture.
+fn cursor_px(screen: &InventoryScreen) -> Option<[f64; 2]> {
+    let (at, window) = screen.cursor?;
+    if !(window[0] > 0.0 && window[1] > 0.0) {
+        return None;
+    }
+    Some([
+        at[0] * screen.picture[0] / window[0],
+        at[1] * screen.picture[1] / window[1],
+    ])
+}

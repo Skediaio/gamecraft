@@ -714,3 +714,81 @@ fn view_render_draws_the_hud_of_a_profile_over_the_picture() {
     assert!(why.contains("hud") && why.contains("builtin"), "{why}");
     assert!(s.finish());
 }
+
+#[test]
+fn view_render_draws_the_inventory_screen_over_the_picture() {
+    let dir = Temp::new("inventory-screen");
+    let root = dir.0.to_str().unwrap().to_string();
+    let mut s = Server::start("serve", &["--automation-write-root", &root], &dir.0);
+    s.ok("file.new", json!({"name": "I"}));
+    s.ok(
+        "terrain.set",
+        json!({"kind": "flat", "size_m": 64, "cell_m": 2}),
+    );
+    s.ok(
+        "prefab.add",
+        json!({"id": "rifle_b", "name": "Rifle B", "components": [
+            {"type": "item", "mass_kg": 3.1, "volume_l": 4.5, "tags": ["weapon.long"]}]}),
+    );
+    let container = json!({"type": "container", "slots": [
+        {"name": "primary", "accepts": {"all": ["weapon.long"]}, "max_count": 1},
+        {"name": "hands", "max_count": 1}]});
+    s.ok(
+        "entity.add",
+        json!({"name": "Marine", "at": [0, 0], "components": [{"type": "character"}, container]}),
+    );
+    s.ok(
+        "entity.add",
+        json!({"name": "Insurgent", "at": [1.5, 0], "components": [{"type": "character"},
+            {"type": "health", "max": 100, "current": 0}, container]}),
+    );
+    s.ok(
+        "inventory.spawn",
+        json!({"prefab": "rifle_b", "into": {"container": "Insurgent", "slot": "primary"}}),
+    );
+    s.ok("sim.start", json!({}));
+    let params = |ui: bool, file: &str| {
+        let mut p = json!({"width": 640, "height": 360, "path": file,
+                           "follow": {"entity": "Marine", "view": "first_person"}});
+        if ui {
+            p["ui"] = json!("inventory");
+            p["for"] = json!("Marine");
+            p["other"] = json!("Insurgent");
+        }
+        p
+    };
+    let plain = s.reply("view.render", params(false, "plain.png"));
+    if plain["ok"] != true && !has_gpu(plain["error"].as_str().unwrap_or("")) {
+        return;
+    }
+    assert_eq!(plain["ok"], true, "{plain}");
+    assert!(plain["result"].get("ui").is_none(), "no screen asked");
+    let with = s.reply("view.render", params(true, "with.png"));
+    assert_eq!(with["ok"], true, "{with}");
+    assert_eq!(with["result"]["ui"]["screen"], "inventory");
+    assert_eq!(
+        with["result"]["ui"]["drawn"],
+        json!(1),
+        "the body's rifle: {with}"
+    );
+    assert_eq!(with["result"]["problems"], json!([]), "{with}");
+    let pic = |file: &str| decode_rgba(&std::fs::read(dir.path(file)).unwrap());
+    let (plain, with) = (pic("plain.png"), pic("with.png"));
+    // Both panes are drawn over the picture: the left and the right half differ.
+    assert!(differing(&plain, &with, (20, 40, 300, 280)) > 1000);
+    assert!(differing(&plain, &with, (340, 40, 620, 280)) > 1000);
+    // `for` without `ui`, and an `other` out of reach, are refused naming the parameter.
+    let mut bad = params(false, "bad.png");
+    bad["for"] = json!("Marine");
+    let bad = s.reply("view.render", bad);
+    assert_eq!(bad["ok"], false, "{bad}");
+    assert!(bad["error"].as_str().unwrap().contains("`ui`"), "{bad}");
+    s.ok(
+        "entity.set",
+        json!({"id": "Insurgent", "position": [20, 0, 0]}),
+    );
+    let far = s.reply("view.render", params(true, "far.png"));
+    assert_eq!(far["ok"], false, "{far}");
+    assert!(far["error"].as_str().unwrap().contains("`other`"), "{far}");
+    assert!(s.finish());
+}

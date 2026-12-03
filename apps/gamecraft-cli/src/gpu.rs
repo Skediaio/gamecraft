@@ -374,6 +374,16 @@ impl Pictures for GpuPictures {
                     shown: hud.shown.shown.clone(),
                 }),
         );
+        // The inventory screen over the picture (`view.render`'s `ui`): what the engine says it
+        // shows, laid out by the pack's layout, drawn as the window draws it.
+        gpu.renderer.set_inventory(request.ui.as_ref().map(|ui| {
+            gamecraft_render::inventory::InventoryFrame {
+                view: std::sync::Arc::new(ui.view.clone()),
+                layout: ui.layout.clone(),
+                pointer: None,
+                dragging: None,
+            }
+        }));
         // The scene is built (or checked against the world) here: how long that took is said
         // with the picture, as the window says of its first frame.
         // The lamps the running world switched, and where the character seen through looks:

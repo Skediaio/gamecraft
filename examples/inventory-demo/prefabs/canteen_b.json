@@ -1,0 +1,15 @@
+{
+  "id": "canteen_b",
+  "name": "Canteen B",
+  "components": [
+    {
+      "type": "item",
+      "mass_kg": 1.1,
+      "volume_l": 1.0,
+      "tags": [
+        "canteen"
+      ],
+      "icon": "ui/inventory/canteen.png"
+    }
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "id": "shirt_a",
+  "name": "Shirt A",
+  "components": [
+    {
+      "type": "item",
+      "mass_kg": 3.3,
+      "volume_l": 2.0,
+      "tags": [
+        "clothing",
+        "worn"
+      ],
+      "icon": "ui/inventory/shirt.png"
+    }
+  ]
+}

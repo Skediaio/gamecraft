@@ -678,17 +678,17 @@ impl HudCatalog {
 }
 
 /// The `parse` helpers' error: names the file, the widget and the field.
-struct Where<'a> {
-    file: &'a str,
+pub(crate) struct Where<'a> {
+    pub(crate) file: &'a str,
 }
 
 impl Where<'_> {
-    fn fail(&self, path: &str, why: impl std::fmt::Display) -> ProjectError {
+    pub(crate) fn fail(&self, path: &str, why: impl std::fmt::Display) -> ProjectError {
         ProjectError::in_file(self.file, format!("{path}: {why}"))
     }
 }
 
-fn shown(value: &Value) -> String {
+pub(crate) fn shown(value: &Value) -> String {
     let text = value.to_string();
     if text.chars().count() > 40 {
         format!("{}...", text.chars().take(40).collect::<String>())
@@ -698,7 +698,7 @@ fn shown(value: &Value) -> String {
 }
 
 /// A number of a file, finite and within `lo..=hi`.
-fn number(
+pub(crate) fn number(
     at: &Where<'_>,
     path: &str,
     value: &Value,
@@ -715,13 +715,21 @@ fn number(
     }
 }
 
-fn text_of<'a>(at: &Where<'_>, path: &str, value: &'a Value) -> Result<&'a str, ProjectError> {
+pub(crate) fn text_of<'a>(
+    at: &Where<'_>,
+    path: &str,
+    value: &'a Value,
+) -> Result<&'a str, ProjectError> {
     value
         .as_str()
         .ok_or_else(|| at.fail(path, format!("must be text, got {}", shown(value))))
 }
 
-fn short_text<'a>(at: &Where<'_>, path: &str, value: &'a Value) -> Result<&'a str, ProjectError> {
+pub(crate) fn short_text<'a>(
+    at: &Where<'_>,
+    path: &str,
+    value: &'a Value,
+) -> Result<&'a str, ProjectError> {
     let text = text_of(at, path, value)?;
     if text.chars().count() > MAX_TEXT_CHARS {
         return Err(at.fail(path, format!("is longer than {MAX_TEXT_CHARS} characters")));
@@ -729,7 +737,7 @@ fn short_text<'a>(at: &Where<'_>, path: &str, value: &'a Value) -> Result<&'a st
     Ok(text)
 }
 
-fn color(at: &Where<'_>, path: &str, value: &Value) -> Result<Color, ProjectError> {
+pub(crate) fn color(at: &Where<'_>, path: &str, value: &Value) -> Result<Color, ProjectError> {
     let want = "must be [red, green, blue] or [red, green, blue, alpha], each 0 to 1";
     let Value::Array(items) = value else {
         return Err(at.fail(path, format!("{want}, got {}", shown(value))));
@@ -773,7 +781,11 @@ fn pair(
 }
 
 /// An image path inside `assets/`: plain, relative, a PNG or a JPEG.
-fn image_path(at: &Where<'_>, path: &str, value: &Value) -> Result<String, ProjectError> {
+pub(crate) fn image_path(
+    at: &Where<'_>,
+    path: &str,
+    value: &Value,
+) -> Result<String, ProjectError> {
     let image = text_of(at, path, value)?;
     let lower = image.to_ascii_lowercase();
     let plain = !image.is_empty()
@@ -1481,6 +1493,27 @@ impl Profile {
             }
         }
         out.into_iter().collect()
+    }
+
+    /// A magazine's weight by feel, as the profile words it: the band of `share` (rounds over
+    /// capacity) of its first text widget that turns `weapon.magazine.share` into words.
+    /// `None` when the profile has no such widget or no band holds the share (the inventory
+    /// screen then shows no feel, never a count).
+    pub fn magazine_feel(&self, share: f64) -> Option<&str> {
+        if !share.is_finite() {
+            return None;
+        }
+        self.widgets.iter().find_map(|w| match &w.kind {
+            Kind::Text { bands, .. }
+                if w.bind.as_deref() == Some("weapon.magazine.share") && !bands.is_empty() =>
+            {
+                bands
+                    .iter()
+                    .find(|b| share >= b.threshold)
+                    .map(|b| b.text.as_str())
+            }
+            _ => None,
+        })
     }
 
     /// The bindings the profile reads, each once.

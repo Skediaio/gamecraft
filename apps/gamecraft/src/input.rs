@@ -263,8 +263,14 @@ pub enum Action {
     /// Unbound by default: feel the magazine's weight, the HUD shows the ammunition for a few seconds
     /// (`hud.check`).
     CheckMagazine,
-    /// The inventory screen: not built yet, it does nothing.
+    /// Open or close the inventory screen (`game/inventory.rs`).
     Inventory,
+    /// On the inventory screen: take the item under the pointer.
+    InventoryTake,
+    /// On the inventory screen: take everything of the other pane.
+    InventoryTakeAll,
+    /// On the inventory screen: drop the item under the pointer.
+    InventoryDrop,
 }
 
 impl Action {
@@ -282,6 +288,9 @@ impl Action {
             "map_erase" => Action::MapErase,
             "check_magazine" => Action::CheckMagazine,
             "inventory" => Action::Inventory,
+            "inventory_take" => Action::InventoryTake,
+            "inventory_take_all" => Action::InventoryTakeAll,
+            "inventory_drop" => Action::InventoryDrop,
             _ => return None,
         })
     }

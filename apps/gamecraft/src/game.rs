@@ -55,6 +55,7 @@ mod gm;
 mod gm;
 // A held item's view of its own (binoculars, a compass): the window's state and hooks.
 mod held_view;
+mod inventory;
 // The map screen (the pack's paper map): the window's state and hooks.
 mod map;
 
@@ -426,6 +427,9 @@ pub struct Game {
     raised: held_view::Raised,
     /// The map screen: the sheet shown, its view, the tools and the notes (`game/map.rs`).
     map: map::MapScreen,
+    /// The pointer on the inventory screen (`game/inventory.rs`); whether it is open is the
+    /// session's.
+    inventory: inventory::InventoryScreen,
     /// Where the map's notes are kept instead of the config folder (a test, a tool); `None`:
     /// the config folder, natively.
     map_notes_dir: Option<std::path::PathBuf>,
@@ -739,6 +743,7 @@ impl Game {
             lowering_asked: None,
             raised: held_view::Raised::default(),
             map: map::MapScreen::default(),
+            inventory: inventory::InventoryScreen::default(),
             map_notes_dir: None,
             clock_s: 0.0,
             asked_view: asked,
@@ -971,6 +976,7 @@ impl Game {
         self.controls.input(input, pressed);
         self.map_key(input, pressed);
         self.map_button(input, pressed);
+        self.inventory_button(input, pressed);
         if self.gm_camera().is_some() {
             // The game master's camera has the mouse: its right button orders and selects, and
             // a click of it must not leave the window's own character aiming once the camera
@@ -1134,15 +1140,22 @@ impl Game {
             Some(Action::MapTool) => self.map_tool_pressed(),
             Some(Action::MapErase) => self.map_erase_pressed(),
             // The magazine felt: the HUD remembers it (a world that is not played has no magazine
-            // to feel, and says nothing). The inventory screen is a later slice.
+            // to feel, and says nothing).
             Some(Action::CheckMagazine) => {
                 let _ = self.session_mut().run("hud.check", &json!({}));
             }
-            Some(Action::Inventory) => {}
-            // Esc also calls off what the game master was placing, and closes the map.
+            Some(Action::Inventory) => self.inventory_pressed(),
+            Some(Action::InventoryTake) => self.inventory_key(inventory::InventoryKey::Take),
+            Some(Action::InventoryTakeAll) => {
+                self.inventory_key(inventory::InventoryKey::TakeAll);
+            }
+            Some(Action::InventoryDrop) => self.inventory_key(inventory::InventoryKey::Drop),
+            // Esc also calls off what the game master was placing, and closes the map and the
+            // inventory screen.
             Some(Action::Release) => {
                 self.gm_cancel();
                 self.map_cancel();
+                self.inventory_close();
             }
             Some(Action::Mute) => {
                 self.toggle_mute();
@@ -1566,6 +1579,7 @@ impl Game {
         self.controls.release_all();
         self.gm_release_mouse();
         self.map_release();
+        self.inventory_release();
     }
 
     /// The pointer was released: the mouse's buttons are let go, the keys stay.
@@ -1573,6 +1587,7 @@ impl Game {
         self.controls.release_mouse();
         self.gm_release_mouse();
         self.map_release();
+        self.inventory_release();
     }
 
     /// A frame of `frame_s` seconds passed: honours the world's view rule as it stands now,
@@ -1616,6 +1631,7 @@ impl Game {
                 .run("sim.step", &json!({"ticks": 1, "hash": false}))
             {
                 Ok(answer) => {
+                    self.inventory_note(&answer);
                     self.note_hits(&answer);
                     self.note_shots(&answer);
                     self.note_heard(&answer);
@@ -2391,6 +2407,11 @@ impl Game {
             record.run = false;
         }
         if self.map_typing() {
+            record = InputRecord::still(self.controls.yaw_deg());
+        }
+        // Over the inventory screen the character stands still and does not fire; the
+        // simulation runs on (`game/inventory.rs`).
+        if self.inventory_open() {
             record = InputRecord::still(self.controls.yaw_deg());
         }
         // A press the simulation spends on its tick (a vault, the fire mode, the lamp) is sent

@@ -715,6 +715,14 @@ impl Host {
             Some(changed) => {
                 let mut assets = BTreeSet::new();
                 for id in changed {
+                    // An item's icon, for the inventory screen.
+                    if let Some(icon) = world
+                        .entity(id)
+                        .and_then(Entity::item)
+                        .and_then(|i| i.icon.clone())
+                    {
+                        assets.insert(icon);
+                    }
                     if let Some(m) = world.entity(id).and_then(Entity::model) {
                         assets.insert(m.asset.clone());
                         visit_assets(m, &mut |asset| {
@@ -729,7 +737,14 @@ impl Host {
                 }
                 assets.into_iter().collect()
             }
-            None => used(world).into_keys().collect(),
+            None => used(world)
+                .into_keys()
+                .chain(
+                    world
+                        .entities()
+                        .filter_map(|e| e.item().and_then(|i| i.icon.clone())),
+                )
+                .collect(),
         };
         self.handed = Some(world.clone());
         // The map sheets' images, whenever the project declares sheets (`docs/design/map.md`):
@@ -745,6 +760,8 @@ impl Host {
         }
         // The images of the HUD profiles, once.
         wanted.extend(self.session.hud_images());
+        // And the inventory screen's: its layout's backgrounds and the items' icons.
+        wanted.extend(self.session.ui_images());
         for path in wanted {
             if self.provided.contains(&path) {
                 continue;

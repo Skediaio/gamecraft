@@ -280,6 +280,20 @@ pub struct RenderRequest {
     /// for a picture without one. A renderer applies it as
     /// `gamecraft_render::WorldRenderer::set_hud`.
     pub hud: Option<HudRequest>,
+    /// `view.render`'s `ui`: the inventory screen over the picture (what it shows, worked out
+    /// by the engine, [`gamecraft_engine::Session::ui_view_for`], and the pack's layout);
+    /// `None` for a picture without one. A renderer applies it as
+    /// `gamecraft_render::WorldRenderer::set_inventory`.
+    pub ui: Option<UiRequest>,
+}
+
+/// The inventory screen over a picture.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UiRequest {
+    /// What the screen shows.
+    pub view: gamecraft_project::inventory_ui::ScreenView,
+    /// The pack's layout; `None` for plain lists.
+    pub layout: Option<std::sync::Arc<gamecraft_project::inventory_ui::Layout>>,
 }
 
 /// What the HUD shows over a picture.

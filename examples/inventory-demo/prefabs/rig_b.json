@@ -1,0 +1,44 @@
+{
+  "id": "rig_b",
+  "name": "Rig B",
+  "components": [
+    {
+      "type": "item",
+      "mass_kg": 0.6,
+      "volume_l": 3.0,
+      "tags": [
+        "worn",
+        "worn.rig"
+      ],
+      "icon": "ui/inventory/rig.png"
+    },
+    {
+      "type": "container",
+      "slots": [
+        {
+          "name": "mag1",
+          "accepts": {
+            "all": [
+              "mag.b"
+            ]
+          },
+          "max_count": 1,
+          "access_s": 0.8
+        },
+        {
+          "name": "pocket_l",
+          "accepts": {
+            "any": [
+              "grenade.hand"
+            ]
+          },
+          "max_count": 1
+        },
+        {
+          "name": "pocket_r",
+          "access_s": 0.5
+        }
+      ]
+    }
+  ]
+}

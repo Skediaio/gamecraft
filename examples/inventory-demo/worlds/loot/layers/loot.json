@@ -1,0 +1,123 @@
+{
+ "gamecraft_layer": 1,
+ "entities": [
+  {
+   "id": "marine",
+   "name": "Marine",
+   "position": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "rotation_y_deg": 0.0,
+   "scale": 1.0,
+   "components": [
+    {
+     "type": "character"
+    },
+    {
+     "type": "health",
+     "max": 100.0,
+     "current": 100.0
+    },
+    {
+     "type": "container",
+     "slots": [
+      {
+       "name": "armour",
+       "worn": true,
+       "accepts": {
+        "any": [
+         "worn.armour"
+        ]
+       },
+       "max_count": 1
+      },
+      {
+       "name": "primary",
+       "weapon_key": 1,
+       "accepts": {
+        "all": [
+         "weapon.long"
+        ]
+       },
+       "max_count": 1,
+       "access_s": 1.0
+      },
+      {
+       "name": "back",
+       "worn": true,
+       "accepts": {
+        "any": [
+         "worn.back"
+        ]
+       },
+       "max_count": 1
+      },
+      {
+       "name": "uniform",
+       "worn": true,
+       "accepts": {
+        "any": [
+         "clothing"
+        ]
+       }
+      },
+      {
+       "name": "hands",
+       "max_count": 1,
+       "access_s": 0.5
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "insurgent",
+   "name": "Insurgent",
+   "position": [
+    1.5,
+    0.0,
+    0.0
+   ],
+   "rotation_y_deg": 0.0,
+   "scale": 1.0,
+   "components": [
+    {
+     "type": "character"
+    },
+    {
+     "type": "health",
+     "max": 100.0,
+     "current": 100.0
+    },
+    {
+     "type": "container",
+     "loot_prompt": "Search",
+     "slots": [
+      {
+       "name": "rig",
+       "worn": true,
+       "accepts": {
+        "any": [
+         "worn.rig"
+        ]
+       },
+       "max_count": 1
+      },
+      {
+       "name": "primary",
+       "weapon_key": 1,
+       "accepts": {
+        "all": [
+         "weapon.long"
+        ]
+       },
+       "max_count": 1
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

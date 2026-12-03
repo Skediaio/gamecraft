@@ -1,0 +1,18 @@
+[
+  ["terrain.set", {"kind": "flat", "size_m": 64, "cell_m": 2}],
+  ["prefab.add", {"id": "vest_a", "name": "Vest A", "components": [{"type": "item", "mass_kg": 7.4, "volume_l": 10.0, "tags": ["worn", "worn.armour"]}, {"type": "container", "slots": [{"name": "mag_1", "accepts": {"all": ["mag.a"]}, "max_count": 2, "access_s": 0.8}, {"name": "grenade_l", "accepts": {"any": ["grenade"]}, "max_count": 1}]}]}],
+  ["prefab.add", {"id": "mag_a", "name": "Magazine A", "components": [{"type": "item", "mass_kg": 0.117, "volume_l": 0.25, "tags": ["magazine", "mag.a"]}, {"type": "magazine", "capacity": 30, "pattern": [{"ammo": "ball", "n": 30}]}]}],
+  ["prefab.add", {"id": "grenade_a", "name": "Grenade A", "components": [{"type": "item", "mass_kg": 0.4, "volume_l": 0.4, "tags": ["grenade"]}]}],
+  ["prefab.add", {"id": "pack_a", "name": "Pack A", "components": [{"type": "item", "mass_kg": 1.0, "volume_l": 30.0, "tags": ["worn", "worn.back"]}, {"type": "container", "slots": [{"name": "main", "accepts": {"none": ["weapon.long", "worn"]}, "max_volume_l": 25, "max_mass_kg": 40, "access_s": 4}]}]}],
+  ["prefab.add", {"id": "shirt_a", "name": "Shirt A", "components": [{"type": "item", "mass_kg": 3.3, "volume_l": 2.0, "tags": ["clothing", "worn"]}]}],
+  ["prefab.add", {"id": "rifle_a", "name": "Rifle A", "components": [{"type": "item", "mass_kg": 3.7, "volume_l": 4.5, "tags": ["weapon", "weapon.long"]}]}],
+  ["entity.add", {"name": "Marine", "at": [0, 0], "components": [{"type": "character"}, {"type": "health", "max": 100.0, "current": 100.0}, {"type": "container", "slots": [{"name": "armour", "worn": true, "accepts": {"any": ["worn.armour"]}, "max_count": 1}, {"name": "primary", "weapon_key": 1, "accepts": {"all": ["weapon.long"]}, "max_count": 1, "access_s": 1.0}, {"name": "back", "worn": true, "accepts": {"any": ["worn.back"]}, "max_count": 1}, {"name": "uniform", "worn": true, "accepts": {"any": ["clothing"]}}, {"name": "hands", "max_count": 1, "access_s": 0.5}]}]}],
+  ["inventory.spawn", {"prefab": "vest_a", "into": {"container": "Marine", "slot": "armour"}}],
+  ["inventory.spawn", {"prefab": "grenade_a", "into": {"container": "Vest A", "slot": "grenade_l"}}],
+  ["inventory.spawn", {"prefab": "pack_a", "into": {"container": "Marine", "slot": "back"}}],
+  ["inventory.spawn", {"prefab": "shirt_a", "into": {"container": "Marine", "slot": "uniform"}}],
+  ["inventory.spawn", {"prefab": "rifle_a", "into": {"container": "Marine", "slot": "primary"}}],
+  ["ui.open", {"screen": "inventory", "for": "Marine"}],
+  ["ui.state", {}],
+  ["view.render", {"width": 1280, "height": 720, "ui": "inventory", "follow": {"entity": "Marine", "view": "third_person", "distance_m": 4}, "path": "own-plain.png"}]
+]

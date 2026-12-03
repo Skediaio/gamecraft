@@ -1,0 +1,26 @@
+{
+  "id": "mag_b",
+  "name": "Magazine B",
+  "components": [
+    {
+      "type": "item",
+      "mass_kg": 0.33,
+      "volume_l": 0.3,
+      "tags": [
+        "magazine",
+        "mag.b"
+      ],
+      "icon": "ui/inventory/magazine_b.png"
+    },
+    {
+      "type": "magazine",
+      "capacity": 30,
+      "pattern": [
+        {
+          "ammo": "ball",
+          "n": 30
+        }
+      ]
+    }
+  ]
+}
