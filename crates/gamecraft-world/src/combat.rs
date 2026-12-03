@@ -188,6 +188,16 @@ pub const WEAPON_SLOTS_MAX: usize = 8;
 /// Most characters in a weapon slot's name.
 pub const WEAPON_NAME_MAX_CHARS: usize = 32;
 
+/// The default of [`WeaponSlot::switch_s`].
+fn default_switch_s() -> f64 {
+    WeaponSlot::DEFAULT_SWITCH_S
+}
+
+/// Whether a slot's `switch_s` is exactly the default: only then is it left out.
+fn is_default_switch_s(v: &f64) -> bool {
+    v.to_bits() == WeaponSlot::DEFAULT_SWITCH_S.to_bits()
+}
+
 /// One named carried weapon and its optional visual placement.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -205,6 +215,25 @@ pub struct WeaponSlot {
     /// Optional socket used while stowed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stowed_socket: Option<String>,
+    /// How long switching to this slot takes, seconds, above 0 and at most
+    /// [`WeaponSlot::SWITCH_S_MAX`]: from the tick the simulation takes a `weapon` input
+    /// naming this slot to the tick the slot's launcher can fire, during which the character
+    /// fires nothing (`gamecraft-sim` crate docs, *Carried weapons*). The slot drawn gives
+    /// the number: a sidearm is drawn faster than a rifle. Written only when it is not the
+    /// default.
+    #[serde(
+        default = "default_switch_s",
+        skip_serializing_if = "is_default_switch_s"
+    )]
+    pub switch_s: f64,
+}
+
+impl WeaponSlot {
+    /// How long a switch takes where a slot says nothing ([`WeaponSlot::switch_s`]): an
+    /// **estimate**, to be matched by a play test.
+    pub const DEFAULT_SWITCH_S: f64 = 0.8;
+    /// The most seconds a switch to a slot may take.
+    pub const SWITCH_S_MAX: f64 = 60.0;
 }
 
 /// Named weapons carried by a character, with the active slot's index.
@@ -249,11 +278,13 @@ impl Weapons {
         if at == 0 { len - 1 } else { at - 1 }
     }
 
-    /// The index of a named slot.
+    /// The index of the slot named `name`, `None` when no slot has the name.
     pub fn index_of(&self, name: &str) -> Option<usize> {
         self.slots.iter().position(|slot| slot.name == name)
     }
 
+    /// Checks the slots (1 to [`WEAPON_SLOTS_MAX`], each named once, each launcher valid, each
+    /// `switch_s` in its range) and that `active` is one of them; the errors name the field.
     pub(crate) fn validate(&self, ctx: Ctx) -> Result<(), WorldError> {
         if !(1..=WEAPON_SLOTS_MAX).contains(&self.slots.len()) {
             return Err(ctx.invalid(
@@ -295,6 +326,8 @@ impl Weapons {
                 }
                 error
             })?;
+            let field = format!("weapons.slots[{i}].switch_s");
+            above_zero(ctx, &field, slot.switch_s, WeaponSlot::SWITCH_S_MAX, " s")?;
         }
         Ok(())
     }
@@ -1033,6 +1066,14 @@ impl Default for Drops {
 
 /// The socket a [`Drops`] falls from when it names none: the convention's name of the well.
 pub const DROPS_SOCKET: &str = "magazine_well";
+
+/// The node of a launcher's model that shows the top round of its magazine, and what the name
+/// of a variant of it starts with: `round_top.<ammo id>`, one per round the magazine may
+/// feed, of which the next round's is drawn while the others go out
+/// (`docs/design/clips.md`, *The top round*). The launcher does not declare them: a host
+/// measures them as every named node, and a picture reads the model with them as parts.
+pub const TOP_ROUND_NODE: &str = "round_top";
+pub const TOP_ROUND_VARIANT_PREFIX: &str = "round_top.";
 
 impl Drops {
     pub(crate) fn validate(&self, ctx: Ctx) -> Result<(), WorldError> {

@@ -346,3 +346,77 @@ fn a_journal_of_a_world_whose_heightmap_has_no_samples_cannot_replay() {
         "{msg}"
     );
 }
+
+/// A journal embeds the document, not what a host hands a simulation: the ammunition the
+/// launchers name is not in it. A replay in a bare session diverges where the first shot was
+/// refused; in a session the host gave the catalog again ([`Journal::replay_in`]) it ends on
+/// the recorded hash, round for round.
+#[test]
+fn a_mixed_magazine_replays_in_a_session_given_the_catalog() {
+    let mut world = gamecraft_world::World::new("range", 1);
+    world.terrain = Some(gamecraft_world::Terrain {
+        size_m: 2048.0,
+        cell_m: 8.0,
+        source: gamecraft_world::TerrainSource::Flat { height_m: 0.0 },
+        ..Default::default()
+    });
+    let catalog: Vec<gamecraft_world::Ammo> = [
+        json!({"id": "ball", "name": "a ball round", "calibre": "standard",
+               "muzzle_velocity_mps": 800.0, "mass_kg": 0.01, "ballistic_coefficient": 200.0}),
+        json!({"id": "tracer", "name": "a tracer round", "calibre": "standard",
+               "muzzle_velocity_mps": 760.0, "mass_kg": 0.012, "ballistic_coefficient": 150.0}),
+    ]
+    .into_iter()
+    .map(|v| serde_json::from_value(v).unwrap())
+    .collect();
+    let mut s = Session::new(world);
+    s.set_ammo_catalog(catalog.clone());
+    run(
+        &mut s,
+        "entity.add",
+        json!({"name": "Gun", "position": [0, 0, 0], "components": [{"type": "launcher", "muzzle_velocity_mps": 800,
+            "mass_kg": 0.01, "ballistic_coefficient": 200, "dispersion_mrad": 0, "rate_s": 0.1,
+            "magazine": 4, "reload_s": 1,
+            "loadout": [{"ammo": "ball", "n": 2}, {"ammo": "tracer", "n": 2}]}]}),
+    );
+    run(&mut s, "sim.start", json!({}));
+    for _ in 0..3 {
+        run(&mut s, "sim.fire", json!({"entity": "Gun"}));
+        run(&mut s, "sim.step", json!({"ticks": 6}));
+    }
+    let state = run(&mut s, "sim.state", json!({}));
+    assert_eq!(state["projectiles"].as_array().unwrap().len(), 3);
+    let told = run(&mut s, "entity.get", json!({"id": "Gun"}));
+    assert_eq!(told["magazine"]["round"], "tracer", "{told}");
+    let journal = s.journal().expect("a journal while playing");
+
+    // In the session's own journal the document is a copy that keeps what the host handed
+    // (the catalog with it): that replay is the recorded one. From the file the catalog is
+    // gone (a journal holds the document's text): a bare replay diverges where the first shot
+    // names a round nobody handed a card of, and the catalog set again mends it.
+    let own = journal.replay(None).unwrap();
+    assert_eq!(own.divergence, None);
+    let text = journal.to_json().unwrap();
+    let saved = Journal::from_json(&text).unwrap();
+    let bare = saved.replay(None).unwrap();
+    let divergence = bare.divergence.as_ref().expect("a bare replay diverges");
+    assert!(
+        divergence.message.contains("sim.fire") && divergence.message.contains("ball"),
+        "{divergence:?}"
+    );
+
+    // The catalog handed over again: the recorded hash at every entry and at the end.
+    let mut host = Session::new(saved.world.clone());
+    host.set_ammo_catalog(catalog);
+    let replay = saved.replay_in(host, None).unwrap();
+    assert_eq!(replay.divergence, None);
+    assert_eq!(replay.hashes_checked, journal.entries.len() + 1);
+    assert_eq!(replay.hash, state["hash"]);
+    let mut again = replay.session.clone();
+    let told = run(&mut again, "entity.get", json!({"id": "Gun"}));
+    assert_eq!(told["magazine"]["round"], "tracer", "{told}");
+    let again = run(&mut again, "sim.state", json!({}));
+    assert_eq!(again["projectiles"].as_array().unwrap().len(), 3);
+    assert_eq!(again["projectiles"][0]["round"], "ball");
+    assert_eq!(again["projectiles"][2]["round"], "tracer");
+}

@@ -175,6 +175,40 @@ They meet in the simulation:
 `crates/gamecraft-engine/tests/parts_cmds.rs` the commands and `shots` through `sim.step`;
 `crates/gamecraft-render/tests/parts.rs` the picture (`render-parts-selector-{semi,auto,mid}.png`).
 
+## The parts of a carried weapon
+
+Built 2026-12-02, when `feat/weapon-switch` met `feat/parts` on `integration/s45`: the parts
+branch gave a `launcher` held parts, and the switch branch gave a character `weapons`, named
+slots each with its own launcher, one of them in its hands (`held-weapon.md`, *Carried in
+slots*). They meet on one rule:
+
+- **The parts are the launcher in the hands'.** Wherever the simulation reads a launcher's
+  parts, it takes the launcher that acts for the character ([`Sim::launcher_of`]): the slot in
+  its hands where it carries `weapons`, else its own. So a character with `weapons` keeps held
+  state as soon as the slot in its hands declares parts (it kept none before the two met), the
+  lever follows the fire mode of the slot in the hands as its own launcher's does, told in
+  `shots` the same way, and `launcher.part` and `launcher.charge` act on the slot in the hands
+  (refusing a part it does not have). Without a running simulation, `launcher.part` sets
+  `at_start` in the launcher of the slot the document puts in the hands (`active`).
+- **A switch draws the parts of the slot drawn.** The held parts become those of the slot drawn
+  from the tick of the switch: started where its launcher declares they start, as what the slot
+  keeps of its magazine says (the cover open where the slot has fired, the bolt back where its
+  magazine is empty), and the selector lever at that slot's fire mode: the one an input stepped
+  it to, else its first. The parts of the slot put away are not kept: a cover or bolt set by
+  `launcher.part` is where it started again once the slot is drawn again. Each slot keeps its
+  rounds, its fire mode and its zero (`held-weapon.md`); its cover and bolt follow from those
+  and start over: kept per slot is open, below.
+- **In the hash** under `HASH_MARK_HELD_PARTS` as before, from the slot in the hands' parts; a
+  switch that draws another slot with parts moves it, and a world whose slots declare no part
+  hashes as it did without parts.
+
+A loose part leaves the model a picture draws for the launcher (`parts::weapon_of`): the
+character's own model or an attachment mounted on it. A slot's `model` is not drawn anywhere
+yet (`held-weapon.md`, *Open*), so nothing comes loose from a slot's model until it is.
+
+`crates/gamecraft-sim/tests/weapon_parts.rs` has the lever, the parts of a slot drawn again,
+the commands on the slot in the hands and the hash.
+
 ## Loose parts
 
 Built 2026-12-02, with the held states. A launcher declares what comes loose:
@@ -188,6 +222,14 @@ Built 2026-12-02, with the held states. A launcher declares what comes loose:
 - `drops`: `node` (the magazine), `socket` (`magazine_well`), `on` (`reload_empty`), `mass_kg`,
   `life_s`. **The shot that starts an empty reload lets the magazine fall** at half a metre a
   second, turning at 1.5 turns a second.
+
+**The case is the round's** where the launcher names ammunition (2026-12-02,
+`ballistics.md`, *The round in the shot*): a round of the catalog may declare its own `case`
+(an asset and a node in it), and then every shot of that round throws that node of that asset,
+when the host measured the asset and the node; otherwise it throws the launcher's `ejects`
+node of the weapon's model, as a launcher that names no round always does. A blank throws its
+case all the same; an inert round cycled out by a dry pull is ejected whole, drawn as its case
+(the case asset stands for the round). A magazine dropped is never the round's.
 
 Both **start with the weapon's own speed**: a walking shooter's case flies on with the walk.
 The part leaves the socket where a picture draws the weapon that has it
@@ -212,9 +254,37 @@ the magazine's while an empty reload is under way (`Sim::out_nodes`). An out nod
 `OUT_SCALE` (1e-5) rather than scaled to zero: VisionCraft's instance matrices must be affine.
 `sim.state`, `entity.get` and `sim.fire` list what is loose (`loose`) and what is held (`parts`).
 
+## The top round
+
+Built 2026-12-02, with the ammunition catalog in the simulation (`ballistics.md`, *The round in
+the shot*). The magazine's visible top round, `round_top`, **shows the round the magazine feeds
+next**:
+
+- **Variants.** A model may carry a variant node per round, `round_top.<ammo id>` (the `_LOD<n>`
+  suffix allowed, matched by base name as for every part): the one of the launcher's next round
+  is drawn and the others are out, from the first shot that makes another round the next (the
+  window and `view.render` alike, through `Sim::out_nodes`). A next round the model has no
+  variant for leaves every variant out and the plain `round_top` as it is.
+- **An empty magazine hides them all**: `round_top` and every variant are out from the shot that
+  empties it until the reload ends.
+- **Without variants** `round_top` is drawn as the model has it, and is tinted with the next
+  round's `tip_color` on the node's tip material where the model marks one: open (below).
+- A launcher that names no ammunition shows its top round as it always did, and hides it only
+  on an empty magazine.
+
 ## Open
 
+- The tint of the top round's tip (`tip_color` of the next round on the material the model
+  marks as the tip): the renderer draws a model's items with the asset's materials and has a
+  variant per material only for an entity's emissive override; a tip needs a variant per
+  launcher of one node's material, and a way for a model to mark it (a material's
+  `extras.gamecraft.tip`). Until then a pack gives its rounds variant nodes.
 - Loose parts in first person from the held weapon's own frame (above).
+- The held parts of a carried weapon kept per slot, as its rounds, fire mode and zero are:
+  today they are those of the slot in the hands, and a slot drawn again starts its cover and
+  bolt over from its magazine (*The parts of a carried weapon*).
+- A loose part from a slot's `model`: it waits for that model to be drawn (*Open* in
+  `held-weapon.md`).
 - A change of fire mode blending from where the lever was (it starts at the clip's first
   frame today): the playback's to do, with a clip per pair of modes as the way of last resort.
 - A slower-than-authored clip on request of the data (a `rate` in `extras.gamecraft`), when a

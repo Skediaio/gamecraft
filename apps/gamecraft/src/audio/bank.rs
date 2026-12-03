@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use gamecraft_project::{LayerFile, SoundEvent, Sounds};
 use gamecraft_sim::DistanceBand;
-use gamecraft_world::Entity;
+use gamecraft_world::{Entity, WeaponSlot};
 
 use super::layers::LayerFiles;
 use super::sample::{Sample, decode};
@@ -347,4 +347,12 @@ pub fn weapon_model(entity: &Entity) -> Option<&str> {
     } else {
         Some(model.asset.as_str())
     }
+}
+
+/// [`weapon_model`] for a character that carries `weapons` with the slot `slot` in its hands:
+/// that slot's `model`; without one (a plain `launcher`, or anything else), the model as
+/// [`weapon_model`] takes it.
+pub fn weapon_model_in<'a>(entity: &'a Entity, slot: Option<&'a WeaponSlot>) -> Option<&'a str> {
+    slot.and_then(|slot| slot.model.as_deref())
+        .or_else(|| weapon_model(entity))
 }

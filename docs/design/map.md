@@ -31,16 +31,25 @@ of the same name replaces an earlier one's, as its asset of the same path does):
 | `name` | a plain name, 1 to 64 ASCII letters, digits, `-` or `_`; the notes file is kept under it |
 | `image` | a PNG or JPEG inside the pack's `assets/` (a plain relative path, no `..`); refused when the file is not there or not an image |
 | `world_to_image` | the sheet's transform: two points `a` and `b` in world metres (`[x, z]`) and where they lie on the image in pixels (`a_px`, `b_px`, u right, v down, the origin the image's top left). A similarity: the distance gives the scale (here 0.2 pixels a metre), the turn of `a` to `b` the sheet's rotation; the points must be distinct and the scale representable. With `b` due east of `a` and to the right on the image, up the image is the world's north (−Z) and east is +X; a sheet scanned sideways is turned by its points, never by a field of its own |
-| `grid.origin_m` | the south-west corner of the grid, `[x, z]` metres |
+| `grid.origin_m` | the south-west corner of an axis-aligned grid, `[x, z]` metres; required unless `world_to_grid` is given |
+| `grid.world_to_grid` | instead of `origin_m`, two distinct world points `a_m`, `b_m` (`[x, z]` metres) and their grid coordinates `a_grid`, `b_grid` (`[easting, northing]` metres). A similarity in east/north coordinates: rotation, uniform scale and offset; scale must be 0.9 to 1.1 inclusive. Both forms together are refused |
 | `grid.square_m` | the side of a grid square, metres, above 0 |
 | `grid.figures` | 4, 6, 8 or 10: the digits of a grid reference, half for the easting, half for the northing |
+| `font` | optional bitmap font `{image, chars, height?}`, with the same validation as a held view's font (`held-weapon.md`); its image is an asset of the pack |
 
 The **grid reference** (`MapSheet::grid_reference`) counts squares from the origin at the
 figures' resolution (4 figures: 1 km squares, 6: 100 m, 8: 10 m, 10: 1 m), zero-padded and
 truncated: the point 500 m east and 375 m north of the origin of the sheet above is `005003`.
 A reference wraps every 100 km (`GRID_WRAP_M`); there is no georeference, no datum and no
 real-place name anywhere in a sheet. A non-finite point or a grid out of range gives an empty
-string.
+string. With `world_to_grid`, the grid coordinates themselves are wrapped and the drawn lines
+are at integer multiples of `square_m` in that frame. For example:
+
+```json
+"grid": {"world_to_grid": {"a_m": [0, 0], "a_grid": [50000, 50000],
+         "b_m": [1000, 0], "b_grid": [50999.6573, 50026.1769]},
+         "square_m": 1000, "figures": 6}
+```
 
 ## The view
 
@@ -59,9 +68,10 @@ the world to the picture and back; `metres_per_px`).
 The picture: a dark table (`gamecraft/white.png`, the engine's own pixel, tinted), the sheet,
 its grid (a line every `square_m` from the origin, clipped to the image, a core that grows with
 the zoom; past 4096 lines every n-th is drawn), then the notes, the tools, the compass, the
-cursor's cross and its grid reference, bottom left. Readouts are written in the **font of what
-the character carries** (the `font` of an attachment's `held_view`, `held-weapon.md`): without
-one nothing is written. The window draws no text of its own.
+cursor's cross and its grid reference, bottom left. Readouts use the sheet's `font` if present,
+else the **font of what the character carries** (the `font`
+of its first attachment's `held_view`, `held-weapon.md`): without either nothing is written.
+The window draws no text of its own.
 
 ## The keys
 
@@ -104,7 +114,13 @@ model when its `held_view` declares a `needle` (`held-weapon.md`, *Held view*). 
 card turns with the character's heading as it does raised (`Needle`), its readouts say what
 they say raised. It lies in the middle of the picture until the player drags it; nothing
 carried, nothing laid. The readouts of the sheet itself (the grid reference, the ruler's) take
-the same item's `font`.
+the sheet's `font`, or the same item's `font` when the sheet has none.
+
+The grid reference uses digits; the ruler uses digits and spaces; the protractor uses digits
+and a space. The protractor appends `°` to degrees when the font has it; both tools append
+` mil` to the mils when the font contains the space and all three letters. Missing glyphs
+otherwise leave their cells blank as before. Fonts accept distinct printable ASCII including
+space, and `°`, up to 64 characters.
 
 ## The notes
 
@@ -132,7 +148,7 @@ cursor_px?, entity?, compass_at_m?, notes?, ruler_m?, protractor_m?}}` draws the
 the world instead of the world (`gamecraft_automation::MapRequest`; `gamecraft-cli`'s GPU
 pictures build the frame): the sheet whole unless `centre_m` and `zoom` are both given, the
 notes and tools asked for, the compass of what `entity` carries laid at `compass_at_m` (its
-card settled on the heading) and the readouts in its font. The camera is nothing then. The
+card settled on the heading) and the readouts in the sheet's font or the carried font. The camera is nothing then. The
 renderer reads the sheet's image from the files handed over (`Host::hand_over_assets` hands the
 sheets' images over as it does a model's files); an image it cannot read is a problem of the
 picture, never a crash. The stills of `crates/gamecraft-render/tests/map.rs`
@@ -146,8 +162,7 @@ picture, never a crash. The stills of `crates/gamecraft-render/tests/map.rs`
   A key to switch sheets when a pack has several.
 - The gamepad pans and zooms with nothing: the tools and the keys are on it, the sheet itself
   is the mouse's.
-- Text of the engine's own (a marker's text in a font that has letters, the readouts without a
-  carried item) waits for the versatile engine track's text drawing; a readout is written only
-  in a carried item's font today.
+- Text of the engine's own waits for the versatile engine track's text drawing; a readout is
+  written only in a sheet's or carried item's font today.
 - The notes are a window's and a picture's: an agent has no notes file to read (`map.list` does
   not list them).

@@ -38,8 +38,37 @@ pub struct NamedLoadout {
 impl AmmoCatalog {
     /// Parses and checks a catalog, naming its file and invalid fields.
     pub fn parse(text: &str, file: &str) -> Result<Self, ProjectError> {
-        let catalog: Self = serde_json::from_str(text)
+        // Round by round, so that a round that does not read is named by its place and its id.
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Raw<'a> {
+            // Borrowed, so that a round reads from its own text as before: what a round's
+            // `meta` keeps is that text, spacing and order included.
+            #[serde(default, borrow)]
+            ammo: Vec<&'a serde_json::value::RawValue>,
+            #[serde(default)]
+            loadouts: BTreeMap<String, NamedLoadout>,
+        }
+        let raw: Raw = serde_json::from_str(text)
             .map_err(|e| ProjectError::in_file(file, format!("not a valid ammo catalog: {e}")))?;
+        let mut ammo = Vec::with_capacity(raw.ammo.len());
+        for (index, entry) in raw.ammo.iter().enumerate() {
+            let id = serde_json::from_str::<serde_json::Value>(entry.get())
+                .ok()
+                .and_then(|v| {
+                    v.get("id")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_owned)
+                })
+                .map_or_else(String::new, |id| format!(" ({id:?})"));
+            let round: Ammo = serde_json::from_str(entry.get())
+                .map_err(|e| ProjectError::in_file(file, format!("ammo[{index}]{id}: {e}")))?;
+            ammo.push(round);
+        }
+        let catalog = Self {
+            ammo,
+            loadouts: raw.loadouts,
+        };
         catalog
             .validate()
             .map_err(|e| ProjectError::in_file(file, e))?;

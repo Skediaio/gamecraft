@@ -3,7 +3,7 @@
 //! running simulation each frame; this crate never sees the simulation.
 
 use crate::Camera;
-use gamecraft_math::{DMat4, DVec3, deg_to_rad};
+use gamecraft_math::{DMat4, DVec3, Portable, deg_to_rad};
 
 /// How long an impact puff lasts, seconds: an [`Impact`] older than this is not drawn.
 pub const IMPACT_LIFE_S: f64 = 1.0;
@@ -32,7 +32,7 @@ pub const CROSSHAIR_INNER_PX: f64 = 5.0;
 /// Where the crosshair's arms end, pixels from the centre.
 pub const CROSSHAIR_OUTER_PX: f64 = 14.0;
 
-/// A projectile's streak: a short bright line behind its head.
+/// A projectile's streak: a short bright line behind its head, in its look.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Tracer {
     /// The tail, world metres.
@@ -41,6 +41,69 @@ pub struct Tracer {
     pub to: [f64; 3],
     /// Seconds since the projectile was fired (older ones are a little dimmer).
     pub age_s: f64,
+    /// Its glow and its core: [`TracerLook::DEFAULT`] for a shot that names no tracer of its
+    /// own, [`TracerLook::of_color`] for a round's tracer.
+    pub look: TracerLook,
+}
+
+/// The two lines a tracer is drawn with: a wide dim glow under a thin bright core, sRGB.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TracerLook {
+    /// The glow's colour.
+    pub glow_rgb: [u8; 3],
+    /// The core's colour.
+    pub core_rgb: [u8; 3],
+}
+
+impl TracerLook {
+    /// The streak of every projectile of a launcher that names no ammunition of its own: a
+    /// warm white core over an orange glow, as every projectile drew before rounds had
+    /// tracers of their own.
+    pub const DEFAULT: TracerLook = TracerLook {
+        glow_rgb: TRACER_GLOW_RGB,
+        core_rgb: TRACER_CORE_RGB,
+    };
+
+    /// The streak of a round's tracer in its colour (linear RGB, 0 to 1): the glow in the
+    /// colour, and the core the same colour lightened halfway to white, so that it reads
+    /// against a bright sky by day as well as over a dark one at night. A channel that is not
+    /// a number counts as 0.
+    pub fn of_color(color: [f64; 3]) -> TracerLook {
+        let byte = |l: f64| {
+            (srgb_encode(if l.is_finite() {
+                l.clamp(0.0, 1.0)
+            } else {
+                0.0
+            }) * 255.0)
+                .round() as u8
+        };
+        TracerLook {
+            glow_rgb: [byte(color[0]), byte(color[1]), byte(color[2])],
+            core_rgb: [
+                byte(mix_white(color[0])),
+                byte(mix_white(color[1])),
+                byte(mix_white(color[2])),
+            ],
+        }
+    }
+}
+
+/// A linear channel lightened halfway to white.
+fn mix_white(l: f64) -> f64 {
+    if l.is_finite() {
+        l.clamp(0.0, 1.0) + (1.0 - l.clamp(0.0, 1.0)) * 0.5
+    } else {
+        0.5
+    }
+}
+
+/// sRGB's curve (IEC 61966-2-1), linear to the byte curve's value from 0 to 1.
+fn srgb_encode(l: f64) -> f64 {
+    if l <= 0.003_130_8 {
+        12.92 * l
+    } else {
+        1.055 * l.ppowf(1.0 / 2.4) - 0.055
+    }
 }
 
 /// How far from its launch a view's own tracer has come onto the true path, metres: the
@@ -79,6 +142,7 @@ pub fn converge(own: &OwnTracer, drawn: [f64; 3]) -> Tracer {
         from: moved(own.tracer.from),
         to: moved(own.tracer.to),
         age_s: own.tracer.age_s,
+        look: own.tracer.look,
     }
 }
 
@@ -122,8 +186,8 @@ fn alpha_byte(alpha: f64) -> u8 {
     (alpha.clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
-/// The segments of a tracer: a wide dim glow under a thin bright core. A tracer with a
-/// non-finite end is left out.
+/// The segments of a tracer: a wide dim glow under a thin bright core, in its look. A
+/// tracer with a non-finite end is left out.
 pub fn tracer_segments(t: &Tracer) -> Vec<Segment> {
     let finite = t.from.iter().chain(&t.to).all(|v| v.is_finite());
     if !finite {
@@ -135,8 +199,8 @@ pub fn tracer_segments(t: &Tracer) -> Vec<Segment> {
         0.0
     };
     let alpha = 1.0 - (1.0 - TRACER_MIN_ALPHA) * (age / TRACER_DIM_S).min(1.0);
-    let [gr, gg, gb] = TRACER_GLOW_RGB;
-    let [cr, cg, cb] = TRACER_CORE_RGB;
+    let [gr, gg, gb] = t.look.glow_rgb;
+    let [cr, cg, cb] = t.look.core_rgb;
     vec![
         Segment {
             from: t.from,

@@ -8,6 +8,13 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-02: A map grid may have its own similarity frame
+
+Two corresponding world and grid points define a grid's rotation, uniform scale and offset;
+the axis-aligned origin remains the alternative. A projected grid is locally conformal, so a
+similarity suffices without the shear and independent axis scales of a full affine transform.
+The scale is limited to 0.9 through 1.1 because both frames are in metres.
+
 ### 2026-12-02: A lamp is metered by what it lights, and a spot's strength is candela along its beam or lumens in its cone
 
 The first game asked for lamps that read right on a moonless night: a weapon light of 60 to
@@ -4375,6 +4382,121 @@ every streak when no weapon is held, are the simulation's. The simulation, its h
 hit points do not change. The muzzle the flash shows at now includes the kick of the shot
 that lit it, as the weapon is drawn (it did not, and a kick of 2 degrees moves a muzzle half
 a metre ahead by 2 cm).
+
+### 2026-12-02: Carried weapons switch in the simulation: the slot in the hands acts, each slot keeps its own state, hashed only when used; `switch_s` is an estimate; three engine actions
+
+Part 1 gave a character `weapons` (named slots, each with a launcher). Decided once,
+engine-generic:
+
+- **The slot in the hands acts, and each slot keeps its own state.** Wherever the simulation
+  read a character's launcher it now takes the launcher of the slot in its hands
+  (`Sim::launcher_of`): shots, magazine and reload, fire mode, zero, `query.aim`, the flight of
+  a shot. A slot's magazine, trigger and zero are its own (`slot_magazines`, `slot_settings`),
+  so switching away and back keeps the rounds left; a reload of the slot put away is cancelled
+  and starts again once that slot is drawn empty. A character with a plain `launcher` keeps
+  its maps and its behaviour unchanged. Chosen over "one launcher entity per weapon" (the
+  alternative noted on 2026-12-02 above) because the data of part 1 is one component and the
+  simulation then needs no second entity to find; the state per slot is a map keyed by
+  (character, slot), kept only while it is not what the document gives.
+- **Hashed only when used.** The slot in the hands is the simulation's word, hashed only for a
+  character with `weapons` and only once a switch moved it off the document's `active`; a
+  switch under way is state from its first tick; what a slot keeps is state from its first
+  shot or press. Every existing world keeps its hash (none carries `weapons`), and a
+  character back on its document's slot with nothing fired hashes as one that never switched.
+  The `weapon` press itself is never hashed: what it set is. The lamp of 2026-12-02 is the
+  pattern.
+- **`switch_s` is an estimate** (0.8 s, the slot drawn's; a sidearm faster than a rifle), to be
+  matched by a play test like the breath's numbers. During it nothing fires and `sim.fire`
+  waits, saying how long; the tick the switch ends in is the first that may fire.
+- **Three engine actions, each one `weapon` ask of `sim.input`**: `weapon_switch` (next, `KeyQ`
+  by default: the wheel is the pace's, and Q is where layouts keep the last-weapon key),
+  `weapon_previous` (nothing by default) and `weapon_slot_1` to `weapon_slot_8` (the number
+  keys). Chosen over one action with a parameter because an action is a button and the record
+  maps one id to one field (`crouch`/`prone` name `stance` the same way); the window takes one
+  ask a tick, a slot's press first. A `weapon` event (who, from, to) is a trigger's `when`
+  with `from`/`to` filters, and the journal replays it.
+- **The picture is not in this step.** The renderer's instances are an entity's own model or
+  an attachment by path; a slot's model at a socket is a third kind of source through the
+  items, the character groups, `place_held`, the shadows and the far levels. Written up as
+  open in `design/held-weapon.md` with the design; the sound of a shot already takes the slot
+  in the hands.
+
+### 2026-12-02: The held parts of a carried weapon are those of the launcher in the hands, and a switch starts the parts of the slot drawn
+
+Decided when `feat/weapon-switch` met `feat/parts` on `integration/s45` (showcase.17): the
+switch branch made the slot in the hands the launcher that acts; the parts branch gave a
+launcher held parts and loose parts, read from the entity's own `launcher` only.
+`docs/design/clips.md`, *The parts of a carried weapon*, has the whole.
+
+- **One rule, everywhere.** Wherever the simulation read a launcher's parts it takes the
+  launcher that acts for the character (`Sim::launcher_of`): the slot in the hands where it
+  carries `weapons`, else its own. The held state, the lever that follows the fire mode, the
+  nodes that come loose, `launcher.part` and `launcher.charge` (and, without a simulation, the
+  `at_start` of the slot the document puts in the hands) all follow it. Chosen over "a
+  character with `weapons` has no parts until its slot's model is drawn": the simulation's
+  state must not depend on what a picture can show.
+- **A switch starts the parts of the slot drawn; they are not kept per slot.** Drawn, a slot's
+  parts start where its launcher declares, as what the slot keeps of its magazine says (the
+  cover open where it has fired, the bolt back where it is empty), and the lever at that
+  slot's fire mode. The parts of the slot put away are not kept, so a cover or bolt set by
+  hand starts over when the slot is drawn again. Chosen as the small cut for the merge: a map
+  of held parts keyed by (character, slot), as the magazines and the settings are, is the
+  follow-up (`clips.md`, *Open*). The states hash as held state as before; a world whose
+  slots declare no part hashes as it did.
+### 2026-12-02: The simulation flies the round the magazine names; the catalog is the pack's, handed to the world, and enters the hash only where a launcher names ammunition
+
+`ammo.json` existed since the projects milestone as data the loader checked (`loadout` ids
+against the catalog) while every shot flew the launcher's own numbers. Decided with
+showcase.15 (the ammo catalog in the simulation and the picture);
+`docs/design/ballistics.md`, *The round in the shot*, has the whole.
+
+- **A round is a card, and `fires` says whether anything flies.** `projectile` (the default,
+  and not written) needs the card; `blank` is the report of a shot without a projectile; `none`
+  is an inert round the action cycles out on a dry pull. Every optional field takes `null` as
+  absent, because the data packs write a blank with `muzzle_velocity_mps: 0` and the rest
+  `null`, and a catalog that must be rewritten before it loads is a catalog nobody loads.
+  Chosen over "inert rounds are removed from the catalog at load": the simulation is where
+  the magazine's count and the action's cycle are known.
+- **The catalog is data of the pack, handed to the world by the host, not document data.** A
+  world keeps it (`World::set_ammo_catalog`) and does not write it: a document that embeds a
+  pack's catalog could not follow a pack's update, and every entity of it would be an edit to
+  merge. `project.open` merges the packs' catalogs in load order. Chosen over "entities carry
+  their round's card inline": a card copied into every launcher is a second copy of the pack.
+- **A round without a card is refused by name, and the magazine stands.** Not skipped, not
+  fired as the launcher's own: a shot that silently flies other numbers than the pack wrote is
+  a bug nobody can see, and a trigger that quietly eats a round is worse. `sim.fire` answers
+  an error naming the launcher and the round; a held trigger says it once as a problem.
+- **The hash gains a block under its own mark, written only where a launcher names ammunition
+  or a projectile in flight was named a round.** The alternative, hashing the round of every
+  shot unconditionally, would have moved every pinned hash in the repository for a feature
+  those worlds do not use. The block holds the next round of each magazine that names
+  ammunition and the round of each named projectile: two runs that load the same magazine
+  differently end on different hashes, and a blank or an inert round changes the count of the
+  magazine as a shot does.
+- **The tracer is the round's, and a round without one shows nothing.** Before, every
+  projectile drew the same warm streak. Chosen over "the streak stays unless the round says
+  otherwise": a ball round that draws a tracer lies about what is in the air, and the catalog
+  is where a pack says it. A launcher that names no ammunition keeps the streak of before.
+  The window draws it on the camera's time as its other tracers; `view.render` draws it in a
+  still of a shot in flight (`RenderRequest::tracers`, through `Projectile::streak`, the one
+  geometry for both).
+- **The case is the round's** where the round declares one and the host measured its asset and
+  node; else the launcher's own node. A picture that drew every case as the weapon's would
+  show a brass case where the pack wrote a steel one.
+- **The top round is shown by variant nodes of the model, `round_top.<ammo id>`, and put out
+  by the simulation** (`Sim::out_nodes`, as the case and the magazine are). Chosen over "the
+  renderer tints the tip by the round's `tip_color`": the renderer has no per-launcher material
+  variants, and a node per round is what a pack can model today. A model with the plain
+  `round_top` only shows it whatever the round (the tip's tint is an open point), and goes out
+  with an empty magazine. The renderer reads those nodes as parts of the model, and reads the
+  node rig of a model that has no clips when it has parts: before, a part of such a model
+  could be neither posed nor put out.
+- **A journal embeds the document only; a host that hands more replays through
+  `Journal::replay_in`.** The journal's own copy of the document keeps what the host handed
+  the session (the catalog with it), so a replay in the session is the recorded one; from the
+  file the catalog is gone, and a bare replay diverges where a shot is refused. Chosen over
+  embedding host data in every journal: a project's models and catalogs are the project's,
+  not the record of a run.
 
 ## Open
 

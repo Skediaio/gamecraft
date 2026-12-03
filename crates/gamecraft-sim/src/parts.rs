@@ -23,8 +23,8 @@ use crate::{DT, SpatialIndex, colliders};
 use gamecraft_math::{DMat4, DQuat, DVec3, Portable, Rng, StateHasher, deg_to_rad};
 use gamecraft_world::attachments::{self, Shown};
 use gamecraft_world::{
-    DROPS_ON, Entity, EntityId, FireMode, HeightField, Launcher, NodePart, Part, PartRole,
-    PartStates, World,
+    AmmoCase, DROPS_ON, Entity, EntityId, FireMode, HeightField, Launcher, NodePart, Part,
+    PartRole, PartStates, World,
 };
 use std::collections::BTreeMap;
 
@@ -77,11 +77,16 @@ pub struct Loose {
     pub velocity: Velocity,
     /// At rest, and not stepped until something touches it.
     pub sleeping: bool,
+    /// The node of the launcher's model this part stands for, by base name: while the part
+    /// is loose that node draws nothing ([`crate::Sim::out_nodes`]). A spent case stands for
+    /// the launcher's `ejects.node`, from whatever asset it is drawn; the magazine dropped on
+    /// a reload stands for none (the reload says so).
+    pub stands_for: Option<String>,
 }
 
 /// What a launcher threw in a tick, as [`crate::Sim::shoot`] noted it: thrown once the
 /// shooter is no longer borrowed.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Thrown {
     /// The launcher.
     pub entity: EntityId,
@@ -93,11 +98,14 @@ pub(crate) struct Thrown {
     pub number: u64,
     /// How fast the weapon moves, metres per second: the part starts with it.
     pub carrying: [f64; 3],
+    /// The case asset of the round the shot fired, when it has one: the part is its node
+    /// (`node`, else the launcher's `ejects.node`) of that asset, not of the weapon's model.
+    pub case_of: Option<AmmoCase>,
 }
 
 /// What a launcher did in a tick that throws a part: a spent case on a shot, the empty
 /// magazine on the shot that started a reload, as [`Thrown`] takes them.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ThrowOf {
     /// The launcher.
     pub entity: EntityId,
@@ -112,6 +120,8 @@ pub(crate) struct ThrowOf {
     pub number: u64,
     /// How fast the weapon moves, metres per second: the part starts with it.
     pub carrying: [f64; 3],
+    /// The case asset of the round the shot fired, when it has one ([`Thrown::case_of`]).
+    pub case_of: Option<AmmoCase>,
 }
 
 /// A held part as a picture draws it: the node, by base name, and the clip whose last pose the
@@ -127,15 +137,19 @@ pub struct PartClip {
 /// The parts a launcher throws for what it did: the case of a shot, the magazine of the shot
 /// that started a reload (`docs/design/clips.md`, *Loose parts*).
 pub(crate) fn thrown(shot: ThrowOf) -> impl Iterator<Item = Thrown> {
-    let part = |case| Thrown {
-        entity: shot.entity,
-        tick: shot.tick,
-        case,
-        number: shot.number,
-        carrying: shot.carrying,
-    };
-    let case = shot.ejects.then(|| part(true));
-    let magazine = (shot.drops && shot.fired.reloads()).then(|| part(false));
+    fn part(shot: &ThrowOf, case: bool) -> Thrown {
+        Thrown {
+            entity: shot.entity,
+            tick: shot.tick,
+            case,
+            number: shot.number,
+            carrying: shot.carrying,
+            // Only the case of a shot is the round's; a magazine dropped is the launcher's own.
+            case_of: shot.case_of.clone().filter(|_| case),
+        }
+    }
+    let case = shot.ejects.then(|| part(&shot, true));
+    let magazine = (shot.drops && shot.fired.reloads()).then(|| part(&shot, false));
     case.into_iter().chain(magazine)
 }
 
@@ -231,61 +245,82 @@ impl LooseWorld {
         let launcher = entity.launcher()?;
         // What it throws and how: a case as `ejects` says it, the magazine as `drops` does
         // when it is dropped on what happened.
-        let (node, socket, speed_mps, spread_deg, spin_rps, mass_kg, life_s, down) = if thrown.case
-        {
-            let e = launcher.ejects.as_deref()?;
-            (
-                &e.node,
-                &e.socket,
-                e.speed_mps,
-                e.spread_deg,
-                e.spin_rps,
-                e.mass_kg,
-                e.life_s,
-                false,
-            )
-        } else {
-            let d = launcher.drops.as_deref().filter(|d| d.on == DROPS_ON)?;
-            (
-                &d.node,
-                &d.socket,
-                DROP_SPEED_MPS,
-                0.0,
-                DROP_SPIN_RPS,
-                d.mass_kg,
-                d.life_s,
-                true,
-            )
-        };
+        let (e_node, socket, speed_mps, spread_deg, spin_rps, mass_kg, life_s, down) =
+            if thrown.case {
+                let e = launcher.ejects.as_deref()?;
+                (
+                    &e.node,
+                    &e.socket,
+                    e.speed_mps,
+                    e.spread_deg,
+                    e.spin_rps,
+                    e.mass_kg,
+                    e.life_s,
+                    false,
+                )
+            } else {
+                let d = launcher.drops.as_deref().filter(|d| d.on == DROPS_ON)?;
+                (
+                    &d.node,
+                    &d.socket,
+                    DROP_SPEED_MPS,
+                    0.0,
+                    DROP_SPIN_RPS,
+                    d.mass_kg,
+                    d.life_s,
+                    true,
+                )
+            };
         // The weapon that has the socket, where a picture draws it; the part is of its model.
-        let (asset, frame) = weapon_of(world, entity, socket)?;
+        let (weapon, frame) = weapon_of(world, entity, socket)?;
         if !frame.to_cols_array().iter().all(|v| v.is_finite()) {
             return None;
         }
-        let part: &NodePart = world.model_nodes(&asset)?.get(node)?;
-        let bounds = part.bounds.as_ref().filter(|b| b.is_valid())?;
-        let port: &gamecraft_world::Socket = world.model_sockets(&asset)?.get(socket)?;
+        let port: &gamecraft_world::Socket = world.model_sockets(&weapon)?.get(socket)?;
         if !port
             .position
             .iter()
             .chain(&port.rotation)
             .all(|v| v.is_finite())
-            || !part
-                .position
-                .iter()
-                .chain(&part.rotation)
-                .all(|v| v.is_finite())
         {
             return None;
         }
-        // The node's frame in the world, and the port's: the node is where it stands in the
-        // model.
-        let local = DMat4::from_rotation_translation(
-            DQuat::from_array(part.rotation),
-            DVec3::from_array(part.position),
-        );
+        // The launcher's own node, where it rests in the weapon's model: where the part
+        // starts from.
+        let own: Option<&NodePart> = world.model_nodes(&weapon)?.get(e_node);
+        // What is drawn and what collides: the round's own case, when the shot names one and
+        // the host measured its asset and the node (`Ammo::case`; the node it names, else
+        // the launcher's own); else the launcher's own node of the weapon's model.
+        let round_case = thrown.case_of.as_ref().and_then(|case| {
+            let node = case.node.as_deref().unwrap_or(e_node);
+            let part = world.model_nodes(&case.asset)?.get(node)?;
+            Some((case.asset.as_str(), node, part))
+        });
+        let (asset, node, part): (&str, &str, &NodePart) =
+            round_case.unwrap_or((weapon.as_str(), e_node, own?));
+        let bounds = part.bounds.as_ref().filter(|b| b.is_valid())?;
+        if !part
+            .position
+            .iter()
+            .chain(&part.rotation)
+            .all(|v| v.is_finite())
+        {
+            return None;
+        }
+        // The node's frame in the world: where the launcher's own node rests in the model,
+        // or, for a case of the round's own asset in a model without that node, the port.
+        let start = match own {
+            Some(own) => DMat4::from_rotation_translation(
+                DQuat::from_array(own.rotation),
+                DVec3::from_array(own.position),
+            ),
+            None => DMat4::from_rotation_translation(
+                DQuat::from_array(port.rotation),
+                DVec3::from_array(port.position),
+            ),
+        };
         let (scale, turn, _) = frame.to_scale_rotation_translation();
-        let node_frame = frame * local;
+        let node_frame = frame * start;
         let (_, node_turn, node_at) = node_frame.to_scale_rotation_translation();
         let position = node_at.to_array();
         let rotation = normalised(node_turn).to_array();
@@ -378,13 +413,14 @@ impl LooseWorld {
         self.parts.push(Loose {
             id,
             entity: thrown.entity,
-            asset,
-            node: node.clone(),
+            asset: asset.to_string(),
+            node: node.to_string(),
             born_tick: thrown.tick,
             until_tick,
             pose,
             velocity,
             sleeping: false,
+            stands_for: (!down).then(|| e_node.to_string()),
         });
         None
     }
@@ -603,6 +639,34 @@ fn in_the_world(position: &[f64; 3]) -> bool {
     position
         .iter()
         .all(|v| v.is_finite() && v.abs() <= gamecraft_world::limits::MAX_COORDINATE_M)
+}
+
+/// The node of a model's visible top round, the round the magazine feeds next, and what the
+/// name of a variant of it starts with: `round_top.<ammo id>`, one node per round the
+/// magazine may feed, of which the next round's is drawn (`docs/design/clips.md`, *The top
+/// round*).
+pub const TOP_ROUND: &str = gamecraft_world::TOP_ROUND_NODE;
+pub const TOP_ROUND_VARIANT: &str = gamecraft_world::TOP_ROUND_VARIANT_PREFIX;
+
+/// The model that shows the top round of the launcher of `entity`: its own model when that
+/// has a top round (the node or a variant of it), else the first attachment shown on it that
+/// has one (a character's rifle in its hand). `None` when no model of the entity has one or
+/// the host did not measure it.
+pub(crate) fn top_round_model(world: &World, entity: &Entity) -> Option<String> {
+    let has_top = |asset: &str| {
+        world.model_nodes(asset).is_some_and(|nodes| {
+            nodes.contains_key(TOP_ROUND) || nodes.keys().any(|k| k.starts_with(TOP_ROUND_VARIANT))
+        })
+    };
+    let model = entity.model()?;
+    if has_top(&model.asset) {
+        return Some(model.asset.clone());
+    }
+    let shown: Vec<Shown> = attachments::shown(model);
+    shown
+        .iter()
+        .find(|a| has_top(&a.asset))
+        .map(|a| a.asset.clone())
 }
 
 /// The weapon of the launcher of `entity` that has the socket `socket`: its own model when it

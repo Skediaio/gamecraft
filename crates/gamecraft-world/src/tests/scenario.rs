@@ -337,6 +337,49 @@ fn every_event_and_condition_form_reads_and_writes() {
     assert_eq!(back, w);
 }
 
+#[test]
+fn a_weapon_when_reads_its_character_and_the_slots_it_switches_between() {
+    let text = r#"{"gamecraft": 1, "triggers": [
+        {"id": "a", "when": {"event": "weapon", "who": "tag:player", "from": "rifle", "to": "sidearm"}, "do": []},
+        {"id": "b", "when": {"event": "weapon"}, "do": []},
+        {"id": "c", "when": {"event": "weapon", "who": 3}, "do": []}]}"#;
+    let w = World::from_json(text).unwrap();
+    assert_eq!(
+        w.triggers[0].when,
+        When::Weapon {
+            who: Some(EntityRef("tag:player".into())),
+            from: Some("rifle".into()),
+            to: Some("sidearm".into()),
+        }
+    );
+    assert_eq!(w.triggers[0].when.event(), "weapon");
+    assert!(w.triggers[0].when.has_who() && !w.triggers[0].when.has_target());
+    assert_eq!(
+        w.triggers[1].when,
+        When::Weapon {
+            who: None,
+            from: None,
+            to: None
+        }
+    );
+    // The names left out are written left out.
+    let back = w.to_json().unwrap();
+    assert!(back.contains(r#""event": "weapon""#));
+    assert_eq!(back.matches("\"from\"").count(), 1, "{back}");
+    assert_eq!(back.matches("\"to\"").count(), 1, "{back}");
+    assert_eq!(World::from_json(&back).unwrap(), w);
+    // A slot's name is 1 to 32 characters; the field is named.
+    let long = "x".repeat(33);
+    for (text, field) in [
+        (format!(r#"{{"gamecraft": 1, "triggers": [{{"id": "a", "when": {{"event": "weapon", "from": "{long}"}}, "do": []}}]}}"#), "when.from"),
+        (r#"{"gamecraft": 1, "triggers": [{"id": "a", "when": {"event": "weapon", "to": ""}, "do": []}]}"#.to_owned(), "when.to"),
+        (r#"{"gamecraft": 1, "triggers": [{"id": "a", "when": {"event": "weapon", "who": ""}, "do": []}]}"#.to_owned(), "when.who"),
+    ] {
+        let said = err(&text);
+        assert!(said.contains(field) && !said.is_empty(), "{said}");
+    }
+}
+
 fn err(text: &str) -> String {
     match World::from_json(text) {
         Ok(_) => panic!("accepted: {text}"),

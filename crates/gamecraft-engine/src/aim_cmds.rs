@@ -9,7 +9,7 @@ use crate::spec::{CommandSpec, ParamType as T, param, spec};
 use gamecraft_sim::aim::{AIM_TOLERANCE_M, Zero, aim_point_at, solve};
 use gamecraft_sim::ballistics::{air_at, flight_table};
 use gamecraft_sim::combat::muzzle;
-use gamecraft_world::{Component, EntityId, Environment, World};
+use gamecraft_world::{Component, EntityId, Environment, Weapons, World};
 use serde_json::{Value, json};
 
 /// The commands of this module.
@@ -218,6 +218,17 @@ fn aim(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
     let from = world
         .entity(from_id)
         .ok_or_else(|| failed(format!("no entity {from_id}")))?;
+    // The launcher in `from`'s hands: while the world plays the one the simulation gives the
+    // character (the slot in its hands where it carries `weapons`), else the document's: its
+    // `launcher`, or the active slot of its `weapons`.
+    let carried = session
+        .live()
+        .and_then(|sim| sim.launcher_of(from_id))
+        .or_else(|| {
+            from.weapons()
+                .map(Weapons::active_launcher)
+                .or_else(|| from.launcher())
+        });
     let launcher = match p.entity_named("launcher", world)? {
         Some(id) => {
             let holder = world
@@ -230,10 +241,10 @@ fn aim(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
                 ))
             })?
         }
-        None => from.launcher().ok_or_else(|| {
+        None => carried.ok_or_else(|| {
             failed(format!(
-                "entity {from_id} (\"{}\") has no `launcher` component; give `launcher`, an \
-                 entity that has one, or add one with entity.set_component",
+                "entity {from_id} (\"{}\") has no `launcher` or `weapons` component; give \
+                 `launcher`, an entity that has one, or add one with entity.set_component",
                 from.name
             ))
         })?,

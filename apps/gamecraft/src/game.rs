@@ -33,7 +33,7 @@ use gamecraft_render::held::{
 };
 use gamecraft_render::obstruct::{self, Ahead, Obstruction};
 use gamecraft_render::rig::BodyMotion;
-use gamecraft_render::{Camera, Cycle, Effects, Impact, OwnTracer, Shot, Tracer};
+use gamecraft_render::{Camera, Cycle, Effects, Impact, OwnTracer, Shot, Tracer, TracerLook};
 use gamecraft_sim::ray;
 use gamecraft_sim::{DT, Posture, Sim};
 use gamecraft_world::Focus;
@@ -359,8 +359,9 @@ fn solid(world: &World, id: EntityId) -> bool {
     })
 }
 
-/// How much of its flight a tracer shows behind its head, seconds: at 800 m/s about 32 m.
-pub const TRACER_STREAK_S: f64 = 0.04;
+/// How much of its flight a tracer shows behind its head, seconds: at 800 m/s about 32 m
+/// ([`gamecraft_sim::TRACER_STREAK_S`]).
+pub const TRACER_STREAK_S: f64 = gamecraft_sim::TRACER_STREAK_S;
 
 /// What a launcher did in a tick of the window's steps, for the renderer
 /// ([`gamecraft_render::WorldRenderer::shot`]).
@@ -375,6 +376,9 @@ pub struct WeaponShot {
     /// The launcher's numbers at the time, to fit the clip to (`rate_s`, `reload_s`); `None`
     /// when the world no longer has a launcher on the entity, and the clip plays as authored.
     pub cycle: Option<Cycle>,
+    /// The ammunition the launcher named for the shot, while it names any: what its sound
+    /// and its tracer are taken from.
+    pub round: Option<String>,
 }
 
 /// A point of a `sim.step` answer's event, `[x, y, z]`.
@@ -1334,6 +1338,26 @@ impl Game {
         (Some(carried), ahead)
     }
 
+    /// What the entity `id` fires, read from the running world: its launcher and its weapon's
+    /// model ([`Shooter::of`]), and for a character that carries `weapons` the slot in its
+    /// hands (the simulation's word while it plays).
+    fn shooter(&self, id: EntityId, round: Option<&str>) -> Option<Shooter> {
+        let entity = self.session().current_world().entity(id)?;
+        let slot = self
+            .session()
+            .live()
+            .and_then(|sim| sim.weapon_in_hands(id));
+        let launcher = slot
+            .map(|slot| &slot.launcher)
+            .or_else(|| entity.launcher());
+        Some(Shooter::of(
+            entity,
+            launcher,
+            crate::audio::bank::weapon_model_in(entity, slot),
+            round.and_then(|id| self.session().current_world().ammo(id)),
+        ))
+    }
+
     /// What the player carries, as the host measured it ([`gamecraft_render::held::carried`])
     /// in the world shown.
     fn carried(&self) -> Option<Carried> {
@@ -1823,13 +1847,11 @@ impl Game {
                 .and_then(|p| self.struck_material(p));
             // What the event's shooter fires, read from the running world before the sound
             // is asked to play.
-            let world = self.session().current_world();
             let shooter = event
                 .get("target")
                 .and_then(Value::as_u64)
                 .map(EntityId)
-                .and_then(|id| world.entity(id))
-                .map(Shooter::of);
+                .and_then(|id| self.shooter(id, event.get("round").and_then(Value::as_str)));
             hearings.push(Hearing {
                 listener_environment: listener_environment.clone(),
                 source_environment,
@@ -1845,14 +1867,14 @@ impl Game {
             if Some(shot.entity) != player {
                 continue;
             }
-            let Some(entity) = self.session().current_world().entity(shot.entity) else {
+            let Some(shooter) = self.shooter(shot.entity, shot.round.as_deref()) else {
                 continue;
             };
-            let shooter = Shooter::of(entity);
+            // The shots of the launcher that fired: the one in the hands.
             let count = self
                 .session()
                 .live()
-                .and_then(|sim| sim.magazine(shot.entity))
+                .and_then(|sim| sim.magazine_of(shot.entity))
                 .map_or(0, |m| m.shots);
             let here = self.zones().environment_at(shot.point).to_owned();
             own_hearings.push(Hearing {
@@ -2037,8 +2059,9 @@ impl Game {
     }
 
     /// What is in flight and what just hit, for the renderer: a streak behind the head of each
-    /// projectile (between its last two ticks, like the characters) and a puff for each hit of
-    /// the last second.
+    /// projectile (between its last two ticks, like the characters: a round's tracer in its
+    /// colour from where it ignites to where it burnt out, nothing of a round without one, the
+    /// warm streak of every other shot) and a puff for each hit of the last second.
     pub fn effects(&self) -> Effects {
         let Some(sim) = self.session().live() else {
             return Effects::default();
@@ -2048,28 +2071,21 @@ impl Game {
         let mut tracers = Vec::new();
         let mut own_tracers = Vec::new();
         for p in sim.projectiles() {
-            let [vx, vy, vz] = p.velocity;
-            let [px, py, pz] = p.position;
-            let at = |t: f64| [px + vx * t, py + vy * t, pz + vz * t];
-            let head = at(ahead);
-            let shown = TRACER_STREAK_S.min(p.age_s + ahead);
-            let tail = at(ahead - shown);
-            if head == tail {
+            let Some(streak) = p.streak(ahead, TRACER_STREAK_S) else {
                 continue;
-            }
-            let tracer = Tracer {
-                from: tail,
-                to: head,
-                age_s: p.age_s + ahead,
             };
-            // The window's own character, seen through its eyes: its streak leaves the
-            // weapon as drawn and comes onto the true path ([`gamecraft_render::converge`]).
-            // The launch point is where the flight so far (a straight line back) began: the
-            // streak is on the true path by the time that is not exact.
+            let tracer = Tracer {
+                from: streak.from,
+                to: streak.to,
+                age_s: streak.age_s,
+                look: streak
+                    .color
+                    .map_or(TracerLook::DEFAULT, TracerLook::of_color),
+            };
             if own == Some(p.shooter) {
                 own_tracers.push(OwnTracer {
                     tracer,
-                    launch: at(-p.age_s),
+                    launch: p.muzzle,
                 });
             } else {
                 tracers.push(tracer);
@@ -2215,6 +2231,7 @@ impl Game {
             };
             // The launcher's numbers, for the fit of its clips to the simulation's durations.
             let cycle = self.cycle_of(entity);
+            let round = s.get("round").and_then(Value::as_str).map(str::to_owned);
             // The fire mode the selector lever moved to, while `shot` says `selector`.
             let mode = s
                 .get("mode")
@@ -2242,6 +2259,7 @@ impl Game {
                     at_s,
                     point,
                     cycle,
+                    round: round.clone(),
                 };
                 if kind == Shot::Fire {
                     self.own_shots.push(shot.clone());
@@ -2353,7 +2371,9 @@ impl Game {
         let pressed_again = SPENT_PRESSES.iter().any(|id| {
             record.extra.get(*id) == Some(&Value::Bool(true))
                 && self.controls.pressed_since_tick(id)
-        });
+        }) || record
+            .weapon
+            .is_some_and(|ask| self.controls.pressed_since_tick(ask.action()));
         if !pressed_again
             && self
                 .sent

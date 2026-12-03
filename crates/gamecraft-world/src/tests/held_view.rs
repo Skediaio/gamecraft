@@ -212,6 +212,22 @@ fn a_world_without_a_held_view_keeps_its_text_and_its_hash() {
 }
 
 #[test]
+fn font_accepts_space_and_degree_but_not_controls() {
+    let view = |chars| {
+        with(json!({"zoom": 1, "font": {
+            "image": "ui/digits.png", "chars": chars
+        }}))
+    };
+    world_with(vec![view("0123456789 °mil")])
+        .validate()
+        .unwrap();
+    for chars in ["01\t", "01\n"] {
+        let error = refused(view(chars));
+        assert!(error.contains("font.chars"), "{error}");
+    }
+}
+
+#[test]
 fn a_broken_held_view_is_refused_by_name() {
     // An unknown key at either level: the reader refuses it, naming it and the ones it knows.
     let e = unreadable(json!({"fov_deg": 8.0, "overlay_alpha": 0.5}));

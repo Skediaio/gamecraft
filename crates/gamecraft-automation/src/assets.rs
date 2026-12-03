@@ -710,7 +710,12 @@ impl Host {
         // handed over once, like a model's files.
         let mut wanted = wanted;
         if let Some((project, _)) = self.project() {
-            wanted.extend(project.maps().values().map(|s| s.image.clone()));
+            for sheet in project.maps().values() {
+                wanted.push(sheet.image.clone());
+                if let Some(font) = &sheet.font {
+                    wanted.push(font.image.clone());
+                }
+            }
         }
         for path in wanted {
             if self.provided.contains(&path) {

@@ -880,6 +880,20 @@ Open, in this order:
   the engine's tests. The selector follows the fire mode since 2026-12-02, when `feat/actions`
   met `feat/parts` (`design/clips.md`, *The selector and the fire mode*). Open: loose parts from
   the held weapon's frame in the first person.
+- ~~**The ammunition catalog in the simulation and the picture**~~ done 2026-12-02
+  (`design/ballistics.md`, *The round in the shot*; `design/clips.md`, *The top round*): a
+  launcher that names ammunition (`ammo`, `loadout`, `pattern`) fires the round its magazine
+  feeds next from the catalog the host hands the world (`project.open` merges the packs'), each
+  with its own card; `fires` says whether anything flies (`projectile`, a `blank` heard without
+  a projectile, `none`: an inert round a dry pull cycles out); every optional field of a round
+  takes `null` as absent; each shot tells its round (`sim.fire`, `shots`, the `heard` event, a
+  projectile in flight, the magazine's next round), a round without a card is refused by name,
+  the round enters the state hash only where a launcher names ammunition, the spent case is the
+  round's own where it declares one, a round's tracer burns in its colour from its ignition to
+  its burnout in the window and in `view.render` (a round without one shows nothing), and the
+  model's `round_top.<ammo id>` variants follow the next round. Open: the tint of the top
+  round's tip (`tip_color`) without variants; what a host hands over is not in a journal
+  (`Journal::replay_in` for a host that has it).
 
 ## M7: Navigation and AI
 
@@ -982,6 +996,9 @@ Pulled forward on 2026-11-28 (the owner wants controls as rich as a military sim
   takes a picture of the screen. Nothing says where the player is (a decision). The sound's
   `mute` moved to Ctrl+M. Open: a key for the other sheets of a pack, the pad's pan and zoom,
   the engine's own text.
+- ~~**A map grid in its own frame and richer font glyphs**~~: done 2026-12-02
+  (`design/map.md`). A two-point similarity rotates and offsets a grid independently of the
+  sheet; a sheet may supply its own readout font, and fonts accept spaces and degree signs.
 - **Controls as data** (actions, bindings, layered defaults; the window's keys and the gamepad):
   in progress, another branch.
 
@@ -1087,10 +1104,24 @@ The engine actions `fire_mode` (through a launcher's `fire_modes`: safe, semi, b
 while it aims for 8 s, then worse until recovered; estimates) are fields of `sim.input`, hashed
 only when used; `flashlight` (L) switches the `light` the character carries, simulation state
 hashed only where it differs from the document, drawn as a spot along the look when the light
-declares `cone_deg`. Open: `weapon_switch` (a character carries one launcher today: a `weapons`
-list or one launcher entity per weapon is the missing piece), the held-breath numbers to be
-matched by a play test, the window's picture of a spent breath beyond the sway (a sound, a
-blur), `reload` as a field of `sim.input` (above).
+declares `cone_deg`. Open: the held-breath numbers to be matched by a play test, the window's
+picture of a spent breath beyond the sway (a sound, a blur), `reload` as a field of `sim.input`
+(above).
+
+Added 2026-12-02: **carried weapons switch in the simulation** (`design/held-weapon.md`,
+*Carried in slots*; `design/controls.md`, *Carried weapons*; `decisions.md`, 2026-12-02). A
+character's `weapons` component (named slots, each with a launcher, a model and sockets;
+`switch_s`, an estimate) is played: the slot in the hands acts wherever the simulation read a
+launcher, each slot keeps its own rounds, fire mode and zero, `sim.input`'s `weapon` (next,
+previous, by name or index) switches in `switch_s` during which nothing fires and a reload of
+the slot put away is cancelled, state hashed only once a switch moved the slot off the
+document's `active`, a `weapon` event for triggers, `sim.state`'s `weapons`, the journal
+replaying it, and the held parts of the launcher in the hands following a switch
+(`design/clips.md`, *The parts of a carried weapon*); the engine actions `weapon_switch` (`KeyQ`), `weapon_previous` and
+`weapon_slot_1` to `weapon_slot_8` (the number keys) deliver it from the window. Open: the
+picture of it (the slot in the hands' model held, the others stowed, lowered and raised over a
+switch: the renderer's instances know only an entity's own model and its attachments;
+`design/held-weapon.md`, *Open*), `switch_s` to be matched by a play test.
 
 Found in the owner's first-person play test (2026-11-29), in order of priority:
 
