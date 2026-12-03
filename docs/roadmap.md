@@ -832,6 +832,19 @@ follow their joint (the palette remap by name is ready), the hidden-under-layer 
 first-person body, foot IK, levels of detail of skinned meshes (a skinned item draws to any
 distance today), retargeted mocap for the clips, and `anim.*`.
 
+**Next, aimed at a showcase release on 2026-12-05** (asked for by the sandbox game on
+2026-12-03, which builds its soldiers' bodies and gear on the canonical skeleton against that
+date): (a) gear skinned to the wearer's skeleton by joint name, rigid gear on bone sockets
+that follow their joint, and the hidden-under-layer rules; (b) a rig checked against the
+canonical skeleton at import, refused or mapped by name; (c) levels of detail of skinned
+meshes; (d) the model check command; (e) an upper-body weapon pose (at the hip, raised when
+aiming, following the simulation's aim pitch and the stance) with the weapon in the right hand
+by its grip and the support hand placed by the two-bone solver on the weapon's
+`socket_handguard` (palm on the weapon's +X side, the frame rules of `socket_hand_l`); a
+weapon without that socket is held in the right hand only and the picture's `problems` says
+so. Today a rifle on a body hangs from `socket_hand_r` of an arm in its rest pose, so it
+points down through the body in the third person.
+
 ### Open: models made in a general 3D tool and exported as glTF (2026-12-01)
 
 A game moved its weapons, characters and gear to a general 3D modelling tool that exports
