@@ -11,6 +11,7 @@ use crate::effects::{self, Effects, Segment};
 use crate::held::{self, Carried, Hands, Held, Mount};
 use crate::held_view::{HeldViewFrame, Quad as SpriteQuad, quads as held_view_quads};
 use crate::hlod::{self, Cell, CellPlan, Content, FAR_M, HORIZON_M, Merged, NEAR_MIN_M};
+use crate::hold::{self, HeldPose, HoldKit};
 use crate::keyframes;
 use crate::light;
 use crate::locomotion::LocomotionState;
@@ -946,6 +947,11 @@ impl CharacterGroup {
                 left_out.push(at);
                 continue;
             };
+            // What the viewer wears and `first_person` keeps out of his own view.
+            if Some(*id) == hidden && third_only(e, mount) {
+                left_out.push(at);
+                continue;
+            }
             let first_person_slot =
                 Some(*id) == hidden && mount.slot() == Some(hands_of(hands, e).held());
             let pose = if self.on_skeleton || first_person_slot {
@@ -1104,6 +1110,14 @@ fn hands_of(hands: &BTreeMap<EntityId, Hands>, e: &Entity) -> Hands {
         .unwrap_or_else(|| Hands::on_document(e.weapons().map_or(0, |weapons| weapons.active)))
 }
 
+/// Whether `mount` is worn gear that is drawn in the third person only.
+fn third_only(e: &Entity, mount: &Mount) -> bool {
+    mount
+        .worn()
+        .and_then(|i| e.model()?.wears.get(i))
+        .is_some_and(|w| w.first_person == gamecraft_world::gear::FirstPerson::ThirdOnly)
+}
+
 fn picture_slot(
     world: Option<&World>,
     hands: &BTreeMap<EntityId, Hands>,
@@ -1180,7 +1194,7 @@ fn static_pose(
                 .and_then(|model| attachments::frame(world, e, model, path))
                 .unwrap_or_else(own),
         ),
-        Mount::Slot(_) => mount_pose(world, e, mount, hands, own),
+        Mount::Slot(_) | Mount::Worn(_) => mount_pose(world, e, mount, hands, own),
     }
 }
 
@@ -1244,7 +1258,26 @@ fn mount_pose(
             };
             Some((own().as_dmat4() * held::lowered(frame, lower)).as_mat4())
         }
+        // Gear on the skeleton stands in the wearer's frame; a rigid item on its socket's.
+        Mount::Worn(index) => match worn_frame(world, e, *index)? {
+            None => Some(own()),
+            Some(frame) => Some((own().as_dmat4() * frame).as_mat4()),
+        },
     }
+}
+
+/// The socket frame of the rigid item `index` of `e`'s `wears` relative to the entity's model
+/// frame: `Some(None)` for a skinned item (it stands in the wearer's frame), `None` when the
+/// item is not there or its socket was not measured.
+fn worn_frame(world: &World, e: &Entity, index: usize) -> Option<Option<DMat4>> {
+    let model = e.model()?;
+    let worn = model.wears.get(index)?;
+    let Some(socket) = worn.socket() else {
+        return Some(None);
+    };
+    Some(Some(held::socket_frame(
+        world.model_sockets(&model.asset)?.get(socket)?,
+    )))
 }
 
 /// The socket of `e`'s model that the model at `mount` sits on, and the mount's frame relative
@@ -1272,6 +1305,11 @@ fn mount_socket(
                 socket.to_owned(),
                 slot_frame(world, e, model, *index, hands.held())?,
             ))
+        }
+        Mount::Worn(index) => {
+            let socket = e.model()?.wears.get(*index)?.socket()?.to_owned();
+            let frame = worn_frame(world, e, *index)??;
+            Some((socket, frame))
         }
     }
 }
@@ -1332,6 +1370,63 @@ fn send_palettes(
         renderer.set_instance_palette(item, i, palette)?;
     }
     Ok(given.len())
+}
+
+/// What a character that holds a weapon in its right hand needs to hold it ([`HoldKit`]), and
+/// the sentence to say when the weapon has no handguard for the left hand. `None` for a
+/// character that carries nothing, whose weapon is not on the right hand's joint, or whose
+/// body has no sockets for the hands.
+fn hold_kit(
+    world: &World,
+    e: &Entity,
+    hands: &BTreeMap<EntityId, Hands>,
+    skeleton: &crate::pose::Skeleton,
+) -> Option<(HoldKit, Option<String>)> {
+    let model = e.model()?;
+    let carried = held::carried_in(world, e, Some(hands_of(hands, e).held()))?;
+    let (socket_name, rel) = mount_socket(world, e, &carried.weapon, hands)?;
+    let body = world.model_sockets(&model.asset)?;
+    if body.get(&socket_name)?.joint.as_deref() != Some(hold::RIGHT_HAND) {
+        return None;
+    }
+    let asset = weapon_asset(e, &carried.weapon)?;
+    let own = world.model_sockets(asset);
+    let frame = |name: &str| {
+        own.and_then(|s| s.get(name))
+            .map(|s| held::socket_frame(s).as_mat4())
+    };
+    let grip = frame(hold::GRIP_SOCKET).unwrap_or(Mat4::IDENTITY);
+    let local = body.get(hold::LEFT_SOCKET)?.local;
+    let to_f32 = |v: [f64; 3]| Vec3::new(v[0] as f32, v[1] as f32, v[2] as f32);
+    let left_socket = Mat4::from_rotation_translation(
+        glam::Quat::from_xyzw(
+            local.rotation[0] as f32,
+            local.rotation[1] as f32,
+            local.rotation[2] as f32,
+            local.rotation[3] as f32,
+        ),
+        to_f32(local.position),
+    );
+    let hand = skeleton.node(skeleton.joint(hold::RIGHT_HAND))?;
+    let rest = skeleton.rig.rest_space().get(hand).copied()?;
+    let handguard = frame(hold::HANDGUARD_SOCKET);
+    let note = handguard.is_none().then(|| {
+        format!(
+            "Model `{asset}` has no `socket_{}`: a character holds it in the right hand only",
+            hold::HANDGUARD_SOCKET
+        )
+    });
+    Some((
+        HoldKit {
+            in_hand: rest.inverse() * rel.as_mat4() * grip.inverse(),
+            grip,
+            handguard,
+            left_socket,
+            sight: to_f32(carried.sight_m),
+            eye_relief_m: carried.hold.eye_relief_m as f32,
+        },
+        note,
+    ))
 }
 
 /// The motion to pose the character `id` of the last synced `world` with: what the host hands
@@ -1799,6 +1894,15 @@ pub struct WorldRenderer {
     setup_problems: Vec<String>,
     /// What the simulation has of the characters' bodies, by entity ([`Self::set_bodies`]).
     bodies: BTreeMap<EntityId, BodyMotion>,
+    /// How far each character that holds a weapon has raised it, 0 at the hip to 1 at the
+    /// shoulder, by entity: eased towards what its input says ([`hold::raise`]).
+    raised: BTreeMap<EntityId, f32>,
+    /// What the last frame or picture did for the characters that hold a weapon in the right
+    /// hand, by entity ([`WorldRenderer::hold_of`]).
+    holds: BTreeMap<EntityId, HeldPose>,
+    /// Where each rigid item a character wears was drawn, by entity and item of its `wears`
+    /// ([`WorldRenderer::worn_frame_of`]).
+    gear: BTreeMap<(EntityId, usize), Mat4>,
     /// The parts each launcher's model holds at a state, by entity
     /// ([`Self::set_held_parts`]).
     held_parts: BTreeMap<EntityId, Vec<parts::HeldPart>>,
@@ -1915,6 +2019,7 @@ fn weapon_asset<'a>(entity: &'a Entity, mount: &Mount) -> Option<&'a str> {
     match mount {
         Mount::Own => entity.model().map(|m| m.asset.as_str()),
         Mount::Slot(index) => entity.weapons()?.slots.get(*index)?.model.as_deref(),
+        Mount::Worn(_) => None,
         Mount::Attached(path) => {
             let asset = gamecraft_world::attachments::walk(entity.model()?, path)?
                 .last()?
@@ -2316,6 +2421,9 @@ impl WorldRenderer {
             problems: setup_problems.clone(),
             setup_problems,
             bodies: BTreeMap::new(),
+            raised: BTreeMap::new(),
+            holds: BTreeMap::new(),
+            gear: BTreeMap::new(),
             held_parts: BTreeMap::new(),
             loose: Vec::new(),
             out: BTreeMap::new(),
@@ -3053,7 +3161,8 @@ impl WorldRenderer {
                     // slot's weapon is not looked through; an attachment stays where the body
                     // would carry it.
                     if *hidden == Some(id) {
-                        if mount.is_own() {
+                        if mount.is_own() || world.entity(id).is_some_and(|e| third_only(e, mount))
+                        {
                             continue;
                         }
                         if let Some(listed) = group.listed_at(at)
@@ -3498,6 +3607,8 @@ impl WorldRenderer {
             .and_then(|(e, model)| match weapon.as_ref()? {
                 // The model of a slot: on its own frame, with nothing mounted on it.
                 Mount::Slot(_) => Some(vec![(weapon.clone()?, DMat4::IDENTITY)]),
+                // Worn gear is never what the hands hold.
+                Mount::Worn(_) => None,
                 // A mounted weapon: from its own frame on, the body's socket is left out, as
                 // the eye takes its place; all that is mounted on the character goes with it.
                 Mount::Attached(root_path) => {
@@ -3628,6 +3739,19 @@ impl WorldRenderer {
         &self.drawn
     }
 
+    /// What the last frame or picture did for the character `entity`, when it held a weapon in
+    /// its right hand ([`hold`]): the weapon pose's report and where the weapon was drawn.
+    pub fn hold_of(&self, entity: EntityId) -> Option<&HeldPose> {
+        self.holds.get(&entity)
+    }
+
+    /// The frame the last frame or picture drew the rigid item `index` of `entity`'s `wears`
+    /// at (its origin is its mount socket's point on the posed body); `None` for a skinned
+    /// item, one that is not worn or not drawn.
+    pub fn worn_frame_of(&self, entity: EntityId, index: usize) -> Option<Mat4> {
+        self.gear.get(&(entity, index)).copied()
+    }
+
     /// The joint palette the last frame or picture gave the body of the character `entity`,
     /// in the order of its skeleton's joints ([`rig::CharacterRig`]): what the renderer handed
     /// VisionCraft. `None` when its model is not posed, or before the first frame.
@@ -3662,9 +3786,17 @@ impl WorldRenderer {
             built,
             models,
             bodies,
+            hands,
+            hidden,
+            raised,
+            holds,
+            gear,
             ..
         } = self;
         let mut characters = std::mem::take(&mut built.characters);
+        // The characters that hold a weapon in the right hand, and what is said of them.
+        let mut held_now: BTreeMap<EntityId, hold::HoldReport> = BTreeMap::new();
+        let mut notes: Vec<String> = Vec::new();
         let mut refused = None;
         // The body group of each character that was posed this frame: where its palette, its
         // fit and its globals are.
@@ -3690,10 +3822,34 @@ impl WorldRenderer {
             group.posed.clear();
             for (at, id) in group.ids.iter().enumerate() {
                 let motion = motion_of(world, *id, bodies);
-                let drawn = match (rig.locomotion.as_ref(), group.locomotion.get_mut(at)) {
+                let mut drawn = match (rig.locomotion.as_ref(), group.locomotion.get_mut(at)) {
                     (Some(set), Some(state)) => state.step(set, &rig.skeleton, &motion, dt).drawn,
                     _ => rig.skeleton.stance(&rig.stance, &motion),
                 };
+                // A character that holds a weapon in its right hand (not the one the first
+                // person is seen through, whose weapon the held view draws, nor one that is
+                // down) holds it: at the hip, or at the shoulder while its input aims.
+                if let Some(w) = world
+                    && let Some(e) = w.entity(*id)
+                    && *hidden != Some(*id)
+                    && !e.is_down()
+                    && let Some((kit, note)) = hold_kit(w, e, hands, &rig.skeleton)
+                {
+                    if let Some(note) = note
+                        && !notes.contains(&note)
+                    {
+                        notes.push(note);
+                    }
+                    let target = bodies.get(id).is_some_and(|b| b.aiming);
+                    let amount = match raised.get(id) {
+                        Some(&before) => hold::raise(before, target, dt),
+                        None => f32::from(target),
+                    };
+                    raised.insert(*id, amount);
+                    if let Some(report) = rig.skeleton.hold(&mut drawn, &motion, &kit, amount) {
+                        held_now.insert(*id, report);
+                    }
+                }
                 group
                     .posed
                     .push(Some((drawn.fit, rig.skeleton.globals(&drawn.pose))));
@@ -3734,6 +3890,8 @@ impl WorldRenderer {
         // mounted on a bone socket of a posed body follows the joint: the socket's frame in
         // the body, moved by how far the joint moved from its rest and by the body's fit.
         let mut bone_frames = Vec::new();
+        let mut holds_now: BTreeMap<EntityId, HeldPose> = BTreeMap::new();
+        let mut gear_now: BTreeMap<(EntityId, usize), Mat4> = BTreeMap::new();
         for (group_index, group) in characters.iter().enumerate() {
             let Some(row) = group.model.and_then(|i| built.models.get(i)) else {
                 continue;
@@ -3866,12 +4024,12 @@ impl WorldRenderer {
                 let Some(j) = rig.skeleton.joint(joint) else {
                     continue;
                 };
+                // `globals` are the skeleton's, a matrix per joint; the rest pose is the
+                // rig's, a matrix per node of the file.
                 let rest = rig
                     .skeleton
-                    .rig
-                    .rest_space()
-                    .get(j)
-                    .copied()
+                    .node(Some(j))
+                    .and_then(|node| rig.skeleton.rig.rest_space().get(node).copied())
                     .unwrap_or(Mat4::IDENTITY);
                 let moved = globals.get(j).copied().unwrap_or(Mat4::IDENTITY) * rest.inverse();
                 // Over a switch the model in the hands is lowered, on a bone socket as on
@@ -3883,7 +4041,32 @@ impl WorldRenderer {
                     0.0
                 };
                 let own = character_pose(e, group.body);
-                let frame = ((own * fit * moved).as_dmat4() * held::lowered(rel, lower)).as_mat4();
+                // What is held in the right hand is held by its grip: the weapon's
+                // `socket_grip_r`, when it has one, is in the fist.
+                let grip_inv = if joint == hold::RIGHT_HAND {
+                    weapon_asset(e, mount)
+                        .and_then(|asset| sockets.and_then(|s| s.get(asset)))
+                        .and_then(|s| s.get(hold::GRIP_SOCKET))
+                        .map_or(DMat4::IDENTITY, |s| held::socket_frame(s).inverse())
+                } else {
+                    DMat4::IDENTITY
+                };
+                let frame = ((own * fit * moved).as_dmat4() * held::lowered(rel, lower) * grip_inv)
+                    .as_mat4();
+                if let Some(report) = held_now.get(id)
+                    && joint == hold::RIGHT_HAND
+                {
+                    holds_now.insert(
+                        *id,
+                        HeldPose {
+                            report: *report,
+                            weapon: frame,
+                        },
+                    );
+                }
+                if let Some(worn) = mount.worn() {
+                    gear_now.insert((*id, worn), frame);
+                }
                 let Some(listed) = group.listed_at(at) else {
                     continue;
                 };
@@ -3909,6 +4092,14 @@ impl WorldRenderer {
             group.resend = false;
         }
         built.characters = characters;
+        raised.retain(|id, _| held_now.contains_key(id));
+        *holds = holds_now;
+        *gear = gear_now;
+        for note in notes {
+            if !self.problems.contains(&note) {
+                self.problems.push(note);
+            }
+        }
         if let Some(e) = self.renderer.take_palette_error() {
             let line = format!(
                 "skinned characters could not be given their joint palettes and are not drawn \
@@ -5436,6 +5627,39 @@ fn until_of(near: f64) -> f64 {
     near + hlod::CELL_M * 2f64.sqrt()
 }
 
+/// The nodes of the entity's own model that are not drawn: what the mounts on it hide, what
+/// the gear skinned on the skeleton that is attached to it hides of its body (declared in the
+/// gear's file), and what the worn list hides (its `hides` and its items' files'), sorted, each
+/// once. A gear model that is not resident yet adds nothing.
+fn own_hidden(
+    model: &Model,
+    sockets: &Sockets,
+    resident: &BTreeMap<String, Result<ResidentModel, FailedModel>>,
+) -> Vec<String> {
+    let mut hidden = hidden_nodes(model, sockets, &[]);
+    for shown in shown(model) {
+        if let Some(Ok(gear)) = resident.get(&shown.asset)
+            && gear.wearable
+        {
+            hidden.extend(gear.gear_hides.iter().cloned());
+        }
+    }
+    if !model.wears.is_empty() {
+        let resolved = gamecraft_world::gear::resolve(&model.wears);
+        hidden.extend(resolved.hides.iter().map(|h| h.to_string()));
+        for item in &resolved.items {
+            if let Some(Ok(gear)) = resident.get(item.mesh)
+                && gear.wearable
+            {
+                hidden.extend(gear.gear_hides.iter().cloned());
+            }
+        }
+    }
+    hidden.sort();
+    hidden.dedup();
+    hidden
+}
+
 /// Every model an entity's `model` shows, with the nodes the mounts on it hide: the entity's
 /// own model (an empty path), then each attachment ([`shown`]), as its asset, its path and
 /// the names hidden on it ([`hidden_nodes`]).
@@ -5644,6 +5868,14 @@ fn upload_missing(
         for (asset, _, hidden) in shown_with_hidden(m, sockets) {
             wanted.entry(asset).or_default().insert(hidden);
         }
+        if e.character().is_some() {
+            for item in gamecraft_world::gear::resolve(&m.wears).items {
+                wanted
+                    .entry(item.mesh.to_string())
+                    .or_default()
+                    .insert(Vec::new());
+            }
+        }
         if e.character().is_some()
             && let Some(weapons) = e.weapons()
         {
@@ -5690,6 +5922,32 @@ fn upload_missing(
             }
             model.variants.insert(hidden, made);
         }
+    }
+    // The body of a character that wears gear with `hides` is drawn without those nodes: the
+    // gear's own files are resident now, and name theirs.
+    for e in world.entities() {
+        let Some(m) = e.visible_model() else { continue };
+        if e.character().is_none() || m.wears.is_empty() {
+            continue;
+        }
+        let hidden = own_hidden(m, sockets, resident);
+        if hidden.is_empty() {
+            continue;
+        }
+        let Some(Ok(model)) = resident.get_mut(&m.asset) else {
+            continue;
+        };
+        if model.variants.contains_key(&hidden) {
+            continue;
+        }
+        let made = build_variant(model, r, &m.asset, files, &hidden);
+        if let Err(why) = &made {
+            problems.push(format!(
+                "Model `{}`: its nodes could not be left out ({why}); they are drawn",
+                m.asset
+            ));
+        }
+        model.variants.insert(hidden, made);
     }
     problems
 }
@@ -7386,6 +7644,24 @@ impl Scene<'_> {
                         mount: Mount::Attached(shown.path),
                     });
             }
+            if e.character().is_some() && !m.wears.is_empty() {
+                let resolved = gamecraft_world::gear::resolve(&m.wears);
+                for problem in &resolved.problems {
+                    let line = format!("Entity {} \"{}\" wears: {problem}", e.id, e.name);
+                    if !self.problems.contains(&line) {
+                        self.problems.push(line);
+                    }
+                }
+                for item in resolved.items {
+                    by_asset
+                        .entry(item.mesh.to_string())
+                        .or_default()
+                        .push(Source {
+                            entity: e,
+                            mount: Mount::Worn(item.index),
+                        });
+                }
+            }
             if e.character().is_some()
                 && let Some(weapons) = e.weapons()
             {
@@ -7536,20 +7812,13 @@ impl Scene<'_> {
                 };
                 // What the mounts on the model hide, and what gear skinned on the skeleton
                 // that the entity wears hides of its body (declared in the gear's file).
-                let mut hidden = if matches!(s.mount, Mount::Slot(_)) {
+                let hidden = if matches!(s.mount, Mount::Slot(_) | Mount::Worn(_)) {
                     Vec::new()
+                } else if s.mount.is_own() {
+                    own_hidden(model, sockets, resident)
                 } else {
                     hidden_nodes(model, sockets, s.mount.path())
                 };
-                for shown in shown(model).into_iter().filter(|_| s.mount.is_own()) {
-                    if let Some(Ok(gear)) = resident.get(&shown.asset)
-                        && gear.wearable
-                    {
-                        hidden.extend(gear.gear_hides.iter().cloned());
-                    }
-                }
-                hidden.sort();
-                hidden.dedup();
                 sets.entry((key, hidden)).or_default().push(s.clone());
             }
             // In the order of the first entity that shows the set, as the entities come.
@@ -7730,6 +7999,25 @@ impl Scene<'_> {
                     // never gear then, whatever joints its skin names); an attachment skinned
                     // on the canonical skeleton is posed by its wearer, and is not said.
                     let own_body = characters.iter().any(|s| s.mount.is_own());
+                    // Gear on the skeleton whose file is not skinned on it is drawn at the
+                    // wearer's origin, rigid: said, naming the model.
+                    if !m.wearable
+                        && characters.iter().any(|s| {
+                            s.mount
+                                .worn()
+                                .and_then(|i| s.model()?.wears.get(i))
+                                .is_some_and(gamecraft_world::gear::Worn::on_skeleton)
+                        })
+                    {
+                        let why = m
+                            .rig_missing
+                            .as_deref()
+                            .unwrap_or("its skin is not on the canonical skeleton or it has none");
+                        self.problems.push(format!(
+                            "Model `{asset}`: worn on the skeleton but not posed by it ({why}); \
+                             it is drawn rigid at the character's origin"
+                        ));
+                    }
                     if !skinned.is_empty()
                         && (!m.wearable || own_body)
                         && let Some(why) = &m.rig_missing
@@ -8320,6 +8608,7 @@ mod tests {
             lod_distances_m: None,
             draw_distance_m: None,
             attachments: Vec::new(),
+            wears: Vec::new(),
             emissive: None,
         })
     }

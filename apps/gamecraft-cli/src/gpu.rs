@@ -211,6 +211,7 @@ impl Pictures for GpuPictures {
                         turn_rate_deg: turn_rate_deg as f32,
                         grounded: state.grounded,
                         run: state.run,
+                        aiming: state.aiming,
                     },
                 ))
             })

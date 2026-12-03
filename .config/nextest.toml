@@ -37,6 +37,7 @@ binary_id(=gamecraft-render::models) |
 binary_id(=gamecraft-render::night) |
 binary_id(=gamecraft-render::orientation) |
 binary_id(=gamecraft-render::parts) |
+binary_id(=gamecraft-render::pose_gear) |
 binary_id(=gamecraft-render::reticle) |
 binary_id(=gamecraft-render::shadow_in_the_air) |
 binary_id(=gamecraft-render::skinned) |

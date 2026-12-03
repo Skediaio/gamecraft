@@ -556,6 +556,9 @@ pub enum Mount {
     /// is at: its `held_socket` while the slot is the one in the hands, else its
     /// `stowed_socket`. Nowhere while that socket is not declared.
     Slot(usize),
+    /// Gear the entity wears: item `index` of its model's `wears` ([`gamecraft_world::gear`]),
+    /// on the wearer's skeleton or at the socket of the wearer's model the item is mounted on.
+    Worn(usize),
 }
 
 impl Mount {
@@ -568,8 +571,16 @@ impl Mount {
     /// slot's model.
     pub fn path(&self) -> &[String] {
         match self {
-            Mount::Own | Mount::Slot(_) => &[],
+            Mount::Own | Mount::Slot(_) | Mount::Worn(_) => &[],
             Mount::Attached(path) => path,
+        }
+    }
+
+    /// The item of the `wears` list this shows, if it is worn gear.
+    pub fn worn(&self) -> Option<usize> {
+        match self {
+            Mount::Worn(index) => Some(*index),
+            _ => None,
         }
     }
 

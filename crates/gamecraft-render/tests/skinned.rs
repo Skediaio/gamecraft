@@ -976,6 +976,7 @@ fn component(asset: &str) -> Component {
         lod_distances_m: None,
         draw_distance_m: None,
         attachments: Vec::new(),
+        wears: Vec::new(),
         emissive: None,
     })
 }

@@ -243,6 +243,8 @@ fn the_example_weapon_lists_its_clips_parts_and_sockets() {
         "socket_eject_port",
         "socket_magazine_well",
         "socket_sight",
+        "socket_grip_r",
+        "socket_handguard",
     ] {
         assert!(
             summary.nodes.iter().any(|n| n == part),

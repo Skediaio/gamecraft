@@ -82,6 +82,7 @@ mod environment;
 mod error;
 pub mod flatten;
 pub mod format;
+pub mod gear;
 mod grid_heights;
 pub mod ground;
 pub mod heightmap;

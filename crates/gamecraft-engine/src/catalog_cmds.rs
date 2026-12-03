@@ -476,6 +476,21 @@ const MODEL_FIELDS: &[Field] = &[
          of a cell either) while it still collides and counts for rays.",
     ),
     field(
+        "wears",
+        "[{mesh, slot, layer, mount, hides, covers, wants_variant, variants, first_person}, ...]",
+        None,
+        "The gear a character wears, a plain list in the order it was put on (at most 32): \
+         `mesh` (required: the item's glTF), `slot` (one item per slot), `layer` (a higher layer \
+         covers a lower one), `mount` (`skeleton`, the default, for a skinned item, or a socket \
+         of the character's model such as `socket_head` for a rigid one), `hides` (body regions \
+         not drawn: `body_torso`), `covers` (sockets whose lower items are dropped), \
+         `provides_sockets`, `wants_variant` (`{uniform_top: deflated}`), `variants` (name to \
+         mesh) and `first_person` (`both` or `third_only`); the keys of a pack's `items.json` \
+         item, whose other keys are ignored. A skinned item follows every pose of the body, a \
+         rigid one follows the joint of its mount. Default none; written only when there is \
+         one.",
+    ),
+    field(
         "emissive",
         "{color: [r, g, b], strength}",
         None,
@@ -1088,7 +1103,7 @@ const KINDS: &[Kind] = &[
                   like a box.",
         fields: MODEL_FIELDS,
         minimal: || json!({"type": "model", "asset": "models/crate.glb"}),
-        example: || json!({"type": "model", "asset": "models/crate.glb", "scale": 1, "solid": true, "collider": "box", "visible": false, "lod_distances_m": [40, 150], "draw_distance_m": 800, "emissive": {"color": [1.0, 0.5, 0.25], "strength": 4}}),
+        example: || json!({"type": "model", "asset": "models/crate.glb", "scale": 1, "solid": true, "collider": "box", "visible": false, "lod_distances_m": [40, 150], "draw_distance_m": 800, "emissive": {"color": [1.0, 0.5, 0.25], "strength": 4}, "wears": [{"mesh": "gear/helmet.glb", "id": "helmet", "slot": "helmet", "layer": 50, "mount": "socket_head", "first_person": "third_only"}]}),
     },
     Kind {
         kind: "road",

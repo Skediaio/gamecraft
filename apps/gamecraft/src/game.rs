@@ -1436,14 +1436,16 @@ impl Game {
             .filter_map(|id| {
                 let posture = self.poses.posture_at(id, alpha)?;
                 let character = world.entity(id)?.character()?;
-                let still = ([0.0; 3], true, false);
-                let (velocity, grounded, run) = live
+                let still = ([0.0; 3], true, false, false);
+                let (velocity, grounded, run, aiming) = live
                     .and_then(|sim| {
                         let body = sim.body(id)?;
+                        let input = sim.input(id);
                         Some((
                             body.velocity,
                             body.grounded,
-                            sim.input(id).is_some_and(|i| i.run),
+                            input.is_some_and(|i| i.run),
+                            input.is_some_and(|i| i.aiming),
                         ))
                     })
                     .unwrap_or(still);
@@ -1459,6 +1461,7 @@ impl Game {
                         turn_rate_deg: self.poses.turn_rate_deg(id) as f32,
                         grounded,
                         run,
+                        aiming,
                     },
                 ))
             })

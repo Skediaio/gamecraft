@@ -165,6 +165,13 @@ pub struct Model {
     /// so a world without attachments keeps its text and its hash.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<Attachment>,
+    /// The gear a character wears, in the order it was put on ([`crate::gear`]): a plain list of
+    /// items (`mesh`, `slot`, `layer`, `mount`, `hides`, `covers`, `wants_variant`,
+    /// `first_person`, ...) that the picture dresses the character in: a skinned item follows
+    /// every pose, a rigid one its mount socket's joint. Default none; written only when
+    /// there is one, so a world without gear keeps its text and its hash.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wears: Vec<crate::gear::Worn>,
     /// What this one entity glows with, in place of the emissive colour and strength of its
     /// asset's materials ([`Emissive`]); its attachments keep their own. Left out: the asset's
     /// own. Not written when left out, so a world that does not use it keeps its text and its
@@ -187,6 +194,7 @@ impl Model {
             lod_distances_m: None,
             draw_distance_m: None,
             attachments: Vec::new(),
+            wears: Vec::new(),
             emissive: None,
         }
     }
@@ -240,6 +248,7 @@ impl Model {
         ctx.range("model.scale", self.scale, SCALE_MIN, SCALE_MAX, "")?;
         self.validate_lod(ctx)?;
         self.validate_emissive(ctx)?;
+        crate::gear::validate(&self.wears, ctx)?;
         self.validate_attachments(ctx)
     }
 

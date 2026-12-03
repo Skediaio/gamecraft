@@ -568,6 +568,14 @@ pub fn visit_assets<'a>(model: &'a Model, visit: &mut impl FnMut(&'a str)) {
         }
     }
     below(&model.attachments, visit);
+    // The gear a character wears is shown besides its own model too: each item's mesh and the
+    // meshes of its variants.
+    for worn in &model.wears {
+        visit(&worn.mesh);
+        for mesh in worn.variants.values() {
+            visit(mesh);
+        }
+    }
 }
 
 /// The scale the levels of detail of the attachment at `path` follow: the entity's largest,

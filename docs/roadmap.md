@@ -853,6 +853,12 @@ follow their joint (the palette remap by name is ready), the hidden-under-layer 
 first-person body, foot IK, levels of detail of skinned meshes (a skinned item draws to any
 distance today), retargeted mocap for the clips, and `anim.*`.
 
+**Done 2026-12-03: (a) gear on the wearer and (e) the weapon pose** (`design/characters.md`,
+*Gear on the wearer* and *The weapon pose*): the worn list `model.wears`, skinned gear on the
+wearer's palette, rigid gear on its socket, layers, `hides`, `covers`, variants,
+`first_person`; a soldier holds his weapon by its grip, low and aimed in every stance, the
+support hand on `socket_handguard`. Left of this paragraph: (b), (c), (d).
+
 **Next, aimed at a showcase release on 2026-12-05** (asked for by the sandbox game on
 2026-12-03, which builds its soldiers' bodies and gear on the canonical skeleton against that
 date): (a) gear skinned to the wearer's skeleton by joint name, rigid gear on bone sockets

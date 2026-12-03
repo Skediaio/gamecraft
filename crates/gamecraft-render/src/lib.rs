@@ -85,6 +85,7 @@ pub mod effects;
 pub mod held;
 pub mod held_view;
 pub mod hlod;
+pub mod hold;
 pub mod image;
 pub mod keyframes;
 mod light;
