@@ -55,6 +55,7 @@ mod find_cmds;
 mod geometry_cmds;
 mod gm_cmds;
 mod inspect_cmds;
+mod inventory_cmds;
 pub mod journal;
 mod journal_cmds;
 mod marks;

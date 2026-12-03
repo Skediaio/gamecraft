@@ -543,6 +543,10 @@ fn sight(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
     let half = (fov / 2.0).to_radians().pcos();
     let mut things: Vec<(f64, &Entity, &str)> = Vec::new();
     for o in world.entities() {
+        // An item in a slot has no place in the world: nobody sees it.
+        if world.is_stowed(o.id) {
+            continue;
+        }
         let Some(kind) = thing_kind(o) else {
             continue;
         };

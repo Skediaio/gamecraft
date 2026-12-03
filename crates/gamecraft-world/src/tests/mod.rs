@@ -30,6 +30,7 @@ mod scenario;
 mod sculpt;
 mod sound;
 mod store;
+mod stowage;
 mod sun;
 mod terrain;
 mod text;

@@ -13,6 +13,7 @@
 //! The map holds no empty nodes (a removal prunes them), so two maps with the same entries
 //! have the same shape up to their height, which only grows.
 
+use crate::placement::Placement;
 use crate::{Changes, Entity, EntityId};
 use std::sync::Arc;
 
@@ -99,6 +100,9 @@ pub(crate) struct EntityMap {
     /// Branch levels above the leaves: the map holds keys below `32^(levels + 1)`.
     levels: u32,
     len: usize,
+    /// Where the items are, derived from the containers' slots and shared between copies
+    /// like the nodes (`placement.rs`). Not part of what two maps compare.
+    pub(crate) placement: Arc<Placement>,
 }
 
 impl EntityMap {
@@ -118,17 +122,7 @@ impl EntityMap {
         if !self.fits(key) {
             return None;
         }
-        let mut node = self.root.as_deref()?;
-        let mut level = self.levels;
-        loop {
-            match node {
-                Node::Branch(children) => {
-                    node = children.get(slot(key, level))?.as_deref()?;
-                    level = level.checked_sub(1)?;
-                }
-                Node::Leaf(items) => return items.get(slot(key, 0))?.as_deref(),
-            }
-        }
+        find_in(self.root.as_deref(), self.levels, key)
     }
 
     /// Whether an entity is stored under `key`.
@@ -158,15 +152,48 @@ impl EntityMap {
     }
 
     /// The entity stored under `key`, to change; copies the nodes on its path that are shared.
+    ///
+    /// The index of the inventory is not told what the change makes of the entity: whoever
+    /// changes the inventory components of an entity brings it up to date afterwards
+    /// ([`EntityMap::refresh_placement`], and the session does it for every command).
     pub(crate) fn get_mut(&mut self, key: EntityId) -> Option<&mut Entity> {
         // Copy nothing for a key that is not there.
         self.get(key)?;
         get_mut_in(self.root.as_mut()?, key.0, self.levels)
     }
 
+    /// Brings the index of the inventory up to date for entity `id`, as it is now.
+    pub(crate) fn refresh_placement(&mut self, id: EntityId) {
+        let fits = self.fits(id.0);
+        let Self {
+            root,
+            levels,
+            placement,
+            ..
+        } = self;
+        let entity = fits
+            .then(|| find_in(root.as_deref(), *levels, id.0))
+            .flatten();
+        if entity.is_some_and(Placement::bears) || placement.inventory.contains(&id) {
+            Arc::make_mut(placement).refresh(id, entity);
+        }
+    }
+
+    /// Makes the index of the inventory again from every entity.
+    pub(crate) fn rebuild_placement(&mut self) {
+        let mut placement = Placement::default();
+        for (id, entity) in self.iter_uncounted() {
+            placement.learn(id, entity);
+        }
+        self.placement = Arc::new(placement);
+    }
+
     /// Stores `entity` under `key`; true when it replaced one.
-    pub(crate) fn insert(&mut self, key: EntityId, entity: Entity) -> bool {
-        let key = key.0;
+    pub(crate) fn insert(&mut self, id: EntityId, entity: Entity) -> bool {
+        if Placement::bears(&entity) || self.placement.inventory.contains(&id) {
+            Arc::make_mut(&mut self.placement).refresh(id, Some(&entity));
+        }
+        let key = id.0;
         while !self.fits(key) && self.levels < MAX_BRANCH_LEVELS {
             if let Some(root) = self.root.take() {
                 let mut children: [Option<Arc<Node>>; WIDTH] = std::array::from_fn(|_| None);
@@ -188,6 +215,9 @@ impl EntityMap {
     pub(crate) fn remove(&mut self, key: EntityId) -> Option<Entity> {
         // Copy nothing for a key that is not there.
         self.get(key)?;
+        if self.placement.inventory.contains(&key) {
+            Arc::make_mut(&mut self.placement).forget(key);
+        }
         let removed = remove_in(&mut self.root, key.0, self.levels)?;
         self.len = self.len.saturating_sub(1);
         Some(Arc::try_unwrap(removed).unwrap_or_else(|shared| (*shared).clone()))
@@ -269,6 +299,21 @@ fn keys(node: &Arc<Node>, level: u32, base: u64) -> Vec<EntityId> {
     .collect();
     counted(keys.len() as u64);
     keys
+}
+
+/// The entity under `key` below `root` (a node at `levels`).
+fn find_in(root: Option<&Node>, levels: u32, key: u64) -> Option<&Entity> {
+    let mut node = root?;
+    let mut level = levels;
+    loop {
+        match node {
+            Node::Branch(children) => {
+                node = children.get(slot(key, level))?.as_deref()?;
+                level = level.checked_sub(1)?;
+            }
+            Node::Leaf(items) => return items.get(slot(key, 0))?.as_deref(),
+        }
+    }
 }
 
 fn get_mut_in(node: &mut Arc<Node>, key: u64, level: u32) -> Option<&mut Entity> {

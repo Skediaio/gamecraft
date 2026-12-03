@@ -2365,6 +2365,9 @@ impl WorldRenderer {
     /// a character that only walks or turns moves its instance, cheap enough for every frame,
     /// and a cable follows the entities its ends hang on the same way.
     pub fn sync(&mut self, world: &World, heights: Option<&HeightField>) -> Vec<String> {
+        // An item in a slot has no place in the world: it is not drawn. The scene is made of
+        // the world without them (borrowed as it is when no item sits in a slot).
+        let world = &*world.without_stowed();
         // What differs from the last synced world, listed without visiting the entities the two
         // share: in a normal frame the characters that moved. `None` when every entity has to
         // be looked at (the first sync, an entity removed, another world).

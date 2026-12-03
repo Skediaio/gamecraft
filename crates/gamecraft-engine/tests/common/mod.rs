@@ -29,6 +29,59 @@ pub fn playing_with_mounts() -> Session {
     mounts::playing()
 }
 
+/// A session of the example world with a container and an item in it, for the inventory
+/// commands' examples (the example world itself has none, which would change its hash): the
+/// prefab `mag_a_30` (an item, tags `magazine` and `mag.a`, 30 rounds of `ball`), an entity
+/// named `Locker` with the slots `shelf` (anything) and `box` (two items tagged `mag.a` at
+/// most), and an item named `Spare Magazine` from the prefab on the shelf. The ammunition
+/// catalog is not handed over. Not yet playing unless `playing`.
+pub fn with_inventory(playing: bool) -> Session {
+    use gamecraft_world::{EntityDraft, Prefab, Spawn};
+    let mut world = example_world();
+    let prefab: Prefab = serde_json::from_value(serde_json::json!({
+        "id": "mag_a_30", "name": "Magazine A, 30 rounds",
+        "components": [
+            {"type": "item", "mass_kg": 0.117, "volume_l": 0.25, "tags": ["magazine", "mag.a"]},
+            {"type": "magazine", "capacity": 30, "rounds": [{"ammo": "ball", "n": 30}]}
+        ]
+    }))
+    .unwrap();
+    world.put_prefab(prefab).unwrap();
+    let locker = world
+        .add_entity(EntityDraft {
+            name: "Locker".into(),
+            position: [4.0, 0.0, 4.0],
+            components: vec![
+                serde_json::from_value(serde_json::json!({
+                    "type": "container",
+                    "slots": [
+                        {"name": "shelf"},
+                        {"name": "box", "accepts": {"all": ["mag.a"]}, "max_count": 2}
+                    ]
+                }))
+                .unwrap(),
+            ],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let spare = world
+        .spawn_prefab(
+            "mag_a_30",
+            Spawn {
+                name: Some("Spare Magazine".into()),
+                ..Spawn::default()
+            },
+        )
+        .unwrap()
+        .id;
+    world.stow(spare, locker, "shelf").unwrap();
+    let mut s = Session::new(world);
+    if playing {
+        s.run("sim.start", &Value::Null).unwrap();
+    }
+    s
+}
+
 /// Everything a failed command must leave unchanged.
 #[derive(Debug, PartialEq)]
 pub struct Snapshot {

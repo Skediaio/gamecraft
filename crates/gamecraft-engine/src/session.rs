@@ -191,6 +191,7 @@ const MODULES: &[&[Registration]] = &[
     crate::plate_cmds::SPECS,
     crate::plate_cmds::SPECS,
     crate::expr_cmds::SPECS,
+    crate::inventory_cmds::SPECS,
 ];
 
 /// The spec and scope of the built-in command `name`, without a session (for checking the
@@ -656,7 +657,7 @@ impl Session {
     fn run_world(&mut self, f: WorldFn, params: Params<'_>) -> Result<Value, CommandError> {
         // `edit` borrows the session (the world and the ground before the command) and is
         // dropped inside this block, before the session is changed.
-        let (mut result, world, built, after) = {
+        let (mut result, mut world, built, after) = {
             let mut edit = Edit {
                 world: self.current_world().clone(),
                 before: self.current_world(),
@@ -677,6 +678,9 @@ impl Session {
             (result, world, built, after)
         };
         let base = self.current_world();
+        // The handler changed entities in place; the index of the inventory learns what that
+        // made of the ones that carry items before anything reads or validates the world.
+        world.resync_placement(base);
         let checked = match (&self.live, &self.validated) {
             // While playing the running world is valid (the simulation starts from a world
             // that passed and the steps keep it so), so a command on it is checked as a

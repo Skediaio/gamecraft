@@ -332,6 +332,10 @@ pub fn pick(world: &World, ray: &Ray, reach_m: f64) -> Option<Picked> {
     let mut plants = BTreeMap::new();
     let mut best: Option<(EntityId, f64)> = None;
     for entity in world.entities() {
+        // An item in a slot has no place in the world: it cannot be picked.
+        if world.is_stowed(entity.id) {
+            continue;
+        }
         let Some(volume) = volume(world, entity, &mut plants) else {
             continue;
         };
@@ -430,6 +434,10 @@ pub fn in_box(
     let mut plants = BTreeMap::new();
     let mut roots = BTreeSet::new();
     for entity in world.entities() {
+        // An item in a slot has no place in the world: it cannot be picked.
+        if world.is_stowed(entity.id) {
+            continue;
+        }
         let Some(volume) = volume(world, entity, &mut plants) else {
             continue;
         };

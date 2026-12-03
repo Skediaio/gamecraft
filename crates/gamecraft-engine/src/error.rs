@@ -15,13 +15,17 @@ pub enum CommandError {
     BadParams(String),
     /// The parameters are fine but the command cannot do it in this state of the world.
     Failed(String),
+    /// A rule of the world refused it (`inventory.move`: a slot does not accept the item, is
+    /// full, ...): the sentence starts with the one reason (`not_accepted: item 4113 (...)`),
+    /// and the command id is not put in front of it.
+    Refused(String),
 }
 
 impl CommandError {
     /// The message, without the kind.
     pub fn message(&self) -> &str {
         match self {
-            Self::Unknown(m) | Self::BadParams(m) | Self::Failed(m) => m,
+            Self::Unknown(m) | Self::BadParams(m) | Self::Failed(m) | Self::Refused(m) => m,
         }
     }
 
@@ -30,6 +34,7 @@ impl CommandError {
     pub(crate) fn for_command(self, command: &str) -> CommandError {
         match self {
             Self::Unknown(m) => Self::Unknown(m),
+            Self::Refused(m) => Self::Refused(m),
             Self::BadParams(m) => Self::BadParams(format!("{command}: bad parameters: {m}")),
             Self::Failed(m) => Self::Failed(format!("{command}: {m}")),
         }

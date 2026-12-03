@@ -32,6 +32,7 @@ mod heightmap;
 mod hit_zones;
 mod impact_marks;
 mod inspect;
+mod inventory;
 mod journal;
 mod lantern;
 mod layers;

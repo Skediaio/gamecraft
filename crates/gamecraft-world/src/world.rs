@@ -738,7 +738,10 @@ impl World {
         self.entities.get(id)
     }
 
-    /// The entity with this id, to edit. Changing its `id` makes the world invalid.
+    /// The entity with this id, to edit. Changing its `id` makes the world invalid. Whoever
+    /// changes the `item`, `magazine` or `container` of an entity this way calls
+    /// [`World::resync_placement`] before the world is read again; the session does after
+    /// every command.
     pub fn entity_mut(&mut self, id: EntityId) -> Option<&mut Entity> {
         self.entities.get_mut(id)
     }
@@ -766,9 +769,19 @@ impl World {
     /// Removes an entity, and the entities that belong to it (its children, theirs, ...),
     /// and returns it. Its id is not handed out again.
     pub fn remove_entity(&mut self, id: EntityId) -> Option<Entity> {
+        if !self.entities.contains_key(id) {
+            return None;
+        }
+        // What a container holds goes with it, and an item leaves the slot it was in.
+        let mut gone: BTreeSet<EntityId> = BTreeSet::from([id]);
+        gone.extend(self.contents(id));
+        self.unlist_all(&gone);
         let removed = self.entities.remove(id)?;
         for child in self.descendants(id) {
             self.entities.remove(child);
+        }
+        for item in gone {
+            self.entities.remove(item);
         }
         Some(removed)
     }
@@ -797,6 +810,10 @@ impl World {
             }
             doomed.extend(next);
         }
+        // What a container holds goes with it, and an item leaves the slot it was in.
+        let held: Vec<EntityId> = doomed.iter().flat_map(|id| self.contents(*id)).collect();
+        doomed.extend(held);
+        self.unlist_all(&doomed);
         let count = doomed.len();
         for id in doomed {
             self.entities.remove(id);
@@ -1058,6 +1075,19 @@ impl World {
         let before = std::mem::replace(&mut next.prefabs, prefabs);
         if let Some(old) = old {
             next.follow_prefab(&before, &old, &prefab)?;
+            // The instances took components from the prefab without telling the index of the
+            // inventory.
+            let bears = |p: &Prefab| {
+                p.components.iter().any(|c| {
+                    matches!(
+                        c,
+                        Component::Item(_) | Component::Magazine(_) | Component::Container(_)
+                    )
+                })
+            };
+            if bears(&old) || bears(&prefab) {
+                next.entities.rebuild_placement();
+            }
         }
         *self = next;
         Ok(())
@@ -1297,7 +1327,8 @@ impl World {
         {
             return None;
         }
-        let changes = self.entities.changes(&before.entities)?;
+        let mut changes = self.entities.changes(&before.entities)?;
+        self.add_stowage_changes(before, &mut changes);
         let reparented = changes.changed.iter().any(|&key| {
             match (self.entities.get(key), before.entities.get(key)) {
                 (Some(now), Some(then)) => now.parent != then.parent,
@@ -1305,6 +1336,36 @@ impl World {
             }
         });
         (!reparented).then_some(changes)
+    }
+
+    /// An item that moved from a slot to another, or into or out of one, is not itself changed
+    /// (its container is), but what is derived from it is out of date: it was drawn or hit
+    /// and is not, or the other way round. Adds the items the changed and removed containers
+    /// list, before and after, to the changes.
+    fn add_stowage_changes(&self, before: &World, changes: &mut Changes) {
+        let (now, then) = (&self.entities.placement, &before.entities.placement);
+        if now.inventory.is_empty() && then.inventory.is_empty() {
+            return;
+        }
+        let mut extra: BTreeSet<EntityId> = BTreeSet::new();
+        for id in changes.changed.iter().chain(&changes.removed) {
+            for placement in [now, then] {
+                if let Some(items) = placement.listed.get(id) {
+                    extra.extend(items.iter().copied());
+                }
+            }
+        }
+        for id in extra {
+            if self.entities.contains_key(id) {
+                changes.changed.push(id);
+            } else if before.entities.contains_key(id) {
+                changes.removed.push(id);
+            }
+        }
+        changes.changed.sort_unstable();
+        changes.changed.dedup();
+        changes.removed.sort_unstable();
+        changes.removed.dedup();
     }
 
     /// Checks the document (see [`World::validate`]), or the change from a valid `before`
@@ -1398,6 +1459,12 @@ impl World {
                 self.entities.len()
             }
         };
+        // Where the items are: a world with no inventory has nothing to check.
+        if !self.entities.placement.inventory.is_empty()
+            || before.is_some_and(|b| !b.entities.placement.inventory.is_empty())
+        {
+            self.check_inventory()?;
+        }
         crate::scenario::validate(&self.vars, &self.objectives, &self.timers, &self.triggers)?;
         Ok(checked)
     }

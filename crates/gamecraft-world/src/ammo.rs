@@ -51,6 +51,11 @@ pub struct Ammo {
     /// Projectile diameter, millimetres.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diameter_mm: Option<f64>,
+    /// The mass of the whole cartridge (case, powder and projectile), kilograms, 0 to 1: what
+    /// a magazine adds per round to the mass it carries (`docs/design/inventory.md`). `null` or
+    /// absent counts 0, and `inventory.get` warns once per round.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cartridge_mass_kg: Option<f64>,
     /// Hard-material penetration factor; defaults to 1 (`null` is the default too).
     #[serde(
         default = "one",
@@ -239,6 +244,9 @@ impl Ammo {
                 format!("{} bytes", meta.as_json().len()),
                 "the JSON object must be at most 4096 bytes",
             ));
+        }
+        if let Some(kg) = self.cartridge_mass_kg {
+            ctx.range(self.field("cartridge_mass_kg"), kg, 0.0, 1.0, " kilograms")?;
         }
         // A projectile flies: its card is required and checked as a launcher's is. Nothing
         // flies from a blank or an inert round: the card is optional, and a number given is

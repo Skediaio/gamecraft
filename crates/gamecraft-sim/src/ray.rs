@@ -736,7 +736,8 @@ fn cast_among<'w>(
     // Roads are gathered in the one pass over the entities and cast against together after.
     let mut roads: Vec<(&Entity, &Road)> = Vec::new();
     for e in entities {
-        if (rules.skip)(e.id) {
+        // An item in a slot has no place in the world: no ray or projectile meets it.
+        if (rules.skip)(e.id) || world.is_stowed(e.id) {
             continue;
         }
         tested += 1;

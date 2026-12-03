@@ -1204,6 +1204,151 @@ const KINDS: &[Kind] = &[
         minimal: || json!({"type": "audio_zone", "environment": "street"}),
         example: || json!({"type": "audio_zone", "shape": "polygon", "polygon": [[-6, -8], [6, -8], [6, 8], [-6, 8]], "height_m": 3, "depth_m": 0.2, "environment": "interior_small", "priority": 2}),
     },
+    Kind {
+        kind: "item",
+        summary: "What a thing is as something to carry: its mass and volume, its tags (what a \
+                  slot's accept rule matches) and how it stacks. An item definition is a prefab \
+                  with this component; an instance differs by overrides. An item is in the world, \
+                  or in a slot of a container, where it has no position: it is not drawn, not hit \
+                  by rays or projectiles and not found by spatial queries. inventory.spawn, \
+                  inventory.move and inventory.get work with items.",
+        fields: ITEM_FIELDS,
+        minimal: || json!({"type": "item"}),
+        example: || json!({"type": "item", "mass_kg": 0.117, "volume_l": 0.25, "tags": ["magazine", "mag.a"], "stack_max": 1, "count": 1, "icon": "ui/icons/mag-a.png", "hold": {"draw_s": 1.2, "holster_s": 1.0}}),
+    },
+    Kind {
+        kind: "magazine",
+        summary: "The ordered rounds of a magazine or a belt, on an item: a run list whose first \
+                  entry fires first, at most `capacity` rounds. The mass of its rounds is added \
+                  to the item's, from each round's `cartridge_mass_kg` in the ammunition catalog. \
+                  Not yet connected to a launcher's own magazine.",
+        fields: MAGAZINE_FIELDS,
+        minimal: || json!({"type": "magazine"}),
+        example: || json!({"type": "magazine", "capacity": 30, "rounds": [{"ammo": "ball", "n": 25}, {"ammo": "tracer", "n": 5}], "feed": "belt", "pattern": [{"ammo": "ball", "n": 4}, {"ammo": "tracer", "n": 1}]}),
+    },
+    Kind {
+        kind: "container",
+        summary: "Named slots that hold items: a worn vest, a backpack, a crate, a character's \
+                  body. Each slot says which items it accepts (by tag), how much it holds in \
+                  count, litres and kilograms, and lists the ids of the items in it, which is the \
+                  one place an item's position is kept. Containers nest up to 4 deep and never \
+                  inside themselves. inventory.get lists one.",
+        fields: CONTAINER_FIELDS,
+        minimal: || json!({"type": "container"}),
+        example: || json!({"type": "container", "slots": [{"name": "mag_1", "accepts": {"all": ["mag.a"]}, "max_count": 2, "access_s": 0.8}, {"name": "main", "accepts": {"none": ["worn"]}, "max_volume_l": 25, "max_mass_kg": 20, "access_s": 4}], "lootable": "always"}),
+    },
+];
+
+const ITEM_FIELDS: &[Field] = &[
+    field(
+        "mass_kg",
+        "number",
+        Some("kg"),
+        "The item's own mass per unit, 0 to 10000. What it holds is added (inventory.get). Left \
+         out: 0.",
+    ),
+    field(
+        "volume_l",
+        "number",
+        Some("l"),
+        "The space one unit takes in a slot, 0 to 10000; fixed, also when it holds things. Left \
+         out: 0.",
+    ),
+    field(
+        "tags",
+        "[string]",
+        None,
+        "Free labels that accept rules match: at most 32, each 1 to 64 characters of a-z, 0-9, \
+         `.`, `_` and `-`, each once. Left out: none.",
+    ),
+    field(
+        "stack_max",
+        "integer",
+        None,
+        "1 for a single item; above 1 for what stacks (loose rounds, bandages), at most 100000. \
+         Left out: 1.",
+    ),
+    field(
+        "count",
+        "integer",
+        None,
+        "Units this instance is, 1 to `stack_max`; mass and volume are per unit. Left out: 1.",
+    ),
+    field(
+        "icon",
+        "string|null",
+        None,
+        "A pack image for a HUD or a screen, a relative path; left out or null: none. Written \
+         only when set.",
+    ),
+    field(
+        "hold",
+        "{draw_s, holster_s}",
+        Some("s"),
+        "How long it takes to bring it to the hands and to put it away, each 0 to 30 (default \
+         0.5): for items a weapon slot holds. Written only when set.",
+    ),
+];
+
+const MAGAZINE_FIELDS: &[Field] = &[
+    field(
+        "capacity",
+        "integer",
+        None,
+        "How many rounds it holds when full, 1 to 100000. Left out: 30.",
+    ),
+    field(
+        "rounds",
+        "[{ammo, n}]",
+        None,
+        "The rounds in firing order, run-length: the first entry fires first, `ammo` is an id of \
+         the pack's ammunition catalog, `n` from 1 to `capacity`; the sum of the `n` is at most \
+         `capacity`; `[]` is an empty magazine. Left out: filled from `pattern` when there is \
+         one (inventory.spawn writes the expansion into the instance), else empty. Written only \
+         when set.",
+    ),
+    field(
+        "feed",
+        "\"magazine\"|\"belt\"",
+        None,
+        "`magazine` or `belt`. Left out: `magazine`. Written only when it is `belt`.",
+    ),
+    field(
+        "pattern",
+        "[{ammo, n}]",
+        None,
+        "A run list repeated to fill `capacity` (a belt of four ball rounds and one tracer \
+         repeated), expanded into `rounds` at spawn; `rounds` wins when both are given. Written \
+         only when set.",
+    ),
+];
+
+const CONTAINER_FIELDS: &[Field] = &[
+    field(
+        "slots",
+        "[{name, accepts?, max_count?, max_volume_l?, max_mass_kg?, access_s?, worn?, weapon_key?, \
+         hidden?, items?}, ...]",
+        None,
+        "The named places that hold items, at most 64. Each: `name` (unique in the container, 1 \
+         to 64 characters of a-z, 0-9, `.`, `_` and `-`); `accepts`, an accept rule \
+         `{all?: [tags], any?: [tags], none?: [tags]}` (the item must have every tag of `all`, at \
+         least one of `any` when it lists any, and none of `none`; `{}`, the default, accepts \
+         everything); `max_count` (units, a stack counts its `count`), `max_volume_l` (the \
+         items' own volumes added, not recursive) and `max_mass_kg` (their carried masses, \
+         contents included), each left out for no limit; `access_s` (seconds a character needs \
+         to put in or take out one item, default 0); `worn`; `weapon_key` (1 to 8, a weapon \
+         slot); `hidden` (a screen leaves it out); `items`, the ids of the items in it in order, \
+         which is where an item is (instance data: inventory.move and inventory.spawn write it). \
+         Default none.",
+    ),
+    field(
+        "lootable",
+        "\"never\"|\"down\"|\"always\"",
+        None,
+        "Who may take things out: never, others while the owner is down (the default of a \
+         character), always (a crate). Left out: `never` for anything but a character. Written \
+         only when set.",
+    ),
 ];
 
 const WEAPONS_FIELDS: &[Field] = &[
