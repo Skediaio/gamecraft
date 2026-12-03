@@ -198,6 +198,50 @@ fn a_picture_receives_the_live_weapon_switch_and_its_progress() {
     assert_eq!(hands.switching, None);
 }
 
+#[test]
+fn a_picture_receives_the_part_states_of_the_visible_half_of_a_switch() {
+    let (mut h, seen) = host_with_pictures(host());
+    let added = ok(
+        &mut h,
+        "entity.add",
+        json!({"name": "Carrier", "at": [0, 0], "components": [
+            {"type": "character"},
+            {"type": "weapons", "slots": [
+                {"name": "first", "launcher": {"parts": {
+                    "cover": {"node": "first_cover", "states": {"closed": null, "open": "first_open"}}
+                }}},
+                {"name": "second", "switch_s": 0.8, "launcher": {"parts": {
+                    "cover": {"node": "second_cover", "states": {"closed": null, "open": "second_open"}}
+                }}}
+            ]}
+        ]}),
+    );
+    let id = EntityId(added["id"].as_u64().unwrap());
+    ok(&mut h, "sim.start", json!({}));
+    ok(
+        &mut h,
+        "launcher.part",
+        json!({"entity": "Carrier", "part": "cover", "state": "open"}),
+    );
+    ok(
+        &mut h,
+        "sim.input",
+        json!({"entity": "Carrier", "weapon": "next"}),
+    );
+    ok(&mut h, "sim.step", json!({"ticks": 13}));
+    ok(&mut h, "view.render", json!({}));
+    assert_eq!(
+        seen.borrow().last().unwrap().request.parts.held,
+        vec![(id, vec![part("first_cover", Some("first_open"))])]
+    );
+    ok(&mut h, "sim.step", json!({"ticks": 24}));
+    ok(&mut h, "view.render", json!({}));
+    assert_eq!(
+        seen.borrow().last().unwrap().request.parts.held,
+        vec![(id, vec![part("second_cover", None)])]
+    );
+}
+
 /// A camera of the world takes the picture: the request the renderer is handed names the
 /// entity, whichever way it was given, and nobody is left out.
 #[test]

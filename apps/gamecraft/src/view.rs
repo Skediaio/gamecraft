@@ -149,12 +149,10 @@ impl GameView {
         self.renderer.set_followed_character(game.player());
         self.renderer
             .set_hands(game.session().live().map_or_else(Default::default, |sim| {
-                world
-                    .entities()
-                    .filter_map(|entity| {
-                        let carried = sim.carried(entity.id)?;
-                        Some((
-                            entity.id,
+                sim.carried_weapons()
+                    .map(|(id, carried)| {
+                        (
+                            id,
                             gamecraft_render::held::Hands {
                                 active: carried.active,
                                 switching: carried.switching.map(|s| {
@@ -165,7 +163,7 @@ impl GameView {
                                     }
                                 }),
                             },
-                        ))
+                        )
                     })
                     .collect()
             }));

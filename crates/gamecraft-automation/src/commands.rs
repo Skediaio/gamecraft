@@ -764,18 +764,15 @@ impl Host {
             exposure,
             bodies,
             hands: self.session.live().map_or_else(Default::default, |sim| {
-                self.session
-                    .current_world()
-                    .entities()
-                    .filter_map(|entity| {
-                        let carried = sim.carried(entity.id)?;
-                        Some((
-                            entity.id,
+                sim.carried_weapons()
+                    .map(|(id, carried)| {
+                        (
+                            id,
                             crate::host::HandsState {
                                 active: carried.active,
                                 switching: carried.switching.map(|s| (s.from, s.to, s.progress())),
                             },
-                        ))
+                        )
                     })
                     .collect()
             }),
