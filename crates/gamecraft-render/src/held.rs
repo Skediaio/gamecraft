@@ -619,13 +619,13 @@ impl Hands {
     /// lowered (the first half), then the slot drawn while it is raised; else the slot in the
     /// hands.
     pub fn held(&self) -> usize {
-        self.switching.map_or(self.active, Switch::held)
+        self.switching.map_or(self.active, |switch| switch.held())
     }
 
     /// How far the weapon in the hands is lowered over the switch, 0 to 1: nothing without a
     /// switch ([`Switch::lowered`]).
     pub fn lower(&self) -> f64 {
-        self.switching.map_or(0.0, Switch::lowered)
+        self.switching.map_or(0.0, |switch| switch.lowered())
     }
 }
 
@@ -708,23 +708,30 @@ pub struct Carried {
 /// index; `None`, the document's `active`): nothing mounted on the character's model is held
 /// then, and a slot without a model holds nothing. Any other entity holds the first model
 /// mounted on its own model, in the order of the file, with all that is mounted on it.
-pub fn carried(world: &World, entity: &Entity, slot: Option<usize>) -> Option<Carried> {
+pub fn carried(world: &World, entity: &Entity) -> Option<Carried> {
+    carried_in(world, entity, None)
+}
+
+/// What `entity` carries in `slot`, or in its document's active slot when `slot` is absent.
+pub fn carried_in(world: &World, entity: &Entity, slot: Option<usize>) -> Option<Carried> {
     let model = entity.model()?;
     if let Some(weapons) = entity.weapons() {
         let index = slot.unwrap_or(weapons.active);
         let slot = weapons.slots.get(index)?;
         let asset = slot.model.as_deref()?;
-        let hold = world
-            .model_held(asset)
-            .map_or_else(Hold::default, HeldModel::hold);
+        let measured = world.model_held(asset);
+        let hold = measured.map_or_else(Hold::default, HeldModel::hold);
+        let lens = measured.and_then(|m| m.lens_m);
         return Some(Carried {
             weapon: Mount::Slot(index),
             hold,
-            sight_m: hold.sight_m,
+            sight_m: lens.unwrap_or(hold.sight_m),
             muzzle_m: muzzle_of_asset(world, asset),
-            sight_is_lens: false,
+            sight_is_lens: lens.is_some(),
             focus_hip: hold.focus,
-            focus_sight: hold.focus,
+            focus_sight: measured
+                .and_then(|m| lens.and(m.lens_focus))
+                .unwrap_or(hold.focus),
         });
     }
     let shown = attachments::shown(model);
@@ -822,10 +829,7 @@ fn muzzle_of(
 /// The muzzle of the model asset `asset` on its own, in its own axes: its `muzzle` socket, else
 /// the front of its box. `None` when neither is known.
 fn muzzle_of_asset(world: &World, asset: &str) -> Option<[f64; 3]> {
-    if let Some(muzzle) = world
-        .model_sockets(asset)
-        .and_then(|s| s.get("muzzle"))
-    {
+    if let Some(muzzle) = world.model_sockets(asset).and_then(|s| s.get("muzzle")) {
         return Some(socket_frame(muzzle).w_axis.truncate().to_array());
     }
     world.model_bounds(asset).and_then(front_of_box)
@@ -890,6 +894,24 @@ mod tests {
         assert!((up.w_axis.y - over.w_axis.y - LOWER_M).abs() < 1e-9);
         assert!(lowered(f64::NAN).is_none());
         assert_eq!(Held::at(0.0, [0.0; 2], 0.0, 0.0).lower, 0.0);
+    }
+
+    #[test]
+    fn a_switch_selects_the_visible_slot_and_lowers_only_between_ends() {
+        let mut switch = Switch {
+            from: 0,
+            to: 1,
+            progress: 0.0,
+        };
+        assert_eq!((switch.held(), switch.lowered()), (0, 0.0));
+        switch.progress = 0.25;
+        assert_eq!((switch.held(), switch.lowered()), (0, 0.5));
+        switch.progress = 0.5;
+        assert_eq!((switch.held(), switch.lowered()), (1, 1.0));
+        switch.progress = 1.0;
+        assert_eq!((switch.held(), switch.lowered()), (1, 0.0));
+        switch.progress = f64::NAN;
+        assert_eq!(switch.lowered(), 0.0);
     }
 
     #[test]

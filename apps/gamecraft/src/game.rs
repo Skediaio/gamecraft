@@ -1358,7 +1358,16 @@ impl Game {
     fn carried(&self) -> Option<Carried> {
         let world = self.session().current_world();
         let entity = world.entity(self.player()?)?;
-        gamecraft_render::held::carried(world, entity)
+        let slot = self
+            .session()
+            .live()
+            .and_then(|sim| sim.carried(entity.id))
+            .map(|carried| {
+                carried.switching.map_or(carried.active, |s| {
+                    if s.progress() < 0.5 { s.from } else { s.to }
+                })
+            });
+        gamecraft_render::held::carried_in(world, entity, slot)
     }
 
     /// A ray cast in the running world as the engine's queries cast one: from a point along a

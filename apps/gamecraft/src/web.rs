@@ -208,13 +208,19 @@ fn assets_base() -> Option<String> {
 pub async fn load_assets(world: &mut World) -> Vec<(String, Vec<u8>)> {
     let used: std::collections::BTreeSet<String> = world
         .entities()
-        .filter_map(|e| e.model())
-        .flat_map(|m| {
-            std::iter::once(m.asset.clone()).chain(
-                gamecraft_world::attachments::shown(m)
-                    .into_iter()
-                    .map(|a| a.asset.clone()),
-            )
+        .flat_map(|e| {
+            let models = e.model().into_iter().flat_map(|m| {
+                std::iter::once(m.asset.clone()).chain(
+                    gamecraft_world::attachments::shown(m)
+                        .into_iter()
+                        .map(|a| a.asset.clone()),
+                )
+            });
+            let slots = e
+                .weapons()
+                .into_iter()
+                .flat_map(|w| w.slots.iter().filter_map(|s| s.model.clone()));
+            models.chain(slots)
         })
         .collect();
     let Some(base) = assets_base().filter(|_| !used.is_empty()) else {
@@ -231,6 +237,7 @@ pub async fn load_assets(world: &mut World) -> Vec<(String, Vec<u8>)> {
     world.set_model_bounds(loaded.bounds);
     world.set_model_parts(loaded.parts, loaded.materials);
     world.set_model_sockets(loaded.sockets);
+    world.set_model_holds(loaded.held);
     world.set_model_nodes(loaded.nodes);
     let mut files = loaded.files;
     // The images of the views of their own the attachments declare (an overlay, a compass

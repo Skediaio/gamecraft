@@ -35,6 +35,7 @@ binary_id(=gamecraft-render::parts) |
 binary_id(=gamecraft-render::reticle) |
 binary_id(=gamecraft-render::shadow_in_the_air) |
 binary_id(=gamecraft-render::skinned) |
+binary_id(=gamecraft-render::slots) |
 binary_id(=gamecraft-render::sync_cost) |
 binary_id(=gamecraft-render::vault_picture) |
 binary_id(=gamecraft-render::water) |

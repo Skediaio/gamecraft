@@ -152,6 +152,23 @@ impl Pictures for GpuPictures {
         let refollowed = gpu.followed != followed;
         gpu.followed = followed;
         gpu.renderer.set_followed_character(followed);
+        gpu.renderer.set_hands(
+            request
+                .hands
+                .iter()
+                .map(|(&id, hands)| {
+                    (
+                        id,
+                        gamecraft_render::held::Hands {
+                            active: hands.active,
+                            switching: hands.switching.map(|(from, to, progress)| {
+                                gamecraft_render::held::Switch { from, to, progress }
+                            }),
+                        },
+                    )
+                })
+                .collect(),
+        );
         let rehidden = gpu.hidden != request.hidden;
         gpu.hidden = request.hidden;
         if rehidden {

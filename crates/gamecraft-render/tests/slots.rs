@@ -23,15 +23,12 @@
 )]
 
 use gamecraft_math::{DVec3, deg_to_rad};
-use gamecraft_render::held::{AIM_FOV_SHARE, Held, fov_deg};
-use gamecraft_render::{
-    Camera, Picture, PictureRequest, WorldRenderer, encode_png, headless_gpu,
-};
+use gamecraft_render::held::{AIM_FOV_SHARE, Hands, Held, Switch, fov_deg};
+use gamecraft_render::{Camera, Picture, PictureRequest, WorldRenderer, encode_png, headless_gpu};
 use gamecraft_world::attachments::{Attachment, Socket};
 use gamecraft_world::held::HeldModels;
 use gamecraft_world::{
-    Character, Component, EntityDraft, EntityId, Launcher, Model, Terrain, TerrainSource,
-    WeaponSlot, Weapons, World,
+    Component, EntityDraft, Launcher, Model, Terrain, TerrainSource, WeaponSlot, Weapons, World,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -121,7 +118,12 @@ const SIDEARM: [f64; 3] = [0.5, 0.1, 0.08];
 const LENS: [f64; 3] = [0.8, 0.04, 0.03];
 
 /// A quarter turn about X, as `[x, y, z, w]`: a model mounted with it has its forward up.
-const UP: [f64; 4] = [std::f64::consts::FRAC_1_SQRT_2, 0.0, 0.0, std::f64::consts::FRAC_1_SQRT_2];
+const UP: [f64; 4] = [
+    std::f64::consts::FRAC_1_SQRT_2,
+    0.0,
+    0.0,
+    std::f64::consts::FRAC_1_SQRT_2,
+];
 /// The other quarter turn about X: a model mounted with it has its forward down.
 const DOWN: [f64; 4] = [
     -std::f64::consts::FRAC_1_SQRT_2,
@@ -138,8 +140,8 @@ fn soldier() -> Vec<u8> {
     glb(&[
         Part::cube("body", [0.0, 0.0, 0.0], [0.5, 1.8, 0.3], BODY),
         Part::empty("socket_rifle", [0.0, 1.5, -0.1]),
-        Part::empty("socket_back", [-0.08, 1.25, 0.19]).turned(UP),
-        Part::empty("socket_hip", [0.2, 0.95, 0.02]).turned(DOWN),
+        Part::empty("socket_back", [-0.08, 1.55, 0.19]).turned(UP),
+        Part::empty("socket_hip", [0.30, 0.95, 0.02]).turned(DOWN),
         Part::empty("socket_hands", [0.12, 1.25, -0.3]),
     ])
 }
@@ -270,7 +272,8 @@ fn glb(parts: &[Part]) -> Vec<u8> {
     gamecraft_project::textures::pack_glb(&serde_json::to_vec(&doc).unwrap(), Some(&bin)).unwrap()
 }
 
-const FILES: [(&str, fn() -> Vec<u8>); 3] = [
+type ModelFile = (&'static str, fn() -> Vec<u8>);
+const FILES: [ModelFile; 3] = [
     ("models/soldier.glb", soldier),
     ("models/rifle.glb", rifle),
     ("models/sidearm.glb", sidearm),
@@ -283,9 +286,13 @@ fn measure() -> (BTreeMap<String, BTreeMap<String, Socket>>, HeldModels) {
     let mut held = HeldModels::new();
     for (path, bytes) in FILES {
         let summary = gamecraft_project::inspect(&bytes(), &|_: &str| None).unwrap();
-        assert!(summary.warnings().is_empty(), "{path}: {:?}", summary.warnings());
+        assert!(
+            summary.warnings().is_empty(),
+            "{path}: {:?}",
+            summary.warnings()
+        );
+        sockets.insert(path.to_string(), summary.sockets.clone());
         if path.contains("soldier") {
-            sockets.insert(path.to_string(), summary.sockets.clone());
             assert!(summary.held.is_empty(), "{path}: a body declares no hold");
         } else {
             assert!(!summary.held.is_empty(), "{path} declares no hold");
@@ -494,8 +501,8 @@ fn region(camera: &Camera, from: [f64; 3], to: [f64; 3], pad: f64) -> (u32, u32,
 /// rifle held at the chest reaches 50 cm ahead, on the back 50 cm up; the sidearm held in the
 /// hands reaches 16 cm ahead, on the hip 16 cm down.
 const CHEST: [f64; 3] = [0.0, 1.5, -0.1];
-const BACK: [f64; 3] = [-0.08, 1.25, 0.19];
-const HIP: [f64; 3] = [0.2, 0.95, 0.02];
+const BACK: [f64; 3] = [-0.08, 1.55, 0.19];
+const HIP: [f64; 3] = [0.30, 0.95, 0.02];
 const HANDS: [f64; 3] = [0.12, 1.25, -0.3];
 
 /// The picture of `carry` from `camera`, after the renderer followed the soldier and hid its
@@ -540,7 +547,10 @@ fn the_slot_in_the_hands_is_held_and_the_other_is_stowed_at_its_socket() {
         pixel(&rifle, cx, cy)
     );
     let rifle_px = changed(&rifle, &free, cx, cy, WIDTH, HEIGHT);
-    assert!(rifle_px > 3000, "the rifle is held, lower right: {rifle_px}");
+    assert!(
+        rifle_px > 3000,
+        "the rifle is held, lower right: {rifle_px}"
+    );
     assert_eq!(
         changed(&rifle, &free, 0, 0, cx, cy),
         0,
@@ -568,12 +578,7 @@ fn the_slot_in_the_hands_is_held_and_the_other_is_stowed_at_its_socket() {
     save("render-slots-outside-bare.png", &bare);
     let view = side();
     let chest = region(&view, CHEST, [CHEST[0], CHEST[1], CHEST[2] - 0.5], 20.0);
-    let back = region(
-        &view,
-        BACK,
-        [BACK[0], BACK[1] + 0.5, BACK[2]],
-        20.0,
-    );
+    let back = region(&view, BACK, [BACK[0], BACK[1] + 0.5, BACK[2]], 20.0);
     let hip = region(&view, HIP, [HIP[0], HIP[1] - 0.16, HIP[2]], 20.0);
     let hands = region(&view, HANDS, [HANDS[0], HANDS[1], HANDS[2] - 0.16], 20.0);
     let rifle_out = show(&mut r, Carry::Slots(0), false, None, view);
@@ -584,7 +589,8 @@ fn the_slot_in_the_hands_is_held_and_the_other_is_stowed_at_its_socket() {
     );
     assert!(
         changed(&rifle_out, &bare, hip.0, hip.1, hip.2, hip.3) > 30,
-        "the sidearm is on the hip"
+        "the sidearm is on the hip: {} pixels",
+        changed(&rifle_out, &bare, hip.0, hip.1, hip.2, hip.3)
     );
     assert_eq!(
         changed(&rifle_out, &bare, hands.0, hands.1, hands.2, hands.3),
@@ -620,6 +626,7 @@ fn a_plain_launcher_with_the_rifle_mounted_draws_as_before() {
     for (path, bytes) in FILES {
         r.provide_asset(path, bytes());
     }
+
     let (cx, cy) = (WIDTH / 2, HEIGHT / 2);
     // The numbers of tests/held.rs's first picture, on the same soldier and rifle.
     let free = show(&mut r, Carry::Bare, true, None, eyes(false));
@@ -628,7 +635,13 @@ fn a_plain_launcher_with_the_rifle_mounted_draws_as_before() {
     assert!(close(pixel(&hip, cx, cy), pixel(&free, cx, cy), 0.02));
     assert!(changed(&hip, &free, cx, cy, WIDTH, HEIGHT) > 3000);
     assert_eq!(changed(&hip, &free, 0, 0, cx, cy), 0);
-    let irons = show(&mut r, Carry::Mounted, true, Some(Held::settled(true)), eyes(true));
+    let irons = show(
+        &mut r,
+        Carry::Mounted,
+        true,
+        Some(Held::settled(true)),
+        eyes(true),
+    );
     save("render-slots-mounted-aim.png", &irons);
     let under = pixel(&irons, cx, cy + 6);
     assert!(under[2] < under[0] + 0.03 && under[0] < 0.7, "{under:?}");
@@ -640,4 +653,50 @@ fn a_plain_launcher_with_the_rifle_mounted_draws_as_before() {
         close(pixel(&irons, 440, 306), pixel(&free, 440, 306), 0.02),
         "the weapon left the hip"
     );
+}
+
+#[test]
+fn switching_lowers_the_weapon_in_the_hands() {
+    let Some((_guard, mut r)) = renderer() else {
+        return;
+    };
+    r.resize(WIDTH, HEIGHT);
+    for (path, bytes) in FILES {
+        r.provide_asset(path, bytes());
+    }
+
+    let free = show(&mut r, Carry::Bare, true, None, eyes(false));
+    let rest = show(&mut r, Carry::Slots(0), true, Some(Held::HIP), eyes(false));
+    let (world, _) = world(Carry::Slots(0));
+    let id = world.entities().next().unwrap().id;
+    r.set_hands(BTreeMap::from([(
+        id,
+        Hands {
+            active: 1,
+            switching: Some(Switch {
+                from: 0,
+                to: 1,
+                progress: 0.25,
+            }),
+        },
+    )]));
+    let lowered = shoot(&mut r, eyes(false));
+    save("render-slots-switch-lowered.png", &lowered);
+    let rest_y = centroid_y(&rest, &free, WIDTH / 2, HEIGHT / 2, WIDTH, HEIGHT).unwrap();
+    let lower_y = centroid_y(&lowered, &free, WIDTH / 2, HEIGHT / 2, WIDTH, HEIGHT).unwrap();
+    assert!(lower_y > rest_y, "rest {rest_y}, lowered {lower_y}");
+}
+
+#[test]
+fn each_slot_uses_its_own_sight_and_muzzle() {
+    let (scene, _) = world(Carry::Slots(0));
+    let entity = scene.entities().next().unwrap();
+    let rifle = gamecraft_render::held::carried_in(&scene, entity, Some(0)).unwrap();
+    let sidearm = gamecraft_render::held::carried_in(&scene, entity, Some(1)).unwrap();
+    assert!(sidearm.sight_is_lens);
+    assert_ne!(rifle.muzzle_m, sidearm.muzzle_m);
+    assert!(rifle.muzzle_m.is_some());
+    assert!(sidearm.muzzle_m.is_some());
+    let (bare, _) = world(Carry::Bare);
+    assert!(gamecraft_render::held::carried(&bare, bare.entities().next().unwrap()).is_none());
 }

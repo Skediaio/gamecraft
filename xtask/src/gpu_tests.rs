@@ -85,6 +85,7 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-render", "reticle", 2),
     gpu("gamecraft-render", "shadow_in_the_air", 1),
     gpu("gamecraft-render", "skinned", 17),
+    gpu("gamecraft-render", "slots", 4),
     gpu("gamecraft-render", "sync_cost", 2),
     gpu("gamecraft-render", "vault_picture", 1),
     gpu("gamecraft-render", "water", 1),
