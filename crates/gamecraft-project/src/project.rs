@@ -1,7 +1,7 @@
 //! A project: a root pack and its dependencies, layered into one world, with where everything
 //! came from, so that a changed world is written back to the files it belongs to.
 
-use crate::assets::{PackAsset, check_assets};
+use crate::assets::{License, PackAsset, check_assets, check_font_uses, font_only_error};
 use crate::cells::{Cell, cell_path, check_cell_size};
 use crate::fields::{PROJECT_KEYS, WORLD_FORMAT, WORLD_KEYS, diff, world_fields};
 use crate::layer::{Entry, Layer, LayerEntity, LayerFiles};
@@ -208,9 +208,35 @@ pub fn pack_assets(
             .ok_or_else(|| ProjectError::new(format!("the pack `{id}` is missing")))?;
         sources.push((id.as_str(), source.location.as_str(), check_assets(source)?));
     }
-    Ok(merged_assets(sources.iter().map(
-        |(id, location, assets)| (*id, *location, assets.iter()),
-    )))
+    let assets = merged_assets(
+        sources
+            .iter()
+            .map(|(id, location, assets)| (*id, *location, assets.iter())),
+    );
+    check_map_fonts(order.iter().filter_map(|id| manifests.get(id)), &assets)?;
+    Ok(assets)
+}
+
+fn check_map_fonts<'a>(
+    manifests: impl Iterator<Item = &'a Manifest>,
+    assets: &BTreeMap<String, ProjectAsset>,
+) -> Result<(), ProjectError> {
+    let sheets: BTreeMap<_, _> = manifests
+        .flat_map(|manifest| manifest.maps.iter().enumerate())
+        .map(|(index, sheet)| (sheet.name.as_str(), (index, sheet)))
+        .collect();
+    for (index, sheet) in sheets.into_values() {
+        if assets
+            .get(&sheet.image)
+            .is_some_and(|a| a.asset.record.license == License::Ofl)
+        {
+            return Err(font_only_error(
+                &sheet.image,
+                &format!("maps[{index}].image ({})", sheet.name),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The assets of packs in load order, by path inside `assets/`: a later pack's replaces an
@@ -340,6 +366,19 @@ impl Project {
                     .map(|p| (p.manifest.id.as_str(), p.location.as_str(), p.assets.iter())),
             ),
         };
+        check_map_fonts(parsed.iter().map(|p| &p.manifest), &project.assets)?;
+        if project
+            .assets
+            .values()
+            .any(|a| a.asset.record.license == License::Ofl)
+        {
+            check_font_uses(&world, |path| {
+                project
+                    .assets
+                    .get(path)
+                    .is_some_and(|a| a.asset.record.license == License::Ofl)
+            })?;
+        }
         drop(all);
         let Some(root) = parsed.last_mut() else {
             return Err(ProjectError::new("the project has no packs"));

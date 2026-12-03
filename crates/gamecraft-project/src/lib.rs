@@ -23,7 +23,7 @@
 //! stable, and saving an unchanged world writes nothing.
 //!
 //! A pack's **assets** live under `assets/`, each with a licence record beside it
-//! ([`assets`]: CC0 or CC-BY only); [`Project::assets`] gives the assets of all packs, a later
+//! ([`assets`]: CC0, CC-BY or OFL for bitmap fonts); [`Project::assets`] gives the assets of all packs, a later
 //! pack's asset replacing an earlier one's of the same path. [`model::inspect`] reads a glTF
 //! model's triangle count and bounding box from its bytes, and [`model::resolve_uri`] names the
 //! file a model refers to inside `assets/`. Its **levels of detail** ([`lod`]: the

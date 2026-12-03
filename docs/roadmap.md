@@ -253,6 +253,8 @@ the project's `ENGINE-WISHLIST.md`):
   2026-11-27: `asset.reimport` brings the models a pack already held into the store in place
   (`gamecraft-cli asset reimport DIR`, `--dry-run` to measure first); running it on the showcase
   pack is the developer's call.
+- Pack bitmap fonts can record `OFL-1.1` for held views and map sheets, with copyright notices
+  in `asset.credits`: done 2026-12-03.
 - ~~**Distance LOD and culling for models**~~: done 2026-11-25. A glTF model's levels
   (`_LOD<n>` names, `MSFT_lod`) are drawn by distance and the model is culled beyond a draw
   distance, both from the file (`asset.extras.gamecraft`, `MSFT_screencoverage`), the

@@ -1196,6 +1196,7 @@ impl Host {
                     warnings,
                     ammo,
                 } = opened;
+                crate::assets::check_world_fonts(&world, &catalog)?;
                 self.controls.set_pack(controls);
                 let count = catalog.len();
                 world.set_ammo_catalog(ammo);
