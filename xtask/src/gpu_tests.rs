@@ -90,6 +90,7 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-render", "flashlight", 55),
     gpu("gamecraft-render", "fp_loose", 790),
     gpu("gamecraft-render", "gpu", 828),
+    gpu("gamecraft-render", "ground_bounce", 60),
     gpu("gamecraft-render", "held", 693),
     gpu("gamecraft-render", "held_view", 339),
     gpu("gamecraft-render", "horizon_blocks", 194),

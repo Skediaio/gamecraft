@@ -479,3 +479,51 @@ fn environment_set_takes_whether_the_night_is_dark_and_null_follows_the_clock() 
         "{spec:?}"
     );
 }
+
+#[test]
+fn environment_set_takes_a_ground_albedo_and_null_clears_it() {
+    let mut s = example();
+    assert_eq!(s.document().environment.ground_albedo, None);
+    let r = run(
+        &mut s,
+        "environment.set",
+        json!({"ground_albedo": [0.45, 0.36, 0.25]}),
+    );
+    assert_eq!(
+        s.document().environment.ground_albedo,
+        Some([0.45, 0.36, 0.25])
+    );
+    assert_eq!(r["environment"]["ground_albedo"], json!([0.45, 0.36, 0.25]));
+    let text = s.document().to_json().unwrap();
+    let back = World::from_json(&text).unwrap();
+    assert_eq!(back.environment.ground_albedo, Some([0.45, 0.36, 0.25]));
+    // On a running world too: it has the albedo at once.
+    let mut p = playing();
+    run(
+        &mut p,
+        "environment.set",
+        json!({"ground_albedo": [0.2, 0.2, 0.2]}),
+    );
+    assert_eq!(
+        p.current_world().environment.ground_albedo,
+        Some([0.2, 0.2, 0.2])
+    );
+    let r = run(&mut s, "environment.set", json!({"ground_albedo": null}));
+    assert_eq!(s.document().environment.ground_albedo, None);
+    assert_eq!(r["environment"]["ground_albedo"], Value::Null);
+    assert!(!s.document().to_json().unwrap().contains("ground_albedo"));
+    // Out of range or the wrong shape: refused, naming the parameter, nothing changes.
+    refuse(
+        &mut s,
+        "environment.set",
+        json!({"ground_albedo": [0.4, 1.5, 0.2]}),
+        &["environment.ground_albedo[1]", "0 to 1"],
+    );
+    refuse(
+        &mut s,
+        "environment.set",
+        json!({"ground_albedo": [0.4, 0.2]}),
+        &["`ground_albedo` must be [r, g, b]"],
+    );
+    assert_eq!(s.document().environment.ground_albedo, None);
+}

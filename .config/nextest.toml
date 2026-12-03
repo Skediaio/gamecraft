@@ -22,6 +22,7 @@ binary_id(=gamecraft-render::far_shadows) |
 binary_id(=gamecraft-render::flashlight) |
 binary_id(=gamecraft-render::fp_loose) |
 binary_id(=gamecraft-render::gpu) |
+binary_id(=gamecraft-render::ground_bounce) |
 binary_id(=gamecraft-render::held) |
 binary_id(=gamecraft-render::held_view) |
 binary_id(=gamecraft-render::horizon_blocks) |

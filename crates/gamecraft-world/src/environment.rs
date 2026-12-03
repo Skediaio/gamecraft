@@ -85,6 +85,13 @@ pub struct Environment {
     /// before, or to make a world without a clock dark ([`Environment::night_is_dark`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dark_night: Option<bool>,
+    /// The albedo of the ground that bounces sun and sky light up into the shade and into
+    /// the ambient light, linear red, green, blue, each 0 to 1 (warm sand is about
+    /// `[0.45, 0.36, 0.25]`). `None` (the default, written only when set): the renderer's own
+    /// choice, the colour of the endless ground, else a 0.2 grey. A picture's shadows take
+    /// the colour of this bounce.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ground_albedo: Option<[f64; 3]>,
 }
 
 /// The time scale of a world whose clock runs at the rate of real time.
@@ -131,6 +138,7 @@ impl Default for Environment {
             utc_offset_h: 0.0,
             time_scale: REAL_TIME_SCALE,
             dark_night: None,
+            ground_albedo: None,
         }
     }
 }
@@ -417,6 +425,17 @@ impl Environment {
             TIME_SCALE_MAX,
             " game seconds per real second",
         )?;
+        if let Some(albedo) = &self.ground_albedo {
+            for (i, v) in albedo.iter().enumerate() {
+                ctx.range(
+                    format!("environment.ground_albedo[{i}]"),
+                    *v,
+                    0.0,
+                    1.0,
+                    " (linear reflectance)",
+                )?;
+            }
+        }
         Ok(())
     }
 }

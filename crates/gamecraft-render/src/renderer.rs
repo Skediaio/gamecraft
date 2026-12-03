@@ -4937,6 +4937,12 @@ impl WorldRenderer {
             overcast: f32::from(u8::from(light::overcast(env.cloud_cover))),
             ..vc::Clouds::default()
         });
+        // The ground's bounce into the shade: the world's own albedo, else the renderer's
+        // (the endless ground's colour, a 0.2 grey without).
+        r.set_bounce_albedo(
+            env.ground_albedo
+                .map(|a| a.map(|c| c.clamp(0.0, 1.0) as f32)),
+        );
         r.set_mist(env.mist as f32);
         r.set_wet(env.rain as f32, env.rain as f32);
         let [x, y, z] = light::wind_towards(env.wind_direction_deg);

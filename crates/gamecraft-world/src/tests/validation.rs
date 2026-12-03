@@ -174,6 +174,16 @@ fn cases() -> Vec<(&'static str, Mutation, &'static [&'static str])> {
             &["environment.rain"],
         ),
         (
+            "ground albedo above one",
+            |w| w.environment.ground_albedo = Some([0.4, 1.5, 0.2]),
+            &["environment.ground_albedo[1]", "0 to 1"],
+        ),
+        (
+            "ground albedo not a number",
+            |w| w.environment.ground_albedo = Some([f64::NAN, 0.3, 0.2]),
+            &["environment.ground_albedo[0]", "finite"],
+        ),
+        (
             "exposure too many stops",
             |w| w.environment.exposure = -9.0,
             &["environment.exposure", "-8 to 8 stops"],
