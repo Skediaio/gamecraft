@@ -13,9 +13,22 @@ The VisionCraft crates are fetched by Cargo from <https://github.com/Skediaio/vi
 
 ## Checks
 
+| Tier | Command | When |
+|---|---|---|
+| T0 | `cargo xtask check` | After every edit round: apply fmt, then clippy. |
+| T1 | `cargo xtask ci-fast` | Before a commit: fmt check, clippy, non-GPU tests, layers and wasm. |
+| T1g | `cargo xtask ci-gpu [--only <binary>...]` | When the diff touches `gamecraft-render`, the window or the CLI's pictures. |
+| T2 | `cargo xtask ci` | Full gate, once per integration batch by the orchestrator, never per task. |
+
+`ci --no-gpu-tests` is an alias for T1. `ci-gpu` runs all picture binaries by default;
+`--only` selects one or more names, repeated or space-separated. Use `package::binary` to
+disambiguate; a bare name selects all matching binaries. CI runs T1 and four GPU shards.
+Optionally `cargo xtask ci --nextest` uses [cargo-nextest](https://nexte.st/docs/installation/)
+for tests and runs doc tests separately. Install it with `cargo install cargo-nextest --locked`;
+it is not required in CI. The `gate` profile limits GPU tests to two at a time; update its
+filter in `.config/nextest.toml` along with the GPU list in `xtask/src/gpu_tests.rs`.
+
 ```sh
-cargo xtask ci        # fmt, clippy, tests, layers, wasm: the gate
-cargo xtask ci --no-gpu-tests   # the same without the picture tests (CI's `check` job)
 cargo xtask gpu-tests --shard 1/4   # a fourth of the picture tests (CI's `gpu-tests` job)
 cargo xtask layers    # the layering and dependency rules of AGENTS.md
 cargo xtask wasm      # cargo check for wasm32-unknown-unknown, layers L0 to L4 and the window app
