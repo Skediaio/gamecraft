@@ -412,6 +412,19 @@ fn a_folder_that_may_not_be_written_is_only_read() {
     );
 }
 
+#[test]
+fn a_new_renderer_compiles_its_pipelines_once() {
+    let Some((_guard, device, queue)) = gpu() else {
+        return;
+    };
+    let r = renderer(device, queue);
+    assert_eq!(
+        r.pipeline_builds(),
+        1,
+        "made for the quality the renderer starts with, none for another shading kept beside \n         them: on a software adapter a set of pipelines holds close to 700 MB"
+    );
+}
+
 /// A texture a live frame can be drawn into, 64 by 36.
 fn target(device: &wgpu::Device) -> wgpu::TextureView {
     device
