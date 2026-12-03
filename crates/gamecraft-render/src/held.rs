@@ -541,13 +541,145 @@ pub fn root_frame(eye: DVec3, forward: DVec3, held: Held, hold: &Hold) -> Option
     )
 }
 
-/// What a character carries, for the first person: its weapon (the first model mounted on the
-/// character's own model, in the order of the file, with all that is mounted on it), how the
-/// weapon is held, and the point it is aimed on.
+/// Where a shown model asset sits on an entity: the entity's own model, one of its
+/// attachments, or the model of a slot of its `weapons` at a socket of its model
+/// (`docs/design/held-weapon.md`, *Carried in slots*).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Mount {
+    /// The entity's own model.
+    Own,
+    /// An attachment ([`gamecraft_world::attachments`]): the chain of socket names from the
+    /// entity's model, one per step of the mount.
+    Attached(Vec<String>),
+    /// The model of slot `index` of the entity's `weapons`
+    /// ([`gamecraft_world::WeaponSlot::model`]), at the socket of the entity's model the slot
+    /// is at: its `held_socket` while the slot is the one in the hands, else its
+    /// `stowed_socket`. Nowhere while that socket is not declared.
+    Slot(usize),
+}
+
+impl Mount {
+    /// Whether this is the entity's own model.
+    pub fn is_own(&self) -> bool {
+        matches!(self, Mount::Own)
+    }
+
+    /// The attachment's chain of socket names; empty for the entity's own model and for a
+    /// slot's model.
+    pub fn path(&self) -> &[String] {
+        match self {
+            Mount::Own | Mount::Slot(_) => &[],
+            Mount::Attached(path) => path,
+        }
+    }
+
+    /// The slot whose model this shows, if it is a slot's.
+    pub fn slot(&self) -> Option<usize> {
+        match self {
+            Mount::Slot(index) => Some(*index),
+            _ => None,
+        }
+    }
+}
+
+/// The weapons a character has in its hands while the world plays, as the host hands them over
+/// from the simulation (`gamecraft_sim::Carried`): the slot in its hands, and the switch under
+/// way, if any. A character the host names none for is on its document's `active` slot,
+/// switching nothing.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Hands {
+    /// The slot in the hands: the document's `active` until a switch moves it.
+    pub active: usize,
+    /// The switch under way.
+    pub switching: Option<Switch>,
+}
+
+/// A switch under way (the `switch_s` of the slot drawn): the slot put away, the slot drawn,
+/// and how far it has gone.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Switch {
+    /// The slot put away.
+    pub from: usize,
+    /// The slot drawn: the one in the hands from the simulation's first tick of the switch.
+    pub to: usize,
+    /// How far the switch has gone: 0 when it began, 1 when the slot drawn can fire.
+    pub progress: f64,
+}
+
+impl Hands {
+    /// On the document's word: slot `active` in the hands, switching nothing.
+    pub const fn on_document(active: usize) -> Hands {
+        Hands {
+            active,
+            switching: None,
+        }
+    }
+
+    /// The slot the picture holds: over a switch, the slot put away while the weapon is
+    /// lowered (the first half), then the slot drawn while it is raised; else the slot in the
+    /// hands.
+    pub fn held(&self) -> usize {
+        self.switching.map_or(self.active, Switch::held)
+    }
+
+    /// How far the weapon in the hands is lowered over the switch, 0 to 1: nothing without a
+    /// switch ([`Switch::lowered`]).
+    pub fn lower(&self) -> f64 {
+        self.switching.map_or(0.0, Switch::lowered)
+    }
+}
+
+impl Switch {
+    /// The slot the picture holds at this point of the switch: the slot put away until its
+    /// half, the slot drawn from it.
+    pub fn held(&self) -> usize {
+        if self.progress < 0.5 {
+            self.from
+        } else {
+            self.to
+        }
+    }
+
+    /// How far the weapon in the hands is lowered: down over the first half of the switch (the
+    /// slot put away leaves the view), up over the second (the slot drawn comes into it), as
+    /// a vault lowers it ([`Held::lower`]). A progress that is not finite lowers nothing.
+    pub fn lowered(&self) -> f64 {
+        lower_over(self.progress)
+    }
+}
+
+/// How far a weapon is lowered at `progress` (0 to 1) of a switch: 0 at both ends and 1 at the
+/// half. A number that is not finite lowers nothing.
+pub fn lower_over(progress: f64) -> f64 {
+    if !progress.is_finite() {
+        return 0.0;
+    }
+    1.0 - (2.0 * progress.clamp(0.0, 1.0) - 1.0).abs()
+}
+
+/// The frame a model is drawn on while it is lowered `lower` (0 to 1) where it would otherwise
+/// sit at `frame`, in a parent whose +Y is up (a character's model, a view): dropped
+/// [`LOWER_M`] down the parent's, and its muzzle turned [`LOWER_DEG`] down about its own
+/// origin, as [`root_frame`] lowers a held weapon.
+pub fn lowered(frame: DMat4, lower: f64) -> DMat4 {
+    if !(lower.is_finite() && lower > 0.0) {
+        return frame;
+    }
+    let lower = lower.clamp(0.0, 1.0);
+    DMat4::from_translation(DVec3::new(0.0, -LOWER_M * lower, 0.0))
+        * frame
+        * DMat4::from_rotation_x(-deg_to_rad(LOWER_DEG) * lower)
+}
+
+/// What a character carries, for the first person: its weapon, how the weapon is held, and the
+/// point it is aimed on. For a character that carries `weapons` the weapon is the model of the
+/// slot in its hands ([`carried`]); else the first model mounted on the character's own model,
+/// in the order of the file, with all that is mounted on it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Carried {
-    /// The weapon's path from the entity's model: one socket name.
-    pub weapon: Vec<String>,
+    /// Where the weapon sits: the slot in the hands, or the mount on the character's model
+    /// (one socket name).
+    pub weapon: Mount,
     /// How it is held: what its file declares, else the defaults.
     pub hold: Hold,
     /// The sight point, metres in the weapon's own axes: the centre of the lens of the first
@@ -569,10 +701,32 @@ pub struct Carried {
     pub focus_sight: Focus,
 }
 
-/// What `entity` carries if its model has a model mounted on it ([`Carried`]); `None`
-/// otherwise, and for a chain whose sockets were not measured (nothing of it is drawn then).
-pub fn carried(world: &World, entity: &Entity) -> Option<Carried> {
+/// What `entity` carries if it has a weapon with a model ([`Carried`]); `None` otherwise, and
+/// for a chain whose sockets were not measured (nothing of it is drawn then).
+///
+/// A character that carries `weapons` holds the model of the slot in its hands (`slot`: its
+/// index; `None`, the document's `active`): nothing mounted on the character's model is held
+/// then, and a slot without a model holds nothing. Any other entity holds the first model
+/// mounted on its own model, in the order of the file, with all that is mounted on it.
+pub fn carried(world: &World, entity: &Entity, slot: Option<usize>) -> Option<Carried> {
     let model = entity.model()?;
+    if let Some(weapons) = entity.weapons() {
+        let index = slot.unwrap_or(weapons.active);
+        let slot = weapons.slots.get(index)?;
+        let asset = slot.model.as_deref()?;
+        let hold = world
+            .model_held(asset)
+            .map_or_else(Hold::default, HeldModel::hold);
+        return Some(Carried {
+            weapon: Mount::Slot(index),
+            hold,
+            sight_m: hold.sight_m,
+            muzzle_m: muzzle_of_asset(world, asset),
+            sight_is_lens: false,
+            focus_hip: hold.focus,
+            focus_sight: hold.focus,
+        });
+    }
     let shown = attachments::shown(model);
     let weapon = shown.first()?;
     let weapon_path = weapon.path.clone();
@@ -609,7 +763,7 @@ pub fn carried(world: &World, entity: &Entity) -> Option<Carried> {
     }
     let muzzle_m = muzzle_of(world, model, &weapon_path, &weapon.asset);
     Some(Carried {
-        weapon: weapon_path,
+        weapon: Mount::Attached(weapon_path),
         hold,
         sight_m,
         muzzle_m,
@@ -619,8 +773,9 @@ pub fn carried(world: &World, entity: &Entity) -> Option<Carried> {
     })
 }
 
-/// The socket's frame as a matrix: its rotation, then its position.
-fn socket_frame(socket: &gamecraft_world::Socket) -> DMat4 {
+/// The socket's frame as a matrix: its rotation, then its position, as
+/// [`gamecraft_world::attachments::place`] composes a mount's.
+pub(crate) fn socket_frame(socket: &gamecraft_world::Socket) -> DMat4 {
     DMat4::from_rotation_translation(
         DQuat::from_array(socket.rotation),
         DVec3::from_array(socket.position),
@@ -662,6 +817,18 @@ fn muzzle_of(
         current = Some(next);
     }
     world.model_bounds(asset.as_str()).and_then(front_of_box)
+}
+
+/// The muzzle of the model asset `asset` on its own, in its own axes: its `muzzle` socket, else
+/// the front of its box. `None` when neither is known.
+fn muzzle_of_asset(world: &World, asset: &str) -> Option<[f64; 3]> {
+    if let Some(muzzle) = world
+        .model_sockets(asset)
+        .and_then(|s| s.get("muzzle"))
+    {
+        return Some(socket_frame(muzzle).w_axis.truncate().to_array());
+    }
+    world.model_bounds(asset).and_then(front_of_box)
 }
 
 /// The middle of the front face (the -Z end) of a model's box.
