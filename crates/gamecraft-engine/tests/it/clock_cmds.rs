@@ -527,3 +527,47 @@ fn environment_set_takes_a_ground_albedo_and_null_clears_it() {
     );
     assert_eq!(s.document().environment.ground_albedo, None);
 }
+
+#[test]
+fn environment_set_takes_a_turbidity_and_null_clears_it() {
+    let mut s = example();
+    assert_eq!(s.document().environment.turbidity, None);
+    let before = s.document().to_json().unwrap();
+    let r = run(&mut s, "environment.set", json!({"turbidity": 6.0}));
+    assert_eq!(s.document().environment.turbidity, Some(6.0));
+    assert_eq!(r["environment"]["turbidity"], json!(6.0));
+    let text = s.document().to_json().unwrap();
+    assert_ne!(text, before);
+    assert_eq!(
+        World::from_json(&text).unwrap().environment.turbidity,
+        Some(6.0)
+    );
+    // On a running world too: it has the haze at once.
+    let mut p = playing();
+    run(&mut p, "environment.set", json!({"turbidity": 9.5}));
+    assert_eq!(p.current_world().environment.turbidity, Some(9.5));
+    let r = run(&mut s, "environment.set", json!({"turbidity": null}));
+    assert_eq!(s.document().environment.turbidity, None);
+    assert_eq!(r["environment"]["turbidity"], Value::Null);
+    assert!(!s.document().to_json().unwrap().contains("turbidity"));
+    // Out of range or not a number: refused, naming the parameter, nothing changes.
+    refuse(
+        &mut s,
+        "environment.set",
+        json!({"turbidity": 12.0}),
+        &["environment.turbidity", "1.7 to 10"],
+    );
+    refuse(
+        &mut s,
+        "environment.set",
+        json!({"turbidity": 1.0}),
+        &["environment.turbidity"],
+    );
+    refuse(
+        &mut s,
+        "environment.set",
+        json!({"turbidity": "dusty"}),
+        &["turbidity"],
+    );
+    assert_eq!(s.document().environment.turbidity, None);
+}

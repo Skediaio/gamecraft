@@ -92,7 +92,19 @@ pub struct Environment {
     /// the colour of this bounce.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ground_albedo: Option<[f64; 3]>,
+    /// The haze of the air, Preetham's turbidity, [`TURBIDITY_MIN`] to [`TURBIDITY_MAX`]: 2
+    /// very clear, 2.5 a clear day, 4 to 6 hazy or dusty, 8 to 10 heavy dust. A higher value
+    /// gives a paler, less saturated sky and a paler sky light in the shade. `None` (the
+    /// default, written only when set): a clear day, 2.5, the picture every world always had.
+    /// The sun's own strength and colour do not follow it. Picture only: no state hash.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turbidity: Option<f64>,
 }
+
+/// The clearest air `turbidity` takes.
+pub const TURBIDITY_MIN: f64 = 1.7;
+/// The haziest air `turbidity` takes.
+pub const TURBIDITY_MAX: f64 = 10.0;
 
 /// The time scale of a world whose clock runs at the rate of real time.
 pub const REAL_TIME_SCALE: f64 = 1.0;
@@ -139,6 +151,7 @@ impl Default for Environment {
             time_scale: REAL_TIME_SCALE,
             dark_night: None,
             ground_albedo: None,
+            turbidity: None,
         }
     }
 }
@@ -435,6 +448,15 @@ impl Environment {
                     " (linear reflectance)",
                 )?;
             }
+        }
+        if let Some(t) = self.turbidity {
+            ctx.range(
+                "environment.turbidity",
+                t,
+                TURBIDITY_MIN,
+                TURBIDITY_MAX,
+                " (Preetham turbidity)",
+            )?;
         }
         Ok(())
     }

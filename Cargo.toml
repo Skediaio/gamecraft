@@ -22,8 +22,8 @@ gamecraft-index = { path = "crates/gamecraft-index" }
 # VisionCraft (MIT): the renderer and the plant generator. One release tag for both, moved on purpose
 # (docs/development.md, Updating VisionCraft). Only the crates named in AGENTS.md rule 13 may
 # depend on them.
-visioncraft-render = { git = "https://github.com/Skediaio/visioncraft", tag = "v0.2.5" }
-visioncraft-flora = { git = "https://github.com/Skediaio/visioncraft", tag = "v0.2.5" }
+visioncraft-render = { git = "https://github.com/Skediaio/visioncraft", tag = "v0.2.6" }
+visioncraft-flora = { git = "https://github.com/Skediaio/visioncraft", tag = "v0.2.6" }
 
 # The versions VisionCraft's renderer uses: its types cross the boundary in gamecraft-render.
 # `libm`: glam's sines, cosines and powers come from the libm crate instead of the platform's
