@@ -37,6 +37,8 @@ skirmish/                      a pack (a game is a pack too)
 
 A **game** is a pack with `worlds`. A **mod** is a pack that depends on the game and changes it.
 
+### Ammunition
+
 An optional `ammo.json` holds `{"ammo": [...], "loadouts": {...}}`. Each ammunition entry
 has an `id`, `name` (1–64 characters), `calibre` (1–32 characters), projectile data and
 optional `meta` (an uninterpreted JSON object of at most 4096 bytes). The catalog holds at
@@ -44,6 +46,15 @@ most 256 unique ids. An optional `case` gives `asset`, a pack-relative GLB path,
 `node`, a 1–64 character node name in that GLB. A named loadout contains either `loadout` or `pattern`, a list of
 `{"ammo": "ball", "n": 4}` runs referencing this pack's catalog. Prefab launchers, including
 those on children, also refer to their own pack's catalog; missing ids prevent the pack loading.
+
+`fires` says what a round does when fired (2026-12-02, `ballistics.md`, *The round in the
+shot*): `"projectile"`, the default and not written when it is the default, needs the card
+(`muzzle_velocity_mps`, `mass_kg`, `ballistic_coefficient`, each above 0); `"blank"` is the
+report of a shot without a projectile and `"none"` an inert round the action cycles out, and
+both may leave the card out. Every optional field takes `null` as absent. The simulation flies
+the round the launcher's magazine names from the catalog the host hands the world: opening a
+project merges the catalogs of its packs in load order, a round of a later pack standing in
+for one of an earlier pack with the same id.
 
 ### A large world is stored in cells
 

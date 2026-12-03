@@ -880,6 +880,20 @@ Open, in this order:
   the engine's tests. The selector follows the fire mode since 2026-12-02, when `feat/actions`
   met `feat/parts` (`design/clips.md`, *The selector and the fire mode*). Open: loose parts from
   the held weapon's frame in the first person.
+- ~~**The ammunition catalog in the simulation and the picture**~~ done 2026-12-02
+  (`design/ballistics.md`, *The round in the shot*; `design/clips.md`, *The top round*): a
+  launcher that names ammunition (`ammo`, `loadout`, `pattern`) fires the round its magazine
+  feeds next from the catalog the host hands the world (`project.open` merges the packs'), each
+  with its own card; `fires` says whether anything flies (`projectile`, a `blank` heard without
+  a projectile, `none`: an inert round a dry pull cycles out); every optional field of a round
+  takes `null` as absent; each shot tells its round (`sim.fire`, `shots`, the `heard` event, a
+  projectile in flight, the magazine's next round), a round without a card is refused by name,
+  the round enters the state hash only where a launcher names ammunition, the spent case is the
+  round's own where it declares one, a round's tracer burns in its colour from its ignition to
+  its burnout in the window and in `view.render` (a round without one shows nothing), and the
+  model's `round_top.<ammo id>` variants follow the next round. Open: the tint of the top
+  round's tip (`tip_color`) without variants; what a host hands over is not in a journal
+  (`Journal::replay_in` for a host that has it).
 
 ## M7: Navigation and AI
 
