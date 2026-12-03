@@ -2823,19 +2823,25 @@ impl WorldRenderer {
                     let Some(mount) = group.mounts.get(at) else {
                         continue;
                     };
-                    // The hidden character's own body is left out; what it carries is where
-                    // the list has it (the weapon on the held frame, [`Self::place_held`]).
+                    // The hidden character's own body is left out; what it holds is where the
+                    // list has it (the weapon on the held frame, [`Self::place_held`]); a stowed
+                    // slot's weapon is not looked through; an attachment stays where the body
+                    // would carry it.
                     if *hidden == Some(id) {
                         if mount.is_own() {
                             continue;
                         }
                         if let Some(listed) = group.listed_at(at)
                             && held_groups.contains(&(g, listed))
-                            && let Some(&frame) = group.instances.get(listed)
                         {
-                            frames.push((id, frame, true));
+                            if let Some(&frame) = group.instances.get(listed) {
+                                frames.push((id, frame, true));
+                            }
+                            continue;
                         }
-                        continue;
+                        if matches!(mount, Mount::Slot(_)) {
+                            continue;
+                        }
                     }
                     let Some(e) = world.entity(id) else {
                         continue;
