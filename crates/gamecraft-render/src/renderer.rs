@@ -2082,7 +2082,12 @@ impl WorldRenderer {
     /// shapes uploaded, and the default environment. Pipelines are compiled here, so this
     /// takes a moment.
     pub fn new(device: wgpu::Device, queue: wgpu::Queue) -> WorldRenderer {
-        let mut renderer = vc::Renderer::new(&device, &queue, OUTPUT_FORMAT);
+        // The scene's pipelines are made for the quality the renderer starts with. Made for
+        // another one, the `set_quality` below makes this set beside it and keeps that one for
+        // a change back: every pipeline twice, for as long as the renderer lives (close to
+        // 700 MB a set on the software adapter; `docs/decisions.md`, 2026-12-03).
+        let mut renderer =
+            vc::Renderer::with_quality(&device, &queue, OUTPUT_FORMAT, vc::Quality::LOW);
         renderer.resize(LIVE_SIZE.0, LIVE_SIZE.1);
         let blit = Blit::new(&device);
         renderer.set_quality(vc::Quality::LOW);
@@ -4589,6 +4594,22 @@ impl WorldRenderer {
     /// ([`WorldRenderer::render`]) does not change them: what it drew is in the picture.
     pub fn frame_stats(&self) -> FrameStats {
         self.live_stats.unwrap_or_default()
+    }
+
+    /// The GPU memory the renderer holds in textures and render targets, by kind, as
+    /// VisionCraft estimates it from the sizes it asked for: textures, shadow maps, render
+    /// targets, environment, terrain, impostors and the sky image, filled in as each frame
+    /// ends (empty before the first). Buffers are not in it, and neither is what a driver
+    /// keeps of its own. For a measurement of what a scene costs.
+    pub fn texture_memory(&self) -> Vec<(&'static str, u64)> {
+        self.renderer.stats().texture_breakdown
+    }
+
+    /// How many times the scene's pipelines were compiled since the renderer was made: once
+    /// for a new renderer, once more for each other shading a change of the live quality
+    /// asked for. A count for tests and measurements.
+    pub fn pipeline_builds(&self) -> u32 {
+        self.renderer.pipeline_builds()
     }
 
     /// What the far levels drew from `eye` through `view_proj` by the same rule: a cell is

@@ -220,10 +220,14 @@ fn the_pictures_are_the_same_without_the_cache_cold_and_warm() {
     assert_eq!(plain.far_level_cache_stats(), FarCacheStats::default());
     let cells = plain_far.stats.hlod.cells;
     assert_eq!(cells, 64, "every cell has a far level");
+    // Each renderer here is new, so nothing of the scene is kept from the one before, and
+    // only one is alive at a time: the pictures and the counts are compared, not the
+    // renderers, and on a software adapter a renderer's pipelines hold about 0.7 GB and a
+    // picture's own set 0.9 GB more (`docs/decisions.md`, 2026-12-03).
+    drop(plain);
 
     // Cold: every level is merged and kept, the cells' at the sync and the blocks' at the
-    // first picture that looks from beyond the horizon. Each renderer here is new, so nothing
-    // of the scene is kept from the one before.
+    // first picture that looks from beyond the horizon.
     let dir = TempDir::new("cold-warm");
     let (folder, cold_tally) = Folder::make(dir.path(), true);
     let mut cold = renderer(device.clone(), queue.clone());
@@ -247,6 +251,7 @@ fn the_pictures_are_the_same_without_the_cache_cold_and_warm() {
     assert!(names.iter().all(|n| n.ends_with(".bin")), "{names:?}");
     assert_eq!(names.iter().filter(|n| n.starts_with("cell_")).count(), 64);
     assert_eq!(names.iter().filter(|n| n.starts_with("block_")).count(), 4);
+    drop(cold);
 
     // Warm: every level is loaded, none is merged or kept again.
     let (folder, warm_tally) = Folder::make(dir.path(), true);
@@ -307,6 +312,8 @@ fn a_stale_or_damaged_file_is_merged_again_and_the_picture_still_matches() {
     let (mut plain, _) = synced(device.clone(), queue.clone(), &w);
     let plain_far = picture(&mut plain, FAR);
     let plain_over = picture(&mut plain, OVER);
+    // Only the pictures are kept of a renderer (one alive at a time).
+    drop(plain);
 
     let dir = TempDir::new("damaged");
     let (folder, _) = Folder::make(dir.path(), true);
@@ -369,6 +376,7 @@ fn a_stale_or_damaged_file_is_merged_again_and_the_picture_still_matches() {
         !problems.iter().any(|p| p.contains("(0, 0)")),
         "{problems:?}"
     );
+    drop(warm);
     // What was kept again reads: a second warm run loads all 68.
     let (folder, _) = Folder::make(dir.path(), true);
     let mut again = renderer(device, queue);
@@ -409,6 +417,19 @@ fn a_folder_that_may_not_be_written_is_only_read() {
         tally.writes.get(),
         0,
         "a host that may not write is not asked to"
+    );
+}
+
+#[test]
+fn a_new_renderer_compiles_its_pipelines_once() {
+    let Some((_guard, device, queue)) = gpu() else {
+        return;
+    };
+    let r = renderer(device, queue);
+    assert_eq!(
+        r.pipeline_builds(),
+        1,
+        "made for the quality the renderer starts with, none for another shading kept beside \n         them: on a software adapter a set of pipelines holds close to 700 MB"
     );
 }
 
@@ -461,6 +482,8 @@ fn a_live_frame_loads_a_cached_block_instead_of_merging_it() {
     r_plain.resize(64, 36);
     assert_eq!(r_plain.sync(&w, None), Vec::<String>::new());
     let plain: Vec<FrameStats> = frames(&mut r_plain);
+    // The frames' statistics are compared, not the renderers: one alive at a time.
+    drop(r_plain);
 
     // Cold: the cells at the sync, the four blocks in the first frames.
     let dir = TempDir::new("live");
@@ -480,6 +503,7 @@ fn a_live_frame_loads_a_cached_block_instead_of_merging_it() {
             damaged: 0,
         }
     );
+    drop(r_cold);
 
     // Warm: the cells at the sync, the four blocks loaded in the frames that first take them
     // over: the same triangles in every frame.
