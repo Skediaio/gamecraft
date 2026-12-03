@@ -4498,6 +4498,60 @@ showcase.15 (the ammo catalog in the simulation and the picture);
   embedding host data in every journal: a project's models and catalogs are the project's,
   not the record of a run.
 
+### 2026-12-03: A renderer's pipelines are made once, for the quality it starts with; the far-cache tests keep one renderer alive at a time
+
+Decided with `perf/far-cache-memory` (integration/s48, showcase.17.1). The release gate's
+`far_cache` binary was shut down on a hosted runner at 16.3 GB with four picture tests at a
+time (run 14's shard 2, again in 16.1), so since 16.2 every GPU shard runs two at a time
+(`RUST_TEST_THREADS=2`), which still peaks at 10.9 GB for that binary. Measured on the build
+server (lavapipe 26.1.8, `LP_NUM_THREADS=4` as on a four-core runner,
+`MESA_SHADER_CACHE_DISABLE=true` as on a fresh runner, `/usr/bin/time -v` on the test
+executable; the four tests of a row ran at once, as did the whole-file rows):
+
+| `far_cache` | peak RSS before | peak RSS after |
+|---|---:|---:|
+| `a_folder_that_may_not_be_written_is_only_read`: one renderer, no picture | 1.59 GB | 0.83 GB |
+| `a_live_frame_loads_a_cached_block_instead_of_merging_it`: three renderers | 4.91 GB | 2.08 GB |
+| `a_stale_or_damaged_file_is_merged_again_and_the_picture_still_matches` | 5.75 GB | 1.94 GB |
+| `the_pictures_are_the_same_without_the_cache_cold_and_warm` | 5.72 GB | 1.94 GB |
+| the file, two tests at a time | 10.86 GB | 3.59 GB |
+| the file, four at a time | 16.46 GB | 5.70 GB |
+
+- **The gigabytes are pipelines, in the driver.** A `WorldRenderer::new` left 1.43 GB in the
+  process and a first picture 0.9 GB more; a sync a few MB, a picture's pixels 0.3 MB, and
+  VisionCraft's estimate of every texture and render target after a picture 92 MB (80 of them
+  the shadow maps; `WorldRenderer::texture_memory`). The 1.43 GB moved with none of the
+  driver's knobs: 1429, 1428 and 1435 MB at 1, 4 and 32 rasterizer threads, 1421 MB with
+  rasterization off (`LP_NO_RAST=1`), 1450 MB with a cold shader cache. It moved with the
+  pipelines: 1.43 GB for two sets of 57, 0.70 GB for one, about 12 MB a pipeline. A pipeline
+  costs lavapipe at its creation, in proportion to its shader and never mind a draw: 0.2 MB
+  for a trivial fragment shader, 0.7 MB at sixteen unrolled steps, 1.8 MB at 128, 5.8 MB at
+  512. A process keeps its peak (the allocator hands nothing back), but a dropped renderer's
+  pipelines are freed for the next one: a fifth renderer, made after four were dropped, took
+  1 MB more.
+- **Made once.** `WorldRenderer::new` made VisionCraft's renderer at `Quality::HIGH` and set
+  `LOW` a line later. VisionCraft keeps the pipelines of each shading and sample count it was
+  asked for, for a change back (`other_pipelines`, `other_sampled`), so every renderer carried
+  the high set beside the low one for as long as it lived, and made 57 pipelines nobody drew
+  (the test of it took 37.5 s before, 13.5 s after, on the software adapter). It starts with
+  `with_quality(LOW)` now: one set, the same pipelines the live view and the pictures drew
+  before (`WorldRenderer::pipeline_builds` is 1; `a_new_renderer_compiles_its_pipelines_once`,
+  red at 2). A renderer that changes to the high quality makes that set then, as it already
+  made the high quality's sampled pipelines then.
+- **One renderer alive at a time.** The tests of `far_cache.rs` compare pictures, statistics
+  and counts, never renderers; each drops its renderer once they are taken
+  (`docs/development.md`). `far_cells` (7.9 GB at four tests, 6.2 GB after) keeps several
+  renderers alive the same way and is the next to take in hand.
+- **Open, for VisionCraft.** A still makes a set of 57 pipelines on every call and drops it
+  (`offscreen_pipelines`: the live shading is the fast one, a still's the full one): 0.9 GB
+  and seconds on the software adapter, a driver's compile time on a GPU, where the renderer
+  already keeps a set of that shading. That is VisionCraft's to change (`render_still`,
+  `photo_begin`).
+- **`RUST_TEST_THREADS`.** At four tests at a time `far_cache` now peaks at 5.7 GB,
+  `far_cells` at 6.2, `far_items` at 3.1 and `far_shadows` at 3.4: under a hosted runner's
+  16 GB. The other binaries ran four at a time until 16.1 without a shutdown; their peaks
+  can be taken the same way before the limit goes back up.
+
 ## Open
 
 ### Physics: own or an existing library (blocks M4)

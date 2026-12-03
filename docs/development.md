@@ -67,6 +67,16 @@ that runner when the three tests were started by hand. So it is a race between t
 that each make a device and a renderer, not a fault of one test: the first frame comes fifty
 seconds in on that runner, and the crash came at two.
 
+Keep one `WorldRenderer` alive at a time in a test: compare the pictures, the statistics and
+the counts, then drop the renderer before the next one is made. On the software adapter a
+renderer's pipelines hold about 0.7 GB of host memory for as long as it lives (1.4 GB before
+2026-12-03), a picture's own pipelines 0.9 GB more, and a process keeps its peak: the
+allocator does not hand it back. Three renderers alive at the end of each `far_cache` test
+cost 5.5 GB a test and, four at a time, the 16.3 GB that shut a hosted runner down
+(`docs/decisions.md`, 2026-12-03). Measure a test binary's peak with `/usr/bin/time -v`
+on the test executable, with `LP_NUM_THREADS=4` and `MESA_SHADER_CACHE_DISABLE=true` for a
+hosted runner's four cores and empty cache.
+
 What things cost on a world of 300 000 entities is counted by tests that run with the rest:
 `gamecraft-sim`'s `at_scale` (rays, lines of sight, a tick with eight walkers),
 `gamecraft-engine`'s `window_cost.rs` (a window tick, by walks of the world) and `tick_walks.rs`
