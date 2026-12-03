@@ -223,8 +223,8 @@ use gamecraft_math::{
 };
 use gamecraft_world::limits::MAX_COORDINATE_M;
 use gamecraft_world::{
-    Entity, EntityId, FireMode, Ground, HeightField, Launcher, Part, PartRole, PartStates,
-    WalkStyle, World,
+    Entity, EntityId, FireMode, Ground, HeightField, Launcher, LoadFactors, Part, PartRole,
+    PartStates, WalkStyle, World,
 };
 pub use index::SpatialIndex;
 use serde::{Deserialize, Serialize};
@@ -257,6 +257,7 @@ pub mod sound;
 pub mod stance;
 pub mod steer;
 mod still;
+mod transfer;
 pub mod treat;
 pub mod vault;
 pub mod vegetation;
@@ -271,7 +272,7 @@ pub use behaviour::{Brain, BrainState};
 pub use bleed::{Blood, TICKS_PER_MINUTE};
 pub use clock::{TICKS_PER_DAY, TICKS_PER_HOUR};
 pub use combat::{Fired, Magazine, Projectile, Streak, TRACER_STREAK_S};
-pub use events::{Cause, Event, EventKind};
+pub use events::{Cause, Event, EventKind, ItemPlace};
 pub use falls::{FALL_DAMAGE_PER_MPS, FALL_DOWN_MPS, FALL_FATAL_MPS, FALL_SAFE_MPS};
 pub use kit::{Kit, KitReload, KitState, KitSwitch};
 pub use parts::{LABEL_THROW, LOOSE_BIT, Loose, PartClip};
@@ -868,6 +869,10 @@ pub struct Sim {
     /// The breath held by a character and its recovery ([`weapon::Breath`]): only the
     /// characters with any.
     breaths: BTreeMap<EntityId, Breath>,
+    /// The speed, sway and fatigue factors the carried load makes of a character whose
+    /// `load` curve gives any other than 1, in id order ([`transfer`]): derived when what the
+    /// character carries changes, never hashed.
+    loads: BTreeMap<EntityId, LoadFactors>,
     /// The lamps the simulation switched against the document's word (`on`), by entity: what
     /// [`Sim::lamp_on`] answers over the `light` component's own `on`. A lamp the document
     /// says another thing of than it did goes back to the document's word.
@@ -1148,6 +1153,7 @@ impl Sim {
             went_on: BTreeSet::new(),
             settings: BTreeMap::new(),
             breaths: BTreeMap::new(),
+            loads: BTreeMap::new(),
             lamps: BTreeMap::new(),
             fired: BTreeMap::new(),
             dry_pulled: BTreeSet::new(),
@@ -2473,14 +2479,16 @@ impl Sim {
         };
         let speed =
             (body.velocity[0] * body.velocity[0] + body.velocity[2] * body.velocity[2]).sqrt();
+        let load = self.load_factors(id);
         let walk = self
             .world
             .entity(id)
             .and_then(Entity::character)
-            .map_or(0.0, |c| c.walk_speed_mps);
+            .map_or(0.0, |c| c.walk_speed_mps * load.speed);
         // The breath the character holds: a share of exactly 1 with nothing held and nothing
-        // to recover, so a world that never holds it shoots as it did, bit for bit.
-        body.posture.spread(speed, walk) * self.breath_share(id)
+        // to recover, so a world that never holds it shoots as it did, bit for bit. The load it
+        // carries sways the aim by its factor (1 without a `load` curve).
+        body.posture.spread(speed, walk) * self.breath_share(id) * load.sway
     }
 
     /// The multiple of the spread the character `id`'s shots take from its breath
@@ -3088,7 +3096,12 @@ impl Sim {
                 launcher.drops.is_some() && fed.is_none(),
             );
             let carrying = self.bodies.get(&id).map_or([0.0; 3], |b| b.velocity);
-            magazine.wait(DT, launcher);
+            // A character with a transfer under way does not reload: the wait of a reload
+            // stands still until it is done.
+            let transferring = self.world.is_transferring(id);
+            if !(transferring && magazine.reloading) {
+                magazine.wait(DT, launcher);
+            }
             let mut acted: Option<combat::Fired> = None;
             let input = self.inputs.get(&id).cloned();
             let posture = self.posture_or_default(id);
@@ -3112,6 +3125,7 @@ impl Sim {
                 && !vaulting
                 && !switching
                 && !busy
+                && !transferring
                 && self.projectiles.len() < combat::MAX_PROJECTILES;
             let held = input.as_ref().is_some_and(|i| i.fire);
             // A launcher with fire modes has a trigger: what its mode makes of the press and
@@ -3143,7 +3157,7 @@ impl Sim {
                         number: 0,
                         id: self.next_projectile,
                         spread,
-                        aiming: i.aiming && limbs.may_aim() && !vaulting && !busy,
+                        aiming: i.aiming && limbs.may_aim() && !vaulting && !busy && !transferring,
                         elevation_deg,
                     },
                 )
@@ -3489,6 +3503,8 @@ impl Sim {
             // The tick being stepped. A clock that counts to it downs its character first,
             // before anything is decided or moved: from this tick on the character is down.
             let stepping = self.tick.saturating_add(1);
+            // The transfers that land in this tick land first, before anyone fires or moves.
+            let transfers = self.finish_transfers(stepping);
             let mut downs = self.expire_pending(stepping);
             // The actions that turn on in this tick are this tick's.
             self.went_on.clear();
@@ -3516,6 +3532,7 @@ impl Sim {
                 &self.inputs,
                 &self.characters,
                 &self.steering,
+                &self.loads,
             );
             // The characters move; the index of what can be met is theirs to keep current.
             self.started = 0;
@@ -3683,7 +3700,13 @@ impl Sim {
                 let Stepped {
                     state: next,
                     landing_mps,
-                } = around.step(state, character, input.as_ref(), course, &discs);
+                } = around.step(
+                    state,
+                    &self.loaded(id, character),
+                    input.as_ref(),
+                    course,
+                    &discs,
+                );
                 if let Some(entity) = self.world.entity_mut(id) {
                     entity.position = next.position;
                     entity.rotation_y_deg = next.rotation_y_deg;
@@ -3762,6 +3785,9 @@ impl Sim {
             }
             self.detect(&ids);
             let tick = self.tick;
+            for kind in transfers {
+                self.push_event(tick, kind);
+            }
             for kind in downs.drain(..) {
                 self.push_event(tick, kind);
             }
@@ -4160,11 +4186,16 @@ impl Sim {
             .filter(|(id, i)| {
                 !i.hold_breath || self.world.entity(**id).is_some_and(|e| !e.is_down())
             })
-            .map(|(id, i)| (*id, i.hold_breath && i.aiming))
+            .map(|(id, i)| {
+                (
+                    *id,
+                    i.hold_breath && i.aiming && !self.world.is_transferring(*id),
+                )
+            })
             .collect();
         for (id, holding) in steps {
             let mut breath = self.breaths.get(&id).copied().unwrap_or_default();
-            breath.step(holding);
+            breath.step(holding, self.load_factors(id).fatigue);
             if breath.is_default() {
                 self.breaths.remove(&id);
             } else {
@@ -4677,6 +4708,8 @@ impl Sim {
         index.update(index_from, &world);
         self.sync_clock(&world.environment);
         self.world = world;
+        let touched_for_loads = changes.as_ref().map(gamecraft_world::Changes::touched);
+        self.sync_loads(touched_for_loads.as_deref());
         if let Some(ground) = rebuilt.flatten() {
             self.heights = Some(ground.field);
             self.natural = ground.natural;
@@ -6130,7 +6163,7 @@ fn gather(
     if entity.zone().is_some() {
         insert_sorted(&mut watch.zones, entity.id);
     }
-    if entity.interactable().is_some() {
+    if entity.interactable().is_some() || events::may_interact_implicitly(entity) {
         insert_sorted(&mut watch.interactables, entity.id);
     }
     // A weapon item is no launcher of its own: the character that holds it fires it.

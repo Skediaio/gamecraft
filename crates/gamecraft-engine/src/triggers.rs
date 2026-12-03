@@ -231,6 +231,10 @@ impl Happening {
             | (Happening::Sim(EventKind::Treated { .. }), When::Treated { .. })
             | (Happening::Sim(EventKind::Lamp { .. }), When::Lamp { .. })
             | (Happening::Sim(EventKind::Weapon { .. }), When::Weapon { .. })
+            | (Happening::Sim(EventKind::ItemMoved { .. }), When::ItemMoved { .. })
+            | (Happening::Sim(EventKind::ItemPicked { .. }), When::ItemPicked { .. })
+            | (Happening::Sim(EventKind::ItemDropped { .. }), When::ItemDropped { .. })
+            | (Happening::Sim(EventKind::InventoryFailed { .. }), When::InventoryFailed { .. })
             | (Happening::Start, When::Start) => true,
             (Happening::Sim(EventKind::Action { name, .. }), When::Action { name: n, .. }) => {
                 name == n
@@ -445,6 +449,27 @@ fn passes(
     }
 }
 
+/// Whether the item `item` passes an `item` filter of a trigger: as any entity filter, and a
+/// `prefab:<id>` filter matches the items made from that prefab; a `tag:<tag>` filter matches
+/// an item's own tags (what the slots accept by) as well as an entity tag.
+fn passes_item(world: &World, item: EntityId, filter: Option<&EntityRef>) -> Result<bool, String> {
+    let Some(f) = filter else {
+        return Ok(true);
+    };
+    let Some(entity) = world.entity(item) else {
+        return Ok(false);
+    };
+    if let Some(prefab) = f.prefab() {
+        return Ok(entity.prefab.as_deref() == Some(prefab));
+    }
+    if let Some(tag) = f.tag()
+        && entity.item().is_some_and(|i| i.has_tag(tag))
+    {
+        return Ok(true);
+    }
+    passes(world, Some(item), filter, "item")
+}
+
 /// The entity that caused an event (`$who`) and the one it was about (`$target`).
 type Parties = (Option<EntityId>, Option<EntityId>);
 
@@ -469,6 +494,72 @@ fn matches(world: &World, when: &When, happening: &Happening) -> Result<Option<P
             || to.as_ref().is_some_and(|wanted| wanted != t))
     {
         return Ok(None);
+    }
+    // The item events wait for an item (by id, name, tag or `prefab:<id>`), a character, the
+    // container an item went into, and the reason of a failure.
+    match (when, kind) {
+        (
+            When::ItemMoved {
+                item: want,
+                who: by,
+                to,
+            },
+            EventKind::ItemMoved {
+                who: actor,
+                item,
+                to: place,
+                ..
+            },
+        )
+        | (
+            When::ItemPicked {
+                item: want,
+                who: by,
+                to,
+            },
+            EventKind::ItemPicked {
+                who: actor,
+                item,
+                to: place,
+            },
+        ) => {
+            return Ok((passes_item(world, *item, want.as_ref())?
+                && passes(world, Some(*actor), by.as_ref(), "who")?
+                && passes(world, Some(place.container), to.as_ref(), "to")?)
+            .then_some((Some(*actor), Some(*item))));
+        }
+        (
+            When::ItemDropped {
+                item: want,
+                who: by,
+            },
+            EventKind::ItemDropped {
+                who: actor, item, ..
+            },
+        ) => {
+            return Ok((passes_item(world, *item, want.as_ref())?
+                && passes(world, Some(*actor), by.as_ref(), "who")?)
+            .then_some((Some(*actor), Some(*item))));
+        }
+        (
+            When::InventoryFailed {
+                item: want,
+                who: by,
+                reason: wanted,
+            },
+            EventKind::InventoryFailed {
+                who: actor,
+                item,
+                reason,
+                ..
+            },
+        ) => {
+            return Ok((wanted.as_ref().is_none_or(|w| w == reason)
+                && passes_item(world, *item, want.as_ref())?
+                && passes(world, Some(*actor), by.as_ref(), "who")?)
+            .then_some((Some(*actor), Some(*item))));
+        }
+        _ => {}
     }
     // An `action` or `lamp` event waits for its turn: on, off, or both.
     let turn = |event: bool| match when {

@@ -19,12 +19,20 @@ pub(crate) struct Placement {
     /// Each listed item and the container that lists it (the first one, in a document that
     /// lists it twice: validation refuses such a document).
     pub(crate) stowed: BTreeMap<EntityId, EntityId>,
+    /// Each character with transfers under way and the items of them, in queue order.
+    pub(crate) pending: BTreeMap<EntityId, Vec<EntityId>>,
+    /// Each item a transfer is under way for and the character doing it.
+    pub(crate) moving: BTreeMap<EntityId, EntityId>,
 }
 
 impl Placement {
-    /// Whether `e` carries a component the index is about.
+    /// Whether `e` carries a component the index is about: an inventory component, or
+    /// transfers under way.
     pub(crate) fn bears(e: &Entity) -> bool {
-        e.item().is_some() || e.magazine().is_some() || e.container().is_some()
+        e.item().is_some()
+            || e.magazine().is_some()
+            || e.container().is_some()
+            || e.character().is_some_and(|c| !c.transfers.is_empty())
     }
 
     /// Takes what the index knew of entity `id` out.
@@ -34,6 +42,13 @@ impl Placement {
             for item in items {
                 if self.stowed.get(&item) == Some(&id) {
                     self.stowed.remove(&item);
+                }
+            }
+        }
+        if let Some(items) = self.pending.remove(&id) {
+            for item in items {
+                if self.moving.get(&item) == Some(&id) {
+                    self.moving.remove(&item);
                 }
             }
         }
@@ -51,6 +66,15 @@ impl Placement {
                 self.stowed.entry(item).or_insert(id);
             }
             self.listed.insert(id, items);
+        }
+        if let Some(character) = e.character()
+            && !character.transfers.is_empty()
+        {
+            let items: Vec<EntityId> = character.transfers.iter().map(|t| t.item).collect();
+            for &item in &items {
+                self.moving.entry(item).or_insert(id);
+            }
+            self.pending.insert(id, items);
         }
     }
 

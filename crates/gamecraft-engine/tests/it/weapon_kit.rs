@@ -375,3 +375,65 @@ fn bad_component_fields_are_refused_naming_them() {
         refused(&mut s, "Post", container, needle);
     }
 }
+
+#[test]
+fn a_reload_stands_still_while_a_transfer_is_under_way() {
+    // Slices 2 and 3 meet here: a character with a transfer under way does not reload, so the
+    // reload of a weapon in a weapon slot waits for the transfer to land.
+    let mut s = rifleman();
+    run(&mut s, "sim.start", json!({}));
+    run(
+        &mut s,
+        "sim.input",
+        json!({"entity": "Rifleman", "fire": true}),
+    );
+    for _ in 0..5 {
+        run(&mut s, "sim.step", json!({"ticks": 1}));
+    }
+    run(
+        &mut s,
+        "sim.input",
+        json!({"entity": "Rifleman", "fire": false, "reload": true}),
+    );
+    run(&mut s, "sim.step", json!({"ticks": 1}));
+    let before = state(&mut s)["reloading_s"]
+        .as_f64()
+        .expect("a reload under way");
+    // The 20-round magazine moves from the vest's second pouch to its first: 0.5 s + 0.5 s.
+    let world = s.current_world();
+    let item = |prefab: &str| {
+        world
+            .entities()
+            .find(|e| e.prefab.as_deref() == Some(prefab))
+            .map(|e| e.id.0)
+            .unwrap()
+    };
+    let (mag, vest) = (item("mag_a_20"), item("vest_a"));
+    let moved = run(
+        &mut s,
+        "inventory.move",
+        json!({"who": "Rifleman", "item": mag, "to": {"container": vest, "slot": "mag_1"}}),
+    );
+    assert!(moved.to_string().contains("done_at_s"), "{moved}");
+    for _ in 0..10 {
+        let step = run(&mut s, "sim.step", json!({"ticks": 1}));
+        assert!(
+            events(&step, "reloaded").is_empty(),
+            "reloaded during a transfer"
+        );
+    }
+    let during = state(&mut s)["reloading_s"].as_f64().unwrap();
+    assert_eq!(during, before, "the reload went on during a transfer");
+    let mut reloaded = Vec::new();
+    for _ in 0..400 {
+        reloaded = events(&run(&mut s, "sim.step", json!({"ticks": 1})), "reloaded");
+        if !reloaded.is_empty() {
+            break;
+        }
+    }
+    assert_eq!(
+        reloaded.len(),
+        1,
+        "the reload ends once the transfer landed"
+    );
+}

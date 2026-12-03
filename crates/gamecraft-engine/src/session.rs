@@ -51,6 +51,9 @@ pub struct Edit<'a> {
     pub(crate) built: Option<Ground>,
     /// Whether the world is a running one, which has no history.
     playing: bool,
+    /// The tick the running simulation is at, `None` while the document is edited: what a
+    /// command that takes time ([`Edit::tick`]) counts from.
+    tick: Option<u64>,
     /// What the handler asks to run once the command succeeded and the document or the
     /// running world took its change ([`Edit::after`]). It borrows nothing of the handler's
     /// own, so `edit` is dropped before the session changes.
@@ -109,6 +112,11 @@ impl Edit<'_> {
     /// running world has no history; otherwise the document is the one being edited.
     pub fn is_playing(&self) -> bool {
         self.playing
+    }
+
+    /// The tick the running simulation has reached; `None` while the document is edited.
+    pub fn tick(&self) -> Option<u64> {
+        self.tick
     }
 }
 
@@ -664,6 +672,7 @@ impl Session {
                 ground: self.current_ground(),
                 built: None,
                 playing: self.live.is_some(),
+                tick: self.live.as_ref().map(Sim::tick),
                 after: None,
             };
             let result = f(&mut edit, params)?;
@@ -674,6 +683,7 @@ impl Session {
                 before: _,
                 ground: _,
                 playing: _,
+                tick: _,
             } = edit;
             (result, world, built, after)
         };

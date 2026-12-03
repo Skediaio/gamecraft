@@ -188,6 +188,7 @@ impl Crowd {
         inputs: &BTreeMap<EntityId, Input>,
         characters: &[EntityId],
         steering: &BTreeMap<EntityId, Option<EntityId>>,
+        loads: &BTreeMap<EntityId, gamecraft_world::LoadFactors>,
     ) -> Option<Crowd> {
         if steering.is_empty() {
             return None;
@@ -201,6 +202,18 @@ impl Crowd {
                 continue;
             };
             let posture = body.posture;
+            // The speed its load allows, as the character's own step takes it.
+            let slowed;
+            let character = match loads.get(&id) {
+                Some(f) if f.speed != 1.0 => {
+                    let mut c = character.clone();
+                    c.walk_speed_mps *= f.speed;
+                    c.run_speed_mps *= f.speed;
+                    slowed = c;
+                    &slowed
+                }
+                _ => character,
+            };
             let (vx, vz) = inputs
                 .get(&id)
                 .filter(|_| !entity.is_down())

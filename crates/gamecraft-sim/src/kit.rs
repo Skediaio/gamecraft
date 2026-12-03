@@ -664,6 +664,9 @@ impl Sim {
     pub(crate) fn count_kits(&mut self) {
         let ids: Vec<EntityId> = self.kits.keys().copied().collect();
         for id in ids {
+            // A character with a transfer under way does not reload: the countdown stands
+            // still until the transfer lands (`design/inventory.md`, slice 3).
+            let transferring = self.world.is_transferring(id);
             let (switch_done, reload_done) = {
                 let Some(kit) = self.kits.get_mut(&id) else {
                     continue;
@@ -672,8 +675,9 @@ impl Sim {
                 if let Some(s) = kit.switching.as_mut() {
                     s.ticks_left = s.ticks_left.saturating_sub(1);
                 }
-                let reload_done = kit.reload.as_ref().is_some_and(|r| r.ticks_left <= 1);
-                if let Some(r) = kit.reload.as_mut() {
+                let reload_done =
+                    !transferring && kit.reload.as_ref().is_some_and(|r| r.ticks_left <= 1);
+                if !transferring && let Some(r) = kit.reload.as_mut() {
                     r.ticks_left = r.ticks_left.saturating_sub(1);
                 }
                 (switch_done, reload_done)

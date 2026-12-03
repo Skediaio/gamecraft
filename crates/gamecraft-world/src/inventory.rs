@@ -10,7 +10,7 @@
 
 use crate::ammo::AmmoRun;
 use crate::error::{Ctx, WorldError};
-use crate::limits::MAGAZINE_MAX;
+use crate::limits::{MAGAZINE_MAX, MAX_TEXT_CHARS};
 use crate::{EntityId, is_asset_path};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -81,7 +81,7 @@ fn tag_error(ctx: Ctx, field: String, tag: &str) -> WorldError {
     )
 }
 
-fn check_tags(ctx: Ctx, field: &str, tags: &[String]) -> Result<(), WorldError> {
+pub(crate) fn check_tags(ctx: Ctx, field: &str, tags: &[String]) -> Result<(), WorldError> {
     if tags.len() > ITEM_TAGS_MAX {
         return Err(ctx.invalid(
             field.to_owned(),
@@ -153,6 +153,10 @@ pub struct Item {
     /// How long it takes to draw and to put away, for items a weapon slot holds.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hold: Option<ItemHold>,
+    /// The prompt of the item lying on the ground: what a character that reaches it may
+    /// `interact` with (`pick up`); left out or empty: the item is no interactable.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pickup_prompt: Option<String>,
 }
 
 impl Default for Item {
@@ -166,6 +170,7 @@ impl Default for Item {
             count: 1,
             icon: None,
             hold: None,
+            pickup_prompt: None,
         }
     }
 }
@@ -212,6 +217,9 @@ impl Item {
                 format!("{icon:?}"),
                 "a relative pack path such as \"ui/icons/item.png\", or null for none",
             ));
+        }
+        if let Some(prompt) = &self.pickup_prompt {
+            ctx.text("item.pickup_prompt", prompt, MAX_TEXT_CHARS)?;
         }
         if let Some(hold) = &self.hold {
             ctx.range("item.hold.draw_s", hold.draw_s, 0.0, HOLD_MAX_S, " seconds")?;
@@ -505,6 +513,11 @@ pub struct Slot {
     /// Whether a screen leaves it out (a magazine well, a chamber). Default false.
     #[serde(default, skip_serializing_if = "is_false")]
     pub hidden: bool,
+    /// Whether another character may take the item of this worn slot off a body, or put one
+    /// on it (`lootable` allowing): left out, one loots the pouches and not the vest. Only
+    /// worn slots read it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub lootable_slot: bool,
     /// The ids of the items in it, in order: where an item is. Instance data; left out when
     /// empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -528,6 +541,7 @@ impl Slot {
             worn: false,
             weapon_key: None,
             hidden: false,
+            lootable_slot: false,
             items: Vec::new(),
         }
     }
@@ -558,6 +572,15 @@ pub struct Container {
     /// it is not `drop`.
     #[serde(skip_serializing_if = "ReloadEmpty::is_drop")]
     pub reload_empty: ReloadEmpty,
+    /// The prompt of a down character whose container is lootable, or of a lootable container
+    /// lying about: what a character that reaches it may `interact` with (`search`); left out
+    /// or empty: it is no interactable.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub loot_prompt: Option<String>,
+    /// The slots a pick up without a target slot tries, in order; left out: every slot in
+    /// the order the container lists them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pickup_order: Vec<String>,
 }
 
 /// What a reload does with an empty magazine ([`Container::reload_empty`]).
@@ -609,6 +632,40 @@ impl Container {
                 format!("{} slots", self.slots.len()),
                 format!("a container has at most {SLOTS_MAX} slots"),
             ));
+        }
+        if let Some(prompt) = &self.loot_prompt {
+            ctx.text("container.loot_prompt", prompt, MAX_TEXT_CHARS)?;
+        }
+        if self.pickup_order.len() > SLOTS_MAX {
+            return Err(ctx.invalid(
+                "container.pickup_order",
+                format!("{} names", self.pickup_order.len()),
+                format!("at most {SLOTS_MAX} slot names"),
+            ));
+        }
+        for (i, name) in self.pickup_order.iter().enumerate() {
+            if self.slot(name).is_none() {
+                let names: Vec<&str> = self.slots.iter().map(|s| s.name.as_str()).collect();
+                return Err(ctx.invalid(
+                    format!("container.pickup_order[{i}]"),
+                    format!("{name:?}"),
+                    format!(
+                        "the name of a slot of the container; its slots are {}",
+                        if names.is_empty() {
+                            "none".to_owned()
+                        } else {
+                            names.join(", ")
+                        }
+                    ),
+                ));
+            }
+            if self.pickup_order.iter().take(i).any(|n| n == name) {
+                return Err(ctx.invalid(
+                    format!("container.pickup_order[{i}]"),
+                    format!("{name:?}"),
+                    "a slot is listed more than once; list each slot once",
+                ));
+            }
         }
         let mut names: BTreeSet<&str> = BTreeSet::new();
         let mut keys: BTreeSet<u8> = BTreeSet::new();

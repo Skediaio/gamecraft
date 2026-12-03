@@ -1,0 +1,192 @@
+//! Transfers by characters landing, and the load they carry (`docs/design/inventory.md`).
+//!
+//! A character's moves, pick ups and drops wait in its `transfers`, in the world: each carries
+//! the tick it lands in. At the start of a tick the simulation lands the first of every
+//! character whose tick has come ([`Sim::finish_transfers`]): the world checks it again
+//! ([`gamecraft_world::World::apply_transfer`]: reach, state, the slot's rules), makes it or
+//! refuses it, and the world is taken over as after a command, so what is derived from it (the
+//! index, the static hash, the load) follows. The events are `item_moved`, `item_picked`,
+//! `item_dropped` and, for a refusal, `inventory_failed`. A character with transfers under way
+//! does not fire, aim or reload ([`Sim::is_transferring`]).
+//!
+//! The load: the speed, the sway and the fatigue factors a `load` curve makes of what a
+//! character carries are kept per character while they are not 1, worked out when what it
+//! carries changes (a take-over), never per tick.
+
+use crate::Sim;
+use crate::events::{EventKind, ItemPlace};
+use gamecraft_world::{
+    Applied, Character, EntityId, LoadFactors, StowError, Transfer, TransferKind,
+};
+use std::borrow::Cow;
+
+impl Sim {
+    /// Whether `id` has transfers under way: it fires, aims and reloads nothing meanwhile.
+    pub fn is_transferring(&self, id: EntityId) -> bool {
+        self.world.is_transferring(id)
+    }
+
+    /// The factors the carried load makes of the speed, the sway and the fatigue of
+    /// character `id`: no effect (1) for a character without a `load`.
+    pub fn load_factors(&self, id: EntityId) -> LoadFactors {
+        self.loads.get(&id).copied().unwrap_or(LoadFactors::NONE)
+    }
+
+    /// `character` with the walking and running speeds its load allows: the same character
+    /// when there is no load to speak of.
+    pub(crate) fn loaded<'a>(&self, id: EntityId, character: &'a Character) -> Cow<'a, Character> {
+        match self.loads.get(&id) {
+            Some(f) if f.speed != 1.0 => {
+                let mut slowed = character.clone();
+                slowed.walk_speed_mps *= f.speed;
+                slowed.run_speed_mps *= f.speed;
+                Cow::Owned(slowed)
+            }
+            _ => Cow::Borrowed(character),
+        }
+    }
+
+    /// Works out the load factors of character `id` again from the world as it is.
+    fn refresh_load(&mut self, id: EntityId) {
+        let has_curve = self
+            .world
+            .entity(id)
+            .and_then(gamecraft_world::Entity::character)
+            .is_some_and(|c| c.load.is_some());
+        let factors = has_curve
+            .then(|| self.world.load_report(id))
+            .flatten()
+            .map(|r| LoadFactors {
+                speed: r.speed,
+                sway: r.sway,
+                fatigue: r.fatigue,
+            })
+            .filter(|f| *f != LoadFactors::NONE);
+        match factors {
+            Some(f) => {
+                self.loads.insert(id, f);
+            }
+            None => {
+                self.loads.remove(&id);
+            }
+        }
+    }
+
+    /// Brings the load factors up to date after a take-over: for everything when `touched`
+    /// is `None`, else for the characters that hold an entity the change touched (and the
+    /// touched characters themselves).
+    pub(crate) fn sync_loads(&mut self, touched: Option<&[EntityId]>) {
+        match touched {
+            None => {
+                self.loads.clear();
+                let ids: Vec<EntityId> = self.characters.clone();
+                for id in ids {
+                    self.refresh_load(id);
+                }
+            }
+            Some(ids) => {
+                self.loads.retain(|id, _| self.bodies.contains_key(id));
+                for &id in ids {
+                    let holder = self.world.holder_of(id);
+                    self.refresh_load(id);
+                    if holder != id {
+                        self.refresh_load(holder);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The events of one landed transfer.
+    fn transfer_event(
+        who: EntityId,
+        kind: TransferKind,
+        applied: &Applied,
+        world: &gamecraft_world::World,
+    ) -> Option<EventKind> {
+        let place = |inside: gamecraft_world::Inside| {
+            let slot = world
+                .entity(inside.container)
+                .and_then(gamecraft_world::Entity::container)
+                .and_then(|c| c.slots.get(inside.slot))
+                .map_or_else(String::new, |s| s.name.clone());
+            ItemPlace {
+                container: inside.container,
+                slot,
+                index: inside.index,
+            }
+        };
+        match (kind, applied.to, applied.position) {
+            (TransferKind::Pickup, Some(to), _) => Some(EventKind::ItemPicked {
+                who,
+                item: applied.item,
+                to: place(to),
+            }),
+            (_, Some(to), _) => Some(EventKind::ItemMoved {
+                who,
+                item: applied.item,
+                from: applied.from.map(place),
+                to: place(to),
+            }),
+            (_, None, Some(position)) => Some(EventKind::ItemDropped {
+                who,
+                item: applied.item,
+                position,
+            }),
+            (_, None, None) => None,
+        }
+    }
+
+    /// Lands the first transfer of every character whose tick has come (`stepping` is the tick
+    /// about to run), in id order of the characters: made, or refused with an
+    /// `inventory_failed` that names the reason; either way it leaves the queue. The world is
+    /// taken over after each, as after a command. The events, in that order.
+    pub(crate) fn finish_transfers(&mut self, stepping: u64) -> Vec<EventKind> {
+        let due: Vec<(EntityId, Transfer)> = self
+            .world
+            .movers()
+            .filter_map(|who| {
+                let first = self.world.transfers_of(who).first()?;
+                (first.done_tick <= stepping).then(|| (who, first.clone()))
+            })
+            .collect();
+        let mut events = Vec::new();
+        for (who, transfer) in due {
+            let mut next = self.world.clone();
+            let outcome = next.apply_transfer(who, &transfer);
+            next.pop_transfer(who);
+            let mut event = match &outcome {
+                Ok(applied) => Self::transfer_event(who, transfer.kind, applied, &next),
+                Err(e) => Some(failure(who, transfer.item, e)),
+            };
+            if self.replace_world(next).is_err() {
+                // The change did not hold as a world: the transfer is dropped, nothing moves.
+                let mut dropped = self.world.clone();
+                dropped.pop_transfer(who);
+                let _ = self.replace_world(dropped);
+                event = Some(EventKind::InventoryFailed {
+                    who,
+                    item: transfer.item,
+                    reason: "invalid".to_owned(),
+                    message: "invalid: the world would no longer be valid".to_owned(),
+                });
+            }
+            events.extend(event);
+        }
+        events
+    }
+}
+
+/// The `inventory_failed` event of a refusal.
+fn failure(who: EntityId, item: EntityId, e: &StowError) -> EventKind {
+    let (reason, message) = match e {
+        StowError::Refused(r) => (r.reason.name(), r.message.clone()),
+        StowError::Bad(m) => ("invalid", format!("invalid: {m}")),
+    };
+    EventKind::InventoryFailed {
+        who,
+        item,
+        reason: reason.to_owned(),
+        message,
+    }
+}

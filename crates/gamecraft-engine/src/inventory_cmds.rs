@@ -1,20 +1,27 @@
-//! Items and containers: `inventory.get`, `inventory.spawn`, `inventory.move` and
-//! `inventory.remove` (`docs/design/inventory.md`).
+//! Items and containers: `inventory.get`, `inventory.spawn`, `inventory.move`,
+//! `inventory.pickup`, `inventory.drop`, `inventory.find` and `inventory.remove`
+//! (`docs/design/inventory.md`).
 //!
 //! An item is an entity with an `item` component, usually spawned from a prefab; it is in the
-//! world, or in a slot of a container, which lists it. These commands are the game master's
-//! hand: they take no character, so reach and time do not apply, but the accept rules, the
-//! capacities and the nesting limits still hold. They act on the running world while a
-//! simulation runs and on the document otherwise, like every world command.
+//! world, or in a slot of a container, which lists it. Without `who` these commands are the
+//! game master's hand: no character, so reach and time do not apply, but the accept rules, the
+//! capacities and the nesting limits still hold. With `who` (a character) a move is the game's:
+//! checked for reach and state, it takes the access times of its slots, waits in the
+//! character's queue while the simulation runs and lands at a tick boundary
+//! (`gamecraft_sim`'s transfers); on a document that is not playing no time passes and it
+//! lands at once. They act on the running world while a simulation runs and on the document
+//! otherwise, like every world command.
 
 use crate::error::{CommandError, bad, failed};
 use crate::params::{Params, component};
 use crate::session::{Edit, Handler, Registration, Session};
 use crate::spec::{CommandSpec, ParamType as T, param, spec};
+use gamecraft_math::yaw_forward;
+use gamecraft_sim::DT;
 use gamecraft_world::inventory::NESTING_MAX;
 use gamecraft_world::{
-    Component, Entity, EntityId, Inside, Lootable, MassNotes, Slot, Spawn, StowError, World,
-    expand_pattern,
+    Component, Entity, EntityId, Inside, Lootable, MassNotes, Slot, Spawn, StowError, TransferKind,
+    TransferRequest, World, expand_pattern,
 };
 use serde_json::{Map, Value, json};
 
@@ -36,7 +43,22 @@ pub(crate) const SPECS: &[Registration] = &[
         spec: remove_spec,
         handler: Handler::World(remove),
     },
+    Registration {
+        spec: pickup_spec,
+        handler: Handler::World(pickup),
+    },
+    Registration {
+        spec: drop_spec,
+        handler: Handler::World(drop_item),
+    },
+    Registration {
+        spec: find_spec,
+        handler: Handler::Query(find),
+    },
 ];
+
+/// How far in front of a character a dropped item lands when no place is given, metres.
+const DROP_AHEAD_M: f64 = 0.8;
 
 /// The most prefabs or ammunition ids an error lists as candidates.
 const LISTED: usize = 10;
@@ -119,9 +141,12 @@ fn slots_json(world: &World, holder: &Entity, depth: usize, notes: &mut MassNote
         .iter()
         .map(|slot| {
             let used = world.slot_use(slot, None, notes);
+            // An item with a transfer under way is in neither slot for queries: it is listed
+            // under `moving` of the answer.
             let items: Vec<Value> = slot
                 .items
                 .iter()
+                .filter(|&&id| !world.is_moving(id))
                 .map(|&id| item_json(world, id, depth, notes))
                 .collect();
             let mut out = Map::new();
@@ -134,6 +159,7 @@ fn slots_json(world: &World, holder: &Entity, depth: usize, notes: &mut MassNote
             out.insert("worn".into(), json!(slot.worn));
             out.insert("weapon_key".into(), json!(slot.weapon_key));
             out.insert("hidden".into(), json!(slot.hidden));
+            out.insert("lootable_slot".into(), json!(slot.lootable_slot));
             out.insert(
                 "used".into(),
                 json!({"count": used.count, "volume_l": used.volume_l, "mass_kg": used.mass_kg}),
@@ -152,6 +178,46 @@ pub(crate) fn inventory_json(
     id: EntityId,
     depth: usize,
 ) -> Result<Value, CommandError> {
+    inventory_view(world, id, depth, None)
+}
+
+/// The items of `world` with a transfer under way whose top holder is `id`, as `inventory.get`
+/// lists them under `moving`: what they are, who moves them, where to and when it lands.
+fn moving_json(world: &World, id: EntityId, notes: &mut MassNotes) -> Vec<Value> {
+    world
+        .moving_items()
+        .filter(|(item, _)| world.holder_of(*item) == id)
+        .map(|(item, who)| {
+            let mut listed = item_json(world, item, 1, notes);
+            if let Value::Object(fields) = &mut listed {
+                fields.insert("moving".into(), json!(true));
+                fields.insert("by".into(), json!(who.0));
+                if let Some(t) = world.transfers_of(who).iter().find(|t| t.item == item) {
+                    fields.insert("kind".into(), json!(t.kind.name()));
+                    fields.insert("done_at_s".into(), json!(t.done_tick as f64 * DT));
+                    fields.insert(
+                        "to".into(),
+                        t.to.as_ref().map_or(
+                            Value::Null,
+                            |to| json!({"container": to.container.0, "slot": to.slot}),
+                        ),
+                    );
+                }
+            }
+            listed
+        })
+        .collect()
+}
+
+/// [`inventory_json`] as character `viewer` sees it: whether it `reachable` now, and when it is
+/// not (out of reach, not lootable, the character is down) no slots; the worn slots of
+/// another's body that are no `lootable_slot` are left out.
+pub(crate) fn inventory_view(
+    world: &World,
+    id: EntityId,
+    depth: usize,
+    viewer: Option<EntityId>,
+) -> Result<Value, CommandError> {
     let holder = world
         .entity(id)
         .ok_or_else(|| failed(format!("no entity has the id {id}")))?;
@@ -167,7 +233,24 @@ pub(crate) fn inventory_json(
         )));
     };
     let mut notes = MassNotes::default();
-    let slots = slots_json(world, holder, depth, &mut notes);
+    let access = viewer.map(|who| world.access_check(who, id));
+    let blocked = matches!(access, Some(Err(_)));
+    let mut slots = if blocked {
+        json!([])
+    } else {
+        slots_json(world, holder, depth, &mut notes)
+    };
+    if let Some(who) = viewer
+        && !blocked
+        && world.holder_of(id) != who
+        && id == world.holder_of(id)
+        && let Value::Array(listed) = &mut slots
+    {
+        // Another's body: the worn slots are not for the taking unless they say so.
+        listed.retain(|s| {
+            !(s.get("worn") == Some(&json!(true)) && s.get("lootable_slot") != Some(&json!(true)))
+        });
+    }
     let lootable = container
         .lootable
         .unwrap_or(if holder.character().is_some() {
@@ -176,13 +259,26 @@ pub(crate) fn inventory_json(
             Lootable::Never
         });
     let mass = world.carried_mass_kg(id, &mut notes);
-    Ok(json!({
+    let moving = if blocked {
+        Vec::new()
+    } else {
+        moving_json(world, id, &mut notes)
+    };
+    let mut answer = json!({
         "entity": id.0,
-        "mass_kg": mass,
+        "mass_kg": if blocked { Value::Null } else { json!(mass) },
         "slots": slots,
+        "moving": moving,
         "lootable": lootable,
         "warnings": warnings(&notes),
-    }))
+    });
+    if let (Some(access), Value::Object(fields)) = (access, &mut answer) {
+        fields.insert("reachable".into(), json!(access.is_ok()));
+        if let Err(e) = access {
+            fields.insert("reason".into(), json!(stow_error(e).to_string()));
+        }
+    }
+    Ok(answer)
 }
 
 /// A `{container, slot}` object of a parameter: the container as an id or a name, and the
@@ -241,8 +337,12 @@ fn get_spec() -> CommandSpec {
          `mass_kg` is everything the entity carries; a character or a crate has no mass of its \
          own, an item has its `mass_kg` per unit. `warnings` names ammunition whose rounds count \
          0 kg because the catalog does not have it or its card has no `cartridge_mass_kg`, \
-         once per round type. The view of a character (what it may see and reach) comes with \
-         the transfer commands of a later slice.",
+         once per round type. An item with a transfer under way is in neither slot: it is \
+         listed under `moving`, with who moves it, where to and when it lands. With `as` (a \
+         character) it is what that character may see and reach now: `reachable` says whether \
+         the container is its own or within its reach and lootable (else `reason` says why and \
+         no slot is listed), and the worn slots of another's body that are not `lootable_slot` \
+         are left out.",
         vec![
             param(
                 "entity",
@@ -250,6 +350,12 @@ fn get_spec() -> CommandSpec {
                 "The entity with a `container`: its id as a number, or its name as a string.",
             )
             .required(),
+            param(
+                "as",
+                T::Entity,
+                "A character: list what it may see and reach now. Left out: everything, as the \
+                 game master sees it.",
+            ),
             param(
                 "depth",
                 T::Integer,
@@ -261,8 +367,9 @@ fn get_spec() -> CommandSpec {
         "{entity, mass_kg, slots: [{name, accepts: {all, any, none}, max_count, max_volume_l, \
          max_mass_kg, access_s, worn, weapon_key, hidden, used: {count, volume_l, mass_kg}, \
          items: [{id, prefab, name, count, mass_kg, tags, rounds? (a magazine's, firing order: \
-         [{ammo, n}]), round_top?, capacity?, slots? (a container item's)}]}], lootable, \
-         warnings: [sentences]}",
+         [{ammo, n}]), round_top?, capacity?, slots? (a container item's)}]}], moving: [{id, ..., \
+         moving: true, by, kind, to, done_at_s}], lootable, warnings: [sentences], reachable? and \
+         reason? (with `as`)}",
         json!({"entity": "Locker"}),
     )
     .query()
@@ -271,13 +378,19 @@ fn get_spec() -> CommandSpec {
 fn get(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
     let world = session.current_world();
     let id = p.required_entity("entity", world)?;
+    let viewer = p.entity("as", world)?;
     let depth = p.u64("depth")?.unwrap_or(NESTING_MAX as u64);
     if !(1..=NESTING_MAX as u64).contains(&depth) {
         return Err(bad(format!(
             "`depth` is {depth}; it must be from 1 to {NESTING_MAX}"
         )));
     }
-    inventory_json(world, id, usize::try_from(depth).unwrap_or(NESTING_MAX))
+    inventory_view(
+        world,
+        id,
+        usize::try_from(depth).unwrap_or(NESTING_MAX),
+        viewer,
+    )
 }
 
 // --------------------------------------------------------------------------------- spawn
@@ -508,13 +621,24 @@ fn move_spec() -> CommandSpec {
          is an error whose first word is the reason (`not_accepted`, `full_count`, \
          `full_volume`, `full_mass`, `cycle`, `too_deep`), then the item, the slot and the \
          rule, and nothing moves. `count` splits that many units off a stack into a new item. \
-         Works on a running world too. A move by a character (`who`: reach, time, a queue) \
-         comes with a later slice and is refused as unsupported now.",
+         Works on a running world too. With `who` (a character) it is the game's move, not \
+         the game master's: the character must not be down, the item (or the container it is \
+         in) and the target container must be its own or within its `reach_m` of its eye, \
+         another's container only as its `lootable` allows and the worn slots of a body only \
+         with `lootable_slot` (`out_of_reach`, `not_lootable`, `down`, then the rules above); \
+         while the simulation runs it is accepted at once, answers when it lands (`done_at_s`: \
+         the `access_s` of the slot it leaves plus the slot it enters, in whole ticks, at least \
+         one, after the character's earlier moves), queues behind the character's other moves \
+         (at most 8 under way, else `busy`; an item already under way is `moving`), is checked \
+         again when it lands and then emits `item_moved`, or `inventory_failed` with the reason \
+         and leaves the item where it was; the character fires, aims and reloads nothing \
+         meanwhile. On a document that is not playing no time passes: it lands at once.",
         vec![
             param(
                 "who",
                 T::Entity,
-                "Not supported yet: a move by a character takes reach and time. Leave it out.",
+                "The character that moves it, as the game's move: reach, state, time and a queue. \
+                 Left out: the game master's move.",
             ),
             param(
                 "item",
@@ -536,21 +660,101 @@ fn move_spec() -> CommandSpec {
             ),
         ],
         "{item (the id that moved: a new one for a split), from: null | {container, slot, \
-         index}, to: {container, slot, index}, done_at_s (the time of the running world, 0 \
-         otherwise)}",
+         index}, to: {container, slot, index (null until a move by `who` has landed)}, \
+         done_at_s (the time of the running world, 0 otherwise; for `who` the time it lands), \
+         moving? (true: queued, `who` while playing), queued? (moves ahead of it)}",
         json!({"item": "Spare Magazine", "to": {"container": "Locker", "slot": "box"}}),
     )
 }
 
-fn move_item(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
-    if p.has("who") {
-        return Err(failed(
-            "`who` is not supported yet: a move by a character, with reach, time and a queue, \
-             comes with a later slice; leave `who` out to move as the game master",
-        ));
+/// A transfer by character `who`, as the game's move: checked, then queued while the simulation
+/// runs, or made at once on a document that is not playing.
+fn transfer_by(
+    edit: &mut Edit<'_>,
+    kind: TransferKind,
+    request: TransferRequest<'_>,
+) -> Result<Value, CommandError> {
+    let now = edit.tick();
+    let planned = edit
+        .world
+        .plan_transfer(&request, now.unwrap_or(0), DT)
+        .map_err(stow_error)?;
+    let from = edit
+        .world
+        .inside(request.item)
+        .map(|i| inside_json(&edit.world, i));
+    if now.is_none() {
+        let applied = edit
+            .world
+            .apply_transfer(request.who, &planned)
+            .map_err(stow_error)?;
+        return Ok(match kind {
+            TransferKind::Drop => json!({
+                "item": applied.item.0,
+                "from": from,
+                "position": applied.position,
+                "done_at_s": 0.0,
+            }),
+            _ => json!({
+                "item": applied.item.0,
+                "from": from,
+                "to": applied.to.map(|i| inside_json(&edit.world, i)),
+                "done_at_s": 0.0,
+            }),
+        });
     }
+    let queued = edit.world.transfers_of(request.who).len();
+    let done_at_s = planned.done_tick as f64 * DT;
+    edit.world
+        .push_transfer(request.who, planned.clone())
+        .map_err(stow_error)?;
+    Ok(match kind {
+        TransferKind::Drop => json!({
+            "item": request.item.0,
+            "from": from,
+            "position": planned.at,
+            "done_at_s": done_at_s,
+            "moving": true,
+            "queued": queued,
+        }),
+        _ => json!({
+            "item": request.item.0,
+            "from": from,
+            "to": planned.to.as_ref().map(|to| {
+                json!({"container": to.container.0, "slot": to.slot, "index": Value::Null})
+            }),
+            "done_at_s": done_at_s,
+            "moving": true,
+            "queued": queued,
+        }),
+    })
+}
+
+fn move_item(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
     let item = p.required_entity("item", &edit.world)?;
     let (container, slot) = slot_ref(&p, "to", &edit.world)?;
+    if let Some(who) = p.entity("who", &edit.world)? {
+        let count = match p.u64("count")? {
+            None => None,
+            Some(n) => Some(u32::try_from(n).map_err(|_| {
+                bad(format!(
+                    "`count` is {n}; it must be a whole number of units, from 1"
+                ))
+            })?),
+        };
+        return transfer_by(
+            edit,
+            TransferKind::Move,
+            TransferRequest {
+                who,
+                kind: TransferKind::Move,
+                item,
+                to: Some((container, slot.as_str())),
+                count,
+                at: None,
+            },
+        );
+    }
     let units = edit
         .world
         .entity(item)
@@ -630,4 +834,225 @@ fn remove(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
     }
     edit.world.remove_entity(item);
     Ok(Value::Null)
+}
+
+// -------------------------------------------------------------------------------- pickup
+
+fn pickup_spec() -> CommandSpec {
+    spec(
+        "inventory.pickup",
+        "Pick Up Item",
+        "A character picks an item up from the ground, as the game's move (`inventory.move` \
+         with `who`): it must not be down, the item must be within its `reach_m` of its eye, \
+         and the slot must take it (`out_of_reach`, `down`, `busy`, `moving`, then \
+         `not_accepted`, `full_count`, `full_volume`, `full_mass`, `too_deep`). Without `to` the \
+         item goes into the first slot of the character's own container that takes it, in the \
+         container's `pickup_order` (else in slot order); the refusal of the first slot names \
+         why when none does. It takes the `access_s` of the slot it goes into, queues like a \
+         move while the simulation runs and then emits `item_picked` (or `inventory_failed`); \
+         on a document that is not playing it lands at once. An item in a slot is moved with \
+         `inventory.move`.",
+        vec![
+            param("who", T::Entity, "The character that picks it up.").required(),
+            param(
+                "item",
+                T::Entity,
+                "The item lying on the ground: its id as a number, or its name.",
+            )
+            .required(),
+            param(
+                "to",
+                T::Object,
+                "The slot to put it in: {\"container\": id or name, \"slot\": name}. Left out: \
+                 the first slot of the character's own container that takes it.",
+            ),
+        ],
+        "{item, from: null, to: {container, slot, index (null until it has landed)}, done_at_s \
+         (the time it lands; 0 on a document), moving? and queued? while playing}",
+        json!({"who": "Scout", "item": "Loose Magazine", "to": {"container": "Scout", "slot": "pouch"}}),
+    )
+}
+
+fn pickup(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
+    let who = p.required_entity("who", &edit.world)?;
+    let item = p.required_entity("item", &edit.world)?;
+    let to = match p.has("to") {
+        true => Some(slot_ref(&p, "to", &edit.world)?),
+        false => None,
+    };
+    transfer_by(
+        edit,
+        TransferKind::Pickup,
+        TransferRequest {
+            who,
+            kind: TransferKind::Pickup,
+            item,
+            to: to.as_ref().map(|(c, s)| (*c, s.as_str())),
+            count: None,
+            at: None,
+        },
+    )
+}
+
+// ---------------------------------------------------------------------------------- drop
+
+fn drop_spec() -> CommandSpec {
+    spec(
+        "inventory.drop",
+        "Drop Item",
+        "Puts an item from a slot onto the ground, where it rests without tumbling, snapped to \
+         the ground. With `who` (a character) it is the game's move: the item (or its \
+         container) must be within its reach, the place within its reach of its eye (0.8 m in \
+         front of it unless `at` says), it takes the `access_s` of the slot it leaves, queues \
+         like a move while the simulation runs and then emits `item_dropped` (or \
+         `inventory_failed`); on a document that is not playing it lands at once. Without `who` \
+         it is the game master's: `at` is required, no reach and no time.",
+        vec![
+            param(
+                "who",
+                T::Entity,
+                "The character that drops it. Left out: the game master's drop.",
+            ),
+            param(
+                "item",
+                T::Entity,
+                "The item in a slot: its id as a number, or its name.",
+            )
+            .required(),
+            param(
+                "at",
+                T::Point2,
+                "Where it lands on the ground, [x, z]. Left out with `who`: in front of the \
+                 character. Required without `who`.",
+            )
+            .unit("m"),
+        ],
+        "{item, from: {container, slot, index}, position: [x, y, z], done_at_s (the time it lands; \
+         0 on a document), moving? and queued? while playing}",
+        json!({"who": "Scout", "item": "Carried Magazine"}),
+    )
+}
+
+fn drop_item(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
+    let item = p.required_entity("item", &edit.world)?;
+    let who = p.entity("who", &edit.world)?;
+    let at = p.point2("at")?;
+    let actor = who
+        .and_then(|w| edit.world.entity(w))
+        .map(|e| (e.position, e.rotation_y_deg));
+    let [x, z] = match (at, actor) {
+        (Some(at), _) => at,
+        (None, Some((position, yaw))) => {
+            let f = yaw_forward(yaw);
+            [
+                position[0] + f.x * DROP_AHEAD_M,
+                position[2] + f.z * DROP_AHEAD_M,
+            ]
+        }
+        (None, None) => {
+            return Err(bad(
+                "`at` ([x, z] on the ground) is required without `who`: the game master says \
+                 where it lands",
+            ));
+        }
+    };
+    let feet = actor.map_or(0.0, |(position, _)| position[1]);
+    let y = edit.ground_or_none(x, z).unwrap_or(feet);
+    if !(x.is_finite() && z.is_finite() && y.is_finite()) {
+        return Err(bad("`at` must be finite numbers"));
+    }
+    let position = [x, y, z];
+    if let Some(who) = who {
+        return transfer_by(
+            edit,
+            TransferKind::Drop,
+            TransferRequest {
+                who,
+                kind: TransferKind::Drop,
+                item,
+                to: None,
+                count: None,
+                at: Some(position),
+            },
+        );
+    }
+    if edit.world.entity(item).and_then(Entity::item).is_none() {
+        return Err(failed(format!(
+            "entity {item} has no `item` component, so it cannot be dropped"
+        )));
+    }
+    let Some(inside) = edit.world.inside(item) else {
+        return Err(failed(format!(
+            "item {item} is on the ground already; a drop takes an item from a slot"
+        )));
+    };
+    let from = inside_json(&edit.world, inside);
+    edit.world.unstow(item);
+    if let Some(e) = edit.world.entity_mut(item) {
+        e.position = position;
+        e.pitch_deg = 0.0;
+        e.roll_deg = 0.0;
+    }
+    edit.after(|result, session| {
+        let now = session.live().map_or(0.0, |sim| sim.time_s());
+        if let Value::Object(fields) = result {
+            fields.insert("done_at_s".into(), json!(now));
+        }
+    });
+    Ok(json!({"item": item.0, "from": from, "position": position, "done_at_s": 0.0}))
+}
+
+// ---------------------------------------------------------------------------------- find
+
+fn find_spec() -> CommandSpec {
+    spec(
+        "inventory.find",
+        "Find Within Reach",
+        "What a character has within its reach now: the items lying on the ground and the \
+         containers it may take from or put into (a crate that is always lootable, a body whose \
+         container is lootable while it is down), within `radius_m` of its eye, measured as an \
+         `interactable`'s reach is (to the nearest point of what it is). A character that is \
+         down acts on nothing and is refused. Ids in order; its own containers are not listed.",
+        vec![
+            param(
+                "who",
+                T::Entity,
+                "The character: its id as a number, or its name.",
+            )
+            .required(),
+            param(
+                "radius_m",
+                T::Number,
+                "How far to look, above 0 and at most the character's `reach_m` (2 by default), \
+                 which it defaults to.",
+            )
+            .unit("m"),
+        ],
+        "{who, reach_m, radius_m, ground: [item ids], containers: [container ids]}",
+        json!({"who": "Scout"}),
+    )
+    .query()
+}
+
+fn find(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
+    let world = session.current_world();
+    let who = p.required_entity("who", world)?;
+    let reach = world
+        .entity(who)
+        .map_or(gamecraft_world::REACH_DEFAULT_M, World::reach_m_of);
+    let radius = p.f64("radius_m")?.unwrap_or(reach);
+    if !(radius.is_finite() && radius > 0.0 && radius <= reach) {
+        return Err(bad(format!(
+            "`radius_m` is {radius}; it must be above 0 and at most {reach} metres, the reach of \
+             entity {who}"
+        )));
+    }
+    let found = world.find_in_reach(who, radius).map_err(stow_error)?;
+    Ok(json!({
+        "who": who.0,
+        "reach_m": reach,
+        "radius_m": radius,
+        "ground": found.ground.iter().map(|i| i.0).collect::<Vec<_>>(),
+        "containers": found.containers.iter().map(|i| i.0).collect::<Vec<_>>(),
+    }))
 }

@@ -670,7 +670,9 @@ fn entity_get_and_find_know_where_an_item_is() {
             &json!({"component": "item", "near": [0, 0], "radius_m": 100000}),
         )
         .unwrap();
-    assert_eq!(near["total"], json!(0));
+    // Only the loose magazine on the ground, never the one in the locker.
+    assert_eq!(near["total"], json!(1));
+    assert_eq!(near["entities"][0]["name"], json!("Loose Magazine"));
     s.run(
         "inventory.spawn",
         &json!({"prefab": "mag_a_30", "at": [4, 4]}),
@@ -703,7 +705,7 @@ fn bad_parameters_name_the_parameter() {
     refuse(
         &mut s,
         "inventory.get",
-        json!({"entity": "Scout"}),
+        json!({"entity": "Spare Magazine"}),
         &["no `container`"],
     );
     refuse(
@@ -769,8 +771,8 @@ fn bad_parameters_name_the_parameter() {
     refuse(
         &mut s,
         "inventory.move",
-        json!({"item": "Spare Magazine", "to": {"container": "Locker", "slot": "box"}, "who": "Scout"}),
-        &["`who`", "not supported"],
+        json!({"item": "Spare Magazine", "to": {"container": "Locker", "slot": "box"}, "who": "Nobody"}),
+        &["Nobody"],
     );
     refuse(
         &mut s,

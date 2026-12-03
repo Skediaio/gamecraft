@@ -75,6 +75,40 @@ pub fn with_inventory(playing: bool) -> Session {
         .unwrap()
         .id;
     world.stow(spare, locker, "shelf").unwrap();
+    // The example world's Scout carries a pouch with a magazine in it, and a loose magazine
+    // lies on the ground within its reach (the transfer commands' examples).
+    let scout = gamecraft_world::EntityId(3);
+    let feet = world.entity(scout).unwrap().position[1];
+    world.entity_mut(scout).unwrap().set_component(
+        serde_json::from_value(serde_json::json!({
+            "type": "container",
+            "slots": [{"name": "pouch", "accepts": {"all": ["mag.a"]}, "max_count": 2,
+                       "access_s": 0.25}]
+        }))
+        .unwrap(),
+    );
+    let carried = world
+        .spawn_prefab(
+            "mag_a_30",
+            Spawn {
+                name: Some("Carried Magazine".into()),
+                ..Spawn::default()
+            },
+        )
+        .unwrap()
+        .id;
+    world.refresh_placement_of(scout);
+    world.stow(carried, scout, "pouch").unwrap();
+    world
+        .spawn_prefab(
+            "mag_a_30",
+            Spawn {
+                name: Some("Loose Magazine".into()),
+                position: [0.5, feet, 0.0],
+                ..Spawn::default()
+            },
+        )
+        .unwrap();
     let mut s = Session::new(world);
     if playing {
         s.run("sim.start", &Value::Null).unwrap();

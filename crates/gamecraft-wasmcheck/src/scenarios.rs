@@ -659,6 +659,102 @@ pub fn steering(hashes: &mut Hashes) -> Result<(), String> {
     Ok(())
 }
 
+/// A character with a load curve loots a body and drops a pack (`docs/design/inventory.md`,
+/// *Slice 3*): the moves queue, take their access time, land on their tick, and the load
+/// slows the run; the state hash at every second is the same natively and in the browser.
+pub fn looting(hashes: &mut Hashes) -> Result<(), String> {
+    let mut session = Session::new(World::new("loot", 6));
+    run(
+        &mut session,
+        "terrain.set",
+        &json!({"kind": "flat", "size_m": 128, "cell_m": 2}),
+    )?;
+    for prefab in [
+        json!({"id": "mag_a", "name": "Magazine A", "components": [
+            {"type": "item", "mass_kg": 0.5, "volume_l": 0.25, "tags": ["mag.a"]}]}),
+        json!({"id": "pack_a", "name": "Pack A", "components": [
+            {"type": "item", "mass_kg": 20.0, "volume_l": 30.0, "tags": ["worn.back"]},
+            {"type": "container", "slots": [{"name": "main", "access_s": 2.0}]}]}),
+    ] {
+        run(&mut session, "prefab.add", &prefab)?;
+    }
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Marine", "at": [0, 0], "components": [
+            {"type": "character", "load": {"curve": [
+                {"kg": 0, "speed": 1.0, "sway": 1.0, "fatigue": 1.0},
+                {"kg": 30, "speed": 0.7, "sway": 1.4, "fatigue": 2.0}]}},
+            {"type": "health"},
+            {"type": "container", "slots": [
+                {"name": "back", "worn": true, "accepts": {"any": ["worn.back"]}},
+                {"name": "hands", "access_s": 0.5}]}]}),
+    )?;
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Body", "at": [1.2, 0], "components": [
+            {"type": "character"},
+            {"type": "health", "current": 0},
+            {"type": "container", "loot_prompt": "Search", "slots": [{"name": "belt"}]}]}),
+    )?;
+    run(
+        &mut session,
+        "inventory.spawn",
+        &json!({"prefab": "pack_a", "into": {"container": "Marine", "slot": "back"}}),
+    )?;
+    for _ in 0..3 {
+        run(
+            &mut session,
+            "inventory.spawn",
+            &json!({"prefab": "mag_a", "into": {"container": "Body", "slot": "belt"}}),
+        )?;
+    }
+    let mut play = Play { session, hashes };
+    run(&mut play.session, "sim.start", &json!({}))?;
+    play.checkpoint()?;
+    let found = run(
+        &mut play.session,
+        "inventory.get",
+        &json!({"entity": "Body"}),
+    )?;
+    let items: Vec<Value> = found
+        .pointer("/slots/0/items")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let pack_id = run(
+        &mut play.session,
+        "inventory.get",
+        &json!({"entity": "Marine"}),
+    )?
+    .pointer("/slots/0/items/0/id")
+    .cloned()
+    .ok_or("the Marine carries no pack")?;
+    for item in &items {
+        run(
+            &mut play.session,
+            "inventory.move",
+            &json!({"who": "Marine", "item": item["id"],
+                    "to": {"container": pack_id, "slot": "main"}}),
+        )?;
+    }
+    play.step(10 * CHECKPOINT_TICKS)?;
+    run(
+        &mut play.session,
+        "sim.input",
+        &json!({"entity": "Marine", "forward": 1, "run": true, "yaw_deg": 0}),
+    )?;
+    play.step(3 * CHECKPOINT_TICKS)?;
+    run(
+        &mut play.session,
+        "inventory.drop",
+        &json!({"who": "Marine", "item": pack_id}),
+    )?;
+    play.step(5 * CHECKPOINT_TICKS)?;
+    Ok(())
+}
+
 /// The tick and state hash of a playing session, recorded as its checkpoint (as [`Play`]
 /// does).
 fn checkpoint(session: &Session, hashes: &mut Hashes) -> Result<(), String> {

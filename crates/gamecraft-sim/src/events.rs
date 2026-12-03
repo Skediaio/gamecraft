@@ -42,6 +42,18 @@ pub enum Cause {
     Bleed,
 }
 
+/// Where an item is in a container: the container, the slot by its name and the item's index
+/// in it (what `inventory.move` answers as `to`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ItemPlace {
+    /// The container.
+    pub container: EntityId,
+    /// The slot's name.
+    pub slot: String,
+    /// The item's index in the slot.
+    pub index: usize,
+}
+
 /// What happened during a tick.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
@@ -496,6 +508,47 @@ pub enum EventKind {
         /// The weapon item.
         weapon: EntityId,
     },
+    /// The character `who` moved `item` into a slot (`docs/design/inventory.md`): it landed.
+    ItemMoved {
+        /// The character (`$who`).
+        who: EntityId,
+        /// The item that moved: a new entity when a stack was split (`$target`).
+        item: EntityId,
+        /// Where it was, when it was in a slot.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        from: Option<ItemPlace>,
+        /// Where it is now.
+        to: ItemPlace,
+    },
+    /// The character `who` picked `item` up from the ground into a slot.
+    ItemPicked {
+        /// The character (`$who`).
+        who: EntityId,
+        /// The item (`$target`).
+        item: EntityId,
+        /// Where it is now.
+        to: ItemPlace,
+    },
+    /// The character `who` dropped `item` onto the ground at `position`.
+    ItemDropped {
+        /// The character (`$who`).
+        who: EntityId,
+        /// The item (`$target`).
+        item: EntityId,
+        /// Where it lies, world metres.
+        position: [f64; 3],
+    },
+    /// A transfer the character `who` had under way did not land: `item` stays where it was.
+    InventoryFailed {
+        /// The character (`$who`).
+        who: EntityId,
+        /// The item (`$target`).
+        item: EntityId,
+        /// The reason, as the refusals name it (`out_of_reach`, `full_count`, ...).
+        reason: String,
+        /// The refusal as a sentence.
+        message: String,
+    },
 }
 
 /// A slot of a container, as an event names where an item came from.
@@ -547,6 +600,10 @@ impl EventKind {
             EventKind::WeaponSwitched { .. } => "weapon_switched",
             EventKind::Reloaded { .. } => "reloaded",
             EventKind::Emptied { .. } => "emptied",
+            EventKind::ItemMoved { .. } => "item_moved",
+            EventKind::ItemPicked { .. } => "item_picked",
+            EventKind::ItemDropped { .. } => "item_dropped",
+            EventKind::InventoryFailed { .. } => "inventory_failed",
         }
     }
 
@@ -569,7 +626,11 @@ impl EventKind {
             | EventKind::WeaponSwitched { who, .. }
             | EventKind::Reloaded { who, .. }
             | EventKind::Emptied { who, .. }
-            | EventKind::Weapon { who, .. } => Some(*who),
+            | EventKind::Weapon { who, .. }
+            | EventKind::ItemMoved { who, .. }
+            | EventKind::ItemPicked { who, .. }
+            | EventKind::ItemDropped { who, .. }
+            | EventKind::InventoryFailed { who, .. } => Some(*who),
             EventKind::Heard { who, .. } => *who,
             EventKind::Hit { shooter, .. }
             | EventKind::Penetrate { shooter, .. }
@@ -603,6 +664,10 @@ impl EventKind {
             }
             EventKind::Hit { target, .. } | EventKind::Ricochet { target, .. } => *target,
             EventKind::Lamp { target, .. } => Some(*target),
+            EventKind::ItemMoved { item, .. }
+            | EventKind::ItemPicked { item, .. }
+            | EventKind::ItemDropped { item, .. }
+            | EventKind::InventoryFailed { item, .. } => Some(*item),
             EventKind::Time { .. } | EventKind::Timer { .. } | EventKind::Fall { .. } => None,
             EventKind::Action { .. }
             | EventKind::Weapon { .. }
@@ -688,13 +753,54 @@ pub(crate) fn inside(who: &Entity, height_m: f64, zone: &Entity) -> bool {
     }
 }
 
+/// Whether an entity may be an interactable without the component: an item with a
+/// `pickup_prompt`, or a container with a `loot_prompt`
+/// (`docs/design/inventory.md`, *Reach and state*). What a world keeps a list of; whether it
+/// is one now is [`interaction_reach_m`].
+pub(crate) fn may_interact_implicitly(e: &Entity) -> bool {
+    e.item()
+        .and_then(|i| i.pickup_prompt.as_deref())
+        .is_some_and(|p| !p.is_empty())
+        || e.container()
+            .and_then(|c| c.loot_prompt.as_deref())
+            .is_some_and(|p| !p.is_empty())
+}
+
+/// How far from the eye `target` is interacted with, `None` when it is not an interactable now:
+/// an `interactable`'s own `reach_m`; for an item lying on the ground (in no slot) with a
+/// `pickup_prompt`, and for a container with a `loot_prompt` that others may take from now (a
+/// down character's, with `lootable` allowing it; a crate that is always lootable), the
+/// default reach of an `interactable`.
+pub(crate) fn interaction_reach_m(world: &World, target: &Entity) -> Option<f64> {
+    if let Some(interactable) = target.interactable() {
+        return Some(interactable.reach_m);
+    }
+    if !may_interact_implicitly(target) || world.is_stowed(target.id) {
+        return None;
+    }
+    let pick_up = target
+        .item()
+        .and_then(|i| i.pickup_prompt.as_deref())
+        .is_some_and(|p| !p.is_empty());
+    let search = target
+        .container()
+        .and_then(|c| c.loot_prompt.as_deref())
+        .is_some_and(|p| !p.is_empty())
+        && match World::lootable_of(target) {
+            Some(gamecraft_world::Lootable::Always) => true,
+            Some(gamecraft_world::Lootable::Down) => target.is_down(),
+            _ => false,
+        };
+    (pick_up || search).then(|| gamecraft_world::Interactable::default().reach_m)
+}
+
 /// The interactable `who` (a character in the posture `posture`, which puts its eye and
 /// where it looks) reaches and faces, the nearest by distance from the eye (the lowest id on a
 /// tie); `None` when there is none.
 ///
 /// The distance is from the eye to the nearest point of the target's upright extent: its
 /// position up to the top of its shape (`size[1] * scale`), or its position alone without a
-/// shape. The target is faced when the horizontal direction to it is within 45 degrees of the
+/// shape (a body that is an interactable only by its container: up to its height). The target is faced when the horizontal direction to it is within 45 degrees of the
 /// character's facing, or when the character stands right over it.
 pub(crate) fn reached(
     world: &World,
@@ -714,16 +820,23 @@ pub(crate) fn reached(
         let Some(target) = world.entity(id) else {
             continue;
         };
-        let Some(interactable) = target.interactable() else {
+        let Some(reach_m) = interaction_reach_m(world, target) else {
             continue;
         };
         let [tx, ty, tz] = target.position;
-        let top = ty + target.shape().map_or(0.0, |s| s.size[1] * target.scale.y);
+        // A character that is an interactable only by its container (a body to search) stands
+        // as tall as it is; anything else reaches up to the top of its shape, if it has one.
+        let height = match (target.shape(), target.interactable(), target.character()) {
+            (Some(s), _, _) => s.size[1] * target.scale.y,
+            (None, None, Some(c)) => c.height_m,
+            _ => 0.0,
+        };
+        let top = ty + height;
         let nearest_y = eye.clamp(ty.min(top), ty.max(top));
         let (dx, dy, dz) = (tx - x, nearest_y - eye, tz - z);
         let horizontal = (dx * dx + dz * dz).sqrt();
         let distance = (horizontal * horizontal + dy * dy).sqrt();
-        if !(distance.is_finite() && distance <= interactable.reach_m) {
+        if !(distance.is_finite() && distance <= reach_m) {
             continue;
         }
         if horizontal > MIN_FACING_DISTANCE_M {

@@ -357,6 +357,35 @@ fn every_listed_example_runs() {
                 "entity.set",
                 json!({"id": spare["id"], "name": "Spare Magazine"}),
             );
+            // The transfer commands' examples: the Scout carries a magazine in a pouch and a
+            // loose one lies within its reach.
+            ok(
+                &mut fresh,
+                "entity.set_component",
+                json!({"id": "Scout", "component": {"type": "container", "slots": [
+                    {"name": "pouch", "accepts": {"all": ["mag.a"]}, "max_count": 2,
+                     "access_s": 0.25}]}}),
+            );
+            let carried = ok(
+                &mut fresh,
+                "inventory.spawn",
+                json!({"prefab": "mag_a_30", "into": {"container": "Scout", "slot": "pouch"}}),
+            );
+            ok(
+                &mut fresh,
+                "entity.set",
+                json!({"id": carried["id"], "name": "Carried Magazine"}),
+            );
+            let loose = ok(
+                &mut fresh,
+                "inventory.spawn",
+                json!({"prefab": "mag_a_30", "at": [0.5, 0]}),
+            );
+            ok(
+                &mut fresh,
+                "entity.set",
+                json!({"id": loose["id"], "name": "Loose Magazine"}),
+            );
         }
         // Play commands other than sim.start need a running simulation.
         if (id.starts_with("sim.") && id != "sim.start" && id != "sim.state")
