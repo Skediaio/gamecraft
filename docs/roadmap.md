@@ -1034,7 +1034,8 @@ prompt, marker, screen effect) on anchors, bound by name to the player character
 built-in profile equal to today's HUD, `hud.list`, `hud.set`, `hud.state`, `view.render`'s
 `hud`, and a world that may narrow the profiles (`view.set`'s `hud_profiles`); then a generic
 two-pane inventory screen whose every action is an `inventory.*` command, with `ui.open`,
-`ui.close`, `ui.state` and `view.render`'s `ui`, its layout from the pack.
+`ui.close`, `ui.state` and `view.render`'s `ui`, its layout from the pack. Both are drawn with egui
+(`decisions.md`, 2026-12-03).
 
 Pulled forward on 2026-11-28 (the owner wants controls as rich as a military simulator's):
 

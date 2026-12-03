@@ -8,6 +8,22 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-03: The HUD and the inventory screen are drawn with egui
+
+The developer's decision: the heads-up display and the inventory screen are drawn with
+[egui](https://github.com/emilk/egui) (MIT or Apache-2.0), not with a UI toolkit of our own.
+egui 0.38 with egui-wgpu 0.38 draws on wgpu 30 and egui-winit 0.38 reads winit 0.30, the
+versions the engine already uses, natively and on WebGPU. The engine keeps everything that is
+data and state: the profile files, the bindings, `hud.*`, `ui.*` and `inventory.*` are headless
+and know nothing of egui; only the drawing uses it. egui builds and paints in `gamecraft-render`
+(which already owns wgpu), so `view.render`'s `hud` and `ui` draw the same picture headless as
+the window does, and `egui-winit` turns input into egui's only in the window
+(`apps/gamecraft`). Text goes through egui's font system (its default font, a pack's fonts
+later), so every glyph a pack writes is drawn; the full-frame screen effects stay passes of the
+renderer. Why: a HUD and an inventory screen need text, layout, images, drag and drop and
+keyboard focus, which egui has and a toolkit of our own would take long to reach; the contract
+with the game (profiles, bindings, commands) does not change with it.
+
 ### 2026-12-03: The engine's mannequin is made by a Blender script on the base body's joints; the base body stays for now
 
 The orchestrator's decision, in the split of 2026-12-01. `tools/characters/mannequin.py`
