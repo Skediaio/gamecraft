@@ -82,6 +82,20 @@ pub struct Loose {
     /// the launcher's `ejects.node`, from whatever asset it is drawn; the magazine dropped on
     /// a reload stands for none (the reload says so).
     pub stands_for: Option<String>,
+    /// The socket it came out of and where that was at the shot ([`Outlet`]): what the
+    /// picture takes to hand the part over from the drawn weapon's port in the first person
+    /// (`docs/design/clips.md`, *Loose parts*). Not hashed: it follows from the shot.
+    pub outlet: Outlet,
+}
+
+/// Where a loose part came out of its weapon, as the simulation had it at the shot.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Outlet {
+    /// The socket, by name without the `socket_` prefix (`ejects.socket`, `drops.socket`).
+    pub socket: String,
+    /// The socket's frame in the world at the shot: on the weapon a picture draws at rest,
+    /// where a picture draws the weapon the body carries.
+    pub pose: Pose,
 }
 
 /// What a launcher threw in a tick, as [`crate::Sim::shoot`] noted it: thrown once the
@@ -324,7 +338,15 @@ impl LooseWorld {
         let (_, node_turn, node_at) = node_frame.to_scale_rotation_translation();
         let position = node_at.to_array();
         let rotation = normalised(node_turn).to_array();
+        // As the throw always took it: a unit turn up to the rounding, and not normalised
+        // again here, so the throw's bits are those of every run before the outlet was kept.
         let port_turn = turn * DQuat::from_array(port.rotation);
+        let outlet = Pose {
+            position: frame
+                .transform_point3(DVec3::from_array(port.position))
+                .to_array(),
+            rotation: normalised(port_turn).to_array(),
+        };
         if !position
             .iter()
             .chain(&rotation)
@@ -421,6 +443,10 @@ impl LooseWorld {
             velocity,
             sleeping: false,
             stands_for: (!down).then(|| e_node.to_string()),
+            outlet: Outlet {
+                socket: socket.to_string(),
+                pose: outlet,
+            },
         });
         None
     }

@@ -4642,6 +4642,64 @@ executable; the four tests of a row ran at once, as did the whole-file rows):
   16 GB. The other binaries ran four at a time until 16.1 without a shutdown; their peaks
   can be taken the same way before the limit goes back up.
 
+### 2026-12-03: A loose part of the held weapon is handed over in the picture only, by the distance between the two ports over 0.12 s
+
+Decided in `feat/fp-loose-parts` (from `integration/s50`), built by a worker for the open item
+of *Separable parts*. `docs/design/clips.md`, *The first person*, has the whole.
+
+- **The simulation does not move.** A case leaves the port of the weapon as the body carries
+  it, as before: where it flies, lands and rests is the simulation's and in the state hash,
+  and nothing here changes a hash (three hashes of a run with loose parts are pinned in
+  `crates/gamecraft-sim/tests/it/parts.rs`). Chosen over throwing from a first-person port in
+  the simulation: the simulation has no eye frame (the held frame is sway, bob, aim and lag,
+  the window's clock, none of it state), and a replay, a picture and an agent must see the
+  same parts at the same places.
+- **The picture hands the viewer's own parts over.** For a view through the eyes of the
+  character that threw the part, with its weapon held, the part is drawn as the simulation
+  flies it, **moved by the distance from the port on the body's weapon to the port of the
+  weapon as the view draws it** (both taken at the first frame the picture sees the part,
+  kept for the part's life), and the move eases to nothing over `HANDOVER_S`, with no slope
+  at either end; the part is turned as the drawn weapon is turned against the body's, by the
+  same share (a slerp). Built first, and dropped: the part drawn **at** the drawn port, eased
+  onto the simulated pose from there (the brief's first reading; a fixed offset was thought
+  the poorer of the two). The simulation steps a part in the tick it is thrown in, so the
+  first frame the picture sees the case it is a tick's flight (5 cm at 3 m/s) out from a seat
+  2 cm inside the port: at the port itself the case sat inside the receiver and did not show
+  (the GPU test found no pixel of it), and eased on from there it stood still at the shot
+  and gathered speed as the share fell. Moved by the ports' distance it flies as the
+  simulation flies it, out of the drawn weapon: one tick's flight beyond the drawn port,
+  2.3 cm, on the drawn weapon's side. The share is a function of the part's **age in the
+  simulation's seconds**, never of the renderer's clock: a picture (`view.render`) and the
+  window draw the same tick the same way, and a pause holds nothing back.
+- **`HANDOVER_S` is 0.12 s, an estimate** for a play test. Below it: the time a part can take
+  to land. A magazine leaves at 0.5 m/s downwards and lands within 0.12 s only from a socket
+  under 13 cm over the ground; the simulation stands a carried weapon on the entity's frame,
+  whatever the stance, its sockets a metre and more up (a chest socket), so no part of a held
+  weapon lands that soon. Above it: seven frames at sixty a second. The move is at most the
+  distance between the two ports (14 cm at the hip, 13 cm aimed), at its fastest in the
+  middle 1.5 times that distance over the time (1.7 m/s), beside a case that leaves at
+  3 m/s; the first frame after the shot keeps 95 % of the move, the second 81 %. Whether the
+  eye sees the move on a tumbling case: the play test, in the window.
+- **Only while the two ports are within `HANDOVER_MAX_M`, half a metre.** The handover hides
+  that one weapon is drawn at two places a hand's width apart on a body that stands: at the
+  hip, aimed, leaning (the eye shifts up to 35 cm sideways with a lean; the body's socket
+  does not). Further apart the simulation's weapon is not the weapon as drawn: the
+  simulation stands a carried weapon on the entity's frame whatever the stance
+  (`gamecraft_sim::parts::weapon_of`), and for a character with its eyes at 1.65 m and the
+  weapon on a chest socket 1.5 m up, a crouched body draws it 0.6 to 1.0 m lower and a lying
+  one 1.25 m (`held-weapon.md`, *Lying*; measured in `fp_loose.rs`). A part moved that far in a seventh of a
+  second would be seen to jump, so there it is where the simulation has it from the first
+  frame, as before. That mismatch is the simulation's to solve (*Open*: a weapon frame that
+  follows the stance, a hash change).
+- **Only what is drawn on the held frame.** The third person, a view that holds nothing, a
+  weapon put away or gone, a drawn weapon without the socket: the part is where the
+  simulation has it. Another character's parts are never handed over.
+- **The simulation tells where a part came out of.** `Loose::outlet` is the socket's name and
+  its frame in the world at the shot (not hashed: it follows from the shot), and
+  `parts_state` hands it to the picture with the part's number, its owner and its age. What is
+  drawn is asked of the renderer (`WorldRenderer::drawn_loose_parts`, `WorldRenderer::held_frame`),
+  not only seen: rule 4.
+
 ## Open
 
 ### Physics: own or an existing library (blocks M4)
@@ -4719,3 +4777,17 @@ the CI image have none. To make sound the default of the desktop window: install
 `cargo check -p gamecraft --features native-audio` (the mixer is written against cpal 0.18's
 API and compiled nowhere yet), then make the feature default and gate it. Until then the
 browser is where sound is heard.
+
+### A carried weapon's frame follows the stance (open since 2026-12-03)
+
+The simulation stands a character's carried weapon on the entity's frame whatever the stance
+(`gamecraft_sim::parts::weapon_of`: the entity's own frame, or the attachment's place on it),
+and so throws its cases and drops its magazines from where a body that stands tall carries
+it. A picture of a crouched or lying body draws the weapon lower, on its rig and (in the first
+person) on the eye: for a character with its eyes at 1.65 m and the weapon on a chest socket
+1.5 m up, 0.6 to 1.0 m lower crouched and 1.25 m lying. So those parts leave from the air above
+the drawn weapon, in the third person too, and the first person hands nothing over there
+(2026-12-03, `HANDOVER_MAX_M`). To solve it the simulation's weapon frame would take the
+posture: a hash change for every run with loose parts fired from a crouched or lying body
+(their poses are hashed), so the scenario hashes are re-pinned on purpose. The developer's
+call. `design/clips.md`, *Open*.

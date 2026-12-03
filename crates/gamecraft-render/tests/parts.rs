@@ -519,6 +519,7 @@ fn held_out_and_loose_parts_show_in_the_picture() {
         node: String::new(),
         position: at,
         rotation: [0.0, 0.0, 0.0, 1.0],
+        thrown: None,
     };
     let mut sight_part = frame(sight_at);
     sight_part.node = "front_sight".to_string();

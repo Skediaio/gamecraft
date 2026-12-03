@@ -896,8 +896,16 @@ Open, in this order:
   weapon's model hides the node while its part is loose; the states and the parts are in the
   state hash only where a launcher declares them. The example weapon declares all of them in
   the engine's tests. The selector follows the fire mode since 2026-12-02, when `feat/actions`
-  met `feat/parts` (`design/clips.md`, *The selector and the fire mode*). Open: loose parts from
-  the held weapon's frame in the first person.
+  met `feat/parts` (`design/clips.md`, *The selector and the fire mode*). ~~Open: loose parts
+  from the held weapon's frame in the first person.~~ Done 2026-12-03 (`feat/fp-loose-parts`,
+  `design/clips.md`, *The first person*): a picture-only handover. On a body that stands the
+  viewer's own loose part is drawn as the simulation flies it, out of the drawn weapon's port
+  (its simulated pose moved by the distance between the two ports), and the move eases away
+  over `HANDOVER_S` 0.12 s (an estimate); nothing in the simulation or in a hash moved (three
+  hashes of a run with loose parts are pinned in `crates/gamecraft-sim/tests/it/parts.rs`).
+  Open after it: the simulation's weapon frame follows the stance, so that a crouched or
+  lying body's parts leave from where the picture draws the weapon (a hash change;
+  `decisions.md`, *Open*).
 - ~~**The ammunition catalog in the simulation and the picture**~~ done 2026-12-02
   (`design/ballistics.md`, *The round in the shot*; `design/clips.md`, *The top round*): a
   launcher that names ammunition (`ammo`, `loadout`, `pattern`) fires the round its magazine

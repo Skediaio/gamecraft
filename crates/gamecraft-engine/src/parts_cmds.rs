@@ -35,7 +35,8 @@ pub struct PartState {
 }
 
 /// A loose part as a picture draws it (`docs/design/clips.md`, *Loose parts*): the node's mesh
-/// of a launcher's model, where the part's body lies.
+/// of a launcher's model, where the part's body lies, and where it came out of at the shot
+/// (for the first person's handover from the drawn weapon).
 #[derive(Clone, Debug, PartialEq)]
 pub struct LooseState {
     /// The model the node is of, by its asset path (a pack's `assets/` folder).
@@ -46,6 +47,19 @@ pub struct LooseState {
     pub position: [f64; 3],
     /// How the node's frame is turned: a unit quaternion, `(x, y, z, w)`.
     pub rotation: [f64; 4],
+    /// The simulation's number of the part, from 1.
+    pub id: u64,
+    /// The entity whose launcher threw it.
+    pub entity: EntityId,
+    /// How long the part has flown, the simulation's seconds: how long ago the shot was; a
+    /// tick when the simulation's step that threw it is over (it flies one tick in the step
+    /// it is thrown in).
+    pub age_s: f64,
+    /// The socket it came out of, by name, and that socket's frame in the world at the shot:
+    /// where the simulation had it on the weapon the body carries.
+    pub socket: String,
+    pub outlet: [f64; 3],
+    pub outlet_rotation: [f64; 4],
 }
 
 /// What a running simulation has of the launchers' separable parts, for whoever draws a
@@ -61,6 +75,13 @@ pub struct PartsState {
     /// The nodes of each launcher's model that are out in the world, by base name
     /// ([`Sim::out_nodes`]), by entity; a launcher with none is left out.
     pub out: Vec<(EntityId, Vec<String>)>,
+}
+
+/// How long a part thrown in the step that ended at tick `born` has flown when the simulation
+/// stands at `tick`: the steps since, as seconds. `born` is the first tick the part was seen
+/// in, and it flew one tick in the step it was thrown in.
+pub(crate) fn flight_s(tick: u64, born: u64) -> f64 {
+    tick.saturating_add(1).saturating_sub(born) as f64 * gamecraft_sim::DT
 }
 
 /// The separable parts of the running simulation `sim`, for a picture ([`PartsState`]).
@@ -90,6 +111,12 @@ pub fn parts_state(sim: &Sim) -> PartsState {
                 node: part.node.clone(),
                 position: part.pose.position,
                 rotation: part.pose.rotation,
+                id: part.id,
+                entity: part.entity,
+                age_s: flight_s(sim.tick(), part.born_tick),
+                socket: part.outlet.socket.clone(),
+                outlet: part.outlet.pose.position,
+                outlet_rotation: part.outlet.pose.rotation,
             })
             .collect(),
         out: sim

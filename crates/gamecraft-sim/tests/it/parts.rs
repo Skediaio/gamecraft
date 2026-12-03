@@ -1004,3 +1004,57 @@ fn the_case_is_the_rounds() {
     assert_eq!(parts.len(), 1);
     assert_eq!((&*parts[0].asset, &*parts[0].node), (ASSET, "case"));
 }
+
+/// The state hash of a run with loose parts, pinned at three moments: the tick after the
+/// first case was thrown, the tick the magazine dropped with the shot that emptied it, and
+/// a second and a half later with the parts at rest. The first person hands the picture of
+/// the viewer's own parts over from the drawn weapon's port (`gamecraft-render`,
+/// `docs/design/clips.md`, *Loose parts*): that is drawn only, and none of these may move
+/// for it. What the run hashed on `integration/s50` (`ff08a56`): the first before that work
+/// touched anything, the other two after `Loose` learnt where a part came out of (a field
+/// the hash never reads), with the first the same.
+const HASH_AFTER_THE_FIRST_CASE: u64 = 10_314_733_969_022_081_245;
+const HASH_WHEN_THE_MAGAZINE_DROPPED: u64 = 13_332_976_431_206_356_351;
+const HASH_AT_REST: u64 = 3_358_828_712_167_665_031;
+
+#[test]
+fn the_hashes_of_a_run_with_loose_parts_are_pinned() {
+    let (mut sim, id) = armed(rifle(2));
+    sim.set_input(id, firing(0.0, 0.0)).unwrap();
+    sim.step(1);
+    assert_eq!(sim.loose_parts().len(), 1, "a case in flight");
+    let first = hash(&sim);
+    sim.set_input(id, Input::default()).unwrap();
+    sim.step(19);
+    sim.set_input(id, firing(0.0, 0.0)).unwrap();
+    sim.step(1);
+    let parts = sim.loose_parts();
+    assert_eq!(parts.len(), 3, "two cases and the magazine: {parts:?}");
+    assert_eq!(parts[2].node, "magazine");
+    let dropped = hash(&sim);
+    sim.set_input(id, Input::default()).unwrap();
+    sim.step(79);
+    let parts = sim.loose_parts();
+    assert_eq!(parts.len(), 3, "the cases live two seconds");
+    assert!(
+        parts.iter().all(|p| p.sleeping),
+        "at rest: {:?}",
+        parts.iter().map(|p| p.sleeping).collect::<Vec<_>>()
+    );
+    let rest = hash(&sim);
+    println!("after the first case: {first}");
+    println!("when the magazine dropped: {dropped}");
+    println!("at rest: {rest}");
+    assert_eq!(
+        first, HASH_AFTER_THE_FIRST_CASE,
+        "the tick after the first case was thrown"
+    );
+    assert_eq!(
+        dropped, HASH_WHEN_THE_MAGAZINE_DROPPED,
+        "the tick the magazine dropped"
+    );
+    assert_eq!(
+        rest, HASH_AT_REST,
+        "a second and a half after the first shot"
+    );
+}

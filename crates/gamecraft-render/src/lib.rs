@@ -132,7 +132,10 @@ pub use map::{
     ZOOM_STEP, fit_zoom, panned, quads as map_quads, resolve, sheet_scale, zoomed,
 };
 pub use obstruct::{Ahead, Obstruct, Obstruction, lift, target};
-pub use parts::{HeldPart, LOOSE_DRAWN_MAX, LoosePart};
+pub use parts::{
+    DrawnPart, HANDOVER_MAX_M, HANDOVER_S, Handover, HeldPart, LOOSE_DRAWN_MAX, LoosePart, Thrown,
+    handover,
+};
 pub use playback::{
     Clip, Cycle, FLASH_LIFE_S, Fit, Flash, MAX_FLASHES, MAX_PLAYS, Play, Playback, Shot, fit,
     recoil_offset, recoil_share,
