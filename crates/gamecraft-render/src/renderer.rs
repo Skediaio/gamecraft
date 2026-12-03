@@ -1682,6 +1682,10 @@ pub struct WorldRenderer {
     /// What to draw of a held item's view over every live frame and picture
     /// ([`WorldRenderer::set_held_view`]).
     held_view: Option<HeldViewFrame>,
+    /// What the HUD shows, drawn over the world and the held view ([`WorldRenderer::set_hud`]).
+    hud: Option<crate::hud::HudFrame>,
+    /// The interface layer: egui's context and painters and the pack images it shows.
+    ui: crate::ui::Ui,
     /// What could not be drawn of the held view in the last frame, as a sentence; `None` when
     /// everything was.
     held_view_problem: Option<String>,
@@ -2268,6 +2272,8 @@ impl WorldRenderer {
             sprite_textures: SpriteTextures::default(),
             map_symbol_headers: BTreeMap::new(),
             held_view: None,
+            hud: None,
+            ui: crate::ui::Ui::new(),
             held_view_problem: None,
             map: None,
             map_problems: Vec::new(),
@@ -2504,6 +2510,15 @@ impl WorldRenderer {
         problems
     }
 
+    /// What to draw of the HUD over every live frame ([`WorldRenderer::draw`]) and every
+    /// picture ([`WorldRenderer::render`]) from now on, or `None` to draw nothing: the widgets
+    /// of a profile with what each shows ([`crate::hud`]), after the world and the held view.
+    /// An image whose file was not handed over ([`WorldRenderer::provide_asset`]) is not drawn
+    /// and is a problem of the frames ([`WorldRenderer::held_view_problem`]).
+    pub fn set_hud(&mut self, frame: Option<crate::hud::HudFrame>) {
+        self.hud = frame;
+    }
+
     /// What to draw of a held item's view over every live frame ([`WorldRenderer::draw`]) and
     /// every picture ([`WorldRenderer::render`]) from now on, or `None` to draw nothing: the
     /// overlay over the whole target and the item's compass face
@@ -2553,10 +2568,54 @@ impl WorldRenderer {
     /// drawn.
     fn overlays_on(&mut self, width: u32, height: u32) -> (Vec<SpriteQuad>, Vec<String>) {
         let (mut quads, held_problems) = self.held_view_on(width, height);
+        // The HUD's screen effects, under its widgets (`ui_frame_on` paints those).
+        if let Some(frame) = &self.hud {
+            quads.extend(crate::hud::effect_quads(
+                frame,
+                [f64::from(width.max(1)), f64::from(height.max(1))],
+            ));
+        }
         let (map_quads, map_problems) = self.map_on(width, height);
         self.map_problems = map_problems;
         quads.extend(map_quads);
         (quads, held_problems)
+    }
+
+    /// The HUD's widgets built as a frame of interface for a picture of `width` x `height`
+    /// pixels, with the sentences of the images that cannot be shown; `None` when there is
+    /// nothing to paint (no HUD, only screen effects, or the map screen is open).
+    fn ui_frame_on(
+        &mut self,
+        width: u32,
+        height: u32,
+    ) -> Option<(crate::ui::UiFrame, Vec<String>)> {
+        let frame = self.hud.clone()?;
+        if self.map.is_some() || !crate::hud::has_widgets(&frame) {
+            return None;
+        }
+        let mut found: BTreeMap<String, (egui::TextureId, [f32; 2])> = BTreeMap::new();
+        for path in crate::hud::images(&frame) {
+            if self
+                .sprite_textures
+                .size_of(&path, &self.asset_files)
+                .is_none()
+            {
+                continue;
+            }
+            if let Some(pixels) = self.sprite_textures.pixels(&path) {
+                found.insert(path.clone(), self.ui.image(&path, pixels));
+            }
+        }
+        let mut problems = Vec::new();
+        let built = self.ui.run([width.max(1), height.max(1)], |_, painter| {
+            problems = crate::hud::paint(
+                painter,
+                &frame,
+                [width.max(1) as f32, height.max(1) as f32],
+                &mut |path| found.get(path).copied(),
+            );
+        });
+        Some((built, problems))
     }
 
     /// The quads of the map on a picture of `width` x `height` pixels and, from the images'
@@ -2637,6 +2696,16 @@ impl WorldRenderer {
         );
         self.sprites
             .record(&self.device, encoder, target, format, &draws);
+        let mut problems = problems;
+        if let Some((built, ui_problems)) = self.ui_frame_on(width, height) {
+            problems.extend(ui_problems);
+            if let Err(why) =
+                self.ui
+                    .paint(&self.device, &self.queue, encoder, target, format, built)
+            {
+                problems.push(format!("The HUD was not drawn: {why}."));
+            }
+        }
         self.held_view_problem = problems.into_iter().next();
     }
 
@@ -2645,10 +2714,29 @@ impl WorldRenderer {
     #[cfg(not(target_arch = "wasm32"))]
     fn composite_sprites(&mut self, width: u32, height: u32, rgba: &mut [u8]) {
         let (quads, problems) = self.overlays_on(width, height);
-        let problem = if quads.is_empty() {
+        let mut problems = problems;
+        let ui = self.ui_frame_on(width, height);
+        let mut built = None;
+        if let Some((frame, ui_problems)) = ui {
+            problems.extend(ui_problems);
+            built = Some(frame);
+        }
+        let problem = if quads.is_empty() && built.is_none() {
             problems.into_iter().next()
         } else {
-            match sprites::composite_still(
+            let mut paint_error: Option<String> = None;
+            let (device, queue) = (&self.device, &self.queue);
+            let ui = &mut self.ui;
+            let mut over = |encoder: &mut wgpu::CommandEncoder,
+                            view: &wgpu::TextureView,
+                            format: wgpu::TextureFormat| {
+                if let Some(frame) = built.take()
+                    && let Err(why) = ui.paint(device, queue, encoder, view, format, frame)
+                {
+                    paint_error = Some(why);
+                }
+            };
+            let result = sprites::composite_still(
                 &sprites::Gpu {
                     device: &self.device,
                     queue: &self.queue,
@@ -2656,16 +2744,18 @@ impl WorldRenderer {
                 },
                 &mut self.sprites,
                 &mut self.sprite_textures,
-                width,
-                height,
+                (width, height),
                 rgba,
                 &quads,
-            ) {
-                Err(e) => Some(format!(
-                    "The sprites over the picture (the held view's, the map's) were not drawn: \
-                     {e}."
+                Some(&mut over),
+            );
+            match (result, paint_error) {
+                (Err(e), _) => Some(format!(
+                    "The sprites over the picture (the held view's, the map's, the HUD's) were \
+                     not drawn: {e}."
                 )),
-                Ok(()) => problems.into_iter().next(),
+                (Ok(()), Some(why)) => Some(format!("The HUD was not drawn: {why}.")),
+                (Ok(()), None) => problems.into_iter().next(),
             }
         };
         self.held_view_problem = problem;
@@ -3177,6 +3267,7 @@ impl WorldRenderer {
         }
         // And one a sprite shows (a held view's overlay, card or font).
         self.sprite_textures.forget(path);
+        self.ui.forget(path);
         self.map_symbol_headers.remove(path);
     }
 

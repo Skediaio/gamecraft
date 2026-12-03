@@ -200,6 +200,7 @@ const MODULES: &[&[Registration]] = &[
     crate::plate_cmds::SPECS,
     crate::expr_cmds::SPECS,
     crate::inventory_cmds::SPECS,
+    crate::hud_cmds::SPECS,
 ];
 
 /// The spec and scope of the built-in command `name`, without a session (for checking the
@@ -330,6 +331,9 @@ pub struct Session {
     nav: RefCell<Option<NavSlot>>,
     /// The host's clock, for the `ms` of what the session derives.
     clock: Option<Clock>,
+    /// The HUD profiles, the choice and the key names: the window's, outside the world, the
+    /// hash and the journal (`hud_cmds`).
+    pub(crate) hud: crate::hud_cmds::Setup,
 }
 
 /// What a transaction remembers of the journal: its length, end and truncation.
@@ -375,6 +379,7 @@ impl Session {
             plants: Arc::new(crate::plants::species_table()),
             nav: RefCell::new(None),
             clock: None,
+            hud: crate::hud_cmds::Setup::default(),
         }
     }
 

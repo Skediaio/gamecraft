@@ -1,0 +1,17 @@
+{
+  "gamecraft_pack": 1,
+  "id": "hud-demo",
+  "name": "HUD demo",
+  "version": "0.1.0",
+  "worlds": [
+    "range"
+  ],
+  "license": "MIT",
+  "hud": {
+    "profiles": [
+      "hud/sparse.json",
+      "hud/assisted.json"
+    ],
+    "default": "sparse"
+  }
+}

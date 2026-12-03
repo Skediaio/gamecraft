@@ -1133,6 +1133,12 @@ impl Game {
             Some(Action::Map) => self.map_pressed(),
             Some(Action::MapTool) => self.map_tool_pressed(),
             Some(Action::MapErase) => self.map_erase_pressed(),
+            // The magazine felt: the HUD remembers it (a world that is not played has no magazine
+            // to feel, and says nothing). The inventory screen is a later slice.
+            Some(Action::CheckMagazine) => {
+                let _ = self.session_mut().run("hud.check", &json!({}));
+            }
+            Some(Action::Inventory) => {}
             // Esc also calls off what the game master was placing, and closes the map.
             Some(Action::Release) => {
                 self.gm_cancel();

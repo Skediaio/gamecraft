@@ -52,8 +52,9 @@ fn the_view_is_written_only_where_it_is_not_the_default_and_reads_back() {
         third_person: false,
         crosshair: false,
         game_master: false,
+        hud_profiles: Vec::new(),
     };
-    world.view = strict;
+    world.view = strict.clone();
     let text = world.to_json().unwrap();
     assert!(
         text.contains(
@@ -77,6 +78,7 @@ fn the_view_is_written_only_where_it_is_not_the_default_and_reads_back() {
         sandbox.view,
         View {
             game_master: true,
+            hud_profiles: Vec::new(),
             ..View::default()
         }
     );
@@ -114,7 +116,9 @@ fn a_bad_view_is_refused_naming_the_field_and_what_is_allowed() {
     let e = read("  \"view\": {\"thrird_person\": false}");
     assert!(
         e.contains("unknown field `thrird_person`")
-            && e.contains("the keys are `start`, `third_person`, `crosshair` and `game_master`"),
+            && e.contains(
+                "the keys are `start`, `third_person`, `crosshair`, `game_master` and `hud_profiles`"
+            ),
         "{e}"
     );
     let e = read("  \"view\": \"first_person\"");

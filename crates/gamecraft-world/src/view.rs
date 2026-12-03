@@ -14,9 +14,15 @@ use serde_json::Value;
 use std::fmt;
 
 /// The fields of a `view` object, as a file spells them.
-const KEYS: [&str; 4] = ["start", "third_person", "crosshair", "game_master"];
+const KEYS: [&str; 5] = [
+    "start",
+    "third_person",
+    "crosshair",
+    "game_master",
+    "hud_profiles",
+];
 /// What a wrong `view` object is told the keys are.
-const KEY_NAMES: &str = "`start`, `third_person`, `crosshair` and `game_master`";
+const KEY_NAMES: &str = "`start`, `third_person`, `crosshair`, `game_master` and `hud_profiles`";
 /// Longest excerpt of a wrong value quoted in an error, in characters.
 const MAX_EXCERPT_CHARS: usize = 40;
 
@@ -91,7 +97,7 @@ impl fmt::Display for ViewMode {
 /// [`Default`]) and a file writes only what is not the default, so a world that says nothing
 /// about it keeps its text and its hash. Read through [`View::read`], whose errors name the
 /// field.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct View {
     /// The view a window starts in, and starts in again when it restarts. Default: the third
     /// person, as every window started before a world could say otherwise.
@@ -110,6 +116,23 @@ pub struct View {
     /// (`docs/decisions.md`, 2026-11-30).
     #[serde(skip_serializing_if = "is_false")]
     pub game_master: bool,
+    /// The HUD profiles a window may choose among (ids; `docs/design/hud.md`): a server that
+    /// forces realism lists one. Default none: every profile of the packs. The choice itself is
+    /// the window's, outside the document, the hash and the journal.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub hud_profiles: Vec<String>,
+}
+
+/// Most profiles `view.hud_profiles` lists.
+pub const MAX_HUD_PROFILES: usize = 16;
+
+/// Whether `id` can name a HUD profile: 1 to 64 ASCII letters, digits, `-` and `_`.
+pub fn is_hud_profile_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 /// Whether `start` is the default starting view, which no file writes.
@@ -134,6 +157,7 @@ impl Default for View {
             third_person: true,
             crosshair: true,
             game_master: false,
+            hud_profiles: Vec::new(),
         }
     }
 }
@@ -158,7 +182,7 @@ impl View {
 
     /// Whether a window may show `mode`: the first person always, the third person only
     /// where it is not forbidden.
-    pub fn allows(self, mode: ViewMode) -> bool {
+    pub fn allows(&self, mode: ViewMode) -> bool {
         mode == ViewMode::FirstPerson || self.third_person
     }
 
@@ -225,6 +249,35 @@ impl View {
                         excerpt(value)
                     )
                 })?;
+            }
+        }
+        if let Some(list) = given("hud_profiles") {
+            let items = list.as_array().ok_or_else(|| {
+                format!(
+                    "view.hud_profiles must be a list of profile ids, got {}",
+                    excerpt(list)
+                )
+            })?;
+            if items.len() > MAX_HUD_PROFILES {
+                return Err(format!(
+                    "view.hud_profiles lists {} profiles; at most {MAX_HUD_PROFILES}",
+                    items.len()
+                ));
+            }
+            for item in items {
+                let id = item
+                    .as_str()
+                    .filter(|id| is_hud_profile_id(id))
+                    .ok_or_else(|| {
+                        format!(
+                            "view.hud_profiles holds {}; each is a profile id: 1 to 64 ASCII \
+                         letters, digits, `-` and `_`",
+                            excerpt(item)
+                        )
+                    })?;
+                if !view.hud_profiles.iter().any(|known| known == id) {
+                    view.hud_profiles.push(id.to_string());
+                }
             }
         }
         Ok(view)

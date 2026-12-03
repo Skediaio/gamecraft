@@ -216,6 +216,24 @@ impl Game {
         self.raised.asked()
     }
 
+    /// What the HUD shows over this frame for the player, in the window's view: the chosen
+    /// profile evaluated by the engine, the same as `hud.state` reports and a picture draws.
+    /// `None` when nothing could be worked out.
+    pub fn hud_frame(&mut self) -> Option<gamecraft_render::hud::HudFrame> {
+        let view = if self.view == ViewMode::FirstPerson {
+            gamecraft_project::hud::ViewKind::First
+        } else {
+            gamecraft_project::hud::ViewKind::Third
+        };
+        let who = self.player;
+        self.host.sync_hud_keys();
+        let shown = self.host.session().hud_shown(None, who, view).ok()?;
+        Some(gamecraft_render::hud::HudFrame {
+            profile: shown.profile,
+            shown: shown.shown,
+        })
+    }
+
     /// What the renderer draws of the raised view on a picture of `width` x `height` pixels
     /// ([`gamecraft_render::HeldViewFrame`]); `None` when nothing is raised.
     pub fn held_view_frame(&self, width: u32, height: u32) -> Option<HeldViewFrame> {

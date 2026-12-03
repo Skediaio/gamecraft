@@ -1,0 +1,13 @@
+[
+  ["sim.start", {}],
+  ["sim.input", {"entity": "Shooter", "fire": true}],
+  ["sim.step", {"ticks": 3, "hash": false}],
+  ["sim.input", {"entity": "Shooter", "fire": false}],
+  ["sim.step", {"ticks": 10, "hash": false}],
+  ["hud.state", {"for": "Shooter", "profile": "sparse"}],
+  ["hud.state", {"for": "Shooter", "profile": "assisted"}],
+  ["view.render", {"width": 1280, "height": 720, "hud": "sparse", "follow": {"entity": "Shooter", "view": "first_person"}}],
+  ["view.render", {"width": 1280, "height": 720, "hud": "assisted", "follow": {"entity": "Shooter", "view": "first_person"}}],
+  ["view.render", {"width": 1280, "height": 720, "hud": "builtin", "follow": {"entity": "Shooter", "view": "first_person"}}],
+  ["view.render", {"width": 1280, "height": 720, "follow": {"entity": "Shooter", "view": "first_person"}}]
+]

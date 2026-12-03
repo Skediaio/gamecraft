@@ -24,6 +24,18 @@ renderer. Why: a HUD and an inventory screen need text, layout, images, drag and
 keyboard focus, which egui has and a toolkit of our own would take long to reach; the contract
 with the game (profiles, bindings, commands) does not change with it.
 
+### 2026-12-03: egui's bundled fonts may come under the font licences
+
+egui draws its text with the fonts its crate `epaint_default_fonts` bundles (Hack, Ubuntu
+Light, Noto Emoji and an emoji icon font), under the SIL Open Font Licence 1.1 and the Ubuntu
+Font Licence 1.0. `deny.toml` allows those two licences for that one crate only. They are
+permissive font licences that allow fonts to be bundled with software, and the fonts come with
+a dependency; nothing is committed to this repository. Fonts and assets committed here stay CC0
+or CC-BY (AGENTS.md rule 15). A pack's own font, when packs can name one for the HUD and the
+screen, takes their place in that pack's interface. Why: the HUD needs text now, and switching
+egui's fonts off would mean shipping a CC0 or CC-BY font that covers the same glyphs, which we
+do not have yet.
+
 ### 2026-12-03: The engine's mannequin is made by a Blender script on the base body's joints; the base body stays for now
 
 The orchestrator's decision, in the split of 2026-12-01. `tools/characters/mannequin.py`

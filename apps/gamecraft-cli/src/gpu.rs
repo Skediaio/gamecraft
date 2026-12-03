@@ -363,6 +363,17 @@ impl Pictures for GpuPictures {
         // renderer reads the sheet's image itself and says when it cannot.
         gpu.renderer
             .set_map(request.map.as_ref().and_then(|map| map_frame(map, world)));
+        // The HUD over the picture (`view.render`'s `hud`): what the profile shows for the
+        // followed character, drawn as the window draws it.
+        gpu.renderer.set_hud(
+            request
+                .hud
+                .as_ref()
+                .map(|hud| gamecraft_render::hud::HudFrame {
+                    profile: hud.shown.profile.clone(),
+                    shown: hud.shown.shown.clone(),
+                }),
+        );
         // The scene is built (or checked against the world) here: how long that took is said
         // with the picture, as the window says of its first frame.
         // The lamps the running world switched, and where the character seen through looks:

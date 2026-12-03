@@ -2349,6 +2349,19 @@ impl Sim {
         self.posture(id).copied().unwrap_or_default()
     }
 
+    /// The interactable character `id` would reach and face now if it pressed `interact`: the
+    /// nearest by distance from its eye ([`events::reached`]); `None` when there is none or
+    /// `id` is no character. A read: nothing in the state changes, the hash included.
+    pub fn reached_interactable(&self, id: EntityId) -> Option<EntityId> {
+        let who = self.world.entity(id)?;
+        events::reached(
+            &self.world,
+            who,
+            &self.posture_or_default(id),
+            &self.watch.interactables,
+        )
+    }
+
     /// The aim point of `entity` in the running world: a character's chest where its posture
     /// puts it ([`aim::aim_point`]).
     pub(crate) fn aim_point(&self, entity: &Entity) -> [f64; 3] {

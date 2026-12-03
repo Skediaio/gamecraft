@@ -54,14 +54,22 @@ fn view_set_spec() -> CommandSpec {
                  game-master.md). Default false: a world that says nothing about it has no game \
                  master in its window. A window built without the extension ignores the switch.",
             ),
+            param(
+                "hud_profiles",
+                T::Array,
+                "The ids of the HUD profiles a window may choose among (`hud.list` shows the \
+                 ones the packs give; `builtin` is the engine's own); an empty list allows \
+                 them all. A server that forces realism lists one. The choice itself is the \
+                 window's (`hud.set`), outside the document and the hash.",
+            ),
         ],
-        "{view: {start, third_person, crosshair, game_master}}",
+        "{view: {start, third_person, crosshair, game_master, hud_profiles}}",
         json!({"start": "first_person", "third_person": false}),
     )
 }
 
 fn view_set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
-    let mut view = edit.world.view;
+    let mut view = edit.world.view.clone();
     if let Some(start) = p.str("start")? {
         view.start = gamecraft_world::ViewMode::from_name(start).ok_or_else(|| {
             bad(format!(
@@ -78,17 +86,31 @@ fn view_set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
     if let Some(on) = p.bool("game_master")? {
         view.game_master = on;
     }
+    if let Some(value) = p.value("hud_profiles") {
+        let patch = json!({ "hud_profiles": value });
+        view.hud_profiles = View::read(&patch)
+            .map_err(|why| bad(format!("`hud_profiles`: {why}")))?
+            .hud_profiles;
+    }
     view.validate().map_err(|e| bad(e.to_string()))?;
+    let said = view_json(&view);
     edit.world.view = view;
-    Ok(json!({ "view": view_json(&view) }))
+    Ok(json!({ "view": said }))
 }
 
 /// The view as JSON, every field shown (a file leaves out the defaults).
 pub(crate) fn view_json(view: &View) -> Value {
-    json!({
+    let mut out = json!({
         "start": view.start.name(),
         "third_person": view.third_person,
         "crosshair": view.crosshair,
         "game_master": view.game_master,
-    })
+    });
+    // Only when narrowed: a world that says nothing keeps the answer it always had.
+    if !view.hud_profiles.is_empty()
+        && let Some(map) = out.as_object_mut()
+    {
+        map.insert("hud_profiles".into(), json!(view.hud_profiles));
+    }
+    out
 }
