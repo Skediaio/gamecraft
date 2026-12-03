@@ -13,8 +13,8 @@
 
 use gamecraft_render::{WorldRenderer, headless_gpu};
 use gamecraft_world::{
-    Character, Component, Container, EntityDraft, EntityId, Item, Light, Shape, Slot, Water, World,
-    entity_walks,
+    Character, Component, Container, EntityDraft, EntityId, Item, Launcher, Light, Model, Shape,
+    Slot, Water, World, entity_walks,
 };
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
@@ -134,6 +134,74 @@ fn stowed_items_add_no_walk_of_the_world_and_no_rebuild() {
         );
     }
     assert_eq!(r.rebuild_count(), built, "walking rebuilds nothing");
+}
+
+#[test]
+fn a_character_holding_an_item_adds_no_walk_of_the_world_and_no_rebuild() {
+    let Some((_guard, mut r)) = renderer() else {
+        return;
+    };
+    // A rifleman with weapon slots walks among 3000 statics with a rifle in its hands and a
+    // pistol in its holster: its held item is found through its container, by id.
+    let (mut world, _) = town(3_000);
+    let slot = |name: &str, key: u8| Slot {
+        weapon_key: Some(key),
+        ..Slot::named(name)
+    };
+    let rifleman = world
+        .add_entity(EntityDraft {
+            name: "Rifleman".into(),
+            position: [-20.0, 0.0, 0.0],
+            components: vec![
+                Component::Character(Character::default()),
+                Component::Model(Model::of("models/body.glb")),
+                Component::Container(Container {
+                    held: Some("primary".into()),
+                    slots: vec![slot("primary", 1), slot("sidearm", 3)],
+                    ..Container::default()
+                }),
+            ],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    for (asset, into) in [
+        ("models/rifle.glb", "primary"),
+        ("models/pistol.glb", "sidearm"),
+    ] {
+        let item = world
+            .add_entity(EntityDraft {
+                components: vec![
+                    Component::Item(Item::default()),
+                    Component::Launcher(Launcher::default()),
+                    Component::Model(Model::of(asset)),
+                ],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+        world.stow(item, rifleman, into).unwrap();
+    }
+    let _ = r.sync(&world, None);
+    let built = r.rebuild_count();
+    for step in 1..=5 {
+        world.entity_mut(rifleman).unwrap().position = [-20.0 + f64::from(step), 0.0, 1.0];
+        let before = entity_walks();
+        let _ = r.sync(&world, None);
+        assert_eq!(
+            entity_walks() - before,
+            0,
+            "step {step}: a sync with a held item walked the world"
+        );
+    }
+    assert_eq!(r.rebuild_count(), built, "walking rebuilds nothing");
+    // A switch is noticed: the pistol in the hands is another model, built once.
+    world
+        .entity_mut(rifleman)
+        .unwrap()
+        .container_mut()
+        .unwrap()
+        .held = Some("sidearm".into());
+    let _ = r.sync(&world, None);
+    assert_eq!(r.rebuild_count(), built + 1, "the switch rebuilds once");
 }
 
 #[test]

@@ -713,7 +713,11 @@ pub fn carried(world: &World, entity: &Entity) -> Option<Carried> {
 }
 
 /// What `entity` carries in `slot`, or in its document's active slot when `slot` is absent.
+/// A character with weapon slots carries the item in the slot it holds, mounted on its hand
+/// ([`crate::held_item::in_hands`]).
 pub fn carried_in(world: &World, entity: &Entity, slot: Option<usize>) -> Option<Carried> {
+    let shown = crate::held_item::in_hands(world, entity);
+    let entity = &*shown;
     let model = entity.model()?;
     if let Some(weapons) = entity.weapons() {
         let index = slot.unwrap_or(weapons.active);

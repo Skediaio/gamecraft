@@ -43,9 +43,11 @@ impl Raised {
     /// What the item `player` carries declares, in the world shown ([`Game::display_world`]):
     /// the view of the first model mounted on its own model; `None` without one.
     pub(super) fn view_of(world: &World, player: Option<EntityId>) -> Option<Arc<HeldView>> {
-        let model = world.entity(player?)?.model()?;
-        // The first model mounted on the character's own model, in the order of the file.
-        let item = model.attachments.first()?;
+        // The first model mounted on the character's own model, in the order of the file; for
+        // a character with weapon slots, the item it holds, mounted first
+        // ([`gamecraft_render::held_item::in_hands`]).
+        let shown = gamecraft_render::held_item::in_hands(world, world.entity(player?)?);
+        let item = shown.model()?.attachments.first()?;
         item.held_view.clone().map(Arc::new)
     }
 

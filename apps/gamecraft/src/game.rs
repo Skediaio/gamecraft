@@ -2305,14 +2305,13 @@ impl Game {
         self.own_shots.retain(|s| now - s.at_s < 1.0);
     }
 
-    /// The launcher on `entity` of the world being played, as the fit rule takes it; `None`
+    /// The launcher on `entity` of the world being played, as the fit rule takes it: its own,
+    /// else that of the item it holds ([`gamecraft_render::held_item::launcher_of`]); `None`
     /// without one.
     fn cycle_of(&self, entity: EntityId) -> Option<Cycle> {
-        self.session()
-            .current_world()
-            .entity(entity)
-            .and_then(gamecraft_world::Entity::launcher)
-            .map(Cycle::of)
+        let world = self.session().current_world();
+        let entity = world.entity(entity)?;
+        gamecraft_render::held_item::launcher_of(world, entity).map(Cycle::of)
     }
 
     /// Starts the simulation and puts the controls, the step and the poses at its start.
