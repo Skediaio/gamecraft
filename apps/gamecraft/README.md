@@ -200,7 +200,7 @@ WebGPU only, no WebGL. The page is built with [Trunk](https://trunkrs.dev) from 
 
 ```sh
 rustup target add wasm32-unknown-unknown
-cargo install trunk --locked          # Trunk fetches wasm-bindgen 0.2.129 and wasm-opt itself
+cargo install trunk --locked          # Trunk fetches wasm-bindgen 0.2.130 and wasm-opt itself
 cd apps/gamecraft
 trunk serve --release                 # http://127.0.0.1:8080
 trunk build --release                 # or a static build in apps/gamecraft/dist
