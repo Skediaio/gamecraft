@@ -52,6 +52,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "expressions",
             "sound-crack",
             "actions-pressed",
+            "weapon-switched",
         ]
     );
 }
