@@ -50,13 +50,230 @@ pub struct MapGrid {
     pub figures: u8,
 }
 
+/// Maximum width or height of an individual map texture.
+pub const MAX_MAP_TILE_SIDE: u32 = 8192;
+
+/// Map images are resident while drawing. Bound texture count and reserve at most
+/// 512 MiB of RGBA8 per sheet, charging even edge tiles their nominal footprint.
+const MAX_MAP_TILES: usize = 256;
+const MAX_MAP_TILE_PIXELS: u64 = 128 * 1024 * 1024;
+
+/// A single PNG or JPEG path, or a rectangular row-major mosaic of such paths.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum MapImage {
+    /// Relative path inside the pack's assets.
+    Single(String),
+    /// Tiles in whole-sheet pixel space.
+    Tiled {
+        /// Rows from top to bottom, paths in each row from left to right.
+        tiles: Vec<Vec<String>>,
+        /// Nominal width and height in pixels. The right and bottom edges may be shorter.
+        tile_px: [u32; 2],
+    },
+}
+
+/// A tile's position and dimensions in whole-sheet pixels.
+pub struct MapTile<'a> {
+    /// Relative asset path.
+    pub path: &'a str,
+    /// Top-left pixel of this tile on the sheet.
+    pub offset: [u32; 2],
+    /// Width and height of this tile.
+    pub size: [u32; 2],
+}
+
+/// Validated whole-sheet dimensions and row-major texture placement.
+pub struct MapImageLayout<'a> {
+    /// Width and height in whole-sheet pixels.
+    pub pixels: (u32, u32),
+    /// The textures that make up the sheet.
+    pub tiles: Vec<MapTile<'a>>,
+}
+
+impl MapImage {
+    fn from_at(value: &Value, path: &str) -> Result<Self, String> {
+        if let Some(single) = value.as_str() {
+            return Ok(Self::Single(single.into()));
+        }
+        let fields = object(value, path, &["tiles", "tile_px"])?;
+        let tile_px = read(fields, "tile_px", &format!("{path}.tile_px"))?;
+        let tiles_path = format!("{path}.tiles");
+        let rows = field(fields, "tiles", &tiles_path)?
+            .as_array()
+            .ok_or_else(|| format!("{tiles_path} must be a list of rows"))?;
+        if rows.len() > MAX_MAP_TILES {
+            return Err(format!(
+                "{tiles_path}[{MAX_MAP_TILES}][0] exceeds the {MAX_MAP_TILES}-tile cap"
+            ));
+        }
+        let mut count = 0usize;
+        let tiles = rows
+            .iter()
+            .enumerate()
+            .map(|(y, row)| {
+                let row_path = format!("{tiles_path}[{y}]");
+                let row = row
+                    .as_array()
+                    .ok_or_else(|| format!("{row_path} must be a list of paths"))?;
+                if row.len() > MAX_MAP_TILES - count {
+                    return Err(format!(
+                        "{row_path}[{}] exceeds the {MAX_MAP_TILES}-tile cap",
+                        MAX_MAP_TILES - count
+                    ));
+                }
+                count += row.len();
+                row.iter()
+                    .enumerate()
+                    .map(|(x, tile)| {
+                        tile.as_str()
+                            .map(str::to_string)
+                            .ok_or_else(|| format!("{row_path}[{x}] must be a path string"))
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Self::Tiled { tiles, tile_px })
+    }
+
+    /// The field and asset path of every tile or single image.
+    pub fn paths(&self) -> impl Iterator<Item = (String, &str)> {
+        let (single, rows) = match self {
+            Self::Single(path) => (Some(("image".to_string(), path.as_str())), None),
+            Self::Tiled { tiles, .. } => (None, Some(tiles)),
+        };
+        single
+            .into_iter()
+            .chain(rows.into_iter().flatten().enumerate().flat_map(|(y, row)| {
+                row.iter()
+                    .enumerate()
+                    .map(move |(x, path)| (format!("image.tiles[{y}][{x}]"), path.as_str()))
+            }))
+    }
+
+    fn validate_shape(&self) -> Result<(), String> {
+        if let Self::Tiled {
+            tiles,
+            tile_px: [w, h],
+        } = self
+        {
+            if ![w, h]
+                .into_iter()
+                .all(|side| (1..=MAX_MAP_TILE_SIDE).contains(side))
+            {
+                return Err(format!(
+                    "image.tile_px must have both sides between 1 and {MAX_MAP_TILE_SIDE}"
+                ));
+            }
+            let columns = tiles.first().map_or(0, Vec::len);
+            if columns == 0 {
+                return Err("image.tiles[0][0] is missing; a mosaic must contain a tile".into());
+            }
+            let count = tiles.len().saturating_mul(columns);
+            if count > MAX_MAP_TILES
+                || (count as u64) * u64::from(*w) * u64::from(*h) > MAX_MAP_TILE_PIXELS
+            {
+                return Err(format!(
+                    "image.tiles must fit {MAX_MAP_TILES} tiles and {MAX_MAP_TILE_PIXELS} nominal pixels"
+                ));
+            }
+            for (y, row) in tiles.iter().enumerate() {
+                if row.len() != columns {
+                    let x = columns.min(row.len());
+                    return Err(format!(
+                        "image.tiles[{y}][{x}] makes the row ragged; expected {columns} columns"
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Resolves image dimensions and tile placement from the assets available to the caller.
+    /// Reports an unreadable or mis-sized asset with its sheet-relative field.
+    pub fn layout(
+        &self,
+        size_of: &mut dyn FnMut(&str) -> Option<(u32, u32)>,
+    ) -> Result<MapImageLayout<'_>, String> {
+        if let Self::Single(path) = self {
+            let (w, h) = image_size(size_of, path, || "image".into())?;
+            return Ok(MapImageLayout {
+                pixels: (w, h),
+                tiles: vec![MapTile {
+                    path,
+                    offset: [0, 0],
+                    size: [w, h],
+                }],
+            });
+        }
+        self.validate_shape()?;
+        let Self::Tiled {
+            tiles,
+            tile_px: [w, h],
+        } = self
+        else {
+            return Err("image must be a tile mosaic".into());
+        };
+        let mut layout = Vec::new();
+        let mut right_width = None;
+        let mut bottom_height = None;
+        let mut extent = (0, 0);
+        for (y, row) in tiles.iter().enumerate() {
+            for (x, path) in row.iter().enumerate() {
+                let field = || format!("image.tiles[{y}][{x}]");
+                let (tw, th) = image_size(size_of, path, field)?;
+                let width = if x + 1 == row.len() && tw <= *w {
+                    *right_width.get_or_insert(tw)
+                } else {
+                    *w
+                };
+                let height = if y + 1 == tiles.len() && th <= *h {
+                    *bottom_height.get_or_insert(th)
+                } else {
+                    *h
+                };
+                if tw != width || th != height {
+                    return Err(format!(
+                        "{} (`{path}`) is {tw} x {th}; expected {width} x {height} pixels",
+                        field()
+                    ));
+                }
+                let offset = [x as u32 * w, y as u32 * h];
+                let [left, top] = offset;
+                extent = (left + tw, top + th);
+                layout.push(MapTile {
+                    path,
+                    offset,
+                    size: [tw, th],
+                });
+            }
+        }
+        Ok(MapImageLayout {
+            pixels: extent,
+            tiles: layout,
+        })
+    }
+}
+
+fn image_size(
+    size_of: &mut dyn FnMut(&str) -> Option<(u32, u32)>,
+    path: &str,
+    field: impl FnOnce() -> String,
+) -> Result<(u32, u32), String> {
+    size_of(path).filter(|(w, h)| {
+        (1..=MAX_MAP_TILE_SIDE).contains(w) && (1..=MAX_MAP_TILE_SIDE).contains(h)
+    }).ok_or_else(|| {
+        format!("{} (`{path}`) could not be read; provide a PNG or JPEG of at most {MAX_MAP_TILE_SIDE} pixels per side", field())
+    })
+}
+
 /// A map image and the data that relates it to the world.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct MapSheet {
     /// Plain name of the sheet.
     pub name: String,
-    /// Relative path of the image in the pack.
-    pub image: String,
+    /// Single image or mosaic in the pack.
+    pub image: MapImage,
     /// Control points of the similarity transform.
     pub world_to_image: WorldToImage,
     /// Grid displayed on the sheet.
@@ -123,7 +340,7 @@ impl MapSheet {
         };
         let sheet = Self {
             name: read(root, "name", &at("name"))?,
-            image: read(root, "image", &at("image"))?,
+            image: MapImage::from_at(field(root, "image", &at("image"))?, &at("image"))?,
             world_to_image: WorldToImage {
                 a: read(transform, "a", &at("world_to_image.a"))?,
                 a_px: read(transform, "a_px", &at("world_to_image.a_px"))?,
@@ -170,15 +387,18 @@ impl MapSheet {
         if let Some(font) = &self.font {
             font.validate().map_err(|e| e.to_string())?;
         }
-        if self.image.is_empty()
-            || self.image.starts_with('/')
-            || self.image.contains('\\')
-            || self
-                .image
-                .split('/')
-                .any(|p| p.is_empty() || p == "." || p == "..")
-        {
-            return Err("image must be a plain relative path inside the pack".into());
+        self.image.validate_shape()?;
+        for (field, path) in self.image.paths() {
+            if path.starts_with('/')
+                || path.contains('\\')
+                || path
+                    .split('/')
+                    .any(|p| p.is_empty() || p == "." || p == "..")
+            {
+                return Err(format!(
+                    "{field} must be a plain relative path inside the pack"
+                ));
+            }
         }
         let t = &self.world_to_image;
         for (field, point) in [

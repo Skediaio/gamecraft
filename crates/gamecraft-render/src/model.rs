@@ -27,7 +27,7 @@ use glam::{Mat3, Mat4, Vec3};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Largest side of a texture image, pixels.
-pub const MAX_TEXTURE_SIDE: u32 = 8192;
+pub const MAX_TEXTURE_SIDE: u32 = gamecraft_project::MAX_MAP_TILE_SIDE;
 /// Most vertices of one model.
 pub const MAX_VERTICES: usize = 4_000_000;
 

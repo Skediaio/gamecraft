@@ -279,7 +279,10 @@ fn a_pack_declares_its_map_sheets_in_its_manifest() {
     let m = Manifest::parse(WITH_MAP, "pack.json").unwrap();
     assert_eq!(m.maps.len(), 1);
     assert_eq!(m.maps[0].name, "valley");
-    assert_eq!(m.maps[0].image, "maps/valley.png");
+    assert_eq!(
+        serde_json::to_value(&m.maps[0].image).unwrap(),
+        json!("maps/valley.png")
+    );
     // East is +x and up the image is north (-z): two pixels a metre.
     close(m.maps[0].world_to_image(500.0, 500.0), [1000.0, 1000.0]);
     close(m.maps[0].world_to_image(500.0, -500.0), [1000.0, -1000.0]);
@@ -390,9 +393,15 @@ fn a_project_lists_the_sheets_of_its_packs_by_name_and_a_later_pack_replaces_one
     let maps = project.maps();
     assert_eq!(maps.len(), 2);
     assert_eq!(maps["aerial"].grid.figures, 8);
-    assert_eq!(maps["aerial"].image, "maps/aerial.jpg");
+    assert_eq!(
+        serde_json::to_value(&maps["aerial"].image).unwrap(),
+        json!("maps/aerial.jpg")
+    );
     // The later pack's sheet of the same name replaces the earlier one's.
-    assert_eq!(maps["valley"].image, "maps/valley_v2.png");
+    assert_eq!(
+        serde_json::to_value(&maps["valley"].image).unwrap(),
+        json!("maps/valley_v2.png")
+    );
     close(maps["valley"].world_to_image(1000.0, 0.0), [3000.0, 0.0]);
     let names: Vec<&str> = maps.keys().copied().collect();
     assert_eq!(names, ["aerial", "valley"], "by name");
@@ -400,7 +409,10 @@ fn a_project_lists_the_sheets_of_its_packs_by_name_and_a_later_pack_replaces_one
     let (project, _world) = Project::load("land", &all, None).unwrap();
     let maps = project.maps();
     assert_eq!(maps.len(), 1);
-    assert_eq!(maps["valley"].image, "maps/valley.png");
+    assert_eq!(
+        serde_json::to_value(&maps["valley"].image).unwrap(),
+        json!("maps/valley.png")
+    );
 }
 
 #[test]
@@ -488,4 +500,141 @@ fn notes_are_strokes_and_markers_with_short_text() {
         points: vec![[0.0, f64::NAN], [1.0, 1.0]],
     });
     assert!(notes.validate().unwrap_err().contains("strokes[0][0]"));
+}
+
+#[test]
+fn tiled_sheet_preserves_calibration_and_reports_bad_cells() {
+    let single = parse(&sheet());
+    let mut value = sheet();
+    value["image"] = json!({
+        "tiles": [["maps/a.png", "maps/b.png"], ["maps/c.png", "maps/d.png"]],
+        "tile_px": [512, 512]
+    });
+    let tiled = parse(&value);
+    for (x, z) in [(0.0, 0.0), (500.0, 500.0), (1000.0, 1000.0)] {
+        assert_eq!(single.world_to_image(x, z), tiled.world_to_image(x, z));
+        assert_eq!(single.grid_reference(x, z), tiled.grid_reference(x, z));
+    }
+    value["grid"] = json!({
+        "world_to_grid": {
+            "a_m": [0, 0], "a_grid": [500, 300],
+            "b_m": [1000, 0], "b_grid": [500, 1300]
+        },
+        "square_m": 1000, "figures": 6
+    });
+    let tiled = parse(&value);
+    let mut same_grid = value.clone();
+    same_grid["image"] = sheet()["image"].clone();
+    let single = parse(&same_grid);
+    for (x, z) in [(0.0, 0.0), (500.0, 500.0), (1000.0, 1000.0)] {
+        assert_eq!(single.grid_reference(x, z), tiled.grid_reference(x, z));
+    }
+    let serialized = serde_json::to_value(&tiled).unwrap();
+    assert_eq!(serialized["image"], value["image"]);
+    assert_eq!(parse(&serialized), tiled);
+
+    for (image, field) in [
+        (
+            json!({"tiles": [["a.png"], []], "tile_px": [32, 32]}),
+            "map.image.tiles[1][0]",
+        ),
+        (
+            json!({"tiles": [["a.png", "../b.png"]], "tile_px": [32, 32]}),
+            "map.image.tiles[0][1]",
+        ),
+        (
+            json!({"tiles": [["a.png", 9]], "tile_px": [32, 32]}),
+            "map.image.tiles[0][1]",
+        ),
+        (
+            json!({"tiles": [["a.png"]], "tile_px": [8193, 32]}),
+            "map.image.tile_px",
+        ),
+    ] {
+        value["image"] = image;
+        let error = MapSheet::parse(&value.to_string()).unwrap_err();
+        assert!(error.contains(field), "{error}");
+    }
+}
+
+#[test]
+fn tile_dimensions_and_missing_assets_name_the_cell() {
+    let mut value = sheet();
+    value["image"] = json!({
+        "tiles": [["a.png", "b.png"], ["c.png", "d.png"]],
+        "tile_px": [32, 24]
+    });
+    let tiled = parse(&value);
+    let mut dimensions = |path: &str| match path {
+        "a.png" => Some((32, 24)),
+        "b.png" => Some((20, 24)),
+        "c.png" => Some((32, 18)),
+        "d.png" => Some((20, 18)),
+        _ => None,
+    };
+    let layout = tiled.image.layout(&mut dimensions).unwrap();
+    assert_eq!(layout.pixels, (52, 42));
+    assert_eq!(layout.tiles[3].offset, [32, 24]);
+    for bad in [None, Some((19, 18)), Some((20, 17)), Some((33, 18))] {
+        let Err(error) = tiled.image.layout(&mut |path| {
+            if path == "d.png" {
+                bad
+            } else {
+                dimensions(path)
+            }
+        }) else {
+            panic!("accepted invalid edge dimensions {bad:?}");
+        };
+        assert!(error.contains("image.tiles[1][1]"), "{error}");
+        assert!(error.contains("d.png"), "{error}");
+    }
+
+    value["image"] = json!({
+        "tiles": [["a.png", "b.png"]], "tile_px": [8192, 8192]
+    });
+    let wide = parse(&value);
+    let layout = wide.image.layout(&mut |_| Some((8192, 8192))).unwrap();
+    assert_eq!(layout.pixels, (16384, 8192));
+    value["image"]["tiles"][0] = json!(["a.png", "b.png", "c.png"]);
+    assert!(
+        MapSheet::parse(&value.to_string())
+            .unwrap_err()
+            .contains("image.tiles")
+    );
+    value["image"] = json!({
+        "tiles": [["a.png", "b.png"]], "tile_px": [32, 24]
+    });
+
+    let mut manifest: Value = serde_json::from_str(WITH_MAP).unwrap();
+    manifest["maps"][0] = value;
+    let text = manifest.to_string();
+    let mut source = pack("land", &[("pack.json", &text)]);
+    let error = gamecraft_project::pack_assets("land", &packs(vec![("land", source.clone())]))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("maps[0].image.tiles[0][0]") && error.contains("a.png"),
+        "{error}"
+    );
+
+    let asset = "assets/a.png";
+    let record = "assets/a.png.license.json";
+    source
+        .assets
+        .extend([(asset.into(), 16), (record.into(), 100)]);
+    source.files.insert(
+        record.into(),
+        json!({
+            "license": "OFL-1.1", "author": "Example", "source_url": "https://example.com/font",
+            "copyright": "Copyright 2026 Example"
+        })
+        .to_string(),
+    );
+    let error = gamecraft_project::pack_assets("land", &packs(vec![("land", source)]))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("maps[0].image.tiles[0][0]") && error.contains("OFL-1.1"),
+        "{error}"
+    );
 }

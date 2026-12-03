@@ -76,6 +76,12 @@ GPU) and `gamecraft-world` (`Light`); `design/clock.md`, *The night*, and
   bloom of 0.025 left the ground beyond the pool at 0), and the window's adaptation curve,
   an estimate still.
 
+### 2026-12-03: Large map sheets use a rectangular tile mosaic
+
+A sheet can refer to multiple textures so it can exceed the 8192-pixel limit of one texture.
+The calibration and tools retain a single whole-sheet pixel space. Cap the mosaic at 256 tiles
+and 512 MiB of nominal RGBA8 pixels because the sprite cache can load all of them on first draw.
+
 ### 2026-12-02: The map screen: a pack's sheet with its own grid in world metres, no georeference, and nothing says where the player is
 
 A paper map is a sheet of the pack (`pack.json`'s `maps`: an image, a similarity transform

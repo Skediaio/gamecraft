@@ -17,8 +17,8 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
         "List Maps",
         "Lists the map sheets the open project's packs declare (a later pack's sheet of the \
          same name replaces an earlier one's, as its asset of the same path does): name, \
-         image (a path inside assets/), its world_to_image (two points, a and b, in world \
-         metres and in image pixels: the sheet's scale and turn; up the image is the world's \
+         image (an asset path or a mosaic {tiles, tile_px}), its world_to_image (two points, a and b, in world \
+         metres and in whole-sheet pixels: the sheet's scale and turn; up the image is the world's \
          north unless the points turn it), its grid (origin_m or world_to_grid, square_m, figures), \
          and an optional font. \
          view.render {follow: {map: name}} draws one; the window's `map` key opens the first.",

@@ -29,13 +29,33 @@ of the same name replaces an earlier one's, as its asset of the same path does):
 | Field | Means |
 |---|---|
 | `name` | a plain name, 1 to 64 ASCII letters, digits, `-` or `_`; the notes file is kept under it |
-| `image` | a PNG or JPEG inside the pack's `assets/` (a plain relative path, no `..`); refused when the file is not there or not an image |
+| `image` | a PNG or JPEG path inside `assets/`, or a tile mosaic (below) |
 | `world_to_image` | the sheet's transform: two points `a` and `b` in world metres (`[x, z]`) and where they lie on the image in pixels (`a_px`, `b_px`, u right, v down, the origin the image's top left). A similarity: the distance gives the scale (here 0.2 pixels a metre), the turn of `a` to `b` the sheet's rotation; the points must be distinct and the scale representable. With `b` due east of `a` and to the right on the image, up the image is the world's north (−Z) and east is +X; a sheet scanned sideways is turned by its points, never by a field of its own |
 | `grid.origin_m` | the south-west corner of an axis-aligned grid, `[x, z]` metres; required unless `world_to_grid` is given |
 | `grid.world_to_grid` | instead of `origin_m`, two distinct world points `a_m`, `b_m` (`[x, z]` metres) and their grid coordinates `a_grid`, `b_grid` (`[easting, northing]` metres). A similarity in east/north coordinates: rotation, uniform scale and offset; scale must be 0.9 to 1.1 inclusive. Both forms together are refused |
 | `grid.square_m` | the side of a grid square, metres, above 0 |
 | `grid.figures` | 4, 6, 8 or 10: the digits of a grid reference, half for the easting, half for the northing |
 | `font` | optional bitmap font `{image, chars, height?}`, with the same validation as a held view's font (`held-weapon.md`); its image is an asset of the pack |
+
+For a large sheet, set `image` to an object:
+
+```json
+{"tiles": [["maps/a.png", "maps/b.png"], ["maps/c.png", "maps/d.png"]], "tile_px": [4096, 4096]}
+```
+
+Rows run top to bottom and columns left to right. Every row has the same number of paths.
+Only the last column may be narrower and only the last row may be shorter. Their widths and
+heights must agree along the edge. Tile paths are relative to `assets/`. Each tile has at
+most 8192 pixels on either side. A sheet has at most 256 tiles and 134,217,728 nominal
+pixels (tile count × nominal width × nominal height). This caps its uncompressed RGBA8
+payload at 512 MiB on the GPU and 512 MiB in the sprite decode cache. Each 4096 × 4096 tile
+uses 64 MiB in each cache, plus its encoded asset bytes. The first draw can load all tiles
+of the selected sheet. Linear filtering clamps at tile edges, so at fractional sample
+positions interpolated colours can differ from a single texture near a tile edge.
+
+The tile grid only places textures. Calibration, drawn grid lines, pan, zoom and tools use
+whole-sheet coordinates. Manifest and asset errors name the field and offending tile.
+Tile dimensions are checked when the image is read for display.
 
 The **grid reference** (`MapSheet::grid_reference`) counts squares from the origin at the
 figures' resolution (4 figures: 1 km squares, 6: 100 m, 8: 10 m, 10: 1 m), zero-padded and
