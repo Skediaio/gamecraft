@@ -442,6 +442,10 @@ pub(crate) fn world_bounds(world: &World, heights: Option<&HeightField>) -> (DVe
         add(DVec3::new(half, y1, half));
     }
     for e in world.entities() {
+        // An item in a slot has no place in the world.
+        if world.is_stowed(e.id) {
+            continue;
+        }
         let base = DVec3::from_array(e.position);
         add(base);
         add(base + DVec3::Y * entity_height(e));

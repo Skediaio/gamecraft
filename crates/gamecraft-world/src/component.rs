@@ -8,6 +8,7 @@ use crate::camera::Camera;
 use crate::combat::{Behaviour, Health, Launcher, Weapons};
 use crate::decal::Decal;
 use crate::error::Ctx;
+use crate::inventory::{Container, Item, Magazine};
 use crate::limits::{
     INTERACT_REACH_MAX_M, LIGHT_FLUX_MAX_LM, LIGHT_INTENSITY_MAX_CD, LIGHT_RANGE_MAX_M,
     MAX_NAME_CHARS, MAX_SLOPE_MAX_DEG, MAX_SLOPE_MIN_DEG, MAX_TAGS, MAX_TEXT_CHARS,
@@ -74,11 +75,17 @@ pub enum Component {
     /// A volume with an environment: where the layers of a sound event tagged with it are
     /// heard. The window's sound reads it; the simulation does not.
     AudioZone(AudioZone),
+    /// What a thing is as something to carry: mass, volume, tags, stacking.
+    Item(Item),
+    /// The ordered rounds of a magazine or a belt.
+    Magazine(Magazine),
+    /// Named slots that hold items.
+    Container(Container),
 }
 
 impl Component {
     /// Every component type name, in the order the engine lists them.
-    pub const KINDS: [&'static str; 22] = [
+    pub const KINDS: [&'static str; 25] = [
         "shape",
         "plant",
         "character",
@@ -101,11 +108,15 @@ impl Component {
         "plates",
         "body",
         "audio_zone",
+        "item",
+        "magazine",
+        "container",
     ];
 
     /// The type name of this component (`shape`, `plant`, `character`, `zone`,
     /// `interactable`, `light`, `tags`, `launcher`, `weapons`, `health`, `behaviour`, `model`, `road`,
-    /// `water`, `camera`, `cable`, `decal`, `material`, `hit_zones`, `plates` or `body`),
+    /// `water`, `camera`, `cable`, `decal`, `material`, `hit_zones`, `plates`, `body`,
+    /// `audio_zone`, `item`, `magazine` or `container`),
     /// as in JSON.
     pub fn kind(&self) -> &'static str {
         match self {
@@ -131,6 +142,9 @@ impl Component {
             Component::Plates(_) => "plates",
             Component::Body(_) => "body",
             Component::AudioZone(_) => "audio_zone",
+            Component::Item(_) => "item",
+            Component::Magazine(_) => "magazine",
+            Component::Container(_) => "container",
         }
     }
 
@@ -159,6 +173,9 @@ impl Component {
             Component::Plates(p) => p.validate(ctx),
             Component::Body(b) => b.validate(ctx),
             Component::AudioZone(z) => z.validate(ctx),
+            Component::Item(i) => i.validate(ctx),
+            Component::Magazine(m) => m.validate(ctx),
+            Component::Container(c) => c.validate(ctx),
         }
     }
 }

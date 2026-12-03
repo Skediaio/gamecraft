@@ -5013,6 +5013,10 @@ impl Sim {
         let Some(entity) = self.world.entity(id) else {
             return Ok(());
         };
+        // An item in a slot has no place in the world: it is no collider.
+        if self.world.is_stowed(id) {
+            return Ok(());
+        }
         let Some(fixed) = colliders::fixed(&self.world, entity) else {
             return Ok(());
         };

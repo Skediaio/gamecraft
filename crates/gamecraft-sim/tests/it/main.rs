@@ -43,6 +43,7 @@ mod sound;
 mod stair;
 mod stance;
 mod steer;
+mod stowed;
 mod take_over;
 mod timers;
 mod tourniquet;

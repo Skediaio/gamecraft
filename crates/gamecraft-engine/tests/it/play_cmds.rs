@@ -310,6 +310,8 @@ fn every_world_command_acts_on_the_running_world() {
     for (name, example) in specs {
         let mut s = if name.starts_with("attachment.") {
             playing_with_mounts()
+        } else if name.starts_with("inventory.") {
+            common::with_inventory(true)
         } else {
             playing()
         };

@@ -368,6 +368,10 @@ impl SpatialIndex {
     /// Puts `e` in (replacing what it had).
     fn insert(&mut self, world: &World, e: &Entity) {
         self.remove(e.id);
+        // An item in a slot has no place in the world: nothing meets it.
+        if world.is_stowed(e.id) {
+            return;
+        }
         // A character moves every tick, and what has more cells than the grid holds for it
         // has no place: both are found everywhere.
         let (place, cells) = match Self::cells_of_entity(&self.plants, world, e) {

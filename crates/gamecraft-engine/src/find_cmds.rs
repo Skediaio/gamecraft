@@ -57,7 +57,10 @@ fn get_spec() -> CommandSpec {
              {{{PARTS_DOC}}} (a launcher's held parts while it declares them), loose: \
              [{LOOSE_DOC}] (the spent cases and magazines in the world, while playing), \
              plates?: [{}] (the plates it wears whose material wears and that took something: \
-             design/ballistics.md, *Plates wear*)}}",
+             design/ballistics.md, *Plates wear*), inside: null | {{container, slot, index}} \
+             (where it is when it sits in a slot of a container: derived from the container, \
+             and then it has no place in the world), inventory?: {{...}} (an entity with a \
+             `container`: what `inventory.get` answers with `depth` 1)}}",
             crate::plate_cmds::PLATE_DOC
         ),
         json!({"id": "Scout"}),
@@ -103,6 +106,9 @@ fn get(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
         "health": health_json(entity),
         "behaviour": session.live().map_or(Value::Null, |sim| behaviour_json(sim, id)),
         "magazine": session.live().map_or(Value::Null, |sim| magazine_json(sim, id)),
+        "inside": world
+            .inside(id)
+            .map_or(Value::Null, |inside| crate::inventory_cmds::inside_json(world, inside)),
     });
     // Only a launcher with held parts lists their state.
     if let Some(sim) = session.live()
@@ -111,6 +117,14 @@ fn get(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
         crate::parts_cmds::put_parts(fields, sim, id);
         // Only while a plate that wears took something: a fresh one lists none.
         crate::plate_cmds::put_plates(fields, sim, id);
+    }
+    if entity.container().is_some()
+        && let Value::Object(fields) = &mut answer
+    {
+        fields.insert(
+            "inventory".into(),
+            crate::inventory_cmds::inventory_json(world, id, 1)?,
+        );
     }
     Ok(answer)
 }
@@ -141,9 +155,16 @@ fn find_spec() -> CommandSpec {
                 "Only entities whose `tags` component holds this tag, matched exactly.",
             ),
             param(
+                "in",
+                T::Entity,
+                "Only the items in a slot of this container (its id or name), any slot. Not \
+                 with `near`: an item in a slot has no place.",
+            ),
+            param(
                 "near",
                 T::Point2,
-                "Measure the horizontal distance from this point [x, z] and sort by it.",
+                "Measure the horizontal distance from this point [x, z] and sort by it. An \
+                 item in a slot of a container has no place and is not found.",
             )
             .unit("m"),
             param(
@@ -167,6 +188,27 @@ fn find(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
     let tag = p.str("tag")?;
     let near = p.point2("near")?;
     let radius = p.f64("radius_m")?;
+    let inside = p.entity_named("in", session.current_world())?;
+    if inside.is_some() && near.is_some() {
+        return Err(bad(
+            "`in` does not go with `near`: an item in a slot of a container has no place in \
+             the world to measure from",
+        ));
+    }
+    let held: Option<Vec<gamecraft_world::EntityId>> = inside
+        .map(|id| {
+            session
+                .current_world()
+                .entity(id)
+                .and_then(Entity::container)
+                .map(|c| c.items().collect())
+                .ok_or_else(|| {
+                    bad(format!(
+                        "`in`: entity {id} has no `container` component, so it holds nothing"
+                    ))
+                })
+        })
+        .transpose()?;
     if radius.is_some() && near.is_none() {
         return Err(bad(
             "`radius_m` needs `near` [x, z], the point the radius is measured from",
@@ -190,9 +232,12 @@ fn find(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
             (dx * dx + dz * dz).sqrt()
         })
     };
-    let mut matches: Vec<(Option<f64>, &Entity)> = session
-        .current_world()
+    let world = session.current_world();
+    let mut matches: Vec<(Option<f64>, &Entity)> = world
         .entities()
+        // An item in a slot has no place, so no spatial query finds it.
+        .filter(|e| near.is_none() || !world.is_stowed(e.id))
+        .filter(|e| held.as_ref().is_none_or(|ids| ids.contains(&e.id)))
         .filter(|e| {
             name.as_ref()
                 .is_none_or(|n| e.name.to_lowercase().contains(n.as_str()))

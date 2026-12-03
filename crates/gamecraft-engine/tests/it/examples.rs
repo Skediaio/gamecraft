@@ -143,10 +143,15 @@ fn session_with_parts(playing: bool) -> Session {
     s
 }
 
+/// Commands whose example needs a container with an item in it (`common::with_inventory`).
+const NEEDS_INVENTORY: &str = "inventory.";
+
 fn session_for(name: &str, scope: Scope) -> Session {
     let needs_timer = name.starts_with(NEEDS_TIMER) && name != "timer.add";
     if needs_timer {
         session_with_timer(scope == Scope::Play)
+    } else if name.starts_with(NEEDS_INVENTORY) {
+        common::with_inventory(scope == Scope::Play)
     } else if name.starts_with(NEEDS_PARTS) {
         session_with_parts(scope == Scope::Play)
     } else if name.starts_with(NEEDS_BODY) {
@@ -217,7 +222,12 @@ fn every_world_example_is_one_exact_undo_step() {
 fn queries_change_nothing() {
     let base = example();
     for spec in base.specs().into_iter().filter(|s| s.scope == Scope::Query) {
-        for mut s in [example(), playing()] {
+        let sessions = if spec.name.starts_with(NEEDS_INVENTORY) {
+            [common::with_inventory(false), common::with_inventory(true)]
+        } else {
+            [example(), playing()]
+        };
+        for mut s in sessions {
             let (doc, cur, rev, view) = (
                 s.document().clone(),
                 s.current_world().clone(),

@@ -88,9 +88,11 @@ pub mod heightmap;
 pub mod held;
 pub mod held_view;
 mod instance;
+pub mod inventory;
 pub mod limits;
 mod material;
 mod model;
+mod placement;
 mod prefab;
 pub mod road;
 mod scale;
@@ -99,6 +101,7 @@ pub mod sculpt;
 pub mod sky;
 pub mod sound;
 mod store;
+mod stowage;
 mod terrain;
 pub mod text;
 pub mod tiles;
@@ -157,6 +160,10 @@ pub use held_view::{
     ZOOM_MIN, format_of, views_of,
 };
 pub use instance::ChildEdit;
+pub use inventory::{
+    AcceptRule, Container, Feed, Item, ItemHold, Lootable, Magazine, NESTING_MAX, Slot,
+    expand_pattern, is_tag,
+};
 pub use limits::is_action_name;
 pub use material::{MadeOf, Material, Wear, is_material_name};
 pub use model::{
@@ -178,6 +185,7 @@ pub use sculpt::{PaintRule, TerrainEdit, TerrainLayer, is_terrain_layer_name};
 pub use sky::Date;
 pub use sound::{Footsteps, Sound};
 pub use store::{entity_diffs, entity_walks};
+pub use stowage::{Inside, MassNotes, Reason, Refusal, SlotUse, StowError};
 pub use terrain::{HeightField, Rebuilt, Shared, Terrain, TerrainSource};
 pub use text::{Still, Text};
 pub use tiles::CachedBuild;

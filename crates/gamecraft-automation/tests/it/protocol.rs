@@ -328,6 +328,36 @@ fn every_listed_example_runs() {
             });
             fresh.session_mut().replace_document(world);
         }
+        // The inventory commands' examples name a `Locker` with an item in it, which the
+        // example world lacks (it would change its hash).
+        if id.starts_with("inventory.") {
+            ok(
+                &mut fresh,
+                "prefab.add",
+                json!({"id": "mag_a_30", "name": "Magazine A, 30 rounds", "components": [
+                    {"type": "item", "mass_kg": 0.117, "volume_l": 0.25,
+                     "tags": ["magazine", "mag.a"]},
+                    {"type": "magazine", "capacity": 30, "rounds": [{"ammo": "ball", "n": 30}]}]}),
+            );
+            ok(
+                &mut fresh,
+                "entity.add",
+                json!({"name": "Locker", "at": [4, 4], "components": [
+                    {"type": "container", "slots": [
+                        {"name": "shelf"},
+                        {"name": "box", "accepts": {"all": ["mag.a"]}, "max_count": 2}]}]}),
+            );
+            let spare = ok(
+                &mut fresh,
+                "inventory.spawn",
+                json!({"prefab": "mag_a_30", "into": {"container": "Locker", "slot": "shelf"}}),
+            );
+            ok(
+                &mut fresh,
+                "entity.set",
+                json!({"id": spare["id"], "name": "Spare Magazine"}),
+            );
+        }
         // Play commands other than sim.start need a running simulation.
         if (id.starts_with("sim.") && id != "sim.start" && id != "sim.state")
             || id == "message.show"

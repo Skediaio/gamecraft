@@ -1,6 +1,7 @@
 //! Entities: named things in the world, each with a stable id and a set of components.
 
 use crate::error::Ctx;
+use crate::inventory::{Container, Item, Magazine};
 use crate::limits::{BODY_MASS_MAX_KG, BODY_MASS_MIN_KG, MAX_COORDINATE_M};
 use crate::{
     AudioZone, Behaviour, Body, Cable, Camera, Character, Component, Decal, Health, HitZone,
@@ -302,6 +303,54 @@ impl Entity {
     pub fn zone(&self) -> Option<&Zone> {
         self.components.iter().find_map(|c| match c {
             Component::Zone(z) => Some(z),
+            _ => None,
+        })
+    }
+
+    /// The `item` component, if any.
+    pub fn item(&self) -> Option<&Item> {
+        self.components.iter().find_map(|c| match c {
+            Component::Item(i) => Some(i),
+            _ => None,
+        })
+    }
+
+    /// The `item` component, if any, to change.
+    pub fn item_mut(&mut self) -> Option<&mut Item> {
+        self.components.iter_mut().find_map(|c| match c {
+            Component::Item(i) => Some(i),
+            _ => None,
+        })
+    }
+
+    /// The `magazine` component, if any.
+    pub fn magazine(&self) -> Option<&Magazine> {
+        self.components.iter().find_map(|c| match c {
+            Component::Magazine(m) => Some(m),
+            _ => None,
+        })
+    }
+
+    /// The `magazine` component, if any, to change.
+    pub fn magazine_mut(&mut self) -> Option<&mut Magazine> {
+        self.components.iter_mut().find_map(|c| match c {
+            Component::Magazine(m) => Some(m),
+            _ => None,
+        })
+    }
+
+    /// The `container` component, if any.
+    pub fn container(&self) -> Option<&Container> {
+        self.components.iter().find_map(|c| match c {
+            Component::Container(c) => Some(c),
+            _ => None,
+        })
+    }
+
+    /// The `container` component, if any, to change.
+    pub fn container_mut(&mut self) -> Option<&mut Container> {
+        self.components.iter_mut().find_map(|c| match c {
+            Component::Container(c) => Some(c),
             _ => None,
         })
     }
