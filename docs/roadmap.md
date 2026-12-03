@@ -1104,10 +1104,13 @@ the slot put away is cancelled, state hashed only once a switch moved the slot o
 document's `active`, a `weapon` event for triggers, `sim.state`'s `weapons`, the journal
 replaying it, and the held parts of the launcher in the hands following a switch
 (`design/clips.md`, *The parts of a carried weapon*); the engine actions `weapon_switch` (`KeyQ`), `weapon_previous` and
-`weapon_slot_1` to `weapon_slot_8` (the number keys) deliver it from the window. Open: the
-picture of it (the slot in the hands' model held, the others stowed, lowered and raised over a
-switch: the renderer's instances know only an entity's own model and its attachments;
-`design/held-weapon.md`, *Open*), `switch_s` to be matched by a play test.
+`weapon_slot_1` to `weapon_slot_8` (the number keys) deliver it from the window. Open:
+`switch_s` to be matched by a play test.
+
+Added 2026-12-03: **the picture of carried weapons** (`design/held-weapon.md`, *Carried in
+slots*; `decisions.md`, 2026-12-03). The selected slot's model is held and the others are
+stowed at their sockets; switches lower and raise them and play their authored clips. The
+window and `view.render` follow the live selection and its visible part states.
 
 Found in the owner's first-person play test (2026-11-29), in order of priority:
 

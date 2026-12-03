@@ -4444,6 +4444,16 @@ launcher held parts and loose parts, read from the entity's own `launcher` only.
   follow-up (`clips.md`, *Open*). The states hash as held state as before; a world whose
   slots declare no part hashes as it did.
 
+### 2026-12-03: Carried weapon models follow their slots
+
+The renderer treats a slot model at a character socket as its own source, identified by slot
+index even when slots share an asset. The selected model is held and other models are stowed
+where declared; a slot without a model is invisible. The picture lowers the outgoing model
+and raises the incoming one over a switch, sampling their authored `holster` and `draw` clips
+when present. The outgoing part states are retained for the first half of the switch, then the
+incoming states take over. This keeps the picture aligned with the visible model while the
+simulation selects the incoming slot at the start; plain launchers retain their mounted path.
+
 ## Open
 
 ### Physics: own or an existing library (blocks M4)

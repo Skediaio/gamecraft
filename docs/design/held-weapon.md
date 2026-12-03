@@ -448,13 +448,14 @@ keeps its hashes, and a character back on its document's slot with nothing fired
 that never switched. The document is not changed by a switch: a command that sets `active`
 while the world plays is followed again (nothing is kept from then on).
 
-**The picture.** The window's sound of a shot takes the launcher and the model of the slot in
-the hands. The held model of a slot is not drawn yet: the renderer draws a character's held
-weapon by re-placing the model *mounted* on the character's model, and a slot's `model` is not
-an attachment but a model at a socket; drawing it, the stowed models at their `stowed_socket`,
-and the lowering and raising over a switch (the held pose's `lower`, already there for a vault;
-`holster` and `draw` clips where the model has them) waits for that (*Open*). A slot's model
-declares no loose part either until it is drawn (`clips.md`, *The parts of a carried weapon*).
+**The picture.** The window and `view.render` draw the selected slot's model in the hands and
+the other slots' models at their `stowed_socket`, if declared. A slot without a model draws
+nothing. In first person the selected model uses its own hold, sight and muzzle, including for
+the reticle, muzzle flash and own tracers; in third person it follows its `held_socket`.
+During a switch the outgoing model lowers, then the incoming model rises, using authored
+`holster` and `draw` clips when present. The outgoing parts stay visible for the first half,
+then the incoming parts take over. Plain launchers and mounted attachments keep their existing
+picture. The window's sound of a shot takes the launcher and model of the slot in the hands.
 
 ## Open
 
@@ -478,16 +479,3 @@ declares no loose part either until it is drawn (`clips.md`, *The parts of a car
   around it, a tube with a view of its own) is not built: the focus narrows the whole view.
 - Several things mounted on one character's model are all drawn on the one held frame: a
   sidearm beside a rifle needs a second hold (a name in the declaration) when a pack has both.
-- **The picture of carried weapons** (2026-12-02): the simulation switches slots (*Carried in
-  slots*), and the renderer does not draw them yet. Its instances are an entity's own model or
-  one of its attachments by path (`renderer.rs`, `Source`), placed per frame by the sockets of
-  that chain; a slot's `model` at its `held_socket` or `stowed_socket` is a third kind of
-  source (a model asset at a named socket of a character's model) to thread through the items,
-  the character groups, `place_held` (by slot index where it now finds a path), the shadows and
-  the far levels. Then: the slot in the hands' model on the held frame, lowered and raised
-  over the switch through the held pose's `lower` (a `holster` / `draw` clip of the model where
-  it has one), the other slots at their `stowed_socket` when they have one, else not drawn;
-  `held.rs`'s `carried` builds the hold, the sight and the muzzle of a slot's model as it does
-  of a mounted one.
-- In the browser the sockets of a world's models are not measured, so nothing is mounted there
-  yet, held or not.
