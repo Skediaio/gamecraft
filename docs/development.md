@@ -32,11 +32,17 @@ filter in `.config/nextest.toml` along with the GPU list in `xtask/src/gpu_tests
 ```sh
 cargo xtask gpu-tests --shard 1/6   # a sixth of the picture tests (CI's `gpu-tests` job)
 cargo xtask gpu-tests --shard 1/6 --dry-run   # its binaries and the seconds expected per shard
+cargo xtask gpu-build gpu-artifacts   # build once into a new directory
+cargo xtask gpu-tests --shard 1/6 --prebuilt gpu-artifacts   # run without rebuilding
 cargo xtask layers    # the layering and dependency rules of AGENTS.md
 cargo xtask wasm      # cargo check for wasm32-unknown-unknown, layers L0 to L4 and the window app
 cargo xtask release-check v0.1.0   # a release tag against the manifest, with its notes
 cargo xtask appimage --tag v0.1.0 --out dist   # the AppImage of a release build
 ```
+
+Prebuilt binaries contain absolute paths to fixtures and application executables. Use the same
+absolute checkout path to build and run them; the runner refuses a different path. CI archives
+the executables with `tar` to preserve their permissions and restores the application binaries.
 
 Releases are tags: `docs/releasing.md`.
 

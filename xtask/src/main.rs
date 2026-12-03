@@ -10,7 +10,7 @@ mod wasm_hash;
 use std::collections::BTreeMap;
 use std::process::{Command, ExitCode};
 
-const USAGE: &str = "usage: cargo xtask <layers|wasm|wasm-hash|check|ci-fast|ci-gpu|ci|gpu-tests|release-check|appimage>
+const USAGE: &str = "usage: cargo xtask <layers|wasm|wasm-hash|check|ci-fast|ci-gpu|ci|gpu-build|gpu-tests|release-check|appimage>
   layers        check the layer table, forbidden dependencies and workspace lints
   wasm          cargo check --target wasm32-unknown-unknown for layers L0 to L4 and the
                 window app (its page is wasm-only code), the window again without its
@@ -26,7 +26,9 @@ const USAGE: &str = "usage: cargo xtask <layers|wasm|wasm-hash|check|ci-fast|ci-
                 fmt, clippy, tests, layers and wasm, stopping at the first failure; with
                 --no-gpu-tests (alias for ci-fast) GPU binaries are left out; --nextest uses
                 cargo-nextest and runs doc tests separately
-  gpu-tests --shard N/M [--dry-run] [-- <test harness args>]
+  gpu-build <empty-dir>
+                build and package all GPU test executables for the current workspace path
+  gpu-tests --shard N/M [--dry-run] [--prebuilt <dir>] [-- <test harness args>]
                 one of M shards of those GPU-heavy test binaries (CI runs them as parallel
                 jobs); --dry-run lists the shard's binaries and the seconds expected per shard
   release-check <tag> [--main-ref <ref>]
@@ -69,6 +71,11 @@ fn main() -> ExitCode {
         )
         .and_then(run_ci),
         (Some("gpu-tests"), extra) => gpu_tests::main(
+            extra
+                .into_iter()
+                .flat_map(|(first, rest)| std::iter::once(first).chain(rest)),
+        ),
+        (Some("gpu-build"), extra) => gpu_tests::build(
             extra
                 .into_iter()
                 .flat_map(|(first, rest)| std::iter::once(first).chain(rest)),
