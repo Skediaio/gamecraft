@@ -2540,3 +2540,161 @@ pub fn bodies(hashes: &mut Hashes) -> Result<(), String> {
     let _ = wall;
     Ok(())
 }
+
+/// A plate that wears (`docs/design/ballistics.md`, *Plates wear*): a ceramic tile over a
+/// soldier's thorax, of a material that loses a hundredth of a millimetre of effective
+/// thickness per joule within 25 mm of a hit and fails after 2500 J in all. A gun 10 m away
+/// puts four rounds into it: the first is stopped and wears the plate where it landed, the
+/// second, at the same spot, goes through what is left into the thorax, the third, 4 cm
+/// beside the first, meets the whole thickness and is stopped too, and is the hit the plate
+/// fails by; the fourth meets the thorax as if the soldier wore nothing. The hash after each
+/// shot (the wear is in it), then every event's text and the `sim.state` listing of the plate.
+pub fn plate_worn(hashes: &mut Hashes) -> Result<(), String> {
+    let mut world = World::new("plate-worn", 43);
+    world.terrain = Some(Terrain {
+        size_m: 64.0,
+        cell_m: 1.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        ..Terrain::default()
+    });
+    world.environment.wind_speed_mps = 0.0;
+    world.materials.insert(
+        "ceramic".to_string(),
+        gamecraft_world::Material {
+            resistance_mpa: 5000.0,
+            hard: true,
+            ricochet_deg: 0.0,
+            deflect_mrad_per_m: 0.0,
+            density_kg_m3: None,
+            wear: Some(gamecraft_world::Wear {
+                radius_m: 0.025,
+                loss_m_per_j: 1e-5,
+                fails_after_j: Some(2500.0),
+            }),
+        },
+    );
+    let launcher = Launcher {
+        muzzle_velocity_mps: 922.0,
+        mass_kg: 0.00402,
+        ballistic_coefficient: 135.0,
+        dispersion_mrad: 0.0,
+        rate_s: 0.1,
+        magazine: 30,
+        damage_per_joule: 0.05,
+        sound_range_m: 0.0,
+        diameter_mm: Some(5.7),
+        penetrator: 0.6,
+        tissue_depth_m: Some(0.25),
+        muzzle_height_m: 1.4,
+        ..Launcher::default()
+    };
+    for (name, at) in [("Centre", [0.0, 0.0, 0.0]), ("Beside", [0.04, 0.0, 0.0])] {
+        world
+            .add_entity(EntityDraft {
+                name: name.to_string(),
+                position: at,
+                components: vec![Component::Launcher(launcher.clone())],
+                ..EntityDraft::default()
+            })
+            .map_err(|e| format!("{name} is not placed: {e}"))?;
+    }
+    world
+        .add_entity(EntityDraft {
+            name: "Target".to_string(),
+            position: [0.0, 0.0, -10.0],
+            rotation_y_deg: 180.0,
+            components: vec![
+                Component::Character(gamecraft_world::Character::default()),
+                Component::Health(gamecraft_world::Health::default()),
+                Component::HitZones(gamecraft_world::HitZones::default()),
+                Component::Plates(gamecraft_world::Plates {
+                    plates: vec![gamecraft_world::Plate {
+                        zone: "thorax".to_string(),
+                        facing: gamecraft_world::PlateFacing::Front.into(),
+                        material: "ceramic".to_string(),
+                        thickness_m: 0.02,
+                        ..gamecraft_world::Plate::default()
+                    }],
+                }),
+            ],
+            ..EntityDraft::default()
+        })
+        .map_err(|e| format!("Target is not placed: {e}"))?;
+    world
+        .validate()
+        .map_err(|e| format!("the world is not valid: {e}"))?;
+    let mut play = Play::start(world, hashes)?;
+    let mut events: Vec<String> = Vec::new();
+    // The gun is ready again after 0.1 s, so ten ticks after each shot.
+    for (gun, label) in [
+        ("Centre", "first stopped"),
+        ("Centre", "second through"),
+        ("Beside", "third failed"),
+        ("Beside", "fourth unprotected"),
+    ] {
+        run(&mut play.session, "sim.fire", &json!({"entity": gun}))?;
+        let answer = run(
+            &mut play.session,
+            "sim.step",
+            &json!({"ticks": 10, "hash": false}),
+        )?;
+        for event in answer
+            .get("events")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            events.push(event.to_string());
+        }
+        play.mark(label)?;
+    }
+    // The story is the one told above, or a platform that parted names where.
+    let story: Vec<&str> = events
+        .iter()
+        .filter_map(|e| {
+            ["hit", "penetrate", "plate_failed"]
+                .iter()
+                .find(|k| e.contains(&format!("\"event\":\"{k}\"")))
+                .copied()
+        })
+        .collect();
+    if story != ["hit", "penetrate", "hit", "plate_failed", "hit", "hit"] {
+        return Err(format!(
+            "the shots did not go as told: {story:?} in {events:?}"
+        ));
+    }
+    let stopped = events.first().ok_or("no event at all after the shots")?;
+    if !stopped.contains("\"plate_wear\":0.8") || stopped.contains("\"plate_failed\":true") {
+        return Err(format!(
+            "the first hit does not tell the plate's wear: {stopped}"
+        ));
+    }
+    let failed = events
+        .iter()
+        .find(|e| e.contains("\"event\":\"plate_failed\""))
+        .ok_or("no plate_failed event")?;
+    if !failed.contains("\"plate\":\"ceramic\"") || !failed.contains("\"fails_after_j\":2500") {
+        return Err(format!("the plate that failed is not told: {failed}"));
+    }
+    let state = run(&mut play.session, "sim.state", &json!({"hash": false}))?;
+    let plates = state
+        .get("characters")
+        .and_then(Value::as_array)
+        .and_then(|cs| {
+            cs.iter()
+                .find(|c| c["name"] == "Target")
+                .and_then(|c| c.get("plates"))
+                .cloned()
+        })
+        .ok_or("the target's plates are not listed")?;
+    if plates.to_string().contains("\"failed\":false") {
+        return Err(format!("the plate is not listed as failed: {plates}"));
+    }
+    let mut all = StateHasher::new();
+    for event in &events {
+        all.write_str(event);
+    }
+    hashes.push((format!("{} events", events.len()), hex(all.finish())));
+    hashes.push(("plates".to_owned(), hash_text(&plates.to_string())));
+    Ok(())
+}

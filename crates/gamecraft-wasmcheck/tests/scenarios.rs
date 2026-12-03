@@ -53,8 +53,90 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "sound-crack",
             "actions-pressed",
             "weapon-switched",
+            "plate-worn",
         ]
     );
+}
+
+/// The scenarios whose plates are of materials that do not wear, hashed as they were before
+/// a plate could wear (2026-12-03, at `d5f0290`): a material without `wear` stops every
+/// round the way it did, bit for bit, and the plate wear writes nothing into the state hash
+/// of a world that has none.
+#[test]
+fn materials_without_wear_hash_as_they_did() {
+    let pinned: [(&str, &[&str]); 3] = [
+        (
+            "hit-zones",
+            &[
+                "tick 0",
+                "f69696edb2be3199",
+                "tick 60",
+                "bc396bd805ed3a82",
+                "tick 120",
+                "b8a4440f8fb8b185",
+                "tick 180",
+                "3c85de72694183a2",
+                "tick 240",
+                "2d4b96fede4a64cc",
+                "13 events",
+                "6dfd42093bd63b84",
+                "limbs",
+                "11bc027cfafc60d1",
+            ],
+        ),
+        (
+            "penetration-burst",
+            &[
+                "tick 0",
+                "d168b697d9be592f",
+                "tick 60",
+                "f9262678bec508fe",
+                "tick 120",
+                "97820607121c8857",
+                "17 events",
+                "b4c1074f275aa38d",
+            ],
+        ),
+        (
+            "zeroed-shot",
+            &[
+                "tick 0",
+                "a1e3b95e73a7fcfa",
+                "elevation",
+                "69659aa12c4cd51b",
+                "query.aim",
+                "1ef38c7f27f990f7",
+                "hit at 100 m",
+                "755cc4f6d931e647",
+                "hit at 200 m",
+                "5cb748e64afdf02f",
+                "hit at 300 m",
+                "e6755c38ffa424f0",
+                "hit at 400 m",
+                "13681038a29dc9e2",
+                "tick 116",
+                "62678abbcfb3fb4a",
+                "tick 176",
+                "96a829c4a7f6611d",
+                "tick 236",
+                "f29f1fb76a741f1a",
+                "guard's first hit",
+                "6919df0bac31d678",
+            ],
+        ),
+    ];
+    for (name, pinned) in pinned {
+        let o = outcome(name);
+        let got: Vec<&str> = o
+            .hashes
+            .iter()
+            .flat_map(|(l, h)| [l.as_str(), h.as_str()])
+            .collect();
+        assert_eq!(
+            got, pinned,
+            "{name}: a material without wear hashes as it did"
+        );
+    }
 }
 
 #[test]
@@ -534,4 +616,23 @@ fn two_runs_give_the_same_report_and_its_json_lists_every_scenario() {
         assert_eq!(s["error"], Value::Null, "{s}");
         assert!(!s["hashes"].as_array().unwrap().is_empty(), "{s}");
     }
+}
+
+/// The plate that wears (`plate-worn`) tells its story in order, and hashes after each shot
+/// and the state at the end.
+#[test]
+fn the_plate_worn_scenario_stops_wears_fails_and_leaves_the_zone_open() {
+    let o = outcome("plate-worn");
+    assert_eq!(
+        labels(&o),
+        [
+            "tick 0",
+            "first stopped",
+            "second through",
+            "third failed",
+            "fourth unprotected",
+            "7 events",
+            "plates",
+        ]
+    );
 }
