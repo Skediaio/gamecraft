@@ -29,6 +29,8 @@ pub const RIGHT_HAND: &str = "hand_r";
 pub const GRIP_SOCKET: &str = "grip_r";
 pub const HANDGUARD_SOCKET: &str = "handguard";
 pub const LEFT_SOCKET: &str = "hand_l";
+/// The weapon's own sight socket: where it is aimed from when its hold declares no sight.
+pub const SIGHT_SOCKET: &str = "sight";
 
 /// The time the weapon takes between the hip and the shoulder, seconds (the first person's
 /// `AIM_TIME_S`, `design/held-weapon.md`).
@@ -54,7 +56,7 @@ pub const LOW_YAW_DEG: f32 = 40.0;
 pub const LOW_GRIP_M: [f32; 3] = [0.32, -0.15, -0.09];
 /// The nearest the sight comes to the eye when the support hand cannot reach otherwise, metres
 /// (the weapon's own `eye_relief_m` when the arm reaches), and the step between the tries.
-pub const RELIEF_MIN_M: f32 = 0.04;
+pub const RELIEF_MIN_M: f32 = 0.07;
 /// The furthest the sight is from the eye in the third person, metres: the first person's
 /// comfortable relief (`eye_relief_m`, 0.2) would put the stock behind the head.
 pub const RELIEF_MAX_M: f32 = 0.10;
@@ -111,6 +113,9 @@ pub struct HoldReport {
     pub aim: f32,
     /// The eye relief the aimed weapon took, metres.
     pub relief_m: f32,
+    /// Where the eye was: in the body's own axes from `Skeleton::hold`, in the world in a
+    /// [`HeldPose`] (the sight is put on its line).
+    pub eye: Vec3,
 }
 
 /// What the last frame or picture did for a character that holds a weapon in its right hand
@@ -349,6 +354,7 @@ impl Skeleton {
             left_reached,
             aim: a,
             relief_m: relief,
+            eye: eye_at,
         })
     }
 

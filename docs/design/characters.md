@@ -186,7 +186,7 @@ Built 2026-12-01 (M6 stage 3, on VisionCraft v0.2.2's linear-blend skinning). De
   - *Low ready* (`aiming` false): the weapon at the chest with the muzzle down and across,
     clear of the torso (a test checks that no vertex of the example weapon is inside the torso mesh,
     standing and crouched).
-  - *Aimed*: the weapon is raised to the shoulder with the sight (the weapon's sight point) at the eye, one eye relief from it, along the bore, which
+  - *Aimed*: the weapon is raised to the shoulder with the sight (the weapon's `sight` hold point, else its `socket_sight`, else the default sight height) at the eye, one eye relief from it, along the bore, which
     follows the simulation's aim pitch (to within a degree in every stance) and yaw within the
     body's turn: the spine blades 30 degrees to the weapon side and bends with the pitch (40 %
     of it up to 25 degrees, the head turned back to the aim). The raise eases over 0.25 s
@@ -195,8 +195,8 @@ Built 2026-12-01 (M6 stage 3, on VisionCraft v0.2.2's linear-blend skinning). De
   - *The support hand* reaches the node `socket_handguard` (the centre of the left palm,
     rotation `[-0.5, -0.5, 0.5, 0.5]`: fingers along -Z across to the weapon's +X, the palm
     facing up) by the two-bone solver, to within a millimetre when the arm is long enough. When
-    it is not, the eye relief shrinks from 10 cm towards 4 cm first (the weapon comes back
-    to the shoulder), then the hand reaches as far as the arm goes and the report
+    it is not, the eye relief shrinks from 10 cm towards 7 cm first (the weapon comes back
+    to the shoulder), then the hand reaches as far as the arm goes (prone it falls about 2 cm short) and the report
     (`HoldReport::left_reached`) says false. A weapon without the node is held in the right hand
     only (the left arm stays down) and the picture's `problems` says, once,
     `Model `x` has no `socket_handguard`: a character holds it in the right hand only`.

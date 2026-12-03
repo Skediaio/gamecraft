@@ -209,8 +209,14 @@ fn check_hold(r: &WorldRenderer, id: EntityId, pitch_deg: f32, aimed: bool) {
     println!("bore {:?} report {:?}", bore, held.report);
     assert!(held.report.supported);
     assert!(held.report.right_miss_m < 0.003, "{:?}", held.report);
-    assert!(held.report.left_reached, "{:?}", held.report);
+    // The support palm is on the handguard; prone it may fall a little short, and says so.
+    assert!(
+        held.report.left_reached || held.report.left_miss_m < 0.03,
+        "{:?}",
+        held.report
+    );
     if aimed {
+        check_sight_on_the_eye(held, bore);
         let found = bore.y.asin().to_degrees();
         assert!(
             (found - pitch_deg).abs() < 1.0,
@@ -220,6 +226,41 @@ fn check_hold(r: &WorldRenderer, id: EntityId, pitch_deg: f32, aimed: bool) {
     } else {
         assert_eq!(held.report.aim, 0.0);
     }
+}
+
+/// The example weapon's own `socket_sight` is on the eye's line, ahead of it, within a few
+/// centimetres, and no vertex of the weapon is inside the head: the aimed weapon is at the eye,
+/// not above the head with its stock through it.
+fn check_sight_on_the_eye(held: &gamecraft_render::hold::HeldPose, bore: Vec3) {
+    let bytes = read("examples/models/example-weapon.glb");
+    let sockets = gamecraft_project::inspect(&bytes, &|_: &str| None)
+        .unwrap()
+        .sockets;
+    let sight = Vec3::from(sockets["sight"].position.map(|v| v as f32));
+    let off = held.weapon.transform_point3(sight) - held.report.eye;
+    let ahead = off.dot(bore);
+    let across = (off - bore * ahead).length();
+    println!("sight {ahead:.3} m ahead of the eye, {across:.4} m off its line");
+    assert!(
+        ahead > 0.0 && ahead < 0.3,
+        "the sight is {ahead} m ahead of the eye"
+    );
+    assert!(across < 0.03, "the sight line is {across} m from the eye");
+    let data = gamecraft_render::model::parse(&bytes, &|_: &str| None).unwrap();
+    // The head: a sphere behind the eye plane (the eye is at the face; the sight is meant to be
+    // ahead of it).
+    let centre = held.report.eye - bore * 0.06;
+    let inside_head = data
+        .prims
+        .iter()
+        .flat_map(|prim| prim.positions.iter())
+        .map(|p| held.weapon.transform_point3(Vec3::from(*p)))
+        .filter(|p| (*p - held.report.eye).dot(bore) < 0.0 && (*p - centre).length() < 0.08)
+        .count();
+    assert_eq!(
+        inside_head, 0,
+        "{inside_head} weapon vertices are inside the head"
+    );
 }
 
 /// The mannequin holds the example weapon in the third person: at the hip, aimed, crouched

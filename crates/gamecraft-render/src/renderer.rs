@@ -1372,6 +1372,19 @@ fn send_palettes(
     Ok(given.len())
 }
 
+/// The sight point of a weapon held in the hands: what its hold declares, and, when the hold
+/// declares none (the default sight height), the weapon's own `socket_sight` where it has one
+/// (`-Z` the sight line), so a weapon that marks its sight is aimed on it.
+fn sight_of(own: Option<&BTreeMap<String, gamecraft_world::Socket>>, declared: [f64; 3]) -> Vec3 {
+    let point = if declared == gamecraft_world::held::DEFAULT_SIGHT_M {
+        own.and_then(|s| s.get(hold::SIGHT_SOCKET))
+            .map_or(declared, |s| s.position)
+    } else {
+        declared
+    };
+    Vec3::new(point[0] as f32, point[1] as f32, point[2] as f32)
+}
+
 /// What a character that holds a weapon in its right hand needs to hold it ([`HoldKit`]), and
 /// the sentence to say when the weapon has no handguard for the left hand. `None` for a
 /// character that carries nothing, whose weapon is not on the right hand's joint, or whose
@@ -1422,7 +1435,7 @@ fn hold_kit(
             grip,
             handguard,
             left_socket,
-            sight: to_f32(carried.sight_m),
+            sight: sight_of(own, carried.sight_m),
             eye_relief_m: carried.hold.eye_relief_m as f32,
         },
         note,
@@ -4059,7 +4072,11 @@ impl WorldRenderer {
                     holds_now.insert(
                         *id,
                         HeldPose {
-                            report: *report,
+                            // The eye as the body is drawn: with its place and fit.
+                            report: hold::HoldReport {
+                                eye: (own * fit).transform_point3(report.eye),
+                                ..*report
+                            },
                             weapon: frame,
                         },
                     );
