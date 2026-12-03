@@ -7,7 +7,7 @@
 //! gives for it ([`layers`]), or the one sample of the first cut ([`bank`]); at the level,
 //! from the side it comes from, through the air, when the picture shows it reaching the ear
 //! ([`Audio::hear`]); under the HDR window and the voice budget ([`hdr`]). The backend
-//! ([`backend`]) only plays: the browser's Web Audio, a speaker behind `native-audio`, or
+//! ([`backend`]) only plays: the browser's Web Audio, a speaker behind the feature `native-audio`, or
 //! nothing. None of it is part of any state hash.
 //!
 //! # The mix

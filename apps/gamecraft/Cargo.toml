@@ -37,11 +37,12 @@ web-time = { workspace = true }
 # The samples a pack gives (`src/audio`, docs/design/sound.md, *Playback*): OGG Vorbis decoded
 # in Rust on every target (lewton, MIT/Apache-2.0); WAV is read by the window itself.
 lewton = "0.10"
-# A speaker natively: cpal (Apache-2.0). On Linux it needs ALSA's development files to
-# compile (`alsa-lib-devel`), which the build server and the CI image lack, so it is opt-in
-# like the gamepad: `--features native-audio`. In the browser the window uses Web Audio
-# through web-sys and needs none of this. A direct version until the workspace table lists it.
-cpal = { version = "0.18", optional = true }
+# A speaker natively: cpal (Apache-2.0), opt-in: `--features native-audio`. On Linux it
+# needs ALSA's development files to compile (`alsa-lib-devel`, `libasound2-dev`), which the
+# development hosts lack, so default builds and tests stay ALSA-free; the release binaries
+# and the AppImage are built with it (.github/workflows/release.yml). In the browser
+# the window uses Web Audio through web-sys and needs none of this (the dependency is native
+# only: it sits in the non-wasm target table below, so wasm builds never see it).
 
 [features]
 default = ["game-master"]
@@ -54,6 +55,8 @@ native-audio = ["dep:cpal"]
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 pollster = { workspace = true }
 gilrs = { workspace = true, optional = true }
+# A direct version until the workspace table lists it (see the note on `native-audio` above).
+cpal = { version = "0.18", optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 gilrs = { workspace = true }

@@ -151,7 +151,7 @@ impl Backend for NullBackend {
 }
 
 /// The output this build has: in the browser Web Audio, natively a speaker when built with
-/// `native-audio` (which needs ALSA's development files on Linux to compile), else none. Why
+/// `native-audio` (opt-in; on Linux it needs ALSA's development files to compile), else none. Why
 /// there is none is the error, for the console.
 pub fn make() -> Result<Box<dyn Backend>, String> {
     #[cfg(target_arch = "wasm32")]
@@ -160,7 +160,10 @@ pub fn make() -> Result<Box<dyn Backend>, String> {
     }
     #[cfg(all(not(target_arch = "wasm32"), feature = "native-audio"))]
     {
-        Cpal::new().map(|b| Box::new(b) as Box<dyn Backend>)
+        // A host library that panics is no reason to crash the window: no sound instead.
+        std::panic::catch_unwind(Cpal::new)
+            .unwrap_or_else(|_| Err("the audio host library failed".to_owned()))
+            .map(|b| Box::new(b) as Box<dyn Backend>)
     }
     #[cfg(all(not(target_arch = "wasm32"), not(feature = "native-audio")))]
     {
@@ -170,6 +173,71 @@ pub fn make() -> Result<Box<dyn Backend>, String> {
                 .to_owned(),
         )
     }
+}
+
+/// Mixes into `data` (f32 frames); silence when the mixer's lock is poisoned.
+#[cfg(all(not(target_arch = "wasm32"), feature = "native-audio"))]
+fn render_into(mixer: &Mutex<Mixer>, data: &mut [f32]) {
+    match mixer.lock() {
+        Ok(mut mixer) => mixer.render(data),
+        Err(_) => data.fill(0.0),
+    }
+}
+
+/// A stream callback for a device that wants another sample type than f32: it mixes into
+/// a scratch buffer (kept between calls, so the audio thread does not allocate once it has
+/// grown) and converts with `convert`.
+#[cfg(all(not(target_arch = "wasm32"), feature = "native-audio"))]
+fn converting<T: Copy + Send + 'static>(
+    mixer: &Arc<Mutex<Mixer>>,
+    convert: fn(f32) -> T,
+) -> impl FnMut(&mut [T], &cpal::OutputCallbackInfo) + Send + 'static {
+    let mixer = Arc::clone(mixer);
+    let mut scratch: Vec<f32> = Vec::new();
+    move |data: &mut [T], _: &cpal::OutputCallbackInfo| {
+        convert_block(&mixer, &mut scratch, data, convert);
+    }
+}
+
+/// The body of [`converting`]: one block of the mixer, converted into `data`.
+#[cfg(all(not(target_arch = "wasm32"), feature = "native-audio"))]
+fn convert_block<T: Copy>(
+    mixer: &Mutex<Mixer>,
+    scratch: &mut Vec<f32>,
+    data: &mut [T],
+    convert: fn(f32) -> T,
+) {
+    scratch.clear();
+    scratch.resize(data.len(), 0.0);
+    render_into(mixer, scratch);
+    for (out, v) in data.iter_mut().zip(scratch.iter()) {
+        *out = convert(*v);
+    }
+}
+
+/// A sample to a finite value in -1 to 1 (NaN is silence).
+#[cfg(all(not(target_arch = "wasm32"), feature = "native-audio"))]
+fn unit(v: f32) -> f64 {
+    if v.is_finite() {
+        f64::from(v.clamp(-1.0, 1.0))
+    } else {
+        0.0
+    }
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "native-audio"))]
+fn to_i16(v: f32) -> i16 {
+    (unit(v) * f64::from(i16::MAX)).round() as i16
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "native-audio"))]
+fn to_u16(v: f32) -> u16 {
+    ((unit(v) * f64::from(i16::MAX)).round() as i32 + 32768) as u16
+}
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "native-audio"))]
+fn to_i32(v: f32) -> i32 {
+    (unit(v) * f64::from(i32::MAX)).round() as i32
 }
 
 /// Equal-power gains of a pan from -1 (left) to 1 (right).
@@ -296,7 +364,8 @@ impl Backend for WebAudio {
 /// [`Mixer`] in the stream's callback. The clock is the time since the stream started.
 #[cfg(all(not(target_arch = "wasm32"), feature = "native-audio"))]
 pub struct Cpal {
-    stream: cpal::Stream,
+    /// Kept alive: dropping the stream stops the sound.
+    _stream: cpal::Stream,
     mixer: Arc<Mutex<Mixer>>,
     started: Instant,
 }
@@ -315,68 +384,46 @@ impl Cpal {
             .map_err(|e| format!("the output device has no format: {e}"))?;
         let format = supported.sample_format();
         let config: cpal::StreamConfig = supported.into();
-        let mixer = Arc::new(Mutex::new(Mixer::new(
-            config.sample_rate.0,
-            config.channels,
-        )));
+        let mixer = Arc::new(Mutex::new(Mixer::new(config.sample_rate, config.channels)));
         let told = Arc::new(Mutex::new(false));
+        // A stream error (a device that went away, an xrun) is told once and the stream
+        // goes on: the mixer keeps the clock, the speaker is silent until the device is back.
         let error = {
             let told = Arc::clone(&told);
             move |e: cpal::Error| {
-                let first = told.lock().is_ok_and(|mut t| !*t);
-                if first && let Ok(mut t) = told.lock() {
-                    *t = true;
-                    eprintln!("sound: the output device went wrong: {e}");
+                if let Ok(mut told) = told.lock()
+                    && !*told
+                {
+                    *told = true;
+                    eprintln!("sound: the output device went wrong, silence until it is back: {e}");
                 }
             }
         };
-        let render = {
-            let mixer = Arc::clone(&mixer);
-            move |data: &mut [f32], _info: &cpal::OutputCallbackInfo| {
-                let Ok(mut mixer) = mixer.lock() else {
-                    data.fill(0.0);
-                    return;
-                };
-                mixer.render(data);
-            }
-        };
         let stream = match format {
-            cpal::SampleFormat::F32 => device.build_output_stream(config, render, error, None),
+            cpal::SampleFormat::F32 => {
+                let mixer = Arc::clone(&mixer);
+                device.build_output_stream(
+                    config,
+                    move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
+                        render_into(&mixer, data);
+                    },
+                    error,
+                    None,
+                )
+            }
             cpal::SampleFormat::I16 => {
-                let convert = {
-                    let mixer = Arc::clone(&mixer);
-                    move |data: &mut [i16], info: &cpal::OutputCallbackInfo| {
-                        let mut scratch = vec![0.0f32; data.len()];
-                        if let Ok(mut mixer) = mixer.lock() {
-                            mixer.render(&mut scratch);
-                        }
-                        for (out, v) in data.iter_mut().zip(scratch) {
-                            *out = (v.clamp(-1.0, 1.0) * 32767.0) as i16;
-                        }
-                        let _ = info;
-                    }
-                };
-                device.build_output_stream(config, convert, error, None)
+                device.build_output_stream(config, converting(&mixer, to_i16), error, None)
             }
             cpal::SampleFormat::U16 => {
-                let convert = {
-                    let mixer = Arc::clone(&mixer);
-                    move |data: &mut [u16], info: &cpal::OutputCallbackInfo| {
-                        let mut scratch = vec![0.0f32; data.len()];
-                        if let Ok(mut mixer) = mixer.lock() {
-                            mixer.render(&mut scratch);
-                        }
-                        for (out, v) in data.iter_mut().zip(scratch) {
-                            *out = ((v.clamp(-1.0, 1.0) * 32767.0) as i32 + 32768) as u16;
-                        }
-                        let _ = info;
-                    }
-                };
-                device.build_output_stream(config, convert, error, None)
+                device.build_output_stream(config, converting(&mixer, to_u16), error, None)
+            }
+            cpal::SampleFormat::I32 => {
+                device.build_output_stream(config, converting(&mixer, to_i32), error, None)
             }
             other => {
                 return Err(format!(
-                    "the output device's sample format {other:?} is not supported"
+                    "the output device's sample format {other:?} is not supported \
+                     (f32, i16, u16 and i32 are)"
                 ));
             }
         }
@@ -385,7 +432,7 @@ impl Cpal {
             .play()
             .map_err(|e| format!("the output device does not play: {e}"))?;
         Ok(Cpal {
-            stream,
+            _stream: stream,
             mixer,
             started: Instant::now(),
         })
@@ -586,5 +633,53 @@ mod tests {
         assert!(mixer.voices.is_empty(), "both ended");
         let (l, r) = pan_gains(0.0);
         assert!((l - 0.7071).abs() < 1e-3 && (r - l).abs() < 1e-6);
+    }
+
+    #[test]
+    fn samples_convert_to_the_devices_formats() {
+        assert_eq!((to_i16(0.0), to_i16(1.0), to_i16(-1.0)), (0, 32767, -32767));
+        assert_eq!(
+            (to_i16(5.0), to_i16(f32::NAN), to_i16(f32::INFINITY)),
+            (32767, 0, 0)
+        );
+        assert_eq!((to_u16(0.0), to_u16(1.0), to_u16(-1.0)), (32768, 65535, 1));
+        assert_eq!(to_u16(f32::NAN), 32768);
+        assert_eq!(
+            (to_i32(0.0), to_i32(1.0), to_i32(-2.0)),
+            (0, i32::MAX, -i32::MAX)
+        );
+    }
+
+    #[test]
+    fn a_block_converts_and_a_poisoned_mixer_is_silent() {
+        let mixer = Arc::new(Mutex::new(Mixer::new(10, 2)));
+        if let Ok(mut m) = mixer.lock() {
+            m.push(Voice {
+                sample: Arc::new(Sample::mono("a", 10, vec![0.5; 4])),
+                at: 0.0,
+                step: 0.0,
+                wait: 0,
+                gain: 1.0,
+                pan: -1.0,
+                air: None,
+                rate: 1.0,
+            });
+        }
+        let mut scratch = Vec::new();
+        let mut out = [7i16; 4];
+        convert_block(&mixer, &mut scratch, &mut out, to_i16);
+        assert_eq!(out, [16384, 0, 16384, 0]);
+        let poisoner = Arc::clone(&mixer);
+        let _ = std::thread::spawn(move || {
+            let _guard = poisoner.lock();
+            std::panic::resume_unwind(Box::new("poison"));
+        })
+        .join();
+        let mut out = [7u16; 4];
+        convert_block(&mixer, &mut scratch, &mut out, to_u16);
+        assert_eq!(out, [32768; 4]);
+        let mut f = [1.0f32; 4];
+        render_into(&mixer, &mut f);
+        assert_eq!(f, [0.0; 4]);
     }
 }

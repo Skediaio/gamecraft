@@ -19,7 +19,7 @@
 //!
 //! - [`audio`] plays what the listener hears as the picture shows it reaching the ear: a
 //!   pack's samples or the window's own, through Web Audio in the browser, a speaker behind
-//!   the cargo feature `native-audio`, or nothing (`audio::NullBackend`).
+//!   the cargo feature `native-audio` (on in the release binaries), or nothing (`audio::NullBackend`).
 //!
 //! The pure parts ([`input`], [`pad`], [`clock`], [`pose`], [`rig`], [`notices`], [`args`],
 //! [`assets`], [`heightmap`], [`keys`], [`limited`], [`audio`]) are tested without a GPU.
