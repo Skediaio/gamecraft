@@ -2747,12 +2747,29 @@ impl WorldRenderer {
             .reticle_dots(camera, aspect, height_px, near, time_s)
             .iter()
             .flat_map(|dot| {
-                // A segment whose ends are the same point: the overlay draws a round point.
-                line_pair(&Segment {
-                    from: dot.point,
-                    to: dot.point,
-                    rgba: dot.rgba,
-                    width_px: (2.0 * dot.radius_px) as f32,
+                let (core, outer) = reticle::drawn_radius_px(dot.radius_px);
+                // The core is opaque whenever the sight is on; brightness controls the
+                // alpha-blended halo, whose concentric discs approximate a soft falloff.
+                [
+                    (outer, 0.06),
+                    (core + reticle::DOT_GLOW_PX * 0.66, 0.08),
+                    (core + reticle::DOT_GLOW_PX * 0.33, 0.12),
+                    (core + reticle::DOT_CORE_EDGE_PX, 1.0),
+                ]
+                .into_iter()
+                .flat_map(|(radius, opacity)| {
+                    let mut rgba = dot.rgba;
+                    rgba[3] = if opacity == 1.0 && rgba[3] > 0 {
+                        255
+                    } else {
+                        (f64::from(rgba[3]) * opacity).round() as u8
+                    };
+                    line_pair(&Segment {
+                        from: dot.point,
+                        to: dot.point,
+                        rgba,
+                        width_px: (2.0 * radius) as f32,
+                    })
                 })
             })
             .collect();

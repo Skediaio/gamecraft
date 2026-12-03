@@ -19,7 +19,8 @@
 use gamecraft_render::{Camera, Picture, Quality, Shot, WorldRenderer, encode_png, headless_gpu};
 use gamecraft_world::attachments::{Attachment, Socket};
 use gamecraft_world::{
-    Character, Component, EntityDraft, EntityId, Model, Terrain, TerrainSource, World,
+    Character, Component, EntityDraft, EntityId, Model, Shape, ShapeKind, Terrain, TerrainSource,
+    World,
 };
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
@@ -108,6 +109,10 @@ struct Part {
 /// the back, with a nearly clear lens across its front and, on the lens's centre, the node
 /// `reticle` that declares the reticle when `declared`. The origin is the centre of the lens.
 fn optic(declared: bool) -> Vec<u8> {
+    optic_with_radius(declared, RADIUS_MOA, false)
+}
+
+fn optic_with_radius(declared: bool, radius_moa: f64, weapon: bool) -> Vec<u8> {
     let corners = cube();
     let mut bin: Vec<u8> = Vec::new();
     for p in &corners {
@@ -121,7 +126,7 @@ fn optic(declared: bool) -> Vec<u8> {
     // rear rim stands 5 mm before the lens.
     let (t, half, length) = (0.004, 0.016, 0.09);
     let middle = 0.04;
-    let parts = [
+    let mut parts = vec![
         Part {
             name: "WallTop",
             at: [0.0, half + t / 2.0, middle],
@@ -154,6 +159,14 @@ fn optic(declared: bool) -> Vec<u8> {
             material: glass,
         },
     ];
+    if weapon {
+        parts.push(Part {
+            name: "Receiver",
+            at: [0.0, -0.06, 0.03],
+            size: [0.06, 0.08, 0.24],
+            material: black,
+        });
+    }
     let mut nodes: Vec<serde_json::Value> = parts
         .iter()
         .map(|p| {
@@ -170,7 +183,7 @@ fn optic(declared: bool) -> Vec<u8> {
             "name": "reticle",
             "extras": {"gamecraft": {"reticle": {
                 "shape": "dot",
-                "radius_moa": RADIUS_MOA,
+                "radius_moa": radius_moa,
                 "color_srgb": [255, 40, 30],
                 "brightness": 0.8,
                 "aperture_m": APERTURE_M,
@@ -486,6 +499,11 @@ fn looking_through_an_optic_shows_its_dot_on_the_sight_s_line_and_nothing_else()
     };
     for y in ccy - 16..=ccy + 16 {
         for x in ccx - 16..=ccx + 16 {
+            if (x as f64 - aim.0).abs() <= radius + gamecraft_render::reticle::DOT_GLOW_PX + 1.0
+                && (y as f64 - aim.1).abs() <= radius + gamecraft_render::reticle::DOT_GLOW_PX + 1.0
+            {
+                continue;
+            }
             assert_eq!(at(&with, x, y), at(&plain, x, y), "({x}, {y})");
         }
     }
@@ -648,6 +666,98 @@ fn a_character_s_optic_draws_its_dot_where_it_carries_it_and_it_rises_with_a_sho
         "{kicked:?} against {aim:?}"
     );
     assert!(problems.is_empty(), "{problems:?}");
+}
+
+#[test]
+fn a_small_dot_is_visible_on_sky_and_wall() {
+    let Some((_guard, mut r, device, queue)) = renderer() else {
+        return;
+    };
+    r.set_quality(Quality::Low);
+    r.resize(SIZE.0, SIZE.1);
+    let (mut world, hf, walker) = walker();
+    let theta = 10.0_f64.to_radians();
+    world.set_model_sockets(
+        [(
+            "models/rig.glb".to_string(),
+            [(
+                "sight".to_string(),
+                Socket {
+                    position: OPTIC,
+                    rotation: [(theta / 2.0).sin(), 0.0, 0.0, (theta / 2.0).cos()],
+                    hides: Vec::new(),
+                    joint: None,
+                    local: Default::default(),
+                    covers: Vec::new(),
+                },
+            )]
+            .into_iter()
+            .collect(),
+        )]
+        .into_iter()
+        .collect(),
+    );
+    r.set_hidden_character(Some(walker));
+    r.provide_asset("models/rig.glb", rig());
+    let eye = [0.0, OPTIC[1] - theta.sin() * 0.25, theta.cos() * 0.25];
+    let view = Camera {
+        position: eye,
+        target: [
+            0.0,
+            eye[1] + theta.sin() * 10.0,
+            eye[2] - theta.cos() * 10.0,
+        ],
+        fov_y_deg: 70.0,
+    };
+    for wall in [false, true] {
+        if wall {
+            world
+                .add_entity(EntityDraft {
+                    name: "Wall".into(),
+                    position: [0.0, 0.0, -4.0],
+                    components: vec![Component::Shape(Shape {
+                        kind: ShapeKind::Box,
+                        size: [10.0, 5.0, 0.3],
+                        color: [0.0, 0.0, 0.0],
+                        ..Shape::default()
+                    })],
+                    ..EntityDraft::default()
+                })
+                .unwrap();
+        }
+        r.provide_asset("models/optic.glb", optic_with_radius(true, 2.0, true));
+        r.sync(&world, Some(&hf));
+        let with = frame(&mut r, &device, &queue, &view);
+        r.provide_asset("models/optic.glb", optic_with_radius(false, 2.0, true));
+        r.sync(&world, Some(&hf));
+        let plain = frame(&mut r, &device, &queue, &view);
+        let (bbox, count) = difference(&with, &plain, 30).expect("visible dot");
+        let full = with
+            .rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|pixel| pixel[..3] == [255, 40, 30])
+            .count();
+        println!(
+            "{}: {full} full-colour pixels, {count} pixels with contrast > 30 in {bbox:?}",
+            if wall { "wall" } else { "sky" }
+        );
+        let area = std::f64::consts::PI * gamecraft_render::reticle::MIN_DOT_CORE_PX.powi(2);
+        assert!(
+            full as f64 >= area,
+            "{full} full-colour pixels, area {area}"
+        );
+        assert!(count >= 8, "{count} pixels in {bbox:?}");
+        save(
+            if wall {
+                "reticle-visible-wall.png"
+            } else {
+                "reticle-visible-sky.png"
+            },
+            &with,
+        );
+    }
 }
 
 /// Writes a picture to `out/` at the workspace root, or to `GAMECRAFT_OUT_DIR` when set.
