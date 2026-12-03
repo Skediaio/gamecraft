@@ -263,6 +263,7 @@ pub mod walk;
 pub mod water;
 pub mod weapon;
 pub mod weapons;
+pub mod wear;
 pub mod zones;
 
 pub use behaviour::{Brain, BrainState};
@@ -283,6 +284,8 @@ pub use walk::{MAX_WALK_CORNERS, MAX_WALK_REASON_CHARS, Stretch, Walk};
 pub use water::{WADE_FREE_DEPTH_M, WADE_MAX_DEPTH_M, WADE_SLOWEST_SHARE, refused, wade_share};
 pub use weapon::{Breath, Settings};
 pub use weapons::{Carried, SlotAsk, Switch, Switching};
+pub use wear::{MAX_PLATE_SPOTS, WornPlate, WornPlates};
+pub use zones::Spot;
 
 use motion::{State, Stepped, Surroundings, clamp_to_disc};
 pub use zones::Limbs;
@@ -366,6 +369,9 @@ const HASH_MARK_TREAT: u64 = 0x70EA_770E_A77E_47EA;
 /// Marks the actions a pack declares that are on for a character in the state hash (only
 /// while any is, so every world without them hashes as it did).
 const HASH_MARK_ACTIONS: u64 = 0xAC70_1A5A_C70A_1C75;
+/// Marks the damage of the plates that wear in the state hash (only while any plate took
+/// anything, so every world without plate wear hashes as it did).
+const HASH_MARK_WEAR: u64 = 0x9BEA_7200_9BEA_7200;
 /// Marks the settings of the launchers whose fire mode or zero an action set, and their
 /// triggers, in the state hash (only where any is kept).
 const HASH_MARK_SETTINGS: u64 = 0x5E77_1156_5E77_1156;
@@ -938,6 +944,10 @@ pub struct Sim {
     /// made by the first wound that bleeds, gone when the character goes down or leaves. In
     /// the state hash only while there is any.
     bleeds: BTreeMap<EntityId, Bleeding>,
+    /// What the plates that wear took, by character ([`wear`] docs): made by the first hit
+    /// on such a plate or by `plate.set_wear`, gone when the plate is replaced or the
+    /// character leaves. In the state hash only while there is any.
+    wear: BTreeMap<EntityId, WornPlates>,
     /// The treatments being applied, by treater ([`treat`] docs): one application per
     /// character at a time, from the tick it was asked for to the tick it is done or dropped
     /// at. In the state hash only while there is any.
@@ -1120,6 +1130,7 @@ impl Sim {
             timers: BTreeMap::new(),
             pending_downs: BTreeMap::new(),
             bleeds: BTreeMap::new(),
+            wear: BTreeMap::new(),
             treatments: BTreeMap::new(),
             zeros: BTreeMap::new(),
             physics: physics::Physics::new(),
@@ -3181,6 +3192,7 @@ impl Sim {
                 &mut self.bodies,
                 &mut self.pending_downs,
                 &mut self.bleeds,
+                &mut self.wear,
                 &cast,
                 &mut tests,
                 tick,
@@ -3567,8 +3579,10 @@ impl Sim {
             self.tick = self.tick.saturating_add(1);
             // The parts thrown in this tick fall from now on.
             self.loose.step(self.tick);
-            // The tick is over: what bleeds has bled a tick's worth.
+            // The tick is over: what bleeds has bled a tick's worth, and the plates that
+            // wear are brought in line with the world (a character gone, a plate swapped).
             self.bleed_a_tick();
+            self.sync_wear();
             // The clock stands at its end (a world without one keeps its time).
             if let Some(clock) = &self.clock {
                 clock.write(&mut self.world.environment, self.tick);
@@ -4478,6 +4492,11 @@ impl Sim {
                 .is_some_and(|before| before.on != light.on)
         });
         self.held.retain(|who| self.bodies.contains_key(who));
+        // The damage of a plate goes with the character that still wears that plate: a plate
+        // another took the place of, or whose material no longer wears, starts fresh (below,
+        // once the world is taken over).
+        self.wear
+            .retain(|id, _| self.bodies.contains_key(id) && world.entity(*id).is_some());
         // The index changes only for the entities the change touched, and is built again
         // when nothing can be kept.
         let mut index = std::mem::take(&mut self.index);
@@ -4499,6 +4518,7 @@ impl Sim {
         for kind in self.drop_broken_treatments() {
             self.push_event(self.tick, kind);
         }
+        self.sync_wear();
         Ok(())
     }
 
@@ -5139,7 +5159,43 @@ impl Sim {
         self.hash_treatments(&mut hasher);
         self.hash_sound(&mut hasher);
         self.hash_vault(&mut hasher);
+        self.hash_wear(&mut hasher);
         hasher.finish()
+    }
+
+    /// The damage of every plate that wears, by character in id order and by place, written
+    /// only while any plate took anything, so a world without plate wear hashes as it did: the
+    /// share lost everywhere, the hits, the energy, whether it failed, and per spot where it
+    /// landed and what it took off there.
+    fn hash_wear(&self, hasher: &mut StateHasher) {
+        let worn: Vec<(EntityId, &WornPlates)> = self
+            .wear
+            .iter()
+            .filter(|(_, worn)| !worn.is_empty())
+            .map(|(id, worn)| (*id, worn))
+            .collect();
+        if worn.is_empty() {
+            return;
+        }
+        hasher.write_u64(HASH_MARK_WEAR);
+        hasher.write_u64(worn.len() as u64);
+        for (id, plates) in worn {
+            hasher.write_u64(id.0);
+            for (place, record) in plates.iter() {
+                hasher.write_u64(*place as u64);
+                hasher.write_f64(record.uniform);
+                hasher.write_u64(u64::from(record.hits));
+                hasher.write_f64(record.absorbed_j);
+                hasher.write_bool(record.failed);
+                hasher.write_u64(record.spots.len() as u64);
+                for spot in &record.spots {
+                    hasher.write_f64(spot.along);
+                    hasher.write_f64(spot.right);
+                    hasher.write_f64(spot.front);
+                    hasher.write_f64(spot.lost_m);
+                }
+            }
+        }
     }
     /// The limbs of every character below sound, in id order, written only when there are any,
     /// so a world where nobody was wounded in a limb hashes as it did before hit zones.

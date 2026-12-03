@@ -61,6 +61,49 @@ fn session_with_body(playing: bool) -> Session {
     s
 }
 
+/// Commands whose example needs a plate that wears: the example world's Scout wears none
+/// (giving it one would change its hash), so they run on the example world with a `ceramic`
+/// material that wears in the table and a plate of it over Scout's thorax added to the
+/// document before the session starts, which is no undo step.
+const NEEDS_PLATE: &str = "plate.";
+
+fn session_with_plate(playing: bool) -> Session {
+    use gamecraft_world::{Component, EntityId, Material, Plate, PlateFacing, Plates, Wear};
+    let mut world = example().document().clone();
+    world.materials.insert(
+        "ceramic".into(),
+        Material {
+            resistance_mpa: 5000.0,
+            hard: true,
+            ricochet_deg: 0.0,
+            deflect_mrad_per_m: 0.0,
+            density_kg_m3: None,
+            wear: Some(Wear {
+                radius_m: 0.025,
+                loss_m_per_j: 1e-5,
+                fails_after_j: Some(6000.0),
+            }),
+        },
+    );
+    world
+        .entity_mut(EntityId(3))
+        .unwrap()
+        .set_component(Component::Plates(Plates {
+            plates: vec![Plate {
+                zone: "thorax".into(),
+                facing: PlateFacing::Front.into(),
+                material: "ceramic".into(),
+                thickness_m: 0.02,
+                ..Plate::default()
+            }],
+        }));
+    let mut s = Session::new(world);
+    if playing {
+        s.run("sim.start", &serde_json::json!({})).unwrap();
+    }
+    s
+}
+
 /// Commands whose example needs a launcher with held parts: the example world's Scout
 /// declares none (giving it some would change its hash), so they run on the example world
 /// with the parts declared on Scout's launcher before the session starts, which is no undo
@@ -108,6 +151,8 @@ fn session_for(name: &str, scope: Scope) -> Session {
         session_with_parts(scope == Scope::Play)
     } else if name.starts_with(NEEDS_BODY) {
         session_with_body(scope == Scope::Play)
+    } else if name.starts_with(NEEDS_PLATE) {
+        session_with_plate(scope == Scope::Play)
     } else if scope == Scope::Play && !RUN_WITHOUT_SIMULATION.contains(&name) {
         playing()
     } else if name.starts_with(NEEDS_SOCKETS) {

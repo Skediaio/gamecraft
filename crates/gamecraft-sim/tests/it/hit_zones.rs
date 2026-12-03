@@ -63,6 +63,7 @@ fn material(
         ricochet_deg,
         deflect_mrad_per_m,
         density_kg_m3: None,
+        wear: None,
     }
 }
 

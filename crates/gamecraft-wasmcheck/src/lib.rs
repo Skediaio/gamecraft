@@ -39,6 +39,10 @@
 //! by `weapon: "next"` (a trigger on the `weapon` event counts it), fire it, and draw the
 //! rifle again by index, hashing after each and the state read at the end.
 //!
+//! The plate that wears (`plate-worn`) takes four rounds through the commands: stopped and
+//! worn at one spot, through it at that spot, stopped beside it and failed by the energy it
+//! took in all, and unprotected after, hashing after each shot and the state read at the end.
+//!
 //! Everything here is pure: the prototype worlds and playthroughs are included at compile
 //! time, so the WebAssembly module needs no file system.
 
@@ -163,6 +167,10 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "weapon-switched",
         run: scenarios::weapon_switch,
+    },
+    Scenario {
+        name: "plate-worn",
+        run: scenarios::plate_worn,
     },
 ];
 

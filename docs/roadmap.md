@@ -771,7 +771,13 @@ downs the character is computed where the rate changes and goes through the same
   tick it is done the zone bleeds no more and a later wound there opens none, the blood lost
   stays lost and the down tick of what still bleeds is computed again; `treating`, `treated`
   and `treatment_dropped` events, a trigger on `treated`, `tourniquets` and `treating` in
-  `sim.state` (*Bleeding*). **Open:** a way to heal, taking a tourniquet off, a dressing for
+  `sim.state` (*Bleeding*). 2026-12-03: a material's `wear` block (`radius_m`,
+  `loss_m_per_j`, `fails_after_j`), a plate that keeps what its hits cost it as state of the
+  simulation and meets a round with what it has left where the round lands, fails after the
+  energy its material names and is met no more (`plate_failed`; `hit`'s `plate_wear` and
+  `plate_failed`); `plate.set_wear` and `plate.replace` while playing, `plates` in
+  `entity.get` and `sim.state`, hashed only while a plate took something; a wasmcheck scenario
+  (`plate-worn`) (*Plates wear*). **Open:** a way to heal, taking a tourniquet off, a dressing for
   junctional and truncal wounds (nothing mends a bone or raises a limb's function); the
   visible pose of a wound (M6).
 - ~~**Step 4**~~: done 2026-11-29 (`design/ballistics.md`, *As built*): the characters a

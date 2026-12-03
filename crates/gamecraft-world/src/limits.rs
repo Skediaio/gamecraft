@@ -254,6 +254,15 @@ pub const MATERIAL_RESISTANCE_MAX_MPA: f64 = 1e6;
 pub const MATERIAL_DENSITY_MAX_KG_M3: f64 = 30_000.0;
 /// Largest deflection of a material, milliradians per metre of a round's path through it.
 pub const MATERIAL_DEFLECT_MAX_MRAD_PER_M: f64 = 10_000.0;
+/// Largest radius of the area a hit damages on a plate that wears (`materials.<name>.wear.radius_m`),
+/// metres.
+pub const WEAR_RADIUS_MAX_M: f64 = 0.5;
+/// Largest effective thickness a plate that wears loses per joule it absorbs
+/// (`materials.<name>.wear.loss_m_per_j`), metres per joule.
+pub const WEAR_LOSS_MAX_M_PER_J: f64 = 0.001;
+/// Largest energy a plate that wears absorbs before it fails (`materials.<name>.wear.fails_after_j`),
+/// joules.
+pub const WEAR_FAILS_MAX_J: f64 = 1e9;
 /// Most health (and armour) of a `health` component.
 pub const HEALTH_MAX: f64 = 1e9;
 /// Most points of a `behaviour`'s route.

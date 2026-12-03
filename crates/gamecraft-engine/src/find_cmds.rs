@@ -33,7 +33,7 @@ fn get_spec() -> CommandSpec {
         "Everything about one entity of the current world (the running world while playing): \
          its placement, its layer, its prefab and overrides, its parent and children, its effective \
          components, the ground beneath it, its health, and while playing a \
-         character's body and stored input, its behaviour's state, and its launcher's          magazine, held parts and the loose parts in the world.",
+         character's body and stored input, its behaviour's state, its launcher's magazine, held parts and the loose parts in the world, and the wear of the plates it wears that took something.",
         vec![
             param(
                 "id",
@@ -55,7 +55,10 @@ fn get_spec() -> CommandSpec {
              down}}, behaviour: null | {BEHAVIOUR_DOC} (while playing), magazine: null | \
              {{left, shots, ready_in_s, reloading}} (a launcher while playing), parts: null | \
              {{{PARTS_DOC}}} (a launcher's held parts while it declares them), loose: \
-             [{LOOSE_DOC}] (the spent cases and magazines in the world, while playing)}}"
+             [{LOOSE_DOC}] (the spent cases and magazines in the world, while playing), \
+             plates?: [{}] (the plates it wears whose material wears and that took something: \
+             design/ballistics.md, *Plates wear*)}}",
+            crate::plate_cmds::PLATE_DOC
         ),
         json!({"id": "Scout"}),
     )
@@ -106,6 +109,8 @@ fn get(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
         && let Value::Object(fields) = &mut answer
     {
         crate::parts_cmds::put_parts(fields, sim, id);
+        // Only while a plate that wears took something: a fresh one lists none.
+        crate::plate_cmds::put_plates(fields, sim, id);
     }
     Ok(answer)
 }

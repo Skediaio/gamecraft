@@ -188,6 +188,8 @@ const MODULES: &[&[Registration]] = &[
     crate::terrain_bake_cmds::SPECS,
     crate::nav_cmds::SPECS,
     crate::body_cmds::SPECS,
+    crate::plate_cmds::SPECS,
+    crate::plate_cmds::SPECS,
     crate::expr_cmds::SPECS,
 ];
 

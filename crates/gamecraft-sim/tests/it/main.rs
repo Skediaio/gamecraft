@@ -32,6 +32,7 @@ mod orientation;
 mod pace;
 mod parts;
 mod penetration;
+mod plate_wear;
 mod projectile_cells;
 mod roads;
 mod rounds;

@@ -436,7 +436,8 @@ impl Host {
                 Err("a simulation is already running; stop it with sim.stop".into())
             }
             "sim.stop" | "sim.step" | "sim.input" | "sim.fire" | "sim.release" | "message.show"
-            | "body.set_velocity" | "body.impulse" | "body.teleport"
+            | "body.set_velocity" | "body.impulse" | "body.teleport" | "plate.set_wear"
+            | "plate.replace"
                 if !playing =>
             {
                 Err("no simulation is running; start one with sim.start".into())

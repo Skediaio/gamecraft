@@ -2,7 +2,8 @@
 //! simulated time reaching a `time` trigger's `at_s`, timers running down to zero, a
 //! character starting a vault, a treatment started, done or dropped ([`crate::treat`]), and
 //! the events the projectiles' flight produces (`hit`, `down`, `heard`, `penetrate`,
-//! `ricochet`, `fracture`, `wounded` and `bleeding`; the combat module writes those). Pure
+//! `ricochet`, `fracture`, `wounded`, `bleeding` and `plate_failed`; the combat module writes
+//! those). Pure
 //! functions of the world after a tick, so every platform detects the same events in the
 //! same order. What the detection needs of the world ([`Watch`]) is gathered when the
 //! world is taken over, never per tick.
@@ -109,6 +110,37 @@ pub enum EventKind {
         /// damage ([`crate::zones::BLUNT_SHARE`]).
         #[serde(skip_serializing_if = "Option::is_none")]
         plate: Option<String>,
+        /// How worn that plate is after this hit, 0 to 1 (the greatest share of its thickness
+        /// lost anywhere on it, [`crate::wear`]); left out when no plate that wears was met.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        plate_wear: Option<f64>,
+        /// Whether that plate failed by this hit or an earlier one and protects no more; left
+        /// out when no plate that wears was met.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        plate_failed: Option<bool>,
+    },
+    /// A plate of `target` that wears took the last of the energy its material lets it
+    /// absorb (`fails_after_j`, [`crate::wear`]): the hit that made it so is the `hit` of the
+    /// same round, or its `penetrate` when the round went on through the plate. From now on
+    /// the round, and any later one, meets the zone under the plate as if it were not there
+    /// (or the plate behind it). `who` fired the round; `plate` is the material, `zone` the
+    /// zone it covers, `absorbed_j` all the plate took in its life and `fails_after_j` what
+    /// its material named. A game master puts a fresh one in its place with `plate.replace`.
+    PlateFailed {
+        /// The projectile's number.
+        projectile: u64,
+        /// The entity whose launcher fired it (`$who`).
+        shooter: EntityId,
+        /// The character whose plate failed (`$target`).
+        target: EntityId,
+        /// The zone of its body the plate covers.
+        zone: String,
+        /// The plate, by the material it is made of.
+        plate: String,
+        /// The energy the plate absorbed in all, joules, this hit's included.
+        absorbed_j: f64,
+        /// What its material said it could take before it failed, joules.
+        fails_after_j: f64,
     },
     /// A projectile went through a solid layer and flies on: `who` fired it, `target` is the
     /// entity whose shape or collider it went through. Through a character's body it is one
@@ -462,6 +494,7 @@ impl EventKind {
             EventKind::Fall { .. } => "fall",
             EventKind::Heard { .. } => "heard",
             EventKind::Penetrate { .. } => "penetrate",
+            EventKind::PlateFailed { .. } => "plate_failed",
             EventKind::Ricochet { .. } => "ricochet",
             EventKind::Fragment { .. } => "fragment",
             EventKind::Vault { .. } => "vault",
@@ -493,7 +526,8 @@ impl EventKind {
             EventKind::Hit { shooter, .. }
             | EventKind::Penetrate { shooter, .. }
             | EventKind::Ricochet { shooter, .. }
-            | EventKind::Fragment { shooter, .. } => Some(*shooter),
+            | EventKind::Fragment { shooter, .. }
+            | EventKind::PlateFailed { shooter, .. } => Some(*shooter),
             EventKind::Time { .. } | EventKind::Timer { .. } => None,
             EventKind::Fracture { .. } => None,
         }
@@ -516,7 +550,9 @@ impl EventKind {
             | EventKind::Vault { target, .. }
             | EventKind::Fragment { target, .. }
             | EventKind::Fracture { target, .. } => Some(*target),
-            EventKind::Penetrate { target, .. } => Some(*target),
+            EventKind::Penetrate { target, .. } | EventKind::PlateFailed { target, .. } => {
+                Some(*target)
+            }
             EventKind::Hit { target, .. } | EventKind::Ricochet { target, .. } => *target,
             EventKind::Lamp { target, .. } => Some(*target),
             EventKind::Time { .. } | EventKind::Timer { .. } | EventKind::Fall { .. } => None,

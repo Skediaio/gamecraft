@@ -80,6 +80,7 @@ use crate::cells::{Capsule, CharacterCells};
 use crate::index::SpatialIndex;
 use crate::penetrate;
 use crate::ray::{self, Strike};
+use crate::wear::WornPlates;
 use crate::zones::Wound;
 use crate::{Body, Cause, EventKind, FALL_FLOOR_M, PROJECTILE_SUBSTEPS, PendingDown, Posture};
 
@@ -855,7 +856,8 @@ pub fn substep(
 /// Damage is written into `world`, what a body with hit zones lost into its `bodies` (a
 /// limb's function), the clock a hit started into `pending` ([`crate::PendingDown`]) and what
 /// bleeds into `bleeds` ([`crate::bleed`]); a character this flight downs loses the clock and
-/// the bleeding it had. `bodies` are the characters' (their postures). The characters are
+/// the bleeding it had. `bodies` are the characters' (their postures), `wear` the damage of
+/// the plates that wear ([`crate::wear`]). The characters are
 /// found through `cast`; the ones whose capsule the substeps
 /// tested are counted in `tests`.
 #[allow(clippy::too_many_arguments)]
@@ -867,6 +869,7 @@ pub(crate) fn fly(
     bodies: &mut BTreeMap<EntityId, Body>,
     pending: &mut BTreeMap<EntityId, PendingDown>,
     bleeds: &mut BTreeMap<EntityId, Bleeding>,
+    wear: &mut BTreeMap<EntityId, WornPlates>,
     cast: &Cast<'_>,
     tests: &mut u64,
     tick: u64,
@@ -906,6 +909,7 @@ pub(crate) fn fly(
             tests,
             &mut events,
             &mut wounds,
+            wear,
         ) else {
             // A body it went through in this substep lost what it lost all the same.
             for wound in wounds.drain(..) {
@@ -933,6 +937,8 @@ pub(crate) fn fly(
             depth_m: struck.depth_m,
             zone: struck.zone.clone(),
             plate: struck.plate.clone(),
+            plate_wear: struck.plate_wear,
+            plate_failed: struck.plate_failed,
         });
         if let Some(wound) = struck.wound.take() {
             // A body with hit zones: what its zones took.
