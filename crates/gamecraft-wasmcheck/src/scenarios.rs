@@ -2103,6 +2103,157 @@ pub fn weapon_switch(hashes: &mut Hashes) -> Result<(), String> {
     Ok(())
 }
 
+/// A rifleman with weapons as items (`inventory.md`, *Weapons*): a rifle on key 1 and a pistol
+/// on key 3, magazines of different fullness in a vest. Fire a burst, reload from the vest
+/// (the fullest is taken, the old one goes back), switch to the pistol by key and fire it, then
+/// empty the rifle's magazine so the empty one is dropped; hashed after each step and the
+/// state read at the end.
+pub fn weapon_kit(hashes: &mut Hashes) -> Result<(), String> {
+    let mut session = Session::new(World::new("weapon-kit", 47));
+    run(
+        &mut session,
+        "terrain.set",
+        &json!({"kind": "flat", "size_m": 64, "cell_m": 1}),
+    )?;
+    let mut world = session.document().clone();
+    world.set_ammo_catalog(
+        ["ball_a", "tracer_a", "ball_p"]
+            .iter()
+            .filter_map(|id| {
+                serde_json::from_value(json!({"id": id, "name": id, "calibre": "standard",
+                    "muzzle_velocity_mps": 800.0, "mass_kg": 0.01,
+                    "ballistic_coefficient": 200.0}))
+                .ok()
+            })
+            .collect(),
+    );
+    let mut session = Session::new(world);
+    let launcher = |mv: f64, mode: &str| {
+        json!({"type": "launcher", "muzzle_velocity_mps": mv, "dispersion_mrad": 0.5,
+        "rate_s": 0.1, "reload_s": 1.0, "ballistic_coefficient": 200.0, "fire_modes": [mode]})
+    };
+    for prefab in [
+        json!({"id": "mag_a_30", "name": "Magazine A", "components": [
+            {"type": "item", "mass_kg": 0.1, "volume_l": 0.25, "tags": ["magazine", "mag.a"]},
+            {"type": "magazine", "capacity": 30,
+             "rounds": [{"ammo": "ball_a", "n": 25}, {"ammo": "tracer_a", "n": 5}]}]}),
+        json!({"id": "mag_a_12", "name": "Magazine A, 12", "components": [
+            {"type": "item", "mass_kg": 0.1, "volume_l": 0.25, "tags": ["magazine", "mag.a"]},
+            {"type": "magazine", "capacity": 30, "rounds": [{"ammo": "ball_a", "n": 12}]}]}),
+        json!({"id": "mag_p_8", "name": "Magazine P", "components": [
+            {"type": "item", "mass_kg": 0.1, "volume_l": 0.1, "tags": ["magazine", "mag.p"]},
+            {"type": "magazine", "capacity": 8, "rounds": [{"ammo": "ball_p", "n": 8}]}]}),
+        json!({"id": "rifle_a", "name": "Rifle A", "components": [
+            {"type": "item", "mass_kg": 3.7, "volume_l": 4.5, "tags": ["weapon", "weapon.long"],
+             "hold": {"draw_s": 1.2, "holster_s": 1.0}},
+            launcher(800.0, "auto"),
+            {"type": "container", "slots": [
+                {"name": "well", "accepts": {"all": ["mag.a"]}, "max_count": 1, "hidden": true}]}]}),
+        json!({"id": "pistol_a", "name": "Pistol A", "components": [
+            {"type": "item", "mass_kg": 0.9, "volume_l": 0.8, "tags": ["weapon", "weapon.short"],
+             "hold": {"draw_s": 0.4, "holster_s": 0.3}},
+            launcher(360.0, "semi"),
+            {"type": "container", "slots": [
+                {"name": "well", "accepts": {"all": ["mag.p"]}, "max_count": 1, "hidden": true}]}]}),
+        json!({"id": "vest_a", "name": "Vest A", "components": [
+            {"type": "item", "mass_kg": 2.0, "volume_l": 10.0, "tags": ["worn", "worn.armour"]},
+            {"type": "container", "slots": [
+                {"name": "mag_1", "accepts": {"all": ["mag.a"]}, "max_count": 2, "access_s": 0.5},
+                {"name": "mag_2", "accepts": {"all": ["mag.a"]}, "max_count": 2, "access_s": 0.5}]}]}),
+    ] {
+        run(&mut session, "prefab.add", &prefab)?;
+    }
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Rifleman", "at": [0, 0], "components": [
+            {"type": "character"},
+            {"type": "container", "reload_from": ["mag_1", "mag_2"], "held": "primary", "slots": [
+                {"name": "armour", "worn": true, "accepts": {"any": ["worn.armour"]},
+                 "max_count": 1},
+                {"name": "primary", "weapon_key": 1, "accepts": {"all": ["weapon.long"]},
+                 "max_count": 1},
+                {"name": "sidearm", "weapon_key": 3, "accepts": {"all": ["weapon.short"]},
+                 "max_count": 1}]}]}),
+    )?;
+    let mut put = |prefab: &str, container: Value, slot: &str| -> Result<u64, String> {
+        let made = run(
+            &mut session,
+            "inventory.spawn",
+            &json!({"prefab": prefab, "into": {"container": container, "slot": slot}}),
+        )?;
+        made.get("id")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| "inventory.spawn gave no id".to_owned())
+    };
+    let vest = put("vest_a", json!("Rifleman"), "armour")?;
+    let rifle = put("rifle_a", json!("Rifleman"), "primary")?;
+    put("mag_a_30", json!(rifle), "well")?;
+    let pistol = put("pistol_a", json!("Rifleman"), "sidearm")?;
+    put("mag_p_8", json!(pistol), "well")?;
+    put("mag_a_12", json!(vest), "mag_1")?;
+    put("mag_a_30", json!(vest), "mag_2")?;
+    let mut play = Play::start(session.document().clone(), hashes)?;
+    let input = |fields: Value| {
+        let mut params = json!({"entity": "Rifleman"});
+        if let (Some(object), Some(extra)) = (params.as_object_mut(), fields.as_object()) {
+            for (key, value) in extra {
+                object.insert(key.to_string(), value.clone());
+            }
+        }
+        params
+    };
+    run(
+        &mut play.session,
+        "sim.input",
+        &input(json!({"fire": true})),
+    )?;
+    play.step(30)?;
+    play.mark("burst fired")?;
+    run(
+        &mut play.session,
+        "sim.input",
+        &input(json!({"fire": false, "reload": true})),
+    )?;
+    play.step(30)?;
+    play.mark("reload under way")?;
+    play.step(60)?;
+    play.mark("reloaded")?;
+    run(
+        &mut play.session,
+        "sim.input",
+        &input(json!({"weapon_slot": 3, "fire": true})),
+    )?;
+    play.step(60)?;
+    play.mark("pistol coming up")?;
+    play.step(60)?;
+    play.mark("pistol fired")?;
+    run(
+        &mut play.session,
+        "sim.input",
+        &input(json!({"weapon_slot": 1})),
+    )?;
+    play.step(150)?;
+    play.mark("rifle in hands")?;
+    play.step(600)?;
+    play.mark("rifle emptied and reloaded")?;
+    let state = run(&mut play.session, "sim.state", &json!({"hash": false}))?;
+    let character = state
+        .get("characters")
+        .and_then(Value::as_array)
+        .and_then(|list| list.iter().find(|c| c["name"] == "Rifleman"))
+        .ok_or("sim.state lists no Rifleman")?;
+    let text = json!([
+        character.get("held"),
+        character.get("chambered"),
+        character.get("pouch"),
+        character.get("magazine")
+    ])
+    .to_string();
+    play.hashes.push(("kit state".to_owned(), hash_text(&text)));
+    Ok(())
+}
+
 pub fn scatter(hashes: &mut Hashes) -> Result<(), String> {
     let mut session = Session::new(example_world());
     let calls = [

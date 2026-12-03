@@ -463,6 +463,48 @@ pub enum EventKind {
         /// The slot drawn, by name (`pistol`).
         to: String,
     },
+    /// The weapon of a character's weapon slot `to_slot` is in its hands: a switch by
+    /// `weapon_slot`, `weapon_switch` or `weapon_previous` ended (`crate::kit`). The slots are
+    /// named as the container names them.
+    WeaponSwitched {
+        /// The character (`$who`).
+        who: EntityId,
+        /// The slot that was held, `null` for empty hands.
+        from_slot: Option<String>,
+        /// The slot now held.
+        to_slot: String,
+        /// The weapon item in it.
+        item: EntityId,
+    },
+    /// The character `who` put the magazine `magazine` into the well of `weapon`, from the
+    /// slot `from`: a reload ended.
+    Reloaded {
+        /// The character (`$who`).
+        who: EntityId,
+        /// The weapon item.
+        weapon: EntityId,
+        /// The magazine item now in its well.
+        magazine: EntityId,
+        /// Where the magazine came from.
+        from: Source,
+    },
+    /// The last round of `weapon`, held by `who`, was fired: the magazine and the chamber are
+    /// empty.
+    Emptied {
+        /// The character (`$who`).
+        who: EntityId,
+        /// The weapon item.
+        weapon: EntityId,
+    },
+}
+
+/// A slot of a container, as an event names where an item came from.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Source {
+    /// The container entity.
+    pub container: EntityId,
+    /// The slot, by name.
+    pub slot: String,
 }
 
 /// An event and the tick it happened in.
@@ -502,6 +544,9 @@ impl EventKind {
             EventKind::Action { .. } => "action",
             EventKind::Lamp { .. } => "lamp",
             EventKind::Weapon { .. } => "weapon",
+            EventKind::WeaponSwitched { .. } => "weapon_switched",
+            EventKind::Reloaded { .. } => "reloaded",
+            EventKind::Emptied { .. } => "emptied",
         }
     }
 
@@ -521,6 +566,9 @@ impl EventKind {
             | EventKind::Vault { who, .. }
             | EventKind::Action { who, .. }
             | EventKind::Lamp { who, .. }
+            | EventKind::WeaponSwitched { who, .. }
+            | EventKind::Reloaded { who, .. }
+            | EventKind::Emptied { who, .. }
             | EventKind::Weapon { who, .. } => Some(*who),
             EventKind::Heard { who, .. } => *who,
             EventKind::Hit { shooter, .. }
@@ -556,7 +604,11 @@ impl EventKind {
             EventKind::Hit { target, .. } | EventKind::Ricochet { target, .. } => *target,
             EventKind::Lamp { target, .. } => Some(*target),
             EventKind::Time { .. } | EventKind::Timer { .. } | EventKind::Fall { .. } => None,
-            EventKind::Action { .. } | EventKind::Weapon { .. } => None,
+            EventKind::Action { .. }
+            | EventKind::Weapon { .. }
+            | EventKind::WeaponSwitched { .. }
+            | EventKind::Reloaded { .. }
+            | EventKind::Emptied { .. } => None,
         }
     }
 }

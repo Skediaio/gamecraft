@@ -611,6 +611,59 @@ impl Entity {
         Some(self.components.remove(index))
     }
 
+    /// Whether the entity is a fed weapon: an item whose container has a slot named `well`,
+    /// that takes the magazines its launcher fires from.
+    pub fn is_fed(&self) -> bool {
+        self.item().is_some() && self.container().is_some_and(|c| c.slot("well").is_some())
+    }
+
+    /// The rules of weapons held as items (`docs/design/inventory.md`, *Weapons*): a
+    /// character carries its weapons either as a `launcher` or `weapons`, or in the weapon
+    /// slots of a container, never both; a fed launcher takes its capacity from its magazine
+    /// item; a chamber and an empty reload belong to a fed launcher only.
+    fn check_weapons(&self, ctx: Ctx) -> Result<(), WorldError> {
+        if self.character().is_some() && self.container().is_some_and(Container::has_weapon_slots) {
+            for kind in ["launcher", "weapons"] {
+                if self.components.iter().any(|c| c.kind() == kind) {
+                    return Err(ctx.invalid(
+                        format!("components.{kind}"),
+                        "set with a container with weapon slots",
+                        format!(
+                            "a character carries its weapons in the weapon slots of its \
+                             `container` (items with a `launcher`) or in `{kind}`, not both; \
+                             remove one of the two"
+                        ),
+                    ));
+                }
+            }
+        }
+        let Some(launcher) = self.launcher() else {
+            return Ok(());
+        };
+        if !self.is_fed() {
+            // `chamber` and `reload_empty_s` do nothing on a launcher without a magazine well.
+            return Ok(());
+        }
+        if launcher.magazine != Launcher::DEFAULT_MAGAZINE {
+            return Err(ctx.invalid(
+                "launcher.magazine",
+                launcher.magazine,
+                "leave it out: a launcher with a magazine well takes its capacity from the \
+                 magazine item in the well",
+            ));
+        }
+        if let Some(well) = self.container().and_then(|c| c.slot("well"))
+            && well.max_count != Some(1)
+        {
+            return Err(ctx.invalid(
+                "container.slots[well].max_count",
+                well.max_count.map_or("null".to_owned(), |n| n.to_string()),
+                "a magazine well holds one magazine: set `max_count` to 1",
+            ));
+        }
+        Ok(())
+    }
+
     /// Checks every rule of the entity on its own: name length, finite position within
     /// 1e6 m per axis, finite rotation, pitch and roll within -180 to 180 degrees (both 0 on
     /// a character, which stands upright), the range
@@ -685,6 +738,7 @@ impl Entity {
                 "a character must have either `launcher` or `weapons`, not both",
             ));
         }
+        self.check_weapons(ctx)?;
         // Hit zones and plates belong to a character, and a plate covers one of its zones.
         for kind in ["hit_zones", "plates"] {
             if self.components.iter().any(|c| c.kind() == kind) && self.character().is_none() {

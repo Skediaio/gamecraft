@@ -766,6 +766,36 @@ impl World {
         Ok(id)
     }
 
+    /// Puts back an entity taken out by [`World::remove_entity`] under the id it had (a
+    /// dropped magazine that was in flight): refused when the id is in use, is not below
+    /// `next_entity_id`, or the entity is not valid, and nothing changes.
+    pub fn restore_entity(&mut self, entity: Entity) -> Result<EntityId, WorldError> {
+        let id = entity.id;
+        if self.entities.contains_key(id) {
+            return Err(WorldError::Invalid {
+                entity: Some(id),
+                field: "id".to_owned(),
+                value: id.to_string(),
+                expected: "an id no entity has now".to_owned(),
+            });
+        }
+        if id >= self.next_entity_id {
+            return Err(WorldError::EntityIdNotBelowNext {
+                id,
+                next: self.next_entity_id,
+            });
+        }
+        if self.entities.len() >= MAX_ENTITIES {
+            return Err(WorldError::TooManyEntities {
+                count: self.entities.len().saturating_add(1),
+                max: MAX_ENTITIES,
+            });
+        }
+        entity.validate()?;
+        self.entities.insert(id, entity);
+        Ok(id)
+    }
+
     /// Removes an entity, and the entities that belong to it (its children, theirs, ...),
     /// and returns it. Its id is not handed out again.
     pub fn remove_entity(&mut self, id: EntityId) -> Option<Entity> {

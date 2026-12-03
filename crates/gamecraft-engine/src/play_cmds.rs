@@ -241,6 +241,20 @@ fn characters(sim: &Sim) -> Vec<Value> {
                 }
                 fields.insert("weapons".to_owned(), said);
             }
+            // The weapons it holds as items: the weapon slot in the hands, the chambered round,
+            // the reload magazines by their rounds and a switch under way.
+            if let Some(kit) = sim.kit(id) {
+                fields.insert("held".to_owned(), json!(kit.held));
+                fields.insert("held_item".to_owned(), json!(kit.item));
+                fields.insert("chambered".to_owned(), json!(kit.chambered));
+                fields.insert("pouch".to_owned(), json!(kit.pouch));
+                if let Some(left_s) = kit.reloading_s {
+                    fields.insert("reloading_s".to_owned(), json!(left_s));
+                }
+                if let Some((to, left_s)) = kit.switching {
+                    fields.insert("switching".to_owned(), json!({"to": to, "left_s": left_s}));
+                }
+            }
             // Only while it keeps a record of blood lost: from its first bleeding wound or
             // its first tourniquet until it is down. The loss is counted to the end of the
             // last tick; the rate is 0 under tourniquets.
@@ -827,6 +841,44 @@ fn input_spec() -> CommandSpec {
                  as `weapons`; design/held-weapon.md, *Carried in slots*).",
             ),
             param(
+                "weapon_slot",
+                T::Integer,
+                "A press, for a character whose container has weapon slots (a slot with a \
+                 `weapon_key`): the weapon slot with this key, 1 to 8, is drawn and the one in \
+                 the hands put away. It takes the held item's `hold.holster_s` plus the drawn \
+                 item's `hold.draw_s` (0.5 s each by default), in whole ticks, during which \
+                 nothing fires and the weapon is not aimed; `weapon_switched` says when the new \
+                 weapon is in the hands. An empty slot, the slot in the hands and the one being \
+                 drawn do nothing; a new press during a switch replaces its target and a reload \
+                 under way is cancelled. The tick that takes it clears the field. Refused for a \
+                 key outside 1 to 8 and for a character without weapon slots (design/inventory.md, \
+                 *Weapons*).",
+            ),
+            param(
+                "weapon_switch",
+                T::Boolean,
+                "True for one tick: as `weapon_slot`, the next non-empty weapon slot by key after \
+                 the one held or being drawn, around to the first.",
+            ),
+            param(
+                "weapon_previous",
+                T::Boolean,
+                "True for one tick: as `weapon_slot`, the weapon slot that was held before the last \
+                 switch ended.",
+            ),
+            param(
+                "reload",
+                T::Boolean,
+                "True for one tick: the character reloads the fed weapon in its hands (an item \
+                 with a `well` slot) with the fullest magazine of the slots its container's \
+                 `reload_from` names, when that one holds more rounds than the one in the well. \
+                 It takes `reload_s` (`reload_empty_s` for an empty weapon) plus the source \
+                 slot's `access_s`, in whole ticks, during which nothing fires; then the old \
+                 magazine goes back to the slot the new one came from and `reloaded` is said. An \
+                 empty weapon reloads by itself from the last round on and on a pull of the \
+                 trigger. Refused for a character without weapon slots.",
+            ),
+            param(
                 "actions",
                 T::Object,
                 "The actions a pack declares that are on, by name: `true` or 1 for a button, a \
@@ -891,6 +943,20 @@ fn input_json(id: u64, i: &Input) -> Value {
         && let Value::Object(fields) = &mut map
     {
         fields.insert("weapon".into(), json!(ask));
+    }
+    if let Value::Object(fields) = &mut map {
+        if let Some(key) = i.weapon_slot {
+            fields.insert("weapon_slot".into(), json!(key));
+        }
+        for (name, on) in [
+            ("weapon_switch", i.weapon_switch),
+            ("weapon_previous", i.weapon_previous),
+            ("reload", i.reload),
+        ] {
+            if on {
+                fields.insert(name.into(), json!(true));
+            }
+        }
     }
     map
 }
@@ -1139,6 +1205,24 @@ fn input(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
                 kind_of(given)
             ))
         })?);
+    }
+    if let Some(v) = p.f64("weapon_slot")? {
+        if !(1.0..=8.0).contains(&v) || v.fract() != 0.0 {
+            return Err(bad(format!(
+                "`weapon_slot` is {v}; it must be the key of a weapon slot, a whole number from \
+                 1 to 8"
+            )));
+        }
+        record.weapon_slot = Some(v as u8);
+    }
+    if let Some(v) = p.bool("weapon_switch")? {
+        record.weapon_switch = v;
+    }
+    if let Some(v) = p.bool("weapon_previous")? {
+        record.weapon_previous = v;
+    }
+    if let Some(v) = p.bool("reload")? {
+        record.reload = v;
     }
     if let Some(given) = p.value("actions") {
         record.actions = actions_on(given, "actions")?;

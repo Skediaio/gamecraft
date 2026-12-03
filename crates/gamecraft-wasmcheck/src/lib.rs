@@ -39,6 +39,10 @@
 //! by `weapon: "next"` (a trigger on the `weapon` event counts it), fire it, and draw the
 //! rifle again by index, hashing after each and the state read at the end.
 //!
+//! The weapons as items (`weapon-kit`): a rifleman with a rifle and a pistol in weapon slots
+//! and magazines in a vest fires a burst, reloads from the vest, switches to the pistol by key,
+//! fires it and back, and empties the rifle so its magazine is dropped, hashing after each.
+//!
 //! The plate that wears (`plate-worn`) takes four rounds through the commands: stopped and
 //! worn at one spot, through it at that spot, stopped beside it and failed by the energy it
 //! took in all, and unprotected after, hashing after each shot and the state read at the end.
@@ -167,6 +171,10 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "weapon-switched",
         run: scenarios::weapon_switch,
+    },
+    Scenario {
+        name: "weapon-kit",
+        run: scenarios::weapon_kit,
     },
     Scenario {
         name: "plate-worn",

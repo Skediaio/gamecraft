@@ -161,8 +161,8 @@ pub use held_view::{
 };
 pub use instance::ChildEdit;
 pub use inventory::{
-    AcceptRule, Container, Feed, Item, ItemHold, Lootable, Magazine, NESTING_MAX, Slot,
-    expand_pattern, is_tag,
+    AcceptRule, Container, Feed, Item, ItemHold, Lootable, Magazine, NESTING_MAX, ReloadEmpty,
+    Slot, expand_pattern, is_tag,
 };
 pub use limits::is_action_name;
 pub use material::{MadeOf, Material, Wear, is_material_name};

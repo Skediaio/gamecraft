@@ -12,7 +12,8 @@ time, carried weight and the screens are later slices.
   once). An item definition is a prefab; an instance differs by overrides.
 - `magazine {capacity, rounds?, feed, pattern?}`: ordered rounds as a run list `[{ammo, n}]`, the
   first entry fires first. `pattern` is repeated to `capacity` and written into `rounds` by
-  `inventory.spawn`. Not yet connected to the launcher's own magazine (slice 2).
+  `inventory.spawn`. Put into the `well` slot of a weapon item it is what the launcher fires from
+  (*Weapons*).
 - `container {slots, lootable?}`: each slot has a name, an accept rule `{all, any, none}` over
   tags, limits `max_count`, `max_volume_l`, `max_mass_kg`, `access_s`, `worn`, `weapon_key`,
   `hidden`, and `items`, the ordered ids of what is in it.
@@ -54,6 +55,33 @@ rule (`not_accepted: item 4113 (prefab, tags a, b) does not match slot well of 4
 running world while a simulation runs and on the document otherwise. `who` on `inventory.move`
 is declared and answers an unsupported error. `entity.get` gains `inside` and `inventory`;
 `entity.find` gains `in`. See `control-protocol.md`.
+
+## Weapons (slice 2)
+
+A weapon is an item with `launcher` and a `container` whose hidden slot `well` (`max_count` 1)
+takes magazines. A character with weapon slots (slots with a `weapon_key` 1 to 8 on its
+container) holds one of them: `held` on the container names it (null: empty hands). A character
+with a plain `launcher` or `weapons` and no weapon slots behaves and hashes as before; having both
+is refused, naming both. Only fed launchers (on an item with a well) use `chamber` and
+`reload_empty_s`, and refuse their own `magazine`.
+
+- **Firing** takes the front round of the well's magazine and the shot flies with that round's
+  card; `round_top` follows the next one. With `chamber: true` the first round is the chambered
+  one, and it is fed from the magazine after every shot (`chambered` in `sim.step`). The last round
+  gives `emptied` and starts a reload; a pull on an empty weapon does too.
+- **Switching** (`weapon_slot`, `weapon_switch`, `weapon_previous`) takes the holster time of the
+  item held and the draw time of the item drawn (`hold`, 0.5 s each by default) in whole ticks.
+  `held` changes when it ends (`weapon_switched`); until then nothing fires and `ads` is false. A
+  new press replaces the target and cancels a reload.
+- **Reloading** (the `reload` press, an empty weapon by itself) takes the fullest accepted
+  magazine of the slots in `reload_from`, ties to the first found; it takes `reload_s` (or
+  `reload_empty_s`) plus the source slot's `access_s`. The old magazine goes back to the slot the
+  new one came from, else the first `reload_from` slot with room, else the ground; an empty one
+  follows `reload_empty` (`drop` default). A dropped magazine is an item with `rounds: []` placed
+  on the ground at the feet, or, where the launcher declares `drops`, where its loose part comes
+  to rest.
+- **State in the hash** only where these exist: the held slot, a switch or reload under way, the
+  chamber and the well's magazine (its rounds).
 
 ## Hashes
 

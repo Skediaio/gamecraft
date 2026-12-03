@@ -71,6 +71,79 @@ fn at_rest() -> String {
     hash_of(&s.run("sim.step", &json!({"ticks": 1})).unwrap())
 }
 
+/// The example world with Scout shooting through several magazines, a reload each, for 15 s.
+fn reloading_shooter() -> String {
+    let mut s = Session::new(example_world());
+    s.run("sim.start", &Value::Null).unwrap();
+    s.run(
+        "sim.input",
+        &json!({"entity": "Scout", "forward": 1, "fire": true}),
+    )
+    .unwrap();
+    hash_of(&s.run("sim.step", &json!({"ticks": 900})).unwrap())
+}
+
+/// A range with a character that carries a rifle and a sidearm in `weapons` slots and a post
+/// with a plain launcher: fires, switches, fires and reloads.
+fn carried_weapons() -> String {
+    let mut s = Session::new(gamecraft_world::World::new("Range", 5));
+    for (c, p) in [
+        (
+            "terrain.set",
+            json!({"kind": "flat", "size_m": 512, "cell_m": 4}),
+        ),
+        (
+            "entity.add",
+            json!({"name": "Scout", "at": [0, 0], "components": [
+                {"type": "character"},
+                {"type": "weapons", "active": 0, "slots": [
+                    {"name": "rifle", "launcher": {"muzzle_velocity_mps": 800, "magazine": 12,
+                     "ballistic_coefficient": 199.6, "dispersion_mrad": 0.4, "reload_s": 1.5,
+                     "fire_modes": ["semi", "auto"], "zeros_m": [100, 200]}},
+                    {"name": "sidearm", "switch_s": 0.5,
+                     "launcher": {"muzzle_velocity_mps": 360, "magazine": 4, "dispersion_mrad": 0.8}}]}]}),
+        ),
+        (
+            "entity.add",
+            json!({"name": "Post", "at": [5, 0], "components": [
+                {"type": "launcher", "muzzle_velocity_mps": 120, "dispersion_mrad": 0.3,
+                 "magazine": 3}]}),
+        ),
+    ] {
+        s.run(c, &p).unwrap();
+    }
+    s.run("sim.start", &Value::Null).unwrap();
+    for input in [
+        json!({"entity": "Scout", "fire_mode": true}),
+        json!({"entity": "Scout", "fire": true}),
+    ] {
+        s.run("sim.input", &input).unwrap();
+        s.run("sim.step", &json!({"ticks": 40})).unwrap();
+    }
+    s.run(
+        "sim.input",
+        &json!({"entity": "Scout", "weapon": "next", "fire": true}),
+    )
+    .unwrap();
+    s.run("sim.step", &json!({"ticks": 90})).unwrap();
+    s.run("sim.fire", &json!({"entity": "Post"})).unwrap();
+    s.run(
+        "sim.input",
+        &json!({"entity": "Scout", "weapon": "rifle", "zero_adjust": 1}),
+    )
+    .unwrap();
+    hash_of(&s.run("sim.step", &json!({"ticks": 240})).unwrap())
+}
+
+#[test]
+fn worlds_with_launchers_and_weapons_hash_as_before_slice_2() {
+    let got = [reloading_shooter(), carried_weapons()];
+    assert_eq!(
+        got,
+        ["edb10cf58b4b5246".to_owned(), "b707bea2cb53c0e3".to_owned()]
+    );
+}
+
 #[test]
 fn worlds_without_inventory_hash_as_before() {
     let got = [walking_and_shooting(), built_by_commands(), at_rest()];

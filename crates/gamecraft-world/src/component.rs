@@ -29,6 +29,9 @@ use serde::{Deserialize, Serialize, Serializer};
 /// (`{"type": "shape", ...}`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+// The launcher's fields are many and plain data; boxing it would change every construction of a
+// `Component::Launcher` in the workspace for a few hundred bytes of an enum held in vectors.
+#[allow(clippy::large_enum_variant)]
 pub enum Component {
     /// A simple solid: box, sphere or cylinder.
     Shape(Shape),
