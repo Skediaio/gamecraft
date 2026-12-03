@@ -1,7 +1,8 @@
 //! Pictures for the host: `gamecraft-render` on a headless device made at the first picture
 //! and kept for the next ones.
 
-use gamecraft_automation::{CameraRequest, Pictures, RenderRequest, Rendered};
+use gamecraft_automation::{CameraRequest, MapRequest, Pictures, RenderRequest, Rendered};
+use gamecraft_render::map::{CompassOnSheet, MapFrame, MapView, Protractor};
 use gamecraft_render::rig::BodyMotion;
 use gamecraft_render::{
     Camera, FarLevelFiles, PictureRequest, RenderError, ShadowFilter, WorldRenderer, encode_png,
@@ -277,6 +278,12 @@ impl Pictures for GpuPictures {
             })
             .flatten();
         gpu.renderer.set_held_view(raised);
+        // The map screen over the picture (`follow.map`): the sheet, how much of it is shown,
+        // the notes and tools asked for, and the compass of what the named character carries
+        // laid where asked, its card settled on the heading; the readouts in its font. The
+        // renderer reads the sheet's image itself and says when it cannot.
+        gpu.renderer
+            .set_map(request.map.as_ref().and_then(|map| map_frame(map, world)));
         // The scene is built (or checked against the world) here: how long that took is said
         // with the picture, as the window says of its first frame.
         // The lamps the running world switched, and where the character seen through looks:
@@ -384,6 +391,52 @@ impl Pictures for GpuPictures {
             }),
         })
     }
+}
+
+/// The map screen a picture shows (`view.render`'s `follow.map`,
+/// `docs/design/map.md`): the frame the renderer draws. The compass lies at `compass_at_m`
+/// when the entity carries one and the request says where; without the place there is no
+/// compass, and the font of what it carries writes the readouts all the same.
+fn map_frame(map: &MapRequest, world: &World) -> Option<MapFrame> {
+    let view = match (map.centre_m, map.zoom) {
+        (Some(centre_m), Some(zoom)) => MapView::at(centre_m, zoom),
+        _ => MapView::WHOLE,
+    };
+    let carried = map
+        .entity
+        .and_then(|id| world.entity(id))
+        .and_then(raised_view_of);
+    let compass = carried
+        .filter(|view| view.needle.is_some())
+        .zip(map.entity.and_then(|id| world.entity(id)))
+        .zip(map.compass_at_m)
+        .map(|((view, entity), at_m)| CompassOnSheet {
+            view: std::sync::Arc::new(view.clone()),
+            card_deg: gamecraft_render::held_view::card_deg_of(entity.rotation_y_deg),
+            values: gamecraft_render::held_view::Values::of_yaw(
+                entity.rotation_y_deg,
+                entity.position,
+            ),
+            at_m,
+        });
+    let protractor_m = map.protractor_m;
+    Some(MapFrame {
+        sheet: std::sync::Arc::new(map.sheet.clone()),
+        view,
+        cursor_px: map.cursor_px,
+        notes: std::sync::Arc::new(map.notes.clone()),
+        stroke_in_hand: None,
+        marker_in_hand: None,
+        ruler_m: map.ruler_m,
+        protractor: protractor_m.map(|[centre_m, arm_m]| Protractor {
+            centre_m,
+            arm_m: Some(arm_m),
+        }),
+        font: carried
+            .and_then(|view| view.font.clone())
+            .map(std::sync::Arc::new),
+        compass,
+    })
 }
 
 /// The held view a picture is raised into: the one the first model mounted on the character's

@@ -52,6 +52,14 @@ pub const SWAY_MAX_DEG: f64 = 5.0;
 pub const SWAY_SETTLE_S: f64 = 0.1;
 /// A jump of the clock longer than this (a restart, a pause) swings nothing: seconds.
 pub const SWAY_MAX_STEP_S: f64 = 0.25;
+/// Aimed, the share of the weapon's sway the eye follows, 0 to 1: the camera turns by this much
+/// of it (times the aim's amount) and the weapon by the whole, so a collimated dot drifts by the
+/// rest across the view. An **estimate** (2026-12-02), to be tuned by play: a lag of 4 degrees
+/// drifts the dot 1.6 degrees, clearly visible and small.
+pub const AIM_EYE_FOLLOW: f64 = 0.6;
+/// How far walking at [`WALK_SPEED_MPS`] sways the aimed weapon, degrees: an **estimate**
+/// (2026-12-02), a few tenths of a degree.
+pub const WALK_SWAY_DEG: f64 = 0.3;
 /// The walk the bob is sized for, metres a second.
 pub const WALK_SPEED_MPS: f64 = 1.6;
 /// How far walking lifts and swings the weapon at the hip, metres.
@@ -384,6 +392,14 @@ pub fn steadied(lag_deg: [f64; 2], aim: f64, focus: f64, hip: Focus, sight: Focu
     [pitch * share, yaw * share]
 }
 
+/// The phase of the walk's steps at `speed_mps` on the clock `time_s`, radians: the walk's
+/// cadence times the ratio of the speed to it, to the [`BOB_CADENCE_POWER`].
+fn step_phase(speed_mps: f64, time_s: f64) -> f64 {
+    let over_walk = speed_mps.abs() / WALK_SPEED_MPS;
+    let cadence_hz = (WALK_SPEED_MPS / BOB_STRIDE_M) * over_walk.powf(BOB_CADENCE_POWER);
+    time_s * cadence_hz * core::f64::consts::TAU
+}
+
 /// How far walking at `speed_mps` moves the weapon, metres `[right, up]` in the view's axes,
 /// at `time_s`: a swing to each step and a lift on each footfall, sized by the speed and
 /// lessened by `aim` (0 to 1). Up to the walk's speed the bob grows with it; faster, by no
@@ -397,12 +413,39 @@ pub fn bob_m(speed_mps: f64, aim: f64, time_s: f64) -> [f64; 2] {
     let over_walk = speed_mps.abs() / WALK_SPEED_MPS;
     let amplitude =
         BOB_M * over_walk.min(BOB_RUN_SHARE) * (1.0 - (1.0 - BOB_AIM_SHARE) * aim.clamp(0.0, 1.0));
-    let cadence_hz = (WALK_SPEED_MPS / BOB_STRIDE_M) * over_walk.powf(BOB_CADENCE_POWER);
-    let phase = time_s * cadence_hz * core::f64::consts::TAU;
+    let phase = step_phase(speed_mps, time_s);
     [
         amplitude * 0.8 * phase.sin(),
         -amplitude * (2.0 * phase).cos(),
     ]
+}
+
+/// How walking at `speed_mps` sways the aimed weapon, degrees `[pitch, yaw]` on the clock
+/// `time_s`, to be added to the lag: up to [`WALK_SWAY_DEG`] at the walk's speed (at most
+/// [`BOB_RUN_SHARE`] times it), on the bob's steps, times `aim` (0 to 1: nothing at the hip,
+/// where the bob is). Still at rest, and for numbers that are not finite.
+pub fn walk_sway_deg(speed_mps: f64, aim: f64, time_s: f64) -> [f64; 2] {
+    if !(speed_mps.is_finite() && time_s.is_finite() && aim.is_finite()) {
+        return [0.0; 2];
+    }
+    let over_walk = speed_mps.abs() / WALK_SPEED_MPS;
+    let amplitude = WALK_SWAY_DEG * over_walk.min(BOB_RUN_SHARE) * aim.clamp(0.0, 1.0);
+    let phase = step_phase(speed_mps, time_s);
+    [amplitude * (2.0 * phase).cos(), amplitude * phase.sin()]
+}
+
+/// The weapon's sway `lag_deg` (`[pitch, yaw]`) shared between the eye and the weapon while
+/// aimed: the camera's turn, `follow` (0 to 1, [`AIM_EYE_FOLLOW`]) of the sway times `aim`, and
+/// the weapon's turn relative to the camera, the rest, so the two add up to the sway and the
+/// sight's axis is off the view's middle by the rest. Numbers that are not finite leave the
+/// eye where it is and the weapon with all of the sway.
+pub fn eye_follow(lag_deg: [f64; 2], aim: f64, follow: f64) -> ([f64; 2], [f64; 2]) {
+    if !(aim.is_finite() && follow.is_finite() && lag_deg.iter().all(|v| v.is_finite())) {
+        return ([0.0; 2], lag_deg);
+    }
+    let share = follow.clamp(0.0, 1.0) * aim.clamp(0.0, 1.0);
+    let eye = lag_deg.map(|v| v * share);
+    (eye, [lag_deg[0] - eye[0], lag_deg[1] - eye[1]])
 }
 
 /// The view's frame at `eye` looking along `forward`, with the weapon's look hanging
@@ -1204,5 +1247,103 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    /// The aimed view with the sway of `lag_deg` shared as the window does it: the eye turned
+    /// by what it follows, the weapon by the rest; the angle between the sight's axis and the
+    /// view's axis, `[pitch, yaw]` degrees (what the collimated dot is off the view's centre,
+    /// the eye staying where the weapon's sight is), and the camera's own turn.
+    fn drift(lag_deg: [f64; 2], follow: f64) -> ([f64; 2], [f64; 2]) {
+        let level = Hold {
+            hip_deg: [0.0; 3],
+            ..Hold::default()
+        };
+        let (eye_turn, rest) = eye_follow(lag_deg, 1.0, follow);
+        let camera = look(eye_turn[1], eye_turn[0]);
+        let held = Held {
+            lag_deg: rest,
+            ..Held::settled(true)
+        };
+        let root = root_frame(EYE, camera, held, &level).unwrap();
+        let (yaw, pitch) = pointing(root);
+        // The sight's axis from the world's own look (0, 0): the full sway.
+        assert!(
+            (wrap_deg_signed(yaw) - lag_deg[1]).abs() < 1e-9 && (pitch - lag_deg[0]).abs() < 1e-9,
+            "the sight's axis turns by the whole sway: ({yaw}, {pitch}) against {lag_deg:?}"
+        );
+        (
+            [pitch - eye_turn[0], wrap_deg_signed(yaw - eye_turn[1])],
+            eye_turn,
+        )
+    }
+
+    #[test]
+    fn aimed_the_eye_follows_a_share_of_the_sway_and_the_dot_drifts_by_the_rest() {
+        for follow in [0.0, 0.25, AIM_EYE_FOLLOW, 1.0] {
+            let (off, eye) = drift([-2.0, 3.0], follow);
+            assert!((eye[1] - follow * 3.0).abs() < 1e-9, "{eye:?}");
+            assert!((eye[0] - follow * -2.0).abs() < 1e-9, "{eye:?}");
+            assert!((off[1] - (1.0 - follow) * 3.0).abs() < 1e-9, "{off:?}");
+            assert!((off[0] - (1.0 - follow) * -2.0).abs() < 1e-9, "{off:?}");
+        }
+        // The eye follows no more than the sway there is, and the dot rests where it is.
+        let (off, eye) = drift([0.0; 2], AIM_EYE_FOLLOW);
+        assert_eq!((off, eye), ([0.0; 2], [0.0; 2]));
+        // At the hip nothing of it: the eye stays on the look, the weapon has the whole sway.
+        assert_eq!(
+            eye_follow([-2.0, 3.0], 0.0, AIM_EYE_FOLLOW),
+            ([0.0; 2], [-2.0, 3.0])
+        );
+        // Half way to the sights, half the share; numbers that are not any leave all of it.
+        let (eye, rest) = eye_follow([0.0, 4.0], 0.5, 0.6);
+        assert!((eye[1] - 1.2).abs() < 1e-9 && (rest[1] - 2.8).abs() < 1e-9);
+        assert_eq!(
+            eye_follow([0.0, 4.0], f64::NAN, 0.6),
+            ([0.0; 2], [0.0, 4.0])
+        );
+        assert_eq!(
+            eye_follow([0.0, 4.0], 1.0, f64::NAN),
+            ([0.0; 2], [0.0, 4.0])
+        );
+        assert_eq!(eye_follow([0.0, 4.0], 1.0, 7.0).0, [0.0, 4.0]);
+    }
+
+    #[test]
+    fn the_breath_scales_the_drift_of_the_dot() {
+        let lag = [-1.0, 2.5];
+        let (plain, _) = drift(lag, AIM_EYE_FOLLOW);
+        for share in [0.4, 1.6] {
+            let (scaled, _) = drift([lag[0] * share, lag[1] * share], AIM_EYE_FOLLOW);
+            assert!(
+                (scaled[1] - share * plain[1]).abs() < 1e-9
+                    && (scaled[0] - share * plain[0]).abs() < 1e-9,
+                "{share}: {scaled:?} against {plain:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn walking_aimed_sways_the_weapon_a_little_and_deterministically() {
+        // Still, at the hip and not a number: none.
+        assert_eq!(walk_sway_deg(0.0, 1.0, 3.0), [0.0; 2]);
+        assert_eq!(walk_sway_deg(WALK_SPEED_MPS, 0.0, 3.0), [0.0; 2]);
+        assert_eq!(walk_sway_deg(f64::NAN, 1.0, 3.0), [0.0; 2]);
+        // A walk, aimed: a few tenths of a degree at most, and the same on the same clock.
+        let mut most: f64 = 0.0;
+        for i in 0..400 {
+            let t = f64::from(i) * 0.01;
+            let [pitch, yaw] = walk_sway_deg(WALK_SPEED_MPS, 1.0, t);
+            assert_eq!([pitch, yaw], walk_sway_deg(WALK_SPEED_MPS, 1.0, t));
+            most = most.max(pitch.abs()).max(yaw.abs());
+        }
+        assert!(
+            most > 0.5 * WALK_SWAY_DEG && most <= WALK_SWAY_DEG + 1e-9,
+            "{most}"
+        );
+        // A run is no more than the share the bob caps at.
+        for i in 0..400 {
+            let [pitch, yaw] = walk_sway_deg(9.0, 1.0, f64::from(i) * 0.01);
+            assert!(pitch.abs().max(yaw.abs()) <= WALK_SWAY_DEG * BOB_RUN_SHARE + 1e-9);
+        }
     }
 }

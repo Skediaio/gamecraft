@@ -49,6 +49,7 @@ pub mod heightmap;
 mod layer;
 pub mod lod;
 mod manifest;
+pub mod map;
 pub mod model;
 mod pack;
 mod paths;
@@ -84,6 +85,10 @@ pub use lod::{
 pub use manifest::{
     BlastSamples, CrackAtMiss, CrackSamples, Dependency, MANIFEST_FORMAT, MAX_CRACK_SAMPLES,
     MAX_PACKS, MAX_SOUND_ENTRIES, Manifest, PACK_FORMAT, Sounds, dependency_order,
+};
+pub use map::{
+    MAX_MARKER_TEXT_CHARS, MAX_MARKERS, MAX_STROKE_POINTS, MAX_STROKES, MapGrid, MapNotes,
+    MapSheet, Marker, NOTES_FORMAT, Stroke, WorldToImage, bearing, distance_m,
 };
 pub use model::{
     COLLIDER_SUFFIXES, Collider, ColliderSource, MAX_MODEL_PARTS, MAX_NAMED_COLLIDERS,

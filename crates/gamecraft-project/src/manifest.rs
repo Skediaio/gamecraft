@@ -1,11 +1,14 @@
 //! `pack.json`, the manifest of a pack, and the order packs load in. The sound samples a pack
-//! gives are named in it (`Sounds`: `docs/design/sound.md`, *The samples a pack gives*).
+//! gives are named in it (`Sounds`: `docs/design/sound.md`, *The samples a pack gives*), and
+//! so are its map sheets (`maps`: [`MapSheet`], `docs/design/map.md`).
 
 use crate::ProjectError;
+use crate::map::MapSheet;
 use crate::paths::is_plain_name;
 use crate::sound_events::SoundEvent;
 use gamecraft_world::format::{Format, with_unknown_key_hint};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de};
+use serde_json::Value;
 use std::collections::BTreeMap;
 
 /// The version of the `pack.json` format this crate reads and writes (`gamecraft_pack`).
@@ -57,7 +60,37 @@ pub struct Manifest {
     /// Default none: the window then sounds its own samples.
     #[serde(default, skip_serializing_if = "Sounds::is_empty")]
     pub sounds: Sounds,
+    /// The map sheets the pack gives (`docs/design/map.md`, *The data*): an image under its
+    /// `assets/` and the transform and grid that relate it to the world. Default none.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_maps"
+    )]
+    pub maps: Vec<MapSheet>,
 }
+
+/// Reads `maps`: each sheet through [`MapSheet`]'s own rules, an error naming `maps[i]` and the
+/// sheet's field (`maps[0].grid.figures`), as the lists of `Sounds` are named.
+fn deserialize_maps<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<MapSheet>, D::Error> {
+    let value = Value::deserialize(deserializer)?;
+    let Value::Array(sheets) = value else {
+        return Err(de::Error::custom(
+            "maps must be a list of sheets, each {\"name\", \"image\", \"world_to_image\", \
+             \"grid\"}",
+        ));
+    };
+    sheets
+        .into_iter()
+        .enumerate()
+        .map(|(i, sheet)| {
+            MapSheet::from_at(&sheet, &format!("maps[{i}]")).map_err(de::Error::custom)
+        })
+        .collect()
+}
+
+/// Most map sheets one pack declares.
+pub const MAX_MAPS: usize = 16;
 
 /// Most entries of each list of [`Sounds`].
 pub const MAX_SOUND_ENTRIES: usize = 64;
@@ -295,6 +328,7 @@ impl Manifest {
             license: None,
             authors: Vec::new(),
             sounds: Sounds::default(),
+            maps: Vec::new(),
         }
     }
 
@@ -373,7 +407,55 @@ impl Manifest {
         self.sounds
             .validate()
             .map_err(|what| ProjectError::in_file(file, what))?;
+        self.validate_maps()
+            .map_err(|what| ProjectError::in_file(file, what))?;
         Ok(())
+    }
+
+    /// Checks the map sheets: each a valid [`MapSheet`] whose image is a PNG or a JPEG inside
+    /// the pack's `assets/`, their names apart from each other, at most [`MAX_MAPS`]. An
+    /// error names the field (`maps[0].grid.figures`).
+    pub fn validate_maps(&self) -> Result<(), String> {
+        if self.maps.len() > MAX_MAPS {
+            return Err(format!(
+                "maps lists {} sheets; a pack declares at most {MAX_MAPS}",
+                self.maps.len()
+            ));
+        }
+        for (i, sheet) in self.maps.iter().enumerate() {
+            sheet
+                .validate()
+                .map_err(|what| crate::map::under(&format!("maps[{i}]"), what))?;
+            let lower = sheet.image.to_ascii_lowercase();
+            if !(lower.ends_with(".png") || lower.ends_with(".jpg") || lower.ends_with(".jpeg")) {
+                return Err(format!(
+                    "maps[{i}].image is {:?}: a sheet's image is a PNG or a JPEG inside the \
+                     pack's assets/ folder, like maps/valley.png",
+                    sheet.image
+                ));
+            }
+            if self
+                .maps
+                .iter()
+                .take(i)
+                .any(|other| other.name == sheet.name)
+            {
+                return Err(format!(
+                    "maps[{i}].name is {:?}, declared twice in `maps`: a sheet's name tells \
+                     the sheets apart",
+                    sheet.name
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// The images of the pack's map sheets, paths inside `assets/`, each once, in order.
+    pub fn map_images(&self) -> Vec<&str> {
+        let mut out: Vec<&str> = self.maps.iter().map(|m| m.image.as_str()).collect();
+        out.sort();
+        out.dedup();
+        out
     }
 
     /// The manifest as the text of a `pack.json`: pretty, fields in a fixed order, a newline

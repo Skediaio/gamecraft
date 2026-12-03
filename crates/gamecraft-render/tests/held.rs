@@ -20,9 +20,10 @@
     clippy::disallowed_methods
 )]
 
-use gamecraft_math::{DVec3, deg_to_rad};
+use gamecraft_math::{DMat4, DVec3, deg_to_rad, yaw_forward};
 use gamecraft_render::held::{
-    AIM_FOV_SHARE, Held, carried as what_it_carries, fov_deg, root_frame,
+    AIM_EYE_FOLLOW, AIM_FOV_SHARE, Held, carried as what_it_carries, eye_follow, fov_deg,
+    root_frame,
 };
 use gamecraft_render::obstruct::{Obstruction, target};
 use gamecraft_render::{
@@ -1839,6 +1840,59 @@ fn the_flash_of_the_held_weapon_is_small_at_its_muzzle_and_another_s_shows_at_a_
     );
 }
 
+/// The flash of the held weapon is at the muzzle socket of the weapon as drawn: its frame
+/// (turned with the look, at the hip or aimed, hung by the sway's lag, bobbing) and the kick of
+/// the shot that lit it, which rotates the weapon about its origin and slides it back. The
+/// rifle is mounted on the character's model, with an optic on its rail.
+#[test]
+fn the_flash_of_the_held_weapon_sits_on_the_drawn_muzzle_with_sway_and_recoil() {
+    let Some((_guard, mut r)) = renderer() else {
+        return;
+    };
+    r.resize(WIDTH, HEIGHT);
+    for (path, bytes) in FILES {
+        r.provide_asset(path, bytes());
+    }
+    let scene = followed(Weapon::Rifle { optic: true }, |_| {});
+    let entity = scene.world.entity(scene.walker).unwrap();
+    let carried = what_it_carries(&scene.world, entity).expect("it carries a weapon");
+    let sight = Hold {
+        sight_m: carried.sight_m,
+        ..carried.hold
+    };
+    let muzzle = DVec3::from_array(carried.muzzle_m.expect("the rifle has a muzzle socket"));
+    for (n, aiming) in [false, true].into_iter().enumerate() {
+        let held = Held {
+            lag_deg: [1.5, -2.5],
+            bob_m: [0.01, 0.02],
+            ..Held::settled(aiming)
+        };
+        let view = camera(aiming);
+        // The shot is 20 ms old: the kick is up, the weapon is back.
+        let (fired_s, at_s) = (1.0 + n as f64, 1.02 + n as f64);
+        let _ = picture_of(&mut r, &scene, &View::Eyes(held), view, at_s, |r| {
+            r.shot(scene.walker, Shot::Fire, fired_s, [0.0, 1.62, 0.0], None)
+        });
+        let (pitch, back) = r.playback().recoil_of(scene.walker, at_s);
+        assert!(
+            pitch > 0.1 && back > 0.001,
+            "a kick: {pitch} degrees, {back} m"
+        );
+        let eye = DVec3::from_array(view.position);
+        let ahead = DVec3::from_array(view.target) - eye;
+        let root = root_frame(eye, ahead, held, &sight).unwrap();
+        let kick = DMat4::from_rotation_x(deg_to_rad(pitch))
+            * DMat4::from_translation(DVec3::new(0.0, 0.0, back));
+        let drawn = (root * kick).transform_point3(muzzle);
+        let flash = DVec3::from_array(r.held_muzzle().expect("a muzzle was placed"));
+        println!("aiming {aiming}: the flash {flash:?}, the drawn muzzle {drawn:?}");
+        assert!(
+            (flash - drawn).length() < 1e-6,
+            "aiming {aiming}: the flash {flash:?} is not at the drawn muzzle {drawn:?}"
+        );
+    }
+}
+
 /// Where the red of the optic's lens is on row `y`: the mean x of its red pixels, from the
 /// middle of the view (to the right when positive).
 fn lens_x(p: &Picture, y: u32) -> Option<f64> {
@@ -1908,5 +1962,70 @@ fn a_held_breath_sways_the_held_weapon_less_and_a_spent_breath_more() {
         (spent - BREATH_SPENT * plain).abs() < 3.0,
         "spent: {spent} against {}",
         BREATH_SPENT * plain
+    );
+}
+
+/// Aimed through the red dot with the weapon swayed 4 degrees to the right (a lag of -4), as the
+/// window shares it: the camera turns by `AIM_EYE_FOLLOW` of the sway, the weapon by the rest,
+/// so the dot drifts off the middle by the rest, `1 - AIM_EYE_FOLLOW` of the 21 pixels the
+/// whole sway would be: the projection of a far point on the sight's axis (the sway's full
+/// angle off the world's look) through the turned camera. A held breath (0.4) and a spent one
+/// (1.6) scale the drift. Writes `out/render-held-drift-{plain,held,spent}.png`.
+#[test]
+fn the_dot_drifts_by_the_sway_the_eye_did_not_follow() {
+    let Some((_guard, mut r)) = renderer() else {
+        return;
+    };
+    r.resize(WIDTH, HEIGHT);
+    for (path, bytes) in FILES {
+        r.provide_asset(path, bytes());
+    }
+    let (cx, cy) = (f64::from(WIDTH / 2), f64::from(HEIGHT / 2));
+    let mut drift = |name: &str, share: f64| {
+        let sway = [0.0, -4.0 * share];
+        let (turn, rest) = eye_follow(sway, 1.0, AIM_EYE_FOLLOW);
+        let eye = DVec3::new(0.0, 1.65, 0.0);
+        let camera = Camera {
+            target: (eye + yaw_forward(turn[1]) * 10.0).to_array(),
+            ..camera(true)
+        };
+        let (world, hf) = world(Weapon::RifleClearOptic);
+        let walker = world.entities().next().unwrap().id;
+        r.set_followed_character(Some(walker));
+        r.set_hidden_character(Some(walker));
+        r.sync(&world, Some(&hf));
+        r.set_held(Some(Held {
+            lag_deg: rest,
+            ..Held::settled(true)
+        }));
+        let p = shoot(&mut r, camera);
+        save(name, &p);
+        // The sight's axis at infinity: a far point along the world's look turned by the sway.
+        let far = eye + yaw_forward(sway[1]) * 1.0e4;
+        let want = projected(&camera, far.to_array()).0 - cx;
+        let (x, y, n) = red_pixels(&p).expect("the dot is seen through the lens");
+        println!(
+            "share {share}: the dot is {} px off the middle (projected {want}), {n} pixels",
+            x - cx
+        );
+        assert!((y - cy).abs() <= 3.0, "level with the middle: {y}");
+        assert!(
+            (x - cx - want).abs() <= 1.5,
+            "share {share}: the dot at {} against the projected {want}",
+            x - cx
+        );
+        x - cx
+    };
+    let plain = drift("render-held-drift-plain.png", 1.0);
+    let held = drift("render-held-drift-held.png", 0.4);
+    let spent = drift("render-held-drift-spent.png", 1.6);
+    assert!(
+        (plain - (1.0 - AIM_EYE_FOLLOW) * 21.1).abs() <= 1.5,
+        "{plain}: the share the eye did not follow of 21 pixels"
+    );
+    assert!((held - 0.4 * plain).abs() <= 1.5, "{held} against {plain}");
+    assert!(
+        (spent - 1.6 * plain).abs() <= 2.0,
+        "{spent} against {plain}"
     );
 }

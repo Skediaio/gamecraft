@@ -46,7 +46,9 @@ the crouch back). `vault` is a tap of one tick in the record's `extra` (as
 (it does: `design/vault.md`). These go with a record only when the engine's `sim.input` lists
 the field. `raise_held` is the window's own: whether it is on is read every frame
 (`Controls::held`), and while it is the record carries no `fire`, no `aiming` and no `run`
-(`design/held-weapon.md`, *Held view*).
+(`design/held-weapon.md`, *Held view*). `map`, `map_tool` and `map_erase` are the map
+screen's (`design/map.md`): the window's own, and while the screen is open the record carries
+no `fire`, no `aiming` and no `run` either.
 
 | Action | Kind | Acts on | Group | Default bindings |
 |---|---|---|---|---|
@@ -79,7 +81,10 @@ the field. `raise_held` is the window's own: whether it is on is read every fram
 | `toggle_view` | button | window | View | `F1`, `PadSelect` |
 | `interact` | button | `sim.input` (`interact`) | Interface | `KeyE`, `PadWest` |
 | `pause` | button | window | Interface | `KeyP`, `PadStart` |
-| `mute` | button | window (the sound of what the listener hears, `sound.md`) | Interface | `KeyM` |
+| `map` | button | window (the map screen: `design/map.md`) | Interface | `KeyM`, `PadEast` |
+| `map_tool` | button | window (while the map is open, its next tool; silent otherwise: `design/map.md`, *The tools*) | Interface | `Tab`, `PadDpadRight` |
+| `map_erase` | button | window (while the map is open, its last line or marker: `design/map.md`, *The tools*) | Interface | `Delete`, `PadDpadLeft` |
+| `mute` | button | window (the sound of what the listener hears, `sound.md`) | Interface | `ctrl+KeyM` (the plain `KeyM` is the map's; a binding with its modifier wins) |
 | `restart` | button | window | Interface | `F5` |
 | `release` | button | window | Interface | `Escape` |
 | `game_master` | button | window (the game master's mode) | Game master | none; `F10` while the mode is on |

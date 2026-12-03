@@ -7,7 +7,7 @@
 //! catalogue; a renderer is handed the world, its height field and the view revision.
 
 use gamecraft_engine::Session;
-use gamecraft_project::Project;
+use gamecraft_project::{MapNotes, MapSheet, Project};
 use gamecraft_world::{EntityId, HeightField, World};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -225,6 +225,10 @@ pub struct RenderRequest {
     /// (`gamecraft_render::held_view`). A renderer applies it as
     /// `gamecraft_render::WorldRenderer::set_held_view` with a settled frame.
     pub held_view: bool,
+    /// `view.render`'s `follow.map`: the map screen drawn over the picture instead of the
+    /// world's view (`docs/design/map.md`); `None` for a picture of the world. A renderer
+    /// applies it as `gamecraft_render::WorldRenderer::set_map`.
+    pub map: Option<MapRequest>,
     /// `view.render`'s `shadow_filter`: the sun's shadow filter of this picture, over the
     /// preset's own; `None` as the preset does.
     pub shadow_filter: Option<PictureShadowFilter>,
@@ -254,6 +258,36 @@ pub struct RenderRequest {
     /// `gamecraft_render::WorldRenderer::set_held_parts`, `set_loose_parts` and
     /// `set_out_nodes`. Empty when nothing plays.
     pub parts: gamecraft_engine::PartsState,
+}
+
+/// `view.render`'s `follow.map` (`docs/design/map.md`): a picture of the map screen over a
+/// sheet of the project's packs, with what the request draws on it. The camera is nothing
+/// here: the sheet and the table under it fill the picture.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MapRequest {
+    /// The sheet, as a pack declares it.
+    pub sheet: MapSheet,
+    /// How much of it the picture shows: the world point under the picture's middle,
+    /// `[x, z]` metres, and the zoom (a multiplier of the sheet's own scale); `None` either:
+    /// the whole sheet ([`gamecraft_render::MapView::WHOLE`]).
+    pub centre_m: Option<[f64; 2]>,
+    pub zoom: Option<f64>,
+    /// Where the cursor is, pixels from the picture's top left; `None`: no cursor, and no
+    /// grid reference under it.
+    pub cursor_px: Option<[f64; 2]>,
+    /// The lines and markers drawn on the sheet: the notes file's shape
+    /// (`gamecraft_project::MapNotes`), empty when the request gives none.
+    pub notes: MapNotes,
+    /// The ruler, from and to in world metres.
+    pub ruler_m: Option<[[f64; 2]; 2]>,
+    /// The protractor: its centre and where its arm points, world metres.
+    pub protractor_m: Option<[[f64; 2]; 2]>,
+    /// The character whose compass and font the picture takes from what it carries (the first
+    /// model mounted on its own model, its `held_view`): the readouts are written in its font,
+    /// and its compass card lies at `compass_at_m`, turned to the character's heading.
+    pub entity: Option<EntityId>,
+    /// Where the compass lies on the sheet, `[x, z]` metres; `None`: no compass.
+    pub compass_at_m: Option<[f64; 2]>,
 }
 
 /// A picture: PNG bytes and what the renderer says about it.
@@ -509,10 +543,14 @@ impl Host {
         ))
     }
 
-    /// The open project and its folder, if the document came from one.
-    #[cfg(not(target_arch = "wasm32"))]
+    /// The open project and its folder, if the document came from one on a native host.
     pub fn project(&self) -> Option<(&Project, &Path)> {
-        self.project.as_ref().map(|p| (&p.project, p.dir.as_path()))
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.project.as_ref().map(|p| (&p.project, p.dir.as_path()))
+        }
+        #[cfg(target_arch = "wasm32")]
+        None
     }
 
     /// The same host, drawing pictures with `pictures`.

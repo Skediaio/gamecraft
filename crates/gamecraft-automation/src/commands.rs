@@ -145,7 +145,14 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
                      (third_person only); held_view (first_person only) looks through what the \
                      character carries, raised as the window's raise_held key raises it: the \
                      field of view narrowed, the overlay and the compass face over the picture \
-                     (design/held-weapon.md, *Held view*).",
+                     (design/held-weapon.md, *Held view*). Or {\"map\": name | {sheet: name, \
+                     centre_m: [x, z], zoom: 1 to 8, cursor_px: [x, y], entity: id or name, \
+                     compass_at_m: [x, z], notes: {strokes: [[[x, z], ...]], markers: [{at: [x, \
+                     z], text}]}, ruler_m: [[x, z], [x, z]], protractor_m: [[x, z], [x, z]]}}: a \
+                     picture of the map screen over that sheet of the project's packs (map.list \
+                     names them), its grid, the notes and tools given, the compass of what the \
+                     entity carries laid where asked, and the grid reference under the cursor in \
+                     its font (design/map.md); the world is not seen.",
                 ),
                 param(
                     "time_s",
@@ -229,6 +236,7 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
         specs.extend(crate::projects::project_specs());
         specs.extend(crate::assets::asset_specs());
         specs.extend(crate::reimport::specs());
+        specs.extend(crate::map::specs());
         specs.push(crate::heightmap::spec());
         specs
     };
@@ -557,6 +565,8 @@ impl Host {
             #[cfg(not(target_arch = "wasm32"))]
             "asset.list" => self.asset_list(),
             #[cfg(not(target_arch = "wasm32"))]
+            "map.list" => self.map_list(),
+            #[cfg(not(target_arch = "wasm32"))]
             "asset.credits" => self.asset_credits(),
             #[cfg(not(target_arch = "wasm32"))]
             "terrain.import" => self.terrain_import(p),
@@ -597,6 +607,11 @@ impl Host {
         let height = picture_side(p, "height", RENDER_DEFAULT_HEIGHT)?;
         // Whether the picture looks through the character's eyes raised into what it carries.
         let mut held_view = false;
+        // The map screen over the picture (`follow.map`): the camera is nothing then.
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut map = None;
+        #[cfg(target_arch = "wasm32")]
+        let map = None;
         let camera = match (p.get("camera"), p.get("follow")) {
             (Some(_), Some(_)) => {
                 return Err(
@@ -605,6 +620,22 @@ impl Host {
                 );
             }
             (Some(camera), None) => camera_request(camera, self.session.current_world())?,
+            #[cfg(not(target_arch = "wasm32"))]
+            (None, Some(follow)) if follow.get("map").is_some() => {
+                map = Some(crate::map::request(
+                    follow,
+                    self,
+                    self.session.current_world(),
+                )?);
+                CameraRequest::Framing
+            }
+            #[cfg(target_arch = "wasm32")]
+            (None, Some(follow)) if follow.get("map").is_some() => {
+                return Err(
+                    "`follow.map` needs a native host with an open project; run gamecraft-cli"
+                        .into(),
+                );
+            }
             (None, Some(follow)) => {
                 let (camera, raised) = follow_camera(follow, self.session.current_world())?;
                 held_view = raised;
@@ -727,6 +758,7 @@ impl Host {
             hidden,
             aiming,
             held_view,
+            map,
             shadow_filter,
             shadow_radius_m,
             exposure,
@@ -1025,7 +1057,7 @@ fn follow_camera(value: &Value, world: &World) -> Result<(CameraRequest, bool), 
 
 /// An entity of `world` by id (a number) or name (a string), as the engine's commands take it;
 /// `owner` names the object it came from in errors (` ``follow`` `).
-fn entity_of(owner: &str, value: &Value, world: &World) -> Result<EntityId, String> {
+pub(crate) fn entity_of(owner: &str, value: &Value, world: &World) -> Result<EntityId, String> {
     match value {
         Value::Number(n) => {
             let id = n.as_u64().map(EntityId).ok_or_else(|| {

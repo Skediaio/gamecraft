@@ -148,7 +148,7 @@ impl Game {
     /// Whether the player looks through the eyes of its own character, free to raise what it
     /// carries: the first person, not the game master's camera, the character standing or
     /// lying on its own (not down) and its hands free (not on a vault).
-    fn hands_free(&self) -> bool {
+    pub(super) fn hands_free(&self) -> bool {
         self.view == ViewMode::FirstPerson
             && self.gm_camera().is_none()
             && self.player().is_some()
@@ -165,9 +165,10 @@ impl Game {
     }
 
     /// What asks for the view this frame: the `raise_held` action on (held, or toggled on by a
-    /// controls file) while the hands are free and the item declares a view.
+    /// controls file) while the hands are free and the item declares a view. The map screen
+    /// takes the view while it is open (`game/map.rs`).
     fn held_view_asked(&self, has_view: bool) -> bool {
-        has_view && self.controls.held("raise_held") && self.hands_free()
+        has_view && self.controls.held("raise_held") && self.hands_free() && !self.map_open()
     }
 
     /// Brings the raised view to this frame ([`Game::frame`]): the item the player carries,

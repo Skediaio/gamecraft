@@ -89,6 +89,7 @@ pub mod image;
 pub mod keyframes;
 mod light;
 pub mod locomotion;
+pub mod map;
 pub mod mesh;
 pub mod model;
 pub mod obstruct;
@@ -113,10 +114,10 @@ use std::fmt;
 use gamecraft_world::limits::EXPOSURE_STOPS_MAX;
 
 pub use camera::{Camera, FOV_MAX_DEG, FOV_MIN_DEG, NEAR_EYE_M};
-pub use effects::{Effects, Impact, Tracer};
+pub use effects::{Effects, Impact, OwnTracer, TRACER_CONVERGE_M, Tracer, converge};
 pub use held::{
-    AIM_FOV_SHARE, AIM_TIME_S, Aim, Carried, Held, Sway, bob_m, carried, fov_deg, root_frame,
-    view_frame,
+    AIM_EYE_FOLLOW, AIM_FOV_SHARE, AIM_TIME_S, Aim, Carried, Held, Sway, WALK_SWAY_DEG, bob_m,
+    carried, eye_follow, fov_deg, root_frame, view_frame, walk_sway_deg,
 };
 pub use held_view::{
     HeldViewFrame, NEEDLE_DAMPING, NEEDLE_MAX_STEP_S, NEEDLE_SETTLE_RATE, Needle, Quad, Raise,
@@ -126,6 +127,10 @@ pub use held_view::{
 
 pub use image::encode_png;
 pub use light::wind_towards;
+pub use map::{
+    COMPASS_SCALE, CompassOnSheet, MapFrame, MapView, Protractor, Screen, Tool, ZOOM_MAX,
+    ZOOM_STEP, fit_zoom, panned, quads as map_quads, resolve, sheet_scale, zoomed,
+};
 pub use obstruct::{Ahead, Obstruct, Obstruction, lift, target};
 pub use parts::{HeldPart, LOOSE_DRAWN_MAX, LoosePart};
 pub use playback::{

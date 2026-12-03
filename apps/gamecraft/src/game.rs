@@ -27,10 +27,13 @@ use gamecraft_engine::Session;
 use gamecraft_engine::controls::{Input, Layer};
 use gamecraft_math::{DVec3, yaw_of};
 use gamecraft_render::effects::IMPACT_LIFE_S;
-use gamecraft_render::held::{Aim, Carried, Focusing, Held, Sway, fov_focused_deg, steadied};
+use gamecraft_render::held::{
+    AIM_EYE_FOLLOW, Aim, Carried, Focusing, Held, Sway, eye_follow, fov_focused_deg, steadied,
+    walk_sway_deg,
+};
 use gamecraft_render::obstruct::{self, Ahead, Obstruction};
 use gamecraft_render::rig::BodyMotion;
-use gamecraft_render::{Camera, Cycle, Effects, Impact, Shot, Tracer};
+use gamecraft_render::{Camera, Cycle, Effects, Impact, OwnTracer, Shot, Tracer};
 use gamecraft_sim::ray;
 use gamecraft_sim::{DT, Posture, Sim};
 use gamecraft_world::Focus;
@@ -52,6 +55,8 @@ mod gm;
 mod gm;
 // A held item's view of its own (binoculars, a compass): the window's state and hooks.
 mod held_view;
+// The map screen (the pack's paper map): the window's state and hooks.
+mod map;
 
 /// The button actions whose press the simulation spends on its tick and clears from the
 /// record it keeps (`vault`, `fire_mode`, `flashlight`): the window sends such a press again
@@ -415,6 +420,11 @@ pub struct Game {
     /// The held view: how far what the player carries is raised, and its compass card
     /// (`game/held_view.rs`).
     raised: held_view::Raised,
+    /// The map screen: the sheet shown, its view, the tools and the notes (`game/map.rs`).
+    map: map::MapScreen,
+    /// Where the map's notes are kept instead of the config folder (a test, a tool); `None`:
+    /// the config folder, natively.
+    map_notes_dir: Option<std::path::PathBuf>,
     /// Seconds of frames so far: the clock of the held weapon's motions (the simulation's
     /// stops when it is paused; this one goes on, so nothing jumps when it resumes).
     clock_s: f64,
@@ -724,6 +734,8 @@ impl Game {
             lower: Aim::HIP,
             lowering_asked: None,
             raised: held_view::Raised::default(),
+            map: map::MapScreen::default(),
+            map_notes_dir: None,
             clock_s: 0.0,
             asked_view: asked,
             follow,
@@ -953,6 +965,8 @@ impl Game {
         let was_free = self.pointer_is_free();
         self.refresh_controls();
         self.controls.input(input, pressed);
+        self.map_key(input, pressed);
+        self.map_button(input, pressed);
         if self.gm_camera().is_some() {
             // The game master's camera has the mouse: its right button orders and selects, and
             // a click of it must not leave the window's own character aiming once the camera
@@ -979,6 +993,11 @@ impl Game {
     /// its list, while the mode has the pointer.
     pub fn wheel(&mut self, up: bool) -> Option<Action> {
         self.refresh_controls();
+        if self.map_open() {
+            // The sheet's zoom: the pace's axis does not step while the map is open.
+            self.map_wheel(up);
+            return self.acted();
+        }
         self.controls.wheel(up);
         self.gm_wheel(up);
         self.acted()
@@ -990,7 +1009,7 @@ impl Game {
     /// window's own actions wait, except the one that releases the pointer (Esc), which ends
     /// the typing too.
     fn acted(&mut self) -> Option<Action> {
-        let typing = self.gm_typing();
+        let typing = self.gm_typing() || self.map_typing();
         let mut release = false;
         for action in self.controls.take_actions() {
             if typing && action != Action::Release {
@@ -1055,6 +1074,12 @@ impl Game {
         self.keeps_controls = on;
     }
 
+    /// Keeps the notes drawn on the map screens in `dir` (a file per project and sheet)
+    /// instead of the config folder: for a test or a tool.
+    pub fn set_map_notes_dir(&mut self, dir: Option<std::path::PathBuf>) {
+        self.map_notes_dir = dir;
+    }
+
     /// The user's own overrides as the text of a controls file: what the page's local storage
     /// kept. A file that cannot be used is told, and the defaults stand.
     pub fn read_user_controls(&mut self, text: Option<String>) {
@@ -1101,8 +1126,14 @@ impl Game {
                     .push(if self.paused { "Paused" } else { "Resumed" }.to_string());
             }
             Some(Action::RaiseHeld) => self.held_view_pressed(),
-            // Esc also calls off what the game master was placing.
-            Some(Action::Release) => self.gm_cancel(),
+            Some(Action::Map) => self.map_pressed(),
+            Some(Action::MapTool) => self.map_tool_pressed(),
+            Some(Action::MapErase) => self.map_erase_pressed(),
+            // Esc also calls off what the game master was placing, and closes the map.
+            Some(Action::Release) => {
+                self.gm_cancel();
+                self.map_cancel();
+            }
             Some(Action::Mute) => {
                 self.toggle_mute();
             }
@@ -1204,10 +1235,23 @@ impl Game {
         Some(
             Held {
                 lower: lowered,
-                ..Held::at(aim, self.lag_deg, self.player_speed_mps(), self.time_s())
+                ..Held::at(
+                    aim,
+                    self.eye_split().1,
+                    self.player_speed_mps(),
+                    self.time_s(),
+                )
             }
             .lying(lying),
         )
+    }
+
+    /// The weapon's sway as the eye and the weapon share it while aimed
+    /// ([`gamecraft_render::held::eye_follow`]): how far the camera turns with it, and how far
+    /// the weapon is turned off the camera (`[pitch, yaw]` degrees). The sight's axis is off the
+    /// view's middle by the second, which is where a collimated dot is seen.
+    fn eye_split(&self) -> ([f64; 2], [f64; 2]) {
+        eye_follow(self.lag_deg, self.aim.amount(), AIM_EYE_FOLLOW)
     }
 
     /// Whether the player's body is on a vault ([`gamecraft_sim::Sim::vault`]): the window
@@ -1439,6 +1483,9 @@ impl Game {
             self.view_focus.0,
             self.view_focus.1,
         );
+        // Walking aimed sways the weapon a little, on the window's clock.
+        let [walk_pitch, walk_yaw] = walk_sway_deg(self.player_speed_mps(), aim, self.clock_s);
+        self.lag_deg = [self.lag_deg[0] + walk_pitch, self.lag_deg[1] + walk_yaw];
         // The breath the character holds (`hold_breath`, the simulation's) steadies the weapon
         // by the simulation's own share of the dispersion, and sways it worse once it is spent:
         // the picture follows where the shots go.
@@ -1479,12 +1526,14 @@ impl Game {
     pub fn release_keys(&mut self) {
         self.controls.release_all();
         self.gm_release_mouse();
+        self.map_release();
     }
 
     /// The pointer was released: the mouse's buttons are let go, the keys stay.
     pub fn release_mouse(&mut self) {
         self.controls.release_mouse();
         self.gm_release_mouse();
+        self.map_release();
     }
 
     /// A frame of `frame_s` seconds passed: honours the world's view rule as it stands now,
@@ -1504,6 +1553,7 @@ impl Game {
         // A held item's view of its own is raised on the same controls' time, after the weapon's
         // motions (`docs/design/held-weapon.md`, *Held view*).
         self.held_view_motion();
+        self.map_motion();
         self.acted();
         self.keep_controls();
         if !self.session().is_playing() || self.paused {
@@ -1972,9 +2022,10 @@ impl Game {
         });
         // Where the view looks: the body's facing and tilt, with the head's while free look is
         // held (the body and the muzzle stay; the simulation's head follows within a tick).
+        let ([eye_pitch, eye_yaw], _) = self.eye_split();
         let (yaw, pitch) = (
-            self.controls.view_yaw_deg(),
-            self.controls.view_pitch_deg() + kick_deg,
+            self.controls.view_yaw_deg() + eye_yaw,
+            self.controls.view_pitch_deg() + kick_deg + eye_pitch,
         );
         // The eye by the posture (stance, lean, lying), turned to where the body looks: it
         // follows the mouse within a tick.
@@ -1993,23 +2044,37 @@ impl Game {
             return Effects::default();
         };
         let ahead = self.step.alpha() * DT;
-        let tracers = sim
-            .projectiles()
-            .iter()
-            .filter_map(|p| {
-                let [vx, vy, vz] = p.velocity;
-                let [px, py, pz] = p.position;
-                let at = |t: f64| [px + vx * t, py + vy * t, pz + vz * t];
-                let head = at(ahead);
-                let shown = TRACER_STREAK_S.min(p.age_s + ahead);
-                let tail = at(ahead - shown);
-                (head != tail).then_some(Tracer {
-                    from: tail,
-                    to: head,
-                    age_s: p.age_s + ahead,
-                })
-            })
-            .collect();
+        let own = self.hidden_character();
+        let mut tracers = Vec::new();
+        let mut own_tracers = Vec::new();
+        for p in sim.projectiles() {
+            let [vx, vy, vz] = p.velocity;
+            let [px, py, pz] = p.position;
+            let at = |t: f64| [px + vx * t, py + vy * t, pz + vz * t];
+            let head = at(ahead);
+            let shown = TRACER_STREAK_S.min(p.age_s + ahead);
+            let tail = at(ahead - shown);
+            if head == tail {
+                continue;
+            }
+            let tracer = Tracer {
+                from: tail,
+                to: head,
+                age_s: p.age_s + ahead,
+            };
+            // The window's own character, seen through its eyes: its streak leaves the
+            // weapon as drawn and comes onto the true path ([`gamecraft_render::converge`]).
+            // The launch point is where the flight so far (a straight line back) began: the
+            // streak is on the true path by the time that is not exact.
+            if own == Some(p.shooter) {
+                own_tracers.push(OwnTracer {
+                    tracer,
+                    launch: at(-p.age_s),
+                });
+            } else {
+                tracers.push(tracer);
+            }
+        }
         let now = self.time_s();
         let impacts = self
             .hits
@@ -2020,7 +2085,11 @@ impl Game {
                 age_s: (now - at).max(0.0),
             })
             .collect();
-        Effects { tracers, impacts }
+        Effects {
+            tracers,
+            own_tracers,
+            impacts,
+        }
     }
 
     /// The world as shown: the running world (or the document) with every character between
@@ -2266,6 +2335,16 @@ impl Game {
             record.fire = false;
             record.aiming = false;
             record.run = false;
+        }
+        // Over the map screen the character walks and neither fires, nor aims, nor runs (the
+        // mouse is on the sheet); a marker being typed, it stands still (`game/map.rs`).
+        if self.map_open() {
+            record.fire = false;
+            record.aiming = false;
+            record.run = false;
+        }
+        if self.map_typing() {
+            record = InputRecord::still(self.controls.yaw_deg());
         }
         // A press the simulation spends on its tick (a vault, the fire mode, the lamp) is sent
         // again when its button was pressed again since the last tick, though the record is

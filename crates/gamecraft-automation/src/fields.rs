@@ -71,7 +71,7 @@ impl<'a> Fields<'a> {
         &self.owner
     }
 
-    fn wrong(&self, key: &str, expected: &str, got: &Value) -> String {
+    pub(crate) fn wrong(&self, key: &str, expected: &str, got: &Value) -> String {
         format!(
             "{}: `{key}` must be {expected}, got {}",
             self.owner,

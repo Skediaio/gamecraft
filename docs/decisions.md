@@ -61,6 +61,35 @@ GPU) and `gamecraft-world` (`Light`); `design/clock.md`, *The night*, and
   bloom of 0.025 left the ground beyond the pool at 0), and the window's adaptation curve,
   an estimate still.
 
+### 2026-12-02: The map screen: a pack's sheet with its own grid in world metres, no georeference, and nothing says where the player is
+
+A paper map is a sheet of the pack (`pack.json`'s `maps`: an image, a similarity transform
+from world metres to image pixels, and a grid of `square_m` squares from an `origin_m` with 4,
+6, 8 or 10 figures), not a georeferenced product: no datum, no UTM zone, no real-place name,
+nothing a game would have to be true to the earth for. The grid reference counts squares at
+the figures' resolution and wraps every 100 km; up the image is the world's north unless the
+sheet's two points turn it.
+
+**Why.** A game world is its own place; a georeference would either be a lie or a commitment
+to real data in every pack. The transform is all a renderer and a grid need, and it is data
+that diffs.
+
+**Nothing says where the player is**: no own-position marker on the sheet, in the window or in
+a picture, ever. The player reads the grid like a soldier does, from the terrain and the
+compass; an agent that wants a position asks `sim.state`. The notes (lines, markers) are the
+player's private state outside the project, never hashed.
+
+**The keys.** `map` is M (and the pad's east button), the Arma key for it; `mute` moved to
+Ctrl+M (a binding with its modifier wins over the plain key). `map_tool` is Tab, `map_erase`
+is Delete, Esc closes what is open, the typing of a marker first.
+
+**Where things live.** The sheets in the manifest (layered by name, as assets are), the images
+inside `assets/` (handed to the renderer like a model's files), the notes in the config folder
+(`gamecraft/maps/<project>--<sheet>.json`) or the page's local storage. Readouts only in a
+carried item's bitmap font: the window draws no text of its own (M10's text is not built). The
+layout is `gamecraft-render`'s, GPU-free, so the window and `view.render` give the same pixels
+for the same frame.
+
 ### 2026-12-01: The night of a world is drawn: the moon and the stars of its clock, a dark night, an exposure that follows the light and adapts like an eye, and the near plane through the eyes at 1 cm
 
 A game asked for a real night (the first prototype, a valley at night; a night battle in a real
@@ -4310,6 +4339,42 @@ llvmpipe).
   on software, because the release gate's picture tests run on llvmpipe and the pool's
   geometry is the same there. A renderer that drops a fifth of its lit pixels is a defect to
   fix at VisionCraft, not a number to test for here.
+
+### 2026-12-02: Aimed, the eye follows a share of the weapon's sway, so a red dot drifts
+
+Decided by the orchestrator's brief of 2026-12-02 (`feat/dot-drift`), from a play test: aimed
+through a red dot, the dot sat on the middle of the view, because the camera and the sight turned
+together. A collimated dot shows where the weapon points, which is only worth anything if the
+weapon can point somewhere else than the eye looks.
+
+- The weapon's sway (the lag behind a turn, a small walk sway, scaled by the focus and by the
+  breath's share of the dispersion) turns the weapon about the eye by its whole angle; aimed,
+  the camera follows `AIM_EYE_FOLLOW` of it times the aim's amount. The dot's offset from the
+  middle is `1 - AIM_EYE_FOLLOW` of the sway; hold breath shrinks it to 0.4 and a spent breath
+  grows it to 1.6, as the dispersion does.
+- The reticle is unchanged (2026-11-28): drawn on the sight's axis at infinity. Nothing of the
+  simulation moves: a shot leaves along the simulation's aim, and nothing new is hashed.
+- **Estimates, to be tuned by play:** `AIM_EYE_FOLLOW` 0.6 (a lag of 4 degrees drifts the dot
+  1.6 degrees: clearly visible, small) and `WALK_SWAY_DEG` 0.3 degrees at a walk.
+
+### 2026-12-02: The window's own tracers start at the drawn muzzle and converge onto the true path over 15 m; the flash follows the kick
+
+A first-person weapon is drawn at the hip, about 10 cm right and 6.5 cm under the eye's axis,
+while the simulation's bore is the eye's axis lowered by the sight height. A play test
+measured the gap on a 960x540 frame at the hip: the tracer started about 65 pixels left of
+and 43 above the drawn muzzle. Decided (rendering only, as other engines do for a view
+model): the streaks of the projectiles the view's own character fired
+(`Effects::own_tracers`, from `Game::effects`) are drawn from the muzzle of the weapon as
+drawn this frame (`WorldRenderer::held_muzzle`), and each point of the streak is moved by the
+gap between that muzzle and the simulation's launch point, linearly less with its distance
+from the launch point, none from `TRACER_CONVERGE_M` = 15 m on: the streak leaves the drawn
+muzzle and from 15 m on is the true path exactly, the gap only shrinking along the flight.
+The launch point is the straight line back along the velocity over the projectile's age,
+which is exact where the gap is not zero (the first 15 m). Other characters' streaks, and
+every streak when no weapon is held, are the simulation's. The simulation, its hashes and its
+hit points do not change. The muzzle the flash shows at now includes the kick of the shot
+that lit it, as the weapon is drawn (it did not, and a kick of 2 degrees moves a muzzle half
+a metre ahead by 2 cm).
 
 ## Open
 

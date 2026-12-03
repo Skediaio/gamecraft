@@ -12,7 +12,7 @@ use crate::pose::{self, Pose, Poses};
 use crate::rig;
 use gamecraft_engine::controls::{ActionMap, HOLD_MS, Input, LONG_PRESS_MS, Layer};
 use gamecraft_engine::example_world;
-use gamecraft_math::{DVec3, yaw_forward};
+use gamecraft_math::{DVec3, yaw_forward, yaw_of};
 use gamecraft_render::{Camera, Quality};
 use gamecraft_sim::DT;
 use gamecraft_world::{
@@ -116,8 +116,16 @@ fn the_window_keys_are_actions_on_press_only() {
     assert_eq!(c.key(Key::ToggleView, false), None);
     assert_eq!(c.key(Key::Restart, true), Some(Action::Restart));
     assert_eq!(c.key(Key::Pause, true), Some(Action::Pause));
+    assert_eq!(c.key(Key::Map, true), Some(Action::Map));
+    c.key(Key::Map, false);
+    c.input(Input::ControlLeft, true);
     assert_eq!(c.key(Key::Mute, true), Some(Action::Mute));
     c.key(Key::Mute, false);
+    c.input(Input::ControlLeft, false);
+    assert_eq!(c.key(Key::MapTool, true), Some(Action::MapTool));
+    c.key(Key::MapTool, false);
+    assert_eq!(c.key(Key::MapErase, true), Some(Action::MapErase));
+    c.key(Key::MapErase, false);
     assert_eq!(c.key(Key::Release, true), Some(Action::Release));
     assert_eq!(c.key(Key::Forward, true), None);
 }
@@ -640,6 +648,56 @@ fn the_held_weapon_sways_with_the_breath_the_simulation_holds() {
     assert!(
         close(back[1], plain[1], 0.05 * scale),
         "back: {back:?} against {plain:?}"
+    );
+}
+
+#[test]
+fn aimed_the_eye_follows_a_share_of_the_sway_and_the_weapon_hangs_by_the_rest() {
+    use gamecraft_render::held::AIM_EYE_FOLLOW;
+    let mut game = Game::open(
+        armed_world(),
+        &Start {
+            view: Some(ViewMode::FirstPerson),
+            ..Start::default()
+        },
+    )
+    .unwrap();
+    game.frame(DT);
+    // The view turns steadily (the mouse right every frame). The camera's yaw is measured off
+    // the view's own: the eye's part of the sway, the weapon hanging by the rest.
+    let measure = |game: &mut Game| {
+        for _ in 0..30 {
+            game.look(10.0, 0.0);
+            game.frame(DT);
+        }
+        let camera = game.camera(1.0);
+        let ahead = DVec3::from_array(camera.target) - DVec3::from_array(camera.position);
+        let eye = yaw_of(ahead.x, ahead.z).unwrap();
+        let view = game.controls().view_yaw_deg();
+        let wrap = |a: f64| (a + 180.0).rem_euclid(360.0) - 180.0;
+        (
+            wrap(eye - view),
+            game.held().expect("a held weapon").lag_deg[1],
+        )
+    };
+    let (hip_eye, hip_weapon) = measure(&mut game);
+    assert!(
+        hip_eye.abs() < 1e-9 && hip_weapon.abs() > 0.5,
+        "at the hip the eye follows nothing: {hip_eye} and {hip_weapon}"
+    );
+    game.aim(true);
+    game.aim(false);
+    let (eye, weapon) = measure(&mut game);
+    println!("aimed: the eye turns {eye} degrees, the weapon hangs {weapon} off it");
+    let sway = eye + weapon;
+    assert!(sway.abs() > 0.5, "{sway}");
+    assert!(
+        close(eye, AIM_EYE_FOLLOW * sway, 0.02 * sway.abs()),
+        "the eye follows {AIM_EYE_FOLLOW} of {sway}: {eye}"
+    );
+    assert!(
+        close(weapon, (1.0 - AIM_EYE_FOLLOW) * sway, 0.02 * sway.abs()),
+        "the weapon hangs by the rest: {weapon}"
     );
 }
 
@@ -2182,9 +2240,13 @@ fn firing_with_the_mouse_puts_tracers_in_the_air_and_puffs_where_they_hit() {
     for _ in 0..240 {
         game.frame(DT);
         let effects = game.effects();
-        tracers = tracers.max(effects.tracers.len());
+        tracers = tracers.max(effects.tracers.len() + effects.own_tracers.len());
         impacts = impacts.max(effects.impacts.len());
-        for t in &effects.tracers {
+        let streaks = effects
+            .tracers
+            .iter()
+            .chain(effects.own_tracers.iter().map(|o| &o.tracer));
+        for t in streaks {
             let length = t
                 .from
                 .iter()
@@ -2204,6 +2266,41 @@ fn firing_with_the_mouse_puts_tracers_in_the_air_and_puffs_where_they_hit() {
     // A second after the last hit the puffs are gone; a restart clears at once.
     game.restart();
     assert_eq!(game.effects(), gamecraft_render::Effects::default());
+}
+
+#[test]
+fn the_window_s_own_tracers_are_its_own_in_the_first_person_and_everybody_s_otherwise() {
+    let flight = |first_person: bool| {
+        let mut game = Game::new(skirmish());
+        if (game.view() == ViewMode::FirstPerson) != first_person {
+            game.key(Key::ToggleView, true);
+            game.key(Key::ToggleView, false);
+        }
+        game.fire(true);
+        for _ in 0..30 {
+            game.frame(DT);
+            let effects = game.effects();
+            if !effects.own_tracers.is_empty() || !effects.tracers.is_empty() {
+                return (game.player().unwrap(), game.display_world(), effects);
+            }
+        }
+        panic!("no tracer in the air");
+    };
+    // Through its eyes the player's own projectile is an own tracer, launched near the player.
+    let (player, world, effects) = flight(true);
+    assert!(!effects.own_tracers.is_empty(), "{effects:?}");
+    let at = world.entity(player).unwrap().position;
+    for own in &effects.own_tracers {
+        let d = (0..3)
+            .map(|i| (own.launch[i] - at[i]).powi(2))
+            .sum::<f64>()
+            .sqrt();
+        assert!(d < 3.0, "launched at the player's muzzle, not {d} m away");
+    }
+    // From outside there is no drawn muzzle: the player's streaks are the simulation's.
+    let (_, _, effects) = flight(false);
+    assert!(effects.own_tracers.is_empty(), "{effects:?}");
+    assert!(!effects.tracers.is_empty());
 }
 
 #[test]
@@ -4021,11 +4118,12 @@ fn a_distant_shot_brings_the_zone_it_was_fired_in_and_a_near_one_the_listeners()
 }
 
 #[test]
-fn m_mutes_and_the_start_can_begin_muted_at_a_volume() {
+fn ctrl_m_mutes_and_the_start_can_begin_muted_at_a_volume() {
     let (mut game, _gun) = sound_range(true);
     game.set_audio(Audio::silent(Bank::own()));
     game.frame(DT);
     assert!(!game.audio().muted());
+    game.input(Input::ControlLeft, true);
     assert_eq!(
         game.key(Key::Mute, true),
         None,
@@ -4036,6 +4134,8 @@ fn m_mutes_and_the_start_can_begin_muted_at_a_volume() {
     assert!(game.take_notices().iter().any(|n| n == "Muted"));
     game.key(Key::Mute, true);
     assert!(!game.audio().muted());
+    game.key(Key::Mute, false);
+    game.input(Input::ControlLeft, false);
     let start = Start {
         volume: 0.25,
         muted: true,
@@ -4044,4 +4144,429 @@ fn m_mutes_and_the_start_can_begin_muted_at_a_volume() {
     let game = Game::open(example_world(), &start).unwrap();
     assert!(game.audio().muted());
     assert_eq!(game.audio().volume(), 0.25);
+}
+
+// ---- the map screen (`game/map.rs`) ----
+
+/// A project folder with a sheet in its pack (a copy of the demo pack): the sheet's image is
+/// 200 x 150 over a world 1000 m wide and 750 m deep, north up. The game keeps the notes in
+/// the folder too. `controls`, when given, is the pack's `controls.json`.
+fn game_with_a_map(tag: &str, controls: Option<&str>) -> (std::path::PathBuf, Game) {
+    let tmp =
+        std::env::temp_dir().join(format!("gamecraft-window-map-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let demo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/assets-demo");
+    copy_dir(&demo, &tmp);
+    // The sheet: paper, 200 x 150.
+    let (w, h) = (200u32, 150u32);
+    let mut px = vec![0u8; (w * h * 4) as usize];
+    let (chunks, _) = px.as_chunks_mut::<4>();
+    for (i, chunk) in chunks.iter_mut().enumerate() {
+        let x = i % w as usize;
+        chunk.copy_from_slice(
+            &(if x < 2 {
+                [120, 100, 80, 255]
+            } else {
+                [222, 210, 178, 255]
+            }),
+        );
+    }
+    std::fs::create_dir_all(tmp.join("assets/maps")).unwrap();
+    std::fs::write(
+        tmp.join("assets/maps/sheet.png"),
+        gamecraft_render::encode_png(&px, w, h).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        tmp.join("assets/maps/sheet.png.license.json"),
+        r#"{"license": "CC0-1.0", "author": "Ada", "source_url": "x"}"#,
+    )
+    .unwrap();
+    let mut pack: Value =
+        serde_json::from_str(&std::fs::read_to_string(tmp.join("pack.json")).unwrap()).unwrap();
+    pack["maps"] = json!([{
+        "name": "paper",
+        "image": "maps/sheet.png",
+        "world_to_image": {"a": [0, 750], "a_px": [0, 150], "b": [1000, 750], "b_px": [200, 150]},
+        "grid": {"origin_m": [0, 750], "square_m": 200, "figures": 6}
+    }]);
+    std::fs::write(
+        tmp.join("pack.json"),
+        serde_json::to_string_pretty(&pack).unwrap(),
+    )
+    .unwrap();
+    if let Some(controls) = controls {
+        std::fs::write(tmp.join("controls.json"), controls).unwrap();
+    }
+    let mut game = Game::from_project(&tmp, &Start::default()).unwrap();
+    game.set_map_notes_dir(Some(tmp.join("notes")));
+    (tmp, game)
+}
+
+fn sheet_pixels(image: &str) -> Option<(u32, u32)> {
+    (image == "maps/sheet.png").then_some((200, 150))
+}
+
+#[test]
+fn the_map_opens_on_the_pack_s_sheet_and_the_keys_do_their_work() {
+    let (tmp, mut game) = game_with_a_map("open", None);
+    assert!(!game.map_open());
+    assert!(!game.pointer_is_free());
+    assert!(game.map_frame(480, 360, &mut sheet_pixels).is_none());
+    // The sheet's file goes to the view with the pack's models.
+    let paths: Vec<String> = game.take_assets().into_iter().map(|(p, _)| p).collect();
+    assert!(paths.contains(&"maps/sheet.png".to_string()), "{paths:?}");
+    // M opens it: the pointer is the map's, the frame shows the sheet whole.
+    game.key(Key::Map, true);
+    game.key(Key::Map, false);
+    assert!(game.map_open());
+    assert!(game.pointer_is_free());
+    assert!(
+        game.take_notices()
+            .iter()
+            .any(|n| n.starts_with("Map open: the sheet `paper`"))
+    );
+    let frame = game.map_frame(480, 360, &mut sheet_pixels).unwrap();
+    assert_eq!(frame.sheet.name, "paper");
+    assert_eq!(frame.notes.strokes.len(), 0);
+    assert!(frame.compass.is_none(), "nothing carried declares one");
+    assert!(frame.font.is_none());
+    assert!(game.map_notes().is_some());
+    // The frame's layout: the whole sheet fits a 480 x 360 picture.
+    let (quads, problems) = {
+        let frame = game.map_frame(480, 360, &mut sheet_pixels).unwrap();
+        gamecraft_render::map_quads(&frame, [480.0, 360.0], &mut sheet_pixels)
+    };
+    assert!(problems.is_empty(), "{problems:?}");
+    assert_eq!(
+        quads.len(),
+        2 + 10,
+        "the table, the sheet and its ten grid lines"
+    );
+    // Tab cycles the tools, Delete has nothing to erase, and the map stays open.
+    game.key(Key::MapTool, true);
+    game.key(Key::MapTool, false);
+    assert_eq!(game.map_tool(), gamecraft_render::Tool::Ruler);
+    game.key(Key::MapTool, true);
+    game.key(Key::MapTool, false);
+    game.key(Key::MapTool, true);
+    game.key(Key::MapTool, false);
+    assert_eq!(game.map_tool(), gamecraft_render::Tool::Pencil);
+    game.key(Key::MapErase, true);
+    game.key(Key::MapErase, false);
+    assert!(
+        game.take_notices()
+            .iter()
+            .any(|n| n == "Nothing drawn to erase")
+    );
+    // The wheel is the sheet's zoom: the pace does not step.
+    let before = game.controls().record().pace_adjust;
+    game.wheel(true);
+    assert_eq!(game.controls().record().pace_adjust, before);
+    assert!(
+        !game
+            .map_frame(480, 360, &mut sheet_pixels)
+            .unwrap()
+            .view
+            .whole()
+    );
+    // M closes it: the pointer is the window's again.
+    game.key(Key::Map, true);
+    game.key(Key::Map, false);
+    assert!(!game.map_open());
+    assert!(!game.pointer_is_free());
+    assert!(game.take_notices().iter().any(|n| n == "Map closed"));
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn lines_and_markers_are_drawn_with_the_mouse_and_kept_per_sheet() {
+    let (tmp, mut game) = game_with_a_map("draw", None);
+    game.key(Key::Map, true);
+    game.key(Key::Map, false);
+    // At fit the sheet is centred. Zoom about its centre to make room to pan.
+    game.map_frame(480, 360, &mut sheet_pixels).unwrap();
+    game.cursor(240.0, 180.0, 480.0, 360.0);
+    game.wheel(true);
+    // No tool: a drag of the left button moves the paper by (12, 6) screen pixels.
+    game.cursor(100.0, 100.0, 480.0, 360.0);
+    game.input(Input::MouseLeft, true);
+    assert!(
+        game.pointer_confined(),
+        "the cursor stays in the window while it drags"
+    );
+    game.cursor(112.0, 106.0, 480.0, 360.0);
+    game.input(Input::MouseLeft, false);
+    assert!(!game.pointer_confined());
+    // The pencil: a drag draws a line, kept in the notes and in their file.
+    for _ in 0..3 {
+        game.key(Key::MapTool, true);
+        game.key(Key::MapTool, false);
+    }
+    assert_eq!(game.map_tool(), gamecraft_render::Tool::Pencil);
+    game.cursor(100.0, 100.0, 480.0, 360.0);
+    game.input(Input::MouseLeft, true);
+    game.cursor(150.0, 120.0, 480.0, 360.0);
+    game.cursor(200.0, 110.0, 480.0, 360.0);
+    let drawing = game.map_frame(480, 360, &mut sheet_pixels).unwrap();
+    assert_eq!(drawing.stroke_in_hand.as_ref().map(Vec::len), Some(3));
+    assert_eq!(drawing.notes.strokes.len(), 0, "not kept until the release");
+    game.input(Input::MouseLeft, false);
+    let frame = game.map_frame(480, 360, &mut sheet_pixels).unwrap();
+    assert_eq!(frame.notes.strokes.len(), 1);
+    assert_eq!(frame.notes.strokes[0].points.len(), 3);
+    assert!(frame.stroke_in_hand.is_none());
+    let files: Vec<_> = std::fs::read_dir(tmp.join("notes/maps")).unwrap().collect();
+    assert_eq!(files.len(), 1, "a file per sheet");
+    let kept = std::fs::read_to_string(files[0].as_ref().unwrap().path()).unwrap();
+    assert!(
+        kept.contains("\"strokes\"") && kept.contains("gamecraft_map_notes"),
+        "{kept}"
+    );
+    // The marker: a press puts it, the keys typed are its text, Enter keeps it; while it is
+    // typed the map's key does not close the map.
+    game.key(Key::MapTool, true);
+    game.key(Key::MapTool, false);
+    assert_eq!(game.map_tool(), gamecraft_render::Tool::Marker);
+    game.cursor(300.0, 200.0, 480.0, 360.0);
+    game.input(Input::MouseLeft, true);
+    game.input(Input::MouseLeft, false);
+    assert!(game.map_typing());
+    game.text("bri");
+    game.text("dge");
+    game.key(Key::Map, true);
+    game.key(Key::Map, false);
+    assert!(game.map_open(), "the typing has the keys");
+    game.input(Input::Backspace, true);
+    game.input(Input::Backspace, false);
+    game.text("s");
+    game.input(Input::Enter, true);
+    game.input(Input::Enter, false);
+    assert!(!game.map_typing());
+    let frame = game.map_frame(480, 360, &mut sheet_pixels).unwrap();
+    assert_eq!(frame.notes.markers.len(), 1);
+    assert_eq!(frame.notes.markers[0].text, "bridgs");
+    // The sheet centre (500, 375) moved to (252, 186). At 2.88 screen pixels per
+    // image pixel and 0.2 image pixels per metre, the click is 48 px east and 14 px south.
+    let pixels_per_metre = 2.88 * 0.2;
+    let [x, z] = frame.notes.markers[0].at;
+    assert!((x - (500.0 + 48.0 / pixels_per_metre)).abs() < 1e-9);
+    assert!((z - (375.0 + 14.0 / pixels_per_metre)).abs() < 1e-9);
+    // Delete erases the marker, then the line.
+    game.key(Key::MapErase, true);
+    game.key(Key::MapErase, false);
+    let frame = game.map_frame(480, 360, &mut sheet_pixels).unwrap();
+    assert_eq!(
+        (frame.notes.markers.len(), frame.notes.strokes.len()),
+        (0, 1)
+    );
+    game.key(Key::MapErase, true);
+    game.key(Key::MapErase, false);
+    let frame = game.map_frame(480, 360, &mut sheet_pixels).unwrap();
+    assert_eq!(
+        (frame.notes.markers.len(), frame.notes.strokes.len()),
+        (0, 0)
+    );
+    // A line drawn, then the map closed and opened again: the notes come back from the file
+    // (from the marker, round the cycle to the pencil).
+    for _ in 0..4 {
+        game.key(Key::MapTool, true);
+        game.key(Key::MapTool, false);
+    }
+    assert_eq!(game.map_tool(), gamecraft_render::Tool::Pencil);
+    game.cursor(100.0, 100.0, 480.0, 360.0);
+    game.input(Input::MouseLeft, true);
+    game.cursor(120.0, 100.0, 480.0, 360.0);
+    game.input(Input::MouseLeft, false);
+    game.key(Key::Release, true);
+    game.key(Key::Release, false);
+    assert!(!game.map_open(), "Esc closes the map");
+    game.key(Key::Map, true);
+    game.key(Key::Map, false);
+    let frame = game.map_frame(480, 360, &mut sheet_pixels).unwrap();
+    assert_eq!(frame.notes.strokes.len(), 1, "kept across the close");
+    // Esc with the ruler out puts it away first, and closes at the second press.
+    assert_eq!(game.map_tool(), gamecraft_render::Tool::None);
+    game.key(Key::MapTool, true);
+    game.key(Key::MapTool, false);
+    game.cursor(200.0, 200.0, 480.0, 360.0);
+    game.input(Input::MouseLeft, true);
+    game.cursor(260.0, 200.0, 480.0, 360.0);
+    game.input(Input::MouseLeft, false);
+    assert!(
+        game.map_frame(480, 360, &mut sheet_pixels)
+            .unwrap()
+            .ruler_m
+            .is_some()
+    );
+    game.key(Key::Release, true);
+    game.key(Key::Release, false);
+    assert!(game.map_open());
+    assert!(
+        game.map_frame(480, 360, &mut sheet_pixels)
+            .unwrap()
+            .ruler_m
+            .is_none()
+    );
+    game.key(Key::Release, true);
+    game.key(Key::Release, false);
+    assert!(!game.map_open());
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn without_a_sheet_the_map_key_says_so_and_the_tools_wait() {
+    let mut game = Game::new(example_world());
+    game.key(Key::Map, true);
+    game.key(Key::Map, false);
+    assert!(!game.map_open());
+    assert!(
+        game.take_notices()
+            .iter()
+            .any(|n| n.starts_with("No map to open")),
+        "said once per press"
+    );
+    // The tools' keys, with no map to open: nothing, and nothing said (a press in play stays
+    // silent).
+    game.key(Key::MapTool, true);
+    game.key(Key::MapTool, false);
+    game.key(Key::MapErase, true);
+    game.key(Key::MapErase, false);
+    assert!(!game.map_open());
+    assert_eq!(game.map_tool().name(), "none");
+    assert!(game.take_notices().is_empty(), "nothing said");
+}
+
+#[test]
+fn a_pack_binds_the_map_and_its_tool_key_where_it_wants_them() {
+    // A game frees Tab for the map and puts the tool key on T, which is free in play.
+    let (tmp, mut game) = game_with_a_map(
+        "layer",
+        Some(
+            r#"{"gamecraft_controls": 1,
+                "bindings": {"map": ["Tab"], "map_tool": ["KeyT"]}}"#,
+        ),
+    );
+    game.frame(DT);
+    let reply = execute(&mut game, "input.conflicts", json!({}));
+    assert_eq!(reply["conflicts"], json!([]), "{reply}");
+    // T in play: the tool does not change, nothing is said.
+    game.input(Input::KeyT, true);
+    game.frame(DT);
+    game.input(Input::KeyT, false);
+    game.frame(DT);
+    assert!(!game.map_open());
+    assert_eq!(game.map_tool().name(), "none");
+    assert!(game.take_notices().is_empty(), "nothing said in play");
+    // M was the map's key by default; the pack's list replaces it, so M does nothing.
+    game.key(Key::Map, true);
+    game.frame(DT);
+    assert!(!game.map_open());
+    game.key(Key::Map, false);
+    game.frame(DT);
+    // Tab opens the map; T cycles the tool while it is open.
+    game.input(Input::Tab, true);
+    game.frame(DT);
+    assert!(game.map_open(), "Tab opens the map");
+    game.input(Input::Tab, false);
+    game.frame(DT);
+    assert!(game.map_open(), "Tab let go keeps it open");
+    game.input(Input::KeyT, true);
+    game.frame(DT);
+    assert_eq!(game.map_tool().name(), "ruler");
+    assert!(
+        game.take_notices()
+            .iter()
+            .any(|n| n.starts_with("Map tool: ruler")),
+    );
+    game.input(Input::KeyT, false);
+    game.input(Input::KeyT, true);
+    game.frame(DT);
+    assert_eq!(game.map_tool().name(), "protractor");
+    game.input(Input::KeyT, false);
+    game.frame(DT);
+    assert!(game.map_open());
+    // Tab closes it again.
+    game.input(Input::Tab, true);
+    game.frame(DT);
+    assert!(!game.map_open(), "Tab closes the map");
+    game.input(Input::Tab, false);
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[cfg(feature = "game-master")]
+#[test]
+fn the_map_bindings_stay_silent_during_game_master_actions() {
+    let (tmp, mut game) = game_with_a_map(
+        "gm-bindings",
+        Some(
+            r#"{"gamecraft_controls": 1,
+                 "bindings": {"map": ["Tab"], "map_tool": ["KeyT"]}}"#,
+        ),
+    );
+    execute(&mut game, "view.set", json!({"game_master": true}));
+    execute(&mut game, "prefab.add", json!({"id": "map-test-crate"}));
+    game.frame(DT);
+    let press = |game: &mut Game, input| {
+        game.input(input, true);
+        game.input(input, false);
+    };
+    press(&mut game, Input::F10);
+    assert!(game.game_master().unwrap().state().is_camera());
+    game.take_notices();
+
+    press(&mut game, Input::Tab);
+    assert!(
+        game.game_master().unwrap().is_typing(),
+        "Tab opens placement"
+    );
+    assert!(!game.map_open());
+    let notices = game.take_notices();
+    assert!(
+        notices.iter().all(|n| n.starts_with("Game master")),
+        "Tab has no map notice: {notices:?}"
+    );
+    press(&mut game, Input::Tab);
+    assert!(!game.game_master().unwrap().is_typing());
+    game.take_notices();
+
+    press(&mut game, Input::KeyT);
+    assert!(game.hud_text().contains("Patrol: click the points"));
+    assert!(!game.map_open());
+    assert_eq!(game.map_tool().name(), "none");
+    let notices = game.take_notices();
+    assert!(
+        notices.iter().all(|n| n.starts_with("Game master")),
+        "T has no map notice: {notices:?}"
+    );
+
+    press(&mut game, Input::F10);
+    assert!(!game.game_master().unwrap().state().is_camera());
+    press(&mut game, Input::Tab);
+    assert!(game.map_open());
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[cfg(feature = "game-master")]
+#[test]
+fn raising_the_game_master_camera_closes_the_map() {
+    let (tmp, mut game) = game_with_a_map("gm-closes", None);
+    execute(&mut game, "view.set", json!({"game_master": true}));
+    game.frame(DT);
+    game.key(Key::Map, true);
+    game.key(Key::Map, false);
+    assert!(game.map_open());
+    game.key(Key::MapTool, true);
+    game.key(Key::MapTool, false);
+    assert_eq!(game.map_tool().name(), "ruler");
+    game.take_notices();
+
+    game.input(Input::F10, true);
+    game.input(Input::F10, false);
+    assert!(game.game_master().unwrap().state().is_camera());
+    assert!(!game.map_open());
+    assert_eq!(game.map_tool().name(), "none");
+    assert!(game.take_notices().iter().any(|n| n == "Map closed"));
+    assert!(game.pointer_is_free());
+    let _ = std::fs::remove_dir_all(&tmp);
 }
