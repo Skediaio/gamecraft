@@ -32,18 +32,19 @@ The push of the tag starts the `release` workflow (`.github/workflows/release.ym
 | Job | What it does |
 |---|---|
 | `verify` | `cargo xtask release-check` on the tagged commit: the tag is `v` and a semantic version, it is the manifest's version or a pre-release of it, it is annotated, and a release is on `main`. It writes the notes. |
-| `gate` | The `ci` workflow on the tagged commit (`check`, `gpu-tests` in four shards, `wasm-hash`, `deny`), without build caches. `gate` is done only when every job of the workflow passed, so `build` waits for all of them. |
+| `gate` | The `ci` workflow on the tagged commit (`check`, `gpu-tests` in six shards, `wasm-hash`, `deny`), without build caches. `gate` is done only when every job of the workflow passed, so `build` waits for all of them. |
 | `build` | `gamecraft-cli` and `gamecraft` for Linux x86_64, in release mode, their AppImage, and `SHA256SUMS` over all of them. |
 | `publish` | One GitHub release with every file and the notes; a pre-release when the tag has a hyphen. It runs only when the three jobs before it passed: a tag never yields half a release. |
 
 The gate splits the tests so that no hosted job nears the six hours GitHub allows it: the
 integration test binaries that draw pictures on a software Vulkan adapter are nearly all of the
 time, so `cargo xtask ci --no-gpu-tests` (the `check` job) leaves them out and
-`cargo xtask gpu-tests --shard N/4` runs one fourth of them (the `gpu-tests` job, one matrix
-entry per shard); `--dry-run` lists a shard's binaries and the seconds expected of each shard.
+`cargo xtask gpu-tests --shard N/6` runs one sixth of them (the `gpu-tests` job, one matrix
+entry per shard, with `RUST_TEST_THREADS=2`: two picture tests at a time, the memory of a
+hosted runner); `--dry-run` lists a shard's binaries and the seconds expected of each shard.
 Every integration test file of `gamecraft-render`, `gamecraft` and
 `gamecraft-cli` is listed in `xtask/src/gpu_tests.rs`, as GPU (with a weight: the seconds its
-tests took on CI's hosted runners, so the shards take about the same time) or as CPU-only; a
+tests take on a typical hosted runner, so the shards take about the same time) or as CPU-only; a
 unit test of `xtask` fails for a file in neither list, so a new test file must
 be added there and every test binary runs in exactly one place. `cargo xtask ci` without a flag
 still runs everything. To re-measure the weights, read each binary's `finished in Ns` line from

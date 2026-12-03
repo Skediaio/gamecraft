@@ -36,7 +36,8 @@ const PACKAGES: [Package; 3] = [
 ];
 
 /// An integration test file that creates a renderer or a wgpu adapter (it honours
-/// `GAMECRAFT_REQUIRE_GPU`), and its weight: the seconds its tests took on CI's hosted runners.
+/// `GAMECRAFT_REQUIRE_GPU`), and its weight: the seconds its tests take on a typical hosted
+/// runner ([`GPU`]).
 #[derive(Debug)]
 struct Gpu {
     package: &'static str,
@@ -52,58 +53,61 @@ const fn gpu(package: &'static str, file: &'static str, weight: u32) -> Gpu {
     }
 }
 
-/// The GPU-heavy test files with their weight: the seconds the binary's tests took on CI's hosted
-/// runners (a software Vulkan adapter, a clean checkout without build caches), read from its
-/// `finished in Ns` line: the median of the release gates of 2026-12-02 and 2026-12-03 (the
-/// `gate` jobs of GitHub runs 46926712323, 46981106427 and 46999757352). One runner took almost
-/// twice the seconds of another for the same binaries, so the weights balance the shards; they
-/// do not predict a job's duration. Before its first binary a shard also builds its packages'
-/// test binaries, 4 to 10 minutes per package on a clean checkout.
-/// A new file that draws goes here with the seconds its first run reports, until then those of
-/// a comparable file.
+/// The GPU-heavy test files with their weight: the seconds the binary's tests take on a typical
+/// hosted runner with the GPU job's two test threads. They are the `finished in Ns` lines of
+/// the release gate of 2026-12-03 (the `gate` jobs of GitHub run 47011191504, tag
+/// v0.1.0-showcase.16.2, the first gate that ran two tests at a time), each shard's seconds
+/// divided by the speed of its runner. Those speeds come from the release gates of runs
+/// 46926712323, 46981106427 and 47002874511 (2026-12-02 and 2026-12-03), which ran the same
+/// binaries with four tests at a time (the tests are CPU-bound, so that changes little): hosted
+/// runners were up to 1.9 times as slow as the fastest, and the weights are in the seconds of
+/// the median runner. A weight balances; it does not predict a job: on the slowest runner a
+/// shard took 1.7 times its weight, and before its first binary a shard builds its packages'
+/// test binaries, 4 to 10 minutes per package on a clean checkout. A new file that draws goes
+/// here with the seconds its first gate reports, until then those of a comparable file.
 const GPU: &[Gpu] = &[
-    gpu("gamecraft-render", "animation", 367),
-    gpu("gamecraft-render", "attachment_lod", 215),
-    gpu("gamecraft-render", "attachments", 748),
-    gpu("gamecraft-render", "cables", 157),
-    gpu("gamecraft-render", "clips", 115),
-    gpu("gamecraft-render", "colliders", 259),
-    gpu("gamecraft-render", "decals", 786),
-    gpu("gamecraft-render", "depth", 810),
-    gpu("gamecraft-render", "emissive", 41),
-    gpu("gamecraft-render", "far_cache", 360),
-    gpu("gamecraft-render", "far_cells", 119),
+    gpu("gamecraft-render", "animation", 403),
+    gpu("gamecraft-render", "attachment_lod", 242),
+    gpu("gamecraft-render", "attachments", 700),
+    gpu("gamecraft-render", "cables", 137),
+    gpu("gamecraft-render", "clips", 113),
+    gpu("gamecraft-render", "colliders", 241),
+    gpu("gamecraft-render", "decals", 881),
+    gpu("gamecraft-render", "depth", 644),
+    gpu("gamecraft-render", "emissive", 44),
+    gpu("gamecraft-render", "far_cache", 382),
+    gpu("gamecraft-render", "far_cells", 123),
     gpu("gamecraft-render", "far_cells_bench", 0),
-    gpu("gamecraft-render", "far_items", 94),
-    gpu("gamecraft-render", "far_shadows", 38),
-    gpu("gamecraft-render", "flashlight", 59),
-    gpu("gamecraft-render", "gpu", 799),
-    gpu("gamecraft-render", "held", 578),
-    gpu("gamecraft-render", "held_view", 364),
-    gpu("gamecraft-render", "horizon_blocks", 256),
-    gpu("gamecraft-render", "lamp_metering", 71),
-    gpu("gamecraft-render", "lod", 1128),
-    gpu("gamecraft-render", "lod_twins", 89),
-    gpu("gamecraft-render", "map", 4),
-    gpu("gamecraft-render", "models", 409),
-    gpu("gamecraft-render", "night", 124),
-    gpu("gamecraft-render", "orientation", 82),
-    gpu("gamecraft-render", "parts", 209),
-    gpu("gamecraft-render", "reticle", 58),
-    gpu("gamecraft-render", "shadow_in_the_air", 63),
-    gpu("gamecraft-render", "skinned", 1064),
-    gpu("gamecraft-render", "sync_cost", 49),
-    gpu("gamecraft-render", "vault_picture", 48),
-    gpu("gamecraft-render", "water", 81),
-    gpu("gamecraft", "far_levels", 57),
+    gpu("gamecraft-render", "far_items", 72),
+    gpu("gamecraft-render", "far_shadows", 42),
+    gpu("gamecraft-render", "flashlight", 55),
+    gpu("gamecraft-render", "gpu", 828),
+    gpu("gamecraft-render", "held", 693),
+    gpu("gamecraft-render", "held_view", 339),
+    gpu("gamecraft-render", "horizon_blocks", 194),
+    gpu("gamecraft-render", "lamp_metering", 56),
+    gpu("gamecraft-render", "lod", 865),
+    gpu("gamecraft-render", "lod_twins", 100),
+    gpu("gamecraft-render", "map", 322),
+    gpu("gamecraft-render", "models", 382),
+    gpu("gamecraft-render", "night", 95),
+    gpu("gamecraft-render", "orientation", 92),
+    gpu("gamecraft-render", "parts", 211),
+    gpu("gamecraft-render", "reticle", 67),
+    gpu("gamecraft-render", "shadow_in_the_air", 66),
+    gpu("gamecraft-render", "skinned", 1335),
+    gpu("gamecraft-render", "sync_cost", 40),
+    gpu("gamecraft-render", "vault_picture", 44),
+    gpu("gamecraft-render", "water", 79),
+    gpu("gamecraft", "far_levels", 65),
     gpu("gamecraft", "frame_bench", 0),
-    gpu("gamecraft", "gm_pictures", 43),
-    gpu("gamecraft", "offscreen", 136),
-    gpu("gamecraft-cli", "attachment_textures", 110),
+    gpu("gamecraft", "gm_pictures", 38),
+    gpu("gamecraft", "offscreen", 181),
+    gpu("gamecraft-cli", "attachment_textures", 83),
     gpu("gamecraft-cli", "gpu", 263),
-    gpu("gamecraft-cli", "guide", 62),
-    gpu("gamecraft-cli", "reimport", 113),
-    gpu("gamecraft-cli", "world_file_pack", 144),
+    gpu("gamecraft-cli", "guide", 69),
+    gpu("gamecraft-cli", "reimport", 104),
+    gpu("gamecraft-cli", "world_file_pack", 127),
 ];
 
 pub fn nextest_filter() -> String {
