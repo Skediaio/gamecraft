@@ -21,5 +21,5 @@ A `.gamecraft` file saved inside the pack (say `assets-demo/yard.gamecraft`) fin
 it and draws its models; the same file elsewhere needs `--pack examples/assets-demo`.
 ```
 
-A test walks both characters north (`crates/gamecraft-automation/tests/assets.rs`): the Walker
+A test walks both characters north (`crates/gamecraft-automation/tests/it/assets.rs`): the Walker
 stops at the crate's face, the Hiker walks through the fence.
