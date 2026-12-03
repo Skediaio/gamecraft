@@ -126,8 +126,16 @@ when the world has no terrain. The bounce reaches surfaces that face down or sid
 ground itself: with a warm sand albedo `[0.45, 0.36, 0.25]` the shaded face of a grey wall went
 from sRGB (128, 135, 143) to (155, 153, 152) (R/B 0.89 to 1.02), while shadow on the ground
 (which faces up and is lit by the sky alone) moved only from R/B 0.81 to 0.83
-(`crates/gamecraft-render/tests/ground_bounce.rs`). A sky turbidity (VisionCraft v0.2.6) is
-meant to join as another optional environment field.
+(`crates/gamecraft-render/tests/ground_bounce.rs`).
+
+**The haze** (`environment.turbidity`, an optional number 1.7 to 10, written only when given,
+refused outside that range with the field named): Preetham's turbidity of the air, handed to
+VisionCraft's `set_turbidity` (v0.2.6), which acts on the Preetham and the physical sky. 2 is
+very clear, 2.5 a clear day, 4 to 6 hazy or dusty, 8 to 10 heavy dust: the sky and its light
+in the shade grow paler and less saturated. Left out it is 2.5, and every picture is the one
+it always was, bit for bit (the test compares the pixels). The sun's own strength and colour
+do not follow it; the renderer redraws its sky tables only when the value changes. Like the
+bounce it is picture only, outside the state hash, and works on a running world.
 
 ## The night
 

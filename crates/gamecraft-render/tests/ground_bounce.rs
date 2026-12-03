@@ -4,8 +4,10 @@
 //! renderer picks (the endless ground's colour, else a 0.2 grey); with a warm sand albedo the
 //! shadow turns warmer (its red over blue goes up). The numbers, not "it is drawn": the mean
 //! sRGB of a patch inside the shadow, and of the wall's shaded face. An unset albedo draws the
-//! picture it always did. The stills are `out/ground-bounce-default.png` and
-//! `out/ground-bounce-sand.png`; the tests skip without an adapter and fail instead when
+//! picture it always did. A dusty air (`environment.turbidity`) pales the sky; an unset one is
+//! a clear day, 2.5, bit for bit. The stills are `out/ground-bounce-default.png` and
+//! `out/ground-bounce-sand.png`, and `out/turbidity-clear.png` and `out/turbidity-dusty.png`
+//! (sand bounce, turbidity 2.5 and 8); the tests skip without an adapter and fail instead when
 //! `GAMECRAFT_REQUIRE_GPU=1`.
 
 #![allow(
@@ -189,22 +191,43 @@ struct Shot {
     shadow: [f64; 3],
     /// The wall's shaded face.
     face: [f64; 3],
+    /// The sky over the wall, at the top of the picture.
+    sky: [f64; 3],
 }
 
 fn shoot(r: &mut WorldRenderer, ground: Ground, albedo: Option<[f64; 3]>) -> Shot {
+    shoot_in(r, ground, albedo, None)
+}
+
+fn shoot_in(
+    r: &mut WorldRenderer,
+    ground: Ground,
+    albedo: Option<[f64; 3]>,
+    turbidity: Option<f64>,
+) -> Shot {
     let (mut world, hf) = world(ground);
     world.environment.ground_albedo = albedo;
+    world.environment.turbidity = turbidity;
     let problems = r.sync(&world, hf.as_ref());
     assert!(problems.is_empty(), "{problems:?}");
     let (side, camera) = view(&world);
     let picture = picture(r, camera);
     let shadow = mean(&picture, project(&camera, [0.0, 0.0, side * 1.6]));
     let face = mean(&picture, project(&camera, [0.0, 2.5, side * 0.26]));
+    let sky = mean(&picture, (f64::from(WIDTH) * 0.5, 8.0));
     Shot {
         picture,
         shadow,
         face,
+        sky,
     }
+}
+
+/// How coloured a patch is: 0 for a grey, 1 for a pure colour.
+fn saturation(c: [f64; 3]) -> f64 {
+    let max = c[0].max(c[1]).max(c[2]);
+    let min = c[0].min(c[1]).min(c[2]);
+    (max - min) / max.max(1.0)
 }
 
 fn warmth(c: [f64; 3]) -> f64 {
@@ -277,4 +300,43 @@ fn an_unset_ground_albedo_draws_the_picture_it_always_did() {
         before.picture.rgba, after.picture.rgba,
         "clearing the albedo does not bring the old picture back"
     );
+}
+
+#[test]
+fn a_dusty_air_pales_the_sky_and_an_unset_one_is_a_clear_day() {
+    let Some((_guard, mut r)) = renderer() else {
+        return;
+    };
+    let unset = shoot_in(&mut r, Ground::NoTerrain, Some(SAND), None);
+    let clear = shoot_in(&mut r, Ground::NoTerrain, Some(SAND), Some(2.5));
+    assert_eq!(
+        unset.picture.rgba, clear.picture.rgba,
+        "an unset turbidity is not the clear day of 2.5"
+    );
+    let dusty = shoot_in(&mut r, Ground::NoTerrain, Some(SAND), Some(8.0));
+    println!(
+        "sky clear {:?} (saturation {:.3}), dusty {:?} (saturation {:.3}); shadow clear {:?} (R/B {:.3}), dusty {:?} (R/B {:.3})",
+        clear.sky.map(|c| c.round()),
+        saturation(clear.sky),
+        dusty.sky.map(|c| c.round()),
+        saturation(dusty.sky),
+        clear.shadow.map(|c| c.round()),
+        warmth(clear.shadow),
+        dusty.shadow.map(|c| c.round()),
+        warmth(dusty.shadow),
+    );
+    save("turbidity-clear.png", &clear.picture);
+    save("turbidity-dusty.png", &dusty.picture);
+    assert!(
+        saturation(dusty.sky) < saturation(clear.sky) - 0.05,
+        "a dusty air does not pale the sky"
+    );
+    // The shade loses some of the clear sky's blue.
+    assert!(
+        warmth(dusty.shadow) >= warmth(clear.shadow) - 0.005,
+        "the shadow got bluer under a dusty sky"
+    );
+    // Clearing it brings the old picture back.
+    let again = shoot_in(&mut r, Ground::NoTerrain, Some(SAND), None);
+    assert_eq!(unset.picture.rgba, again.picture.rgba);
 }

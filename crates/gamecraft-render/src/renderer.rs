@@ -1618,6 +1618,9 @@ const PICTURE_TIME_STEP_MIN: f64 = 1.0;
 /// The environment as the picture's caches compare it: everything as it is, except the time of
 /// day, which counts in steps of [`PICTURE_TIME_STEP_MIN`]. A time that is not a number reads
 /// as midnight.
+/// The turbidity of a world that sets none: the renderer's clear day.
+const DEFAULT_TURBIDITY: f64 = 2.5;
+
 fn picture_key(env: &Environment) -> Environment {
     let mut key = env.clone();
     let minutes = (env.time_of_day_h * 60.0 / PICTURE_TIME_STEP_MIN).floor();
@@ -5113,6 +5116,9 @@ impl WorldRenderer {
             env.ground_albedo
                 .map(|a| a.map(|c| c.clamp(0.0, 1.0) as f32)),
         );
+        // The haze of the air; unset is the renderer's clear day. The renderer redraws its sky
+        // tables only when the value changes.
+        r.set_turbidity(env.turbidity.unwrap_or(DEFAULT_TURBIDITY) as f32);
         r.set_mist(env.mist as f32);
         r.set_wet(env.rain as f32, env.rain as f32);
         let [x, y, z] = light::wind_towards(env.wind_direction_deg);

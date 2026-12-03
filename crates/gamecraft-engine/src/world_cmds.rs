@@ -445,10 +445,19 @@ fn environment_set_spec() -> CommandSpec {
                  written only when set) leaves the renderer's choice: the endless ground's \
                  colour, else a 0.2 grey. Works on a running world too.",
             ),
+            param(
+                "turbidity",
+                T::Number,
+                "The haze of the air, Preetham's turbidity, 1.7 to 10: 2 very clear, 2.5 a \
+                 clear day, 4 to 6 hazy or dusty, 8 to 10 heavy dust. A higher value gives a \
+                 paler, less saturated sky and sky light; the sun's own light does not follow \
+                 it. null (the default, written only when set) is a clear day, 2.5. Picture \
+                 only, outside the state hash. Works on a running world too.",
+            ),
         ],
         &format!(
             "{{environment: {{time_of_day_h, day_of_year, latitude_deg, date, longitude_deg, \
-             utc_offset_h, time_scale, dark_night, ground_albedo, wind_direction_deg, wind_speed_mps, \
+             utc_offset_h, time_scale, dark_night, ground_albedo, turbidity, wind_direction_deg, wind_speed_mps, \
              cloud_cover, mist, rain, temperature_c, sea_level_m, exposure}}, sun: \
              {{azimuth_deg, elevation_deg}}, moon: {MOON_DOC}, sidereal_deg}}"
         ),
@@ -522,6 +531,7 @@ pub(crate) fn environment_json(env: &Environment) -> Result<Value, CommandError>
             env.dark_night.map(Value::from).unwrap_or(Value::Null),
         );
         m.insert("ground_albedo".into(), json!(env.ground_albedo));
+        m.insert("turbidity".into(), json!(env.turbidity));
     }
     Ok(v)
 }
@@ -585,6 +595,12 @@ fn environment_set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandE
         env.ground_albedo = None;
     } else if let Some(v) = p.rgb("ground_albedo")? {
         env.ground_albedo = Some(v);
+    }
+    // null takes the world's word back: a clear day.
+    if p.is_null("turbidity") {
+        env.turbidity = None;
+    } else if let Some(v) = p.f64("turbidity")? {
+        env.turbidity = Some(v);
     }
     // The date says the day of the year.
     if let Some(date) = env.date {
