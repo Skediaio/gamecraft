@@ -14,6 +14,7 @@
     clippy::indexing_slicing
 )]
 
+use gamecraft_math::Portable;
 use gamecraft_project::{MapNotes, MapSheet, Marker, Stroke};
 use gamecraft_render::{
     COMPASS_SCALE, CompassOnSheet, MapFrame, MapView, Picture, PictureRequest, Protractor, Tool,
@@ -247,6 +248,56 @@ fn save(name: &str, p: &Picture) {
     let path = dir.join(name);
     std::fs::write(&path, encode_png(&p.rgba, p.width, p.height).unwrap()).unwrap();
     println!("wrote {}", path.display());
+}
+
+#[test]
+fn a_rotated_grid_is_drawn_at_its_frame_angle() {
+    let Some((_guard, mut r)) = renderer() else {
+        return;
+    };
+    let (world, hf) = flat();
+    let _ = settled(&mut r, &world, &hf);
+    provide(&mut r);
+    let angle = 1.5_f64.to_radians();
+    let (sin, cos) = angle.psin_cos();
+    let mut value = serde_json::to_value(sheet().as_ref()).unwrap();
+    value["grid"] = serde_json::json!({
+        "world_to_grid": {"a_m": [500, 375], "a_grid": [0, 0],
+            "b_m": [1500, 375], "b_grid": [1000.0 * cos, 1000.0 * sin]},
+        "square_m": 1000, "figures": 6
+    });
+    let mut frame = MapFrame::new(Arc::new(serde_json::from_value(value).unwrap()));
+    frame.cursor_px = None;
+    r.set_map(Some(frame));
+    let image = picture(&mut r);
+    save("render-map-rotated-grid.png", &image);
+    let x_at = |y| (225..255).min_by_key(|&x| pixel(&image, x, y)[0]).unwrap() as f64;
+    let dx = x_at(300) - x_at(60);
+    let measured = (dx / 240.0).patan().to_degrees();
+    println!("grid angle from vertical: {measured:.3} degrees (dx {dx} pixels over 240 pixels)");
+    assert!((measured + 1.5).abs() < 0.4, "angle {measured}");
+}
+
+#[test]
+fn a_sheet_font_draws_the_reference_without_a_carried_font() {
+    let Some((_guard, mut r)) = renderer() else {
+        return;
+    };
+    let (world, hf) = flat();
+    let _ = settled(&mut r, &world, &hf);
+    provide(&mut r);
+    let mut value = serde_json::to_value(sheet().as_ref()).unwrap();
+    value["font"] = serde_json::json!({"image": DIGITS, "chars": "0123456789", "height": 0.05});
+    let mut frame = MapFrame::new(Arc::new(serde_json::from_value(value).unwrap()));
+    frame.cursor_px = Some([240.0, 180.0]);
+    r.set_map(Some(frame.clone()));
+    let with_font = picture(&mut r);
+    save("render-map-sheet-font.png", &with_font);
+    assert!(is(pixel(&with_font, 55, 341), [125, 125, 125, 255], 6));
+    frame.sheet = sheet();
+    r.set_map(Some(frame));
+    let without_font = picture(&mut r);
+    assert!(!is(pixel(&without_font, 55, 341), [125, 125, 125, 255], 6));
 }
 
 #[test]

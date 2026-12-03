@@ -982,6 +982,9 @@ Pulled forward on 2026-11-28 (the owner wants controls as rich as a military sim
   takes a picture of the screen. Nothing says where the player is (a decision). The sound's
   `mute` moved to Ctrl+M. Open: a key for the other sheets of a pack, the pad's pan and zoom,
   the engine's own text.
+- ~~**A map grid in its own frame and richer font glyphs**~~: done 2026-12-02
+  (`design/map.md`). A two-point similarity rotates and offsets a grid independently of the
+  sheet; a sheet may supply its own readout font, and fonts accept spaces and degree signs.
 - **Controls as data** (actions, bindings, layered defaults; the window's keys and the gamepad):
   in progress, another branch.
 

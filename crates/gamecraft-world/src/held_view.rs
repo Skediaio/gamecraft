@@ -210,7 +210,7 @@ pub struct BitmapFont {
     /// `chars` has characters, the first cell the first character.
     pub image: String,
     /// The characters, in the order of the image's cells: 1 to [`MAX_FONT_CHARS`] distinct
-    /// printable ASCII characters. A character a text needs and the font lacks is left blank.
+    /// printable ASCII characters or `°`. A character a text needs and the font lacks is left blank.
     pub chars: String,
     /// How tall the text is, as a share of the picture's height. Default
     /// [`DEFAULT_FONT_HEIGHT`]; written only when it differs.
@@ -219,6 +219,45 @@ pub struct BitmapFont {
         skip_serializing_if = "is_default_font_height"
     )]
     pub height: f64,
+}
+
+impl BitmapFont {
+    /// Validates a font, naming its fields under `font`.
+    pub fn validate(&self) -> Result<(), WorldError> {
+        self.validate_at(Ctx::WORLD, "font")
+    }
+
+    fn validate_at(&self, ctx: Ctx, field: &str) -> Result<(), WorldError> {
+        let path = |key: &str| format!("{field}.{key}");
+        check_image(ctx, || path("image"), &self.image, "the font")?;
+        ctx.range(
+            || path("height"),
+            self.height,
+            FONT_HEIGHT_MIN,
+            FONT_HEIGHT_MAX,
+            "",
+        )?;
+        let chars = self.chars.chars().collect::<Vec<_>>();
+        if chars.is_empty() || chars.len() > MAX_FONT_CHARS {
+            return Err(ctx.invalid(
+                || path("chars"),
+                chars.len(),
+                format!("it must hold at least one character and at most {MAX_FONT_CHARS}"),
+            ));
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        if !chars
+            .iter()
+            .all(|c| (c.is_ascii_graphic() || *c == ' ' || *c == '°') && seen.insert(*c))
+        {
+            return Err(ctx.invalid(
+                || path("chars"),
+                format!("{:?}", self.chars),
+                "every character must be distinct printable ASCII or `°`: each is one cell of the image",
+            ));
+        }
+        Ok(())
+    }
 }
 
 impl HeldView {
@@ -329,34 +368,7 @@ impl HeldView {
                  text of its own); give one: {image, chars, height}",
             ));
         };
-        check_image(ctx, || path("font.image"), &font.image, "the font")?;
-        ctx.range(
-            || path("font.height"),
-            font.height,
-            FONT_HEIGHT_MIN,
-            FONT_HEIGHT_MAX,
-            "",
-        )?;
-        let chars = font.chars.chars().collect::<Vec<_>>();
-        if chars.is_empty() || chars.len() > MAX_FONT_CHARS {
-            return Err(ctx.invalid(
-                || path("font.chars"),
-                chars.len(),
-                format!("it must hold at least one character and at most {MAX_FONT_CHARS}"),
-            ));
-        }
-        let mut seen = std::collections::BTreeSet::new();
-        if !chars
-            .iter()
-            .all(|c| c.is_ascii_graphic() && seen.insert(*c))
-        {
-            return Err(ctx.invalid(
-                || path("font.chars"),
-                format!("{:?}", font.chars),
-                "every character must be a distinct printable ASCII character (letters, \
-                 digits, signs): each is one cell of the image",
-            ));
-        }
+        font.validate_at(ctx, &path("font"))?;
         for (i, readout) in self.readouts.iter().enumerate() {
             for (axis, &v) in readout.at.iter().enumerate() {
                 ctx.range(

@@ -19,11 +19,12 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
          same name replaces an earlier one's, as its asset of the same path does): name, \
          image (a path inside assets/), its world_to_image (two points, a and b, in world \
          metres and in image pixels: the sheet's scale and turn; up the image is the world's \
-         north unless the points turn it) and its grid (origin_m, square_m, figures). \
+         north unless the points turn it), its grid (origin_m or world_to_grid, square_m, figures), \
+         and an optional font. \
          view.render {follow: {map: name}} draws one; the window's `map` key opens the first.",
         vec![],
-        "{maps: [{name, image, world_to_image: {a, a_px, b, b_px}, grid: {origin_m, square_m, \
-         figures}}]}",
+        "{maps: [{name, image, world_to_image: {a, a_px, b, b_px}, grid: {origin_m?, world_to_grid?, square_m, \
+         figures}, font?}]}",
         json!({}),
     )]
 }
@@ -38,27 +39,7 @@ impl Host {
                     .into(),
             );
         };
-        let maps: Vec<Value> = project
-            .maps()
-            .values()
-            .map(|sheet| {
-                json!({
-                    "name": sheet.name,
-                    "image": sheet.image,
-                    "world_to_image": {
-                        "a": sheet.world_to_image.a,
-                        "a_px": sheet.world_to_image.a_px,
-                        "b": sheet.world_to_image.b,
-                        "b_px": sheet.world_to_image.b_px,
-                    },
-                    "grid": {
-                        "origin_m": sheet.grid.origin_m,
-                        "square_m": sheet.grid.square_m,
-                        "figures": sheet.grid.figures,
-                    },
-                })
-            })
-            .collect();
+        let maps: Vec<Value> = project.maps().values().map(|sheet| json!(sheet)).collect();
         Ok(json!({ "maps": maps }))
     }
 

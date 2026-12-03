@@ -3,6 +3,7 @@
 
 use gamecraft_math::{Portable, rad_to_deg};
 use gamecraft_world::format::Format;
+use gamecraft_world::held_view::{BitmapFont, DEFAULT_FONT_HEIGHT};
 use serde::{Deserialize, Deserializer, Serialize, de};
 use serde_json::{Map, Value};
 
@@ -21,11 +22,28 @@ pub struct WorldToImage {
     pub b_px: [f64; 2],
 }
 
+/// Two corresponding points in world metres and grid metres (easting, northing).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct WorldToGrid {
+    /// First world point, `[x, z]`.
+    pub a_m: [f64; 2],
+    /// First grid point, `[easting, northing]`.
+    pub a_grid: [f64; 2],
+    /// Second world point, `[x, z]`.
+    pub b_m: [f64; 2],
+    /// Second grid point, `[easting, northing]`.
+    pub b_grid: [f64; 2],
+}
+
 /// The grid's origin, drawn square size and number of reference digits.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct MapGrid {
     /// Origin in world metres, `[x, z]`.
-    pub origin_m: [f64; 2],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin_m: Option<[f64; 2]>,
+    /// Optional grid frame, instead of an axis-aligned origin.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub world_to_grid: Option<WorldToGrid>,
     /// Size of a drawn grid square in metres.
     pub square_m: f64,
     /// Total digits in a reference: 4, 6, 8 or 10.
@@ -43,6 +61,9 @@ pub struct MapSheet {
     pub world_to_image: WorldToImage,
     /// Grid displayed on the sheet.
     pub grid: MapGrid,
+    /// The sheet's readout font, taking precedence over the carried item's font.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font: Option<BitmapFont>,
 }
 
 impl<'de> Deserialize<'de> for MapSheet {
@@ -66,7 +87,11 @@ impl MapSheet {
     /// sheet of its list (`maps[0].grid.figures`).
     pub(crate) fn from_at(value: &Value, prefix: &str) -> Result<Self, String> {
         let at = |key: &str| format!("{prefix}.{key}");
-        let root = object(value, prefix, &["name", "image", "world_to_image", "grid"])?;
+        let root = object(
+            value,
+            prefix,
+            &["name", "image", "world_to_image", "grid", "font"],
+        )?;
         let transform = object(
             field(root, "world_to_image", &at("world_to_image"))?,
             &at("world_to_image"),
@@ -75,8 +100,27 @@ impl MapSheet {
         let grid = object(
             field(root, "grid", &at("grid"))?,
             &at("grid"),
-            &["origin_m", "square_m", "figures"],
+            &["origin_m", "world_to_grid", "square_m", "figures"],
         )?;
+        if grid.contains_key("origin_m") && grid.contains_key("world_to_grid") {
+            return Err(format!(
+                "{}.origin_m and {}.world_to_grid cannot both be given",
+                at("grid"),
+                at("grid")
+            ));
+        }
+        let world_to_grid = if let Some(value) = grid.get("world_to_grid") {
+            let path = at("grid.world_to_grid");
+            let t = object(value, &path, &["a_m", "a_grid", "b_m", "b_grid"])?;
+            Some(WorldToGrid {
+                a_m: read(t, "a_m", &format!("{path}.a_m"))?,
+                a_grid: read(t, "a_grid", &format!("{path}.a_grid"))?,
+                b_m: read(t, "b_m", &format!("{path}.b_m"))?,
+                b_grid: read(t, "b_grid", &format!("{path}.b_grid"))?,
+            })
+        } else {
+            None
+        };
         let sheet = Self {
             name: read(root, "name", &at("name"))?,
             image: read(root, "image", &at("image"))?,
@@ -87,9 +131,29 @@ impl MapSheet {
                 b_px: read(transform, "b_px", &at("world_to_image.b_px"))?,
             },
             grid: MapGrid {
-                origin_m: read(grid, "origin_m", &at("grid.origin_m"))?,
+                origin_m: if world_to_grid.is_none() {
+                    Some(read(grid, "origin_m", &at("grid.origin_m"))?)
+                } else {
+                    None
+                },
+                world_to_grid,
                 square_m: read(grid, "square_m", &at("grid.square_m"))?,
                 figures: read(grid, "figures", &at("grid.figures"))?,
+            },
+            font: if let Some(value) = root.get("font") {
+                let path = at("font");
+                let font = object(value, &path, &["image", "chars", "height"])?;
+                Some(BitmapFont {
+                    image: read(font, "image", &format!("{path}.image"))?,
+                    chars: read(font, "chars", &format!("{path}.chars"))?,
+                    height: if font.contains_key("height") {
+                        read(font, "height", &format!("{path}.height"))?
+                    } else {
+                        DEFAULT_FONT_HEIGHT
+                    },
+                })
+            } else {
+                None
             },
         };
         sheet.validate().map_err(|what| under(prefix, what))?;
@@ -102,6 +166,9 @@ impl MapSheet {
             return Err(
                 "name must be a plain name of 1 to 64 ASCII letters, digits, `-` or `_`".into(),
             );
+        }
+        if let Some(font) = &self.font {
+            font.validate().map_err(|e| e.to_string())?;
         }
         if self.image.is_empty()
             || self.image.starts_with('/')
@@ -119,11 +186,50 @@ impl MapSheet {
             ("world_to_image.b", t.b),
             ("world_to_image.a_px", t.a_px),
             ("world_to_image.b_px", t.b_px),
-            ("grid.origin_m", self.grid.origin_m),
         ] {
             if !point.iter().all(|v| v.is_finite()) {
                 return Err(format!("{field} must contain finite numbers"));
             }
+        }
+        match (&self.grid.origin_m, &self.grid.world_to_grid) {
+            (Some(_), Some(_)) => {
+                return Err("grid.origin_m and grid.world_to_grid cannot both be given".into());
+            }
+            (None, None) => {
+                return Err("grid.origin_m is required without grid.world_to_grid".into());
+            }
+            (Some(origin), None) if !origin.iter().all(|v| v.is_finite()) => {
+                return Err("grid.origin_m must contain finite numbers".into());
+            }
+            (_, Some(g)) => {
+                for (field, point) in [
+                    ("grid.world_to_grid.a_m", g.a_m),
+                    ("grid.world_to_grid.b_m", g.b_m),
+                    ("grid.world_to_grid.a_grid", g.a_grid),
+                    ("grid.world_to_grid.b_grid", g.b_grid),
+                ] {
+                    if !point.iter().all(|v| v.is_finite()) {
+                        return Err(format!("{field} must contain finite numbers"));
+                    }
+                }
+                let [x, z] = delta(g.a_m, g.b_m);
+                let [e, n] = delta(g.a_grid, g.b_grid);
+                let world = x.phypot(z);
+                let grid = e.phypot(n);
+                if !world.is_finite() || world == 0.0 {
+                    return Err(
+                        "grid.world_to_grid.b_m must be distinct from a_m, at a finite distance"
+                            .into(),
+                    );
+                }
+                if !grid.is_finite() || grid == 0.0 {
+                    return Err("grid.world_to_grid.b_grid must be distinct from a_grid, at a finite distance".into());
+                }
+                if !(0.9..=1.1).contains(&(grid / world)) {
+                    return Err("grid.world_to_grid.b_grid gives a scale outside 0.9 to 1.1".into());
+                }
+            }
+            _ => {}
         }
         let world = delta(t.a, t.b);
         let image = delta(t.a_px, t.b_px);
@@ -162,11 +268,45 @@ impl MapSheet {
         transform(&self.world_to_image, [u, v], true)
     }
 
+    /// Maps world metres to grid easting and northing.
+    pub fn world_to_grid(&self, x: f64, z: f64) -> [f64; 2] {
+        if let Some(g) = &self.grid.world_to_grid {
+            similarity(
+                [g.a_m[0], -g.a_m[1]],
+                [g.b_m[0], -g.b_m[1]],
+                g.a_grid,
+                g.b_grid,
+                [x, -z],
+            )
+        } else if let Some([ox, oz]) = self.grid.origin_m {
+            [x - ox, oz - z]
+        } else {
+            [f64::NAN; 2]
+        }
+    }
+
+    /// Maps grid easting and northing to world metres.
+    pub fn grid_to_world(&self, e: f64, n: f64) -> [f64; 2] {
+        if let Some(g) = &self.grid.world_to_grid {
+            let [x, north] = similarity(
+                g.a_grid,
+                g.b_grid,
+                [g.a_m[0], -g.a_m[1]],
+                [g.b_m[0], -g.b_m[1]],
+                [e, n],
+            );
+            [x, -north]
+        } else if let Some([ox, oz]) = self.grid.origin_m {
+            [ox + e, oz - n]
+        } else {
+            [f64::NAN; 2]
+        }
+    }
+
     /// A zero-padded grid figure, truncated at its resolution and wrapped every 100 km.
     /// Returns an empty string for non-finite inputs or an invalid grid.
     pub fn grid_reference(&self, x: f64, z: f64) -> String {
-        let [ox, oz] = self.grid.origin_m;
-        if ![x, z, ox, oz].into_iter().all(f64::is_finite) {
+        if ![x, z].into_iter().all(f64::is_finite) {
             return String::new();
         }
         let (width, resolution) = match self.grid.figures {
@@ -176,8 +316,18 @@ impl MapSheet {
             10 => (5, 1.0),
             _ => return String::new(),
         };
-        let easting = wrapped_delta(x, ox);
-        let northing = wrapped_delta(oz, z);
+        let (easting, northing) = if let Some([ox, oz]) = self.grid.origin_m {
+            if ![ox, oz].into_iter().all(f64::is_finite) {
+                return String::new();
+            }
+            (wrapped_delta(x, ox), wrapped_delta(oz, z))
+        } else {
+            let [e, n] = self.world_to_grid(x, z);
+            if ![e, n].into_iter().all(f64::is_finite) {
+                return String::new();
+            }
+            (wrapped_delta(e, 0.0), wrapped_delta(n, 0.0))
+        };
         let east = (easting / resolution).floor() as u32;
         let north = (northing / resolution).floor() as u32;
         format!("{east:0width$}{north:0width$}")
@@ -256,6 +406,16 @@ fn transform(t: &WorldToImage, point: [f64; 2], inverse: bool) -> [f64; 2] {
     } else {
         (t.a, t.b, t.a_px, t.b_px)
     };
+    similarity(from_a, from_b, to_a, to_b, point)
+}
+
+fn similarity(
+    from_a: [f64; 2],
+    from_b: [f64; 2],
+    to_a: [f64; 2],
+    to_b: [f64; 2],
+    point: [f64; 2],
+) -> [f64; 2] {
     let [fx, fy] = delta(from_a, from_b);
     let [tx, ty] = delta(to_a, to_b);
     let from_len = fx.phypot(fy);

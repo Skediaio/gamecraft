@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
+use gamecraft_math::Portable;
 use gamecraft_project::{MapSheet, bearing, distance_m};
 use serde_json::{Value, json};
 
@@ -79,6 +80,126 @@ fn grid_precision_truncation_and_wrap() {
     assert_eq!(map.grid_reference(999.99, 2000.01), "9999999999");
     assert_eq!(map.grid_reference(1000.0, 2000.0), "0000000000");
     assert_eq!(map.grid_reference(f64::NAN, 0.0), "");
+}
+
+#[test]
+fn grid_frame_parses_and_rejects_bad_control_points() {
+    let mut value = sheet();
+    value["grid"] = json!({
+        "world_to_grid": {"a_m": [0, 0], "a_grid": [0, 0],
+                          "b_m": [1000, 0], "b_grid": [1000, 0]},
+        "square_m": 1000, "figures": 10
+    });
+    let map = parse(&value);
+    assert_eq!(parse(&serde_json::to_value(&map).unwrap()), map);
+    for (field, replacement, expected) in [
+        ("b_m", json!([0, 0]), "world_to_grid.b_m"),
+        ("b_grid", json!([0, 0]), "world_to_grid.b_grid"),
+        ("b_grid", json!([1200, 0]), "world_to_grid"),
+        ("a_grid", json!([null, 0]), "world_to_grid.a_grid"),
+    ] {
+        let mut bad = value.clone();
+        bad["grid"]["world_to_grid"][field] = replacement;
+        let error = MapSheet::parse(&bad.to_string()).unwrap_err();
+        assert!(error.contains(expected), "{error}");
+    }
+    value["grid"]["origin_m"] = json!([0, 0]);
+    let error = MapSheet::parse(&value.to_string()).unwrap_err();
+    assert!(
+        error.contains("origin_m") && error.contains("world_to_grid"),
+        "{error}"
+    );
+}
+
+#[test]
+fn rotated_grid_coordinates_and_references_at_sheet_corners() {
+    let theta = 1.5_f64.to_radians();
+    let (sin, cos) = theta.psin_cos();
+    let mut value = sheet();
+    value["world_to_image"] = json!({
+        "a": [0, 0], "a_px": [0, 0], "b": [10000, 0], "b_px": [1000, 0]
+    });
+    value["grid"] = json!({
+        "world_to_grid": {"a_m": [5000, 5000], "a_grid": [50000, 50000],
+            "b_m": [6000, 5000], "b_grid": [50000.0 + 1000.0*cos, 50000.0 + 1000.0*sin]},
+        "square_m": 1000, "figures": 10
+    });
+    let map = parse(&value);
+    for (u, v) in [(0.0, 0.0), (1000.0, 0.0), (1000.0, 1000.0), (0.0, 1000.0)] {
+        let [x, z] = map.image_to_world(u, v);
+        let east = 50000.0 + cos * (x - 5000.0) + sin * (z - 5000.0);
+        let north = 50000.0 + sin * (x - 5000.0) - cos * (z - 5000.0);
+        let [actual_e, actual_n] = map.world_to_grid(x, z);
+        assert!((actual_e - east).abs() < 0.01 && (actual_n - north).abs() < 0.01);
+        assert!((actual_e - (50000.0 + x - 5000.0)).abs() > 100.0);
+        assert_eq!(
+            map.grid_reference(x, z),
+            format!("{:05}{:05}", east.floor() as u32, north.floor() as u32)
+        );
+        close(map.grid_to_world(actual_e, actual_n), [x, z]);
+    }
+}
+
+#[test]
+fn grid_frame_validates_programmatic_nonfinite_and_manifest_paths() {
+    let mut value = sheet();
+    value["grid"] = json!({"world_to_grid": {
+        "a_m": [0, 0], "b_m": [1000, 0], "a_grid": [0, 0], "b_grid": [1000, 0]
+    }, "square_m": 1000, "figures": 6});
+    for (field, expected) in [
+        ("a_m", "a_m"),
+        ("b_m", "b_m"),
+        ("a_grid", "a_grid"),
+        ("b_grid", "b_grid"),
+    ] {
+        let mut map = parse(&value);
+        let frame = map.grid.world_to_grid.as_mut().unwrap();
+        match field {
+            "a_m" => frame.a_m[0] = f64::NAN,
+            "b_m" => frame.b_m[0] = f64::INFINITY,
+            "a_grid" => frame.a_grid[0] = f64::NAN,
+            _ => frame.b_grid[0] = f64::INFINITY,
+        }
+        assert!(
+            map.validate()
+                .unwrap_err()
+                .contains(&format!("grid.world_to_grid.{expected}"))
+        );
+    }
+    value["grid"]["world_to_grid"]["b_grid"] = json!([1200, 0]);
+    let manifest =
+        json!({"gamecraft_pack": 1, "id": "land", "worlds": ["valley"], "maps": [value]});
+    let error = Manifest::parse(&manifest.to_string(), "pack.json")
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("maps[0].grid.world_to_grid.b_grid"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_sheet_font_round_trips_and_names_invalid_fields() {
+    let mut value = sheet();
+    value["font"] = json!({"image": "ui/font.png", "chars": "0123456789 °", "height": 0.05});
+    let map = parse(&value);
+    assert_eq!(parse(&serde_json::to_value(&map).unwrap()), map);
+    let manifest =
+        json!({"gamecraft_pack": 1, "id": "land", "worlds": ["valley"], "maps": [value.clone()]});
+    let parsed = Manifest::parse(&manifest.to_string(), "pack.json").unwrap();
+    assert!(parsed.map_images().contains(&"ui/font.png"));
+    for (field, invalid) in [
+        ("chars", json!("01\t")),
+        ("image", json!("../bad.png")),
+        ("height", json!(0)),
+    ] {
+        let mut bad = manifest.clone();
+        bad["maps"][0]["font"][field] = invalid;
+        let error = Manifest::parse(&bad.to_string(), "pack.json")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(&format!("maps[0].font.{field}")), "{error}");
+    }
 }
 
 #[test]

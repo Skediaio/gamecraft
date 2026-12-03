@@ -346,7 +346,7 @@ only when set, so a world without one keeps its text and its hash):
 | `raise_s` | the time the view takes to raise and to lower, eased (the field of view and the opacity of everything drawn follow it) | 0.35 s |
 | `needle` | a compass card: `image` (a square image, its north mark up), `centre` `[x, y]` and `radius` (shares of the picture's width and height; the card is twice `radius` of the height across), `turns_with`: `heading`, and `settle_s` (*The card*) | none |
 | `readouts` | up to 16 values drawn as text at `at` `[x, y]` (shares of the picture), in a `format` of zeros: `"000"` zero-pads to three digits, `"0000.0"` rounds to one decimal | none |
-| `font` | the readouts' bitmap font: `image` (its `chars` in a row, each one cell), `chars` (1 to 64 distinct printable ASCII characters), `height` (a share of the picture's height); needed when there is a readout | `height` 0.04 |
+| `font` | the readouts' bitmap font: `image` (its `chars` in a row, each one cell), `chars` (1 to 64 distinct printable ASCII characters including space, or `°`), `height` (a share of the picture's height); needed when there is a readout | `height` 0.04 |
 
 A readout's `value` is one of `heading_deg`, `heading_mils` (6400 to the turn), `position_x`,
 `position_z`, all of the followed character. `grid` is refused: a grid reference is a map

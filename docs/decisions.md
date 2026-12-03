@@ -8,6 +8,13 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-02: A map grid may have its own similarity frame
+
+Two corresponding world and grid points define a grid's rotation, uniform scale and offset;
+the axis-aligned origin remains the alternative. A projected grid is locally conformal, so a
+similarity suffices without the shear and independent axis scales of a full affine transform.
+The scale is limited to 0.9 through 1.1 because both frames are in metres.
+
 ### 2026-12-02: A lamp is metered by what it lights, and a spot's strength is candela along its beam or lumens in its cone
 
 The first game asked for lamps that read right on a moonless night: a weapon light of 60 to
