@@ -12,7 +12,7 @@
     clippy::indexing_slicing
 )]
 
-mod common;
+use crate::common;
 
 use common::{load_one, pack, packs};
 use gamecraft_project::{Manifest, Project};

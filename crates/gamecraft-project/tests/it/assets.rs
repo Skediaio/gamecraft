@@ -9,7 +9,7 @@
     clippy::indexing_slicing
 )]
 
-mod common;
+use crate::common;
 
 use common::{pack, packs};
 use gamecraft_project::textures::pack_glb;
@@ -18,8 +18,8 @@ use gamecraft_project::{
     model::{references, resolve_uri, split_glb},
 };
 
-const CRATE: &[u8] = include_bytes!("../../../examples/assets-demo/assets/models/crate.glb");
-const FENCE: &[u8] = include_bytes!("../../../examples/assets-demo/assets/models/fence.glb");
+const CRATE: &[u8] = include_bytes!("../../../../examples/assets-demo/assets/models/crate.glb");
+const FENCE: &[u8] = include_bytes!("../../../../examples/assets-demo/assets/models/fence.glb");
 
 const CC0: &str = r#"{"license": "CC0-1.0", "author": "The GameCraft project", "source_url": "https://example.org/crate", "title": "Wooden crate"}"#;
 const CCBY: &str = r#"{"license": "CC-BY-4.0", "author": "Ada", "source_url": "https://example.org/fence", "title": "Fence", "changes": "Scaled to metres"}"#;

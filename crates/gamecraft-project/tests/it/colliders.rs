@@ -14,7 +14,7 @@
     clippy::disallowed_methods
 )]
 
-mod common;
+use crate::common;
 
 use common::gltf::{Mesh, Model, Node};
 use gamecraft_project::inspect;
@@ -23,7 +23,7 @@ use gamecraft_project::model::{
 };
 use gamecraft_world::ModelBox;
 
-const CRATE: &[u8] = include_bytes!("../../../examples/assets-demo/assets/models/crate.glb");
+const CRATE: &[u8] = include_bytes!("../../../../examples/assets-demo/assets/models/crate.glb");
 
 /// Within a micrometre: the test models' vertices are `f32` (0.15 is not exact there).
 fn close(a: f64, b: f64) -> bool {

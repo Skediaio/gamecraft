@@ -11,7 +11,7 @@
     clippy::indexing_slicing
 )]
 
-mod common;
+use crate::common;
 
 use common::gltf::{Mesh, Model, Node};
 use gamecraft_project::lod;
@@ -146,7 +146,7 @@ fn a_socket_declares_the_nodes_a_mount_on_it_hides() {
     assert_eq!(s.nodes, bare.nodes);
     assert!(bare.sockets["muzzle_thread"].hides.is_empty());
     // The crate of the demo has one named node and no socket.
-    let crate_: &[u8] = include_bytes!("../../../examples/assets-demo/assets/models/crate.glb");
+    let crate_: &[u8] = include_bytes!("../../../../examples/assets-demo/assets/models/crate.glb");
     let s = gamecraft_project::inspect(crate_, &|_: &str| None).unwrap();
     assert!(!s.nodes.is_empty(), "{:?}", s.nodes);
     assert!(s.sockets.is_empty());

@@ -10,7 +10,7 @@
     clippy::indexing_slicing
 )]
 
-mod common;
+use crate::common;
 
 use common::{apply, canonical, load_one, pack, pack_of, packs, village};
 use gamecraft_project::{Manifest, PackSource, Project, dependency_order};

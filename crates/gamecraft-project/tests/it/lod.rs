@@ -11,7 +11,7 @@
     clippy::disallowed_methods
 )]
 
-mod common;
+use crate::common;
 
 use common::gltf::{Mesh, Model, Node};
 use gamecraft_project::inspect;
@@ -20,7 +20,7 @@ use gamecraft_project::lod::{
 };
 use serde_json::json;
 
-const CRATE: &[u8] = include_bytes!("../../../examples/assets-demo/assets/models/crate.glb");
+const CRATE: &[u8] = include_bytes!("../../../../examples/assets-demo/assets/models/crate.glb");
 
 fn close(a: f64, b: f64) -> bool {
     (a - b).abs() <= 1e-9 * b.abs().max(1.0)

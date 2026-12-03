@@ -10,7 +10,7 @@
     clippy::indexing_slicing
 )]
 
-mod common;
+use crate::common;
 
 use common::{apply, pack, pack_of, packs, village};
 use gamecraft_project::{PackSource, Project, TERRAIN_EDITS_FORMAT};

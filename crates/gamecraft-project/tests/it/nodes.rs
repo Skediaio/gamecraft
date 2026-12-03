@@ -14,7 +14,7 @@
     clippy::disallowed_methods
 )]
 
-mod common;
+use crate::common;
 
 use common::gltf::{Mesh, Model, Node};
 

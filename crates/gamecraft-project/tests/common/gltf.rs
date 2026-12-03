@@ -1,7 +1,13 @@
 //! Small glTF models built for a test: meshes of unit cubes side by side, nodes with names,
 //! extensions and extras, packed into a GLB.
 
-#![allow(dead_code, clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    dead_code,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 
 use gamecraft_project::textures::pack_glb;
 use serde_json::{Value, json};

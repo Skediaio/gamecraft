@@ -264,7 +264,7 @@ fn invalid_fields_are_refused_by_deserialization_and_named() {
 
 // ---- the sheets a pack declares, and the player's private notes ----
 
-mod common;
+use crate::common;
 
 use common::{pack, packs};
 use gamecraft_project::{Manifest, MapNotes, Project};

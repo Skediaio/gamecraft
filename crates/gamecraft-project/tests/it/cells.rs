@@ -8,7 +8,7 @@
     clippy::indexing_slicing
 )]
 
-mod common;
+use crate::common;
 
 use common::{apply, canonical, load_one, pack_of};
 use gamecraft_project::{Cell, DEFAULT_CELL_SIZE_M, PackSource, Project, cells_in_area};

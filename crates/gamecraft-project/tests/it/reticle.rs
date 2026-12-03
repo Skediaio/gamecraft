@@ -12,7 +12,7 @@
     clippy::indexing_slicing
 )]
 
-mod common;
+use crate::common;
 
 use common::gltf::{Mesh, Model, Node};
 use gamecraft_project::Reticle;

@@ -14,7 +14,7 @@
     clippy::disallowed_methods
 )]
 
-mod common;
+use crate::common;
 
 use common::gltf::{Mesh, Model, Node};
 use gamecraft_math::{DMat4, DQuat, DVec3};
@@ -138,7 +138,7 @@ fn a_name_used_twice_keeps_the_first_and_a_node_outside_the_scene_is_no_socket()
     let s = m.inspect().unwrap();
     assert!(s.sockets.is_empty(), "{:?}", s.sockets);
     // The crate and the models of the demo: no sockets.
-    let crate_: &[u8] = include_bytes!("../../../examples/assets-demo/assets/models/crate.glb");
+    let crate_: &[u8] = include_bytes!("../../../../examples/assets-demo/assets/models/crate.glb");
     assert!(inspect(crate_, &|_: &str| None).unwrap().sockets.is_empty());
 }
 

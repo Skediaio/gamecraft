@@ -1,5 +1,11 @@
 //! Helpers shared by the tests of projects and packs.
-#![allow(dead_code, clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    dead_code,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 
 use gamecraft_project::{PackSource, Project, SavePlan};
 use gamecraft_world::{

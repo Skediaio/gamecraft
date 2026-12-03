@@ -19,8 +19,8 @@ use gamecraft_project::textures::{
 };
 use serde_json::{Value, json};
 
-const CRATE: &[u8] = include_bytes!("../../../examples/assets-demo/assets/models/crate.glb");
-const FENCE: &[u8] = include_bytes!("../../../examples/assets-demo/assets/models/fence.glb");
+const CRATE: &[u8] = include_bytes!("../../../../examples/assets-demo/assets/models/crate.glb");
+const FENCE: &[u8] = include_bytes!("../../../../examples/assets-demo/assets/models/fence.glb");
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
 
 fn none(_: &str) -> Option<Vec<u8>> {
