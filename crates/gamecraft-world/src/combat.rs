@@ -19,6 +19,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
 /// The default of [`Launcher::penetrator`]: a plain lead-core ball round.
 fn one() -> f64 {
     1.0
@@ -181,6 +185,18 @@ pub struct Launcher {
     /// Runs of ammunition in firing order, repeated through the magazine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pattern: Option<Vec<AmmoRun>>,
+    /// Whether the weapon keeps one round in its chamber besides the magazine's (a 30-round
+    /// magazine and one in the chamber make 31): fired first, fed from the magazine again
+    /// after every shot. Only a fed launcher, one on an item with a magazine well, has a
+    /// chamber (`docs/design/inventory.md`, *Weapons*); the simulation reports the round as
+    /// `chambered`. Written only when set. Default false.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub chamber: bool,
+    /// Seconds a reload takes when the weapon is empty (no round in the magazine or the
+    /// chamber), 0 to 3600; a reload of a weapon with rounds left takes `reload_s`. Only a fed
+    /// launcher takes it. Left out: `reload_s` for both. Written only when set. Default none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reload_empty_s: Option<f64>,
 }
 
 /// Most weapons a character can carry.
@@ -451,11 +467,17 @@ impl Default for Launcher {
             ammo: None,
             loadout: None,
             pattern: None,
+            chamber: false,
+            reload_empty_s: None,
         }
     }
 }
 
 impl Launcher {
+    /// The `magazine` of a launcher that says none: what a fed launcher must leave alone,
+    /// its capacity being its magazine item's.
+    pub const DEFAULT_MAGAZINE: u32 = 10;
+
     /// The shots of one burst when `burst_shots` is left out.
     pub const DEFAULT_BURST_SHOTS: u32 = 3;
 
@@ -539,6 +561,15 @@ impl Launcher {
             LAUNCHER_TIME_MAX_S,
             " seconds",
         )?;
+        if let Some(seconds) = self.reload_empty_s {
+            ctx.range(
+                "launcher.reload_empty_s",
+                seconds,
+                0.0,
+                LAUNCHER_TIME_MAX_S,
+                " seconds",
+            )?;
+        }
         ctx.range(
             "launcher.damage_per_joule",
             self.damage_per_joule,

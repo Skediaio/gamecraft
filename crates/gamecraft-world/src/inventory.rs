@@ -362,6 +362,15 @@ impl Magazine {
         self.effective_rounds().iter().map(|r| u64::from(r.n)).sum()
     }
 
+    /// [`Magazine::round_top`] by reference, for a caller that keeps the magazine borrowed.
+    pub fn round_top_str(&self) -> Option<&str> {
+        match (&self.rounds, &self.pattern) {
+            (Some(rounds), _) => rounds.first().map(|r| r.ammo.as_str()),
+            (None, Some(pattern)) => pattern.first().map(|r| r.ammo.as_str()),
+            (None, None) => None,
+        }
+    }
+
     /// The ammunition of the round that fires first; `None` when empty.
     pub fn round_top(&self) -> Option<String> {
         match (&self.rounds, &self.pattern) {
@@ -534,9 +543,65 @@ pub struct Container {
     /// a character is `down`, which the transfer commands of a later slice read).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lootable: Option<Lootable>,
+    /// The weapon slot whose item is in the hands, by name: held is a state, not a place, the
+    /// item stays in its slot. Left out: empty hands. The simulation moves it when a switch
+    /// ends. Names a slot with a `weapon_key`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub held: Option<String>,
+    /// The slots a reload takes a magazine from, searched in this order (a vest's magazine
+    /// pouches, never the assault pack): each is a slot name, looked up in this container and
+    /// then in the containers of the items in its slots (a worn vest). Default none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub reload_from: Vec<String>,
+    /// What a reload does with the magazine it took out when it is empty: `drop` (to the
+    /// ground, the default) or `keep` (back into a slot like any other). Written only when
+    /// it is not `drop`.
+    #[serde(skip_serializing_if = "ReloadEmpty::is_drop")]
+    pub reload_empty: ReloadEmpty,
+}
+
+/// What a reload does with an empty magazine ([`Container::reload_empty`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReloadEmpty {
+    /// It falls to the ground. The default.
+    #[default]
+    Drop,
+    /// It goes back into a slot, like a magazine with rounds left.
+    Keep,
+}
+
+impl ReloadEmpty {
+    fn is_drop(&self) -> bool {
+        matches!(self, ReloadEmpty::Drop)
+    }
+
+    /// The name as in JSON.
+    pub fn name(self) -> &'static str {
+        match self {
+            ReloadEmpty::Drop => "drop",
+            ReloadEmpty::Keep => "keep",
+        }
+    }
 }
 
 impl Container {
+    /// Whether any slot is a weapon slot (has a `weapon_key`).
+    pub fn has_weapon_slots(&self) -> bool {
+        self.slots.iter().any(|s| s.weapon_key.is_some())
+    }
+
+    /// The weapon slots in key order: each slot with a `weapon_key`, by that key.
+    pub fn weapon_slots(&self) -> Vec<&Slot> {
+        let mut slots: Vec<&Slot> = self
+            .slots
+            .iter()
+            .filter(|s| s.weapon_key.is_some())
+            .collect();
+        slots.sort_by_key(|s| s.weapon_key);
+        slots
+    }
+
     pub(crate) fn validate(&self, ctx: Ctx) -> Result<(), WorldError> {
         if self.slots.len() > SLOTS_MAX {
             return Err(ctx.invalid(
@@ -618,6 +683,37 @@ impl Container {
                     format!("{at}.items"),
                     format!("{} items", slot.items.len()),
                     format!("a slot lists at most {SLOT_COUNT_MAX} items"),
+                ));
+            }
+        }
+        if let Some(held) = &self.held
+            && !self
+                .slot(held)
+                .is_some_and(|slot| slot.weapon_key.is_some())
+        {
+            return Err(ctx.invalid(
+                "container.held",
+                format!("{held:?}"),
+                "the name of a weapon slot of the container (a slot with a `weapon_key`), or \
+                 null for empty hands",
+            ));
+        }
+        if self.reload_from.len() > SLOTS_MAX {
+            return Err(ctx.invalid(
+                "container.reload_from",
+                format!("{} slots", self.reload_from.len()),
+                format!("at most {SLOTS_MAX} slot names"),
+            ));
+        }
+        for (i, name) in self.reload_from.iter().enumerate() {
+            if !is_tag(name) {
+                return Err(tag_error(ctx, format!("container.reload_from[{i}]"), name));
+            }
+            if self.reload_from.iter().take(i).any(|before| before == name) {
+                return Err(ctx.invalid(
+                    format!("container.reload_from[{i}]"),
+                    format!("{name:?}"),
+                    "a slot is named once; remove the repeat",
                 ));
             }
         }

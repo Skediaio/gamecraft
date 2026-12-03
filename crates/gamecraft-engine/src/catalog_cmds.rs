@@ -858,6 +858,23 @@ const LAUNCHER_FIELDS: &[Field] = &[
          one chosen. A character starts on the setting that is its `zero_m` when the list has \
          it, else on the first. Written only when set: without a list `zero_m` stands, fixed.",
     ),
+    field(
+        "chamber",
+        "boolean",
+        None,
+        "Whether the weapon keeps one round in its chamber besides the magazine's (30 and one \
+         make 31): fired first, fed from the magazine again after every shot; the state reports \
+         it as `chambered`. Only a launcher on an item with a magazine well (a container slot \
+         named `well`) has a chamber; on any other it does nothing. Written only when set. Default false.",
+    ),
+    field(
+        "reload_empty_s",
+        "number",
+        Some("s"),
+        "Seconds a reload takes when the weapon is empty (no round in the magazine or the \
+         chamber), 0 to 3600; a reload with rounds left takes `reload_s`. Only a launcher on an \
+         item with a magazine well uses it. Written only when set. Default `reload_s`.",
+    ),
 ];
 
 const HEALTH_FIELDS: &[Field] = &[
@@ -1048,7 +1065,7 @@ const KINDS: &[Kind] = &[
                   gravity, G7 drag, air density and wind, and hit terrain, shapes and characters.",
         fields: LAUNCHER_FIELDS,
         minimal: || json!({"type": "launcher"}),
-        example: || json!({"type": "launcher", "muzzle_velocity_mps": 790, "mass_kg": 0.0109, "ballistic_coefficient": 200, "dispersion_mrad": 0.3, "rate_s": 1.2, "magazine": 5, "reload_s": 3, "sight_height_m": 0.065, "zero_m": 300, "zeros_m": [100, 300], "fire_modes": ["semi", "auto"], "burst_shots": 3, "diameter_mm": 5.7, "penetrator": 0.6, "tissue_depth_m": 0.25, "sound_db": 160, "fragmentation": {"reliable_above_mps": 823, "none_below_mps": 762, "after_depth_m": 0.12, "fragments": 4, "point_share": 0.6, "spread_m": 0.07, "fragment_depth_m": 0.08}, "sound_event": "rifle.shot"}),
+        example: || json!({"type": "launcher", "chamber": true, "reload_empty_s": 2.5, "muzzle_velocity_mps": 790, "mass_kg": 0.0109, "ballistic_coefficient": 200, "dispersion_mrad": 0.3, "rate_s": 1.2, "magazine": 5, "reload_s": 3, "sight_height_m": 0.065, "zero_m": 300, "zeros_m": [100, 300], "fire_modes": ["semi", "auto"], "burst_shots": 3, "diameter_mm": 5.7, "penetrator": 0.6, "tissue_depth_m": 0.25, "sound_db": 160, "fragmentation": {"reliable_above_mps": 823, "none_below_mps": 762, "after_depth_m": 0.12, "fragments": 4, "point_share": 0.6, "spread_m": 0.07, "fragment_depth_m": 0.08}, "sound_event": "rifle.shot"}),
     },
     Kind {
         kind: "weapons",
@@ -1221,7 +1238,8 @@ const KINDS: &[Kind] = &[
         summary: "The ordered rounds of a magazine or a belt, on an item: a run list whose first \
                   entry fires first, at most `capacity` rounds. The mass of its rounds is added \
                   to the item's, from each round's `cartridge_mass_kg` in the ammunition catalog. \
-                  Not yet connected to a launcher's own magazine.",
+                  Put into the `well` slot of a weapon item, it is the magazine its launcher fires \
+                  from: a shot takes the front round and flies with its card.",
         fields: MAGAZINE_FIELDS,
         minimal: || json!({"type": "magazine"}),
         example: || json!({"type": "magazine", "capacity": 30, "rounds": [{"ammo": "ball", "n": 25}, {"ammo": "tracer", "n": 5}], "feed": "belt", "pattern": [{"ammo": "ball", "n": 4}, {"ammo": "tracer", "n": 1}]}),
@@ -1235,7 +1253,7 @@ const KINDS: &[Kind] = &[
                   inside themselves. inventory.get lists one.",
         fields: CONTAINER_FIELDS,
         minimal: || json!({"type": "container"}),
-        example: || json!({"type": "container", "slots": [{"name": "mag_1", "accepts": {"all": ["mag.a"]}, "max_count": 2, "access_s": 0.8}, {"name": "main", "accepts": {"none": ["worn"]}, "max_volume_l": 25, "max_mass_kg": 20, "access_s": 4}], "lootable": "always"}),
+        example: || json!({"type": "container", "slots": [{"name": "mag_1", "accepts": {"all": ["mag.a"]}, "max_count": 2, "access_s": 0.8}, {"name": "primary", "weapon_key": 1}, {"name": "main", "accepts": {"none": ["worn"]}, "max_volume_l": 25, "max_mass_kg": 20, "access_s": 4}], "held": "primary", "reload_from": ["mag_1"], "reload_empty": "keep", "lootable": "always"}),
     },
 ];
 
@@ -1340,6 +1358,29 @@ const CONTAINER_FIELDS: &[Field] = &[
          slot); `hidden` (a screen leaves it out); `items`, the ids of the items in it in order, \
          which is where an item is (instance data: inventory.move and inventory.spawn write it). \
          Default none.",
+    ),
+    field(
+        "held",
+        "string|null",
+        None,
+        "The weapon slot (a slot with a `weapon_key`) whose item is in the hands, by name: held \
+         is a state, the item stays in its slot. Left out: empty hands. The simulation sets it \
+         when a switch ends. Written only when set.",
+    ),
+    field(
+        "reload_from",
+        "[name, ...]",
+        None,
+        "The slots a reload takes a magazine from, searched in this order: the character's own \
+         slot of that name, then those of the items it wears (a vest's pouches). Names, not \
+         ids; at most 64, each once. Default none.",
+    ),
+    field(
+        "reload_empty",
+        "\"drop\"|\"keep\"",
+        None,
+        "What a reload does with an empty magazine: `drop` lets it fall (an item on the ground), \
+         `keep` puts it away like any other. Written only when it is `keep`. Default `drop`.",
     ),
     field(
         "lootable",

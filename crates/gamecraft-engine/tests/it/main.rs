@@ -72,6 +72,7 @@ mod vault;
 mod view_cmds;
 mod walk;
 mod water;
+mod weapon_kit;
 mod weapons;
 mod window_cost;
 mod world_cmds;

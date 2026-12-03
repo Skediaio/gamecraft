@@ -745,9 +745,10 @@ mechanisms, a pack the things. In five slices, each a showcase release:
    carried mass summed in a fixed order, `inventory.get`, `inventory.spawn`, `inventory.move`
    and `inventory.remove` for a game master; `entity.get` tells where an item is. An
    ammunition card may give `cartridge_mass_kg`.
-2. **Several weapons and switching**: the launcher on the held item and its magazine well,
-   weapon slots on keys, switching with draw and holster times, reload from named slots,
-   the round order per shot, a round in the chamber; a world of today keeps its hashes.
+2. **Several weapons and switching**, done 2026-12-03 (`design/inventory.md`, *Weapons*): the
+   launcher on the held item and its magazine well, weapon slots on keys, switching with
+   draw and holster times, reload from named slots, the round order per shot, a round in the
+   chamber; a world of today keeps its hashes.
 3. **Transfer, loot and weight**: moves by a character with reach, time and a queue, pick up,
    drop, find, a down body as a lootable container, events and trigger patterns, and the
    carried load as a curve on speed, sway and fatigue.

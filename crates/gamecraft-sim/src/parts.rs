@@ -86,6 +86,18 @@ pub struct Loose {
     /// picture takes to hand the part over from the drawn weapon's port in the first person
     /// (`docs/design/clips.md`, *Loose parts*). Not hashed: it follows from the shot.
     pub outlet: Outlet,
+    /// The magazine item the part stands for: when the part rests or its life ends, the item
+    /// is put on the ground there ([`Rested`]). `None` for a part that is only a picture.
+    pub item: Option<EntityId>,
+}
+
+/// A loose part that stood for an item and is over: where the item goes.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Rested {
+    /// The item.
+    pub item: EntityId,
+    /// Where the part lay, world metres.
+    pub position: [f64; 3],
 }
 
 /// Where a loose part came out of its weapon, as the simulation had it at the shot.
@@ -115,6 +127,9 @@ pub(crate) struct Thrown {
     /// The case asset of the round the shot fired, when it has one: the part is its node
     /// (`node`, else the launcher's `ejects.node`) of that asset, not of the weapon's model.
     pub case_of: Option<AmmoCase>,
+    /// The magazine item this part stands for, taken out of the world while it flies and put
+    /// on the ground where the part rests (`crate::kit`); `None` for any other part.
+    pub item: Option<EntityId>,
 }
 
 /// What a launcher did in a tick that throws a part: a spent case on a shot, the empty
@@ -160,6 +175,7 @@ pub(crate) fn thrown(shot: ThrowOf) -> impl Iterator<Item = Thrown> {
             carrying: shot.carrying,
             // Only the case of a shot is the round's; a magazine dropped is the launcher's own.
             case_of: shot.case_of.clone().filter(|_| case),
+            item: None,
         }
     }
     let case = shot.ejects.then(|| part(&shot, true));
@@ -229,12 +245,19 @@ pub(crate) struct LooseWorld {
     solids: Vec<EntityId>,
     /// Whether a refusal of the physics was said: once for a run, not once a shot.
     said: bool,
+    /// Items whose part was taken out to make room, waiting to land ([`LooseWorld::step`]).
+    pending_rest: Vec<Rested>,
 }
 
 impl LooseWorld {
     /// Whether nothing is loose.
     pub(crate) fn is_empty(&self) -> bool {
         self.parts.is_empty()
+    }
+
+    /// The id the next part gets: a part was thrown when it moved.
+    pub(crate) fn next_id(&self) -> u64 {
+        self.next_id
     }
 
     /// The loose parts, in id order.
@@ -254,9 +277,9 @@ impl LooseWorld {
         heights: Option<&HeightField>,
         index: &SpatialIndex,
         entity: &Entity,
+        launcher: &Launcher,
         thrown: &Thrown,
     ) -> Option<String> {
-        let launcher = entity.launcher()?;
         // What it throws and how: a case as `ejects` says it, the magazine as `drops` does
         // when it is dropped on what happened.
         let (e_node, socket, speed_mps, spread_deg, spin_rps, mass_kg, life_s, down) =
@@ -427,10 +450,14 @@ impl LooseWorld {
             return self.refused(why.to_string(), thrown.entity);
         }
         self.next_id = id.saturating_add(1);
-        // The most there are is the cap: the oldest goes first.
+        // The most there are is the cap: the oldest goes first (an item it stood for lands
+        // where it lay).
         while self.parts.len() >= gamecraft_world::limits::LOOSE_PARTS_MAX {
-            let oldest = self.parts.first().map(|p| p.id)?;
-            self.take(oldest);
+            let oldest = self.parts.first()?;
+            let (id, item, position) = (oldest.id, oldest.item, oldest.pose.position);
+            self.pending_rest
+                .extend(item.map(|item| Rested { item, position }));
+            self.take(id);
         }
         self.parts.push(Loose {
             id,
@@ -447,6 +474,7 @@ impl LooseWorld {
                 socket: socket.to_string(),
                 pose: outlet,
             },
+            item: thrown.item,
         });
         None
     }
@@ -531,9 +559,10 @@ impl LooseWorld {
     /// Steps the parts one tick and takes out what is over: past its life (`tick` is the tick
     /// that just ended), or no longer at a finite place within the world. The world goes with
     /// the last of them.
-    pub(crate) fn step(&mut self, tick: u64) {
+    pub(crate) fn step(&mut self, tick: u64) -> Vec<Rested> {
+        let mut rested = std::mem::take(&mut self.pending_rest);
         let Some(physics) = self.physics.as_mut() else {
-            return;
+            return rested;
         };
         if physics.has_dynamic() {
             physics.step();
@@ -555,7 +584,20 @@ impl LooseWorld {
                 there = true;
             }
             let over = self.parts.get(index).is_some_and(|p| tick >= p.until_tick);
-            if over || !there {
+            // A part that stands for an item is over as soon as it lies still.
+            let lies = self
+                .parts
+                .get(index)
+                .is_some_and(|p| p.item.is_some() && p.sleeping);
+            if over || !there || lies {
+                if let Some(part) = self.parts.get(index)
+                    && let Some(item) = part.item
+                {
+                    rested.push(Rested {
+                        item,
+                        position: part.pose.position,
+                    });
+                }
                 gone.push(id);
             }
         }
@@ -565,6 +607,7 @@ impl LooseWorld {
         if self.parts.is_empty() {
             self.clear();
         }
+        rested
     }
 
     /// Takes part `id` out: of the world and of the list.
