@@ -213,11 +213,11 @@ pub fn pack_assets(
             .iter()
             .map(|(id, location, assets)| (*id, *location, assets.iter())),
     );
-    check_map_fonts(order.iter().filter_map(|id| manifests.get(id)), &assets)?;
+    check_map_images(order.iter().filter_map(|id| manifests.get(id)), &assets)?;
     Ok(assets)
 }
 
-fn check_map_fonts<'a>(
+fn check_map_images<'a>(
     manifests: impl Iterator<Item = &'a Manifest>,
     assets: &BTreeMap<String, ProjectAsset>,
 ) -> Result<(), ProjectError> {
@@ -226,14 +226,19 @@ fn check_map_fonts<'a>(
         .map(|(index, sheet)| (sheet.name.as_str(), (index, sheet)))
         .collect();
     for (index, sheet) in sheets.into_values() {
-        if assets
-            .get(&sheet.image)
-            .is_some_and(|a| a.asset.record.license == License::Ofl)
-        {
-            return Err(font_only_error(
-                &sheet.image,
-                &format!("maps[{index}].image ({})", sheet.name),
-            ));
+        for (field, path) in sheet.image.paths() {
+            let at = format!("maps[{index}].{field} ({})", sheet.name);
+            match assets.get(path) {
+                Some(a) if a.asset.record.license == License::Ofl => {
+                    return Err(font_only_error(path, &at));
+                }
+                None if matches!(sheet.image, crate::map::MapImage::Tiled { .. }) => {
+                    return Err(ProjectError::new(format!(
+                        "{at}: asset `{path}` is missing from the project's packs"
+                    )));
+                }
+                _ => {}
+            }
         }
     }
     Ok(())
@@ -366,7 +371,7 @@ impl Project {
                     .map(|p| (p.manifest.id.as_str(), p.location.as_str(), p.assets.iter())),
             ),
         };
-        check_map_fonts(parsed.iter().map(|p| &p.manifest), &project.assets)?;
+        check_map_images(parsed.iter().map(|p| &p.manifest), &project.assets)?;
         if project
             .assets
             .values()

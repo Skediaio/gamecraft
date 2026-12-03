@@ -692,7 +692,7 @@ impl Game {
     ) -> Option<MapFrame> {
         let sheet = self.map.sheet.clone()?;
         self.map.picture = [f64::from(width.max(1)), f64::from(height.max(1))];
-        self.map.pixels = size_of(&sheet.image);
+        self.map.pixels = sheet.image.layout(size_of).ok().map(|layout| layout.pixels);
         let cursor_px = self.map_cursor_px();
         // The compass lies in the middle of the picture until the player drags it.
         let middle_m = self.map_screen().map(|screen| {

@@ -87,8 +87,9 @@ pub use manifest::{
     MAX_PACKS, MAX_SOUND_ENTRIES, Manifest, PACK_FORMAT, Sounds, dependency_order,
 };
 pub use map::{
-    MAX_MARKER_TEXT_CHARS, MAX_MARKERS, MAX_STROKE_POINTS, MAX_STROKES, MapGrid, MapNotes,
-    MapSheet, Marker, NOTES_FORMAT, Stroke, WorldToGrid, WorldToImage, bearing, distance_m,
+    MAX_MAP_TILE_SIDE, MAX_MARKER_TEXT_CHARS, MAX_MARKERS, MAX_STROKE_POINTS, MAX_STROKES, MapGrid,
+    MapImage, MapImageLayout, MapNotes, MapSheet, MapTile, Marker, NOTES_FORMAT, Stroke,
+    WorldToGrid, WorldToImage, bearing, distance_m,
 };
 pub use model::{
     COLLIDER_SUFFIXES, Collider, ColliderSource, MAX_MODEL_PARTS, MAX_NAMED_COLLIDERS,

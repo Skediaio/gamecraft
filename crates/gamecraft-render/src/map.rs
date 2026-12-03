@@ -560,24 +560,31 @@ pub fn quads(
         .tinted(BACKGROUND),
     );
     let sheet = frame.sheet.as_ref();
-    let Some(pixels) = size_of(&sheet.image) else {
-        problems.push(format!(
-            "The sheet `{}` is not drawn: its image `{}` could not be read (its file was \
-             not handed over, or it is not a PNG or a JPEG; asset.list shows what the packs \
-             hold).",
-            sheet.name, sheet.image
-        ));
-        return (out, problems);
+    let layout = match sheet.image.layout(size_of) {
+        Ok(layout) => layout,
+        Err(problem) => {
+            problems.push(format!(
+                "The sheet `{}` is not drawn: {problem}.",
+                sheet.name
+            ));
+            return (out, problems);
+        }
     };
-    let (iw, ih) = (f64::from(pixels.0.max(1)), f64::from(pixels.1.max(1)));
+    let pixels = layout.pixels;
+    let (iw, ih) = (f64::from(pixels.0), f64::from(pixels.1));
     let screen = Screen::new(sheet, frame.view, size, Some(pixels));
-    // The paper.
-    out.push(Quad::new(
-        &sheet.image,
-        [[0.0, 0.0], [iw, 0.0], [iw, ih], [0.0, ih]].map(|p| screen.to_screen(p)),
-        [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
-        1.0,
-    ));
+    for tile in layout.tiles {
+        let [left, top] = tile.offset.map(f64::from);
+        let [w, h] = tile.size.map(f64::from);
+        let (right, bottom) = (left + w, top + h);
+        out.push(Quad::new(
+            tile.path,
+            [[left, top], [right, top], [right, bottom], [left, bottom]]
+                .map(|p| screen.to_screen(p)),
+            [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+            1.0,
+        ));
+    }
     out.extend(grid(&screen, iw, ih));
     // What is drawn on the paper, in the pack's pencil, grows with the zoom as the paper does.
     let pencil_core = PENCIL_CORE_PX * screen.zoom().max(1.0);

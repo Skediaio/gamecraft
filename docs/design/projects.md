@@ -530,6 +530,10 @@ the store in place*).
   and reads for the gate the records, the `.gltf` documents and the JSON chunks of the `.glb`
   files (only the chunk, `glb_json_len`) as text; the binary files are read when measured and
   when a renderer needs them.
+- **Map sheets.** A pack's `maps[].image` accepts a licensed PNG or JPEG path or an object
+  with `tiles` (rows of those paths) and `tile_px` (the nominal tile width and height).
+  Each path is resolved through the layered asset catalog and is a sheet image for licence
+  checks. See [the map design](map.md#a-sheet) for edge sizes and limits.
 - **Bitmap font licences.** Packs can record a bitmap font image as `OFL-1.1`. Its references
   may be a held view's `font.image` or a map sheet's `font.image`. The pack asset check rejects
   glTF URIs using OFL assets, and project loading checks the resolved world, prefabs and effective

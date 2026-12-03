@@ -426,13 +426,14 @@ impl Manifest {
             sheet
                 .validate()
                 .map_err(|what| crate::map::under(&format!("maps[{i}]"), what))?;
-            let lower = sheet.image.to_ascii_lowercase();
-            if !(lower.ends_with(".png") || lower.ends_with(".jpg") || lower.ends_with(".jpeg")) {
-                return Err(format!(
-                    "maps[{i}].image is {:?}: a sheet's image is a PNG or a JPEG inside the \
-                     pack's assets/ folder, like maps/valley.png",
-                    sheet.image
-                ));
+            for (field, path) in sheet.image.paths() {
+                let lower = path.to_ascii_lowercase();
+                if !(lower.ends_with(".png") || lower.ends_with(".jpg") || lower.ends_with(".jpeg"))
+                {
+                    return Err(format!(
+                        "maps[{i}].{field} is {path:?}: a sheet image must be a PNG or JPEG inside assets/"
+                    ));
+                }
             }
             if self
                 .maps
@@ -456,7 +457,10 @@ impl Manifest {
             .maps
             .iter()
             .flat_map(|m| {
-                std::iter::once(m.image.as_str()).chain(m.font.as_ref().map(|f| f.image.as_str()))
+                m.image
+                    .paths()
+                    .map(|(_, path)| path)
+                    .chain(m.font.as_ref().map(|f| f.image.as_str()))
             })
             .collect();
         out.sort();
