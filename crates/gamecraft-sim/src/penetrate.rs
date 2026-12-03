@@ -34,6 +34,8 @@
 //! substep and [`MAX_SURFACES_PER_ROUND`] in its flight: the next stops it, so nothing can loop
 //! and a round's casts are bounded whatever a pack makes its layers.
 
+use std::collections::BTreeMap;
+
 use gamecraft_math::{Portable, Rng, deg_to_rad};
 use gamecraft_world::{EntityId, Material};
 
@@ -41,6 +43,7 @@ use crate::cells::Capsule;
 use crate::combat::{Cast, Field, Projectile, cone_offset, impact};
 use crate::events::EventKind;
 use crate::ray;
+use crate::wear::WornPlates;
 use crate::zones::{self, Met, Wound};
 
 /// Share of its ballistic coefficient a round keeps after the first surface that turned it: it
@@ -234,6 +237,11 @@ pub(crate) struct Struck {
     pub(crate) zone: Option<String>,
     /// The plate it stopped in, by its material; `None` when no plate was met.
     pub(crate) plate: Option<String>,
+    /// How worn that plate is after this hit, 0 to 1; `None` unless it stopped in a plate
+    /// whose material wears ([`crate::wear`]).
+    pub(crate) plate_wear: Option<f64>,
+    /// Whether that plate failed and protects no more; `None` as above.
+    pub(crate) plate_failed: Option<bool>,
     /// What a body it went into lost; `None` for a surface, the ground and a character without
     /// hit zones (whose damage is the one it always took).
     pub(crate) wound: Option<Wound>,
@@ -249,7 +257,8 @@ fn speed_of(v: [f64; 3]) -> f64 {
 /// the surfaces it did pass before it in `events` and what those cost the bodies they went
 /// through in `wounds`; `None` when it flies on, and then it is at the end of what is left of
 /// the segment. With nothing on the segment it is exactly where the flight model puts it, as
-/// every round always was.
+/// every round always was. What a plate that wears took off a round is written into `wear`
+/// ([`crate::wear`]).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn segment<'c>(
     field: &Field<'_>,
@@ -261,6 +270,7 @@ pub(crate) fn segment<'c>(
     tests: &mut u64,
     events: &mut Vec<EventKind>,
     wounds: &mut Vec<Wound>,
+    wear: &mut BTreeMap<EntityId, WornPlates>,
 ) -> Option<Struck> {
     let start = p.position;
     let delta = [end[0] - start[0], end[1] - start[1], end[2] - start[2]];
@@ -304,6 +314,8 @@ pub(crate) fn segment<'c>(
             depth_m,
             zone: None,
             plate: None,
+            plate_wear: None,
+            plate_failed: None,
             wound: None,
         };
         // Too many surfaces in one substep, or in this round's flight: the next one stops it.
@@ -325,6 +337,7 @@ pub(crate) fn segment<'c>(
                 dir,
                 speed,
                 events,
+                wear,
             )
         {
             match met_body {

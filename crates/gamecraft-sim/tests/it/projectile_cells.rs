@@ -205,9 +205,11 @@ fn combat_events(sim: &mut Sim) -> Vec<String> {
                 depth_m,
                 zone,
                 plate,
+                plate_wear,
+                plate_failed,
             } => Some(format!(
                 "{} hit {projectile} {shooter:?} {target:?} {:?} {:?} {:x} {:x} {material:?} \
-                 {:?} {zone:?} {plate:?}",
+                 {:?} {zone:?} {plate:?} {plate_wear:?} {plate_failed:?}",
                 e.tick,
                 point.map(f64::to_bits),
                 normal.map(f64::to_bits),

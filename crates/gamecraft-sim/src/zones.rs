@@ -53,7 +53,13 @@
 //!   `ricochet_deg`, a `ricochet` event). A round without a `diameter_mm` stops at any plate.
 //!   Where the plate does not cover, the round meets the zone as if it wore nothing. A plate
 //!   takes its thickness off the zone under it, the thickest one over a zone sets by how much,
-//!   so armour never makes the body larger than its capsule.
+//!   so armour never makes the body larger than its capsule. A plate whose material declares
+//!   `wear` keeps what its hits cost it, as state of the simulation ([`crate::wear`]): a
+//!   round that lands within `radius_m` of an earlier hit meets the thickness the plate has
+//!   left there (the chord through it is scaled by the share left, so the material's rule
+//!   applies to less material), the `hit` says how worn the plate is (`plate_wear`), and a
+//!   plate that absorbed the `fails_after_j` of its material fails (a `plate_failed` event)
+//!   and is met no more: the round goes on to the zone under it, or to the plate behind it.
 //! - **What a hit costs.** Each zone passed takes the energy it absorbed times the launcher's
 //!   `damage_per_joule` times the zone's `damage`; the target's `armor` comes off once, at the
 //!   end. A zone's `down_above_j` downs the character at once. A zone's `down_after_s` starts a
@@ -90,6 +96,7 @@ use crate::penetrate::{
 };
 use crate::ray::{self, Cut, RayHit};
 use crate::stance::Posture;
+use crate::wear::WornPlates;
 
 /// The share of its damage a round that a plate stops still does to the body behind it (the
 /// blow of the blow): a stated number, the same for every plate and every zone's own share.
@@ -113,6 +120,54 @@ const SAME_POINT_M: f64 = 1e-9;
 const DRAW_BREAK: u64 = 1;
 /// Base of the fork of a fragment's direction: this, plus the fragment's number.
 const DRAW_FRAGMENT: u64 = 2;
+
+/// Where a hit landed on a plate, in the body's own frame ([`crate::wear`]): so that the
+/// same spot of the plate is the same place while the body moves, turns, crouches or lies
+/// down between two hits. A hit's `lost_m` is the effective thickness it took off there.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+pub struct Spot {
+    /// Its height along the body's axis as a share of its length, sole to crown (0.78 for a
+    /// round that lands 1.4 m up a 1.8 m body).
+    pub along: f64,
+    /// Its distance from the axis, metres, to the body's right.
+    pub right: f64,
+    /// Its distance from the axis, metres, to the way the body faces.
+    pub front: f64,
+    /// What the hit took off the plate there, metres of effective thickness.
+    pub lost_m: f64,
+}
+
+impl Spot {
+    /// The spot `point` (world metres) lies at on the body of `frame`.
+    pub(crate) fn of(frame: &Frame, point: [f64; 3]) -> Spot {
+        let v = sub(point, frame.foot);
+        let q = nearest_on(point, frame.a, frame.b);
+        let side = sub(point, q);
+        Spot {
+            along: (dot(v, frame.u) / frame.length).clamp(0.0, 1.0),
+            right: dot(side, frame.right),
+            front: dot(side, frame.front),
+            lost_m: 0.0,
+        }
+    }
+
+    /// The distance between two spots of one body, metres: along the body a share of
+    /// `length_m` (how long the body is), across it what it is.
+    pub(crate) fn distance_to(self, other: Spot, length_m: f64) -> f64 {
+        let up = (self.along - other.along) * length_m;
+        let across = sub(
+            [self.right, self.front, 0.0],
+            [other.right, other.front, 0.0],
+        );
+        (up * up + dot(across, across)).sqrt()
+    }
+
+    /// Whether `other` lies within `radius_m` of this spot.
+    pub(crate) fn within(self, other: Spot, radius_m: f64, length_m: f64) -> bool {
+        let d = self.distance_to(other, length_m);
+        d.is_finite() && d <= radius_m
+    }
+}
 
 /// The chance that a round with `f` breaks up in a body it enters at `entry_speed` metres per
 /// second: none up to `none_below_mps`, certain from `reliable_above_mps`, a straight line
@@ -414,7 +469,7 @@ fn nearest_on(p: [f64; 3], a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
 
 /// The body of a character in its own frame: the capsule a shot meets, and where along it the
 /// zones go.
-struct Frame {
+pub(crate) struct Frame {
     /// The centres of the capsule's end spheres.
     a: [f64; 3],
     b: [f64; 3],
@@ -429,13 +484,13 @@ struct Frame {
     /// The way the body faces (its chest), across both: down when it lies face down.
     front: [f64; 3],
     /// Sole to crown, metres.
-    length: f64,
+    pub(crate) length: f64,
 }
 
 impl Frame {
     /// The frame of the capsule `posture` gives the character; `None` when it cannot be
     /// measured (then the round is treated as it always was).
-    fn of(
+    pub(crate) fn of(
         position: [f64; 3],
         yaw_deg: f64,
         character: &Character,
@@ -599,6 +654,8 @@ struct PlateShape<'p> {
     /// How thick the shell is, shrunk to what the body's capsule holds (0: a bare layer).
     thickness: f64,
     zone: usize,
+    /// The plate's place in the character's `plates` component: where its wear is kept.
+    place: usize,
 }
 
 impl PlateShape<'_> {
@@ -851,7 +908,8 @@ fn within(
 /// [`Met::Stops`] when its flight ends there (the struck surface, with the wound to write), or
 /// [`Met::GoesOn`] when it leaves the body and flies on (the events of what it passed are in
 /// `events`). `None` when the body cannot be measured: the round stops in the capsule as it
-/// always did.
+/// always did. The plates that wear are read from `wear`, and what this round made them take
+/// is written into it as the walk goes ([`crate::wear`]).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn meet(
     field: &Field,
@@ -862,6 +920,7 @@ pub(crate) fn meet(
     dir: [f64; 3],
     speed: f64,
     events: &mut Vec<EventKind>,
+    wear: &mut std::collections::BTreeMap<EntityId, WornPlates>,
 ) -> Option<Met> {
     let character = entity.character()?;
     let frame = Frame::of(entity.position, entity.rotation_y_deg, character, posture)?;
@@ -883,20 +942,29 @@ pub(crate) fn meet(
     // shrinks by the thickest plate over it, and each plate is a shell from its own inner
     // surface up to the zone's own capsule. So armour never makes the body larger than the
     // capsule the round was tested against.
-    let worn: Vec<(usize, f64, &Plate)> = entity
+    let worn: Vec<(usize, f64, &Plate, usize)> = entity
         .plates()
         .into_iter()
-        .flat_map(|w| &w.plates)
-        .filter_map(|plate| {
+        .flat_map(|w| w.plates.iter().enumerate())
+        .filter_map(|(place, plate)| {
+            // A plate that failed is not there for a round: the zone under it is met as if
+            // the character wore nothing there, at its own size.
+            if wear
+                .get(&entity.id)
+                .and_then(|w| w.get(place))
+                .is_some_and(|worn| worn.failed)
+            {
+                return None;
+            }
             let zone = shapes.iter().position(|s| s.zone.name == plate.zone)?;
             let radius = shapes.get(zone)?.radius;
-            Some((zone, plate.thickness_m.min(0.5 * radius), plate))
+            Some((zone, plate.thickness_m.min(0.5 * radius), plate, place))
         })
         .collect();
     let lost = |zone: usize| {
         worn.iter()
-            .filter(|(z, _, _)| *z == zone)
-            .map(|(_, t, _)| *t)
+            .filter(|(z, _, _, _)| *z == zone)
+            .map(|(_, t, _, _)| *t)
             .fold(0.0f64, f64::max)
     };
     for (i, shape) in shapes.iter_mut().enumerate() {
@@ -904,7 +972,7 @@ pub(crate) fn meet(
     }
     let plates: Vec<PlateShape<'_>> = worn
         .iter()
-        .filter_map(|(zone, thickness, plate)| {
+        .filter_map(|(zone, thickness, plate, place)| {
             let s = shapes.get(*zone)?;
             Some(PlateShape {
                 plate,
@@ -915,6 +983,7 @@ pub(crate) fn meet(
                 radius: s.radius + lost(*zone) - thickness,
                 thickness: *thickness,
                 zone: *zone,
+                place: *place,
                 band: (
                     s.zone.from * frame.length,
                     (s.zone.to - s.zone.from) * frame.length,
@@ -976,6 +1045,7 @@ pub(crate) fn meet(
                         plate: &str,
                         at: ([f64; 3], [f64; 3], f64, f64),
                         depth_m: Option<f64>,
+                        plate_wear: Option<(f64, bool)>,
                         wound: &mut Wound,
                     ) -> Met {
                         let (point, normal, speed, energy) = at;
@@ -993,6 +1063,8 @@ pub(crate) fn meet(
                             depth_m,
                             zone: Some(zone.name.clone()),
                             plate: Some(plate.to_owned()),
+                            plate_wear: plate_wear.map(|(wear, _)| wear),
+                            plate_failed: plate_wear.map(|(_, failed)| failed),
                             wound: Some(std::mem::replace(wound, Wound::new(id))),
                         })
                     }
@@ -1041,6 +1113,21 @@ pub(crate) fn meet(
                         .unwrap_or(cut.exit.distance_m)
                         .min(cut.exit.distance_m);
                     let chord = (core - t).max(0.0);
+                    // What the plate has left where this round lands: a plate that wears
+                    // ([`crate::wear`]) lost effective thickness around its earlier hits, and
+                    // the round goes through the share of the chord that is left; any other
+                    // plate is whole.
+                    // (Nothing of this is computed for a plate whose material does not wear.)
+                    let rule = pl.material.and_then(|m| m.wear.as_ref());
+                    let damaged = rule.map(|rule| {
+                        let spot = Spot::of(&frame, point);
+                        let left = match wear.get(&id).and_then(|w| w.get(pl.place)) {
+                            Some(record) => record.left_at(spot, plate, rule, frame.length),
+                            None => 1.0,
+                        };
+                        (rule, spot, left)
+                    });
+                    let left = damaged.map_or(1.0, |(_, _, left)| left);
                     // A round out of surfaces, or one not described for materials, stops here.
                     let described = if exhausted {
                         None
@@ -1049,15 +1136,59 @@ pub(crate) fn meet(
                     };
                     match described {
                         Some((front, material)) => {
-                            match penetrate::passage(material, p.penetrator, front, energy, chord) {
+                            let passage = penetrate::passage(
+                                material,
+                                p.penetrator,
+                                front,
+                                energy,
+                                chord * left,
+                            );
+                            // What the plate took of the round goes into its record: it may
+                            // be the hit that made it fail. (Its wear after the hit, whether
+                            // it failed, and `Some` only for a plate that wears.)
+                            let after = damaged.map(|(rule, spot, _)| {
+                                let absorbed_j = match passage {
+                                    penetrate::Passage::Stops { .. } => energy,
+                                    penetrate::Passage::Exits { energy_out_j } => {
+                                        (energy - energy_out_j).max(0.0)
+                                    }
+                                };
+                                let record = wear.entry(id).or_default().entry(pl.place, plate);
+                                let failed_now =
+                                    record.take_hit(rule, absorbed_j, spot, frame.length);
+                                (
+                                    record.wear(plate, rule, Some(frame.length)),
+                                    record.failed,
+                                    failed_now,
+                                    record.absorbed_j,
+                                )
+                            });
+                            let failed_now = |events: &mut Vec<EventKind>| {
+                                if let Some((_, _, true, absorbed_j)) = after {
+                                    events.push(EventKind::PlateFailed {
+                                        projectile: p.id,
+                                        shooter: p.shooter,
+                                        target: id,
+                                        zone: zone.name.clone(),
+                                        plate: plate.material.clone(),
+                                        absorbed_j,
+                                        fails_after_j: rule
+                                            .and_then(|r| r.fails_after_j)
+                                            .unwrap_or(0.0),
+                                    });
+                                }
+                            };
+                            match passage {
                                 penetrate::Passage::Stops { depth_m } => {
                                     let at = (point, normal, speed, energy);
+                                    failed_now(events);
                                     return Some(blunt(
                                         id,
                                         zone,
                                         &plate.material,
                                         at,
                                         Some(depth_m),
+                                        after.map(|(wear, failed, _, _)| (wear, failed)),
                                         &mut wound,
                                     ));
                                 }
@@ -1080,12 +1211,13 @@ pub(crate) fn meet(
                                         normal,
                                         material: Some(plate.material.clone()),
                                         zone: Some(zone.name.clone()),
-                                        thickness_m: chord,
+                                        thickness_m: chord * left,
                                         entry_speed_mps: speed,
                                         entry_energy_j: energy,
                                         speed_mps: speed_out,
                                         energy_j: energy_out_j,
                                     });
+                                    failed_now(events);
                                     upset(p);
                                     behind.push(i);
                                     // It goes on from the plate's far side into the body.
@@ -1100,7 +1232,15 @@ pub(crate) fn meet(
                         }
                         None => {
                             let at = (point, normal, speed, energy);
-                            return Some(blunt(id, zone, &plate.material, at, None, &mut wound));
+                            return Some(blunt(
+                                id,
+                                zone,
+                                &plate.material,
+                                at,
+                                None,
+                                None,
+                                &mut wound,
+                            ));
                         }
                     }
                 }
@@ -1158,6 +1298,8 @@ pub(crate) fn meet(
                             depth_m: Some(depth),
                             zone: Some(zone.name.clone()),
                             plate: None,
+                            plate_wear: None,
+                            plate_failed: None,
                             wound: Some(std::mem::replace(wound, Wound::new(id))),
                         })
                     }
