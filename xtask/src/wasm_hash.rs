@@ -11,7 +11,7 @@ use serde_json::Value;
 /// The checking crate.
 const CRATE: &str = "gamecraft-wasmcheck";
 /// The wasm-bindgen CLI must be the version of the `wasm-bindgen` crate the workspace pins.
-pub const WASM_BINDGEN_VERSION: &str = "0.2.129";
+pub const WASM_BINDGEN_VERSION: &str = "0.2.130";
 /// Overrides the wasm-bindgen CLI found on `PATH`.
 const WASM_BINDGEN_ENV: &str = "GAMECRAFT_WASM_BINDGEN";
 
@@ -153,7 +153,7 @@ pub fn compare(native: &Value, wasm: &Value) -> Result<Agreement, String> {
     }
 }
 
-/// The version in the banner of `wasm-bindgen --version` (`wasm-bindgen 0.2.129`).
+/// The version in the banner of `wasm-bindgen --version` (`wasm-bindgen 0.2.130`).
 pub fn version_of(banner: &str) -> Option<&str> {
     let mut words = banner.split_whitespace();
     match (words.next(), words.next()) {
@@ -376,7 +376,7 @@ mod tests {
 
     #[test]
     fn the_wasm_bindgen_version_is_read_from_its_banner() {
-        assert_eq!(version_of("wasm-bindgen 0.2.129\n"), Some("0.2.129"));
+        assert_eq!(version_of("wasm-bindgen 0.2.130\n"), Some("0.2.130"));
         assert_eq!(version_of("nonsense"), None);
     }
 }

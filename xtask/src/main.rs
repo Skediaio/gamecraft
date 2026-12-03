@@ -16,7 +16,7 @@ const USAGE: &str = "usage: cargo xtask <layers|wasm|wasm-hash|check|ci-fast|ci-
                 window app (its page is wasm-only code), the window again without its
                 default features (an extension off)
   wasm-hash     the determinism scenarios natively and as wasm in Node, every hash compared
-                (needs Node and the wasm-bindgen CLI 0.2.129, on PATH or in GAMECRAFT_WASM_BINDGEN)
+                (needs Node and the wasm-bindgen CLI 0.2.130, on PATH or in GAMECRAFT_WASM_BINDGEN)
   check         T0: fmt (applied) and clippy, after every edit round
   ci-fast       T1: the gate without GPU binaries, before a commit
   ci-gpu [--only <binary>...]
