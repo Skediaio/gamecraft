@@ -186,11 +186,11 @@ part of any state hash, and the simulation never knows a device.
   at once.
 - **Where the sound comes out**: in the browser Web Audio (through `web-sys`: a buffer per
   sample, a source, a gain and a stereo panner per cue, started on the context's clock; the
-  browser mixes and resamples); natively the default output device through `cpal` behind the
-  cargo feature `native-audio` (a mixer of the window's own: at most 48 samples at once, each
-  resampled linearly), which on Linux needs ALSA's development files to compile and is opt-in
-  as the gamepad is. A build without it, and every test, uses a null output that keeps what it
-  was asked to play. The console says which output the window has.
+  browser mixes and resamples); natively the default output device through `cpal` behind the opt-in
+  cargo feature `native-audio` (on in the release binaries) (a mixer of the window's own: at most 48 samples at once, each
+  resampled linearly; the device's `f32`, `i16`, `u16` or `i32` samples), which on Linux needs
+  ALSA's development files to compile (`docs/development.md`). A build without it, no device, an unsupported format and every test use a null
+  output that keeps what it was asked to play; a device that goes away later is silence. The console says which output the window has.
 - **Volume and mute**: `--volume 0..1` and `--mute` on the command line, `M` (the `mute`
   window action, rebindable as any: `controls.md`) while it runs. The sound is never a reason to
   stop: an output that cannot be opened is told once and the window goes on without it.
@@ -471,5 +471,5 @@ sample loading from a project in the browser (the page has no pack to read them 
 `sound.audible` by arrival time (it lists what started in the last second). `heard` events for
 steps grow with the walkers times the listeners within earshot: a crowd of thirty runners is
 some thirty events a tick, and each now waits a few ticks on its way. The native mixer's
-low-pass is written against cpal's API and compiled nowhere yet (`decisions.md`, *Native sound
-output*).
+low-pass has no ear-checked test on a real device yet (`decisions.md`, *Native sound output:
+opt-in for development builds*).

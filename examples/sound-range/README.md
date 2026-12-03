@@ -43,9 +43,10 @@ The world has `sound` settings, so the shot travels: the round of 900 m/s passes
       "params": {"entity": "Gun", "yaw_deg": 0, "pitch_deg": 0.2223}}}'; done ) | gamecraft --stdin examples/sound-range/world.gamecraft
   ```
 
-- **Natively** the window needs `--features native-audio` for a speaker (Linux: ALSA's
-  development files to compile, see `decisions.md`, *Sound output*); without it the console
-  says the build has no sound output and nothing is played.
+- **Natively** the release binaries play through the default output device; a build from
+  source needs `--features native-audio` (Linux: ALSA's development files to compile, see
+  `development.md`). A build without it, or a machine without a device, says so on the console
+  and plays nothing.
 - **What you hear**: a sharp crack on your left and above, then about 1.1 s later a duller
   blast from behind you (the gun is 600 m to the south: `direction_deg` 180). `M` mutes; the
   console and the title say "Muted". The window's own samples sound where the pack gives none.

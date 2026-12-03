@@ -90,8 +90,11 @@ jobs:
         with:
           toolchain: stable
       # No build cache here: a release is built from a clean checkout of the tagged commit.
+      # libasound2-dev: the window's sound output (cpal, the feature `native-audio`, which the shipped window is built with).
+      - name: ALSA (the window's sound output)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev
       - name: Build
-        run: cargo build --locked --release -p gamecraft-cli -p gamecraft
+        run: cargo build --locked --release -p gamecraft-cli -p gamecraft --features gamecraft/native-audio
       - name: Package
         run: |
           mkdir dist
