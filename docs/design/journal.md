@@ -41,7 +41,10 @@ which is small next to a step. What an input sets (a launcher's fire mode and ze
 breath, a switched lamp: `design/controls.md`, `design/ballistics.md`) and the actions a pack
 declares (`sim.input`'s `actions`) are state the same way, hashed only from the moment they are
 used, so the journal of a world without them is unchanged; a replay sets them again from the
-recorded `sim.input`.
+recorded `sim.input`. The wear of a plate whose material declares it is state the same way
+(`design/ballistics.md`, *Plates wear*): a round writes it, `plate.set_wear` and
+`plate.replace` are recorded commands, and a journal of a world without a `wear` block is
+unchanged.
 
 A host that steps every frame and never replays (the window) turns the per-entry hashes off with
 `Session::set_journal_hashes(false)`. The hash visits every entity that has health, which in a

@@ -4512,6 +4512,40 @@ showcase.15 (the ammo catalog in the simulation and the picture);
   embedding host data in every journal: a project's models and catalogs are the project's,
   not the record of a run.
 
+### 2026-12-03: A plate wears where it is hit, can fail, and keeps its damage as state of the simulation
+
+Realism first, and the realism pack's body model (its item 3): a plate stopped or slowed every
+round the same way however often it was hit. Real plates do not: a ceramic tile is destroyed
+around a hit and a round nearby meets comminuted ceramic (hence the 51 mm fair-hit spacing of
+NIJ Standard-0101.06, 7.6.2; the Johnson–Holmquist model gives failed ceramic a few per cent
+of its intact strength), steel spreads and tears under repeated impacts (Qiang and Zhang 2022;
+Shen et al. 2022). Wanted: a plate that takes several hits wears, cracks and can fail, as data,
+engine-generic. Decisions (`design/ballistics.md`, *Plates wear*):
+
+- **Three fields on a material, in a `wear` block.** `radius_m` (where a hit damages: a disc
+  around it), `loss_m_per_j` (how much effective thickness a round takes off there per joule
+  it leaves in the plate) and the optional `fails_after_j` (when the plate fails as a whole).
+  Chosen over a damage field per spot of the plate (a document cannot hold it and a game does
+  not want to: it is state, like a limb's wound), over a count of hits (energy is what breaks
+  a plate, and a round that is barely stopped should take more off than one that passes), and
+  over a crack pattern (far beyond what a round's walk can read). The brief's fourth, spall
+  of steel through the fragment mechanism, is left in *Open*: those fragments start in a body
+  with a depth in tissue, spall starts at a plate's back with the round's energy.
+- **State of the simulation, hashed only while any plate took something.** Per plate: its
+  hits, absorbed joules, whether it failed, and per hit where it landed in the body's own
+  frame and what it took off there (at most 32 spots). The body's frame, so the damage follows
+  the plate through postures. A material without `wear` keeps no record, is met bit for bit as
+  before and changes no hash: three wasmcheck scenarios of plates are pinned at their hashes.
+- **The walk scales the chord.** The share of the thickness left where the round lands is
+  `1 - lost / thickness`, and the rule of *Materials* runs on the chord times that share, so a
+  worn spot lets a round through with most of its energy and a fresh spot beside it stops it.
+  A failed plate is not met at all: the zone under it, at its own size, or the plate behind it.
+- **Said and steered.** `hit` gains `plate_wear` and `plate_failed`; a `plate_failed` event
+  (no trigger on it yet); `entity.get` and `sim.state` list `plates`; `plate.set_wear` and
+  `plate.replace` are play commands of the game master, recorded in the journal, touching no
+  document. **Open:** spall; a trigger on `plate_failed`; what the renderer does with a worn
+  plate.
+
 ### 2026-12-03: Carried weapon models follow their slots
 
 The renderer treats a slot model at a character socket as its own source, identified by slot

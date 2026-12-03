@@ -6,7 +6,8 @@ M5's military pack. Status: flight, hits and damage built 2026-11-18 (see *As bu
 vegetation, the range a moving target is seen at and the flash of a shot were added 2026-11-28
 (see *Cover in vegetation*); materials, penetration and ricochet built 2026-11-29 (*Materials*);
 hit zones, plates and a round's depth in tissue built 2026-11-29 (*Bodies*); a round that
-breaks up in a body built 2026-12-01 (*Bodies*). The rifle, its cartridge and the enemies are
+breaks up in a body built 2026-12-01 (*Bodies*); a plate that wears, cracks and can fail built
+2026-12-03 (*Plates wear*). The rifle, its cartridge and the enemies are
 pack data; everything here names no weapon (AGENTS.md rule 16).
 
 ## Projectiles
@@ -389,9 +390,12 @@ always did, keeps its hash, and every round stops at the first thing it meets.
   | `ricochet_deg` | A round that meets the surface at an angle below this, taken between its path and the surface, bounces off instead of going in. Default 0: never. | 0 to 90 |
   | `deflect_mrad_per_m` | How much a round that goes through is turned: the half-angle of the cone it leaves in, per metre of its path through the material (at most 10 degrees whatever the path). Default 0. | 0 to 10000 |
   | `density_kg_m3` | Its density, for what a pack weighs by it (a sandbag, a plate). The simulation does not read it. | above 0, at most 30000 |
+  | `wear` | How a plate of it degrades with the hits it takes, written only when present: a block `{radius_m, loss_m_per_j, fails_after_j?}` (*Plates wear*). A material without it stops every round the same way, as it always did. | |
 
   A starting table for a pack (tuning: the figures the sources give, and rules of thumb where
-  they give none; `docs/decisions.md`, *A round goes through a material by its energy per front*):
+  they give none; `docs/decisions.md`, *A round goes through a material by its energy per front*).
+  None of it declares `wear`: *Plates wear* gives the blocks a pack adds to let its plates
+  degrade, beside these names or as its own.
 
   | Name | `resistance_mpa` | `hard` | `ricochet_deg` | `deflect_mrad_per_m` | `density_kg_m3` | Basis |
   |---|---|---|---|---|---|---|
@@ -585,7 +589,9 @@ without a `hit_zones` and without a `plates` component is what it always was: on
   (at most half the zone's radius): the zone is its capsule shrunk by the thickest plate over it,
   whichever band that plate covers, and each plate is a shell from its own inner surface up to
   the zone's own capsule, so armour never makes the body larger than the capsule a round is
-  tested against. So the part of a zone no plate covers is thinner by that much.
+  tested against. So the part of a zone no plate covers is thinner by that much. Whether and
+  how a plate wears with the hits it takes is its material's `wear` (*Plates wear*, since
+  2026-12-03); a plate of a material without it is the same at every hit.
 - **On the round**: `launcher.tissue_depth_m` (above 0 and at most 5): how far it goes through
   tissue, its own depth, measured in gelatin: a 5.56 with a steel tip 0.25, a steel-core 7.62x39
   0.60, a 7.62 NATO ball 0.65. Left out, the round stops in the first zone of a body it enters.
@@ -893,10 +899,114 @@ zone may bleed, and a character has blood.
    480,000,000) and its shooter. Without the tourniquet the two wounds would have downed the
    character in tick 14168.
 
+### Plates wear
+
+Built 2026-12-03 (a realism pack's body-model request: a plate that takes several hits wears,
+cracks and can fail). Until then a plate stopped or slowed every round the same way however
+often it was hit. A real plate does not. A ceramic tile is destroyed around the hit: the cone
+and radial cracks of the strike leave comminuted ceramic that keeps only a small fraction of
+the intact strength (the Johnson–Holmquist model of a ceramic gives its failed material a few
+per cent of the intact strength), which is why the standard that certifies body armour puts
+its fair hits at least 51 mm (2.0 in) apart, centre to centre (NIJ Standard-0101.06, 7.6.2:
+a shot closer would strike the damage of the one before). A steel plate loses little locally,
+but spreads and bulges under repeated impacts, and a thin plate tears at the rim of an earlier
+hole (Qiang and Zhang, *Multiple ballistic impacts of thin metallic plates: numerical
+simulation*, Proc. IMechE Part C: J. Mech. Eng. Sci. 2022, doi 10.1177/09544062221080139;
+Shen et al., *Multiple ballistic damage of segmented SiC/BN laminated ceramic composite
+armor*, Ceramics International 2022, doi 10.1016/j.ceramint.2022.08.192; both read as
+abstracts). So a plate keeps what its hits cost it, and a material says in data how it
+degrades; the numbers below are tuning, not theirs.
+
+**The data.** A block `wear` on a material of the table (*Materials*), written only when present:
+
+  | Field | Meaning | Range |
+  |---|---|---|
+  | `radius_m` | The radius of the area one hit damages around where it landed: a later hit within it meets less of the plate, one outside it the whole plate. Ceramic cracks over a tile's width; steel only around the crater. | above 0, at most 0.5 |
+  | `loss_m_per_j` | The effective thickness the plate loses per joule a round leaves in it, within that area. | above 0, at most 0.001 |
+  | `fails_after_j` | The energy the plate takes in all, over every hit, before it fails and protects no more. Left out: it never fails as a whole. | above 0, at most 1e9 |
+
+Three fields, and why no more. *Where* a hit damages is one length (`radius_m`): a disc
+around the hit is what the standards and the ceramic literature describe, and it is all the
+walk needs. *How much* is one rate (`loss_m_per_j`): the energy a round leaves in the plate
+is what breaks it, and a rate per joule makes a round that is barely stopped take more off
+than one that goes through with most of its energy. *When it is over* is one total
+(`fails_after_j`): a composite plate fails as a plate, not only where it was hit, once it has
+taken enough, and a game wants that said once (`plate_failed`). A fourth field was wanted by
+the brief, `spall` of a steel plate (fragments forward of the plate into the zone behind it):
+the fragment mechanism breaks a round's base up *in* a body and gives each fragment a depth in
+tissue from a point, while spall is material of the plate leaving its back with the round's
+energy; it is left for *Open* rather than made a field nothing would read.
+
+A starting block for a pack (tuning: the sources give the mechanisms, not these numbers):
+
+| Material | `radius_m` | `loss_m_per_j` | `fails_after_j` | Basis |
+|---|---|---|---|---|
+| `ceramic` (a rifle plate of ceramic tiles in a composite, 20 mm) | 0.025 | 0.00001 | 6000 | half the 51 mm fair-hit distance: a tile is destroyed around the hit, so a rifle round at 10 m (1670 J) takes 16.7 mm of the 20 mm off there, and the plate fails after about four rounds stopped at fresh spots |
+| `steel` (a 6.35 mm plate of mild steel) | 0.004 | 0.0000002 | left out | the crater of a 5.56 in steel is about its own diameter, and a round takes a third of a millimetre off there: steel loses little and does not fail as a whole |
+
+`ceramic_plate` and `sheet_steel` of the starting table in *Materials* declare none, so every
+plate of them stops every round as it did, and every hash and file text is unchanged.
+
+**The mechanism.** A plate of a material with `wear` keeps, in the simulation and not in the
+document (as a limb's wound): how many rounds it took, the energy they left in it, whether it
+failed, and **where** each landed with what it took off there, at most 32 spots (a hit on a
+plate that has that many adds what it lost to the nearest). Where a hit landed is said in the
+body's own frame: its height along the body's axis as a share of its length, and its distance
+from the axis in metres to the body's right and to its front; so the damage follows the plate
+whether its wearer stands, crouches or lies down between two hits.
+
+A round that meets the plate lands somewhere: within `radius_m` of the spots of earlier hits
+it meets what they left. The share left is `1 - lost / thickness`, with `lost` what was set
+everywhere (a game master, below) plus what each spot within `radius_m` took off, never below
+0. The walk runs the rule of *Materials* on the chord through the plate times that share, so
+the round stops `e / R` metres into *what is left*, or goes through with `E (1 - R s' / e)`
+for the shortened path `s'`; the `penetrate` event gives `s'` as its `thickness_m`. What the
+round lost in the plate (`E - E'`, or all of `E` when it stopped) is added to what the plate
+absorbed, and `loss_m_per_j` of it to the spot it made. A ricochet takes nothing off. When the
+absorbed energy reaches `fails_after_j` the plate **fails**: a `plate_failed` event says it
+(before the `hit` of a round it stopped, after the `penetrate` of one it let through), and
+from then on a round does not meet that plate at all: it goes on to the zone under it at its
+own size, or to a plate behind it, until the plate is replaced.
+
+One data example, the test's: a plate of `ceramic` 20 mm over a thorax, an M855 at 10 m
+(1670 J, a penetrator of 0.6, 25.5 mm2 of front: 39 J/mm2). The first round is stopped 7.9 mm
+in and takes 16.7 mm off where it landed: its `hit` says `plate_wear: 0.84`. The second, at
+the same spot, meets the 3.3 mm that are left: they cost 16.5 J/mm2, and it goes through with
+about 990 J into the thorax, where its 25 cm of tissue run out; the plate has nothing left
+there (`wear: 1`). A third, 4 cm beside the first, meets the whole 20 mm and is stopped, and
+it is the hit by which the plate has taken 3340 J: with `fails_after_j: 2500` it fails by it.
+A fourth meets the thorax as if the soldier wore nothing.
+
+**A game master.** `plate.set_wear {entity, zone, plate? = 0, wear}` takes the share `wear` of
+the plate's thickness off everywhere and forgets what rounds did to it (a plate set to 0 is
+fresh); `plate.replace {entity, zone, plate? = 0}` puts a fresh plate in its place. Both act
+between two ticks, are recorded in the journal, touch no document (`sim.stop` with `keep`
+writes none of it), and are refused, naming the parameter, for a plate whose material declares
+no `wear`. `entity.get` and `sim.state` list a character's plates that took something as
+`plates: [{index, zone, material, thickness_m, wear, uniform, hits, absorbed_j, failed, spots:
+[{along, right, front, lost_m}]}]`: `wear` is the greatest share of its thickness lost
+anywhere, 0 to 1.
+
+**Determinism, hash and cost.** The share left is one projection of the hit into the body's
+frame and one distance per earlier spot of that plate, compared with `radius_m`; the record
+is written after the passage. No draw. The state hash gains the wear of every plate whose
+material declares it, under a mark of its own, written only while any plate took something: a
+world without a `wear` block, and one whose plates were never hit, hashes as it did. The
+wasmcheck scenario `plate-worn` (a plate worn through at one spot, stopped beside it, failed,
+unprotected: *As built*) is bit-identical natively and in Node.
+
 ### Events
 
 - `hit` gains `zone` (the zone it stopped in) and `plate` (the material of the plate it stopped
-  in); both left out for everything else.
+  in); both left out for everything else. Since 2026-12-03 it gains `plate_wear` (how worn
+  that plate is after this hit, 0 to 1) and `plate_failed` (whether it failed by this hit or an
+  earlier one) when it stopped in a plate whose material declares `wear`; both left out
+  otherwise, so every other `hit` is the JSON it was (*Plates wear*).
+- `plate_failed` (2026-12-03): `{tick, event: "plate_failed", projectile, shooter (the
+  shooter), target (the character), zone, plate (its material), absorbed_j (all the plate took
+  in its life), fails_after_j}` when a hit made a plate take the last of the energy its
+  material names (*Plates wear*): before the `hit` of a round it stopped, after the
+  `penetrate` of one it let through. No trigger waits for it.
 - `penetrate` gains `zone`: the zone of a body it went through (then `material` is left out: a
   body is not a material) or the zone a plate it went through covers.
 - `down` gains `zone`: the zone of the hit that downed the character; and `delayed: true`
@@ -962,16 +1072,21 @@ their health and limbs before the final `hit` is listed; their `down` events com
   same comparisons as the search past the zone. A zone entered within a stretch (2026-12-01)
   is two short passes over the zones' cuts on the same ray, bounded to the stretch (the
   nearest entry, then of the zones entered there and the one the round is in, the first it
-  leaves), by exits and places only.
+  leaves), by exits and places only. The wear of a plate (2026-12-03) is one projection of
+  the hit into the body's frame and one distance per earlier spot of that plate (at most 32),
+  and the record is written once the passage is known.
 - The state hash gains, each under a mark of its own written only when there is any: the
   function of the limbs below sound, the broken bones (a leg spent to 0 and a leg broken are
   not the same state: the second keeps the body prone), the depth a round in flight has left
   once it has been through tissue, whether a round in flight has broken up (it does not break
   again), the clocks still running (per character: its tick, the zone of the hit, the
   shooter), what every character that bleeds has lost (its rate, its loss, and per zone the
-  name, the rate, the loss and the shooter; the cause only where a slot counts a bleeding)
-  and (2026-12-01) the treatments in progress and the zones a tourniquet is on (the mark
-  says what a later wound there does, which a rate of 0 alone would not). The
+  name, the rate, the loss and the shooter; the cause only where a slot counts a bleeding),
+  (2026-12-01) the treatments in progress and the zones a tourniquet is on (the mark
+  says what a later wound there does, which a rate of 0 alone would not), and (2026-12-03)
+  the wear of every plate whose material declares it (per plate: the share set everywhere, the
+  hits, the energy, whether it failed, and per spot where it landed and what it took off
+  there). The
   zone, plate, fragmentation and bone data is document data (in the text of the world). So
   every world that sets no clock, declares no bone, sets no rate, fires no round that breaks
   up and ties no tourniquet hashes as it did. The loss changes every tick while a character bleeds, so the hash moves
@@ -1148,6 +1263,9 @@ is the source of what a helmet and a plate cover.
   document data today: a pack's `world.json` brings it, merged by name across packs;
   `world.inspect` lists it).
 - Characters in a cell list for projectiles: the one walk per substep that remains (M5 step 4).
+- Spall of a steel plate that a round goes through or stops in (fragments forward of the
+  plate into the zone behind it), and a trigger on `plate_failed`: the brief's fourth wear
+  field, left out of *Plates wear* until the fragment mechanism can start at a plate's back.
 - A plate's width (a SAPI is 24 cm wide on a 38 cm chest: the flanks and the axillae are open
   in reality, covered here) and a band per side (a high-cut helmet covers less at the sides
   than in front): both need a plate to be more than a band of its zone.
@@ -1386,3 +1504,27 @@ is the source of what a helmet and a plate cover.
   the body (health 24.01: the piece before the break, the fragments' all and the point's, to
   a billionth). Before: every fragment and the point took the pelvis alone (31 cm), the first
   in the body.
+
+## As built: a plate wears where it is hit and can fail (2026-12-03)
+
+- `wear` on a material (`gamecraft-world/src/material.rs`): `radius_m`, `loss_m_per_j` and
+  the optional `fails_after_j`, validated by the world (as `materials.<name>.wear.<field>`),
+  not written when absent, so no file text moves. A plate of a material without it is met as
+  before, bit for bit: the wasmcheck scenarios `hit-zones`, `penetration-burst` and
+  `zeroed-shot` are pinned at their hashes of before
+  (`gamecraft-wasmcheck/tests/scenarios.rs`).
+- `gamecraft-sim/src/wear.rs`: `Worn` (a plate's hits, absorbed joules, failure and spots) and
+  `WornPlates` (per character, by the plate's place in its component), kept by `Sim` and
+  brought in line with the world once per tick and at every take-over (a plate another took
+  the place of starts fresh; a record nothing happened to goes). `zones::meet` skips a failed
+  plate, scales the chord by the share left where the round lands (`Spot::of`), and writes the
+  hit into the record after the passage; the `hit` carries `plate_wear` and `plate_failed`,
+  and a `plate_failed` event is pushed next to the round's own event.
+- Tests: `gamecraft-sim/tests/it/plate_wear.rs` (closed form: the loss equals the round's, a
+  hit outside the radius meets the whole thickness, the second at one spot goes through, a
+  plate fails by the energy its material names and protects no more, a material without
+  `wear` keeps no record and its JSON is as it was, the same shots give the same hash and the
+  wear set between two ticks is hashed), `gamecraft-engine/tests/it/plate_wear.rs` (the
+  commands through a session: the examples, `entity.get` and `sim.state`, the ordinal, every
+  refusal names its parameter and changes nothing, a journal replays the wear to the same
+  hash), and the wasmcheck scenario `plate-worn`.
