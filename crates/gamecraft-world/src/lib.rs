@@ -109,7 +109,7 @@ mod world;
 #[cfg(test)]
 mod tests;
 
-pub use ammo::{Ammo, AmmoCase, AmmoMeta, AmmoRun, Tracer, round_at, validate_ammo_refs};
+pub use ammo::{Ammo, AmmoCase, AmmoMeta, AmmoRun, Fires, Tracer, round_at, validate_ammo_refs};
 pub use attachments::{
     Attachment, LocalFrame, MAX_ATTACHMENT_DEPTH, MAX_ATTACHMENTS, MAX_HIDDEN_NODES,
     MAX_NODE_NAME_CHARS, MAX_SOCKET_NAME_CHARS, SOCKET_PREFIX, Socket, Sockets, hidden_nodes,
@@ -128,7 +128,8 @@ pub use cable::{Cable, PlacedCable};
 pub use camera::{CAMERA_FOV_DEFAULT_DEG, Camera};
 pub use combat::{
     Behaviour, BehaviourMode, DROPS_ON, Drops, Ejects, FireMode, Fragmentation, Health, Launcher,
-    Part, PartRole, PartStates, Parts, SelectorPart, WalkStyle, WeaponSlot, Weapons, is_event_name,
+    Part, PartRole, PartStates, Parts, SelectorPart, TOP_ROUND_NODE, TOP_ROUND_VARIANT_PREFIX,
+    WalkStyle, WeaponSlot, Weapons, is_event_name,
 };
 pub use component::{
     Character, Component, Interactable, Light, Plant, Shape, ShapeCollider, ShapeKind, Tags, Zone,

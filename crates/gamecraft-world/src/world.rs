@@ -13,7 +13,7 @@ use crate::prefab::{check_components, place_child, relative, same_turn};
 use crate::sound::Sound;
 use crate::store::EntityMap;
 use crate::{
-    Component, Entity, EntityDraft, EntityId, Environment, Heightmap, ModelBounds, ModelBox,
+    Ammo, Component, Entity, EntityDraft, EntityId, Environment, Heightmap, ModelBounds, ModelBox,
     Objective, Prefab, Scale, Spawn, Spawned, Terrain, Timer, Trigger, VarValue, View, WorldError,
 };
 use gamecraft_math::Orientation;
@@ -135,6 +135,10 @@ pub struct World {
     /// and the box around its triangles): by asset path, then by base name. What a launcher's
     /// loose parts start from ([`crate::Ejects`]). Derived data, never written to the file.
     model_nodes: Nodes,
+    /// The ammunition catalog the host handed over ([`World::set_ammo_catalog`]): a pack's
+    /// rounds by id, which a launcher's `ammo`, `loadout` and `pattern` name. Data of the pack,
+    /// not of the document: never written to the file, and not part of any hash by itself.
+    ammo: BTreeMap<String, Ammo>,
 }
 
 /// A world document, typed: the `.gamecraft` file layout, in the order the fields are
@@ -438,6 +442,8 @@ impl World {
             model_sockets: BTreeMap::new(),
             model_holds: BTreeMap::new(),
             model_nodes: BTreeMap::new(),
+
+            ammo: BTreeMap::new(),
         }
     }
 
@@ -653,6 +659,32 @@ impl World {
                 (asset, map)
             })
             .collect();
+    }
+
+    /// The round of the ammunition catalog with this id, as the host handed the catalog
+    /// over ([`Self::set_ammo_catalog`]); `None` without one (a world opened alone, without
+    /// its pack) or for an id it does not have.
+    pub fn ammo(&self, id: &str) -> Option<&Ammo> {
+        self.ammo.get(id)
+    }
+
+    /// Every round of the ammunition catalog the host handed over, by id.
+    pub fn ammo_catalog(&self) -> &BTreeMap<String, Ammo> {
+        &self.ammo
+    }
+
+    /// Hands over the ammunition catalog a launcher's `ammo`, `loadout` and `pattern` name
+    /// (a pack's `ammo.json`, `docs/design/projects.md`). Data of the pack, not of the
+    /// document: it is not written to the file and does not change the document's text. A
+    /// round that is not valid is left out, and so is one that repeats an id (the first
+    /// stands).
+    pub fn set_ammo_catalog(&mut self, catalog: Vec<Ammo>) {
+        self.ammo.clear();
+        for ammo in catalog {
+            if ammo.validate().is_ok() && !self.ammo.contains_key(&ammo.id) {
+                self.ammo.insert(ammo.id.clone(), ammo);
+            }
+        }
     }
 
     /// The samples of the terrain's heightmap when its source is one; `None` otherwise.
@@ -1830,6 +1862,8 @@ impl World {
             model_sockets: BTreeMap::new(),
             model_holds: BTreeMap::new(),
             model_nodes: BTreeMap::new(),
+
+            ammo: BTreeMap::new(),
         };
         world.validate()?;
         Ok(world)
