@@ -158,7 +158,7 @@ pub use held_view::{
 };
 pub use instance::ChildEdit;
 pub use limits::is_action_name;
-pub use material::{MadeOf, Material, is_material_name};
+pub use material::{MadeOf, Material, Wear, is_material_name};
 pub use model::{
     EMISSIVE_STRENGTH_MAX, Emissive, IMAGE_EXTENSIONS, MAX_ASSET_PATH_CHARS, MAX_MODEL_LOD_LEVELS,
     MAX_MODEL_NODES, MODEL_EXTENSIONS, Model, ModelBounds, ModelBox, ModelCollider, NodeBounds,

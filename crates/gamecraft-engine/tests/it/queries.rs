@@ -771,6 +771,7 @@ fn component_list_describes_every_component_and_its_examples_parse() {
                         ricochet_deg: 20.0,
                         deflect_mrad_per_m: 100.0,
                         density_kg_m3: None,
+                        wear: None,
                     },
                 );
             }

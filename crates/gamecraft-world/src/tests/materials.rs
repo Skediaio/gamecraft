@@ -16,6 +16,7 @@ fn drywall() -> Material {
         ricochet_deg: 0.0,
         deflect_mrad_per_m: 300.0,
         density_kg_m3: None,
+        wear: None,
     }
 }
 
@@ -26,6 +27,7 @@ fn steel() -> Material {
         ricochet_deg: 20.0,
         deflect_mrad_per_m: 100.0,
         density_kg_m3: Some(7850.0),
+        wear: None,
     }
 }
 
@@ -116,6 +118,7 @@ fn a_material_reads_with_its_defaults() {
             ricochet_deg: 0.0,
             deflect_mrad_per_m: 0.0,
             density_kg_m3: None,
+            wear: None,
         }
     );
     // Only what is not the default is written.
@@ -371,4 +374,120 @@ fn the_parts_carry_what_they_are_made_of() {
         1
     );
     assert_eq!(seen, vec![None]);
+}
+
+fn ceramic() -> Material {
+    Material {
+        resistance_mpa: 5000.0,
+        hard: true,
+        ricochet_deg: 25.0,
+        deflect_mrad_per_m: 60.0,
+        density_kg_m3: None,
+        wear: Some(crate::Wear {
+            radius_m: 0.025,
+            loss_m_per_j: 1e-5,
+            fails_after_j: Some(6000.0),
+        }),
+    }
+}
+
+#[test]
+fn a_material_without_wear_writes_what_it_did_and_one_with_wear_round_trips() {
+    // A material that does not wear writes the text it always did.
+    assert!(!wall_world().to_json().unwrap().contains("wear"));
+    assert!(!EXAMPLE_PRETTY.contains("wear"));
+    let m: Material = serde_json::from_str(
+        r#"{"resistance_mpa": 5000.0, "hard": true, "ricochet_deg": 25.0, "deflect_mrad_per_m": 60.0, "wear": {"radius_m": 0.025, "loss_m_per_j": 0.00001, "fails_after_j": 6000.0}}"#,
+    )
+    .unwrap();
+    assert_eq!(m, ceramic());
+    // `fails_after_j` left out: not written, and the plate never fails as a whole.
+    let keeps: Material = serde_json::from_str(
+        r#"{"resistance_mpa": 5000.0, "wear": {"radius_m": 0.025, "loss_m_per_j": 0.00001}}"#,
+    )
+    .unwrap();
+    assert_eq!(keeps.wear.as_ref().unwrap().fails_after_j, None);
+    assert_eq!(
+        serde_json::to_string(&keeps.wear).unwrap(),
+        r#"{"radius_m":0.025,"loss_m_per_j":0.00001}"#
+    );
+    // Both numbers a wear needs, and nothing else.
+    assert!(
+        serde_json::from_str::<Material>(
+            r#"{"resistance_mpa": 5000.0, "wear": {"radius_m": 0.025}}"#
+        )
+        .is_err()
+    );
+    assert!(
+        serde_json::from_str::<Material>(
+            r#"{"resistance_mpa": 5000.0, "wear": {"radius_m": 0.025, "loss_m_per_j": 1e-5, "spall": true}}"#
+        )
+        .is_err()
+    );
+    // Through the world's table.
+    let mut w = wall_world();
+    w.materials.insert("ceramic".into(), ceramic());
+    w.validate().unwrap();
+    let text = w.to_json().unwrap();
+    assert!(
+        text.contains(
+            "\"wear\": {\n        \"radius_m\": 0.025,\n        \"loss_m_per_j\": 0.00001,\n        \"fails_after_j\": 6000.0\n      }"
+        ),
+        "{text}"
+    );
+    let back = World::from_json(&text).unwrap();
+    assert_eq!(back, w);
+    assert_eq!(back.material("ceramic"), Some(&ceramic()));
+    assert_eq!(back.material("drywall").unwrap().wear, None);
+}
+
+#[test]
+fn bad_wear_names_the_field() {
+    let wear = |radius_m: f64, loss_m_per_j: f64, fails_after_j: Option<f64>| crate::Wear {
+        radius_m,
+        loss_m_per_j,
+        fails_after_j,
+    };
+    let msg = |wear: crate::Wear| {
+        let mut w = wall_world();
+        let mut c = ceramic();
+        c.wear = Some(wear);
+        w.materials.insert("ceramic".into(), c);
+        invalid(&w)
+    };
+    for (radius_m, why) in [(0.0, "above 0"), (0.51, "at most 0.5")] {
+        let m = msg(wear(radius_m, 1e-5, None));
+        assert!(
+            m.contains("materials.ceramic.wear.radius_m") && m.contains(why),
+            "{m}"
+        );
+    }
+    for (loss, why) in [
+        (0.0, "above 0"),
+        (-1e-5, "above 0"),
+        (0.01, "at most 0.001"),
+    ] {
+        let m = msg(wear(0.025, loss, None));
+        assert!(
+            m.contains("materials.ceramic.wear.loss_m_per_j") && m.contains(why),
+            "{m}"
+        );
+    }
+    for (fails, why) in [(Some(0.0), "above 0"), (Some(2e9), "at most 1000000000")] {
+        let m = msg(wear(0.025, 1e-5, fails));
+        assert!(
+            m.contains("materials.ceramic.wear.fails_after_j") && m.contains(why),
+            "{m}"
+        );
+    }
+    // A number that is not finite (a world built in code) is refused too.
+    let m = msg(wear(f64::NAN, 1e-5, None));
+    assert!(m.contains("materials.ceramic.wear.radius_m"), "{m}");
+    // A file's problems are said where serde sees them.
+    let e = World::from_json(
+        r#"{"gamecraft": 1, "materials": {"sand": {"resistance_mpa": 100, "wear": {"radius_m": -1, "loss_m_per_j": 1e-5}}}}"#,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(e.contains("materials.sand.wear.radius_m"), "{e}");
 }

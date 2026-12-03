@@ -865,6 +865,7 @@ fn materials_are_a_field_of_world_json_merged_by_name_across_packs() {
             ricochet_deg: 5.0,
             deflect_mrad_per_m: 400.0,
             density_kg_m3: None,
+            wear: None,
         },
     );
     let saving = project.plan_save(&world).unwrap();

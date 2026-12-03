@@ -25,6 +25,7 @@ fn m(resistance_mpa: f64, hard: bool, ricochet_deg: f64, deflect_mrad_per_m: f64
         ricochet_deg,
         deflect_mrad_per_m,
         density_kg_m3: None,
+        wear: None,
     }
 }
 

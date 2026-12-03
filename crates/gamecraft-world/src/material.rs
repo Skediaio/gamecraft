@@ -20,7 +20,7 @@ use crate::entity::is_plain_name;
 use crate::error::Ctx;
 use crate::limits::{
     MATERIAL_DEFLECT_MAX_MRAD_PER_M, MATERIAL_DENSITY_MAX_KG_M3, MATERIAL_RESISTANCE_MAX_MPA,
-    MAX_MATERIAL_NAME_CHARS,
+    MAX_MATERIAL_NAME_CHARS, WEAR_FAILS_MAX_J, WEAR_LOSS_MAX_M_PER_J, WEAR_RADIUS_MAX_M,
 };
 use serde::{Deserialize, Serialize};
 
@@ -33,6 +33,37 @@ fn is_zero(v: &f64) -> bool {
 /// of a glTF node and in a command.
 pub fn is_material_name(name: &str) -> bool {
     is_plain_name(name, MAX_MATERIAL_NAME_CHARS)
+}
+
+/// How a plate of a material degrades as it absorbs hits (`docs/design/ballistics.md`, *Plates
+/// wear*, 2026-12-03): where a hit damages it and how much, and when the whole plate fails.
+///
+/// A ceramic tile shatters under a strike into a cone of comminuted material that keeps only a
+/// fraction of the intact strength (the failed-strength rule of Johnson and Holmquist's ceramic
+/// model), and a plate is only required to stop a second hit 51 mm from the first (NIJ
+/// Standard-0101.06, 7.6.2). So the damage is local: each hit takes effective thickness off the
+/// plate within `radius_m` of where it landed, in proportion to the energy it absorbed there,
+/// and a later hit inside that area meets what is left. A steel plate dents and loses little
+/// around the dent: a pack gives it a small radius and a small loss. A material without `wear`
+/// stops every round the same way however often it was hit, as every material did before.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Wear {
+    /// The radius of the area around an impact that loses effective thickness, metres, above 0
+    /// and at most [`WEAR_RADIUS_MAX_M`]. A hit whose centre lies within it of an earlier one
+    /// meets less plate; one outside it meets the whole thickness. 0.025 for a rifle plate of
+    /// ceramic tiles (half the 51 mm the standard spaces its shots by).
+    pub radius_m: f64,
+    /// How much effective thickness the plate loses in that area per joule the hit leaves in
+    /// the plate, metres per joule, above 0 and at most [`WEAR_LOSS_MAX_M_PER_J`]. A stopped
+    /// round leaves all it has, one that goes through what it spent there.
+    pub loss_m_per_j: f64,
+    /// The energy, joules, the plate must absorb in all before it fails and protects no more
+    /// (a crack that runs through the tile, a backing that comes apart), above 0 and at most
+    /// [`WEAR_FAILS_MAX_J`]. Left out: it never fails as a whole, however much it takes. Not
+    /// written when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fails_after_j: Option<f64>,
 }
 
 /// `value` must be finite, above 0 and at most `max`.
@@ -87,6 +118,11 @@ pub struct Material {
     /// simulation does not read it. Left out: not said. Not written when left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub density_kg_m3: Option<f64>,
+    /// How a plate of it degrades as it is hit ([`Wear`]); `None` for a material that does not
+    /// wear, which stops every round the same way however often it was hit. Left out: not said.
+    /// Not written when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wear: Option<Wear>,
 }
 
 impl Material {
@@ -122,6 +158,31 @@ impl Material {
                 MATERIAL_DENSITY_MAX_KG_M3,
                 " kilograms per cubic metre",
             )?;
+        }
+        if let Some(wear) = &self.wear {
+            above_zero(
+                ctx,
+                format!("{at}.wear.radius_m"),
+                wear.radius_m,
+                WEAR_RADIUS_MAX_M,
+                " metres",
+            )?;
+            above_zero(
+                ctx,
+                format!("{at}.wear.loss_m_per_j"),
+                wear.loss_m_per_j,
+                WEAR_LOSS_MAX_M_PER_J,
+                " metres per joule",
+            )?;
+            if let Some(fails) = wear.fails_after_j {
+                above_zero(
+                    ctx,
+                    format!("{at}.wear.fails_after_j"),
+                    fails,
+                    WEAR_FAILS_MAX_J,
+                    " joules",
+                )?;
+            }
         }
         Ok(())
     }

@@ -841,6 +841,7 @@ pub fn penetration(hashes: &mut Hashes) -> Result<(), String> {
             ricochet_deg,
             deflect_mrad_per_m,
             density_kg_m3: None,
+            wear: None,
         }
     };
     for (name, m) in [
@@ -999,6 +1000,7 @@ pub fn hit_zones(hashes: &mut Hashes) -> Result<(), String> {
             ricochet_deg,
             deflect_mrad_per_m,
             density_kg_m3: None,
+            wear: None,
         }
     };
     for (name, m) in [
