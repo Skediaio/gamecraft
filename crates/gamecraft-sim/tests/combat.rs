@@ -728,6 +728,7 @@ fn shots_are_told_with_their_tick_and_change_no_hash() {
             fired: Fired::FIRE,
             point: [0.0, 1.5, 0.0],
             selector: None,
+            round: None,
         }]
     );
     assert!(sim.take_fired().is_empty(), "handed out once");
@@ -792,6 +793,7 @@ fn shots_are_told_with_their_tick_and_change_no_hash() {
             fired: Fired::DRY,
             point: [0.0, 1.65, 0.0],
             selector: None,
+            round: None,
         }]
     );
     sim.step(5);

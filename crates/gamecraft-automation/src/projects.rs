@@ -763,6 +763,35 @@ pub(crate) struct PackAssets {
     pub controls: gamecraft_engine::controls::Layer,
     /// The packs whose `controls.json` is not used, and why.
     pub warnings: Vec<String>,
+    /// The rounds of the packs' `ammo.json` files, in load order ([`ammo_of_packs`]).
+    pub ammo: Vec<gamecraft_world::Ammo>,
+}
+
+/// The rounds of the `ammo.json` files of `packs`, in load order: a round of a later pack
+/// stands in for one of an earlier pack with the same id. A file that is not a valid catalog
+/// is skipped here: a project's own load refuses it, saying where, and a world opened beside
+/// a pack opens without its rounds (a launcher that names one is then refused by name, which
+/// says what to do).
+pub(crate) fn ammo_of_packs(packs: &BTreeMap<String, PackSource>) -> Vec<gamecraft_world::Ammo> {
+    let mut out: Vec<gamecraft_world::Ammo> = Vec::new();
+    for source in packs.values() {
+        let Some(text) = source.files.get(gamecraft_project::AMMO_FILE) else {
+            continue;
+        };
+        let Ok(catalog) = gamecraft_project::AmmoCatalog::parse(
+            text,
+            &format!("{}/{}", source.location, gamecraft_project::AMMO_FILE),
+        ) else {
+            continue;
+        };
+        for ammo in catalog.ammo {
+            match out.iter_mut().find(|a| a.id == ammo.id) {
+                Some(earlier) => *earlier = ammo,
+                None => out.push(ammo),
+            }
+        }
+    }
+    out
 }
 
 /// The assets of the pack in `dir` (resolved, inside the read root) and of every pack it
@@ -774,12 +803,14 @@ pub(crate) fn open_pack_assets(access: &Access, dir: &Path) -> Result<PackAssets
         gamecraft_project::pack_assets(&root, &packs).map_err(|e| e.to_string())?;
     let ids = packs.keys().cloned().collect();
     let (controls, warnings) = crate::controls::of_packs(&packs);
+    let ammo = ammo_of_packs(&packs);
     Ok(PackAssets {
         catalog: crate::assets::catalog_of(&assets),
         root,
         ids,
         controls,
         warnings,
+        ammo,
     })
 }
 
@@ -814,12 +845,14 @@ pub(crate) fn open_beside_assets(access: &Access, folder: &Path) -> Result<PackA
     let assets =
         gamecraft_project::pack_assets(EXPORT_PACK_ID, &packs).map_err(|e| e.to_string())?;
     let (controls, warnings) = crate::controls::of_packs(&packs);
+    let ammo = ammo_of_packs(&packs);
     Ok(PackAssets {
         catalog: crate::assets::catalog_of(&assets),
         root: EXPORT_PACK_ID.to_string(),
         ids: vec![EXPORT_PACK_ID.to_string()],
         controls,
         warnings,
+        ammo,
     })
 }
 
@@ -1323,7 +1356,9 @@ impl Host {
             packs,
         } = loaded;
         let assets = crate::assets::catalog(&project);
+        let ammo = project.ammo_catalog();
         let mut world = world;
+        world.set_ammo_catalog(ammo);
         world.set_model_bounds(crate::assets::bounds(&assets));
         world.set_model_parts(
             crate::assets::parts(&assets),

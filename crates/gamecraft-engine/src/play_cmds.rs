@@ -417,7 +417,7 @@ fn step_spec() -> CommandSpec {
             "{{tick, time_s, hash?, characters: {CHARACTERS_DOC}, bodies: [{BODY_DOC}], \
              problems: [sentences], problems_omitted?, projectiles: [{PROJECTILE_DOC}], \
              shots: [{{entity, tick, at_s, point, shot: [fire?, reload?, dry?, selector?], \
-             mode?}}], events: [{{tick, event, who?, zone?, plate?, target?, at_s?, name?, \
+             mode?, round?}}], events: [{{tick, event, who?, zone?, plate?, target?, at_s?, name?, \
              timer?, projectile?, shooter?, point?, normal?, speed_mps?, energy_j?, material?, \
              depth_m?, exit?, thickness_m?, entry_speed_mps?, entry_energy_j?}}], fired: \
              [{{trigger, tick, event, ok, error?}}]}}"
@@ -496,8 +496,8 @@ fn step(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
 }
 
 /// What the launchers did in the steps, for the picture: a weapon's clips, a flash, a kick,
-/// and the fire mode its selector lever moved to (`selector`, with `mode`). Never part of the
-/// state hash.
+/// the fire mode its selector lever moved to (`selector`, with `mode`) and the ammunition
+/// each shot named (`round`). Never part of the state hash.
 fn shots_json(shots: &[gamecraft_sim::Shots]) -> Vec<Value> {
     shots
         .iter()
@@ -526,6 +526,12 @@ fn shots_json(shots: &[gamecraft_sim::Shots]) -> Vec<Value> {
                 && let Some(object) = row.as_object_mut()
             {
                 object.insert("mode".into(), json!(mode.name()));
+            }
+            // The ammunition the launcher named for the shot, while it names any.
+            if let Some(round) = &s.round
+                && let Some(object) = row.as_object_mut()
+            {
+                object.insert("round".into(), json!(round));
             }
             row
         })
@@ -1121,7 +1127,8 @@ fn state_spec() -> CommandSpec {
         "Whether a simulation runs and, if so, its tick, hash, characters (with health, \
          behaviour, magazine, stance, lean, head, eye and pace, the tick a wound's clock will \
          down one at while it runs, what it has bled, the zones a tourniquet is on and the \
-         treatment being applied to it), the rigid bodies \
+         treatment being applied to it; a launcher's `magazine` names the round it fires next), \
+         the rigid bodies \
          (pose, velocity, sleeping), what could \
          not be done (`problems`: a body that could not be built), projectiles in flight, \
          stored \

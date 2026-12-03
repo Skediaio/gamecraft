@@ -365,6 +365,10 @@ pub enum EventKind {
         /// How far the round passed from the ear at its closest, metres: a crack only.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         miss_m: Option<f64>,
+        /// The ammunition the shot named (`$target`'s launcher), while it names any: a shot
+        /// or a blast only (`design/ballistics.md`, *The round in the shot*).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        round: Option<String>,
     },
     /// The character `who` started a vault over or onto the solid `target`: the entity the
     /// obstacle it found is on. The move ends when the character lands.

@@ -254,6 +254,12 @@ pub struct RenderRequest {
     /// `gamecraft_render::WorldRenderer::set_held_parts`, `set_loose_parts` and
     /// `set_out_nodes`. Empty when nothing plays.
     pub parts: gamecraft_engine::PartsState,
+    /// The streaks of the projectiles in flight ([`gamecraft_sim::Projectile::streak`]): a
+    /// round's tracer between its ignition and its burnout, the ordinary streak of a shot
+    /// that names no round. A renderer applies them as
+    /// `gamecraft_render::WorldRenderer::set_effects`. Empty when nothing plays or nothing is
+    /// in flight.
+    pub tracers: Vec<gamecraft_sim::Streak>,
 }
 
 /// A picture: PNG bytes and what the renderer says about it.
