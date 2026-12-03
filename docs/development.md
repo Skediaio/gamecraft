@@ -8,6 +8,12 @@ How to build, test and run GameCraft, and how to work with its VisionCraft depen
 - The wasm target: `rustup target add wasm32-unknown-unknown`.
 - For pictures: a GPU that wgpu can use, or a software Vulkan adapter (on Debian and Ubuntu the
   package `mesa-vulkan-drivers`). Everything but pictures works without one.
+- For sound natively (optional): `cargo build -p gamecraft --features native-audio` needs
+  ALSA's development files on Linux (`libasound2-dev` on Debian and Ubuntu, `alsa-lib-devel`
+  on Fedora). The default build needs none and sounds nothing natively (the browser has Web
+  Audio). The release binaries and the AppImage are built with it. The build pool's servers
+  have no ALSA; on the desktop runner (when it is on) use
+  `remote-build --cap audio -C <worktree> cargo test -p gamecraft --features native-audio`.
 
 The VisionCraft crates are fetched by Cargo from <https://github.com/Skediaio/visioncraft>.
 
@@ -130,7 +136,7 @@ a moving build of its own unless `--runtime-file` names one: that is why the run
 here too.
 
 **What is not in it.** No C library, Vulkan loader or graphics driver: they come from the
-system, as for the plain binaries. The binaries link `libc`, `libm` and `libgcc_s` alone, and
+system, as for the plain binaries. The binaries link `libc`, `libm` and `libgcc_s` alone (the release binaries add `libasound`, for sound), and
 open the rest by name when a window opens: `libvulkan` and `libEGL` (wgpu), `libwayland-client`
 and `libwayland-egl` (Wayland), `libX11`, `libxcb`, `libXi`, `libXcursor`, `libX11-xcb`,
 `libxkbcommon` and `libxkbcommon-x11` (X11). A stock Ubuntu or Fedora desktop has all of them

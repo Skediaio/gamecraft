@@ -203,6 +203,26 @@ jobs:
           path: browser-smoke-out/*.png
           if-no-files-found: warn
 
+  # The window's sound output (cpal, `native-audio`) is opt-in and needs ALSA's development
+  # files, which the other jobs do not have: this job keeps it compiling and clippy-clean.
+  native-audio:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.ref || '' }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+          components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: inputs.no_cache != true
+      - name: ALSA (cpal)
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+      - run: cargo clippy -p gamecraft --features native-audio --all-targets -- -D warnings
+      - run: cargo test -p gamecraft --features native-audio
+
   deny:
     runs-on: ubuntu-latest
     steps:

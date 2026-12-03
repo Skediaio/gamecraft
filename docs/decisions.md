@@ -1000,8 +1000,8 @@ The window plays what its listener hears (`design/sound.md`, *Playback*). Decisi
   once. On Linux `cpal` needs ALSA's development files to compile, which the build server, the
   laptop and the CI image lack, so the output is the cargo feature `native-audio`, opt-in as
   the gamepad is; the build without it, and every test, sound nothing through a null output.
-  *Open:* install `alsa-lib-devel` on the build server and the CI image, then make the feature
-  default and gate it (the code is written against cpal 0.18's API and compiled nowhere yet).
+  *Done 2026-12-03:* the code compiles; on in the release binaries (*Native sound output:
+  opt-in for development builds*, below).
 - **Decoders in Rust on every target**: WAV is read by the window (PCM of 8 to 32 bits and
   IEEE floats), OGG Vorbis through `lewton` (MIT/Apache-2.0). `symphonia` would read both and
   is MPL-2.0.
@@ -4700,6 +4700,36 @@ of *Separable parts*. `docs/design/clips.md`, *The first person*, has the whole.
   drawn is asked of the renderer (`WorldRenderer::drawn_loose_parts`, `WorldRenderer::held_frame`),
   not only seen: rule 4.
 
+### 2026-12-03: Native sound output: opt-in for development builds, on in the release binaries
+
+`native-audio` (`cpal` 0.18) stays an opt-in cargo feature of `apps/gamecraft`; it is not a
+default feature. The development hosts (the build pool's servers and the laptop) have no ALSA
+development files and must keep building and testing the default build, so the default build
+stays ALSA-free; what a person who downloads a release gets is another matter. Decisions:
+
+- **Opt-in for development builds**: `cargo build -p gamecraft --features native-audio`.
+  `cpal` is a dependency of the non-wasm target table only, so no wasm build sees it and
+  nothing below L5 depends on it. Without the feature the window has the null output and the
+  console says why.
+- **On in the release binaries and the AppImage**: `release.yml` installs `libasound2-dev` and
+  builds with `--features gamecraft/native-audio`, so a downloaded window is heard. The binary
+  links `libasound.so.2` dynamically (every desktop has it).
+- **Built and tested where ALSA is**: the desktop runner (`remote-build --cap audio`, often
+  off) and a GitHub CI job (`native-audio`: `libasound2-dev`, clippy with `-D warnings` and the
+  tests of `gamecraft` with the feature), so the feature cannot rot. `cargo xtask ci` and the
+  wasm check stay ALSA-free.
+- **Written against cpal 0.18 and compiled.** The device's own format: `f32`, `i16`, `u16`
+  and `i32` are mixed and converted (NaN is silence, the rest clamped); another format is an
+  error that names it.
+- **Never a crash, never a hang.** No output device, an unsupported format, a device that
+  cannot be opened or played, a panic inside the host library (caught around opening it):
+  `make()` returns the reason, the window tells it once and goes on silent. A stream error
+  later (the device went away, an xrun) is told once and the stream goes on, silent until the
+  device is back; a poisoned mixer lock gives silence. The callback does not allocate once its
+  scratch buffer has grown.
+- **Tests.** The conversions and a block through the mixer, including a poisoned lock, run
+  without a sound card; no test opens a device.
+
 ## Open
 
 ### Physics: own or an existing library (blocks M4)
@@ -4766,17 +4796,6 @@ lints from breaking CI at random; no pin keeps the setup simple.
 The command spec, the JSON-lines protocol and the MCP server exist three times now (3DCraft,
 VisionCraft, GameCraft), ported each time. One shared crate would end that, at the price of a
 dependency between the projects.
-
-### Native sound output in the default build of the window (blocks sound in the desktop window)
-
-The window's sound comes out through the browser's Web Audio in wasm and through `cpal`
-natively, behind the cargo feature `native-audio` (*Sound output*, 2026-11-30), because
-`cpal` on Linux needs ALSA's development files to compile and the build server, the laptop and
-the CI image have none. To make sound the default of the desktop window: install
-`alsa-lib-devel` on the build server and on the CI image, run once
-`cargo check -p gamecraft --features native-audio` (the mixer is written against cpal 0.18's
-API and compiled nowhere yet), then make the feature default and gate it. Until then the
-browser is where sound is heard.
 
 ### A carried weapon's frame follows the stance (open since 2026-12-03)
 
