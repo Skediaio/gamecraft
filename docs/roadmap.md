@@ -748,7 +748,8 @@ mechanisms, a pack the things. In five slices, each a showcase release:
 2. **Several weapons and switching**, done 2026-12-03 (`design/inventory.md`, *Weapons*): the
    launcher on the held item and its magazine well, weapon slots on keys, switching with
    draw and holster times, reload from named slots, the round order per shot, a round in the
-   chamber; a world of today keeps its hashes.
+   chamber; a world of today keeps its hashes. The renderer draws the held item in the hands,
+   first and third person, done 2026-12-03 (`design/held-weapon.md`, *Which weapon*).
 3. **Transfer, loot and weight**, done 2026-12-03 (`design/inventory.md`, *Transfer*): moves
    by a character with reach, time and a queue, pick up,
    drop, find, a down body as a lootable container, events and trigger patterns, and the

@@ -1809,6 +1809,10 @@ pub struct WorldRenderer {
     /// The parts each launcher's model holds at a state, by entity
     /// ([`Self::set_held_parts`]).
     held_parts: BTreeMap<EntityId, Vec<parts::HeldPart>>,
+    /// The separable nodes of the launchers of the items characters hold, by their model's
+    /// asset, as the last sync found them ([`crate::held_item::separable`]): the scene's world
+    /// has those items mounted on their holders, not as entities of their own.
+    held_separable: Vec<(String, Vec<String>)>,
     /// The loose parts in the world, in the order the simulation lists them
     /// ([`Self::set_loose_parts`]).
     loose: Vec<parts::LoosePart>,
@@ -2326,6 +2330,7 @@ impl WorldRenderer {
             setup_problems,
             bodies: BTreeMap::new(),
             held_parts: BTreeMap::new(),
+            held_separable: Vec::new(),
             loose: Vec::new(),
             out: BTreeMap::new(),
             loose_items: Vec::new(),
@@ -2375,8 +2380,10 @@ impl WorldRenderer {
     /// and a cable follows the entities its ends hang on the same way.
     pub fn sync(&mut self, world: &World, heights: Option<&HeightField>) -> Vec<String> {
         // An item in a slot has no place in the world: it is not drawn. The scene is made of
-        // the world without them (borrowed as it is when no item sits in a slot).
-        let world = &*world.without_stowed();
+        // the world without them (borrowed as it is when no item sits in a slot), with the
+        // item a character holds mounted on its hand ([`crate::held_item`]).
+        self.held_separable = crate::held_item::separable(world);
+        let world = &*crate::held_item::mounted(world, world.without_stowed());
         // What differs from the last synced world, listed without visiting the entities the two
         // share: in a normal frame the characters that moved. `None` when every entity has to
         // be looked at (the first sync, an entity removed, another world).
@@ -5249,6 +5256,7 @@ impl WorldRenderer {
         let hidden_problems = upload_missing(
             &mut self.renderer,
             world,
+            &self.held_separable,
             &mut self.models,
             &self.asset_files,
             &mut self.model_uploads,
@@ -5553,9 +5561,31 @@ fn shown_with_hidden(model: &Model, sockets: &Sockets) -> Vec<(String, Vec<Strin
 /// ([`gamecraft_world::Launcher::part_nodes`] of the launcher on an entity whose model it is,
 /// and the top round and its variants the host measured in it
 /// [`gamecraft_world::TOP_ROUND_NODE`]): what the model is read with, so that the parts are
-/// lists of their own.
-fn separable_of(world: &World) -> BTreeMap<String, Vec<String>> {
+/// lists of their own. `held` adds the launchers' nodes of the items characters hold, by their
+/// model's asset ([`crate::held_item::separable`]): those items are not in the scene's world.
+fn separable_of(world: &World, held: &[(String, Vec<String>)]) -> BTreeMap<String, Vec<String>> {
     let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    // The magazine's visible top round is drawn and put out by the simulation, node by node:
+    // its nodes are parts too, where the host measured them.
+    let top_round = |out: &mut BTreeMap<String, Vec<String>>, asset: String| {
+        let top: Vec<String> = world
+            .model_nodes(&asset)
+            .into_iter()
+            .flat_map(|measured| measured.keys())
+            .filter(|name| {
+                name.as_str() == gamecraft_world::TOP_ROUND_NODE
+                    || name.starts_with(gamecraft_world::TOP_ROUND_VARIANT_PREFIX)
+            })
+            .cloned()
+            .collect();
+        out.entry(asset).or_default().extend(top);
+    };
+    for (asset, nodes) in held {
+        out.entry(asset.clone())
+            .or_default()
+            .extend(nodes.iter().cloned());
+        top_round(&mut out, asset.clone());
+    }
     for e in world.entities() {
         let Some(model) = e.visible_model() else {
             continue;
@@ -5577,20 +5607,8 @@ fn separable_of(world: &World) -> BTreeMap<String, Vec<String>> {
                 }
             }
         }
-        // The magazine's visible top round is drawn and put out by the simulation, node by
-        // node: its nodes are parts too, where the host measured them.
         for asset in assets {
-            let top: Vec<String> = world
-                .model_nodes(&asset)
-                .into_iter()
-                .flat_map(|measured| measured.keys())
-                .filter(|name| {
-                    name.as_str() == gamecraft_world::TOP_ROUND_NODE
-                        || name.starts_with(gamecraft_world::TOP_ROUND_VARIANT_PREFIX)
-                })
-                .cloned()
-                .collect();
-            out.entry(asset).or_default().extend(top);
+            top_round(&mut out, asset);
         }
     }
     for nodes in out.values_mut() {
@@ -5722,9 +5740,12 @@ fn missing_room(
 /// ([`missing_room`]; VisionCraft's `Renderer::reserve_meshes`), so that no arena of the
 /// renderer grows by copy while a world opens; `reserved` tells what was asked for. Returns a
 /// sentence for each set of nodes that could not be hidden (they are drawn then).
+// The held items' nodes are one more input of the uploads, beside the world they are not in.
+#[allow(clippy::too_many_arguments)]
 fn upload_missing(
     r: &mut vc::Renderer,
     world: &World,
+    held: &[(String, Vec<String>)],
     resident: &mut BTreeMap<String, Result<ResidentModel, FailedModel>>,
     files: &BTreeMap<String, Vec<u8>>,
     uploads: &mut u64,
@@ -5751,7 +5772,7 @@ fn upload_missing(
             }
         }
     }
-    let separable = separable_of(world);
+    let separable = separable_of(world, held);
     let mut problems = Vec::new();
     // Room for every mesh the uploads below take, asked for once before the first of them.
     *reserved = None;
