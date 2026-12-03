@@ -38,10 +38,12 @@ The push of the tag starts the `release` workflow (`.github/workflows/release.ym
 
 The gate splits the tests so that no hosted job nears the six hours GitHub allows it: the
 integration test binaries that draw pictures on a software Vulkan adapter are nearly all of the
-time, so `cargo xtask ci --no-gpu-tests` (the `check` job) leaves them out and
-`cargo xtask gpu-tests --shard N/6` runs one sixth of them (the `gpu-tests` job, one matrix
-entry per shard, with `RUST_TEST_THREADS=2`: two picture tests at a time, the memory of a
-hosted runner); `--dry-run` lists a shard's binaries and the seconds expected of each shard.
+time, so `cargo xtask ci --no-gpu-tests` (the `check` job) leaves them out. The `gpu-build`
+job builds the listed binaries once with `cargo test --no-run`, and the six `gpu-tests` jobs
+download the archive and each run a shard without compiling. They use `RUST_TEST_THREADS=2`:
+two picture tests at a time, the memory of a hosted runner. Locally,
+`cargo xtask gpu-tests --shard N/6` still builds its own binaries; `--dry-run` lists them and
+the seconds expected of each shard.
 Every integration test file of `gamecraft-render`, `gamecraft` and
 `gamecraft-cli` is listed in `xtask/src/gpu_tests.rs`, as GPU (with a weight: the seconds its
 tests take on a typical hosted runner, so the shards take about the same time) or as CPU-only; a

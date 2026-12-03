@@ -51,15 +51,10 @@ jobs:
           # Tests that need a GPU fail instead of skipping when no adapter exists.
           GAMECRAFT_REQUIRE_GPU: 1
 
-  # The test binaries that draw pictures on a software adapter, in parallel shards: one job
-  # for all of them ran toward the six hours GitHub allows a hosted job (docs/releasing.md).
-  gpu-tests:
+  # Compile the picture binaries once; the archive preserves executable permissions.
+  gpu-build:
     runs-on: ubuntu-latest
     timeout-minutes: 300
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3, 4, 5, 6]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -72,11 +67,38 @@ jobs:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: inputs.no_cache != true
+      - run: cargo xtask gpu-build gpu-artifacts
+      - run: tar -cf gpu-binaries.tar -C gpu-artifacts .
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: gpu-binaries
+          path: gpu-binaries.tar
+          if-no-files-found: error
+          retention-days: 1
+
+  # The picture binaries run on a software adapter in six independent shards.
+  gpu-tests:
+    needs: gpu-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.ref || '' }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: gpu-binaries
+      - run: mkdir gpu-artifacts && tar -xf gpu-binaries.tar -C gpu-artifacts
       # mesa-vulkan-drivers gives the renderer tests a software Vulkan adapter (lavapipe);
       # without it wgpu falls back to GL on llvmpipe, which rejects the shaders.
       - name: Software Vulkan adapter (wgpu)
         run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
-      - run: cargo xtask gpu-tests --shard ${{ matrix.shard }}/6
+      - run: ./gpu-artifacts/xtask gpu-tests --shard ${{ matrix.shard }}/6 --prebuilt gpu-artifacts
         env:
           # Tests that need a GPU fail instead of skipping when no adapter exists.
           GAMECRAFT_REQUIRE_GPU: 1

@@ -8,11 +8,15 @@
 //! three packages' `tests/` directories that is in neither list (or in both), so a new test is
 //! never silently skipped: every test binary runs in exactly one place.
 
-use crate::run_cargo;
+use crate::{cargo, run_cargo};
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 /// A package with integration tests, as cargo names it, and what its unit tests are made of.
 struct Package {
     name: &'static str,
+    dir: &'static str,
     has_lib: bool,
     has_bins: bool,
 }
@@ -20,16 +24,19 @@ struct Package {
 const PACKAGES: [Package; 3] = [
     Package {
         name: "gamecraft-render",
+        dir: "crates/gamecraft-render",
         has_lib: true,
         has_bins: false,
     },
     Package {
         name: "gamecraft",
+        dir: "apps/gamecraft",
         has_lib: true,
         has_bins: true,
     },
     Package {
         name: "gamecraft-cli",
+        dir: "apps/gamecraft-cli",
         has_lib: false,
         has_bins: true,
     },
@@ -239,17 +246,41 @@ fn parse_shard(text: &str) -> Result<(usize, usize), String> {
     Ok((n, m))
 }
 
-/// `cargo xtask gpu-tests --shard N/M [--dry-run] [-- <harness args>]`.
-pub fn main(args: impl Iterator<Item = String>) -> Result<(), String> {
-    let usage = "usage: cargo xtask gpu-tests --shard N/M [--dry-run] [-- <test harness args>]";
+struct Options {
+    shard: (usize, usize),
+    dry_run: bool,
+    prebuilt: Option<PathBuf>,
+    harness: Vec<String>,
+}
+
+fn parse_options(args: impl Iterator<Item = String>) -> Result<Options, String> {
+    let usage = "usage: cargo xtask gpu-tests --shard N/M [--dry-run] [--prebuilt <dir>] [-- <test harness args>]";
     let mut shard = None;
     let mut dry_run = false;
+    let mut prebuilt = None;
     let mut harness: Vec<String> = Vec::new();
     let mut args = args;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--shard" => shard = Some(args.next().ok_or_else(|| usage.to_owned())?),
             "--dry-run" => dry_run = true,
+            "--prebuilt" => {
+                let dir = args
+                    .next()
+                    .filter(|s| !s.starts_with('-'))
+                    .ok_or_else(|| usage.to_owned())?;
+                let path = PathBuf::from(dir);
+                if !path.is_dir() {
+                    return Err(format!(
+                        "Prebuilt directory `{}` does not exist. {usage}",
+                        path.display()
+                    ));
+                }
+                prebuilt = Some(
+                    path.canonicalize()
+                        .map_err(|e| format!("Cannot resolve prebuilt directory: {e}"))?,
+                );
+            }
             "--" => {
                 harness.extend(args.by_ref());
             }
@@ -257,17 +288,42 @@ pub fn main(args: impl Iterator<Item = String>) -> Result<(), String> {
         }
     }
     let shard = shard.ok_or_else(|| usage.to_owned())?;
-    let (n, m) = parse_shard(&shard)?;
+    Ok(Options {
+        shard: parse_shard(&shard)?,
+        dry_run,
+        prebuilt,
+        harness,
+    })
+}
+
+/// `cargo xtask gpu-tests --shard N/M [--dry-run] [--prebuilt <dir>] [-- <harness args>]`.
+pub fn main(args: impl Iterator<Item = String>) -> Result<(), String> {
+    let options = parse_options(args)?;
+    let (n, m) = options.shard;
     let all = shards(m);
     let mine = all.get(n - 1).cloned().unwrap_or_default();
+    print!("{}", shard_plan(&all, n, m, options.dry_run));
+    if options.dry_run {
+        return Ok(());
+    }
+    let result = if let Some(dir) = options.prebuilt {
+        run_prebuilt(&mine, &options.harness, &dir)
+    } else {
+        run_gpu(&mine, &options.harness)
+    };
+    result.map_err(|e| format!("gpu-tests: shard {n}/{m} failed.\n{e}"))
+}
+
+fn shard_plan(all: &[Vec<&Gpu>], n: usize, m: usize, dry_run: bool) -> String {
+    let mine = all.get(n - 1).map_or(&[][..], Vec::as_slice);
     let seconds: u32 = mine.iter().map(|g| g.weight).sum();
-    println!(
-        "gpu-tests: shard {n}/{m}, {} test binaries, expected {seconds} s of tests (about {} min)",
+    let mut output = format!(
+        "gpu-tests: shard {n}/{m}, {} test binaries, expected {seconds} s of tests (about {} min)\n",
         mine.len(),
         seconds.div_ceil(60)
     );
-    for g in &mine {
-        println!("  {}::{} ({} s)", g.package, g.file, g.weight);
+    for g in mine {
+        output.push_str(&format!("  {}::{} ({} s)\n", g.package, g.file, g.weight));
     }
     if dry_run {
         let plan: Vec<String> = all
@@ -278,10 +334,215 @@ pub fn main(args: impl Iterator<Item = String>) -> Result<(), String> {
                 format!("{}: {seconds} s", index + 1)
             })
             .collect();
-        println!("gpu-tests: the plan for {m} shards: {}", plan.join(", "));
+        output.push_str(&format!(
+            "gpu-tests: the plan for {m} shards: {}\n",
+            plan.join(", ")
+        ));
+    }
+    output
+}
+
+fn package_dir(name: &str) -> Result<&'static str, String> {
+    PACKAGES
+        .iter()
+        .find(|p| p.name == name)
+        .map(|p| p.dir)
+        .ok_or_else(|| format!("Unknown GPU package `{name}`."))
+}
+
+fn workspace() -> Result<PathBuf, String> {
+    std::env::current_dir().map_err(|e| format!("Cannot find the workspace directory: {e}"))
+}
+
+fn binary_path(dir: &Path, g: &Gpu) -> PathBuf {
+    dir.join("tests").join(g.package).join(g.file)
+}
+
+fn copy_file(from: &Path, to: &Path) -> Result<(), String> {
+    let parent = to
+        .parent()
+        .ok_or_else(|| format!("Invalid path `{}`.", to.display()))?;
+    std::fs::create_dir_all(parent)
+        .map_err(|e| format!("Cannot create `{}`: {e}", parent.display()))?;
+    std::fs::copy(from, to).map_err(|e| {
+        format!(
+            "Cannot copy `{}` to `{}`: {e}",
+            from.display(),
+            to.display()
+        )
+    })?;
+    Ok(())
+}
+
+/// Compile the GPU list once. Cargo's JSON identifies the exact hashed executables.
+pub fn build(args: impl Iterator<Item = String>) -> Result<(), String> {
+    let args: Vec<_> = args.collect();
+    let [dir] = args.as_slice() else {
+        return Err("usage: cargo xtask gpu-build <empty-dir>".to_owned());
+    };
+    let dir = Path::new(dir);
+    if dir.exists() {
+        return Err(format!(
+            "Build directory `{}` already exists; choose a new directory.",
+            dir.display()
+        ));
+    }
+    let root = workspace()?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("Cannot create `{}`: {e}", dir.display()))?;
+    std::fs::write(dir.join("workspace"), root.to_string_lossy().as_bytes())
+        .map_err(|e| format!("Cannot write workspace path: {e}"))?;
+    copy_file(
+        &std::env::current_exe().map_err(|e| format!("Cannot find xtask: {e}"))?,
+        &dir.join("xtask"),
+    )?;
+    for package in &PACKAGES {
+        let mut command = Command::new(cargo());
+        command.args([
+            "test",
+            "-p",
+            package.name,
+            "--no-run",
+            "--message-format=json",
+        ]);
+        for g in GPU.iter().filter(|g| g.package == package.name) {
+            command.args(["--test", g.file]);
+        }
+        let mut child = command
+            .stdout(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("Cannot start cargo for {}: {e}", package.name))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| "Cannot read cargo output.".to_owned())?;
+        for line in BufReader::new(stdout).lines() {
+            let line = line.map_err(|e| format!("Cannot read cargo output: {e}"))?;
+            let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) else {
+                continue;
+            };
+            if value.get("reason").and_then(serde_json::Value::as_str) != Some("compiler-artifact")
+            {
+                continue;
+            }
+            let (Some(name), Some(exe)) = (
+                value
+                    .get("target")
+                    .and_then(|v| v.get("name"))
+                    .and_then(serde_json::Value::as_str),
+                value.get("executable").and_then(serde_json::Value::as_str),
+            ) else {
+                continue;
+            };
+            let kinds = value
+                .get("target")
+                .and_then(|v| v.get("kind"))
+                .and_then(serde_json::Value::as_array);
+            if kinds.is_some_and(|k| k.iter().any(|v| v == "test")) {
+                if let Some(g) = GPU
+                    .iter()
+                    .find(|g| g.package == package.name && g.file == name)
+                {
+                    copy_file(Path::new(exe), &binary_path(dir, g))?;
+                }
+            } else if kinds.is_some_and(|k| k.iter().any(|v| v == "bin"))
+                && value
+                    .get("profile")
+                    .and_then(|v| v.get("test"))
+                    .and_then(serde_json::Value::as_bool)
+                    == Some(false)
+            {
+                let path = Path::new(exe);
+                let relative = path.strip_prefix(&root).map_err(|_| format!("Executable `{exe}` is outside the workspace; use a target directory within it."))?;
+                copy_file(path, &dir.join("support").join(relative))?;
+            }
+        }
+        let status = child
+            .wait()
+            .map_err(|e| format!("Cannot wait for cargo: {e}"))?;
+        if !status.success() {
+            return Err(format!(
+                "Building GPU tests for {} failed ({status}).",
+                package.name
+            ));
+        }
+    }
+    for g in GPU {
+        require_binary(dir, g)?;
+    }
+    Ok(())
+}
+
+fn require_binary(dir: &Path, g: &Gpu) -> Result<PathBuf, String> {
+    let path = binary_path(dir, g);
+    if !path.is_file() {
+        return Err(format!(
+            "Missing prebuilt GPU binary `{}::{}` at `{}`.",
+            g.package,
+            g.file,
+            path.display()
+        ));
+    }
+    Ok(path)
+}
+
+fn restore_support(dir: &Path, root: &Path, relative: &Path) -> Result<(), String> {
+    let source = dir.join("support").join(relative);
+    if !source.exists() {
         return Ok(());
     }
-    run_gpu(&mine, &harness).map_err(|e| format!("gpu-tests: shard {n}/{m} failed.\n{e}"))
+    for entry in std::fs::read_dir(&source)
+        .map_err(|e| format!("Cannot read `{}`: {e}", source.display()))?
+    {
+        let entry = entry.map_err(|e| format!("Cannot read support entry: {e}"))?;
+        let path = relative.join(entry.file_name());
+        if entry
+            .file_type()
+            .map_err(|e| format!("Cannot inspect support entry: {e}"))?
+            .is_dir()
+        {
+            restore_support(dir, root, &path)?;
+        } else {
+            copy_file(&entry.path(), &root.join(path))?;
+        }
+    }
+    Ok(())
+}
+
+fn run_prebuilt(mine: &[&Gpu], harness: &[String], dir: &Path) -> Result<(), String> {
+    let binaries = mine
+        .iter()
+        .map(|g| require_binary(dir, g))
+        .collect::<Result<Vec<_>, _>>()?;
+    let root = workspace()?;
+    let recorded = std::fs::read_to_string(dir.join("workspace"))
+        .map_err(|e| format!("Cannot read prebuilt workspace: {e}"))?;
+    if Path::new(&recorded) != root {
+        return Err(format!(
+            "Prebuilt binaries require workspace `{recorded}`, not `{}`.",
+            root.display()
+        ));
+    }
+    restore_support(dir, &root, Path::new(""))?;
+    let mut failed = Vec::new();
+    for (g, binary) in mine.iter().zip(binaries) {
+        let manifest = root.join(package_dir(g.package)?);
+        println!("Running {}::{}", g.package, g.file);
+        let status = Command::new(binary)
+            .args(harness)
+            .current_dir(&manifest)
+            .env("CARGO_MANIFEST_DIR", &manifest)
+            .status();
+        match status {
+            Ok(status) if status.success() => {}
+            Ok(status) => failed.push(format!("{}::{} failed ({status}).", g.package, g.file)),
+            Err(e) => failed.push(format!("Cannot run {}::{}: {e}", g.package, g.file)),
+        }
+    }
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(failed.join("\n"))
+    }
 }
 
 fn run_gpu(mine: &[&Gpu], harness: &[String]) -> Result<(), String> {
@@ -395,15 +656,6 @@ mod tests {
         }
     }
 
-    /// The directory of each package, relative to the workspace root.
-    fn dir(name: &str) -> &'static str {
-        match name {
-            "gamecraft-render" => "crates/gamecraft-render",
-            "gamecraft" => "apps/gamecraft",
-            _ => "apps/gamecraft-cli",
-        }
-    }
-
     /// The `*.rs` files directly in a package's `tests/` directory.
     fn test_files(dir: &str) -> BTreeSet<String> {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -431,7 +683,7 @@ mod tests {
                 .filter(|(p, _)| *p == package.name)
                 .map(|(_, f)| (*f).to_owned())
                 .collect();
-            let files = test_files(dir(package.name));
+            let files = test_files(package_dir(package.name).unwrap());
             let both: Vec<_> = gpu.intersection(&cpu).collect();
             assert!(both.is_empty(), "{}: in both lists: {both:?}", package.name);
             let listed: BTreeSet<String> = gpu.union(&cpu).cloned().collect();
@@ -530,5 +782,49 @@ mod tests {
         assert!(parse_shard("0/4").is_err());
         assert!(parse_shard("5/4").is_err());
         assert!(parse_shard("x").is_err());
+    }
+
+    #[test]
+    fn prebuilt_arguments_and_shards() {
+        let parse = |args: &[&str]| parse_options(args.iter().map(|s| (*s).to_owned()));
+        let plain = parse(&["--shard", "1/6", "--dry-run"]).unwrap();
+        let prebuilt = parse(&["--shard", "1/6", "--dry-run", "--prebuilt", "."]).unwrap();
+        assert!(prebuilt.prebuilt.is_some());
+        assert_eq!(plain.shard, prebuilt.shard);
+        assert_eq!(
+            shard_plan(
+                &shards(plain.shard.1),
+                plain.shard.0,
+                plain.shard.1,
+                plain.dry_run
+            ),
+            shard_plan(
+                &shards(prebuilt.shard.1),
+                prebuilt.shard.0,
+                prebuilt.shard.1,
+                prebuilt.dry_run
+            )
+        );
+        for args in [
+            &["--shard", "1/6", "--prebuilt"][..],
+            &["--shard", "1/6", "--prebuilt", "--dry-run"][..],
+            &["--shard", "1/6", "--unknown"][..],
+            &["--shard", "1/6", "--prebuilt", "no-such-prebuilt-directory"][..],
+        ] {
+            assert!(parse(args).is_err());
+        }
+        let error = require_binary(Path::new("no-such-prebuilt-directory"), &GPU[0]).unwrap_err();
+        assert!(error.contains("gamecraft-render::animation"));
+    }
+
+    #[test]
+    fn package_directories() {
+        assert_eq!(
+            package_dir("gamecraft-render").unwrap(),
+            "crates/gamecraft-render"
+        );
+        assert_eq!(package_dir("gamecraft").unwrap(), "apps/gamecraft");
+        assert_eq!(package_dir("gamecraft-cli").unwrap(), "apps/gamecraft-cli");
+        assert!(package_dir("unknown").is_err());
     }
 }
