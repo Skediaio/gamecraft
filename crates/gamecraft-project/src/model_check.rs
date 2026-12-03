@@ -366,10 +366,7 @@ fn details(
 
     // The extensions.
     let mut extensions = ExtensionsEntry {
-        required: document
-            .extensions_required()
-            .map(str::to_string)
-            .collect(),
+        required: document.extensions_required().map(str::to_string).collect(),
         ..ExtensionsEntry::default()
     };
     for name in document.extensions_used() {

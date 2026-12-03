@@ -6,7 +6,6 @@ use crate::blit::Blit;
 use crate::cables;
 use crate::camera::{self, Planes};
 use crate::culling;
-use crate::skinned_lod;
 use crate::decals::{self, DecalKey};
 use crate::effects::{self, Effects, Segment};
 use crate::held::{self, Carried, Hands, Held, Mount};
@@ -28,6 +27,7 @@ use crate::rig::{BodyMotion, CharacterRig};
 use crate::road_surface::{self, FailedSurface, ResidentSurface};
 use crate::roads::RoadLook;
 use crate::shadows::{self, ShadowFilter};
+use crate::skinned_lod;
 use crate::sprites::{self, SpriteTextures, Sprites};
 use crate::{
     Camera, FrameStats, HlodStats, LevelCount, ModelStats, Quality, RenderError, WaterStats,
@@ -7866,8 +7866,7 @@ impl Scene<'_> {
                             end,
                         ));
                     }
-                    let mut skinned: Vec<(vc::MeshId, vc::MaterialId, usize, usize)> =
-                        Vec::new();
+                    let mut skinned: Vec<(vc::MeshId, vc::MaterialId, usize, usize)> = Vec::new();
                     for &(mesh, material, skin, level) in &worn {
                         skinned.push((
                             mesh,
@@ -8098,8 +8097,7 @@ impl Scene<'_> {
         missing_characters: &mut Vec<Source<'w>>,
     ) -> Vec<Source<'w>> {
         use gamecraft_project::rig_check::Verdict;
-        if m.rig_verdict == Verdict::Ok || entities.iter().all(|s| s.entity.character().is_none())
-        {
+        if m.rig_verdict == Verdict::Ok || entities.iter().all(|s| s.entity.character().is_none()) {
             return entities;
         }
         if m.rig_verdict == Verdict::DrawnWithProblems {

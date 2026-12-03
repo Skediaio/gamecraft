@@ -58,7 +58,11 @@ fn view_of(doc: &Value, index: usize, size: usize) -> (usize, usize, usize) {
     let v = &doc["bufferViews"][a["bufferView"].as_u64().unwrap() as usize];
     let offset = v["byteOffset"].as_u64().unwrap_or(0) + a["byteOffset"].as_u64().unwrap_or(0);
     let stride = v["byteStride"].as_u64().map_or(size, |s| s as usize);
-    (offset as usize, a["count"].as_u64().unwrap() as usize, stride)
+    (
+        offset as usize,
+        a["count"].as_u64().unwrap() as usize,
+        stride,
+    )
 }
 
 /// The triangles of a primitive with its vertices clustered on a grid of `cell` metres: each
@@ -151,7 +155,10 @@ fn two_levels(bytes: &[u8]) -> Vec<u8> {
         let nodes = doc["nodes"].as_array_mut().unwrap();
         nodes.push(twin);
         let twin = nodes.len() - 1;
-        doc["scenes"][0]["nodes"].as_array_mut().unwrap().push(json!(twin));
+        doc["scenes"][0]["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(twin));
     }
     doc["buffers"][0]["byteLength"] = json!(bin.len());
     pack_glb(&serde_json::to_vec(&doc).unwrap(), Some(&bin)).unwrap()
@@ -311,7 +318,10 @@ fn the_fixture_has_two_levels() {
     let (fine, coarse) = (summary.lod.triangles[0], summary.lod.triangles[1]);
     println!("mannequin levels: {fine} and {coarse} triangles");
     assert_eq!(fine, 10_088);
-    assert!(coarse * 4 < fine && coarse * 10 > fine, "{coarse} of {fine}");
+    assert!(
+        coarse * 4 < fine && coarse * 10 > fine,
+        "{coarse} of {fine}"
+    );
     let report = gamecraft_project::model_check::check(&bytes, &|_: &str| None, None, AFTER);
     assert_eq!(report.verdict.name(), "ok", "{:?}", report.problems);
     assert_eq!(report.skins.len(), 1);
@@ -333,7 +343,9 @@ fn a_squad_far_away_submits_a_share_of_its_triangles() {
         empty.insert(d.to_bits(), picture(&mut r, camera(d)));
     }
     let evidence = std::env::var("GAMECRAFT_EVIDENCE").as_deref() == Ok("1");
-    println!("| characters | distance | before: triangles, draws | after: triangles, draws | after: at LOD0 / LOD1 |");
+    println!(
+        "| characters | distance | before: triangles, draws | after: triangles, draws | after: at LOD0 / LOD1 |"
+    );
     println!("|---|---|---|---|---|");
     for n in SQUADS {
         for (name, d) in DISTANCES {
@@ -341,20 +353,38 @@ fn a_squad_far_away_submits_a_share_of_its_triangles() {
             let (after, p) = count(&mut r, AFTER, n, d, &empty);
             println!(
                 "| {n} | {name} ({d} m) | {}, {} | {}, {} | {} / {} |",
-                before.triangles, before.draws, after.triangles, after.draws, after.at[0], after.at[1]
+                before.triangles,
+                before.draws,
+                after.triangles,
+                after.draws,
+                after.at[0],
+                after.at[1]
             );
-            assert_eq!(before.at, [n, 0], "without levels every body is at the finest");
+            assert_eq!(
+                before.at,
+                [n, 0],
+                "without levels every body is at the finest"
+            );
             assert!(before.triangles >= 10_088, "{n} at {name}: {before:?}");
             match name {
                 "near" if n <= 10 => {
                     assert_eq!(after.at, [n, 0], "one row up close: all at the finest");
-                    assert_eq!(after.triangles, before.triangles, "the finest level is the body");
+                    assert_eq!(
+                        after.triangles, before.triangles,
+                        "the finest level is the body"
+                    );
                     assert_eq!(after.draws, before.draws, "one item per region drew");
                 }
                 "near" => {
-                    assert!(after.at[0] > 0 && after.at[1] > 0, "the rows behind change level: {after:?}");
+                    assert!(
+                        after.at[0] > 0 && after.at[1] > 0,
+                        "the rows behind change level: {after:?}"
+                    );
                     assert!(after.triangles < before.triangles);
-                    assert!(after.draws <= before.draws + 16, "one more draw per region at most");
+                    assert!(
+                        after.draws <= before.draws + 16,
+                        "one more draw per region at most"
+                    );
                 }
                 _ => {
                     assert_eq!(after.at, [0, n], "{name}: every body at the coarse level");
@@ -368,7 +398,13 @@ fn a_squad_far_away_submits_a_share_of_its_triangles() {
                 }
             }
             if evidence && n == 10 {
-                let level = if after.at[1] == 0 { "lod0" } else if after.at[0] == 0 { "lod1" } else { "lod0-lod1" };
+                let level = if after.at[1] == 0 {
+                    "lod0"
+                } else if after.at[0] == 0 {
+                    "lod1"
+                } else {
+                    "lod0-lod1"
+                };
                 save(&format!("squad-{name}-{level}.png"), &p);
             }
         }
@@ -389,7 +425,9 @@ fn a_body_changes_level_at_the_rigid_distance_with_hysteresis_and_no_rebuild() {
     let bounds = gamecraft_project::inspect(&two_levels(&body()), &|_: &str| None)
         .unwrap()
         .bounds;
-    let centre: Vec<f64> = (0..3).map(|k| (bounds.min[k] + bounds.max[k]) / 2.0).collect();
+    let centre: Vec<f64> = (0..3)
+        .map(|k| (bounds.min[k] + bounds.max[k]) / 2.0)
+        .collect();
     let radius = (0..3)
         .map(|k| (bounds.max[k] - bounds.min[k]) / 2.0)
         .map(|h| h * h)
@@ -435,7 +473,11 @@ fn a_body_changes_level_at_the_rigid_distance_with_hysteresis_and_no_rebuild() {
         "finest up close, held half a metre past the end, coarse past the hysteresis, held \
          half a metre inside, finest again"
     );
-    assert_eq!(r.rebuild_count(), rebuilds, "a change of level is no rebuild");
+    assert_eq!(
+        r.rebuild_count(),
+        rebuilds,
+        "a change of level is no rebuild"
+    );
     assert_eq!(r.item_count(), items, "and no new item");
 }
 

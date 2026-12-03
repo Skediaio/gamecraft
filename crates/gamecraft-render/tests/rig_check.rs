@@ -40,7 +40,11 @@ fn the_renderer_reads_the_verdict_model_check_gives() {
             Ok(m) => m.rig_verdict().name(),
             Err(_) => "refused",
         };
-        assert_eq!(drawn, said, "{}: the renderer and model.check disagree", f.name);
+        assert_eq!(
+            drawn, said,
+            "{}: the renderer and model.check disagree",
+            f.name
+        );
     }
 }
 
@@ -135,7 +139,12 @@ fn a_character_wearing_each_fixture_is_drawn_as_model_check_says() {
             _ => assert!(mine.is_empty(), "{}: {problems:?}", f.name),
         }
         if want == "refused" {
-            assert_eq!(r.skinned_items(), 0, "{}: a refused rig is never drawn skinned", f.name);
+            assert_eq!(
+                r.skinned_items(),
+                0,
+                "{}: a refused rig is never drawn skinned",
+                f.name
+            );
         }
     }
 }

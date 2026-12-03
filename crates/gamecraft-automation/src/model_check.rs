@@ -223,7 +223,9 @@ impl Host {
             Ok(staged) => staged,
             Err(why) => return (json!({"skipped": why}), None),
         };
-        let [lo, hi] = report.bounds.unwrap_or([[-0.5, 0.0, -0.5], [0.5, 1.0, 0.5]]);
+        let [lo, hi] = report
+            .bounds
+            .unwrap_or([[-0.5, 0.0, -0.5], [0.5, 1.0, 0.5]]);
         let centre = [
             (lo[0] + hi[0]) * 0.5,
             (lo[1] + hi[1]) * 0.5,
@@ -298,9 +300,7 @@ impl Host {
 
 /// A world of flat ground in daylight with one character at the origin wearing `asset` as its
 /// own model, and its height field.
-fn stage(
-    asset: &str,
-) -> Result<(gamecraft_world::World, gamecraft_world::HeightField), String> {
+fn stage(asset: &str) -> Result<(gamecraft_world::World, gamecraft_world::HeightField), String> {
     use gamecraft_world::{
         Character, Component, EntityDraft, Model, ModelCollider, Terrain, TerrainSource, World,
     };

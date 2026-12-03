@@ -547,10 +547,12 @@ impl Skeleton {
     /// Every skinned primitive that was read: the node that shows it, the primitive's index
     /// in the file, the index of its skin in the file and its vertices, in a stable order.
     pub fn primitives(&self) -> impl Iterator<Item = (usize, usize, usize, &VertexSkin)> + '_ {
-        self.vertices.iter().filter_map(|(&(node, primitive), vertices)| {
-            let skin = self.node_skins.get(&node).copied()?;
-            Some((node, primitive, skin, vertices))
-        })
+        self.vertices
+            .iter()
+            .filter_map(|(&(node, primitive), vertices)| {
+                let skin = self.node_skins.get(&node).copied()?;
+                Some((node, primitive, skin, vertices))
+            })
     }
 
     /// The palette rows of the skin whose index in the file is `skin` that a vertex of one of

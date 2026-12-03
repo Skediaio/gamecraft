@@ -39,7 +39,11 @@ fn a_canonical_subset_is_ok() {
     assert_eq!(skin.missing.len(), 74 - 4);
     assert!(skin.missing.contains(&"head".to_string()));
     assert!(skin.extra.is_empty() && skin.extra_weighted.is_empty());
-    assert!(r.notes.iter().any(|n| n.contains("4 of the 74")), "{:?}", r.notes);
+    assert!(
+        r.notes.iter().any(|n| n.contains("4 of the 74")),
+        "{:?}",
+        r.notes
+    );
     assert_eq!(r.nodes_total, 5);
     assert!(r.nodes[1].joint && r.nodes[1].parent.as_deref() == Some("root"));
     assert!(r.nodes[4].mesh);
@@ -67,7 +71,10 @@ fn a_foreign_rig_is_refused_and_mapped_by_a_joint_map() {
     let r = check(&bytes, Some(map));
     assert_eq!(r.verdict, Verdict::Ok, "{}", problems(&r));
     assert!(r.joint_map);
-    assert_eq!(r.skins[0].mapped.get("Hips").map(String::as_str), Some("pelvis"));
+    assert_eq!(
+        r.skins[0].mapped.get("Hips").map(String::as_str),
+        Some("pelvis")
+    );
 
     // A map entry to a name the skeleton does not have is left out, said.
     let mut said = Vec::new();
@@ -95,8 +102,16 @@ fn extra_joints_follow_their_canonical_ancestor() {
     assert_eq!(skin.extra_weighted[0].follows.as_deref(), Some("spine_02"));
     assert_eq!(skin.extra, ["ik_target"]);
     assert_eq!(skin.follows[4].as_deref(), Some("spine_02"));
-    assert!(problems(&r).contains("`pouch` (follows `spine_02`)"), "{}", problems(&r));
-    assert!(r.notes.iter().any(|n| n.contains("`ik_target`")), "{:?}", r.notes);
+    assert!(
+        problems(&r).contains("`pouch` (follows `spine_02`)"),
+        "{}",
+        problems(&r)
+    );
+    assert!(
+        r.notes.iter().any(|n| n.contains("`ik_target`")),
+        "{:?}",
+        r.notes
+    );
 
     // A weighted extra joint at the top, with nothing canonical above it.
     let mut joints = canonical();
@@ -118,10 +133,18 @@ fn a_joint_under_another_parent_is_a_problem() {
     assert_eq!(r.verdict, Verdict::DrawnWithProblems);
     let wrong = &r.skins[0].wrong_parent[0];
     assert_eq!(
-        (wrong.joint.as_str(), wrong.parent.as_deref(), wrong.canonical_parent.as_str()),
+        (
+            wrong.joint.as_str(),
+            wrong.parent.as_deref(),
+            wrong.canonical_parent.as_str()
+        ),
         ("spine_01", Some("root"), "pelvis")
     );
-    assert!(problems(&r).contains("`spine_01` is under `root`"), "{}", problems(&r));
+    assert!(
+        problems(&r).contains("`spine_01` is under `root`"),
+        "{}",
+        problems(&r)
+    );
 }
 
 /// Inverse bind matrices that are not the inverse of the rest: the bind pose is not the rest
@@ -158,7 +181,13 @@ fn weights_are_counted_per_mesh() {
     assert_eq!(r.verdict, Verdict::DrawnWithProblems);
     let mesh = &r.skins[0].meshes[0];
     assert_eq!(
-        (mesh.mesh.as_str(), mesh.vertices, mesh.unweighted, mesh.off_sum, mesh.over_four),
+        (
+            mesh.mesh.as_str(),
+            mesh.vertices,
+            mesh.unweighted,
+            mesh.off_sum,
+            mesh.over_four
+        ),
         ("body", 6, 1, 1, 1)
     );
     let text = problems(&r);
@@ -168,7 +197,9 @@ fn weights_are_counted_per_mesh() {
 }
 
 fn repo_file(path: &str) -> Vec<u8> {
-    let at = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(path);
+    let at = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(path);
     std::fs::read(&at).unwrap_or_else(|e| panic!("{}: {e}", at.display()))
 }
 
@@ -184,12 +215,19 @@ fn the_engine_s_own_models_pass() {
     assert!(skin.missing.is_empty() && skin.extra.is_empty(), "{skin:?}");
     assert!(skin.wrong_parent.is_empty() && skin.bind_off.is_empty());
     assert!(body.clips.iter().any(|c| c.name == "pose_stand"));
-    assert!(body.sockets.iter().any(|s| s.name == "socket_hand_r"
-        && s.joint.as_deref() == Some("hand_r")));
+    assert!(
+        body.sockets
+            .iter()
+            .any(|s| s.name == "socket_hand_r" && s.joint.as_deref() == Some("hand_r"))
+    );
     let weapon = check(&repo_file("examples/models/example-weapon.glb"), None);
     assert_eq!(weapon.verdict, Verdict::Ok, "{}", problems(&weapon));
     assert!(weapon.skins.is_empty());
-    assert!(weapon.lod.as_ref().is_some_and(|l| l.levels >= 2), "{:?}", weapon.lod);
+    assert!(
+        weapon.lod.as_ref().is_some_and(|l| l.levels >= 2),
+        "{:?}",
+        weapon.lod
+    );
     assert!(weapon.clips.iter().any(|c| c.name == "fire"));
     // The report is JSON with the verdict by name.
     assert_eq!(body.to_json()["verdict"], "ok");
@@ -204,7 +242,11 @@ fn extensions_left_out_are_named() {
     assert_eq!(r.extensions.read, ["KHR_materials_emissive_strength"]);
     assert_eq!(r.extensions.left_out, ["KHR_texture_transform"]);
     assert_eq!(r.verdict, Verdict::DrawnWithProblems);
-    assert!(problems(&r).contains("`KHR_texture_transform`"), "{}", problems(&r));
+    assert!(
+        problems(&r).contains("`KHR_texture_transform`"),
+        "{}",
+        problems(&r)
+    );
 }
 
 /// Hostile files: each a report with a sentence, never a panic.
@@ -214,7 +256,11 @@ fn hostile_files_are_sentences() {
     // Cut short.
     let r = check(&good[..good.len() / 2], None);
     assert_eq!(r.verdict, Verdict::Refused);
-    assert!(!r.readable && problems(&r).contains("cannot be read"), "{}", problems(&r));
+    assert!(
+        !r.readable && problems(&r).contains("cannot be read"),
+        "{}",
+        problems(&r)
+    );
     // A joint index the skin does not have.
     let mut vertices = weighted(&[1]);
     vertices[0].1 = vec![(40, 1.0)];
@@ -223,7 +269,10 @@ fn hostile_files_are_sentences() {
     // A matrix that is not a finite number.
     let mut nan = [0.0f32; 16];
     nan[0] = f32::NAN;
-    let r = check(&glb(&rig(&canonical(), &weighted(&[1]), Some(vec![nan; 4]))), None);
+    let r = check(
+        &glb(&rig(&canonical(), &weighted(&[1]), Some(vec![nan; 4]))),
+        None,
+    );
     assert!(problems(&r).contains("finite"), "{}", problems(&r));
     // A cycle in the node tree.
     let (mut doc, bin) = rig(&canonical(), &weighted(&[1]), None);

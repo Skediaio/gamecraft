@@ -37,11 +37,7 @@ pub fn canonical() -> Vec<J> {
 /// `(joint, weight)` (up to eight: two sets). The inverse bind matrices are the inverses of the
 /// joints' rest translations, unless `ibm` says otherwise. The mesh node comes last, at the
 /// scene's top.
-pub fn rig(
-    joints: &[J],
-    vertices: &[Vertex],
-    ibm: Option<Vec<[f32; 16]>>,
-) -> (Value, Vec<u8>) {
+pub fn rig(joints: &[J], vertices: &[Vertex], ibm: Option<Vec<[f32; 16]>>) -> (Value, Vec<u8>) {
     let mut bin: Vec<u8> = Vec::new();
     let mut views = Vec::new();
     let mut accessors = Vec::new();
@@ -51,8 +47,10 @@ pub fn rig(
         }
         views.push(json!({"buffer": 0, "byteOffset": bin.len(), "byteLength": bytes.len()}));
         bin.extend(bytes);
-        accessors.push(json!({"bufferView": views.len() - 1, "componentType": component,
-                              "count": count, "type": kind}));
+        accessors.push(
+            json!({"bufferView": views.len() - 1, "componentType": component,
+                              "count": count, "type": kind}),
+        );
         accessors.len() - 1
     };
     let f32s = |v: &[f32]| -> Vec<u8> { v.iter().flat_map(|x| x.to_le_bytes()).collect() };
@@ -67,7 +65,11 @@ pub fn rig(
             hi[k] = hi[k].max(p[k]);
         }
     }
-    let sets = if vertices.iter().any(|(_, w)| w.len() > 4) { 2 } else { 1 };
+    let sets = if vertices.iter().any(|(_, w)| w.len() > 4) {
+        2
+    } else {
+        1
+    };
     let mut attributes = json!({"POSITION": position});
     for set in 0..sets {
         let mut js = Vec::new();
@@ -80,8 +82,7 @@ pub fn rig(
             }
         }
         attributes[format!("JOINTS_{set}")] = json!(push(U16, "VEC4", vertices.len(), u16s(&js)));
-        attributes[format!("WEIGHTS_{set}")] =
-            json!(push(F32, "VEC4", vertices.len(), f32s(&ws)));
+        attributes[format!("WEIGHTS_{set}")] = json!(push(F32, "VEC4", vertices.len(), f32s(&ws)));
     }
     let indices: Vec<u16> = (0..vertices.len() as u16).collect();
     let index = push(U16, "SCALAR", indices.len(), u16s(&indices));
@@ -210,7 +211,11 @@ pub fn all() -> Vec<(Fixture, &'static str)> {
     vec![
         (fixture("canonical", full.clone(), None), "ok"),
         (
-            fixture("foreign", glb(&rig(&foreign, &weighted(&[1, 2]), None)), None),
+            fixture(
+                "foreign",
+                glb(&rig(&foreign, &weighted(&[1, 2]), None)),
+                None,
+            ),
             "refused",
         ),
         (
@@ -226,7 +231,11 @@ pub fn all() -> Vec<(Fixture, &'static str)> {
             "drawn_with_problems",
         ),
         (
-            fixture("floating", glb(&rig(&floating, &weighted(&[1, 4]), None)), None),
+            fixture(
+                "floating",
+                glb(&rig(&floating, &weighted(&[1, 4]), None)),
+                None,
+            ),
             "refused",
         ),
         (

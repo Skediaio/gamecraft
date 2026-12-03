@@ -44,13 +44,27 @@ fn the_mannequin_and_the_weapon_are_ok() {
     assert_eq!(body["readable"], true);
     assert_eq!(body["skins"][0]["joints"], 74);
     assert_eq!(body["skins"][0]["missing"], json!([]));
-    assert!(body["clips"].as_array().unwrap().iter().any(|c| c["name"] == "pose_stand"));
+    assert!(
+        body["clips"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["name"] == "pose_stand")
+    );
     assert!(body.get("picture").is_none(), "no picture unless asked");
     let weapon = ok(&mut h, "model.check", json!({"path": "weapon.glb"}));
     assert_eq!(weapon["verdict"], "ok", "{weapon}");
-    assert!(weapon["lod"]["levels"].as_u64().unwrap() >= 2, "{}", weapon["lod"]);
+    assert!(
+        weapon["lod"]["levels"].as_u64().unwrap() >= 2,
+        "{}",
+        weapon["lod"]
+    );
     // A joint map beside the model is applied and said.
-    std::fs::write(dir.join("mannequin.glb.joints.json"), br#"{"pelvis": "pelvis"}"#).unwrap();
+    std::fs::write(
+        dir.join("mannequin.glb.joints.json"),
+        br#"{"pelvis": "pelvis"}"#,
+    )
+    .unwrap();
     let mapped = ok(&mut h, "model.check", json!({"path": "mannequin.glb"}));
     assert_eq!(mapped["joint_map"], true);
     assert_eq!(mapped["verdict"], "ok", "{mapped}");
@@ -64,7 +78,10 @@ fn a_file_cut_short_is_refused_with_its_reason() {
     assert_eq!(cut["verdict"], "refused", "{cut}");
     assert_eq!(cut["readable"], false);
     let said = cut["problems"][0].as_str().unwrap();
-    assert!(said.contains("cut.glb") && said.contains("cannot be read"), "{said}");
+    assert!(
+        said.contains("cut.glb") && said.contains("cannot be read"),
+        "{said}"
+    );
 }
 
 #[test]
@@ -85,9 +102,17 @@ fn bad_parameters_are_named() {
         json!({"path": "mannequin.glb", "picture": true, "width": 3}),
     );
     assert!(e.contains("width") && e.contains("16"), "{e}");
-    let e = err(&mut h, "model.check", json!({"path": "mannequin.glb", "picture": "yes"}));
+    let e = err(
+        &mut h,
+        "model.check",
+        json!({"path": "mannequin.glb", "picture": "yes"}),
+    );
     assert!(e.contains("picture"), "{e}");
-    let e = err(&mut h, "model.check", json!({"path": "mannequin.glb", "colour": 1}));
+    let e = err(
+        &mut h,
+        "model.check",
+        json!({"path": "mannequin.glb", "colour": 1}),
+    );
     assert!(e.contains("colour"), "{e}");
 }
 
@@ -102,7 +127,13 @@ fn the_picture_is_drawn_on_a_character_or_skipped() {
         json!({"path": "mannequin.glb", "picture": true}),
     );
     assert_eq!(r["verdict"], "ok");
-    assert!(r["picture"]["skipped"].as_str().unwrap().contains("renderer"), "{r}");
+    assert!(
+        r["picture"]["skipped"]
+            .as_str()
+            .unwrap()
+            .contains("renderer"),
+        "{r}"
+    );
     // With one: a character on flat ground wears the model, framed by its box; the open
     // world is not the one drawn.
     let (mut h, seen) = host_with_pictures(host_in(&dir));
@@ -113,7 +144,12 @@ fn the_picture_is_drawn_on_a_character_or_skipped() {
                "picture_path": "check.png"}),
     );
     assert_eq!(r["picture"]["width"], 320, "{r}");
-    assert!(r["picture"]["path"].as_str().unwrap().ends_with("check.png"));
+    assert!(
+        r["picture"]["path"]
+            .as_str()
+            .unwrap()
+            .ends_with("check.png")
+    );
     assert!(dir.join("check.png").is_file());
     let seen = seen.borrow();
     let last = seen.last().unwrap();

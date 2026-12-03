@@ -169,8 +169,8 @@ pub fn read_joint_map(
     bytes: &[u8],
     problems: &mut Vec<String>,
 ) -> Result<BTreeMap<String, String>, String> {
-    let value: serde_json::Value = serde_json::from_slice(bytes)
-        .map_err(|e| format!("the joint map is not JSON: {e}"))?;
+    let value: serde_json::Value =
+        serde_json::from_slice(bytes).map_err(|e| format!("the joint map is not JSON: {e}"))?;
     let Some(object) = value.as_object() else {
         return Err(
             "the joint map is not a JSON object; give {\"their_name\": \"canonical_name\", ...}"
@@ -287,7 +287,11 @@ pub fn check(
         let mapped: BTreeMap<String, String> = names
             .iter()
             .zip(&canonical)
-            .filter_map(|(n, c)| c.as_ref().filter(|c| *c != n).map(|c| (n.clone(), c.clone())))
+            .filter_map(|(n, c)| {
+                c.as_ref()
+                    .filter(|c| *c != n)
+                    .map(|c| (n.clone(), c.clone()))
+            })
             .collect();
         let missing: Vec<String> = canonical::JOINTS
             .iter()
@@ -380,7 +384,10 @@ pub fn check(
                 .and_then(|n| n.name().or_else(|| n.mesh().and_then(|m| m.name())))
                 .filter(|n| !n.is_empty())
                 .map_or_else(|| format!("node {node}"), str::to_string);
-            match meshes.iter_mut().find(|m: &&mut MeshWeights| m.mesh == mesh) {
+            match meshes
+                .iter_mut()
+                .find(|m: &&mut MeshWeights| m.mesh == mesh)
+            {
                 Some(m) => {
                     m.vertices = m.vertices.saturating_add(vertices.joints.len());
                     m.unweighted = m.unweighted.saturating_add(vertices.unweighted);

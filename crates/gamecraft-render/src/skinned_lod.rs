@@ -53,7 +53,11 @@ pub fn choose(
                 return 0;
             }
             let at = m.transform_point3(centre);
-            let grown = m.x_axis.truncate().length().max(m.y_axis.truncate().length());
+            let grown = m
+                .x_axis
+                .truncate()
+                .length()
+                .max(m.y_axis.truncate().length());
             let reach = if (radius * grown).is_finite() {
                 radius * grown
             } else {
@@ -108,7 +112,10 @@ mod tests {
         let eye = Vec3::new(0.0, 0.9, 0.0);
         let instances = [at(5.0), at(40.0), at(500.0)];
         assert_eq!(choose(eye, &instances, sphere, &ends, 1.0, &[]), [0, 1, 1]);
-        assert_eq!(choose(eye, &instances, sphere, &[f32::INFINITY], 1.0, &[]), [0, 0, 0]);
+        assert_eq!(
+            choose(eye, &instances, sphere, &[f32::INFINITY], 1.0, &[]),
+            [0, 0, 0]
+        );
         // A quality that halves the distances: the second is past 20 m only at 2 x 20 m.
         assert_eq!(
             choose(eye, &[at(30.0)], sphere, &ends, 2.0, &[]),
@@ -134,9 +141,19 @@ mod tests {
     fn hostile_numbers_pick_a_level() {
         let nan = Mat4::from_translation(Vec3::splat(f32::NAN));
         let ends = [20.0, 60.0];
-        let levels = choose(Vec3::ZERO, &[nan], (Vec3::ZERO, f32::INFINITY), &ends, f32::NAN, &[7]);
+        let levels = choose(
+            Vec3::ZERO,
+            &[nan],
+            (Vec3::ZERO, f32::INFINITY),
+            &ends,
+            f32::NAN,
+            &[7],
+        );
         assert_eq!(levels, [1]);
-        assert_eq!(sphere_of((Vec3::splat(f32::NAN), Vec3::ONE)), (Vec3::ZERO, 0.0));
+        assert_eq!(
+            sphere_of((Vec3::splat(f32::NAN), Vec3::ONE)),
+            (Vec3::ZERO, 0.0)
+        );
         assert_eq!(at_level(&[0, 1, 1, 0], 1), [1, 2]);
     }
 }
