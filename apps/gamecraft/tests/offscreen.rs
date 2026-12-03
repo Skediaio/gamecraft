@@ -434,6 +434,109 @@ fn firing_in_first_person_shows_a_crosshair_and_tracers() {
     }
 }
 
+#[test]
+fn live_window_draws_the_switched_slot_and_an_unmodelled_slot() {
+    use gamecraft::game::Start;
+    use gamecraft_world::{
+        Character, EntityDraft, Launcher, Model, Terrain, TerrainSource, WeaponSlot, Weapons, World,
+    };
+    use std::collections::BTreeMap;
+
+    let Some((_one_at_a_time, device, queue)) = gpu() else {
+        return;
+    };
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let body =
+        std::fs::read(root.join("examples/skirmish/project/assets/models/crate.glb")).unwrap();
+    let weapon = std::fs::read(root.join("examples/models/example-weapon.glb")).unwrap();
+    let summary = gamecraft_project::inspect(&weapon, &|_: &str| None).unwrap();
+    let mut world = World::new("slots", 1);
+    world.terrain = Some(Terrain {
+        size_m: 64.0,
+        cell_m: 2.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        ..Default::default()
+    });
+    world.set_model_sockets(BTreeMap::from([("weapon.glb".into(), summary.sockets)]));
+    world.set_model_holds(BTreeMap::from([("weapon.glb".into(), summary.held)]));
+    world
+        .add_entity(EntityDraft {
+            name: "Carrier".into(),
+            components: vec![
+                Component::Character(Character::default()),
+                Component::Model(Model::of("box.glb")),
+                Component::Weapons(Weapons {
+                    active: 0,
+                    slots: vec![
+                        WeaponSlot {
+                            name: "model".into(),
+                            launcher: Launcher::default(),
+                            model: Some("weapon.glb".into()),
+                            held_socket: None,
+                            stowed_socket: None,
+                            switch_s: 0.8,
+                        },
+                        WeaponSlot {
+                            name: "empty".into(),
+                            launcher: Launcher::default(),
+                            model: None,
+                            held_socket: None,
+                            stowed_socket: None,
+                            switch_s: 0.8,
+                        },
+                    ],
+                }),
+            ],
+            ..Default::default()
+        })
+        .unwrap();
+    let mut game = Game::open(
+        world,
+        &Start {
+            view: Some(ViewMode::FirstPerson),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let texture = target(&device);
+    let surface = texture.create_view(&Default::default());
+    let mut view = GameView::new(
+        device.clone(),
+        queue.clone(),
+        Quality::Medium,
+        None,
+        (WIDTH, HEIGHT),
+    );
+    view.provide_assets(vec![
+        ("box.glb".into(), body),
+        ("weapon.glb".into(), weapon),
+    ]);
+    let draw = |game: &mut Game, view: &mut GameView| {
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let problems = view.draw(game, &surface, &mut encoder).unwrap();
+        assert!(problems.is_empty(), "{problems:?}");
+        queue.submit([encoder.finish()]);
+        read_back(&device, &queue, &texture)
+    };
+    let before = draw(&mut game, &mut view);
+    game.session_mut()
+        .run("sim.input", &json!({"entity": "Carrier", "weapon": "next"}))
+        .unwrap();
+    game.session_mut()
+        .run("sim.step", &json!({"ticks": 13}))
+        .unwrap();
+    let during = draw(&mut game, &mut view);
+    game.session_mut()
+        .run("sim.step", &json!({"ticks": 48}))
+        .unwrap();
+    let after = draw(&mut game, &mut view);
+    let lowering = changed(&before, &during);
+    let removed = changed(&before, &after);
+    println!("window switch: lowered {lowering} pixels, unmodelled {removed} pixels");
+    assert!(lowering > 50);
+    assert!(removed > 50);
+}
+
 /// Pixels of two pictures of one size that differ by more than 8 on a channel.
 fn changed(a: &[u8], b: &[u8]) -> usize {
     assert_eq!(a.len(), b.len());

@@ -351,6 +351,13 @@ fn used(world: &World) -> BTreeMap<String, Vec<EntityId>> {
                     count(&mut out, image, e.id);
                 }
             }
+            if let Some(weapons) = e.weapons() {
+                for slot in &weapons.slots {
+                    if let Some(asset) = &slot.model {
+                        count(&mut out, asset, e.id);
+                    }
+                }
+            }
         }
         if let Some(images) = e.road().and_then(|r| r.material.as_ref()) {
             for image in images.images() {

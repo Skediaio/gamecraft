@@ -67,7 +67,7 @@ pub struct PartsState {
 pub fn parts_state(sim: &Sim) -> PartsState {
     PartsState {
         held: sim
-            .part_clips()
+            .picture_part_clips()
             .into_iter()
             .map(|(id, parts)| {
                 (
@@ -93,7 +93,7 @@ pub fn parts_state(sim: &Sim) -> PartsState {
             })
             .collect(),
         out: sim
-            .out_nodes()
+            .picture_out_nodes()
             .into_iter()
             .filter(|(_, nodes)| !nodes.is_empty())
             .collect(),

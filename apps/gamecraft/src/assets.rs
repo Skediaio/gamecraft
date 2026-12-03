@@ -29,6 +29,8 @@ pub struct Loaded {
     pub materials: BTreeMap<String, Vec<Option<String>>>,
     /// The sockets of each model loaded, where attachments mount.
     pub sockets: BTreeMap<String, BTreeMap<String, Socket>>,
+    /// Holds and reticle lenses measured from each model.
+    pub held: gamecraft_world::held::HeldModels,
     /// The named nodes of each model loaded (by base name): where a launcher's loose parts
     /// start from and what they collide as.
     pub nodes: gamecraft_world::Nodes,
@@ -103,6 +105,9 @@ where
                     .insert(asset.clone(), summary.collider.materials);
                 out.parts.insert(asset.clone(), summary.collider.parts);
                 out.sockets.insert(asset.clone(), summary.sockets);
+                if !summary.held.is_empty() {
+                    out.held.insert(asset.clone(), summary.held);
+                }
                 out.nodes.insert(asset.clone(), summary.node_parts);
                 used.extend(files);
                 out.files.push((asset, bytes));

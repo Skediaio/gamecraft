@@ -8,7 +8,7 @@ use crate::camera::{self, Planes};
 use crate::culling;
 use crate::decals::{self, DecalKey};
 use crate::effects::{self, Effects, Segment};
-use crate::held::{self, Carried, Held};
+use crate::held::{self, Carried, Hands, Held, Mount};
 use crate::held_view::{HeldViewFrame, Quad as SpriteQuad, quads as held_view_quads};
 use crate::hlod::{self, Cell, CellPlan, Content, FAR_M, HORIZON_M, Merged, NEAR_MIN_M};
 use crate::keyframes;
@@ -39,7 +39,7 @@ use gamecraft_world::Emissive;
 use gamecraft_world::attachments::{DrawDistance, Sockets, hidden_nodes, shown};
 use gamecraft_world::{
     Cable, Character, Decal, DecalBlend, Entity, EntityId, Environment, HeightField, Model, Plant,
-    Road, Scale, Shape, ShapeKind, Terrain, TerrainLayer, Water, World,
+    Road, Scale, Shape, ShapeKind, Terrain, TerrainLayer, Water, WeaponSlot, World,
 };
 use glam::{Mat4, Vec3};
 use std::borrow::Cow;
@@ -836,12 +836,13 @@ struct BlockPlan {
     cells: usize,
 }
 
-/// What shows a model asset: an entity's own model, or one of its attachments at `path`.
+/// What shows a model asset: an entity's own model, one of its attachments, or the model of a
+/// slot of its `weapons` at a socket of its model ([`Mount`]).
 #[derive(Clone)]
 struct Source<'a> {
     entity: &'a Entity,
-    /// The chain of socket names from the entity's model; empty for the entity's own model.
-    path: Vec<String>,
+    /// Where the asset sits on the entity.
+    mount: Mount,
 }
 
 impl Source<'_> {
@@ -851,9 +852,10 @@ impl Source<'_> {
     }
 
     /// The scale the levels of detail follow: the model's, the entity's largest, and every
-    /// attachment's of the chain.
+    /// attachment's of the chain (a slot's model sits on the entity's model as an attachment
+    /// of scale 1 does).
     fn scale(&self, model: &Model) -> f64 {
-        gamecraft_world::attachments::chain_scale(self.entity, model, &self.path)
+        gamecraft_world::attachments::chain_scale(self.entity, model, self.mount.path())
     }
 }
 
@@ -863,8 +865,9 @@ struct CharacterGroup {
     /// node of the model ([`RowItem`]); every one has the group's instances.
     items: Vec<RowItem>,
     ids: Vec<EntityId>,
-    /// For each of `ids`, the attachment shown (its path), or the entity's own model (empty).
-    paths: Vec<Vec<String>>,
+    /// For each of `ids`, where the model it shows sits on the entity: its own model
+    /// ([`Mount::Own`]), an attachment's path, or the slot of its `weapons`.
+    mounts: Vec<Mount>,
     /// The instances the items draw, as last handed to the renderer: the entries of `ids`
     /// the list keeps ([`CharacterGroup::placed_in`]), in their order.
     instances: Vec<Mat4>,
@@ -906,15 +909,20 @@ impl CharacterGroup {
 
 impl CharacterGroup {
     /// The group's instance list for `world`: every entry the list keeps, each where it
-    /// stands now ([`on_frame`]); told apart are the entries it leaves out, by their place
+    /// stands now ([`mount_pose`]); told apart are the entries it leaves out, by their place
     /// among the ids. Left out is a hidden character's own model (which would fill a view
-    /// through its eyes from inside; what it carries stays) and an entity the world no longer
-    /// has.
-    fn placed_in(&self, world: &World, hidden: Option<EntityId>) -> (Vec<Mat4>, Vec<usize>) {
+    /// through its eyes from inside; what it carries stays), an entity the world no longer
+    /// has, and the model of a slot that is nowhere (no socket declared for where it is).
+    fn placed_in(
+        &self,
+        world: &World,
+        hidden: Option<EntityId>,
+        hands: &BTreeMap<EntityId, Hands>,
+    ) -> (Vec<Mat4>, Vec<usize>) {
         let mut instances = Vec::with_capacity(self.ids.len());
         let mut left_out = Vec::new();
-        for (at, (id, path)) in self.ids.iter().zip(&self.paths).enumerate() {
-            if Some(*id) == hidden && path.is_empty() {
+        for (at, (id, mount)) in self.ids.iter().zip(&self.mounts).enumerate() {
+            if Some(*id) == hidden && mount.is_own() {
                 left_out.push(at);
                 continue;
             }
@@ -922,11 +930,19 @@ impl CharacterGroup {
                 left_out.push(at);
                 continue;
             };
-            instances.push(if self.on_skeleton {
-                character_pose(e, self.body)
+            let first_person_slot =
+                Some(*id) == hidden && mount.slot() == Some(hands_of(hands, e).held());
+            let pose = if self.on_skeleton || first_person_slot {
+                // Gear on the skeleton stands in the wearer's frame, whatever it is mounted on.
+                Some(character_pose(e, self.body))
             } else {
-                on_frame(world, e, path, || character_pose(e, self.body))
-            });
+                mount_pose(world, e, mount, hands, || character_pose(e, self.body))
+            };
+            if let Some(pose) = pose {
+                instances.push(pose);
+            } else {
+                left_out.push(at);
+            }
         }
         (instances, left_out)
     }
@@ -1062,22 +1078,93 @@ enum Body {
     Model { size: f64 },
 }
 
+/// The weapons `e` has in its hands: what the host handed over for it
+/// ([`WorldRenderer::set_hands`]), else its document's word (its `active` slot, switching
+/// nothing; nothing at all for an entity without `weapons`).
+fn hands_of(hands: &BTreeMap<EntityId, Hands>, e: &Entity) -> Hands {
+    hands
+        .get(&e.id)
+        .copied()
+        .unwrap_or_else(|| Hands::on_document(e.weapons().map_or(0, |weapons| weapons.active)))
+}
+
+fn picture_slot(
+    world: Option<&World>,
+    hands: &BTreeMap<EntityId, Hands>,
+    id: EntityId,
+) -> Option<usize> {
+    let entity = world?.entity(id)?;
+    entity.weapons()?;
+    Some(hands_of(hands, entity).held())
+}
+
+/// The slot `index` of `e`'s `weapons` if it has a model, with the name of the socket of `e`'s
+/// model the model is at while `held` is the slot in the picture's hands: its `held_socket`
+/// then, else its `stowed_socket`. `None` for a slot without a model (it draws nothing), one
+/// that declares no socket for where it is (drawn nowhere), or no such slot.
+fn slot_socket(e: &Entity, index: usize, held: usize) -> Option<(&WeaponSlot, &str)> {
+    let slot = e.weapons()?.slots.get(index)?;
+    slot.model.as_ref()?;
+    let socket = if index == held {
+        slot.held_socket.as_deref()
+    } else {
+        slot.stowed_socket.as_deref()
+    }?;
+    Some((slot, socket))
+}
+
+/// The frame of the model of slot `index` of `e`'s `weapons` relative to the frame an item
+/// draws `model`, the entity's model, in: the socket's frame, its rotation then its position,
+/// as an attachment's ([`attachments::relative`]) but with no chain. `None` for a slot that is
+/// nowhere ([`slot_socket`]) or whose socket the host did not measure.
+fn slot_frame(
+    world: &World,
+    e: &Entity,
+    model: &Model,
+    index: usize,
+    held: usize,
+) -> Option<DMat4> {
+    let (_, socket) = slot_socket(e, index, held)?;
+    Some(held::socket_frame(
+        world.model_sockets(&model.asset)?.get(socket)?,
+    ))
+}
+
 /// Where a character item draws a source: the entity's own model standing at its position and
-/// turned to its facing (lying when it is down), or an attachment on that frame.
-fn source_pose(world: &World, s: &Source<'_>, body: Body) -> Mat4 {
-    on_frame(world, s.entity, &s.path, || character_pose(s.entity, body))
+/// turned to its facing (lying when it is down), an attachment on that frame, or the model of a
+/// slot of its `weapons` at its socket; `None` for a slot that is nowhere ([`mount_pose`]).
+fn source_pose(
+    world: &World,
+    s: &Source<'_>,
+    body: Body,
+    hands: &BTreeMap<EntityId, Hands>,
+) -> Option<Mat4> {
+    mount_pose(world, s.entity, &s.mount, hands, || {
+        character_pose(s.entity, body)
+    })
 }
 
 /// Where a static item draws a model of `e`: its own model at its position, turned and scaled
-/// axis by axis, or the attachment at `path` where the engine places it
-/// ([`attachments::frame`]). An attachment whose chain has a socket nobody measured has no
-/// place and is drawn on the entity's frame.
-fn static_pose(world: &World, e: &Entity, model: &Model, path: &[String]) -> Mat4 {
+/// axis by axis, the attachment at its path where the engine places it
+/// ([`attachments::frame`]), or the model of a slot of its `weapons` at its socket as the
+/// hands have it ([`mount_pose`]). An attachment whose chain has a socket nobody measured has
+/// no place and is drawn on the entity's frame. A slot that is nowhere has none (`None`).
+fn static_pose(
+    world: &World,
+    e: &Entity,
+    model: &Model,
+    mount: &Mount,
+    hands: &BTreeMap<EntityId, Hands>,
+) -> Option<Mat4> {
     let own = || placement_of(e, model_size(e, model));
-    if path.is_empty() {
-        own()
-    } else {
-        attachments::frame(world, e, model, path).unwrap_or_else(own)
+    match mount {
+        Mount::Own => Some(own()),
+        Mount::Attached(path) => Some(
+            e.model()
+                .and_then(|model| attachments::frame(world, e, model, path))
+                .unwrap_or_else(own),
+        ),
+        Mount::Slot(_) => mount_pose(world, e, mount, hands, own),
     }
 }
 
@@ -1110,17 +1197,67 @@ fn root_distances(
 }
 
 /// Where a model of `e` is drawn on the frame `own`, in which the item draws the entity's own
-/// model: that frame for the entity's own model (`path` empty), or the attachment at `path`
-/// on it, at its socket's full rotation ([`attachments::pose`]). An attachment whose chain
-/// has a socket nobody measured (a world opened without its pack) has no place of its own and
-/// is drawn on the entity's frame.
-fn on_frame(world: &World, e: &Entity, path: &[String], own: impl Fn() -> Mat4) -> Mat4 {
-    if path.is_empty() {
-        return own();
+/// model: that frame for the entity's own model, the attachment at its path on it, at its
+/// socket's full rotation ([`attachments::pose`]), or the model of a slot of `e`'s `weapons` at
+/// the socket of the entity's model the slot is at ([`slot_frame`]), lowered while it
+/// switches ([`held::lowered`]). An attachment whose chain has a socket nobody measured (a
+/// world opened without its pack) has no place of its own and is drawn on the entity's frame.
+/// A slot that is nowhere is drawn nowhere (`None`).
+fn mount_pose(
+    world: &World,
+    e: &Entity,
+    mount: &Mount,
+    hands: &BTreeMap<EntityId, Hands>,
+    own: impl Fn() -> Mat4,
+) -> Option<Mat4> {
+    match mount {
+        Mount::Own => Some(own()),
+        Mount::Attached(path) => Some(
+            e.model()
+                .and_then(|model| attachments::pose(world, e, model, path, own()))
+                .unwrap_or_else(own),
+        ),
+        Mount::Slot(index) => {
+            let model = e.model()?;
+            let hands = hands_of(hands, e);
+            let frame = slot_frame(world, e, model, *index, hands.held())?;
+            let lower = if *index == hands.held() {
+                hands.lower()
+            } else {
+                0.0
+            };
+            Some((own().as_dmat4() * held::lowered(frame, lower)).as_mat4())
+        }
     }
-    e.model()
-        .and_then(|model| attachments::pose(world, e, model, path, own()))
-        .unwrap_or_else(own)
+}
+
+/// The socket of `e`'s model that the model at `mount` sits on, and the mount's frame relative
+/// to the entity's model frame: the first socket of an attachment's chain with the chain
+/// ([`attachments::relative`]), or the socket a slot's model is at with its frame
+/// ([`slot_frame`]). `None` for the entity's own model, and for a mount that is nowhere.
+fn mount_socket(
+    world: &World,
+    e: &Entity,
+    mount: &Mount,
+    hands: &BTreeMap<EntityId, Hands>,
+) -> Option<(String, DMat4)> {
+    match mount {
+        Mount::Own => None,
+        Mount::Attached(path) => {
+            let first = path.first()?;
+            let model = e.model()?;
+            Some((first.clone(), attachments::relative(world, e, model, path)?))
+        }
+        Mount::Slot(index) => {
+            let model = e.model()?;
+            let hands = hands_of(hands, e);
+            let (_, socket) = slot_socket(e, *index, hands.held())?;
+            Some((
+                socket.to_owned(),
+                slot_frame(world, e, model, *index, hands.held())?,
+            ))
+        }
+    }
 }
 
 /// The palettes of an item's instances from the palettes of a posed skeleton, joint by joint
@@ -1226,10 +1363,42 @@ struct DrawnEntity {
     plant: Option<Plant>,
     character: Option<Character>,
     model: Option<Model>,
+    /// What is drawn of the slots of its `weapons` ([`drawn_slots`]): a model, and the sockets
+    /// it is held and stowed at. Which slot is in the hands is not here: that moves the
+    /// instances, it does not rebuild ([`CharacterGroup::placed_in`]).
+    slots: Vec<DrawnSlot>,
     road: Option<Road>,
     water: Option<Water>,
     cable: Option<Cable>,
     decal: Option<Decal>,
+}
+
+/// What the picture takes from a slot of a `weapons` component: its model and the sockets of
+/// the character's model it is held at and stowed on.
+#[derive(Clone, PartialEq)]
+struct DrawnSlot {
+    model: Option<String>,
+    held_socket: Option<String>,
+    stowed_socket: Option<String>,
+}
+
+/// The slots of `e`'s `weapons` as the picture takes them ([`DrawnSlot`]); empty without a
+/// `weapons` component. Their models are drawn on the sockets of `e`'s model, so an entity
+/// whose model is hidden shows none of them ([`Scene::models`]).
+fn drawn_slots(e: &Entity) -> Vec<DrawnSlot> {
+    e.weapons()
+        .map(|weapons| {
+            weapons
+                .slots
+                .iter()
+                .map(|slot| DrawnSlot {
+                    model: slot.model.clone(),
+                    held_socket: slot.held_socket.clone(),
+                    stowed_socket: slot.stowed_socket.clone(),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Whether an entity draws anything (a zone, a light or tags alone draw nothing; a shape or a
@@ -1274,6 +1443,7 @@ impl DrawnEntity {
             plant: plant.cloned(),
             character: character.cloned(),
             model: e.model().cloned(),
+            slots: drawn_slots(e),
             road: e.road().cloned(),
             water: e.water().cloned(),
             cable: cable.cloned(),
@@ -1290,6 +1460,7 @@ impl DrawnEntity {
             && self.plant.as_ref() == e.plant()
             && self.character.as_ref() == e.character()
             && self.model.as_ref() == e.model()
+            && self.slots == drawn_slots(e)
             && self.road.as_ref() == e.road()
             && self.water.as_ref() == e.water()
             && self.cable.as_ref() == e.cable()
@@ -1515,14 +1686,19 @@ pub struct WorldRenderer {
     /// What the hidden character carries (its weapon, how it is held, its sight), worked out
     /// at the last sync ([`held::carried`]).
     carried: Option<Carried>,
-    /// For every attachment of the hidden character, its frame relative to its model's
-    /// ([`attachments::relative`]), by path, at the last sync.
-    held_frames: Vec<(Vec<String>, gamecraft_math::DMat4)>,
-    /// The character groups whose instances [`Self::place_held`] put on the held frame for
-    /// the frame being drawn (their lists hold that frame, the kick of a shot included): the
+    /// For every model shown on the hidden character's weapon, its frame relative to the
+    /// weapon's own ([`attachments::relative`]), by mount, at the last sync: the weapon itself
+    /// at the identity, and what is mounted on it. A slot's model has nothing mounted on it.
+    held_frames: Vec<(Mount, DMat4)>,
+    /// The weapons each character has in its hands while the world plays, by entity, as the
+    /// host handed them over ([`Self::set_hands`]): a character not named here is on its
+    /// document's `active` slot, switching nothing.
+    hands: BTreeMap<EntityId, Hands>,
+    /// The character group and listed instance pairs [`Self::place_held`] put on the held
+    /// frame for the frame being drawn (their frames include the kick of a shot): the
     /// dots of their optics ([`Self::reticle_dots`]) are taken from there. Empty when nothing
     /// is held.
-    held_groups: Vec<usize>,
+    held_groups: Vec<(usize, usize)>,
     /// The muzzle of the held weapon in the world at the last frame placed: where its flash
     /// shows; `None` when nothing is held or its muzzle is not known, and the flash of the
     /// hidden character then has no quad.
@@ -1992,6 +2168,7 @@ impl WorldRenderer {
             held: None,
             carried: None,
             held_frames: Vec::new(),
+            hands: BTreeMap::new(),
             held_groups: Vec::new(),
             held_muzzle: None,
             scene: None,
@@ -2460,6 +2637,26 @@ impl WorldRenderer {
         self.held = held;
     }
 
+    /// Hands the renderer the weapons each character has in its hands while the world plays
+    /// (`gamecraft_sim::Carried`, as [`Hands`] and [`held::Switch`]): the characters whose slot
+    /// in the hands the simulation moved off the document's `active`, and those whose switch
+    /// runs. A character left out is on its document's word. A slot's model is drawn at its
+    /// `held_socket` while it is the slot in the hands and at its `stowed_socket` otherwise, so
+    /// a switch moves instances and never rebuilds; over a switch the model in the hands is
+    /// lowered ([`held::Switch::lowered`]). With a world already synced, what the characters
+    /// carry is placed again at once, so the next frame or picture shows it whatever the order
+    /// of the calls. Without `weapons` in the world it changes nothing.
+    pub fn set_hands(&mut self, hands: BTreeMap<EntityId, Hands>) {
+        if self.hands == hands {
+            return;
+        }
+        self.hands = hands;
+        if let Some(world) = self.last_world.take() {
+            self.move_characters(&world);
+            self.last_world = Some(world);
+        }
+    }
+
     /// The muzzle of the held weapon in the world at the last frame one was placed: where
     /// its flash shows, drawn back and raised as the weapon was ([`held::root_frame`]). It
     /// is `None` again once nothing is held: the muzzle of the frame before is forgotten
@@ -2564,7 +2761,7 @@ impl WorldRenderer {
     /// character holds is taken from the lists [`Self::place_held`] wrote this frame, where
     /// the item draws it (the eye is within the lens when it aims). Only the rows whose asset
     /// declares a reticle are looked at ([`Built::reticles`]).
-    fn reticle_dots(
+    pub fn reticle_dots(
         &self,
         camera: &Camera,
         aspect: f64,
@@ -2579,6 +2776,7 @@ impl WorldRenderer {
             last_world,
             hidden,
             held_groups,
+            hands,
             ..
         } = self;
         let eye = DVec3::from_array(camera.position);
@@ -2620,15 +2818,21 @@ impl WorldRenderer {
                 ) else {
                     continue;
                 };
-                let held = held_groups.contains(&g);
                 let mut frames = Vec::new();
                 for (at, &id) in group.ids.iter().enumerate() {
-                    let path = group.paths.get(at).map_or(&[][..], Vec::as_slice);
-                    if *hidden == Some(id) && path.is_empty() {
+                    let Some(mount) = group.mounts.get(at) else {
                         continue;
-                    }
-                    if held && *hidden == Some(id) {
-                        if let Some(&frame) = group.instances.get(at) {
+                    };
+                    // The hidden character's own body is left out; what it carries is where
+                    // the list has it (the weapon on the held frame, [`Self::place_held`]).
+                    if *hidden == Some(id) {
+                        if mount.is_own() {
+                            continue;
+                        }
+                        if let Some(listed) = group.listed_at(at)
+                            && held_groups.contains(&(g, listed))
+                            && let Some(&frame) = group.instances.get(listed)
+                        {
                             frames.push((id, frame, true));
                         }
                         continue;
@@ -2636,11 +2840,11 @@ impl WorldRenderer {
                     let Some(e) = world.entity(id) else {
                         continue;
                     };
-                    frames.push((
-                        id,
-                        on_frame(world, e, path, || character_pose(e, group.body)),
-                        false,
-                    ));
+                    if let Some(frame) =
+                        mount_pose(world, e, mount, hands, || character_pose(e, group.body))
+                    {
+                        frames.push((id, frame, false));
+                    }
                 }
                 frames
             } else {
@@ -2840,10 +3044,12 @@ impl WorldRenderer {
         let aspect = f64::from(self.size.0) / f64::from(self.size.1);
         let cascades = live_quality(self.quality, self.shadow_filter).cascades;
         let (view, proj, eye) = self.aim(camera, aspect, time_s, self.lod_scale, cascades);
+        self.restore_poses();
         self.place_held(camera, time_s);
         self.place_tracers();
+        let bone_frames = self.skin(time_s);
         self.pose(time_s);
-        self.skin(time_s);
+        self.restore_bone_frames(bone_frames);
         self.show_flashes(time_s, view, eye);
         self.place_far_cells(eye, self.lod_scale, false);
         self.place_reticle_dots(camera, aspect, self.size.1, time_s);
@@ -3045,29 +3251,36 @@ impl WorldRenderer {
     /// ([`CharacterGroup::listed_at`]): a play, a kick and [`Self::place_held`] find an
     /// instance through that, never through its place among the ids.
     fn move_characters(&mut self, world: &World) {
-        // What the hidden character carries, and where each of its attachments sits relative
-        // to its model's frame: what [`Self::place_held`] needs of the world between syncs.
+        // What the hidden character carries (the slot the picture holds, over a switch), and
+        // where each model shown on its weapon sits relative to the weapon's own frame: what
+        // [`Self::place_held`] needs of the world between syncs.
         let hidden = self.hidden;
         let carried = hidden
             .and_then(|id| world.entity(id))
-            .and_then(|e| held::carried(world, e));
-        // From the weapon's own frame on: the body's socket is left out, as the eye takes
-        // its place.
+            .and_then(|e| held::carried_in(world, e, Some(hands_of(&self.hands, e).held())));
+        let weapon = carried.as_ref().map(|c| c.weapon.clone());
         self.held_frames = hidden
             .and_then(|id| world.entity(id))
             .and_then(|e| e.model().map(|m| (e, m)))
-            .and_then(|(e, model)| {
-                let shown = gamecraft_world::attachments::shown(model);
-                let root = attachments::relative(world, e, model, &shown.first()?.path)?;
-                Some(
-                    shown
-                        .into_iter()
-                        .filter_map(|s| {
-                            attachments::relative(world, e, model, &s.path)
-                                .map(|f| (s.path, root.inverse() * f))
-                        })
-                        .collect(),
-                )
+            .and_then(|(e, model)| match weapon.as_ref()? {
+                // The model of a slot: on its own frame, with nothing mounted on it.
+                Mount::Slot(_) => Some(vec![(weapon.clone()?, DMat4::IDENTITY)]),
+                // A mounted weapon: from its own frame on, the body's socket is left out, as
+                // the eye takes its place; all that is mounted on the character goes with it.
+                Mount::Attached(root_path) => {
+                    let root = attachments::relative(world, e, model, root_path)?;
+                    Some(
+                        gamecraft_world::attachments::shown(model)
+                            .into_iter()
+                            .map(|s| s.path)
+                            .filter_map(|path| {
+                                attachments::relative(world, e, model, &path)
+                                    .map(|f| (Mount::Attached(path), root.inverse() * f))
+                            })
+                            .collect(),
+                    )
+                }
+                Mount::Own => None,
             })
             .unwrap_or_default();
         self.carried = carried;
@@ -3075,7 +3288,7 @@ impl WorldRenderer {
             characters, models, ..
         } = &mut self.built;
         for group in characters {
-            let (instances, left_out) = group.placed_in(world, hidden);
+            let (instances, left_out) = group.placed_in(world, hidden, &self.hands);
             if instances != group.instances || left_out != group.left_out {
                 // Every item of the row at rest again, each instance where the list has it
                 // now; what a play moved is put back from there.
@@ -3184,7 +3397,7 @@ impl WorldRenderer {
     /// character's clips run from the picture before, by at most [`POSE_DT_MAX_S`], so a pause
     /// or a hitch does not make them race on. Nothing is drawn for a palette VisionCraft
     /// refuses: said, and the item stays as it was.
-    fn skin(&mut self, time_s: f64) {
+    fn skin(&mut self, time_s: f64) -> Vec<(usize, usize, Mat4)> {
         let dt = self
             .last_time_s
             .map_or(0.0, |before| (time_s - before).min(POSE_DT_MAX_S));
@@ -3268,7 +3481,8 @@ impl WorldRenderer {
         // Gear on the skeleton: each entry with its wearer's palette, by joint name. What is
         // mounted on a bone socket of a posed body follows the joint: the socket's frame in
         // the body, moved by how far the joint moved from its rest and by the body's fit.
-        for group in &characters {
+        let mut bone_frames = Vec::new();
+        for (group_index, group) in characters.iter().enumerate() {
             let Some(row) = group.model.and_then(|i| built.models.get(i)) else {
                 continue;
             };
@@ -3350,19 +3564,29 @@ impl WorldRenderer {
                 if group.left_out.contains(&at) {
                     continue;
                 }
-                let path = group.paths.get(at).map_or(&[][..], Vec::as_slice);
-                let Some(first) = path.first() else {
+                let Some(mount) = group.mounts.get(at) else {
                     continue;
                 };
+                if self.held.is_some()
+                    && self.hidden == Some(*id)
+                    && self.held_frames.iter().any(|(held, _)| held == mount)
+                {
+                    continue;
+                }
                 let Some(e) = world.and_then(|w| w.entity(*id)) else {
                     continue;
                 };
                 let Some(model) = e.model() else {
                     continue;
                 };
+                let Some((socket, rel)) =
+                    world.and_then(|w| mount_socket(w, e, mount, &self.hands))
+                else {
+                    continue;
+                };
                 let Some(joint) = sockets
                     .and_then(|s| s.get(&model.asset))
-                    .and_then(|s| s.get(first))
+                    .and_then(|s| s.get(&socket))
                     .and_then(|s| s.joint.as_deref())
                 else {
                     continue;
@@ -3398,25 +3622,35 @@ impl WorldRenderer {
                     .copied()
                     .unwrap_or(Mat4::IDENTITY);
                 let moved = globals.get(j).copied().unwrap_or(Mat4::IDENTITY) * rest.inverse();
-                let Some(w) = world else {
-                    continue;
-                };
-                let Some(rel) = attachments::relative(w, e, model, path) else {
-                    continue;
+                // Over a switch the model in the hands is lowered, on a bone socket as on
+                // any other.
+                let hands = hands_of(&self.hands, e);
+                let lower = if mount.slot() == Some(hands.held()) {
+                    hands.lower()
+                } else {
+                    0.0
                 };
                 let own = character_pose(e, group.body);
-                let frame = ((own * fit * moved).as_dmat4() * rel).as_mat4();
+                let frame = ((own * fit * moved).as_dmat4() * held::lowered(rel, lower)).as_mat4();
                 let Some(listed) = group.listed_at(at) else {
                     continue;
                 };
                 for item in &group.items {
-                    renderer.set_instance(item.item, listed, frame);
+                    if let Some(index) = item.order.get(listed) {
+                        renderer.set_instance(item.item, *index as usize, frame);
+                    }
                 }
-                if let Some(row) = group.model.and_then(|i| built.models.get_mut(i))
-                    && let Some(slot) = row.instances.get_mut(listed)
-                {
-                    *slot = frame;
-                }
+                bone_frames.push((group_index, listed, frame));
+            }
+        }
+        let mut restore = Vec::new();
+        for (group, listed, frame) in bone_frames {
+            if let Some(instance) = characters
+                .get_mut(group)
+                .and_then(|group| group.instances.get_mut(listed))
+            {
+                restore.push((group, listed, *instance));
+                *instance = frame;
             }
         }
         for group in &mut characters {
@@ -3439,6 +3673,20 @@ impl WorldRenderer {
             );
             if !self.problems.contains(&line) {
                 self.problems.push(line);
+            }
+        }
+        restore
+    }
+
+    fn restore_bone_frames(&mut self, frames: Vec<(usize, usize, Mat4)>) {
+        for (group, listed, frame) in frames {
+            if let Some(instance) = self
+                .built
+                .characters
+                .get_mut(group)
+                .and_then(|group| group.instances.get_mut(listed))
+            {
+                *instance = frame;
             }
         }
     }
@@ -3513,24 +3761,28 @@ impl WorldRenderer {
     }
 
     /// Puts what the hidden character carries where it holds it, for a view through its
-    /// eyes told how ([`Self::set_held`]): every attachment of that character is drawn on the
-    /// frame of its weapon relative to the eye ([`held::root_frame`]: turned with the look, at
-    /// the hip or aimed, the bob and the lag of the motion), kicked by its latest shot as a
+    /// eyes told how ([`Self::set_held`]): the model of the slot in its hands, or (for a
+    /// weapon mounted on its model) every attachment of that character, is drawn on the frame
+    /// of its weapon relative to the eye ([`held::root_frame`]: turned with the look, at the
+    /// hip or aimed, the bob and the lag of the motion), kicked by its latest shot as a
     /// whole. The frames are kept where the lists have them, so a clip's or a kick's own
     /// posing starts from there and the next sync moves everything back should the view
-    /// change. Nothing to do when the weapon is not held: the attachments then stay where the
-    /// body would be, as [`Self::move_characters`] put them.
+    /// change. Nothing to do when nothing is carried: what it shows then stays where the body
+    /// would be, as [`Self::move_characters`] put it.
     fn place_held(&mut self, camera: &Camera, time_s: f64) {
         self.held_groups.clear();
         // Nothing held from here on: the muzzle of what was held the frame before is not
         // where a flash of this frame shows.
         self.held_muzzle = None;
-        let Some(held) = self.held else {
+        let Some(mut held) = self.held else {
             return;
         };
         let Some(hidden) = self.hidden else {
             return;
         };
+        if let Some(hands) = self.hands.get(&hidden) {
+            held.lower = held.lower.max(hands.lower());
+        }
         let Some(carried) = self.carried.clone() else {
             return;
         };
@@ -3553,7 +3805,7 @@ impl WorldRenderer {
         let weapon_frame = self
             .held_frames
             .iter()
-            .find(|(p, _)| *p == carried.weapon)
+            .find(|(m, _)| *m == carried.weapon)
             .map_or(DMat4::IDENTITY, |(_, f)| *f);
         let kick_d = DMat4::from_rotation_x(deg_to_rad(pitch))
             * DMat4::from_translation(DVec3::new(0.0, 0.0, back));
@@ -3562,23 +3814,33 @@ impl WorldRenderer {
                 .transform_point3(DVec3::from_array(m))
                 .to_array()
         });
+        // What the hidden character shows on its weapon, each by where it sits on it: the
+        // weapon itself (the slot in its hands, or the mount on its body), and what is mounted
+        // on a mounted one.
+        let held_frames = &self.held_frames;
         let moved: Vec<(usize, usize, Mat4)> = self
             .built
             .characters
             .iter()
             .enumerate()
-            .filter_map(|(g, group)| {
-                let at = group.ids.iter().position(|id| *id == hidden)?;
-                let path = group.paths.get(at).filter(|p| !p.is_empty())?;
-                let frame = self
-                    .held_frames
+            .flat_map(|(g, group)| {
+                group
+                    .ids
                     .iter()
-                    .find(|(p, _)| p == path)
-                    .map(|(_, f)| *f)?;
-                Some((g, group.listed_at(at)?, (root * frame).as_mat4() * kick))
+                    .zip(&group.mounts)
+                    .enumerate()
+                    .filter(|(_, (id, mount))| **id == hidden && !mount.is_own())
+                    .filter_map(move |(at, (_, mount))| {
+                        let frame = held_frames
+                            .iter()
+                            .find(|(m, _)| m == mount)
+                            .map(|(_, f)| *f)?;
+                        Some((g, group.listed_at(at)?, (root * frame).as_mat4() * kick))
+                    })
+                    .collect::<Vec<_>>()
             })
             .collect();
-        self.held_groups = moved.iter().map(|(g, _, _)| *g).collect();
+        self.held_groups = moved.iter().map(|(g, at, _)| (*g, *at)).collect();
         let Self {
             renderer,
             built,
@@ -3593,7 +3855,9 @@ impl WorldRenderer {
                 if let Some(index) = item.order.get(at) {
                     renderer.set_instance(item.item, *index as usize, matrix);
                     // Placed afresh: a pose of the frame before has nothing to put back.
-                    posed.retain(|(moved, _, _)| *moved != item.item);
+                    posed.retain(|(moved, old_index, _)| {
+                        *moved != item.item || *old_index != *index
+                    });
                 }
             }
             if let Some(slot) = group.instances.get_mut(at) {
@@ -3607,16 +3871,19 @@ impl WorldRenderer {
         }
     }
 
-    /// Puts back every instance a play or a kick moved at the frame before, then moves those
-    /// of the plays that show at `time_s` and of the kicks then: the parts that move with an
+    /// Puts back every instance a play or a kick moved at the frame before.
+    fn restore_poses(&mut self) {
+        for (item, index, rest) in std::mem::take(&mut self.posed) {
+            self.renderer.set_instance(item, index as usize, rest);
+        }
+    }
+
+    /// Moves instances of the plays that show at `time_s` and of the kicks then: the parts that move with an
     /// animated node by the clip, from where it stands `time_s` after its start (fitted to
     /// the simulation's duration, [`playback::fit`]), and what fired a shot by its kick. A
     /// clip that has not started, or that no model of the entity has, draws nothing; a play
     /// whose every clip is over is forgotten.
     fn pose(&mut self, time_s: f64) {
-        for (item, index, rest) in std::mem::take(&mut self.posed) {
-            self.renderer.set_instance(item, index as usize, rest);
-        }
         let Self {
             renderer,
             built,
@@ -3624,6 +3891,8 @@ impl WorldRenderer {
             playback,
             posed,
             held,
+            hands,
+            last_world,
             ..
         } = self;
         let mut ended = Vec::new();
@@ -3633,7 +3902,12 @@ impl WorldRenderer {
             // (or that no model of the entity has) is forgotten.
             let mut lives = since.is_finite() && since < 0.0;
             if since.is_finite() && since >= 0.0 {
-                for row in built.rows_of(play.entity, true, true) {
+                for row in built.rows_of(
+                    play.entity,
+                    true,
+                    true,
+                    picture_slot(last_world.as_ref(), hands, play.entity),
+                ) {
                     let Some(Ok(m)) = models.get(row.asset) else {
                         continue;
                     };
@@ -3675,12 +3949,62 @@ impl WorldRenderer {
                 * Mat4::from_translation(Vec3::new(0.0, 0.0, back as f32));
             // A weapon held in the first person is kicked whole, at its root
             // ([`Self::place_held`]): its moving parts do not get the kick again.
-            for row in built.rows_of(recoil.entity, false, held.is_none()) {
+            for row in built.rows_of(
+                recoil.entity,
+                false,
+                held.is_none(),
+                picture_slot(last_world.as_ref(), hands, recoil.entity),
+            ) {
                 let movers: &[Mover] = match models.get(row.asset) {
                     Some(Ok(m)) => &m.movers,
                     _ => &[],
                 };
                 pose_row(renderer, row, movers, None, Some(kick), posed);
+            }
+        }
+        for group in &built.characters {
+            let Some(row) = group.model.and_then(|i| built.models.get(i)) else {
+                continue;
+            };
+            let Some(Ok(model)) = models.get(&row.asset) else {
+                continue;
+            };
+            let Some(animation) = &model.animation else {
+                continue;
+            };
+            for (at, (id, mount)) in group.ids.iter().zip(&group.mounts).enumerate() {
+                let Some(switch) = hands.get(id).and_then(|hands| hands.switching) else {
+                    continue;
+                };
+                if mount.slot() != Some(switch.held()) || !switch.progress.is_finite() {
+                    continue;
+                }
+                let (name, phase) = switch_clip(switch);
+                let Some(clip) = animation.clip(name).and_then(|i| animation.clips.get(i)) else {
+                    continue;
+                };
+                let Some(at) = group.listed_at(at) else {
+                    continue;
+                };
+                pose_row(
+                    renderer,
+                    RowRef {
+                        asset: &row.asset,
+                        items: &group.items,
+                        instances: &group.instances,
+                        at,
+                        slot: mount.slot(),
+                    },
+                    &model.movers,
+                    Some((
+                        &animation.rig,
+                        clip,
+                        f64::from(clip.duration) * phase,
+                        false,
+                    )),
+                    None,
+                    posed,
+                );
             }
         }
         // What the simulation holds and what is out in the world win over the plays, except
@@ -3707,10 +4031,17 @@ impl WorldRenderer {
             playback,
             posed,
             held_parts,
+            hands,
+            last_world,
             ..
         } = self;
         for (entity, parts) in held_parts {
-            for row in built.rows_of(*entity, true, true) {
+            for row in built.rows_of(
+                *entity,
+                true,
+                true,
+                picture_slot(last_world.as_ref(), hands, *entity),
+            ) {
                 let Some(Ok(m)) = models.get(row.asset) else {
                     continue;
                 };
@@ -3728,11 +4059,52 @@ impl WorldRenderer {
                     let Some(node) = node_of(animation, &part.node) else {
                         continue;
                     };
-                    if playing_node(playback, *entity, animation, node, time_s) {
+                    let switch_play = row.slot.and_then(|slot| {
+                        hands
+                            .get(entity)
+                            .and_then(|hands| hands.switching)
+                            .filter(|switch| switch.progress.is_finite() && switch.held() == slot)
+                            .and_then(|switch| {
+                                let (name, phase) = switch_clip(switch);
+                                animation
+                                    .clip(name)
+                                    .and_then(|i| animation.clips.get(i))
+                                    .map(|clip| (clip, phase))
+                            })
+                    });
+                    let switching_node = switch_play
+                        .is_some_and(|(clip, _)| clip.channels.iter().any(|ch| ch.node == node));
+                    if switching_node || playing_node(playback, *entity, animation, node, time_s) {
                         continue;
                     }
                     let held =
                         keyframes::sample(&animation.rig, clip, f64::from(clip.duration), false);
+                    let held = if let Some((switch, phase)) = switch_play {
+                        let mut combined = keyframes::sample(
+                            &animation.rig,
+                            switch,
+                            f64::from(switch.duration) * phase,
+                            false,
+                        );
+                        for channel in &clip.channels {
+                            if switch.channels.iter().any(|ch| ch.node == channel.node) {
+                                continue;
+                            }
+                            let (Some(from), Some(to)) =
+                                (held.get(channel.node), combined.get_mut(channel.node))
+                            else {
+                                continue;
+                            };
+                            match channel.path {
+                                keyframes::Path::Translation => to.translation = from.translation,
+                                keyframes::Path::Rotation => to.rotation = from.rotation,
+                                keyframes::Path::Scale => to.scale = from.scale,
+                            }
+                        }
+                        combined
+                    } else {
+                        held
+                    };
                     let space = animation.rig.space(&held);
                     for item in row.items {
                         let Some(mover) = mover_of(m, item) else {
@@ -3770,10 +4142,17 @@ impl WorldRenderer {
             models,
             posed,
             out,
+            hands,
+            last_world,
             ..
         } = self;
         for (entity, nodes) in out {
-            for row in built.rows_of(*entity, true, true) {
+            for row in built.rows_of(
+                *entity,
+                true,
+                true,
+                picture_slot(last_world.as_ref(), hands, *entity),
+            ) {
                 let Some(Ok(m)) = models.get(row.asset) else {
                     continue;
                 };
@@ -4054,10 +4433,12 @@ impl WorldRenderer {
             1.0,
             vc::Quality::HIGH.cascades,
         );
+        self.restore_poses();
         self.place_held(&request.camera, request.time_s);
         self.place_tracers();
+        let bone_frames = self.skin(request.time_s);
         self.pose(request.time_s);
-        self.skin(request.time_s);
+        self.restore_bone_frames(bone_frames);
         self.show_flashes(request.time_s, view, eye);
         // A picture is settled: every far cell by its distance alone, at the highest quality.
         self.place_far_cells(eye, 1.0, true);
@@ -4708,24 +5089,38 @@ fn separable_of(world: &World) -> BTreeMap<String, Vec<String>> {
         let Some(model) = e.visible_model() else {
             continue;
         };
-        let Some(launcher) = e.launcher() else {
-            continue;
-        };
-        let nodes = out.entry(model.asset.clone()).or_default();
-        nodes.extend(launcher.part_nodes().into_iter().map(str::to_string));
+        let mut assets = Vec::new();
+        if let Some(launcher) = e.launcher() {
+            out.entry(model.asset.clone())
+                .or_default()
+                .extend(launcher.part_nodes().into_iter().map(str::to_string));
+            assets.push(model.asset.clone());
+        }
+        if let Some(weapons) = e.weapons() {
+            for slot in &weapons.slots {
+                if let Some(asset) = &slot.model {
+                    out.entry(asset.clone())
+                        .or_default()
+                        .extend(slot.launcher.part_nodes().into_iter().map(str::to_string));
+                    assets.push(asset.clone());
+                }
+            }
+        }
         // The magazine's visible top round is drawn and put out by the simulation, node by
         // node: its nodes are parts too, where the host measured them.
-        nodes.extend(
-            world
-                .model_nodes(&model.asset)
+        for asset in assets {
+            let top: Vec<String> = world
+                .model_nodes(&asset)
                 .into_iter()
                 .flat_map(|measured| measured.keys())
                 .filter(|name| {
                     name.as_str() == gamecraft_world::TOP_ROUND_NODE
                         || name.starts_with(gamecraft_world::TOP_ROUND_VARIANT_PREFIX)
                 })
-                .cloned(),
-        );
+                .cloned()
+                .collect();
+            out.entry(asset).or_default().extend(top);
+        }
     }
     for nodes in out.values_mut() {
         nodes.sort();
@@ -4874,6 +5269,15 @@ fn upload_missing(
         };
         for (asset, _, hidden) in shown_with_hidden(m, sockets) {
             wanted.entry(asset).or_default().insert(hidden);
+        }
+        if e.character().is_some()
+            && let Some(weapons) = e.weapons()
+        {
+            for slot in &weapons.slots {
+                if let Some(asset) = &slot.model {
+                    wanted.entry(asset.clone()).or_default().insert(Vec::new());
+                }
+            }
         }
     }
     let separable = separable_of(world);
@@ -5141,6 +5545,7 @@ struct RowRef<'a> {
     /// Where the instance sits in the list: for an entry of a character group its place in
     /// the list ([`CharacterGroup::listed_at`]), which is not always its place among the ids.
     at: usize,
+    slot: Option<usize>,
 }
 
 impl Built {
@@ -5156,6 +5561,7 @@ impl Built {
         entity: EntityId,
         plays: bool,
         carried: bool,
+        slot: Option<usize>,
     ) -> impl Iterator<Item = RowRef<'_>> + '_ {
         let held = self.characters.iter().flat_map(move |g| {
             let asset = g
@@ -5169,17 +5575,21 @@ impl Built {
                 .filter(move |&(at, _)| {
                     carried
                         && g.items.iter().any(|i| i.mover.is_some())
-                        && (plays || !g.paths.get(at).is_none_or(|p| p.is_empty()))
+                        && (plays || g.mounts.get(at).is_some_and(|m| !m.is_own()))
+                        && g.mounts
+                            .get(at)
+                            .is_none_or(|m| m.slot().is_none_or(|i| Some(i) == slot))
                 })
                 .filter_map(move |(at, _)| {
                     // Its place in the list, not among the ids.
-                    g.listed_at(at)
+                    Some((g.listed_at(at)?, g.mounts.get(at).and_then(Mount::slot)))
                 })
-                .map(move |at| RowRef {
+                .map(move |(at, slot)| RowRef {
                     asset,
                     items: &g.items,
                     instances: &g.instances,
                     at,
+                    slot,
                 })
         });
         let own = self.models.iter().flat_map(move |row| {
@@ -5195,6 +5605,7 @@ impl Built {
                     items: &row.items,
                     instances: &row.instances,
                     at,
+                    slot: None,
                 })
         });
         held.chain(own)
@@ -5244,6 +5655,14 @@ fn pose_row(
             r.set_instance(item.item, index as usize, matrix);
             posed.push((item.item, index, rest));
         }
+    }
+}
+
+fn switch_clip(switch: held::Switch) -> (&'static str, f64) {
+    if switch.progress < 0.5 {
+        ("holster", switch.progress.clamp(0.0, 0.5) * 2.0)
+    } else {
+        ("draw", (switch.progress.clamp(0.5, 1.0) - 0.5) * 2.0)
     }
 }
 
@@ -6582,7 +7001,7 @@ impl Scene<'_> {
             let Some(m) = e.visible_model() else { continue };
             by_asset.entry(m.asset.clone()).or_default().push(Source {
                 entity: e,
-                path: Vec::new(),
+                mount: Mount::Own,
             });
             for shown in gamecraft_world::attachments::shown(m) {
                 by_asset
@@ -6590,8 +7009,20 @@ impl Scene<'_> {
                     .or_default()
                     .push(Source {
                         entity: e,
-                        path: shown.path,
+                        mount: Mount::Attached(shown.path),
                     });
+            }
+            if e.character().is_some()
+                && let Some(weapons) = e.weapons()
+            {
+                for (index, slot) in weapons.slots.iter().enumerate() {
+                    if let Some(asset) = &slot.model {
+                        by_asset.entry(asset.clone()).or_default().push(Source {
+                            entity: e,
+                            mount: Mount::Slot(index),
+                        });
+                    }
+                }
             }
         }
         let mut missing: Vec<Mat4> = Vec::new();
@@ -6627,11 +7058,12 @@ impl Scene<'_> {
                     }
                     // A small magenta box where the model would stand: at the entity, or on
                     // its socket, where the engine places the attachment.
-                    let stand_in = if s.path.is_empty() {
+                    let stand_in = if s.mount.is_own() {
                         let size = MISSING_MODEL_SIZE_M * model.scale;
                         placement_of(e, e.scale.times([size; 3]))
                     } else {
-                        let Some(at) = attachments::frame(world, e, model, &s.path) else {
+                        let Some(at) = static_pose(world, e, model, &s.mount, &BTreeMap::new())
+                        else {
                             continue;
                         };
                         at * Mat4::from_scale(Vec3::splat(MISSING_MODEL_SIZE_M as f32))
@@ -6658,7 +7090,7 @@ impl Scene<'_> {
                 let e = s.entity;
                 let Some(model) = e.model() else { continue };
                 let scale = s.scale(model);
-                let component = if s.path.is_empty() {
+                let component = if s.mount.is_own() {
                     LodOverride {
                         switch_m: model.lod_distances_m.clone(),
                         draw_m: model.draw_distance_m,
@@ -6679,7 +7111,7 @@ impl Scene<'_> {
                         None => LodOverride::default(),
                         Some(root) => {
                             let as_root = model
-                                .attachment(&s.path)
+                                .attachment(s.mount.path())
                                 .is_some_and(|a| a.draw_distance == DrawDistance::Root);
                             let own = || {
                                 LodDistances::resolve(
@@ -6722,16 +7154,20 @@ impl Scene<'_> {
                     followed: Some(e.id) == followed && e.character().is_some(),
                     cell_near: plan.end_of(e.id).unwrap_or(f64::INFINITY).to_bits(),
                     emissive: s
-                        .path
-                        .is_empty()
+                        .mount
+                        .is_own()
                         .then_some(model.emissive)
                         .flatten()
                         .map(|glow| (glow.color.map(f32::to_bits), glow.strength.to_bits())),
                 };
                 // What the mounts on the model hide, and what gear skinned on the skeleton
                 // that the entity wears hides of its body (declared in the gear's file).
-                let mut hidden = hidden_nodes(model, sockets, &s.path);
-                for shown in shown(model) {
+                let mut hidden = if matches!(s.mount, Mount::Slot(_)) {
+                    Vec::new()
+                } else {
+                    hidden_nodes(model, sockets, s.mount.path())
+                };
+                for shown in shown(model).into_iter().filter(|_| s.mount.is_own()) {
                     if let Some(Ok(gear)) = resident.get(&shown.asset)
                         && gear.wearable
                     {
@@ -6860,7 +7296,9 @@ impl Scene<'_> {
                     }
                     let instances: Vec<Mat4> = statics
                         .iter()
-                        .filter_map(|s| Some(static_pose(world, s.entity, s.model()?, &s.path)))
+                        .filter_map(|s| {
+                            static_pose(world, s.entity, s.model()?, &s.mount, &BTreeMap::new())
+                        })
                         .collect();
                     let ids: Vec<EntityId> = statics.iter().map(|s| s.entity.id).collect();
                     let before = self.built.models.len();
@@ -6892,7 +7330,8 @@ impl Scene<'_> {
                             if on_skeleton {
                                 character_pose(s.entity, body)
                             } else {
-                                source_pose(world, s, body)
+                                source_pose(world, s, body, &BTreeMap::new())
+                                    .unwrap_or_else(|| character_pose(s.entity, body))
                             }
                         })
                         .collect();
@@ -6916,7 +7355,7 @@ impl Scene<'_> {
                     // Said when a character wears the model as its own body (the model is
                     // never gear then, whatever joints its skin names); an attachment skinned
                     // on the canonical skeleton is posed by its wearer, and is not said.
-                    let own_body = characters.iter().any(|s| s.path.is_empty());
+                    let own_body = characters.iter().any(|s| s.mount.is_own());
                     if !skinned.is_empty()
                         && (!m.wearable || own_body)
                         && let Some(why) = &m.rig_missing
@@ -6942,7 +7381,7 @@ impl Scene<'_> {
                     self.built.characters.push(CharacterGroup {
                         items,
                         ids,
-                        paths: characters.iter().map(|s| s.path.clone()).collect(),
+                        mounts: characters.iter().map(|s| s.mount.clone()).collect(),
                         instances,
                         left_out: Vec::new(),
                         body,
@@ -6968,7 +7407,10 @@ impl Scene<'_> {
             };
             let instances: Vec<Mat4> = missing_characters
                 .iter()
-                .map(|s| source_pose(world, s, body))
+                .map(|s| {
+                    source_pose(world, s, body, &BTreeMap::new())
+                        .unwrap_or_else(|| character_pose(s.entity, body))
+                })
                 .collect();
             let item = self.add_item(&[(units.cube, material)], &instances);
             let order = vc::Renderer::instance_order(&instances);
@@ -6980,7 +7422,7 @@ impl Scene<'_> {
                     skin: None,
                 }],
                 ids: missing_characters.iter().map(|s| s.entity.id).collect(),
-                paths: missing_characters.iter().map(|s| s.path.clone()).collect(),
+                mounts: missing_characters.iter().map(|s| s.mount.clone()).collect(),
                 instances,
                 left_out: Vec::new(),
                 body,
@@ -7215,7 +7657,7 @@ impl Scene<'_> {
                     &[(body, body_material), (visor, visor_material)],
                     &instances,
                 );
-                let paths = ids.iter().map(|_| Vec::new()).collect();
+                let mounts = ids.iter().map(|_| Mount::Own).collect();
                 let order = vc::Renderer::instance_order(&instances);
                 self.built.characters.push(CharacterGroup {
                     items: vec![RowItem {
@@ -7225,7 +7667,7 @@ impl Scene<'_> {
                         skin: None,
                     }],
                     ids,
-                    paths,
+                    mounts,
                     instances,
                     left_out: Vec::new(),
                     body: Body::Capsule {
@@ -7875,9 +8317,15 @@ mod tests {
         CharacterGroup {
             items: Vec::new(),
             ids: ids.to_vec(),
-            paths: paths
+            mounts: paths
                 .iter()
-                .map(|path| path.iter().map(|s| s.to_string()).collect())
+                .map(|path| {
+                    if path.is_empty() {
+                        Mount::Own
+                    } else {
+                        Mount::Attached(path.iter().map(|s| s.to_string()).collect())
+                    }
+                })
                 .collect(),
             instances: poses.to_vec(),
             left_out: Vec::new(),
@@ -7889,6 +8337,58 @@ mod tests {
             on_skeleton: false,
             posed: Vec::new(),
         }
+    }
+
+    #[test]
+    fn slot_sources_follow_the_switch_and_leave_unmounted_slots_out() {
+        use gamecraft_world::{Launcher, Socket, WeaponSlot, Weapons};
+        let slot = |name: &str, held: Option<&str>, stowed: Option<&str>| WeaponSlot {
+            name: name.into(),
+            launcher: Launcher::default(),
+            model: Some(format!("models/{name}.glb")),
+            held_socket: held.map(str::to_owned),
+            stowed_socket: stowed.map(str::to_owned),
+            switch_s: WeaponSlot::DEFAULT_SWITCH_S,
+        };
+        let (mut world, id) = world_with(vec![
+            Component::Character(Character::default()),
+            crate_model(1.0),
+            Component::Weapons(Weapons {
+                slots: vec![
+                    slot("rifle", Some("hand"), Some("back")),
+                    slot("sidearm", Some("hand"), None),
+                ],
+                active: 0,
+            }),
+        ]);
+        let socket = |y| Socket {
+            position: [0.0, y, 0.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            joint: None,
+            local: Default::default(),
+            hides: Vec::new(),
+            covers: Vec::new(),
+        };
+        world.set_model_sockets(BTreeMap::from([(
+            "models/crate.glb".into(),
+            BTreeMap::from([("hand".into(), socket(1.0)), ("back".into(), socket(0.5))]),
+        )]));
+        let e = world.entity(id).unwrap();
+        let first = Mount::Slot(0);
+        let second = Mount::Slot(1);
+        let empty = BTreeMap::new();
+        let own = || character_pose(e, Body::Model { size: 1.0 });
+        assert!(mount_pose(&world, e, &first, &empty, own).is_some());
+        assert!(mount_pose(&world, e, &second, &empty, own).is_none());
+        let switched = BTreeMap::from([(id, Hands::on_document(1))]);
+        let stowed = mount_pose(&world, e, &first, &switched, own).unwrap();
+        let in_hands = mount_pose(&world, e, &second, &switched, own).unwrap();
+        assert!(in_hands.w_axis.y > stowed.w_axis.y);
+        world.set_model_sockets(BTreeMap::new());
+        let mut weapon = group(&[id], &[&[]], &[Mat4::IDENTITY]);
+        weapon.mounts[0] = second;
+        assert_eq!(weapon.placed_in(&world, None, &switched).1, [0]);
+        assert!(weapon.placed_in(&world, Some(id), &switched).1.is_empty());
     }
 
     /// The list a character group draws is made with the entries it leaves out told apart
@@ -7932,7 +8432,7 @@ mod tests {
         };
 
         // Nothing hidden: every entry, where the ids have it.
-        let (instances, left_out) = bodies.placed_in(&world, None);
+        let (instances, left_out) = bodies.placed_in(&world, None, &BTreeMap::new());
         assert_eq!(
             (instances, left_out.clone()),
             (poses.clone(), Vec::<usize>::new())
@@ -7943,7 +8443,7 @@ mod tests {
         );
 
         // The player's body hidden: out of the list; Second and Third sit one place lower.
-        let (instances, left_out) = bodies.placed_in(&world, Some(ids[0]));
+        let (instances, left_out) = bodies.placed_in(&world, Some(ids[0]), &BTreeMap::new());
         assert_eq!(instances, [poses[1], poses[2]]);
         assert_eq!(left_out, [0]);
         assert_eq!(
@@ -7951,7 +8451,7 @@ mod tests {
             [None, Some(0), Some(1), None]
         );
         // Hidden in the middle: only Third sits lower.
-        let (instances, left_out) = bodies.placed_in(&world, Some(ids[1]));
+        let (instances, left_out) = bodies.placed_in(&world, Some(ids[1]), &BTreeMap::new());
         assert_eq!(instances, [poses[0], poses[2]]);
         assert_eq!(left_out, [1]);
         assert_eq!(
@@ -7959,7 +8459,7 @@ mod tests {
             [Some(0), None, Some(1), None]
         );
         // Hidden, the last: nobody sits lower.
-        let (instances, left_out) = bodies.placed_in(&world, Some(ids[2]));
+        let (instances, left_out) = bodies.placed_in(&world, Some(ids[2]), &BTreeMap::new());
         assert_eq!(instances, [poses[0], poses[1]]);
         assert_eq!(left_out, [2]);
         assert_eq!(
@@ -7968,7 +8468,7 @@ mod tests {
         );
         // A character that is not in the group, hidden: every entry stays.
         assert_eq!(
-            bodies.placed_in(&world, Some(EntityId(99))),
+            bodies.placed_in(&world, Some(EntityId(99)), &BTreeMap::new()),
             (poses.clone(), Vec::<usize>::new())
         );
 
@@ -7979,7 +8479,7 @@ mod tests {
             &[&[], &["socket_rifle"], &[]],
             &[poses[0], poses[0], poses[1]],
         );
-        let (instances, left_out) = carried.placed_in(&world, Some(ids[0]));
+        let (instances, left_out) = carried.placed_in(&world, Some(ids[0]), &BTreeMap::new());
         assert_eq!(
             instances,
             [poses[0], poses[1]],
@@ -7994,7 +8494,7 @@ mod tests {
         // An entity the world no longer has is left out the same way.
         let mut gone = world.clone();
         gone.remove_entity(ids[1]).unwrap();
-        let (instances, left_out) = bodies.placed_in(&gone, None);
+        let (instances, left_out) = bodies.placed_in(&gone, None, &BTreeMap::new());
         assert_eq!(instances, [poses[0], poses[2]]);
         assert_eq!(left_out, [1]);
         assert_eq!(

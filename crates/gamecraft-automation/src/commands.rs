@@ -774,6 +774,19 @@ impl Host {
             shadow_radius_m,
             exposure,
             bodies,
+            hands: self.session.live().map_or_else(Default::default, |sim| {
+                sim.carried_weapons()
+                    .map(|(id, carried)| {
+                        (
+                            id,
+                            crate::host::HandsState {
+                                active: carried.active,
+                                switching: carried.switching.map(|s| (s.from, s.to, s.progress())),
+                            },
+                        )
+                    })
+                    .collect()
+            }),
             lamps,
             lamp_look,
             parts,

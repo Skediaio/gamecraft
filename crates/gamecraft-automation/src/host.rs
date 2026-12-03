@@ -245,6 +245,8 @@ pub struct RenderRequest {
     /// as the window does (`gamecraft_render::WorldRenderer::set_bodies`); a character left
     /// out stands tall and still.
     pub bodies: Vec<(EntityId, BodyState)>,
+    /// Each character's selected weapon and its current switch, if any.
+    pub hands: BTreeMap<EntityId, HandsState>,
     /// The lamps the running simulation switched on or off against the document's word, by
     /// entity (`gamecraft_sim::Sim::lamps_switched`), and where the character the camera
     /// follows in first person looks (`gamecraft_sim::Sim::look`), while the world plays; empty
@@ -264,6 +266,15 @@ pub struct RenderRequest {
     /// `gamecraft_render::WorldRenderer::set_effects`. Empty when nothing plays or nothing is
     /// in flight.
     pub tracers: Vec<gamecraft_sim::Streak>,
+}
+
+/// The picture's slot selection and switch progress for a character.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HandsState {
+    /// Slot in the simulation's hands.
+    pub active: usize,
+    /// Slot put away, slot drawn, and progress from zero to one.
+    pub switching: Option<(usize, usize, f64)>,
 }
 
 /// `view.render`'s `follow.map` (`docs/design/map.md`): a picture of the map screen over a

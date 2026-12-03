@@ -147,6 +147,26 @@ impl GameView {
         let clock = Instant::now();
         self.renderer.set_hidden_character(game.hidden_character());
         self.renderer.set_followed_character(game.player());
+        self.renderer
+            .set_hands(game.session().live().map_or_else(Default::default, |sim| {
+                sim.carried_weapons()
+                    .map(|(id, carried)| {
+                        (
+                            id,
+                            gamecraft_render::held::Hands {
+                                active: carried.active,
+                                switching: carried.switching.map(|s| {
+                                    gamecraft_render::held::Switch {
+                                        from: s.from,
+                                        to: s.to,
+                                        progress: s.progress(),
+                                    }
+                                }),
+                            },
+                        )
+                    })
+                    .collect()
+            }));
         let (lamps, look) = game.lamps();
         self.renderer.set_lamps(&lamps);
         self.renderer.set_lamp_look(look);

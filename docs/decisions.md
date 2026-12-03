@@ -4506,6 +4506,16 @@ showcase.15 (the ammo catalog in the simulation and the picture);
   embedding host data in every journal: a project's models and catalogs are the project's,
   not the record of a run.
 
+### 2026-12-03: Carried weapon models follow their slots
+
+The renderer treats a slot model at a character socket as its own source, identified by slot
+index even when slots share an asset. The selected model is held and other models are stowed
+where declared; a slot without a model is invisible. The picture lowers the outgoing model
+and raises the incoming one over a switch, sampling their authored `holster` and `draw` clips
+when present. The outgoing part states are retained for the first half of the switch, then the
+incoming states take over. This keeps the picture aligned with the visible model while the
+simulation selects the incoming slot at the start; plain launchers retain their mounted path.
+
 ## Open
 
 ### Physics: own or an existing library (blocks M4)

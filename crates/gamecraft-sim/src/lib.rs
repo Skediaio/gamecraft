@@ -321,6 +321,7 @@ pub const AIM_DISPERSION_SHARE: f64 = 0.25;
 const HASH_MARK_COMBAT: u64 = 0xC0BA_7C0B_A7C0_BA7C;
 /// The mark of the held parts of launchers in the state hash (`gamecraft_sim::parts`).
 const HASH_MARK_HELD_PARTS: u64 = 0xDE2D_AEDD_4E2D_A37D;
+const HASH_MARK_SWITCH_PARTS: u64 = 0x5A17_C4A2_7155_0E01;
 /// Marks the zone memberships in the state hash.
 const HASH_MARK_INSIDE: u64 = 0x5A0E_5A0E_5A0E_5A0E;
 /// Marks the held interactions in the state hash.
@@ -877,6 +878,8 @@ pub struct Sim {
     /// The state of each held part of every launcher that declares any ([`parts`]): the
     /// cover, the bolt, the selector. Empty for a world without, which hashes as before.
     part_states: BTreeMap<EntityId, PartStates>,
+    /// The outgoing weapon's picture while its switch is in the first half.
+    switch_parts: BTreeMap<EntityId, (Vec<PartClip>, Vec<String>)>,
     /// The loose parts of the launchers that throw any, and the small physics world they
     /// are bodies of: nothing at all while none is loose ([`parts::LooseWorld`]).
     loose: parts::LooseWorld,
@@ -1092,6 +1095,7 @@ impl Sim {
             fired: BTreeMap::new(),
             dry_pulled: BTreeSet::new(),
             part_states: BTreeMap::new(),
+            switch_parts: BTreeMap::new(),
             loose: parts::LooseWorld::default(),
             carried: BTreeMap::new(),
             slot_magazines: BTreeMap::new(),
@@ -1402,6 +1406,38 @@ impl Sim {
                 .collect();
             if !parts.is_empty() {
                 out.push((*id, parts));
+            }
+        }
+        out
+    }
+
+    /// The parts of the weapon visible during each half of a switch, for a picture.
+    pub fn picture_part_clips(&self) -> Vec<(EntityId, Vec<PartClip>)> {
+        let mut out: BTreeMap<_, _> = self.part_clips().into_iter().collect();
+        for (&id, carried) in &self.carried {
+            if carried.switching.is_some_and(|s| s.progress() < 0.5) {
+                out.remove(&id);
+                if let Some((parts, _)) = self.switch_parts.get(&id)
+                    && !parts.is_empty()
+                {
+                    out.insert(id, parts.clone());
+                }
+            }
+        }
+        out.into_iter().collect()
+    }
+
+    /// Nodes out of the weapon visible during each half of a switch, for a picture.
+    pub fn picture_out_nodes(&self) -> BTreeMap<EntityId, Vec<String>> {
+        let mut out = self.out_nodes();
+        for (&id, carried) in &self.carried {
+            if carried.switching.is_some_and(|s| s.progress() < 0.5) {
+                out.remove(&id);
+                if let Some((_, nodes)) = self.switch_parts.get(&id)
+                    && !nodes.is_empty()
+                {
+                    out.insert(id, nodes.clone());
+                }
             }
         }
         out
@@ -1833,6 +1869,13 @@ impl Sim {
         })
     }
 
+    /// The carried weapons of characters, in entity order.
+    pub fn carried_weapons(&self) -> impl Iterator<Item = (EntityId, Carried)> + '_ {
+        self.slotted
+            .iter()
+            .filter_map(|&id| self.carried(id).map(|state| (id, state)))
+    }
+
     /// The state of the launcher of the character's slot `slot`: as the simulation keeps it,
     /// else as it starts (full and ready, as a slot never drawn is). `None` when the entity
     /// is not a character that carries that slot.
@@ -1991,6 +2034,17 @@ impl Sim {
         let ticks_total = weapons::switch_ticks(weapons.slots.get(to)?.switch_s);
         let from_name = weapons.slots.get(from)?.name.clone();
         let to_name = weapons.slots.get(to)?.name.clone();
+        let parts = self
+            .part_clips()
+            .into_iter()
+            .find_map(|(entity, parts)| (entity == id).then_some(parts))
+            .unwrap_or_default();
+        let nodes = self.out_nodes().remove(&id).unwrap_or_default();
+        if parts.is_empty() && nodes.is_empty() {
+            self.switch_parts.remove(&id);
+        } else {
+            self.switch_parts.insert(id, (parts, nodes));
+        }
         let carried = self.carried.entry(id).or_insert(Carried {
             active: from,
             switching: None,
@@ -2076,6 +2130,12 @@ impl Sim {
                 switching.ticks_left = switching.ticks_left.saturating_sub(1);
             }
         }
+        self.switch_parts.retain(|id, _| {
+            self.carried
+                .get(id)
+                .and_then(|c| c.switching)
+                .is_some_and(|s| s.progress() < 0.5)
+        });
         for id in done {
             // Over from this tick on, whatever the document says of the slots now.
             let Some(kept) = self.carried.get_mut(&id) else {
@@ -4200,6 +4260,12 @@ impl Sim {
                 .is_none_or(|before| before.active != weapons.active);
             !moved && kept.active < weapons.slots.len()
         });
+        self.switch_parts.retain(|id, _| {
+            self.carried
+                .get(id)
+                .and_then(|carried| carried.switching)
+                .is_some_and(|switch| switch.progress() < 0.5)
+        });
         self.slot_settings.retain(|(id, slot), _| {
             weapons_of(*id)
                 .and_then(|weapons| weapons.slots.get(usize::from(*slot)))
@@ -5605,6 +5671,25 @@ impl Sim {
                 for (role, state) in states {
                     hasher.write_u64(*role as u64);
                     hasher.write_str(state);
+                }
+            }
+        }
+        if !self.switch_parts.is_empty() {
+            hasher.write_u64(HASH_MARK_SWITCH_PARTS);
+            hasher.write_u64(self.switch_parts.len() as u64);
+            for (id, (parts, nodes)) in &self.switch_parts {
+                hasher.write_u64(id.0);
+                hasher.write_u64(parts.len() as u64);
+                for part in parts {
+                    hasher.write_str(&part.node);
+                    hasher.write_bool(part.clip.is_some());
+                    if let Some(clip) = &part.clip {
+                        hasher.write_str(clip);
+                    }
+                }
+                hasher.write_u64(nodes.len() as u64);
+                for node in nodes {
+                    hasher.write_str(node);
                 }
             }
         }
