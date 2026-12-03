@@ -271,8 +271,8 @@ but not the face (a helmet hides neither; a hood with a mask hides both).
 
 ## Gear slots and layers
 
-A specification only: nothing of it is built (`roadmap.md`, M6). A character wears at most
-one item per slot. Items are resolved from the lowest layer up; a higher layer may hide body
+Built 2026-12-03 as the worn list of the character's `model` (`characters.md`, *Gear on the
+wearer*; `gamecraft_world::gear`). A character wears at most one item per slot. Items are resolved from the lowest layer up; a higher layer may hide body
 regions and nodes of lower layers, cover their sockets, and ask a lower item for a variant.
 
 | Slot | Layer | Kind | Mount | Usually hides | Usually covers or provides |
@@ -312,7 +312,7 @@ regions and nodes of lower layers, cover their sockets, and ask a lower item for
 
 ## How a pack uses it
 
-The rule the reader of skins will follow (planned: nothing reads the names or a map yet).
+The rule the reader of skins will follow (planned: nothing reads the names or a map yet; the gear table above is built).
 
 - **A canonical humanoid** is a model whose skin has a joint for every name of the table,
   each the child of the joint the table names. It works with no table at all: the stance

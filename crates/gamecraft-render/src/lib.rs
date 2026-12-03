@@ -86,6 +86,7 @@ pub mod held;
 pub mod held_item;
 pub mod held_view;
 pub mod hlod;
+pub mod hold;
 pub mod hud;
 pub mod image;
 pub mod inventory;

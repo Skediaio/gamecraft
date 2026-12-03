@@ -311,11 +311,21 @@ procedural locomotion clips since the same day (`idle`, `walk`, `run`, `crouch_i
 `tools/characters/README.md`), so a character in it walks, runs, crouches and stands at ease;
 prone plays the stance pose, still.
 
+### The weapon pose (2026-12-03)
+
+An upper-body layer over the stance pose of a character that holds a weapon in its right hand:
+the spine blades and bends, the right arm reaches the weapon's `socket_grip_r` and the left the
+`socket_handguard` by `two_bone`, the fingers curl, the head turns back to the aim. Low ready
+and aimed are blended by an eased amount (0.25 s); prone is always aimed. The maths are in
+`hold.rs` (`Skeleton::hold`), the description and the numbers in `characters.md`, *Drawing*.
+It is picture only and a function of the simulation's state; it is part of no hash.
+
 ### Not yet
 
 - Retargeted mocap for the body's clips (CMU, 100STYLE, own recordings: the research's
   list), with directional variants, turns in place, jumps and landings, a crawl.
-- Foot IK (stage 7), an upper-body layer over a walk (a reload), a clip's root *turn* (a turn
+- Foot IK (stage 7), an upper-body layer for a reload (the weapon pose above is the layer for
+  holding), a clip's root *turn* (a turn
   clip that rotates its root turns twice: the simulation turns the character too), phase
   matching beyond gait to gait, and the commands (`anim.*`, stage 10).
 

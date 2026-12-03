@@ -197,6 +197,8 @@ pub struct BodyState {
     pub grounded: bool,
     /// The input asks to run.
     pub run: bool,
+    /// The input holds `aiming`: a weapon in the character's hands is at its shoulder.
+    pub aiming: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]

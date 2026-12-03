@@ -171,9 +171,43 @@ Built 2026-12-01 (M6 stage 3, on VisionCraft v0.2.2's linear-blend skinning). De
   moved from its rest and by the body's fit. A chain past the first socket (an NVG on a
   helmet's own socket) composes as before on top of the posed first frame. The hidden
   character's own body is left out of its skinned item, and its gear is drawn with its
-  palette. Not built: the slots, layers, `covers`, variants and the first-person rule of
-  `skeleton.md`'s table (the attachment tree is the slot mechanism for now: a socket holds
-  one item).
+  palette. The worn list (*Gear on the wearer*) adds the slots, layers, `covers`, variants and
+  the first-person rule of `skeleton.md`'s table on top of it.
+- **The weapon pose** (built 2026-12-03, M6 (e); `gamecraft-render/src/hold.rs`). A character
+  whose weapon is in its right hand (the slot whose `held_socket` lies under the `hand_r` joint,
+  or an attachment on such a socket) is posed over its stance by `Skeleton::hold`, a function of
+  the stance pose, the simulation's aim pitch and `aiming` (from `BodyMotion`) and the weapon's
+  sockets: nothing of it is written to the world or the simulation, so no hash changes.
+  - *The grip.* The weapon is placed so that its node `socket_grip_r` (its origin when it has
+    none) is exactly on the right hand's `socket_hand_r`: the weapon's frame is
+    `hand * rest_hand^-1 * mount * grip^-1` (the same as every other mount of that socket,
+    with the grip's inverse). The right arm reaches it by the two-bone solver, the forearm roll
+    shared with the upper arm.
+  - *Low ready* (`aiming` false): the weapon at the chest with the muzzle down and across,
+    clear of the torso (a test checks that no vertex of the example weapon is inside the torso mesh,
+    standing and crouched).
+  - *Aimed*: the weapon is raised to the shoulder with the sight (the weapon's `sight` hold point, else its `socket_sight`, else the default sight height) at the eye, one eye relief from it, along the bore, which
+    follows the simulation's aim pitch (to within a degree in every stance) and yaw within the
+    body's turn: the spine blades 30 degrees to the weapon side and bends with the pitch (40 %
+    of it up to 25 degrees, the head turned back to the aim). The raise eases over 0.25 s
+    (`hold::raise`; the first frame of a character jumps to its state). Prone, the weapon is
+    always aimed (a prone character cannot lower it).
+  - *The support hand* reaches the node `socket_handguard` (the centre of the left palm,
+    rotation `[-0.5, -0.5, 0.5, 0.5]`: fingers along -Z across to the weapon's +X, the palm
+    facing up) by the two-bone solver, to within a millimetre when the arm is long enough. When
+    it is not, the eye relief shrinks from 10 cm towards 7 cm first (the weapon comes back
+    to the shoulder), then the hand reaches as far as the arm goes (prone it falls about 2 cm short) and the report
+    (`HoldReport::left_reached`) says false. A weapon without the node is held in the right hand
+    only (the left arm stays down) and the picture's `problems` says, once,
+    `Model `x` has no `socket_handguard`: a character holds it in the right hand only`.
+  - *Fingers*: a fixed curl of the three joints of each finger and the thumb round the grip and
+    the handguard (`FINGER_CURL_DEG`, `THUMB_CURL_DEG`).
+  - *First person* is not touched: the viewer's own weapon is placed from its hold data to the
+    eye (`held-weapon.md`); the viewer's body is not posed. A character that is down is not held.
+  - *Cost* of one more holding character, counted: one `rest_space` of the rig recomputed per
+    frame (a matrix per node), about six partial rig solves (spine, head, two arms), no extra palette
+    (the body's own is changed in place), no extra draw (the weapon is the draw it already was).
+- **Gear on the wearer** (built 2026-12-03, M6 (a)). See *Gear on the wearer* below.
 - **A picture and the live quality.** A still or a photo with a skinned item draws with skinned
   pipelines of the picture's own quality (VisionCraft v0.2.4). Until v0.2.4 the renderer made
   them for the live quality only, and `view.render` set the picture's quality for the picture
@@ -185,12 +219,49 @@ Built 2026-12-01 (M6 stage 3, on VisionCraft v0.2.2's linear-blend skinning). De
   top of the head is drawn within 4 pixels of where the maths puts it; crouched, the body is
   lower; prone, it is long and flat from the side.
 
+## Gear on the wearer
+
+Built 2026-12-03 (M6 (a)). The worn items are a plain list on the character's `model`
+component, `wears`, in the order they were put on (at most 32; written only when there is one,
+so a world without gear keeps its text and its hash). An entry is the item of the pack's
+`items.json` in the form of `skeleton.md`'s table, read as it is (the other keys of an item are
+ignored): `mesh` (required: a path inside `assets/`), `id`, `slot`, `layer`, `mount`
+(`skeleton`, the default, or a socket), `hides`, `covers`, `provides_sockets`, `wants_variant`,
+`variants` (name to mesh) and `first_person` (`both` or `third_only`). `gamecraft_world::gear`
+holds the type and `resolve`, the rules of the table as a pure function of the list (nothing
+derived is stored): a slot holds one item, the first of the list (a later one is not worn and
+the picture's `problems` says so); items go from the lowest layer up; an item of a lower layer
+mounted on a socket that a higher one `covers` is dropped; a higher item's `wants_variant`
+swaps the mesh of the item in that slot of a lower layer for the named variant (said when it
+has none); `hides` is the union over what is worn. The inventory's container slot with
+`worn: true` will fill the same list later: nothing links them now.
+
+- **Skinned gear** (`mount: skeleton`) is drawn by the renderer's existing wearable path: the
+  item's skin is bound to the wearer's skeleton by joint name, it takes the wearer's palette, so it
+  follows every pose and the weapon pose too. A model whose skin is not on the canonical
+  skeleton is drawn at the wearer's origin as it was, and `problems` names it
+  (`Model `x`: worn on the skeleton but not posed by it (why); it is drawn rigid at the
+  character's origin`).
+- **Rigid gear** (`mount: socket_head` or `head`) sits on the socket of the wearer's model and
+  follows the socket's joint: its origin is the socket's point on the posed body
+  (`WorldRenderer::worn_frame_of`).
+- **Hiding**: the nodes of the wearer's own model named in the union of `hides`, and in
+  the `extras.gamecraft.gear.hides` of every skinned item's file, are not drawn.
+- **First person**: an item with `third_only` is not drawn for the character the view is
+  through (`set_hidden_character`); the viewer's own body is left out as before.
+- **Assets**: the meshes and variants of the worn list are handed over with the other models
+  (`attachments::visit_assets`).
+- **Command surface**: `entity.set_component` / `entity.add` take `wears` in the model
+  component's JSON (`control-protocol.md`).
+- **Checked** (`tests/pose_gear.rs`, `gamecraft-world` `gear::tests`): the table's rules; the
+  vest's torso hidden (the body's triangles fall); a rigid helmet's origin on `socket_head`,
+  standing and crouched; `third_only` not drawn for the viewer; a model that does not fit named.
+
 ## What is not here yet
 
-- **Gear slots and layers**: which item may go in which slot, a higher layer hiding nodes of a
-  lower one, `covers`, variants (`deflated`) and the first-person rule of `skeleton.md`'s
-  table. The palette remap by name, the hiding by the gear's `hides` and the bone socket that
-  follows its joint are built (*Drawing*); the attachment tree holds one item per socket.
+- **Gear from the inventory**: the container slot with `worn: true` will fill the worn list
+  (*Gear on the wearer*); nothing links them yet. The strict import check of a gear file's rig
+  is the model check command (M6 (b), (d)).
 - **The first-person body**, **foot IK**, **levels of detail of skinned meshes** (a rigid far
   level: a skinned item draws to any distance today), and the commands (`anim.clips`,
   `anim.state`, `anim.play`, `anim.stop`, `anim.pose`). Each is a stage of M6 (`roadmap.md`).

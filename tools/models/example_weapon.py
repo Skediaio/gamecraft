@@ -17,7 +17,9 @@ authored on the finest): `receiver`, `barrel`, `stock`, `grip`, `bolt_carrier`,
 `charging_handle`, `trigger`, `selector`, `magazine` (with `round_top` on it), `case`,
 `port_cover` (hinged along its top edge, over the port), the sights. Sockets, empty nodes as
 `attachments.md` names them: `socket_muzzle`, `socket_eject_port` (its +X is the ejection
-direction), `socket_magazine_well`, `socket_sight` (-Z the sight line).
+direction), `socket_magazine_well`, `socket_sight` (-Z the sight line), and for the hands of a soldier
+holding it `socket_grip_r` (the centre of the right fist) and `socket_handguard` (the centre
+of the left palm).
 
 Clips, keyframes on the part nodes from frame 0 (100 frames a second, so a key is a whole
 frame; a clip lasts until its last key): `fire` (0.12 s: the bolt carrier back 10 cm and home,
@@ -124,13 +126,18 @@ def part(name, low, high, at, mat, parent=None):
     return obj
 
 
-def socket(name, at, parent=None):
+def socket(name, at, parent=None, rotation=None):
     """An empty node: where something is, with the model's own axes (+X the ejection
-    direction for `eject_port`, -Z the sight line for `sight`)."""
+    direction for `eject_port`, -Z the sight line for `sight`). `rotation` is a glTF
+    quaternion `(x, y, z, w)` for a socket whose frame matters (`handguard`)."""
     obj = bpy.data.objects.new(name, None)
     obj.empty_display_size = 0.02
     bpy.context.scene.collection.objects.link(obj)
     obj.location = to_blender(*at)
+    if rotation is not None:
+        gx, gy, gz, gw = rotation
+        obj.rotation_mode = "QUATERNION"
+        obj.rotation_quaternion = (gw, gx, -gz, gy)
     if parent is not None:
         obj.parent = parent
     return obj
@@ -260,6 +267,12 @@ def build():
     socket("socket_eject_port", (0.02, 0.155, -0.10))
     socket("socket_magazine_well", (0.0, 0.10, -0.08))
     socket("socket_sight", (0.0, 0.18, 0.05))
+    # Where the hands go (`docs/design/characters.md`, *The weapon pose*): the centre of the
+    # right fist on the pistol grip, in the frame of the body's `socket_hand_r` (the identity
+    # for this upright grip), and the centre of the left palm cupping the handguard from below
+    # (fingers across to +X, knuckles along the bore, the palm facing up).
+    socket("socket_grip_r", (0.0, 0.05, 0.045))
+    socket("socket_handguard", (0.0, 0.10, -0.25), rotation=(-0.5, -0.5, 0.5, 0.5))
 
     # Every part's origin as built, in Blender's frame: where the keys start from.
     rest = {o.name: tuple(o.location) for o in PARTS}

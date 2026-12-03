@@ -766,6 +766,7 @@ impl Host {
                                 velocity_mps: body.velocity,
                                 grounded: body.grounded,
                                 run: sim.input(id).is_some_and(|i| i.run),
+                                aiming: sim.input(id).is_some_and(|i| i.aiming),
                             },
                         ))
                     })

@@ -353,18 +353,18 @@ pub struct StanceReport {
 }
 
 /// The matrix at `i`, the identity beyond the list.
-fn matrix(mats: &[Mat4], i: usize) -> Mat4 {
+pub(crate) fn matrix(mats: &[Mat4], i: usize) -> Mat4 {
     mats.get(i).copied().unwrap_or(Mat4::IDENTITY)
 }
 
 /// Where a node is in a list of model-space matrices.
-fn origin(mats: &[Mat4], node: usize) -> Vec3 {
+pub(crate) fn origin(mats: &[Mat4], node: usize) -> Vec3 {
     matrix(mats, node).transform_point3(Vec3::ZERO)
 }
 
 /// How far the body lies, read off the pelvis in `globals`: 0 upright, 1 flat on the ground
 /// (how far the pelvis has rolled off vertical). Without a pelvis the body is upright.
-fn lying(globals: &[Mat4], hips: Option<usize>) -> f32 {
+pub(crate) fn lying(globals: &[Mat4], hips: Option<usize>) -> f32 {
     hips.map_or(0.0, |h| {
         (1.0 - matrix(globals, h).transform_vector3(Vec3::Y).y.abs()).clamp(0.0, 1.0)
     })
@@ -406,7 +406,7 @@ impl Skeleton {
     }
 
     /// The node of the joint `joint`, when it is one of the rig.
-    fn node(&self, joint: Option<usize>) -> Option<usize> {
+    pub fn node(&self, joint: Option<usize>) -> Option<usize> {
         self.joints
             .get(joint?)
             .filter(|j| j.node < self.rig.parents.len())
@@ -629,7 +629,7 @@ fn slerp(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
 }
 
 /// `q` at unit length; the identity when it has no length.
-fn normalised(q: [f32; 4]) -> [f32; 4] {
+pub(crate) fn normalised(q: [f32; 4]) -> [f32; 4] {
     let len = q.iter().map(|c| c * c).sum::<f32>().sqrt();
     if len.is_finite() && len > 1e-6 {
         q.map(|c| c / len)
@@ -1309,7 +1309,7 @@ fn clamp_rad(angle: f32, limits_deg: (f32, f32)) -> (f32, bool) {
 /// Turns the node `node`, and everything under it, by `rotation` about the axes through
 /// `pivot`, in model space: the rotation is composed into the node's local transform. `false`
 /// when the node is not there or the result would not be finite.
-fn rotate_node(
+pub(crate) fn rotate_node(
     rig: &Rig,
     locals: &mut [Trs],
     globals: &[Mat4],
@@ -1340,7 +1340,7 @@ fn rotate_node(
 
 /// The transform of a matrix that scales, rotates and translates; the identity when it has
 /// no finite one.
-fn matrix_to_trs(m: Mat4) -> Trs {
+pub(crate) fn matrix_to_trs(m: Mat4) -> Trs {
     let (scale, rotation, translation) = m.to_scale_rotation_translation();
     let trs = Trs {
         translation: translation.to_array(),
@@ -1351,7 +1351,7 @@ fn matrix_to_trs(m: Mat4) -> Trs {
 }
 
 /// The rotation of a matrix; the identity when it has no finite one.
-fn rotation_of(m: Mat4) -> Quat {
+pub(crate) fn rotation_of(m: Mat4) -> Quat {
     let q = Quat::from_array(normalised(m.to_scale_rotation_translation().1.to_array()));
     if q.is_finite() { q } else { Quat::IDENTITY }
 }

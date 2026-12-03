@@ -57,6 +57,10 @@ pub struct BodyMotion {
     pub grounded: bool,
     /// The input asks to run (and the simulation lets it: standing only).
     pub run: bool,
+    /// The input holds `aiming`: a character with a weapon in its right hand raises it to the
+    /// shoulder (`crate::hold`), the bore following `head_pitch_deg`; else it holds it at the
+    /// hip.
+    pub aiming: bool,
 }
 
 impl Default for BodyMotion {
@@ -73,6 +77,7 @@ impl Default for BodyMotion {
             turn_rate_deg: 0.0,
             grounded: true,
             run: false,
+            aiming: false,
         }
     }
 }
