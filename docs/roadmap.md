@@ -861,9 +861,14 @@ canonical skeleton at import, refused or mapped by name; (c) levels of detail of
 meshes; (d) the model check command; (e) an upper-body weapon pose (at the hip, raised when
 aiming, following the simulation's aim pitch and the stance) with the weapon in the right hand
 by its grip and the support hand placed by the two-bone solver on the weapon's
-`socket_handguard` (palm on the weapon's +X side, the frame rules of `socket_hand_l`); a
-weapon without that socket is held in the right hand only and the picture's `problems` says
-so. Today a rifle on a body hangs from `socket_hand_r` of an arm in its rest pose, so it
+`socket_handguard`; a weapon without that socket is held in the right hand only and the
+picture's `problems` says so. Agreed with the game on 2026-12-03: `socket_handguard` is the
+centre of the left palm cupping the handguard from below (fingers along -Z across to the
+weapon's +X, knuckles +Y along the bore, the palm +X facing up); an optional `socket_grip_r`
+marks where the centre of the right fist goes, in the frame of `socket_hand_r`, so a weapon
+whose origin is not in its grip (an origin where the grip meets the receiver, which every
+mount of the weapon is placed from) is held right without moving that origin; without the
+node the origin is the grip. Today a rifle on a body hangs from `socket_hand_r` of an arm in its rest pose, so it
 points down through the body in the third person.
 
 ### Open: models made in a general 3D tool and exported as glTF (2026-12-01)
