@@ -52,8 +52,44 @@ rule (`not_accepted: item 4113 (prefab, tags a, b) does not match slot well of 4
 
 `inventory.get`, `inventory.spawn`, `inventory.move`, `inventory.remove`, all acting on the
 running world while a simulation runs and on the document otherwise. `who` on `inventory.move`
-is declared and answers an unsupported error. `entity.get` gains `inside` and `inventory`;
+makes a move the character's (slice 3, below). `entity.get` gains `inside` and `inventory`;
 `entity.find` gains `in`. See `control-protocol.md`.
+
+## Slice 3: transfer, loot and weight
+
+**Moves by a character.** `inventory.move` with `who`, `inventory.pickup`, `inventory.drop`
+and `inventory.find`. A move is checked when received and again when it lands: reach (the
+character's `reach_m`, default 2 m, from its standing eye to the nearest point of the target's
+upright extent), state (a down character acts on nothing) and the rules of slice 1. Another's
+container needs its `lootable` (`down` for a character by default); a worn slot of a body needs
+`lootable_slot`; what a worn item holds is free. Reasons added: `out_of_reach`, `not_lootable`,
+`down`, `busy`, `moving`.
+
+**Time and queue.** The queue is the character's `transfers`, stored in the world with an
+absolute `done_tick`, so a replay, a save and a take-over need nothing extra and the journal
+records the command like any other. A move lands after the source slot's plus the target slot's
+`access_s`, in whole ticks (at least 1), after the ones queued before it. At most 8 are under
+way. At the start of a tick the simulation lands the first due transfer of each character
+(`finish_transfers`), checks it again, and takes the world over as after a command. Events:
+`item_moved`, `item_picked`, `item_dropped`, `inventory_failed {reason, message}`. Meanwhile the
+item stays in its slot list but is hidden from `items` and shown under `moving`; it still counts
+in mass and slot use. A character with a transfer under way does not fire, aim down the sights
+or reload (the reload countdown stands still).
+
+**Interactables.** A down character with a lootable container (`loot_prompt`) and an item on the
+ground (`pickup_prompt`) are interactable without an `interactable` component; `interact` emits
+the usual event.
+
+**Load.** The character's optional `load {exclude_tags, curve}`: a piecewise linear curve of
+`counted_kg` (carried mass minus the own mass of items with an excluded tag) clamped at its ends,
+giving `speed` (multiplies walk and run speeds), `sway` (the spread) and `fatigue` (the breath
+wears faster: `handling.fatigue` does not exist in this tree). Worked out when what a character
+carries changes, kept in the simulation only where not all 1; a world without a curve hashes
+as before. Every character reports `load` in `sim.step`, `sim.state` and `entity.get`.
+
+**Decisions.** Reach uses the standing eye whatever the stance. The drop lands 0.8 m ahead (a
+game master needs `at`). `inventory.find` is capped at the reach. The pickup default slot comes
+from the container's `pickup_order`.
 
 ## Hashes
 
@@ -63,6 +99,5 @@ pinned in `crates/gamecraft-engine/tests/hash_pins.rs`.
 
 ## Open
 
-- `inventory.get` has no `as` (a character's view) yet.
 - `lootable` defaults to `never`; a character's default `down` is resolved on read.
 - Setting a `container` component with fewer slots orphans the items to the ground.

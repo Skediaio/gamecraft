@@ -67,6 +67,7 @@ mod terrain_cmds;
 mod tick_walks;
 mod timer_cmds;
 mod tourniquet;
+mod transfer;
 mod triggers;
 mod vault;
 mod view_cmds;

@@ -168,6 +168,7 @@ fn characters(sim: &Sim) -> Vec<Value> {
                 "eye": sim.eye(e.id),
                 "pace": sim.input(e.id).map_or(pace::DEFAULT, |i| i.pace),
                 "vault": vault_json(body.vaulting),
+                "load": sim.world().load_report(e.id),
             });
             // Only while a limb is wounded: a sound body lists none.
             if body.limbs.wounded()

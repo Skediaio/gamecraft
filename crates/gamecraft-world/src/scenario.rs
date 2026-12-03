@@ -11,6 +11,7 @@
 
 use crate::WorldError;
 use crate::error::Ctx;
+use crate::inventory::is_tag;
 use crate::limits::{
     MAX_CONDITION_DEPTH, MAX_CONDITION_ITEMS, MAX_EXPR_CHARS, MAX_NAME_CHARS, MAX_OBJECTIVES,
     MAX_TEXT_CHARS, MAX_TIMERS, MAX_TRIGGER_STEPS, MAX_TRIGGERS, MAX_VARS, TIMER_DURATION_MAX_S,
@@ -186,14 +187,31 @@ pub struct EntityRef(pub String);
 /// The prefix of a `who` filter that matches by tag.
 pub const TAG_PREFIX: &str = "tag:";
 
+/// The prefix of an `item` filter that matches by prefab.
+pub const PREFAB_PREFIX: &str = "prefab:";
+
 impl EntityRef {
     /// The tag of a `tag:<tag>` filter, `None` for an id or a name.
     pub fn tag(&self) -> Option<&str> {
         self.0.strip_prefix(TAG_PREFIX)
     }
 
+    /// The prefab of a `prefab:<id>` filter, `None` for an id or a name.
+    pub fn prefab(&self) -> Option<&str> {
+        self.0.strip_prefix(PREFAB_PREFIX)
+    }
+
     fn validate(&self, ctx: Ctx, field: &str) -> Result<(), WorldError> {
         ctx.id(field, &self.0)?;
+        if let Some(prefab) = self.prefab()
+            && prefab.trim().is_empty()
+        {
+            return Err(ctx.invalid(
+                field,
+                format!("{:?}", self.0),
+                "a prefab filter names a prefab after `prefab:`, such as \"prefab:radio_a\"",
+            ));
+        }
         if let Some(tag) = self.tag()
             && tag.trim().is_empty()
         {
@@ -426,6 +444,52 @@ pub enum When {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         to: Option<String>,
     },
+    /// A character moved an item into a slot (`docs/design/inventory.md`, *Events*). `who` is
+    /// the character, `target` the item (`$target`); `to` is the container it went into.
+    ItemMoved {
+        /// Only this item, items of this prefab (`prefab:<id>`) or with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        item: Option<EntityRef>,
+        /// Only this character, or characters with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        who: Option<EntityRef>,
+        /// Only into this container (an entity).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to: Option<EntityRef>,
+    },
+    /// A character picked an item up from the ground. `target` is the item.
+    ItemPicked {
+        /// Only this item, items of this prefab (`prefab:<id>`) or with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        item: Option<EntityRef>,
+        /// Only this character, or characters with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        who: Option<EntityRef>,
+        /// Only into this container (an entity).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to: Option<EntityRef>,
+    },
+    /// A character dropped an item onto the ground. `target` is the item.
+    ItemDropped {
+        /// Only this item, items of this prefab (`prefab:<id>`) or with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        item: Option<EntityRef>,
+        /// Only this character, or characters with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        who: Option<EntityRef>,
+    },
+    /// A transfer a character had accepted did not land. `target` is the item.
+    InventoryFailed {
+        /// Only this item, items of this prefab (`prefab:<id>`) or with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        item: Option<EntityRef>,
+        /// Only this character, or characters with this tag.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        who: Option<EntityRef>,
+        /// Only for this reason (`out_of_reach`, `full_count`, ...).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
 }
 
 impl When {
@@ -452,6 +516,10 @@ impl When {
             When::Action { .. } => "action",
             When::Lamp { .. } => "lamp",
             When::Weapon { .. } => "weapon",
+            When::ItemMoved { .. } => "item_moved",
+            When::ItemPicked { .. } => "item_picked",
+            When::ItemDropped { .. } => "item_dropped",
+            When::InventoryFailed { .. } => "inventory_failed",
         }
     }
 
@@ -475,6 +543,10 @@ impl When {
                 | When::Action { .. }
                 | When::Lamp { .. }
                 | When::Weapon { .. }
+                | When::ItemMoved { .. }
+                | When::ItemPicked { .. }
+                | When::ItemDropped { .. }
+                | When::InventoryFailed { .. }
         )
     }
 
@@ -517,6 +589,36 @@ impl When {
                 }
                 if let Some(who) = who {
                     who.validate(ctx, &field("who"))?;
+                }
+            }
+            When::ItemMoved { item, who, to } | When::ItemPicked { item, who, to } => {
+                for (name, r) in [("item", item), ("who", who), ("to", to)] {
+                    if let Some(r) = r {
+                        r.validate(ctx, &field(name))?;
+                    }
+                }
+            }
+            When::ItemDropped { item, who } => {
+                for (name, r) in [("item", item), ("who", who)] {
+                    if let Some(r) = r {
+                        r.validate(ctx, &field(name))?;
+                    }
+                }
+            }
+            When::InventoryFailed { item, who, reason } => {
+                for (name, r) in [("item", item), ("who", who)] {
+                    if let Some(r) = r {
+                        r.validate(ctx, &field(name))?;
+                    }
+                }
+                if let Some(reason) = reason
+                    && !is_tag(reason)
+                {
+                    return Err(ctx.invalid(
+                        field("reason"),
+                        format!("{reason:?}"),
+                        "a reason as the refusals name it, such as \"out_of_reach\"",
+                    ));
                 }
             }
             When::Weapon { who, from, to } => {

@@ -109,7 +109,14 @@ fn get(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
         "inside": world
             .inside(id)
             .map_or(Value::Null, |inside| crate::inventory_cmds::inside_json(world, inside)),
+        "moving": world.is_moving(id),
     });
+    // Every character reports what it carries and what that does to it.
+    if let Some(load) = world.load_report(id)
+        && let Value::Object(fields) = &mut answer
+    {
+        fields.insert("load".into(), serde_json::to_value(load).map_err(failed)?);
+    }
     // Only a launcher with held parts lists their state.
     if let Some(sim) = session.live()
         && let Value::Object(fields) = &mut answer

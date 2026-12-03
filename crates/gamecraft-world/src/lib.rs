@@ -105,6 +105,7 @@ mod stowage;
 mod terrain;
 pub mod text;
 pub mod tiles;
+mod transfer;
 mod view;
 pub mod water;
 mod world;
@@ -178,8 +179,8 @@ pub use road::{
 };
 pub use scale::Scale;
 pub use scenario::{
-    CompareOp, Condition, EntityRef, Objective, ObjectiveStatus, Step, TAG_PREFIX, Timer, Trigger,
-    VarValue, When,
+    CompareOp, Condition, EntityRef, Objective, ObjectiveStatus, PREFAB_PREFIX, Step, TAG_PREFIX,
+    Timer, Trigger, VarValue, When,
 };
 pub use sculpt::{PaintRule, TerrainEdit, TerrainLayer, is_terrain_layer_name};
 pub use sky::Date;
@@ -189,6 +190,10 @@ pub use stowage::{Inside, MassNotes, Reason, Refusal, SlotUse, StowError};
 pub use terrain::{HeightField, Rebuilt, Shared, Terrain, TerrainSource};
 pub use text::{Still, Text};
 pub use tiles::CachedBuild;
+pub use transfer::{
+    Applied, Found, LOAD_CURVE_MAX, Load, LoadFactors, LoadPoint, LoadReport, REACH_DEFAULT_M,
+    REACH_MAX_M, REACH_MIN_M, SlotRef, TRANSFERS_MAX, Transfer, TransferKind, TransferRequest,
+};
 pub use view::{View, ViewMode};
 pub use water::{Water, WaterArea, depth_at, inside_outline, surface_at, water_area, water_areas};
 pub use world::{Changes, DOCUMENT_FORMAT, Document, EntityFile, FORMAT_VERSION, World};

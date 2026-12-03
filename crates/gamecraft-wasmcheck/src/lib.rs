@@ -117,6 +117,10 @@ pub const SCENARIOS: &[Scenario] = &[
         run: scenarios::steering,
     },
     Scenario {
+        name: "loot-and-load",
+        run: scenarios::looting,
+    },
+    Scenario {
         name: "physics-600-ticks",
         run: scenarios::physics,
     },

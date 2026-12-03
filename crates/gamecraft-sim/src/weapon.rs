@@ -180,11 +180,13 @@ pub struct Breath {
 impl Breath {
     /// One tick: `holding` says whether the character holds its breath and aims (what
     /// steadies it); holding without a breath to hold, or letting go, changes nothing but a
-    /// release starts the recovery, in proportion to what was used.
-    pub fn step(&mut self, holding: bool) {
+    /// release starts the recovery, in proportion to what was used. `fatigue` is the rate the
+    /// breath wears at, 1 for a character without a load ([`gamecraft_world::Load`]).
+    pub fn step(&mut self, holding: bool, fatigue: f64) {
         let steadies = holding && self.recover_s <= 0.0;
         if steadies {
-            self.held_s += DT;
+            // The breath wears `fatigue` times as fast under a load (1 without one).
+            self.held_s += DT * fatigue;
         } else if !holding && self.held_s > 0.0 {
             self.recover_s = BREATH_RECOVER_S * (self.held_s / BREATH_LIMIT_S).min(1.0);
             self.held_s = 0.0;
@@ -333,7 +335,7 @@ mod tests {
         // Steadying arrives over 0.3 s to 0.4 of the spread.
         let mut ticks = 0;
         while b.held_s < BREATH_EASE_S - DT / 2.0 {
-            b.step(true);
+            b.step(true, 1.0);
             ticks += 1;
         }
         assert!(
@@ -344,17 +346,17 @@ mod tests {
         assert_eq!(ticks, 18, "0.3 s of 60 ticks a second");
         // At half the limit it is still steady.
         while b.held_s < BREATH_LIMIT_S / 2.0 {
-            b.step(true);
+            b.step(true, 1.0);
         }
         assert_eq!(b.spread(), BREATH_STEADY);
         // Past the limit: worse, while it is still held.
         while b.held_s <= BREATH_LIMIT_S {
-            b.step(true);
+            b.step(true, 1.0);
         }
         assert_eq!(b.spread(), BREATH_SPENT);
         // Holding on with no breath left is no steadier; letting go starts the recovery: a
         // whole breath's, and it eases back to 1.
-        b.step(false);
+        b.step(false, 1.0);
         assert!(
             (b.recover_s - (BREATH_RECOVER_S - DT)).abs() < 1e-9,
             "the tick of letting go is the first of the recovery: {}",
@@ -366,16 +368,16 @@ mod tests {
         };
         assert_eq!(half.spread(), 1.0 + (BREATH_SPENT - 1.0) / 2.0);
         while b.recover_s > 0.0 {
-            b.step(false);
+            b.step(false, 1.0);
         }
         assert!(b.is_default());
         assert_eq!(b.spread(), 1.0);
         // A short hold (a tenth of the limit) recovers in a tenth of the time.
         let mut short = Breath::default();
         while short.held_s < BREATH_LIMIT_S * 0.1 - DT / 2.0 {
-            short.step(true);
+            short.step(true, 1.0);
         }
-        short.step(false);
+        short.step(false, 1.0);
         assert!(
             (short.recover_s - BREATH_RECOVER_S * 0.1).abs() < DT,
             "{}",
@@ -383,7 +385,7 @@ mod tests {
         );
         // Holding again while it recovers steadies nothing and the recovery waits.
         let before = short.recover_s;
-        short.step(true);
+        short.step(true, 1.0);
         assert!((short.recover_s - before).abs() < 1e-12 && short.held_s == 0.0);
         assert!(short.spread() > 1.0, "still worse until it recovers");
     }

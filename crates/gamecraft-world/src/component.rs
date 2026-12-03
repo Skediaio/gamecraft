@@ -442,6 +442,19 @@ pub struct Character {
     pub jump_speed_mps: f64,
     /// Steepest walkable slope, degrees, 1 to 89. Default 45.
     pub max_slope_deg: f64,
+    /// How far it reaches for things it takes, puts or loots, metres from its eye, above 0
+    /// and at most 10. Left out: 2.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reach_m: Option<f64>,
+    /// What the mass it carries does to its speed, sway and fatigue; left out: nothing
+    /// (`docs/design/inventory.md`, *Weight*).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub load: Option<crate::transfer::Load>,
+    /// The moves, pick ups and drops it has under way, the one running first: state of a
+    /// playing world, written only while there are any (`docs/design/inventory.md`,
+    /// *Transfer*).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub transfers: Vec<crate::transfer::Transfer>,
 }
 
 impl Default for Character {
@@ -454,6 +467,9 @@ impl Default for Character {
             run_speed_mps: 5.0,
             jump_speed_mps: 4.5,
             max_slope_deg: 45.0,
+            reach_m: None,
+            load: None,
+            transfers: Vec::new(),
         }
     }
 }
@@ -503,7 +519,19 @@ impl Character {
                 format!("it must be at most character.height_m {}", self.height_m),
             ));
         }
-        Ok(())
+        if let Some(reach) = self.reach_m {
+            ctx.range(
+                "character.reach_m",
+                reach,
+                crate::transfer::REACH_MIN_M,
+                crate::transfer::REACH_MAX_M,
+                " metres",
+            )?;
+        }
+        if let Some(load) = &self.load {
+            load.validate(ctx)?;
+        }
+        crate::transfer::validate_transfers(ctx, &self.transfers)
     }
 }
 

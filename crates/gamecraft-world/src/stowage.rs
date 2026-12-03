@@ -37,6 +37,19 @@ pub enum Reason {
     Cycle,
     /// The nesting would be deeper than [`NESTING_MAX`] containers.
     TooDeep,
+    /// The item or its container is farther from the character's eye than it reaches.
+    OutOfReach,
+    /// The container is not another's to take from or put into (its `lootable`, or a worn
+    /// slot without `lootable_slot`).
+    NotLootable,
+    /// The character is down and acts on nothing.
+    Down,
+    /// The character has as many transfers under way as the queue holds.
+    Busy,
+    /// The item has a transfer under way already.
+    Moving,
+    /// The item is no longer where the transfer found it, or is gone.
+    Missing,
 }
 
 impl Reason {
@@ -49,6 +62,12 @@ impl Reason {
             Reason::FullMass => "full_mass",
             Reason::Cycle => "cycle",
             Reason::TooDeep => "too_deep",
+            Reason::OutOfReach => "out_of_reach",
+            Reason::NotLootable => "not_lootable",
+            Reason::Down => "down",
+            Reason::Busy => "busy",
+            Reason::Moving => "moving",
+            Reason::Missing => "missing",
         }
     }
 }
