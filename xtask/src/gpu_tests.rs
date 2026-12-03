@@ -90,6 +90,7 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-render", "lod_twins", 100),
     gpu("gamecraft-render", "map", 322),
     gpu("gamecraft-render", "map_tiles", 18),
+    gpu("gamecraft-render", "map_vector", 20),
     gpu("gamecraft-render", "models", 382),
     gpu("gamecraft-render", "night", 95),
     gpu("gamecraft-render", "orientation", 92),

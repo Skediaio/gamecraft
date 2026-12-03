@@ -311,6 +311,17 @@ pub fn readout_text(readout: &Readout, values: &Values) -> String {
     out
 }
 
+/// How a sprite samples its texture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Sampling {
+    /// Linear interpolation between pixels and mip levels for whole images.
+    Mipmapped,
+    /// Linear interpolation of base-level pixels, keeping legacy atlas cells intact.
+    Linear,
+    /// Base-level pixel sampling for crisp vector labels.
+    Nearest,
+}
+
 /// One image drawn over a picture: where its four corners fall in pixels (x right, y down:
 /// the image's top left, top right, bottom right and bottom left), where each corner samples
 /// the image (u right, v down, 0 to 1 within it; outside, the image's edge is stretched), how
@@ -329,6 +340,7 @@ pub struct Quad {
     /// linear light: opaque white ([`Quad::AS_IS`]) leaves it as it is. A line or a backing is
     /// the renderer's own white pixel ([`crate::sprites::WHITE`]) tinted.
     pub tint: [f64; 4],
+    pub(crate) sampling: Sampling,
 }
 
 impl Quad {
@@ -344,6 +356,7 @@ impl Quad {
             uv,
             alpha,
             tint: Quad::AS_IS,
+            sampling: Sampling::Mipmapped,
         }
     }
 
@@ -533,7 +546,7 @@ pub fn text_quads(
     for c in &shown {
         if let Some(i) = chars.iter().position(|k| k == c) {
             let (u0, u1) = (i as f64 / cells, (i + 1) as f64 / cells);
-            quads.push(Quad::new(
+            let mut quad = Quad::new(
                 &font.image,
                 [
                     [x, y],
@@ -543,7 +556,9 @@ pub fn text_quads(
                 ],
                 [[u0, 0.0], [u1, 0.0], [u1, 1.0], [u0, 1.0]],
                 alpha,
-            ));
+            );
+            quad.sampling = Sampling::Linear;
+            quads.push(quad);
         }
         x += glyph_w;
     }
@@ -1004,6 +1019,7 @@ mod tests {
         assert_eq!(quads.len(), 3);
         let x0 = 500.0 - 3.0 * cell / 2.0;
         for (i, quad) in quads.iter().enumerate() {
+            assert_eq!(quad.sampling, Sampling::Linear);
             let x = x0 + i as f64 * cell;
             let want = [[x, 400.0], [x + cell, 400.0], [x + cell, 500.0], [x, 500.0]];
             for (c, w) in quad.corners.iter().zip(want) {

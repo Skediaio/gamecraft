@@ -683,7 +683,7 @@ impl Game {
 
     /// What the renderer draws of the map on a picture of `width` x `height` pixels
     /// ([`gamecraft_render::MapFrame`]); `None` while the screen is closed. `size_of` gives an
-    /// image's pixels as the renderer knows them: the sheet's image sets the view.
+    /// image's pixels as the renderer knows them. A vector-only sheet uses its world extent.
     pub fn map_frame(
         &mut self,
         width: u32,
@@ -692,7 +692,10 @@ impl Game {
     ) -> Option<MapFrame> {
         let sheet = self.map.sheet.clone()?;
         self.map.picture = [f64::from(width.max(1)), f64::from(height.max(1))];
-        self.map.pixels = sheet.image.layout(size_of).ok().map(|layout| layout.pixels);
+        self.map.pixels = sheet
+            .image
+            .as_ref()
+            .and_then(|image| image.layout(size_of).ok().map(|layout| layout.pixels));
         let cursor_px = self.map_cursor_px();
         // The compass lies in the middle of the picture until the player drags it.
         let middle_m = self.map_screen().map(|screen| {

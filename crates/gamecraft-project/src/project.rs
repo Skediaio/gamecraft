@@ -226,13 +226,33 @@ fn check_map_images<'a>(
         .map(|(index, sheet)| (sheet.name.as_str(), (index, sheet)))
         .collect();
     for (index, sheet) in sheets.into_values() {
-        for (field, path) in sheet.image.paths() {
+        if let Some(font) = &sheet.font
+            && sheet
+                .vector_layer()
+                .is_some_and(|layer| layer.counts().labels > 0)
+            && !assets.contains_key(&font.image)
+        {
+            return Err(ProjectError::new(format!(
+                "maps[{index}].font.image ({}): vector labels require the font asset `{}` in the project's packs",
+                sheet.name, font.image,
+            )));
+        }
+        for (field, path) in sheet.image_paths() {
             let at = format!("maps[{index}].{field} ({})", sheet.name);
+            let symbol = field.starts_with("vector.");
+            let point_byte_cap = crate::map::MAX_MAP_VECTOR_POINT_IMAGE_BYTES;
             match assets.get(path) {
                 Some(a) if a.asset.record.license == License::Ofl => {
                     return Err(font_only_error(path, &at));
                 }
-                None if matches!(sheet.image, crate::map::MapImage::Tiled { .. }) => {
+                Some(a) if symbol && a.asset.bytes > point_byte_cap => {
+                    return Err(ProjectError::new(format!(
+                        "{at}: point asset `{path}` exceeds the {point_byte_cap}-byte cap"
+                    )));
+                }
+                None if symbol
+                    || matches!(sheet.image, Some(crate::map::MapImage::Tiled { .. })) =>
+                {
                     return Err(ProjectError::new(format!(
                         "{at}: asset `{path}` is missing from the project's packs"
                     )));
@@ -287,14 +307,17 @@ impl Project {
         world: Option<&str>,
         cells: Option<&BTreeSet<Cell>>,
     ) -> Result<(Project, World), ProjectError> {
-        let manifests = manifests(packs)?;
+        let mut manifests = manifests(packs)?;
         let order = dependency_order(root, &manifests)?;
         let mut parsed = Vec::with_capacity(order.len());
         for id in &order {
             let source = packs
                 .get(id)
                 .ok_or_else(|| ProjectError::new(format!("the pack `{id}` is missing")))?;
-            parsed.push(parse_pack(source, cells)?);
+            let manifest = manifests
+                .remove(id)
+                .ok_or_else(|| ProjectError::new(format!("the pack `{id}` has no manifest")))?;
+            parsed.push(parse_pack(source, cells, manifest)?);
         }
         let mut worlds: Vec<String> = Vec::new();
         for pack in &parsed {
@@ -1644,7 +1667,11 @@ mod tests {
             normalised,
             "lines made anew from the world"
         );
-        let before = own_as_before(&project, &parse_pack(&packs[root], None).unwrap(), &world);
+        let before = own_as_before(
+            &project,
+            &parse_pack(&packs[root], None, manifest_of(&packs[root]).unwrap()).unwrap(),
+            &world,
+        );
         let after = &project.own;
         let before_layers: BTreeMap<String, (bool, Vec<Entry>)> = before
             .layers

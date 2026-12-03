@@ -129,7 +129,8 @@ pub use image::encode_png;
 pub use light::wind_towards;
 pub use map::{
     COMPASS_SCALE, CompassOnSheet, MapFrame, MapView, Protractor, Screen, Tool, ZOOM_MAX,
-    ZOOM_STEP, fit_zoom, panned, quads as map_quads, resolve, sheet_scale, zoomed,
+    ZOOM_STEP, fit_sheet_zoom, fit_zoom, max_zoom, panned, quads as map_quads, resolve,
+    sheet_scale, zoomed,
 };
 pub use obstruct::{Ahead, Obstruct, Obstruction, lift, target};
 pub use parts::{HeldPart, LOOSE_DRAWN_MAX, LoosePart};

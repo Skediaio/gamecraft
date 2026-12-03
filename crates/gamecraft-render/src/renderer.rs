@@ -14,7 +14,7 @@ use crate::hlod::{self, Cell, CellPlan, Content, FAR_M, HORIZON_M, Merged, NEAR_
 use crate::keyframes;
 use crate::light;
 use crate::locomotion::LocomotionState;
-use crate::map::{MapFrame, quads as map_quads};
+use crate::map::{MapFrame, check_symbol_dimensions, quads_with_symbol_check};
 use crate::mesh::{self, MeshData};
 use crate::model::{self, Alpha, ModelMaterial, TexRef};
 use crate::parts;
@@ -1658,6 +1658,8 @@ pub struct WorldRenderer {
     sprites: Sprites,
     /// The images the sprites show, decoded and uploaded once.
     sprite_textures: SpriteTextures,
+    /// Header-only preflight results for vector symbols.
+    map_symbol_headers: BTreeMap<String, Result<(), String>>,
     /// What to draw of a held item's view over every live frame and picture
     /// ([`WorldRenderer::set_held_view`]).
     held_view: Option<HeldViewFrame>,
@@ -1667,9 +1669,8 @@ pub struct WorldRenderer {
     /// What to draw of the map screen over every live frame and picture
     /// ([`WorldRenderer::set_map`]).
     map: Option<MapFrame>,
-    /// What could not be drawn of the map in the last frame, as a sentence; `None` when
-    /// everything was.
-    map_problem: Option<String>,
+    /// What could not be drawn of the map in the last frame, one sentence per problem.
+    map_problems: Vec<String>,
     /// The live targets' size, pixels.
     size: (u32, u32),
     /// The environment and whether lamps shone at the last sync: unchanged, nothing is set.
@@ -2157,10 +2158,11 @@ impl WorldRenderer {
         let mut world_renderer = WorldRenderer {
             sprites: Sprites::new(&device),
             sprite_textures: SpriteTextures::default(),
+            map_symbol_headers: BTreeMap::new(),
             held_view: None,
             held_view_problem: None,
             map: None,
-            map_problem: None,
+            map_problems: Vec::new(),
             renderer,
             device,
             queue,
@@ -2377,7 +2379,7 @@ impl WorldRenderer {
     fn problems(&self) -> Vec<String> {
         let mut problems = self.problems.clone();
         problems.extend(self.held_view_problem.iter().cloned());
-        problems.extend(self.map_problem.iter().cloned());
+        problems.extend(self.map_problems.iter().cloned());
         problems.extend(self.light_problem.iter().cloned());
         problems.extend(self.water_problems.iter().cloned());
         problems.extend(self.cable_problems.iter().cloned());
@@ -2417,7 +2419,7 @@ impl WorldRenderer {
     /// What could not be drawn of the map in the last frame, as a sentence; `None` when
     /// everything was, or nothing was to be drawn.
     pub fn map_problem(&self) -> Option<&str> {
-        self.map_problem.as_deref()
+        self.map_problems.first().map(String::as_str)
     }
 
     /// An image's pixels, read from the files handed over ([`WorldRenderer::provide_asset`])
@@ -2433,12 +2435,11 @@ impl WorldRenderer {
     /// pixels (in the order to draw them) and, from the images' side, what of them cannot be
     /// drawn.
     fn overlays_on(&mut self, width: u32, height: u32) -> (Vec<SpriteQuad>, Vec<String>) {
-        let (mut quads, mut problems) = self.held_view_on(width, height);
+        let (mut quads, held_problems) = self.held_view_on(width, height);
         let (map_quads, map_problems) = self.map_on(width, height);
-        self.map_problem = map_problems.first().cloned();
+        self.map_problems = map_problems;
         quads.extend(map_quads);
-        problems.extend(map_problems);
-        (quads, problems)
+        (quads, held_problems)
     }
 
     /// The quads of the map on a picture of `width` x `height` pixels and, from the images'
@@ -2450,10 +2451,23 @@ impl WorldRenderer {
         let files = &self.asset_files;
         let textures = &mut self.sprite_textures;
         let mut size_of = |image: &str| textures.size_of(image, files);
-        let (quads, problems) = map_quads(
+        let headers = &mut self.map_symbol_headers;
+        let mut check_symbol = |image: &str| {
+            if let Some(result) = headers.get(image) {
+                return result.clone();
+            }
+            let bytes = files
+                .get(image)
+                .ok_or("its file was not handed to the renderer")?;
+            let result = model::image_dimensions(bytes).and_then(check_symbol_dimensions);
+            headers.insert(image.to_string(), result.clone());
+            result
+        };
+        let (quads, problems) = quads_with_symbol_check(
             &frame,
             [f64::from(width.max(1)), f64::from(height.max(1))],
             &mut size_of,
+            &mut check_symbol,
         );
         let unreadable = quads
             .iter()
@@ -2954,6 +2968,7 @@ impl WorldRenderer {
         }
         // And one a sprite shows (a held view's overlay, card or font).
         self.sprite_textures.forget(path);
+        self.map_symbol_headers.remove(path);
     }
 
     /// How many models were read and uploaded so far: one per asset, however many entities

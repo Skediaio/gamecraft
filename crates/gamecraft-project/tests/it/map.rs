@@ -572,11 +572,16 @@ fn tile_dimensions_and_missing_assets_name_the_cell() {
         "d.png" => Some((20, 18)),
         _ => None,
     };
-    let layout = tiled.image.layout(&mut dimensions).unwrap();
+    let layout = tiled
+        .image
+        .as_ref()
+        .unwrap()
+        .layout(&mut dimensions)
+        .unwrap();
     assert_eq!(layout.pixels, (52, 42));
     assert_eq!(layout.tiles[3].offset, [32, 24]);
     for bad in [None, Some((19, 18)), Some((20, 17)), Some((33, 18))] {
-        let Err(error) = tiled.image.layout(&mut |path| {
+        let Err(error) = tiled.image.as_ref().unwrap().layout(&mut |path| {
             if path == "d.png" {
                 bad
             } else {
@@ -593,7 +598,12 @@ fn tile_dimensions_and_missing_assets_name_the_cell() {
         "tiles": [["a.png", "b.png"]], "tile_px": [8192, 8192]
     });
     let wide = parse(&value);
-    let layout = wide.image.layout(&mut |_| Some((8192, 8192))).unwrap();
+    let layout = wide
+        .image
+        .as_ref()
+        .unwrap()
+        .layout(&mut |_| Some((8192, 8192)))
+        .unwrap();
     assert_eq!(layout.pixels, (16384, 8192));
     value["image"]["tiles"][0] = json!(["a.png", "b.png", "c.png"]);
     assert!(
@@ -635,6 +645,466 @@ fn tile_dimensions_and_missing_assets_name_the_cell() {
         .to_string();
     assert!(
         error.contains("maps[0].image.tiles[0][0]") && error.contains("OFL-1.1"),
+        "{error}"
+    );
+}
+
+#[test]
+fn vector_only_sheet_accepts_each_feature_and_round_trips() {
+    let value = json!({
+        "name": "survey",
+        "grid": {"origin_m": [0,0], "square_m": 100, "figures": 6},
+        "font": {"image": "atlas.png", "chars": "AB"},
+        "vector": {
+            "extent_m": [[-10,-20],[100,200]], "features": [
+                {"kind":"area","outer":[[0,0],[10,0],[10,10]],"fill":[0,1,0,1]},
+                {"kind":"line","points":[[0,0],[1,1]],"color":[1,1,1,1],"width_px":1},
+                {"kind":"label","at":[5,5],"text":"AB","size_px":12},
+                {"kind":"point","at":[10,20],"image":"symbol.png","size_px":16}
+            ]
+        }
+    });
+    let parsed = MapSheet::parse(&value.to_string());
+    assert!(parsed.is_ok(), "{parsed:?}");
+    let map = parsed.unwrap();
+    assert_eq!(parse(&serde_json::to_value(&map).unwrap()), map);
+    close(map.world_to_image(-10.0, -20.0), [0.0, 0.0]);
+}
+
+fn vector_sheet(features: Value) -> Value {
+    json!({
+        "name": "survey",
+        "grid": {"origin_m": [0,0], "square_m": 100, "figures": 6},
+        "font": {"image": "atlas.png", "chars": "AB"},
+        "vector": {"extent_m": [[-10,-20],[100,200]], "features": features}
+    })
+}
+
+#[test]
+fn vector_features_refuse_invalid_fields_by_index() {
+    for (feature, field) in [
+        (
+            json!({"kind":"area","outer":[[0,0],[1,1],[2,2]],"fill":[0,1,0,1]}),
+            "outer",
+        ),
+        (
+            json!({"kind":"area","outer":[[0,0],[20,0],[10,20]],"holes":[[[40,40],[50,40],[45,50]]],"fill":[0,1,0,1]}),
+            "holes[0]",
+        ),
+        (
+            json!({"kind":"area","outer":[[0,0],[10,0],[0,10]],"fill":[0,2,0,1]}),
+            "fill",
+        ),
+        (
+            json!({"kind":"area","outer":[[0,0],[10,0],[0,10]],"fill":[0,1,0,1],"outline":{"color":[0,0,0,1],"width_px":0}}),
+            "outline.width_px",
+        ),
+        (
+            json!({"kind":"line","points":[[0,0],[1,1]],"color":[1,1,1,1],"width_px":1,"width_m":1}),
+            "width_m",
+        ),
+        (
+            json!({"kind":"line","points":[[0,0],[0,0]],"color":[1,1,1,1],"width_m":1}),
+            "points[1]",
+        ),
+        (
+            json!({"kind":"line","points":[[0,0],[1,1]],"color":[1,1,1,1],"width_px":1,"dash_m":0}),
+            "dash_m",
+        ),
+        (
+            json!({"kind":"label","at":[5,5],"text":"C","size_px":12}),
+            "text",
+        ),
+        (
+            json!({"kind":"label","at":[5,5],"text":"AB","size_px":12,"min_zoom":2,"max_zoom":1}),
+            "max_zoom",
+        ),
+        (
+            json!({"kind":"label","at":[5,5],"text":"AB","size_px":12,"rotation_deg":"no"}),
+            "rotation_deg",
+        ),
+        (
+            json!({"kind":"label","at":[5,5],"text":"AB","size_px":12,"halo":{"color":[0,0,0,1],"width_px":0}}),
+            "halo.width_px",
+        ),
+        (
+            json!({"kind":"point","at":[10,20],"image":"../symbol.png","size_px":16}),
+            "image",
+        ),
+        (
+            json!({"kind":"point","at":[10,20],"image":"symbol.png","size_px":0}),
+            "size_px",
+        ),
+        (
+            json!({"kind":"point","at":[null,20],"image":"symbol.png","size_px":16}),
+            "at",
+        ),
+        (
+            json!({"kind":"point","at":[10,20],"image":"symbol.png","size_px":16,"layer":"top"}),
+            "layer",
+        ),
+        (json!({"kind":"unknown"}), "kind"),
+    ] {
+        let value = vector_sheet(json!([feature]));
+        let error = MapSheet::parse(&value.to_string()).unwrap_err();
+        assert!(
+            error.contains(&format!("vector.features[0].{field}")),
+            "{error}"
+        );
+    }
+    let mut value = vector_sheet(json!([{"kind":"label","at":[5,5],"text":"AB","size_px":12}]));
+    value.as_object_mut().unwrap().remove("font");
+    let error = MapSheet::parse(&value.to_string()).unwrap_err();
+    assert!(
+        error.contains("vector.features[0].text") && error.contains("font"),
+        "{error}"
+    );
+
+    value["vector"]["extent_m"] = json!([[0, 0], [1, 0]]);
+    let error = MapSheet::parse(&value.to_string()).unwrap_err();
+    assert!(error.contains("vector.extent_m"), "{error}");
+}
+
+#[test]
+fn vector_feature_and_generated_work_caps_name_the_feature() {
+    use gamecraft_project::map::{
+        MAX_MAP_VECTOR_DASHES, MAX_MAP_VECTOR_FEATURE_VERTICES, MAX_MAP_VECTOR_FEATURES,
+        MAX_MAP_VECTOR_LABEL_CHARS, MAX_MAP_VECTOR_POINT_IMAGES, MAX_MAP_VECTOR_PRIMITIVES,
+        MAX_MAP_VECTOR_VERTICES,
+    };
+    let point = json!({"kind":"point","at":[10,20],"image":"symbol.png","size_px":16});
+    let line = |count: usize| {
+        let points: Vec<_> = (0..count).map(|i| [i, 0]).collect();
+        json!({"kind":"line","points":points,"color":[1,1,1,1],"width_px":1})
+    };
+    let excess_label = json!({"kind":"label","at":[1,1],"size_px":16,
+        "text": "A".repeat(MAX_MAP_VECTOR_LABEL_CHARS + 1)});
+    let one_halo_label = json!({"kind":"label","at":[1,1],"size_px":16,
+        "text": "A".repeat(MAX_MAP_VECTOR_LABEL_CHARS),
+        "halo":{"color":[0,0,0,1],"width_px":8}});
+    let label_limit = MAX_MAP_VECTOR_PRIMITIVES / (MAX_MAP_VECTOR_LABEL_CHARS * 198);
+    let sprites = (0..=MAX_MAP_VECTOR_POINT_IMAGES)
+        .map(|i| {
+            json!({"kind":"point","at":[0,0],"size_px":16,
+        "image":format!("symbol_{i}.png")})
+        })
+        .collect::<Vec<_>>();
+    for (features, index, cap) in [
+        (
+            sprites,
+            MAX_MAP_VECTOR_POINT_IMAGES,
+            MAX_MAP_VECTOR_POINT_IMAGES,
+        ),
+        (
+            vec![point; MAX_MAP_VECTOR_FEATURES + 1],
+            MAX_MAP_VECTOR_FEATURES,
+            MAX_MAP_VECTOR_FEATURES,
+        ),
+        (
+            vec![line(MAX_MAP_VECTOR_FEATURE_VERTICES + 1)],
+            0,
+            MAX_MAP_VECTOR_FEATURE_VERTICES,
+        ),
+        (
+            vec![
+                line(MAX_MAP_VECTOR_FEATURE_VERTICES);
+                MAX_MAP_VECTOR_VERTICES / MAX_MAP_VECTOR_FEATURE_VERTICES + 1
+            ],
+            MAX_MAP_VECTOR_VERTICES / MAX_MAP_VECTOR_FEATURE_VERTICES,
+            MAX_MAP_VECTOR_VERTICES,
+        ),
+        (
+            vec![
+                json!({"kind":"line","points":[[0,0],[100,0]],"color":[1,1,1,1],
+            "width_px":1,"dash_m":0.001}),
+            ],
+            0,
+            MAX_MAP_VECTOR_DASHES,
+        ),
+        (vec![excess_label], 0, MAX_MAP_VECTOR_LABEL_CHARS),
+        (
+            vec![one_halo_label; label_limit + 1],
+            label_limit,
+            MAX_MAP_VECTOR_PRIMITIVES,
+        ),
+    ] {
+        let value = vector_sheet(json!(features));
+        let error = MapSheet::parse(&value.to_string()).unwrap_err();
+        assert!(
+            error.contains(&format!("vector.features[{index}]"))
+                && error.contains(&cap.to_string()),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn concave_polygon_with_hole_triangulates_its_exact_fill_area() {
+    use gamecraft_project::map::VectorKind;
+    let outer = [
+        [0.0, 0.0],
+        [10.0, 0.0],
+        [10.0, 10.0],
+        [6.0, 10.0],
+        [6.0, 4.0],
+        [4.0, 4.0],
+        [4.0, 10.0],
+        [0.0, 10.0],
+    ];
+    let hole = [[1.0, 1.0], [1.0, 3.0], [3.0, 3.0], [3.0, 1.0]];
+    let value =
+        vector_sheet(json!([{"kind":"area","outer":outer,"holes":[hole],"fill":[0,1,0,1]}]));
+    let map = parse(&value);
+    let kind = &map.vector_layer().unwrap().features[0].kind;
+    let VectorKind::Area { triangles, .. } = kind else {
+        panic!("expected area")
+    };
+    let area = |ring: &[[f64; 2]]| {
+        let doubled = ring
+            .iter()
+            .zip(ring.iter().cycle().skip(1))
+            .map(|([ax, ay], [bx, by])| ax * by - ay * bx)
+            .sum::<f64>();
+        0.5 * doubled.abs()
+    };
+    let measured: f64 = triangles.iter().map(|tri| area(tri)).sum();
+    let expected = area(&outer) - area(&hole);
+    assert!(
+        (measured - expected).abs() <= 1e-9,
+        "{measured} ≠ {expected}"
+    );
+    for triangle in triangles {
+        assert!(triangle.iter().flatten().all(|v| (0.0..=10.0).contains(v)));
+        assert!(!overlaps_rect_interior(
+            *triangle,
+            [[4.0, 4.0], [6.0, 10.0]]
+        ));
+        assert!(!overlaps_rect_interior(*triangle, [[1.0, 1.0], [3.0, 3.0]]));
+    }
+}
+
+// Separating axes for a triangle and axis-aligned rectangle. A shared
+// boundary is allowed but every positive-area intersection is detected.
+fn overlaps_rect_interior(triangle: [[f64; 2]; 3], [[x0, y0], [x1, y1]]: [[f64; 2]; 2]) -> bool {
+    let rect = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+    let axes = [[1.0, 0.0], [0.0, 1.0]].into_iter().chain(
+        triangle
+            .iter()
+            .zip(triangle.iter().cycle().skip(1))
+            .map(|([x, y], [u, v])| [v - y, x - u]),
+    );
+    for [u, v] in axes {
+        let project = |polygon: &[[f64; 2]]| {
+            polygon
+                .iter()
+                .map(|[x, y]| u * x + v * y)
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), at| {
+                    (lo.min(at), hi.max(at))
+                })
+        };
+        let (a, b) = project(&triangle);
+        let (c, d) = project(&rect);
+        if b <= c || d <= a {
+            return false;
+        }
+    }
+    true
+}
+
+#[test]
+fn an_external_vector_is_loaded_from_its_own_pack_and_keeps_its_reference() {
+    use gamecraft_project::map::MAX_MAP_VECTOR_BYTES;
+    let mut value = vector_sheet(json!([]));
+    let vector = value["vector"].clone();
+    let path = "maps/survey.json";
+    value["vector"] = json!(path);
+    let manifest =
+        json!({"gamecraft_pack":1,"id":"land","worlds":["level"],"maps":[value]}).to_string();
+    let source = pack(
+        "land",
+        &[
+            ("pack.json", &manifest),
+            ("worlds/level/world.json", r#"{"gamecraft_world":1}"#),
+        ],
+    );
+    let load = |source| Project::load("land", &packs(vec![("land", source)]), None);
+    let error = load(source.clone()).unwrap_err().to_string();
+    assert!(
+        error.contains(path) && error.contains("maps[0].vector"),
+        "{error}"
+    );
+    let mut too_big = source.clone();
+    too_big
+        .files
+        .insert(path.into(), " ".repeat(MAX_MAP_VECTOR_BYTES + 1));
+    let error = load(too_big).unwrap_err().to_string();
+    assert!(
+        error.contains(path) && error.contains(&MAX_MAP_VECTOR_BYTES.to_string()),
+        "{error}"
+    );
+
+    let mut source = source;
+    source.files.insert(path.into(), vector.to_string());
+    let (project, _) = load(source).unwrap();
+    let maps = project.maps();
+    let map = maps["survey"];
+    assert_eq!(map.vector_path(), Some(path));
+    assert_eq!(
+        map.vector_layer().unwrap().extent_m,
+        [[-10.0, -20.0], [100.0, 200.0]]
+    );
+    close(map.world_to_image(-10.0, -20.0), [0.0, 0.0]);
+    assert_eq!(serde_json::to_value(map).unwrap()["vector"], json!(path));
+}
+
+#[test]
+fn a_sheet_body_prepares_grid_clip_triangles_in_image_coordinates() {
+    let mut raster = sheet();
+    raster["body"] = json!([[50, 75], [110, 150]]);
+    raster["max_zoom_px_per_m"] = json!(16);
+    let rectangle = parse(&raster);
+    assert_eq!(rectangle.max_zoom_px_per_m, Some(16.0));
+    let rect = rectangle.body_image_triangles().unwrap();
+    assert_eq!(rect.len(), 2);
+    assert!(rect.iter().flatten().any(|&p| p == [50.0, 75.0]));
+    assert!(rect.iter().flatten().any(|&p| p == [110.0, 150.0]));
+
+    let mut vector = vector_sheet(json!([]));
+    vector["body"] = json!([[-10, -20], [-5, -20], [-5, -10], [-8, -18], [-10, -10]]);
+    let concave = parse(&vector);
+    assert_eq!(parse(&serde_json::to_value(&concave).unwrap()), concave);
+    let triangles = concave.body_image_triangles().unwrap();
+    assert_eq!(triangles.len(), 3);
+    assert!(triangles.iter().flatten().any(|&p| p == [0.0, 0.0]));
+    assert!(
+        triangles
+            .iter()
+            .flatten()
+            .all(|p| p[0] >= 0.0 && p[1] >= 0.0)
+    );
+
+    for (field, invalid) in [
+        ("body", json!([[100, 100], [0, 99]])),
+        ("body", json!([[0, 0], [5, 5], [0, 5], [5, 0]])),
+        ("max_zoom_px_per_m", json!(0)),
+        ("max_zoom_px_per_m", json!(1e20)),
+    ] {
+        let mut bad = raster.clone();
+        bad[field] = invalid;
+        let error = MapSheet::parse(&bad.to_string()).unwrap_err();
+        assert!(error.contains(field), "{error}");
+    }
+}
+
+#[test]
+fn polygon_with_multiple_holes_accepts_either_winding_and_file_order() {
+    use gamecraft_project::map::VectorKind;
+    let outer = [[0, 0], [0, 10], [10, 10], [10, 0]];
+    let west = [[1, 2], [4, 2], [4, 8], [1, 8]];
+    let east = [[7, 2], [7, 8], [9, 8], [9, 2]];
+    for holes in [[west, east], [east, west]] {
+        let value = vector_sheet(json!([{"kind":"area","outer":outer,
+            "holes":holes,"fill":[0,1,0,1]}]));
+        let map = parse(&value);
+        let VectorKind::Area { triangles, .. } = &map.vector_layer().unwrap().features[0].kind
+        else {
+            panic!("expected area")
+        };
+        let mut area = 0.0;
+        for &tri @ [[ax, ay], [bx, by], [cx, cy]] in triangles {
+            area += ((bx - ax) * (cy - ay) - (by - ay) * (cx - ax)) * 0.5;
+            assert!(!overlaps_rect_interior(tri, [[1.0, 2.0], [4.0, 8.0]]));
+            assert!(!overlaps_rect_interior(tri, [[7.0, 2.0], [9.0, 8.0]]));
+        }
+        assert!((area - 70.0).abs() <= 1e-9, "{area}");
+    }
+}
+
+#[test]
+fn project_vector_labels_and_points_require_their_licensed_images() {
+    use gamecraft_project::pack_assets;
+    let label = json!({"kind":"label","at":[5,5],"text":"AB","size_px":12});
+    let point = json!({"kind":"point","at":[10,20],"image":"symbol.png","size_px":16});
+    let value = vector_sheet(json!([label, point]));
+    let manifest = json!({"gamecraft_pack":1,"id":"land","maps":[value]}).to_string();
+    let mut source = pack("land", &[("pack.json", &manifest)]);
+    let check = |source| pack_assets("land", &packs(vec![("land", source)]));
+    let error = check(source.clone()).unwrap_err().to_string();
+    assert!(
+        error.contains("maps[0].font.image") && error.contains("atlas.png"),
+        "{error}"
+    );
+
+    let ofl = json!({"license":"OFL-1.1","author":"Example",
+        "source_url":"https://example.com/font","copyright":"Copyright 2026 Example"})
+    .to_string();
+    let cc = json!({"license":"CC0-1.0","author":"Example",
+        "source_url":"https://example.com/symbol"})
+    .to_string();
+    let mut add_image = |name, record: &str| {
+        let asset = format!("assets/{name}");
+        let record_path = format!("{asset}.license.json");
+        source
+            .assets
+            .extend([(asset, 16), (record_path.clone(), record.len() as u64)]);
+        source.files.insert(record_path, record.into());
+        check(source.clone())
+    };
+
+    let error = add_image("atlas.png", &ofl).unwrap_err().to_string();
+    assert!(
+        error.contains("maps[0].vector.features[1].image") && error.contains("symbol.png"),
+        "{error}"
+    );
+    let error = add_image("symbol.png", &ofl).unwrap_err().to_string();
+    assert!(
+        error.contains("maps[0].vector.features[1].image") && error.contains("OFL-1.1"),
+        "{error}"
+    );
+    let assets = add_image("symbol.png", &cc).unwrap();
+    assert!(assets.contains_key("atlas.png") && assets.contains_key("symbol.png"));
+
+    let cap = gamecraft_project::map::MAX_MAP_VECTOR_POINT_IMAGE_BYTES;
+    source.assets.insert("assets/symbol.png".into(), cap + 1);
+    let error = check(source).unwrap_err().to_string();
+    assert!(
+        error.contains("maps[0].vector.features[1].image") && error.contains(&cap.to_string()),
+        "{error}"
+    );
+}
+
+#[test]
+fn label_halo_samples_a_bounded_integer_disk() {
+    use gamecraft_project::map::{MAX_MAP_VECTOR_HALO_WIDTH_PX, VectorKind};
+    let label = |width| {
+        json!({"kind":"label","at":[5,5],"text":"AB","size_px":12,
+         "halo":{"color":[0,0,0,1],"width_px":width}})
+    };
+    let map = parse(&vector_sheet(json!([
+        label(2.5),
+        label(MAX_MAP_VECTOR_HALO_WIDTH_PX)
+    ])));
+    let offsets = |i| {
+        let feature: &gamecraft_project::map::VectorFeature =
+            &map.vector_layer().unwrap().features[i];
+        let VectorKind::Label {
+            halo: Some(halo), ..
+        } = &feature.kind
+        else {
+            panic!("expected label halo");
+        };
+        halo.halo_offsets().collect::<Vec<_>>()
+    };
+    let offsets_2_5 = offsets(0);
+    assert_eq!(offsets_2_5.len(), 21);
+    assert!(offsets_2_5.contains(&[2.0, 1.0]));
+    assert!(!offsets_2_5.contains(&[2.0, 2.0]));
+    assert_eq!(offsets(1).len(), 197);
+
+    let too_wide = vector_sheet(json!([label(MAX_MAP_VECTOR_HALO_WIDTH_PX + 0.1)]));
+    let error = MapSheet::parse(&too_wide.to_string()).unwrap_err();
+    assert!(
+        error.contains("vector.features[0].halo.width_px"),
         "{error}"
     );
 }

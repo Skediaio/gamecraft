@@ -22,7 +22,7 @@ pub struct PackSource {
     pub location: String,
     /// Path to text: `pack.json`, `ammo.json`, `prefabs/<id>.json`, `worlds/<world>/world.json`,
     /// `worlds/<world>/layers/<layer>.json`, `worlds/<world>/terrain/edits.json`. Other paths
-    /// are not read. Also the licence records (`assets/**.license.json`) and the glTF documents
+    /// are used when they are vector sheets declared in `pack.json`. Also the licence records (`assets/**.license.json`) and the glTF documents
     /// of the models under `assets/` (a `.gltf` as it is, a `.glb`'s JSON chunk), which
     /// [`crate::check_assets`] reads.
     pub files: BTreeMap<String, String>,
@@ -82,7 +82,20 @@ pub(crate) fn manifest_of(source: &PackSource) -> Result<Manifest, ProjectError>
              \"name\": ...}",
         )
     })?;
-    Manifest::parse(text, &file)
+    let mut manifest = Manifest::parse(text, &file)?;
+    for (i, sheet) in manifest.maps.iter_mut().enumerate() {
+        let Some(path) = sheet.vector_path() else {
+            continue;
+        };
+        let vector_file = format!("{}/{path}", source.location);
+        let text = source.files.get(path).ok_or_else(|| {
+            ProjectError::in_file(&file, format!("maps[{i}].vector: file `{path}` is missing"))
+        })?;
+        sheet
+            .load_vector(text)
+            .map_err(|why| ProjectError::in_file(&vector_file, format!("maps[{i}].{why}")))?;
+    }
+    Ok(manifest)
 }
 
 /// Parses every file of `source`; with `only`, the cell files of other cells are left out (a
@@ -90,8 +103,8 @@ pub(crate) fn manifest_of(source: &PackSource) -> Result<Manifest, ProjectError>
 pub(crate) fn parse_pack(
     source: &PackSource,
     only: Option<&BTreeSet<Cell>>,
+    manifest: Manifest,
 ) -> Result<Pack, ProjectError> {
-    let manifest = manifest_of(source)?;
     let mut pack = Pack {
         manifest,
         location: source.location.clone(),
