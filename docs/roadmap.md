@@ -739,8 +739,8 @@ list, an operation budget per tick and a `tick` event.
 HUD as data*, its engine requests 33 to 37; the owner wants them fast): the engine holds the
 mechanisms, a pack the things. In five slices, each a showcase release:
 
-1. **Items and containers**, done 2026-12-03 (`design/inventory.md`): the `item`, `magazine` and `container` components, item prefabs,
-   named slots with accept rules on tags and capacities in count, volume and mass, nesting at
+1. **Items and containers**, done 2026-12-03 (`design/inventory.md`): the `item`, `magazine`
+   and `container` components, item prefabs, named slots with accept rules on tags and capacities in count, volume and mass, nesting at
    most four deep without cycles, the carried mass summed in a fixed order, `inventory.get`,
    `inventory.spawn`, `inventory.move` and `inventory.remove` for a game master; `entity.get`
    tells where an item is. An ammunition card may give `cartridge_mass_kg`.
