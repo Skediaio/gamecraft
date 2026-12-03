@@ -1874,7 +1874,10 @@ fn the_flash_of_the_held_weapon_sits_on_the_drawn_muzzle_with_sway_and_recoil() 
             r.shot(scene.walker, Shot::Fire, fired_s, [0.0, 1.62, 0.0], None)
         });
         let (pitch, back) = r.playback().recoil_of(scene.walker, at_s);
-        assert!(pitch > 0.1 && back > 0.001, "a kick: {pitch} degrees, {back} m");
+        assert!(
+            pitch > 0.1 && back > 0.001,
+            "a kick: {pitch} degrees, {back} m"
+        );
         let eye = DVec3::from_array(view.position);
         let ahead = DVec3::from_array(view.target) - eye;
         let root = root_frame(eye, ahead, held, &sight).unwrap();
