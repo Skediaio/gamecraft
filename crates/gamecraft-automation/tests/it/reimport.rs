@@ -11,7 +11,7 @@
     clippy::indexing_slicing
 )]
 
-mod common;
+use crate::common;
 
 use common::models::{glb_with_image, gltf_with_files};
 use common::{TempDir, err, host_in, ok};

@@ -14,7 +14,7 @@ use gamecraft_automation::{Access, Host, rpc};
 use gamecraft_world::World;
 use serde_json::Value;
 
-const GUIDE: &str = include_str!("../../../docs/agent.md");
+const GUIDE: &str = include_str!("../../../../docs/agent.md");
 
 /// The lines of the fenced blocks tagged `jsonl gamecraft-example`.
 fn example_blocks() -> Vec<Vec<&'static str>> {

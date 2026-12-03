@@ -12,7 +12,7 @@
     clippy::indexing_slicing
 )]
 
-mod common;
+use crate::common;
 
 use common::models::glb;
 use common::{TempDir, host_in, ok};

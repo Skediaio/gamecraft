@@ -9,7 +9,7 @@
     clippy::panic,
     clippy::indexing_slicing
 )]
-mod common;
+use crate::common;
 use common::*;
 use gamecraft_automation::{CameraRequest, Host, Pictures, RenderRequest, Rendered};
 use gamecraft_world::{HeightField, World};

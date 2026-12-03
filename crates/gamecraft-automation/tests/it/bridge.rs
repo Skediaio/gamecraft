@@ -16,7 +16,7 @@
     clippy::indexing_slicing
 )]
 
-mod common;
+use crate::common;
 
 use common::window::{StubWindow, stale_socket};
 use common::*;

@@ -11,8 +11,8 @@
     clippy::indexing_slicing
 )]
 
-mod common;
-#[path = "geotiff/fixtures.rs"]
+use crate::common;
+#[path = "../geotiff/fixtures.rs"]
 mod fixtures;
 
 use common::{TempDir, host_in};

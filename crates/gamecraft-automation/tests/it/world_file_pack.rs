@@ -11,7 +11,7 @@
     clippy::indexing_slicing
 )]
 
-mod common;
+use crate::common;
 
 use common::{TempDir, err, host_in, host_with_pictures, ok};
 use gamecraft_automation::{Host, Pictures, RenderRequest, Rendered};

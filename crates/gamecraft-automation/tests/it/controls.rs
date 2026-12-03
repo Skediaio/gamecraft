@@ -10,7 +10,7 @@
     clippy::indexing_slicing
 )]
 
-mod common;
+use crate::common;
 
 use common::{TempDir, ask, err, host, host_in, ok};
 use serde_json::{Value, json};

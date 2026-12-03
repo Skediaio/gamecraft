@@ -9,7 +9,7 @@
     clippy::indexing_slicing
 )]
 
-mod common;
+use crate::common;
 
 use common::models::{
     embedded_image, glb, glb_json_only, glb_with_image, gltf_with_files, gltf_with_image_in_buffer,

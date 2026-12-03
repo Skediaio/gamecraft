@@ -12,9 +12,9 @@
     clippy::indexing_slicing
 )]
 
-mod common;
+use crate::common;
 
-const PROTOCOL: &str = include_str!("../../../docs/control-protocol.md");
+const PROTOCOL: &str = include_str!("../../../../docs/control-protocol.md");
 
 /// The cells of a markdown table row (an escaped `\|` is part of a cell).
 fn cells(row: &str) -> Vec<String> {

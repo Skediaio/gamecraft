@@ -10,7 +10,7 @@
     clippy::indexing_slicing
 )]
 
-mod common;
+use crate::common;
 
 /// The names of the files in `folder`, sorted.
 fn read_names(folder: &std::path::Path) -> Vec<String> {

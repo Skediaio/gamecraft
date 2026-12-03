@@ -1,0 +1,31 @@
+mod assets;
+mod bridge;
+mod colliders;
+#[path = "../common/mod.rs"]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+mod common;
+mod controls;
+mod decals;
+mod docs;
+mod far_levels;
+mod files;
+mod fuzz;
+mod geotiff;
+mod guide_examples;
+mod heightmap;
+mod journal;
+mod map;
+mod mcp;
+mod open_oracle;
+mod projects;
+mod protocol;
+mod reimport;
+mod render;
+mod terrain;
+mod terrain_bake;
+mod world_file_pack;
