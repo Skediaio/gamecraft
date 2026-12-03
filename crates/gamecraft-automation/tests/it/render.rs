@@ -740,9 +740,36 @@ fn a_picture_takes_the_parts_the_simulation_holds_and_throws() {
             node: p.node.clone(),
             position: p.pose.position,
             rotation: p.pose.rotation,
+            id: p.id,
+            entity: p.entity,
+            // How long it has flown, as the engine counts it (`flight_s`): the steps since the
+            // one it was thrown in, as seconds.
+            age_s: live.tick().saturating_add(1).saturating_sub(p.born_tick) as f64
+                * gamecraft_sim::DT,
+            socket: p.outlet.socket.clone(),
+            outlet: p.outlet.pose.position,
+            outlet_rotation: p.outlet.pose.rotation,
         })
         .collect();
     assert_eq!(request.parts.loose, loose);
+    let near = |a: [f64; 3], b: [f64; 3]| {
+        (a[0] - b[0]).abs() < 1e-6 && (a[1] - b[1]).abs() < 1e-6 && (a[2] - b[2]).abs() < 1e-6
+    };
+    // The first shot was eight ticks ago (seven stepped, and this one), the second and the
+    // drop this tick: the parts are that old, and came out of the port and the well as the
+    // simulation had them on the body.
+    assert_eq!(request.parts.loose[0].id, 1);
+    assert_eq!(request.parts.loose[0].entity, id);
+    assert!((request.parts.loose[0].age_s - 8.0 * gamecraft_sim::DT).abs() < 1e-9);
+    assert!((request.parts.loose[1].age_s - gamecraft_sim::DT).abs() < 1e-12);
+    assert!((request.parts.loose[2].age_s - gamecraft_sim::DT).abs() < 1e-12);
+    assert_eq!(request.parts.loose[0].socket, "eject_port");
+    assert_eq!(request.parts.loose[2].socket, "magazine_well");
+    let outlet = request.parts.loose[1].outlet;
+    assert!(
+        near(outlet, [0.02, 0.155, -0.10]),
+        "the port on the body: {outlet:?}"
+    );
     assert_eq!(request.parts.loose[0].asset, "models/rifle.glb");
     // Before anything moved: the second case is at the port and the magazine at the well,
     // where a picture draws the rifle: on the entity's frame, the model's origin at the
@@ -752,9 +779,6 @@ fn a_picture_takes_the_parts_the_simulation_holds_and_throws() {
         request.parts.loose[1].position,
         request.parts.loose[2].position,
     );
-    let near = |a: [f64; 3], b: [f64; 3]| {
-        (a[0] - b[0]).abs() < 1e-6 && (a[1] - b[1]).abs() < 1e-6 && (a[2] - b[2]).abs() < 1e-6
-    };
     assert!(near(second, [0.02, 0.155, -0.10]), "{second:?}");
     assert!(near(magazine, [0.0, 0.10, -0.08]), "{magazine:?}");
     // The reload ends: the new magazine is in (only the cases are out), the bolt is still

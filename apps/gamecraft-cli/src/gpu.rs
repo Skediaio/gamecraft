@@ -248,6 +248,14 @@ impl Pictures for GpuPictures {
                     node: part.node.clone(),
                     position: part.position,
                     rotation: part.rotation,
+                    thrown: Some(gamecraft_render::Thrown {
+                        entity: part.entity,
+                        id: part.id,
+                        age_s: part.age_s,
+                        socket: part.socket.clone(),
+                        outlet: part.outlet,
+                        outlet_rotation: part.outlet_rotation,
+                    }),
                 })
                 .collect(),
         );

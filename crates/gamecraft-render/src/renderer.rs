@@ -1703,6 +1703,18 @@ pub struct WorldRenderer {
     /// shows; `None` when nothing is held or its muzzle is not known, and the flash of the
     /// hidden character then has no quad.
     held_muzzle: Option<[f64; 3]>,
+    /// The frame of the held weapon at the last frame or picture placed: world space from the
+    /// weapon's own axes, as what it carries was drawn on ([`Self::place_held`], with the
+    /// kick of its latest shot); `None` when nothing was drawn on the held frame. The loose
+    /// parts of the hidden character are handed over from its sockets
+    /// ([`Self::held_frame`]).
+    held_frame: Option<DMat4>,
+    /// The handover of each loose part of the hidden character, by the simulation's number of
+    /// the part ([`parts::Handover`]): taken at the first frame the part is seen with its
+    /// weapon held, kept until the part goes.
+    handovers: BTreeMap<u64, parts::Handover>,
+    /// The loose parts as the last frame or picture drew them ([`Self::drawn_loose_parts`]).
+    drawn: Vec<parts::DrawnPart>,
     /// The box of everything with a place that the last build draws, the models' own boxes
     /// included; the near and far planes of a camera outside it come from it.
     scene: Option<(DVec3, DVec3)>,
@@ -1870,6 +1882,32 @@ struct LooseItem {
     from_node: DMat4,
     item: vc::ItemId,
     instances: Vec<Mat4>,
+}
+
+/// The asset of the weapon `entity` carries at `mount` ([`Mount`]): its own model's, the
+/// attachment its path ends at, or the model of the slot. `None` for a slot without a model,
+/// a path the model does not have, or an entity without a model.
+fn weapon_asset<'a>(entity: &'a Entity, mount: &Mount) -> Option<&'a str> {
+    match mount {
+        Mount::Own => entity.model().map(|m| m.asset.as_str()),
+        Mount::Slot(index) => entity.weapons()?.slots.get(*index)?.model.as_deref(),
+        Mount::Attached(path) => {
+            let asset = gamecraft_world::attachments::walk(entity.model()?, path)?
+                .last()?
+                .asset
+                .as_str();
+            Some(asset)
+        }
+    }
+}
+
+/// A unit quaternion, whatever its length was; the identity when it has none.
+fn normalised_turn(q: DQuat) -> DQuat {
+    let length_sq = q.length_squared();
+    if !length_sq.is_finite() || length_sq <= 0.0 {
+        return DQuat::IDENTITY;
+    }
+    q * (1.0 / length_sq.sqrt())
 }
 
 /// A model that could not be read or uploaded: why, and the asset files it was being read
@@ -2210,6 +2248,9 @@ impl WorldRenderer {
             loose: Vec::new(),
             out: BTreeMap::new(),
             loose_items: Vec::new(),
+            held_frame: None,
+            handovers: BTreeMap::new(),
+            drawn: Vec::new(),
             last_time_s: None,
             moon: None,
             adapted: None,
@@ -3387,6 +3428,25 @@ impl WorldRenderer {
         self.loose_items.iter().map(|i| i.instances.len()).collect()
     }
 
+    /// The frame of the weapon the hidden character holds as the last frame or picture drew
+    /// it: world space from the weapon's own axes, on the held frame ([`held::root_frame`]:
+    /// turned with the look, at the hip or aimed, the bob and the lag of the motion) with the
+    /// kick of its latest shot. `None` when nothing is held, and until one was drawn.
+    pub fn held_frame(&self) -> Option<DMat4> {
+        self.held_frame
+    }
+
+    /// The loose parts as the last frame or picture drew them, in the order they were set
+    /// ([`Self::set_loose_parts`], at most [`parts::LOOSE_DRAWN_MAX`]): where each was drawn
+    /// and how much of the handover from the drawn weapon's port is still in its pose
+    /// ([`parts::handover`]). A part the hidden character threw, in a view through its eyes
+    /// with a weapon held, is drawn out of that weapon's port at the shot and hands over to
+    /// the simulated pose over [`parts::HANDOVER_S`]; every other part is where the simulation
+    /// has it. Empty before the first frame.
+    pub fn drawn_loose_parts(&self) -> &[parts::DrawnPart] {
+        &self.drawn
+    }
+
     /// The joint palette the last frame or picture gave the body of the character `entity`,
     /// in the order of its skeleton's joints ([`rig::CharacterRig`]): what the renderer handed
     /// VisionCraft. `None` when its model is not posed, or before the first frame.
@@ -3785,6 +3845,7 @@ impl WorldRenderer {
         // Nothing held from here on: the muzzle of what was held the frame before is not
         // where a flash of this frame shows.
         self.held_muzzle = None;
+        self.held_frame = None;
         let Some(mut held) = self.held else {
             return;
         };
@@ -3852,6 +3913,9 @@ impl WorldRenderer {
             })
             .collect();
         self.held_groups = moved.iter().map(|(g, at, _)| (*g, *at)).collect();
+        // Where the weapon itself was drawn, for the parts that come loose from it: only when
+        // something was drawn on the frame.
+        self.held_frame = (!moved.is_empty()).then_some(root * weapon_frame * kick_d);
         let Self {
             renderer,
             built,
@@ -4195,15 +4259,34 @@ impl WorldRenderer {
     /// Gives every loose part ([`Self::set_loose_parts`]) its instance on the item that
     /// draws its node of its model: the item is made the first time a part of that node is
     /// loose, with the node's mesh at every level of detail the model draws; an item no part
-    /// uses any more draws nothing until the next build frees it.
+    /// uses any more draws nothing until the next build frees it. Where the part is drawn is
+    /// [`Self::drawn_pose`]'s: the simulation's pose, unless the view is through the eyes of
+    /// the character that threw it and it is in its first moments, when it comes out of the
+    /// drawn weapon's port; what was drawn is kept for [`Self::drawn_loose_parts`].
     fn place_loose(&mut self) {
         let mut groups: BTreeMap<(String, String), Vec<DMat4>> = BTreeMap::new();
-        for part in self.loose.iter().take(parts::LOOSE_DRAWN_MAX) {
+        self.drawn.clear();
+        let mut handed: Vec<u64> = Vec::new();
+        let loose = std::mem::take(&mut self.loose);
+        for part in loose.iter().take(parts::LOOSE_DRAWN_MAX) {
+            let (pose, share) = self.drawn_pose(part, &mut handed);
+            let (_, turn, at) = pose.to_scale_rotation_translation();
+            self.drawn.push(parts::DrawnPart {
+                asset: part.asset.clone(),
+                node: part.node.clone(),
+                id: part.thrown.as_ref().map(|t| t.id),
+                position: at.to_array(),
+                rotation: normalised_turn(turn).to_array(),
+                handover: share,
+            });
             groups
                 .entry((part.asset.clone(), part.node.clone()))
                 .or_default()
-                .push(part.frame());
+                .push(pose);
         }
+        self.loose = loose;
+        // The handovers of the parts that are gone go with them.
+        self.handovers.retain(|id, _| handed.contains(id));
         for item in &mut self.loose_items {
             let used = groups.contains_key(&(item.asset.clone(), item.node.clone()));
             if !used && !item.instances.is_empty() {
@@ -4238,6 +4321,77 @@ impl WorldRenderer {
                 item.instances = instances;
             }
         }
+    }
+
+    /// Where the loose part `part` is drawn, and how much of the handover is still in it: as
+    /// the simulation has it, unless it is a part the hidden character threw in a view through
+    /// its eyes with a weapon held; then, for its first [`parts::HANDOVER_S`], out of the port
+    /// of that weapon as it is drawn ([`Self::handover_of`]), handing over to the simulated
+    /// pose. The numbers of the parts a handover is kept for join `handed`.
+    fn drawn_pose(&mut self, part: &parts::LoosePart, handed: &mut Vec<u64>) -> (DMat4, f64) {
+        let Some(thrown) = &part.thrown else {
+            return (part.frame(), 0.0);
+        };
+        if self.hidden != Some(thrown.entity) || self.held.is_none() {
+            return (part.frame(), 0.0);
+        }
+        let Some(handover) = self.handover_of(thrown, handed) else {
+            return (part.frame(), 0.0);
+        };
+        let (at, turn) = handover.pose(part.simulated(), thrown.age_s);
+        (
+            DMat4::from_rotation_translation(turn, at),
+            parts::handover(thrown.age_s),
+        )
+    }
+
+    /// The handover of a loose part the hidden character threw ([`parts::Handover`]): the one
+    /// kept from the frame the part was first seen with its weapon held, else one taken now,
+    /// while the part is in its first moments; `None` once the handover's time is over, when
+    /// nothing is drawn on the held frame, when the drawn weapon has no such socket (it is
+    /// gone, or another model than the one that threw the part), or when its port is further
+    /// from the body's than [`parts::HANDOVER_MAX_M`] (a body crouched or lying). The part's
+    /// number joins `handed` when a handover is kept.
+    fn handover_of(
+        &mut self,
+        thrown: &parts::Thrown,
+        handed: &mut Vec<u64>,
+    ) -> Option<parts::Handover> {
+        if parts::handover(thrown.age_s) <= 0.0 {
+            return None;
+        }
+        if let Some(kept) = self.handovers.get(&thrown.id).copied() {
+            handed.push(thrown.id);
+            return Some(kept);
+        }
+        let taken = self.take_handover(thrown)?;
+        self.handovers.insert(thrown.id, taken);
+        handed.push(thrown.id);
+        Some(taken)
+    }
+
+    /// Takes the handover of a part `thrown` now: where the socket it came out of is on the
+    /// weapon as drawn this frame ([`Self::held_frame`]), against where the simulation had it
+    /// at the shot. `None` when nothing is drawn on the held frame, when what the hidden
+    /// character carries is not known, when its model has no such socket, or when the two
+    /// ports are further apart than [`parts::HANDOVER_MAX_M`].
+    fn take_handover(&self, thrown: &parts::Thrown) -> Option<parts::Handover> {
+        let frame = self.held_frame?;
+        let world = self.last_world.as_ref()?;
+        let entity = self.hidden.and_then(|id| world.entity(id))?;
+        let asset = weapon_asset(entity, &self.carried.as_ref()?.weapon)?;
+        let socket = world.model_sockets(asset)?.get(&thrown.socket)?;
+        let (_, turn, _) = frame.to_scale_rotation_translation();
+        let drawn_port = frame.transform_point3(DVec3::from_array(socket.position));
+        let drawn_turn =
+            normalised_turn(turn) * normalised_turn(DQuat::from_array(socket.rotation));
+        parts::Handover::between(
+            (drawn_port, drawn_turn),
+            (
+                DVec3::from_array(thrown.outlet),
+                DQuat::from_array(thrown.outlet_rotation),
+            ),
+        )
     }
 
     /// The item that draws a loose part of `node` (by base name) of the resident model
