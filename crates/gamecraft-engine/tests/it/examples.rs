@@ -1,0 +1,196 @@
+//! Every spec's `example` runs on a fresh session of the example world, and every World
+//! command's example is undone and redone exactly.
+
+// Test code: clippy.toml allows these inside #[test] functions only, not in the helpers of an
+// integration test crate.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use crate::common;
+
+use common::{example, example_with_mounts, playing};
+use gamecraft_engine::{Scope, Session};
+
+/// Play commands whose example runs without a simulation.
+const RUN_WITHOUT_SIMULATION: [&str; 2] = ["sim.start", "sim.state"];
+
+/// Commands whose example needs a model with measured sockets (derived data a bare world
+/// lacks): they run on the example world with a mounted model.
+const NEEDS_SOCKETS: &str = "attachment.";
+
+/// Commands whose example names the timer `chime`: the example world has no timers (giving
+/// it one would change its hash), so they run on the example world with that timer added to
+/// the document before the session starts, which is no undo step. `timer.add`'s own example
+/// adds a timer called `bell`.
+const NEEDS_TIMER: &str = "timer.";
+
+fn session_with_timer(playing: bool) -> Session {
+    let mut world = example().document().clone();
+    world.timers.push(gamecraft_world::Timer {
+        id: "chime".into(),
+        duration_s: 30.0,
+    });
+    let mut s = Session::new(world);
+    if playing {
+        s.run("sim.start", &serde_json::json!({})).unwrap();
+    }
+    s
+}
+
+/// Commands whose example needs a body: the example world's crate has none (giving it one
+/// would change its hash), so they run on the example world with a `body` component on the
+/// crate added to the document before the session starts, which is no undo step.
+const NEEDS_BODY: &str = "body.";
+
+fn session_with_body(playing: bool) -> Session {
+    let mut world = example().document().clone();
+    world
+        .entity_mut(gamecraft_world::EntityId(1))
+        .unwrap()
+        .set_component(gamecraft_world::Component::Body(
+            gamecraft_world::Body::default(),
+        ));
+    let mut s = Session::new(world);
+    if playing {
+        s.run("sim.start", &serde_json::json!({})).unwrap();
+    }
+    s
+}
+
+/// Commands whose example needs a launcher with held parts: the example world's Scout
+/// declares none (giving it some would change its hash), so they run on the example world
+/// with the parts declared on Scout's launcher before the session starts, which is no undo
+/// step.
+const NEEDS_PARTS: &str = "launcher.";
+
+fn session_with_parts(playing: bool) -> Session {
+    use gamecraft_world::{Component, EntityId, Part, Parts, SelectorPart};
+    let mut world = example().document().clone();
+    let states = |list: &[(&str, Option<&str>)]| {
+        list.iter()
+            .map(|(s, c)| (s.to_string(), c.map(str::to_string)))
+            .collect()
+    };
+    let scout = world.entity_mut(EntityId(3)).unwrap();
+    let mut launcher = scout.launcher().unwrap().clone();
+    launcher.parts = Some(Box::new(Parts {
+        cover: Some(Part {
+            node: "port_cover".into(),
+            states: states(&[("open", Some("cover_open"))]),
+        }),
+        bolt: Some(Part {
+            node: "bolt_carrier".into(),
+            states: states(&[("back", Some("bolt_back"))]),
+        }),
+        selector: Some(SelectorPart {
+            node: "selector".into(),
+            at_start: "semi".into(),
+            states: states(&[("semi", None), ("auto", Some("selector_auto"))]),
+        }),
+    }));
+    scout.set_component(Component::Launcher(launcher));
+    let mut s = Session::new(world);
+    if playing {
+        s.run("sim.start", &serde_json::json!({})).unwrap();
+    }
+    s
+}
+
+fn session_for(name: &str, scope: Scope) -> Session {
+    let needs_timer = name.starts_with(NEEDS_TIMER) && name != "timer.add";
+    if needs_timer {
+        session_with_timer(scope == Scope::Play)
+    } else if name.starts_with(NEEDS_PARTS) {
+        session_with_parts(scope == Scope::Play)
+    } else if name.starts_with(NEEDS_BODY) {
+        session_with_body(scope == Scope::Play)
+    } else if scope == Scope::Play && !RUN_WITHOUT_SIMULATION.contains(&name) {
+        playing()
+    } else if name.starts_with(NEEDS_SOCKETS) {
+        example_with_mounts()
+    } else {
+        example()
+    }
+}
+
+#[test]
+fn every_example_runs() {
+    let base = example();
+    let specs: Vec<_> = base.specs().into_iter().cloned().collect();
+    assert!(specs.len() >= 16);
+    for spec in specs {
+        let mut s = session_for(&spec.name, spec.scope);
+        let r = s.run(&spec.name, &spec.example);
+        assert!(r.is_ok(), "{} {}: {:?}", spec.name, spec.example, r);
+        // The example is valid against its own spec, and the notation names every parameter.
+        assert!(spec.check(&spec.example).is_ok(), "{}", spec.name);
+        for p in &spec.params {
+            assert!(
+                spec.notation().contains(&format!("\"{}\"", p.name)),
+                "{}",
+                spec.name
+            );
+            assert!(!p.doc.is_empty(), "{}.{} has no doc", spec.name, p.name);
+        }
+    }
+}
+
+#[test]
+fn every_world_example_is_one_exact_undo_step() {
+    let base = example();
+    let specs: Vec<_> = base
+        .specs()
+        .into_iter()
+        .filter(|s| s.scope == Scope::World)
+        .cloned()
+        .collect();
+    for spec in specs {
+        let mut s = session_for(&spec.name, spec.scope);
+        let before = s.document().clone();
+        let rev = s.revision();
+        s.run(&spec.name, &spec.example).unwrap();
+        let after = s.document().clone();
+        assert_ne!(
+            after, before,
+            "{}: the example changes the document",
+            spec.name
+        );
+        assert!(s.revision() > rev, "{}", spec.name);
+        s.undo().unwrap();
+        assert_eq!(*s.document(), before, "{}: undo", spec.name);
+        assert!(!s.can_undo(), "{}: one step", spec.name);
+        s.redo().unwrap();
+        assert_eq!(*s.document(), after, "{}: redo", spec.name);
+    }
+}
+
+#[test]
+fn queries_change_nothing() {
+    let base = example();
+    for spec in base.specs().into_iter().filter(|s| s.scope == Scope::Query) {
+        for mut s in [example(), playing()] {
+            let (doc, cur, rev, view) = (
+                s.document().clone(),
+                s.current_world().clone(),
+                s.revision(),
+                s.view_revision(),
+            );
+            s.run(&spec.name, &spec.example).unwrap();
+            assert_eq!(
+                (
+                    s.document(),
+                    s.current_world(),
+                    s.revision(),
+                    s.view_revision()
+                ),
+                (&doc, &cur, rev, view),
+                "{}",
+                spec.name
+            );
+        }
+    }
+}
