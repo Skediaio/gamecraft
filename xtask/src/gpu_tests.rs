@@ -76,6 +76,7 @@ const GPU: &[Gpu] = &[
     gpu("gamecraft-render", "lamp_metering", 2),
     gpu("gamecraft-render", "lod", 21),
     gpu("gamecraft-render", "lod_twins", 3),
+    gpu("gamecraft-render", "map", 4),
     gpu("gamecraft-render", "models", 12),
     gpu("gamecraft-render", "night", 1),
     gpu("gamecraft-render", "orientation", 1),
