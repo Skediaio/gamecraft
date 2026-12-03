@@ -1005,6 +1005,8 @@ Pulled forward on 2026-11-28 (the owner wants controls as rich as a military sim
   crown out of leaf), `query.raycast` reporting the leaves along its way.
 - **Tiled map images** (2026-12-03): a sheet can span multiple textures while keeping
   its calibration, grid and player tools in one pixel space.
+- **Map detail at every zoom** (2026-12-03, `design/map.md`): mipmapped sheet images,
+  optional world-space vector features, grid clipping to a sheet body and a per-sheet zoom limit.
 - ~~**The map screen: a paper map of the pack**~~ (#22): done 2026-12-02
   (`design/map.md`). A pack declares sheets in its `pack.json` (`maps`: an image, its transform
   from world metres to image pixels, a grid of its own in metres); the window's `map` key (M,

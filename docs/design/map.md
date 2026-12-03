@@ -29,8 +29,11 @@ of the same name replaces an earlier one's, as its asset of the same path does):
 | Field | Means |
 |---|---|
 | `name` | a plain name, 1 to 64 ASCII letters, digits, `-` or `_`; the notes file is kept under it |
-| `image` | a PNG or JPEG path inside `assets/`, or a tile mosaic (below) |
-| `world_to_image` | the sheet's transform: two points `a` and `b` in world metres (`[x, z]`) and where they lie on the image in pixels (`a_px`, `b_px`, u right, v down, the origin the image's top left). A similarity: the distance gives the scale (here 0.2 pixels a metre), the turn of `a` to `b` the sheet's rotation; the points must be distinct and the scale representable. With `b` due east of `a` and to the right on the image, up the image is the world's north (−Z) and east is +X; a sheet scanned sideways is turned by its points, never by a field of its own |
+| `image` | a PNG or JPEG path inside `assets/`, or a tile mosaic (below). Required unless the sheet has a vector layer |
+| `vector` | a layer object or a path to a JSON layer under the pack's `maps/` directory |
+| `body` | optional grid clip boundary, given as two opposite rectangle corners in increasing order or as a simple polygon of 3 to 256 vertices. Coordinates are whole-sheet image pixels with a raster, or world metres on a vector-only sheet |
+| `max_zoom_px_per_m` | optional positive limit in screen pixels per world metre, at most 4,096. The default is eight times the raster's pixels per metre, or eight screen pixels per metre on a vector-only sheet |
+| `world_to_image` | the sheet's transform: two points `a` and `b` in world metres (`[x, z]`) and where they lie on the image in pixels (`a_px`, `b_px`, u right, v down, the origin the image's top left). A similarity: the distance gives the scale (here 0.2 pixels a metre), the turn of `a` to `b` the sheet's rotation; the points must be distinct and the scale representable. With `b` due east of `a` and to the right on the image, up the image is the world's north (−Z) and east is +X; a sheet scanned sideways is turned by its points. Required with a raster. Vector-only maps derive their frame from their extent |
 | `grid.origin_m` | the south-west corner of an axis-aligned grid, `[x, z]` metres; required unless `world_to_grid` is given |
 | `grid.world_to_grid` | instead of `origin_m`, two distinct world points `a_m`, `b_m` (`[x, z]` metres) and their grid coordinates `a_grid`, `b_grid` (`[easting, northing]` metres). A similarity in east/north coordinates: rotation, uniform scale and offset; scale must be 0.9 to 1.1 inclusive. Both forms together are refused |
 | `grid.square_m` | the side of a grid square, metres, above 0 |
@@ -48,9 +51,13 @@ Only the last column may be narrower and only the last row may be shorter. Their
 heights must agree along the edge. Tile paths are relative to `assets/`. Each tile has at
 most 8192 pixels on either side. A sheet has at most 256 tiles and 134,217,728 nominal
 pixels (tile count × nominal width × nominal height). This caps its uncompressed RGBA8
-payload at 512 MiB on the GPU and 512 MiB in the sprite decode cache. Each 4096 × 4096 tile
-uses 64 MiB in each cache, plus its encoded asset bytes. The first draw can load all tiles
-of the selected sheet. Linear filtering clamps at tile edges, so at fractional sample
+base-level payload at 512 MiB on the GPU and 512 MiB in the sprite decode cache. GPU mip
+levels add at most a third to the base-level payload. A 4096 × 4096 tile uses 64 MiB in
+the decode cache and up to 85.33 MiB on the GPU, plus its encoded asset bytes. The first draw can load all tiles
+of the selected sheet. The sprite upload builds box-filtered mip levels on the CPU in linear
+light, with colour weighted by alpha. The chain stops when its shorter axis reaches one
+texel to stay within the memory cap. The renderer interpolates between mip levels to reduce
+aliasing when zoomed out. Linear filtering clamps at tile edges, so at fractional sample
 positions interpolated colours can differ from a single texture near a tile edge.
 
 The tile grid only places textures. Calibration, drawn grid lines, pan, zoom and tools use
@@ -71,24 +78,74 @@ are at integer multiples of `square_m` in that frame. For example:
          "square_m": 1000, "figures": 6}
 ```
 
+## Vector layers
+
+The vector layer lies over the raster when supplied. Coordinates in features are `[x, z]`
+in world metres. `extent_m` is the minimum and maximum corner in that order. On a
+vector-only map it defines a north-up sheet with a nominal scale of one pixel per metre.
+Features draw in ascending integer `layer` order (default 0), with ties drawn in file order.
+
+```json
+{
+  "name": "survey",
+  "grid": {"origin_m": [0, 100], "square_m": 20, "figures": 6},
+  "body": [[5, 5], [95, 95]],
+  "max_zoom_px_per_m": 6,
+  "vector": {
+    "extent_m": [[0, 0], [100, 100]],
+    "features": [
+      {"kind": "area", "outer": [[15, 15], [55, 15], [55, 65], [15, 65]],
+       "holes": [[[25, 25], [35, 25], [35, 35], [25, 35]]],
+       "fill": [0.2, 0.45, 0.35, 1], "outline": {"color": [0, 0, 0, 1], "width_px": 1}},
+      {"kind": "line", "points": [[5, 45], [50, 70], [95, 70]],
+       "color": [0.45, 0.25, 0.1, 1], "width_px": 1, "dash_m": 4}
+    ]
+  }
+}
+```
+
+- An `area` has an `outer` ring, optional `holes`, a `fill` and an optional `outline`
+  with `color` and `width_px`. The loader triangulates the polygon once.
+- A `line` has `points`, `color` and exactly one of `width_m` and `width_px`. A metre
+  width scales with zoom. A pixel width stays fixed. Optional `dash_m` gives the length
+  of each dash and gap in metres.
+- A `label` has `at`, `text`, and `size_px`, with optional `rotation_deg`, `color`,
+  `halo` (a colour and radius up to 8 screen pixels), `min_zoom` and `max_zoom`. The sheet must declare a
+  bitmap `font` with the label's characters. Nearest sampling and integer glyph scaling
+  preserve crisp edges. Zoom bounds use the same multiplier as the view.
+- A `point` has `at`, `image` (a licensed sprite path inside `assets/`) and `size_px`.
+  Each sheet can reference up to 64 distinct symbol images, each at most 512 pixels per
+  side and 2 MiB on disk.
+
+Colours use linear RGBA with channels from 0 to 1. A layer has at most 4,096 features,
+256 vertices per feature, 65,536 vertices and 131,072 drawing primitives in total. A label
+has at most 128 characters and a dashed line at most 2,048 dash intervals. An external
+layer file is at most 8 MiB. `map.list` includes the resolved `vector_extent_m` and the
+per-kind `vector_counts`.
+
 ## The view
 
 `MapView` is the world point under the middle of the picture, `[x, z]` metres, and the zoom, a
 multiplier of the sheet's own scale (1: one pixel of the image is one pixel of the picture). A
 zoom that is not above 0 means the whole sheet (`MapView::WHOLE`): `fit_zoom` fits it with a
 margin of 4 % (`FIT_MARGIN` 0.96). `resolve` keeps the view on the sheet: the zoom never under
-the fit nor over `ZOOM_MAX` (8), and the middle of the picture never leaves the image (a sheet
-that fits whole in a direction is centred on it). One notch of the wheel multiplies the zoom by
+the fit nor over the sheet's zoom limit, and the middle of the picture never leaves the
+sheet. A sheet that fits whole in a direction is centred on it. The limit caps the fit for
+vector-only sheets and sheets with an explicit world-scale limit. A legacy raster can
+still fit above its nominal limit on a large enough screen. One notch of the wheel multiplies the zoom by
 `ZOOM_STEP` (1.25) about the cursor (`zoomed`); a drag moves the paper with the cursor
 (`panned`). At fit the entire sheet stays centred. Zoom in to pan along an axis.
-Everything is laid out in image pixels and scaled by the zoom, so the grid, the
-lines drawn and the compass stay on the paper when the sheet is turned (`Screen`: a point of
+The sheet's coordinates follow its transform and zoom, so the grid, drawings and compass
+stay on the paper when the sheet is turned (`Screen`: a point of
 the world to the picture and back; `metres_per_px`).
 
 The picture: a dark table (`gamecraft/white.png`, the engine's own pixel, tinted), the sheet,
-its grid (a line every `square_m` from the origin, clipped to the image, a core that grows with
+the vector layer, its grid (a line every `square_m` from the origin, clipped to the
+sheet and to its `body` when supplied, a core that grows with
 the zoom; past 4096 lines every n-th is drawn), then the notes, the tools, the compass, the
-cursor's cross and its grid reference, bottom left. Readouts use the sheet's `font` if present,
+cursor's cross and grid reference. The reference stays at bottom left on a sheet with no
+body. With a body it appears near the cursor while it is inside the body, and is clipped
+to the body. Readouts use the sheet's `font` if present,
 else the **font of what the character carries** (the `font`
 of its first attachment's `held_view`, `held-weapon.md`): without either nothing is written.
 The window draws no text of its own.
