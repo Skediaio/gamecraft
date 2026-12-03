@@ -106,13 +106,14 @@ Built 2026-12-01 (M6 stage 3, on VisionCraft v0.2.2's linear-blend skinning). De
   (`MeshSkin`: a palette of the skin's joint count, 1 to 256 joints; a skin with more was
   refused by the reader and its primitives are rigid ones, said). `ModelData::skins` keeps the
   joints, their names and their inverse bind matrices.
-- **A character's model draws its skinned prims through skinned items**, one per skinned prim,
-  each with the row's instances (`add_skinned_item`); the rigid prims of the same model stay in
-  its level-of-detail item. A skinned item has one level and no cull distance in VisionCraft
-  v0.2.2: a character's body is drawn as itself at every distance, with no impostor and no
-  dissolve, and casts no shadow into the cached far cascade (it does in the near ones, and its
-  shadow follows its palette). So a skinned twin of a coarser level is left out, and a
-  character with a `draw_distance_m` has its rigid parts culled there and its skinned ones not.
+- **A character's model draws its skinned prims through skinned items**, one per skinned prim
+  and level of detail (`add_skinned_item`); the rigid prims of the same model stay in its
+  level-of-detail item. A skinned item has one level and no cull distance in VisionCraft
+  v0.2.5, so the engine chooses the level per character itself (*Levels of detail of skinned
+  meshes*): a character's body is drawn at every distance, with no impostor and no dissolve,
+  and casts no shadow into the cached far cascade (it does in the near ones, and its shadow
+  follows its palette). A character with a `draw_distance_m` has its rigid parts culled there
+  and its skinned ones not.
 - **A static skinned model** (a statue with a skin) draws its skinned prims in their bind pose
   as parts of its plain item, with their levels, their draw distance and the far levels, as a
   rigid twin's would; only a character's model is posed.
@@ -208,6 +209,11 @@ Built 2026-12-01 (M6 stage 3, on VisionCraft v0.2.2's linear-blend skinning). De
     frame (a matrix per node), about six partial rig solves (spine, head, two arms), no extra palette
     (the body's own is changed in place), no extra draw (the weapon is the draw it already was).
 - **Gear on the wearer** (built 2026-12-03, M6 (a)). See *Gear on the wearer* below.
+- **A rig checked at import** (since 2026-12-03, `skeleton.md`, *A rig checked at import*):
+  a character wearing a model whose rig is refused is the small magenta box with the reason in
+  `problems`, as an unreadable model is; one drawn with problems has them said at every sync.
+  `model.check` says the same of the file before it is worn. A joint map beside the file
+  (`<file>.joints.json`) is read with it.
 - **A picture and the live quality.** A still or a photo with a skinned item draws with skinned
   pipelines of the picture's own quality (VisionCraft v0.2.4). Until v0.2.4 the renderer made
   them for the live quality only, and `view.render` set the picture's quality for the picture
@@ -257,13 +263,59 @@ has none); `hides` is the union over what is worn. The inventory's container slo
   vest's torso hidden (the body's triangles fall); a rigid helmet's origin on `socket_head`,
   standing and crouched; `third_only` not drawn for the viewer; a model that does not fit named.
 
+## Levels of detail of skinned meshes
+
+Built 2026-12-03 (`gamecraft-render/src/skinned_lod.rs`, `tests/skinned_lod.rs`).
+
+- **The convention** is a rigid model's (`gamecraft_project::lod`): meshes named
+  `<name>_LOD0`, `<name>_LOD1`, ... (or `MSFT_lod`), every level skinned to the same skin.
+  Each level of each skinned prim is a skinned item of its own; all share the skeleton, so a
+  character has **one palette**, posed once per frame whatever its level.
+- **The distances** are a rigid model's too: the `model` component, then the file, then the
+  screen-size rule from the model's size (`lod::rule`). The level is chosen per character
+  from the distance between the camera and its bounding sphere, scaled by the quality's
+  distance share, with VisionCraft's own choice and hysteresis (`vc::lod::select`, 1 m either
+  way); a rigid item chooses per 8 m cell, a character for itself. Past the last end a
+  character keeps the coarsest level (a skinned item is never culled by distance).
+- **A level change is no rebuild.** The items of every level exist from the sync; each
+  frame a character's palette goes to the item of its level only. When a character changes
+  level, both items get their instance lists again with the palettes
+  (`set_skinned_instances`); otherwise each palette goes in its place. A model with one level
+  draws exactly as before. Gear on the skeleton chooses its level by its own model's levels
+  and distances, from its wearer's place.
+- **Not done**: a lower palette rate far away (it would save the upload, not the pose, which
+  is the larger cost), and a rigid far level or impostor for a skinned body.
+- **Measured** (`a_squad_far_away_submits_a_share_of_its_triangles`, a picture of 1280 x 720,
+  the triangles of the view pass less the empty world's): the mannequin as committed against
+  the mannequin with a second level built in the test (each region clustered on a 5 cm grid:
+  10 088 and 2 092 triangles; the committed mannequin has one level, as Blender is not where
+  the test runs; software Vulkan, 2026-12-03):
+
+  | characters | distance | before: triangles, draws | after: triangles, draws | after: at LOD0 / LOD1 |
+  |---|---|---|---|---|
+  | 1 | near (4 m) | 10 088, 45 | 10 088, 45 | 1 / 0 |
+  | 1 | mid (20 m) | 10 088, 39 | 2 092, 39 | 0 / 1 |
+  | 1 | far (60 m) | 10 088, 36 | 2 092, 36 | 0 / 1 |
+  | 10 | near | 100 880, 45 | 100 880, 45 | 10 / 0 |
+  | 10 | mid | 100 880, 39 | 20 920, 39 | 0 / 10 |
+  | 10 | far | 100 880, 36 | 20 920, 36 | 0 / 10 |
+  | 50 | near | 504 400, 45 | 392 456, 50 | 36 / 14 |
+  | 50 | mid | 504 400, 39 | 104 600, 39 | 0 / 50 |
+  | 50 | far | 504 400, 36 | 104 600, 36 | 0 / 50 |
+
+  Asserted: up close with one row the counts are equal; mid and far, at most a third of the
+  triangles and no more draws; mixed levels, at most one more draw per region. A skinned item
+  is not culled to the view, so every body's triangles count whether it is in the picture or
+  not. The body changes level at the rigid rule's 7.685 m, held 0.5 m past it and 0.5 m inside
+  it, with no rebuild.
+
 ## What is not here yet
 
 - **Gear from the inventory**: the container slot with `worn: true` will fill the worn list
-  (*Gear on the wearer*); nothing links them yet. The strict import check of a gear file's rig
-  is the model check command (M6 (b), (d)).
-- **The first-person body**, **foot IK**, **levels of detail of skinned meshes** (a rigid far
-  level: a skinned item draws to any distance today), and the commands (`anim.clips`,
+  (*Gear on the wearer*); nothing links them yet. A gear file's rig is checked at import and by
+  `model.check` (*A rig checked at import* in `skeleton.md`).
+- **The first-person body**, **foot IK**, a rigid far level or impostor of a skinned body (its
+  levels of detail are built: *Levels of detail of skinned meshes*), and the commands (`anim.clips`,
   `anim.state`, `anim.play`, `anim.stop`, `anim.pose`). Each is a stage of M6 (`roadmap.md`).
 - **Prone locomotion** of the body (`prone_idle`, `crawl`): not authored; a prone
   character is drawn still in its stance pose, and the two fallback sentences are said at load.

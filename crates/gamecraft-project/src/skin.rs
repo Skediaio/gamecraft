@@ -55,7 +55,7 @@ const MAX_NAMED_UNNAMED: usize = 10;
 pub const MAX_ANIMATION_SAMPLERS: usize = 4096;
 /// Whether a matrix is the identity, as [`Skin::bind_is_rest`] asks: each element within this
 /// relative tolerance of the identity's (the file gives single precision).
-const IDENTITY_TOLERANCE: f64 = 1e-4;
+pub const IDENTITY_TOLERANCE: f64 = 1e-4;
 
 /// A 4 x 4 matrix, column-major, as glTF gives them ([`crate::model::IDENTITY`]).
 type Matrix = [f64; 16];
@@ -105,7 +105,21 @@ pub struct VertexSkin {
     /// The most influences (weights above 0) a vertex of the primitive has in its file, over
     /// every set, before they were folded into [`INFLUENCES`].
     pub influences: usize,
+    /// How many vertices have no weight at all in the file (every weight 0 or negative): they
+    /// go to joint 0 ([`crate::rig_check`] says so).
+    pub unweighted: usize,
+    /// How many vertices have weights, over every set, whose sum in the file is further from 1
+    /// than [`WEIGHT_SUM_TOLERANCE`]: they are renormalised.
+    pub off_sum: usize,
+    /// How many vertices have more than [`INFLUENCES`] weights above 0 in the file: the
+    /// lightest are dropped.
+    pub over_four: usize,
 }
+
+/// How far the sum of a vertex's weights in its file may be from 1 before it counts in
+/// [`VertexSkin::off_sum`]: a hundredth, more than the rounding of weights stored as bytes
+/// (1/255 per weight).
+pub const WEIGHT_SUM_TOLERANCE: f64 = 0.01;
 
 /// What the skins of a model's file gave, read once for both of its readers ([`read`]).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -512,7 +526,7 @@ fn node_label(nodes: &[gltf::Node<'_>], index: usize) -> String {
 }
 
 /// Whether `m` is the identity, within [`IDENTITY_TOLERANCE`].
-fn is_identity(m: &Matrix) -> bool {
+pub(crate) fn is_identity(m: &Matrix) -> bool {
     IDENTITY
         .iter()
         .zip(m.iter())
@@ -528,6 +542,42 @@ impl Skeleton {
         let skin = self.skins.get(self.node_skins.get(&node).copied()?)?;
         let vertices = self.vertices.get(&(node, primitive))?;
         Some((skin, vertices))
+    }
+
+    /// Every skinned primitive that was read: the node that shows it, the primitive's index
+    /// in the file, the index of its skin in the file and its vertices, in a stable order.
+    pub fn primitives(&self) -> impl Iterator<Item = (usize, usize, usize, &VertexSkin)> + '_ {
+        self.vertices
+            .iter()
+            .filter_map(|(&(node, primitive), vertices)| {
+                let skin = self.node_skins.get(&node).copied()?;
+                Some((node, primitive, skin, vertices))
+            })
+    }
+
+    /// The palette rows of the skin whose index in the file is `skin` that a vertex of one of
+    /// its primitives uses with a weight above 0 (after the four heaviest are kept).
+    pub fn weighted_joints(&self, skin: usize) -> BTreeSet<usize> {
+        let mut out = BTreeSet::new();
+        for (_, _, of, vertices) in self.primitives() {
+            if of != skin {
+                continue;
+            }
+            for (js, ws) in vertices.joints.iter().zip(&vertices.weights) {
+                for (j, w) in js.iter().zip(ws.iter()) {
+                    if *w > 0.0 {
+                        out.insert(usize::from(*j));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// The parent of the node `node` in the file's node tree (the last node that lists it);
+    /// `None` for a root or a node the file does not have.
+    pub fn parent_of(&self, node: usize) -> Option<usize> {
+        self.hierarchy.parent(node)
     }
 
     /// The bind-pose positions of the vertices `positions` of the primitive `primitive` shown
@@ -851,12 +901,25 @@ where
         joints: Vec::with_capacity(positions),
         weights: Vec::with_capacity(positions),
         influences: 0,
+        unweighted: 0,
+        off_sum: 0,
+        over_four: 0,
     };
     let mut most = 0usize;
     for (v, (raw, used)) in raw.into_iter().enumerate() {
         // What the file gives, before the four heaviest are kept: more than four says the
         // rest was dropped.
-        most = most.max(raw.iter().take(used).filter(|&&(_, w)| w > 0.0).count());
+        let given = raw.iter().take(used).filter(|&&(_, w)| w > 0.0).count();
+        most = most.max(given);
+        let raw_sum: f64 = raw.iter().take(used).map(|&(_, w)| w.max(0.0)).sum();
+        if given == 0 {
+            out.unweighted = out.unweighted.saturating_add(1);
+        } else if (raw_sum - 1.0).abs() > WEIGHT_SUM_TOLERANCE {
+            out.off_sum = out.off_sum.saturating_add(1);
+        }
+        if given > INFLUENCES {
+            out.over_four = out.over_four.saturating_add(1);
+        }
         let kept = fold(&raw, used);
         let sum: f64 = kept.iter().map(|&(_, w)| w).sum();
         if !sum.is_finite() {

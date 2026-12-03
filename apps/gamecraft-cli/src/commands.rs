@@ -210,7 +210,7 @@ fn run_steps(
     Ok(first_failure)
 }
 
-fn size_of(text: &str) -> Result<(u32, u32), CliError> {
+pub fn size_of(text: &str) -> Result<(u32, u32), CliError> {
     let bad = || {
         CliError::Usage(format!(
             "`--size {text}` must be WIDTHxHEIGHT in pixels, e.g. 1280x720"

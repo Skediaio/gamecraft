@@ -18,6 +18,7 @@ Subcommands:
   new        Write an empty world file
   project    Make, open, describe, export and query a project folder (packs, layers, mods)
   asset      Move a project's embedded model images into its texture store (reimport)
+  model      Check one model file: what the engine will do with it (model check)
   serve      JSON-lines server on stdin and stdout, for scripts
   mcp        Model Context Protocol server on stdin and stdout, for agents
   help       This text; `help <subcommand>` explains one
@@ -173,6 +174,23 @@ index into DIR/.gamecraft-index.
 Options:
   --path P     Only this model of the pack, by its path inside assets/ (models/crate.glb)
   --dry-run    Answer only: say what would be written, removed and saved, and change nothing";
+
+pub const MODEL: &str = "\
+Usage: gamecraft-cli model check FILE [--picture PNG] [--size WxH]
+
+Loads one model file (.glb, or .gltf with its files beside it) headlessly and prints what the
+engine will do with it, the command model.check's JSON: its nodes, sockets, clips and levels of
+detail, each skin against the canonical skeleton (joints missing, extra and under another
+parent, a bind pose that is not the rest pose, vertices without weights, weights that do not sum
+to one, more than four influences, per mesh), its materials and textures, the extensions read and
+left out, problems in sentences and a verdict: ok, drawn_with_problems or refused (what a
+character wearing it is drawn as; refused is the magenta box). A joint map beside the model
+(FILE.joints.json, {\"their_name\": \"canonical_name\"}) is applied first.
+
+Options:
+  --picture PNG   Draw the model on a character too and write the picture there (needs a GPU;
+                  without one the answer says the picture was skipped)
+  --size WxH      The picture's size (default 640x480)";
 
 pub const SERVE: &str = "\
 Usage: gamecraft-cli serve [--automation-read-root DIR] [--automation-write-root DIR]

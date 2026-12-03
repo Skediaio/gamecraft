@@ -854,8 +854,7 @@ its instances' palettes each frame; and the body has procedural locomotion clips
 walks, runs, crouches and lies as the simulation has it (`design/characters.md`, *Drawing*).
 **Open:** gear bound by name to the wearer's skeleton and rigid gear on bone sockets that
 follow their joint (the palette remap by name is ready), the hidden-under-layer rules, the
-first-person body, foot IK, levels of detail of skinned meshes (a skinned item draws to any
-distance today), retargeted mocap for the clips, and `anim.*`.
+first-person body, foot IK, retargeted mocap for the clips, and `anim.*`.
 
 **Done 2026-12-03: (a) gear on the wearer and (e) the weapon pose** (`design/characters.md`,
 *Gear on the wearer* and *The weapon pose*): the worn list `model.wears`, skinned gear on the
@@ -866,9 +865,16 @@ support hand on `socket_handguard`. Left of this paragraph: (b), (c), (d).
 **Next, aimed at a showcase release on 2026-12-05** (asked for by the sandbox game on
 2026-12-03, which builds its soldiers' bodies and gear on the canonical skeleton against that
 date): (a) gear skinned to the wearer's skeleton by joint name, rigid gear on bone sockets
-that follow their joint, and the hidden-under-layer rules; (b) a rig checked against the
-canonical skeleton at import, refused or mapped by name; (c) levels of detail of skinned
-meshes; (d) the model check command; (e) an upper-body weapon pose (at the hip, raised when
+that follow their joint, and the hidden-under-layer rules; ~~(b) a rig checked against the
+canonical skeleton at import, refused or mapped by name~~ done 2026-12-03 (`design/skeleton.md`,
+*A rig checked at import*: joints matched by name after a joint map beside the file, weighted
+extra joints follow their nearest canonical ancestor, a rig without a canonical root or with
+less than half its weighted joints matched is the magenta box with its reason); ~~(c) levels
+of detail of skinned meshes~~ done 2026-12-03 (`design/characters.md`, *Levels of detail of
+skinned meshes*: the `_LOD<n>` convention, the rigid distances and hysteresis, one palette per
+character, no rebuild on a change; the mannequin's second level is built in a test, not yet by
+its Blender script); ~~(d) the model check command~~ done 2026-12-03 (`model.check`,
+`gamecraft-cli model check FILE`); (e) an upper-body weapon pose (at the hip, raised when
 aiming, following the simulation's aim pitch and the stance) with the weapon in the right hand
 by its grip and the support hand placed by the two-bone solver on the weapon's
 `socket_handguard`; a weapon without that socket is held in the right hand only and the
@@ -922,15 +928,18 @@ Open, in this order:
   MikkTSpace tangents when it is missing; a warning that names the file, the mesh and the
   feature for anything left out (an unread extension, a `data:` URI, WebP/KTX2, Draco or
   meshopt), never a silent grey or placeholder result.
-- **A model check command**: one command (and a CLI subcommand) that loads a single model
-  file headlessly and reports what the engine will do with it: nodes, sockets, clips, the
-  skin against the canonical skeleton (missing or extra joints by name, a rest pose that is
-  not the identity, vertices without weights, weights that do not sum to one, more than four
-  influences, counted per mesh), the materials and extensions read and left out, and a
-  picture.
-- **Skinned import on the canonical skeleton**: drawing skinned meshes (the skinned walk of
-  2026-12-01 is the start), the canonical names checked at import, and a refusal or a named
-  mapping for a rig that does not match, instead of drawing it as today.
+- ~~**A model check command**~~ done 2026-12-03: `model.check {path, picture?}` (a host
+  command, native only) and `gamecraft-cli model check FILE [--picture PNG]` load a single
+  model file headlessly and report what the engine will do with it: nodes, sockets, clips,
+  levels, each skin against the canonical skeleton (missing, extra and re-parented joints, a
+  bind pose that is not the rest pose, vertices without weights, weights that do not sum to
+  one, more than four influences, counted per mesh), the materials and textures, the
+  extensions read and left out, `problems` and a verdict (`ok`, `drawn_with_problems`,
+  `refused`), and a picture of it worn by a character where a renderer is.
+- ~~**Skinned import on the canonical skeleton**~~ done 2026-12-03: the canonical names are
+  checked at import by the code `model.check` runs (`design/skeleton.md`, *A rig checked at
+  import*), a rig that does not match is refused (the magenta box with its reason) or mapped
+  by name through `<file>.joints.json`, and the two agree on every test fixture.
 - ~~**Named clips driven by the simulation**~~ done 2026-12-02 (`design/clips.md`): a play
   names any clip of the model (`WorldRenderer::play`); a launcher's events map to the agreed
   names (`fire`; `reload_empty` when the model has it, else `reload`; `dry`;

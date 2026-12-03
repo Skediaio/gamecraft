@@ -22,6 +22,7 @@ use crate::locomotion::ClipInfo;
 use crate::rig::{CharacterRig, wearable};
 use gamecraft_project::lod::{self, Levels, LodSource};
 use gamecraft_project::model::{check_accessor, check_primitive, decode_uri, open};
+use gamecraft_project::rig_check::{self, RigCheck, Verdict};
 use gamecraft_project::skin;
 use glam::{Mat3, Mat4, Vec3};
 use std::collections::{BTreeMap, BTreeSet};
@@ -157,6 +158,11 @@ pub struct SkinData {
     /// Whether the bind pose is the rest pose: the vertices are, in the bind pose, where the
     /// file has them, and a palette of identity matrices draws them unchanged.
     pub bind_is_rest: bool,
+    /// The joint each row of the palette follows on a wearer, by name, in the order of
+    /// [`SkinData::joints`]: its canonical name (after the joint map), the nearest canonical
+    /// joint above an extra joint, else its own name
+    /// ([`gamecraft_project::rig_check::RigCheck::follows`]).
+    pub follows: Vec<String>,
 }
 
 /// A model read into plain CPU data.
@@ -186,6 +192,10 @@ pub struct ModelData {
     /// What the file declares in `asset.extras.gamecraft.gear.hides`: the nodes of the wearer
     /// not drawn while it wears the model ([`gamecraft_project::skin::gear_hides`]).
     pub gear_hides: Vec<String>,
+    /// Each skin checked against the canonical skeleton ([`gamecraft_project::rig_check`]):
+    /// what a character wearing the model is drawn as ([`ModelData::rig_verdict`]). Empty for
+    /// a model without skins.
+    pub rig_checks: Vec<RigCheck>,
     /// The materials (the last one is glTF's default, for primitives without one).
     pub materials: Vec<ModelMaterial>,
     /// Encoded (PNG or JPEG) bytes per glTF image.
@@ -504,6 +514,20 @@ fn node_trs(t: &gltf::scene::Transform) -> keyframes::Trs {
 }
 
 impl ModelData {
+    /// What a character wearing the model is drawn as: the worst verdict of its skins'
+    /// checks ([`ModelData::rig_checks`]); `ok` for a model without skins.
+    pub fn rig_verdict(&self) -> Verdict {
+        rig_check::verdict_of(&self.rig_checks)
+    }
+
+    /// What the checks of its skins say is wrong, one sentence each (empty for `ok`).
+    pub fn rig_problems(&self) -> Vec<String> {
+        self.rig_checks
+            .iter()
+            .flat_map(|c| c.problems.iter().cloned())
+            .collect()
+    }
+
     /// Triangles of the finest level that draws (every triangle of a model without levels).
     pub fn triangles(&self) -> usize {
         self.triangles_at(0).unwrap_or(0)
@@ -597,6 +621,20 @@ pub fn parse_parts(
     resource: &dyn Fn(&str) -> Option<Vec<u8>>,
     hidden: &[String],
     parts: &[String],
+) -> Result<ModelData, String> {
+    parse_mapped(bytes, resource, hidden, parts, None)
+}
+
+/// [`parse_parts`] with the bytes of the joint map file beside the model, when there is one
+/// ([`gamecraft_project::rig_check::JOINT_MAP_SUFFIX`]): its entries are applied before the
+/// skins are checked against the canonical skeleton ([`ModelData::rig_checks`]) and the rig
+/// is read by name. A joint map that cannot be read is a problem of the check.
+pub fn parse_mapped(
+    bytes: &[u8],
+    resource: &dyn Fn(&str) -> Option<Vec<u8>>,
+    hidden: &[String],
+    parts: &[String],
+    joint_map: Option<&[u8]>,
 ) -> Result<ModelData, String> {
     let (doc, blob) = open(bytes)?;
     let mut buffers: Vec<Option<Vec<u8>>> = Vec::new();
@@ -717,6 +755,32 @@ pub fn parse_parts(
         .then(|| skin::read(&doc, &visits, &data));
     // Per skin of the file, where it is in `out.skins` (`None`: refused, or none).
     let mut skin_at: Vec<Option<usize>> = Vec::new();
+    // Each skin checked against the canonical skeleton, after the joint maps: the file's own
+    // and the one beside it ([`rig_check`]); the same check `model.check` makes.
+    let mut map_problems = Vec::new();
+    let joint_map = match joint_map.map(|b| rig_check::read_joint_map(b, &mut map_problems)) {
+        Some(Ok(map)) => map,
+        Some(Err(why)) => {
+            map_problems.push(format!("the joint map beside it is not applied: {why}"));
+            BTreeMap::new()
+        }
+        None => BTreeMap::new(),
+    };
+    let checks: Vec<RigCheck> = skeleton
+        .as_ref()
+        .map(|s| {
+            let mut checks = rig_check::check(&doc, s, json, &joint_map, "the model");
+            if let Some(first) = checks.first_mut()
+                && !map_problems.is_empty()
+            {
+                first.problems.extend(map_problems.iter().cloned());
+                if first.verdict == Verdict::Ok {
+                    first.verdict = Verdict::DrawnWithProblems;
+                }
+            }
+            checks
+        })
+        .unwrap_or_default();
     if let Some(skeleton) = &skeleton {
         warnings.extend(skeleton.warnings.iter().cloned());
         warnings.extend(skeleton.refused.values().cloned());
@@ -733,7 +797,19 @@ pub fn parse_parts(
             if let Some(at) = skin_at.get_mut(mine.index) {
                 *at = Some(out.skins.len());
             }
+            let check = checks.iter().find(|c| c.skin == mine.index);
+            let follows = mine
+                .joints
+                .iter()
+                .enumerate()
+                .map(|(row, &n)| {
+                    check
+                        .and_then(|c| c.follows.get(row).cloned().flatten())
+                        .unwrap_or_else(|| name_of(n))
+                })
+                .collect();
             out.skins.push(SkinData {
+                follows,
                 index: mine.index,
                 name: mine.name.clone(),
                 joints: mine.joints.clone(),
@@ -960,7 +1036,7 @@ pub fn parse_parts(
                     .to_string(),
             ),
             Some(animation) => {
-                let names = skin::name_map(json, skin.index);
+                let names = rig_names(json, skin.index, &checks);
                 let info: Vec<(String, ClipInfo)> = skin::clip_extras(json)
                     .into_iter()
                     .map(|(name, said)| {
@@ -988,13 +1064,27 @@ pub fn parse_parts(
             Ok(rig) => out.rig = Some(rig),
             Err(why) => out.rig_missing = Some(why),
         }
-        out.wearable = wearable(skin, &skin::name_map(json, skin.index));
+        out.wearable = wearable(skin, &rig_names(json, skin.index, &checks));
     }
+    out.rig_checks = checks;
     out.gear_hides = skin::gear_hides(json);
     out.animation = animation;
     out.reticles = reticles;
     out.warnings = warnings;
     Ok(out)
+}
+
+/// The name map a rig is read by ([`CharacterRig::of`]): the skin's own
+/// `extras.gamecraft.humanoid`, with what the check found through the joint map beside the
+/// model added where the file's says nothing.
+fn rig_names(json: &[u8], skin: usize, checks: &[RigCheck]) -> BTreeMap<String, String> {
+    let mut names = skin::name_map(json, skin);
+    if let Some(check) = checks.iter().find(|c| c.skin == skin) {
+        for (canonical, own) in rig_check::canonical_to_own(check) {
+            names.entry(canonical).or_insert(own);
+        }
+    }
+    names
 }
 
 /// A decoded image: RGBA8, rows top to bottom.

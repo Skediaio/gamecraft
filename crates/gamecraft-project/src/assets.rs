@@ -296,6 +296,13 @@ pub fn check_assets(source: &PackSource) -> Result<Vec<PackAsset>, ProjectError>
             }
             list.push((inside, field, index));
         }
+        // A joint map beside the model (`docs/design/skeleton.md`, *A rig checked at import*)
+        // belongs to it: handed over with it, without a record of its own.
+        let joint_map = format!("{asset}{}", crate::rig_check::JOINT_MAP_SUFFIX);
+        if plain.contains_key(&joint_map) {
+            covered.insert(joint_map.clone());
+            list.push((joint_map, "joint_map", 0));
+        }
         parts.insert(asset.clone(), list);
     }
     for (asset, record_file) in &records {

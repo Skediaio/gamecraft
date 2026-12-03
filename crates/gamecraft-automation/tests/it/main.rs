@@ -21,6 +21,7 @@ mod heightmap;
 mod journal;
 mod map;
 mod mcp;
+mod model_check;
 mod open_oracle;
 mod projects;
 mod protocol;

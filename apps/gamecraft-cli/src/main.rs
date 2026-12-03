@@ -1,6 +1,7 @@
 //! `gamecraft-cli`: the command line of GameCraft. One binary that builds a
 //! [`gamecraft_automation::Host`], gives it a renderer and a project index and exposes it as
-//! subcommands: `run`, `play`, `replay`, `render`, `info`, `new`, `project`, `asset`, `commands`,
+//! subcommands: `run`, `play`, `replay`, `render`, `info`, `new`, `project`, `asset`, `model`,
+//! `commands`,
 //! and the two servers `serve` and `mcp`.
 //!
 //! Shaped after 3DCraft's `craft3d-cli` and VisionCraft's `visioncraft-cli` (MIT): results as
@@ -17,6 +18,7 @@ mod commands;
 mod gpu;
 mod help;
 mod index;
+mod model;
 mod project;
 mod script;
 
@@ -55,6 +57,7 @@ fn dispatch(raw: &[String]) -> Res {
         "new" => commands::new(rest),
         "project" => project::project(rest),
         "asset" => asset::asset(rest),
+        "model" => model::model(rest),
         "serve" => commands::serve(rest, false),
         "mcp" => commands::serve(rest, true),
         other if other.starts_with('-') => {
@@ -65,7 +68,7 @@ fn dispatch(raw: &[String]) -> Res {
         other => {
             return Err(CliError::Usage(format!(
                 "unknown subcommand `{other}`; the subcommands are: commands, run, info, render, \
-                 play, replay, new, project, asset, serve, mcp, help"
+                 play, replay, new, project, asset, model, serve, mcp, help"
             )));
         }
     };
@@ -90,6 +93,7 @@ fn sub_help(name: &str) -> Option<&'static str> {
         "new" => help::NEW,
         "project" => help::PROJECT,
         "asset" => help::ASSET,
+        "model" => help::MODEL,
         "serve" => help::SERVE,
         "mcp" => help::MCP,
         _ => return None,
