@@ -628,7 +628,7 @@ mod tests {
         assert_eq!(&out[6..10], &[0.5, -0.25, 0.0, 0.0]);
         assert!(mixer.voices.is_empty(), "both ended");
         let (l, r) = pan_gains(0.0);
-        assert!((l - 0.7071).abs() < 1e-3 && (r - l).abs() < 1e-6);
+        assert!((l - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-3 && (r - l).abs() < 1e-6);
     }
 
     #[test]
