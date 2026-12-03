@@ -1694,11 +1694,11 @@ pub struct WorldRenderer {
     /// host handed them over ([`Self::set_hands`]): a character not named here is on its
     /// document's `active` slot, switching nothing.
     hands: BTreeMap<EntityId, Hands>,
-    /// The character groups whose instances [`Self::place_held`] put on the held frame for
-    /// the frame being drawn (their lists hold that frame, the kick of a shot included): the
+    /// The character group and listed instance pairs [`Self::place_held`] put on the held
+    /// frame for the frame being drawn (their frames include the kick of a shot): the
     /// dots of their optics ([`Self::reticle_dots`]) are taken from there. Empty when nothing
     /// is held.
-    held_groups: Vec<usize>,
+    held_groups: Vec<(usize, usize)>,
     /// The muzzle of the held weapon in the world at the last frame placed: where its flash
     /// shows; `None` when nothing is held or its muzzle is not known, and the flash of the
     /// hidden character then has no quad.
@@ -2761,7 +2761,7 @@ impl WorldRenderer {
     /// character holds is taken from the lists [`Self::place_held`] wrote this frame, where
     /// the item draws it (the eye is within the lens when it aims). Only the rows whose asset
     /// declares a reticle are looked at ([`Built::reticles`]).
-    fn reticle_dots(
+    pub fn reticle_dots(
         &self,
         camera: &Camera,
         aspect: f64,
@@ -2818,7 +2818,6 @@ impl WorldRenderer {
                 ) else {
                     continue;
                 };
-                let held = held_groups.contains(&g);
                 let mut frames = Vec::new();
                 for (at, &id) in group.ids.iter().enumerate() {
                     let Some(mount) = group.mounts.get(at) else {
@@ -2830,8 +2829,8 @@ impl WorldRenderer {
                         if mount.is_own() {
                             continue;
                         }
-                        if held
-                            && let Some(listed) = group.listed_at(at)
+                        if let Some(listed) = group.listed_at(at)
+                            && held_groups.contains(&(g, listed))
                             && let Some(&frame) = group.instances.get(listed)
                         {
                             frames.push((id, frame, true));
@@ -3045,10 +3044,12 @@ impl WorldRenderer {
         let aspect = f64::from(self.size.0) / f64::from(self.size.1);
         let cascades = live_quality(self.quality, self.shadow_filter).cascades;
         let (view, proj, eye) = self.aim(camera, aspect, time_s, self.lod_scale, cascades);
+        self.restore_poses();
         self.place_held(camera, time_s);
         self.place_tracers();
+        let bone_frames = self.skin(time_s);
         self.pose(time_s);
-        self.skin(time_s);
+        self.restore_bone_frames(bone_frames);
         self.show_flashes(time_s, view, eye);
         self.place_far_cells(eye, self.lod_scale, false);
         self.place_reticle_dots(camera, aspect, self.size.1, time_s);
@@ -3396,7 +3397,7 @@ impl WorldRenderer {
     /// character's clips run from the picture before, by at most [`POSE_DT_MAX_S`], so a pause
     /// or a hitch does not make them race on. Nothing is drawn for a palette VisionCraft
     /// refuses: said, and the item stays as it was.
-    fn skin(&mut self, time_s: f64) {
+    fn skin(&mut self, time_s: f64) -> Vec<(usize, usize, Mat4)> {
         let dt = self
             .last_time_s
             .map_or(0.0, |before| (time_s - before).min(POSE_DT_MAX_S));
@@ -3480,7 +3481,8 @@ impl WorldRenderer {
         // Gear on the skeleton: each entry with its wearer's palette, by joint name. What is
         // mounted on a bone socket of a posed body follows the joint: the socket's frame in
         // the body, moved by how far the joint moved from its rest and by the body's fit.
-        for group in &characters {
+        let mut bone_frames = Vec::new();
+        for (group_index, group) in characters.iter().enumerate() {
             let Some(row) = group.model.and_then(|i| built.models.get(i)) else {
                 continue;
             };
@@ -3634,13 +3636,21 @@ impl WorldRenderer {
                     continue;
                 };
                 for item in &group.items {
-                    renderer.set_instance(item.item, listed, frame);
+                    if let Some(index) = item.order.get(listed) {
+                        renderer.set_instance(item.item, *index as usize, frame);
+                    }
                 }
-                if let Some(row) = group.model.and_then(|i| built.models.get_mut(i))
-                    && let Some(slot) = row.instances.get_mut(listed)
-                {
-                    *slot = frame;
-                }
+                bone_frames.push((group_index, listed, frame));
+            }
+        }
+        let mut restore = Vec::new();
+        for (group, listed, frame) in bone_frames {
+            if let Some(instance) = characters
+                .get_mut(group)
+                .and_then(|group| group.instances.get_mut(listed))
+            {
+                restore.push((group, listed, *instance));
+                *instance = frame;
             }
         }
         for group in &mut characters {
@@ -3663,6 +3673,20 @@ impl WorldRenderer {
             );
             if !self.problems.contains(&line) {
                 self.problems.push(line);
+            }
+        }
+        restore
+    }
+
+    fn restore_bone_frames(&mut self, frames: Vec<(usize, usize, Mat4)>) {
+        for (group, listed, frame) in frames {
+            if let Some(instance) = self
+                .built
+                .characters
+                .get_mut(group)
+                .and_then(|group| group.instances.get_mut(listed))
+            {
+                *instance = frame;
             }
         }
     }
@@ -3816,7 +3840,7 @@ impl WorldRenderer {
                     .collect::<Vec<_>>()
             })
             .collect();
-        self.held_groups = moved.iter().map(|(g, _, _)| *g).collect();
+        self.held_groups = moved.iter().map(|(g, at, _)| (*g, *at)).collect();
         let Self {
             renderer,
             built,
@@ -3831,7 +3855,9 @@ impl WorldRenderer {
                 if let Some(index) = item.order.get(at) {
                     renderer.set_instance(item.item, *index as usize, matrix);
                     // Placed afresh: a pose of the frame before has nothing to put back.
-                    posed.retain(|(moved, _, _)| *moved != item.item);
+                    posed.retain(|(moved, old_index, _)| {
+                        *moved != item.item || *old_index != *index
+                    });
                 }
             }
             if let Some(slot) = group.instances.get_mut(at) {
@@ -3845,16 +3871,19 @@ impl WorldRenderer {
         }
     }
 
-    /// Puts back every instance a play or a kick moved at the frame before, then moves those
-    /// of the plays that show at `time_s` and of the kicks then: the parts that move with an
+    /// Puts back every instance a play or a kick moved at the frame before.
+    fn restore_poses(&mut self) {
+        for (item, index, rest) in std::mem::take(&mut self.posed) {
+            self.renderer.set_instance(item, index as usize, rest);
+        }
+    }
+
+    /// Moves instances of the plays that show at `time_s` and of the kicks then: the parts that move with an
     /// animated node by the clip, from where it stands `time_s` after its start (fitted to
     /// the simulation's duration, [`playback::fit`]), and what fired a shot by its kick. A
     /// clip that has not started, or that no model of the entity has, draws nothing; a play
     /// whose every clip is over is forgotten.
     fn pose(&mut self, time_s: f64) {
-        for (item, index, rest) in std::mem::take(&mut self.posed) {
-            self.renderer.set_instance(item, index as usize, rest);
-        }
         let Self {
             renderer,
             built,
@@ -4030,26 +4059,52 @@ impl WorldRenderer {
                     let Some(node) = node_of(animation, &part.node) else {
                         continue;
                     };
-                    let switching_node = row.slot.is_some_and(|slot| {
+                    let switch_play = row.slot.and_then(|slot| {
                         hands
                             .get(entity)
                             .and_then(|hands| hands.switching)
                             .filter(|switch| switch.progress.is_finite() && switch.held() == slot)
-                            .is_some_and(|switch| {
-                                let (name, _) = switch_clip(switch);
+                            .and_then(|switch| {
+                                let (name, phase) = switch_clip(switch);
                                 animation
                                     .clip(name)
                                     .and_then(|i| animation.clips.get(i))
-                                    .is_some_and(|clip| {
-                                        clip.channels.iter().any(|channel| channel.node == node)
-                                    })
+                                    .map(|clip| (clip, phase))
                             })
                     });
+                    let switching_node = switch_play
+                        .is_some_and(|(clip, _)| clip.channels.iter().any(|ch| ch.node == node));
                     if switching_node || playing_node(playback, *entity, animation, node, time_s) {
                         continue;
                     }
                     let held =
                         keyframes::sample(&animation.rig, clip, f64::from(clip.duration), false);
+                    let held = if let Some((switch, phase)) = switch_play {
+                        let mut combined = keyframes::sample(
+                            &animation.rig,
+                            switch,
+                            f64::from(switch.duration) * phase,
+                            false,
+                        );
+                        for channel in &clip.channels {
+                            if switch.channels.iter().any(|ch| ch.node == channel.node) {
+                                continue;
+                            }
+                            let (Some(from), Some(to)) =
+                                (held.get(channel.node), combined.get_mut(channel.node))
+                            else {
+                                continue;
+                            };
+                            match channel.path {
+                                keyframes::Path::Translation => to.translation = from.translation,
+                                keyframes::Path::Rotation => to.rotation = from.rotation,
+                                keyframes::Path::Scale => to.scale = from.scale,
+                            }
+                        }
+                        combined
+                    } else {
+                        held
+                    };
                     let space = animation.rig.space(&held);
                     for item in row.items {
                         let Some(mover) = mover_of(m, item) else {
@@ -4378,10 +4433,12 @@ impl WorldRenderer {
             1.0,
             vc::Quality::HIGH.cascades,
         );
+        self.restore_poses();
         self.place_held(&request.camera, request.time_s);
         self.place_tracers();
+        let bone_frames = self.skin(request.time_s);
         self.pose(request.time_s);
-        self.skin(request.time_s);
+        self.restore_bone_frames(bone_frames);
         self.show_flashes(request.time_s, view, eye);
         // A picture is settled: every far cell by its distance alone, at the highest quality.
         self.place_far_cells(eye, 1.0, true);

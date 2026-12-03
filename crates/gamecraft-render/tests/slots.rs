@@ -190,6 +190,25 @@ fn sidearm() -> Vec<u8> {
     )
 }
 
+fn parented_sidearm(animated: bool) -> Vec<u8> {
+    glb_parented_clips(
+        &[
+            Part::empty("slide_parent", [0.0, 0.0, 0.0]),
+            Part::cube("slide", [0.0, 0.0, -0.07], [0.03, 0.035, 0.17], SIDEARM),
+        ],
+        &[
+            (
+                "holster",
+                "slide_parent",
+                [0.0, 0.0, 0.0],
+                [if animated { 0.08 } else { 0.0 }, 0.0, 0.0],
+            ),
+            ("slide_open", "slide", [0.0, 0.0, -0.07], [0.0, 0.08, -0.07]),
+        ],
+        Some(("slide_parent", "slide")),
+    )
+}
+
 /// The 36 corners of a box standing on the origin, 1 m on each side and centred on x and z.
 fn cube() -> Vec<[f32; 3]> {
     let mut out = Vec::new();
@@ -233,6 +252,18 @@ fn glb(parts: &[Part]) -> Vec<u8> {
 }
 
 fn glb_with_clips(parts: &[Part], clips: &[(&str, [f32; 3], [f32; 3])]) -> Vec<u8> {
+    let clips: Vec<_> = clips
+        .iter()
+        .map(|(name, start, end)| (*name, "slide", *start, *end))
+        .collect();
+    glb_parented_clips(parts, &clips, None)
+}
+
+fn glb_parented_clips(
+    parts: &[Part],
+    clips: &[(&str, &str, [f32; 3], [f32; 3])],
+    parent: Option<(&str, &str)>,
+) -> Vec<u8> {
     let corners = cube();
     let mut bin: Vec<u8> = Vec::new();
     for p in &corners {
@@ -276,7 +307,7 @@ fn glb_with_clips(parts: &[Part], clips: &[(&str, [f32; 3], [f32; 3])]) -> Vec<u
         "type": "VEC3", "min": [-0.5, 0.0, -0.5], "max": [0.5, 1.0, 0.5]}),
     ];
     let mut animations = Vec::new();
-    for (name, start, end) in clips {
+    for (name, target, start, end) in clips {
         let time_view = views.len();
         let time_offset = bin.len();
         for value in [0.0_f32, 1.0] {
@@ -297,15 +328,22 @@ fn glb_with_clips(parts: &[Part], clips: &[(&str, [f32; 3], [f32; 3])]) -> Vec<u
         let value_accessor = accessors.len();
         accessors.push(json!({"bufferView": value_view, "componentType": 5126,
             "count": 2, "type": "VEC3"}));
-        let node = parts.iter().position(|part| part.name == "slide").unwrap();
+        let node = parts.iter().position(|part| part.name == *target).unwrap();
         animations.push(json!({"name": name, "samplers": [{"input": time_accessor,
             "output": value_accessor, "interpolation": "LINEAR"}],
             "channels": [{"sampler": 0, "target": {"node": node, "path": "translation"}}]}));
     }
+    let mut roots: Vec<_> = (0..nodes.len()).collect();
+    if let Some((parent, child)) = parent {
+        let parent = parts.iter().position(|part| part.name == parent).unwrap();
+        let child = parts.iter().position(|part| part.name == child).unwrap();
+        nodes[parent]["children"] = json!([child]);
+        roots.retain(|&node| node != child);
+    }
     let doc = serde_json::json!({
         "asset": {"version": "2.0"},
         "scene": 0,
-        "scenes": [{"nodes": (0..nodes.len()).collect::<Vec<_>>()}],
+        "scenes": [{"nodes": roots}],
         "nodes": nodes,
         "meshes": meshes,
         "materials": materials,
@@ -762,6 +800,129 @@ fn each_slot_uses_its_own_sight_and_muzzle() {
 }
 
 #[test]
+fn repeated_slot_assets_only_put_the_held_instances_reticle_on_the_held_frame() {
+    let Some((_guard, mut r)) = renderer() else {
+        return;
+    };
+    r.resize(WIDTH, HEIGHT);
+    for (path, bytes) in FILES {
+        r.provide_asset(path, bytes());
+    }
+    let (mut world, hf) = world(Carry::Slots(1));
+    let id = world.entities().next().unwrap().id;
+    let weapons = world
+        .entity_mut(id)
+        .unwrap()
+        .components
+        .iter_mut()
+        .find_map(|component| match component {
+            Component::Weapons(weapons) => Some(weapons),
+            _ => None,
+        })
+        .unwrap();
+    weapons.slots[0].model = Some("models/sidearm.glb".into());
+    let mut sockets = world.all_model_sockets().clone();
+    let back = sockets
+        .get_mut("models/soldier.glb")
+        .unwrap()
+        .get_mut("back")
+        .unwrap();
+    back.position = [0.0, 1.615, -0.15];
+    back.rotation = [0.0, 0.0, 0.0, 1.0];
+    world.set_model_sockets(sockets);
+    r.set_followed_character(Some(id));
+    r.set_hidden_character(Some(id));
+    assert!(r.sync(&world, Some(&hf)).is_empty());
+    r.set_held(Some(Held::settled(true)));
+    let camera = eyes(true);
+    let _ = shoot(&mut r, camera);
+    let dots = r.reticle_dots(
+        &camera,
+        f64::from(WIDTH) / f64::from(HEIGHT),
+        HEIGHT,
+        0.1,
+        0.0,
+    );
+    println!("repeated asset: {} visible held reticles", dots.len());
+    assert_eq!(dots.len(), 1);
+}
+
+#[test]
+fn each_held_slot_places_its_muzzle_flash_and_own_tracer() {
+    use gamecraft_render::Shot;
+    use gamecraft_render::effects::{Effects, OwnTracer, Tracer};
+    let Some((_guard, mut r)) = renderer() else {
+        return;
+    };
+    r.resize(WIDTH, HEIGHT);
+    for (path, bytes) in FILES {
+        r.provide_asset(path, bytes());
+    }
+    let mut muzzles = Vec::new();
+    for slot in [0, 1] {
+        let (world, hf) = world(Carry::Slots(slot));
+        let id = world.entities().next().unwrap().id;
+        let carried =
+            gamecraft_render::held::carried_in(&world, world.entity(id).unwrap(), Some(slot))
+                .unwrap();
+        r.set_followed_character(Some(id));
+        r.set_hidden_character(Some(id));
+        assert!(r.sync(&world, Some(&hf)).is_empty());
+        r.set_held(Some(Held::HIP));
+        let rest = shoot(&mut r, eyes(false));
+        let muzzle = r.held_muzzle().expect("the selected slot has a muzzle");
+        let view = eyes(false);
+        let eye = DVec3::from_array(view.position);
+        let sight = gamecraft_world::held::Hold {
+            sight_m: carried.sight_m,
+            ..carried.hold
+        };
+        let frame = gamecraft_render::held::root_frame(
+            eye,
+            DVec3::from_array(view.target) - eye,
+            Held::HIP,
+            &sight,
+        )
+        .unwrap();
+        let expected = frame.transform_point3(DVec3::from_array(carried.muzzle_m.unwrap()));
+        assert!((DVec3::from_array(muzzle) - expected).length() < 1e-6);
+        muzzles.push(muzzle);
+        r.set_effects(&Effects {
+            own_tracers: vec![OwnTracer {
+                launch: [0.0, 1.65, 0.0],
+                tracer: Tracer {
+                    from: [0.0, 1.65, 0.0],
+                    to: [0.0, 1.65, -2.0],
+                    age_s: 0.0,
+                },
+            }],
+            ..Default::default()
+        });
+        let tracer = shoot(&mut r, eyes(false));
+        let tracer_pixels = changed(&rest, &tracer, 0, 0, WIDTH, HEIGHT);
+        assert!(
+            tracer_pixels > 2,
+            "slot {slot}: tracer changed {tracer_pixels} pixels"
+        );
+        r.shot(id, Shot::Fire, 0.0, [0.0, 1.65, 0.0], None);
+        let flash = shoot(&mut r, eyes(false));
+        let flash_pixels = changed(&tracer, &flash, 0, 0, WIDTH, HEIGHT);
+        println!("slot {slot}: tracer {tracer_pixels} pixels, shot {flash_pixels} pixels");
+        assert!(
+            flash_pixels > 2,
+            "slot {slot}: shot changed {flash_pixels} pixels"
+        );
+        assert!(r.held_muzzle().is_some(), "slot {slot} has a flash muzzle");
+        r.set_effects(&Effects::default());
+        r.playback_mut_for_test().clear();
+    }
+    assert_ne!(
+        muzzles[0], muzzles[1],
+        "the slots have different drawn muzzles"
+    );
+}
+
+#[test]
 fn switch_clips_override_held_state_only_while_they_animate_the_part() {
     let Some((_guard, mut r)) = renderer() else {
         return;
@@ -770,6 +931,7 @@ fn switch_clips_override_held_state_only_while_they_animate_the_part() {
     for (path, bytes) in FILES {
         r.provide_asset(path, bytes());
     }
+
     let (world, hf) = world(Carry::Slots(1));
     let id = world.entities().next().unwrap().id;
     r.set_followed_character(Some(id));
@@ -812,4 +974,56 @@ fn switch_clips_override_held_state_only_while_they_animate_the_part() {
             "switch clip should take precedence at {progress}"
         );
     }
+}
+
+#[test]
+fn switch_animation_of_a_part_parent_keeps_the_held_part_state() {
+    let Some((_guard, mut r)) = renderer() else {
+        return;
+    };
+    r.resize(WIDTH, HEIGHT);
+    for (path, bytes) in FILES {
+        r.provide_asset(path, bytes());
+    }
+    let (world, hf) = world(Carry::Slots(1));
+    let id = world.entities().next().unwrap().id;
+    r.set_followed_character(Some(id));
+    r.set_hidden_character(Some(id));
+    r.set_hands(BTreeMap::from([(
+        id,
+        Hands {
+            active: 0,
+            switching: Some(Switch {
+                from: 1,
+                to: 0,
+                progress: 0.25,
+            }),
+        },
+    )]));
+    r.set_held(Some(Held::HIP));
+    r.set_held_parts(BTreeMap::from([(
+        id,
+        vec![HeldPart {
+            node: "slide".into(),
+            clip: Some("slide_open".into()),
+        }],
+    )]));
+    r.provide_asset("models/sidearm.glb", parented_sidearm(false));
+    assert!(r.sync(&world, Some(&hf)).is_empty());
+    let held = shoot(&mut r, eyes(false));
+    r.provide_asset("models/sidearm.glb", parented_sidearm(true));
+    assert!(r.sync(&world, Some(&hf)).is_empty());
+    let combined = shoot(&mut r, eyes(false));
+    let difference = changed(&held, &combined, 0, 0, WIDTH, HEIGHT);
+    println!("parent switch with held state: {difference} changed pixels");
+    assert!(
+        difference > 20,
+        "the held part must follow its animated parent"
+    );
+    r.set_held_parts(BTreeMap::new());
+    let animated = shoot(&mut r, eyes(false));
+    assert!(
+        changed(&animated, &combined, 0, 0, WIDTH, HEIGHT) > 20,
+        "the held state must also move the part"
+    );
 }

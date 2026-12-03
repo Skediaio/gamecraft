@@ -435,6 +435,156 @@ fn helmet() -> Vec<u8> {
     pack_glb(&serde_json::to_vec(&doc).unwrap(), Some(&bin)).unwrap()
 }
 
+/// A box on the canonical rig, without the body's original meshes.
+fn box_body() -> Vec<u8> {
+    let bytes = body();
+    let (text, bin) = split_glb(&bytes).unwrap();
+    let mut bin = bin.unwrap().to_vec();
+    let mut doc: Value = serde_json::from_slice(text).unwrap();
+    let spine = doc["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|n| n["name"] == "spine_03")
+        .unwrap() as u16;
+    doc["meshes"] = json!([]);
+    doc["nodes"].as_array_mut().unwrap().truncate(74 + 8);
+    let mesh = box_mesh(
+        &mut doc,
+        &mut bin,
+        "box",
+        ([-0.27, 1.1, -0.17], [0.27, 1.52, 0.09], [0.0; 3]),
+        (Some(spine), [0.3, 0.35, 0.2]),
+    );
+    let node = doc["nodes"].as_array().unwrap().len();
+    doc["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"name": "box", "mesh": mesh, "skin": 0}));
+    doc["scenes"][0]["nodes"] = json!([0, node]);
+    doc["buffers"] = json!([{"byteLength": bin.len()}]);
+    pack_glb(&serde_json::to_vec(&doc).unwrap(), Some(&bin)).unwrap()
+}
+
+fn animated_helmet() -> Vec<u8> {
+    let bytes = helmet();
+    let (text, bin) = split_glb(&bytes).unwrap();
+    let mut bin = bin.unwrap().to_vec();
+    let mut doc: Value = serde_json::from_slice(text).unwrap();
+    let times = accessor(&mut doc, &mut bin, "SCALAR", 2, &[0.0, 1.0]);
+    doc["accessors"][times]["min"] = json!([0.0]);
+    doc["accessors"][times]["max"] = json!([1.0]);
+    let motion = accessor(
+        &mut doc,
+        &mut bin,
+        "VEC3",
+        2,
+        &[0.0, 0.0, 0.0, 0.4, 0.0, 0.0],
+    );
+    doc["animations"] = json!([
+        {"name": "holster", "samplers": [{"input": times, "output": motion}],
+         "channels": [{"sampler": 0, "target": {"node": 0, "path": "translation"}}]},
+        {"name": "open", "samplers": [{"input": times, "output": motion}],
+         "channels": [{"sampler": 0, "target": {"node": 0, "path": "translation"}}]}
+    ]);
+    doc["buffers"] = json!([{"byteLength": bin.len()}]);
+    pack_glb(&serde_json::to_vec(&doc).unwrap(), Some(&bin)).unwrap()
+}
+
+#[test]
+fn bone_mounted_slot_keeps_its_authored_animation_and_part_state() {
+    use gamecraft_render::HeldPart;
+    use gamecraft_render::held::{Hands, Switch};
+    use gamecraft_world::{Launcher, WeaponSlot, Weapons};
+
+    let Some((_gpu, mut r)) = gpu() else { return };
+    let body = box_body();
+    let weapon = animated_helmet();
+    r.provide_asset(BODY, body.clone());
+    r.provide_asset("models/animated.glb", weapon.clone());
+    let (mut world, hf) = flat();
+    world.set_model_sockets(measured(BODY, &body));
+    let id = world
+        .add_entity(EntityDraft {
+            name: "Box".into(),
+            components: vec![
+                component(BODY),
+                Component::Character(Character::default()),
+                Component::Weapons(Weapons {
+                    slots: vec![
+                        WeaponSlot {
+                            name: "one".into(),
+                            launcher: Launcher::default(),
+                            model: Some("models/animated.glb".into()),
+                            held_socket: Some("head".into()),
+                            stowed_socket: None,
+                            switch_s: 1.0,
+                        },
+                        WeaponSlot {
+                            name: "two".into(),
+                            launcher: Launcher::default(),
+                            model: None,
+                            held_socket: None,
+                            stowed_socket: None,
+                            switch_s: 1.0,
+                        },
+                    ],
+                    active: 0,
+                }),
+            ],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    let _ = r.sync(&world, Some(&hf));
+    let rest = picture(&mut r, front(), 0.0);
+    r.set_held_parts(BTreeMap::from([(
+        id,
+        vec![HeldPart {
+            node: "helmet".into(),
+            clip: Some("open".into()),
+        }],
+    )]));
+    let state = picture(&mut r, front(), 0.0);
+    let state_pixels = differing(&rest, &state);
+    println!("bone slot held state: {state_pixels} changed pixels");
+    assert!(state_pixels > 20);
+    r.set_held_parts(BTreeMap::new());
+    r.set_hands(BTreeMap::from([(
+        id,
+        Hands {
+            active: 1,
+            switching: Some(Switch {
+                from: 0,
+                to: 1,
+                progress: 0.25,
+            }),
+        },
+    )]));
+    let animated = picture(&mut r, front(), 0.0);
+    r.set_held_parts(BTreeMap::from([(
+        id,
+        vec![HeldPart {
+            node: "helmet".into(),
+            clip: Some("open".into()),
+        }],
+    )]));
+    let both = picture(&mut r, front(), 0.0);
+    assert_eq!(differing(&animated, &both), 0);
+    r.set_held_parts(BTreeMap::new());
+    let (text, bin) = split_glb(&weapon).unwrap();
+    let mut doc: Value = serde_json::from_slice(text).unwrap();
+    doc["animations"].as_array_mut().unwrap().remove(0);
+    r.provide_asset(
+        "models/animated.glb",
+        pack_glb(&serde_json::to_vec(&doc).unwrap(), bin).unwrap(),
+    );
+    let _ = r.sync(&world, Some(&hf));
+    let no_clip = picture(&mut r, front(), 0.0);
+    let clip_pixels = differing(&no_clip, &animated);
+    println!("bone slot switch: {clip_pixels} changed pixels");
+    assert!(clip_pixels > 20);
+}
+
 /// The same GLB with its animations taken out: skinned, with nothing to pose it.
 fn without_animations(glb: &[u8]) -> Vec<u8> {
     let (text, bin) = split_glb(glb).unwrap();
