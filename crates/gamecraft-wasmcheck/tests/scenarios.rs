@@ -40,6 +40,7 @@ fn the_scenarios_are_the_ones_the_brief_names() {
             "navigation",
             "walk-the-mesh",
             "steer-the-mesh",
+            "loot-and-load",
             "physics-600-ticks",
             "scatter-slope",
             "zeroed-shot",

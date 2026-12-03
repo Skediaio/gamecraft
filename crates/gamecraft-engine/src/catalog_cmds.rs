@@ -236,6 +236,32 @@ const CHARACTER_FIELDS: &[Field] = &[
         Some("deg"),
         "Steepest walkable slope, 1 to 89.",
     ),
+    field(
+        "reach_m",
+        "number|null",
+        Some("m"),
+        "How far the character reaches for inventory moves, pick ups and drops, from its eye to \
+         the nearest point of the target, 0.1 to 10. Left out: 2.",
+    ),
+    field(
+        "load",
+        "{exclude_tags?, curve}|null",
+        None,
+        "What the carried mass does to the character: `exclude_tags` (items with such a tag do \
+         not count their own mass, e.g. clothing) and `curve`, 1 to 32 points \
+         `{kg, speed?, sway?, fatigue?}` rising in `kg`, linear between points and clamped at \
+         the ends. `speed` (0 to 1) multiplies walk and run speed, `sway` (0 to 10) the sway, \
+         `fatigue` (0 to 10) how fast a held breath wears; each defaults to 1. Left out: no \
+         effect. Reported as `load` by entity.get and sim.step.",
+    ),
+    field(
+        "transfers",
+        "[{kind, item, count?, to?, at?, done_tick}, ...]",
+        None,
+        "The character's moves, pick ups and drops under way, at most 8, in order; instance \
+         data that inventory.move, inventory.pickup and inventory.drop with `who` write and a \
+         running simulation lands at `done_tick`. Left out: none.",
+    ),
 ];
 
 const AUDIO_ZONE_FIELDS: &[Field] = &[
@@ -1006,7 +1032,7 @@ const KINDS: &[Kind] = &[
         minimal: || {
             serde_json::to_value(Component::Character(Character::default())).unwrap_or(Value::Null)
         },
-        example: || json!({"type": "character", "height_m": 1.7, "walk_speed_mps": 1.4}),
+        example: || json!({"type": "character", "height_m": 1.7, "walk_speed_mps": 1.4, "reach_m": 2, "load": {"exclude_tags": ["clothing"], "curve": [{"kg": 0, "speed": 1, "sway": 1, "fatigue": 1}, {"kg": 30, "speed": 0.8, "sway": 1.3, "fatigue": 1.8}]}, "transfers": [{"kind": "move", "item": 7, "to": {"container": 3, "slot": "pouch"}, "done_tick": 120}]}),
     },
     Kind {
         kind: "zone",
@@ -1214,7 +1240,7 @@ const KINDS: &[Kind] = &[
                   inventory.move and inventory.get work with items.",
         fields: ITEM_FIELDS,
         minimal: || json!({"type": "item"}),
-        example: || json!({"type": "item", "mass_kg": 0.117, "volume_l": 0.25, "tags": ["magazine", "mag.a"], "stack_max": 1, "count": 1, "icon": "ui/icons/mag-a.png", "hold": {"draw_s": 1.2, "holster_s": 1.0}}),
+        example: || json!({"type": "item", "mass_kg": 0.117, "volume_l": 0.25, "tags": ["magazine", "mag.a"], "stack_max": 1, "count": 1, "icon": "ui/icons/mag-a.png", "pickup_prompt": "Take", "hold": {"draw_s": 1.2, "holster_s": 1.0}}),
     },
     Kind {
         kind: "magazine",
@@ -1235,7 +1261,7 @@ const KINDS: &[Kind] = &[
                   inside themselves. inventory.get lists one.",
         fields: CONTAINER_FIELDS,
         minimal: || json!({"type": "container"}),
-        example: || json!({"type": "container", "slots": [{"name": "mag_1", "accepts": {"all": ["mag.a"]}, "max_count": 2, "access_s": 0.8}, {"name": "main", "accepts": {"none": ["worn"]}, "max_volume_l": 25, "max_mass_kg": 20, "access_s": 4}], "lootable": "always"}),
+        example: || json!({"type": "container", "slots": [{"name": "mag_1", "accepts": {"all": ["mag.a"]}, "max_count": 2, "access_s": 0.8}, {"name": "main", "accepts": {"none": ["worn"]}, "max_volume_l": 25, "max_mass_kg": 20, "access_s": 4, "lootable_slot": true}], "lootable": "always", "loot_prompt": "Search", "pickup_order": ["main", "mag_1"]}),
     },
 ];
 
@@ -1273,6 +1299,14 @@ const ITEM_FIELDS: &[Field] = &[
         "integer",
         None,
         "Units this instance is, 1 to `stack_max`; mass and volume are per unit. Left out: 1.",
+    ),
+    field(
+        "pickup_prompt",
+        "string|null",
+        None,
+        "The prompt of this item lying on the ground (\"Take\"): it is interactable without an \
+         `interactable` component, and a character within reach picks it up with \
+         inventory.pickup. Left out: none.",
     ),
     field(
         "icon",
@@ -1338,8 +1372,24 @@ const CONTAINER_FIELDS: &[Field] = &[
          contents included), each left out for no limit; `access_s` (seconds a character needs \
          to put in or take out one item, default 0); `worn`; `weapon_key` (1 to 8, a weapon \
          slot); `hidden` (a screen leaves it out); `items`, the ids of the items in it in order, \
-         which is where an item is (instance data: inventory.move and inventory.spawn write it). \
-         Default none.",
+         which is where an item is (instance data: inventory.move and inventory.spawn write it); \
+         `lootable_slot` (true lets another character take from a worn slot of a body that is \
+         lootable, default false). Default none.",
+    ),
+    field(
+        "loot_prompt",
+        "string|null",
+        None,
+        "The prompt of a lootable body or crate (\"Search\"): a down character with it, or a \
+         container that is lootable now, is interactable without an `interactable` component. \
+         Left out: none.",
+    ),
+    field(
+        "pickup_order",
+        "[string]",
+        None,
+        "The slot names inventory.pickup tries, in order, when it is given no `to`; each must be \
+         a slot of this container. Left out: the slots in order.",
     ),
     field(
         "lootable",

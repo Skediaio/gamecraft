@@ -370,7 +370,11 @@ const WHEN_DOC: &str = "The event: {\"event\": \"enter\"|\"leave\", \"zone\", \"
     \"who\"? (the listener), \"target\"? (the shooter)}, {\"event\": \"vault\", \"who\"? (the character), \"target\"? (the obstacle)}, \
     {\"event\": \"action\", \"name\", \"on\"?, \"who\"?} (an action the pack declares turned on or \
     off for a character: `on` true or false picks the turn) and {\"event\": \"lamp\", \"target\"?, \
-    \"who\"?, \"on\"?} (the `flashlight` action switched a light). `zone`, `target` and `who` \
+    \"who\"?, \"on\"?} (the `flashlight` action switched a light), \
+    {\"event\": \"item_moved\"|\"item_picked\", \"item\"?, \"who\"?, \"to\"? (a container)}, \
+    {\"event\": \"item_dropped\", \"item\"?, \"who\"?} and {\"event\": \"inventory_failed\", \
+    \"item\"?, \"who\"?, \"reason\"?} (a character's transfer landed or was refused: `who` is the \
+    character, `item` an entity or \"prefab:<id>\", `reason` the refusal's name). `zone`, `target` and `who` \
     are entity ids or names, or \"tag:<tag>\".";
 const IF_DOC: &str = "A condition over the variables: {\"var\", \"op\": \
     \"==\"|\"!=\"|\"<\"|\"<=\"|\">\"|\">=\", \"value\"}, {\"objective\", \"status\"}, {\"all\": [...]}, {\"any\": [...]} \
@@ -381,7 +385,8 @@ const DO_DOC: &str = "The commands to run, in order, as one transaction: [{\"com
     parameter takes a number, a boolean or any value, {\"expr\": \"...\"} is the text of an \
     expression evaluated when the step runs. A parameter \
     that takes an entity may be \"$who\" (the entity that caused the event) or \"$target\" (the zone or the target; \
-    for hit, down, heard, vault and lamp the event's `target`).";
+    for hit, down, heard, vault and lamp the event's `target`; for item_moved, item_picked, \
+    item_dropped and inventory_failed the item).";
 
 fn trigger_add_spec() -> CommandSpec {
     spec(
