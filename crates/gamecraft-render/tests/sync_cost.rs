@@ -13,7 +13,8 @@
 
 use gamecraft_render::{WorldRenderer, headless_gpu};
 use gamecraft_world::{
-    Character, Component, EntityDraft, EntityId, Light, Shape, Water, World, entity_walks,
+    Character, Component, Container, EntityDraft, EntityId, Item, Light, Shape, Slot, Water, World,
+    entity_walks,
 };
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
@@ -85,6 +86,54 @@ fn a_walking_character_costs_a_sync_no_walk_of_the_world() {
         let _ = r.sync(&world, None);
         assert_eq!(entity_walks() - before, 0);
     }
+}
+
+#[test]
+fn stowed_items_add_no_walk_of_the_world_and_no_rebuild() {
+    let Some((_guard, mut r)) = renderer() else {
+        return;
+    };
+    // A large world in which many items sit in slots: the scene is made of the world without
+    // them, and that must stay as cheap as a world without stowed items.
+    let (mut world, walker) = town(3_000);
+    let crate_id = world
+        .add_entity(EntityDraft {
+            name: "Crate".into(),
+            position: [-30.0, 0.0, 0.0],
+            components: vec![Component::Container(Container {
+                slots: vec![Slot::named("in")],
+                ..Container::default()
+            })],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    for i in 0..500 {
+        let item = world
+            .add_entity(EntityDraft {
+                position: [-40.0 - f64::from(i), 0.0, 5.0],
+                components: vec![
+                    Component::Item(Item::default()),
+                    Component::Shape(Shape::default()),
+                ],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+        world.stow(item, crate_id, "in").unwrap();
+    }
+    assert_eq!(world.stowed_ids().len(), 500);
+    let _ = r.sync(&world, None);
+    let built = r.rebuild_count();
+    for step in 1..=5 {
+        world.entity_mut(walker).unwrap().position = [-20.0 + f64::from(step), 0.0, 1.0];
+        let before = entity_walks();
+        let _ = r.sync(&world, None);
+        assert_eq!(
+            entity_walks() - before,
+            0,
+            "step {step}: a sync with stowed items walked the world"
+        );
+    }
+    assert_eq!(r.rebuild_count(), built, "walking rebuilds nothing");
 }
 
 #[test]
