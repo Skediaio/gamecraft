@@ -840,6 +840,12 @@ impl Session {
     }
 
     /// The play log.
+    /// The marks the rounds of the running simulation left (holes and dust; a picture's,
+    /// `crate::marks`): empty when nothing plays.
+    pub fn impact_marks(&self) -> &crate::marks::MarkRing {
+        &self.play.marks
+    }
+
     pub(crate) fn play(&self) -> &PlayLog {
         &self.play
     }

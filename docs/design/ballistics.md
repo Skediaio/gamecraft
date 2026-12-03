@@ -1269,7 +1269,8 @@ is the source of what a helmet and a plate cover.
 - A plate's width (a SAPI is 24 cm wide on a 38 cm chest: the flanks and the axillae are open
   in reality, covered here) and a band per side (a high-cut helmet covers less at the sides
   than in front): both need a plate to be more than a band of its zone.
-- A hole and dust where a round went through, for the renderer (the `penetrate` event is there).
+- Marks for a ricochet (a scuff), and on characters and rigid bodies: left out of *Impact marks*
+  (a wound is another topic; a mark on a body that moves would stay behind in the air).
 - Animation of aiming and firing (M6).
 - Sound of shots (M8): the simulation side is built (2026-11-29, `sound.md`: levels,
   propagation and who hears, without playback).
@@ -1528,3 +1529,70 @@ is the source of what a helmet and a plate cover.
   commands through a session: the examples, `entity.get` and `sim.state`, the ordinal, every
   refusal names its parameter and changes nothing, a journal replays the wear to the same
   hash), and the wasmcheck scenario `plate-worn`.
+
+## As built: a hole and dust where a round hit or went through (2026-12-03)
+
+Where a round hits or goes through something, the picture shows it: a small dark hole on the
+surface, sized by the calibre and turned to the surface's normal, and a short puff of dust in
+the colour of the material, at the entry and, where the round went through, at the exit. No
+hit marker and no UI aid: a mark a player would see in the world. The simulation and the state
+hash did not change.
+
+- **Derived from events.** `gamecraft-engine/src/marks.rs`: `MarkRing` takes the `hit` and
+  `penetrate` events of every `sim.step` tick (`play_cmds.rs`, `note_marks`) and keeps the last
+  `MARKS_MAX` = 256 (oldest dropped: a firefight leaves its latest holes, each one instance).
+  A `hit` gives an entry mark; a `penetrate` an entry mark at `point` and an exit mark at
+  `exit`, whose normal is the entry's reversed (a layer's far side faces away; the event does
+  not carry the exit's own normal, and for a wall or a plate that is exact). The ring lives in
+  the play log (`Session::impact_marks`): empty when nothing plays, forgotten by `sim.start`,
+  `sim.stop` and a new document; never in the world document (rule 2: a transient effect of
+  play), never hashed.
+- **Calibre.** The events do not carry it. The engine reads the `diameter_mm` of the round from
+  the projectiles in flight before the tick (a round that hits is gone by the time its event
+  is out), else after it (one that flew on); a round that hits in the tick it was fired, or a
+  launcher that names none, takes `DEFAULT_CALIBRE_MM` = 7.62. Held within 1 to 120 mm.
+- **Skipped.** Characters (a `hit` with a `zone`, a `penetrate` with a `zone`, a target that is
+  a character) and rigid bodies (they move): a wound is another topic, and a mark on a moving
+  thing would stay behind in the air. A point that is not finite, a normal with no length, and
+  a calibre that is not a number draw nothing (`push` drops the first two; the third is the
+  default). Ricochets leave no mark yet (*Open*).
+- **Ages from the tick.** The host works out `age_s = (tick now - tick of the hit) / 60` from
+  the simulation's tick (`ImpactMark::age_s`), never from a clock: the same tick gives the same
+  picture. The window (`Game::effects`) and `view.render` (`RenderRequest::marks` and `tick`)
+  hand the same marks to `Effects::marks` and draw them from the same code.
+- **Drawn** (`gamecraft-render/src/marks.rs`, `renderer.rs`): the hole is a flat disc
+  (`unit_cylinder` scaled to `HOLE_THICKNESS_M` = 2 mm), `HOLE_PER_CALIBRE` = 2.5 times the
+  round's diameter across (19 mm for a 7.62 mm: a crater a little wider than the bore), 1.6
+  times that at an exit (`EXIT_HOLE_SCALE`: the exit tears more), near black. It lies on the
+  surface lifted by `decals::lift_m` for the camera's distance (the decals' depth rule; beyond
+  `decals::DRAW_M` not drawn), and stays until the ring drops it. The dust is six soft puffs per
+  mark (`DUST_PUFFS`: fixed offsets and sizes, so a mark looks the same every time),
+  `DUST_LIFE_S` = 0.6 s long. Each puff is a camera-facing quad (`decal_quad`, turned to the
+  camera's right and up in the same pass for a frame and a picture) whose image is white with
+  an alpha that falls smoothly to nothing at the rim (`marks::puff_alpha`, a smoothstep with no
+  slope at the edge, so there is no edge), tinted by the surface's colour. It grows from 0.3
+  of its radius to `DUST_RADIUS_M_PER_MM` x calibre (12 cm for 7.62 mm; fast at first, as a
+  burst does), drifts `DUST_DRIFT_M` = 25 cm along the normal, spreads, and fades out linearly
+  from `DUST_ALPHA` = 0.6 to nothing. A blended material has one opacity for all its instances
+  (VisionCraft has no per-instance alpha), so the fade is `FADE_STEPS` = 8 items per surface, a
+  puff going to the step of its opacity (never fainter than it should be by more than a step,
+  about 7% of the peak). Blended materials cast no shadow and take no occlusion (opaque spheres
+  had darkened the wall under them), which is what dust wants. At an exit it rises on the far
+  side. One item for the holes and 48 for the dust (6 surfaces x 8 steps), made with the
+  renderer; an unchanged set uploads nothing.
+- **Colour.** The world's `materials` table says how a round meets a material, not what it
+  looks like, so the dust takes a colour from a small named palette by the words in the
+  material's name (`marks::surface_of`): earth (ground, sand, soil, gravel, clay, and no
+  material at all), wood, plaster (drywall, gypsum), concrete (masonry, brick, block, stone),
+  metal (steel, iron, plate), other. A pack that wants another look names its material by what
+  it is; a colour field in `Material` is the next step if one is ever needed.
+- **Pictures say what they drew.** `view.render`'s `stats.marks` is `{holes, dust_puffs}`.
+- **Tests.** CPU: the ring (bounded, ordered, entry and exit, none for a character, hostile
+  numbers, ages from ticks) and the geometry (`marks::tests`); engine `impact_marks` (a wall,
+  a character, the ground; the hash equal with and without anybody asking). GPU
+  `gamecraft-render/tests/impact_marks.rs` (still `out/impact-marks.png`): the hole's pixels
+  are dark and small at the mark's pixel, the dust changes far more pixels within its life, has no hard edge (along a line out of the
+  middle no step is more than a quarter of the change; measured 2 to 5 of 57), fades out (its
+  strongest change at 95% of its life is at most a quarter of that at 5%), and is gone after
+  it (diff 0), a hole stays, an exit hole is wider and hidden behind the wall from the
+  front, hostile marks draw nothing, and the same marks give the same picture.

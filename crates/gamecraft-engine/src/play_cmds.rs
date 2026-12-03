@@ -14,8 +14,8 @@ use crate::triggers::{self, Happening};
 use gamecraft_sim::pace::{self, SLOWEST};
 use gamecraft_sim::stance::{HEAD_YAW_LIMIT_DEG, HEAD_YAW_LIMIT_PRONE_DEG};
 use gamecraft_sim::{
-    Face, Input, Limbs, MAX_PITCH_DEG, MAX_STEP_TICKS, MAX_TREAT_S, Posture, Sim, Stance, TICK_HZ,
-    Treat, TreatKind,
+    EventKind, Face, Input, Limbs, MAX_PITCH_DEG, MAX_STEP_TICKS, MAX_TREAT_S, Posture, Sim,
+    Stance, TICK_HZ, Treat, TreatKind,
 };
 use gamecraft_world::{EntityId, Terrain, World};
 use serde_json::{Map, Value, json};
@@ -466,6 +466,38 @@ fn step_spec() -> CommandSpec {
     .play()
 }
 
+/// Keeps the holes and the dust the events of one tick leave ([`crate::MarkRing`]), with the
+/// diameters of the rounds that were in flight before the tick.
+fn note_marks(session: &mut Session, events: &[gamecraft_sim::Event], calibres: &[(u64, f64)]) {
+    let mut marks = std::mem::take(&mut session.play_mut().marks);
+    if let Some(sim) = session.live() {
+        for event in events {
+            let id = match &event.kind {
+                EventKind::Hit { projectile, .. } | EventKind::Penetrate { projectile, .. } => {
+                    *projectile
+                }
+                _ => continue,
+            };
+            let calibre = calibres
+                .iter()
+                .find(|(p, _)| *p == id)
+                .map(|(_, mm)| *mm)
+                .or_else(|| {
+                    sim.projectiles()
+                        .iter()
+                        .find(|p| p.id == id)
+                        .and_then(|p| p.diameter_mm)
+                });
+            marks.note(event.tick, &event.kind, calibre, |target| {
+                sim.world()
+                    .entity(target)
+                    .is_some_and(|e| e.character().is_none() && e.body().is_none())
+            });
+        }
+    }
+    session.play_mut().marks = marks;
+}
+
 fn step(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     let max = u64::from(MAX_STEP_TICKS);
     let max_s = max / u64::from(TICK_HZ);
@@ -503,10 +535,18 @@ fn step(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     let mut shots = Vec::new();
     for _ in 0..ticks {
         let sim = running(session)?;
+        // The diameters of the rounds in flight, for the marks they leave: a round that hits is
+        // gone from the list by the time its event is out.
+        let calibres: Vec<(u64, f64)> = sim
+            .projectiles()
+            .iter()
+            .filter_map(|p| Some((p.id, p.diameter_mm?)))
+            .collect();
         sim.step(1);
         let tick = sim.tick();
         let events = sim.take_events();
         shots.extend(sim.take_fired());
+        note_marks(session, &events, &calibres);
         for event in events {
             triggers::happen(session, event.tick, Happening::Sim(event.kind));
         }

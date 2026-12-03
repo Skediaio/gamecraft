@@ -747,8 +747,9 @@ day):
   a launcher's `diameter_mm` and `penetrator`; a round goes through a layer by its energy per
   front, stops in it with a depth, bounces off a grazing surface, is turned and tumbles after a
   layer; `penetrate` and `ricochet` events and triggers on them; a wasmcheck scenario. **Open:**
-  `material.set` and `material.remove` while playing; a hole and dust in the renderer where a
-  round went through.
+  `material.set` and `material.remove` while playing; ~~a hole and dust in the renderer where a
+  round went through~~ (done 2026-12-03: `design/ballistics.md`, *As built: a hole and dust where
+  a round hit or went through*).
 - ~~**Step 3, bodies**~~: done 2026-11-29 (`design/ballistics.md`, *Bodies*). A `hit_zones`
   component (eight default zones as capsules in the body's frame, where the posture puts them; a
   pack replaces by name or adds), a `plates` component (a material of the table with a thickness
