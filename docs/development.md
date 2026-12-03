@@ -42,8 +42,9 @@ Releases are tags: `docs/releasing.md`.
 
 While iterating, run less: `cargo test -p <crate>`, `cargo test -p <crate> --test <file>`,
 `cargo clippy -p <crate> --all-targets -- -D warnings`.
-For `gamecraft-sim` and `gamecraft-engine`, integration tests share the `it` binary; select
-one module with `cargo test -p <crate> --test it <module>::`.
+For `gamecraft-sim`, `gamecraft-engine`, `gamecraft-project` and `gamecraft-automation`,
+integration tests share the `it` binary; select one module with
+`cargo test -p <crate> --test it <module>::`.
 
 `cargo xtask wasm` checks layers L0 to L4 and the window app (`-p gamecraft`) in one cargo
 run. The app's page (`apps/gamecraft/src/web.rs`) is compiled for wasm32 only: no native build, clippy or test sees it, and it broke twice
