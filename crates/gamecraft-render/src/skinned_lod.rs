@@ -63,10 +63,12 @@ pub fn choose(
             } else {
                 0.0
             };
-            let d = (at.distance(eye) - reach).max(0.0) / scale;
-            if !d.is_finite() {
+            let gap = at.distance(eye) - reach;
+            // Checked before the clamp: `f32::max` takes 0 over a NaN.
+            if !gap.is_finite() {
                 return levels - 1;
             }
+            let d = gap.max(0.0) / scale;
             let current = (before.len() == instances.len())
                 .then(|| before.get(i).copied())
                 .flatten();
