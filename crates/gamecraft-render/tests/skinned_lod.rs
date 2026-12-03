@@ -223,6 +223,7 @@ fn squad(asset: &str, n: usize) -> (World, gamecraft_world::HeightField, Vec<Ent
                             draw_distance_m: None,
                             attachments: Vec::new(),
                             emissive: None,
+                            wears: Vec::new(),
                         }),
                         Component::Character(Character::default()),
                     ],

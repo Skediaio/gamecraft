@@ -88,6 +88,7 @@ fn world_with(asset: &str) -> (World, gamecraft_world::HeightField) {
             draw_distance_m: None,
             attachments: Vec::new(),
             emissive: None,
+            wears: Vec::new(),
         })
     };
     world

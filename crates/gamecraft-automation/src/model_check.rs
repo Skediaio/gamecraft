@@ -270,6 +270,8 @@ impl Host {
             tracers: Vec::new(),
             marks: Vec::new(),
             tick: 0,
+            hud: None,
+            ui: None,
         };
         // A revision of its own per file: the renderer syncs this world, not the open one.
         let revision = u64::MAX ^ gamecraft_project::content_hash(bytes);
@@ -331,6 +333,7 @@ fn stage(asset: &str) -> Result<(gamecraft_world::World, gamecraft_world::Height
                     draw_distance_m: None,
                     attachments: Vec::new(),
                     emissive: None,
+                    wears: Vec::new(),
                 }),
                 Component::Character(Character::default()),
             ],
