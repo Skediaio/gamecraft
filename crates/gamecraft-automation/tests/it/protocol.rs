@@ -331,6 +331,7 @@ fn every_listed_example_runs() {
         // Play commands other than sim.start need a running simulation.
         if (id.starts_with("sim.") && id != "sim.start" && id != "sim.state")
             || id == "message.show"
+            || id == "hud.check"
             || id == "timer.start"
             || id == "timer.stop"
         {
@@ -505,6 +506,7 @@ fn command_docs_matches_the_listing() {
             "time_s",
             "shadow_filter",
             "shadow_radius_m",
+            "hud",
             "exposure"
         ]
     );

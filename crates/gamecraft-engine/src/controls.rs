@@ -104,6 +104,19 @@ macro_rules! inputs {
                 }
             }
 
+            /// The input as a person reads it on a prompt: a letter or a digit alone (`F`,
+            /// `3`), the arrows as arrows, else its name (`Space`, `MouseLeft`).
+            pub fn label(self) -> String {
+                let name = self.name();
+                if let Some(letter) = name.strip_prefix("Key").filter(|l| l.len() == 1) {
+                    return letter.to_string();
+                }
+                if let Some(digit) = name.strip_prefix("Digit").filter(|d| d.len() == 1) {
+                    return digit.to_string();
+                }
+                name.to_string()
+            }
+
             /// The input of a name (the same case as [`Input::name`]).
             pub fn parse(name: &str) -> Option<Input> {
                 match name {
@@ -1387,6 +1400,28 @@ pub const ACTIONS: &[Action] = &[
         false,
         &[Binding::press(Input::KeyP), Binding::press(Input::PadStart)],
     ),
+    // The HUD (`docs/design/hud.md`): feeling the weight of the magazine shows the ammunition
+    // for a few seconds (`weapon.checking`, `hud.check`), and the inventory action will open
+    // the inventory screen (a later slice: until then it does nothing).
+    action(
+        "check_magazine",
+        "Check the magazine (feel its weight: the HUD shows the ammunition for a few seconds; bound by a pack or the player)",
+        Group::Combat,
+        Kind::Button,
+        Output::Window,
+        false,
+        &[],
+    ),
+    action(
+        "inventory",
+        "Open or close the inventory screen (not built yet: it does nothing until the \
+         inventory screen exists)",
+        Group::Interface,
+        Kind::Button,
+        Output::Window,
+        false,
+        &[],
+    ),
     // The map screen (`docs/design/map.md`): the key opens and closes it, the tool key
     // cycles the tool in the player's hand, the erase key undoes the last line or marker.
     action(
@@ -2279,6 +2314,17 @@ impl ActionMap {
             })
             .or_else(|| self.pack.declared(id));
         decl.map(Decl::action)
+    }
+
+    /// The name of the key an action is bound to, for a prompt: the first keyboard binding,
+    /// else the first mouse one, else the first pad one (`KeyF` is `F`, `Digit3` is `3`,
+    /// `Space` stays `Space`); `None` for an action with no binding or no such action.
+    pub fn key_label(&self, action: &str) -> Option<String> {
+        let (bindings, _) = self.bindings(action)?;
+        [Device::Keyboard, Device::Mouse, Device::Pad]
+            .iter()
+            .find_map(|device| bindings.iter().find(|b| b.input.device() == *device))
+            .map(|b| b.input.label())
     }
 
     /// The kind of the known action `id` ([`ActionMap::action`]).

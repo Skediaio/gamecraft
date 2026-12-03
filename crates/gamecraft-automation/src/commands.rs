@@ -185,6 +185,15 @@ pub(crate) fn host_specs() -> Vec<CommandSpec> {
                 )
                 .unit("m"),
                 param(
+                    "hud",
+                    T::String,
+                    "The id of a HUD profile to draw over the picture (hud.list shows them; \
+                     `builtin` is the engine's own): what the profile shows for the character \
+                     the picture follows (the first character of the world without `follow`), \
+                     as hud.state reports it, drawn in the window's way, and the answer's `hud` \
+                     says {profile, drawn}. Left out: no HUD (design/hud.md).",
+                ),
+                param(
                     "exposure",
                     T::Number,
                     "This picture's exposure compensation in stops on top of the automatic \
@@ -523,6 +532,9 @@ impl Host {
                 .map_err(|why| format!("{command}: {why}"));
         }
         if self.session.spec(command).is_some() {
+            if command.starts_with("hud.") {
+                self.sync_hud_keys();
+            }
             return self.session.run(command, params).map_err(|e| e.to_string());
         }
         Err(unknown_command(command, &self.command_docs()))
@@ -766,6 +778,31 @@ impl Host {
                     .collect()
             })
             .unwrap_or_default();
+        // The HUD over the picture: what the profile shows for the followed character, in the
+        // camera's view.
+        let hud = match p.str("hud").map_err(strip_owner)? {
+            Some(id) => {
+                self.sync_hud_keys();
+                let view = if matches!(camera, CameraRequest::FirstPerson { .. }) {
+                    gamecraft_project::hud::ViewKind::First
+                } else {
+                    gamecraft_project::hud::ViewKind::Third
+                };
+                let who = camera.followed().map(|(id, _)| id);
+                let shown = self
+                    .session
+                    .hud_shown(Some(id), who, view)
+                    .map_err(|why| format!("`hud`: {why}"))?;
+                Some(crate::host::HudRequest { shown })
+            }
+            None => None,
+        };
+        let hud_info = hud.as_ref().map(|h| {
+            json!({
+                "profile": h.shown.profile.id,
+                "drawn": h.shown.shown.iter().filter(|s| s.drawn).count(),
+            })
+        });
         let request = RenderRequest {
             width,
             height,
@@ -803,6 +840,7 @@ impl Host {
                 .map(|_| self.session.impact_marks().marks().cloned().collect())
                 .unwrap_or_default(),
             tick: self.session.live().map_or(0, gamecraft_sim::Sim::tick),
+            hud,
         };
         #[cfg(not(target_arch = "wasm32"))]
         self.provide_assets();
@@ -853,7 +891,25 @@ impl Host {
         }
         out.insert("width".into(), json!(width));
         out.insert("height".into(), json!(height));
+        if let Some(info) = hud_info {
+            out.insert("hud".into(), info);
+        }
         Ok(Value::Object(out))
+    }
+
+    /// Tells the session the names of the keys its HUD prompts show, from the host's controls
+    /// (the first keyboard binding of each action a profile's prompt names).
+    pub fn sync_hud_keys(&mut self) {
+        let keys = self
+            .session
+            .hud_key_actions()
+            .into_iter()
+            .filter_map(|action| {
+                let label = self.controls.key_label(&action)?;
+                Some((action, label))
+            })
+            .collect();
+        self.session.set_hud_keys(keys);
     }
 
     /// The window's latest frame ([`Frame`]), as `view.render` answers a picture without a

@@ -21,6 +21,8 @@ visioncraft-render = { workspace = true }
 visioncraft-flora = { workspace = true }
 glam = { workspace = true }
 wgpu = { workspace = true }
+egui = { workspace = true }
+egui-wgpu = { workspace = true }
 png = { workspace = true }
 
 # Blocks on wgpu's futures in the native entry points (`headless_gpu`, `WorldRenderer::render`).

@@ -46,6 +46,7 @@ mod error;
 mod fields;
 pub mod geotiff;
 pub mod heightmap;
+pub mod hud;
 mod layer;
 pub mod lod;
 mod manifest;

@@ -175,6 +175,14 @@ the crates named in rule 13 of `AGENTS.md` depend on them, and `cargo xtask laye
 `wgpu` and `glam` must stay on the versions VisionCraft's renderer uses, since its types cross
 the boundary; move them in the same change when VisionCraft moves.
 
+### egui
+
+The interface (the HUD of `design/hud.md`, later the inventory screen) is built and painted with
+egui 0.38 and egui-wgpu 0.38 (MIT/Apache-2.0) in `gamecraft-render`, headless and with minimal
+features (egui's default fonts; no accesskit, no winit in the renderer). egui-wgpu needs the same
+wgpu as the renderer (30): move all three together. egui-winit (input) is only for `apps/gamecraft`,
+when a screen needs input. `cargo deny check` covers their licences: egui's default fonts (the crate `epaint_default_fonts`) are under the SIL Open Font Licence 1.1 and the Ubuntu Font Licence 1.0, allowed for that crate only in `deny.toml`; a pack font will be a CC0 or CC-BY asset.
+
 ### Working against a local VisionCraft
 
 When a change is needed on both sides, point Cargo at a checkout beside this one without

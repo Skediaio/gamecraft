@@ -35,6 +35,11 @@ wgpu = "30.0.1"
 libm = "0.2.16"
 # Blocks on wgpu's futures in native entry points only.
 pollster = "1.0.1"
+# The interface (the HUD of docs/design/hud.md, later the inventory screen): egui builds it, egui-wgpu paints it
+# in gamecraft-render (L4, headless too), egui-winit feeds it input in the window only (apps/gamecraft).
+# MIT/Apache-2.0. Minimal features: egui's default fonts, no accesskit, no winit in the renderer.
+egui = { version = "0.38", default-features = false, features = ["default_fonts"] }
+egui-wgpu = { version = "0.38", default-features = false }
 # The window (apps/gamecraft): plain winit on wgpu, no UI toolkit yet (the interface is M10).
 winit = "0.30"
 # Gamepads in the window, natively and in the browser (MIT/Apache-2.0).

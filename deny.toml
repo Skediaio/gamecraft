@@ -33,6 +33,14 @@ allow = [
 allow = ["MPL-2.0"]
 crate = "smartstring"
 
+# `epaint_default_fonts` (egui's default fonts, the interface of docs/design/hud.md) bundles the
+# fonts Hack, Ubuntu-Light, NotoEmoji-Regular and emoji-icon-font under the SIL Open Font
+# Licence 1.1 and the Ubuntu Font Licence 1.0: permissive font licences, for these font files
+# only. No other crate may use them; a pack font, when it comes, is a CC0 or CC-BY asset.
+[[licenses.exceptions]]
+allow = ["OFL-1.1", "Ubuntu-font-1.0"]
+crate = "epaint_default_fonts"
+
 # Workspace crates are publish = false.
 [licenses.private]
 ignore = true

@@ -88,6 +88,8 @@ of the record's own too: one `weapon` ask a tick, a slot's press first.
 | `map` | button | window (the map screen: `design/map.md`) | Interface | `KeyM`, `PadEast` |
 | `map_tool` | button | window (while the map is open, its next tool; silent otherwise: `design/map.md`, *The tools*) | Interface | `Tab`, `PadDpadRight` |
 | `map_erase` | button | window (while the map is open, its last line or marker: `design/map.md`, *The tools*) | Interface | `Delete`, `PadDpadLeft` |
+| `check_magazine` | button | window (feels the magazine's weight: `hud.check`, the HUD's `weapon.checking` and `weapon.recent` for 3 seconds: `design/hud.md`) | Combat | none by default (a pack or the player binds it) |
+| `inventory` | button | window (will open the inventory screen of a later slice; **until then it does nothing**) | Interface | none by default |
 | `mute` | button | window (the sound of what the listener hears, `sound.md`) | Interface | `ctrl+KeyM` (the plain `KeyM` is the map's; a binding with its modifier wins) |
 | `restart` | button | window | Interface | `F5` |
 | `release` | button | window | Interface | `Escape` |

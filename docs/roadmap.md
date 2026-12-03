@@ -1031,6 +1031,17 @@ built-in profile equal to today's HUD, `hud.list`, `hud.set`, `hud.state`, `view
 two-pane inventory screen whose every action is an `inventory.*` command, with `ui.open`,
 `ui.close`, `ui.state` and `view.render`'s `ui`, its layout from the pack.
 
+- ~~**Slice 4, the HUD as data**~~: done 2026-12-03 (`design/hud.md`). Profiles in packs
+  (`pack.json`'s `hud`, `hud/<id>.json`), bound by name to the player character (bindings whose
+  mechanism does not exist yet read `null`: `weapon.chambered`, `weapon.pouch.*`,
+  `load.counted_kg`, `held.item`, `held.view`), the built-in profile, `hud.list`, `hud.set`,
+  `hud.state` (the oracle), `hud.check` (and the input actions `check_magazine` and `inventory`,
+  the latter doing nothing until slice 5), `view.set`'s `hud_profiles` and `view.render`'s `hud`.
+  The widgets are painted with egui (the layer in `gamecraft-render/src/ui.rs` the inventory
+  screen reuses); the screen effects are renderer passes, `desaturate` and `blur` approximated.
+  Two generic example profiles in `examples/hud-demo`. **Open:** the window's text input and
+  egui-winit arrive with the inventory screen.
+
 Pulled forward on 2026-11-28 (the owner wants controls as rich as a military simulator's):
 
 - ~~**Stance, adjustable stance height, lean and free look in the simulation**~~: done

@@ -743,6 +743,8 @@ impl Host {
                 }
             }
         }
+        // The images of the HUD profiles, once.
+        wanted.extend(self.session.hud_images());
         for path in wanted {
             if self.provided.contains(&path) {
                 continue;

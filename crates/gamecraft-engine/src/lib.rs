@@ -54,6 +54,7 @@ mod expr_cmds;
 mod find_cmds;
 mod geometry_cmds;
 mod gm_cmds;
+pub mod hud_cmds;
 mod inspect_cmds;
 pub mod journal;
 mod journal_cmds;

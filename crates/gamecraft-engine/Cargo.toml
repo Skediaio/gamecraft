@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 gamecraft-math = { workspace = true }
+gamecraft-project = { workspace = true }
 gamecraft-world = { workspace = true }
 gamecraft-sim = { workspace = true }
 rhai = { workspace = true }

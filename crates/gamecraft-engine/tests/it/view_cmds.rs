@@ -34,6 +34,7 @@ fn strict() -> View {
         third_person: false,
         crosshair: false,
         game_master: false,
+        hud_profiles: Vec::new(),
     }
 }
 
@@ -216,6 +217,7 @@ fn view_set_runs_on_the_running_world_and_leaves_the_document_until_kept() {
             third_person: false,
             crosshair: true,
             game_master: false,
+            hud_profiles: Vec::new(),
         }
     );
     assert_eq!(s.document().view, View::default(), "the document waits");

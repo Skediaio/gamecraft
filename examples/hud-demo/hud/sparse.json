@@ -1,0 +1,23 @@
+{
+  "gamecraft_hud": 1,
+  "id": "sparse",
+  "name": "Sparse",
+  "inventory_rounds": false,
+  "widgets": [
+    {"kind": "icon", "anchor": "bottom_left", "offset": [0.02, -0.07], "size": 0.05, "bind": "stance",
+     "images": {"stand": "ui/hud/stand.png", "crouch": "ui/hud/crouch.png", "prone": "ui/hud/prone.png"}},
+    {"kind": "icon", "anchor": "bottom_right", "offset": [-0.02, -0.085], "size": 0.045, "bind": "weapon.mode",
+     "images": {"safe": "ui/hud/safe.png", "semi": "ui/hud/semi.png", "burst": "ui/hud/burst.png", "auto": "ui/hud/auto.png"}},
+    {"kind": "text", "anchor": "bottom_right", "offset": [-0.02, -0.06], "size": 0.02, "bind": "weapon.mode",
+     "format": "{upper}", "color": [0.84, 0.83, 0.76, 0.85]},
+    {"kind": "text", "anchor": "bottom_right", "offset": [-0.02, -0.03], "size": 0.022, "bind": "weapon.magazine.share",
+     "bands": [[0.75, "FULL"], [0.35, "ABOUT HALF"], [0.15, "LOW"], [0.0001, "ALMOST EMPTY"], [0, "EMPTY"]],
+     "color": [0.84, 0.83, 0.76, 0.9], "when": {"bind": "weapon.recent", "op": "==", "value": true}},
+    {"kind": "prompt", "anchor": "center", "offset": [0, 0.08], "size": 0.026, "bind": "interact.prompt",
+     "key_action": "interact", "image": "ui/hud/key.png", "color": [0.88, 0.87, 0.8, 0.95]},
+    {"kind": "screen_effect", "effect": "vignette", "color": [0.5, 0, 0, 1], "bind": "health.bleeding",
+     "curve": [[0, 0], [1, 0.6]]},
+    {"kind": "screen_effect", "effect": "flash", "color": [0.6, 0.05, 0.03, 1], "bind": "damage.flash_s",
+     "curve": [[0, 0], [0.3, 0.35]]}
+  ]
+}

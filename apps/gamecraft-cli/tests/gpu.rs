@@ -636,3 +636,81 @@ fn a_picture_of_a_world_after_a_shot_shows_the_holes_and_the_dust_and_the_dust_g
     );
     assert!(s.finish());
 }
+
+/// How many pixels of `a` and `b` differ inside the box `x0..x1` by `y0..y1`.
+fn differing(
+    a: &(u32, u32, Vec<u8>),
+    b: &(u32, u32, Vec<u8>),
+    (x0, y0, x1, y1): (u32, u32, u32, u32),
+) -> usize {
+    let mut n = 0;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let i = ((y * a.0 + x) * 4) as usize;
+            if a.2[i..i + 4] != b.2[i..i + 4] {
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
+#[test]
+fn view_render_draws_the_hud_of_a_profile_over_the_picture() {
+    let dir = Temp::new("hud");
+    let root = dir.0.to_str().unwrap().to_string();
+    let mut s = Server::start("serve", &["--automation-write-root", &root], &dir.0);
+    s.ok("file.new", json!({"name": "H"}));
+    s.ok(
+        "terrain.set",
+        json!({"kind": "flat", "size_m": 64, "cell_m": 2}),
+    );
+    s.ok(
+        "entity.add",
+        json!({"name": "Scout", "at": [0, 0], "components": [
+            {"type": "character"}, {"type": "health", "max": 100, "current": 100},
+            {"type": "launcher", "magazine": 30, "rate_s": 0.2}]}),
+    );
+    s.ok("sim.start", json!({}));
+    s.ok("sim.input", json!({"entity": "Scout", "fire": true}));
+    s.ok("sim.step", json!({"ticks": 3, "hash": false}));
+    s.ok("sim.input", json!({"entity": "Scout", "fire": false}));
+    s.ok("sim.step", json!({"ticks": 3, "hash": false}));
+    let params = |hud: Option<&str>, file: &str| {
+        let mut p = json!({"width": 640, "height": 360, "path": file,
+                           "follow": {"entity": "Scout", "view": "first_person"}});
+        if let Some(hud) = hud {
+            p["hud"] = json!(hud);
+        }
+        p
+    };
+    let plain = s.reply("view.render", params(None, "plain.png"));
+    if plain["ok"] != true && !has_gpu(plain["error"].as_str().unwrap_or("")) {
+        return;
+    }
+    assert_eq!(plain["ok"], true, "{plain}");
+    assert!(
+        plain["result"].get("hud").is_none(),
+        "no HUD asked, none said"
+    );
+    let with = s.reply("view.render", params(Some("builtin"), "with.png"));
+    assert_eq!(with["ok"], true, "{with}");
+    assert_eq!(with["result"]["hud"]["profile"], "builtin");
+    assert!(
+        with["result"]["hud"]["drawn"].as_u64().unwrap() >= 1,
+        "{with}"
+    );
+    assert_eq!(with["result"]["problems"], json!([]), "{with}");
+    let pic = |file: &str| decode_rgba(&std::fs::read(dir.path(file)).unwrap());
+    let (plain, with) = (pic("plain.png"), pic("with.png"));
+    // After a shot the built-in profile shows the fire mode and the magazine low at the right;
+    // nothing is drawn at the top left.
+    assert!(differing(&plain, &with, (400, 250, 640, 360)) > 100);
+    assert_eq!(differing(&plain, &with, (0, 0, 300, 150)), 0);
+    // A profile that does not exist is refused, naming the parameter and the profiles.
+    let bad = s.reply("view.render", params(Some("nope"), "bad.png"));
+    assert_eq!(bad["ok"], false, "{bad}");
+    let why = bad["error"].as_str().unwrap();
+    assert!(why.contains("hud") && why.contains("builtin"), "{why}");
+    assert!(s.finish());
+}

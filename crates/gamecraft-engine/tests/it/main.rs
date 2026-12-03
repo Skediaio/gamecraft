@@ -30,6 +30,7 @@ mod game_master;
 mod ground;
 mod heightmap;
 mod hit_zones;
+mod hud_cmds;
 mod impact_marks;
 mod inspect;
 mod journal;

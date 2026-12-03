@@ -254,6 +254,9 @@ impl GameView {
         // face, drawn after the world (`game/held_view.rs`).
         self.renderer
             .set_held_view(game.held_view_frame(width, height));
+        // The HUD of the chosen profile, over the world and the held view (`design/hud.md`).
+        let hud = game.hud_frame();
+        self.renderer.set_hud(hud);
         // The map screen, over everything: the sheet, its notes and tools, the compass laid on
         // it (`game/map.rs`); the renderer's knowledge of the sheet's image sets the view.
         let map = game.map_frame(width, height, &mut |image| self.renderer.image_size(image));
