@@ -1,0 +1,416 @@
+//! What the engine will do with one model file, for `model.check` (`docs/control-protocol.md`):
+//! its nodes, sockets, clips and levels of detail, its skins checked against the canonical
+//! skeleton ([`crate::rig_check`]), its materials and the textures they use, the extensions it
+//! uses that the engine reads and those it leaves out, the problems in sentences, and a
+//! verdict: what a character wearing the model is drawn as. Pure: the bytes are given, as the
+//! files beside a `.gltf` and the joint map are ([`check`]).
+//!
+//! The verdict is the rig check's ([`crate::rig_check::Verdict`]) with what the file itself
+//! makes of it: a file the host's reader cannot read is `refused` (a character wearing it is
+//! the magenta box, with the reason), an extension left out or a skin the reader refused is a
+//! problem. Every hostile file is a sentence, never a panic: the readers it calls check every
+//! accessor first ([`crate::model::inspect`], [`crate::skin::read`]).
+
+use crate::lod;
+use crate::model::{self, ModelSummary, decode_uri, open, split_glb};
+use crate::rig_check::{self, RigCheck, Verdict};
+use crate::skin;
+use serde::Serialize;
+use std::collections::BTreeMap;
+
+/// The extensions the engine reads (`extensionsUsed` names them): what a file may use without
+/// a problem. Everything else is left out, said by name.
+pub const READ_EXTENSIONS: [&str; 2] = ["KHR_materials_emissive_strength", "MSFT_lod"];
+/// Most nodes a report lists; the rest it counts ([`ModelReport::nodes_total`]).
+pub const MAX_LISTED_NODES: usize = 1024;
+/// Most materials a report lists.
+pub const MAX_LISTED_MATERIALS: usize = 256;
+
+/// One node of the file.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct NodeEntry {
+    /// Its name (`node <i>` without one).
+    pub name: String,
+    /// Its parent, by name; `None` for a root.
+    pub parent: Option<String>,
+    /// Whether it shows a mesh.
+    pub mesh: bool,
+    /// Whether it is a joint of a skin.
+    pub joint: bool,
+}
+
+/// A socket of the model.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct SocketEntry {
+    /// Its node's name, `socket_` and the rest (attachments name it by the rest).
+    pub name: String,
+    /// Where it is in the model at rest, metres.
+    pub position: [f64; 3],
+    /// How it is turned, `[x, y, z, w]`.
+    pub rotation: [f64; 4],
+    /// The joint it lies under, when it lies under one; it follows that joint on a wearer.
+    pub joint: Option<String>,
+    /// Its frame in that joint: the position, metres.
+    pub local_position: [f64; 3],
+    /// Its frame in that joint: the rotation, `[x, y, z, w]`.
+    pub local_rotation: [f64; 4],
+}
+
+/// A clip of the file.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ClipEntry {
+    /// Its name.
+    pub name: String,
+    /// Its duration, seconds.
+    pub duration_s: f64,
+    /// Its channels.
+    pub channels: usize,
+    /// How many joints of the skins it moves.
+    pub joints: usize,
+}
+
+/// The levels of detail found.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct LodEntry {
+    /// How many levels the file has (1 without any).
+    pub levels: usize,
+    /// The levels that draw, finest first.
+    pub drawn: Vec<usize>,
+    /// Triangles of each drawn level.
+    pub triangles: Vec<u64>,
+    /// How they were found: `names` (`_LOD<n>`), `msft_lod` or `mixed`; `None` with one level.
+    pub source: Option<&'static str>,
+}
+
+/// A material of the file and the textures it uses.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct MaterialEntry {
+    /// Its name (`material <i>` without one).
+    pub name: String,
+    /// Its textures, by role (`base_color`, `normal`, `metallic_roughness`, `occlusion`,
+    /// `emissive`): the image's name or file, else `image <i>`.
+    pub textures: BTreeMap<&'static str, String>,
+    /// Its alpha mode: `opaque`, `mask` or `blend`.
+    pub alpha: &'static str,
+}
+
+/// The extensions of the file.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct ExtensionsEntry {
+    /// Those it uses that the engine reads.
+    pub read: Vec<String>,
+    /// Those it uses that the engine leaves out.
+    pub left_out: Vec<String>,
+    /// Those it requires (a subset of the two above).
+    pub required: Vec<String>,
+}
+
+/// What [`check`] found: the answer of `model.check`.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ModelReport {
+    /// The file, as the caller named it.
+    pub file: String,
+    /// What a character wearing the model is drawn as.
+    pub verdict: Verdict,
+    /// Whether the file could be read at all.
+    pub readable: bool,
+    /// Triangles of the finest level.
+    pub triangles: u64,
+    /// The bounding box at rest: `[min, max]`, metres.
+    pub bounds: Option<[[f64; 3]; 2]>,
+    /// The nodes, in the order of the file (at most [`MAX_LISTED_NODES`]).
+    pub nodes: Vec<NodeEntry>,
+    /// How many nodes the file has.
+    pub nodes_total: usize,
+    /// The sockets, by name.
+    pub sockets: Vec<SocketEntry>,
+    /// The clips.
+    pub clips: Vec<ClipEntry>,
+    /// The levels of detail.
+    pub lod: Option<LodEntry>,
+    /// Each skin against the canonical skeleton.
+    pub skins: Vec<RigCheck>,
+    /// The materials (at most [`MAX_LISTED_MATERIALS`]).
+    pub materials: Vec<MaterialEntry>,
+    /// The extensions it uses, read and left out.
+    pub extensions: ExtensionsEntry,
+    /// Whether a joint map file was applied.
+    pub joint_map: bool,
+    /// What is wrong, one sentence each, naming the file, the mesh or joint and the fix.
+    pub problems: Vec<String>,
+    /// What is worth knowing and changes nothing.
+    pub notes: Vec<String>,
+}
+
+impl ModelReport {
+    /// The answer as JSON.
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::to_value(self).unwrap_or_else(|e| {
+            serde_json::json!({"file": self.file, "verdict": "refused", "problems": [
+                format!("the report of {} could not be written as JSON: {e}", self.file)
+            ]})
+        })
+    }
+
+    /// A report of a file that cannot be read: refused, with the reason.
+    fn unreadable(file: &str, why: &str) -> ModelReport {
+        ModelReport {
+            file: file.to_string(),
+            verdict: Verdict::Refused,
+            readable: false,
+            triangles: 0,
+            bounds: None,
+            nodes: Vec::new(),
+            nodes_total: 0,
+            sockets: Vec::new(),
+            clips: Vec::new(),
+            lod: None,
+            skins: Vec::new(),
+            materials: Vec::new(),
+            extensions: ExtensionsEntry::default(),
+            joint_map: false,
+            problems: vec![format!(
+                "{file} cannot be read: {why}; a character wearing it is drawn as a small magenta \
+                 box"
+            )],
+            notes: Vec::new(),
+        }
+    }
+}
+
+/// Checks the model `bytes` (a `.glb`, or a `.gltf` whose files `resource` gives by their path
+/// relative to the model's folder) as the engine reads it, with the joint map file's bytes
+/// `joint_map` when there is one beside it ([`rig_check::JOINT_MAP_SUFFIX`]). `file` names
+/// the model in the sentences. Never fails and never panics: a file that cannot be read is a
+/// report with the verdict `refused` and the reason.
+pub fn check(
+    bytes: &[u8],
+    resource: &dyn Fn(&str) -> Option<Vec<u8>>,
+    joint_map: Option<&[u8]>,
+    file: &str,
+) -> ModelReport {
+    let summary = match model::inspect(bytes, resource) {
+        Ok(summary) => summary,
+        Err(why) => return ModelReport::unreadable(file, &why),
+    };
+    match details(bytes, resource, joint_map, file, &summary) {
+        Ok(report) => report,
+        Err(why) => ModelReport::unreadable(file, &why),
+    }
+}
+
+/// The report of a file the host's reader read (`summary`).
+fn details(
+    bytes: &[u8],
+    resource: &dyn Fn(&str) -> Option<Vec<u8>>,
+    joint_map: Option<&[u8]>,
+    file: &str,
+    summary: &ModelSummary,
+) -> Result<ModelReport, String> {
+    let (document, blob) = open(bytes)?;
+    let json = split_glb(bytes)?.0;
+    let mut buffers: Vec<Option<Vec<u8>>> = Vec::new();
+    for buffer in document.buffers() {
+        buffers.push(match buffer.source() {
+            gltf::buffer::Source::Bin => blob.clone(),
+            gltf::buffer::Source::Uri(uri) if uri.starts_with("data:") => None,
+            gltf::buffer::Source::Uri(uri) => resource(&decode_uri(uri)?),
+        });
+    }
+    let data = |b: gltf::Buffer| buffers.get(b.index()).and_then(|d| d.as_deref());
+    let mut problems = Vec::new();
+    let mut notes = Vec::new();
+
+    // The joint map beside the model.
+    let map = match joint_map {
+        None => BTreeMap::new(),
+        Some(bytes) => match rig_check::read_joint_map(bytes, &mut problems) {
+            Ok(map) => map,
+            Err(why) => {
+                problems.push(format!(
+                    "{file}{}: {why}; it is not applied",
+                    rig_check::JOINT_MAP_SUFFIX
+                ));
+                BTreeMap::new()
+            }
+        },
+    };
+
+    // The skins, read over the primitives the drawing walk reaches, as the renderer reads them.
+    let plan = lod::plan(&document, json);
+    let visits = lod::walk(&document, &plan)?;
+    let skeleton = skin::read(&document, &visits, &data);
+    let skins = rig_check::check(&document, &skeleton, json, &map, file);
+    problems.extend(rig_check::refused_skins(&skeleton, file));
+    for c in &skins {
+        notes.extend(c.notes.iter().cloned());
+    }
+
+    // The nodes.
+    let joints: std::collections::BTreeSet<usize> = document
+        .skins()
+        .flat_map(|s| s.joints().map(|n| n.index()).collect::<Vec<_>>())
+        .collect();
+    let names: Vec<String> = document
+        .nodes()
+        .map(|n| {
+            n.name()
+                .filter(|n| !n.is_empty())
+                .map_or_else(|| format!("node {}", n.index()), str::to_string)
+        })
+        .collect();
+    let mut parents: Vec<Option<usize>> = vec![None; names.len()];
+    for n in document.nodes() {
+        for c in n.children() {
+            if let Some(p) = parents.get_mut(c.index()) {
+                *p = Some(n.index());
+            }
+        }
+    }
+    let nodes: Vec<NodeEntry> = document
+        .nodes()
+        .take(MAX_LISTED_NODES)
+        .map(|n| NodeEntry {
+            name: names.get(n.index()).cloned().unwrap_or_default(),
+            parent: parents
+                .get(n.index())
+                .copied()
+                .flatten()
+                .and_then(|p| names.get(p).cloned()),
+            mesh: n.mesh().is_some(),
+            joint: joints.contains(&n.index()),
+        })
+        .collect();
+
+    let sockets = summary
+        .sockets
+        .iter()
+        .map(|(name, s)| SocketEntry {
+            name: format!("{}{name}", gamecraft_world::attachments::SOCKET_PREFIX),
+            position: s.position,
+            rotation: s.rotation,
+            joint: s.joint.clone(),
+            local_position: s.local.position,
+            local_rotation: s.local.rotation,
+        })
+        .collect();
+    let clips = summary
+        .animations
+        .iter()
+        .map(|a| ClipEntry {
+            name: a.name.clone(),
+            duration_s: a.duration_s,
+            channels: a.channels,
+            joints: a.joints,
+        })
+        .collect();
+    let lod = Some(LodEntry {
+        levels: summary.lod.levels,
+        drawn: summary.lod.drawn.clone(),
+        triangles: summary.lod.triangles.clone(),
+        source: summary.lod_source.map(lod::LodSource::name),
+    });
+    for w in &summary.lod.warnings {
+        notes.push(format!("{file}: {w}"));
+    }
+
+    // The materials and their textures.
+    let image_name = |t: gltf::Texture<'_>| -> String {
+        let image = t.source();
+        image
+            .name()
+            .filter(|n| !n.is_empty())
+            .map(str::to_string)
+            .or_else(|| match image.source() {
+                gltf::image::Source::Uri { uri, .. } => Some(uri.chars().take(256).collect()),
+                gltf::image::Source::View { .. } => None,
+            })
+            .unwrap_or_else(|| format!("image {}", image.index()))
+    };
+    let materials = document
+        .materials()
+        .take(MAX_LISTED_MATERIALS)
+        .enumerate()
+        .map(|(i, m)| {
+            let pbr = m.pbr_metallic_roughness();
+            let mut textures = BTreeMap::new();
+            if let Some(t) = pbr.base_color_texture() {
+                textures.insert("base_color", image_name(t.texture()));
+            }
+            if let Some(t) = pbr.metallic_roughness_texture() {
+                textures.insert("metallic_roughness", image_name(t.texture()));
+            }
+            if let Some(t) = m.normal_texture() {
+                textures.insert("normal", image_name(t.texture()));
+            }
+            if let Some(t) = m.occlusion_texture() {
+                textures.insert("occlusion", image_name(t.texture()));
+            }
+            if let Some(t) = m.emissive_texture() {
+                textures.insert("emissive", image_name(t.texture()));
+            }
+            MaterialEntry {
+                name: m
+                    .name()
+                    .filter(|n| !n.is_empty())
+                    .map_or_else(|| format!("material {i}"), str::to_string),
+                textures,
+                alpha: match m.alpha_mode() {
+                    gltf::material::AlphaMode::Opaque => "opaque",
+                    gltf::material::AlphaMode::Mask => "mask",
+                    gltf::material::AlphaMode::Blend => "blend",
+                },
+            }
+        })
+        .collect();
+
+    // The extensions.
+    let mut extensions = ExtensionsEntry {
+        required: document
+            .extensions_required()
+            .map(str::to_string)
+            .collect(),
+        ..ExtensionsEntry::default()
+    };
+    for name in document.extensions_used() {
+        if READ_EXTENSIONS.contains(&name) {
+            extensions.read.push(name.to_string());
+        } else {
+            extensions.left_out.push(name.to_string());
+            problems.push(format!(
+                "{file} uses the extension `{name}`, which the engine does not read: what it \
+                 adds is left out of the picture; export without it"
+            ));
+        }
+    }
+
+    let rig = rig_check::verdict_of(&skins);
+    let verdict = match rig {
+        Verdict::Refused => Verdict::Refused,
+        _ if !problems.is_empty() || rig == Verdict::DrawnWithProblems => {
+            Verdict::DrawnWithProblems
+        }
+        _ => Verdict::Ok,
+    };
+    // The skins' problems first: they decide the verdict.
+    let mut all: Vec<String> = skins.iter().flat_map(|c| c.problems.clone()).collect();
+    all.extend(problems);
+    Ok(ModelReport {
+        file: file.to_string(),
+        verdict,
+        readable: true,
+        triangles: summary.triangles,
+        bounds: Some([summary.bounds.min, summary.bounds.max]),
+        nodes,
+        nodes_total: names.len(),
+        sockets,
+        clips,
+        lod,
+        skins,
+        materials,
+        extensions,
+        joint_map: joint_map.is_some(),
+        problems: all,
+        notes,
+    })
+}

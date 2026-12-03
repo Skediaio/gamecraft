@@ -1,0 +1,356 @@
+//! `model.check`: what the engine will do with one model file, read headlessly
+//! (`docs/control-protocol.md`). The report is `gamecraft_project::model_check`'s: nodes,
+//! sockets, clips, levels of detail, the skins against the canonical skeleton, materials and
+//! textures, the extensions read and left out, problems in sentences and a verdict, the one a
+//! character wearing the model is drawn by. With `picture: true` the host's renderer draws the
+//! model on a character standing on flat ground, through the same path as `view.render`;
+//! without a renderer the answer says the picture was skipped.
+
+use crate::commands::{host_spec, strip_owner};
+use crate::fields::{Fields, shorten};
+use crate::host::{CameraRequest, Host, RenderRequest};
+use gamecraft_engine::{CommandSpec, ParamType as T, param};
+use gamecraft_project::model_check;
+use gamecraft_project::rig_check::JOINT_MAP_SUFFIX;
+use serde_json::{Value, json};
+
+/// The command's id.
+pub(crate) const MODEL_CHECK: &str = "model.check";
+/// The picture's size when the request gives none, pixels.
+const PICTURE_DEFAULT: (u32, u32) = (640, 480);
+/// The least and largest side of the picture, pixels.
+const PICTURE_SIDES: (u32, u32) = (16, 4096);
+/// Where the model is handed to the renderer: a folder of its own, so it never stands in for
+/// an asset of a pack.
+const CHECK_FOLDER: &str = "model-check";
+
+/// The command's spec.
+pub(crate) fn specs() -> Vec<CommandSpec> {
+    vec![host_spec(
+        MODEL_CHECK,
+        "Check model",
+        "Loads one model file (.glb, or .gltf with its files beside it) headlessly and reports \
+         what the engine will do with it: its nodes (name, parent, mesh), its sockets with \
+         their frames, its clips (name, duration, channels), its levels of detail, each skin \
+         against the canonical skeleton (joints missing and extra by name, a parent other than \
+         the canonical one, a bind pose that is not the rest pose, vertices without weights, \
+         weights that do not sum to one, more than four influences, counted per mesh), its \
+         materials and the textures they use, the extensions read and left out, `problems` in \
+         sentences and a `verdict`: `ok`, `drawn_with_problems` or `refused`, which is what a \
+         character wearing the model is drawn as (refused: the magenta box). A joint map \
+         beside the model (`<file>.joints.json`, {\"their_name\": \"canonical_name\"}) is \
+         applied first. With `picture: true` the model is drawn on a character on flat ground \
+         (needs a renderer; without one the answer says the picture was skipped). The world \
+         does not change.",
+        vec![
+            param(
+                "path",
+                T::String,
+                "The model file, .glb or .gltf, inside the read root.",
+            )
+            .required(),
+            param(
+                "picture",
+                T::Boolean,
+                "Draw the model too: the PNG comes back as base64 in `picture`, or is written \
+                 to `picture_path`.",
+            )
+            .default(json!(false)),
+            param(
+                "picture_path",
+                T::String,
+                "A .png file inside the write root for the picture; left out, it is in the \
+                 answer.",
+            ),
+            param("width", T::Integer, "The picture's width, 16 to 4096.")
+                .unit("px")
+                .default(json!(PICTURE_DEFAULT.0)),
+            param("height", T::Integer, "The picture's height, 16 to 4096.")
+                .unit("px")
+                .default(json!(PICTURE_DEFAULT.1)),
+        ],
+        "{file, verdict, readable, triangles, bounds, nodes, nodes_total, sockets, clips, lod, \
+         skins, materials, extensions, joint_map, problems, notes, picture?: {mime, base64 | \
+         path, bytes, width, height, camera, problems} | {skipped}}",
+        json!({"path": "examples/characters/mannequin.glb"}),
+    )]
+}
+
+impl Host {
+    /// `model.check {path, picture?, width?, height?}`.
+    pub(crate) fn model_check(&mut self, p: &Fields) -> Result<Value, String> {
+        let given = p.required_str("path").map_err(strip_owner)?;
+        let picture = p.bool("picture").map_err(strip_owner)?.unwrap_or(false);
+        let width = side(p, "width", PICTURE_DEFAULT.0)?;
+        let height = side(p, "height", PICTURE_DEFAULT.1)?;
+        let target = match p.str("picture_path").map_err(strip_owner)? {
+            Some(path) => Some(crate::files::resolve(
+                &self.access,
+                path,
+                crate::files::Direction::Write,
+                "png",
+            )?),
+            None => None,
+        };
+        let (bytes, files, map, name) = self.read_model_files(given)?;
+        let resource = |rel: &str| -> Option<Vec<u8>> {
+            files
+                .iter()
+                .find(|(path, _)| path == rel)
+                .map(|(_, bytes)| bytes.clone())
+        };
+        let report = model_check::check(&bytes, &resource, map.as_deref(), given);
+        let mut out = report.to_json();
+        if picture && let Some(object) = out.as_object_mut() {
+            let (mut drawn, png) =
+                self.model_picture(&bytes, &files, map, &name, &report, (width, height));
+            if let (Some(png), Some(map)) = (png, drawn.as_object_mut()) {
+                match &target {
+                    // Written to the file asked for, in place of the base64.
+                    Some(target) => {
+                        crate::files::write_whole(target, &png)?;
+                        map.insert("path".into(), json!(target.display().to_string()));
+                        map.insert("bytes".into(), json!(png.len()));
+                    }
+                    None => {
+                        map.insert("mime".into(), json!("image/png"));
+                        map.insert("base64".into(), json!(crate::base64(&png)));
+                    }
+                }
+            }
+            object.insert("picture".into(), drawn);
+        }
+        Ok(out)
+    }
+
+    /// The model `given` inside the read root, the files a `.gltf` refers to (by their path
+    /// relative to its folder) and the joint map beside it, and the model's file name.
+    #[allow(clippy::type_complexity)]
+    fn read_model_files(
+        &self,
+        given: &str,
+    ) -> Result<(Vec<u8>, Vec<(String, Vec<u8>)>, Option<Vec<u8>>, String), String> {
+        use crate::files::{Direction, MAX_ASSET_BYTES, resolve};
+        let extension = if given.ends_with(".glb") {
+            "glb"
+        } else if given.ends_with(".gltf") {
+            "gltf"
+        } else {
+            return Err(format!(
+                "`path` `{}` is not a model: give a .glb or .gltf file",
+                shorten(given)
+            ));
+        };
+        let file = resolve(&self.access, given, Direction::Read, extension)?;
+        let read = |path: &std::path::Path| -> Result<Vec<u8>, String> {
+            let size = std::fs::metadata(path)
+                .map_err(|e| format!("`{}` cannot be read: {e}", path.display()))?
+                .len();
+            if size > MAX_ASSET_BYTES {
+                return Err(format!(
+                    "`{}` is {size} bytes, more than the {MAX_ASSET_BYTES} a model file may have",
+                    path.display()
+                ));
+            }
+            std::fs::read(path).map_err(|e| format!("`{}` cannot be read: {e}", path.display()))
+        };
+        let bytes = read(&file)?;
+        let name = file
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("model.glb")
+            .to_string();
+        let folder = file.parent().map(std::path::Path::to_path_buf);
+        // The files a .gltf refers to, from its folder only (no `..`, no absolute path).
+        let mut files = Vec::new();
+        if extension == "gltf"
+            && let Some(folder) = &folder
+            && let Ok(refs) = gamecraft_project::model::references(&bytes)
+        {
+            for rel in refs {
+                let inside = std::path::Path::new(&rel);
+                if inside.is_absolute()
+                    || inside
+                        .components()
+                        .any(|c| matches!(c, std::path::Component::ParentDir))
+                {
+                    continue;
+                }
+                if let Ok(found) = read(&folder.join(inside)) {
+                    files.push((rel, found));
+                }
+            }
+        }
+        let map = folder
+            .map(|f| f.join(format!("{name}{JOINT_MAP_SUFFIX}")))
+            .filter(|p| p.is_file())
+            .map(|p| read(&p))
+            .transpose()?;
+        Ok((bytes, files, map, name))
+    }
+
+    /// The model drawn on a character standing at the origin of flat ground, seen from its
+    /// front left at a distance that frames its box: `{width, height, camera, problems}` and
+    /// the PNG, or `{skipped: why}` and none without a renderer or when the picture fails.
+    fn model_picture(
+        &mut self,
+        bytes: &[u8],
+        files: &[(String, Vec<u8>)],
+        map: Option<Vec<u8>>,
+        name: &str,
+        report: &model_check::ModelReport,
+        (width, height): (u32, u32),
+    ) -> (Value, Option<Vec<u8>>) {
+        let Some(pictures) = self.pictures.as_mut() else {
+            return (
+                json!({"skipped": "this host has no renderer (no GPU adapter); the report \
+                                   stands without a picture"}),
+                None,
+            );
+        };
+        let asset = format!("{CHECK_FOLDER}/{name}");
+        let folder = gamecraft_project::model::folder_of(&asset).to_string();
+        pictures.provide_asset(&asset, bytes.to_vec());
+        for (rel, data) in files {
+            if let Ok(path) = gamecraft_project::model::resolve_uri(&folder, rel) {
+                pictures.provide_asset(&path, data.clone());
+            }
+        }
+        if let Some(map) = map {
+            pictures.provide_asset(&format!("{asset}{JOINT_MAP_SUFFIX}"), map);
+        }
+        let (world, heights) = match stage(&asset) {
+            Ok(staged) => staged,
+            Err(why) => return (json!({"skipped": why}), None),
+        };
+        let [lo, hi] = report.bounds.unwrap_or([[-0.5, 0.0, -0.5], [0.5, 1.0, 0.5]]);
+        let centre = [
+            (lo[0] + hi[0]) * 0.5,
+            (lo[1] + hi[1]) * 0.5,
+            (lo[2] + hi[2]) * 0.5,
+        ];
+        let span = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
+        let size = (span[0] * span[0] + span[1] * span[1] + span[2] * span[2]).sqrt();
+        let size = if size.is_finite() && size > 0.05 {
+            size
+        } else {
+            1.0
+        };
+        // From the front (the model faces -Z) and a little to its left and above.
+        let distance = size * 1.4;
+        let position = [
+            centre[0] - distance * 0.45,
+            centre[1] + distance * 0.25,
+            centre[2] - distance * 0.85,
+        ];
+        let request = RenderRequest {
+            width,
+            height,
+            camera: CameraRequest::LookAt {
+                position,
+                target: centre,
+                fov_y_deg: 45.0,
+            },
+            time_s: 0.0,
+            hidden: None,
+            aiming: false,
+            focus: 0.0,
+            held_view: false,
+            map: None,
+            shadow_filter: None,
+            shadow_radius_m: None,
+            exposure: None,
+            bodies: Vec::new(),
+            hands: Default::default(),
+            lamps: Default::default(),
+            lamp_look: None,
+            parts: Default::default(),
+            tracers: Vec::new(),
+            marks: Vec::new(),
+            tick: 0,
+        };
+        // A revision of its own per file: the renderer syncs this world, not the open one.
+        let revision = u64::MAX ^ gamecraft_project::content_hash(bytes);
+        match pictures.render(&world, Some(&heights), revision, &request) {
+            Ok(rendered) => {
+                let problems = rendered
+                    .info
+                    .get("problems")
+                    .cloned()
+                    .unwrap_or_else(|| json!([]));
+                (
+                    json!({
+                        "width": width,
+                        "height": height,
+                        "camera": {"position": position, "target": centre, "fov_y_deg": 45.0},
+                        "problems": problems,
+                    }),
+                    Some(rendered.png),
+                )
+            }
+            Err(why) => (
+                json!({"skipped": format!("the renderer could not draw it: {why}")}),
+                None,
+            ),
+        }
+    }
+}
+
+/// A world of flat ground in daylight with one character at the origin wearing `asset` as its
+/// own model, and its height field.
+fn stage(
+    asset: &str,
+) -> Result<(gamecraft_world::World, gamecraft_world::HeightField), String> {
+    use gamecraft_world::{
+        Character, Component, EntityDraft, Model, ModelCollider, Terrain, TerrainSource, World,
+    };
+    let mut world = World::new("model check", 1);
+    let terrain = Terrain {
+        size_m: 64.0,
+        cell_m: 1.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        ..Default::default()
+    };
+    let heights = terrain.build().map_err(|e| e.to_string())?;
+    world.terrain = Some(terrain);
+    world.environment.time_of_day_h = 11.0;
+    world.environment.wind_speed_mps = 0.0;
+    world.environment.cloud_cover = 0.3;
+    world
+        .add_entity(EntityDraft {
+            name: "Checked".into(),
+            position: [0.0; 3],
+            components: vec![
+                Component::Model(Model {
+                    asset: asset.into(),
+                    scale: 1.0,
+                    solid: false,
+                    collider: ModelCollider::Box,
+                    visible: true,
+                    lod_distances_m: None,
+                    draw_distance_m: None,
+                    attachments: Vec::new(),
+                    emissive: None,
+                }),
+                Component::Character(Character::default()),
+            ],
+            ..EntityDraft::default()
+        })
+        .map_err(|e| e.to_string())?;
+    Ok((world, heights))
+}
+
+/// A side of the picture: `key` as a whole number of pixels within [`PICTURE_SIDES`].
+fn side(p: &Fields, key: &str, default: u32) -> Result<u32, String> {
+    let Some(value) = p.number(key).map_err(strip_owner)? else {
+        return Ok(default);
+    };
+    let (lo, hi) = PICTURE_SIDES;
+    if value.fract() != 0.0 || value < f64::from(lo) || value > f64::from(hi) {
+        return Err(format!(
+            "`{key}` is {value}; give a whole number of pixels from {lo} to {hi}, for example \
+             {default}"
+        ));
+    }
+    Ok(value as u32)
+}

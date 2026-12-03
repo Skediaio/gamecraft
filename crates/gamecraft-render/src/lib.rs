@@ -104,6 +104,7 @@ pub mod rig;
 pub mod road_surface;
 pub mod roads;
 mod shadows;
+pub mod skinned_lod;
 mod sprites;
 mod water;
 

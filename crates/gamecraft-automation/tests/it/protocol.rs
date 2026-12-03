@@ -17,7 +17,7 @@ use common::*;
 use gamecraft_automation::{MAX_BATCH_STEPS, MAX_REQUEST_BYTES, rpc};
 use serde_json::{Value, json};
 
-const HOST_COMMANDS: [&str; 27] = [
+const HOST_COMMANDS: [&str; 28] = [
     "asset.credits",
     "asset.import",
     "asset.list",
@@ -34,6 +34,7 @@ const HOST_COMMANDS: [&str; 27] = [
     "input.unbind",
     "journal.save",
     "map.list",
+    "model.check",
     "pack.add_dependency",
     "project.cells",
     "project.export",
@@ -314,6 +315,7 @@ fn every_listed_example_runs() {
             || id == "journal.save"
             || id == "map.list"
             || id == "terrain.import"
+            || id == "model.check"
         {
             continue;
         }

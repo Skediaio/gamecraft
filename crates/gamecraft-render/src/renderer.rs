@@ -6,6 +6,7 @@ use crate::blit::Blit;
 use crate::cables;
 use crate::camera::{self, Planes};
 use crate::culling;
+use crate::skinned_lod;
 use crate::decals::{self, DecalKey};
 use crate::effects::{self, Effects, Segment};
 use crate::held::{self, Carried, Hands, Held, Mount};
@@ -912,6 +913,9 @@ struct CharacterGroup {
     /// Per character, by its place among the ids: the fit and the posed globals its body was
     /// drawn with when it was posed this frame, for what is mounted on its bone sockets.
     posed: Vec<Option<(Mat4, Vec<Mat4>)>>,
+    /// The level of detail each listed instance's skin was drawn at the last frame, in the
+    /// order of the list ([`crate::skinned_lod`]); empty before the first.
+    skin_levels: Vec<usize>,
 }
 
 impl CharacterGroup {
@@ -1332,6 +1336,58 @@ fn send_palettes(
         renderer.set_instance_palette(item, i, palette)?;
     }
     Ok(given.len())
+}
+
+/// Where each drawn level of a row ends, metres, as the skinned levels are chosen by
+/// ([`crate::skinned_lod::choose`]).
+fn ends_of(row: &ModelItem) -> Vec<f32> {
+    row.until_m.iter().map(|&end| end as f32).collect()
+}
+
+/// The palettes `given` (one per listed instance, `instances` in the same order) to the
+/// skinned item `item` of the level `level`, of the instances whose level `levels` says is
+/// that one: with their matrices when `resend` (the list or the levels changed since the
+/// frame before), each in its place otherwise. With every instance at one level this is what
+/// one item of a model without levels was given; a list whose palettes do not match its
+/// instances (a wearer not posed this frame) goes whole to the finest level, as before.
+fn send_at_level(
+    renderer: &mut vc::Renderer,
+    item: vc::ItemId,
+    (level, levels): (usize, &[usize]),
+    instances: &[Mat4],
+    given: &[Cow<'_, [Mat4]>],
+    resend: bool,
+) -> Result<usize, String> {
+    let places = skinned_lod::at_level(levels, level);
+    let whole = places.len() == instances.len() && places.len() == given.len();
+    let matched = levels.len() == instances.len() && given.len() == instances.len();
+    if whole || !matched {
+        if !whole && level != 0 {
+            return Ok(0);
+        }
+        return if resend {
+            renderer
+                .set_skinned_instances(item, instances, &as_slices(given))
+                .map(|_| given.len())
+        } else {
+            send_palettes(renderer, item, &as_slices(given))
+        };
+    }
+    let mine: Vec<&[Mat4]> = places
+        .iter()
+        .filter_map(|&i| given.get(i).map(|c| &**c))
+        .collect();
+    if resend {
+        let at: Vec<Mat4> = places
+            .iter()
+            .filter_map(|&i| instances.get(i).copied())
+            .collect();
+        renderer
+            .set_skinned_instances(item, &at, &mine)
+            .map(|_| mine.len())
+    } else {
+        send_palettes(renderer, item, &mine)
+    }
 }
 
 /// The motion to pose the character `id` of the last synced `world` with: what the host hands
@@ -1980,6 +2036,11 @@ struct ResidentModel {
     /// The nodes of the wearer the model hides while worn
     /// ([`model::ModelData::gear_hides`]).
     gear_hides: Vec<String>,
+    /// What a character wearing it is drawn as, by the check of its skins against the
+    /// canonical skeleton ([`model::ModelData::rig_verdict`]), and what that check says is
+    /// wrong: a refused rig is the magenta box on a character, never drawn twisted.
+    rig_verdict: gamecraft_project::rig_check::Verdict,
+    rig_problems: Vec<String>,
     /// The reticles its nodes declare ([`crate::reticle`]), each with its lens's frame in the
     /// model's own axes. Empty for a model without.
     reticles: Vec<gamecraft_project::Reticle>,
@@ -2066,6 +2127,10 @@ struct SkinItem {
     joints: usize,
     /// The skin among [`ResidentModel::skins`].
     skin: usize,
+    /// The level of detail it draws, among the levels drawn ([`crate::skinned_lod`]): each
+    /// level of a skinned model is an item of its own, and a character's instance is in the
+    /// item of its level only.
+    level: usize,
 }
 
 impl ResidentModel {
@@ -2094,9 +2159,11 @@ struct RowSource<'a> {
     levels: &'a [ResidentLevel],
     /// The parts that move with the file's animation, among the levels drawn.
     movers: &'a [Mover],
-    /// The skinned prims of the finest level drawn, each its own skinned item with the row's
-    /// instances ([`RowItem::skin`]): a mesh, its material and its skin among the model's.
-    skinned: &'a [(vc::MeshId, vc::MaterialId, usize)],
+    /// The skinned prims of every level drawn, each its own skinned item ([`RowItem::skin`]):
+    /// a mesh, its material, its skin among the model's and its level. The finest level's
+    /// items start with the row's instances, the others with none
+    /// ([`crate::skinned_lod`]).
+    skinned: &'a [(vc::MeshId, vc::MaterialId, usize, usize)],
     /// Where each level ends: by what decides the levels, and by the component, the file and
     /// the rule alone.
     ends: (Vec<f64>, Vec<f64>),
@@ -3279,7 +3346,7 @@ impl WorldRenderer {
         self.restore_poses();
         self.place_held(camera, time_s);
         self.place_tracers();
-        let bone_frames = self.skin(time_s);
+        let bone_frames = self.skin(time_s, eye, self.lod_scale);
         self.pose(time_s);
         self.restore_bone_frames(bone_frames);
         self.show_flashes(time_s, view, eye);
@@ -3635,6 +3702,23 @@ impl WorldRenderer {
         self.built.characters.iter().find_map(|g| g.last_of(entity))
     }
 
+    /// The level of detail the last frame or picture drew the skinned body of the character
+    /// `entity` at, finest 0 ([`crate::skinned_lod`]): `None` when its own model is not drawn
+    /// by a skinned item, or before the first frame.
+    pub fn skin_level(&self, entity: EntityId) -> Option<usize> {
+        self.built.characters.iter().find_map(|g| {
+            if g.items.iter().all(|item| item.skin.is_none()) {
+                return None;
+            }
+            let at = g
+                .ids
+                .iter()
+                .zip(&g.mounts)
+                .position(|(&id, mount)| id == entity && mount.is_own())?;
+            g.skin_levels.get(g.listed_at(at)?).copied()
+        })
+    }
+
     /// Poses the characters whose model is skinned on the canonical skeleton
     /// ([`CharacterRig`]): the stance pose, or the clip its locomotion plays, from the body the
     /// host hands over ([`Self::set_bodies`]) with the character's measures and facing in the
@@ -3649,7 +3733,7 @@ impl WorldRenderer {
     /// character's clips run from the picture before, by at most [`POSE_DT_MAX_S`], so a pause
     /// or a hitch does not make them race on. Nothing is drawn for a palette VisionCraft
     /// refuses: said, and the item stays as it was.
-    fn skin(&mut self, time_s: f64) -> Vec<(usize, usize, Mat4)> {
+    fn skin(&mut self, time_s: f64, eye: Vec3, lod_scale: f32) -> Vec<(usize, usize, Mat4)> {
         let dt = self
             .last_time_s
             .map_or(0.0, |before| (time_s - before).min(POSE_DT_MAX_S));
@@ -3700,6 +3784,17 @@ impl WorldRenderer {
                 group.last.push(drawn.palette(&rig.skeleton));
                 bodies_posed.insert(*id, gi);
             }
+            // The level each listed character draws its skin at ([`crate::skinned_lod`]).
+            let levels = skinned_lod::choose(
+                eye,
+                &group.instances,
+                skinned_lod::sphere_of(m.bounds),
+                &ends_of(row),
+                lod_scale,
+                &group.skin_levels,
+            );
+            let moved = levels != group.skin_levels;
+            group.skin_levels = levels;
             // Each skinned item gets its instances' palettes, in the order of the list.
             let mut listed: Vec<&[Mat4]> = Vec::with_capacity(group.ids.len());
             for (at, palette) in group.last.iter().enumerate() {
@@ -3717,17 +3812,45 @@ impl WorldRenderer {
                 let Some(given) = remapped_from(&listed, &bound.names, &rig.skeleton) else {
                     continue;
                 };
-                let outcome = if group.resend {
-                    renderer
-                        .set_skinned_instances(item.item, &group.instances, &as_slices(&given))
-                        .map(|_| given.len())
-                } else {
-                    send_palettes(renderer, item.item, &as_slices(&given))
-                };
+                let outcome = send_at_level(
+                    renderer,
+                    item.item,
+                    (skin.level, &group.skin_levels),
+                    &group.instances,
+                    &given,
+                    group.resend || moved,
+                );
                 if let Err(e) = outcome {
                     refused = Some(e);
                 }
             }
+        }
+
+        // The level each piece of gear on the skeleton draws its skin at, as its wearer's body
+        // does: by its own model's levels and distances ([`crate::skinned_lod`]).
+        let mut gear_moved = vec![false; characters.len()];
+        for (gi, group) in characters.iter_mut().enumerate() {
+            if !group.on_skeleton {
+                continue;
+            }
+            let Some(row) = group.model.and_then(|i| built.models.get(i)) else {
+                continue;
+            };
+            let Some(Ok(m)) = models.get(&row.asset) else {
+                continue;
+            };
+            let levels = skinned_lod::choose(
+                eye,
+                &group.instances,
+                skinned_lod::sphere_of(m.bounds),
+                &ends_of(row),
+                lod_scale,
+                &group.skin_levels,
+            );
+            if let Some(moved) = gear_moved.get_mut(gi) {
+                *moved = levels != group.skin_levels;
+            }
+            group.skin_levels = levels;
         }
 
         // Gear on the skeleton: each entry with its wearer's palette, by joint name. What is
@@ -3781,8 +3904,10 @@ impl WorldRenderer {
                         let Some(bound) = m.skins.get(skin) else {
                             continue;
                         };
+                        // Gear follows the wearer by canonical name: an extra joint of it
+                        // its nearest canonical joint above (`rig_check`).
                         let Some(one) =
-                            remapped_from(&[palette.as_slice()][..], &bound.names, &rig.skeleton)
+                            remapped_from(&[palette.as_slice()][..], &bound.follows, &rig.skeleton)
                         else {
                             continue;
                         };
@@ -3791,15 +3916,18 @@ impl WorldRenderer {
                         }
                     }
                 }
+                let moved = gear_moved.get(group_index).copied().unwrap_or(false);
                 for item in &group.items {
                     let given = item.skin.and_then(|s| per_skin.get(&s.skin));
                     let outcome = match (item.skin, given) {
-                        (Some(_), Some(given)) if group.resend => renderer
-                            .set_skinned_instances(item.item, &group.instances, &as_slices(given))
-                            .map(|_| given.len()),
-                        (Some(_), Some(given)) => {
-                            send_palettes(renderer, item.item, &as_slices(given))
-                        }
+                        (Some(s), Some(given)) => send_at_level(
+                            renderer,
+                            item.item,
+                            (s.level, &group.skin_levels),
+                            &group.instances,
+                            given,
+                            group.resend || moved,
+                        ),
                         (None, _) if group.resend => {
                             renderer.set_instances(item.item, &group.instances);
                             Ok(0)
@@ -4783,7 +4911,7 @@ impl WorldRenderer {
         self.restore_poses();
         self.place_held(&request.camera, request.time_s);
         self.place_tracers();
-        let bone_frames = self.skin(request.time_s);
+        let bone_frames = self.skin(request.time_s, eye, 1.0);
         self.pose(request.time_s);
         self.restore_bone_frames(bone_frames);
         self.show_flashes(request.time_s, view, eye);
@@ -6493,7 +6621,13 @@ fn read_model(
     let used = std::cell::RefCell::new(vec![path.to_string()]);
     // Why a file the model refers to could not be had, for the error (the first reason wins).
     let missing = std::cell::RefCell::new(None::<String>);
-    let data = model::parse_parts(
+    // The joint map beside the model, when the host handed one over (`rig_check`).
+    let map_path = format!("{path}{}", gamecraft_project::rig_check::JOINT_MAP_SUFFIX);
+    let joint_map = files.get(&map_path);
+    if joint_map.is_some() {
+        used.borrow_mut().push(map_path);
+    }
+    let data = model::parse_mapped(
         bytes,
         &|f: &str| {
             // A URI is against the model's folder; a texture of the store is `../textures/...`.
@@ -6517,6 +6651,7 @@ fn read_model(
         },
         hidden,
         parts,
+        joint_map.map(Vec::as_slice),
     );
     let data = match data {
         Ok(data) => data,
@@ -6655,6 +6790,8 @@ fn upload_model(
         rig_missing: data.rig_missing.clone(),
         wearable: data.wearable,
         gear_hides: data.gear_hides.clone(),
+        rig_verdict: data.rig_verdict(),
+        rig_problems: data.rig_problems(),
         reticles: data.reticles.clone(),
         warnings: data.warnings.clone(),
         meshes: Vec::new(),
@@ -7446,6 +7583,10 @@ impl Scene<'_> {
                 }
                 continue;
             };
+            let entities = self.rig_refusal(&asset, m, entities, &mut missing_characters);
+            if entities.is_empty() {
+                continue;
+            }
             if let Some(note) = &m.note {
                 self.problems.push(format!("Model `{asset}`: {note}"));
             }
@@ -7633,12 +7774,19 @@ impl Scene<'_> {
                     .collect();
                 // The skinned prims ([`model::Prim::skin`]). A static model draws them in its
                 // bind pose, as parts of its item at every level as a rigid twin's would be. A
-                // character's model draws the finest level's each through a skinned item of its
-                // own, posed by a palette per instance ([`Scene::skinned_item`]); a skinned
-                // twin of a coarser level is left out (a skinned item has one level).
-                let worn: Vec<(vc::MeshId, vc::MaterialId, usize)> = levels
-                    .first()
-                    .map_or_else(Vec::new, |level| level.skinned.clone());
+                // character's model draws each level's each through a skinned item of its own,
+                // posed by a palette per instance ([`Scene::skinned_item`]); a character is in
+                // the items of the level its distance asks for ([`crate::skinned_lod`]).
+                let worn: Vec<(vc::MeshId, vc::MaterialId, usize, usize)> = levels
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(k, level)| {
+                        level
+                            .skinned
+                            .iter()
+                            .map(move |&(mesh, material, skin)| (mesh, material, skin, k))
+                    })
+                    .collect();
                 // An emissive override: every material of these entities' model glows with it,
                 // a variant of the asset's material for each.
                 let glow = key.emissive.map(|(color, strength)| Emissive {
@@ -7718,12 +7866,14 @@ impl Scene<'_> {
                             end,
                         ));
                     }
-                    let mut skinned: Vec<(vc::MeshId, vc::MaterialId, usize)> = Vec::new();
-                    for &(mesh, material, skin) in &worn {
+                    let mut skinned: Vec<(vc::MeshId, vc::MaterialId, usize, usize)> =
+                        Vec::new();
+                    for &(mesh, material, skin, level) in &worn {
                         skinned.push((
                             mesh,
                             shining(self, m, material, glow.as_ref(), &mut variants),
                             skin,
+                            level,
                         ));
                     }
                     // Said when a character wears the model as its own body (the model is
@@ -7765,6 +7915,7 @@ impl Scene<'_> {
                         last: Vec::new(),
                         on_skeleton,
                         posed: vec![None; count],
+                        skin_levels: Vec::new(),
                     });
                 }
             }
@@ -7806,6 +7957,7 @@ impl Scene<'_> {
                 last: Vec::new(),
                 on_skeleton: false,
                 posed: Vec::new(),
+                skin_levels: Vec::new(),
             });
         }
     }
@@ -7866,13 +8018,19 @@ impl Scene<'_> {
         }
         // Each skinned prim an item of its own, with the row's instances and a palette of its
         // skin's size per instance ([`Scene::skinned_item`]).
-        for &(mesh, material, skin) in skinned {
+        for &(mesh, material, skin, level) in skinned {
             let joints = m.skins.get(skin).map_or(0, |s| s.joints.len());
+            // Every character starts at the finest level; the first frame places each at its own.
+            let start: &[Mat4] = if level == 0 { &instances } else { &[] };
             if let Some(item) = self.skinned_item(
                 mesh,
                 material,
-                SkinItem { joints, skin },
-                &instances,
+                SkinItem {
+                    joints,
+                    skin,
+                    level,
+                },
+                start,
                 &m.asset,
             ) {
                 items.push(item);
@@ -7925,6 +8083,41 @@ impl Scene<'_> {
             order: vc::Renderer::instance_order(instances),
             skin: None,
         }
+    }
+
+    /// What the check of a model's skins against the canonical skeleton does to the entities
+    /// that show it (`gamecraft_project::rig_check`): a character wearing a refused rig goes
+    /// to `missing_characters` (the magenta box, said with the reason), never drawn twisted; a
+    /// character wearing one drawn with problems has them said. A static entity draws the
+    /// model as before. The entities left to draw.
+    fn rig_refusal<'w>(
+        &mut self,
+        asset: &str,
+        m: &ResidentModel,
+        entities: Vec<Source<'w>>,
+        missing_characters: &mut Vec<Source<'w>>,
+    ) -> Vec<Source<'w>> {
+        use gamecraft_project::rig_check::Verdict;
+        if m.rig_verdict == Verdict::Ok || entities.iter().all(|s| s.entity.character().is_none())
+        {
+            return entities;
+        }
+        if m.rig_verdict == Verdict::DrawnWithProblems {
+            for problem in &m.rig_problems {
+                self.problems.push(format!("Model `{asset}`: {problem}"));
+            }
+            return entities;
+        }
+        let (worn, left): (Vec<Source<'w>>, Vec<Source<'w>>) = entities
+            .into_iter()
+            .partition(|s| s.entity.character().is_some());
+        self.problems.push(format!(
+            "Model `{asset}` cannot be drawn on a character: {}; it is drawn as a small magenta \
+             box.",
+            m.rig_problems.join("; ")
+        ));
+        missing_characters.extend(worn);
+        left
     }
 
     /// One skinned item of a row: a skinned mesh with `instances`, each with a palette of
@@ -8053,6 +8246,7 @@ impl Scene<'_> {
                     last: Vec::new(),
                     on_skeleton: false,
                     posed: Vec::new(),
+                    skin_levels: Vec::new(),
                 });
             }
         }
@@ -8710,6 +8904,7 @@ mod tests {
             last: Vec::new(),
             on_skeleton: false,
             posed: Vec::new(),
+            skin_levels: Vec::new(),
         }
     }
 

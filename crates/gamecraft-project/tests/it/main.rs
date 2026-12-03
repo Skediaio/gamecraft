@@ -13,6 +13,7 @@ mod map;
 mod nodes;
 mod project;
 mod reticle;
+mod rig_check;
 mod skin;
 mod sockets;
 mod sound_events;
