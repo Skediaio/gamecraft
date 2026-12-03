@@ -454,11 +454,12 @@ impl Backend for Cpal {
             return;
         };
         let wait_s = (cue.when_s - self.now_s()).max(0.0);
+        let rate_hz = mixer.rate_hz;
         mixer.push(Voice {
             sample: cue.sample,
             at: 0.0,
             step: 0.0,
-            wait: (wait_s * f64::from(mixer.rate_hz)) as u64,
+            wait: (wait_s * f64::from(rate_hz)) as u64,
             gain: cue.gain,
             pan: cue.pan,
             // Per channel, two one-pole sections at 1.55 times the cutoff: -3 dB there and
@@ -466,12 +467,7 @@ impl Backend for Cpal {
             air: cue
                 .lowpass_hz
                 .filter(|hz| hz.is_finite() && *hz > 0.0)
-                .map(|hz| {
-                    [
-                        AirFilter::new(hz, mixer.rate_hz),
-                        AirFilter::new(hz, mixer.rate_hz),
-                    ]
-                }),
+                .map(|hz| [AirFilter::new(hz, rate_hz), AirFilter::new(hz, rate_hz)]),
             rate: cue.rate.clamp(0.25, 4.0),
         });
     }
@@ -507,8 +503,8 @@ struct AirFilter {
 #[cfg(all(not(target_arch = "wasm32"), feature = "native-audio"))]
 impl AirFilter {
     fn new(cutoff_hz: f32, rate_hz: u32) -> AirFilter {
-        let a = 1.0
-            - (-2.0 * std::f32::consts::PI * cutoff_hz / f32::from(rate_hz.max(1)) * 0.6436).exp();
+        let a =
+            1.0 - (-2.0 * std::f32::consts::PI * cutoff_hz / rate_hz.max(1) as f32 * 0.6436).exp();
         AirFilter {
             a: a.clamp(0.0, 1.0),
             y1: 0.0,
