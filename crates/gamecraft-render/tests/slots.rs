@@ -850,7 +850,7 @@ fn repeated_slot_assets_only_put_the_held_instances_reticle_on_the_held_frame() 
 #[test]
 fn each_held_slot_places_its_muzzle_flash_and_own_tracer() {
     use gamecraft_render::Shot;
-    use gamecraft_render::effects::{Effects, OwnTracer, Tracer};
+    use gamecraft_render::effects::{Effects, OwnTracer, Tracer, TracerLook};
     let Some((_guard, mut r)) = renderer() else {
         return;
     };
@@ -894,6 +894,7 @@ fn each_held_slot_places_its_muzzle_flash_and_own_tracer() {
                     from: [0.0, 1.65, 0.0],
                     to: [0.0, 1.65, -2.0],
                     age_s: 0.0,
+                    look: TracerLook::DEFAULT,
                 },
             }],
             ..Default::default()
