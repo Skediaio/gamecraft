@@ -33,7 +33,9 @@ An item in a slot has no position in the world: the renderer (`WorldRenderer::sy
 `world.without_stowed()`), the sim index, every ray, line of sight and projectile test
 (`cast_among`), character collision, the game master's picking and `entity.find` with `near`
 all skip it. Changes to a container add its items (before and after) to `Changes`, so derived
-caches re-derive a moved item.
+caches re-derive a moved item. One exception, for the pictures alone: the item in the weapon
+slot a character's `held` names is drawn in its hands, mounted on its model's `hand_r`
+(`held-weapon.md`, *Which weapon*, since 2026-12-03); it stays stowed for everything else.
 
 ## Rules (`gamecraft-world/src/stowage.rs`)
 

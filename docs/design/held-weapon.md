@@ -428,6 +428,29 @@ picture, the card on the character's heading. The stills of
 `crates/gamecraft-render/tests/held_view.rs` (`out/render-held-view-*.png`) are made that way,
 after the world and before anything else a screen draws.
 
+## Which weapon
+
+One step says which weapon a character holds and how it is drawn
+(`gamecraft-render/src/held_item.rs`); the first person, the third person, the separable parts,
+the top round, the muzzle and the window's clip fit and held view all go through it. Since
+2026-12-03:
+
+- A character with its own `launcher` or `weapons` draws as it always did: the first model
+  mounted on its own model, or the model of the slot in its hands (*Carried in slots*).
+- Else a character with weapon slots (`inventory.md`, *Weapons*) holds the item in the slot its
+  container's `held` names: the item's own `model` component (its asset, its scale and what is
+  mounted on it) with the item's `launcher` (its separable parts and top round). For the
+  pictures alone it is mounted first on the holder's model at the socket `hand_r` (the base
+  body's right hand), so it is held on the eye's frame in the first person and shown on the
+  hand in the third exactly as the same weapon mounted on a `launcher` character's hand is.
+  The item stays stowed in the world: nothing reaches the simulation, the document or the state
+  hash, and every other stowed item stays undrawn. The holders are found through the items in
+  slots and the containers that list them, by id: no walk of the world per sync.
+- `held: null`, an empty slot, an item without a visible model, or a holder without a model
+  (a capsule) hold nothing that is drawn.
+- Over a switch the hands hold what `held` names: the simulation moves it when the switch
+  ends, so the item put away stays in the hands, unlowered, until then.
+
 ## Carried in slots
 
 A character carries either a `launcher` or a `weapons` component: 1 to 8 named slots, each
@@ -473,6 +496,12 @@ then the incoming parts take over. Plain launchers and mounted attachments keep 
 picture. The window's sound of a shot takes the launcher and model of the slot in the hands.
 
 ## Open
+
+- The held item of a character with weapon slots is not lowered over a switch, nor does it
+  play `holster` and `draw` clips: the renderer is told no switch progress for it (the
+  simulation's `KitSwitch` is not handed over yet). The item put away is held until `held`
+  moves. Its `held_view` cannot be declared (an item's `model` has no such field), and the
+  socket is the fixed `hand_r`.
 
 - A held view's readouts are bitmap fonts of the pack; text of the engine's own waits for the
   versatile engine track's text drawing. `grid` as a raised view's readout waits for a way to
