@@ -231,7 +231,7 @@ When you finish a roadmap item, update its status in `docs/roadmap.md` with the 
 | T1g | `cargo xtask ci-gpu [--only <binary>...]` | When the diff touches `gamecraft-render`, the window or the CLI's pictures. |
 | T2 | `cargo xtask ci` | Full gate, once per integration batch by the orchestrator, never per task. |
 
-Run `cargo test -p gamecraft-engine --test panic_hunt` if you added or changed commands.
+Run `cargo test -p gamecraft-engine --test it panic_hunt` if you added or changed commands.
 CI runs T1 (`cargo xtask ci --no-gpu-tests` is its alias) and the pictures in six
 `cargo xtask gpu-tests --shard N/6` jobs, two picture tests at a time, on a branch and again
 on a tagged commit (`docs/releasing.md`). List every new integration test of the affected packages in

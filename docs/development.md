@@ -42,6 +42,8 @@ Releases are tags: `docs/releasing.md`.
 
 While iterating, run less: `cargo test -p <crate>`, `cargo test -p <crate> --test <file>`,
 `cargo clippy -p <crate> --all-targets -- -D warnings`.
+For `gamecraft-sim` and `gamecraft-engine`, integration tests share the `it` binary; select
+one module with `cargo test -p <crate> --test it <module>::`.
 
 `cargo xtask wasm` checks layers L0 to L4 and the window app (`-p gamecraft`) in one cargo
 run. The app's page (`apps/gamecraft/src/web.rs`) is compiled for wasm32 only: no native build, clippy or test sees it, and it broke twice
@@ -79,7 +81,7 @@ of a simulation, a tick and a World command on a running world cost, part by par
 release bench that is ignored otherwise:
 
 ```sh
-cargo test --release -p gamecraft-engine --test tick_walks -- --ignored --nocapture
+cargo test --release -p gamecraft-engine --test it tick_walks:: -- --ignored --nocapture
 ```
 
 ### The AppImage

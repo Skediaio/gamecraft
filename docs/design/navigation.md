@@ -277,7 +277,7 @@ while playing. `ms` fields are `null` until a host hands the session a clock
 
 ## Measured
 
-`cargo test -p gamecraft-engine --release --test nav bench -- --ignored` builds a generated
+`cargo test -p gamecraft-engine --release --test it nav:: -- --ignored` builds a generated
 world (noise terrain of 2 km at 4 m, 625 blocks of four walls and a house: 3 125 solid boxes)
 and asks for paths, in release on the build server while other builds ran (2026-11-28):
 
