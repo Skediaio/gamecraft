@@ -560,8 +560,10 @@ fn step(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
         sim.step(1);
         let tick = sim.tick();
         let events = sim.take_events();
-        shots.extend(sim.take_fired());
+        let fired = sim.take_fired();
         note_marks(session, &events, &calibres);
+        crate::hud_cmds::note(session, &events, &fired);
+        shots.extend(fired);
         for event in events {
             triggers::happen(session, event.tick, Happening::Sim(event.kind));
         }

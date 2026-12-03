@@ -73,8 +73,11 @@ const FORBIDDEN: &[(&str, Allow)] = &[
     ("naga", Allow::FromLayer(4)),
     ("winit", Allow::FromLayer(5)),
     ("eframe", Allow::FromLayer(5)),
-    ("egui", Allow::FromLayer(5)),
-    ("egui-wgpu", Allow::FromLayer(5)),
+    // The interface (docs/design/hud.md): egui builds it and egui-wgpu paints it in the
+    // renderer, headless; egui-winit (the window's input) stays in L5.
+    ("egui", Allow::Only(&["gamecraft-render"])),
+    ("egui-wgpu", Allow::Only(&["gamecraft-render"])),
+    ("egui-winit", Allow::FromLayer(5)),
     ("rfd", Allow::FromLayer(5)),
     // The physics library (docs/design/physics.md): behind `gamecraft-sim/src/physics.rs`,
     // the only file that names it (AGENTS.md rule 19).

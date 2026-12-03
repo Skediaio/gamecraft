@@ -480,6 +480,23 @@ fn read_pack(
             .map_err(|e| format!("maps[{index}].vector: {e}"))?;
         }
     }
+    // The HUD profiles the manifest lists (`docs/design/hud.md`): small text files, read with
+    // the rest. A missing one is left for the project to name when it parses the pack.
+    if worlds && let Some(spec) = &manifest.hud {
+        for (index, path) in spec.profiles.iter().enumerate() {
+            if source.files.contains_key(path) || !dir.join(path).is_file() {
+                continue;
+            }
+            read_pack_text(
+                dir,
+                cap.min(gamecraft_project::hud::MAX_PROFILE_BYTES as u64),
+                path,
+                &mut source,
+                budget,
+            )
+            .map_err(|e| format!("hud.profiles[{index}]: {e}"))?;
+        }
+    }
     if worlds && dir.join(gamecraft_project::AMMO_FILE).exists() {
         read_pack_text(dir, cap, gamecraft_project::AMMO_FILE, &mut source, budget)?;
     }
@@ -1374,6 +1391,7 @@ impl Host {
         } = loaded;
         let assets = crate::assets::catalog(&project);
         let ammo = project.ammo_catalog();
+        self.session.set_hud_catalog(project.hud_catalog());
         let mut world = world;
         world.set_ammo_catalog(ammo);
         world.set_model_bounds(crate::assets::bounds(&assets));

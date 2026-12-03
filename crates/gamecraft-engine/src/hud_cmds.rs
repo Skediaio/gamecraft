@@ -1,0 +1,649 @@
+//! The HUD as data, on the engine's side: the bindings (the player character's state by name,
+//! worked out headless and pure from the session), the profiles a host handed over, the choice
+//! of one, and the commands `hud.list`, `hud.set`, `hud.state` and `hud.check`
+//! (`docs/design/hud.md`).
+//!
+//! Nothing here is in the world, the state hash or the journal: the choice of a profile is the
+//! window's (the session's, as a host holds it), and what the bindings remember of the last
+//! seconds (a shot, a hit, a check of the magazine) is kept in the play log, a picture's and a
+//! HUD's, never hashed. `hud.state` is the oracle: what the renderer draws is exactly what it
+//! reports.
+
+use crate::error::{CommandError, bad, failed};
+use crate::params::Params;
+use crate::session::{Handler, Registration, Session};
+use crate::spec::{CommandSpec, ParamType as T, param, spec};
+use gamecraft_project::hud::{
+    BINDINGS, BUILTIN_ID, HudCatalog, HudEntry, Profile, Shown, ViewKind, builtin, evaluate,
+};
+use gamecraft_sim::{Event, EventKind, Shots, TICK_HZ};
+use gamecraft_world::{Entity, EntityId, World};
+use serde_json::{Map, Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+/// The commands of this module.
+pub(crate) const SPECS: &[Registration] = &[
+    Registration {
+        spec: list_spec,
+        handler: Handler::Query(list),
+    },
+    Registration {
+        spec: set_spec,
+        handler: Handler::Play(set),
+    },
+    Registration {
+        spec: state_spec,
+        handler: Handler::Query(state),
+    },
+    Registration {
+        spec: check_spec,
+        handler: Handler::Play(check),
+    },
+];
+
+/// How long `weapon.checking` stays true after `hud.check` (the input action
+/// `check_magazine`), seconds.
+pub const CHECK_S: f64 = 3.0;
+/// How long `weapon.recent` stays true after a shot, a reload, a change of fire mode or a
+/// check, seconds: the ammunition is shown for this long, as the window always did.
+pub const RECENT_S: f64 = 3.0;
+/// How long `damage.flash_s` counts down after a hit on the character, seconds.
+pub const FLASH_S: f64 = 0.4;
+/// The bleeding rate that reads 1 in `health.bleeding`, millilitres per minute.
+pub const BLEEDING_FULL_ML_PER_MIN: f64 = 500.0;
+/// What `death.s` reads for a character that is down but whose going down the HUD did not
+/// see (the world started so): long enough ago for every fade to be over, seconds.
+pub const NO_RECORD_S: f64 = 3600.0;
+
+/// What the bindings remember of the running world's last seconds, by character, in ticks.
+/// A picture's, never hashed; bounded by the number of characters.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Memory {
+    /// The last shot, reload, change of fire mode or dry pull of each launcher's owner.
+    weapon: BTreeMap<EntityId, u64>,
+    /// The last check of the magazine.
+    check: BTreeMap<EntityId, u64>,
+    /// The last tick a shot of this shooter hit an entity.
+    landed: BTreeMap<EntityId, u64>,
+    /// The last tick this entity was hit.
+    hurt: BTreeMap<EntityId, u64>,
+    /// Who hit this entity last, and how far away they were, metres.
+    hurt_by: BTreeMap<EntityId, (EntityId, f64)>,
+    /// The tick this entity went down.
+    down: BTreeMap<EntityId, u64>,
+}
+
+/// Remembers what a tick's events and shots mean for the HUD.
+pub(crate) fn note(session: &mut Session, events: &[Event], shots: &[Shots]) {
+    let mut memory = std::mem::take(&mut session.play_mut().hud);
+    let distance = |session: &Session, a: EntityId, b: EntityId| -> f64 {
+        let world = session.current_world();
+        match (world.entity(a), world.entity(b)) {
+            (Some(a), Some(b)) => {
+                let d: f64 = a
+                    .position
+                    .iter()
+                    .zip(b.position.iter())
+                    .map(|(x, y)| (x - y) * (x - y))
+                    .sum::<f64>()
+                    .sqrt();
+                if d.is_finite() { d } else { 0.0 }
+            }
+            _ => 0.0,
+        }
+    };
+    for shot in shots {
+        if shot.fired.fires() || shot.fired.reloads() || shot.fired.selects() || shot.fired.is_dry()
+        {
+            memory.weapon.insert(shot.entity, shot.tick);
+        }
+    }
+    for event in events {
+        match &event.kind {
+            EventKind::Hit {
+                shooter,
+                target: Some(target),
+                ..
+            } if shooter != target => {
+                memory.landed.insert(*shooter, event.tick);
+                memory.hurt.insert(*target, event.tick);
+                let d = distance(session, *shooter, *target);
+                memory.hurt_by.insert(*target, (*shooter, d));
+            }
+            EventKind::Down { who, target, .. } => {
+                memory.down.insert(*target, event.tick);
+                if !memory.hurt_by.contains_key(target) && who != target {
+                    let d = distance(session, *who, *target);
+                    memory.hurt_by.insert(*target, (*who, d));
+                }
+            }
+            _ => {}
+        }
+    }
+    session.play_mut().hud = memory;
+}
+
+/// The profiles a host handed over, which of them is allowed and chosen, and the names of the
+/// keys the prompts show. The window's, outside the world.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Setup {
+    catalog: Vec<HudEntry>,
+    default: Option<String>,
+    choice: Option<String>,
+    keys: BTreeMap<String, String>,
+}
+
+/// What `profile` shows for a character, with the profile.
+#[derive(Clone, Debug)]
+pub struct HudShown {
+    /// The profile.
+    pub profile: Arc<Profile>,
+    /// The character the bindings were read from; `None` when the world has none (everything
+    /// read null).
+    pub who: Option<EntityId>,
+    /// One entry per widget.
+    pub shown: Vec<Shown>,
+}
+
+impl Session {
+    /// Hands over the HUD profiles of the open project and the default
+    /// ([`gamecraft_project::Project::hud_catalog`]); an empty catalog leaves only the
+    /// built-in profile. The chosen profile is kept when it still exists.
+    pub fn set_hud_catalog(&mut self, catalog: HudCatalog) {
+        let setup = &mut self.hud;
+        setup.catalog = catalog.profiles;
+        setup.default = catalog.default;
+        if setup.choice.as_ref().is_some_and(|id| {
+            !setup.catalog.iter().any(|e| &e.profile.id == id) && id != BUILTIN_ID
+        }) {
+            setup.choice = None;
+        }
+    }
+
+    /// The names of the keys the prompts of the profiles show, by action (`interact` to `F`):
+    /// the host's controls say them.
+    pub fn set_hud_keys(&mut self, keys: BTreeMap<String, String>) {
+        self.hud.keys = keys;
+    }
+
+    /// The actions the prompts of the profiles name, each once: what a host looks up the keys
+    /// of ([`Session::set_hud_keys`]).
+    pub fn hud_key_actions(&self) -> BTreeSet<String> {
+        let mut out = BTreeSet::new();
+        for entry in &self.hud.catalog {
+            for widget in &entry.profile.widgets {
+                if let gamecraft_project::hud::Kind::Prompt { key_action, .. } = &widget.kind {
+                    out.insert(key_action.clone());
+                }
+            }
+        }
+        for widget in &builtin().widgets {
+            if let gamecraft_project::hud::Kind::Prompt { key_action, .. } = &widget.kind {
+                out.insert(key_action.clone());
+            }
+        }
+        out
+    }
+
+    /// The images of every profile, paths inside `assets/`: what a host hands the renderer.
+    pub fn hud_images(&self) -> Vec<String> {
+        let mut out: BTreeSet<String> = BTreeSet::new();
+        for entry in &self.hud.catalog {
+            out.extend(entry.profile.images().into_iter().map(str::to_string));
+        }
+        out.into_iter().collect()
+    }
+
+    /// Every profile there is: the packs' in load order, then the built-in one.
+    fn hud_all(&self) -> Vec<HudEntry> {
+        let mut all = self.hud.catalog.clone();
+        if !all.iter().any(|e| e.profile.id == BUILTIN_ID) {
+            all.push(HudEntry {
+                profile: builtin(),
+                pack: None,
+            });
+        }
+        all
+    }
+
+    /// The ids of the profiles the world allows (`view.hud_profiles`; empty allows all), in
+    /// the order of [`Session::hud_all`].
+    fn hud_allowed(&self) -> Vec<String> {
+        let narrowed = &self.current_world().view.hud_profiles;
+        self.hud_all()
+            .iter()
+            .map(|e| e.profile.id.clone())
+            .filter(|id| narrowed.is_empty() || narrowed.contains(id))
+            .collect()
+    }
+
+    /// The id of the profile in use: the choice when it is allowed, else the packs' default
+    /// when allowed, else the first allowed, else the built-in profile.
+    pub fn hud_current_id(&self) -> String {
+        let allowed = self.hud_allowed();
+        let pick = |id: &Option<String>| id.clone().filter(|id| allowed.contains(id));
+        pick(&self.hud.choice)
+            .or_else(|| pick(&self.hud.default))
+            .or_else(|| allowed.first().cloned())
+            .unwrap_or_else(|| BUILTIN_ID.to_string())
+    }
+
+    /// The profile `id` (any profile there is, allowed or not).
+    fn hud_profile(&self, id: &str) -> Option<Arc<Profile>> {
+        self.hud_all()
+            .into_iter()
+            .find(|e| e.profile.id == id)
+            .map(|e| e.profile)
+    }
+
+    /// The character whose HUD it is when none is named: the first character of the world in
+    /// id order, as the window follows it.
+    pub fn hud_default_player(&self) -> Option<EntityId> {
+        self.current_world()
+            .entities()
+            .find(|e| e.character().is_some())
+            .map(|e| e.id)
+    }
+
+    /// What the HUD shows for character `who` (the default player when `None`) in `view`, with
+    /// `profile` (the one in use when `None`). The renderer draws exactly this, and
+    /// `hud.state` reports it. An unknown profile is an error naming the ones there are.
+    pub fn hud_shown(
+        &self,
+        profile: Option<&str>,
+        who: Option<EntityId>,
+        view: ViewKind,
+    ) -> Result<HudShown, String> {
+        let id = profile.map_or_else(|| self.hud_current_id(), str::to_string);
+        let profile = self.hud_profile(&id).ok_or_else(|| {
+            let ids: Vec<String> = self
+                .hud_all()
+                .iter()
+                .map(|e| e.profile.id.clone())
+                .collect();
+            format!(
+                "`{id}` is not a HUD profile; the profiles are {}",
+                ids.join(", ")
+            )
+        })?;
+        let who = who.or_else(|| self.hud_default_player());
+        let values = who.map_or_else(BTreeMap::new, |who| bindings(self, who));
+        let lookup = |name: &str| values.get(name).cloned().unwrap_or(Value::Null);
+        let keys = |action: &str| self.hud.keys.get(action).cloned();
+        let shown = evaluate(&profile, view, &lookup, &keys);
+        Ok(HudShown {
+            profile,
+            who,
+            shown,
+        })
+    }
+}
+
+fn seconds_since(now: u64, then: u64) -> f64 {
+    now.saturating_sub(then) as f64 / f64::from(TICK_HZ)
+}
+
+/// The launcher of `entity` in a world that is not played: its own, or the one of the slot
+/// its `weapons` hold.
+fn document_launcher(entity: &Entity) -> Option<&gamecraft_world::Launcher> {
+    entity.launcher().or_else(|| {
+        let weapons = entity.weapons()?;
+        weapons.slots.get(weapons.active).map(|slot| &slot.launcher)
+    })
+}
+
+/// Every binding of character `who` now, by name: `null` for one whose mechanism does not
+/// exist or does not apply (a weapon binding of a character without a launcher, the
+/// interactable of a world that is not played). A pure read of the session.
+pub fn bindings(session: &Session, who: EntityId) -> BTreeMap<&'static str, Value> {
+    let mut out: BTreeMap<&'static str, Value> =
+        BTreeMap::from_iter(BINDINGS.iter().map(|(name, _)| (*name, Value::Null)));
+    let world: &World = session.current_world();
+    let Some(entity) = world.entity(who) else {
+        return out;
+    };
+    let sim = session.live();
+    let now = sim.map(gamecraft_sim::Sim::tick);
+    let memory = &session.play().hud;
+    let mut set = |name: &'static str, value: Value| {
+        out.insert(name, value);
+    };
+    // The weapon in the hands.
+    let launcher = match sim {
+        Some(sim) => sim.launcher_of(who),
+        None => document_launcher(entity),
+    };
+    if let Some(weapons) = entity.weapons() {
+        let active = sim
+            .and_then(|s| s.carried(who))
+            .map_or(weapons.active, |kept| kept.active);
+        if let Some(slot) = weapons.slots.get(active) {
+            set("weapon.name", json!(slot.name));
+        }
+        set(
+            "weapon.switching",
+            json!(
+                sim.and_then(|s| s.carried(who))
+                    .is_some_and(|kept| kept.switching.is_some())
+            ),
+        );
+    }
+    if let Some(launcher) = launcher {
+        let mode = match sim {
+            Some(sim) => sim.fire_mode(who).map(|m| m.name().to_string()),
+            None => launcher
+                .fire_modes
+                .as_ref()
+                .and_then(|modes| modes.first())
+                .map(|m| m.name().to_string()),
+        };
+        set("weapon.mode", json!(mode));
+        let magazine = sim.and_then(|s| s.magazine_of(who));
+        let rounds = magazine.map_or(launcher.magazine, |m| m.left);
+        let capacity = launcher.magazine;
+        set("weapon.magazine.rounds", json!(rounds));
+        set("weapon.magazine.capacity", json!(capacity));
+        if capacity > 0 {
+            set(
+                "weapon.magazine.share",
+                json!((f64::from(rounds) / f64::from(capacity)).clamp(0.0, 1.0)),
+            );
+        }
+        set(
+            "weapon.magazine.round_top",
+            json!(sim.and_then(|s| s.next_round(who))),
+        );
+        set(
+            "weapon.reloading",
+            json!(magazine.is_some_and(|m| m.reloading)),
+        );
+        let within = |map: &BTreeMap<EntityId, u64>, limit_s: f64| {
+            matches!((now, map.get(&who)), (Some(now), Some(then))
+                if seconds_since(now, *then) < limit_s)
+        };
+        set("weapon.checking", json!(within(&memory.check, CHECK_S)));
+        set(
+            "weapon.recent",
+            json!(within(&memory.weapon, RECENT_S) || within(&memory.check, RECENT_S)),
+        );
+    }
+    // The body.
+    if entity.character().is_some() {
+        let stance = sim
+            .and_then(|s| s.posture(who))
+            .map_or("stand", |p| p.stance().name());
+        set("stance", json!(stance));
+        set(
+            "heading_deg",
+            json!(gamecraft_math::wrap_deg(-entity.rotation_y_deg)),
+        );
+    }
+    if let Some(health) = entity.health() {
+        if health.max > 0.0 {
+            set(
+                "health.share",
+                json!((health.current / health.max).clamp(0.0, 1.0)),
+            );
+        }
+        set("health.down", json!(health.is_down()));
+        if let Some(sim) = sim {
+            let rate = sim.bleeding(who).map_or(0.0, |blood| blood.ml_per_min);
+            set(
+                "health.bleeding",
+                json!((rate / BLEEDING_FULL_ML_PER_MIN).clamp(0.0, 1.0)),
+            );
+        }
+    }
+    // The world around it.
+    if let Some(sim) = sim {
+        let prompt = sim
+            .reached_interactable(who)
+            .and_then(|id| world.entity(id))
+            .and_then(Entity::interactable)
+            .map(|i| i.prompt.clone())
+            .filter(|p| !p.is_empty());
+        set("interact.prompt", json!(prompt));
+    }
+    if let Some(now) = now {
+        if let Some(then) = memory.landed.get(&who) {
+            set("hit.marker_s", json!(seconds_since(now, *then)));
+        }
+        let flash = memory
+            .hurt
+            .get(&who)
+            .map_or(0.0, |then| (FLASH_S - seconds_since(now, *then)).max(0.0));
+        set("damage.flash_s", json!(flash));
+    }
+    if entity.is_down() {
+        let since = match (now, memory.down.get(&who)) {
+            (Some(now), Some(then)) => seconds_since(now, *then),
+            _ => NO_RECORD_S,
+        };
+        set("death.s", json!(since));
+        if let Some((killer, metres)) = memory.hurt_by.get(&who)
+            && let Some(name) = world.entity(*killer).map(|k| {
+                if k.name.trim().is_empty() {
+                    format!("entity {}", k.id.0)
+                } else {
+                    k.name.clone()
+                }
+            })
+        {
+            set("death.killer", json!(name));
+            set("death.killer_m", json!(metres));
+        }
+    }
+    out
+}
+
+fn list_spec() -> CommandSpec {
+    spec(
+        "hud.list",
+        "List HUD Profiles",
+        "Lists the HUD profiles there are (the packs' `hud/<id>.json` files and the engine's own \
+         `builtin`), the one a pack makes the default, the ones the world allows \
+         (`view.set`'s `hud_profiles`; all when it lists none) and the one in use. The choice of \
+         a profile is the window's, outside the world, the state hash and the journal.",
+        vec![],
+        "{profiles: [{id, name, pack (null for builtin)}], default, allowed: [ids], current}",
+        json!({}),
+    )
+}
+
+fn list(session: &Session, _p: Params<'_>) -> Result<Value, CommandError> {
+    let profiles: Vec<Value> = session
+        .hud_all()
+        .iter()
+        .map(|e| json!({"id": e.profile.id, "name": e.profile.name, "pack": e.pack}))
+        .collect();
+    Ok(json!({
+        "profiles": profiles,
+        "default": session.hud.default,
+        "allowed": session.hud_allowed(),
+        "current": session.hud_current_id(),
+    }))
+}
+
+fn set_spec() -> CommandSpec {
+    spec(
+        "hud.set",
+        "Set HUD Profile",
+        "Chooses the HUD profile this window (or this host's pictures) uses. Refused for a \
+         profile the world does not allow (`view.set`'s `hud_profiles`), naming the allowed \
+         ones. Not part of the world, the state hash or the journal; it works with or without \
+         a simulation.",
+        vec![
+            param(
+                "profile",
+                T::String,
+                "The id of a profile `hud.list` shows.",
+            )
+            .required(),
+        ],
+        "{current}",
+        json!({"profile": "builtin"}),
+    )
+    .play()
+}
+
+fn set(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
+    let id = p
+        .str("profile")?
+        .ok_or_else(|| bad("missing `profile` (the id of a profile `hud.list` shows)"))?;
+    let known: Vec<String> = session
+        .hud_all()
+        .iter()
+        .map(|e| e.profile.id.clone())
+        .collect();
+    if !known.iter().any(|k| k == id) {
+        return Err(bad(format!(
+            "`profile` is {id:?}; the profiles are {}",
+            known.join(", ")
+        )));
+    }
+    let allowed = session.hud_allowed();
+    if !allowed.iter().any(|a| a == id) {
+        return Err(failed(format!(
+            "the world does not allow the HUD profile {id:?}; the allowed ones are {} \
+             (`view.set` with `hud_profiles` changes the list)",
+            allowed.join(", ")
+        )));
+    }
+    session.hud.choice = Some(id.to_string());
+    Ok(json!({"current": session.hud_current_id()}))
+}
+
+fn state_spec() -> CommandSpec {
+    spec(
+        "hud.state",
+        "HUD State",
+        "What the HUD would draw for a character now, without pixels: the profile, and for each \
+         widget its kind, its binding and the bound value (null for a binding that has none: \
+         a widget bound to null is not drawn), the words, image and strength it shows and \
+         whether it is drawn. The renderer draws exactly this (`view.render`'s `hud`). A world \
+         that is not played reads the document: a full magazine, no memory of shots or hits, \
+         no interactable.",
+        vec![
+            param(
+                "for",
+                T::Entity,
+                "The character whose state the bindings read: its id or name. Default: the \
+                 first character of the world.",
+            ),
+            param(
+                "profile",
+                T::String,
+                "The id of the profile to evaluate (any `hud.list` shows). Default: the one in \
+                 use.",
+            ),
+            param(
+                "view",
+                T::String,
+                "The camera the HUD is drawn for: \"first\" (the character's eyes) or \"third\".",
+            )
+            .allowed(&["first", "third"])
+            .default(json!("first")),
+        ],
+        "{profile, name, for (entity id | null), view, widgets: [{index, kind, bind, value, \
+         text?, image?, strength?, key?, drawn}]}",
+        json!({"for": "Scout"}),
+    )
+}
+
+fn state(session: &Session, p: Params<'_>) -> Result<Value, CommandError> {
+    let who = p.entity_named("for", session.current_world())?;
+    let view = match p.str("view")? {
+        Some(name) => ViewKind::parse(name).ok_or_else(|| {
+            bad(format!(
+                "`view` is {name:?}; it must be \"first\" or \"third\""
+            ))
+        })?,
+        None => ViewKind::First,
+    };
+    let profile = p.str("profile")?;
+    let shown = session
+        .hud_shown(profile, who, view)
+        .map_err(|why| bad(format!("`profile`: {why}")))?;
+    Ok(shown_json(&shown, view))
+}
+
+/// A [`HudShown`] as `hud.state` answers it.
+pub fn shown_json(shown: &HudShown, view: ViewKind) -> Value {
+    let widgets: Vec<Value> = shown
+        .shown
+        .iter()
+        .map(|s| {
+            let mut w = Map::new();
+            w.insert("index".into(), json!(s.index));
+            w.insert("kind".into(), json!(s.kind));
+            w.insert("bind".into(), json!(s.bind));
+            w.insert("value".into(), s.value.clone());
+            if let Some(text) = &s.text {
+                w.insert("text".into(), json!(text));
+            }
+            if let Some(image) = &s.image {
+                w.insert("image".into(), json!(image));
+            }
+            if let Some(strength) = s.strength {
+                w.insert("strength".into(), json!(strength));
+            }
+            if let Some(key) = &s.key {
+                w.insert("key".into(), json!(key));
+            }
+            w.insert("drawn".into(), json!(s.drawn));
+            Value::Object(w)
+        })
+        .collect();
+    json!({
+        "profile": shown.profile.id,
+        "name": shown.profile.name,
+        "for": shown.who.map(|id| id.0),
+        "view": view.name(),
+        "widgets": widgets,
+    })
+}
+
+fn check_spec() -> CommandSpec {
+    spec(
+        "hud.check",
+        "Check Magazine",
+        "The character feels the weight of its magazine: `weapon.checking` reads true for 3 \
+         seconds and the ammunition shows (`weapon.recent`), as the input action \
+         `check_magazine` does in the window. Remembered for the HUD only: not in the world, \
+         the state hash or the journal. Needs a simulation.",
+        vec![param(
+            "entity",
+            T::Entity,
+            "The character: its id or name. Default: the first character of the world.",
+        )],
+        "{entity, checking_s}",
+        json!({"entity": "Scout"}),
+    )
+    .play()
+}
+
+fn check(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
+    let Some(sim) = session.live() else {
+        return Err(failed(
+            "no simulation is running; start one with sim.start, the HUD remembers what \
+             happens while it plays",
+        ));
+    };
+    let tick = sim.tick();
+    let id = match p.entity_named("entity", sim.world())? {
+        Some(id) => id,
+        None => session
+            .hud_default_player()
+            .ok_or_else(|| failed("the world has no character to check a magazine"))?,
+    };
+    if session
+        .current_world()
+        .entity(id)
+        .is_none_or(|e| e.character().is_none())
+    {
+        return Err(bad("`entity` must be a character"));
+    }
+    session.play_mut().hud.check.insert(id, tick);
+    Ok(json!({"entity": id.0, "checking_s": CHECK_S}))
+}

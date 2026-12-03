@@ -193,7 +193,7 @@ pub(crate) fn world_fields(world: &World) -> Result<Map<String, Value>, ProjectE
     // The view is written only where it is not the default, so a world that says nothing
     // about it keeps its file.
     if !world.view.is_default() {
-        map.insert("view".into(), to(serde_json::to_value(world.view))?);
+        map.insert("view".into(), to(serde_json::to_value(&world.view))?);
     }
     map.insert("vars".into(), to(serde_json::to_value(&world.vars))?);
     map.insert(

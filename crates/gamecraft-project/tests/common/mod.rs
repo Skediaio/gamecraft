@@ -137,7 +137,7 @@ pub fn canonical(
     let mut fields_only = World::new(&w.name, w.seed);
     fields_only.terrain = w.terrain.clone();
     fields_only.environment = w.environment.clone();
-    fields_only.view = w.view;
+    fields_only.view = w.view.clone();
     fields_only.vars = w.vars.clone();
     fields_only.objectives = w.objectives.clone();
     fields_only.triggers = w.triggers.clone();

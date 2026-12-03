@@ -3,6 +3,7 @@
 //! so are its map sheets (`maps`: [`MapSheet`], `docs/design/map.md`).
 
 use crate::ProjectError;
+use crate::hud::HudSpec;
 use crate::map::MapSheet;
 use crate::paths::is_plain_name;
 use crate::sound_events::SoundEvent;
@@ -68,6 +69,39 @@ pub struct Manifest {
         deserialize_with = "deserialize_maps"
     )]
     pub maps: Vec<MapSheet>,
+    /// The HUD profiles the pack gives and the one a window starts with
+    /// (`docs/design/hud.md`): `{"profiles": ["hud/realistic.json"], "default": "realistic"}`.
+    /// Default none: a window then draws the built-in profile.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_hud",
+        serialize_with = "serialize_hud"
+    )]
+    pub hud: Option<HudSpec>,
+}
+
+/// Reads `hud` through [`HudSpec::from_value`], whose errors name the field.
+fn deserialize_hud<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<HudSpec>, D::Error> {
+    let value = Value::deserialize(deserializer)?;
+    if value.is_null() {
+        return Ok(None);
+    }
+    HudSpec::from_value(&value)
+        .map(Some)
+        .map_err(de::Error::custom)
+}
+
+fn serialize_hud<S: serde::Serializer>(
+    hud: &Option<HudSpec>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    match hud {
+        Some(spec) => serde::Serialize::serialize(&spec.to_value(), serializer),
+        None => serializer.serialize_none(),
+    }
 }
 
 /// Reads `maps`: each sheet through [`MapSheet`]'s own rules, an error naming `maps[i]` and the
@@ -329,6 +363,7 @@ impl Manifest {
             authors: Vec::new(),
             sounds: Sounds::default(),
             maps: Vec::new(),
+            hud: None,
         }
     }
 

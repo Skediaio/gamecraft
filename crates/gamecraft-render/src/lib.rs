@@ -85,6 +85,7 @@ pub mod effects;
 pub mod held;
 pub mod held_view;
 pub mod hlod;
+pub mod hud;
 pub mod image;
 pub mod keyframes;
 mod light;
@@ -105,6 +106,7 @@ pub mod road_surface;
 pub mod roads;
 mod shadows;
 mod sprites;
+mod ui;
 mod water;
 
 #[cfg(test)]

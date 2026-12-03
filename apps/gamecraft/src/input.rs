@@ -260,6 +260,11 @@ pub enum Action {
     MapTool,
     /// Delete: the map's last line or marker erased.
     MapErase,
+    /// Unbound by default: feel the magazine's weight, the HUD shows the ammunition for a few seconds
+    /// (`hud.check`).
+    CheckMagazine,
+    /// The inventory screen: not built yet, it does nothing.
+    Inventory,
 }
 
 impl Action {
@@ -275,6 +280,8 @@ impl Action {
             "map" => Action::Map,
             "map_tool" => Action::MapTool,
             "map_erase" => Action::MapErase,
+            "check_magazine" => Action::CheckMagazine,
+            "inventory" => Action::Inventory,
             _ => return None,
         })
     }

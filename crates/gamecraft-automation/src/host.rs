@@ -275,6 +275,24 @@ pub struct RenderRequest {
     /// `gamecraft_render::Effects::marks`. Empty when nothing plays or nothing was hit.
     pub marks: Vec<gamecraft_engine::ImpactMark>,
     pub tick: u64,
+    /// `view.render`'s `hud`: what the HUD shows over the picture (the profile and what each
+    /// widget shows, worked out by the engine, [`gamecraft_engine::Session::hud_shown`]); `None`
+    /// for a picture without one. A renderer applies it as
+    /// `gamecraft_render::WorldRenderer::set_hud`.
+    pub hud: Option<HudRequest>,
+}
+
+/// What the HUD shows over a picture.
+#[derive(Clone, Debug)]
+pub struct HudRequest {
+    /// The profile and what each of its widgets shows.
+    pub shown: gamecraft_engine::hud_cmds::HudShown,
+}
+
+impl PartialEq for HudRequest {
+    fn eq(&self, other: &HudRequest) -> bool {
+        self.shown.profile == other.shown.profile && self.shown.shown == other.shown.shown
+    }
 }
 
 /// The picture's slot selection and switch progress for a character.

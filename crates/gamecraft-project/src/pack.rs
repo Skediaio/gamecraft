@@ -3,6 +3,7 @@
 use crate::assets::{PackAsset, check_assets};
 use crate::cells::Cell;
 use crate::fields::parse_world;
+use crate::hud::Profile;
 use crate::layer::Layer;
 use crate::manifest::Manifest;
 use crate::paths::{FileKind, classify};
@@ -63,6 +64,8 @@ pub(crate) struct Pack {
     /// The pack's assets with their records, checked.
     pub assets: Vec<PackAsset>,
     pub ammo: AmmoCatalog,
+    /// The profile files the manifest names, parsed, in its order.
+    pub hud: Vec<std::sync::Arc<Profile>>,
 }
 
 impl Pack {
@@ -115,7 +118,30 @@ pub(crate) fn parse_pack(
             Some(text) => AmmoCatalog::parse(text, &format!("{}/{AMMO_FILE}", source.location))?,
             None => AmmoCatalog::default(),
         },
+        hud: Vec::new(),
     };
+    if let Some(spec) = pack.manifest.hud.clone() {
+        for path in &spec.profiles {
+            let file = pack.file(path);
+            let text = source.files.get(path).ok_or_else(|| {
+                ProjectError::in_file(
+                    &pack.file("pack.json"),
+                    format!("hud.profiles: the file `{path}` is missing"),
+                )
+            })?;
+            let profile = Profile::parse(text, &file)?;
+            if pack.hud.iter().any(|p| p.id == profile.id) {
+                return Err(ProjectError::in_file(
+                    &file,
+                    format!(
+                        "the profile id {:?} is already used by another file of the pack",
+                        profile.id
+                    ),
+                ));
+            }
+            pack.hud.push(std::sync::Arc::new(profile));
+        }
+    }
     for (path, text) in &source.files {
         let file = pack.file(path);
         if path.starts_with("assets/") {

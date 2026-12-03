@@ -60,6 +60,8 @@ pub struct PackInfo {
     pub location: String,
     /// The pack's ammunition catalog.
     pub ammo_catalog: AmmoCatalog,
+    /// The pack's HUD profiles, parsed ([`crate::hud`]).
+    pub hud: Vec<std::sync::Arc<crate::hud::Profile>>,
 }
 
 impl PackInfo {
@@ -375,6 +377,7 @@ impl Project {
                     manifest: p.manifest.clone(),
                     location: p.location.clone(),
                     ammo_catalog: p.ammo.clone(),
+                    hud: p.hud.clone(),
                 })
                 .collect(),
             worlds,
@@ -395,6 +398,19 @@ impl Project {
             ),
         };
         check_map_images(parsed.iter().map(|p| &p.manifest), &project.assets)?;
+        let hud = project.hud_catalog();
+        hud.check_default("pack.json")?;
+        for entry in &hud.profiles {
+            for image in entry.profile.images() {
+                if !project.assets.contains_key(image) {
+                    return Err(ProjectError::new(format!(
+                        "the HUD profile `{}` names the image `{image}`, which no pack has under \
+                         assets/; add it with its licence record",
+                        entry.profile.id
+                    )));
+                }
+            }
+        }
         if project
             .assets
             .values()
@@ -458,6 +474,7 @@ impl Project {
                 manifest: manifest.clone(),
                 location: String::new(),
                 ammo_catalog: AmmoCatalog::default(),
+                hud: Vec::new(),
             }],
             worlds: vec![world_name.to_string()],
             default_layer: DEFAULT_LAYER.to_string(),
@@ -528,6 +545,22 @@ impl Project {
             .iter()
             .rev()
             .find_map(|pack| pack.ammo_catalog.ammo(id))
+    }
+
+    /// The HUD profiles of every pack of the project, in load order, and the default: a later
+    /// pack's profile of the same id replaces an earlier one's (`docs/design/hud.md`). Without
+    /// the built-in profile, which a host adds ([`crate::hud::builtin`]).
+    pub fn hud_catalog(&self) -> crate::hud::HudCatalog {
+        let mut catalog = crate::hud::HudCatalog::default();
+        for pack in &self.packs {
+            let default = pack
+                .manifest
+                .hud
+                .as_ref()
+                .and_then(|h| h.default.as_deref());
+            catalog.add_pack(&pack.manifest.id, &pack.hud, default);
+        }
+        catalog
     }
 
     /// The root pack's manifest.

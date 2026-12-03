@@ -434,6 +434,11 @@ impl SpriteTextures {
             .map(|image| (image.width, image.height))
     }
 
+    /// The decoded pixels of `path`, once [`Self::size_of`] has read it.
+    pub(crate) fn pixels(&self, path: &str) -> Option<&Rgba> {
+        self.images.get(path).and_then(|read| read.as_ref().ok())
+    }
+
     /// Why `path`'s image cannot be drawn, when it cannot: a sentence for the renderer's
     /// problems.
     pub(crate) fn problem(&self, path: &str) -> Option<String> {
@@ -654,6 +659,12 @@ fn padded_row(width: u32) -> u32 {
     row.div_ceil(align) * align
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+/// What is painted over a still after its sprites: given the encoder and a non-sRGB view of
+/// the picture (and its format).
+pub(crate) type OverPass<'a> =
+    dyn FnMut(&mut wgpu::CommandEncoder, &wgpu::TextureView, wgpu::TextureFormat) + 'a;
+
 /// Composites `quads` onto the pixels of a still: `rgba` (sRGB RGBA8, rows top to bottom, as
 /// a picture reads back) goes to a texture, the quads are drawn on it through the live
 /// frames' own pipeline, and it is read back into `rgba`. `width` x `height` must be the
@@ -664,14 +675,14 @@ pub(crate) fn composite_still(
     gpu: &Gpu<'_>,
     sprites: &mut Sprites,
     textures: &mut SpriteTextures,
-    width: u32,
-    height: u32,
+    (width, height): (u32, u32),
     rgba: &mut [u8],
     quads: &[Quad],
+    over: Option<&mut OverPass>,
 ) -> Result<(), String> {
     let (device, queue) = (gpu.device, gpu.queue);
     let draws = draws(quads, width, height, gpu, sprites, textures);
-    if draws.is_empty() {
+    if draws.is_empty() && over.is_none() {
         return Ok(());
     }
     let size = wgpu::Extent3d {
@@ -689,7 +700,9 @@ pub(crate) fn composite_still(
             dimension: wgpu::TextureDimension::D2,
             format: IMAGE_FORMAT,
             usage,
-            view_formats: &[],
+            // The interface is painted in gamma space: through a view of the same bytes
+            // that is not sRGB.
+            view_formats: &[wgpu::TextureFormat::Rgba8Unorm],
         })
     };
     let base = texture(usage);
@@ -720,6 +733,13 @@ pub(crate) fn composite_still(
     encoder.copy_texture_to_texture(base.as_image_copy(), shown.as_image_copy(), size);
     let view = shown.create_view(&wgpu::TextureViewDescriptor::default());
     sprites.record(device, &mut encoder, &view, IMAGE_FORMAT, &draws);
+    if let Some(over) = over {
+        let plain = shown.create_view(&wgpu::TextureViewDescriptor {
+            format: Some(wgpu::TextureFormat::Rgba8Unorm),
+            ..Default::default()
+        });
+        over(&mut encoder, &plain, wgpu::TextureFormat::Rgba8Unorm);
+    }
     encoder.copy_texture_to_buffer(
         shown.as_image_copy(),
         wgpu::TexelCopyBufferInfo {

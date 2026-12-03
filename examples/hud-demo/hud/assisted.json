@@ -1,0 +1,32 @@
+{
+  "gamecraft_hud": 1,
+  "id": "assisted",
+  "name": "Assisted",
+  "inventory_rounds": true,
+  "widgets": [
+    {"kind": "compass_tape", "anchor": "top", "offset": [0, 0.04], "size": 0.026, "bind": "heading_deg",
+     "length": 0.5, "span_deg": 120, "labels": true, "color": [0.84, 0.83, 0.76, 0.9]},
+    {"kind": "icon", "anchor": "bottom_right", "offset": [-0.02, -0.085], "size": 0.045, "bind": "weapon.mode",
+     "images": {"safe": "ui/hud/safe.png", "semi": "ui/hud/semi.png", "burst": "ui/hud/burst.png", "auto": "ui/hud/auto.png"}},
+    {"kind": "text", "anchor": "bottom_right", "offset": [-0.02, -0.06], "size": 0.02, "bind": "weapon.mode",
+     "format": "{upper}", "color": [0.84, 0.83, 0.76, 0.85]},
+    {"kind": "text", "anchor": "bottom_right", "offset": [-0.11, -0.03], "size": 0.032, "bind": "weapon.magazine.rounds",
+     "format": "{0}", "color": [0.9, 0.89, 0.82, 0.95]},
+    {"kind": "text", "anchor": "bottom_right", "offset": [-0.02, -0.03], "size": 0.022, "bind": "weapon.magazine.capacity",
+     "format": "/ {0}", "color": [0.7, 0.69, 0.62, 0.85]},
+    {"kind": "icon", "anchor": "bottom_left", "offset": [0.02, -0.07], "size": 0.05, "bind": "stance",
+     "images": {"stand": "ui/hud/stand.png", "crouch": "ui/hud/crouch.png", "prone": "ui/hud/prone.png"}},
+    {"kind": "bar", "anchor": "bottom_left", "offset": [0.02, -0.03], "size": 0.012, "bind": "health.share",
+     "range": [0, 1], "length": 0.2, "color": [0.62, 0.68, 0.45, 0.95], "back_color": [0.1, 0.11, 0.09, 0.6]},
+    {"kind": "marker", "anchor": "center", "offset": [0, 0], "size": 0.05, "bind": "hit.marker_s",
+     "image": "ui/hud/hit_marker.png", "fade_s": 0.25},
+    {"kind": "prompt", "anchor": "center", "offset": [0, 0.08], "size": 0.026, "bind": "interact.prompt",
+     "key_action": "interact", "image": "ui/hud/key.png", "color": [0.88, 0.87, 0.8, 0.95]},
+    {"kind": "screen_effect", "effect": "vignette", "color": [0.5, 0, 0, 1], "bind": "health.bleeding",
+     "curve": [[0, 0], [1, 0.6]]},
+    {"kind": "screen_effect", "effect": "desaturate", "bind": "health.share",
+     "curve": [[0.3, 0.8], [1, 0]]},
+    {"kind": "screen_effect", "effect": "flash", "color": [0.6, 0.05, 0.03, 1], "bind": "damage.flash_s",
+     "curve": [[0, 0], [0.3, 0.35]]}
+  ]
+}

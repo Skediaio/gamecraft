@@ -3221,6 +3221,7 @@ fn strict() -> View {
         third_person: false,
         crosshair: false,
         game_master: false,
+        hud_profiles: Vec::new(),
     }
 }
 
