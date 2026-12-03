@@ -15,6 +15,7 @@ use crate::keyframes;
 use crate::light;
 use crate::locomotion::LocomotionState;
 use crate::map::{MapFrame, quads as map_quads};
+use crate::marks;
 use crate::mesh::{self, MeshData};
 use crate::model::{self, Alpha, ModelMaterial, TexRef};
 use crate::parts;
@@ -122,6 +123,21 @@ const POSE_DT_MAX_S: f64 = 0.25;
 #[cfg(not(target_arch = "wasm32"))]
 pub fn headless_gpu() -> Result<(wgpu::Device, wgpu::Queue), RenderError> {
     pollster::block_on(vc::headless_device()).map_err(RenderError::NoGpu)
+}
+
+/// The items impact marks are drawn with: the holes' disc, and for the dust a soft camera-facing
+/// quad in the colour of each surface at each step of the fade ([`marks::FADE_STEPS`]; empty
+/// when the puff's image could not be uploaded: then there is no dust).
+struct MarkItems {
+    hole: vc::ItemId,
+    dust: Vec<vc::ItemId>,
+}
+
+impl MarkItems {
+    /// The place of the item of a surface at a step of the fade in [`MarkItems::dust`].
+    fn dust_slot(surface: marks::Surface, step: usize) -> usize {
+        surface.index() * marks::FADE_STEPS + step
+    }
 }
 
 /// The unit meshes every shape and cable is drawn with.
@@ -1741,6 +1757,13 @@ pub struct WorldRenderer {
     puffs: Option<vc::ItemId>,
     /// The puffs' instances now, so an unchanged frame uploads nothing.
     puff_instances: Vec<Mat4>,
+    /// The items of the holes and the dust of impact marks ([`crate::marks`]), kept for the
+    /// renderer's life, when the shape meshes could be uploaded.
+    mark_items: Option<MarkItems>,
+    /// The holes' instances now, so an unchanged frame uploads nothing.
+    hole_instances: Vec<Mat4>,
+    /// The dust's instances now, by item ([`MarkItems::dust_slot`]).
+    dust_instances: Vec<Vec<Mat4>>,
     /// The effects' overlay lines now.
     tracer_lines: Vec<vc::LineVertex>,
     /// The effects last handed over ([`Self::set_effects`]): the streaks of the view's own
@@ -2171,6 +2194,50 @@ impl WorldRenderer {
             });
             renderer.add_lod_item(&[(u.sphere, material, f32::INFINITY)], &[])
         });
+        let mark_items = units.map(|u| {
+            let matte = |rgb: [f32; 3]| vc::Material {
+                base_color: [rgb[0], rgb[1], rgb[2], 1.0],
+                roughness: 1.0,
+                ..Default::default()
+            };
+            let hole_material = renderer.add_material(&matte(marks::HOLE_RGB));
+            // The dust is blended, which casts no shadow and takes no occlusion: an opaque
+            // puff darkened the wall under it. A hole is too thin to cast one either.
+            let hole = renderer.add_lod_item(&[(u.cylinder, hole_material, f32::INFINITY)], &[]);
+            renderer.set_item_shadow_cascades(hole, u8::MAX);
+            // The dust is blended, which casts no shadow and takes no occlusion; its image
+            // is a soft radial falloff, so a puff has no edge. A blended material has one
+            // opacity, so the fade is a set of items, one per step.
+            let mut dust = Vec::new();
+            let quad = upload_mesh(&mut renderer, &mesh::decal_quad()).ok();
+            let image = renderer
+                .add_texture(&vc::TextureDesc {
+                    width: marks::PUFF_IMAGE_PX,
+                    height: marks::PUFF_IMAGE_PX,
+                    rgba8: &marks::puff_image(),
+                    color_space: vc::ColorSpace::Srgb,
+                    repeat: false,
+                })
+                .ok();
+            if let (Some(quad), Some(image)) = (quad, image) {
+                for surface in marks::Surface::ALL {
+                    let [r, g, b] = surface.dust_rgb();
+                    for step in 0..marks::FADE_STEPS {
+                        let material = renderer.add_material(&vc::Material {
+                            base_color: [r, g, b, marks::step_alpha(step)],
+                            base_color_map: Some(image),
+                            roughness: 1.0,
+                            projection: vc::Projection::Uv,
+                            alpha_mode: vc::AlphaMode::Blend,
+                            double_sided: true,
+                            ..Default::default()
+                        });
+                        dust.push(renderer.add_lod_item(&[(quad, material, f32::INFINITY)], &[]));
+                    }
+                }
+            }
+            MarkItems { hole, dust }
+        });
         // A muzzle flash's glowing quad: one in the model's own XY plane, turned to the camera
         // by its instance; it casts no shadow.
         let flash_quad = upload_mesh(&mut renderer, &flash_quad_mesh())
@@ -2229,6 +2296,9 @@ impl WorldRenderer {
             built: Built::default(),
             puffs,
             puff_instances: Vec::new(),
+            mark_items,
+            hole_instances: Vec::new(),
+            dust_instances: vec![Vec::new(); marks::SURFACES * marks::FADE_STEPS],
             tracer_lines: Vec::new(),
             effects: Effects::default(),
             reticle_lines: Vec::new(),
@@ -2733,6 +2803,81 @@ impl WorldRenderer {
         }
     }
 
+    /// The dust of the marks of the last effects: every puff a quad facing the camera (`view`
+    /// is the view's matrix: its inverse holds the camera's right and up as its axes), in the
+    /// item of its surface and the step of its fade. An unchanged set uploads nothing. The
+    /// holes are placed with the view too ([`Self::place_holes`]).
+    fn place_dust(&mut self, view: Mat4) {
+        let Some(items) = &self.mark_items else {
+            return;
+        };
+        if items.dust.is_empty() {
+            return;
+        }
+        let axes = view.inverse();
+        let (right, up) = (
+            axes.x_axis.truncate().as_dvec3(),
+            axes.y_axis.truncate().as_dvec3(),
+        );
+        let mut dust: Vec<Vec<Mat4>> = vec![Vec::new(); items.dust.len()];
+        if right.is_finite() && up.is_finite() {
+            for mark in &self.effects.marks {
+                let surface = mark.surface();
+                for puff in marks::dust_puffs(mark) {
+                    let slot = MarkItems::dust_slot(surface, marks::fade_step(puff.fade));
+                    if let (Some(list), Some(m)) =
+                        (dust.get_mut(slot), marks::billboard(&puff, right, up))
+                    {
+                        list.push(m);
+                    }
+                }
+            }
+        }
+        for ((item, now), new) in items
+            .dust
+            .iter()
+            .zip(self.dust_instances.iter_mut())
+            .zip(dust)
+        {
+            if *now != new {
+                self.renderer.set_instances(*item, &new);
+                *now = new;
+            }
+        }
+    }
+
+    /// How many holes and puffs of dust the last frame or picture drew ([`crate::marks`]): a
+    /// count for pictures' answers and tests. A hole too far to draw is not counted.
+    pub fn marks_drawn(&self) -> (usize, usize) {
+        (
+            self.hole_instances.len(),
+            self.dust_instances.iter().map(Vec::len).sum(),
+        )
+    }
+
+    /// Lifts the holes of the marks of the last effects off their surfaces by what the depth
+    /// buffer resolves at the camera's distance ([`decals::lift_m`], as the decals are), and
+    /// leaves out those too far to draw. Before every frame and picture.
+    fn place_holes(&mut self, eye: DVec3) {
+        let Some(items) = &self.mark_items else {
+            return;
+        };
+        let holes: Vec<Mat4> = self
+            .effects
+            .marks
+            .iter()
+            .filter_map(|mark| {
+                let at = DVec3::from_array(mark.point);
+                let lift = decals::lift_m((at - eye).length(), decals::largest_coordinate(at))?;
+                marks::hole_matrix(mark, lift)
+            })
+            .collect();
+        if holes != self.hole_instances {
+            self.renderer.set_instances(items.hole, &holes);
+            self.hole_instances = holes;
+        }
+    }
+
     /// Whether live frames ([`WorldRenderer::draw`]) carry a crosshair at the centre: a small
     /// plus with a gap, drawn over everything. Off by default; pictures never carry one.
     pub fn set_crosshair(&mut self, on: bool) {
@@ -3216,6 +3361,7 @@ impl WorldRenderer {
         cascades: u32,
     ) -> (Mat4, Mat4, Vec3) {
         self.place_decals(DVec3::from_array(camera.position));
+        self.place_holes(DVec3::from_array(camera.position));
         let reach =
             (DVec3::from_array(camera.target) - DVec3::from_array(camera.position)).length();
         let distance = (reach * SHADOW_SHARE).clamp(SHADOW_MIN_M, SHADOW_MAX_M) as f32;
@@ -4460,6 +4606,7 @@ impl WorldRenderer {
     /// [`playback::FLASH_HELD_DISTANCE_M`] ([`playback::Flash::quad_m`]); with no muzzle
     /// known it is where the simulation named it and has no quad, its light only.
     fn show_flashes(&mut self, time_s: f64, view: Mat4, eye: Vec3) {
+        self.place_dust(view);
         let showing: Vec<&playback::Flash> = self
             .playback
             .flashes()
@@ -4882,7 +5029,12 @@ impl WorldRenderer {
     /// plants, not the impact puffs' own): for tests that a sync leaves nothing behind.
     pub fn item_count(&self) -> usize {
         self.renderer.item_count().saturating_sub(
-            usize::from(self.puffs.is_some()) + usize::from(self.flash_quad.is_some()),
+            usize::from(self.puffs.is_some())
+                + usize::from(self.flash_quad.is_some())
+                + self
+                    .mark_items
+                    .as_ref()
+                    .map_or(0, |items| 1 + items.dust.len()),
         )
     }
 

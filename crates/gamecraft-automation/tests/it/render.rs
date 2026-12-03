@@ -825,3 +825,64 @@ fn a_picture_takes_the_parts_the_simulation_holds_and_throws() {
     assert_eq!(nodes, ["magazine"]);
     assert!(request.parts.out.is_empty(), "{:?}", request.parts.out);
 }
+
+#[test]
+fn a_picture_of_a_world_after_a_shot_is_handed_the_marks_and_the_tick_they_age_at() {
+    use gamecraft_world::{Material, Terrain, TerrainSource, World};
+    let mut world = World::new("Range", 11);
+    world.terrain = Some(Terrain {
+        size_m: 512.0,
+        cell_m: 4.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        ..Terrain::default()
+    });
+    world.environment.wind_speed_mps = 0.0;
+    world.materials.insert(
+        "drywall".into(),
+        Material {
+            resistance_mpa: 270.0,
+            hard: false,
+            ricochet_deg: 0.0,
+            deflect_mrad_per_m: 300.0,
+            density_kg_m3: None,
+            wear: None,
+        },
+    );
+    let (mut h, seen) =
+        host_with_pictures(Host::new(world, gamecraft_automation::Access::default()));
+    ok(
+        &mut h,
+        "entity.add",
+        json!({"name": "Wall", "position": [0, 0, -10.006], "components": [
+            {"type": "shape", "kind": "box", "size": [4.0, 3.0, 0.012]},
+            {"type": "material", "material": "drywall"}]}),
+    );
+    ok(
+        &mut h,
+        "entity.add",
+        json!({"name": "Gun", "position": [0, 0, 0], "components": [{"type": "launcher",
+            "muzzle_velocity_mps": 922, "mass_kg": 0.00402, "ballistic_coefficient": 135,
+            "dispersion_mrad": 0, "rate_s": 0.1, "magazine": 30, "damage_per_joule": 0.05,
+            "diameter_mm": 5.7, "penetrator": 0.6}]}),
+    );
+    // Not playing: no marks.
+    ok(&mut h, "view.render", json!({}));
+    assert!(seen.borrow().last().unwrap().request.marks.is_empty());
+    ok(&mut h, "sim.start", json!({}));
+    ok(&mut h, "sim.fire", json!({"entity": "Gun"}));
+    ok(&mut h, "sim.step", json!({"ticks": 30}));
+    ok(&mut h, "view.render", json!({}));
+    let request = seen.borrow().last().unwrap().request.clone();
+    assert_eq!(request.marks.len(), 2, "an entry and an exit: {request:?}");
+    assert!(!request.marks[0].exit && request.marks[1].exit);
+    assert_eq!(request.tick, 30);
+    let age = request.marks[0].age_s(request.tick);
+    assert!(
+        age > 0.4 && age < 0.5,
+        "{age}: the round arrived within the first tick or two"
+    );
+    // The marks go with the simulation.
+    ok(&mut h, "sim.stop", json!({}));
+    ok(&mut h, "view.render", json!({}));
+    assert!(seen.borrow().last().unwrap().request.marks.is_empty());
+}

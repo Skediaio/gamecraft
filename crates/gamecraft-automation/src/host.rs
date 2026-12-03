@@ -269,6 +269,12 @@ pub struct RenderRequest {
     /// `gamecraft_render::WorldRenderer::set_effects`. Empty when nothing plays or nothing is
     /// in flight.
     pub tracers: Vec<gamecraft_sim::Streak>,
+    /// The holes and the dust where rounds hit or went through
+    /// ([`gamecraft_engine::MarkRing`], oldest first) and the simulation's tick they are aged
+    /// at (`ImpactMark::age_s`). A renderer applies them as
+    /// `gamecraft_render::Effects::marks`. Empty when nothing plays or nothing was hit.
+    pub marks: Vec<gamecraft_engine::ImpactMark>,
+    pub tick: u64,
 }
 
 /// The picture's slot selection and switch progress for a character.

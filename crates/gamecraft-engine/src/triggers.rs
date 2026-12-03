@@ -176,6 +176,9 @@ pub(crate) struct PlayLog {
     pub(crate) report: Report,
     /// The last [`MAX_RECENT_EVENTS`] events, oldest first, for `gm.overview`.
     pub(crate) recent: VecDeque<Value>,
+    /// The holes and dust where rounds hit or went through ([`crate::MarkRing`]): a picture's,
+    /// never hashed.
+    pub(crate) marks: crate::marks::MarkRing,
 }
 
 /// Something triggers wait for.

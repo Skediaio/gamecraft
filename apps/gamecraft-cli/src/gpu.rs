@@ -278,6 +278,18 @@ impl Pictures for GpuPictures {
                 .collect(),
             own_tracers: Vec::new(),
             impacts: Vec::new(),
+            marks: request
+                .marks
+                .iter()
+                .map(|m| gamecraft_render::marks::Mark {
+                    point: m.point,
+                    normal: m.normal,
+                    material: m.material.clone(),
+                    calibre_mm: m.calibre_mm,
+                    exit: m.exit,
+                    age_s: m.age_s(request.tick),
+                })
+                .collect(),
         });
         // Through that character's eyes its weapon is held to the eye: aimed when its input
         // says so, and the view narrowed with it.
@@ -391,6 +403,7 @@ impl Pictures for GpuPictures {
         let png =
             encode_png(&picture.rgba, picture.width, picture.height).map_err(|e| e.to_string())?;
         let stats = gpu.renderer.far_level_cache_stats();
+        let (holes, dust_puffs) = gpu.renderer.marks_drawn();
         let far_levels = json!({
             "loaded": stats.loaded,
             "merged": stats.merged,
@@ -432,6 +445,8 @@ impl Pictures for GpuPictures {
                         })
                     }).collect::<Vec<_>>(),
                     "water_areas": picture.stats.water_areas,
+                    // The holes and puffs of dust where rounds hit or went through.
+                    "marks": {"holes": holes, "dust_puffs": dust_puffs},
                     "models": picture.stats.models.iter().map(|m| {
                         json!({
                             "asset": m.asset,

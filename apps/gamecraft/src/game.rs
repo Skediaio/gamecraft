@@ -2110,10 +2110,25 @@ impl Game {
                 age_s: (now - at).max(0.0),
             })
             .collect();
+        let tick = sim.tick();
+        let marks = self
+            .session()
+            .impact_marks()
+            .marks()
+            .map(|m| gamecraft_render::marks::Mark {
+                point: m.point,
+                normal: m.normal,
+                material: m.material.clone(),
+                calibre_mm: m.calibre_mm,
+                exit: m.exit,
+                age_s: m.age_s(tick),
+            })
+            .collect();
         Effects {
             tracers,
             own_tracers,
             impacts,
+            marks,
         }
     }
 

@@ -25,6 +25,7 @@ binary_id(=gamecraft-render::gpu) |
 binary_id(=gamecraft-render::held) |
 binary_id(=gamecraft-render::held_view) |
 binary_id(=gamecraft-render::horizon_blocks) |
+binary_id(=gamecraft-render::impact_marks) |
 binary_id(=gamecraft-render::lamp_metering) |
 binary_id(=gamecraft-render::lod) |
 binary_id(=gamecraft-render::lod_twins) |

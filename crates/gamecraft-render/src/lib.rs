@@ -90,6 +90,7 @@ pub mod keyframes;
 mod light;
 pub mod locomotion;
 pub mod map;
+pub mod marks;
 pub mod mesh;
 pub mod model;
 pub mod obstruct;

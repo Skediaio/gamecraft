@@ -797,6 +797,12 @@ impl Host {
             lamp_look,
             parts,
             tracers,
+            marks: self
+                .session
+                .live()
+                .map(|_| self.session.impact_marks().marks().cloned().collect())
+                .unwrap_or_default(),
+            tick: self.session.live().map_or(0, gamecraft_sim::Sim::tick),
         };
         #[cfg(not(target_arch = "wasm32"))]
         self.provide_assets();

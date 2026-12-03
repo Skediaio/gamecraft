@@ -583,3 +583,56 @@ fn scattered_posts_on_a_slope_lean_downhill() {
         }
     }
 }
+
+#[test]
+fn a_picture_of_a_world_after_a_shot_shows_the_holes_and_the_dust_and_the_dust_goes() {
+    let dir = Temp::new("marks");
+    let mut s = Server::start("serve", &[], &dir.0);
+    s.ok("file.new", json!({"name": "F"}));
+    s.ok(
+        "terrain.set",
+        json!({"kind": "flat", "size_m": 64, "cell_m": 2}),
+    );
+    s.ok(
+        "entity.add",
+        json!({"name": "Wall", "position": [0, 0, -10.006], "components": [
+            {"type": "shape", "kind": "box", "size": [4.0, 3.0, 0.012]}]}),
+    );
+    s.ok(
+        "entity.add",
+        json!({"name": "Gun", "position": [0, 0, 0], "components": [{"type": "launcher",
+            "muzzle_velocity_mps": 922, "mass_kg": 0.00402, "ballistic_coefficient": 135,
+            "dispersion_mrad": 0, "rate_s": 0.1, "magazine": 30, "damage_per_joule": 0.05,
+            "diameter_mm": 5.7, "penetrator": 0.6}]}),
+    );
+    let view = json!({"width": 160, "height": 90,
+        "camera": {"position": [0, 1.5, -6.0], "target": [0, 1.5, -10.0], "fov_y_deg": 60}});
+    s.ok("sim.start", json!({}));
+    // Nothing has hit anything yet.
+    let before = s.reply("view.render", view.clone());
+    if before["ok"] != true && !has_gpu(before["error"].as_str().unwrap_or("")) {
+        return;
+    }
+    assert_eq!(before["ok"], true, "{before}");
+    assert_eq!(
+        before["result"]["stats"]["marks"],
+        json!({"holes": 0, "dust_puffs": 0})
+    );
+    // A round that stops in the wall leaves a hole and dust while it lives (one through a
+    // material leaves two of each: `gamecraft-automation`'s render tests).
+    s.ok("sim.fire", json!({"entity": "Gun"}));
+    s.ok("sim.step", json!({"ticks": 30}));
+    let fresh = s.ok("view.render", view.clone());
+    let marks = &fresh["stats"]["marks"];
+    assert_eq!(marks["holes"], 1, "{fresh}");
+    assert_eq!(marks["dust_puffs"], 6, "one mark of six puffs: {fresh}");
+    // A second later the dust is gone and the holes stay.
+    s.ok("sim.step", json!({"seconds": 1}));
+    let later = s.ok("view.render", view);
+    assert_eq!(
+        later["stats"]["marks"],
+        json!({"holes": 1, "dust_puffs": 0}),
+        "{later}"
+    );
+    assert!(s.finish());
+}
