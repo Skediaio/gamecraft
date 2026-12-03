@@ -23,6 +23,7 @@ use crate::fields::Fields;
 use crate::files::{Direction, MAX_ASSET_BYTES, resolve, write_whole};
 use crate::host::Host;
 use gamecraft_engine::{CommandSpec, ParamType as T, param};
+use gamecraft_project::assets::{check_font_uses, font_only_error};
 use gamecraft_project::lod::LodDistances;
 use gamecraft_project::model::{folder_of, references, resolve_uri, split_glb};
 use gamecraft_project::textures::{self, Imported, is_texture};
@@ -372,8 +373,8 @@ pub(crate) fn asset_specs() -> Vec<CommandSpec> {
             "Imports a glTF model (`file`: a .glb, or a .gltf with the buffers and images it \
              refers to beside it), or a PNG or JPEG image, from the read root into the open \
              project's root pack as assets/<to> and writes its licence record \
-             assets/<to>.license.json. Only CC0-1.0 and CC-BY-4.0 are allowed, with the author \
-             and where it came from. The model is read first: a broken file is refused and \
+             assets/<to>.license.json. Pack assets allow CC0-1.0 and CC-BY-4.0, and bitmap \
+             font images also allow OFL-1.1. The record gives the author and source. The model is read first: a broken file is refused and \
              nothing is written; so is a `to` that exists. A model's images go into the pack's \
              texture store, assets/textures/<content-hash>.<png | jpg>: an image the pack has \
              already is reused (nothing is stored again, its record stays), a new one is written \
@@ -402,7 +403,7 @@ pub(crate) fn asset_specs() -> Vec<CommandSpec> {
                 .required(),
                 param("license", T::String, "Its licence.")
                     .required()
-                    .allowed(&["CC0-1.0", "CC-BY-4.0"]),
+                    .allowed(&["CC0-1.0", "CC-BY-4.0", "OFL-1.1"]),
                 param(
                     "author",
                     T::String,
@@ -416,6 +417,7 @@ pub(crate) fn asset_specs() -> Vec<CommandSpec> {
                 )
                 .required(),
                 param("title", T::String, "Its name for people."),
+                param("copyright", T::String, "The copyright notice supplied with the asset."),
                 param(
                     "changes",
                     T::String,
@@ -490,12 +492,12 @@ pub(crate) fn asset_specs() -> Vec<CommandSpec> {
         host_spec(
             "asset.credits",
             "Asset Credits",
-            "The attribution text a game must show: one line for every CC-BY asset of the \
+            "The attribution text a game must show: one line for every CC-BY or OFL asset of the \
              open project, or of the open world file's pack, with its title, author, licence \
-             and source (CC0 assets need none; an empty text when there is no CC-BY asset). A \
+             and source, with any supplied copyright notice. CC0 assets need no credit. A \
              texture of the store is one asset, credited once however many models use it.",
             vec![],
-            "{text, assets: [{path, kind, title, author, license, source_url, changes}]}",
+            "{text, assets: [{path, kind, title, author, license, source_url, changes, copyright?}]}",
             json!({}),
         ),
     ]
@@ -580,6 +582,22 @@ pub(crate) fn needed_sources(
     (files, missing)
 }
 
+/// Checks edited or standalone worlds against the catalog, before an asset command uses it.
+pub(crate) fn check_world_fonts(world: &World, catalog: &Catalog) -> Result<(), String> {
+    let is_ofl = |path: &str| {
+        catalog
+            .get(path)
+            .is_some_and(|a| a.asset.record.license == License::Ofl)
+    };
+    if catalog
+        .values()
+        .any(|a| a.asset.record.license == License::Ofl)
+    {
+        check_font_uses(world, is_ofl).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 impl Host {
     /// The catalog of the open project, or of the pack the open world file found (empty for a
     /// world file without one, a project that has none, or a new world).
@@ -591,6 +609,7 @@ impl Host {
                     .to_string(),
             );
         }
+        check_world_fonts(self.session.current_world(), &self.assets)?;
         Ok(&self.assets)
     }
 
@@ -890,7 +909,7 @@ impl Host {
             .filter(|a| a.asset.record.license.needs_attribution())
             .map(|a| {
                 let r = &a.asset.record;
-                json!({
+                let mut credit = json!({
                     "path": a.asset.path,
                     "kind": a.asset.kind(),
                     "title": r.title,
@@ -898,7 +917,11 @@ impl Host {
                     "license": r.license.id(),
                     "source_url": r.source_url,
                     "changes": r.changes,
-                })
+                });
+                if let (Some(fields), Some(copyright)) = (credit.as_object_mut(), &r.copyright) {
+                    fields.insert("copyright".to_string(), json!(copyright));
+                }
+                credit
             })
             .collect();
         Ok(json!({"text": text, "assets": assets}))
@@ -1014,8 +1037,23 @@ impl Host {
                 .to_string(),
             title: p.str("title").map_err(strip_owner)?.map(str::to_string),
             changes: p.str("changes").map_err(strip_owner)?.map(str::to_string),
+            copyright: p.str("copyright").map_err(strip_owner)?.map(str::to_string),
         };
         record.validate()?;
+        if license == License::Ofl {
+            if !is_image_path(to) || is_texture(to) {
+                return Err(font_only_error(to, "asset.import license").to_string());
+            }
+            check_font_uses(self.session.current_world(), |path| path == to)
+                .map_err(|e| e.to_string())?;
+            if let Some(open) = &self.project {
+                for (name, sheet) in open.project.maps() {
+                    if sheet.image == to {
+                        return Err(font_only_error(to, &format!("maps[{name}].image")).to_string());
+                    }
+                }
+            }
+        }
         // The record of the textures the import stores that are new to the pack: the model's,
         // with what `textures` gives (its licence, author and source) in place of theirs.
         let given = p.object("textures")?;
@@ -1043,12 +1081,16 @@ impl Host {
                 .to_string(),
             title: t.str("title").map_err(strip_owner)?.map(str::to_string),
             changes: t.str("changes").map_err(strip_owner)?.map(str::to_string),
+            copyright: None,
         };
         texture_record.validate()?;
         // An image (a road material's image, a decal's image): copied as it is, under its own
         // record.
         if is_image_path(to) {
             return self.import_image(file, to, record);
+        }
+        if texture_record.license == License::Ofl {
+            return Err(font_only_error(to, "asset.import textures.license").to_string());
         }
         if !is_model_path(to) {
             return Err(format!(

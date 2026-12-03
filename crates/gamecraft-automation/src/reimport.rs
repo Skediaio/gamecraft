@@ -196,6 +196,7 @@ fn plan(
             source_url: asset.record.source_url.clone(),
             title: None,
             changes: None,
+            copyright: None,
         };
         record.validate().map_err(|e| {
             refuses(

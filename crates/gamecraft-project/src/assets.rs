@@ -1,9 +1,8 @@
-//! The assets of a pack and their licence records (AGENTS.md rule 15: CC0 or CC-BY only, with
-//! licence, author and source recorded).
+//! Pack asset records: CC0, CC-BY, and OFL for bitmap font images.
 //!
 //! An asset is a file under the pack's `assets/` folder. Each one has a record beside it,
-//! `assets/<path>.license.json`: `{"license": "CC0-1.0" | "CC-BY-4.0", "author", "source_url",
-//! "title"?, "changes"?}`. The files a `.gltf` model refers to (its buffers and images) belong to
+//! `assets/<path>.license.json`: `{"license": "CC0-1.0" | "CC-BY-4.0" | "OFL-1.1", "author", "source_url",
+//! "title"?, "changes"?, "copyright"?}`. The files a `.gltf` model refers to (its buffers and images) belong to
 //! the model and are covered by its record, except the textures of the pack's texture store
 //! (`assets/textures/`, [`crate::textures`]): those are assets of their own with a record each.
 //! Loading a pack refuses an asset without a record, a record with another licence, a record
@@ -11,7 +10,7 @@
 //! a file that is missing, each with a sentence that names the file.
 
 use crate::ProjectError;
-use crate::model::{folder_of, referred};
+use crate::model::{folder_of, references_with_fields, resolve_uri};
 use crate::pack::PackSource;
 use crate::textures::is_texture;
 use gamecraft_world::{is_asset_path, is_image_path, is_model_path};
@@ -34,25 +33,30 @@ pub enum License {
     /// Creative Commons Attribution 4.0: a game must credit the author.
     #[serde(rename = "CC-BY-4.0")]
     CcBy,
+    /// SIL Open Font License 1.1, for bitmap font images.
+    #[serde(rename = "OFL-1.1")]
+    Ofl,
 }
 
 impl License {
     /// Every licence an asset may have.
-    pub const ALL: [License; 2] = [License::Cc0, License::CcBy];
+    pub const ALL: [License; 3] = [License::Cc0, License::CcBy, License::Ofl];
 
-    /// Its SPDX id, as a record writes it: `CC0-1.0` or `CC-BY-4.0`.
+    /// Its SPDX id, as a record writes it.
     pub fn id(self) -> &'static str {
         match self {
             License::Cc0 => "CC0-1.0",
             License::CcBy => "CC-BY-4.0",
+            License::Ofl => "OFL-1.1",
         }
     }
 
-    /// Its name for people: `CC0 1.0` or `CC BY 4.0`.
+    /// Its name for people.
     pub fn name(self) -> &'static str {
         match self {
             License::Cc0 => "CC0 1.0",
             License::CcBy => "CC BY 4.0",
+            License::Ofl => "SIL OFL 1.1",
         }
     }
 
@@ -61,6 +65,7 @@ impl License {
         match self {
             License::Cc0 => "https://creativecommons.org/publicdomain/zero/1.0/",
             License::CcBy => "https://creativecommons.org/licenses/by/4.0/",
+            License::Ofl => "https://openfontlicense.org",
         }
     }
 
@@ -71,15 +76,14 @@ impl License {
             .find(|l| l.id() == id)
             .ok_or_else(|| {
                 format!(
-                    "the licence {id:?} is not allowed; assets are CC0-1.0 or CC-BY-4.0 only \
-                     (AGENTS.md rule 15)"
+                    "the licence {id:?} is not allowed; assets are CC0-1.0 or CC-BY-4.0 or OFL-1.1 (bitmap font images only)"
                 )
             })
     }
 
     /// Whether a game must credit the author.
     pub fn needs_attribution(self) -> bool {
-        self == License::CcBy
+        matches!(self, License::CcBy | License::Ofl)
     }
 }
 
@@ -87,7 +91,7 @@ impl License {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AssetRecord {
-    /// `CC0-1.0` or `CC-BY-4.0`.
+    /// The asset’s licence.
     pub license: License,
     /// Who made it, as they want to be credited.
     pub author: String,
@@ -99,6 +103,9 @@ pub struct AssetRecord {
     /// What was changed from the source (CC BY asks for it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changes: Option<String>,
+    /// Copyright notice supplied with the asset, especially for OFL fonts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copyright: Option<String>,
 }
 
 impl AssetRecord {
@@ -114,8 +121,8 @@ impl AssetRecord {
                 file,
                 format!(
                     "not a licence record ({e}); a record is {{\"license\": \"CC0-1.0\" | \
-                     \"CC-BY-4.0\", \"author\": ..., \"source_url\": ..., \"title\"?, \
-                     \"changes\"?}}"
+                     \"CC-BY-4.0\" | \"OFL-1.1\", \"author\": ..., \"source_url\": ..., \"title\"?, \
+                     \"changes\"?, \"copyright\"?}}"
                 ),
             )
         })?;
@@ -132,6 +139,7 @@ impl AssetRecord {
             ("source_url", Some(&self.source_url)),
             ("title", self.title.as_ref()),
             ("changes", self.changes.as_ref()),
+            ("copyright", self.copyright.as_ref()),
         ] {
             let Some(text) = text else { continue };
             if (field == "author" || field == "source_url") && text.trim().is_empty() {
@@ -164,8 +172,13 @@ impl AssetRecord {
             .as_deref()
             .map(|c| format!(" Changes: {c}."))
             .unwrap_or_default();
+        let copyright = self
+            .copyright
+            .as_deref()
+            .map(|text| format!(" {text}"))
+            .unwrap_or_default();
         format!(
-            "\"{title}\" by {}, {} ({}), from {}.{changes}",
+            "\"{title}\" by {}, {} ({}), from {}.{changes}{copyright}",
             self.author,
             self.license.name(),
             self.license.url(),
@@ -254,7 +267,7 @@ pub fn check_assets(source: &PackSource) -> Result<Vec<PackAsset>, ProjectError>
     // The files the model documents refer to belong to the models (their paths inside assets/,
     // `..` resolved) when they lie in the model's own folder; the textures of the store and
     // files anywhere else have records of their own.
-    let mut parts: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut parts = BTreeMap::new();
     let mut covered = BTreeSet::new();
     for asset in plain.keys().filter(|p| is_model_path(p)) {
         let path = format!("{prefix}{asset}");
@@ -265,11 +278,13 @@ pub fn check_assets(source: &PackSource) -> Result<Vec<PackAsset>, ProjectError>
                  JSON chunk)",
             )
         })?;
-        let refs =
-            referred(asset, text.as_bytes()).map_err(|e| ProjectError::in_file(&file(&path), e))?;
+        let refs = references_with_fields(text.as_bytes())
+            .map_err(|e| ProjectError::in_file(&file(&path), e))?;
         let folder = folder_of(asset);
         let mut list = Vec::new();
-        for inside in refs {
+        for (uri, field, index) in refs {
+            let inside =
+                resolve_uri(folder, &uri).map_err(|e| ProjectError::in_file(&file(&path), e))?;
             if !plain.contains_key(&inside) {
                 return Err(ProjectError::in_file(
                     &file(&path),
@@ -279,7 +294,7 @@ pub fn check_assets(source: &PackSource) -> Result<Vec<PackAsset>, ProjectError>
             if !is_texture(&inside) && inside.starts_with(folder) {
                 covered.insert(inside.clone());
             }
-            list.push(inside);
+            list.push((inside, field, index));
         }
         parts.insert(asset.clone(), list);
     }
@@ -310,7 +325,7 @@ pub fn check_assets(source: &PackSource) -> Result<Vec<PackAsset>, ProjectError>
                 &file(&format!("{prefix}{asset}")),
                 format!(
                     "has no licence record; {what} `{record_file}` with \
-                     {{\"license\": \"CC0-1.0\" | \"CC-BY-4.0\", \"author\": ..., \
+                     {{\"license\": \"CC0-1.0\" | \"CC-BY-4.0\" | \"OFL-1.1\", \"author\": ..., \
                      \"source_url\": ...}} (asset.import writes it)"
                 ),
             ));
@@ -318,7 +333,7 @@ pub fn check_assets(source: &PackSource) -> Result<Vec<PackAsset>, ProjectError>
         let record = AssetRecord::parse(text, &file(&record_file))?;
         let mut files = vec![format!("{prefix}{asset}")];
         let mut bytes = *size;
-        for part in parts.get(asset).into_iter().flatten() {
+        for (part, _, _) in parts.get(asset).into_iter().flatten() {
             files.push(format!("{prefix}{part}"));
             if !is_texture(part) {
                 bytes = bytes.saturating_add(plain.get(part).copied().unwrap_or(0));
@@ -331,10 +346,104 @@ pub fn check_assets(source: &PackSource) -> Result<Vec<PackAsset>, ProjectError>
             bytes,
         });
     }
+    let ofl: BTreeSet<&str> = out
+        .iter()
+        .filter(|a| a.record.license == License::Ofl)
+        .map(|a| a.path.as_str())
+        .collect();
+    if !ofl.is_empty() {
+        for (model, files) in &parts {
+            for (path, field, index) in files {
+                if ofl.contains(path.as_str()) {
+                    return Err(font_only_error(
+                        path,
+                        &format!("{} {field}[{index}].uri", file(&format!("{prefix}{model}"))),
+                    ));
+                }
+            }
+        }
+        for path in ofl {
+            if !is_image_path(path) || is_texture(path) {
+                return Err(font_only_error(path, "license"));
+            }
+        }
+    }
     Ok(out)
 }
 
-/// The attribution text a game must show: every CC-BY asset with its title, author, licence
+/// The error for a reference that uses an OFL asset outside a bitmap font.
+pub fn font_only_error(path: &str, field: &str) -> ProjectError {
+    ProjectError::new(format!(
+        "`{field}` uses asset `{path}`: OFL-1.1 covers fonts: this asset may be a font image only"
+    ))
+}
+
+/// Checks the world's non-font references against the effective pack asset licences.
+/// The two bitmap font fields are allowed and need no licence restriction here.
+pub fn check_font_uses(
+    world: &gamecraft_world::World,
+    is_ofl: impl Fn(&str) -> bool,
+) -> Result<(), ProjectError> {
+    use gamecraft_world::{Component, attachments::visit_assets, held_view::views_of};
+
+    let check = |path: &str, field: &str| {
+        if is_ofl(path) {
+            return Err(font_only_error(path, field));
+        }
+        Ok(())
+    };
+    let components = |components: &[Component]| {
+        for component in components {
+            match component {
+                Component::Model(model) => {
+                    check(&model.asset, "model.asset")?;
+                    let mut bad = None;
+                    visit_assets(model, &mut |path| {
+                        if bad.is_none() && is_ofl(path) {
+                            bad = Some(path);
+                        }
+                    });
+                    if let Some(path) = bad {
+                        return Err(font_only_error(path, "model.attachments[].asset"));
+                    }
+                    for view in views_of(model) {
+                        if let Some(path) = &view.overlay {
+                            check(path, "model.attachments[].held_view.overlay")?;
+                        }
+                        if let Some(needle) = &view.needle {
+                            check(&needle.image, "model.attachments[].held_view.needle.image")?;
+                        }
+                    }
+                }
+                Component::Road(road) => {
+                    if let Some(material) = &road.material {
+                        if let Some(path) = &material.base {
+                            check(path, "road.material.base")?;
+                        }
+                        if let Some(path) = &material.normal {
+                            check(path, "road.material.normal")?;
+                        }
+                    }
+                }
+                Component::Decal(decal) => check(&decal.image, "decal.image")?,
+                _ => {}
+            }
+        }
+        Ok(())
+    };
+    for entity in world.entities() {
+        components(&entity.components)?;
+    }
+    for prefab in &world.prefabs {
+        components(&prefab.components)?;
+        for child in &prefab.children {
+            components(&child.components)?;
+        }
+    }
+    Ok(())
+}
+
+/// The attribution text a game must show: every CC-BY or OFL asset with its title, author, licence
 /// and source, one line each, in path order. Assets under CC0 need none.
 pub fn credits<'a>(assets: impl IntoIterator<Item = &'a PackAsset>) -> String {
     let lines: Vec<String> = assets

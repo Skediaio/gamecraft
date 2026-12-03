@@ -1841,3 +1841,105 @@ fn a_road_s_images_are_assets_like_a_model_s_textures() {
         "{e}"
     );
 }
+
+#[test]
+fn ofl_bitmap_fonts_are_credited_and_restricted_to_font_fields() {
+    let (dir, mut h) = demo("ofl-fonts");
+    let path = "font.png";
+    fs::write(dir.join("demo/assets/font.png"), b"atlas").unwrap();
+    let record = json!({
+        "license": "OFL-1.1", "author": "Ada", "title": "Digits",
+        "source_url": "https://example.org/font", "copyright": "Copyright 2026 Ada"
+    });
+    let parsed = gamecraft_project::AssetRecord::parse(&record.to_string(), "font.png").unwrap();
+    assert_eq!(parsed.license.id(), "OFL-1.1");
+    fs::write(
+        dir.join("demo/assets/font.png.license.json"),
+        record.to_string(),
+    )
+    .unwrap();
+
+    let manifest = dir.join("demo/pack.json");
+    let mut pack: Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    pack["maps"] = json!([{
+        "name": "sheet", "image": "map.png", "font": {"image": path, "chars": "0123456789"},
+        "world_to_image": {"a": [0, 0], "b": [10, 0], "a_px": [0, 0], "b_px": [10, 0]},
+        "grid": {"origin_m": [0, 0], "square_m": 1000, "figures": 6}
+    }]);
+    fs::write(&manifest, pack.to_string()).unwrap();
+    let prefab = dir.join("demo/prefabs/font_fixture.json");
+    fs::create_dir_all(prefab.parent().unwrap()).unwrap();
+    fs::write(
+        &prefab,
+        json!({"id": "font_fixture", "components": [{
+            "type": "model", "asset": "models/crate.glb", "attachments": [{
+                "socket": "mount", "asset": "models/crate.glb",
+                "held_view": {"zoom": 2, "font": {"image": path, "chars": "0123456789"}}
+            }]
+        }]})
+        .to_string(),
+    )
+    .unwrap();
+    ok(&mut h, "project.open", json!({"path": "demo"}));
+    let credits = ok(&mut h, "asset.credits", json!({}));
+    for expected in [
+        "Digits",
+        "Ada",
+        "SIL OFL 1.1",
+        "https://openfontlicense.org",
+        "https://example.org/font",
+        "Copyright 2026 Ada",
+    ] {
+        assert!(
+            credits["text"].as_str().unwrap().contains(expected),
+            "{credits}"
+        );
+    }
+
+    assert_eq!(credits["assets"][0]["copyright"], "Copyright 2026 Ada");
+    ok(
+        &mut h,
+        "entity.add",
+        json!({"name": "Invalid decal", "position": [0, 0, 0],
+               "components": [{"type": "decal", "image": path, "size_m": [1, 1]}]}),
+    );
+    let problem = err(&mut h, "asset.list", json!({}));
+    assert!(
+        problem.contains(path) && problem.contains("decal.image"),
+        "{problem}"
+    );
+
+    pack["maps"][0]["image"] = json!(path);
+    fs::write(&manifest, pack.to_string()).unwrap();
+    let problem = err(&mut h, "project.open", json!({"path": "demo"}));
+    assert!(
+        problem.contains(path)
+            && problem.contains("maps[0].image")
+            && problem.contains("OFL-1.1 covers fonts"),
+        "{problem}"
+    );
+
+    pack["maps"][0]["image"] = json!("map.png");
+    fs::write(&manifest, pack.to_string()).unwrap();
+    fs::write(
+        dir.join("demo/assets/model.gltf"),
+        json!({
+            "asset": {"version": "2.0"}, "images": [{"uri": path}]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("demo/assets/model.gltf.license.json"),
+        json!({"license": "CC0-1.0", "author": "Ada", "source_url": "fixture"}).to_string(),
+    )
+    .unwrap();
+    let problem = err(&mut h, "project.open", json!({"path": "demo"}));
+    assert!(
+        problem.contains(path)
+            && problem.contains("model.gltf")
+            && problem.contains("images[0].uri")
+            && problem.contains("OFL-1.1 covers fonts"),
+        "{problem}"
+    );
+}

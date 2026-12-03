@@ -216,21 +216,36 @@ impl ModelSummary {
 /// inside `assets/`). `data:` URIs are left out. An error when the text is not a glTF document or
 /// a URI is absolute, has a scheme, or is not a plain relative path.
 pub fn references(gltf_json: &[u8]) -> Result<Vec<String>, String> {
+    Ok(references_with_fields(gltf_json)?
+        .into_iter()
+        .map(|(path, _, _)| path)
+        .collect())
+}
+
+/// Relative resource paths with their glTF array name and index, in document order.
+pub(crate) fn references_with_fields(
+    gltf_json: &[u8],
+) -> Result<Vec<(String, &'static str, usize)>, String> {
     let root = gltf::json::Root::from_slice(gltf_json)
         .map_err(|e| format!("not a valid glTF document: {e}"))?;
-    let mut out = Vec::new();
-    let uris = root
+    let buffers = root
         .buffers
         .iter()
-        .filter_map(|b| b.uri.as_deref())
-        .chain(root.images.iter().filter_map(|i| i.uri.as_deref()));
-    for uri in uris {
+        .enumerate()
+        .filter_map(|(i, b)| b.uri.as_deref().map(|uri| (uri, "buffers", i)));
+    let images = root
+        .images
+        .iter()
+        .enumerate()
+        .filter_map(|(i, image)| image.uri.as_deref().map(|uri| (uri, "images", i)));
+    let mut out = Vec::new();
+    for (uri, field, index) in buffers.chain(images) {
         if uri.starts_with("data:") {
             continue;
         }
         let path = decode_uri(uri)?;
-        if !out.contains(&path) {
-            out.push(path);
+        if !out.iter().any(|(existing, _, _)| existing == &path) {
+            out.push((path, field, index));
         }
     }
     Ok(out)

@@ -8,6 +8,14 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-03: OFL records for pack bitmap fonts
+
+A bitmap font derived from an OFL font retains the font licence. Packs can record
+`OFL-1.1` for bitmap atlases used by `BitmapFont.image` in held views and map sheets.
+The pack checker sees glTF resource URIs, and the project loader sees the effective
+map and world references after resolving pack layers, so each checks the references it
+can resolve. GameCraft's own committed assets follow AGENTS.md rule 15.
+
 ### 2026-12-02: A map grid may have its own similarity frame
 
 Two corresponding world and grid points define a grid's rotation, uniform scale and offset;

@@ -515,8 +515,8 @@ the store in place*).
   reach the session, the files go to the renderer, and `asset.list` and `asset.credits` list them.
   A world file without a pack has no assets: its models have no bounds (they do not collide), are
   drawn as magenta boxes, and `view.render` says so in one sentence.
-- **Licence records.** `assets/<path>.license.json`: `{"license": "CC0-1.0" | "CC-BY-4.0",
-  "author", "source_url", "title"?, "changes"?}` (author and source not empty, texts at most
+- **Licence records.** `assets/<path>.license.json`: `{"license": "CC0-1.0" | "CC-BY-4.0" | "OFL-1.1",
+  "author", "source_url", "title"?, "changes"?, "copyright"?}` (author and source not empty, texts at most
   2000 characters). Loading a pack refuses, naming the file: an asset without a record, a record
   with another licence (or not a record), a record whose asset does not exist, a file name that
   is not a plain asset path, a model that refers to a file that is missing, is not a plain path,
@@ -530,6 +530,13 @@ the store in place*).
   and reads for the gate the records, the `.gltf` documents and the JSON chunks of the `.glb`
   files (only the chunk, `glb_json_len`) as text; the binary files are read when measured and
   when a renderer needs them.
+- **Bitmap font licences.** Packs can record a bitmap font image as `OFL-1.1`. Its references
+  may be a held view's `font.image` or a map sheet's `font.image`. The pack asset check rejects
+  glTF URIs using OFL assets, and project loading checks the resolved world, prefabs and effective
+  map sheets against the layered asset catalog. `asset.list` and `asset.credits` also check the
+  current world after edits. Include the font's copyright notice in the optional `copyright`
+  field. `asset.credits` includes it, the title, author, source, licence name and licence URL.
+  Ship the original copyright notice and OFL licence text with the font.
 - **The texture store.** `assets/textures/<content-hash>.<png | jpg>`, one file per distinct
   image. Every glTF model used to embed its own copy of every image: a pack of 29 models was
   20.6 MiB, 18 of them the same 12 JPEGs. `textures::import` now takes a model's images, however
