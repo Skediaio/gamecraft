@@ -40,11 +40,14 @@ The gate splits the tests so that no hosted job nears the six hours GitHub allow
 integration test binaries that draw pictures on a software Vulkan adapter are nearly all of the
 time, so `cargo xtask ci --no-gpu-tests` (the `check` job) leaves them out and
 `cargo xtask gpu-tests --shard N/4` runs one fourth of them (the `gpu-tests` job, one matrix
-entry per shard). Every integration test file of `gamecraft-render`, `gamecraft` and
-`gamecraft-cli` is listed in `xtask/src/gpu_tests.rs`, as GPU (with a weight, its test count)
-or as CPU-only; a unit test of `xtask` fails for a file in neither list, so a new test file must
+entry per shard); `--dry-run` lists a shard's binaries and the seconds expected of each shard.
+Every integration test file of `gamecraft-render`, `gamecraft` and
+`gamecraft-cli` is listed in `xtask/src/gpu_tests.rs`, as GPU (with a weight: the seconds its
+tests took on CI's hosted runners, so the shards take about the same time) or as CPU-only; a
+unit test of `xtask` fails for a file in neither list, so a new test file must
 be added there and every test binary runs in exactly one place. `cargo xtask ci` without a flag
-still runs everything.
+still runs everything. To re-measure the weights, read each binary's `finished in Ns` line from
+the `gpu-tests` job logs of a release gate.
 
 A failed check says what to do: the tag to use, or the version to set in the manifest. Every
 action the workflows use is pinned to the commit its version resolves to; to move one, change

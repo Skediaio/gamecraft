@@ -27,7 +27,8 @@ const USAGE: &str = "usage: cargo xtask <layers|wasm|wasm-hash|check|ci-fast|ci-
                 --no-gpu-tests (alias for ci-fast) GPU binaries are left out; --nextest uses
                 cargo-nextest and runs doc tests separately
   gpu-tests --shard N/M [--dry-run] [-- <test harness args>]
-                one of M shards of those GPU-heavy test binaries (CI runs them as parallel jobs)
+                one of M shards of those GPU-heavy test binaries (CI runs them as parallel
+                jobs); --dry-run lists the shard's binaries and the seconds expected per shard
   release-check <tag> [--main-ref <ref>]
                 check a release tag against the manifest of its commit and print the release
                 notes (docs/releasing.md); with --main-ref, a release tag's commit must be on
