@@ -8,6 +8,38 @@ developer as a recommendation.
 
 ## Taken
 
+### 2026-12-03: The engine's mannequin is made by a Blender script on the base body's joints; the base body stays for now
+
+The orchestrator's decision, in the split of 2026-12-01. `tools/characters/mannequin.py`
+(headless Blender 5.2 LTS) makes `examples/characters/mannequin.glb`: a neutral, smooth
+mannequin that looks clothed, in the shirt-and-trousers shapes the engine's gear is designed
+against, on the canonical skeleton. Decided:
+
+- **Its joints are the base body's.** The 74 rest places the generated body had are now data,
+  `rest` in `tools/characters/canonical-humanoid.json`, and the script builds on them, so every
+  socket rule, every stance clip and every piece of gear modelled against the base body keeps
+  its place. A test prints the deviation (0 m) and refuses it above a centimetre.
+- **Its clips are the base body's maths.** The stance poses and the procedural gaits come from
+  `base_body.py`'s pure-numpy `Rig`, `stance_clips` and `locomotion_clips`, on the mannequin's
+  own soles, and the same gates measure them on the mannequin's mesh. So the clips keep their
+  names, their key counts and their declared speeds, and no test's threshold moved (the crouch
+  walk folds the trailing knee to 4 cm over the ground: the knee's ball is 5.2 cm wide for it).
+- **Blender makes the model; the script writes the conventions.** Blender's glTF exporter
+  samples armature animation at whole frames, orders joints by bone name and writes bones
+  under Blender's axes. The script exports the still model (bones 1 cm long, straight up, no
+  roll: identity rest rotations) and then names the joints, checks every one against the table,
+  writes the inverse bind matrices, hangs the sockets under their joints, orders the nodes as
+  the base body's file did (joints, sockets, meshes) and writes the clips as the base body's
+  writer does. The file is the same bytes on every run.
+- **The tests read the mannequin.** `base_body.rs`, `skinned.rs` and `frame_bench.rs` point at
+  `mannequin.glb`; a test makes the file again and compares the bytes, but only where
+  `GAMECRAFT_BLENDER` names a Blender (the build server's), never in CI.
+- **The base body stays, for now.** `base-body.glb` and `base_body.py` remain in the repository
+  as the record of where the joints came from and for the comparison test; the mannequin's
+  script imports the gait maths from `base_body.py` without Anny (it is imported lazily). What
+  the base body had and the mannequin lacks: a face, bare hands, UVs. Those come with textures
+  and other bodies, not by going back.
+
 ### 2026-12-03: OFL records for pack bitmap fonts
 
 A bitmap font derived from an OFL font retains the font licence. Packs can record

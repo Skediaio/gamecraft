@@ -2,8 +2,10 @@
 
 One skeleton that every human body, uniform, vest, glove, boot and clip of a game shares, so
 that a piece of gear made for one body fits every body, and a clip made for one body moves
-every body. Status: **specified 2026-11-29** (M6), with a base body that uses it
-(`examples/characters/base-body.glb`, made by `tools/characters/base_body.py`). The reader
+every body. Status: **specified 2026-11-29** (M6), with a body that uses it:
+`examples/characters/mannequin.glb`, made in Blender by `tools/characters/mannequin.py` since
+2026-12-03 on the joints of the generated base body that came first (`base-body.glb`,
+`tools/characters/base_body.py`, kept for now). The reader
 that fills the stance roles by name is built (2026-12-01, *The reader of roles by name*);
 bone sockets that follow their joint and gear binding are not yet (*What is not here yet*).
 Decisions in `decisions.md` (*One canonical
@@ -66,15 +68,16 @@ source in a T-pose (VRM's) retargets by its rest pose, not by its names.
 Why identity rotations: a gear maker and a retargeting script read every joint's frame as the
 model's frame, with no bone roll to get wrong between tools.
 
-The base body's measures: 1.80 m to the top of the head, eyes at 1.686 m, the hip joints at
-0.956 m, thigh 0.426 m, shin 0.457 m, upper arm 0.279 m, forearm 0.273 m. Another body of
+The body's measures (the base body's joints, which the mannequin keeps): 1.80 m to the top
+of the head, eyes at 1.686 m, the hip joints at 0.956 m, thigh 0.426 m, shin 0.457 m, upper
+arm 0.279 m, forearm 0.273 m. Another body of
 the same skeleton (thinner, heavier, a woman) keeps the names, parents and identity rest
 rotations and moves the joints.
 
 ## The joints
 
 In palette order, parents first. The rest position is the base body's, in metres, model
-space. The VRM name is VRM 1.0's humanoid bone, where there is one; `leftX` is the
+space (the table's `rest`; the mannequin stands on it, joint for joint). The VRM name is VRM 1.0's humanoid bone, where there is one; `leftX` is the
 character's left (`_l`). The region is the body region mesh the joint's vertices belong to
 (*Body regions*).
 
@@ -175,12 +178,12 @@ for a file that uses the canonical names, with no table:
 And the two numbers a `pose::Skeleton` needs besides the joints, from the bind pose:
 
 - `head_centre` = the x and z of `head` and the y of `eyes`: (0, 1.686, -0.046) for the
-  base body;
+  base body and the mannequin;
 - `head_radius` = the top of the model's bounding box minus the y of `eyes`: 0.113 m. The
   stand height is then the top of the head, 1.80 m.
 
 The limits are `pose::Limits::default()`. The stance clips of a canonical body are its
-file's `pose_stand`, `pose_crouch`, `pose_prone` and `pose_prone_flat` (the base body has all
+file's `pose_stand`, `pose_crouch`, `pose_prone` and `pose_prone_flat` (the mannequin has all
 four, authored for the head's top at 1.0, 0.55, 0.2 and 0.1 of its stand height).
 
 ## Bone sockets
@@ -193,20 +196,21 @@ are its frame in the joint. A canonical body has these eight:
 |---|---|---|---|---|
 | `socket_head` | `head` | (0, 0.156, 0) | (0, 1.800, -0.046) | the body's axes; the crown: on the head joint's vertical, at the top of the head |
 | `socket_eyes` | `eyes` | (0, 0, 0) | (0, 1.686, -0.130) | the body's axes; between the centres of the eyeballs. The first-person camera, looking along -Z |
-| `socket_chest` | `spine_05` | (0, 0, -0.196) | (0, 1.326, -0.139) | the body's axes; on the skin of the breastbone at the height of `spine_05` |
-| `socket_back` | `spine_05` | (0, 0, 0.023) | (0, 1.326, 0.080) | the body's axes; on the skin of the spine at the same height |
-| `socket_hip_l` | `pelvis` | (-0.164, 0.060, 0) | (-0.164, 1.021, 0) | the body's axes; on the skin of the left hip at the belt line |
-| `socket_hip_r` | `pelvis` | (0.164, 0.060, 0) | (0.164, 1.021, 0) | the body's axes; on the skin of the right hip at the belt line |
+| `socket_chest` | `spine_05` | (0, 0, -0.253) | (0, 1.326, -0.196) | the body's axes; on the skin of the breastbone at the height of `spine_05` |
+| `socket_back` | `spine_05` | (0, 0, 0.028) | (0, 1.326, 0.085) | the body's axes; on the skin of the spine at the same height |
+| `socket_hip_l` | `pelvis` | (-0.168, 0.060, 0) | (-0.168, 1.021, 0) | the body's axes; on the skin of the left hip at the belt line |
+| `socket_hip_r` | `pelvis` | (0.168, 0.060, 0) | (0.168, 1.021, 0) | the body's axes; on the skin of the right hip at the belt line |
 | `socket_hand_r` | `hand_r` | (0.011, -0.050, -0.055) | (0.531, 1.043, -0.268) | the grip, rotation `[-0.3157, -0.1216, 0.3303, 0.8811]` |
 | `socket_hand_l` | `hand_l` | (-0.011, -0.050, -0.055) | (-0.531, 1.043, -0.268) | the grip, rotation `[-0.3157, 0.1216, -0.3303, 0.8811]` |
 
-The numbers are the base body's; another body puts its sockets by the same rules, and its
-file is what counts.
+The numbers are the mannequin's (2026-12-03; it is clothed, so its chest stands 6 cm and its
+back 5 mm further out than the base body's, and its hips 4 mm wider). Another body puts its
+sockets by the same rules, and its file is what counts.
 
 **The body's axes.** The body sockets (all but the hands) have the identity rotation in their
 joint, so at rest their axes are the model's: +Y up, -Z forward, +X the body's right. Their
 origin is where the gear meets the body. This is not the rule of a weapon's rail
-(`attachments.md`: +Y the outward normal): a piece of gear modelled around the base body then
+(`attachments.md`: +Y the outward normal): a piece of gear modelled around the mannequin then
 needs a translation and never a turn to sit on its socket. `socket_head` fits both rules.
 
 **The grip.** `socket_hand_r` is the frame of a weapon held in the closed right hand, so that
@@ -236,18 +240,23 @@ as below, with its own mesh, skinned to the one skin and in the scene at the top
 a joint). A garment lists the regions it covers fully, and those are not drawn while it is
 worn: no skin pokes through, and less is drawn.
 
-| Region | What it is | Joints | Triangles (base body) |
-|---|---|---|---|
-| `body_head` | the head, face, ears and eyes | `head`, `eyes` | 8 886 |
-| `body_neck` | the neck, from the collar line to under the jaw | `neck_01` to `neck_03` | 430 |
-| `body_torso` | the chest, belly, back and shoulder caps, above the belt line | `spine_01` to `spine_05`, `clavicle_l/r` | 2 610 |
-| `body_pelvis` | below the belt line, down to the leg openings | `root`, `pelvis` | 468 |
-| `body_upperarm_l`, `_r` | shoulder to elbow | `upperarm`, `upperarm_twist_01` | 570 each |
-| `body_forearm_l`, `_r` | elbow to wrist | `lowerarm`, `lowerarm_twist_01` | 493 each |
-| `body_hand_l`, `_r` | the hand from the wrist | `hand` and the fingers | 3 192 each |
-| `body_thigh_l`, `_r` | leg opening to knee | `thigh`, `thigh_twist_01` | 662 each |
-| `body_shin_l`, `_r` | knee to ankle | `calf`, `calf_twist_01` | 469 each |
-| `body_foot_l`, `_r` | the foot from the ankle | `foot`, `ball` | 2 127 each |
+| Region | What it is | Joints | Triangles (mannequin) | Triangles (base body) |
+|---|---|---|---|---|
+| `body_head` | the head, face, ears and eyes (the mannequin's has no features) | `head`, `eyes` | 728 | 8 886 |
+| `body_neck` | the neck, from the collar line to under the jaw | `neck_01` to `neck_03` | 240 | 430 |
+| `body_torso` | the chest, belly, back and shoulder caps, above the belt line | `spine_01` to `spine_05`, `clavicle_l/r` | 1 040 | 2 610 |
+| `body_pelvis` | below the belt line, down to the leg openings | `root`, `pelvis` | 560 | 468 |
+| `body_upperarm_l`, `_r` | shoulder to elbow | `upperarm`, `upperarm_twist_01` | 360 each | 570 each |
+| `body_forearm_l`, `_r` | elbow to wrist | `lowerarm`, `lowerarm_twist_01` | 440 each | 493 each |
+| `body_hand_l`, `_r` | the hand from the wrist (the mannequin's is gloved) | `hand` and the fingers | 1 056 each | 3 192 each |
+| `body_thigh_l`, `_r` | leg opening to knee | `thigh`, `thigh_twist_01` | 560 each | 662 each |
+| `body_shin_l`, `_r` | knee to ankle | `calf`, `calf_twist_01` | 480 each | 469 each |
+| `body_foot_l`, `_r` | the foot from the ankle (the mannequin's is a shoe) | `foot`, `ball` | 864 each | 2 127 each |
+
+The mannequin is built as these sixteen parts to begin with (`tools/characters/mannequin.py`),
+each a closed smooth shape, and a part that bends starts inside the part it comes out of, so no
+pose opens a seam; the seat meets the trunk at 1.00 to 1.04 m and the legs come out of it at
+0.83 m.
 
 How the base body is split: each triangle goes to the region whose joints weigh most over
 its three corners; then the trunk by a tailor's lines: above the **belt line** (6 cm over the
@@ -284,12 +293,13 @@ regions and nodes of lower layers, cover their sockets, and ask a lower item for
 - **Skinned gear** (cloth, armour, boots) is a file with a skin whose joints carry canonical
   names; it may use any subset of them. At load its joints are bound by name to the
   character's skeleton, so one palette moves body and gear together. Its mesh is made on the
-  base body in the rest pose and its inverse bind matrices are the base body's (copy the
-  skeleton out of `base-body.glb`), so that it sits where it was made. A joint name that the
+  mannequin in the rest pose and its inverse bind matrices are the mannequin's (copy the
+  skeleton out of `mannequin.glb`; `base-body.glb` has the same joints), so that it sits where
+  it was made. A joint name that the
   canonical skeleton does not have is refused when the asset is built, in a sentence.
 - **Rigid gear** (helmet, NVG, eyewear, a backpack's frame, a weapon) is a file without a
   skin. Its origin and axes are those of the socket it is mounted on: for a body socket, the
-  item as it was modelled around the base body, moved so that the socket's point is its
+  item as it was modelled around the mannequin, moved so that the socket's point is its
   origin; for the grip, the weapon convention above. It follows its joint as a child of the
   socket. Gear-provided sockets chain as attachments chain today (helmet, then NVG on the
   helmet's `socket_nvg`).
@@ -332,12 +342,14 @@ The rule the reader of skins will follow (planned: nothing reads the names or a 
 
 What a game's artist or script needs to make uniforms, armour, helmets and weapons that fit:
 
-1. **Start from `examples/characters/base-body.glb`.** It is the body every item is made on:
-   1.80 m, A-pose, facing -Z, Y up, metres, feet on y = 0. Import it, model around it, and do
-   not move it. Its region meshes show where a garment's edges should fall (the belt line at
-   1.021 m, the leg openings, the wrists, the ankles, the collar line).
+1. **Start from `examples/characters/mannequin.glb`.** It is the body every item is made on
+   (since 2026-12-03; `base-body.glb` is the same skeleton under a generated body): 1.80 m,
+   A-pose, facing -Z, Y up, metres, feet on y = 0. Import it, model around it, and do not move
+   it. Its region meshes show where a garment's edges should fall (the waist where the seat
+   meets the trunk, 1.00 to 1.04 m; the leg openings; the wrists; the ankles; the collar line
+   at 1.525 m).
 2. **Skinned items** (shirt, trousers, plate carrier, gloves, boots, balaclava): keep the
-   base body's skeleton in the file and bind the item to it by the canonical joint names.
+   mannequin's skeleton in the file and bind the item to it by the canonical joint names.
    Take the weights from the body (nearest surface), then fix them by hand where the item is
    stiff (a plate is weighted to the spine joints only, never to the arms). At most four
    weights per vertex count. Leave the joints where they are: do not rename, re-orient or
@@ -345,8 +357,8 @@ What a game's artist or script needs to make uniforms, armour, helmets and weapo
 3. **Rigid items** (helmet, headset, NVG, eyewear, backpack frame, pouches on a vest): model
    in place on the body, then move the item so that its socket's point is its origin, without
    turning it. The points are in *Bone sockets*: a helmet's origin is the crown of the inside
-   of its shell, (0, 1.800, -0.046) on the base body; a backpack's is where its back panel
-   touches the spine at (0, 1.326, 0.080). A helmet provides `socket_nvg` as a node of its
+   of its shell, (0, 1.800, -0.046) on the mannequin; a backpack's is where its back panel
+   touches the spine at (0, 1.326, 0.085). A helmet provides `socket_nvg` as a node of its
    own file.
 4. **Weapons** for the hand: origin in the pistol grip at the height of the middle finger,
    bore along -Z, +Y up. `socket_hand_r` holds it in the hand's grip frame.
@@ -358,10 +370,12 @@ What a game's artist or script needs to make uniforms, armour, helmets and weapo
    is made over the shirt's full volume.
 7. **Name nodes plainly** (`helmet_shell`, `chin_strap`): a higher layer hides lower-layer
    nodes by name.
-8. **Budget**: the body is 27 420 triangles at its finest; a full kit of a few items of
+8. **Budget**: the mannequin is 10 088 triangles (the generated base body was 27 420); a
+   full kit of a few items of
    5 000 to 15 000 triangles each keeps a soldier near 60 000. Levels of detail of skinned
    meshes come later.
-9. **Licence**: the base body is CC0-1.0; what is made on it is the maker's own.
+9. **Licence**: the mannequin and the base body are CC0-1.0; what is made on them is the
+   maker's own.
 
 ## The reader of roles by name
 
@@ -381,11 +395,12 @@ skinned model is.
   2026-12-01: a gear item skinned on this skeleton is drawn on its wearer's palette, remapped
   by joint name (`characters.md`, *Drawing*); a rigid item on a bone socket follows the joint;
   what it hides of the body it declares in `asset.extras.gamecraft.gear.hides`.
-- **Clips**: the base body has its four stance clips and, since 2026-12-01, procedural
+- **Clips**: the mannequin has its four stance clips and, since 2026-12-01, procedural
   locomotion clips (`idle`, `walk`, `run`, `crouch_idle`, `crouch_walk`); locomotion clips
   retargeted from CMU, 100STYLE or other free libraries to this skeleton come with the
   retargeting script.
-- **Other bodies**: a woman, a heavier and a thinner man, made by the same script with other
-  Anny phenotypes, and fit variants of gear for them.
-- **Textures**: the base body is one plain skin colour, with the MakeHuman UVs kept for a
-  texture later.
+- **Other bodies**: a woman, a heavier and a thinner man, made by the mannequin's script
+  with other measures or by the base body's script with other Anny phenotypes, and fit
+  variants of gear for them.
+- **Textures**: the mannequin is one plain cloth colour with no UVs; the base body is one
+  plain skin colour, with the MakeHuman UVs kept for a texture later.

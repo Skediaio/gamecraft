@@ -1,9 +1,11 @@
-//! The base body (`examples/characters/base-body.glb`, made by `tools/characters/base_body.py`)
+//! The mannequin (`examples/characters/mannequin.glb`, made by `tools/characters/mannequin.py`)
 //! against the canonical humanoid skeleton (`docs/design/skeleton.md`): the skin is read and
 //! accepted, its joints are the canonical ones in the table's order with the table's parents,
 //! the stance roles resolve by name with no table, the sockets lie under the joints the spec
 //! names, the body regions are there, and the stance pose holds the simulation's ladder at
-//! every notch and lean within the warning of `stance_report`. Pure maths: no GPU.
+//! every notch and lean within the warning of `stance_report`. The mannequin stands where the
+//! base body it replaces stood, joint for joint; and where `GAMECRAFT_BLENDER` names a Blender,
+//! the script makes the committed file byte for byte (never in CI). Pure maths: no GPU.
 
 #![allow(
     clippy::unwrap_used,
@@ -24,15 +26,27 @@ use gamecraft_sim::stance::{NOTCHES, Posture};
 use gamecraft_world::Character;
 use glam::{Mat4, Quat, Vec3};
 use std::path::PathBuf;
+use std::process::Command;
+
+/// The mannequin: the body the engine's tests draw, made by `tools/characters/mannequin.py`.
+const MANNEQUIN: &str = "examples/characters/mannequin.glb";
+/// The base body it replaces (`tools/characters/base_body.py`), kept to compare joint places.
+const BASE_BODY: &str = "examples/characters/base-body.glb";
+/// The script that makes the mannequin, run by Blender from the repository's root.
+const SCRIPT: &str = "tools/characters/mannequin.py";
 
 /// The repository's root, from this crate's folder.
 fn repo() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-fn body() -> Vec<u8> {
-    let path = repo().join("examples/characters/base-body.glb");
+fn read_file(relative: &str) -> Vec<u8> {
+    let path = repo().join(relative);
     std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+fn body() -> Vec<u8> {
+    read_file(MANNEQUIN)
 }
 
 /// One joint of the canonical table (`tools/characters/canonical-humanoid.json`).
@@ -103,12 +117,15 @@ struct Read {
 }
 
 fn read() -> Read {
-    let bytes = body();
-    let summary = inspect(&bytes, &|_: &str| None).expect("the host reads the body");
-    let (doc, blob) = open(&bytes).unwrap();
+    read_model(&body())
+}
+
+fn read_model(bytes: &[u8]) -> Read {
+    let summary = inspect(bytes, &|_: &str| None).expect("the host reads the body");
+    let (doc, blob) = open(bytes).unwrap();
     let buffers: Vec<Option<Vec<u8>>> = vec![blob.clone()];
     let data = |b: gltf::Buffer| buffers.get(b.index()).and_then(|d| d.as_deref());
-    let plan = lod::plan(&doc, split_glb(&bytes).unwrap().0);
+    let plan = lod::plan(&doc, split_glb(bytes).unwrap().0);
     let visits = lod::walk(&doc, &plan).unwrap();
     let skeleton = skin::read(&doc, &visits, &data);
     assert!(skeleton.refused.is_empty(), "{:?}", skeleton.refused);
@@ -127,7 +144,7 @@ fn read() -> Read {
             )
         })
         .collect();
-    let model = parse(&bytes, &|_: &str| None).expect("the renderer reads the body");
+    let model = parse(bytes, &|_: &str| None).expect("the renderer reads the body");
     let animation = model.animation.expect("the body has its stance clips");
     Read {
         summary,
@@ -401,4 +418,99 @@ fn the_stance_pose_holds_at_every_notch() {
     }
     let said = sk.stance_report(&clips, &motions);
     assert!(said.is_empty(), "{}", said.join("\n"));
+}
+
+/// Where a joint stands at rest in a read body, by name.
+fn rest_places(r: &Read) -> Vec<(String, Vec3)> {
+    let space = r.rig.rest_space();
+    r.skin
+        .joints
+        .iter()
+        .map(|&node| {
+            let at = space[node].transform_point3(Vec3::ZERO);
+            (r.names[node].clone(), at)
+        })
+        .collect()
+}
+
+/// The mannequin stands where the base body stood: every canonical joint within a centimetre
+/// of its place in the body it replaces (they are the table's `rest`, read from that body).
+/// The largest deviation is printed.
+#[test]
+fn the_mannequin_stands_where_the_base_body_stood() {
+    let mannequin = read();
+    let base = read_model(&read_file(BASE_BODY));
+    let theirs = rest_places(&base);
+    let mut worst = 0.0f32;
+    let mut worst_joint = "";
+    for (name, at) in rest_places(&mannequin) {
+        let (other, there) = theirs
+            .iter()
+            .find(|(n, _)| n == &name)
+            .unwrap_or_else(|| panic!("the base body has no joint `{name}`"));
+        let off = at.distance(*there);
+        if off > worst {
+            worst = off;
+            worst_joint = other;
+        }
+    }
+    assert_eq!(
+        rest_places(&mannequin).len(),
+        theirs.len(),
+        "as many joints"
+    );
+    println!(
+        "the mannequin's joints stand at most {worst:.6} m from the base body's (`{worst_joint}`)"
+    );
+    assert!(worst < 0.01, "joint `{worst_joint}` moved {worst:.4} m");
+}
+
+/// The committed file is what the script makes: where `GAMECRAFT_BLENDER` names a Blender
+/// binary (5.2 LTS), the script runs headless into a temporary file and its bytes are the
+/// committed file's. Elsewhere, and so in CI, the test says it skips.
+#[test]
+fn the_committed_file_is_what_the_script_makes() {
+    let Some(blender) = std::env::var("GAMECRAFT_BLENDER")
+        .ok()
+        .filter(|s| !s.is_empty())
+    else {
+        println!("skipping: GAMECRAFT_BLENDER names no Blender binary to run {SCRIPT} with");
+        return;
+    };
+    let out = std::env::temp_dir().join(format!("gamecraft-mannequin-{}.glb", std::process::id()));
+    let status = Command::new(&blender)
+        .current_dir(repo())
+        .args([
+            "-b",
+            "--factory-startup",
+            "--python-exit-code",
+            "1",
+            "--python",
+            SCRIPT,
+            "--",
+            "--out",
+        ])
+        .arg(&out)
+        .status()
+        .unwrap_or_else(|e| panic!("{blender}: {e}"));
+    assert!(status.success(), "{blender} exited with {status}");
+    let made = std::fs::read(&out).unwrap_or_else(|e| panic!("{}: {e}", out.display()));
+    let _ = std::fs::remove_file(&out);
+    let committed = body();
+    let first = made
+        .iter()
+        .zip(&committed)
+        .position(|(a, b)| a != b)
+        .unwrap_or(made.len().min(committed.len()));
+    assert!(
+        made == committed,
+        "the script makes {} bytes, the committed file is {}: they first differ at byte {first}; \
+         rerun `{blender} -b --factory-startup --python-exit-code 1 --python {SCRIPT} -- --out {MANNEQUIN}`",
+        made.len(),
+        committed.len()
+    );
+    println!(
+        "the script makes the committed {MANNEQUIN}: {} bytes, byte for byte",
+        committed.len()
+    );
 }

@@ -139,7 +139,8 @@ Built 2026-12-01 (M6 stage 3, on VisionCraft v0.2.2's linear-blend skinning). De
   steps its `LocomotionState` (kept per character in the renderer) by the time since the
   picture before, at most 0.25 s, and draws what it plays; one without takes its stance pose.
   The palette is `fit · G[j] · IBM[j]` for every joint, as `pose.rs` computes it.
-- **The base body's clips** (`tools/characters/base_body.py`, `tools/characters/README.md`):
+- **The body's clips** (`tools/characters/mannequin.py` over the gait maths of
+  `base_body.py`, `tools/characters/README.md`):
   `idle`, `walk`, `run`, `crouch_idle` and `crouch_walk`, a plain procedural gait in place,
   found by name as `animation.md` says, each with its speed in `extras.gamecraft` (the walk and
   the run at the simulation's own speeds for the default character; the walk's step is the
@@ -177,9 +178,9 @@ Built 2026-12-01 (M6 stage 3, on VisionCraft v0.2.2's linear-blend skinning). De
   pipelines of the picture's own quality (VisionCraft v0.2.4). Until v0.2.4 the renderer made
   them for the live quality only, and `view.render` set the picture's quality for the picture
   and the live one back after it, two pipeline sets a picture; that workaround is gone.
-- **Checked** (`tests/skinned.rs`): a skinned plank and the base body draw as their rigid twins
-  in the bind pose (78 of 4 453 covered pixels differ: edge pixels of single-precision
-  vertices); a character walks without a rebuild; the hidden character's body is left out of its
+- **Checked** (`tests/skinned.rs`): a skinned plank and the mannequin draw as their rigid twins
+  in the bind pose (0 of 4 785 covered pixels differ; the base body differed in 78 of 4 453:
+  edge pixels of single-precision vertices); a character walks without a rebuild; the hidden character's body is left out of its
   skinned item; the palette the renderer hands over is what the maths gives, to the bit; the
   top of the head is drawn within 4 pixels of where the maths puts it; crouched, the body is
   lower; prone, it is long and flat from the side.
@@ -193,13 +194,14 @@ Built 2026-12-01 (M6 stage 3, on VisionCraft v0.2.2's linear-blend skinning). De
 - **The first-person body**, **foot IK**, **levels of detail of skinned meshes** (a rigid far
   level: a skinned item draws to any distance today), and the commands (`anim.clips`,
   `anim.state`, `anim.play`, `anim.stop`, `anim.pose`). Each is a stage of M6 (`roadmap.md`).
-- **Prone locomotion** of the base body (`prone_idle`, `crawl`): not authored; a prone
+- **Prone locomotion** of the body (`prone_idle`, `crawl`): not authored; a prone
   character is drawn still in its stance pose, and the two fallback sentences are said at load.
   Directional variants (`walk_left`, ...), turns in place, jumps and landings are not authored
   either, and the procedural gait is a placeholder for retargeted mocap
   (`tools/characters/README.md` says what it lacks).
-- **Content.** The engine's own character is a body a script generates (rule 15, rule 16):
-  `examples/characters/base-body.glb`, made by `tools/characters/base_body.py` on the canonical
-  skeleton (`design/skeleton.md`), with its stance clips and its procedural locomotion clips
+- **Content.** The engine's own character is a mannequin a script makes in Blender (rule 15,
+  rule 16; `decisions.md`, 2026-12-03): `examples/characters/mannequin.glb`, made by
+  `tools/characters/mannequin.py` on the canonical skeleton (`design/skeleton.md`) on the
+  joints of the generated base body, with its stance clips and its procedural locomotion clips
   (`idle`, `walk`, `run`, `crouch_idle`, `crouch_walk`, each with the speed it was made for in
   `extras.gamecraft`); a game's characters, clips and gear are its pack's.
