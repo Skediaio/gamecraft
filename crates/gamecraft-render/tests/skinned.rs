@@ -2,9 +2,10 @@
 //! model whose glTF mesh has a skin is uploaded with its joints and weights and drawn by a
 //! skinned item, posed by a palette per instance; a skinned model without a pose draws in its
 //! bind pose, exactly as its rigid twin. The numbers that prove it are CPU numbers (the parse)
-//! and pictures compared by pixel counts: the base body is an unclothed body, and no picture
-//! of it is written or opened here. The GPU tests skip without an adapter (and fail with
-//! `GAMECRAFT_REQUIRE_GPU=1`). The models are built in the test, except the base body.
+//! and pictures compared by pixel counts: the mannequin is a human body, and no picture of
+//! it is written or opened here. The GPU tests skip without an adapter (and fail with
+//! `GAMECRAFT_REQUIRE_GPU=1`). The models are built in the test, except the mannequin
+//! (`examples/characters/mannequin.glb`, `tools/characters/mannequin.py`).
 
 #![allow(
     clippy::unwrap_used,
@@ -28,8 +29,8 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
-const BODY: &str = "characters/base-body.glb";
-/// What the base body's file says of itself at load: the prone states fall back to the stance
+const BODY: &str = "characters/mannequin.glb";
+/// What the mannequin's file says of itself at load: the prone states fall back to the stance
 /// pose, as the first cut authors no prone clips (`idle`, `walk`, `run`, `crouch_idle` and
 /// `crouch_walk` are there). `prefix` is what a sync puts before a model's sentences.
 fn prone_fallbacks(prefix: &str) -> Vec<String> {
@@ -44,7 +45,7 @@ fn prone_fallbacks(prefix: &str) -> Vec<String> {
     .collect()
 }
 
-/// What a sync says of the base body: its two prone fallbacks, and nothing else.
+/// What a sync says of the mannequin: its two prone fallbacks, and nothing else.
 fn body_problems() -> Vec<String> {
     prone_fallbacks(&format!("Model `{BODY}`: "))
 }
@@ -332,7 +333,7 @@ fn box_mesh(
     at
 }
 
-/// A garment skinned on the base body's skeleton: the body's joints, skin and sockets, with
+/// A garment skinned on the mannequin's skeleton: the body's joints, skin and sockets, with
 /// one olive box of its own over the chest, bound to `spine_03` alone (the body's region
 /// meshes are left out). It declares that it hides the wearer's torso.
 fn vest() -> Vec<u8> {
@@ -355,7 +356,7 @@ fn vest() -> Vec<u8> {
         &mut doc,
         &mut bin,
         "vest",
-        ([-0.27, 1.1, -0.17], [0.27, 1.52, 0.09], [0.0; 3]),
+        ([-0.27, 1.0, -0.21], [0.27, 1.52, 0.12], [0.0; 3]),
         (Some(spine), [0.3, 0.35, 0.2]),
     );
     let node = doc["nodes"].as_array().unwrap().len();
@@ -370,7 +371,7 @@ fn vest() -> Vec<u8> {
     pack_glb(&serde_json::to_vec(&doc).unwrap(), Some(&bin)).unwrap()
 }
 
-/// A garment skinned on the base body's skeleton in two primitives under two materials: the
+/// A garment skinned on the mannequin's skeleton in two primitives under two materials: the
 /// vest's box over the chest, bound to `spine_03`, and a belt over the pelvis, bound to
 /// `pelvis`. Two items of one skin. It declares that it hides the wearer's torso.
 fn coat() -> Vec<u8> {
@@ -391,7 +392,7 @@ fn coat() -> Vec<u8> {
         &mut doc,
         &mut bin,
         "coat",
-        ([-0.27, 1.1, -0.17], [0.27, 1.52, 0.09], [0.0; 3]),
+        ([-0.27, 1.0, -0.21], [0.27, 1.52, 0.12], [0.0; 3]),
         (Some(spine), [0.3, 0.35, 0.2]),
     );
     let belt = box_mesh(
@@ -597,7 +598,7 @@ fn without_animations(glb: &[u8]) -> Vec<u8> {
 /// The rigid twin of a skinned GLB: the same bytes with every skin taken out and the joints and
 /// weights of every primitive dropped, so each skinned mesh is a rigid primitive its node
 /// places. For a file whose bind pose is its rest pose and whose skinned nodes stand at the
-/// origin (the usual export, the base body), it draws where the skinned file does in its bind
+/// origin (the usual export, the mannequin), it draws where the skinned file does in its bind
 /// pose.
 fn rigid_twin(glb: &[u8]) -> Vec<u8> {
     let (text, bin) = split_glb(glb).unwrap();
@@ -622,7 +623,7 @@ fn repo() -> PathBuf {
 }
 
 fn body() -> Vec<u8> {
-    let path = repo().join("examples/characters/base-body.glb");
+    let path = repo().join("examples/characters/mannequin.glb");
     std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
 
@@ -813,11 +814,11 @@ fn two_skins_are_two_prims_under_one_material() {
     assert_eq!(data.prims[0].positions, data.prims[1].positions);
 }
 
-/// The base body is read skinned: one skin of the 74 canonical joints with their names, every
+/// The mannequin is read skinned: one skin of the 74 canonical joints with their names, every
 /// vertex bound to four joints of it, the bind pose the rest pose, and one list for the sixteen
 /// body regions (they share one material and one skin).
 #[test]
-fn the_base_body_is_read_skinned() {
+fn the_mannequin_is_read_skinned() {
     let data = parse(&body());
     assert_eq!(data.skins.len(), 1);
     let skin = &data.skins[0];
@@ -851,7 +852,7 @@ fn the_base_body_is_read_skinned() {
     assert!(min_y.abs() < 1e-3, "the soles on the ground: {min_y}");
     assert!((max_y - 1.80).abs() < 0.01, "1.80 m tall: {max_y}");
     println!(
-        "base body: {} joints, {} vertices, {} triangles, {} prims",
+        "mannequin: {} joints, {} vertices, {} triangles, {} prims",
         skin.joints.len(),
         prim.positions.len(),
         prim.indices.len() / 3,
@@ -859,11 +860,11 @@ fn the_base_body_is_read_skinned() {
     );
 }
 
-/// The base body is a character's rig: the stance roles are found by the canonical names, the
+/// The mannequin is a character's rig: the stance roles are found by the canonical names, the
 /// head's centre and radius come from the rest pose and the box, the four stance clips are
 /// there, and the palette of the bind pose (the rest pose under identity) is the identity.
 #[test]
-fn the_base_body_is_posed_on_the_canonical_skeleton() {
+fn the_mannequin_is_posed_on_the_canonical_skeleton() {
     let data = parse(&body());
     assert_eq!(data.warnings, prone_fallbacks(""), "{:?}", data.warnings);
     let rig = data.rig.as_ref().expect("the body has a rig");
@@ -1083,20 +1084,20 @@ fn a_skinned_plank_draws_as_its_rigid_twin() {
     );
 }
 
-/// A skinned model without a rig draws in its bind pose, exactly as its rigid twin: the base
-/// body with its clips taken out (skinned, nothing to pose it with) against its rigid twin, by
-/// pixel count (the body is an unclothed one: no picture of it is written or opened). With its
+/// A skinned model without a rig draws in its bind pose, exactly as its rigid twin: the
+/// mannequin with its clips taken out (skinned, nothing to pose it with) against its rigid
+/// twin, by pixel count (it is a human body: no picture of it is written or opened). With its
 /// clips, the body is posed (it stands at ease, the arms hanging) and differs from the twin.
 #[test]
-fn the_base_body_draws_as_its_rigid_twin_in_its_bind_pose() {
+fn the_mannequin_draws_as_its_rigid_twin_in_its_bind_pose() {
     let Some((_gpu, mut r)) = gpu() else {
         return;
     };
     let bytes = body();
     r.provide_asset(BODY, bytes.clone());
-    let still = "characters/base-body-unposed.glb";
+    let still = "characters/mannequin-unposed.glb";
     r.provide_asset(still, without_animations(&bytes));
-    let rigid = "characters/base-body-rigid.glb";
+    let rigid = "characters/mannequin-rigid.glb";
     r.provide_asset(rigid, rigid_twin(&bytes));
     let (mut a, hf) = flat();
     add(&mut a, "Body", still, true, [0.0; 3]);
@@ -1129,7 +1130,7 @@ fn the_base_body_draws_as_its_rigid_twin_in_its_bind_pose() {
     let differs = differing(&unposed, &twin);
     let moved = differing(&posed, &twin);
     println!(
-        "base body: {covered} pixels covered, {differs} differ from the rigid twin in the bind \
+        "mannequin: {covered} pixels covered, {differs} differ from the rigid twin in the bind \
          pose, {moved} once it stands at ease"
     );
     assert!(covered > 1500, "the body is in the picture: {covered}");
@@ -1300,7 +1301,7 @@ fn posed(upright: f64, reach_m: f64) -> BodyMotion {
     }
 }
 
-/// A character in the base body is posed from what the host hands over: nothing handed over,
+/// A character in the mannequin is posed from what the host hands over: nothing handed over,
 /// it stands at ease (`idle`) with the palette the CPU maths gives, to the bit; told its body
 /// crouches, it is drawn lower after the crossfade; told it lies, it is drawn long and flat.
 /// The top of what is drawn is where the maths puts the top of the head.
@@ -1465,10 +1466,10 @@ fn a_character_is_drawn_in_the_stance_of_its_body() {
     );
 }
 
-/// The base body's locomotion clips are found by name with their declared speeds, and nothing
+/// The mannequin's locomotion clips are found by name with their declared speeds, and nothing
 /// falls back in the bands they cover.
 #[test]
-fn the_base_body_has_its_locomotion_clips() {
+fn the_mannequin_has_its_locomotion_clips() {
     let data = parse(&body());
     let rig = data.rig.as_ref().expect("the body has a rig");
     let set = rig

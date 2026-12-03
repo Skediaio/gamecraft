@@ -799,8 +799,9 @@ palette, blending, a two-bone solver and the stance pose (scaled to the characte
 where the simulation says, feet planted, a lean, a look). The **canonical skeleton**, one
 human skeleton every character and every piece of gear is made for (74 joints, the common
 mannequin joint names, an A-pose, facing -Z with Y up; `design/skeleton.md`, with its bone
-sockets, body regions and gear slots), is specified since 2026-11-29, and a base body made by
-a script uses it (`examples/characters/base-body.glb`, with its stance clips). Gear (helmets,
+sockets, body regions and gear slots), is specified since 2026-11-29, and a body made by
+a script uses it (`examples/characters/mannequin.glb`, made in Blender since 2026-12-03, with
+its stance clips; the generated `base-body.glb` before it). Gear (helmets,
 vests, uniforms) is modelled against that body and skinned to the same joints, so it follows
 any pose the body takes. Then the locomotion graph (`design/animation.md`, *Clips by name and
 the locomotion graph*), pure on the CPU too: a file's clips found by name with fallbacks,
@@ -811,7 +812,7 @@ playable cut): a skinned mesh is uploaded with its joints and weights and drawn 
 item; the stance roles are filled by the canonical names (or a skin's name map); the window and
 `view.render` hand the simulation's body of each character over as plain numbers; the renderer
 takes the stance pose or steps the locomotion state per character and gives every skinned item
-its instances' palettes each frame; and the base body has procedural locomotion clips (`idle`,
+its instances' palettes each frame; and the body has procedural locomotion clips (`idle`,
 `walk`, `run`, `crouch_idle`, `crouch_walk`; `tools/characters/README.md`), so a character in it
 walks, runs, crouches and lies as the simulation has it (`design/characters.md`, *Drawing*).
 **Open:** gear bound by name to the wearer's skeleton and rigid gear on bone sockets that
@@ -842,8 +843,17 @@ Open, in this order:
   parts, two levels, the sockets and the nine clips of `design/clips.md` (the port cover, the
   cover and bolt clips and the `socket_` names of the sockets came with the separable parts);
   its tests read the
-  committed file (`crates/gamecraft-render/tests/clips.rs`). Open: the mannequin by script, and
-  a test that regenerates the file where a Blender is (the build server's, not CI's).
+  committed file (`crates/gamecraft-render/tests/clips.rs`).
+  ~~The mannequin by script, and a test that regenerates the file where a Blender is~~ done
+  2026-12-03: `tools/characters/mannequin.py` (headless Blender 5.2 LTS, the same bytes on
+  every run) makes `examples/characters/mannequin.glb` on the base body's joints (the table's
+  `rest`) with the 16 regions, the sockets, the stance clips and the locomotion clips; the body
+  tests read it (`crates/gamecraft-render/tests/base_body.rs`, `skinned.rs`,
+  `apps/gamecraft/tests/frame_bench.rs`) with their thresholds unchanged,
+  `the_committed_file_is_what_the_script_makes` regenerates it where `GAMECRAFT_BLENDER` names
+  a Blender (never in CI), and `the_mannequin_stands_where_the_base_body_stood` prints the
+  joints' deviation (0 m). The base body and its script stay in the repository for now
+  (`tools/characters/README.md`).
 - **Import guarantees** (first, because every later item stands on them): state and test what
   is assumed (Y up, metres, -Z forward, no conversion); read `KHR_texture_transform`, emissive
   textures and `KHR_materials_transmission` instead of ignoring them silently; read the file's

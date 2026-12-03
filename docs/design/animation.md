@@ -306,14 +306,14 @@ simulation's body of each character over as plain numbers (`rig::BodyMotion`), t
 makes the `Motion` of it with the character's measures and facing, keeps the `LocomotionState`
 per character, steps it by the time since the picture before (at most 0.25 s) and draws the
 pose it plays through the palette; `extras.gamecraft` is read for `speed_mps` and `loop`
-(`gamecraft_project::skin::clip_extras`). The base body has procedural locomotion clips since
-the same day (`idle`, `walk`, `run`, `crouch_idle`, `crouch_walk`;
+(`gamecraft_project::skin::clip_extras`). The body (the mannequin since 2026-12-03) has
+procedural locomotion clips since the same day (`idle`, `walk`, `run`, `crouch_idle`, `crouch_walk`;
 `tools/characters/README.md`), so a character in it walks, runs, crouches and stands at ease;
 prone plays the stance pose, still.
 
 ### Not yet
 
-- Retargeted mocap for the base body's clips (CMU, 100STYLE, own recordings: the research's
+- Retargeted mocap for the body's clips (CMU, 100STYLE, own recordings: the research's
   list), with directional variants, turns in place, jumps and landings, a crawl.
 - Foot IK (stage 7), an upper-body layer over a walk (a reload), a clip's root *turn* (a turn
   clip that rotates its root turns twice: the simulation turns the character too), phase

@@ -23,10 +23,10 @@ use gamecraft_world::{
 };
 use std::time::Instant;
 
-/// The base body (`examples/characters/base-body.glb`): a character's model skinned on the
+/// The mannequin (`examples/characters/mannequin.glb`): a character's model skinned on the
 /// canonical skeleton, posed and drawn through its joint palette.
-const BODY: &[u8] = include_bytes!("../../../examples/characters/base-body.glb");
-const BODY_ASSET: &str = "characters/base-body.glb";
+const BODY: &[u8] = include_bytes!("../../../examples/characters/mannequin.glb");
+const BODY_ASSET: &str = "characters/mannequin.glb";
 
 /// How many static boxes the generated world holds, unless `GAMECRAFT_BENCH_STATICS` says.
 const DEFAULT_STATICS: usize = 300_000;
@@ -155,14 +155,14 @@ fn window_frame_on_300k_static_entities() {
 }
 
 /// Fifty characters that all walk, in a small flat world: once as capsules (a character
-/// without a model, the window before skinned models) and once wearing the base body (posed
+/// without a model, the window before skinned models) and once wearing the mannequin (posed
 /// from the bodies handed over as the window does, a palette per character per picture). The
 /// window's frame, the sync and a picture are timed apart, as the pose is taken in the picture.
 ///
 /// `cargo test --release -p gamecraft --test frame_bench fifty -- --ignored --nocapture`
 #[test]
 #[ignore = "a measurement: run it in release with --ignored --nocapture"]
-fn fifty_walking_characters_as_capsules_and_in_the_base_body() {
+fn fifty_walking_characters_as_capsules_and_in_the_mannequin() {
     let (device, queue) = match headless_gpu() {
         Ok(gpu) => gpu,
         Err(e) => {
@@ -172,7 +172,7 @@ fn fifty_walking_characters_as_capsules_and_in_the_base_body() {
     };
     const WARM_UP: u32 = 3;
     const TIMED: u32 = 20;
-    for (what, model) in [("capsules", false), ("the base body", true)] {
+    for (what, model) in [("capsules", false), ("the mannequin", true)] {
         let mut world = World::new("bench", 1);
         world.terrain = Some(Terrain {
             size_m: 256.0,
