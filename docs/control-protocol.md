@@ -435,12 +435,20 @@ when it names one, and `materials` is the world's table with every field, when i
   with `component: "camera"` lists them); or `{position: [x, y, z], target: [x, y, z],
   fov_y_deg? = 60}` (1 to 179 degrees, target not equal to position), a camera given by
   numbers that is not kept. `follow` is `{entity, view: "first_person" |
-  "third_person" = "third_person", distance_m? = 6, held_view?: "raised"}` (0.5 to 1000 m, third
+  "third_person" = "third_person", distance_m? = 6, held_view?: "raised", focus?: 0 to 1}` (0.5 to 1000 m, third
   person only; `held_view` first person only: the picture looks through what the character
   carries, raised as the window's `raise_held` raises it, `design/held-weapon.md`, *Held view*), the
   entity by id or name; the first person is taken from the eye of a running character, where its
   stance and lean put it, looking where its head looks (`design/stance.md`), and of one in a
-  document from its `eye_height_m`, looking where it faces; at most one of the two, and neither frames the whole world. Width and
+  document from its `eye_height_m`, looking where it faces. To take an aimed picture, start
+  the simulation, send `sim.input {"entity":"Scout","aiming":true}`, then call `view.render`
+  with `{"follow":{"entity":"Scout","view":"first_person"}}`. The settled aimed field is
+  70 × 0.88 = 61.6 degrees, reported as `camera.fov_y_deg`; `aiming:false` restores 70.
+  Focus is visual window state, not simulation input: request `focus: 1` in `follow` for
+  fully held focus (or 0 to 1 for the eased amount). Its zoom comes from the carried hold or
+  optic, and is applied before a raised held view. `gamecraft-cli render` opens a document,
+  not a live simulation, so it cannot inherit aiming input. At most one of camera and follow,
+  and neither frames the whole world. Width and
   height are 16 to 4096 pixels. `time_s` (at least 0) is the animation clock of wind and water:
   the simulation's time while playing, else 0. The picture is exposed as the world says
   (`environment.set`'s `exposure`, in stops on top of the automatic exposure), unless the

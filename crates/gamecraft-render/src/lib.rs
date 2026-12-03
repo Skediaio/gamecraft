@@ -144,7 +144,7 @@ pub use renderer::WorldRenderer;
 pub use renderer::far_cache::{FarCacheStats, FarLevelFiles};
 #[cfg(not(target_arch = "wasm32"))]
 pub use renderer::headless_gpu;
-pub use reticle::{Dot, dot, radius_px};
+pub use reticle::{Dot, dot, drawn_radius_px, radius_px};
 pub use shadows::{DEFAULT_PCSS_MAX_RADIUS_M, DEFAULT_RADIUS_M, ShadowFilter, ShadowFilterKind};
 
 /// Smallest picture side, pixels.

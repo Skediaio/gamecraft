@@ -15,6 +15,23 @@ use gamecraft_project::Reticle;
 /// that margin of the near plane could hide it without hiding the dot.
 const NEAR_MARGIN: f64 = 1.05;
 
+/// A small collimated dot needs a visible core even when its true angle is subpixel.
+/// 1.5 pixels gives a compact disc without turning the sight into a screen crosshair.
+pub const MIN_DOT_CORE_PX: f64 = 1.5;
+/// Width of the translucent halo around the core, in pixels.
+pub const DOT_GLOW_PX: f64 = 2.0;
+/// Extra raster radius for the overlay's antialiased edge, keeping the core fully covered.
+pub const DOT_CORE_EDGE_PX: f64 = 0.625;
+/// Core and outer glow radii for a physically sized dot, in pixels.
+pub fn drawn_radius_px(true_radius_px: f64) -> (f64, f64) {
+    let core = if true_radius_px.is_finite() {
+        true_radius_px.max(MIN_DOT_CORE_PX)
+    } else {
+        MIN_DOT_CORE_PX
+    };
+    (core, core + DOT_GLOW_PX)
+}
+
 /// The dot of one reticle as it is seen from one eye.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Dot {
@@ -118,8 +135,12 @@ pub fn dot(
     let ndc = camera.project(point.to_array(), aspect)?;
     // Outside the frame, with room for the widest dot at its edge, draws nothing.
     let radius_px = radius_px(reticle.radius_moa, camera.fov_y_deg, height_px);
-    let room = 4.0 * radius_px / f64::from(height_px.max(1)) + 0.02;
-    if ndc.iter().any(|v| v.abs() > 1.0 + room) {
+    let (_, outer) = drawn_radius_px(radius_px);
+    let room_y = 2.0 * outer / f64::from(height_px.max(1)) + 0.02;
+    if !(aspect.is_finite() && aspect > 0.0)
+        || ndc[0].abs() > 1.0 + room_y / aspect
+        || ndc[1].abs() > 1.0 + room_y
+    {
         return None;
     }
     let alpha = (reticle.brightness.clamp(0.0, 1.0) * 255.0).round() as u8;
@@ -229,7 +250,7 @@ mod tests {
         assert!((found.point[2] - LENS[2]).abs() < 1e-9, "{:?}", found.point);
         assert!(found.point[0].abs() < 1e-9 && (found.point[1] - 1.4).abs() < 1e-9);
         assert_eq!(found.sight, [0.0, 0.0, -1.0]);
-        // The declared colour, the brightness as alpha, and 2 minutes of arc: a little under
+        // The declared colour, brightness as alpha, and 2 minutes of arc: a little under
         // half a pixel at 1080 lines over 70 degrees.
         assert_eq!(found.rgba, [255, 40, 30, 204]);
         assert!(
@@ -291,6 +312,24 @@ mod tests {
         // Near the edge of the frame the dot is drawn: room for its radius beyond it.
         let target = on_axis() + DVec3::new(10.0 * (49.5f64).to_radians().tan(), 0.0, -10.0);
         assert!(seen(on_axis(), target).is_some());
+        // A small frame can still show the halo of a dot whose centre is beyond its edge.
+        let theta = (1.3 * (35.0_f64.to_radians()).tan()).atan();
+        let view = looking_from(
+            on_axis(),
+            on_axis() + DVec3::new(-theta.sin(), 0.0, -theta.cos()),
+        );
+        assert!(
+            dot(
+                &lens(LENS),
+                DMat4::IDENTITY,
+                on_axis(),
+                &view,
+                1.0,
+                16,
+                NEAR
+            )
+            .is_some()
+        );
     }
 
     #[test]
@@ -307,6 +346,17 @@ mod tests {
         assert_eq!(radius_px(2.0, 0.0, 1080), 0.0);
         assert_eq!(radius_px(f64::NAN, 70.0, 1080), 0.0);
         assert_eq!(radius_px(-1.0, 70.0, 1080), 0.0);
+    }
+
+    #[test]
+    fn a_subpixel_dot_has_a_visible_core_and_larger_dots_keep_their_size() {
+        let small = radius_px(2.0, 70.0, 1080);
+        assert_eq!(
+            drawn_radius_px(small),
+            (MIN_DOT_CORE_PX, MIN_DOT_CORE_PX + DOT_GLOW_PX)
+        );
+        let large = radius_px(30.0, 70.0, 1080);
+        assert_eq!(drawn_radius_px(large), (large, large + DOT_GLOW_PX));
     }
 
     #[test]
