@@ -46,7 +46,10 @@ fn ammo_round_trip_and_validation() {
             .validate()
             .unwrap_err()
             .to_string();
-        assert!(error.contains(&format!("ammo.{field}")), "{error}");
+        assert!(
+            error.contains(&format!(r#"ammo "tracer".{field}"#)),
+            "{error}"
+        );
     }
     let mut bad = json.clone();
     bad["sound_event"] = "bad event".into();
@@ -55,7 +58,7 @@ fn ammo_round_trip_and_validation() {
         .validate()
         .unwrap_err()
         .to_string();
-    assert!(error.contains("ammo.sound_event"), "{error}");
+    assert!(error.contains(r#"ammo "tracer".sound_event"#), "{error}");
     let mut bad = json.clone();
     bad["fragmentation"] = serde_json::json!({
         "reliable_above_mps": 800.0, "none_below_mps": 900.0,
@@ -68,13 +71,13 @@ fn ammo_round_trip_and_validation() {
         .unwrap_err()
         .to_string();
     assert!(
-        error.contains("ammo.fragmentation.none_below_mps")
-            && error.contains("ammo.fragmentation.reliable_above_mps"),
+        error.contains(r#"ammo "tracer".fragmentation.none_below_mps"#)
+            && error.contains(r#"ammo "tracer".fragmentation.reliable_above_mps"#),
         "{error}"
     );
     for (path, value, field) in [
-        ("ignite_m", -1.0, "ammo.tracer.ignite_m"),
-        ("burnout_m", 10.0, "ammo.tracer.burnout_m"),
+        ("ignite_m", -1.0, r#"ammo "tracer".tracer.ignite_m"#),
+        ("burnout_m", 10.0, r#"ammo "tracer".tracer.burnout_m"#),
     ] {
         let mut bad = json.clone();
         bad["tracer"][path] = value.into();
@@ -127,14 +130,14 @@ fn ammo_case_round_trips_with_and_without_a_node() {
     for node in ["".to_string(), "x".repeat(65)] {
         round.case.as_mut().unwrap().node = Some(node);
         let error = round.validate().unwrap_err().to_string();
-        assert!(error.contains("ammo.case.node"), "{error}");
+        assert!(error.contains(r#"ammo "ball".case.node"#), "{error}");
     }
     round.case.as_mut().unwrap().node = Some("x".repeat(64));
     round.validate().unwrap();
     for asset in ["../case.glb", "case.gltf", "/case.glb"] {
         round.case.as_mut().unwrap().asset = asset.into();
         let error = round.validate().unwrap_err().to_string();
-        assert!(error.contains("ammo.case.asset"), "{error}");
+        assert!(error.contains(r#"ammo "ball".case.asset"#), "{error}");
     }
     let error = serde_json::from_value::<crate::AmmoCase>(
         serde_json::json!({"asset": "case.glb", "unknown": true}),
@@ -142,6 +145,159 @@ fn ammo_case_round_trips_with_and_without_a_node() {
     .unwrap_err()
     .to_string();
     assert!(error.contains("unknown"), "{error}");
+}
+
+#[test]
+fn an_inert_round_needs_no_card_and_null_is_absent() {
+    use crate::Fires;
+    // A blank with no card at all, a dummy with `null` where a projectile has its card, and
+    // every optional field `null`: all load, and are written back without them.
+    let blank: Ammo = serde_json::from_value(serde_json::json!({
+        "id": "blank", "name": "a blank", "calibre": "standard", "fires": "blank"
+    }))
+    .unwrap();
+    blank.validate().unwrap();
+    assert_eq!(blank.fires, Fires::Blank);
+    assert_eq!(blank.muzzle_velocity_mps, None);
+    assert_eq!(
+        serde_json::to_value(&blank).unwrap(),
+        serde_json::json!({"id": "blank", "name": "a blank", "calibre": "standard", "fires": "blank"})
+    );
+    let dummy: Ammo = serde_json::from_value(serde_json::json!({
+        "id": "dummy", "name": "a dummy", "calibre": "standard", "fires": "none",
+        "muzzle_velocity_mps": 0, "mass_kg": 0.0036, "ballistic_coefficient": null,
+        "diameter_mm": 5.7, "penetrator": null, "tissue_depth_m": null,
+        "fragmentation": null, "sound_event": null, "tracer": null, "tip_color": null,
+        "case": null, "meta": null
+    }))
+    .unwrap();
+    dummy.validate().unwrap();
+    assert_eq!(dummy.fires, Fires::None);
+    assert_eq!(dummy.muzzle_velocity_mps, Some(0.0));
+    assert_eq!(dummy.mass_kg, Some(0.0036));
+    assert_eq!(dummy.ballistic_coefficient, None);
+    assert_eq!(dummy.penetrator, 1.0);
+    assert!(dummy.tracer.is_none() && dummy.tip_color.is_none() && dummy.meta.is_none());
+    assert_eq!(
+        serde_json::to_value(&dummy).unwrap(),
+        serde_json::json!({
+            "id": "dummy", "name": "a dummy", "calibre": "standard", "fires": "none",
+            "muzzle_velocity_mps": 0.0, "mass_kg": 0.0036, "diameter_mm": 5.7
+        })
+    );
+    // A projectile round that names its `fires` writes it not; one that does not is one.
+    let plain: Ammo = serde_json::from_value(serde_json::json!({
+        "id": "ball", "name": "a round", "calibre": "standard", "fires": "projectile",
+        "muzzle_velocity_mps": 800, "mass_kg": 0.01, "ballistic_coefficient": 200
+    }))
+    .unwrap();
+    assert_eq!(plain.fires, Fires::Projectile);
+    assert!(serde_json::to_value(&plain).unwrap().get("fires").is_none());
+    // `null` for a projectile's optional numbers is absent too.
+    let nulls: Ammo = serde_json::from_value(serde_json::json!({
+        "id": "ball", "name": "a round", "calibre": "standard",
+        "muzzle_velocity_mps": 800, "mass_kg": 0.01, "ballistic_coefficient": 200,
+        "penetrator": null, "diameter_mm": null, "fragmentation": null, "meta": null,
+        "tip_color": null, "sound_event": null, "case": null, "tracer": null
+    }))
+    .unwrap();
+    nulls.validate().unwrap();
+    assert_eq!(nulls.penetrator, 1.0);
+    // What is not accepted: a `fires` that is not one of the three.
+    let error = serde_json::from_value::<Ammo>(serde_json::json!({
+        "id": "ball", "name": "a round", "calibre": "standard", "fires": "squib"
+    }))
+    .unwrap_err()
+    .to_string();
+    assert!(
+        error.contains("fires") && error.contains("projectile") && error.contains("squib"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_projectile_round_needs_its_card_and_an_inert_one_takes_none() {
+    // Each of the three, missing and `null`, is refused naming the round and the field.
+    for field in ["muzzle_velocity_mps", "mass_kg", "ballistic_coefficient"] {
+        for null in [false, true] {
+            let mut json = serde_json::json!({
+                "id": "ball", "name": "a round", "calibre": "standard",
+                "muzzle_velocity_mps": 800, "mass_kg": 0.01, "ballistic_coefficient": 200
+            });
+            if null {
+                json[field] = serde_json::Value::Null;
+            } else {
+                json.as_object_mut().unwrap().remove(field);
+            }
+            let round: Ammo = serde_json::from_value(json).unwrap();
+            let error = round.validate().unwrap_err().to_string();
+            assert!(
+                error.contains(&format!(r#"ammo "ball".{field} is absent"#))
+                    && error.contains("required when fires is projectile"),
+                "{error}"
+            );
+        }
+    }
+    // An inert round keeps a card that is a finite number from 0 up, and refuses one below.
+    let mut round = ammo("blank");
+    round.fires = crate::Fires::Blank;
+    round.ballistic_coefficient = None;
+    round.validate().unwrap();
+    round.muzzle_velocity_mps = Some(-1.0);
+    let error = round.validate().unwrap_err().to_string();
+    assert!(
+        error.contains(r#"ammo "blank".muzzle_velocity_mps is -1"#) && error.contains("blank"),
+        "{error}"
+    );
+    // A tracer on a round nothing flies from is refused.
+    round.muzzle_velocity_mps = None;
+    round.tracer = Some(crate::Tracer {
+        color: [1.0, 0.2, 0.0],
+        ignite_m: 10.0,
+        burnout_m: 300.0,
+    });
+    let error = round.validate().unwrap_err().to_string();
+    assert!(error.contains(r#"ammo "blank".tracer"#), "{error}");
+    // The errors of a card are the launcher's, under the round's name.
+    let mut round = ammo("ball");
+    round.mass_kg = Some(0.0);
+    let error = round.validate().unwrap_err().to_string();
+    assert!(error.contains(r#"ammo "ball".mass_kg is 0"#), "{error}");
+}
+
+#[test]
+fn the_world_keeps_the_catalog_the_host_hands_over() {
+    let mut world = World::new("ammo", 1);
+    assert!(world.ammo("ball").is_none());
+    let mut bad = ammo("bad");
+    bad.id = "bad".into();
+    bad.mass_kg = Some(-1.0);
+    let mut twice = ammo("ball");
+    twice.name = "the second".into();
+    world.set_ammo_catalog(vec![ammo("ball"), ammo("tracer"), bad, twice]);
+    assert_eq!(world.ammo_catalog().len(), 2);
+    assert_eq!(
+        world.ammo("ball").unwrap().name,
+        "a round",
+        "the first stands"
+    );
+    assert!(world.ammo("bad").is_none() && world.ammo("missing").is_none());
+    // Not written to the file, and not read from one.
+    let text = world.to_json().unwrap();
+    assert!(!text.contains("tracer"), "{text}");
+    let read = World::from_json(&text).unwrap();
+    assert!(read.ammo_catalog().is_empty());
+    // A launcher names ammunition by any of its three fields, or none.
+    let mut launcher = Launcher::default();
+    assert!(!launcher.names_ammo());
+    launcher.ammo = Some("ball".into());
+    assert!(launcher.names_ammo());
+    launcher.ammo = None;
+    launcher.pattern = Some(vec![crate::AmmoRun {
+        ammo: "ball".into(),
+        n: 1,
+    }]);
+    assert!(launcher.names_ammo());
 }
 
 #[test]

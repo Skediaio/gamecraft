@@ -236,6 +236,24 @@ impl Pictures for GpuPictures {
         );
         gpu.renderer
             .set_out_nodes(request.parts.out.iter().cloned().collect());
+        // The streaks of the projectiles in flight, in the look of their rounds.
+        gpu.renderer.set_effects(&gamecraft_render::Effects {
+            tracers: request
+                .tracers
+                .iter()
+                .map(|s| gamecraft_render::Tracer {
+                    from: s.from,
+                    to: s.to,
+                    age_s: s.age_s,
+                    look: s.color.map_or(
+                        gamecraft_render::TracerLook::DEFAULT,
+                        gamecraft_render::TracerLook::of_color,
+                    ),
+                })
+                .collect(),
+            own_tracers: Vec::new(),
+            impacts: Vec::new(),
+        });
         // Through that character's eyes its weapon is held to the eye: aimed when its input
         // says so, and the view narrowed with it.
         let held = request

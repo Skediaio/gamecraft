@@ -19,7 +19,8 @@ only while playing, it is part of the state hash, and `sim.state` lists the ones
   (`sim.input {fire: true}`, held fires at `rate_s`) or a command for anything that is not a
   character (`sim.fire {entity, yaw_deg, pitch_deg}`). Dispersion is drawn from the world's
   seeded random stream forked by the launcher's entity id and shot number, so it is
-  deterministic.
+  deterministic. A launcher that names ammunition (`ammo`, `loadout`, `pattern`) fires the
+  rounds of the pack's catalog, each with its own card: *The round in the shot*.
 - **Flight**, per substep of the tick (the tick is cut into `PROJECTILE_SUBSTEPS` so a shot at
   900 m/s moves at most about 2 m per substep):
   - the air: density from the height above sea level (the barometric formula for the
@@ -80,6 +81,87 @@ coefficient 150 kg/m2, the 100 m row is 0.117 s, 806 m/s and 6.5 cm drop
 (`crates/gamecraft-sim/tests/flight_table.rs`).
 The `query.flight_table` command exposes these samples for a launcher component or entity in
 still standard air or the current world's air at the origin.
+
+## The round in the shot
+
+A launcher's own numbers are one round. A pack's `ammo.json` describes others (`projects.md`,
+*Ammunition*): ball, tracer, armour-piercing, a blank, an inert round for a test of the
+action; a launcher's `loadout` or `pattern` says in which order its magazine holds them. Built
+2026-12-02: until then the loader checked the catalog and nothing flew by it.
+
+### The data
+
+- `Ammo` gains `fires`: `"projectile"` (the default; not written when it is the default),
+  `"blank"` or `"none"`.
+  - A projectile round needs its card, `muzzle_velocity_mps`, `mass_kg` and
+    `ballistic_coefficient`, each above 0; a catalog without one is refused, naming the round
+    and the field (`ammo "tracer".muzzle_velocity_mps is required when fires is projectile (the
+    default); give it, or make the round a blank or inert`).
+  - A blank and an inert round fly nothing: the card may be absent, and what is there is kept
+    as written as long as it is a finite number of 0 or more (the data packs write
+    `muzzle_velocity_mps: 0` for both).
+  - Every optional field takes `null` as absent: the card's numbers, `tracer`, `case`,
+    `sound_event`, `penetrator` (the default, 1), and the members of `meta` that the pack
+    reads itself.
+  - `tracer` is for a projectile round: a blank or an inert round with one is refused.
+- The world keeps the catalog the host hands over (`World::set_ammo_catalog`, `ammo(id)`,
+  `ammo_catalog()`): data of the pack, not of the document, so it is not written to a file
+  and not hashed. A round that does not validate is dropped; of two with one id the first
+  stands. `project.open` and `file.open` hand over the catalog of the project's packs in load
+  order, where a round of a later pack stands in for one of an earlier pack with the same id,
+  as an asset does (`Project::ammo_catalog`). `Session::set_ammo_catalog` replaces it in the
+  document, in every world of the history and in the running world, without a revision or an
+  undo entry. A world that was handed nothing plays as before.
+
+### The mechanism
+
+`crates/gamecraft-sim/src/combat.rs`, `docs/design/projects.md` for the files:
+
+- **What fires.** [`round_at`] says which round a full magazine holds at a shot number, from
+  the `loadout`, else the `pattern`, else the one `ammo` names for the whole magazine; a
+  launcher that names none fires its own round, as before. The round of the shot is looked up
+  in the world's catalog when the trigger is pulled: a projectile round flies with its card
+  (speed, mass, coefficient, diameter, penetrator, tissue depth, fragmentation, tracer), and
+  everything else stays the launcher's (damage per joule, the flight's limit, dispersion,
+  the sight and its zero, the sound's level); a blank is the report of a shot without a
+  projectile (heard, it reveals the shooter, the parts cycle and the case is thrown) and takes
+  a round of the magazine; an inert round makes the pull a dry one (`Fired::DRY`), the action
+  cycles it out, and no sound is made; a round the catalog has no card of is refused by name
+  (`sim.fire` answers an error naming the launcher and the round; a held trigger says it once
+  as a problem) and the magazine stands until the world is mended.
+- **Told.** Every shot says its round: `sim.fire` answers `round`, the shots of `sim.state`
+  carry `round`, a projectile in flight carries `round`, and a launcher's `magazine` says
+  which round is next (`round`, null when it names none or the magazine is empty).
+- **The case** (`clips.md`, *Loose parts*). A shot's spent case is the round's own (`case`:
+  the asset, and the node in it) when the host measured that asset and its node; else the
+  launcher's `ejects` node of the weapon's model, as before. A magazine dropped on a reload
+  is never the round's.
+- **The picture.** A round with a `tracer` shows it from `ignite_m` to `burnout_m` from the
+  muzzle, in its colour: `Projectile::streak` gives the line the picture draws between two
+  ticks (the window, like its other tracers; `view.render`, in a still of a shot in flight),
+  the renderer draws a wide glow in the colour under a thin core lightened halfway to white,
+  so that it reads against a bright sky by day as well as over dark land at night. A
+  projectile round without a tracer shows nothing; the shot of a launcher that names no round
+  keeps the warm streak of before. The sound of a shot the shooter hears is the round's
+  `sound_event` where it has one, else the launcher's.
+- **Determinism, hash and cost.** The round of a shot changes nothing in the order of a step:
+  it is read when the trigger is pulled, and the dispersion's draw is numbered as before. The
+  state hash gains a block under its own mark, written only where a launcher names ammunition
+  or a projectile in flight was named a round: the next round of each such magazine and the
+  round of each such projectile. A world where no launcher names ammunition hashes as it
+  did. No cost to speak of: one lookup in a small map per shot.
+- **Tests.** `gamecraft-world` (`tests/combat.rs`): a blank and an inert round round-trip
+  with `null` where a number would be, a projectile round without its card is refused naming
+  the field, a tracer on a blank is refused, the world keeps what it was handed.
+  `gamecraft-project` (`tests/ammo.rs`): a catalog of blanks and dummies loads beside
+  projectiles. `gamecraft-sim` (`tests/rounds.rs`): a loadout fires its rounds in order and
+  each shot says which; a blank hits nothing and is heard; an inert round is a dry pull that
+  cycles it out, under a held trigger too; a round with the launcher's own card flies bit for
+  bit as the launcher did, and the hash of a world that names no round is the one it was; a
+  round of its own flies by its numbers (a dragless card is the vacuum parabola); a round
+  without a card is refused by name, once; the tracer's streak runs from its ignition to its
+  burnout. `gamecraft-sim` (`tests/parts.rs`): the case is the round's. `gamecraft-render`
+  (`tests/tracers.rs`, a GPU): a still by day and one at night, with the numbers.
 
 ## The sight: its height over the bore and its zero
 

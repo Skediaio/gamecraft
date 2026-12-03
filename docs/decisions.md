@@ -4443,6 +4443,60 @@ launcher held parts and loose parts, read from the entity's own `launcher` only.
   of held parts keyed by (character, slot), as the magazines and the settings are, is the
   follow-up (`clips.md`, *Open*). The states hash as held state as before; a world whose
   slots declare no part hashes as it did.
+### 2026-12-02: The simulation flies the round the magazine names; the catalog is the pack's, handed to the world, and enters the hash only where a launcher names ammunition
+
+`ammo.json` existed since the projects milestone as data the loader checked (`loadout` ids
+against the catalog) while every shot flew the launcher's own numbers. Decided with
+showcase.15 (the ammo catalog in the simulation and the picture);
+`docs/design/ballistics.md`, *The round in the shot*, has the whole.
+
+- **A round is a card, and `fires` says whether anything flies.** `projectile` (the default,
+  and not written) needs the card; `blank` is the report of a shot without a projectile; `none`
+  is an inert round the action cycles out on a dry pull. Every optional field takes `null` as
+  absent, because the data packs write a blank with `muzzle_velocity_mps: 0` and the rest
+  `null`, and a catalog that must be rewritten before it loads is a catalog nobody loads.
+  Chosen over "inert rounds are removed from the catalog at load": the simulation is where
+  the magazine's count and the action's cycle are known.
+- **The catalog is data of the pack, handed to the world by the host, not document data.** A
+  world keeps it (`World::set_ammo_catalog`) and does not write it: a document that embeds a
+  pack's catalog could not follow a pack's update, and every entity of it would be an edit to
+  merge. `project.open` merges the packs' catalogs in load order. Chosen over "entities carry
+  their round's card inline": a card copied into every launcher is a second copy of the pack.
+- **A round without a card is refused by name, and the magazine stands.** Not skipped, not
+  fired as the launcher's own: a shot that silently flies other numbers than the pack wrote is
+  a bug nobody can see, and a trigger that quietly eats a round is worse. `sim.fire` answers
+  an error naming the launcher and the round; a held trigger says it once as a problem.
+- **The hash gains a block under its own mark, written only where a launcher names ammunition
+  or a projectile in flight was named a round.** The alternative, hashing the round of every
+  shot unconditionally, would have moved every pinned hash in the repository for a feature
+  those worlds do not use. The block holds the next round of each magazine that names
+  ammunition and the round of each named projectile: two runs that load the same magazine
+  differently end on different hashes, and a blank or an inert round changes the count of the
+  magazine as a shot does.
+- **The tracer is the round's, and a round without one shows nothing.** Before, every
+  projectile drew the same warm streak. Chosen over "the streak stays unless the round says
+  otherwise": a ball round that draws a tracer lies about what is in the air, and the catalog
+  is where a pack says it. A launcher that names no ammunition keeps the streak of before.
+  The window draws it on the camera's time as its other tracers; `view.render` draws it in a
+  still of a shot in flight (`RenderRequest::tracers`, through `Projectile::streak`, the one
+  geometry for both).
+- **The case is the round's** where the round declares one and the host measured its asset and
+  node; else the launcher's own node. A picture that drew every case as the weapon's would
+  show a brass case where the pack wrote a steel one.
+- **The top round is shown by variant nodes of the model, `round_top.<ammo id>`, and put out
+  by the simulation** (`Sim::out_nodes`, as the case and the magazine are). Chosen over "the
+  renderer tints the tip by the round's `tip_color`": the renderer has no per-launcher material
+  variants, and a node per round is what a pack can model today. A model with the plain
+  `round_top` only shows it whatever the round (the tip's tint is an open point), and goes out
+  with an empty magazine. The renderer reads those nodes as parts of the model, and reads the
+  node rig of a model that has no clips when it has parts: before, a part of such a model
+  could be neither posed nor put out.
+- **A journal embeds the document only; a host that hands more replays through
+  `Journal::replay_in`.** The journal's own copy of the document keeps what the host handed
+  the session (the catalog with it), so a replay in the session is the recorded one; from the
+  file the catalog is gone, and a bare replay diverges where a shot is refused. Chosen over
+  embedding host data in every journal: a project's models and catalogs are the project's,
+  not the record of a run.
 
 ## Open
 

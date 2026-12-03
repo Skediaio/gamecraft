@@ -750,6 +750,17 @@ impl Host {
             .live()
             .map(gamecraft_engine::parts_state)
             .unwrap_or_default();
+        // The streaks of the projectiles in flight: what the window draws of them too.
+        let tracers = self
+            .session
+            .live()
+            .map(|sim| {
+                sim.projectiles()
+                    .iter()
+                    .filter_map(|p| p.streak(0.0, gamecraft_sim::TRACER_STREAK_S))
+                    .collect()
+            })
+            .unwrap_or_default();
         let request = RenderRequest {
             width,
             height,
@@ -766,6 +777,7 @@ impl Host {
             lamps,
             lamp_look,
             parts,
+            tracers,
         };
         #[cfg(not(target_arch = "wasm32"))]
         self.provide_assets();
@@ -1182,9 +1194,11 @@ impl Host {
                     ids: packs,
                     controls,
                     warnings,
+                    ammo,
                 } = opened;
                 self.controls.set_pack(controls);
                 let count = catalog.len();
+                world.set_ammo_catalog(ammo);
                 world.set_model_bounds(crate::assets::bounds(&catalog));
                 world.set_model_parts(
                     crate::assets::parts(&catalog),

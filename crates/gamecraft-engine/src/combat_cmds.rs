@@ -24,7 +24,7 @@ pub(crate) const SPECS: &[Registration] = &[
 
 /// The notation of a projectile in flight.
 pub(crate) const PROJECTILE_DOC: &str = "{id, shooter, position, velocity, speed_mps, age_s, \
-    energy_j, turns}";
+    energy_j, turns, round?}";
 /// The notation of a behaviour's state.
 pub(crate) const BEHAVIOUR_DOC: &str = "{state: \"idle\" | \"patrol\" | \"guard\" | \"alert\" | \
     \"engage\" | \"search\" | \"return\", target?, wait_s?, point?, left_s?, waypoint, \
@@ -54,6 +54,8 @@ pub(crate) fn projectiles_json(sim: &Sim) -> Vec<Value> {
                 // How many surfaces (layers it went through, ones it bounced off) have turned
                 // it: it flies on tumbled from the first (design/ballistics.md).
                 "turns": p.turns,
+                // The ammunition its launcher named for it, while it names any.
+                "round": p.round,
             })
         })
         .collect()
@@ -85,8 +87,9 @@ pub(crate) fn behaviour_json(sim: &Sim, id: EntityId) -> Value {
     v
 }
 
-/// `{left, shots, ready_in_s, reloading}` of the launcher in the entity's hands while playing
-/// (the slot in its hands where it carries `weapons`), null without one.
+/// `{left, shots, ready_in_s, reloading, round}` of the launcher in the entity's hands
+/// while playing, null without one. `round` is the catalog ID of the next round when
+/// the launcher names ammunition and its magazine has a round.
 pub(crate) fn magazine_json(sim: &Sim, id: EntityId) -> Value {
     match sim.magazine_of(id) {
         Some(m) => json!({
@@ -94,6 +97,7 @@ pub(crate) fn magazine_json(sim: &Sim, id: EntityId) -> Value {
             "shots": m.shots,
             "ready_in_s": m.ready_in_s,
             "reloading": m.reloading,
+            "round": sim.next_round(id),
         }),
         None => Value::Null,
     }
@@ -106,8 +110,13 @@ fn fire_spec() -> CommandSpec {
         "Fires the launcher of an entity now, between two ticks: for anything that is not a \
          character (a turret, a mortar), or a character outside its input. The projectile \
          flies from the next step; the shot is heard at once (`heard` events in the next \
-         step's answer). Refused while the launcher is not ready (it says how long to wait) or \
-         the entity is down.",
+         step's answer). The round is the launcher's own, or the one its magazine names next \
+         out of the ammunition catalog (`ammo`, `loadout`, `pattern`; design/ballistics.md, \
+         *The round in the shot*): `round` names it. A blank gives the report of a shot \
+         without a projectile and an inert round a dry pull that cycles it out: `projectile` \
+         is null then. Refused while the launcher is not ready (it says how long to wait), \
+         the entity is down, or the launcher names a round no catalog has (it names the \
+         round).",
         vec![
             param(
                 "entity",
@@ -129,7 +138,8 @@ fn fire_spec() -> CommandSpec {
             )
             .unit("deg"),
         ],
-        "{entity, projectile (its id), magazine: {left, shots, ready_in_s, reloading}}",
+        "{entity, projectile (its id, or null), round?, magazine: {left, shots, ready_in_s, \
+        reloading, round}}",
         json!({"entity": "Scout", "yaw_deg": 0, "pitch_deg": 2}),
     )
     .play()
@@ -151,9 +161,11 @@ fn fire(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     let projectile = sim.fire(id, yaw, pitch).map_err(failed)?;
     session.bump_view();
     let sim = running(session)?;
+    let round = sim.last_shot(id).and_then(|shot| shot.round.clone());
     Ok(json!({
         "entity": id.0,
         "projectile": projectile,
+        "round": round,
         "magazine": magazine_json(sim, id),
         "parts": crate::parts_cmds::parts_json(sim, id),
         "loose": crate::parts_cmds::loose_json(sim),

@@ -268,7 +268,7 @@ pub mod zones;
 pub use behaviour::{Brain, BrainState};
 pub use bleed::{Blood, TICKS_PER_MINUTE};
 pub use clock::{TICKS_PER_DAY, TICKS_PER_HOUR};
-pub use combat::{Fired, Magazine, Projectile};
+pub use combat::{Fired, Magazine, Projectile, Streak, TRACER_STREAK_S};
 pub use events::{Cause, Event, EventKind};
 pub use falls::{FALL_DAMAGE_PER_MPS, FALL_DOWN_MPS, FALL_FATAL_MPS, FALL_SAFE_MPS};
 pub use parts::{LABEL_THROW, LOOSE_BIT, Loose, PartClip};
@@ -346,6 +346,7 @@ const HASH_MARK_PACE: u64 = 0x9ACE_9ACE_9ACE_9ACE;
 /// instead of growing this without end.
 pub const ZERO_CACHE_MAX_ENTRIES: usize = 256;
 /// Marks the surfaces that turned the projectiles in flight in the state hash.
+const HASH_MARK_AMMO: u64 = 0xA110_A110_A110_9A11;
 const HASH_MARK_TURNS: u64 = 0x7A59_5A5E_7A59_5A5E;
 /// Marks the limbs of characters that a round wounded in the state hash.
 const HASH_MARK_LIMBS: u64 = 0x11B5_11B5_11B5_11B5;
@@ -719,10 +720,19 @@ impl fmt::Display for SimError {
     }
 }
 
+/// The sentence of a launcher that names a round the host handed no card of.
+fn unknown_round(entity: EntityId, round: &str) -> String {
+    format!(
+        "the launcher of entity {entity} names ammunition \"{round}\" for its next shot, which \
+         no catalog the host handed over has; open the project the world is part of \
+         (project.open, which hands its ammo.json over), or name a round of it"
+    )
+}
+
 impl std::error::Error for SimError {}
 
 /// What one launcher did in one tick, as [`Sim::take_fired`] hands it out.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Shots {
     /// The entity with the launcher.
     pub entity: EntityId,
@@ -736,6 +746,10 @@ pub struct Shots {
     /// ([`Fired::SELECTOR`]): the picture plays the lever's clip of that mode.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub selector: Option<FireMode>,
+    /// The ammunition the launcher named for the shot, when it names a round for it (a
+    /// projectile, a blank or an inert round cycled out); `None` when it names none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub round: Option<String>,
 }
 
 /// How the substeps of projectiles find the characters they may hit. The two give the same
@@ -857,6 +871,9 @@ pub struct Sim {
     fired: BTreeMap<EntityId, Shots>,
     /// Launchers whose trigger is held on an empty magazine: a pull is told once.
     dry_pulled: BTreeSet<EntityId>,
+    /// Launchers that named a round the host handed no card of, with the round: the problem
+    /// is said once for each. Not in the state hash.
+    unnamed_ammo: BTreeSet<(EntityId, String)>,
     /// The state of each held part of every launcher that declares any ([`parts`]): the
     /// cover, the bolt, the selector. Empty for a world without, which hashes as before.
     part_states: BTreeMap<EntityId, PartStates>,
@@ -1008,6 +1025,7 @@ fn crack_event(
             direction_deg: yaw_of(crack.point[0] - at[0], crack.point[2] - at[2]),
             distance_band: None,
             miss_m: Some(crack.miss_m),
+            round: None,
         },
     ))
 }
@@ -1109,6 +1127,7 @@ impl Sim {
             written: BTreeMap::new(),
             problems: Vec::new(),
             problems_dropped: 0,
+            unnamed_ammo: BTreeSet::new(),
         };
         if let (Some(terrain), Some(ground)) = (&world.terrain, ground) {
             // Taken over as built: the empty world's terrain differs, so replace_world would
@@ -1258,8 +1277,10 @@ impl Sim {
 
     /// The nodes of each launcher's model that are out in the world, by base name, for
     /// whoever draws (`docs/design/clips.md`, *Loose parts*): the node it ejects while a case
-    /// of it is loose, and the node it drops from the shot that emptied its magazine until
-    /// that reload ends and the new one is in. A world without loose parts has none.
+    /// of it is loose, the node it drops from the shot that emptied its magazine until that
+    /// reload ends and the new one is in, and the top round's variants that are not the next
+    /// round ([`Self::top_round`]; with the top round itself while the magazine is empty). A
+    /// world without loose parts or top rounds has none.
     pub fn out_nodes(&self) -> BTreeMap<EntityId, Vec<String>> {
         let mut out: BTreeMap<EntityId, Vec<String>> = BTreeMap::new();
         for part in self.loose.parts() {
@@ -1267,8 +1288,11 @@ impl Sim {
                 .launcher_of(part.entity)
                 .and_then(|l| l.ejects.as_ref())
                 .map(|e| e.node.as_str());
-            if ejects == Some(part.node.as_str()) {
-                out.entry(part.entity).or_default().push(part.node.clone());
+            // A case stands for the launcher's node from whatever asset it is drawn.
+            let stands_for = ejects.is_some_and(|node| Some(node) == part.stands_for.as_deref());
+            if ejects == Some(part.node.as_str()) || stands_for {
+                let node = ejects.unwrap_or(part.node.as_str()).to_string();
+                out.entry(part.entity).or_default().push(node);
             }
         }
         // The magazine of the launcher that acts for each entity: its own, or the slot in the
@@ -1302,12 +1326,57 @@ impl Sim {
                 nodes.push(node);
             }
         }
+        // The magazine's visible top round shows the next round (*The round in the shot*):
+        // of a model's `round_top.<ammo id>` variants the one of the next round stays and the
+        // others go out; an empty magazine takes every variant and the top round itself out.
+        for entity in self.world.entities() {
+            let Some(magazine) = self.magazine_of(entity.id) else {
+                continue;
+            };
+            let Some(asset) = parts::top_round_model(&self.world, entity) else {
+                continue;
+            };
+            let Some(measured) = self.world.model_nodes(&asset) else {
+                continue;
+            };
+            let left = magazine.left;
+            let next = (left > 0)
+                .then(|| self.next_round(entity.id))
+                .flatten()
+                .map(str::to_owned);
+            let nodes = out.entry(entity.id).or_default();
+            for name in measured.keys() {
+                match name.strip_prefix(parts::TOP_ROUND_VARIANT) {
+                    Some(variant) if Some(variant) != next.as_deref() => {
+                        nodes.push(name.clone());
+                    }
+                    _ => {}
+                }
+            }
+            if left == 0 && measured.contains_key(parts::TOP_ROUND) {
+                nodes.push(parts::TOP_ROUND.to_string());
+            }
+        }
         out.retain(|_, nodes| {
             nodes.sort();
             nodes.dedup();
             !nodes.is_empty()
         });
         out
+    }
+
+    /// The ammunition the top round of the launcher `id`'s magazine shows ([`Self::next_round`]
+    /// where its model has variants for, else the plain top round), and whether the top round
+    /// is out: `(the round shown, whether the top round is drawn)`. `None` for an entity
+    /// without a launcher, a launcher without a next round or a model without a top round.
+    pub fn top_round(&self, id: EntityId) -> Option<(Option<String>, bool)> {
+        let entity = self.world.entity(id)?;
+        let magazine = self.magazine_of(id)?;
+        let asset = parts::top_round_model(&self.world, entity)?;
+        self.world.model_nodes(&asset)?;
+        let left = magazine.left;
+        let next = (left > 0).then(|| self.next_round(id)).flatten();
+        Some((next.map(str::to_owned), left > 0))
     }
 
     /// The held parts of every launcher as a picture draws them, by entity and in id order:
@@ -1384,11 +1453,20 @@ impl Sim {
             parts::follow_selector(&mut self.part_states, entity.id, launcher, mode);
         }
     }
-    /// Notes what launcher `id` did in `tick`.
-    fn record(&mut self, id: EntityId, tick: u64, fired: combat::Fired, point: [f64; 3]) {
-        // The latest shot stands for the period; a pull on an empty magazine is told only
-        // while nothing was fired since the host last asked.
-        if fired.fires() || !self.fired.contains_key(&id) {
+
+    /// Notes what launcher `id` did in `tick`, with the round it named for it (if any).
+    fn record(
+        &mut self,
+        id: EntityId,
+        tick: u64,
+        fired: combat::Fired,
+        point: [f64; 3],
+        round: Option<String>,
+    ) {
+        // The latest shot stands for the period, and so does a dry pull that cycles an inert
+        // round out (it takes a round off the magazine as a shot does); a pull on an empty
+        // magazine is told only while nothing was fired since the host last asked.
+        if fired.fires() || round.is_some() || !self.fired.contains_key(&id) {
             self.fired.insert(
                 id,
                 Shots {
@@ -1397,9 +1475,32 @@ impl Sim {
                     fired,
                     point,
                     selector: None,
+                    round,
                 },
             );
         }
+    }
+
+    /// What the host was last told of launcher `id` ([`Self::take_fired`] hands it over
+    /// later): its latest shot, or else its pull on an empty magazine.
+    pub fn last_shot(&self, id: EntityId) -> Option<&Shots> {
+        self.fired.get(&id)
+    }
+
+    /// The ammunition the launcher of `id` fires next out of its magazine, when it names a
+    /// round for it and the magazine has one: the id in its catalog. `None` for a launcher
+    /// that names none, an empty magazine, or an entity without a launcher in the running
+    /// world. The same round [`gamecraft_world::round_at`] gives for the magazine's count.
+    pub fn next_round(&self, id: EntityId) -> Option<&str> {
+        self.next_round_of(id)
+            .and_then(|(launcher, index)| gamecraft_world::round_at(launcher, index))
+    }
+
+    /// The launcher of `id` and the index of its magazine's next round, when it has a round.
+    fn next_round_of(&self, id: EntityId) -> Option<(&Launcher, u32)> {
+        let launcher = self.launcher_of(id)?;
+        let magazine = self.magazine_of(id)?;
+        (magazine.left > 0).then(|| (launcher, magazine.next_round(launcher)))
     }
 
     /// What the host is told when the selector lever of launcher `id` moved to the fire mode
@@ -1412,6 +1513,7 @@ impl Sim {
             fired: combat::Fired::SELECTOR,
             point,
             selector: Some(mode),
+            round: None,
         }
     }
 
@@ -2010,6 +2112,7 @@ impl Sim {
                     self.tick.saturating_add(1),
                     combat::Fired::RELOAD,
                     point,
+                    None,
                 );
             }
         }
@@ -2356,14 +2459,17 @@ impl Sim {
     /// Fires the launcher of `id` now, between two ticks: along `yaw_deg` (default: the
     /// entity's rotation) and `pitch_deg` (default: a character's input pitch, else 0; -90 to
     /// 90), with its dispersion. The projectile flies from the next tick; the shot is heard at
-    /// once. Returns the projectile's id. An error when the entity has no launcher, is down, or
-    /// the launcher is not ready (it names how long to wait).
+    /// once. Returns the projectile's id, or `None` when nothing left the muzzle: the round
+    /// was a blank (the report of a shot, nothing that flies) or an inert one (a dry pull
+    /// that cycled it out; [`Sim::last_shot`] says which, naming the round). An error when the
+    /// entity has no launcher, is down, the launcher is not ready (it names how long to
+    /// wait), or the launcher names a round the host handed no card of (it names the round).
     pub fn fire(
         &mut self,
         id: EntityId,
         yaw_deg: Option<f64>,
         pitch_deg: Option<f64>,
-    ) -> Result<u64, SimError> {
+    ) -> Result<Option<u64>, SimError> {
         // Before the entity is borrowed: the elevation of its zero is solved and kept.
         let zero = self.zero_in_use(id);
         let elevation_deg = self.cached_elevation(zero);
@@ -2431,8 +2537,7 @@ impl Sim {
         let projectile_id = self.next_projectile;
         let posture = self.posture_or_default(id);
         let point = combat::muzzle(entity, launcher, &posture);
-        let source = self.shot_source(entity, launcher, point);
-        let fired = combat::try_fire(
+        let shot = match combat::try_fire(
             &self.field(),
             entity,
             launcher,
@@ -2448,22 +2553,39 @@ impl Sim {
                 aiming: false,
                 elevation_deg,
             },
-        );
-        let Some((projectile, fired)) = fired else {
-            return Err(SimError::NotReady(format!(
-                "the launcher of entity {id} is not ready"
-            )));
+        ) {
+            Some(Ok(shot)) => shot,
+            Some(Err(round)) => return Err(SimError::BadInput(unknown_round(id, &round))),
+            None => {
+                return Err(SimError::NotReady(format!(
+                    "the launcher of entity {id} is not ready"
+                )));
+            }
         };
-        self.record(id, self.tick, fired, point);
+        let combat::PulledShot {
+            pulled,
+            fired,
+            round,
+            case,
+        } = shot;
+        // While the launcher is still borrowed: the sound of the shot, with its round.
+        let source = self.shot_source(entity, launcher, point, round.as_deref());
+        self.record(id, self.tick, fired, point, round.clone());
         self.put_magazine(
             id,
             keeping.unwrap_or(Keeping::Own),
             magazine,
             weapons::is_fresh(&magazine, capacity),
         );
-        self.next_projectile = self.next_projectile.saturating_add(1);
-        self.projectiles.push(projectile);
-        self.reveal(id);
+        let flies = matches!(pulled, combat::Pulled::Projectile(_));
+        let blank = matches!(pulled, combat::Pulled::Blank);
+        if let combat::Pulled::Projectile(projectile) = pulled {
+            self.next_projectile = self.next_projectile.saturating_add(1);
+            self.projectiles.push(*projectile);
+        }
+        if flies || blank {
+            self.reveal(id);
+        }
         // The held parts move with the shot, and a launcher that throws parts throws them.
         if let Some(states) = self.part_states.get_mut(&id) {
             parts::on_shot(states, fired);
@@ -2476,19 +2598,23 @@ impl Sim {
             drops,
             carrying,
             number: magazine.shots,
+            case_of: case,
         })
         .collect();
         for t in &thrown {
             self.throw(t);
         }
         let tick = self.tick;
-        for kind in self.start(Some(id), point, source, tick) {
-            self.note_sound(&kind);
-            self.push_event(tick, kind);
+        // A blank sounds as a shot does; an inert round cycled out sounds as a dry pull.
+        if flies || blank {
+            for kind in self.start(Some(id), point, source, tick, round.as_deref()) {
+                self.note_sound(&kind);
+                self.push_event(tick, kind);
+            }
         }
         // A blast that reaches an ear at once (the ear at the muzzle) is heard at once.
         self.flush_arrivals();
-        Ok(projectile_id)
+        Ok((flies).then_some(projectile_id))
     }
 
     /// The sound of a shot of `launcher` on `entity` starting at `point`: `None` in a world
@@ -2498,6 +2624,7 @@ impl Sim {
         entity: &Entity,
         launcher: &Launcher,
         point: [f64; 3],
+        round: Option<&str>,
     ) -> Option<SoundSource> {
         self.world.sound.as_ref().map(|_| SoundSource {
             kind: SoundKind::Shot,
@@ -2505,6 +2632,7 @@ impl Sim {
             point,
             level_db: sound::shot_level_db(entity, launcher),
             tick: self.tick,
+            round: round.map(str::to_owned),
         })
     }
 
@@ -2521,24 +2649,27 @@ impl Sim {
         point: [f64; 3],
         source: Option<SoundSource>,
         tick: u64,
+        round: Option<&str>,
     ) -> Vec<EventKind> {
         let Some(source) = source else {
             let Some(shooter) = shooter else {
                 return Vec::new();
             };
-            let range_m = self
-                .world
-                .entity(shooter)
-                .and_then(Entity::launcher)
-                .map_or(0.0, |l| l.sound_range_m);
-            return combat::heard_within(&self.field(), shooter, point, range_m);
+            let range_m = self.launcher_of(shooter).map_or(0.0, |l| l.sound_range_m);
+            return combat::heard_within(
+                &self.field(),
+                shooter,
+                point,
+                range_m,
+                round.map(str::to_owned),
+            );
         };
         if self.started >= sound::MAX_SOURCES_PER_TICK {
             self.sounds_dropped = self.sounds_dropped.saturating_add(1);
             return Vec::new();
         }
         self.started += 1;
-        self.recent.push(source);
+        self.recent.push(source.clone());
         let Some(settings) = self.world.sound.as_ref() else {
             return Vec::new();
         };
@@ -2822,9 +2953,8 @@ impl Sim {
             } else {
                 live && held
             };
-            if wants
-                && let Some(i) = input.as_ref()
-                && let Some((projectile, fired)) = combat::try_fire(
+            let pulled = if wants && let Some(i) = input.as_ref() {
+                combat::try_fire(
                     &self.field(),
                     entity,
                     launcher,
@@ -2841,15 +2971,47 @@ impl Sim {
                         elevation_deg,
                     },
                 )
+            } else {
+                None
+            };
+            let mut unknown: Option<String> = None;
+            // What the pull did: a shot, of the launcher's own round or of the one its
+            // magazine names; the name of a round the host handed no card of; nothing when
+            // nothing was pulled.
+            let pulled: Option<combat::PulledShot> = match pulled {
+                Some(Ok(shot)) => Some(shot),
+                // The launcher names a round the host handed no card of: said once for a
+                // launcher and a round, and the magazine stands until the world is mended.
+                Some(Err(round)) => {
+                    unknown = Some(round);
+                    None
+                }
+                None => None,
+            };
+            let flies = pulled
+                .as_ref()
+                .is_some_and(|s| matches!(s.pulled, combat::Pulled::Projectile(_)));
+            let blank = matches!(
+                pulled.as_ref().map(|s| &s.pulled),
+                Some(combat::Pulled::Blank)
+            );
+            if let Some(combat::PulledShot {
+                pulled: what,
+                fired,
+                round,
+                case,
+            }) = pulled
             {
                 let point = combat::muzzle(entity, launcher, &posture);
-                let source = self.shot_source(entity, launcher, point);
-                self.next_projectile = self.next_projectile.saturating_add(1);
-                self.projectiles.push(projectile);
+                let source = self.shot_source(entity, launcher, point, round.as_deref());
+                if let combat::Pulled::Projectile(projectile) = what {
+                    self.next_projectile = self.next_projectile.saturating_add(1);
+                    self.projectiles.push(*projectile);
+                }
                 if let Some((kept, pull, _)) = trigger.as_mut() {
                     kept.trigger.shot(*pull);
                 }
-                self.record(id, self.tick.saturating_add(1), fired, point);
+                self.record(id, self.tick.saturating_add(1), fired, point, round.clone());
                 // The held parts move with what it did, and a launcher that throws parts
                 // throws them: once the shooter is no longer borrowed.
                 acted = Some(fired);
@@ -2862,15 +3024,28 @@ impl Sim {
                     drops,
                     carrying,
                     number: magazine.shots,
+                    case_of: case,
                 }));
-                self.reveal(id);
-                // Heard from the start of the tick, when the round starts flying.
-                events.extend(self.start(Some(id), point, source, self.tick));
+                if flies || blank {
+                    self.reveal(id);
+                    // Heard from the start of the tick, when the round starts flying.
+                    events.extend(self.start(Some(id), point, source, self.tick, round.as_deref()));
+                }
+            } else if let Some(round) = unknown {
+                if self.unnamed_ammo.insert((id, round.clone())) {
+                    self.problem(unknown_round(id, &round));
+                }
             } else if wants && magazine.left == 0 {
                 // Pulled on an empty magazine: said once per pull, while it lasts.
                 if self.dry_pulled.insert(id) {
                     let point = combat::muzzle(entity, launcher, &posture);
-                    self.record(id, self.tick.saturating_add(1), combat::Fired::DRY, point);
+                    self.record(
+                        id,
+                        self.tick.saturating_add(1),
+                        combat::Fired::DRY,
+                        point,
+                        None,
+                    );
                 }
             } else {
                 self.dry_pulled.remove(&id);
@@ -3432,6 +3607,7 @@ impl Sim {
                 point: entity.position,
                 level_db,
                 tick,
+                round: None,
             });
         }
         out
@@ -3464,18 +3640,19 @@ impl Sim {
                     point: ray::along(*point, *normal, sound::IMPACT_OFF_SURFACE_M),
                     level_db: settings.impact_db,
                     tick,
+                    round: None,
                 }),
                 _ => None,
             };
             out.push(kind);
             if let Some(source) = impact {
                 let point = source.point;
-                out.extend(self.start(None, point, Some(source), started));
+                out.extend(self.start(None, point, Some(source), started, None));
             }
         }
         for source in steps {
             let point = source.point;
-            out.extend(self.start(None, point, Some(source), started));
+            out.extend(self.start(None, point, Some(source), started, None));
         }
         out
     }
@@ -3499,11 +3676,7 @@ impl Sim {
         let field = self.field();
         let mut out = Vec::new();
         for stretch in &stretches {
-            let calibre = match self
-                .world
-                .entity(stretch.shooter)
-                .and_then(Entity::launcher)
-            {
+            let calibre = match self.launcher_of(stretch.shooter) {
                 Some(launcher) => sound::calibre_mm(launcher),
                 None => sound::CALIBRE_PER_CBRT_MASS * stretch.mass_kg.pcbrt(),
             };
@@ -5388,6 +5561,38 @@ impl Sim {
             hasher.write_f64(m.ready_in_s);
             hasher.write_bool(m.reloading);
         }
+        // The ammunition the launchers name, under their own mark and only where any does:
+        // the next round of each magazine whose launcher names ammunition, and the round of
+        // each projectile that was named one. A world without ammunition hashes as before.
+        let named: Vec<(EntityId, Option<&str>)> = self
+            .magazines
+            .keys()
+            .copied()
+            .chain(self.slotted.iter().copied())
+            .filter_map(|id| {
+                let launcher = self.launcher_of(id)?;
+                launcher.names_ammo().then(|| (id, self.next_round(id)))
+            })
+            .collect();
+        let rounds: Vec<(u64, Option<&str>)> = self
+            .projectiles
+            .iter()
+            .filter(|p| p.round.is_some())
+            .map(|p| (p.id, p.round.as_deref()))
+            .collect();
+        if !named.is_empty() || !rounds.is_empty() {
+            hasher.write_u64(HASH_MARK_AMMO);
+            hasher.write_u64(named.len() as u64);
+            for (id, round) in named {
+                hasher.write_u64(id.0);
+                write_opt_str(hasher, round);
+            }
+            hasher.write_u64(rounds.len() as u64);
+            for (id, round) in rounds {
+                hasher.write_u64(id);
+                write_opt_str(hasher, round);
+            }
+        }
         // The held parts of the launchers that declare any, by role in order, under their
         // own mark; and the loose parts' bodies under theirs. A world without either writes
         // nothing more, and hashes as it always did.
@@ -5639,6 +5844,17 @@ struct Waiting {
 }
 
 /// Whether the sorted list of waiting entities holds `id` as one whose collider was refused.
+/// An optional text in the state hash: a count (0 for none) and its bytes.
+fn write_opt_str(hasher: &mut StateHasher, text: Option<&str>) {
+    match text {
+        Some(text) => {
+            hasher.write_u64(text.len() as u64);
+            hasher.write_str(text);
+        }
+        None => hasher.write_u64(0),
+    }
+}
+
 fn waited_tried(list: &[Waiting], id: EntityId) -> bool {
     list.binary_search_by(|waiting| waiting.id.cmp(&id))
         .is_ok_and(|at| list.get(at).is_some_and(|waiting| waiting.tried))

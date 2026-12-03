@@ -439,6 +439,30 @@ impl Project {
         &self.packs
     }
 
+    /// The rounds of every pack of the project, in load order: a round of a later pack
+    /// stands in for one of an earlier pack with the same id, as an asset does. What a
+    /// simulation is handed as the world's catalog ([`gamecraft_world::World::set_ammo_catalog`]).
+    pub fn ammo_catalog(&self) -> Vec<gamecraft_world::Ammo> {
+        let mut out: Vec<gamecraft_world::Ammo> = Vec::new();
+        for pack in &self.packs {
+            for ammo in &pack.ammo_catalog.ammo {
+                match out.iter_mut().find(|a| a.id == ammo.id) {
+                    Some(earlier) => *earlier = ammo.clone(),
+                    None => out.push(ammo.clone()),
+                }
+            }
+        }
+        out
+    }
+
+    /// The round `id` of the project's ammunition catalog ([`Self::ammo_catalog`]).
+    pub fn ammo(&self, id: &str) -> Option<&gamecraft_world::Ammo> {
+        self.packs
+            .iter()
+            .rev()
+            .find_map(|pack| pack.ammo_catalog.ammo(id))
+    }
+
     /// The root pack's manifest.
     pub fn manifest(&self) -> Option<&Manifest> {
         self.packs.last().map(|p| &p.manifest)

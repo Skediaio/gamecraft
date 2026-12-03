@@ -1067,6 +1067,14 @@ impl Default for Drops {
 /// The socket a [`Drops`] falls from when it names none: the convention's name of the well.
 pub const DROPS_SOCKET: &str = "magazine_well";
 
+/// The node of a launcher's model that shows the top round of its magazine, and what the name
+/// of a variant of it starts with: `round_top.<ammo id>`, one per round the magazine may
+/// feed, of which the next round's is drawn while the others go out
+/// (`docs/design/clips.md`, *The top round*). The launcher does not declare them: a host
+/// measures them as every named node, and a picture reads the model with them as parts.
+pub const TOP_ROUND_NODE: &str = "round_top";
+pub const TOP_ROUND_VARIANT_PREFIX: &str = "round_top.";
+
 impl Drops {
     pub(crate) fn validate(&self, ctx: Ctx) -> Result<(), WorldError> {
         node_name(ctx, "launcher.drops", &self.node)?;

@@ -17,9 +17,9 @@ use common::flat_world;
 use gamecraft_math::Portable;
 use gamecraft_sim::{Input, Sim};
 use gamecraft_world::{
-    Component, DROPS_ON, Drops, Ejects, EntityDraft, EntityId, FireMode, Launcher, LocalFrame,
-    Model, ModelBounds, NodeBounds, NodePart, NodeParts, Part, PartRole, PartStates, Parts,
-    SelectorPart, Socket, Sockets, World,
+    Ammo, Component, DROPS_ON, Drops, Ejects, EntityDraft, EntityId, FireMode, Launcher,
+    LocalFrame, Model, ModelBounds, NodeBounds, NodePart, NodeParts, Part, PartRole, PartStates,
+    Parts, SelectorPart, Socket, Sockets, World,
 };
 use serde_json::json;
 
@@ -845,10 +845,162 @@ fn the_selector_change_is_told_to_the_picture_with_its_mode() {
     let (mut again, other) = armed(same);
     again.set_input(other, pressing()).unwrap();
     again.step(1);
-    let first = again.take_fired()[0];
+    let first = again.take_fired()[0].clone();
     assert_eq!(
         (first.fired, first.selector),
         (told[0].fired, Some(FireMode::Semi))
     );
     assert_eq!(first.point, [0.0, 1.65, 0.0], "at the muzzle, the same");
+}
+
+/// The asset of a round's own case, with one node.
+const CASES: &str = "models/cases/round.glb";
+
+/// A catalog of a ball round whose case is the launcher's own node, a blank whose case is an
+/// asset of its own, an inert round with that asset too, and a round whose case asset the
+/// host did not measure.
+fn catalog() -> Vec<Ammo> {
+    [
+        r#"{"id":"ball","name":"a ball round","calibre":"standard","muzzle_velocity_mps":800,"mass_kg":0.01,"ballistic_coefficient":200}"#,
+        r#"{"id":"blank","name":"a blank","calibre":"standard","fires":"blank","case":{"asset":"models/cases/round.glb","node":"spent"}}"#,
+        r#"{"id":"dummy","name":"an inert round","calibre":"standard","fires":"none","case":{"asset":"models/cases/round.glb"}}"#,
+        r#"{"id":"unmeasured","name":"a round of an unknown asset","calibre":"standard","muzzle_velocity_mps":800,"mass_kg":0.01,"ballistic_coefficient":200,"case":{"asset":"models/cases/other.glb","node":"spent"}}"#,
+    ]
+    .iter()
+    .map(|text| serde_json::from_str(text).unwrap())
+    .collect()
+}
+
+/// What the host measured of the case asset: its node `spent`, a small box at the origin.
+fn measured_cases(world: &mut World) {
+    let mut nodes = world.all_model_nodes().clone();
+    nodes.insert(
+        CASES.to_string(),
+        [(
+            "spent".to_string(),
+            NodePart {
+                position: [0.0, 0.0, 0.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                bounds: Some(NodeBounds {
+                    min: [-0.005, -0.02, -0.005],
+                    max: [0.005, 0.02, 0.005],
+                }),
+            },
+        )]
+        .into(),
+    );
+    world.set_model_nodes(nodes);
+}
+
+/// The spent case is the fired round's when the round has one, else the launcher's own node:
+/// a blank throws its case as a shot does, an inert round is cycled out whole (the case
+/// asset stands for the round), and a case asset the host did not measure falls back to the
+/// launcher's own. Whatever asset draws it, it stands for the launcher's `ejects.node`, which
+/// draws nothing while it is loose.
+#[test]
+fn the_case_is_the_rounds() {
+    // The rifle with a catalog handed over: a dummy whose case names its node, so the whole
+    // round is thrown when it is cycled out.
+    let armed_with = |ammo: &str, catalog: Vec<Ammo>| {
+        let mut world = flat_world(0.0);
+        let launcher = Launcher {
+            ammo: Some(ammo.into()),
+            ..rifle(3)
+        };
+        let id = world
+            .add_entity(EntityDraft {
+                name: "hero".into(),
+                position: [0.0, 0.0, 0.0],
+                components: vec![
+                    Component::Character(Default::default()),
+                    Component::Launcher(launcher),
+                    Component::Model(model()),
+                ],
+                ..EntityDraft::default()
+            })
+            .unwrap();
+        measured(&mut world);
+        measured_cases(&mut world);
+        world.set_ammo_catalog(catalog);
+        (Sim::new(world).unwrap(), id)
+    };
+    let shoot = |sim: &mut Sim, id: EntityId| {
+        sim.set_input(id, firing(0.0, 0.0)).unwrap();
+        sim.step(1);
+        sim.set_input(id, Input::default()).unwrap();
+        let told = sim.take_fired();
+        assert_eq!(told.len(), 1, "one shot told: {told:?}");
+        told[0].clone()
+    };
+    let dt = 1.0 / 60.0;
+    let from_the_port = |case: &gamecraft_sim::Loose| {
+        assert!(
+            (case.pose.position[0] - (PORT[0] + 3.0 * dt)).abs() < 1e-6
+                && (case.pose.position[1] - (PORT[1] - 0.5 * 9.81 * dt * dt)).abs() < 1e-3
+                && case.pose.position[2] == PORT[2],
+            "thrown from the port: {:?}",
+            case.pose
+        );
+    };
+    // A ball round without a case of its own: the launcher's own case, as before.
+    let (mut sim, id) = armed_with("ball", catalog());
+    assert!(shoot(&mut sim, id).fired.fires());
+    let parts = sim.loose_parts();
+    assert_eq!(parts.len(), 1);
+    assert_eq!((&*parts[0].asset, &*parts[0].node), (ASSET, "case"));
+    assert_eq!(parts[0].stands_for.as_deref(), Some("case"));
+    assert_eq!(
+        sim.out_nodes()[&id],
+        ["case"],
+        "the model's own case is out"
+    );
+    // A blank: its case is its own asset's node, thrown from the port as the launcher says.
+    let (mut sim, id) = armed_with("blank", catalog());
+    let told = shoot(&mut sim, id);
+    assert!(told.fired.fires() && !told.fired.is_dry(), "{told:?}");
+    assert_eq!(told.round.as_deref(), Some("blank"));
+    assert!(sim.projectiles().is_empty(), "a blank flies nothing");
+    let parts = sim.loose_parts();
+    assert_eq!(parts.len(), 1, "but throws its case: {:?}", sim.problems());
+    assert_eq!((&*parts[0].asset, &*parts[0].node), (CASES, "spent"));
+    assert_eq!(parts[0].stands_for.as_deref(), Some("case"));
+    from_the_port(&parts[0]);
+    assert_eq!(
+        sim.out_nodes()[&id],
+        ["case"],
+        "the model's case is out all the same"
+    );
+    // An inert round whose case asset has no node of the launcher's `ejects.node`: the round
+    // is cycled out (a dry pull) and thrown as the launcher's own case stands for it, as a
+    // round without a case is.
+    let (mut sim, id) = armed_with("dummy", catalog());
+    let told = shoot(&mut sim, id);
+    assert!(told.fired.is_dry() && !told.fired.fires(), "{told:?}");
+    assert_eq!(told.round.as_deref(), Some("dummy"));
+    let parts = sim.loose_parts();
+    assert_eq!(parts.len(), 1, "{:?}", sim.problems());
+    assert_eq!((&*parts[0].asset, &*parts[0].node), (ASSET, "case"));
+    // One that names the node: the whole round is thrown, out of the port like a case.
+    let mut named = catalog();
+    named
+        .iter_mut()
+        .find(|a| a.id == "dummy")
+        .unwrap()
+        .case
+        .as_mut()
+        .unwrap()
+        .node = Some("spent".into());
+    let (mut sim, _id) = armed_with("dummy", named);
+    let told = shoot(&mut sim, _id);
+    assert!(told.fired.is_dry(), "{told:?}");
+    let parts = sim.loose_parts();
+    assert_eq!(parts.len(), 1, "{:?}", sim.problems());
+    assert_eq!((&*parts[0].asset, &*parts[0].node), (CASES, "spent"));
+    from_the_port(&parts[0]);
+    // A case asset the host did not measure: the launcher's own case is thrown instead.
+    let (mut sim, _id) = armed_with("unmeasured", catalog());
+    shoot(&mut sim, _id);
+    let parts = sim.loose_parts();
+    assert_eq!(parts.len(), 1);
+    assert_eq!((&*parts[0].asset, &*parts[0].node), (ASSET, "case"));
 }

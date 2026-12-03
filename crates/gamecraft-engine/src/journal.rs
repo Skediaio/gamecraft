@@ -255,7 +255,19 @@ impl Journal {
     /// replay goes on after it, so the session ends where the journal ends. An error only
     /// when the simulation cannot start at all.
     pub fn replay(&self, to_tick: Option<u64>) -> Result<Replay, CommandError> {
-        let mut session = Session::new(self.world.clone());
+        self.replay_in(Session::new(self.world.clone()), to_tick)
+    }
+
+    /// [`Self::replay`] in `session`: a new one the host set up on the journal's world with
+    /// what it hands a simulation and a journal does not embed (the measured models, the
+    /// ammunition the launchers name: `Session::set_model_nodes`,
+    /// `Session::set_ammo_catalog`). The simulation is started in it here; the session is
+    /// given back in the [`Replay`], still playing.
+    pub fn replay_in(
+        &self,
+        mut session: Session,
+        to_tick: Option<u64>,
+    ) -> Result<Replay, CommandError> {
         session.run("sim.start", &json!({}))?;
         let mut divergence: Option<Divergence> = None;
         let (mut entries_run, mut hashes_checked) = (0usize, 0usize);

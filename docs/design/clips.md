@@ -223,6 +223,14 @@ Built 2026-12-02, with the held states. A launcher declares what comes loose:
   `life_s`. **The shot that starts an empty reload lets the magazine fall** at half a metre a
   second, turning at 1.5 turns a second.
 
+**The case is the round's** where the launcher names ammunition (2026-12-02,
+`ballistics.md`, *The round in the shot*): a round of the catalog may declare its own `case`
+(an asset and a node in it), and then every shot of that round throws that node of that asset,
+when the host measured the asset and the node; otherwise it throws the launcher's `ejects`
+node of the weapon's model, as a launcher that names no round always does. A blank throws its
+case all the same; an inert round cycled out by a dry pull is ejected whole, drawn as its case
+(the case asset stands for the round). A magazine dropped is never the round's.
+
 Both **start with the weapon's own speed**: a walking shooter's case flies on with the walk.
 The part leaves the socket where a picture draws the weapon that has it
 (`gamecraft_sim::parts::weapon_of`): the launcher's own model, on the entity's frame, else the
@@ -246,8 +254,31 @@ the magazine's while an empty reload is under way (`Sim::out_nodes`). An out nod
 `OUT_SCALE` (1e-5) rather than scaled to zero: VisionCraft's instance matrices must be affine.
 `sim.state`, `entity.get` and `sim.fire` list what is loose (`loose`) and what is held (`parts`).
 
+## The top round
+
+Built 2026-12-02, with the ammunition catalog in the simulation (`ballistics.md`, *The round in
+the shot*). The magazine's visible top round, `round_top`, **shows the round the magazine feeds
+next**:
+
+- **Variants.** A model may carry a variant node per round, `round_top.<ammo id>` (the `_LOD<n>`
+  suffix allowed, matched by base name as for every part): the one of the launcher's next round
+  is drawn and the others are out, from the first shot that makes another round the next (the
+  window and `view.render` alike, through `Sim::out_nodes`). A next round the model has no
+  variant for leaves every variant out and the plain `round_top` as it is.
+- **An empty magazine hides them all**: `round_top` and every variant are out from the shot that
+  empties it until the reload ends.
+- **Without variants** `round_top` is drawn as the model has it, and is tinted with the next
+  round's `tip_color` on the node's tip material where the model marks one: open (below).
+- A launcher that names no ammunition shows its top round as it always did, and hides it only
+  on an empty magazine.
+
 ## Open
 
+- The tint of the top round's tip (`tip_color` of the next round on the material the model
+  marks as the tip): the renderer draws a model's items with the asset's materials and has a
+  variant per material only for an entity's emissive override; a tip needs a variant per
+  launcher of one node's material, and a way for a model to mark it (a material's
+  `extras.gamecraft.tip`). Until then a pack gives its rounds variant nodes.
 - Loose parts in first person from the held weapon's own frame (above).
 - The held parts of a carried weapon kept per slot, as its rounds, fire mode and zero are:
   today they are those of the slot in the hands, and a slot drawn again starts its cover and

@@ -1079,6 +1079,23 @@ impl Session {
         }
     }
 
+    /// Hands over the ammunition catalog the document's launchers name (a project's
+    /// `ammo.json` files, merged; [`gamecraft_world::World::set_ammo_catalog`]): it replaces
+    /// that of the document, of every world in the history and of the running world, where a
+    /// launcher's next round is found from the next shot. Data of the pack, not of the
+    /// document: neither revision changes and nothing is undone by it.
+    pub fn set_ammo_catalog(&mut self, catalog: Vec<gamecraft_world::Ammo>) {
+        self.document.set_ammo_catalog(catalog.clone());
+        for world in self.undo.iter_mut().chain(self.redo.iter_mut()) {
+            world.set_ammo_catalog(catalog.clone());
+        }
+        if let Some(sim) = self.live.as_mut() {
+            let mut running = sim.world().clone();
+            running.set_ammo_catalog(catalog);
+            let _ = sim.replace_world(running);
+        }
+    }
+
     /// Changes the document through `change`, as a command of the Play scope does when what
     /// it sets is declared in the document rather than in a running simulation: the change is
     /// validated as a change of the document, becomes one undo step and makes the next view

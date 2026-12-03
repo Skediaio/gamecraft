@@ -1,13 +1,18 @@
-//! Ammunition definitions and the firing order of a full magazine.
+//! Ammunition definitions and the firing order of a full magazine (`docs/design/ballistics.md`,
+//! *The round in the shot*): a catalog round is a card the simulation flies instead of the
+//! launcher's own numbers, or an inert round (`fires`: a blank, or nothing at all).
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::value::RawValue;
 
 use crate::error::Ctx;
 use crate::limits::MAGAZINE_MAX;
 use crate::{Fragmentation, Launcher, WorldError, is_asset_path};
 
-/// A projectile type, independent of the launcher that fires it.
+/// A projectile type, independent of the launcher that fires it (`docs/design/projects.md`,
+/// *Ammunition*). What flies is the card (`muzzle_velocity_mps`, `mass_kg`,
+/// `ballistic_coefficient`, and the optional projectile numbers); `fires` says whether
+/// anything flies at all. Every optional field takes `null` as absent.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Ammo {
@@ -24,17 +29,34 @@ pub struct Ammo {
         deserialize_with = "meta_option"
     )]
     pub meta: Option<AmmoMeta>,
-    /// Muzzle velocity, metres per second.
-    pub muzzle_velocity_mps: f64,
-    /// Projectile mass, kilograms.
-    pub mass_kg: f64,
-    /// G7 ballistic coefficient, kilograms per square metre.
-    pub ballistic_coefficient: f64,
+    /// What the round does when fired ([`Fires`]). Default `projectile`, not written when it
+    /// is the default.
+    #[serde(
+        default,
+        skip_serializing_if = "Fires::is_projectile",
+        deserialize_with = "fires_of"
+    )]
+    pub fires: Fires,
+    /// Muzzle velocity, metres per second. Required for a projectile round; for a blank or an
+    /// inert round it may be absent or `null` (a number given is kept as it is).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub muzzle_velocity_mps: Option<f64>,
+    /// Projectile mass, kilograms, as [`Self::muzzle_velocity_mps`] is required.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mass_kg: Option<f64>,
+    /// G7 ballistic coefficient, kilograms per square metre, as
+    /// [`Self::muzzle_velocity_mps`] is required.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ballistic_coefficient: Option<f64>,
     /// Projectile diameter, millimetres.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diameter_mm: Option<f64>,
-    /// Hard-material penetration factor; defaults to 1.
-    #[serde(default = "one", skip_serializing_if = "is_one")]
+    /// Hard-material penetration factor; defaults to 1 (`null` is the default too).
+    #[serde(
+        default = "one",
+        skip_serializing_if = "is_one",
+        deserialize_with = "null_default"
+    )]
     pub penetrator: f64,
     /// Tissue penetration depth, metres.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -54,6 +76,53 @@ pub struct Ammo {
     /// Asset for the spent case.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub case: Option<AmmoCase>,
+}
+
+/// `fires` as JSON: its name, and an error that names the field for anything else (serde's
+/// own message for an unknown variant names neither the field nor the round).
+fn fires_of<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Fires, D::Error> {
+    let text = String::deserialize(deserializer).map_err(|_| {
+        serde::de::Error::custom("fires must be a name: \"projectile\", \"blank\" or \"none\"")
+    })?;
+    match text.as_str() {
+        "projectile" => Ok(Fires::Projectile),
+        "blank" => Ok(Fires::Blank),
+        "none" => Ok(Fires::None),
+        other => Err(serde::de::Error::custom(format!(
+            "fires is {other:?}; it must be \"projectile\" (the default), \"blank\" or \"none\""
+        ))),
+    }
+}
+
+/// What a round does when fired ([`Ammo::fires`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Fires {
+    /// A projectile leaves the muzzle and flies with the round's card. The default.
+    #[default]
+    Projectile,
+    /// The report of a shot without a projectile: sound, muzzle effects, the cycle of the
+    /// parts and the case, but nothing flies, hits or damages.
+    Blank,
+    /// Nothing happens on the trigger: the pull is dry, and the action cycles the round out.
+    None,
+}
+
+impl Fires {
+    /// Its name, as in JSON.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Fires::Projectile => "projectile",
+            Fires::Blank => "blank",
+            Fires::None => "none",
+        }
+    }
+
+    /// Whether it is the default, `projectile` (serde's `skip_serializing_if` passes the
+    /// field by reference).
+    pub const fn is_projectile(&self) -> bool {
+        matches!(self, Fires::Projectile)
+    }
 }
 
 /// An uninterpreted JSON object, retaining its original JSON text.
@@ -89,10 +158,16 @@ impl<'de> Deserialize<'de> for AmmoMeta {
     }
 }
 
+/// `meta`: an object, or `null` as absent.
 fn meta_option<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<AmmoMeta>, D::Error> {
-    AmmoMeta::deserialize(deserializer).map(Some)
+    Option::<AmmoMeta>::deserialize(deserializer)
+}
+
+/// A number with a default, where `null` is the default too.
+fn null_default<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
+    Ok(Option::<f64>::deserialize(deserializer)?.unwrap_or(1.0))
 }
 
 fn one() -> f64 {
@@ -137,7 +212,13 @@ pub struct AmmoRun {
 }
 
 impl Ammo {
-    /// Check the projectile and presentation data, naming any invalid field.
+    /// The path of a field of this round in an error: `ammo "<id>".<field>`, so a sentence
+    /// names the round and the field (`ammo "ball".mass_kg is -1; ...`).
+    fn field(&self, field: &str) -> String {
+        format!("ammo {:?}.{field}", self.id)
+    }
+
+    /// Check the card and the presentation data, naming the round and any invalid field.
     pub fn validate(&self) -> Result<(), WorldError> {
         let ctx = Ctx::WORLD;
         ctx.id("ammo.id", &self.id)?;
@@ -159,10 +240,57 @@ impl Ammo {
                 "the JSON object must be at most 4096 bytes",
             ));
         }
+        // A projectile flies: its card is required and checked as a launcher's is. Nothing
+        // flies from a blank or an inert round: the card is optional, and a number given is
+        // only kept (a finite number from 0 up).
+        if !self.fires.is_projectile() {
+            for (field, value) in [
+                ("muzzle_velocity_mps", self.muzzle_velocity_mps),
+                ("mass_kg", self.mass_kg),
+                ("ballistic_coefficient", self.ballistic_coefficient),
+                ("diameter_mm", self.diameter_mm),
+                ("tissue_depth_m", self.tissue_depth_m),
+            ] {
+                if let Some(value) = value
+                    && !(value.is_finite() && value >= 0.0)
+                {
+                    return Err(ctx.invalid(
+                        self.field(field),
+                        value,
+                        format!(
+                            "it must be a finite number from 0 up, or absent: nothing flies from \
+                             a round that fires {}",
+                            self.fires.name()
+                        ),
+                    ));
+                }
+            }
+            if self.tracer.is_some() {
+                return Err(ctx.invalid(
+                    self.field("tracer"),
+                    "set",
+                    format!(
+                        "nothing flies from a round that fires {}, so it has no tracer; leave \
+                         it out",
+                        self.fires.name()
+                    ),
+                ));
+            }
+            return self.validate_presentation();
+        }
+        let required = |field: &str, value: Option<f64>| match value {
+            Some(value) => Ok(value),
+            None => Err(ctx.invalid(
+                self.field(field),
+                "absent",
+                "it is required when fires is projectile (the default); give it, or set fires \
+                 to blank or none",
+            )),
+        };
         let launcher = Launcher {
-            muzzle_velocity_mps: self.muzzle_velocity_mps,
-            mass_kg: self.mass_kg,
-            ballistic_coefficient: self.ballistic_coefficient,
+            muzzle_velocity_mps: required("muzzle_velocity_mps", self.muzzle_velocity_mps)?,
+            mass_kg: required("mass_kg", self.mass_kg)?,
+            ballistic_coefficient: required("ballistic_coefficient", self.ballistic_coefficient)?,
             diameter_mm: self.diameter_mm,
             penetrator: self.penetrator,
             tissue_depth_m: self.tissue_depth_m,
@@ -178,36 +306,45 @@ impl Ammo {
                 expected,
             } => WorldError::Invalid {
                 entity,
-                field: field.replacen("launcher.", "ammo.", 1),
+                field: field.replacen("launcher.", &self.field(""), 1),
                 value,
-                expected: expected.replace("launcher.", "ammo."),
+                expected: expected.replace("launcher.", &self.field("")),
             },
             other => other,
         })?;
+        self.validate_presentation()
+    }
+
+    /// Checks the tracer, the tip colour and the case, whatever the round does when fired.
+    fn validate_presentation(&self) -> Result<(), WorldError> {
+        let ctx = Ctx::WORLD;
         if let Some(tracer) = &self.tracer {
-            color(ctx, "ammo.tracer.color", tracer.color)?;
+            color(ctx, &self.field("tracer.color"), tracer.color)?;
             if !tracer.ignite_m.is_finite() || tracer.ignite_m < 0.0 {
                 return Err(ctx.invalid(
-                    "ammo.tracer.ignite_m",
+                    self.field("tracer.ignite_m"),
                     tracer.ignite_m,
                     "it must be a finite number at least 0 metres",
                 ));
             }
             if !tracer.burnout_m.is_finite() || tracer.burnout_m <= tracer.ignite_m {
                 return Err(ctx.invalid(
-                    "ammo.tracer.burnout_m",
+                    self.field("tracer.burnout_m"),
                     tracer.burnout_m,
-                    "it must be a finite number greater than ammo.tracer.ignite_m",
+                    format!(
+                        "it must be a finite number greater than {}",
+                        self.field("tracer.ignite_m")
+                    ),
                 ));
             }
         }
         if let Some(tip) = self.tip_color {
-            color(ctx, "ammo.tip_color", tip)?;
+            color(ctx, &self.field("tip_color"), tip)?;
         }
         if let Some(case) = &self.case {
             if !is_asset_path(&case.asset) || !case.asset.ends_with(".glb") {
                 return Err(ctx.invalid(
-                    "ammo.case.asset",
+                    self.field("case.asset"),
                     &case.asset,
                     "it must be a relative pack path ending in .glb",
                 ));
@@ -215,12 +352,12 @@ impl Ammo {
             if let Some(node) = &case.node {
                 if node.is_empty() {
                     return Err(ctx.invalid(
-                        "ammo.case.node",
+                        self.field("case.node"),
                         "empty",
                         "it must be 1 to 64 characters long",
                     ));
                 }
-                ctx.text("ammo.case.node", node, 64)?;
+                ctx.text(self.field("case.node"), node, 64)?;
             }
         }
         Ok(())
@@ -297,6 +434,15 @@ pub fn validate_ammo_refs(launcher: &Launcher, catalog: &[Ammo]) -> Result<(), W
         }
     }
     Ok(())
+}
+
+impl Launcher {
+    /// Whether the launcher names ammunition: a default round, a loadout or a pattern. Only
+    /// then does a round's id enter what the simulation reports and hashes; a launcher
+    /// without fires as it always did.
+    pub fn names_ammo(&self) -> bool {
+        self.ammo.is_some() || self.loadout.is_some() || self.pattern.is_some()
+    }
 }
 
 /// Ammunition fired at `index` from a full magazine, or none if not specified or exhausted.

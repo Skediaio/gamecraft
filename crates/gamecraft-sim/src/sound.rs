@@ -372,7 +372,7 @@ pub fn crack_level_db(calibre_mm: f64, speed_mps: f64) -> f64 {
 
 /// A sound that started: what it is, who caused it, where it started and how loud it is at
 /// 1 m. For an impact the source is the shooter.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct SoundSource {
     /// What started it.
     pub kind: SoundKind,
@@ -384,6 +384,8 @@ pub struct SoundSource {
     pub level_db: f64,
     /// The tick it started in.
     pub tick: u64,
+    /// The ammunition the shot named, while its launcher names any: a shot only.
+    pub round: Option<String>,
 }
 
 /// A sound of the last ticks as it reaches a point ([`crate::Sim::audible`]).
@@ -672,6 +674,7 @@ fn reaches(
             direction_deg: yaw_of(source.point[0] - at[0], source.point[2] - at[2]),
             distance_band: (source.kind == SoundKind::Shot).then(|| DistanceBand::of(distance_m)),
             miss_m: None,
+            round: source.round.clone(),
         },
     ))
 }

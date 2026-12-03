@@ -87,6 +87,15 @@ divergence too, never a crash. Without `to_tick` the final tick and hash are com
 it; a step that crosses it is cut short (`sim.step {ticks}` up to it). Bisecting a bug is then:
 replay to the middle, look at `sim.state`, halve.
 
+A journal embeds the document, not what a host hands a simulation: the measured models and
+sockets, the ammunition the launchers name (`ballistics.md`, *The round in the shot*, 2026-12-02).
+`Journal::replay` runs in a bare session, so a journal of a world whose shots need the catalog
+diverges where the first shot is refused (`sim.fire` failed in the replay, it names the round).
+A host that has the data replays with `Journal::replay_in`, in a session it set up on the
+journal's world with the data set again (`Session::set_model_nodes`, `set_ammo_catalog`): that
+replay ends on the recorded hash. `gamecraft-cli replay` reads a file and has no project, so it
+replays bare. Open: embedding what the host handed over in the journal's head.
+
 ### Where it lives
 
 The engine (L3) records and replays (`gamecraft_engine::journal`), with no files: `journal.get`

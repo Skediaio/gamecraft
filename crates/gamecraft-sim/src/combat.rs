@@ -15,6 +15,14 @@
 //!   [`crate::AIM_DISPERSION_SHARE`] of what is left (the same draw in a narrower cone), from
 //!   the world's seeded stream forked by [`LABEL_DISPERSION`], the launcher's entity id and
 //!   its shot number. The shooter's own motion is not added.
+//! - **The round in the shot** (`docs/design/ballistics.md`, *The round in the shot*). A
+//!   launcher that names ammunition (`ammo`, `loadout`, `pattern`) fires the round
+//!   [`gamecraft_world::round_at`] gives for its magazine's next shot, a card of the catalog
+//!   the host handed the world ([`gamecraft_world::World::set_ammo_catalog`]): the projectile
+//!   flies with the round's numbers instead of the launcher's own. A round that fires `blank`
+//!   gives the report of a shot without a projectile; one that fires `none` makes the pull a
+//!   dry one and the action cycles it out. A launcher that names no ammunition, and a shot
+//!   the launcher names no round for, fly and hash as they always did.
 //! - **Hearing.** In a world without `sound` settings: every character but the shooter whose
 //!   eyes are within `sound_range_m` of the muzzle, and that is not down, hears the shot: a
 //!   `heard` event ([`heard_within`]). In a world with them the shot is a sound of a level
@@ -58,7 +66,10 @@
 
 use gamecraft_math::{Portable, Rng, deg_to_rad, yaw_forward};
 use gamecraft_world::limits::MAX_COORDINATE_M;
-use gamecraft_world::{Entity, EntityId, Environment, Fragmentation, HeightField, Launcher, World};
+use gamecraft_world::{
+    AmmoCase, Entity, EntityId, Environment, Fires, Fragmentation, HeightField, Launcher, Tracer,
+    World, round_at,
+};
 use serde::Serialize;
 
 use std::collections::BTreeMap;
@@ -128,6 +139,110 @@ pub struct Projectile {
     /// first took its stability, and each numbers its random draws. Part of the state hash
     /// once it is not 0.
     pub turns: u32,
+    /// The ammunition its launcher named for this shot, when it names a round for it: part
+    /// of the state hash then, and only then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub round: Option<String>,
+    /// Where it left the muzzle, world metres: the tracer is measured from here. Not part of
+    /// the state hash (it follows from the shot, which a journal replays).
+    pub muzzle: [f64; 3],
+    /// The tracer it shows, from its round ([`Tracer::ignite_m`] to [`Tracer::burnout_m`] from
+    /// the muzzle); `None` draws none of its own. Not part of the state hash.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tracer: Option<Tracer>,
+}
+
+/// How much of its flight a tracer shows behind its head, seconds: at 800 m/s about 32 m.
+pub const TRACER_STREAK_S: f64 = 0.04;
+
+/// The streak a picture draws of a projectile in flight: a short line behind its head.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Streak {
+    /// The tail, world metres.
+    pub from: [f64; 3],
+    /// The head, world metres.
+    pub to: [f64; 3],
+    /// Seconds since the projectile was fired.
+    pub age_s: f64,
+    /// The colour of the round's tracer, linear RGB; `None` for the streak every projectile
+    /// of a launcher that names no ammunition draws, in the picture's own colour.
+    pub color: Option<[f64; 3]>,
+}
+
+impl Projectile {
+    /// The streak a picture draws of it `ahead_s` seconds from its last tick (between two
+    /// ticks, as the characters are drawn), `streak_s` of flight long at most: the round's
+    /// tracer between its ignition and its burnout, measured in a straight line from the
+    /// muzzle; the ordinary streak of a shot the launcher named no round for; `None` for a
+    /// round without a tracer (nothing shows of it) and before its tracer ignites or after it
+    /// burnt out.
+    pub fn streak(&self, ahead_s: f64, streak_s: f64) -> Option<Streak> {
+        let [px, py, pz] = self.position;
+        let [vx, vy, vz] = self.velocity;
+        let at = |t: f64| [px + vx * t, py + vy * t, pz + vz * t];
+        let head = at(ahead_s);
+        let age_s = self.age_s + ahead_s;
+        let shown = streak_s.min(age_s).max(0.0);
+        // A young round's streak reaches back to its birth: from the muzzle, exactly (the
+        // round was faster then, so a line back along today's speed would stop short of it).
+        let tail = if shown >= age_s {
+            self.muzzle
+        } else {
+            at(ahead_s - shown)
+        };
+        let tracer = match (&self.round, &self.tracer) {
+            // A launcher's own shot: the streak every projectile drew before ammunition.
+            (None, _) => {
+                return (tail != head).then_some(Streak {
+                    from: tail,
+                    to: head,
+                    age_s,
+                    color: None,
+                });
+            }
+            (Some(_), None) => return None,
+            (Some(_), Some(tracer)) => tracer,
+        };
+        // The burning stretch: from the muzzle, in a straight line (the path bends by a
+        // centimetre over the longest burnout).
+        let [mx, my, mz] = self.muzzle;
+        let toward = |p: [f64; 3]| {
+            let d = [p[0] - mx, p[1] - my, p[2] - mz];
+            let length = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+            (length.is_finite() && length > 0.0).then_some((d, length))
+        };
+        let (head_d, head_len) = toward(head)?;
+        // The tail is at the muzzle for a round younger than a streak: no direction of its
+        // own, so the head's line says where the ignition is.
+        let (tail_d, tail_len) = toward(tail).unwrap_or(([0.0; 3], 0.0));
+        let far = head_len.min(tracer.burnout_m);
+        let near = tail_len.max(tracer.ignite_m);
+        if !far.is_finite() || !near.is_finite() || far <= near {
+            return None;
+        }
+        let along = |d: [f64; 3], length: f64, at: f64| {
+            let share = at / length;
+            [mx + d[0] * share, my + d[1] * share, mz + d[2] * share]
+        };
+        let to = if far < head_len {
+            along(head_d, head_len, far)
+        } else {
+            head
+        };
+        let from = if tail_len == 0.0 {
+            along(head_d, head_len, near)
+        } else if near > tail_len {
+            along(tail_d, tail_len, near)
+        } else {
+            tail
+        };
+        (from != to).then_some(Streak {
+            from,
+            to,
+            age_s,
+            color: Some(tracer.color),
+        })
+    }
 }
 
 /// Whether a flag is off: only an on flag is written.
@@ -176,15 +291,33 @@ impl Magazine {
 
     /// Whether the shot that emptied the magazine started a reload.
     pub(crate) fn shoot(&mut self, launcher: &Launcher) -> Fired {
+        self.count(launcher, Fired::FIRE)
+    }
+
+    /// The same count for a round that is cycled out of the chamber without a shot (an
+    /// inert round, [`Fires::None`]): a dry pull, and the reload when it was the last.
+    pub(crate) fn cycle_out(&mut self, launcher: &Launcher) -> Fired {
+        self.count(launcher, Fired::DRY)
+    }
+
+    /// The index of the round this magazine fires next, from a full one: how many of its
+    /// rounds went before.
+    pub(crate) fn next_round(&self, launcher: &Launcher) -> u32 {
+        launcher.magazine.saturating_sub(self.left)
+    }
+
+    /// Takes one round off the magazine for what the launcher did (`fired`), and says whether
+    /// the magazine ran empty: the reload that refills it then begins.
+    fn count(&mut self, launcher: &Launcher, fired: Fired) -> Fired {
         self.left = self.left.saturating_sub(1);
         self.shots = self.shots.saturating_add(1);
         if self.left == 0 {
             self.reloading = true;
             self.ready_in_s = launcher.reload_s.max(launcher.rate_s);
-            Fired::FIRE.with(Fired::RELOAD)
+            fired.with(Fired::RELOAD)
         } else {
             self.ready_in_s = launcher.rate_s;
-            Fired::FIRE
+            fired
         }
     }
 }
@@ -293,8 +426,124 @@ pub(crate) struct Shot {
     pub(crate) elevation_deg: f64,
 }
 
-/// The projectile of `shot` from `launcher`.
-pub(crate) fn launch(world: &World, launcher: &Launcher, shot: &Shot) -> Projectile {
+/// What a shot flies with: the launcher's own numbers, or the card of the round it names.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Card {
+    pub(crate) muzzle_velocity_mps: f64,
+    pub(crate) mass_kg: f64,
+    pub(crate) ballistic_coefficient: f64,
+    pub(crate) diameter_mm: Option<f64>,
+    pub(crate) penetrator: f64,
+    pub(crate) tissue_depth_m: Option<f64>,
+    pub(crate) fragmentation: Option<Fragmentation>,
+    /// The tracer the round shows, if any.
+    pub(crate) tracer: Option<Tracer>,
+}
+
+impl Card {
+    /// The launcher's own card: what it fires when it names no ammunition.
+    pub(crate) fn of(launcher: &Launcher) -> Card {
+        Card {
+            muzzle_velocity_mps: launcher.muzzle_velocity_mps,
+            mass_kg: launcher.mass_kg,
+            ballistic_coefficient: launcher.ballistic_coefficient,
+            diameter_mm: launcher.diameter_mm,
+            penetrator: launcher.penetrator,
+            tissue_depth_m: launcher.tissue_depth_m,
+            fragmentation: launcher.fragmentation.clone(),
+            tracer: None,
+        }
+    }
+}
+
+/// The round a ready launcher fires next, by its magazine's count.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Round {
+    /// The launcher's own projectile: it names no ammunition, or no round for this shot.
+    Own,
+    /// A projectile of the catalog: what it flies with, and the case it leaves.
+    Flies(Card, Option<AmmoCase>),
+    /// A blank: the report of a shot, nothing that flies. Its case is left all the same.
+    Blank(Option<AmmoCase>),
+    /// An inert round: the pull is dry, and the action cycles it out whole.
+    Inert(Option<AmmoCase>),
+    /// The launcher names a round the host handed no card of: nothing happens.
+    Unknown(String),
+}
+
+/// Which round `launcher` fires at `index` of a full magazine ([`Magazine::next_round`],
+/// [`round_at`]): the catalog's card where the launcher names a round and the world has it.
+pub(crate) fn round_of_at(world: &World, launcher: &Launcher, index: u32) -> Round {
+    let Some(id) = round_at(launcher, index) else {
+        return Round::Own;
+    };
+    let Some(ammo) = world.ammo(id) else {
+        return Round::Unknown(id.to_string());
+    };
+    let case = ammo.case.clone();
+    match ammo.fires {
+        Fires::Projectile => {
+            // The card of a round the host kept is whole (`World::set_ammo_catalog` drops
+            // any other); a round without one is refused as unknown all the same.
+            match (
+                ammo.muzzle_velocity_mps,
+                ammo.mass_kg,
+                ammo.ballistic_coefficient,
+            ) {
+                (Some(muzzle_velocity_mps), Some(mass_kg), Some(ballistic_coefficient)) => {
+                    Round::Flies(
+                        Card {
+                            muzzle_velocity_mps,
+                            mass_kg,
+                            ballistic_coefficient,
+                            diameter_mm: ammo.diameter_mm,
+                            penetrator: ammo.penetrator,
+                            tissue_depth_m: ammo.tissue_depth_m,
+                            fragmentation: ammo.fragmentation.clone(),
+                            tracer: ammo.tracer.clone(),
+                        },
+                        case,
+                    )
+                }
+                _ => Round::Unknown(id.to_string()),
+            }
+        }
+        Fires::Blank => Round::Blank(case),
+        Fires::None => Round::Inert(case),
+    }
+}
+
+/// What a trigger pull on a ready launcher did ([`try_fire`]).
+#[derive(Debug, PartialEq)]
+pub(crate) enum Pulled {
+    /// A projectile left the muzzle.
+    Projectile(Box<Projectile>),
+    /// A blank: the report of a shot without a projectile.
+    Blank,
+    /// An inert round: a dry pull that cycled it out of the chamber.
+    Cycled,
+}
+
+/// A trigger pull on a ready launcher: what it did, what the magazine says of it, the round
+/// it named (if any) and the case that round leaves (if any).
+#[derive(Debug, PartialEq)]
+pub(crate) struct PulledShot {
+    pub(crate) pulled: Pulled,
+    pub(crate) fired: Fired,
+    /// The ammunition the launcher named for this shot; `None` when it names none.
+    pub(crate) round: Option<String>,
+    /// The case asset of that round, when it has one: what the ejected case is drawn with.
+    pub(crate) case: Option<AmmoCase>,
+}
+
+/// The projectile of `shot` from `launcher`, flying with `card`.
+pub(crate) fn launch(
+    world: &World,
+    launcher: &Launcher,
+    shot: &Shot,
+    card: &Card,
+    round: Option<String>,
+) -> Projectile {
     let mut rng = Rng::new(world.seed)
         .fork(LABEL_DISPERSION)
         .fork(shot.shooter.0)
@@ -317,24 +566,27 @@ pub(crate) fn launch(world: &World, launcher: &Launcher, shot: &Shot) -> Project
     };
     let pitch = look + dp.to_degrees();
     let [dx, up, dz] = aim_direction(yaw, pitch);
-    let v = launcher.muzzle_velocity_mps;
+    let v = card.muzzle_velocity_mps;
     Projectile {
         id: shot.id,
         shooter: shot.shooter,
         position: shot.from,
         velocity: [dx * v, up * v, dz * v],
         age_s: 0.0,
-        mass_kg: launcher.mass_kg,
-        ballistic_coefficient: launcher.ballistic_coefficient,
+        mass_kg: card.mass_kg,
+        ballistic_coefficient: card.ballistic_coefficient,
         damage_per_joule: launcher.damage_per_joule,
         max_flight_s: launcher.max_flight_s,
-        diameter_mm: launcher.diameter_mm,
-        penetrator: launcher.penetrator,
-        tissue_depth_m: launcher.tissue_depth_m,
-        tissue_left_m: launcher.tissue_depth_m,
-        fragmentation: launcher.fragmentation.clone(),
+        diameter_mm: card.diameter_mm,
+        penetrator: card.penetrator,
+        tissue_depth_m: card.tissue_depth_m,
+        tissue_left_m: card.tissue_depth_m,
+        fragmentation: card.fragmentation.clone(),
         fragmented: false,
         turns: 0,
+        round,
+        muzzle: shot.from,
+        tracer: card.tracer.clone(),
     }
 }
 
@@ -359,28 +611,64 @@ impl<'a> Field<'a> {
     }
 }
 
-/// Fires `launcher` of `shooter` if it is ready: the projectile and what the launcher did
-/// ([`Fired`]); the magazine counts the shot. The sound of the shot is the simulation's to
-/// spread ([`crate::sound`]). `shot` says
+/// Fires `launcher` of `shooter` if it is ready: what it did and what the magazine says of
+/// it ([`PulledShot`]), or the id of the round it names that the host handed no card of
+/// (`Err`), or `None` when it is not ready. The round is the launcher's own or one its
+/// magazine names ([`round_of`]): a projectile flies, a blank is reported without one, an
+/// inert round is cycled out whole. The sound of the shot is the simulation's to spread
+/// ([`crate::sound`]). `shot` says
 /// where it leaves (its bore), along what aim, with what spread, whether its shooter aims
 /// down its sights and how far its zero raises the bore; its `number` is replaced by the
-/// magazine's shot number, which numbers the dispersion's draw. `None` when it is not ready.
+/// magazine's shot number, which numbers the dispersion's draw.
 pub(crate) fn try_fire(
     field: &Field,
     shooter: &Entity,
     launcher: &Launcher,
     magazine: &mut Magazine,
     mut shot: Shot,
-) -> Option<(Projectile, Fired)> {
+) -> Option<Result<PulledShot, String>> {
     if !magazine.ready() {
         return None;
     }
-    let world = field.world;
     shot.number = magazine.shots;
     shot.shooter = shooter.id;
-    let projectile = launch(world, launcher, &shot);
-    let fired = magazine.shoot(launcher);
-    Some((projectile, fired))
+    let world = field.world;
+    // The round the magazine names for this shot, by its count before the shot takes one.
+    let index = magazine.next_round(launcher);
+    let round = round_at(launcher, index).map(str::to_owned);
+    let (pulled, fired, case) = match round_of_at(world, launcher, index) {
+        Round::Own => (
+            Pulled::Projectile(Box::new(launch(
+                world,
+                launcher,
+                &shot,
+                &Card::of(launcher),
+                None,
+            ))),
+            magazine.shoot(launcher),
+            None,
+        ),
+        Round::Flies(card, case) => (
+            Pulled::Projectile(Box::new(launch(
+                world,
+                launcher,
+                &shot,
+                &card,
+                round.clone(),
+            ))),
+            magazine.shoot(launcher),
+            case,
+        ),
+        Round::Blank(case) => (Pulled::Blank, magazine.shoot(launcher), case),
+        Round::Inert(case) => (Pulled::Cycled, magazine.cycle_out(launcher), case),
+        Round::Unknown(id) => return Some(Err(id)),
+    };
+    Some(Ok(PulledShot {
+        pulled,
+        fired,
+        round,
+        case,
+    }))
 }
 
 /// How the substep of a projectile finds the characters its segment may hit.
@@ -402,6 +690,7 @@ pub(crate) fn heard_within(
     shooter: EntityId,
     point: [f64; 3],
     range_m: f64,
+    round: Option<String>,
 ) -> Vec<EventKind> {
     let mut out = Vec::new();
     let world = field.world;
@@ -432,6 +721,7 @@ pub(crate) fn heard_within(
                 direction_deg: None,
                 distance_band: None,
                 miss_m: None,
+                round: round.clone(),
             });
         }
     }
