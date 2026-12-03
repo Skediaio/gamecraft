@@ -232,7 +232,10 @@ impl InventoryFrame {
         };
         for pane in [&self.view.own, &self.view.other] {
             pane.ground.iter().for_each(&mut add);
-            pane.slots.iter().flat_map(|s| s.items.iter()).for_each(&mut add);
+            pane.slots
+                .iter()
+                .flat_map(|s| s.items.iter())
+                .for_each(&mut add);
         }
         self.view.moving.iter().for_each(|m| add(&m.item));
         out
@@ -444,25 +447,39 @@ fn text_at(
     if max_w <= 0.0 || text.is_empty() {
         return 0.0;
     }
-    let galley =
-        painter.layout_no_wrap(clipped(text), FontId::proportional(caps * EM_OVER_CAPS), color);
+    let galley = painter.layout_no_wrap(
+        clipped(text),
+        FontId::proportional(caps * EM_OVER_CAPS),
+        color,
+    );
     let at = Pos2::new(x, mid_y - galley.size().y * 0.5);
     let width = galley.size().x;
     let clip = Rect::from_min_size(
         Pos2::new(x, mid_y - caps * 2.0),
         Vec2::new(max_w, caps * 4.0),
     );
-    painter.with_clip_rect(clip.intersect(painter.clip_rect())).galley(at, galley, color);
+    painter
+        .with_clip_rect(clip.intersect(painter.clip_rect()))
+        .galley(at, galley, color);
     width.min(max_w)
 }
 
 /// Text placed at its right edge `right`, centred on `mid_y`.
-fn text_right(painter: &egui::Painter, text: &str, (right, mid_y): (f32, f32), caps: f32, color: Color32) -> f32 {
+fn text_right(
+    painter: &egui::Painter,
+    text: &str,
+    (right, mid_y): (f32, f32),
+    caps: f32,
+    color: Color32,
+) -> f32 {
     if text.is_empty() {
         return 0.0;
     }
-    let galley =
-        painter.layout_no_wrap(clipped(text), FontId::proportional(caps * EM_OVER_CAPS), color);
+    let galley = painter.layout_no_wrap(
+        clipped(text),
+        FontId::proportional(caps * EM_OVER_CAPS),
+        color,
+    );
     let width = galley.size().x;
     painter.galley(
         Pos2::new(right - width, mid_y - galley.size().y * 0.5),
@@ -487,14 +504,17 @@ pub fn slot_label(slot: &gamecraft_project::inventory_ui::SlotView) -> String {
 
 /// What the right of an item's row says: a magazine's feel or rounds, then its mass.
 pub fn item_detail(item: &ItemView) -> String {
-    let mut parts: Vec<String> = Vec::new();
-    if let (Some(r), Some(c)) = (item.rounds, item.capacity) {
-        parts.push(format!("{r}/{c}"));
-    } else if let Some(feel) = &item.feel {
-        parts.push(feel.clone());
-    }
+    let mut parts: Vec<String> = item_state(item).into_iter().collect();
     parts.push(format!("{:.2} kg", item.mass_kg));
     parts.join("   ")
+}
+
+/// A magazine's rounds (where the profile shows them) or its weight by feel.
+fn item_state(item: &ItemView) -> Option<String> {
+    match (item.rounds, item.capacity) {
+        (Some(r), Some(c)) => Some(format!("{r}/{c}")),
+        _ => item.feel.clone(),
+    }
 }
 
 /// The name an item's row says: its count of a stack, its name, and whether it is in the hands.
@@ -592,7 +612,8 @@ pub fn paint(
         );
         text_right(
             painter,
-            &format!("{:.2} kg", view.mass_kg),
+            // `+ 0.0` turns a sum of nothing (-0.0) into 0.
+            &format!("{:.2} kg", view.mass_kg + 0.0),
             (whole.x + whole.w - caps, title_mid),
             caps,
             dim,
@@ -628,15 +649,27 @@ pub fn paint(
         painter.rect_stroke(
             b.area.rect(),
             3.0,
-            Stroke::new(if over { 2.0 } else { 1.0 }, if over { highlight } else { dim }),
+            Stroke::new(
+                if over { 2.0 } else { 1.0 },
+                if over { highlight } else { dim },
+            ),
             StrokeKind::Inside,
         );
-        let empty = find_slot(&frame.view, &b.target).is_none_or(|s| s.items.is_empty());
-        if empty {
-            let label = find_slot(&frame.view, &b.target).map_or(b.target.slot.clone(), slot_label);
+        // The slot's name just above its box, and "empty" in it while it is.
+        let slot = find_slot(&frame.view, &b.target);
+        let label = slot.map_or(b.target.slot.replace('_', " "), slot_label);
+        text_at(
+            painter,
+            &label,
+            (b.area.x + caps * 0.2, b.area.y - caps * 0.75),
+            caps * 0.75,
+            text,
+            b.area.w,
+        );
+        if slot.is_none_or(|s| s.items.is_empty()) {
             text_at(
                 painter,
-                &label,
+                "empty",
                 (b.area.x + caps * 0.4, b.area.y + b.area.h * 0.5),
                 caps * 0.8,
                 dim,
@@ -696,10 +729,38 @@ pub fn paint(
                 }
                 let side = (row.area.h * 0.8).min(row_h * 0.8);
                 let icon = Rect::from_min_size(Pos2::new(x, mid - side * 0.5), Vec2::splat(side));
-                draw_icon(painter, shown, icon, image, dim, if dragged { 0.4 } else { 1.0 });
-                let detail = item_detail(shown);
-                let used = text_right(painter, &detail, (right, mid), caps * 0.8, dim);
+                draw_icon(
+                    painter,
+                    shown,
+                    icon,
+                    image,
+                    dim,
+                    if dragged { 0.4 } else { 1.0 },
+                );
                 let name_x = icon.max.x + caps * 0.5;
+                // The name keeps at least half the row: a long detail drops the mass, then
+                // keeps only the mass.
+                let room = (right - name_x - caps) * 0.5;
+                let fits = |t: &str| {
+                    painter
+                        .layout_no_wrap(
+                            clipped(t),
+                            FontId::proportional(caps * 0.8 * EM_OVER_CAPS),
+                            dim,
+                        )
+                        .size()
+                        .x
+                        <= room
+                };
+                let detail = [
+                    item_detail(shown),
+                    item_state(shown).unwrap_or_default(),
+                    format!("{:.2} kg", shown.mass_kg),
+                ]
+                .into_iter()
+                .find(|t| !t.is_empty() && fits(t))
+                .unwrap_or_default();
+                let used = text_right(painter, &detail, (right, mid), caps * 0.8, dim);
                 text_at(
                     painter,
                     &item_label(shown),
@@ -808,7 +869,12 @@ fn draw_icon(
             );
         }
         _ => {
-            painter.rect_stroke(rect.shrink(rect.width() * 0.15), 2.0, Stroke::new(1.0, fallback), StrokeKind::Inside);
+            painter.rect_stroke(
+                rect.shrink(rect.width() * 0.15),
+                2.0,
+                Stroke::new(1.0, fallback),
+                StrokeKind::Inside,
+            );
         }
     }
 }
@@ -924,10 +990,18 @@ mod tests {
         v.other.ground = (0..200).map(|i| item(100 + i, "Thing")).collect();
         let placed = place(&v, None, [640.0, 360.0]);
         let content = placed.pane_area(Pane::Other).unwrap();
-        let other: Vec<&Row> = placed.rows.iter().filter(|r| r.pane == Pane::Other).collect();
+        let other: Vec<&Row> = placed
+            .rows
+            .iter()
+            .filter(|r| r.pane == Pane::Other)
+            .collect();
         assert!(other.len() < 200);
         assert!(matches!(other.last().unwrap().kind, RowKind::More(_)));
-        assert!(other.iter().all(|r| r.area.y + r.area.h <= content.y + content.h + 0.5));
+        assert!(
+            other
+                .iter()
+                .all(|r| r.area.y + r.area.h <= content.y + content.h + 0.5)
+        );
     }
 
     #[test]

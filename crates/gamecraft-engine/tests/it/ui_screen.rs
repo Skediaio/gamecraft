@@ -135,7 +135,9 @@ fn moves_on_the_screen_journal_exactly_what_the_commands_do() {
     assert_eq!(state["moving"], json!([]));
 
     // `take` on the body's grenade: the first own slot that takes it (the hands).
-    screen.ui_apply(&ScreenOp::Take { item: grenade_b }).unwrap();
+    screen
+        .ui_apply(&ScreenOp::Take { item: grenade_b })
+        .unwrap();
     run(
         &mut agent,
         "inventory.move",
@@ -154,7 +156,9 @@ fn moves_on_the_screen_journal_exactly_what_the_commands_do() {
     for s in [&mut screen, &mut agent] {
         step(s, 60);
     }
-    screen.ui_apply(&ScreenOp::Activate { item: rifle_b }).unwrap();
+    screen
+        .ui_apply(&ScreenOp::Activate { item: rifle_b })
+        .unwrap();
     run(
         &mut agent,
         "inventory.move",
@@ -177,7 +181,11 @@ fn moves_on_the_screen_journal_exactly_what_the_commands_do() {
         "ui.act",
         json!({"op": "drop", "item": "Grenade B"}),
     );
-    assert_eq!(acted["sent"][0]["command"], json!("inventory.drop"), "{acted}");
+    assert_eq!(
+        acted["sent"][0]["command"],
+        json!("inventory.drop"),
+        "{acted}"
+    );
     run(
         &mut agent,
         "inventory.drop",
@@ -215,7 +223,11 @@ fn the_screen_closes_when_the_body_goes_out_of_reach() {
     );
     let hash_open = hash(&mut s);
     run(&mut s, "ui.close", json!({}));
-    assert_eq!(hash(&mut s), hash_open, "the screen is no part of the state");
+    assert_eq!(
+        hash(&mut s),
+        hash_open,
+        "the screen is no part of the state"
+    );
     run(
         &mut s,
         "ui.open",
@@ -239,7 +251,10 @@ fn the_screen_closes_when_the_body_goes_out_of_reach() {
     let x = marine["position"][0].as_f64().unwrap();
     let z = marine["position"][2].as_f64().unwrap();
     let away = ((x - 1.5) * (x - 1.5) + z * z).sqrt();
-    assert!(away > 1.6, "it closed only once the Marine walked off: {away} m");
+    assert!(
+        away > 1.6,
+        "it closed only once the Marine walked off: {away} m"
+    );
     // A closed screen takes no operations.
     assert!(s.ui_apply(&ScreenOp::TakeAll).is_err());
     // And opening it again from there is refused, naming `other`.
@@ -278,7 +293,10 @@ fn the_panes_show_the_tree_the_ground_and_a_magazine_by_feel() {
     // The vest's pouches follow the vest's slot, one level deeper; the pack's slot follows
     // the back.
     let at = |name: &str| slots.iter().position(|(n, _)| n == name).unwrap();
-    assert!(at("armour") < at("mag_1") && at("mag_1") < at("primary"), "{slots:?}");
+    assert!(
+        at("armour") < at("mag_1") && at("mag_1") < at("primary"),
+        "{slots:?}"
+    );
     assert_eq!(slots[at("mag_1")].1, 1);
     assert_eq!(slots[at("main")].1, 1);
     // The body's rig is listed (taking it is refused, but its pouches are free).
@@ -307,7 +325,11 @@ fn the_panes_show_the_tree_the_ground_and_a_magazine_by_feel() {
 
     // A magazine with rounds is told by feel in the words of the HUD profile, never counted.
     let mut s = common::with_inventory(false);
-    run(&mut s, "ui.open", json!({"screen": "inventory", "for": "Scout"}));
+    run(
+        &mut s,
+        "ui.open",
+        json!({"screen": "inventory", "for": "Scout"}),
+    );
     let state = run(&mut s, "ui.state", json!({}));
     let pouch = &state["panes"]["own"]["slots"][0];
     assert_eq!(pouch["slot"], json!("pouch"));

@@ -69,7 +69,8 @@ impl Game {
             return;
         };
         if let Err(why) = self.session_mut().ui_open(player, None) {
-            self.told.push(format!("The inventory does not open: {why}"));
+            self.told
+                .push(format!("The inventory does not open: {why}"));
         }
         self.inventory = InventoryScreen {
             cursor: self.inventory.cursor,
@@ -227,7 +228,11 @@ impl Game {
         if !(size[0] > 0.0 && size[1] > 0.0) {
             return None;
         }
-        Some(place(&view, layout.as_deref(), [size[0] as f32, size[1] as f32]))
+        Some(place(
+            &view,
+            layout.as_deref(),
+            [size[0] as f32, size[1] as f32],
+        ))
     }
 
     /// What the renderer draws of the screen on a picture of `width` x `height` pixels, with the
@@ -243,11 +248,7 @@ impl Game {
             view: Arc::new(view),
             layout: self.session().inventory_layout(),
             pointer: cursor_px(&self.inventory).map(|p| [p[0] as f32, p[1] as f32]),
-            dragging: self
-                .inventory
-                .drag
-                .filter(|d| d.moved)
-                .map(|d| d.item),
+            dragging: self.inventory.drag.filter(|d| d.moved).map(|d| d.item),
         })
     }
 

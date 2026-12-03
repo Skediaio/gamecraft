@@ -1,0 +1,16 @@
+{
+  "id": "radio_a",
+  "name": "Radio A",
+  "components": [
+    {
+      "type": "item",
+      "mass_kg": 1.2,
+      "volume_l": 2.0,
+      "tags": [
+        "radio"
+      ],
+      "icon": "ui/inventory/radio.png",
+      "pickup_prompt": "Take"
+    }
+  ]
+}

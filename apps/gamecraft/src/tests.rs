@@ -4884,7 +4884,10 @@ fn a_drag_on_the_screen_sends_the_move_an_agent_would() {
     game.input(Input::MouseLeft, true);
     let (x, y) = logical(to);
     game.cursor(x, y, 640.0, 360.0);
-    assert_eq!(game.inventory_frame(1280, 720).unwrap().dragging, Some(rifle));
+    assert_eq!(
+        game.inventory_frame(1280, 720).unwrap().dragging,
+        Some(rifle)
+    );
     game.input(Input::MouseLeft, false);
     // The move is the agent's command, `who` the player, in the journal as sent.
     let journal = game.session().journal().unwrap().entries.clone();

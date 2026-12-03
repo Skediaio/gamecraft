@@ -132,7 +132,11 @@ impl Session {
     /// What the inventory screen of `who` with `other` would show now, open or not: what a
     /// picture of it draws (`view.render {ui}`). The open screen's refusal shows when it is
     /// that screen.
-    pub fn ui_view_for(&self, who: EntityId, other: Option<EntityId>) -> Result<ScreenView, String> {
+    pub fn ui_view_for(
+        &self,
+        who: EntityId,
+        other: Option<EntityId>,
+    ) -> Result<ScreenView, String> {
         check_open(self.current_world(), who, other)?;
         let open = self
             .ui
@@ -145,8 +149,10 @@ impl Session {
         Ok(view)
     }
 
-    /// The images the inventory screen may show, paths inside `assets/`: the layout's and
-    /// every item icon of the world and its prefabs. What a host hands the renderer.
+    /// The images the inventory screen may show, paths inside `assets/`: the layout's and the
+    /// item icons of the world's prefabs, without a walk of the world. What a host hands the
+    /// renderer; an entity's own icon is handed over with the entity (the host's walk of what
+    /// changed).
     pub fn ui_images(&self) -> Vec<String> {
         let mut out: Vec<String> = self
             .ui
@@ -155,15 +161,12 @@ impl Session {
             .map(|l| l.images().into_iter().map(str::to_string).collect())
             .unwrap_or_default();
         let world = self.current_world();
-        let icons = world
-            .entities()
-            .filter_map(|e| e.item().and_then(|i| i.icon.clone()))
-            .chain(world.prefabs.iter().filter_map(|p| {
-                p.components.iter().find_map(|c| match c {
-                    gamecraft_world::Component::Item(i) => i.icon.clone(),
-                    _ => None,
-                })
-            }));
+        let icons = world.prefabs.iter().filter_map(|p| {
+            p.components.iter().find_map(|c| match c {
+                gamecraft_world::Component::Item(i) => i.icon.clone(),
+                _ => None,
+            })
+        });
         for icon in icons {
             if !out.contains(&icon) {
                 out.push(icon);
@@ -347,7 +350,9 @@ fn check_open(world: &World, who: EntityId, other: Option<EntityId>) -> Result<(
         ));
     }
     if player.is_down() {
-        return Err(format!("`for`: character {who} is down and acts on nothing"));
+        return Err(format!(
+            "`for`: character {who} is down and acts on nothing"
+        ));
     }
     if let Some(other) = other {
         if other == who {
@@ -553,8 +558,16 @@ fn screen_view(
 
 /// The first slot of `container` among `names` that takes `item` now; else the first of them
 /// (its refusal then says why), `None` for no names.
-fn slot_for(world: &World, item: EntityId, container: EntityId, names: &[String]) -> Option<String> {
-    let units = world.entity(item).and_then(Entity::item).map_or(1, |i| i.count);
+fn slot_for(
+    world: &World,
+    item: EntityId,
+    container: EntityId,
+    names: &[String],
+) -> Option<String> {
+    let units = world
+        .entity(item)
+        .and_then(Entity::item)
+        .map_or(1, |i| i.count);
     names
         .iter()
         .find(|name| world.check_stow(item, container, name, units).is_ok())
@@ -586,7 +599,10 @@ fn plan(
                     return Ok(Vec::new());
                 }
                 if on_ground {
-                    return Ok(vec![("inventory.pickup", json!({"who": who, "item": item}))]);
+                    return Ok(vec![(
+                        "inventory.pickup",
+                        json!({"who": who, "item": item}),
+                    )]);
                 }
                 let container = world
                     .entity(open.who)
@@ -731,13 +747,9 @@ fn open_spec() -> CommandSpec {
          (ui.state's `closed` says why). Refused, naming the parameter, for a character without \
          a container or down, and for another container out of reach or not lootable.",
         vec![
-            param(
-                "screen",
-                T::String,
-                "The screen to open: \"inventory\".",
-            )
-            .required()
-            .allowed(&SCREENS),
+            param("screen", T::String, "The screen to open: \"inventory\".")
+                .required()
+                .allowed(&SCREENS),
             param(
                 "for",
                 T::Entity,
@@ -857,12 +869,8 @@ fn act_spec() -> CommandSpec {
                 T::Object,
                 "For move: the slot, {\"container\": id or name, \"slot\": name}.",
             ),
-            param(
-                "pane",
-                T::String,
-                "For to_pane: \"own\" or \"other\".",
-            )
-            .allowed(&["own", "other"]),
+            param("pane", T::String, "For to_pane: \"own\" or \"other\".")
+                .allowed(&["own", "other"]),
         ],
         "{sent: [{command, params, ok, result | error}], refusal: {reason, text, message, item} \
          | null}",
@@ -879,12 +887,13 @@ fn act(session: &mut Session, p: Params<'_>) -> Result<Value, CommandError> {
     }
     if let Some(Value::Object(to)) = map.get("to").cloned() {
         let inner = Params::new(Some(&to));
-        let container = inner.entity("container", session.current_world()).map_err(|e| {
-            match e {
-                CommandError::Failed(m) => failed(format!("`to.container`: {m}")),
-                other => other,
-            }
-        })?;
+        let container =
+            inner
+                .entity("container", session.current_world())
+                .map_err(|e| match e {
+                    CommandError::Failed(m) => failed(format!("`to.container`: {m}")),
+                    other => other,
+                })?;
         if let Some(id) = container {
             let mut to = to.clone();
             to.insert("container".into(), json!(id.0));

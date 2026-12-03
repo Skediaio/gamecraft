@@ -1,0 +1,15 @@
+{
+  "id": "grenade_a",
+  "name": "Grenade A",
+  "components": [
+    {
+      "type": "item",
+      "mass_kg": 0.4,
+      "volume_l": 0.4,
+      "tags": [
+        "grenade"
+      ],
+      "icon": "ui/inventory/grenade.png"
+    }
+  ]
+}

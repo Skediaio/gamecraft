@@ -12,7 +12,7 @@ window draws. The engine ships one profile of its own, `builtin`.
 |---|---|
 | `gamecraft-project` (L2) | the profile types, parsing and validation (`hud.rs`), the evaluation of widgets against binding values (pure), the built-in profile (`hud_builtin.json`), the `hud` key of `pack.json` |
 | `gamecraft-engine` (L3) | the bindings (`hud_cmds.rs`: the character's state by name), what the HUD remembers of the last seconds, the commands `hud.list`, `hud.set`, `hud.state`, `hud.check` |
-| `gamecraft-render` (L4) | `hud.rs`: paints the evaluated widgets with egui over the frame and draws the screen effects as full-frame sprite quads under them; `ui.rs`: the small egui layer the HUD (and later the inventory screen) shares: a context per frame, pack images as textures, egui-wgpu painting into a live frame or a picture |
+| `gamecraft-render` (L4) | `hud.rs`: paints the evaluated widgets with egui over the frame and draws the screen effects as full-frame sprite quads under them; `ui.rs`: the small egui layer the HUD and the inventory screen share: a context per frame, pack images as textures, egui-wgpu painting into a live frame or a picture |
 | the window, `view.render` | hand the renderer `HudFrame` (profile + what each widget shows) every frame or picture |
 
 The chosen profile and the memory of the bindings are **outside the world, the state hash and the
@@ -105,8 +105,8 @@ The widgets are painted with egui (0.38; MIT/Apache-2.0), not a toolkit of our o
 an `egui::Context` headless (no window, no input) for one frame at one point to the pixel, and
 `egui-wgpu` paints the result over the live frame or over a picture's pixels; egui blends
 in gamma space, so a still is painted through a non-sRGB view of its texture, and egui-wgpu
-converts in its shader on the window's sRGB surface. The window and `view.render` run the same code. Input (egui-winit)
-is for the window only and arrives with the inventory screen. Screen effects stay renderer
+converts in its shader on the window's sRGB surface. The window and `view.render` run the same code. The window feeds the
+inventory screen through its own pointer path, not egui-winit (`design/ui.md`). Screen effects stay renderer
 passes.
 
 ## Approximations
@@ -121,8 +121,8 @@ passes.
 
 ## Input actions
 
-`check_magazine` (calls `hud.check`) and `inventory` (will open the inventory screen of a later
-slice; **it does nothing yet**) are bindable actions in the controls (`design/controls.md`), with
+`check_magazine` (calls `hud.check`) and `inventory` (opens and closes the inventory screen,
+`design/ui.md`) are bindable actions in the controls (`design/controls.md`), with
 no default key.
 
 ## Built-in profile

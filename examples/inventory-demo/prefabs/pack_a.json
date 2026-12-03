@@ -1,0 +1,33 @@
+{
+  "id": "pack_a",
+  "name": "Pack A",
+  "components": [
+    {
+      "type": "item",
+      "mass_kg": 1.0,
+      "volume_l": 30.0,
+      "tags": [
+        "worn",
+        "worn.back"
+      ],
+      "icon": "ui/inventory/pack.png"
+    },
+    {
+      "type": "container",
+      "slots": [
+        {
+          "name": "main",
+          "accepts": {
+            "none": [
+              "weapon.long",
+              "worn"
+            ]
+          },
+          "max_volume_l": 25,
+          "max_mass_kg": 40,
+          "access_s": 4
+        }
+      ]
+    }
+  ]
+}

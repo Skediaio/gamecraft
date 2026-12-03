@@ -1,0 +1,40 @@
+{
+  "id": "vest_a",
+  "name": "Vest A",
+  "components": [
+    {
+      "type": "item",
+      "mass_kg": 7.4,
+      "volume_l": 10.0,
+      "tags": [
+        "worn",
+        "worn.armour"
+      ],
+      "icon": "ui/inventory/vest.png"
+    },
+    {
+      "type": "container",
+      "slots": [
+        {
+          "name": "mag_1",
+          "accepts": {
+            "all": [
+              "mag.a"
+            ]
+          },
+          "max_count": 2,
+          "access_s": 0.8
+        },
+        {
+          "name": "grenade_l",
+          "accepts": {
+            "any": [
+              "grenade"
+            ]
+          },
+          "max_count": 1
+        }
+      ]
+    }
+  ]
+}

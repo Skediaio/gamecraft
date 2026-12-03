@@ -715,13 +715,21 @@ pub(crate) fn number(
     }
 }
 
-pub(crate) fn text_of<'a>(at: &Where<'_>, path: &str, value: &'a Value) -> Result<&'a str, ProjectError> {
+pub(crate) fn text_of<'a>(
+    at: &Where<'_>,
+    path: &str,
+    value: &'a Value,
+) -> Result<&'a str, ProjectError> {
     value
         .as_str()
         .ok_or_else(|| at.fail(path, format!("must be text, got {}", shown(value))))
 }
 
-pub(crate) fn short_text<'a>(at: &Where<'_>, path: &str, value: &'a Value) -> Result<&'a str, ProjectError> {
+pub(crate) fn short_text<'a>(
+    at: &Where<'_>,
+    path: &str,
+    value: &'a Value,
+) -> Result<&'a str, ProjectError> {
     let text = text_of(at, path, value)?;
     if text.chars().count() > MAX_TEXT_CHARS {
         return Err(at.fail(path, format!("is longer than {MAX_TEXT_CHARS} characters")));
@@ -773,7 +781,11 @@ fn pair(
 }
 
 /// An image path inside `assets/`: plain, relative, a PNG or a JPEG.
-pub(crate) fn image_path(at: &Where<'_>, path: &str, value: &Value) -> Result<String, ProjectError> {
+pub(crate) fn image_path(
+    at: &Where<'_>,
+    path: &str,
+    value: &Value,
+) -> Result<String, ProjectError> {
     let image = text_of(at, path, value)?;
     let lower = image.to_ascii_lowercase();
     let plain = !image.is_empty()

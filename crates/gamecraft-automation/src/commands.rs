@@ -835,9 +835,10 @@ impl Host {
                             .filter(|id| world.entity(*id).is_some())
                             .map(Some)
                             .ok_or_else(|| format!("`{key}`: no entity has the id {n}")),
-                        Some(Value::String(name)) => {
-                            world.find(name).map(Some).map_err(|e| format!("`{key}`: {e}"))
-                        }
+                        Some(Value::String(name)) => world
+                            .find(name)
+                            .map(Some)
+                            .map_err(|e| format!("`{key}`: {e}")),
                         Some(_) => Err(format!("`{key}` must be an entity id or name")),
                     }
                 };

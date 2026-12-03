@@ -227,7 +227,10 @@ impl Layout {
             let Value::Object(colors) = colors else {
                 return Err(at.fail(
                     "colors",
-                    format!("must be an object of colours by name, got {}", shown(colors)),
+                    format!(
+                        "must be an object of colours by name, got {}",
+                        shown(colors)
+                    ),
                 ));
             };
             for (name, v) in colors {
@@ -387,7 +390,11 @@ fn slot_box(at: &Where<'_>, path: &str, value: &Value) -> Result<[f64; 4], Proje
     if x + w > 1.0 + 1e-9 || y + h > 1.0 + 1e-9 {
         return Err(at.fail(
             path,
-            format!("the box reaches out of the pane (x + w = {}, y + h = {}; at most 1)", x + w, y + h),
+            format!(
+                "the box reaches out of the pane (x + w = {}, y + h = {}; at most 1)",
+                x + w,
+                y + h
+            ),
         ));
     }
     Ok(out)
@@ -712,7 +719,10 @@ mod tests {
             (json!([]), "a layout is an object"),
             (json!({"panes": 1}), "panes: must be an object"),
             (json!({"panes": {"left": {}}}), "panes.left: is not a pane"),
-            (json!({"panes": {"own": {"bg": "x.png"}}}), "panes.own.bg: is not a field"),
+            (
+                json!({"panes": {"own": {"bg": "x.png"}}}),
+                "panes.own.bg: is not a field",
+            ),
             (
                 json!({"panes": {"own": {"background": "../x.png"}}}),
                 "panes.own.background: \"../x.png\" is not an image path",
@@ -734,10 +744,22 @@ mod tests {
                 "panes.own.slot_boxes.a[2]: must be a number",
             ),
             (json!({"text_size": 1}), "text_size: 1 is outside"),
-            (json!({"colors": {"ink": [1, 1, 1]}}), "colors.ink: is not a colour"),
-            (json!({"colors": {"text": [2, 1, 1]}}), "colors.text[0]: 2 is outside"),
-            (json!({"reasons": {"nope": "x"}}), "reasons.nope: is not a reason"),
-            (json!({"reasons": {"busy": 3}}), "reasons.busy: must be text"),
+            (
+                json!({"colors": {"ink": [1, 1, 1]}}),
+                "colors.ink: is not a colour",
+            ),
+            (
+                json!({"colors": {"text": [2, 1, 1]}}),
+                "colors.text[0]: 2 is outside",
+            ),
+            (
+                json!({"reasons": {"nope": "x"}}),
+                "reasons.nope: is not a reason",
+            ),
+            (
+                json!({"reasons": {"busy": 3}}),
+                "reasons.busy: must be text",
+            ),
             (json!({"fonts": {}}), "fonts: is not a field of a layout"),
             (json!({"gamecraft_inventory": 9}), "inventory screen layout"),
         ];
@@ -746,7 +768,10 @@ mod tests {
             assert!(e.contains("pack/ui/inventory.json"), "{e}");
             assert!(e.contains(needle), "{value}: `{e}` lacks `{needle}`");
         }
-        let big = format!("{{\"reasons\": {{\"busy\": \"{}\"}}}}", "x".repeat(MAX_LAYOUT_BYTES));
+        let big = format!(
+            "{{\"reasons\": {{\"busy\": \"{}\"}}}}",
+            "x".repeat(MAX_LAYOUT_BYTES)
+        );
         assert!(
             Layout::parse(&big, "f")
                 .unwrap_err()
@@ -777,7 +802,11 @@ mod tests {
             })
         );
         assert!(op(json!({"op": "drop"})).unwrap_err().contains("`item`"));
-        assert!(op(json!({"op": "move", "item": 1})).unwrap_err().contains("`to`"));
+        assert!(
+            op(json!({"op": "move", "item": 1}))
+                .unwrap_err()
+                .contains("`to`")
+        );
         assert!(
             op(json!({"op": "to_pane", "item": 1, "pane": "left"}))
                 .unwrap_err()

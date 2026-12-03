@@ -329,8 +329,9 @@ fn every_listed_example_runs() {
             fresh.session_mut().replace_document(world);
         }
         // The inventory commands' examples name a `Locker` with an item in it, which the
-        // example world lacks (it would change its hash).
-        if id.starts_with("inventory.") {
+        // example world lacks (it would change its hash); the screen's need the Scout's
+        // container too.
+        if id.starts_with("inventory.") || id.starts_with("ui.") {
             ok(
                 &mut fresh,
                 "prefab.add",
@@ -385,6 +386,14 @@ fn every_listed_example_runs() {
                 &mut fresh,
                 "entity.set",
                 json!({"id": loose["id"], "name": "Loose Magazine"}),
+            );
+        }
+        // `ui.act` acts on an open screen.
+        if id == "ui.act" {
+            ok(
+                &mut fresh,
+                "ui.open",
+                json!({"screen": "inventory", "for": "Scout"}),
             );
         }
         // Play commands other than sim.start need a running simulation.
@@ -566,6 +575,9 @@ fn command_docs_matches_the_listing() {
             "shadow_filter",
             "shadow_radius_m",
             "hud",
+            "ui",
+            "for",
+            "other",
             "exposure"
         ]
     );

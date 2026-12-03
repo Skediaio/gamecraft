@@ -1045,11 +1045,25 @@ two-pane inventory screen whose every action is an `inventory.*` command, with `
   mechanism does not exist yet read `null`: `weapon.chambered`, `weapon.pouch.*`,
   `load.counted_kg`, `held.item`, `held.view`), the built-in profile, `hud.list`, `hud.set`,
   `hud.state` (the oracle), `hud.check` (and the input actions `check_magazine` and `inventory`,
-  the latter doing nothing until slice 5), `view.set`'s `hud_profiles` and `view.render`'s `hud`.
+  the latter opening the screen of slice 5), `view.set`'s `hud_profiles` and `view.render`'s `hud`.
   The widgets are painted with egui (the layer in `gamecraft-render/src/ui.rs` the inventory
   screen reuses); the screen effects are renderer passes, `desaturate` and `blur` approximated.
-  Two generic example profiles in `examples/hud-demo`. **Open:** the window's text input and
-  egui-winit arrive with the inventory screen.
+  Two generic example profiles in `examples/hud-demo`. **Open:** the window's text input.
+- ~~**Slice 5, the inventory screen**~~: done 2026-12-03 (`design/ui.md`). Two panes, the own
+  container tree and the other (an opened container, else the ground within reach); `ui.open`,
+  `ui.close`, `ui.state` (the oracle) and `ui.act` (the screen's operations as a command),
+  `view.render`'s `ui`, `for` and `other`. Every move, take and drop becomes the
+  `inventory.move`, `inventory.pickup` or `inventory.drop` an agent sends, `who` the screen's
+  character, journaled as sent: the same entries and state hash. The layout is the pack's
+  `ui/inventory.json` (pane backgrounds, slot boxes as shares of a pane, colours, a text size,
+  refusal texts), validated by `gamecraft-project`; without one the panes are plain lists. The
+  window opens it with `inventory` or `interact` on a container, closes it with the action,
+  Escape, or when the other goes out of reach, is gone or may no longer be taken from; the character
+  stands still meanwhile and the simulation runs on. Magazines show by feel (the HUD profile's
+  bands) unless the profile's `inventory_rounds`. Example pack `examples/inventory-demo`.
+  **Open:** pack fonts (egui's default font is used), scrolling a long slot (the rest is
+  counted, "+N more"), egui-winit (the window feeds the screen through its own pointer path,
+  `design/ui.md`), a split of a stack on the screen.
 
 Pulled forward on 2026-11-28 (the owner wants controls as rich as a military simulator's):
 

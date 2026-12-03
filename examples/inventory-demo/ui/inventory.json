@@ -1,0 +1,37 @@
+{
+  "gamecraft_inventory": 1,
+  "panes": {
+    "own": {
+      "background": "ui/inventory/figure.png",
+      "slot_boxes": {
+        "armour": [0.08, 0.25, 0.24, 0.20],
+        "uniform": [0.17, 0.62, 0.20, 0.14],
+        "hands": [0.01, 0.50, 0.15, 0.10],
+        "back": [0.33, 0.12, 0.24, 0.09],
+        "primary": [0.34, 0.50, 0.24, 0.09]
+      }
+    },
+    "other": {
+      "background": "ui/inventory/figure.png",
+      "slot_boxes": {
+        "rig": [0.08, 0.25, 0.24, 0.20],
+        "primary": [0.34, 0.50, 0.24, 0.09]
+      }
+    }
+  },
+  "text_size": 0.018,
+  "colors": {
+    "panel": [0.06, 0.07, 0.07, 0.86],
+    "highlight": [0.95, 0.8, 0.4, 1]
+  },
+  "reasons": {
+    "not_accepted": "Does not fit there",
+    "full_count": "No room left in that slot",
+    "full_volume": "Too bulky for that slot",
+    "full_mass": "Too heavy for that slot",
+    "out_of_reach": "Out of reach",
+    "not_lootable": "Cannot take that",
+    "busy": "Hands are full: wait",
+    "moving": "Already moving"
+  }
+}
