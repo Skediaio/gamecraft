@@ -735,6 +735,27 @@ GameCraft's own portable maths (`design/scenarios.md`, *Expressions*; `expr.chec
 `expressions` scenario of `cargo xtask wasm-hash`). Next, step 2: statements, a `scripts`
 list, an operation budget per tick and a `tick` event.
 
+**Inventories, asked for on 2026-12-03** (the sandbox game's contract *Inventory, looting and a
+HUD as data*, its engine requests 33 to 37; the owner wants them fast): the engine holds the
+mechanisms, a pack the things. In five slices, each a showcase release:
+
+1. **Items and containers**: the `item`, `magazine` and `container` components, item prefabs,
+   named slots with accept rules on tags and capacities in count, volume and mass, nesting at
+   most four deep without cycles, the carried mass summed in a fixed order, `inventory.get`,
+   `inventory.spawn`, `inventory.move` and `inventory.remove` for a game master; `entity.get`
+   tells where an item is. An ammunition card may give `cartridge_mass_kg`.
+2. **Several weapons and switching**: the launcher on the held item and its magazine well,
+   weapon slots on keys, switching with draw and holster times, reload from named slots,
+   the round order per shot, a round in the chamber; a world of today keeps its hashes.
+3. **Transfer, loot and weight**: moves by a character with reach, time and a queue, pick up,
+   drop, find, a down body as a lootable container, events and trigger patterns, and the
+   carried load as a curve on speed, sway and fatigue.
+4. **The HUD as data** (M10): see there.
+5. **The inventory screen** (M10): see there.
+
+Open: bleeding, which a HUD binding can read once wounds exist (a binding reads null until
+then); a dropped item rests on the ground where it lands, without tumbling, in these slices.
+
 Pulled forward on 2026-11-29 for the play tests (realism first; the ballistics research of that
 day):
 
@@ -1001,6 +1022,14 @@ Menus and a heads-up display described as data, drawn in the window, readable an
 through commands. The first-person view of a held weapon: a view model of its own and a camera
 that goes to the optic when the player aims, so that the dot an optic declares (roadmap item 19)
 is what is aimed with; a world that draws its optics needs no screen crosshair.
+
+**The HUD and the inventory screen as data, asked for on 2026-12-03** (slices 4 and 5 of the
+inventories in M5): HUD profiles as pack files with widgets (text, icon, bar, compass tape,
+prompt, marker, screen effect) on anchors, bound by name to the player character's state, a
+built-in profile equal to today's HUD, `hud.list`, `hud.set`, `hud.state`, `view.render`'s
+`hud`, and a world that may narrow the profiles (`view.set`'s `hud_profiles`); then a generic
+two-pane inventory screen whose every action is an `inventory.*` command, with `ui.open`,
+`ui.close`, `ui.state` and `view.render`'s `ui`, its layout from the pack.
 
 Pulled forward on 2026-11-28 (the owner wants controls as rich as a military simulator's):
 
