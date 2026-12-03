@@ -160,7 +160,9 @@ character's left (`_l`). The region is the body region mesh the joint's vertices
 
 **Extra joints.** A file may have joints the table does not list, as children of canonical
 joints (a face under `head`, a weapon bone under `hand_r`, IK targets under `root`), up to the
-palette's 256 in all. Nothing in the engine reads them; clips and gear may.
+palette's 256 in all. Clips may key them. One that carries weight follows its nearest
+canonical ancestor where a palette is handed from one skeleton to another (gear on its
+wearer), and the check at import says so (*A rig checked at import*).
 
 ## The stance roles
 
@@ -312,12 +314,14 @@ regions and nodes of lower layers, cover their sockets, and ask a lower item for
 
 ## How a pack uses it
 
-The rule the reader of skins will follow (planned: nothing reads the names or a map yet).
+The rule the reader of skins follows (checked at import since 2026-12-03: *A rig checked at
+import*).
 
 - **A canonical humanoid** is a model whose skin has a joint for every name of the table,
   each the child of the joint the table names. It works with no table at all: the stance
   roles, the sockets' joints, skinned gear and clips are found by name. Extra joints are
-  allowed (*Extra joints*).
+  allowed (*Extra joints*), and a subset of the table is too (a glove skinned to the hand and
+  finger joints only).
 - **Another skeleton** (a file from a tool or a library with its own names) declares a
   **name map** in its skin's `extras`, from canonical names to its own:
 
@@ -326,17 +330,51 @@ The rule the reader of skins will follow (planned: nothing reads the names or a 
     "extras": {"gamecraft": {"humanoid": {"pelvis": "Hips", "spine_01": "Spine", "thigh_l": "LeftUpLeg"}}}}]}
   ```
 
-  A canonical name left out of the map is looked for under its own name. With the map applied
-  the file must be a canonical humanoid (every name, the table's parents); a file that is not
-  is drawn and measured as today, with a warning that names what is missing, and has no
-  stance pose. A map that names a joint the skin does not have, or names one joint twice, is
-  a warning too. The map is part of the model file, as its `hold` is, so the file and its map
-  travel together.
+  A canonical name left out of the map is looked for under its own name. A map that names a
+  joint the skin does not have, or names one joint twice, is a warning. The map is part of
+  the model file, as its `hold` is, so the file and its map travel together.
+- **A joint map beside the file**, for a file a pack cannot edit (an export it receives):
+  `<model file>.joints.json` next to the model, from the file's names to canonical ones,
+  `{"their_name": "canonical_name"}`. It is applied before the check, over the skin's own
+  map; an entry whose value is not a canonical name is left out and said. It needs no licence
+  record of its own (it is part of the model's import, `asset.list`).
 - The rest pose of another skeleton may differ (a T-pose, other bone rolls): its clips and
   gear are retargeted to the canonical rest pose by a script before they ship (the research's
   plan, step 17), never at run time.
 - Clips made for the canonical skeleton key joints by their canonical names. A clip may key
   any subset; a joint it does not key keeps its rest rotation.
+
+## A rig checked at import
+
+Built 2026-12-03 (`gamecraft_project::rig_check`). Every skin of a model is checked against
+the table when the model is read, by the renderer and by `model.check` with the same code, so
+what `model.check` says is what a character wearing the model is drawn as:
+
+1. **Joints are matched by name**: the skin's joint name, through the joint map beside the
+   file if there is one, else through the skin's own name map, else as it is.
+2. **Extra joints** (a name that is not canonical after the maps):
+   - without weight (no vertex of the skin is bound to it: a helper, an IK target) it is
+     ignored, with a note;
+   - with weight it **follows its nearest canonical ancestor** in the file (a pouch joint
+     under `spine_03` moves as `spine_03` does), and is a problem that names both;
+   - with weight and no canonical joint above it, the rig is **refused**.
+3. **The rig is refused** when it has no canonical root (neither `root` nor `pelvis` is
+   matched), when fewer than half of the joints that carry weight are matched
+   (`MATCHED_SHARE_MIN`, 0.5), or by rule 2. A refused rig worn by a character is the small
+   magenta box with the reason in `problems`, never a body drawn twisted; a static entity
+   showing it draws its mesh as before.
+4. **Problems** (drawn, said in `problems`): a canonical joint under another parent than the
+   table's (compared with its nearest canonical ancestor present in the file, so a file with
+   a subset of the table is not wrong for it), an inverse bind matrix that is not the inverse
+   of the joint's rest (the bind pose is not the rest pose), a weighted extra joint, and per
+   mesh: vertices without any weight, weights that do not sum to 1 (by more than 0.01), and
+   vertices with more than four influences (the four heaviest are kept).
+5. **Notes**: canonical joints the file does not have (a subset is fine) and ignored extra
+   joints.
+
+The verdict is `ok` (nothing in `problems`), `drawn_with_problems` or `refused`.
+`model.check {path}` (CLI: `gamecraft-cli model check FILE`) reports it with the nodes,
+sockets, clips, levels, materials and extensions of the file (`control-protocol.md`).
 
 ## For gear makers
 
@@ -372,9 +410,12 @@ What a game's artist or script needs to make uniforms, armour, helmets and weapo
    nodes by name.
 8. **Budget**: the mannequin is 10 088 triangles (the generated base body was 27 420); a
    full kit of a few items of
-   5 000 to 15 000 triangles each keeps a soldier near 60 000. Levels of detail of skinned
-   meshes come later.
-9. **Licence**: the mannequin and the base body are CC0-1.0; what is made on them is the
+   5 000 to 15 000 triangles each keeps a soldier near 60 000. A skinned item may have levels
+   of detail: name its meshes `<name>_LOD0`, `<name>_LOD1`, ... on the same skin
+   (`characters.md`, *Levels of detail of skinned meshes*).
+9. **Check it**: `gamecraft-cli model check item.glb` says whether the engine draws it as
+   made (`ok`), with problems, or refuses it, and why (*A rig checked at import*).
+10. **Licence**: the mannequin and the base body are CC0-1.0; what is made on them is the
    maker's own.
 
 ## The reader of roles by name
