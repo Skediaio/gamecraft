@@ -89,6 +89,9 @@ indexing_slicing = "deny"
 # unoptimised.
 [profile.dev]
 opt-level = 1
+# Line tables only: backtraces keep file and line, and debug info stays a fraction of its full
+# size, so test binaries link faster and the build directories stay small.
+debug = "line-tables-only"
 
 [profile.dev.package."*"]
 opt-level = 2
