@@ -237,7 +237,8 @@ The part leaves the socket where a picture draws the weapon that has it
 first attachment shown on it that has the socket (a character's rifle in its hand, placed as
 `attachments.md` places it); the node's frame is where the node stands in the model. In first
 person the held weapon is drawn on the eye's frame (`held-weapon.md`), and its parts still
-leave the mounted weapon's sockets: open.
+leave the mounted weapon's sockets: the simulation's, unchanged; the picture hands the
+viewer's own over from the drawn weapon's port (*The first person*).
 
 A loose part is a rigid body behind the physics adapter, in **a world of its own**
 (`gamecraft_sim::parts::LooseWorld`): the main physics is untouched. It holds the parts, a
@@ -253,6 +254,54 @@ model** while their parts are in the world: the case's while a case of that laun
 the magazine's while an empty reload is under way (`Sim::out_nodes`). An out node is shrunk by
 `OUT_SCALE` (1e-5) rather than scaled to zero: VisionCraft's instance matrices must be affine.
 `sim.state`, `entity.get` and `sim.fire` list what is loose (`loose`) and what is held (`parts`).
+
+### The first person: out of the drawn weapon's port
+
+Built 2026-12-03 (`feat/fp-loose-parts`). The simulation throws a case from the port of the
+weapon as the body carries it; a view through the character's eyes draws that weapon on the
+eye's frame, somewhere else (at the hip 14 cm right, 20 cm low and 10 cm ahead of where a
+chest socket would carry it). So the viewer's own loose parts, and only those, are **handed
+over in the picture** (`gamecraft_render::parts`, `decisions.md`, 2026-12-03):
+
+- **At the shot the part is drawn as if it left the port of the weapon as the view holds
+  it**: the simulated pose moved by the distance from the port on the body's weapon to the
+  port of the drawn weapon, turned as that weapon is turned against the body's. One tick
+  after the shot the case is a tick's flight beyond the drawn port, on the drawn weapon's
+  side, flying as the simulation flies it. Both ports are taken at the first frame the
+  picture sees the part with its weapon held, and kept for the part's life. Over
+  [`HANDOVER_S`] (0.12 s) the move eases to nothing, with no slope at either end
+  (`parts::handover`); the turn the same way (a slerp). From `HANDOVER_S` on, and for every
+  part that is not the viewer's own, the picture is the simulated pose, bit for bit.
+- **Only while the two ports are within [`HANDOVER_MAX_M`], half a metre.** That is one
+  weapon drawn at two places a hand's width apart: a body that stands, at the hip, aimed or
+  leaning. The simulation stands a carried weapon on the entity's frame whatever the stance,
+  and a crouched or lying body draws it 0.6 m to 1.25 m lower (`held-weapon.md`, *Lying*):
+  there no handover, the part is where the simulation has it from the first frame (*Open*).
+- **The share follows the simulation's clock.** It is taken from the part's age in the
+  simulation's seconds (`age_s`, from `born_tick` and the tick), so a picture (`view.render`)
+  and the window draw the same part the same way at the same tick, whatever the frame rate or
+  a pause.
+- **Nothing moves in the simulation.** Where a part flies, collides and rests is the
+  simulation's and in the state hash; three hashes of a run with loose parts are pinned in
+  `crates/gamecraft-sim/tests/it/parts.rs` for it. The simulation only tells where each part
+  came out of: `Loose::outlet`, the socket's name and its frame in the world at the shot, on
+  the weapon the body carries (`parts_state` hands it to the picture with `id`, `entity` and
+  `age_s`).
+- **When nothing is drawn on the held frame** (the third person, a view that holds nothing, a
+  weapon put away or gone, a drawn weapon of another model that has no such socket): no
+  handover, the part is where the simulation has it. Another character's parts are never
+  handed over.
+- **Asked of the renderer, not only seen** (`WorldRenderer::drawn_loose_parts`): every part's
+  drawn pose and how much of the handover is still in it, and the frame of the held weapon
+  (`WorldRenderer::held_frame`), for a test or a host.
+
+`HANDOVER_S` is an **estimate** for a play test (`decisions.md`): under the time in which a
+part of a held weapon can land (a magazine leaves at 0.5 m/s downwards, from a socket a metre
+and more up), and seven frames at sixty a second, with a move of at most 14 cm that is at its
+fastest 1.7 m/s in the middle. `crates/gamecraft-render/tests/fp_loose.rs` has the picture
+through the eyes (the case 2.3 cm beyond the drawn port the tick after the shot, at the
+simulated place once handed over, the same shot as the simulation has it from outside, and
+lying as the simulation has it from the first frame) and `render-fp-loose-port.png`.
 
 ## The top round
 
@@ -279,12 +328,16 @@ next**:
   variant per material only for an entity's emissive override; a tip needs a variant per
   launcher of one node's material, and a way for a model to mark it (a material's
   `extras.gamecraft.tip`). Until then a pack gives its rounds variant nodes.
-- Loose parts in first person from the held weapon's own frame (above).
 - The held parts of a carried weapon kept per slot, as its rounds, fire mode and zero are:
   today they are those of the slot in the hands, and a slot drawn again starts its cover and
   bolt over from its magazine (*The parts of a carried weapon*).
 - A loose part from a slot's `model`: it waits for that model to be drawn (*Open* in
   `held-weapon.md`).
+- A carried weapon's frame that follows the stance: the simulation stands it on the entity's
+  frame whatever the stance (`parts::weapon_of`), so a crouched or lying body's parts leave
+  from where a standing body carries the weapon, 0.6 m to 1.25 m above where the picture
+  draws it, in the third person too; the first person hands nothing over there. A hash
+  change (`decisions.md`, *Open*).
 - A change of fire mode blending from where the lever was (it starts at the clip's first
   frame today): the playback's to do, with a clip per pair of modes as the way of last resort.
 - A slower-than-authored clip on request of the data (a `rate` in `extras.gamecraft`), when a

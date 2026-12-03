@@ -302,9 +302,14 @@ magazine, fitted to `reload_s`, and the moving parts (a bolt carrier, a charging
 trigger, a selector) are nodes of the file by name. Its held parts (the cover the first shot
 opens, the bolt held back on an empty magazine) and its loose ones (spent cases, the magazine
 let fall) are drawn in the first person as in any picture (`clips.md`, *Held part states* and
-*Loose parts*), from the same `PartsState`; a loose part still leaves the mounted weapon's
-socket, not the held frame's. They pose the weapon after it is placed in
-the hands and kicked whole (`place_held`): the kick moves the root, the clip its parts.
+*Loose parts*), from the same `PartsState`. The simulation throws a loose part from the
+mounted weapon's socket, on the entity's frame whatever the stance. In the first person, on a
+body that stands, the viewer's own part is drawn as if it left the held weapon's port for its
+first `HANDOVER_S` (the simulated pose moved by the distance between the two ports, a move
+that eases away) and is the simulated pose from there on (`clips.md`, *The first person*);
+crouched or lying the two are too far apart, and the part is where the simulation has it.
+They pose the weapon after it is placed in the hands and
+kicked whole (`place_held`): the kick moves the root, the clip its parts.
 
 ## Pictures
 
