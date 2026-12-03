@@ -80,6 +80,9 @@ jobs:
         env:
           # Tests that need a GPU fail instead of skipping when no adapter exists.
           GAMECRAFT_REQUIRE_GPU: 1
+          # Two picture tests at a time: with one per core the software adapter's
+          # renderers outgrew a hosted runner and it was shut down mid-shard.
+          RUST_TEST_THREADS: 2
 
   # The determinism scenarios natively and as WebAssembly in Node, every hash compared
   # (docs/architecture.md, Determinism).
