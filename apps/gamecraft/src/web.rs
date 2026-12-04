@@ -49,25 +49,17 @@ pub fn query(name: &str) -> Option<String> {
         .get(name)
 }
 
-/// The world the page shows, as a URL: `?world=<url>`, else the world file of the game an
-/// export bundled into the page's folder (`bundled_world`, kept by `load_world`). Its `assets/`
-/// and `terrain/heightmap/` are looked for beside it.
+// The world file of the game an export bundled into the page's folder (`bundled_world`, kept
+// by `load_world`); `?world=` comes first.
 thread_local! {
     static WORLD_URL: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
 }
 
+/// The world the page shows, as a URL: `?world=<url>`, else the world file of the game an
+/// export bundled into the page's folder. Its `assets/` and `terrain/heightmap/` are looked
+/// for beside it.
 pub fn world_url() -> Option<String> {
     query("world").or_else(|| WORLD_URL.with_borrow(Clone::clone))
-}
-
-/// The name of the bundled game the page shows, when its folder holds one and `?world=` names
-/// none; kept by `load_world`.
-thread_local! {
-    static BUNDLED_NAME: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
-}
-
-pub fn bundled_name() -> Option<String> {
-    BUNDLED_NAME.with_borrow(Clone::clone)
 }
 
 /// The page's canvas, `gamecraft_canvas`.
@@ -288,7 +280,7 @@ pub async fn load_assets(world: &mut World) -> Vec<(String, Vec<u8>)> {
 /// world has its ground or needs none.
 pub async fn load_heightmap(world: &mut World) -> Option<String> {
     // `None` without `?world=` and without a bundled game: the example world names no heightmap.
-    let base = crate::heightmap::world_folder(&world_url()?)?;
+    let base = crate::heightmap::world_folder(&world_url()?);
     let base = base.as_str();
     let name = world.name.clone();
     let ground = crate::heightmap::load(world, |file: String| async move {
@@ -356,7 +348,6 @@ pub async fn load_world() -> Result<(World, Option<String>), String> {
         return match bundled_world().await? {
             Some(bundled) => {
                 WORLD_URL.with_borrow_mut(|kept| *kept = Some(bundled.file.clone()));
-                BUNDLED_NAME.with_borrow_mut(|kept| *kept = Some(bundled.game.name.clone()));
                 let text = fetch_text(&bundled.file).await?;
                 let world = World::from_json(&text)
                     .map_err(|e| format!("the world {} is not a valid world: {e}", bundled.file))?;

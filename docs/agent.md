@@ -469,6 +469,28 @@ drops the earlier layer of its name).
   and `sim.start` is refused until they are back. `examples/skirmish/project` is the Skirmish as a project;
   `examples/skirmish-night-mod` turns it to night, gives the enemies lanterns and adds a guard.
 
+### Exporting a game
+
+A project is played from its folder; to hand it to a player, export it (`docs/releasing.md`,
+*Exporting a game*). The export is a command of the repository, not of the engine:
+
+```sh
+cargo xtask export --project examples/skirmish/project --world village --target linux --out dist/skirmish
+cargo xtask export --project examples/skirmish/project --world village --target web --out dist/skirmish-web
+cargo xtask export --project examples/skirmish/project --world village --target windows --out dist/skirmish
+```
+
+It opens the project with the checks of `project.open` first (a missing licence record or a
+failing pack is an error naming the file, and nothing is copied), copies only what the world
+uses (the packs in load order with their assets and records, `credits.txt` from
+`asset.credits`), opens the bundle again from inside itself and compares it with the project,
+and only then wraps it: an AppImage that opens the game, a zip with `gamecraft.exe`, or a
+static folder whose page opens the world file in the browser. The game's name and version are
+its root pack's (`pack.json`); `icon` in that file names the AppImage's icon (a PNG under
+`assets/`). The marker `game.gamecraft.json` beside the program, or beside the page, is what
+makes the window start the game instead of the example world
+(`design/formats.md`, *A bundled game*).
+
 ## Projectiles and behaviour
 
 Fighting is three components and two commands; they name no weapon, a pack fills them in.
