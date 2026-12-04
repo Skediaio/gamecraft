@@ -15,7 +15,7 @@ use common::models::{
     embedded_image, glb, glb_json_only, glb_with_image, gltf_with_files, gltf_with_image_in_buffer,
     skinned_plank,
 };
-use common::{TempDir, err, host_in, ok};
+use common::{PNG_1X1, TempDir, err, host_in, ok};
 use gamecraft_automation::{Host, Pictures, RenderRequest, Rendered};
 use gamecraft_world::{HeightField, World};
 use serde_json::{Value, json};
@@ -80,9 +80,9 @@ fn the_demo_pack_s_models_are_listed_with_triangles_and_bounds() {
     );
     let draw = crate_["draw_distance_m"].as_f64().unwrap();
     assert!((364.0..366.0).contains(&draw), "{draw}");
-    // CC0 only: nothing to credit.
+    // CC0 only: nothing to credit, nothing under another licence.
     let credits = ok(&mut h, "asset.credits", json!({}));
-    assert_eq!(credits, json!({"text": "", "assets": []}));
+    assert_eq!(credits, json!({"text": "", "assets": [], "other": []}));
 }
 
 #[test]
@@ -193,13 +193,15 @@ fn import_round_trips_into_a_project_and_credits_name_cc_by() {
     );
     assert!(e.contains("not a model that can be used"), "{e}");
     assert!(!dir.join("game/assets/props/broken.glb").exists());
+    // A licence that is not an id: refused, naming the parameter and what is allowed.
     let e = err(
         &mut h,
         "asset.import",
-        json!({"file": "downloads/fence.glb", "to": "props/f.glb", "license": "GPL-3.0",
+        json!({"file": "downloads/fence.glb", "to": "props/f.glb", "license": "GPL 3.0",
                "author": "Ada", "source_url": "x"}),
     );
-    assert!(e.contains("license") && e.contains("CC0-1.0"), "{e}");
+    assert!(e.contains("`license`") && e.contains("SPDX"), "{e}");
+    assert!(!dir.join("game/assets/props/f.glb").exists());
 }
 
 #[test]
@@ -214,16 +216,160 @@ fn opening_a_pack_with_an_asset_without_a_record_is_refused() {
         e.contains("fence.glb") && e.contains("has no licence record"),
         "{e}"
     );
+    // A record whose licence is not an id: refused too, naming the file and the field.
+    fs::write(
+        &record,
+        r#"{"license": "CC BY-NC-4.0", "author": "x", "source_url": "y"}"#,
+    )
+    .unwrap();
+    let e = err(&mut h, "project.open", json!({"path": "demo"}));
+    assert!(
+        e.contains("fence.glb.license.json") && e.contains("`license`") && e.contains("SPDX"),
+        "{e}"
+    );
+    // A licence the engine does not credit is the game's business: the pack opens, and the
+    // asset is listed and named under it, as written.
     fs::write(
         &record,
         r#"{"license": "CC-BY-NC-4.0", "author": "x", "source_url": "y"}"#,
     )
     .unwrap();
-    let e = err(&mut h, "project.open", json!({"path": "demo"}));
-    assert!(
-        e.contains("CC-BY-NC-4.0") && e.contains("not allowed"),
-        "{e}"
+    ok(&mut h, "project.open", json!({"path": "demo"}));
+    let list = ok(&mut h, "asset.list", json!({}));
+    assert_eq!(list["assets"][1]["license"], "CC-BY-NC-4.0", "{list}");
+    let credits = ok(&mut h, "asset.credits", json!({}));
+    assert_eq!(credits["text"], "", "{credits}");
+    assert_eq!(credits["assets"], json!([]), "{credits}");
+    assert_eq!(credits["other"][0]["license"], "CC-BY-NC-4.0", "{credits}");
+}
+
+/// A game's own assets: the demo pack with its crate under MIT, its fence under a licence of
+/// the game's own and a decal image that is proprietary. The pack opens, every listing names
+/// each licence as it was written, `asset.import` takes such licences too, and a licence id
+/// that is not one is refused by parameter.
+#[test]
+fn a_game_s_own_assets_load_under_any_licence_and_credits_list_them_as_written() {
+    let dir = TempDir::new("assets-any-licence");
+    copy(&examples().join("assets-demo"), &dir.join("demo"));
+    let record = |license: &str, source: &str| {
+        json!({"license": license, "author": "Studio", "source_url": source, "title": "Piece"})
+            .to_string()
+    };
+    let models = dir.join("demo/assets/models");
+    fs::write(
+        models.join("crate.glb.license.json"),
+        record("MIT", "https://example.org/a"),
+    )
+    .unwrap();
+    fs::write(
+        models.join("fence.glb.license.json"),
+        record("LicenseRef-Studio-1", "https://example.org/studio-1"),
+    )
+    .unwrap();
+    // Proprietary art may say no source; its author is still named.
+    fs::create_dir_all(dir.join("demo/assets/decals")).unwrap();
+    fs::write(dir.join("demo/assets/decals/mud.png"), PNG_1X1).unwrap();
+    fs::write(
+        dir.join("demo/assets/decals/mud.png.license.json"),
+        record("proprietary", ""),
+    )
+    .unwrap();
+    let mut h = host_in(&dir);
+    ok(&mut h, "project.open", json!({"path": "demo"}));
+    let list = ok(&mut h, "asset.list", json!({}));
+    let listed = |path: &str| {
+        let found = list["assets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["path"] == path)
+            .unwrap_or_else(|| panic!("{path} is not listed: {list}"));
+        found["license"].as_str().unwrap().to_string()
+    };
+    assert_eq!(listed("models/crate.glb"), "MIT");
+    assert_eq!(listed("models/fence.glb"), "LicenseRef-Studio-1");
+    assert_eq!(listed("decals/mud.png"), "proprietary");
+    // The credits: the engine writes a line for the licences it knows only, and lists the rest
+    // apart, as written, with what a game needs to declare them.
+    let credits = ok(&mut h, "asset.credits", json!({}));
+    assert_eq!(credits["text"], "", "{credits}");
+    assert_eq!(credits["assets"], json!([]), "{credits}");
+    let other: Vec<Value> = credits["other"].as_array().unwrap().clone();
+    assert_eq!(
+        other
+            .iter()
+            .map(|a| (a["path"].as_str().unwrap(), a["license"].as_str().unwrap()))
+            .collect::<Vec<_>>(),
+        [
+            ("decals/mud.png", "proprietary"),
+            ("models/crate.glb", "MIT"),
+            ("models/fence.glb", "LicenseRef-Studio-1"),
+        ],
+        "{credits}"
     );
+    assert_eq!(
+        other[0],
+        json!({
+            "path": "decals/mud.png",
+            "kind": "image",
+            "title": "Piece",
+            "author": "Studio",
+            "license": "proprietary",
+            "source_url": "",
+            "changes": null,
+        }),
+        "{credits}"
+    );
+    // An import under such licences: written as given, and listed the same way.
+    fs::create_dir_all(dir.join("downloads")).unwrap();
+    fs::copy(models.join("crate.glb"), dir.join("downloads/loot.glb")).unwrap();
+    let done = ok(
+        &mut h,
+        "asset.import",
+        json!({"file": "downloads/loot.glb", "to": "props/loot.glb", "license": "proprietary",
+               "author": "Studio", "source_url": ""}),
+    );
+    assert_eq!(done["license"], "proprietary", "{done}");
+    let written = fs::read_to_string(dir.join("demo/assets/props/loot.glb.license.json")).unwrap();
+    assert!(
+        written.contains("\"license\": \"proprietary\""),
+        "{written}"
+    );
+    // The model and its image in the store (an asset of its own, under the model's record).
+    let credits = ok(&mut h, "asset.credits", json!({}));
+    let other = credits["other"].as_array().unwrap();
+    assert_eq!(other.len(), 5, "{credits}");
+    assert_eq!(other[1]["path"], "models/crate.glb", "{credits}");
+    assert_eq!(other[3]["path"], "props/loot.glb", "{credits}");
+    assert_eq!(other[3]["license"], "proprietary", "{credits}");
+    assert_eq!(other[4]["kind"], "texture", "{credits}");
+    assert_eq!(other[4]["license"], "proprietary", "{credits}");
+    // Reopened from its files, the project reads the same.
+    ok(&mut h, "project.open", json!({"path": "demo"}));
+    let credits = ok(&mut h, "asset.credits", json!({}));
+    assert_eq!(
+        credits,
+        json!({"text": "", "assets": [], "other": other}),
+        "{credits}"
+    );
+    // A licence id that is not one is refused by parameter; nothing is written.
+    let e = err(
+        &mut h,
+        "asset.import",
+        json!({"file": "downloads/loot.glb", "to": "props/loot2.glb", "license": "MIT License",
+               "author": "Studio", "source_url": ""}),
+    );
+    assert!(e.contains("`license`") && e.contains("SPDX"), "{e}");
+    assert!(!dir.join("demo/assets/props/loot2.glb").exists());
+    // Any licence but a proprietary one names where the asset came from.
+    let e = err(
+        &mut h,
+        "asset.import",
+        json!({"file": "downloads/loot.glb", "to": "props/loot3.glb", "license": "MIT",
+               "author": "Studio", "source_url": ""}),
+    );
+    assert!(e.contains("source_url") && e.contains("proprietary"), "{e}");
+    assert!(!dir.join("demo/assets/props/loot3.glb").exists());
 }
 
 /// The asset files a renderer was handed: a path inside `assets/` and its size, per hand-over.
