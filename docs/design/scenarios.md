@@ -146,11 +146,11 @@ After the simulation advances and delivers its other events, it emits a single `
 when at least one tick script is due. A tick script is due at each positive multiple of its
 `period_ticks`. Scripts can also subscribe to the event patterns available to triggers.
 For each event the triggers run in document order, then the matching scripts run in id order.
-Call
-`emit(command, params)` to queue commands in order. The script sees the world as it was
-before its queued commands execute. The queue runs as a transaction after the script
-returns successfully. The journal records the command or tick that caused the script to
-run, so replay derives the emitted commands in the same order.
+Call `emit(command, params)` to queue world commands, `message.show`, `timer.start` or
+`timer.stop`. The script reads the world before its queued commands execute. After the script
+returns successfully, the session runs the queued commands in order as one transaction.
+The journal records the command or tick that caused the script to run, so replay derives
+the emitted commands in the same order.
 
 Each script invocation has the expression limit of 10 000 operations. Scripts share a
 budget of 40 000 operations for the current tick, including scripts invoked by events raised
@@ -161,8 +161,8 @@ budget discards its queued commands and emits `script_budget_exceeded` with its 
 
 ## Running
 
-in order (by tick, then time events by `at_s`, then timers by id, then by
-the acting entity's id, then by the zone's or target's id). The session runs them after the
+The simulation delivers its events in order (by tick, then time events by `at_s`, then timers
+by id, then by the acting entity's id, then by the zone's or target's id). The session runs them after the
 tick, before the next one: each matching, enabled trigger whose condition holds runs its
 commands in order on the running world, as one all-or-nothing transaction; a trigger with
 `once` is disabled when it has fired. A failing command stops that trigger, leaves the world as
