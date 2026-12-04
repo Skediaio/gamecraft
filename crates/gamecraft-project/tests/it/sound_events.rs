@@ -11,7 +11,9 @@
     clippy::indexing_slicing
 )]
 
-use gamecraft_project::{FirstPerson, LayerFile, LevelFrom, Manifest, SoundEvent};
+use gamecraft_project::{
+    DEFAULT_LAYER_BUS, FirstPerson, LayerFile, LevelFrom, Manifest, SoundEvent,
+};
 
 /// A game's real draft of its sound events, as it handed it to the engine: eight events,
 /// 42 layers, 181 files. The only change from the file the game wrote is the folder of the
@@ -110,7 +112,7 @@ fn a_file_may_carry_its_own_gain_and_a_pack_a_table_and_the_owns_wins() {
              "balance_db": -3.0, "distance_m": [0, 10, 500, 1000], "design_m": 30.0,
              "environment": ["open"], "stereo_spread": 0.35},
             {"name": "fp", "files": [{"file": "assets/s/c.wav", "gain_db": 2.0}],
-             "first_person": "never", "chance": 0.5, "lowpass_beyond_m": 4.0}
+             "first_person": "never", "chance": 0.5, "lowpass_beyond_m": 4.0, "bus": "voice"}
           ]},
         "crack": {"loudness_db": 150.7, "level_law": {"from": "miss", "exponent": 0.75},
           "layers": [{"name": "snap", "files": ["assets/s/d.wav"], "miss_m": [0, 0, 10, 15]}]}
@@ -136,6 +138,10 @@ fn a_file_may_carry_its_own_gain_and_a_pack_a_table_and_the_owns_wins() {
         matches!(&shot.layers[0].files[1], LayerFile::WithGain { file, gain_db } if file == "assets/s/b.wav" && *gain_db == -0.75)
     );
     assert_eq!(shot.layers[1].first_person, Some(FirstPerson::Never));
+    assert_eq!(shot.layers[1].bus_or_default(), "voice");
+    assert_eq!(shot.layers[0].bus_or_default(), DEFAULT_LAYER_BUS);
+    assert_eq!(shot.layers[0].bus, None, "the default writes nothing");
+    assert!(m.to_text().unwrap().contains("\"bus\": \"voice\""));
     let crack = &m.sounds.events["crack"];
     assert_eq!(
         crack.level_law.as_ref().map(|l| l.from),
@@ -196,6 +202,10 @@ fn what_is_wrong_with_an_event_is_refused_naming_the_field() {
         (
             r#"{"events": {"shot": {"loudness_db": 160.0, "layers": [{"name": "a", "files": ["assets/s/a.wav"], "chance": 1.5}]}}}"#,
             "sounds.events.shot.layers[0].chance",
+        ),
+        (
+            r#"{"events": {"shot": {"loudness_db": 160.0, "layers": [{"name": "a", "files": ["assets/s/a.wav"], "bus": "my bus"}]}}}"#,
+            "sounds.events.shot.layers[0].bus",
         ),
         (
             r#"{"events": {"shot": {"loudness_db": 160.0, "layers": [{"name": "a", "files": ["assets/s/a.wav"], "stereo_spread": -0.1}]}}}"#,

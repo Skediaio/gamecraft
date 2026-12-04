@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use gamecraft_world::audio::is_environment_name;
 use gamecraft_world::is_event_name;
+use gamecraft_world::mixer::{BUS_EFFECTS, is_bus_name};
 
 /// Beyond this distance from the listener an event's environment is the source's zone when
 /// the event says no other: metres.
@@ -148,7 +149,15 @@ pub struct SoundLayer {
     /// air's low-pass only adds what lies beyond. Left out: 1 m.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub design_m: Option<f64>,
+    /// The bus the layer sounds on, a bus of the world's `audio` or a built-in one (`effects`,
+    /// `music`, `ui`, `voice`; `docs/design/sound.md`, *Music and the mixer*). Left out:
+    /// `effects`, as every simulated sound.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bus: Option<String>,
 }
+
+/// The bus a layer sounds on when it names none.
+pub const DEFAULT_LAYER_BUS: &str = BUS_EFFECTS;
 
 /// Who hears a layer: only the shooter, or everybody but.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -266,6 +275,11 @@ impl SoundEvent {
 }
 
 impl SoundLayer {
+    /// The bus the layer sounds on: its own, else `effects`.
+    pub fn bus_or_default(&self) -> &str {
+        self.bus.as_deref().unwrap_or(DEFAULT_LAYER_BUS)
+    }
+
     /// Checks the layer; its name is added to `names`, which must stay unique.
     pub fn validate<'a>(&'a self, at: &str, names: &mut Vec<&'a str>) -> Result<(), String> {
         if !is_event_name(&self.name) {
@@ -391,6 +405,16 @@ impl SoundLayer {
                 1.0,
                 "a share from 0 to 1",
             )?;
+        }
+        // A pack cannot know the buses of every world that loads it, so the name is checked
+        // for its shape here; the window falls back to `effects` for a name no world has.
+        if let Some(bus) = &self.bus
+            && !is_bus_name(bus)
+        {
+            return Err(format!(
+                "{at}.bus is {bus:?}; it must be the name of a bus, 1 to 64 ASCII letters, \
+                 digits, `-`, `_` and `.`"
+            ));
         }
         Ok(())
     }

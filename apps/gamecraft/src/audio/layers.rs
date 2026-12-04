@@ -439,6 +439,7 @@ mod tests {
             chance: None,
             stereo_spread: None,
             design_m: None,
+            bus: None,
         }
     }
 
