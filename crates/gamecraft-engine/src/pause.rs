@@ -121,9 +121,15 @@ impl Session {
     pub fn pause_json(&self, actions: Option<&[ActionRow]>) -> Value {
         let (profiles, current, default) = self.pause_profiles();
         let pause = self.ui.pause.as_ref();
+        let mixer: Vec<Value> = self
+            .pause_mixer()
+            .into_iter()
+            .map(|(bus, label, volume)| json!({"bus": bus, "label": label, "volume": volume}))
+            .collect();
         json!({
             "open": true,
             "screen": "pause",
+            "mixer": mixer,
             "profiles": profiles,
             "current": current,
             "default": default,

@@ -37,6 +37,26 @@ pub struct ActionRow {
     pub keys: Vec<String>,
 }
 
+/// A slider of the menu: the player's own volume of a bus, 0 to 1 (1: as the world mixes it).
+/// The player's settings keep it, never the world (`design/sound.md`, *Music and the mixer*).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MixRow {
+    /// The bus (`master`, `music`, `effects`, `ui`).
+    pub bus: String,
+    /// Its name as the menu shows it (`Music`).
+    pub label: String,
+    /// The player's volume, 0 to 1.
+    pub volume: f64,
+}
+
+/// The buses the menu has a slider for, and their labels.
+pub const MIXER: [(&str, &str); 4] = [
+    ("master", "Master"),
+    ("music", "Music"),
+    ("effects", "Effects"),
+    ("ui", "Interface"),
+];
+
 /// What the pause menu shows.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PauseView {
@@ -56,10 +76,13 @@ pub struct PauseView {
     pub refusal: Option<String>,
     /// How far the controls list is scrolled down, in rows.
     pub scroll: u32,
+    /// The sliders: the player's own volume of `master`, `music`, `effects` and `ui`.
+    #[serde(default)]
+    pub mixer: Vec<MixRow>,
 }
 
 /// What a person asks of the open pause menu: `ui.act`'s `op` on its screen.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum PauseOp {
     /// Close the menu.
     Resume,
@@ -83,14 +106,28 @@ pub enum PauseOp {
         /// The rows to move the list down by.
         by: i64,
     },
+    /// Set the player's own volume of a bus: `audio.player.set`.
+    Volume {
+        /// The bus.
+        bus: String,
+        /// 0 to 1.
+        volume: f64,
+    },
     /// Leave the game: the window closes.
     Quit,
 }
 
 impl PauseOp {
     /// The ops, as `ui.act` names them.
-    pub const OPS: [&'static str; 6] =
-        ["resume", "hud", "rebind", "cancel_rebind", "scroll", "quit"];
+    pub const OPS: [&'static str; 7] = [
+        "resume",
+        "hud",
+        "rebind",
+        "cancel_rebind",
+        "scroll",
+        "volume",
+        "quit",
+    ];
 
     /// The operation as the parameters of `ui.act` (what [`PauseOp::from_params`] reads).
     pub fn to_value(&self) -> Value {
@@ -102,6 +139,9 @@ impl PauseOp {
             }
             PauseOp::CancelRebind => serde_json::json!({"op": "cancel_rebind"}),
             PauseOp::Scroll { by } => serde_json::json!({"op": "scroll", "by": by}),
+            PauseOp::Volume { bus, volume } => {
+                serde_json::json!({"op": "volume", "bus": bus, "volume": volume})
+            }
             PauseOp::Quit => serde_json::json!({"op": "quit"}),
         }
     }
@@ -112,7 +152,7 @@ impl PauseOp {
         let op = map
             .get("op")
             .and_then(Value::as_str)
-            .ok_or("`op` is missing; on the pause screen it is resume, hud, rebind, cancel_rebind, scroll or quit")?;
+            .ok_or("`op` is missing; on the pause screen it is resume, hud, rebind, cancel_rebind, scroll, volume or quit")?;
         let text = |key: &str| -> Result<String, String> {
             map.get(key)
                 .and_then(Value::as_str)
@@ -147,6 +187,15 @@ impl PauseOp {
                     .and_then(Value::as_i64)
                     .ok_or("`by` (the rows to scroll down by, a whole number; negative to scroll up) is needed for scroll")?;
                 Ok(PauseOp::Scroll { by })
+            }
+            "volume" => {
+                let bus = text("bus")?;
+                let volume = map
+                    .get("volume")
+                    .and_then(Value::as_f64)
+                    .filter(|v| v.is_finite() && (0.0..=1.0).contains(v))
+                    .ok_or("`volume` (0 to 1) is needed for the op volume")?;
+                Ok(PauseOp::Volume { bus, volume })
             }
             "quit" => Ok(PauseOp::Quit),
             other => Err(format!(
@@ -193,6 +242,13 @@ mod tests {
             read(json!({"op": "scroll", "by": -3})),
             Ok(PauseOp::Scroll { by: -3 })
         );
+        assert_eq!(
+            read(json!({"op": "volume", "bus": "music", "volume": 0.5})),
+            Ok(PauseOp::Volume {
+                bus: "music".into(),
+                volume: 0.5
+            })
+        );
         for (params, field) in [
             (json!({}), "op"),
             (json!({"op": "nope"}), "op"),
@@ -200,6 +256,12 @@ mod tests {
             (json!({"op": "rebind"}), "action"),
             (json!({"op": "rebind", "action": "fire", "key": 3}), "key"),
             (json!({"op": "scroll"}), "by"),
+            (json!({"op": "volume", "volume": 0.5}), "bus"),
+            (json!({"op": "volume", "bus": "music"}), "volume"),
+            (
+                json!({"op": "volume", "bus": "music", "volume": 1.5}),
+                "volume",
+            ),
         ] {
             let error = read(params).unwrap_err();
             assert!(error.contains(&format!("`{field}`")), "{error}");

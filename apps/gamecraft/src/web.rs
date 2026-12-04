@@ -289,6 +289,26 @@ pub async fn load_heightmap(world: &mut World) -> Option<String> {
     ground.problem
 }
 
+/// The files of the world's music tracks (`audio.music`, under `assets/`), fetched from
+/// beside the models ([`assets_base`]): what the window reads a track from. A file that
+/// cannot be fetched is told on the console; the track is told again when it plays.
+pub async fn load_music(world: &World) -> Vec<(String, Vec<u8>)> {
+    let Some(base) = assets_base() else {
+        return Vec::new();
+    };
+    let Some(audio) = world.audio.as_ref() else {
+        return Vec::new();
+    };
+    let mut files = Vec::new();
+    for path in audio.music.iter().flat_map(|t| t.files.iter()) {
+        match fetch_bytes(&format!("{base}{path}")).await {
+            Ok(bytes) => files.push((path.clone(), bytes)),
+            Err(why) => console(&format!("The music {path} is not loaded: {why}")),
+        }
+    }
+    files
+}
+
 /// The samples of `?sounds=<url of a pack.json>`: the manifest's `sounds` and every file it
 /// names, fetched from beside that manifest (a pack's `assets/`). A file that cannot be
 /// fetched is told on the console and left out: the window's own sample sounds in its place.

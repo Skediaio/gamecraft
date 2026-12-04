@@ -1249,7 +1249,7 @@ impl Host {
                 pause.as_ref().map(|m| {
                     json!({
                         "screen": m.view.screen,
-                        "drawn": 2 + m.view.profiles.len() + m.view.actions.len(),
+                        "drawn": 2 + m.view.profiles.len() + m.view.mixer.len() + m.view.actions.len(),
                     })
                 })
             });

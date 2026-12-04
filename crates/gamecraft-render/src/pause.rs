@@ -3,8 +3,8 @@
 //! pixels) laid out on the picture, so a window and a headless picture draw the same menu.
 //!
 //! [`place`] lays the menu out on a picture, pure and without egui: the panel, its rows (Resume,
-//! each HUD profile, each action of the controls list as far as it is scrolled, Quit) and the
-//! line of the refusal, each a rectangle in pixels. [`paint`] draws exactly those rectangles
+//! each HUD profile, a slider per bus of the player's volumes, each action of the controls list
+//! as far as it is scrolled, Quit) and the line of the refusal, each a rectangle in pixels. [`paint`] draws exactly those rectangles
 //! with egui ([`crate::ui`]), and the window hit-tests the same ones ([`Placed::hit`]) to turn a
 //! click or the wheel into an operation of the menu.
 
@@ -18,6 +18,8 @@ const CAPS: f32 = 0.024;
 const ROW_OVER_CAPS: f32 = 1.9;
 /// Profiles shown at most: the menu's list of them is not scrolled.
 const MAX_PROFILE_ROWS: usize = 6;
+/// A slider's cell, a row of the list high by this.
+const MIXER_ROW: f32 = 1.45;
 
 const PANEL: [u8; 4] = [28, 30, 34, 236];
 const TEXT: [u8; 3] = [236, 232, 224];
@@ -37,6 +39,9 @@ pub struct Placed {
     pub resume: Area,
     /// Each profile's row, by id, in the menu's order.
     pub profiles: Vec<(String, Area)>,
+    /// Each slider's cell (the player's volume of a bus), by bus, in the menu's order: two
+    /// a row, under the profiles.
+    pub mixers: Vec<(String, Area)>,
     /// The controls list: how many rows it has, the first drawn, how many fit.
     pub list: ListWindow,
     /// The rows of the controls list that are drawn, by action id.
@@ -50,8 +55,16 @@ pub struct Placed {
 pub enum Target {
     Resume,
     Profile(String),
+    /// The slider of a bus: where the pointer is on it is the volume.
+    Mixer(String),
     Action(String),
     Quit,
+}
+
+/// Where the knob of a slider in `area` travels: from `x0` (silence) to `x1` (full), after
+/// its label at the left and before its value at the right.
+pub fn slider_track(area: &Area, caps: f32) -> (f32, f32) {
+    (area.x + caps * 5.9, area.x + area.w - caps * 3.5)
 }
 
 impl Placed {
@@ -69,10 +82,25 @@ impl Placed {
         if let Some((id, _)) = self.profiles.iter().find(|(_, area)| area.contains(at)) {
             return Some(Target::Profile(id.clone()));
         }
+        if let Some((bus, _)) = self.mixers.iter().find(|(_, area)| area.contains(at)) {
+            return Some(Target::Mixer(bus.clone()));
+        }
         self.actions
             .iter()
             .find(|(_, area)| area.contains(at))
             .map(|(id, _)| Target::Action(id.clone()))
+    }
+
+    /// The volume, 0 to 1, that the point `at` of the picture sets on the slider of `bus`:
+    /// `None` off its row. The window asks the menu for it as the pointer moves on the row.
+    pub fn slider_volume(&self, bus: &str, at: [f32; 2]) -> Option<f64> {
+        let (_, area) = self.mixers.iter().find(|(b, _)| b == bus)?;
+        if !area.contains(at) {
+            return None;
+        }
+        let (x0, x1) = slider_track(area, self.caps);
+        let u = ((at[0] - x0) / (x1 - x0).max(1.0)).clamp(0.0, 1.0);
+        Some(f64::from(if u.is_finite() { u } else { 0.0 }))
     }
 }
 
@@ -90,9 +118,9 @@ pub fn place(view: &PauseView, size: [f32; 2]) -> Placed {
     let caps = CAPS * size[1];
     let row_h = caps * ROW_OVER_CAPS;
     let panel = Area {
-        x: 0.30 * size[0],
+        x: 0.28 * size[0],
         y: 0.08 * size[1],
-        w: 0.40 * size[0],
+        w: 0.44 * size[0],
         h: 0.84 * size[1],
     };
     let inset = caps * 0.8;
@@ -104,7 +132,7 @@ pub fn place(view: &PauseView, size: [f32; 2]) -> Placed {
     };
     let mut y = panel.y + row_h * 1.9;
     let resume = row(y);
-    y += row_h * 1.8;
+    y += row_h * 1.6;
     let profiles = view
         .profiles
         .iter()
@@ -115,7 +143,26 @@ pub fn place(view: &PauseView, size: [f32; 2]) -> Placed {
             (profile.id.clone(), area)
         })
         .collect();
-    y += row_h * 0.8;
+    y += row_h * 0.55;
+    // The sliders two a row, each half the panel's width, a shorter row.
+    let half = (panel.w - inset) / 2.0;
+    let mixer_h = row_h * MIXER_ROW;
+    let mixers = view
+        .mixer
+        .iter()
+        .enumerate()
+        .map(|(i, mix)| {
+            let area = Area {
+                x: panel.x + inset * 0.5 + half * (i % 2) as f32,
+                y: y + mixer_h * (i / 2) as f32,
+                w: half,
+                h: mixer_h,
+            };
+            (mix.bus.clone(), area)
+        })
+        .collect();
+    y += mixer_h * (view.mixer.len().div_ceil(2)) as f32;
+    y += row_h * 0.55;
     // The list ends where the refusal line begins, over Quit at the panel's bottom.
     let quit = row(panel.y + panel.h - row_h - caps * 0.5);
     let refusal = row(quit.y - row_h * 0.95);
@@ -142,6 +189,7 @@ pub fn place(view: &PauseView, size: [f32; 2]) -> Placed {
         panel,
         resume,
         profiles,
+        mixers,
         list,
         actions,
         refusal,
@@ -265,12 +313,68 @@ pub fn paint(painter: &egui::Painter, frame: &PauseFrame, size: [f32; 2]) {
             area.w - caps * 1.6,
         );
     }
+    // The player's volumes: a slider per bus, two a row, its label at the left and its value
+    // at the right, the knob where the volume is.
+    let mixers_mid = placed
+        .mixers
+        .first()
+        .map_or(profiles_mid + row_h * 0.8, |(_, area)| area.y - row_h * 0.4);
+    heading("Volume", mixers_mid, "");
+    for ((_, area), row) in placed.mixers.iter().zip(&view.mixer) {
+        if hovered(frame.pointer, area) {
+            painter.rect_filled(area.rect(), round, rgba(HOVER));
+        }
+        let mid = area.centre()[1];
+        text_at(
+            painter,
+            &row.label,
+            (area.x + caps * 0.6, mid),
+            caps * 0.85,
+            text,
+            caps * 5.0,
+        );
+        let volume = if row.volume.is_finite() {
+            row.volume.clamp(0.0, 1.0) as f32
+        } else {
+            0.0
+        };
+        let (x0, x1) = slider_track(area, caps);
+        let thickness = caps * 0.14;
+        let track = |from: f32, to: f32, color: Color32| {
+            painter.rect_filled(
+                egui::Rect::from_min_max(
+                    egui::pos2(from, mid - thickness),
+                    egui::pos2(to, mid + thickness),
+                ),
+                thickness,
+                color,
+            );
+        };
+        track(x0, x1, dim.gamma_multiply(0.5));
+        let knob = x0 + (x1 - x0) * volume;
+        if volume > 0.0 {
+            track(x0, knob, highlight);
+        }
+        painter.circle(
+            egui::pos2(knob, mid),
+            caps * 0.38,
+            highlight,
+            egui::Stroke::new(1.0, highlight.gamma_multiply(0.7)),
+        );
+        text_right(
+            painter,
+            &format!("{}%", (f64::from(volume) * 100.0).round() as u32),
+            (area.x + area.w - caps * 0.3, mid),
+            caps * 0.75,
+            dim,
+        );
+    }
     // The controls, as far as the list is scrolled; the action whose key is being pressed
     // waits in its row.
     let actions_mid = placed
         .actions
         .first()
-        .map_or(profiles_mid + row_h * 0.8, |(_, area)| area.y - row_h * 0.4);
+        .map_or(mixers_mid + row_h * 0.8, |(_, area)| area.y - row_h * 0.4);
     let total = placed.list.total;
     let note = if total == 0 {
         String::from("no controls")

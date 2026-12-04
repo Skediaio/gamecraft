@@ -1148,11 +1148,13 @@ fn view_render_draws_the_pause_menu_over_the_picture() {
     let with = s.reply("view.render", params(true, "pause.png"));
     assert_eq!(with["ok"], true, "{with}");
     assert_eq!(with["result"]["ui"]["screen"], json!("pause"));
+    // Resume, Quit, the profiles, the four sliders of the volumes and the listed controls.
     assert_eq!(
         with["result"]["ui"]["drawn"],
-        json!(2 + 3 + state["actions"].as_array().unwrap().len()),
+        json!(2 + 3 + 4 + state["actions"].as_array().unwrap().len()),
         "{with}"
     );
+    assert_eq!(state["mixer"].as_array().unwrap().len(), 4, "{state}");
     assert_eq!(with["result"]["problems"], json!([]), "{with}");
     let pic = |file: &str| decode_rgba(&std::fs::read(dir.path(file)).unwrap());
     let (plain, with) = (pic("plain.png"), pic("pause.png"));

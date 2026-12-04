@@ -143,6 +143,47 @@ fn session_with_parts(playing: bool) -> Session {
     s
 }
 
+/// Commands whose example needs a world with its own bus, a duck and a track: the example
+/// world has none (giving it them would change its hash), so they run on the example world
+/// with the bus `ambience`, the duck of `music` under `voice` and the track `menu` added to
+/// the document before the session starts, which is no undo step.
+const NEEDS_MIXER: [&str; 5] = [
+    "audio.bus.remove",
+    "audio.duck.remove",
+    "music.remove",
+    "music.play",
+    "music.stop",
+];
+
+fn session_with_mixer(playing: bool) -> Session {
+    let mut world = example().document().clone();
+    world.audio = Some(gamecraft_world::Audio {
+        buses: vec![gamecraft_world::Bus::named(
+            "ambience",
+            Some("music"),
+            -6.0,
+            false,
+        )],
+        music: vec![gamecraft_world::Track {
+            id: "menu".into(),
+            files: vec!["assets/music/menu.ogg".into()],
+            ..gamecraft_world::Track::default()
+        }],
+        ducks: vec![gamecraft_world::Duck {
+            bus: "music".into(),
+            under: "voice".into(),
+            amount_db: -12.0,
+            attack_s: 0.2,
+            release_s: 1.0,
+        }],
+    });
+    let mut s = Session::new(world);
+    if playing {
+        s.run("sim.start", &serde_json::json!({})).unwrap();
+    }
+    s
+}
+
 /// Commands whose example needs a container with an item in it (`common::with_inventory`).
 const NEEDS_INVENTORY: &str = "inventory.";
 
@@ -180,6 +221,8 @@ fn session_for(name: &str, scope: Scope) -> Session {
         session_with_body(scope == Scope::Play)
     } else if name.starts_with(NEEDS_PLATE) {
         session_with_plate(scope == Scope::Play)
+    } else if NEEDS_MIXER.contains(&name) {
+        session_with_mixer(scope == Scope::Play)
     } else if scope == Scope::Play && !RUN_WITHOUT_SIMULATION.contains(&name) {
         playing()
     } else if name.starts_with(NEEDS_SOCKETS) {

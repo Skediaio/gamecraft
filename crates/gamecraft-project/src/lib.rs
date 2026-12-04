@@ -114,9 +114,10 @@ pub use project::{
 pub use reticle::Reticle;
 pub use skin::{AnimationSummary, INFLUENCES, MAX_JOINTS, SkeletonSummary, SkinSummary};
 pub use sound_events::{
-    ENVIRONMENT_FROM_SHOOTER_DEFAULT_M, FirstPerson, LayerFile, LevelFrom, LevelLaw,
-    MAX_EVENT_LAYERS, MAX_FILE_GAIN_DB, MAX_GAIN_VAR_DB, MAX_LAYER_DB, MAX_LAYER_ENVIRONMENTS,
-    MAX_LAYER_FILES, MAX_PITCH_VAR, MAX_SOUND_EVENTS, SoundEvent, SoundLayer,
+    DEFAULT_LAYER_BUS, ENVIRONMENT_FROM_SHOOTER_DEFAULT_M, FirstPerson, LayerFile, LevelFrom,
+    LevelLaw, MAX_EVENT_LAYERS, MAX_FILE_GAIN_DB, MAX_GAIN_VAR_DB, MAX_LAYER_DB,
+    MAX_LAYER_ENVIRONMENTS, MAX_LAYER_FILES, MAX_PITCH_VAR, MAX_SOUND_EVENTS, SoundEvent,
+    SoundLayer,
 };
 pub use terrain::TERRAIN_EDITS_FORMAT;
 pub use textures::{TEXTURES_DIR, content_hash, is_texture};

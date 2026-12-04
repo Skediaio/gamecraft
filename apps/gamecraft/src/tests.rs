@@ -13,6 +13,7 @@ use crate::rig;
 use gamecraft_engine::controls::{ActionMap, HOLD_MS, Input, LONG_PRESS_MS, Layer};
 use gamecraft_engine::example_world;
 use gamecraft_math::{DVec3, yaw_forward, yaw_of};
+use gamecraft_project::pause_ui::PauseOp;
 use gamecraft_render::{Camera, Quality};
 use gamecraft_sim::DT;
 use gamecraft_world::{
@@ -4636,7 +4637,7 @@ fn ctrl_m_mutes_and_the_start_can_begin_muted_at_a_volume() {
     game.key(Key::Mute, false);
     game.input(Input::ControlLeft, false);
     let start = Start {
-        volume: 0.25,
+        volume: Some(0.25),
         muted: true,
         ..Start::default()
     };
@@ -5370,6 +5371,67 @@ fn click(game: &mut Game, at: [f32; 2]) -> Option<Action> {
     fired
 }
 
+/// A slider of the menu sets the player's own volume (`audio.player.set` through the host),
+/// follows the pointer while it is held, and the window keeps it where the player's settings
+/// are and loads it back.
+#[test]
+fn a_slider_of_the_menu_sets_the_player_s_own_volume_and_the_window_keeps_it() {
+    let (mut game, _, _, _) = looting_game();
+    escape(&mut game);
+    let _ = game.pause_frame(1280, 720);
+    let placed = game.pause_placed().unwrap();
+    let listed: Vec<&str> = placed.mixers.iter().map(|(b, _)| b.as_str()).collect();
+    assert_eq!(listed, ["master", "music", "effects", "ui"]);
+    let (_, music) = placed
+        .mixers
+        .iter()
+        .find(|(b, _)| b == "music")
+        .cloned()
+        .unwrap();
+    let (left, right) = gamecraft_render::pause::slider_track(&music, placed.caps);
+    let y = f64::from(music.centre()[1]);
+    // A quarter of the way along the track: 0.25, as `ui.act` sends `audio.player.set`.
+    let quarter = f64::from(left + (right - left) * 0.25);
+    let answer = answered(game.pause_click(at([quarter as f32, music.centre()[1]])));
+    assert_eq!(answer["sent"][0]["command"], json!("audio.player.set"));
+    assert_eq!(answer["sent"][0]["params"]["volume"], json!(0.25));
+    assert_eq!(answer["mixer"][1]["volume"], json!(0.25));
+    assert_eq!(game.session_mut().player_volume("music"), 0.25);
+    // Held, the slider follows the pointer; let go, it stays where it was.
+    game.cursor(quarter / 2.0 + 40.0, y / 2.0, 640.0, 360.0);
+    let dragged = game.session_mut().player_volume("music");
+    assert!(dragged > 0.3 && dragged < 1.0, "{dragged}");
+    game.input(Input::MouseLeft, false);
+    game.cursor(10.0, y / 2.0, 640.0, 360.0);
+    assert_eq!(game.session_mut().player_volume("music"), dragged, "let go");
+    assert!(
+        game.session().document().audio.is_none(),
+        "never the world's"
+    );
+    // What the window keeps, and what it loads back: a value out of range is the default's.
+    let text = game.player_mix_text();
+    assert_eq!(
+        serde_json::from_str::<Value>(&text).unwrap()["music"],
+        json!(dragged)
+    );
+    game.load_player_mix_from(
+        Some(r#"{"music": 0.5, "master": 0.75, "effects": 2, "ui": "loud"}"#),
+        None,
+    );
+    assert_eq!(game.session_mut().player_volume("music"), 0.5);
+    assert_eq!(game.session_mut().player_volume("master"), 0.75);
+    assert_eq!(game.session_mut().player_volume("effects"), 1.0);
+    assert_eq!(game.session_mut().player_volume("ui"), 1.0);
+    // A broken file is told and the defaults stand; `--volume` over the saved master.
+    game.load_player_mix_from(Some("{"), Some(0.4));
+    assert_eq!(game.session_mut().player_volume("music"), 1.0);
+    assert!((game.session_mut().player_volume("master") - 0.4).abs() < 1e-6);
+    // The window's sound follows: the player's volumes are its backend's.
+    game.mix_from_session();
+    assert_eq!(game.audio().player_volume("music"), 1.0);
+    assert!((game.audio().player_volume("master") - 0.4).abs() < 1e-6);
+}
+
 /// The HUD profile in use, as `hud.list` says it.
 fn current_profile(game: &mut Game) -> String {
     game.session_mut().run("hud.list", &json!({})).unwrap()["current"]
@@ -5533,6 +5595,23 @@ fn a_click_on_the_menu_is_hud_set_input_bind_and_quit() {
     game.pause_click(at(run.centre()));
     game.pause_click(at(run.centre()));
     assert_eq!(game.pause_rebinding(), None);
+    // The list shows what fits: a control below the rows that fit is scrolled into view.
+    let state = game.pause_state();
+    let jump_row = state["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|a| a["id"] == "jump")
+        .unwrap();
+    let mut placed = placed;
+    if jump_row >= placed.list.fits {
+        game.pause_op(&PauseOp::Scroll {
+            by: (jump_row + 1 - placed.list.fits) as i64,
+        })
+        .expect("scroll");
+        let _ = game.pause_frame(1280, 720);
+        placed = game.pause_placed().unwrap();
+    }
     let (_, jump) = placed
         .actions
         .iter()
@@ -5551,9 +5630,19 @@ fn a_click_on_the_menu_is_hud_set_input_bind_and_quit() {
     );
     assert_eq!(game.pause_rebinding(), None);
     // The wheel scrolls the controls list, three rows a notch, and no further than its end.
+    let before = game.pause_state()["scroll"].as_u64().unwrap();
     assert_eq!(game.wheel(false), None);
     let state = game.pause_state();
-    assert_eq!(state["scroll"], json!(3), "{state}");
+    assert_eq!(
+        state["scroll"],
+        json!(
+            (before + 3).min(
+                (state["actions"].as_array().unwrap().len() as u64)
+                    .saturating_sub(placed.list.fits as u64)
+            )
+        ),
+        "{state}"
+    );
     // Resume closes the menu, through ui.act.
     let answer = answered(game.pause_click(at(placed.resume.centre())));
     assert!(!game.pause_open());
