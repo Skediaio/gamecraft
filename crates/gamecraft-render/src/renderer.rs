@@ -1856,6 +1856,8 @@ pub struct WorldRenderer {
     /// The inventory screen, drawn over everything in the HUD's place while it is open
     /// ([`WorldRenderer::set_inventory`]).
     inventory: Option<crate::inventory::InventoryFrame>,
+    /// The pause menu, drawn over everything while it is open ([`WorldRenderer::set_pause`]).
+    pause: Option<crate::pause::PauseFrame>,
     /// The interface layer: egui's context and painters and the pack images it shows.
     ui: crate::ui::Ui,
     /// What could not be drawn of the held view in the last frame, as a sentence; `None` when
@@ -2479,6 +2481,7 @@ impl WorldRenderer {
             hud: None,
             ui: crate::ui::Ui::new(),
             inventory: None,
+            pause: None,
             held_view_problem: None,
             map: None,
             map_problems: Vec::new(),
@@ -2741,6 +2744,14 @@ impl WorldRenderer {
         self.inventory = frame;
     }
 
+    /// The pause menu to draw over every live frame and picture from now on, or `None` for
+    /// none (`docs/design/ui.md`): what it shows comes from the engine and the host
+    /// (`ui.state`), laid out by [`crate::pause`] in the place of the HUD's widgets (its
+    /// screen effects stay under it). A window hands the pointer's place for the rows to light.
+    pub fn set_pause(&mut self, frame: Option<crate::pause::PauseFrame>) {
+        self.pause = frame;
+    }
+
     /// The egui textures of `paths` that the files handed over have, by path.
     fn ui_images(&mut self, paths: Vec<String>) -> BTreeMap<String, (egui::TextureId, [f32; 2])> {
         let mut found = BTreeMap::new();
@@ -2847,6 +2858,12 @@ impl WorldRenderer {
     ) -> Option<(crate::ui::UiFrame, Vec<String>)> {
         if self.map.is_some() {
             return None;
+        }
+        if let Some(menu) = self.pause.clone() {
+            let built = self.ui.run([width.max(1), height.max(1)], |_, painter| {
+                crate::pause::paint(painter, &menu, [width.max(1) as f32, height.max(1) as f32]);
+            });
+            return Some((built, Vec::new()));
         }
         if let Some(screen) = self.inventory.clone() {
             let found = self.ui_images(screen.images());

@@ -86,6 +86,7 @@ impl Game {
     /// Nothing of the mode's: the map screen has the cursor while it is open.
     pub fn cursor(&mut self, x: f64, y: f64, width: f64, height: f64) {
         self.inventory_cursor(x, y, width, height);
+        self.pause_cursor(x, y, width, height);
         self.map_cursor(x, y, width, height);
     }
 
@@ -96,7 +97,7 @@ impl Game {
 
     /// The pointer is the map screen's while it is open; never the mode's.
     pub fn pointer_is_free(&self) -> bool {
-        self.map_open() || self.inventory_open()
+        self.map_open() || self.inventory_open() || self.pause_open()
     }
 
     /// While the map screen drags something; never the mode's.

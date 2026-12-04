@@ -58,6 +58,8 @@ mod held_view;
 mod inventory;
 // The map screen (the pack's paper map): the window's state and hooks.
 mod map;
+// The pause menu (Escape): the window's state and hooks.
+mod pause;
 
 /// The button actions whose press the simulation spends on its tick and clears from the
 /// record it keeps (`vault`, `fire_mode`, `flashlight`): the window sends such a press again
@@ -430,6 +432,8 @@ pub struct Game {
     /// The pointer on the inventory screen (`game/inventory.rs`); whether it is open is the
     /// session's.
     inventory: inventory::InventoryScreen,
+    /// The pointer on the pause menu (`game/pause.rs`); whether it is open is the session's.
+    pause: pause::PauseMenu,
     /// Where the map's notes are kept instead of the config folder (a test, a tool); `None`:
     /// the config folder, natively.
     map_notes_dir: Option<std::path::PathBuf>,
@@ -744,6 +748,7 @@ impl Game {
             raised: held_view::Raised::default(),
             map: map::MapScreen::default(),
             inventory: inventory::InventoryScreen::default(),
+            pause: pause::PauseMenu::default(),
             map_notes_dir: None,
             clock_s: 0.0,
             asked_view: asked,
@@ -845,6 +850,16 @@ impl Game {
         }
         #[cfg(target_arch = "wasm32")]
         std::mem::take(&mut self.assets)
+    }
+
+    /// The host the window drives: its session, its controls and its files.
+    pub fn host(&self) -> &Host {
+        &self.host
+    }
+
+    /// The host, to run a command on.
+    pub fn host_mut(&mut self) -> &mut Host {
+        &mut self.host
     }
 
     /// The session (read only).
@@ -973,10 +988,15 @@ impl Game {
         self.audio.resume();
         let was_free = self.pointer_is_free();
         self.refresh_controls();
+        // The key a rebind of the pause menu waits for is bound and read by nothing else.
+        if self.pause_takes_key(input, pressed) {
+            return Some(Action::Release);
+        }
         self.controls.input(input, pressed);
         self.map_key(input, pressed);
         self.map_button(input, pressed);
         self.inventory_button(input, pressed);
+        self.pause_button(input, pressed);
         if self.gm_camera().is_some() {
             // The game master's camera has the mouse: its right button orders and selects, and
             // a click of it must not leave the window's own character aiming once the camera
@@ -1007,6 +1027,10 @@ impl Game {
         if self.inventory_open() {
             // The pane's list under the pointer scrolls; the pace's axis does not step.
             self.inventory_wheel(up);
+            return self.acted();
+        }
+        if self.pause_open() {
+            self.pause_wheel(up);
             return self.acted();
         }
         if self.map_open() {
@@ -1159,9 +1183,16 @@ impl Game {
             // Esc also calls off what the game master was placing, and closes the map and the
             // inventory screen.
             Some(Action::Release) => {
+                // Esc closes what is open, one thing at a time: the game master's camera or
+                // placing, the map, the inventory screen, the pause menu. With none of them
+                // open it opens the pause menu (`game/pause.rs`).
+                let other = self.gm_camera().is_some() || self.map_open() || self.inventory_open();
                 self.gm_cancel();
                 self.map_cancel();
                 self.inventory_close();
+                if self.pause_open() || !other {
+                    self.pause_pressed();
+                }
             }
             Some(Action::Mute) => {
                 self.toggle_mute();
@@ -2431,9 +2462,9 @@ impl Game {
         if self.map_typing() {
             record = InputRecord::still(self.controls.yaw_deg());
         }
-        // Over the inventory screen the character stands still and does not fire; the
-        // simulation runs on (`game/inventory.rs`).
-        if self.inventory_open() {
+        // Over the inventory screen or the pause menu the character stands still and does
+        // not fire; the simulation runs on (`game/inventory.rs`, `game/pause.rs`).
+        if self.inventory_open() || self.pause_open() {
             record = InputRecord::still(self.controls.yaw_deg());
         }
         // A press the simulation spends on its tick (a vault, the fire mode, the lamp) is sent

@@ -325,6 +325,7 @@ impl Game {
     /// lock the pointer).
     pub fn cursor(&mut self, x: f64, y: f64, width: f64, height: f64) {
         self.inventory_cursor(x, y, width, height);
+        self.pause_cursor(x, y, width, height);
         if self.map_open() {
             self.map_cursor(x, y, width, height);
             return;
@@ -375,7 +376,10 @@ impl Game {
     /// Whether the pointer is the mode's to click the world with (the free camera is up): the
     /// window then does not lock it on a click.
     pub fn pointer_is_free(&self) -> bool {
-        self.map_open() || self.inventory_open() || self.gm.gm.pointer_is_free()
+        self.map_open()
+            || self.inventory_open()
+            || self.pause_open()
+            || self.gm.gm.pointer_is_free()
     }
 
     /// Whether the mode looks with the mouse now (the right button is held in the free

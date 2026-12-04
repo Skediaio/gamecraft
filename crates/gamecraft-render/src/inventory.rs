@@ -17,7 +17,7 @@ use gamecraft_project::inventory_ui::{
 use std::sync::Arc;
 
 /// The font's em size over the height of its capitals.
-const EM_OVER_CAPS: f32 = 1.4;
+pub(crate) const EM_OVER_CAPS: f32 = 1.4;
 /// A row's height over the height of the capitals.
 const ROW_OVER_CAPS: f32 = 2.0;
 /// The panes on the picture, shares of its width and height: own left, other right.
@@ -59,7 +59,7 @@ impl Area {
         [self.x + self.w * 0.5, self.y + self.h * 0.5]
     }
 
-    fn rect(&self) -> Rect {
+    pub(crate) fn rect(&self) -> Rect {
         Rect::from_min_size(Pos2::new(self.x, self.y), Vec2::new(self.w, self.h))
     }
 }
@@ -458,7 +458,7 @@ fn place_pane<'a>(
     }
 }
 
-fn color32(color: [f64; 4], scale: f32) -> Color32 {
+pub(crate) fn color32(color: [f64; 4], scale: f32) -> Color32 {
     let byte = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     let a = (color[3].clamp(0.0, 1.0) as f32 * scale.clamp(0.0, 1.0) * 255.0).round() as u8;
     Color32::from_rgba_unmultiplied(byte(color[0]), byte(color[1]), byte(color[2]), a)
@@ -469,7 +469,12 @@ fn clipped(text: &str) -> String {
 }
 
 /// The text laid out on one line at capital height `caps`, at most [`MAX_CHARS`] characters.
-fn galley_of(painter: &egui::Painter, text: &str, caps: f32, color: Color32) -> Arc<egui::Galley> {
+pub(crate) fn galley_of(
+    painter: &egui::Painter,
+    text: &str,
+    caps: f32,
+    color: Color32,
+) -> Arc<egui::Galley> {
     painter.layout_no_wrap(
         clipped(text),
         FontId::proportional(caps * EM_OVER_CAPS),
@@ -508,7 +513,7 @@ fn cut_with_ellipsis(
 
 /// A line of text at capital height `caps`, its left edge at `x`, centred on `mid_y`; at most
 /// `max_w` wide (cut between glyphs, ending in an ellipsis; never shrunk).
-fn text_at(
+pub(crate) fn text_at(
     painter: &egui::Painter,
     text: &str,
     (x, mid_y): (f32, f32),
@@ -538,7 +543,7 @@ fn text_at(
 }
 
 /// Text placed at its right edge `right`, centred on `mid_y`.
-fn text_right(
+pub(crate) fn text_right(
     painter: &egui::Painter,
     text: &str,
     (right, mid_y): (f32, f32),
