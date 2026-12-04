@@ -68,7 +68,7 @@ use std::collections::BTreeMap;
 
 use crate::ai::{self, Ai, CoverPhase, InCover, Knowledge};
 use crate::combat::cone_offset;
-use crate::cover::{self, CoverAsk, CoverPoint, Threat};
+use crate::cover::{self, CoverAsk, Threat};
 use crate::index::SpatialIndex;
 use crate::perception::{self, effective_range_m, sees, sight_of};
 use crate::solid::Solids;
@@ -456,11 +456,16 @@ impl Mind<'_> {
         ai::spot_gain(range_m, visibility, d, moving, firing)
     }
 
-    /// Where its friends stand, and the covers they chose.
-    fn friends(&self) -> Vec<[f64; 2]> {
-        let Some(mine) = team_of(self.me) else {
+    /// Where its friends stand, and the covers they chose. A friend's cover that is the
+    /// point `mine` (the cover this behaviour has) is left out when the friend's id is the
+    /// higher one: two on one point, the higher id is the one that moves. Counted for both,
+    /// they would both give the point up at the same look and take the next one together,
+    /// for ever.
+    fn friends(&self, mine: Option<InCover>) -> Vec<[f64; 2]> {
+        let Some(mine) = team_of(self.me).map(|team| (team, mine)) else {
             return Vec::new();
         };
+        let (team_of_me, mine) = mine;
         let mut out = Vec::new();
         // The characters, few and known: not every entity of the world.
         for &other in self.characters {
@@ -470,17 +475,17 @@ impl Mind<'_> {
             if e.id == self.me.id || e.character().is_none() || e.is_down() {
                 continue;
             }
-            if team_of(e) != Some(mine) {
+            if team_of(e) != Some(team_of_me) {
                 continue;
             }
             out.push([e.position[0], e.position[2]]);
-            if let Some([x, z]) = self
-                .covers
-                .iter()
-                .find(|(id, _)| *id == e.id)
-                .map(|(_, at)| *at)
-            {
-                out.push([x, z]);
+            if let Some(&(_, at)) = self.covers.iter().find(|(id, _)| *id == e.id) {
+                let same = mine.is_some_and(|c| {
+                    horizontal(c.at.point, [at[0], c.at.point[1], at[1]]) <= ai::COVER_ARRIVE_M
+                });
+                if !(same && e.id > self.me.id) {
+                    out.push(at);
+                }
             }
         }
         out
@@ -613,16 +618,14 @@ impl Mind<'_> {
     }
 
     /// Asks for cover against `threats` ([`crate::cover`]) and keeps, changes or drops the
-    /// behaviour's cover: the best reachable candidate with some protection, changed only for
-    /// one that scores [`ai::COVER_SWITCH_MARGIN`] better or when the one it has lost its
-    /// protection.
+    /// behaviour's cover ([`ai::keep_or_switch`]).
     fn choose_cover(&self, ai: &mut Ai, threats: &[Threat]) {
         let Some(character) = self.me.character() else {
             ai.cover = None;
             return;
         };
         let posture = self.posture(self.me.id);
-        let friends = self.friends();
+        let friends = self.friends(ai.cover);
         let ask = CoverAsk {
             me: Some(self.me.id),
             feet: self.me.position,
@@ -641,36 +644,7 @@ impl Mind<'_> {
             self.solids,
             &ask,
         );
-        let best = found
-            .iter()
-            .find(|c| c.reachable == Some(true) && c.protection > 0.0)
-            .copied();
-        let Some(best) = best else {
-            ai.cover = None;
-            return;
-        };
-        let moving_to = |at: CoverPoint| InCover {
-            at,
-            via_passed: 0,
-            phase: CoverPhase::Move {
-                left_s: ai::COVER_MOVE_MAX_S,
-            },
-        };
-        let Some(current) = ai.cover else {
-            ai.cover = Some(moving_to(best));
-            return;
-        };
-        let near = |a: [f64; 3], b: [f64; 3]| horizontal(a, b) <= ai::COVER_ARRIVE_M;
-        if near(best.point, current.at.point) {
-            return;
-        }
-        let fresh = found.iter().find(|c| near(c.point, current.at.point));
-        let (protection, score) = fresh.map_or((current.at.protection, current.at.score), |f| {
-            (f.protection, f.score)
-        });
-        if protection <= 0.0 || best.score > score + ai::COVER_SWITCH_MARGIN {
-            ai.cover = Some(moving_to(best));
-        }
+        ai.cover = ai::keep_or_switch(ai.cover, &found);
     }
 
     fn eye(&self) -> [f64; 3] {

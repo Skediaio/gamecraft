@@ -544,3 +544,358 @@ fn what_a_behaviour_knows_are_its_threats_best_known_first() {
     let _: CoverPoint = cover(&sim, guard).unwrap().at;
     let _: EntityId = guard;
 }
+
+/// A guard at the origin facing north with a rifle and a behaviour that looks for cover 10 m
+/// around; a wall to the north-west, long enough to hide the west wall's west side from the
+/// north; a wall to the west, far enough north to stay out of the line the shooter's round
+/// takes to the guard; a wall to the east, beside the line to the north; a blue character 40 m
+/// to the north (tough: a fight that lasts) and a blue shooter 35 m to the south-west, behind
+/// the guard, with a rifle. The world, the guard, the one to the north, the shooter and the
+/// west wall. `calm_s` is the behaviour's: how long what it knows of an enemy out of sight
+/// takes to fade.
+fn north_field(calm_s: f64) -> (World, EntityId, EntityId, EntityId, EntityId) {
+    let mut w = range();
+    let behaviour = Behaviour {
+        mode: BehaviourMode::Guard,
+        team: "red".into(),
+        reaction_s: 0.0,
+        spot_time_s: 1.0,
+        cover_search_m: 10.0,
+        calm_s,
+        ..Behaviour::default()
+    };
+    let guard = soldier(
+        &mut w,
+        "guard",
+        [0.0, 0.0, 0.0],
+        vec![
+            Component::Launcher(rifle(1.0)),
+            Component::Behaviour(behaviour),
+        ],
+    );
+    add_shape(
+        &mut w,
+        ShapeKind::Box,
+        [4.0, 2.2, 1.0],
+        [-2.0, 0.0, -3.0],
+        0.0,
+        true,
+    );
+    let west = add_shape(
+        &mut w,
+        ShapeKind::Box,
+        [1.0, 2.2, 3.0],
+        [-2.5, 0.0, 4.5],
+        0.0,
+        true,
+    );
+    add_shape(
+        &mut w,
+        ShapeKind::Box,
+        [1.0, 2.2, 4.0],
+        [3.0, 0.0, -0.5],
+        0.0,
+        true,
+    );
+    let tough = Component::Health(Health {
+        max: 1e6,
+        current: 1e6,
+        ..Health::default()
+    });
+    let north = soldier(
+        &mut w,
+        "north",
+        [3.0, 0.0, -40.0],
+        vec![tough.clone(), team("blue")],
+    );
+    let shooter = soldier(
+        &mut w,
+        "shooter",
+        [-30.0, 0.0, 18.0],
+        vec![tough, team("blue"), Component::Launcher(rifle(1.0))],
+    );
+    (w, guard, north, shooter, west)
+}
+
+/// A cover is kept while the behaviour still knows its enemy, however little. The point it
+/// picks is a few steps away: it is hidden within two seconds, with the enemy known a third
+/// of the way, and with a calm of 8 s what it knows fades below the quarter a behaviour
+/// reacts from before the first hide is over. It stays in cover all the same, the enemy still
+/// a threat it hides from; then it peeks, sees the enemy again and fires.
+/// peeks, sees the enemy again and fires.
+#[test]
+fn a_cover_is_kept_while_it_still_knows_the_enemy_however_little() {
+    let (w, guard, blue, shooter, _) = north_field(8.0);
+    let mut sim = Sim::new(w).unwrap();
+    step_to(&mut sim, 5);
+    let first = cover(&sim, guard).expect("a cover");
+    assert_eq!(first.at.protection, 1.0, "{first:?}");
+    assert!(horizontal(first.at.point, [0.0; 3]) <= 3.0, "{first:?}");
+    let mut hidden_at = None;
+    let mut low_at = None;
+    for _ in 0..60 * 4 {
+        sim.step(1);
+        let c = cover(&sim, guard).expect("still in cover");
+        let at = sim.world().entity(guard).unwrap().position;
+        if hidden_at.is_none()
+            && matches!(c.phase, CoverPhase::Hide { .. })
+            && horizontal(at, c.at.point) <= 0.5
+        {
+            hidden_at = Some(sim.tick());
+        }
+        if sim.ai(guard).unwrap().best_known() < ai::REACT_KNOWLEDGE {
+            low_at = Some((sim.tick(), c.phase));
+            break;
+        }
+    }
+    let hidden_at = hidden_at.expect("hidden at its point");
+    let (low_at, phase) = low_at.expect("what it knew fell below the quarter while it hid");
+    assert!(low_at >= hidden_at);
+    assert!(matches!(phase, CoverPhase::Hide { .. }), "{phase:?}");
+    // Still in cover, on the same point, with the enemy a threat it hides from.
+    let c = cover(&sim, guard).expect("still in cover");
+    assert!(
+        horizontal(c.at.point, first.at.point) <= ai::COVER_ARRIVE_M,
+        "{c:?}"
+    );
+    let threats = sim.ai(guard).unwrap().threats();
+    assert!(
+        threats.iter().any(|t| t.entity == Some(blue)),
+        "{threats:?}"
+    );
+    assert!(
+        threats.iter().all(|t| t.entity != Some(shooter)),
+        "the shooter behind it is not known: {threats:?}"
+    );
+    // It peeks, sees the enemy and fires.
+    let mut fired_at = None;
+    for _ in 0..60 * 6 {
+        sim.step(1);
+        if fired(&mut sim, guard) {
+            fired_at = Some(sim.tick());
+            break;
+        }
+    }
+    let fired_at = fired_at.expect("it fires from its peek");
+    assert!(sim.sees(guard, blue), "seeing the enemy at tick {fired_at}");
+}
+
+/// Two guards side by side, an enemy 42 m to the west and a wall 8 m to the east. They want
+/// the same point behind the wall first. The second then keeps 3 m from the first: a friend's
+/// cover, and where it stands, scores less for it; and on one point the higher id is the one
+/// that moves, so the two do not swap places in step for ever.
+#[test]
+fn friends_do_not_take_the_same_cover() {
+    let mut w = range();
+    let behaviour = Behaviour {
+        mode: BehaviourMode::Guard,
+        team: "red".into(),
+        reaction_s: 0.0,
+        spot_time_s: 1.0,
+        cover_search_m: 15.0,
+        ..Behaviour::default()
+    };
+    let facing_west = |w: &mut World, name: &str, at: [f64; 3], components: Vec<Component>| {
+        w.add_entity(EntityDraft {
+            name: name.into(),
+            position: at,
+            rotation_y_deg: 90.0,
+            components,
+            ..EntityDraft::default()
+        })
+        .unwrap()
+    };
+    let kit = |b: &Behaviour| {
+        vec![
+            Component::Character(Character::default()),
+            Component::Health(Health::default()),
+            Component::Launcher(rifle(1.0)),
+            Component::Behaviour(b.clone()),
+        ]
+    };
+    let first = facing_west(&mut w, "first", [2.0, 0.0, 0.0], kit(&behaviour));
+    let second = facing_west(&mut w, "second", [2.0, 0.0, 0.6], kit(&behaviour));
+    add_shape(
+        &mut w,
+        ShapeKind::Box,
+        [1.0, 2.2, 3.0],
+        [10.0, 0.0, 0.0],
+        0.0,
+        true,
+    );
+    let blue = facing_west(
+        &mut w,
+        "blue",
+        [-40.0, 0.0, 0.3],
+        vec![
+            Component::Character(Character::default()),
+            Component::Health(Health {
+                max: 1e6,
+                current: 1e6,
+                ..Health::default()
+            }),
+            team("blue"),
+        ],
+    );
+    let mut sim = Sim::new(w).unwrap();
+    // 42 m away: known a quarter of the way in five ticks.
+    assert!(
+        sim.sees(first, blue) && sim.sees(second, blue),
+        "both see it"
+    );
+    step_to(&mut sim, 5);
+    let a = cover(&sim, first).expect("the first takes cover");
+    let b = cover(&sim, second).expect("the second takes cover");
+    assert!(
+        horizontal(a.at.point, b.at.point) <= ai::COVER_ARRIVE_M,
+        "as alike as this, they want the same point: {a:?} {b:?}"
+    );
+    // The next look: the second gives up the point to the first.
+    step_to(&mut sim, u64::from(COVER_EVAL_TICKS) + 5 + 2);
+    let a = cover(&sim, first).expect("still in cover");
+    let b = cover(&sim, second).expect("still in cover");
+    assert_eq!(a.at.protection, 1.0, "{a:?}");
+    assert_eq!(b.at.protection, 1.0, "{b:?}");
+    assert!(
+        b.at.crowding > 0.0 || horizontal(a.at.point, b.at.point) > ai::COVER_ARRIVE_M,
+        "{b:?}"
+    );
+    assert!(
+        horizontal(a.at.point, b.at.point) > 0.3,
+        "two points, not one: {a:?} {b:?}"
+    );
+    // And it stays that way, on the ground too, through the hides and the peeks: each at
+    // its own point or on its own peek.
+    step_to(&mut sim, 60 * 20);
+    let a = cover(&sim, first).expect("still in cover");
+    let b = cover(&sim, second).expect("still in cover");
+    assert!(
+        horizontal(a.at.point, b.at.point) > 0.3,
+        "still two points: {a:?} {b:?}"
+    );
+    for (id, c) in [(first, a), (second, b)] {
+        let at = sim.world().entity(id).unwrap().position;
+        let near = |p: [f64; 3]| horizontal(at, p) <= 2.0 * ai::COVER_ARRIVE_M;
+        assert!(
+            near(c.at.point) || c.at.peek.is_some_and(near),
+            "at its own, or on its own peek: {at:?} {c:?}"
+        );
+    }
+    assert!(sim.world().entity(blue).is_some());
+}
+
+/// A cover a new threat can see into is given up for one neither threat can see. The guard
+/// takes cover from an enemy to the north. A second enemy, south-west of it and out of its
+/// field of view, fires a round that misses it by a metre: from then on the guard knows that
+/// shooter where it stands, and at its next look its point protects from one enemy in two,
+/// while a point behind the west wall protects from both: it moves. Until then it keeps the
+/// cover it has, as good as any other: the point where it stands scores best of all once it
+/// is there, and it does not move for that.
+#[test]
+fn a_cover_a_new_threat_sees_into_is_changed_for_one_neither_sees() {
+    let (w, guard, north, shooter, _) = north_field(30.0);
+    let mut sim = Sim::new(w).unwrap();
+    // A hair over 40 m away: known a quarter of the way in five ticks.
+    step_to(&mut sim, 5);
+    let first = cover(&sim, guard).expect("a cover");
+    assert_eq!(first.at.protection, 1.0, "{first:?}");
+    assert!(
+        first.at.point[2] > -2.5,
+        "south of the north wall: {first:?}"
+    );
+    assert!(
+        !sim.ai(guard).unwrap().knowledge.contains_key(&shooter),
+        "the shooter is behind it, out of view"
+    );
+    step_to(&mut sim, 60 * 4);
+    let kept = cover(&sim, guard).expect("still in cover");
+    assert!(
+        horizontal(kept.at.point, first.at.point) <= ai::COVER_ARRIVE_M,
+        "it keeps the cover it has: {first:?} then {kept:?}"
+    );
+    assert_eq!(kept.at.protection, 1.0);
+    // Hidden at its point (within two steps of it: where it stands counts as the cover), the
+    // shooter fires a round a metre and a bit south of the guard: the wall to the west stays
+    // out of that line.
+    let mut hidden_at = None;
+    for _ in 0..60 * 6 {
+        sim.step(1);
+        let c = cover(&sim, guard).expect("still in cover");
+        let at = sim.world().entity(guard).unwrap().position;
+        let at_cover = horizontal(at, c.at.point) <= 2.0 * ai::COVER_ARRIVE_M;
+        if matches!(c.phase, CoverPhase::Hide { .. }) && at_cover {
+            hidden_at = Some(at);
+            break;
+        }
+    }
+    let at = hidden_at.expect("hidden at its point within six seconds");
+    let miss_by = [at[0], at[1], at[2] + 1.2];
+    let from = sim.world().entity(shooter).unwrap().position;
+    let yaw = gamecraft_math::yaw_of(miss_by[0] - from[0], miss_by[2] - from[2]).unwrap();
+    let fired_at_tick = sim.tick();
+    sim.fire(shooter, Some(yaw), Some(0.0)).unwrap();
+    step_to(&mut sim, fired_at_tick + 3);
+    let ai = sim.ai(guard).unwrap();
+    let known = ai.knowledge.get(&shooter).expect("the shooter is known");
+    assert!(
+        known.knowledge >= ai::REACT_KNOWLEDGE && !known.seen,
+        "{known:?}"
+    );
+    // Its courage is whole: the near miss does not stress it, it only knows the shooter.
+    assert_eq!(ai.stress, 0.0, "{ai:?}");
+    let mut changed = None;
+    for _ in 0..60 * 8 {
+        sim.step(1);
+        let far = |c: &InCover| horizontal(c.at.point, first.at.point) > 2.0 * ai::COVER_ARRIVE_M;
+        if let Some(c) = cover(&sim, guard).filter(far) {
+            changed = Some((sim.tick(), c));
+            break;
+        }
+    }
+    let (tick, c) = changed.expect("it changes cover within eight seconds");
+    assert!(
+        tick <= fired_at_tick + 3 + u64::from(COVER_EVAL_TICKS) + (PEEK_S * 60.0) as u64 + 60,
+        "at its next look: {tick}"
+    );
+    assert_eq!(c.at.protection, 1.0, "{c:?}");
+    assert!(
+        matches!(c.phase, CoverPhase::Move { .. } | CoverPhase::Hide { .. }),
+        "{c:?}"
+    );
+    // Against both threats, weighed as the behaviour weighs them, the new point protects
+    // from both and the one it left from one in two.
+    let threats = sim.ai(guard).unwrap().threats();
+    assert_eq!(threats.len(), 2, "{threats:?}");
+    let ask = CoverAsk {
+        me: None,
+        feet: c.at.point,
+        height_m: 1.8,
+        chest_m: 1.17,
+        eye_m: 1.6,
+        radius_m: 0.3,
+        search_m: 10.0,
+        threats: &threats,
+        friends: &[],
+    };
+    let found = sim.cover(&ask);
+    let near = |p: [f64; 3]| {
+        found
+            .iter()
+            .find(|f| horizontal(f.point, p) <= ai::COVER_ARRIVE_M)
+            .map_or(0.0, |f| f.protection)
+    };
+    assert_eq!(near(c.at.point), 1.0, "{found:?}");
+    assert!(
+        (near(first.at.point) - 0.5).abs() < 1e-9,
+        "seen into by the shooter, hidden from the north: {found:?}"
+    );
+    // It goes there.
+    step_to(&mut sim, tick + 60 * 6);
+    let now = sim.world().entity(guard).unwrap().position;
+    assert!(
+        horizontal(now, c.at.point) <= 2.0 * ai::COVER_ARRIVE_M,
+        "at the new cover: {now:?} against {:?}",
+        c.at.point
+    );
+    assert!(sim.world().entity(north).is_some());
+}

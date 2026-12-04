@@ -188,6 +188,48 @@ pub fn aim_error_mrad(b: &Behaviour, settled_s: f64, stress: f64) -> f64 {
     }
 }
 
+/// The cover a behaviour takes on from a fresh query ([`crate::cover::evaluate`]): the best
+/// reachable candidate with some protection, `None` without one. With a cover already, it
+/// keeps it: the best candidate may be the point it stands on (it scores best of all there),
+/// and another one only has it move when it scores [`COVER_SWITCH_MARGIN`] more, or when the
+/// one it has lost its protection (a threat it came to know can see it). A cover that is no
+/// longer among the candidates (the list is capped) keeps the protection and the score it
+/// was chosen with.
+pub(crate) fn keep_or_switch(current: Option<InCover>, found: &[CoverPoint]) -> Option<InCover> {
+    let best = found
+        .iter()
+        .find(|c| c.reachable == Some(true) && c.protection > 0.0)
+        .copied()?;
+    let moving_to = |at: CoverPoint| InCover {
+        at,
+        via_passed: 0,
+        phase: CoverPhase::Move {
+            left_s: COVER_MOVE_MAX_S,
+        },
+    };
+    let Some(current) = current else {
+        return Some(moving_to(best));
+    };
+    let near = |a: [f64; 3], b: [f64; 3]| {
+        let (dx, dz) = (a[0] - b[0], a[2] - b[2]);
+        (dx * dx + dz * dz).sqrt() <= COVER_ARRIVE_M
+    };
+    if near(best.point, current.at.point) {
+        return Some(current);
+    }
+    let (protection, score) = found
+        .iter()
+        .find(|c| near(c.point, current.at.point))
+        .map_or((current.at.protection, current.at.score), |f| {
+            (f.protection, f.score)
+        });
+    if protection <= 0.0 || best.score > score + COVER_SWITCH_MARGIN {
+        Some(moving_to(best))
+    } else {
+        Some(current)
+    }
+}
+
 /// The alertness of a behaviour (see the module docs): `combat` while its state is alert or
 /// engage, or its `stress` is at [`STRESS_COMBAT_AT`]; else `aware` while it searches, knows
 /// an enemy (`known` above 0), is stressed or `heard` a shot; else `safe`. Never below
@@ -411,14 +453,15 @@ impl Ai {
             .fold(0.0, f64::max)
     }
 
-    /// The enemies it knows well enough to react to ([`REACT_KNOWLEDGE`]), best known first
-    /// (the lowest id on a tie), as the threats a cover is weighed against
-    /// ([`crate::cover::Threat`]): where it last knew each to be.
+    /// The enemies it knows at all (however little: a cover is kept while it remembers an
+    /// enemy, and what it knows fades over `calm_s`), best known first (the lowest id on a
+    /// tie), at most [`crate::cover::MAX_COVER_THREATS`], as the threats a cover is weighed
+    /// against ([`crate::cover::Threat`]): where it last knew each to be.
     pub fn threats(&self) -> Vec<crate::cover::Threat> {
         let mut known: Vec<(EntityId, f64, [f64; 3])> = self
             .knowledge
             .iter()
-            .filter(|(_, k)| k.knowledge >= REACT_KNOWLEDGE)
+            .filter(|(_, k)| k.knowledge > 0.0)
             .map(|(id, k)| (*id, k.knowledge, k.last_known))
             .collect();
         known.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
@@ -706,5 +749,86 @@ mod tests {
         assert_eq!(known.len(), MAX_KNOWN);
         assert!(!known.contains_key(&EntityId(0)) && !known.contains_key(&EntityId(1)));
         assert!(known.contains_key(&EntityId(MAX_KNOWN as u64 + 1)));
+    }
+    /// A candidate as the query scores it: on the x axis, `extra` on top of its score.
+    fn candidate(x: f64, protection: f64, reachable: Option<bool>, extra: f64) -> CoverPoint {
+        CoverPoint {
+            point: [x, 0.0, 0.0],
+            source: crate::cover::CoverSource::Solid,
+            protection,
+            distance_m: x.abs(),
+            via: [None; 2],
+            reachable,
+            peek: Some([x, 0.0, 1.0]),
+            crowding: 0.0,
+            score: 2.0 * protection - 0.05 * x.abs() + extra,
+        }
+    }
+
+    #[test]
+    fn a_behaviour_takes_the_best_reachable_cover_that_protects() {
+        let found = [
+            candidate(1.0, 0.0, Some(true), 1.0),
+            candidate(2.0, 1.0, Some(false), 1.0),
+            candidate(3.0, 1.0, Some(true), 1.0),
+            candidate(4.0, 1.0, None, 1.0),
+        ];
+        let taken = keep_or_switch(None, &found).expect("a cover");
+        assert_eq!(taken.at.point[0], 3.0, "{taken:?}");
+        assert_eq!(taken.via_passed, 0);
+        assert!(matches!(
+            taken.phase,
+            CoverPhase::Move {
+                left_s
+            } if left_s == COVER_MOVE_MAX_S
+        ));
+        assert!(
+            keep_or_switch(None, &[candidate(1.0, 0.0, Some(true), 1.0)]).is_none(),
+            "nothing protects"
+        );
+        assert!(keep_or_switch(Some(taken), &[]).is_none());
+    }
+
+    #[test]
+    fn a_cover_is_kept_unless_another_scores_the_margin_more_or_it_lost_its_protection() {
+        let at = candidate(2.0, 1.0, Some(true), 0.0);
+        let current = InCover {
+            at,
+            via_passed: 1,
+            phase: CoverPhase::Hide { left_s: 1.0 },
+        };
+        // The point it stands on scores best of all once it is there: it stays.
+        let here = CoverPoint {
+            source: crate::cover::CoverSource::Here,
+            distance_m: 0.0,
+            ..at
+        };
+        let found = [candidate(5.0, 1.0, Some(true), 0.0), here];
+        assert_eq!(keep_or_switch(Some(current), &found), Some(current));
+        // Fresh, its own point scores 1.9: another at 2.25 is not the margin better.
+        let found = [candidate(1.0, 1.0, Some(true), 0.3), at];
+        assert_eq!(keep_or_switch(Some(current), &found), Some(current));
+        // At 2.55 it is: a move to that one, with the corners to pass counted from the start.
+        let found = [candidate(1.0, 1.0, Some(true), 0.6), at];
+        let moved = keep_or_switch(Some(current), &found).expect("a cover");
+        assert_eq!(moved.at.point[0], 1.0, "{moved:?}");
+        assert_eq!(moved.via_passed, 0);
+        assert!(matches!(moved.phase, CoverPhase::Move { .. }), "{moved:?}");
+        // Its point seen into by a threat it came to know: a move, to one that scores less.
+        let seen = candidate(2.0, 0.0, Some(true), 0.0);
+        let found = [seen, candidate(0.5, 1.0, Some(true), -0.2)];
+        let moved = keep_or_switch(Some(current), &found).expect("a cover");
+        assert_eq!(moved.at.point[0], 0.5, "{moved:?}");
+        // Its point no longer among the candidates: judged by what it was chosen with (1.9).
+        let found = [candidate(0.5, 1.0, Some(true), 0.2)];
+        assert_eq!(keep_or_switch(Some(current), &found), Some(current));
+        let found = [candidate(0.5, 1.0, Some(true), 0.7)];
+        assert!(matches!(
+            keep_or_switch(Some(current), &found),
+            Some(InCover {
+                phase: CoverPhase::Move { .. },
+                ..
+            })
+        ));
     }
 }
