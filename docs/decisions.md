@@ -4767,9 +4767,9 @@ stays ALSA-free; what a person who downloads a release gets is another matter. D
 - **Tests.** The conversions and a block through the mixer, including a poisoned lock, run
   without a sound card; no test opens a device.
 
-### 2026-12-04: Salvo's fourteenth batch: a slot's model with its mounts, posed sockets, prone clips
+### 2026-12-04: A slot's model with its mounts, posed sockets, prone clips
 
-Three engine requests of Salvo (`docs/engine-requests.md` there), each its own commit. Decisions:
+Three engine requests from a game built on the engine, each its own commit. Decisions:
 
 - **A weapon slot's model is drawn with what is mounted on it (request 46), through the one
   code path that draws an entity's mounts.** `WeaponSlot.attachments` is the same tree as a
