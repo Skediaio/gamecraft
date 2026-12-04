@@ -23,16 +23,18 @@
 //! and is reported once per trigger and placeholder in the trigger errors; the trigger still
 //! runs. Other braces are plain text.
 
-use crate::expr::Evaluator;
+use crate::expr::{Evaluator, MAX_EXPR_OPERATIONS, ScriptError};
 use crate::session::Session;
 use crate::spec::Scope;
 use gamecraft_sim::{Event, EventKind, Sim};
-use gamecraft_world::{EntityId, EntityRef, Trigger, VarValue, When, World};
+use gamecraft_world::{EntityId, EntityRef, ScriptWhen, Step, Trigger, VarValue, When, World};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// Deepest chain of triggers fired by the commands of triggers.
 pub(crate) const MAX_TRIGGER_DEPTH: usize = 32;
+/// Most Rhai operations spent by all scripts during one simulation tick.
+pub(crate) const MAX_SCRIPT_OPERATIONS_PER_TICK: u64 = 4 * MAX_EXPR_OPERATIONS;
 /// Trigger errors kept for `sim.state`.
 pub(crate) const MAX_TRIGGER_ERRORS: usize = 20;
 /// Most events, and most fired triggers, one `sim.step` or `sim.start` answer lists; the
@@ -164,7 +166,9 @@ impl Report {
 pub(crate) struct PlayLog {
     /// Messages showing.
     pub(crate) messages: Vec<Message>,
-    /// The last [`MAX_TRIGGER_ERRORS`] trigger errors: `{trigger, tick, error}`.
+    /// The tick and operations spent by scripts in that tick.
+    pub(crate) script_operations: Option<(u64, u64)>,
+    /// The last [`MAX_TRIGGER_ERRORS`] failures, identified by trigger or script id.
     pub(crate) errors: VecDeque<Value>,
     /// How often each trigger ran successfully.
     pub(crate) fired_counts: BTreeMap<String, u64>,
@@ -193,6 +197,8 @@ pub(crate) enum Happening {
     Var(String),
     /// The simulation started.
     Start,
+    /// A periodic script is due at the end of this tick.
+    Tick,
 }
 
 impl Happening {
@@ -201,6 +207,7 @@ impl Happening {
             Happening::Sim(kind) => kind.name(),
             Happening::Var(_) => "var",
             Happening::Start => "start",
+            Happening::Tick => "tick",
         }
     }
 
@@ -213,6 +220,7 @@ impl Happening {
             .unwrap_or(Value::Null),
             Happening::Var(name) => json!({"tick": tick, "event": "var", "name": name}),
             Happening::Start => json!({"tick": tick, "event": "start"}),
+            Happening::Tick => json!({"tick": tick, "event": "tick"}),
         }
     }
 
@@ -290,14 +298,46 @@ pub(crate) fn happen(session: &mut Session, tick: u64, happening: Happening) {
     run_triggers(session, tick, &happening, 0, &mut chain);
 }
 
+/// Fires one tick event when there are scripts due after this tick.
+pub(crate) fn ticking(session: &mut Session, tick: u64) {
+    if session.live().is_some_and(|sim| {
+        sim.world()
+            .scripts
+            .iter()
+            .any(|script| script_due(&script.when, &Happening::Tick, tick))
+    }) {
+        happen(session, tick, Happening::Tick);
+    }
+}
+
+fn script_due(when: &ScriptWhen, event: &Happening, tick: u64) -> bool {
+    match when {
+        ScriptWhen::Tick { period_ticks, .. } => {
+            matches!(event, Happening::Tick)
+                && tick != 0
+                && *period_ticks != 0
+                && tick.is_multiple_of(*period_ticks)
+        }
+        ScriptWhen::Scenario(when) => event.same_kind(when),
+    }
+}
+
+pub(crate) fn script_operations(play: &PlayLog, tick: u64) -> u64 {
+    play.script_operations
+        .filter(|(at, _)| *at == tick)
+        .map_or(0, |(_, spent)| spent)
+}
+
 /// Forgets messages whose time is over.
 pub(crate) fn expire_messages(session: &mut Session, tick: u64) {
     session.play_mut().messages.retain(|m| m.until_tick > tick);
 }
 
 fn record_event(session: &mut Session, tick: u64, happening: &Happening) {
-    let event = happening.to_json(tick);
-    let play = session.play_mut();
+    push_event(session.play_mut(), happening.to_json(tick));
+}
+
+fn push_event(play: &mut PlayLog, event: Value) {
     play.recent.push_back(event.clone());
     while play.recent.len() > MAX_RECENT_EVENTS {
         play.recent.pop_front();
@@ -312,8 +352,14 @@ fn record_event(session: &mut Session, tick: u64, happening: &Happening) {
 
 /// Keeps a trigger error for `sim.state`, the last [`MAX_TRIGGER_ERRORS`] of them.
 fn record_error(play: &mut PlayLog, trigger: &str, tick: u64, error: &str) {
-    play.errors
-        .push_back(json!({"trigger": trigger, "tick": tick, "error": error}));
+    push_error(
+        play,
+        json!({"trigger": trigger, "tick": tick, "error": error}),
+    );
+}
+
+fn push_error(play: &mut PlayLog, error: Value) {
+    play.errors.push_back(error);
     while play.errors.len() > MAX_TRIGGER_ERRORS {
         play.errors.pop_front();
     }
@@ -345,6 +391,10 @@ fn record_fired(
             record_error(play, trigger, tick, &error);
         }
     }
+    push_fired(play, fired);
+}
+
+fn push_fired(play: &mut PlayLog, fired: Value) {
     let report = &mut play.report;
     if report.fired.len() < MAX_REPORTED {
         report.fired.push(fired);
@@ -422,6 +472,161 @@ fn run_triggers(
             Err(why) => record_fired(session, &id, tick, happening, Err(why)),
         }
     }
+    run_scripts(session, tick, happening, depth, chain);
+}
+
+fn run_scripts(
+    session: &mut Session,
+    tick: u64,
+    happening: &Happening,
+    depth: usize,
+    chain: &mut Vec<String>,
+) {
+    let Some(sim) = session.live() else {
+        return;
+    };
+    let mut ids: Vec<_> = sim
+        .world()
+        .scripts
+        .iter()
+        .filter(|script| script_due(&script.when, happening, tick))
+        .map(|script| script.id.clone())
+        .collect();
+    ids.sort();
+    for id in ids {
+        // Earlier actions may remove a script or replace it with a different rule.
+        let Some(world) = session.live().map(Sim::world) else {
+            return;
+        };
+        let Some(script) = world
+            .scripts
+            .iter()
+            .find(|script| script.id == id && script_due(&script.when, happening, tick))
+        else {
+            continue;
+        };
+        let parties = match &script.when {
+            ScriptWhen::Scenario(when) => matches(world, when, happening),
+            ScriptWhen::Tick { .. } => Ok(Some((None, None))),
+        };
+        let (who, target) = match parties {
+            Ok(Some(pair)) => pair,
+            Ok(None) => continue,
+            Err(error) => {
+                record_script(
+                    session,
+                    &id,
+                    tick,
+                    happening,
+                    Err(ScriptError::Runtime(error)),
+                );
+                continue;
+            }
+        };
+        if depth >= MAX_TRIGGER_DEPTH {
+            let error = format!(
+                "rules fired by rules nest at most {MAX_TRIGGER_DEPTH} deep; the chain is {}",
+                chain.join(" > ")
+            );
+            record_script(
+                session,
+                &id,
+                tick,
+                happening,
+                Err(ScriptError::Runtime(error)),
+            );
+            continue;
+        }
+        let used = script_operations(session.play(), tick);
+        let remaining = MAX_SCRIPT_OPERATIONS_PER_TICK.saturating_sub(used);
+        let (spent, result) = crate::expr::evaluate_script(
+            session,
+            &script.source,
+            happening.to_json(tick),
+            who,
+            target,
+            remaining,
+        );
+        session.play_mut().script_operations = Some((tick, used.saturating_add(spent)));
+        let outcome = result.and_then(|steps| {
+            if steps.is_empty() {
+                return Ok(Vec::new());
+            }
+            action_transaction(session, |session| run_script_steps(session, &steps))
+                .map_err(ScriptError::Runtime)
+        });
+        match outcome {
+            Ok(changed) => {
+                record_script(session, &id, tick, happening, Ok(()));
+                chain.push(id);
+                for name in changed {
+                    run_triggers(session, tick, &Happening::Var(name), depth + 1, chain);
+                }
+                chain.pop();
+            }
+            Err(error) => record_script(session, &id, tick, happening, Err(error)),
+        }
+    }
+}
+
+fn record_script(
+    session: &mut Session,
+    id: &str,
+    tick: u64,
+    happening: &Happening,
+    outcome: Result<(), ScriptError>,
+) {
+    let play = session.play_mut();
+    let mut fired = json!({
+        "script": id,
+        "tick": tick,
+        "event": happening.name(),
+        "ok": outcome.is_ok(),
+    });
+    if let Err(error) = outcome {
+        let why = match error {
+            ScriptError::Budget(why) => {
+                push_event(
+                    play,
+                    json!({
+                        "event": "script_budget_exceeded",
+                        "script": id,
+                        "tick": tick,
+                        "error": why,
+                    }),
+                );
+                why
+            }
+            ScriptError::Runtime(why) => why,
+        };
+        push_error(play, json!({"script": id, "tick": tick, "error": why}));
+        if let Value::Object(map) = &mut fired {
+            map.insert("error".into(), json!(why));
+        }
+    }
+    push_fired(play, fired);
+}
+
+fn run_script_steps(session: &mut Session, steps: &[Step]) -> Result<(), String> {
+    for (index, step) in steps.iter().enumerate() {
+        let command = crate::spec::excerpt(&step.command);
+        match session.spec(&step.command).map(|spec| spec.scope) {
+            None => return Err(format!("step {}: unknown command `{command}`", index + 1)),
+            Some(Scope::World) => {}
+            Some(_) if runs_in_a_trigger(&step.command) => {}
+            Some(_) => {
+                return Err(format!(
+                    "step {}: a script cannot run `{command}`; use a world command, message.show, \
+                     timer.start or timer.stop",
+                    index + 1
+                ));
+            }
+        }
+        session
+            .run(&step.command, &step.params)
+            .map_err(|why| format!("step {}: {why}", index + 1))?;
+    }
+    Ok(())
 }
 
 /// The entity `reference` names in `world`, as `when.<field> "<reference>": <why>` when none.
@@ -647,10 +852,19 @@ fn run_actions(
     who: Option<EntityId>,
     target: Option<EntityId>,
 ) -> Result<Vec<String>, String> {
+    action_transaction(session, |session| {
+        run_steps(session, evaluator, trigger, tick, who, target)
+    })
+}
+
+fn action_transaction(
+    session: &mut Session,
+    actions: impl FnOnce(&mut Session) -> Result<(), String>,
+) -> Result<Vec<String>, String> {
     let saved_live = session.live().cloned();
     let saved_messages = session.play().messages.clone();
     let saved_pending = std::mem::take(&mut session.play_mut().pending_vars);
-    let outcome = run_steps(session, evaluator, trigger, tick, who, target);
+    let outcome = actions(session);
     let changed = std::mem::replace(&mut session.play_mut().pending_vars, saved_pending);
     match outcome {
         Ok(()) => {

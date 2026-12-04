@@ -65,6 +65,18 @@ key nobody reads is a note*).
   folder elsewhere, and the game reads through it, so the check does too; the link's own place
   must be inside the root, and `..`, an absolute path outside it and a folder outside it are
   refused as before. A link is no licence to write: writes still go through the root check.
+### 2026-12-04: Event scripts share a tick budget and emit command transactions
+
+A script runs with a 10 000-operation cap and shares 40 000 operations with the other scripts
+in its tick. The two limits keep both an individual loop and a chain of responding scripts
+from consuming the whole tick. A single tick event is emitted after the other events when
+at least one periodic script is due. Earlier triggers keep their order and the matching
+scripts follow in id order for each event.
+
+The world stores the source and event pattern. Each invocation queues commands against a
+read-only view of the world. The session applies that queue as a transaction and re-derives
+it on replay from the journal's initiating command. Project `world.json` files carry the
+list through the existing field merge rules. Importing separate script files remains open.
 
 ### 2026-12-03: The HUD and the inventory screen are drawn with egui
 

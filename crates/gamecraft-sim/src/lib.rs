@@ -4678,7 +4678,7 @@ impl Sim {
                 .and_then(Entity::behaviour)
                 .is_some_and(|b| b.path == WalkStyle::Nav && steer.next <= steer.corners.len())
         });
-        self.watch.times = events::Watch::times_of_triggers(&world);
+        self.watch.times = events::Watch::times_of_rules(&world);
         // A timer the new world no longer has loses its countdown; one it keeps, runs on to
         // the end it was given, whatever its duration now.
         self.timers.retain(|id, _| world.timer(id).is_some());

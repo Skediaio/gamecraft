@@ -56,6 +56,7 @@ mod road_flatten;
 mod scale;
 mod scatter;
 mod scenario_cmds;
+mod scripts;
 mod session;
 mod skirmish;
 mod sound;

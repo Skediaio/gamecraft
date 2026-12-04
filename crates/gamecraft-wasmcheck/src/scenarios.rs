@@ -3260,3 +3260,47 @@ pub fn plate_worn(hashes: &mut Hashes) -> Result<(), String> {
     hashes.push(("plates".to_owned(), hash_text(&plates.to_string())));
     Ok(())
 }
+
+/// A tick script counts every tick and uses its count to place a marker every three ticks.
+pub fn tick_scripts(hashes: &mut Hashes) -> Result<(), String> {
+    let mut session = Session::new(World::new("tick-scripts", 34));
+    run(
+        &mut session,
+        "terrain.set",
+        &json!({"kind": "flat", "size_m": 128, "cell_m": 4}),
+    )?;
+    run(
+        &mut session,
+        "var.set",
+        &json!({"name": "count", "value": 0}),
+    )?;
+    run(
+        &mut session,
+        "script.add",
+        &json!({
+            "id": "place-markers",
+            "when": {"event": "tick", "period_ticks": 1},
+            "source": r#"
+                let count = variable("count") + 1.0;
+                emit("var.set", #{name: "count", value: count});
+                if count % 3.0 == 0.0 {
+                    emit("entity.add", #{name: "Marker", position: [count, 0, 0]});
+                }
+            "#
+        }),
+    )?;
+    let mut play = Play::start(session.document().clone(), hashes)?;
+    for tick in 1_u8..=7 {
+        run(&mut play.session, "sim.step", &json!({"ticks": 1}))?;
+        let world = play.session.current_world();
+        if world.vars.get("count") != Some(&gamecraft_world::VarValue::Number(f64::from(tick)))
+            || world.entity_count() != usize::from(tick / 3)
+        {
+            return Err(format!(
+                "tick {tick}: expected the count and one marker per three ticks"
+            ));
+        }
+        play.checkpoint()?;
+    }
+    Ok(())
+}
