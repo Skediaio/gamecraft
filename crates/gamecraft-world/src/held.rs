@@ -95,7 +95,7 @@ pub const EYEPIECE_DIAMETER_MAX_M: f64 = 0.1;
 /// What a lens declares of itself as a telescope, in its reticle
 /// (`extras.gamecraft.reticle`, `docs/design/attachments.md`, *A reticle*; built 2026-12-04
 /// for a game's request): every field is optional and refused when out of range.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Lens {
     /// Its magnification, [`LENS_MAGNIFICATION_MIN`] to [`LENS_MAGNIFICATION_MAX`]: aimed
     /// through it, an object is this many times as many pixels as in the same aimed view at
@@ -114,6 +114,13 @@ pub struct Lens {
     /// The optic's own eye relief, metres: how far the eye is behind the lens when the weapon
     /// is aimed through it. `None`: the hold of the weapon it is mounted on gives it.
     pub eye_relief_m: Option<f64>,
+}
+
+/// The default is [`Lens::PLAIN`]: a lens that magnifies nothing.
+impl Default for Lens {
+    fn default() -> Self {
+        Lens::PLAIN
+    }
 }
 
 impl Lens {
