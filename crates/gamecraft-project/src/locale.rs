@@ -762,18 +762,48 @@ fn skip_space(chars: &[char], at: &mut usize) {
     }
 }
 
+/// Whether `name` is a placeholder's name: 1 to [`MAX_NAME_CHARS`] ASCII letters, digits
+/// and `_`.
+pub fn is_placeholder_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MAX_NAME_CHARS
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
 /// A placeholder's name: 1 to [`MAX_NAME_CHARS`] ASCII letters, digits and `_`.
 fn check_name(name: &str) -> Result<(), String> {
     if name.is_empty() || name.len() > MAX_NAME_CHARS {
         return Err("a placeholder's name is 1 to 64 characters".to_string());
     }
-    if !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+    if !is_placeholder_name(name) {
         return Err(format!(
             "`{name}` is not a placeholder's name; it is 1 to {MAX_NAME_CHARS} ASCII letters, \
              digits and `_`"
         ));
     }
     Ok(())
+}
+
+/// How a key of the language files becomes text, in the language in use: what the engine
+/// hands the HUD's evaluation and the screens' views ([`crate::hud::Words::resolve`]).
+pub trait Translate {
+    /// The text of `key` with `args`, in the language in use and through the fallback chain;
+    /// never a panic, and the key itself when nothing has it.
+    fn text(&self, key: &str, args: &[(&str, Value)]) -> String;
+}
+
+/// A translator over a catalog and one language, for a test or a tool.
+impl Translate for (&Catalog, String) {
+    fn text(&self, key: &str, args: &[(&str, Value)]) -> String {
+        let (catalog, lang) = self;
+        catalog
+            .text(lang, key, &|name| {
+                args.iter()
+                    .find(|(n, _)| *n == name)
+                    .map(|(_, v)| v.clone())
+            })
+            .0
+    }
 }
 
 /// Formats the message `text` of `lang` with `args`: [`Message::parse`] then
