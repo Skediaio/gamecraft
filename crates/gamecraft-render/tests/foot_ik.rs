@@ -25,6 +25,7 @@ use gamecraft_render::rig::{CharacterRig, LEGS};
 use gamecraft_sim::{Input, Sim, Stance};
 use gamecraft_world::Character;
 use glam::{Mat4, Quat, Vec3};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 /// The slope of the tests, degrees: rising towards the character's right (+X).
@@ -931,4 +932,414 @@ fn the_same_inputs_give_the_same_bits_and_the_simulation_never_hears() {
     };
     let (fixed, plain) = (run(true), run(false));
     assert_eq!(fixed, plain);
+}
+
+// ------------------------------------------------------------------------- on the GPU
+
+use gamecraft_render::{Camera, Picture, PictureRequest, WorldRenderer, headless_gpu};
+use gamecraft_world::{
+    Component, EntityDraft, Model, ModelCollider, Shape, ShapeKind, Terrain, TerrainSource, World,
+};
+use std::sync::{Mutex, MutexGuard, OnceLock};
+
+const BODY: &str = "characters/mannequin.glb";
+
+static SERIAL: Mutex<()> = Mutex::new(());
+
+fn gpu() -> Option<(MutexGuard<'static, ()>, WorldRenderer)> {
+    static GPU: OnceLock<Result<(wgpu::Device, wgpu::Queue), String>> = OnceLock::new();
+    let guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    match GPU.get_or_init(|| headless_gpu().map_err(|e| e.to_string())) {
+        Ok((device, queue)) => Some((guard, WorldRenderer::new(device.clone(), queue.clone()))),
+        Err(e) => {
+            if std::env::var("GAMECRAFT_REQUIRE_GPU").as_deref() == Ok("1") {
+                panic!("GAMECRAFT_REQUIRE_GPU=1 but there is no GPU: {e}");
+            }
+            println!("skipping GPU test: {e}");
+            None
+        }
+    }
+}
+
+fn overcast(world: &mut World) {
+    world.environment.time_of_day_h = 14.0;
+    world.environment.wind_speed_mps = 0.0;
+    world.environment.cloud_cover = 1.0;
+}
+
+/// A character in the mannequin at the origin, showing nothing else.
+fn mannequin_at(world: &mut World, name: &str) -> gamecraft_world::EntityId {
+    world
+        .add_entity(EntityDraft {
+            name: name.into(),
+            position: [0.0; 3],
+            components: vec![
+                Component::Model(Model {
+                    asset: BODY.into(),
+                    scale: 1.0,
+                    solid: false,
+                    collider: ModelCollider::Box,
+                    visible: true,
+                    lod_distances_m: None,
+                    draw_distance_m: None,
+                    attachments: Vec::new(),
+                    wears: Vec::new(),
+                    emissive: None,
+                }),
+                Component::Character(Character::default()),
+            ],
+            ..EntityDraft::default()
+        })
+        .unwrap()
+}
+
+/// A world whose ground is a 20 degree slope across the character's facing, rising towards
+/// its right (+X), through the origin.
+fn slope_world() -> (World, gamecraft_world::HeightField) {
+    let half = 32.0;
+    let tan = f64::from(SLOPE_DEG.to_radians().ptan());
+    let terrain = Terrain::new(
+        2.0 * half,
+        1.0,
+        TerrainSource::Grid {
+            cols: 2,
+            rows: 2,
+            heights: vec![-half * tan, half * tan, -half * tan, half * tan].into(),
+        },
+    );
+    let hf = terrain.build().unwrap();
+    let mut world = World::new("slope", 1);
+    world.terrain = Some(terrain);
+    overcast(&mut world);
+    (world, hf)
+}
+
+/// A flat world with a 0.3 m step under the character's right foot: a box from x 0 to 0.6.
+fn step_world() -> (World, gamecraft_world::HeightField) {
+    let terrain = Terrain::new(64.0, 1.0, TerrainSource::Flat { height_m: 0.0 });
+    let hf = terrain.build().unwrap();
+    let mut world = World::new("step", 1);
+    world.terrain = Some(terrain);
+    overcast(&mut world);
+    world
+        .add_entity(EntityDraft {
+            name: "step".into(),
+            position: [0.3, 0.0, 0.0],
+            components: vec![Component::Shape(Shape {
+                kind: ShapeKind::Box,
+                size: [0.6, 0.3, 0.6],
+                ..Shape::default()
+            })],
+            ..EntityDraft::default()
+        })
+        .unwrap();
+    (world, hf)
+}
+
+fn still(r: &mut WorldRenderer, camera: Camera, time_s: f64) -> Picture {
+    r.render(&PictureRequest {
+        width: 1280,
+        height: 720,
+        camera,
+        time_s,
+        shadow_filter: None,
+        exposure: None,
+    })
+    .unwrap()
+}
+
+/// The ground under the feet as the host finds it for a scene, from where the renderer says
+/// the feet stood: `ground` gives the height over the entity's position and the normal at a
+/// world point, or no ground.
+fn hand_ground(
+    r: &WorldRenderer,
+    id: gamecraft_world::EntityId,
+    ground: impl Fn(f64, f64) -> Option<(f64, [f64; 3])>,
+) -> FootGround {
+    let feet = r.character_feet(id).expect("the feet of the last picture");
+    FootGround {
+        feet: feet
+            .iter()
+            .map(|at| {
+                ground(f64::from(at.x), f64::from(at.z))
+                    .map(|(h, n)| GroundUnderFoot::under(h, n, 0.0))
+            })
+            .collect(),
+    }
+}
+
+/// The slope of [`slope_world`] under (x, z), and the top of the step of [`step_world`].
+fn slope_ground(x: f64, _: f64) -> Option<(f64, [f64; 3])> {
+    let (s, c) = (SLOPE_DEG.to_radians().psin(), SLOPE_DEG.to_radians().pcos());
+    Some((
+        x * f64::from(SLOPE_DEG.to_radians().ptan()),
+        [-f64::from(s), f64::from(c), 0.0],
+    ))
+}
+
+fn step_ground(x: f64, z: f64) -> Option<(f64, [f64; 3])> {
+    let on_step = (0.0..=0.6).contains(&x) && (-0.3..=0.3).contains(&z);
+    Some((if on_step { 0.3 } else { 0.0 }, [0.0, 1.0, 0.0]))
+}
+
+/// The lowest skinned vertex of the body's foot `side` under a palette, and its height over
+/// the ground under it: the shoe's sole against the ground the scene has there.
+fn sole_over(
+    data: &ModelData,
+    palette: &[Mat4],
+    side: &str,
+    ground: &impl Fn(f64, f64) -> Option<(f64, [f64; 3])>,
+) -> f32 {
+    let sk = &data.rig.as_ref().expect("the rig").skeleton;
+    let (foot, ball) = (
+        sk.joint(&format!("foot_{side}")).unwrap(),
+        sk.joint(&format!("ball_{side}")).unwrap(),
+    );
+    let mut best = f32::INFINITY;
+    for prim in &data.prims {
+        for ((p, j), w) in prim
+            .positions
+            .iter()
+            .zip(prim.joints.iter())
+            .zip(prim.weights.iter())
+        {
+            // A vertex of the shoe: its heaviest joint is the foot's or the ball's.
+            let heaviest = (0..4).max_by(|a, b| w[*a].total_cmp(&w[*b]));
+            if !matches!(heaviest, Some(k) if usize::from(j[k]) == foot || usize::from(j[k]) == ball)
+            {
+                continue;
+            }
+            let v = glam::Vec4::new(p[0], p[1], p[2], 1.0);
+            let mut sum = glam::Vec4::ZERO;
+            for k in 0..4 {
+                let m = palette
+                    .get(usize::from(j[k]))
+                    .copied()
+                    .unwrap_or(Mat4::IDENTITY);
+                sum += m * v * w[k];
+            }
+            let at = sum.truncate() / sum.w;
+            if let Some((h, _)) = ground(f64::from(at.x), f64::from(at.z))
+                && (at.y - h as f32) < best
+            {
+                best = at.y - h as f32;
+            }
+        }
+    }
+    best
+}
+
+/// Pixels of `a` that differ from `b` by more than two levels in a channel.
+fn differing(a: &Picture, b: &Picture) -> usize {
+    a.rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(b.rgba.as_chunks::<4>().0)
+        .filter(|(p, q)| p.iter().zip(q.iter()).any(|(x, y)| x.abs_diff(*y) > 2))
+        .count()
+}
+
+/// The rows a picture's body differs from `empty` on: the topmost and lowest row.
+fn body_rows(p: &Picture, empty: &Picture) -> Option<(usize, usize)> {
+    let w = p.width as usize;
+    let mut rows: Vec<usize> = Vec::new();
+    for (i, (a, b)) in p
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(empty.rgba.as_chunks::<4>().0)
+        .enumerate()
+    {
+        if a.iter().zip(b.iter()).any(|(x, y)| x.abs_diff(*y) > 2) {
+            rows.push(i / w);
+        }
+    }
+    let _ = w;
+    Some((*rows.first()?, *rows.last()?))
+}
+
+fn evidence(name: &str, p: &Picture) {
+    let dir = std::env::var_os("GAMECRAFT_OUT_DIR")
+        .map_or_else(|| repo().join("out"), std::path::PathBuf::from)
+        .join("foot-ik-evidence");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(name);
+    std::fs::write(
+        &path,
+        gamecraft_render::encode_png(&p.rgba, p.width, p.height).unwrap(),
+    )
+    .unwrap();
+    println!("wrote {}", path.display());
+}
+
+/// One scene: the world (`make`), a view of it and the ground it has under a point.
+type Ground = fn(f64, f64) -> Option<(f64, [f64; 3])>;
+
+/// The mannequin stands across the slope and on the step, before and after the host hands
+/// the ground under its feet over: the renderer draws the palette the maths gives (the idle
+/// clip under the posture, then [`gamecraft_render::foot_ik`]), each shoe's sole is on the
+/// ground of the scene where before one floated and one sank (the slope) or one sank into
+/// the step, and the stills are the evidence.
+#[test]
+fn the_mannequin_stands_on_a_slope_and_on_a_step() {
+    let Some((_gpu, mut r)) = gpu() else {
+        return;
+    };
+    let bytes = std::fs::read(repo().join("examples/characters/mannequin.glb")).unwrap();
+    let data: ModelData = model::parse(&bytes, &|_: &str| None).expect("the model reads");
+    let rig = data.rig.as_ref().expect("the body has a rig").clone();
+    let idle = rig
+        .locomotion
+        .as_ref()
+        .expect("locomotion clips")
+        .clips()
+        .iter()
+        .find(|c| c.name == "idle")
+        .expect("the idle clip")
+        .clone();
+    let motion = gamecraft_render::rig::BodyMotion::default().motion(&Character::default(), 0.0);
+    r.provide_asset(BODY, bytes);
+
+    let scene = |r: &mut WorldRenderer,
+                 name: &str,
+                 make: fn() -> (World, gamecraft_world::HeightField),
+                 camera: Camera,
+                 ground: Ground| {
+        let (bare, hf) = make();
+        let mut world = bare.clone();
+        let id = mannequin_at(&mut world, "Stander");
+        assert_eq!(r.sync(&bare, Some(&hf)), Vec::<String>::new());
+        let empty = still(r, camera, 0.0);
+        assert_eq!(r.sync(&world, Some(&hf)), Vec::<String>::new(), "{name}");
+        r.set_bodies(BTreeMap::from([(
+            id,
+            gamecraft_render::rig::BodyMotion::default(),
+        )]));
+        // Before: the first picture poses the body; it is the picture without the ground.
+        let before = still(r, camera, 0.0);
+        let feet = r
+            .character_feet(id)
+            .expect("the feet of the picture before");
+        assert_eq!(feet.len(), 2, "{name}");
+        let drawn = rig
+            .skeleton
+            .in_posture(&Pose::from_clip(&rig.skeleton.rig, &idle, 0.0), &motion);
+        for (at, leg) in feet.iter().zip(LEGS) {
+            let want = drawn
+                .joint_position(&rig.skeleton, rig.skeleton.joint(leg[2]).unwrap())
+                .unwrap();
+            assert!(
+                (at.x - want.x).abs() < 1e-4 && (at.y - want.y).abs() < 1e-4,
+                "{name}: the foot at {at:?}, the maths' {want:?}"
+            );
+        }
+        let palette = r.character_palette(id).expect("posed").to_vec();
+        let plain = drawn.palette(&rig.skeleton);
+        assert!(
+            palette
+                .iter()
+                .zip(&plain)
+                .all(|(a, b)| { (a - b).to_cols_array().iter().all(|x| x.abs() < 2e-4) }),
+            "{name}: before, the palette is the idle clip's"
+        );
+        let soles_before: Vec<f32> = ["l", "r"]
+            .iter()
+            .map(|side| sole_over(&data, &palette, side, &ground))
+            .collect();
+
+        // After: the host hands the ground under those feet over, and the same picture is
+        // drawn again at the same time (nothing advanced).
+        let handed = hand_ground(r, id, ground);
+        println!(
+            "{name}: the feet at {feet:?}, the ground handed {:?}",
+            handed.feet
+        );
+        r.set_feet_ground(BTreeMap::from([(id, handed.clone())]));
+        let after = still(r, camera, 0.0);
+        let palette = r.character_palette(id).expect("posed").to_vec();
+        let mut fixed = drawn.clone();
+        assert!(rig.skeleton.feet_on(&mut fixed, &handed, &motion), "{name}");
+        let expected = fixed.palette(&rig.skeleton);
+        for (a, b) in palette.iter().zip(&expected) {
+            let d = (*a - b).to_cols_array();
+            assert!(
+                d.iter().all(|x| x.abs() < 2e-4),
+                "{name}: the palette with the ground: {d:?}"
+            );
+        }
+        println!(
+            "{name}: the correction {:?} (pelvis drop {:.3} m)",
+            fixed.report.feet, fixed.report.pelvis_drop_m
+        );
+        let soles_after: Vec<f32> = ["l", "r"]
+            .iter()
+            .map(|side| sole_over(&data, &palette, side, &ground))
+            .collect();
+        println!(
+            "{name}: the soles over the ground before {soles_before:?}, after {soles_after:?}"
+        );
+        for side in 0..2 {
+            assert!(
+                soles_after[side].abs() < 0.015,
+                "{name}: the sole after {side}: {}",
+                soles_after[side]
+            );
+            assert!(
+                soles_after[side].abs() <= soles_before[side].abs() + 0.01,
+                "{name}: the sole {side} before {} against after {}",
+                soles_before[side],
+                soles_after[side]
+            );
+        }
+        assert!(
+            (0..2).any(|side| soles_after[side].abs() < soles_before[side].abs() - 0.01),
+            "{name}: a sole came onto its ground: {soles_before:?} to {soles_after:?}"
+        );
+        // The stills: the body moved, and where.
+        let changed = differing(&after, &before);
+        let (top_before, bottom_before) = body_rows(&before, &empty).expect("a body before");
+        let (top_after, bottom_after) = body_rows(&after, &empty).expect("a body after");
+        println!(
+            "{name}: {changed} pixels differ; the body's rows {top_before} to {bottom_before} \
+             before, {top_after} to {bottom_after} after"
+        );
+        assert!(changed > 300, "{name}: {changed} pixels differ");
+        match name {
+            "slope" => assert!(
+                top_after > top_before,
+                "{name}: the body came down with the pelvis"
+            ),
+            _ => assert!(
+                top_after == top_before,
+                "{name}: the pelvis stays on a step up"
+            ),
+        }
+        evidence(&format!("{name}-before.png"), &before);
+        evidence(&format!("{name}-after.png"), &after);
+    };
+
+    scene(
+        &mut r,
+        "slope",
+        slope_world,
+        Camera {
+            position: [2.8, 1.25, -2.6],
+            target: [0.0, 0.75, 0.0],
+            fov_y_deg: 50.0,
+        },
+        slope_ground,
+    );
+    scene(
+        &mut r,
+        "step",
+        step_world,
+        Camera {
+            position: [2.3, 1.05, -2.3],
+            target: [0.1, 0.6, 0.0],
+            fov_y_deg: 50.0,
+        },
+        step_ground,
+    );
 }

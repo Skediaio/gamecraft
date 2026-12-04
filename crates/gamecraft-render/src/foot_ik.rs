@@ -339,11 +339,12 @@ impl Skeleton {
         }
         // The pelvis comes down by the larger drop of the feet: the foot on the lowest ground
         // then keeps the length its clip gave its leg, and every other knee bends.
-        let drop = feet
+        let asked = feet
             .iter()
             .map(|f| -f.lift)
             .fold(0.0, f32::max)
             .min(PELVIS_DROP_MAX_M / scale);
+        let drop = if asked > 0.0 { asked } else { 0.0 };
         let down = Vec3::new(0.0, -drop, 0.0);
         // The knee bends towards the clip's knee; a clip whose leg is straight gives no pole,
         // and the hips' forward serves.
