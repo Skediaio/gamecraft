@@ -159,6 +159,10 @@ pub const SCENARIOS: &[Scenario] = &[
         run: scenarios::bodies,
     },
     Scenario {
+        name: "character-body-lanes",
+        run: scenarios::character_bodies,
+    },
+    Scenario {
         name: "vault-wall",
         run: scenarios::vault,
     },

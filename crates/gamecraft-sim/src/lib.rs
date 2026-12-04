@@ -204,9 +204,8 @@
 //!
 //! While the world has a dynamic body, the terrain and the solid shapes and models are fixed
 //! colliders of the physics, and bodies land on them; a world without one keeps none of
-//! that, and its tick has no physics at all. A body's shape is no solid to the characters
-//! (a ray neither) until step 5 of `docs/design/physics.md` makes a body a moving solid; a
-//! character is no collider to the physics.
+//! that, and its tick has no physics at all. Walkers meet the current solids of bodies,
+//! ride their supports, and act on light bodies through kinematic capsules and bounded pushes.
 //! The state hash gains every dynamic body's pose, velocity and sleeping flag, written only
 //! when there is one, so a world without bodies hashes as before. What could not be done is
 //! in [`Sim::problems`]: a body that could not be built (a model whose asset was not measured
@@ -3588,6 +3587,7 @@ impl Sim {
             let mut kit_reloads: Vec<EntityId> = Vec::new();
             // Who landed from a fall in this tick, and how fast.
             let mut landings: Vec<(EntityId, f64)> = Vec::new();
+            let mut pushes = Vec::new();
             for &id in &ids {
                 let Some(entity) = self.world.entity(id) else {
                     continue;
@@ -3732,6 +3732,7 @@ impl Sim {
                 let Stepped {
                     state: next,
                     landing_mps,
+                    push,
                 } = around.step(
                     state,
                     &self.loaded(id, character),
@@ -3745,6 +3746,7 @@ impl Sim {
                 }
                 self.bodies.insert(id, next.body);
                 landings.extend(landing_mps.map(|speed_mps| (id, speed_mps)));
+                pushes.extend(push);
             }
             // What the presses of the loop asked of a character's slots: the fire mode of the
             // one in the hands, then the switches, in id order of the characters.
@@ -3789,6 +3791,9 @@ impl Sim {
                 self.begin_reload(id, true);
             }
             self.solid_tests = self.solid_tests.saturating_add(tests.get());
+            for (id, wanted) in pushes {
+                self.physics.push_from_character(id, wanted);
+            }
             self.step_rigids();
             // The landings hurt, in id order of the characters that landed; then the shots.
             let mut falls = Vec::new();
@@ -4898,6 +4903,7 @@ impl Sim {
             }
         }
         self.written.insert(id, pose);
+        self.update_moving_body(id);
         Ok(())
     }
 
@@ -4907,8 +4913,103 @@ impl Sim {
         if !self.physics.has_dynamic() {
             return;
         }
+        let riders = self.place_character_colliders();
         self.physics.step();
         self.settle_rigids();
+        self.carry_characters(&riders);
+    }
+
+    /// Place the kinematic capsules and record the supports before the bodies move.
+    fn place_character_colliders(&mut self) -> BTreeMap<EntityId, (EntityId, [f64; 3])> {
+        let world = &self.world;
+        self.physics.retain_characters(|id| {
+            world
+                .entity(id)
+                .is_some_and(|entity| entity.character().is_some())
+        });
+        let tests = Cell::new(0);
+        let around = Surroundings {
+            heights: self.heights.as_deref(),
+            solids: &self.solids,
+            index: &self.index,
+            tests: &tests,
+            water: &self.water,
+        };
+        let mut riders = BTreeMap::new();
+        for (&id, body) in &self.bodies {
+            let Some(entity) = self.world.entity(id) else {
+                continue;
+            };
+            let Some(character) = entity.character() else {
+                continue;
+            };
+            self.physics.place_character(
+                id,
+                entity.position,
+                character.radius_m,
+                body.posture.collider_height(character),
+            );
+            if body.grounded
+                && let Some(support) = around.riding(entity.position, character.radius_m)
+                && let Ok(pose) = self.physics.pose(support)
+            {
+                riders.insert(id, (support, pose.position));
+            }
+        }
+        riders
+    }
+
+    /// Carry grounded characters by their support's translation, then make room for a
+    /// solid that moved into anyone's movement footprint during the rigid-body step.
+    fn carry_characters(&mut self, riders: &BTreeMap<EntityId, (EntityId, [f64; 3])>) {
+        let tests = Cell::new(0);
+        let around = Surroundings {
+            heights: self.heights.as_deref(),
+            solids: &self.solids,
+            index: &self.index,
+            tests: &tests,
+            water: &self.water,
+        };
+        for (&id, body) in &mut self.bodies {
+            let Some(entity) = self.world.entity_mut(id) else {
+                continue;
+            };
+            let Some(character) = entity.character() else {
+                continue;
+            };
+            let position = entity.position;
+            let support = riders.get(&id).and_then(|&(support, previous)| {
+                let pose = self.physics.pose(support).ok()?;
+                Some((support, previous, pose.position))
+            });
+            let carried = support.map_or(position, |(_, previous, current)| {
+                let [x, y, z] = position;
+                let [px, py, pz] = previous;
+                let [cx, cy, cz] = current;
+                [x + (cx - px), y + (cy - py), z + (cz - pz)]
+            });
+            let (position, landed) = around.after_bodies(
+                position,
+                carried,
+                character,
+                &body.posture,
+                support.map(|(id, _, _)| id),
+            );
+            entity.position = position;
+            if landed && body.velocity[1] <= 0.0 {
+                body.grounded = true;
+                body.velocity[1] = 0.0;
+            }
+        }
+        self.solid_tests = self.solid_tests.saturating_add(tests.get());
+    }
+
+    /// Update the moving solid and its spatial membership after a body changes pose.
+    fn update_moving_body(&mut self, id: EntityId) {
+        self.solids.update_body(&self.world, id);
+        if let Some(entity) = self.world.entity(id) {
+            self.index.insert(&self.world, entity);
+        }
     }
 
     /// Writes every body's pose into its entity, and only when it changed since the one
@@ -4935,6 +5036,7 @@ impl Sim {
     /// Takes the fixed colliders out of the physics world: what a world without a dynamic
     /// body keeps of its solids.
     fn drop_statics(&mut self) {
+        self.physics.retain_characters(|_| false);
         if self.statics_made {
             self.physics.remove_statics();
             self.statics.clear();
@@ -4952,6 +5054,7 @@ impl Sim {
             entity.set_orientation(orientation);
         }
         self.written.insert(id, pose);
+        self.update_moving_body(id);
     }
 
     /// Takes the body of entity `id` out for good: of the physics, of the lists and of its
@@ -4961,11 +5064,13 @@ impl Sim {
     /// would make of it, listed or whole.
     fn lose_body(&mut self, id: EntityId) {
         self.physics.remove(id);
+        self.solids.remove_body(id);
         self.written.remove(&id);
         self.rigids.retain(|rigid| *rigid != id);
         if let Some(entity) = self.world.entity_mut(id) {
             entity.remove_component("body");
         }
+        self.solids.renew(&self.world, &[id]);
         if self.statics_made {
             self.static_now(id);
         }
@@ -4997,6 +5102,10 @@ impl Sim {
     /// the whole world, so both give the same state to the bit.
     fn sync_physics(&mut self, before: &World, touched: Option<&[EntityId]>) {
         self.sync_rigids(before, touched);
+        self.solids.clear_bodies();
+        for id in self.physics.dynamic_ids() {
+            self.solids.update_body(&self.world, id);
+        }
         if !self.physics.has_dynamic() {
             // Nothing steps and nothing collides: the fixed colliders are not kept.
             self.drop_statics();

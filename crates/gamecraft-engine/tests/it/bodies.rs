@@ -694,3 +694,135 @@ fn a_body_is_refused_on_an_entity_with_children() {
         &["children", "free entity"],
     );
 }
+
+#[test]
+fn walking_pushes_only_the_light_crate_and_replays() {
+    let mut world = gamecraft_world::World::new("Crate lanes", 1);
+    world.terrain = Some(gamecraft_world::Terrain {
+        size_m: 32.0,
+        cell_m: 1.0,
+        source: gamecraft_world::TerrainSource::Flat { height_m: 0.0 },
+        ..Default::default()
+    });
+    let mut s = Session::new(world);
+    for (lane, mass) in [(0, 20), (4, 2000)] {
+        s.run(
+            "entity.add",
+            &json!({"name": format!("Crate {lane}"), "position": [0, 0, lane], "components": [
+                {"type": "shape", "kind": "box", "size": [1, 1, 1]},
+                {"type": "body", "mass_kg": mass}
+            ]}),
+        )
+        .unwrap();
+        s.run(
+            "entity.add",
+            &json!({"name": format!("Walker {lane}"), "position": [-2, 0, lane], "components": [
+                {"type": "character"}
+            ]}),
+        )
+        .unwrap();
+    }
+    s.run("sim.start", &json!({})).unwrap();
+    s.run("sim.step", &json!({"ticks": 120})).unwrap();
+    let x = |session: &mut Session, name: &str| {
+        session.run("entity.get", &json!({"id": name})).unwrap()["position"][0]
+            .as_f64()
+            .unwrap()
+    };
+    let light = x(&mut s, "Crate 0");
+    let heavy = x(&mut s, "Crate 4");
+    for lane in [0, 4] {
+        s.run(
+            "sim.input",
+            &json!({"entity": format!("Walker {lane}"), "forward": 1, "yaw_deg": -90}),
+        )
+        .unwrap();
+    }
+    let mut closest = f64::INFINITY;
+    for _ in 0..120 {
+        s.run("sim.step", &json!({"ticks": 1})).unwrap();
+        let gap = x(&mut s, "Crate 4") - x(&mut s, "Walker 4");
+        closest = closest.min(gap);
+    }
+    assert!(
+        x(&mut s, "Crate 0") > light + 0.05,
+        "light crate did not move"
+    );
+    assert!((x(&mut s, "Crate 4") - heavy).abs() < 0.001);
+    assert!(
+        (0.799..0.81).contains(&closest),
+        "heavy crate clearance: {closest}"
+    );
+
+    let state = s.run("sim.state", &json!({})).unwrap();
+    let mut replay = s.journal().unwrap().clone().replay(None).unwrap();
+    assert_eq!(replay.divergence, None);
+    assert_eq!(replay.session.run("sim.state", &json!({})).unwrap(), state);
+}
+
+#[test]
+fn a_walker_climbs_a_tipped_body_and_rides_a_translating_crate() {
+    let mut world = gamecraft_world::World::new("Moving supports", 1);
+    world.terrain = Some(gamecraft_world::Terrain {
+        size_m: 32.0,
+        cell_m: 1.0,
+        source: gamecraft_world::TerrainSource::Flat { height_m: 0.0 },
+        ..Default::default()
+    });
+    let mut s = Session::new(world);
+    for args in [
+        json!({"name": "Backing", "position": [0, 0.65, 0], "roll_deg": 12, "components": [
+            {"type": "shape", "kind": "box", "size": [5, 0.2, 2]}
+        ]}),
+        json!({"name": "Ramp", "position": [-0.0416, 0.846, 0], "roll_deg": 12, "components": [
+            {"type": "shape", "kind": "box", "size": [4, 0.2, 1]},
+            {"type": "body", "mass_kg": 2000, "friction": 1}
+        ]}),
+        json!({"name": "Climber", "position": [-1, 0.85, 0], "components": [
+            {"type": "character"}
+        ]}),
+        json!({"name": "Platform", "position": [0, 0, 5], "components": [
+            {"type": "shape", "kind": "box", "size": [2, 1, 2]},
+            {"type": "body", "mass_kg": 2000, "friction": 0}
+        ]}),
+        json!({"name": "Rider", "position": [0, 1, 5], "components": [
+            {"type": "character"}
+        ]}),
+    ] {
+        s.run("entity.add", &args).unwrap();
+    }
+    s.run("sim.start", &json!({})).unwrap();
+    s.run("sim.step", &json!({"ticks": 120})).unwrap();
+    s.run(
+        "sim.input",
+        &json!({"entity": "Climber", "forward": 1, "yaw_deg": -90}),
+    )
+    .unwrap();
+    s.run(
+        "body.set_velocity",
+        &json!({"entity": "Platform", "velocity_mps": [2, 0, 0]}),
+    )
+    .unwrap();
+    s.run("sim.step", &json!({"ticks": 45})).unwrap();
+
+    let pos = |session: &mut Session, name: &str, axis: usize| {
+        session.run("entity.get", &json!({"id": name})).unwrap()["position"][axis]
+            .as_f64()
+            .unwrap()
+    };
+    let climbed = pos(&mut s, "Climber", 1);
+    assert!(climbed > 1.05, "climber feet at {climbed} m");
+    let platform = pos(&mut s, "Platform", 0);
+    let rider = pos(&mut s, "Rider", 0);
+    assert!(platform > 0.4, "platform reached {platform} m");
+    assert!(
+        (rider - platform).abs() < 0.02,
+        "rider at {rider}, platform at {platform}"
+    );
+    let feet = pos(&mut s, "Rider", 1);
+    let base = pos(&mut s, "Platform", 1);
+    assert!(
+        (feet - base - 1.0).abs() < 0.001,
+        "rider feet at {feet}, platform base at {base}"
+    );
+}

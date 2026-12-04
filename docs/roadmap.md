@@ -692,12 +692,15 @@ whole take-over to the bit with bodies after ticks, a journal with every body co
 and `bodies-600-ticks` of `cargo xtask wasm-hash` (fourteen bodies thrown onto a terrain by
 the world's seed and driven by the body commands) is bit-identical
 natively and in wasm with its native hashes pinned. No pinned hash of a world without bodies
-moved. Not yet: a body's shape is no solid to characters and characters are no collider to
-bodies (step 5);
-`query.raycast` does not reach bodies (step 6); a world with more solids than the physics
-world's cap (65 536) leaves the rest out, named in `problems`. Both steps and their review
-fixes are merged (2026-11-30). Next: step 5, characters and bodies (standing on a crate,
-pushing one), then queries and joints.
+moved. A world with more solids than the physics world's cap (65 536) leaves the rest out,
+named in `problems`. Steps 3 and 4 and their review fixes merged on 2026-11-30.
+
+Step 5, characters and bodies, is done (2026-12-04). Walkers meet the current shape of moving
+bodies, climb tilted boxes and ride their supports. Kinematic capsules contact bodies of up to
+100 kg, and a blocked step can apply a bounded push. The command tests cover climbing a ramp,
+riding a crate, pushing 20 kg and stopping against 2000 kg, with journal replay. The
+`character-body-lanes` scenario checks a one-metre crate's footing and compares checkpoints
+natively and in wasm. Next are queries (including rigid-collider raycasts) and joints.
 
 Step 8, vehicles, is wider than the wheels of `design/physics.md`. It also covers what a player
 needs from one, so that a game can make its vehicles drivable without engine code of its own:

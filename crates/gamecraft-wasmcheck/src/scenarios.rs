@@ -2709,6 +2709,84 @@ fn angles(session: &Session, hashes: &mut Hashes) -> Result<Value, String> {
     Ok(Value::Array(list))
 }
 
+/// Three lanes show a walker boarding a one-metre crate, pushing a light crate and
+/// stopping against a heavy one. Each crate settles before the walkers move.
+pub fn character_bodies(hashes: &mut Hashes) -> Result<(), String> {
+    let mut world = World::new("Character and body lanes", 1);
+    world.terrain = Some(Terrain {
+        size_m: 32.0,
+        cell_m: 1.0,
+        source: TerrainSource::Flat { height_m: 0.0 },
+        ..Terrain::default()
+    });
+    let mut session = Session::new(world);
+    run(
+        &mut session,
+        "entity.add",
+        &json!({"name": "Approach", "position": [-1.5, 0, 0], "components": [
+            {"type": "shape", "kind": "box", "size": [2, 0.75, 1], "solid": true}
+        ]}),
+    )?;
+    for (lane, mass, height) in [(0, 2000, 0.75), (4, 20, 0.0), (8, 2000, 0.0)] {
+        run(
+            &mut session,
+            "entity.add",
+            &json!({"name": format!("Crate {lane}"), "position": [0, 0, lane], "components": [
+                {"type": "shape", "kind": "box", "size": [1, 1, 1]},
+                {"type": "body", "mass_kg": mass}
+            ]}),
+        )?;
+        run(
+            &mut session,
+            "entity.add",
+            &json!({"name": format!("Walker {lane}"), "position": [-1.6, height, lane], "components": [
+                {"type": "character"}
+            ]}),
+        )?;
+    }
+    let mut play = Play::start(session.document().clone(), hashes)?;
+    play.step(120)?;
+    for lane in [0, 4, 8] {
+        run(
+            &mut play.session,
+            "sim.input",
+            &json!({"entity": format!("Walker {lane}"), "forward": 1, "yaw_deg": -90}),
+        )?;
+    }
+    play.step(60)?;
+    run(
+        &mut play.session,
+        "sim.input",
+        &json!({"entity": "Walker 0", "forward": 0}),
+    )?;
+    play.step(60)?;
+
+    let coordinate = |session: &mut Session, name: &str, axis: usize| {
+        let entity = run(session, "entity.get", &json!({"id": name}))?;
+        entity
+            .get("position")
+            .and_then(|position| position.get(axis))
+            .and_then(Value::as_f64)
+            .ok_or_else(|| format!("{name} has no position on axis {axis}"))
+    };
+    let feet = coordinate(&mut play.session, "Walker 0", 1)?;
+    let base = coordinate(&mut play.session, "Crate 0", 1)?;
+    if (feet - base - 1.0).abs() > 0.001 {
+        return Err(format!(
+            "walker feet are at {feet} m above a crate based at {base} m"
+        ));
+    }
+    let light = coordinate(&mut play.session, "Crate 4", 0)?;
+    let heavy = coordinate(&mut play.session, "Crate 8", 0)?;
+    let blocked = coordinate(&mut play.session, "Walker 8", 0)?;
+    if light <= 0.05 || heavy.abs() >= 0.001 || !(0.799..0.81).contains(&(heavy - blocked)) {
+        return Err(format!(
+            "light crate at {light}, heavy crate at {heavy}, walker at {blocked}"
+        ));
+    }
+    Ok(())
+}
+
 /// The entity ids of the physics scene: the ground, the two obstacles, then the boxes in the
 /// order they are created, so that id order is creation order.
 const GROUND: EntityId = EntityId(0);

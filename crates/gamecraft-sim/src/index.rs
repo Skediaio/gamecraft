@@ -162,6 +162,29 @@ fn parts_box(
         };
         grow(x0, z0, x1, z1);
     });
+    // Include the rigid collider even when a model uses mesh parts or disables
+    // its ordinary model collider. The rigid shape's offset is authoritative.
+    if e.body().is_some()
+        && let Ok(spec) = crate::colliders::dynamic(world, e)
+    {
+        use crate::physics::Shape;
+
+        let [mx, my, mz] = orientation.turn(spec.at);
+        let [cx, cy, cz] = [px + mx, py + my, pz + mz];
+        let (x0, z0, x1, z1) = match spec.shape {
+            Shape::Cuboid { half } => tipped([cx, cy, cz], half, orientation),
+            Shape::Cylinder {
+                radius,
+                half_height,
+            } if !orientation.is_upright() => {
+                tipped([cx, cy, cz], [radius, half_height, radius], orientation)
+            }
+            Shape::Cylinder { radius, .. } | Shape::Ball { radius } => {
+                (cx - radius, cz - radius, cx + radius, cz + radius)
+            }
+        };
+        grow(x0, z0, x1, z1);
+    }
     // A plant: the ground under the whole plant, as wide as its mature width, sized by its
     // growth and the entity's scale as the renderer sizes it. A ray that hits plants meets
     // its trunk or the cylinder around it, both inside.
@@ -366,7 +389,7 @@ impl SpatialIndex {
     }
 
     /// Puts `e` in (replacing what it had).
-    fn insert(&mut self, world: &World, e: &Entity) {
+    pub(crate) fn insert(&mut self, world: &World, e: &Entity) {
         self.remove(e.id);
         // An item in a slot has no place in the world: nothing meets it.
         if world.is_stowed(e.id) {

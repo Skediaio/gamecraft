@@ -74,6 +74,7 @@ pub(crate) struct Stepped {
     /// The landing of the tick: how fast, metres per second downwards, its feet reached the
     /// ground after a fall. `None` while it stays on the ground or in the air.
     pub(crate) landing_mps: Option<f64>,
+    pub(crate) push: Option<(EntityId, [f64; 2])>,
 }
 
 /// Where a character's body is while its posture moves this tick, for the look that keeps
@@ -317,7 +318,7 @@ impl Surroundings<'_> {
     ) -> [f64; 2] {
         self.pushed(
             start,
-            &self.solids.all().iter().collect::<Vec<_>>(),
+            &self.solids.all_including_bodies(),
             feet,
             character,
             posture,
@@ -877,6 +878,102 @@ impl Surroundings<'_> {
         p
     }
 
+    /// Identify the body directly supporting the feet before it moves.
+    pub(crate) fn riding(&self, position: [f64; 3], radius: f64) -> Option<EntityId> {
+        let [x, y, z] = position;
+        self.index.near([x, z], radius).into_iter().find(|&id| {
+            self.solids.moving(id).is_some_and(|solid| {
+                solid
+                    .support_top(x, z)
+                    .is_some_and(|top| (top - y).abs() <= 1e-8)
+                    || solid.is_ledge([x, z], radius, y)
+            })
+        })
+    }
+
+    /// The new position after a body has moved. Resolve a new overlap and recheck
+    /// the support at the carried position, without running a second movement tick.
+    pub(crate) fn after_bodies(
+        &self,
+        position: [f64; 3],
+        carried: [f64; 3],
+        character: &Character,
+        posture: &Posture,
+        riding: Option<EntityId>,
+    ) -> ([f64; 3], bool) {
+        let [x, mut y, z] = carried;
+        let (x, z) = self.clamp_horizontal(x, z);
+        let mut place = [x, z];
+        let height = posture.collider_height(character);
+        if let Some(solid) = riding.and_then(|id| self.solids.moving(id))
+            && let Some(top) = solid.support_top(x, z)
+            && (top - y).abs() <= STEP_HEIGHT_M
+        {
+            y = top;
+        }
+        if riding.is_some() {
+            let clear = self.push_out(place, y, character, posture);
+            let (x, z) = self.clamp_horizontal(clear[0], clear[1]);
+            place = [x, z];
+        }
+        let mut lifted = false;
+        for _ in 0..MAX_PUSH_ITERATIONS {
+            let contact = self
+                .index
+                .near(place, character.radius_m)
+                .into_iter()
+                .filter_map(|id| self.solids.moving(id))
+                .find_map(|solid| {
+                    self.count(1);
+                    solid
+                        .body_overlap(place, character.radius_m, y, height)
+                        .map(|(clear, step)| (solid, clear, step))
+                });
+            let Some((solid, clear, step)) = contact else {
+                break;
+            };
+            if let Some(top) = step
+                && self.push_out(place, top, character, posture) == place
+            {
+                y = top;
+                lifted = true;
+            } else {
+                let resolve = |point: [f64; 2]| {
+                    let [x, z] = self.push_out(point, y, character, posture);
+                    let (x, z) = self.clamp_horizontal(x, z);
+                    let candidate = [x, z];
+                    solid
+                        .body_overlap(candidate, character.radius_m, y, height)
+                        .is_none()
+                        .then_some(candidate)
+                };
+                let exit = resolve(clear).or_else(|| {
+                    solid
+                        .body_exits(place, character.radius_m)
+                        .into_iter()
+                        .filter_map(resolve)
+                        .min_by(|a, b| {
+                            let travel = |[x, z]: [f64; 2]| {
+                                let (dx, dz) = (x - place[0], z - place[1]);
+                                dx * dx + dz * dz
+                            };
+                            travel(*a).total_cmp(&travel(*b))
+                        })
+                });
+                let Some(exit) = exit else { break };
+                place = exit;
+            }
+        }
+        let [x, z] = place;
+        let result = [x, y.clamp(-MAX_COORDINATE_M, MAX_COORDINATE_M), z];
+        if result.iter().all(|value| value.is_finite()) {
+            let landed = lifted && self.riding(result, character.radius_m).is_some();
+            (result, landed)
+        } else {
+            (position, false)
+        }
+    }
+
     /// Advances one character one tick, and says how it landed when it did ([`Stepped`]).
     /// `course` is the way it walks instead of along its input, when it gives way this tick,
     /// and `discs` the characters with the right of way over it that it is kept out of
@@ -964,6 +1061,7 @@ impl Surroundings<'_> {
             return Stepped {
                 state: self.vaulted(state, rotation_y_deg, body, character),
                 landing_mps: None,
+                push: None,
             };
         }
         let (vx, vz) = self.wading(x0, z0, y0, vx, vz);
@@ -1003,6 +1101,25 @@ impl Surroundings<'_> {
             y = top;
             place = wanted;
         }
+        let push = if grounded && wanted != [x0, z0] && place != wanted && self.solids.has_bodies()
+        {
+            let height = posture.collider_height(character);
+            self.index
+                .near(wanted, character.radius_m)
+                .into_iter()
+                .find(|&id| {
+                    self.solids.moving(id).is_some_and(|solid| {
+                        solid
+                            .push(wanted, character.radius_m, y, height)
+                            .is_some_and(|out| {
+                                (wanted[0] - out[0]) * vx + (wanted[1] - out[1]) * vz > 0.0
+                            })
+                    })
+                })
+                .map(|id| (id, [vx, vz]))
+        } else {
+            None
+        };
         // Other characters: only one that steers is moved among them.
         if !discs.is_empty() {
             place = self.among(place, y, character, &posture, discs);
@@ -1066,6 +1183,7 @@ impl Surroundings<'_> {
             Stepped {
                 state: next,
                 landing_mps,
+                push,
             }
         } else {
             // Never write a non-finite number: stay, at rest.
@@ -1075,6 +1193,7 @@ impl Surroundings<'_> {
                     ..state
                 },
                 landing_mps: None,
+                push: None,
             }
         }
     }
