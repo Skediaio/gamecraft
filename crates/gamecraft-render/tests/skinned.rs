@@ -1988,10 +1988,11 @@ fn a_garment_of_several_prims_is_posed_in_each_of_its_items() {
     );
 }
 
-/// The character the camera looks through has its own body left out of its skinned item: the
-/// other character's is the one instance the body's item draws, and nothing is said.
+/// The character the camera looks through keeps its body in its skinned item, drawn without
+/// its head and neck (`characters.md`, since 2026-12-04; before, it was left out): both bodies
+/// are instances, the viewer's head is not in the picture, and nothing is said.
 #[test]
-fn a_hidden_character_is_left_out_of_its_skinned_item() {
+fn a_hidden_character_is_drawn_without_its_head() {
     let Some((_gpu, mut r)) = gpu() else {
         return;
     };
@@ -2010,16 +2011,18 @@ fn a_hidden_character_is_left_out_of_its_skinned_item() {
         .find(|m| m.asset == BODY)
         .expect("the body's row");
     assert_eq!(
-        body.instances, 1,
-        "only the other character's body is an instance"
+        body.instances, 2,
+        "the viewer's body stays an instance, its head shrunk away"
     );
     r.set_hidden_character(None);
     assert_eq!(r.sync(&world, Some(&hf)), body_problems());
     let both = picture(&mut r, camera, 0.0);
     let stats = r.count_models(&camera, 4.0 / 3.0);
     assert_eq!(stats.iter().find(|m| m.asset == BODY).unwrap().instances, 2);
+    let head = differing(&through, &both);
+    println!("the viewer's head: {head} pixels differ");
     assert!(
-        differing(&through, &both) > 2000,
-        "the player's body is in the picture again"
+        head > 200,
+        "the player's head is in the picture again: {head} pixels"
     );
 }

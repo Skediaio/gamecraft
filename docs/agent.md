@@ -377,6 +377,15 @@ corners of a path over the navigation mesh (`design/navigation.md`). Both places
   `gm.overview`'s `steer.blocked` says why. Characters that steer give way to each other and
   never walk through one another (`design/navigation.md`, *Steering towards what moves*).
 
+## Debug drawing
+
+Set `debug: true` on `query.raycast` or `nav.path` to see the hit or route in the window
+and in `view.render`. To point at a location in your own analysis, run `debug.draw` with
+`{"shape":{"kind":"text","position":[0,2,0],"text":"Check here","group":"layout"}}`.
+Use `debug.list` for the geometry and IDs, or `debug.clear {"group":"layout"}` once the
+notes have served their purpose. Use separate groups for annotations you refresh at
+different times. See [Debug drawing](design/debug-draw.md) for all shapes and options.
+
 ## Projects, packs and layers
 
 A game on disk is a **project**: a folder of text files you can read, diff and merge

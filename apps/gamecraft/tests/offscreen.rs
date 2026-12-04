@@ -4,8 +4,9 @@
 //! `out/window-night.png` (and `out/window-night-{off,on}.png` with the flashlight switched),
 //! a shot in the first person `out/window-fire.png`, and the first
 //! person from the hip, focused by a held aim button and aimed by a click
-//! `out/window-first-hip.png`, `out/window-first-focus.png`, `out/window-first-aim.png`, at
-//! the workspace root to look at.
+//! `out/window-first-hip.png`, `out/window-first-focus.png`, `out/window-first-aim.png`, the
+//! third person at 70, 30 and 120 degrees `out/window-fov-70.png`, `out/window-fov-30.png`,
+//! `out/window-fov-120.png`, at the workspace root to look at.
 //!
 //! Skips with one printed line when no GPU adapter exists, and fails instead when
 //! `GAMECRAFT_REQUIRE_GPU=1`.
@@ -243,6 +244,98 @@ fn a_walk_through_the_example_valley_in_both_views() {
     let anywhere = orange(&first, 0, 3);
     println!("first person: {anywhere} orange pixels");
     assert!(anywhere < 50, "the character's own body is not in its view");
+}
+
+/// Pixels of the character's safety orange in the rows from `from` to `to` thousandths of
+/// the picture's height, over its whole width.
+fn orange_band(rgba: &[u8], from: usize, to: usize) -> usize {
+    let (w, h) = (WIDTH as usize, HEIGHT as usize);
+    let mut n = 0;
+    for y in from * h / 1000..to * h / 1000 {
+        for x in 0..w {
+            let i = (y * w + x) * 4;
+            let (r, g, b) = (
+                i32::from(rgba[i]),
+                i32::from(rgba[i + 1]),
+                i32::from(rgba[i + 2]),
+            );
+            if r > 120 && r > g + 40 && g > b {
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
+/// The third person at rest, drawn once: the picture and the orange pixels of the character's
+/// head in a band of rows about the middle, where the boom's camera looks (the eyes), at the
+/// field of view the world's rule names, and the player's own `own` over it. `None`, with one
+/// printed line, when there is no GPU adapter.
+fn third_person_at(world_fov_deg: f64, own: Option<f64>, name: &str) -> Option<(Vec<u8>, usize)> {
+    let (_one_at_a_time, device, queue) = gpu()?;
+    let texture = target(&device);
+    let surface = texture.create_view(&Default::default());
+    let mut view = GameView::new(
+        device.clone(),
+        queue.clone(),
+        Quality::Medium,
+        None,
+        (WIDTH, HEIGHT),
+    );
+    let mut world = example_world();
+    world.view.fov_y_deg = world_fov_deg;
+    let mut game = Game::open(
+        world,
+        &gamecraft::game::Start {
+            fov: own,
+            ..gamecraft::game::Start::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(game.view(), ViewMode::ThirdPerson);
+    assert_eq!(game.fov_y_deg(), own.unwrap_or(world_fov_deg));
+    let mut encoder = device.create_command_encoder(&Default::default());
+    let problems = view.draw(&mut game, &surface, &mut encoder).unwrap();
+    assert!(problems.is_empty(), "{problems:?}");
+    queue.submit([encoder.finish()]);
+    let rgba = read_back(&device, &queue, &texture);
+    save(name, &rgba);
+    let band = orange_band(&rgba, 470, 530);
+    println!("{name}: {band} orange pixels in the band about the middle");
+    Some((rgba, band))
+}
+
+#[test]
+fn the_worlds_field_of_view_is_how_wide_the_window_sees() {
+    // Without a GPU the helper printed its line and skipped; nothing to compare then.
+    let Some((_, narrow)) = third_person_at(70.0, None, "window-fov-70.png") else {
+        return;
+    };
+    // The same head, seen through 30 degrees: about `tan(35) / tan(15)` = 2.4 times as wide.
+    let (_, tele) = third_person_at(30.0, None, "window-fov-30.png").unwrap();
+    // And through 120: `tan(35) / tan(60)` = 0.58 times as wide.
+    let (_, wide) = third_person_at(120.0, None, "window-fov-120.png").unwrap();
+    println!("orange about the middle: 70 degrees {narrow}, 30 degrees {tele}, 120 {wide}");
+    assert!(
+        narrow >= 20,
+        "the default shows the character's head: {narrow}"
+    );
+    assert!(
+        tele > narrow * 2,
+        "30 degrees: {tele} against {narrow} at 70"
+    );
+    assert!(
+        wide >= 1 && wide * 2 < narrow,
+        "120 degrees: {wide} against {narrow} at 70"
+    );
+    // The player's own field of view over a world's: the same picture as the world's own key,
+    // pixel for pixel.
+    let (worlds, _) = third_person_at(120.0, None, "window-fov-120.png").unwrap();
+    let (own, _) = third_person_at(70.0, Some(120.0), "window-fov-own-120.png").unwrap();
+    assert_eq!(
+        own, worlds,
+        "`--fov 120` over a world of 70 draws what a world of 120 draws"
+    );
 }
 
 #[test]

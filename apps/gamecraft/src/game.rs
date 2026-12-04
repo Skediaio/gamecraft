@@ -214,10 +214,11 @@ impl fmt::Display for Follows {
     }
 }
 
-/// How a window asks a game to start: the view to open in and the character to follow, as
-/// `gamecraft --view first|third --follow NAME` gives them, and the sound. What is left out
-/// is the world's own: its starting view ([`gamecraft_world::View`]) and its first character
-/// in id order; the sound at full volume.
+/// How a window asks a game to start: the view to open in, the character to follow and how
+/// wide the player's camera sees, as `gamecraft --view first|third --follow NAME --fov DEG`
+/// gives them, and the sound. What is left out is the world's own: its starting view
+/// ([`gamecraft_world::View`]), its first character in id order and its field of view
+/// (`view.fov_y_deg`); the sound at full volume.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Start {
     /// The view to start in, whatever view the world says it starts in.
@@ -225,6 +226,9 @@ pub struct Start {
     /// The name of the character the camera follows, matched as the engine matches names
     /// (without regard to case and spaces around); of several, the first by id.
     pub follow: Option<String>,
+    /// The player's own vertical field of view, degrees (`--fov`, `?fov=`), over the world's
+    /// `view.fov_y_deg`; `None` is the world's.
+    pub fov: Option<f64>,
     /// The master volume of the sound, 0 to 1. Default 1.
     pub volume: f32,
     /// Whether nothing sounds. Default false.
@@ -237,6 +241,7 @@ impl Default for Start {
         Start {
             view: None,
             follow: None,
+            fov: None,
             volume: 1.0,
             muted: false,
         }
@@ -446,6 +451,9 @@ pub struct Game {
     /// The view every start begins with: the one asked for (`--view`), else the world's own
     /// starting view, read from the document at each start.
     asked_view: Option<ViewMode>,
+    /// The player's own vertical field of view (`--fov`, `?fov=`), over the world's
+    /// `view.fov_y_deg` as it stands; `None` is the world's.
+    fov: Option<f64>,
     /// Whom the camera follows: the first character, or the one `--follow` named.
     follow: Follow,
     paused: bool,
@@ -756,6 +764,7 @@ impl Game {
             map_notes_dir: None,
             clock_s: 0.0,
             asked_view: asked,
+            fov: start.fov,
             follow,
             paused: false,
             sent: None,
@@ -1729,6 +1738,7 @@ impl Game {
         if frame_s.is_finite() && frame_s > 0.0 {
             self.clock_s += frame_s;
         }
+        self.session_mut().advance_debug_wall_time(frame_s);
         self.gm_begin(frame_s);
         self.refresh_controls();
         // The time of the controls: a hold or a long press that is due turns on, before the
@@ -2217,10 +2227,32 @@ impl Game {
         // The eye by the posture (stance, lean, lying), turned to where the body looks: it
         // follows the mouse within a tick.
         let eye = rig::eye(&pose, character, self.controls.yaw_deg());
-        match self.view {
+        let camera = match self.view {
             ViewMode::FirstPerson => rig::first_person_at(eye, yaw, pitch),
             ViewMode::ThirdPerson => rig::third_person_at(eye, yaw, pitch, heights),
+        };
+        // How wide it sees: the player's own field of view, else the world's rule as it stands
+        // (a `view.set` while playing applies at the next frame).
+        Camera {
+            fov_y_deg: self.fov_y_deg(),
+            ..camera
         }
+    }
+
+    /// The vertical field of view the player's camera starts from, degrees, in both views:
+    /// the player's own (`--fov`, `?fov=`; [`Game::set_fov`]), else the world's view rule as
+    /// it stands ([`gamecraft_world::View::fov_y_deg`]). What the aim and the focus narrow;
+    /// the game master's free camera has its own.
+    pub fn fov_y_deg(&self) -> f64 {
+        self.fov
+            .unwrap_or(self.session().current_world().view.fov_y_deg)
+    }
+
+    /// The player's own vertical field of view, degrees ([`crate::args::parse_fov`] reads
+    /// `--fov` and `?fov=`); `None` is the world's (`view.fov_y_deg`). Applied at the next
+    /// frame, in both views.
+    pub fn set_fov(&mut self, fov: Option<f64>) {
+        self.fov = fov.filter(|degrees| degrees.is_finite());
     }
 
     /// What is in flight and what just hit, for the renderer: a streak behind the head of each

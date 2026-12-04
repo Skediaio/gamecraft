@@ -7,7 +7,7 @@ use crate::error::{CommandError, bad};
 use crate::params::Params;
 use crate::session::{Edit, Handler, Registration};
 use crate::spec::{CommandSpec, ParamType as T, param, spec};
-use gamecraft_world::View;
+use gamecraft_world::{VIEW_FOV_DEFAULT_DEG, View};
 use serde_json::{Value, json};
 
 /// The commands of this module.
@@ -21,10 +21,10 @@ fn view_set_spec() -> CommandSpec {
         "view.set",
         "Set View",
         "Sets how the world is seen when it is played in a window: the view the window starts \
-         in, whether the third person may be chosen, whether the first person draws a crosshair \
-         and whether the window has the game master's mode; only the fields given change. A \
-         world that forbids the third person starts in the first person. A picture (view.render) \
-         is taken from anywhere, whatever this says.",
+         in, whether the third person may be chosen, whether the first person draws a crosshair, \
+         how wide the player's camera sees and whether the window has the game master's mode; \
+         only the fields given change. A world that forbids the third person starts in the first \
+         person. A picture (view.render) is taken from anywhere, whatever this says.",
         vec![
             param(
                 "start",
@@ -46,6 +46,17 @@ fn view_set_spec() -> CommandSpec {
                 "Whether the first person draws a crosshair. Default true.",
             ),
             param(
+                "fov_y_deg",
+                T::Number,
+                &format!(
+                    "The vertical field of view of the player's camera in a window, 30 to 120: \
+                     the base the aim and the focus narrow. Default {VIEW_FOV_DEFAULT_DEG}. A \
+                     picture takes the field of view it is given. A player's own `--fov` or \
+                     `?fov=` goes over it."
+                ),
+            )
+            .unit("degrees"),
+            param(
                 "game_master",
                 T::Boolean,
                 "Whether the window has the game master's mode (gamecraft-gm): a bound key then \
@@ -63,8 +74,8 @@ fn view_set_spec() -> CommandSpec {
                  window's (`hud.set`), outside the document and the hash.",
             ),
         ],
-        "{view: {start, third_person, crosshair, game_master, hud_profiles}}",
-        json!({"start": "first_person", "third_person": false}),
+        "{view: {start, third_person, crosshair, game_master, hud_profiles?, fov_y_deg?}}",
+        json!({"start": "first_person", "third_person": false, "fov_y_deg": 75}),
     )
 }
 
@@ -82,6 +93,9 @@ fn view_set(edit: &mut Edit<'_>, p: Params<'_>) -> Result<Value, CommandError> {
     }
     if let Some(drawn) = p.bool("crosshair")? {
         view.crosshair = drawn;
+    }
+    if let Some(degrees) = p.f64("fov_y_deg")? {
+        view.fov_y_deg = degrees;
     }
     if let Some(on) = p.bool("game_master")? {
         view.game_master = on;
@@ -111,6 +125,12 @@ pub(crate) fn view_json(view: &View) -> Value {
         && let Some(map) = out.as_object_mut()
     {
         map.insert("hud_profiles".into(), json!(view.hud_profiles));
+    }
+    // The field of view too: shown only where a world sets it.
+    if !view.fov_is_default()
+        && let Some(map) = out.as_object_mut()
+    {
+        map.insert("fov_y_deg".into(), json!(view.fov_y_deg));
     }
     out
 }

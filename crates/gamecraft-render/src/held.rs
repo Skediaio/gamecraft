@@ -740,9 +740,10 @@ pub fn root_frame(eye: DVec3, forward: DVec3, held: Held, hold: &Hold) -> Option
         *turn = turn.slerp(to_turn, share);
     };
     // Lowered on a toggle: low at the right, its muzzle down and a little across, whatever
-    // the aim says.
+    // the aim says. A body that lies is never drawn lowered, as the third person is not
+    // (`hold::Skeleton::hold`): its weapon rests at the lying hip's.
     let down = if held.down.is_finite() {
-        held.down.clamp(0.0, 1.0)
+        held.down.clamp(0.0, 1.0) * (1.0 - lying)
     } else {
         0.0
     };
@@ -760,9 +761,10 @@ pub fn root_frame(eye: DVec3, forward: DVec3, held: Held, hold: &Hold) -> Option
             ),
         );
     }
-    // The run's pose: low and across the view, the muzzle down and turned to the left.
+    // The run's pose: low and across the view, the muzzle down and turned to the left; never
+    // for a body that lies, which never runs.
     let run = if held.run.is_finite() {
-        held.run.clamp(0.0, 1.0)
+        held.run.clamp(0.0, 1.0) * (1.0 - lying)
     } else {
         0.0
     };
@@ -1563,6 +1565,71 @@ mod tests {
         let mid = (up.w_axis.truncate() + DVec3::from(DOWN_M) + EYE) * 0.5;
         assert!((half.w_axis.truncate() - mid).length() < 1e-9);
         assert_eq!(Held::HIP.down, 0.0);
+    }
+
+    /// A body that lies is never drawn lowered, as the third person is not (`hold::Down`):
+    /// lowered on a toggle and in the run's pose, its weapon rests at the lying hip's pose
+    /// all the same; half lying, the poses count half. In the first person the body follows
+    /// the weapon, and would reach after one drawn 30 cm under a lying eye.
+    #[test]
+    fn a_lying_body_s_weapon_is_never_drawn_lowered() {
+        use crate::hold::Down;
+        let level = Hold {
+            hip_deg: [0.0; 3],
+            ..Hold::default()
+        };
+        let frame = |held: Held| root_frame(EYE, look(0.0, 0.0), held, &level).unwrap();
+        let lowered = Down {
+            lowered: 1.0,
+            run: 0.0,
+        };
+        let running = Down {
+            lowered: 0.0,
+            run: 1.0,
+        };
+        for aim in [0.0, 1.0] {
+            let rest = frame(Held {
+                lying: 1.0,
+                ..Held::at(aim, [0.0; 2], 0.0, 0.0)
+            });
+            for (said, down) in [("lowered", lowered), ("running", running)] {
+                let drawn = frame(
+                    Held {
+                        lying: 1.0,
+                        ..Held::at(aim, [0.0; 2], 0.0, 0.0)
+                    }
+                    .down(down),
+                );
+                let far = drawn
+                    .to_cols_array()
+                    .iter()
+                    .zip(rest.to_cols_array())
+                    .map(|(a, b)| (a - b).abs())
+                    .fold(0.0, f64::max);
+                assert!(
+                    far < 1e-12,
+                    "lying, aim {aim}, {said}: the weapon moved by {far}"
+                );
+            }
+        }
+        // Half lying: the lowered pose counts half, from the hip's.
+        let hip = frame(Held {
+            lying: 0.5,
+            ..Held::HIP
+        });
+        let half = frame(
+            Held {
+                lying: 0.5,
+                ..Held::HIP
+            }
+            .down(lowered),
+        );
+        let mid = hip.w_axis.truncate().lerp(EYE + DVec3::from(DOWN_M), 0.5);
+        assert!(
+            (half.w_axis.truncate() - mid).length() < 1e-9,
+            "{} against {mid}",
+            half.w_axis.truncate()
+        );
     }
 
     #[test]
