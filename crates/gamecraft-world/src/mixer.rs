@@ -617,3 +617,39 @@ pub fn fade_db(from: f64, to: f64, u: f64) -> f64 {
     let floor = |db: f64| if db.is_finite() { db } else { VOLUME_MIN_DB };
     floor(from) + (floor(to) - floor(from)) * u
 }
+
+/// How far a duck holds its bus down at a moment, in decibels (0: not at all; at most its
+/// `amount_db`): the window's rule, by what it has scheduled on the bus `under`. `loud_for_s`
+/// is how long a sound has played on it without a break (`None`: it is silent now);
+/// `release` is how far down the bus was when it went silent and how long ago that was.
+/// The attack goes down and the release comes back, straight in decibels over their times; a
+/// time of 0 is at once. A release starts from where the attack had got to.
+pub fn duck_db(duck: &Duck, loud_for_s: Option<f64>, release: Option<(f64, f64)>) -> f64 {
+    let amount = if duck.amount_db.is_finite() {
+        duck.amount_db.clamp(DUCK_MIN_DB, 0.0)
+    } else {
+        0.0
+    };
+    // The share of the way through a time `over`: whole at once when there is no time
+    // (an attack or a release of 0), none before it starts.
+    let share = |t: f64, over: f64| {
+        if !(over.is_finite() && over > 0.0) {
+            1.0
+        } else if !t.is_finite() || t <= 0.0 {
+            0.0
+        } else {
+            (t / over).min(1.0)
+        }
+    };
+    match loud_for_s {
+        Some(t) => amount * share(t, duck.attack_s),
+        None => release.map_or(0.0, |(from_db, t)| {
+            let from = if from_db.is_finite() {
+                from_db.clamp(DUCK_MIN_DB, 0.0)
+            } else {
+                amount
+            };
+            from * (1.0 - share(t, duck.release_s))
+        }),
+    }
+}

@@ -154,124 +154,178 @@ impl<'a> At<'a> {
     }
 }
 
-/// A WAV file: a RIFF chunk holding a `fmt ` chunk and a `data` chunk.
-fn wav(name: &str, bytes: &[u8]) -> Result<Sample, String> {
-    let wrong = |why: &str| format!("{name} is not a WAV file: {why}");
-    let mut at = At { bytes, at: 0 };
-    if at.take(4) != Some(b"RIFF") {
-        return Err(wrong("it does not start with RIFF"));
-    }
-    if at.u32().is_none() {
-        return Err(wrong("it ends before its size"));
-    }
-    if at.take(4) != Some(b"WAVE") {
-        return Err(wrong("it is not a WAVE"));
-    }
-    let mut format: Option<(u16, u16, u32, u16)> = None;
-    let mut data: Option<&[u8]> = None;
-    // Most chunks a file may have before the two are found.
-    for _ in 0..64 {
-        let Some(id) = at.take(4) else { break };
-        let Some(size) = at.u32() else { break };
-        let len = size as usize;
-        if id == b"fmt " {
-            let mut f = At {
-                bytes: at
-                    .take(len)
-                    .ok_or_else(|| wrong("its fmt chunk is cut short"))?,
-                at: 0,
-            };
-            let mut tag = f.u16().ok_or_else(|| wrong("its fmt chunk is too short"))?;
-            let channels = f.u16().unwrap_or(0);
-            let rate = f.u32().unwrap_or(0);
-            let _byte_rate = f.u32();
-            let _block_align = f.u16();
-            let bits = f.u16().unwrap_or(0);
-            if tag == 0xFFFE {
-                // Extensible: the sub-format's tag is the first two bytes of its GUID, 24
-                // bytes into the chunk.
-                let mut g = At {
-                    bytes: f.bytes,
-                    at: 24,
+/// A WAV file's layout: a RIFF chunk holding a `fmt ` chunk and a `data` chunk, read once
+/// so that a sound sample decodes from it at once and a music track ([`super::stream`])
+/// reads its frames as it plays.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct WavPcm {
+    /// The format tag (1: PCM, 3: IEEE floats).
+    tag: u16,
+    /// Bits a sample.
+    bits: u16,
+    /// Channels a frame.
+    pub(crate) channels: u16,
+    /// Frames a second.
+    pub rate_hz: u32,
+    /// Bytes a sample takes.
+    width: usize,
+    /// The data chunk.
+    data: Vec<u8>,
+}
+
+impl WavPcm {
+    /// Reads the header of the WAV file `name`; the error says what is wrong, naming it.
+    pub(crate) fn parse(name: &str, bytes: &[u8]) -> Result<WavPcm, String> {
+        let wrong = |why: &str| format!("{name} is not a WAV file: {why}");
+        let mut at = At { bytes, at: 0 };
+        if at.take(4) != Some(b"RIFF") {
+            return Err(wrong("it does not start with RIFF"));
+        }
+        if at.u32().is_none() {
+            return Err(wrong("it ends before its size"));
+        }
+        if at.take(4) != Some(b"WAVE") {
+            return Err(wrong("it is not a WAVE"));
+        }
+        let mut format: Option<(u16, u16, u32, u16)> = None;
+        let mut data: Option<&[u8]> = None;
+        // Most chunks a file may have before the two are found.
+        for _ in 0..64 {
+            let Some(id) = at.take(4) else { break };
+            let Some(size) = at.u32() else { break };
+            let len = size as usize;
+            if id == b"fmt " {
+                let mut f = At {
+                    bytes: at
+                        .take(len)
+                        .ok_or_else(|| wrong("its fmt chunk is cut short"))?,
+                    at: 0,
                 };
-                tag = g.u16().unwrap_or(0);
+                let mut tag = f.u16().ok_or_else(|| wrong("its fmt chunk is too short"))?;
+                let channels = f.u16().unwrap_or(0);
+                let rate = f.u32().unwrap_or(0);
+                let _byte_rate = f.u32();
+                let _block_align = f.u16();
+                let bits = f.u16().unwrap_or(0);
+                if tag == 0xFFFE {
+                    // Extensible: the sub-format's tag is the first two bytes of its GUID, 24
+                    // bytes into the chunk.
+                    let mut g = At {
+                        bytes: f.bytes,
+                        at: 24,
+                    };
+                    tag = g.u16().unwrap_or(0);
+                }
+                format = Some((tag, channels, rate, bits));
+            } else if id == b"data" {
+                data = Some(
+                    at.take(len)
+                        .ok_or_else(|| wrong("its data chunk is cut short"))?,
+                );
+            } else if at.take(len).is_none() {
+                break;
             }
-            format = Some((tag, channels, rate, bits));
-        } else if id == b"data" {
-            data = Some(
-                at.take(len)
-                    .ok_or_else(|| wrong("its data chunk is cut short"))?,
-            );
-        } else if at.take(len).is_none() {
-            break;
+            // Chunks are padded to an even size.
+            if size % 2 == 1 {
+                at.take(1);
+            }
+            if format.is_some() && data.is_some() {
+                break;
+            }
         }
-        // Chunks are padded to an even size.
-        if size % 2 == 1 {
-            at.take(1);
+        let (tag, channels, rate, bits) = format.ok_or_else(|| wrong("it has no fmt chunk"))?;
+        let data = data.ok_or_else(|| wrong("it has no data chunk"))?;
+        if !(1..=MAX_CHANNELS).contains(&channels) {
+            return Err(wrong(&format!("it has {channels} channels")));
         }
-        if format.is_some() && data.is_some() {
-            break;
+        if !(RATE_HZ_RANGE.0..=RATE_HZ_RANGE.1).contains(&rate) {
+            return Err(wrong(&format!("its sample rate is {rate} hertz")));
+        }
+        let width = match (tag, bits) {
+            (1, 8) => 1,
+            (1, 16) => 2,
+            (1, 24) => 3,
+            (1, 32) | (3, 32) => 4,
+            (3, 64) => 8,
+            _ => {
+                return Err(wrong(&format!(
+                    "it is format {tag} of {bits} bits, which is not read"
+                )));
+            }
+        };
+        Ok(WavPcm {
+            tag,
+            bits,
+            channels,
+            rate_hz: rate,
+            width,
+            data: data.to_vec(),
+        })
+    }
+
+    /// Frames in the file, whole ones.
+    pub(crate) fn frames(&self) -> usize {
+        self.data.len() / usize::from(self.channels).max(1) / self.width
+    }
+
+    /// The frame `index` as its first two channels in -1 to 1; silence past the end.
+    pub(crate) fn frame(&self, index: usize) -> (f32, f32) {
+        let at = |channel: usize| -> f32 {
+            let i = (index * usize::from(self.channels) + channel) * self.width;
+            let b = self.data.get(i..i + self.width).unwrap_or_default();
+            let mut r = At { bytes: b, at: 0 };
+            match (self.tag, self.bits) {
+                (1, 8) => f32::from(r.u8().unwrap_or(128)) / 128.0 - 1.0,
+                (1, 16) => f32::from(r.u16().unwrap_or(0) as i16) / 32768.0,
+                (1, 24) => {
+                    let v = (r.u8().unwrap_or(0) as u32)
+                        | ((r.u8().unwrap_or(0) as u32) << 8)
+                        | ((r.u8().unwrap_or(0) as u32) << 16);
+                    let signed = if v & 0x800_000 == 0 {
+                        v as i32
+                    } else {
+                        (v as i32) - (1 << 24)
+                    };
+                    signed as f32 / 8_388_608.0
+                }
+                (1, 32) => (r.u32().unwrap_or(0) as i32) as f32 / 2_147_483_648.0,
+                (3, 32) => f32::from_bits(r.u32().unwrap_or(0)),
+                (3, 64) => f64::from_bits(
+                    (r.u32().unwrap_or(0) as u64) | ((r.u32().unwrap_or(0) as u64) << 32),
+                ) as f32,
+                _ => 0.0,
+            }
+        };
+        match self.channels {
+            1 => {
+                let v = at(0).clamp(-1.0, 1.0);
+                (v, v)
+            }
+            _ => (at(0).clamp(-1.0, 1.0), at(1).clamp(-1.0, 1.0)),
         }
     }
-    let (tag, channels, rate, bits) = format.ok_or_else(|| wrong("it has no fmt chunk"))?;
-    let data = data.ok_or_else(|| wrong("it has no data chunk"))?;
-    if !(1..=MAX_CHANNELS).contains(&channels) {
-        return Err(wrong(&format!("it has {channels} channels")));
-    }
-    if !(RATE_HZ_RANGE.0..=RATE_HZ_RANGE.1).contains(&rate) {
-        return Err(wrong(&format!("its sample rate is {rate} hertz")));
-    }
-    let width = match (tag, bits) {
-        (1, 8) => 1,
-        (1, 16) => 2,
-        (1, 24) => 3,
-        (1, 32) | (3, 32) => 4,
-        (3, 64) => 8,
-        _ => {
-            return Err(wrong(&format!(
-                "it is format {tag} of {bits} bits, which is not read"
-            )));
-        }
-    };
-    let frames = (data.len() / usize::from(channels) / width).min(max_frames(rate));
-    let mut kept: Vec<Vec<f32>> = (0..channels.min(2))
+}
+
+/// A WAV file as a sound sample: at most [`MAX_SECONDS`].
+fn wav(name: &str, bytes: &[u8]) -> Result<Sample, String> {
+    let pcm = WavPcm::parse(name, bytes)?;
+    let frames = pcm.frames().min(max_frames(pcm.rate_hz));
+    let mut kept: Vec<Vec<f32>> = (0..pcm.channels.min(2))
         .map(|_| Vec::with_capacity(frames))
         .collect();
-    let sample_at = |frame: usize, channel: usize| -> f32 {
-        let i = (frame * usize::from(channels) + channel) * width;
-        let b = data.get(i..i + width).unwrap_or_default();
-        let mut r = At { bytes: b, at: 0 };
-        match (tag, bits) {
-            (1, 8) => f32::from(r.u8().unwrap_or(128)) / 128.0 - 1.0,
-            (1, 16) => f32::from(r.u16().unwrap_or(0) as i16) / 32768.0,
-            (1, 24) => {
-                let v = (r.u8().unwrap_or(0) as u32)
-                    | ((r.u8().unwrap_or(0) as u32) << 8)
-                    | ((r.u8().unwrap_or(0) as u32) << 16);
-                let signed = if v & 0x800_000 == 0 {
-                    v as i32
-                } else {
-                    (v as i32) - (1 << 24)
-                };
-                signed as f32 / 8_388_608.0
-            }
-            (1, 32) => (r.u32().unwrap_or(0) as i32) as f32 / 2_147_483_648.0,
-            (3, 32) => f32::from_bits(r.u32().unwrap_or(0)),
-            (3, 64) => f64::from_bits(
-                ((r.u32().unwrap_or(0) as u64) | ((r.u32().unwrap_or(0) as u64) << 32)) as u64,
-            ) as f32,
-            _ => 0.0,
-        }
-    };
     for frame in 0..frames {
+        let (l, r) = pcm.frame(frame);
         for (channel, out) in kept.iter_mut().enumerate() {
-            out.push(sample_at(frame, channel).clamp(-1.0, 1.0));
+            out.push(if channel == 0 { l } else { r });
         }
     }
-    let envelope = envelope(&kept.iter().map(Vec::as_slice).collect::<Vec<_>>(), rate);
+    let envelope = envelope(
+        &kept.iter().map(Vec::as_slice).collect::<Vec<_>>(),
+        pcm.rate_hz,
+    );
     Ok(Sample {
         name: name.to_owned(),
-        rate_hz: rate,
+        rate_hz: pcm.rate_hz,
         channels: kept,
         envelope,
     })
@@ -308,9 +362,11 @@ fn envelope(channels: &[&[f32]], rate_hz: u32) -> Vec<f32> {
         .collect()
 }
 
-/// An OGG Vorbis file.
-fn ogg_vorbis(name: &str, bytes: &[u8]) -> Result<Sample, String> {
-    let mut decoder = lewton::inside_ogg::OggStreamReader::new(Cursor::new(bytes))
+/// Opens the OGG Vorbis file `name` for reading packet by packet: its reader, its rate and
+/// its channels; the error says what is wrong, naming it. A sound sample reads it to its end
+/// ([`ogg_vorbis`]); a music track as it plays ([`super::stream`]).
+pub(crate) fn vorbis_open(name: &str, bytes: Vec<u8>) -> Result<(Vorbis, u32, u8), String> {
+    let decoder = lewton::inside_ogg::OggStreamReader::new(Cursor::new(bytes))
         .map_err(|e| format!("{name} is not an OGG Vorbis file: {e:?}"))?;
     let (rate, channels) = (
         decoder.ident_hdr.audio_sample_rate,
@@ -322,6 +378,15 @@ fn ogg_vorbis(name: &str, bytes: &[u8]) -> Result<Sample, String> {
     if !(RATE_HZ_RANGE.0..=RATE_HZ_RANGE.1).contains(&rate) {
         return Err(format!("{name} has a sample rate of {rate} hertz"));
     }
+    Ok((decoder, rate, channels))
+}
+
+/// An OGG Vorbis file read packet by packet.
+pub(crate) type Vorbis = lewton::inside_ogg::OggStreamReader<Cursor<Vec<u8>>>;
+
+/// An OGG Vorbis file as a sound sample: at most [`MAX_SECONDS`].
+fn ogg_vorbis(name: &str, bytes: &[u8]) -> Result<Sample, String> {
+    let (mut decoder, rate, channels) = vorbis_open(name, bytes.to_vec())?;
     let keep = usize::from(channels.min(2));
     let mut kept: Vec<Vec<i16>> = (0..keep).map(|_| Vec::new()).collect();
     let mut next_packet = || {

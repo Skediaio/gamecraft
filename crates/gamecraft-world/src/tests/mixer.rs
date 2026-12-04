@@ -4,7 +4,7 @@
 use super::{EXAMPLE_PRETTY, example_world, full_world};
 use crate::{
     Audio, BUILTIN_BUSES, BUS_EFFECTS, BUS_MASTER, BUS_MUSIC, BUS_VOICE, Bus, Duck, Track, World,
-    crossfade, fade_db, gain_of_db,
+    crossfade, fade_db, gain_of_db, mixer::duck_db,
 };
 
 fn a_bus(name: &str, parent: Option<&str>, volume_db: f64) -> Bus {
@@ -562,4 +562,43 @@ fn ducks_and_tracks_are_found_by_name() {
         Some(-3.0)
     );
     assert_eq!(mixer.duck(BUS_VOICE, "alarm"), None);
+}
+
+#[test]
+fn a_duck_goes_down_over_its_attack_and_back_over_its_release_by_numbers() {
+    let duck = Duck {
+        bus: "music".into(),
+        under: "voice".into(),
+        amount_db: -12.0,
+        attack_s: 0.2,
+        release_s: 1.0,
+    };
+    // Silent: nothing; from the first moment of speech it goes down, straight in decibels.
+    assert_eq!(duck_db(&duck, None, None), 0.0);
+    assert_eq!(duck_db(&duck, Some(0.0), None), 0.0);
+    assert_eq!(duck_db(&duck, Some(0.1), None), -6.0);
+    assert_eq!(duck_db(&duck, Some(0.2), None), -12.0);
+    assert_eq!(duck_db(&duck, Some(30.0), None), -12.0);
+    // Released from where it was: back over a second.
+    assert_eq!(duck_db(&duck, None, Some((-12.0, 0.0))), -12.0);
+    assert_eq!(duck_db(&duck, None, Some((-12.0, 0.5))), -6.0);
+    assert_eq!(duck_db(&duck, None, Some((-12.0, 1.0))), 0.0);
+    assert_eq!(duck_db(&duck, None, Some((-12.0, 9.0))), 0.0);
+    // An attack cut short releases from where it got to.
+    assert_eq!(duck_db(&duck, None, Some((-6.0, 0.25))), -4.5);
+    // No times: at once; a release from silence measured as minus infinity is the amount.
+    let at_once = Duck {
+        attack_s: 0.0,
+        release_s: 0.0,
+        ..duck.clone()
+    };
+    assert_eq!(duck_db(&at_once, Some(0.0), None), -12.0);
+    assert_eq!(duck_db(&at_once, None, Some((-12.0, 0.0))), 0.0);
+    assert_eq!(duck_db(&duck, None, Some((f64::NEG_INFINITY, 0.0))), -12.0);
+    // The amount is kept to what a duck may be.
+    let too_much = Duck {
+        amount_db: -200.0,
+        ..duck
+    };
+    assert_eq!(duck_db(&too_much, Some(1.0), None), -80.0);
 }

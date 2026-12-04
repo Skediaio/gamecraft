@@ -107,6 +107,8 @@ pub struct LayerVoice {
     pub lowpass_hz: Option<f32>,
     /// The rate the file plays at.
     pub rate: f32,
+    /// The bus the layer plays on (its `bus`, else `effects`): the window's mixer routes it.
+    pub bus: String,
 }
 
 impl LayerVoice {
@@ -351,6 +353,7 @@ pub fn voices(input: &mut MixIn<'_>, files: &[LayerFiles]) -> Vec<LayerVoice> {
                         pan,
                         lowpass_hz,
                         rate,
+                        bus: layer.bus_or_default().to_owned(),
                     });
                 }
             }
@@ -363,6 +366,7 @@ pub fn voices(input: &mut MixIn<'_>, files: &[LayerFiles]) -> Vec<LayerVoice> {
                 pan: input.pan,
                 lowpass_hz,
                 rate,
+                bus: layer.bus_or_default().to_owned(),
             }),
         }
     }
