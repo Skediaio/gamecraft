@@ -45,6 +45,11 @@
 //!   error falls linearly from `aim_error_mrad` to `aim_error_floor_mrad` over `aim_settle_s`;
 //!   a lost enemy starts it over. Precision scales the error by
 //!   `1 + PRECISION_ERROR_GAIN * (1 - precision)` and stress by `1 + STRESS_AIM_GAIN * stress`.
+//! - **Cover**: in combat, with `cover_search_m` above 0 and a threat known, a behaviour
+//!   fights from cover ([`crate::cover`], asked every [`COVER_EVAL_TICKS`] ticks at skill 1):
+//!   it runs there (round the corners of the solid in the way), stays down [`HIDE_S`], steps
+//!   to its peek point and fires for [`PEEK_S`], and goes back down; from a stress of
+//!   [`SUPPRESSED_AT`] it stays down.
 
 use std::collections::BTreeMap;
 
@@ -54,6 +59,7 @@ use gamecraft_world::{Alertness, Behaviour, EntityId};
 use serde::Serialize;
 
 use crate::behaviour::BrainState;
+use crate::cover::CoverPoint;
 
 /// Knowledge at and above which a behaviour reacts to an enemy it sees.
 pub const REACT_KNOWLEDGE: f64 = 0.25;
@@ -81,6 +87,25 @@ pub const STRESS_RECOVERY_PER_S: f64 = 0.1;
 pub const STRESS_COMBAT_AT: f64 = 0.3;
 /// Most enemies one behaviour knows about; the least known are forgotten first.
 pub const MAX_KNOWN: usize = 32;
+/// Ticks between two cover queries of one behaviour at skill 1 (more at a lower skill).
+pub const COVER_EVAL_TICKS: u32 = 30;
+/// Seconds it stays down in cover before it peeks, at skill 1.
+pub const HIDE_S: f64 = 2.0;
+/// Seconds it peeks and fires before it goes back down.
+pub const PEEK_S: f64 = 2.5;
+/// From this stress it stays down in cover and does not peek.
+pub const SUPPRESSED_AT: f64 = 0.6;
+/// Within this horizontal distance of a cover or peek point it is there, metres.
+pub const COVER_ARRIVE_M: f64 = 0.35;
+/// Within this horizontal distance of a corner on the way to cover it has passed it, metres.
+pub const CORNER_ARRIVE_M: f64 = 0.5;
+/// Within this horizontal distance of its cover it steps back to it sideways, facing the
+/// threat (as it stepped out); farther it walks there, round the corners.
+pub const COVER_SIDESTEP_M: f64 = 3.0;
+/// Seconds it may take to reach a cover before it gives the cover up.
+pub const COVER_MOVE_MAX_S: f64 = 15.0;
+/// How much better another cover must score before it changes cover.
+pub const COVER_SWITCH_MARGIN: f64 = 0.5;
 
 /// Marks what the behaviours know and feel in the state hash (only while any of them does).
 pub const HASH_MARK_AI: u64 = 0x5A11_A151_111E_D0A1;
@@ -308,6 +333,50 @@ pub struct Knowledge {
     pub seen: bool,
 }
 
+/// What a behaviour does at the cover it chose.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(tag = "phase", rename_all = "snake_case")]
+pub enum CoverPhase {
+    /// Runs to the cover, giving it up after `left_s` more seconds.
+    Move {
+        /// Seconds left.
+        left_s: f64,
+    },
+    /// Stays down at the cover for `left_s` more seconds.
+    Hide {
+        /// Seconds left.
+        left_s: f64,
+    },
+    /// Stands at its peek point and fires for `left_s` more seconds.
+    Peek {
+        /// Seconds left.
+        left_s: f64,
+    },
+}
+
+impl CoverPhase {
+    /// The seconds left in the phase.
+    pub fn left_s(&self) -> f64 {
+        match self {
+            CoverPhase::Move { left_s }
+            | CoverPhase::Hide { left_s }
+            | CoverPhase::Peek { left_s } => *left_s,
+        }
+    }
+}
+
+/// The cover a behaviour chose ([`crate::cover`]).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct InCover {
+    /// The chosen candidate, as scored when chosen.
+    pub at: CoverPoint,
+    /// How many corners of the way there it has passed.
+    pub via_passed: u8,
+    /// What it does there.
+    #[serde(flatten)]
+    pub phase: CoverPhase,
+}
+
 /// What a behaviour knows and feels (the module docs). Kept only for a behaviour that sets
 /// one of the skill numbers; never in the document.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -322,6 +391,10 @@ pub struct Ai {
     pub aim_settled_s: f64,
     /// What it knows of every enemy it has noticed, by id.
     pub knowledge: BTreeMap<EntityId, Knowledge>,
+    /// The cover it chose, while it fights from cover.
+    pub cover: Option<InCover>,
+    /// Ticks until it asks for cover again.
+    pub cover_eval_in: u32,
 }
 
 impl Ai {
@@ -336,6 +409,27 @@ impl Ai {
             .values()
             .map(|k| k.knowledge)
             .fold(0.0, f64::max)
+    }
+
+    /// The enemies it knows well enough to react to ([`REACT_KNOWLEDGE`]), best known first
+    /// (the lowest id on a tie), as the threats a cover is weighed against
+    /// ([`crate::cover::Threat`]): where it last knew each to be.
+    pub fn threats(&self) -> Vec<crate::cover::Threat> {
+        let mut known: Vec<(EntityId, f64, [f64; 3])> = self
+            .knowledge
+            .iter()
+            .filter(|(_, k)| k.knowledge >= REACT_KNOWLEDGE)
+            .map(|(id, k)| (*id, k.knowledge, k.last_known))
+            .collect();
+        known.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+        known
+            .into_iter()
+            .take(crate::cover::MAX_COVER_THREATS)
+            .map(|(id, _, point)| crate::cover::Threat {
+                point,
+                entity: Some(id),
+            })
+            .collect()
     }
 
     /// Writes everything of this into the state hash.
@@ -353,6 +447,25 @@ impl Ai {
             }
             hasher.write_bool(k.seen);
         }
+        match &self.cover {
+            Some(c) => {
+                hasher.write_bool(true);
+                for v in c.at.point {
+                    hasher.write_f64(v);
+                }
+                hasher.write_f64(c.at.protection);
+                hasher.write_u64(u64::from(c.via_passed));
+                let (phase, left) = match c.phase {
+                    CoverPhase::Move { left_s } => (0, left_s),
+                    CoverPhase::Hide { left_s } => (1, left_s),
+                    CoverPhase::Peek { left_s } => (2, left_s),
+                };
+                hasher.write_u64(phase);
+                hasher.write_f64(left);
+            }
+            None => hasher.write_bool(false),
+        }
+        hasher.write_u64(u64::from(self.cover_eval_in));
     }
 }
 

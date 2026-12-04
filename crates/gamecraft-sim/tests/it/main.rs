@@ -15,6 +15,7 @@ mod combat;
 #[path = "../common/mod.rs"]
 mod common;
 mod concealment;
+mod cover;
 mod determinism;
 mod down_after;
 mod events;

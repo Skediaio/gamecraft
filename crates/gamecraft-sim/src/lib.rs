@@ -242,6 +242,7 @@ pub mod cells;
 pub mod clock;
 mod colliders;
 pub mod combat;
+pub mod cover;
 mod events;
 pub mod falls;
 pub mod index;
@@ -270,7 +271,7 @@ pub mod weapons;
 pub mod wear;
 pub mod zones;
 
-pub use ai::{Ai, Knowledge};
+pub use ai::{Ai, CoverPhase, InCover, Knowledge};
 pub use behaviour::{Brain, BrainState};
 pub use bleed::{Blood, TICKS_PER_MINUTE};
 pub use carry::Reload;
@@ -2323,6 +2324,19 @@ impl Sim {
         }
     }
 
+    /// The cover query of [`cover`] in the running world: where a character (or a character
+    /// standing at `ask.feet`) can take cover from `ask.threats`, best first. A read: nothing
+    /// changes, the hash included.
+    pub fn cover(&self, ask: &cover::CoverAsk<'_>) -> Vec<cover::CoverPoint> {
+        cover::evaluate(
+            &self.world,
+            self.heights.as_deref(),
+            Some(&self.index),
+            &self.solids,
+            ask,
+        )
+    }
+
     /// Whether character `a` sees character `b` now ([`perception`]). False when either is not
     /// a character of the running world.
     pub fn sees(&self, a: EntityId, b: EntityId) -> bool {
@@ -3006,6 +3020,19 @@ impl Sim {
     fn think(&mut self) {
         let sounds = std::mem::take(&mut self.sounds);
         let mut decided = Vec::new();
+        // Where the behaviours that fight from cover chose to stand, as decided before: what
+        // this tick's cover queries keep their friends apart from.
+        let covers: Vec<(EntityId, [f64; 2])> = self
+            .brains
+            .iter()
+            .filter_map(|(id, brain)| {
+                brain
+                    .ai
+                    .as_ref()?
+                    .cover
+                    .map(|c| (*id, [c.at.point[0], c.at.point[2]]))
+            })
+            .collect();
         let ids: Vec<EntityId> = self.brains.keys().copied().collect();
         for id in ids {
             if self.taken_over.contains(&id) {
@@ -3053,6 +3080,8 @@ impl Sim {
                 plants: &self.plants,
                 revealed: &self.revealed,
                 inputs: &self.inputs,
+                solids: &self.solids,
+                covers: &covers,
                 tick: self.tick,
             };
             let mut next = brain.clone();
