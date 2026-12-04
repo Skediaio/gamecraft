@@ -1280,7 +1280,10 @@ Found in the owner's first-person play test (2026-11-29), in order of priority:
 - **Fall damage**: a landing faster than a survivable speed costs health by the impact speed
   (a jump from one storey hurts, from three storeys downs), legs first once hit zones exist.
 - **Reload**: a `reload` field of `sim.input`, a magazine's state in the launcher, the time it
-  takes, and an animation of the view model (with M6's clips).
+  takes, and an animation of the view model (with M6's clips). ~~The animation~~ done
+  2026-12-04 for every reload, in both persons (`design/held-weapon.md`, *A visible reload*):
+  the simulation's reload drives a sequence by hand or the weapon's own clip, fitted to the
+  reload's time; the rest was done with the inventories on 2026-12-03.
 
 ## M11: Mods and distribution
 

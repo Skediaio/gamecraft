@@ -125,6 +125,7 @@ All of it is for the picture only: the simulation never hears of it.
 | the bob of walking | `BOB_M` 12 mm at `WALK_SPEED_MPS` 1.6 m/s (a swing to each step and a lift on each footfall), the walk's steps following at its speed over `BOB_STRIDE_M` 0.75 m (2.13 a second); faster, at most `BOB_RUN_SHARE` 1.25 times the walk's bob, however fast, and the steps at the walk's cadence times the ratio of the speed to it, to the `BOB_CADENCE_POWER` 0.3 (a runner's cadence is 1.4 times a walker's: 3 steps a second at the default 5 m/s, where the stride grows to 1.67 m); and `BOB_AIM_SHARE` 0.3 of it while aimed. The camera itself does not bob or roll |
 | lowered while the character vaults | while the player's body is on a vault ([`vault.md`](vault.md)) the weapon drops `LOWER_M` 0.2 m and its muzzle comes down `LOWER_DEG` 40 degrees, over `AIM_TIME_S`, off the sights whatever the aim button says, and comes back when it lands (2026-11-29) |
 | the move out of a solid | below: a time constant of `OBSTRUCT_IN_S` 0.05 s into it and `OBSTRUCT_OUT_S` 0.15 s out of it |
+| the reload | below, *A visible reload*: the weapon tilted (`TILT_YAW_DEG` 20, `TILT_PITCH_DEG` 30, `TILT_ROLL_DEG` -25 degrees, an **estimate**) and brought in `PULL_M` 0.12 m towards the body's middle, over the reload's own time |
 
 The bob's numbers come from a play test (2026-11-29): with the bob proportional to the speed,
 up to twice, and its rate the speed over the stride, running swung the weapon twice as far and
@@ -273,6 +274,42 @@ standing does; its eye is high enough.
 Nothing is cast while nothing plays (the index is the simulation's): in a stopped world the
 weapon is held as the picture's pose says.
 
+## A visible reload
+
+Asked for by the owner on 2026-12-04 (the weapon reloaded without anything moving). A reload
+plays a pose sequence over **the reload's own time**, in the third person and in the first,
+driven by the simulation's reload: the simulation keeps it (a weapon held as an item: the
+weapon slots' reload, `reload_s` or `reload_empty_s` plus the `access_s` of the slot the
+magazine comes from; a plain launcher: the reload its last round starts), and
+`gamecraft_sim::Sim::reload_of` reads how far it is (`done`, 0 to 1), its whole time and
+whether the weapon was empty. `sim.state` lists it under the character as
+`reload: {done, total_s, left_s, empty}`, only while one is. No state is kept twice, so no
+hash moved. The window and `view.render` hand it to the renderer every frame
+(`WorldRenderer::set_reloads`, and `RenderRequest.reload` for what the first person holds).
+
+**The sequence** (`gamecraft_render::reload`, a pure function of the phase): the weapon tilts
+about its grip, so the right hand keeps it, turned to the left and up and rolled so that the
+well faces the support hand, and is brought in towards the body's middle, that the hand
+reaches; the support hand leaves the handguard for the magazine well (0.16 of the reload),
+draws the magazine (0.28), carries it to the pouch and is back at the well with the full one
+at the half, seats it (0.64) and goes back to the handguard; a weapon that ran empty goes on
+to the charging handle (0.76), pulls it (0.86) and lets it go (0.93). The magazine part moves
+with the hand while it is drawn, carried and seated (its node, the one `drops` names or
+`magazine`); the charging handle (the node `charging_handle`) moves back 0.10 m with the
+pull. The numbers are **estimates**, to be matched by looking at the picture
+(`tests/weapon_states.rs` writes five stills of a reload in each person).
+
+**The sockets.** The support hand finds the well at `socket_magazine_well` and the handle at
+`socket_charging_handle` of the weapon's file, as the handguard is `socket_handguard`; a
+weapon without them keeps its support hand on the handguard while it reloads.
+
+**A clip instead.** A weapon whose file has a clip named `reload` (or `reload_empty`, played
+for a weapon that ran empty where the file has it) plays that clip instead, from where the
+reload is, fitted to the reload's time as a shot's clip is to its cycle (*Its clips*): the
+window no longer starts the clip from the shot that began the reload, it follows the
+simulation's phase, so a picture at any tick shows the reload as it is. A file without a clip
+plays the sequence by hand.
+
 ## The simulation
 
 Nothing of the picture reaches the simulation except one input field: `sim.input {aiming: true}`
@@ -307,9 +344,10 @@ action.
 ## Its clips
 
 The held weapon's own clips are named and driven like any weapon's (`clips.md`): `fire` plays
-from the shot, fitted to the launcher's `rate_s`, a reload from the shot that emptied the
-magazine, fitted to `reload_s`, and the moving parts (a bolt carrier, a charging handle, a
-trigger, a selector) are nodes of the file by name. Its held parts (the cover the first shot
+from the shot, fitted to the launcher's `rate_s`; a reload (`reload`, or `reload_empty` for a
+weapon that ran empty) follows the simulation's reload from its first tick to its last, fitted
+to the reload's own time (*A visible reload*), and the moving parts (a bolt carrier, a
+charging handle, a trigger, a selector) are nodes of the file by name. Its held parts (the cover the first shot
 opens, the bolt held back on an empty magazine) and its loose ones (spent cases, the magazine
 let fall) are drawn in the first person as in any picture (`clips.md`, *Held part states* and
 *Loose parts*), from the same `PartsState`. The simulation throws a loose part from the
@@ -325,8 +363,10 @@ kicked whole (`place_held`): the kick moves the root, the clip its parts.
 
 `view.render` with `follow: {view: "first_person"}` draws what the followed character carries
 as the window does: at the hip, or aimed when the character's stored input holds `aiming` (the
-answer's camera then has the narrowed field of view). A picture has no solids index: nothing
-keeps the weapon out of a wall in it (below).
+answer's camera then has the narrowed field of view), and tilted while its weapon reloads, as
+the simulation says the reload is (*A visible reload*); the other characters' weapons reload
+in the picture too. A picture has no solids index: nothing keeps the weapon out of a wall in
+it (below).
 
 ## Held view: looking through what the character carries
 

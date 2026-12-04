@@ -4767,6 +4767,28 @@ stays ALSA-free; what a person who downloads a release gets is another matter. D
 - **Tests.** The conversions and a block through the mixer, including a poisoned lock, run
   without a sound card; no test opens a device.
 
+### 2026-12-04: The weapon's states in the picture are read from the simulation
+
+From the owner's play test of 2026-12-04 (the weapon reloaded without anything moving; the
+weapon should lower on a toggle; a run should have its pose). Decisions:
+
+- **The reload is the simulation's, read.** A picture plays a reload over the reload's own
+  time from `Sim::reload_of` (`done`, `total_s`, `empty`): the weapon slots' reload
+  (`reload_s` or `reload_empty_s` plus the slot's `access_s`) or a plain launcher's, which
+  the simulation already kept and hashed. Nothing is kept twice, so no hash moved for it.
+  `sim.state` lists it as `reload` only while one is (`design/held-weapon.md`, *A visible
+  reload*).
+- **The sequence, or the weapon's own clip.** Without a clip the picture plays a sequence by
+  hand: the weapon tilted about its grip and brought in, the support hand to the well, the
+  magazine drawn, carried to the pouch, back and seated, and the charging handle pulled for a
+  weapon that ran empty; the magazine's and the handle's nodes move with it. A file with a
+  clip `reload` (or `reload_empty`) plays that, fitted to the reload's time as a shot's clip
+  is to its cycle. The window no longer starts the reload clip from the shot that began the
+  reload: it follows the phase, so `view.render` at any tick shows the reload as it is.
+- **The numbers are estimates** (the tilt, the pull towards the body, how far the magazine is
+  drawn, the hand's turn on the magazine), stated as such in the docs, to be matched by a
+  play test and by the stills of `tests/weapon_states.rs`.
+
 ## Open
 
 ### Physics: own or an existing library (blocks M4)

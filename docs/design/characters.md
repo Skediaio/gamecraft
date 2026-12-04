@@ -203,8 +203,18 @@ Built 2026-12-01 (M6 stage 3, on VisionCraft v0.2.2's linear-blend skinning). De
     `Model `x` has no `socket_handguard`: a character holds it in the right hand only`.
   - *Fingers*: a fixed curl of the three joints of each finger and the thumb round the grip and
     the handguard (`FINGER_CURL_DEG`, `THUMB_CURL_DEG`).
+  - *A reload* (2026-12-04, `held-weapon.md`, *A visible reload*): while the simulation has a
+    reload under way for the character (`WorldRenderer::set_reloads`, from `Sim::reload_of`),
+    the weapon is tilted about its grip and brought in towards the body's middle, and the
+    support hand goes through the sequence: to the magazine well (`socket_magazine_well`),
+    drawing the magazine, away to the pouch, back, seating it, and for a weapon that ran
+    empty on to the charging handle (`socket_charging_handle`), pulling it and letting it go.
+    The weapon's own clip `reload` or `reload_empty` plays instead where the file has one,
+    fitted to the reload's time; the magazine and the handle are moved by hand where it has
+    none. Still a function of what the host hands over: the reload is read, never kept.
   - *First person* is not touched: the viewer's own weapon is placed from its hold data to the
-    eye (`held-weapon.md`); the viewer's body is not posed. A character that is down is not held.
+    eye (`held-weapon.md`), tilted as the third person's is while it reloads; the viewer's
+    body is not posed. A character that is down is not held.
   - *Cost* of one more holding character, counted: one `rest_space` of the rig recomputed per
     frame (a matrix per node), about six partial rig solves (spine, head, two arms), no extra palette
     (the body's own is changed in place), no extra draw (the weapon is the draw it already was).
