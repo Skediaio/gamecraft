@@ -1,0 +1,262 @@
+//! State machines as data through the host (`docs/design/state-machines.md`): a pack's graphs
+//! are read with its files and listed with their pack, a broken one refuses the open naming
+//! the file and the field, the pictures are handed each graph once by its path in the pack, and
+//! `graph.state` says what the pictures play for a character.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use crate::common;
+
+use common::{TempDir, err, host_in, ok};
+use gamecraft_automation::{Host, Pictures, RenderRequest, Rendered};
+use gamecraft_world::{EntityId, HeightField, World, statemachine::Machine};
+use serde_json::{Value, json};
+use std::cell::RefCell;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+fn examples() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples")
+}
+
+fn copy(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let path = entry.unwrap().path();
+        let target = to.join(path.file_name().unwrap());
+        if path.is_dir() {
+            copy(&path, &target);
+        } else {
+            fs::copy(&path, &target).unwrap();
+        }
+    }
+}
+
+/// A pack's graph that adds a limp to the locomotion: entered when wounded and moving, left
+/// when not, held for a moment once entered.
+const LIMP: &str = r#"{
+    "gamecraft_graph": 1, "id": "limp", "name": "Limp",
+    "summary": "A character's locomotion with a limp when wounded.",
+    "start": "idle",
+    "parameters": [
+        {"name": "speed_mps", "kind": "number", "default": 0},
+        {"name": "wounded", "kind": "bool", "default": false}
+    ],
+    "states": [
+        {"id": "idle", "clip": "idle"},
+        {"id": "walk", "clip": "walk", "fallback": ["idle"], "last_resort": "none",
+         "rate": "speed_over_declared", "band": "stand"},
+        {"id": "limp", "clip": "limp", "fallback": ["walk", "idle"], "last_resort": "none",
+         "rate": "speed_over_declared", "band": "stand", "min_time_s": 1.5}
+    ],
+    "transitions": [
+        {"from": "*", "to": "limp", "when": [
+            {"param": "speed_mps", "op": ">=", "value": 0.05},
+            {"param": "wounded", "op": "==", "value": true}], "priority": 5},
+        {"from": "*", "to": "walk", "when": [{"param": "speed_mps", "op": ">=", "value": 0.05}]},
+        {"from": "*", "to": "idle"}
+    ]
+}"#;
+
+/// A copy of the demo pack with `graphs/limp.json` beside its assets.
+fn demo_with_limp(tag: &str, graph: &str) -> (TempDir, Host) {
+    let dir = TempDir::new(tag);
+    copy(&examples().join("assets-demo"), &dir.join("demo"));
+    fs::create_dir_all(dir.join("demo/graphs")).unwrap();
+    fs::write(dir.join("demo/graphs/limp.json"), graph).unwrap();
+    let h = host_in(&dir);
+    (dir, h)
+}
+
+/// A pack's graph is read with its files, listed after the engine's own with its pack, given
+/// as its document and checked; a graph named after another id refuses the open.
+#[test]
+fn a_pack_s_graph_is_read_listed_and_given() {
+    let (_dir, mut h) = demo_with_limp("graphs-read", LIMP);
+    ok(&mut h, "project.open", json!({"path": "demo"}));
+    let listed = ok(&mut h, "graph.list", json!({}));
+    let graphs = listed["graphs"].as_array().unwrap();
+    assert_eq!(
+        graphs
+            .iter()
+            .map(|g| (g["id"].as_str().unwrap(), g["pack"].as_str()))
+            .collect::<Vec<_>>(),
+        [("limp", Some("assets-demo")), ("locomotion", None)],
+        "{listed}"
+    );
+    assert_eq!(graphs[0]["states"], 3);
+    let got = ok(&mut h, "graph.get", json!({"id": "limp"}));
+    assert_eq!(got["pack"], "assets-demo");
+    assert_eq!(got["machine"]["states"].as_array().unwrap().len(), 3);
+    let checked = ok(&mut h, "graph.check", json!({"id": "limp"}));
+    assert_eq!(
+        checked,
+        json!({"valid": true, "errors": [], "warnings": []})
+    );
+    err(&mut h, "graph.get", json!({"id": "limps"}));
+
+    // A file named after another id than its machine's.
+    let other = LIMP.replace("\"limp\"", "\"limping\"");
+    let (_dir, mut h) = demo_with_limp("graphs-named", &other);
+    let e = err(&mut h, "project.open", json!({"path": "demo"}));
+    assert!(e.contains("graphs/limp.json"), "{e}");
+    assert!(e.contains("limping"), "{e}");
+}
+
+/// A graph with a problem refuses the open with a sentence that names the file, the machine,
+/// the state and the field.
+#[test]
+fn a_broken_graph_refuses_the_open() {
+    let broken = LIMP.replace(r#""to": "walk""#, r#""to": "runn""#);
+    let (_dir, mut h) = demo_with_limp("graphs-broken", &broken);
+    let e = err(&mut h, "project.open", json!({"path": "demo"}));
+    assert!(
+        e.contains("graphs/limp.json") && e.contains("transitions[1].to `runn`"),
+        "{e}"
+    );
+}
+
+/// Remembers which files it was handed, and says what it wants of a character's locomotion.
+struct Keeper {
+    given: Rc<RefCell<Vec<(String, usize)>>>,
+    says: Option<Value>,
+}
+
+impl Pictures for Keeper {
+    fn render(
+        &mut self,
+        _world: &World,
+        _heights: Option<&HeightField>,
+        _view_revision: u64,
+        _request: &RenderRequest,
+    ) -> Result<Rendered, String> {
+        Ok(Rendered {
+            png: common::PNG_1X1.to_vec(),
+            info: Value::Null,
+        })
+    }
+
+    fn provide_asset(&mut self, path: &str, bytes: Vec<u8>) {
+        self.given
+            .borrow_mut()
+            .push((path.to_string(), bytes.len()));
+    }
+
+    fn locomotion_state(&mut self, entity: EntityId) -> Option<Value> {
+        self.says
+            .as_ref()
+            .map(|said| json!({"entity": entity.0, "said": said}))
+    }
+}
+
+/// The pictures are handed every graph of the open project once, by its path in a pack, as a
+/// document the renderer reads again.
+#[test]
+fn the_pictures_are_handed_each_graph_once() {
+    let (_dir, h) = demo_with_limp("graphs-handed", LIMP);
+    let given = Rc::new(RefCell::new(Vec::new()));
+    let mut h = h.with_pictures(Box::new(Keeper {
+        given: given.clone(),
+        says: None,
+    }));
+    ok(&mut h, "project.open", json!({"path": "demo"}));
+    ok(&mut h, "view.render", json!({"width": 32, "height": 32}));
+    ok(&mut h, "view.render", json!({"width": 32, "height": 32}));
+    let got = given.borrow().clone();
+    let graphs: Vec<&(String, usize)> = got
+        .iter()
+        .filter(|(p, _)| p.starts_with("graphs/"))
+        .collect();
+    assert_eq!(graphs.len(), 1, "{got:?}");
+    assert_eq!(graphs[0].0, "graphs/limp.json");
+    // The engine's own needs no file: the renderer has it.
+    assert!(!got.iter().any(|(p, _)| p == "graphs/locomotion.json"));
+}
+
+/// `graph.state` says what the pictures play; without pictures, before a picture, or for what
+/// is not a character, it says why it cannot.
+#[test]
+fn graph_state_says_what_the_pictures_play() {
+    let (_dir, h) = demo_with_limp("graphs-state", LIMP);
+    let mut bare = h;
+    ok(&mut bare, "project.open", json!({"path": "demo"}));
+    let e = err(&mut bare, "graph.state", json!({"entity": "Walker"}));
+    assert!(e.contains("no pictures"), "{e}");
+
+    let mut h = bare.with_pictures(Box::new(Keeper {
+        given: Rc::new(RefCell::new(Vec::new())),
+        says: None,
+    }));
+    let e = err(&mut h, "graph.state", json!({"entity": "Walker"}));
+    assert!(e.contains("have not posed"), "{e}");
+
+    let mut h = h.with_pictures(Box::new(Keeper {
+        given: Rc::new(RefCell::new(Vec::new())),
+        says: Some(json!({"machine": "locomotion", "layers": [{"id": "walk", "share": 1.0}]})),
+    }));
+    let out = ok(&mut h, "graph.state", json!({"entity": "Walker"}));
+    assert_eq!(out["said"]["machine"], "locomotion");
+    assert!(out["entity"].as_u64().unwrap() > 0);
+
+    // Hostile parameters.
+    let e = err(&mut h, "graph.state", json!({}));
+    assert!(e.contains("`entity`"), "{e}");
+    let e = err(&mut h, "graph.state", json!({"entity": 999999}));
+    assert!(e.contains("no entity has the id 999999"), "{e}");
+    let e = err(&mut h, "graph.state", json!({"entity": "Crate 1"}));
+    assert!(e.contains("must be a character"), "{e}");
+    let e = err(
+        &mut h,
+        "graph.state",
+        json!({"entity": "Walker", "id": "limp"}),
+    );
+    assert!(e.contains("`id`"), "{e}");
+}
+
+/// The machine the host hands over is the file's, read again: the same document.
+#[test]
+fn the_handed_graph_is_the_file_s() {
+    let (_dir, h) = demo_with_limp("graphs-document", LIMP);
+    // The pictures keep the bytes this time.
+    type Kept = Rc<RefCell<Vec<(String, Vec<u8>)>>>;
+    let given: Kept = Rc::new(RefCell::new(Vec::new()));
+    struct Bytes(Kept);
+    impl Pictures for Bytes {
+        fn render(
+            &mut self,
+            _world: &World,
+            _heights: Option<&HeightField>,
+            _view_revision: u64,
+            _request: &RenderRequest,
+        ) -> Result<Rendered, String> {
+            Ok(Rendered {
+                png: common::PNG_1X1.to_vec(),
+                info: Value::Null,
+            })
+        }
+        fn provide_asset(&mut self, path: &str, bytes: Vec<u8>) {
+            self.0.borrow_mut().push((path.to_string(), bytes));
+        }
+    }
+    let mut h = h.with_pictures(Box::new(Bytes(given.clone())));
+    ok(&mut h, "project.open", json!({"path": "demo"}));
+    ok(&mut h, "view.render", json!({"width": 32, "height": 32}));
+    let (_, bytes) = given
+        .borrow()
+        .iter()
+        .find(|(p, _)| p == "graphs/limp.json")
+        .cloned()
+        .unwrap();
+    let machine = Machine::parse(std::str::from_utf8(&bytes).unwrap(), "handed").unwrap();
+    assert_eq!(machine.id, "limp");
+    assert_eq!(machine.transitions.len(), 3);
+    assert_eq!(
+        machine.to_json(),
+        ok(&mut h, "graph.get", json!({"id": "limp"}))["machine"]
+    );
+}

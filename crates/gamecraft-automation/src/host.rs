@@ -468,6 +468,17 @@ pub trait Pictures {
         let _ = (path, bytes);
     }
 
+    /// What the pictures played for the locomotion of the character `entity` at their last
+    /// picture or frame ([`Pictures::render`]): the graph, the states still playing with
+    /// their shares and clocks, and the parameters it was fed, as JSON for `graph.state`
+    /// (`docs/design/state-machines.md`). `None` when the pictures do not pose the entity by
+    /// a locomotion graph (not a character's model with locomotion clips, or nothing drawn
+    /// yet). The default knows nothing.
+    fn locomotion_state(&mut self, entity: EntityId) -> Option<Value> {
+        let _ = entity;
+        None
+    }
+
     /// Names where the cooked far levels of the open project are kept: the folder
     /// (`gamecraft_automation::far_cache::cache_dir` of the root pack and the world) and whether the
     /// host may keep files in it; `None` for a world that is no project. Called before every

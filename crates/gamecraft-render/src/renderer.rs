@@ -14,7 +14,7 @@ use crate::hlod::{self, Cell, CellPlan, Content, FAR_M, HORIZON_M, Merged, NEAR_
 use crate::hold::{self, HeldPose, HoldKit};
 use crate::keyframes;
 use crate::light;
-use crate::locomotion::LocomotionState;
+use crate::locomotion::{LocomotionReport, LocomotionState};
 use crate::map::{MapFrame, check_symbol_dimensions, quads_with_symbol_check};
 use crate::marks;
 use crate::mesh::{self, MeshData};
@@ -4174,6 +4174,22 @@ impl WorldRenderer {
                 .zip(&g.mounts)
                 .position(|(&id, mount)| id == entity && mount.is_own())?;
             g.skin_levels.get(g.listed_at(at)?).copied()
+        })
+    }
+
+    /// What the last frame or picture played for the locomotion of the character `entity`
+    /// ([`crate::locomotion`]): the graph, the states still playing with their shares and
+    /// clocks, and the parameters it was fed, for `graph.state`. `None` when its model is not
+    /// posed by a locomotion graph, or before the first frame.
+    pub fn locomotion_of(&self, entity: EntityId) -> Option<LocomotionReport> {
+        self.built.characters.iter().find_map(|g| {
+            let at = g.ids.iter().position(|id| *id == entity)?;
+            let row = g.model.and_then(|i| self.built.models.get(i))?;
+            let Some(Ok(model)) = self.models.get(&row.asset) else {
+                return None;
+            };
+            let set = model.rig.as_ref()?.locomotion.as_ref()?;
+            g.locomotion.get(at)?.report(set)
         })
     }
 

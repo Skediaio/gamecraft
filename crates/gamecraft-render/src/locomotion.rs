@@ -1131,6 +1131,10 @@ pub struct LocomotionState {
     last: Option<State>,
     /// What the last step played: for `graph.state`.
     active: Option<Active>,
+    /// The parameters of the last step: for `graph.state`.
+    params: Option<Params>,
+    /// The rate and the crossfade of the last step's pose: for `graph.state`.
+    shown: Option<(f32, Option<f32>)>,
 }
 
 impl Default for LocomotionState {
@@ -1142,8 +1146,46 @@ impl Default for LocomotionState {
             machine: None,
             last: None,
             active: None,
+            params: None,
+            shown: None,
         }
     }
+}
+
+/// One state that plays after a step, for `graph.state` ([`LocomotionReport`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct LocomotionLayer {
+    /// Its id in its machine.
+    pub id: String,
+    /// How it is said: `stand walk`, `jump`, a pack's state by its id.
+    pub name: String,
+    /// The clip that plays for it, the forward one of its family; `None` for the stance pose.
+    pub clip: Option<String>,
+    /// Its share of the picture, 0 to 1; the shares of a step sum to one.
+    pub share: f32,
+    /// Its clock, seconds of its clip.
+    pub time_s: f64,
+    /// Seconds since it was entered.
+    pub since_s: f64,
+}
+
+/// What the last step played, for `graph.state`: the machine, the states still playing (the
+/// oldest first, the last the one now), the parameters it was fed, and what the step found
+/// odd.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LocomotionReport {
+    /// The machine's id.
+    pub machine: String,
+    /// The states that still play.
+    pub layers: Vec<LocomotionLayer>,
+    /// The parameters of the last step, by name.
+    pub parameters: Vec<(String, graph::Value)>,
+    /// How fast the state now plays against its clip's own rate.
+    pub rate: f32,
+    /// How far the crossfade into the state has come, while more than one state still plays.
+    pub fading: Option<f32>,
+    /// What the step found odd; empty when nothing.
+    pub problems: Vec<graph::Problem>,
 }
 
 impl LocomotionState {
@@ -1168,6 +1210,45 @@ impl LocomotionState {
         self.machine.as_ref().map(|m| m.id.as_str())
     }
 
+    /// What the last step played, for `graph.state`; `None` before anything was stepped.
+    pub fn report(&self, set: &LocomotionClips) -> Option<LocomotionReport> {
+        let active = self.active.as_ref()?;
+        let params = self.params.as_ref()?;
+        let (rate, fading) = self.shown?;
+        let layers = active
+            .layers
+            .iter()
+            .map(|l| {
+                let state = set.state_at(l.state);
+                let id = set.id_of(state).unwrap_or_default().to_string();
+                LocomotionLayer {
+                    id: id.clone(),
+                    // A pack's state is said by its id; a built-in one as it always was.
+                    name: match state.mode {
+                        Mode::Custom(_) => id,
+                        _ => state.name(),
+                    },
+                    clip: set.plays(state).map(str::to_string),
+                    share: l.share,
+                    time_s: l.time_s,
+                    since_s: l.since_s,
+                }
+            })
+            .collect();
+        Some(LocomotionReport {
+            machine: self.machine_id().unwrap_or_default().to_string(),
+            layers,
+            parameters: params
+                .entries(&set.machine)
+                .into_iter()
+                .map(|(name, v)| (name.to_string(), v))
+                .collect(),
+            rate,
+            fading,
+            problems: active.problems.clone(),
+        })
+    }
+
     /// One frame: the machine is run one step with the parameters of the `motion`
     /// ([`locomotion_params`]) and what the file plays; a new state fades in over its
     /// transition's fade ([`FADE_S`]), every state still playing runs its clock for `dt_s`
@@ -1181,6 +1262,20 @@ impl LocomotionState {
         motion: &Motion,
         dt_s: f64,
     ) -> LocomotionPose {
+        self.step_with(set, skeleton, motion, &[], dt_s)
+    }
+
+    /// [`Self::step`] with values for parameters of a pack's graph the motion does not carry
+    /// (`wounded`, say), set by name over what the motion gives; a name the machine does not
+    /// declare changes nothing.
+    pub fn step_with(
+        &mut self,
+        set: &LocomotionClips,
+        skeleton: &Skeleton,
+        motion: &Motion,
+        extra: &[(&str, graph::Value)],
+        dt_s: f64,
+    ) -> LocomotionPose {
         let m = motion.sane();
         if !self
             .machine
@@ -1192,7 +1287,10 @@ impl LocomotionState {
                 ..LocomotionState::default()
             };
         }
-        let params = set.params_of(&m);
+        let mut params = set.params_of(&m);
+        for (name, value) in extra {
+            params.set(&set.machine, name, *value);
+        }
         let player = Player { set, motion: &m };
         let active = self.instance.step(&set.machine, &player, &params, dt_s);
         let current = active.current().unwrap_or(0);
@@ -1245,6 +1343,8 @@ impl LocomotionState {
             .map_or(1.0, |l| set.blend_at(l.state, &m).rate);
         let state = set.state_at(current);
         self.active = Some(active);
+        self.params = Some(params);
+        self.shown = Some((rate, fading));
         LocomotionPose {
             drawn,
             weights,

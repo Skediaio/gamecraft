@@ -530,10 +530,13 @@ fn read_pack(
     // The state machine graphs the pack gives (`docs/design/state-machines.md`):
     // `graphs/<id>.json`, small text files read with the rest; the project layers them by id.
     for name in json_files(&dir.join(gamecraft_project::graphs::GRAPHS_DIR))? {
+        let Some(id) = name.strip_suffix(".json") else {
+            continue;
+        };
         read_pack_text(
             dir,
             cap.min(gamecraft_project::graphs::MAX_GRAPH_BYTES as u64),
-            &gamecraft_project::graphs::graph_path(&name),
+            &gamecraft_project::graphs::graph_path(id),
             &mut source,
             budget,
         )?;

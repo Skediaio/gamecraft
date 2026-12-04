@@ -1126,6 +1126,16 @@ impl Params {
         self.values.get(i).copied()
     }
 
+    /// Every parameter's value with its name, in the machine's order.
+    pub fn entries<'m>(&self, machine: &'m Machine) -> Vec<(&'m str, Value)> {
+        machine
+            .parameters
+            .iter()
+            .zip(&self.values)
+            .map(|(p, v)| (p.name.as_str(), *v))
+            .collect()
+    }
+
     /// The values as JSON, by name.
     pub fn to_json(&self, machine: &Machine) -> Json {
         let mut out = serde_json::Map::new();
