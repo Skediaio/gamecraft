@@ -176,11 +176,26 @@ mod tests {
             machine.fade_s,
             gamecraft_world::statemachine::DEFAULT_FADE_S
         );
-        // Nothing names a host, a home path or a game.
+        // Nothing names a machine or a person's account: no path of a home, a mount or a
+        // server's folders, no address, no digits dotted like an IP. (A private name is not
+        // listed here: this repository is public, so it would be named by the list itself.)
         let text = builtin_locomotion_text().to_lowercase();
-        for odd in ["orca", "dokploy", "/home/", "salvo", "/mnt/"] {
+        for odd in [
+            "/home/", "/mnt/", "/root/", "/users/", "/srv/", "/media/", "~", "@", "://",
+        ] {
             assert!(!text.contains(odd), "{odd}");
         }
+        let bytes = text.as_bytes();
+        assert!(
+            !bytes.windows(5).any(|w| {
+                w[0].is_ascii_digit()
+                    && w[1] == b'.'
+                    && w[2].is_ascii_digit()
+                    && w[3] == b'.'
+                    && w[4].is_ascii_digit()
+            }),
+            "digits dotted like an address"
+        );
     }
 
     /// A graph file is named after its machine's id; a removal is exactly that; a broken file
