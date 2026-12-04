@@ -1770,6 +1770,7 @@ pub fn declared(
                     aperture_m: setting.aperture_m,
                     frame: world,
                     focus: setting.focus,
+                    lens: setting.lens,
                 });
             }
         };
@@ -1924,8 +1925,13 @@ pub(crate) fn held(
             .first()
             .map(crate::reticle::Reticle::centre)
             .filter(|centre| centre.iter().all(|v| v.is_finite())),
-        // The focus through the lens is the reticle's, the one that is the lens.
+        // The focus through the lens is the reticle's, the one that is the lens, and so is
+        // what it is as a telescope (nothing declared: none).
         lens_focus: reticles.first().map(|r| r.focus),
+        lens: reticles
+            .first()
+            .map(|r| r.lens.clone())
+            .filter(gamecraft_world::held::Lens::is_declared),
         ..gamecraft_world::HeldModel::default()
     };
     let mut sight: Option<String> = None;

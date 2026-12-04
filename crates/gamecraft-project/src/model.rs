@@ -195,6 +195,23 @@ impl ModelSummary {
         crate::lod::size_across(self.bounds.min, self.bounds.max)
     }
 
+    /// The images of the pack its lenses' reticles name (their paths inside `assets/`), each
+    /// once: files a host hands to the renderer beside the models, like a held view's.
+    pub fn reticle_images(&self) -> impl Iterator<Item = &str> {
+        let mut seen: Vec<&str> = Vec::new();
+        self.reticles
+            .iter()
+            .filter_map(|r| r.lens.reticle_image.as_deref())
+            .filter(move |image| {
+                if seen.contains(image) {
+                    false
+                } else {
+                    seen.push(image);
+                    true
+                }
+            })
+    }
+
     /// Everything that is wrong with the model's file, as sentences an agent can act on: what
     /// is broken in its levels ([`Self::lod`], `asset.list`'s `lod_warnings`), what is not as
     /// its collision geometry was meant (the note of [`Self::collider`]) and what is wrong

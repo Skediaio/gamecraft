@@ -107,6 +107,7 @@ pub mod reticle;
 pub mod rig;
 pub mod road_surface;
 pub mod roads;
+mod scope;
 mod shadows;
 pub mod skinned_lod;
 mod sprites;

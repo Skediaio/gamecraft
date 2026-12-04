@@ -28,7 +28,7 @@ use gamecraft_engine::controls::{Input, Layer};
 use gamecraft_math::{DVec3, yaw_of};
 use gamecraft_render::effects::IMPACT_LIFE_S;
 use gamecraft_render::held::{
-    AIM_EYE_FOLLOW, Aim, Carried, Focusing, Held, Sway, eye_follow, fov_focused_deg, steadied,
+    AIM_EYE_FOLLOW, Aim, Carried, Focusing, Held, Sway, eye_follow, fov_lens_deg, steadied,
     walk_sway_deg,
 };
 use gamecraft_render::obstruct::{self, Ahead, Obstruction};
@@ -2026,16 +2026,19 @@ impl Game {
         // Aimed, a first-person view narrows by the stated share, with the weapon's move; the
         // aim button held past a click narrows it further by what is carried
         // (`docs/design/held-weapon.md`, *Focus*): the base times the aim's share times the
-        // focus's; a held view raised narrows towards its item's own field (while raised the
-        // window sends no `aiming`, so the two never narrow at once).
+        // focus's. A telescopic lens aimed through magnifies the tangent of that field by its
+        // magnification (*Magnification*); a held view raised narrows towards its item's own
+        // field (while raised the window sends no `aiming`, so the two never narrow at once).
         let camera = if self.view == ViewMode::FirstPerson {
+            let carried = self.carried();
             Camera {
-                fov_y_deg: self.held_view_fov_deg(fov_focused_deg(
+                fov_y_deg: self.held_view_fov_deg(fov_lens_deg(
                     camera.fov_y_deg,
                     self.aim.amount(),
                     self.focus.amount(),
                     self.view_focus.0,
                     self.view_focus.1,
+                    carried.as_ref().and_then(|carried| carried.lens.as_ref()),
                 )),
                 ..camera
             }

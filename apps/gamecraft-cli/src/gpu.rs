@@ -312,17 +312,22 @@ impl Pictures for GpuPictures {
                     });
                     gamecraft_render::held::carried_in(world, entity, slot)
                 });
-                let (hip, sight) = carried.map_or_else(
+                // Aimed through a telescopic sight the lens magnifies the view
+                // (`docs/design/held-weapon.md`, *Magnification*), and the eyepiece is drawn
+                // over the picture when the eye is on its line.
+                let lens = carried.as_ref().and_then(|carried| carried.lens.as_ref());
+                let (hip, sight) = carried.as_ref().map_or_else(
                     || (Default::default(), Default::default()),
                     |carried| (carried.focus_hip, carried.focus_sight),
                 );
                 Camera {
-                    fov_y_deg: gamecraft_render::held::fov_focused_deg(
+                    fov_y_deg: gamecraft_render::held::fov_lens_deg(
                         camera.fov_y_deg,
                         held.aim,
                         request.focus,
                         hip,
                         sight,
+                        lens,
                     ),
                     ..camera
                 }

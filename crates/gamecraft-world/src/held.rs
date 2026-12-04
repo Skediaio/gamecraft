@@ -31,7 +31,9 @@
 //! reticle of `docs/design/attachments.md`): the node's origin is the centre of the lens, and
 //! the line through it along the optic's forward is the sight line the weapon is aimed on. Of
 //! several such nodes the first whose reticle can be drawn is the lens; a reticle that cannot
-//! be drawn is none.
+//! be drawn is none. The same declaration says what the lens is as a telescope ([`Lens`]):
+//! its magnification or its true field of view, the image of its reticle, the clear diameter of
+//! its eyepiece and its own eye relief.
 //!
 //! All of this is derived data, measured by the host ([`HeldModel`]) and handed over with the
 //! sockets ([`crate::World::set_model_holds`]): it is in no file of a world, it changes no
@@ -77,6 +79,90 @@ pub const FOCUS_ZOOM_MAX: f64 = 1.0;
 pub const FOCUS_STEADY_MIN: f64 = 0.0;
 /// The share of the weapon's sway `focus_steady` leaves when nothing declares it: all of it.
 pub const FOCUS_STEADY_MAX: f64 = 1.0;
+/// Smallest and largest magnification a lens may declare (a held view's `zoom` allows the
+/// same: 1 magnifies nothing, 50 is a spotting scope).
+pub const LENS_MAGNIFICATION_MIN: f64 = 1.0;
+pub const LENS_MAGNIFICATION_MAX: f64 = 50.0;
+/// Smallest and largest true vertical field of view a lens may declare, degrees (as a held
+/// view's `fov_deg`).
+pub const LENS_FIELD_OF_VIEW_MIN_DEG: f64 = 1.0;
+pub const LENS_FIELD_OF_VIEW_MAX_DEG: f64 = 120.0;
+/// Smallest and largest clear diameter of an eyepiece a lens may declare, metres (2 mm to
+/// 10 cm across).
+pub const EYEPIECE_DIAMETER_MIN_M: f64 = 0.002;
+pub const EYEPIECE_DIAMETER_MAX_M: f64 = 0.1;
+
+/// What a lens declares of itself as a telescope, in its reticle
+/// (`extras.gamecraft.reticle`, `docs/design/attachments.md`, *A reticle*; built 2026-12-04
+/// for a game's request): every field is optional and refused when out of range.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Lens {
+    /// Its magnification, [`LENS_MAGNIFICATION_MIN`] to [`LENS_MAGNIFICATION_MAX`]: aimed
+    /// through it, an object is this many times as many pixels as in the same aimed view at
+    /// 1x. Default 1 (a red dot magnifies nothing).
+    pub magnification: f64,
+    /// The true vertical field of view of the lens, degrees: when it is declared, the view
+    /// aimed through the lens has that field, whatever the magnification says.
+    pub field_of_view_deg: Option<f64>,
+    /// An image of the pack (its path inside `assets/`, a PNG with alpha) drawn fixed in the
+    /// sight, its centre on the sight line: the reticle. Then the dot is not drawn.
+    pub reticle_image: Option<String>,
+    /// The clear diameter of the eyepiece, metres: while the eye looks through it, the view
+    /// ends in a dark round edge of that diameter seen from the eye relief, and is black
+    /// outside it.
+    pub eyepiece_diameter_m: Option<f64>,
+    /// The optic's own eye relief, metres: how far the eye is behind the lens when the weapon
+    /// is aimed through it. `None`: the hold of the weapon it is mounted on gives it.
+    pub eye_relief_m: Option<f64>,
+}
+
+impl Lens {
+    /// A lens that magnifies nothing: every field at its default, nothing declared.
+    pub const PLAIN: Lens = Lens {
+        magnification: LENS_MAGNIFICATION_MIN,
+        field_of_view_deg: None,
+        reticle_image: None,
+        eyepiece_diameter_m: None,
+        eye_relief_m: None,
+    };
+
+    /// Whether anything is declared at all (a reticle that is no telescope is none).
+    pub fn is_declared(&self) -> bool {
+        self.magnification != LENS_MAGNIFICATION_MIN
+            || self.field_of_view_deg.is_some()
+            || self.reticle_image.is_some()
+            || self.eyepiece_diameter_m.is_some()
+            || self.eye_relief_m.is_some()
+    }
+
+    /// Whether the view through this lens is looked through as a telescope's: it has a
+    /// reticle image or an eyepiece, so its own model is left out of the first person while
+    /// the eye is at it.
+    pub fn is_telescopic(&self) -> bool {
+        self.reticle_image.is_some() || self.eyepiece_diameter_m.is_some()
+    }
+
+    /// Whether every declared number is finite and within its range and the image is the path
+    /// of a PNG of a pack (a reticle has alpha).
+    pub fn is_valid(&self) -> bool {
+        self.magnification.is_finite()
+            && (LENS_MAGNIFICATION_MIN..=LENS_MAGNIFICATION_MAX).contains(&self.magnification)
+            && self.field_of_view_deg.is_none_or(|f| {
+                f.is_finite()
+                    && (LENS_FIELD_OF_VIEW_MIN_DEG..=LENS_FIELD_OF_VIEW_MAX_DEG).contains(&f)
+            })
+            && self.eyepiece_diameter_m.is_none_or(|d| {
+                d.is_finite() && (EYEPIECE_DIAMETER_MIN_M..=EYEPIECE_DIAMETER_MAX_M).contains(&d)
+            })
+            && self
+                .eye_relief_m
+                .is_none_or(|r| r.is_finite() && (EYE_RELIEF_MIN_M..=EYE_RELIEF_MAX_M).contains(&r))
+            && self
+                .reticle_image
+                .as_deref()
+                .is_none_or(|image| crate::is_image_path(image) && image.ends_with(".png"))
+    }
+}
 
 /// How the view focuses while the aim button is held past a click (`docs/design/held-weapon.md`,
 /// *Focus*): the share of the field of view that is left, and the share of the weapon's sway.
@@ -165,7 +251,7 @@ impl Hold {
 
 /// What the host measured of a model asset for the first person: its hold, if its file
 /// declares one, and its lens. Derived data, never written to a file.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct HeldModel {
     /// How the model is held, when its file says (`extras.gamecraft.hold`); `None` leaves
     /// every number at its default.
@@ -177,6 +263,9 @@ pub struct HeldModel {
     /// How the view focuses through that lens: the `focus_zoom` and `focus_steady` of the
     /// reticle that is the lens (the defaults when it declares none). `None` without a lens.
     pub lens_focus: Option<Focus>,
+    /// What the lens declares of itself as a telescope ([`Lens`]): `None` for a lens that
+    /// declares nothing of the kind (a red dot) and without a lens.
+    pub lens: Option<Lens>,
 }
 
 impl HeldModel {
@@ -187,7 +276,7 @@ impl HeldModel {
 
     /// Whether nothing was measured (no hold, no lens): such an asset is not listed.
     pub fn is_empty(&self) -> bool {
-        self.hold.is_none() && self.lens_m.is_none()
+        self.hold.is_none() && self.lens_m.is_none() && self.lens.is_none()
     }
 
     /// Whether everything measured is finite and within its range (what
@@ -196,6 +285,7 @@ impl HeldModel {
         self.hold.is_none_or(|h| h.is_valid())
             && self.lens_m.is_none_or(|p| p.iter().all(|v| v.is_finite()))
             && self.lens_focus.is_none_or(|focus| focus.is_valid())
+            && self.lens.as_ref().is_none_or(Lens::is_valid)
     }
 }
 
@@ -254,6 +344,66 @@ mod tests {
         );
         assert!(HeldModel::default().is_empty());
         assert!(HeldModel::default().is_valid());
+        assert_eq!(Lens::default(), Lens::PLAIN);
+        assert!(!Lens::PLAIN.is_declared() && !Lens::PLAIN.is_telescopic());
+        let telescope = Lens {
+            magnification: 2.7,
+            field_of_view_deg: Some(13.0),
+            reticle_image: Some("ui/reticles/crosshair.png".into()),
+            eyepiece_diameter_m: Some(0.03),
+            eye_relief_m: Some(0.07),
+        };
+        assert!(telescope.is_declared() && telescope.is_telescopic() && telescope.is_valid());
+        assert!(
+            !HeldModel {
+                lens: Some(telescope.clone()),
+                ..HeldModel::default()
+            }
+            .is_empty()
+        );
+        for bad in [
+            Lens {
+                magnification: 0.5,
+                ..Lens::default()
+            },
+            Lens {
+                magnification: f64::NAN,
+                ..Lens::default()
+            },
+            Lens {
+                field_of_view_deg: Some(0.5),
+                ..Lens::default()
+            },
+            Lens {
+                field_of_view_deg: Some(f64::INFINITY),
+                ..Lens::default()
+            },
+            Lens {
+                eyepiece_diameter_m: Some(0.5),
+                ..Lens::default()
+            },
+            Lens {
+                eye_relief_m: Some(0.0),
+                ..Lens::default()
+            },
+            Lens {
+                reticle_image: Some("../outside.png".into()),
+                ..Lens::default()
+            },
+            Lens {
+                reticle_image: Some("ui/reticle.jpg".into()),
+                ..Lens::default()
+            },
+        ] {
+            assert!(!bad.is_valid(), "{bad:?}");
+            assert!(
+                !HeldModel {
+                    lens: Some(bad),
+                    ..HeldModel::default()
+                }
+                .is_valid()
+            );
+        }
         assert_eq!(HeldModel::default().hold(), Hold::default());
         // A declared hold without a sight node keeps the default sight line.
         let declared = HeldModel {
@@ -263,6 +413,7 @@ mod tests {
             }),
             lens_m: Some([0.0, 0.034, -0.039]),
             lens_focus: Some(Focus::default()),
+            lens: None,
         };
         assert!(!declared.is_empty());
         assert!(declared.is_valid());
