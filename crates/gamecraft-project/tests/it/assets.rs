@@ -1,6 +1,8 @@
 //! Assets of packs: the licence gate, the credits, and reading the demo pack's generated models
 //! (triangle counts and bounds), with every truncation of them an error and never a panic. The
-//! texture store: a model refers to its textures by a relative URI, and each has a record.
+//! texture store: a model refers to its textures by a relative URI, and each has a record. A
+//! game's own assets may carry any licence (`decisions.md`, 2026-12-04); this repository's own
+//! records are held to CC0, CC-BY and OFL by a test here.
 
 #![allow(
     clippy::unwrap_used,
@@ -14,9 +16,13 @@ use crate::common;
 use common::{pack, packs};
 use gamecraft_project::textures::pack_glb;
 use gamecraft_project::{
-    AssetRecord, License, PackSource, Project, check_assets, credits, inspect,
+    AssetRecord, License, MAX_LICENSE_ID_CHARS, PackSource, Project, RECORD_SUFFIX, check_assets,
+    credits, inspect,
     model::{references, resolve_uri, split_glb},
 };
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 const CRATE: &[u8] = include_bytes!("../../../../examples/assets-demo/assets/models/crate.glb");
 const FENCE: &[u8] = include_bytes!("../../../../examples/assets-demo/assets/models/fence.glb");
@@ -138,15 +144,15 @@ fn the_licence_gate() {
         e.contains("assets/models/crate.glb") && e.contains("has no licence record"),
         "{e}"
     );
-    // Another licence.
-    let gpl = CC0.replace("CC0-1.0", "GPL-3.0");
+    // A licence that is not an id (a licence id has no space).
+    let spacey = CC0.replace("CC0-1.0", "CC BY 4.0");
     let e = load(with_assets(
         &[("assets/models/crate.glb", size)],
-        &[("assets/models/crate.glb.license.json", &gpl)],
+        &[("assets/models/crate.glb.license.json", &spacey)],
     ))
     .unwrap_err();
     assert!(
-        e.contains("GPL-3.0") && e.contains("CC0-1.0 or CC-BY-4.0"),
+        e.contains("crate.glb.license.json") && e.contains("`license`") && e.contains("SPDX"),
         "{e}"
     );
     // A record for another file.
@@ -180,6 +186,313 @@ fn the_licence_gate() {
     );
     let e = load(with_assets(&[("assets/my crate.glb", 10)], &[])).unwrap_err();
     assert!(e.contains("not a plain asset path"), "{e}");
+}
+
+/// The record of an asset made by Studio, under `license`, found at `source`.
+fn any_record(license: &str, source: &str) -> String {
+    serde_json::json!({
+        "license": license, "author": "Studio", "source_url": source, "title": "Soldier"
+    })
+    .to_string()
+}
+
+/// The licence of the asset `path` of the loaded project, as its record writes it.
+fn license_of(project: &Project, path: &str) -> String {
+    project.assets()[path].asset.record.license.id().to_string()
+}
+
+#[test]
+fn a_game_s_own_assets_may_carry_any_licence() {
+    // An SPDX id the engine does not know, a licence of the game's own, proprietary art and a
+    // non-free Creative Commons one: the pack loads, and each record keeps the id it was given.
+    let source = with_assets(
+        &[
+            ("assets/a.glb", 1),
+            ("assets/b.glb", 1),
+            ("assets/c.glb", 1),
+            ("assets/d.glb", 1),
+            ("assets/e.glb", 1),
+        ],
+        &[
+            (
+                "assets/a.glb.license.json",
+                &any_record("MIT", "https://example.org/a"),
+            ),
+            (
+                "assets/b.glb.license.json",
+                &any_record("LicenseRef-Studio-1", "https://example.org/studio-1"),
+            ),
+            // Proprietary art was made or bought: it may have no public source.
+            ("assets/c.glb.license.json", &any_record("proprietary", "")),
+            (
+                "assets/d.glb.license.json",
+                &any_record("CC-BY-NC-4.0", "https://example.org/nc"),
+            ),
+            ("assets/e.glb.license.json", CCBY),
+        ],
+    );
+    let p = load(source).unwrap();
+    assert_eq!(license_of(&p, "a.glb"), "MIT");
+    assert_eq!(license_of(&p, "b.glb"), "LicenseRef-Studio-1");
+    assert_eq!(license_of(&p, "c.glb"), "proprietary");
+    assert_eq!(license_of(&p, "d.glb"), "CC-BY-NC-4.0");
+    assert_eq!(license_of(&p, "e.glb"), "CC-BY-4.0");
+    // The engine writes a credit line for the licences it knows only: here the CC-BY asset's.
+    assert_eq!(
+        credits(p.assets().values().map(|a| &a.asset)),
+        "\"Fence\" by Ada, CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/), from \
+         https://example.org/fence. Changes: Scaled to metres.\n"
+    );
+    for (path, id) in [
+        ("a.glb", "MIT"),
+        ("b.glb", "LicenseRef-Studio-1"),
+        ("c.glb", "proprietary"),
+        ("d.glb", "CC-BY-NC-4.0"),
+    ] {
+        let record = &p.assets()[path].asset.record;
+        assert!(!record.license.needs_attribution(), "{id}");
+        // The record as a file keeps the id as it was written.
+        assert!(
+            record.to_text().contains(&format!("\"license\": \"{id}\"")),
+            "{id}"
+        );
+    }
+    // Any other licence still names where the asset came from; the author is always named.
+    let e = load(with_assets(
+        &[("assets/a.glb", 1)],
+        &[("assets/a.glb.license.json", &any_record("MIT", ""))],
+    ))
+    .unwrap_err();
+    assert!(e.contains("source_url") && e.contains("proprietary"), "{e}");
+    let e = load(with_assets(
+        &[("assets/c.glb", 1)],
+        &[(
+            "assets/c.glb.license.json",
+            r#"{"license": "proprietary", "author": " ", "source_url": ""}"#,
+        )],
+    ))
+    .unwrap_err();
+    assert!(e.contains("author"), "{e}");
+}
+
+#[test]
+fn a_malformed_licence_id_names_the_file_and_the_field() {
+    // Not an id: empty, blank, with a space or another character outside SPDX's set, a
+    // `LicenseRef-` with nothing after it, too long.
+    let long = "L".repeat(200);
+    for bad in [
+        "",
+        "   ",
+        "MIT License",
+        "CC-BY 4.0",
+        "LicenseRef-",
+        "LicenseRef- Studio",
+        "-MIT",
+        "+MIT",
+        "MIT;DROP",
+        "MIT/x",
+        "MIT\n",
+        " Licence",
+        "Licence\u{e9}e",
+        long.as_str(),
+    ] {
+        let text =
+            serde_json::json!({"license": bad, "author": "Ada", "source_url": "x"}).to_string();
+        let file = "demo/assets/models/crate.glb.license.json";
+        let e = AssetRecord::parse(&text, file)
+            .map_err(|e| e.to_string())
+            .unwrap_err();
+        assert!(
+            e.contains(file)
+                && e.contains("`license`")
+                && e.contains("SPDX")
+                && e.contains("proprietary"),
+            "{bad:?}: {e}"
+        );
+        // Through the gate of a pack as well.
+        let e = load(with_assets(
+            &[("assets/models/crate.glb", CRATE.len() as u64)],
+            &[("assets/models/crate.glb.license.json", &text)],
+        ))
+        .unwrap_err();
+        assert!(
+            e.contains("crate.glb.license.json") && e.contains("`license`"),
+            "{bad:?}: {e}"
+        );
+    }
+    // Plausible ids: the three the engine knows, others of the SPDX list (deprecated `+`
+    // ones too), a reference of a game's own, and `proprietary`.
+    for good in [
+        "CC0-1.0",
+        "CC-BY-4.0",
+        "OFL-1.1",
+        "MIT",
+        "Apache-2.0",
+        "GPL-3.0-only",
+        "GPL-3.0+",
+        "CC-BY-NC-SA-4.0",
+        "0BSD",
+        "CECILL-2.1",
+        "Unicode-DFS-2016",
+        "LicenseRef-Studio-1",
+        "LicenseRef-scancode-ack-1.0",
+        "proprietary",
+    ] {
+        assert_eq!(License::parse(good).unwrap().id(), good, "{good}");
+    }
+    // The maximum length is a boundary, not a guess.
+    let limit = "L".repeat(MAX_LICENSE_ID_CHARS);
+    assert!(License::parse(&limit).is_ok());
+    assert!(License::parse(&format!("{limit}L")).is_err());
+}
+
+// ------------------------------------------------------ this repository's own records
+
+/// The licences this repository's own assets may have (`AGENTS.md`, rule 15): CC0, CC-BY and,
+/// for bitmap font images, OFL (that an OFL record is a font's is the gate's check when its
+/// pack loads).
+const REPOSITORY_LICENCES: [&str; 3] = ["CC0-1.0", "CC-BY-4.0", "OFL-1.1"];
+
+/// Every licence record under `dir`, sorted by path: the folders a build makes are skipped and
+/// links are not followed.
+fn licence_records(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+    const SKIP: [&str; 6] = [
+        "target",
+        "target-check",
+        "node_modules",
+        "dist",
+        ".git",
+        ".worktrees",
+    ];
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_dir() {
+            let skipped = path
+                .file_name()
+                .is_some_and(|name| SKIP.contains(&name.to_str().unwrap_or("")));
+            if depth < 16 && !skipped {
+                licence_records(&path, depth + 1, out);
+            }
+        } else if path.to_string_lossy().ends_with(RECORD_SUFFIX) {
+            out.push(path);
+        }
+    }
+}
+
+/// Whether the record `text` of the file `shown` is one this repository may hold; the error
+/// names the file, the field and the rule.
+fn repository_record(text: &str, shown: &str) -> Result<(), String> {
+    let record = AssetRecord::parse(text, shown).map_err(|e| e.to_string())?;
+    let id = record.license.id();
+    if REPOSITORY_LICENCES.contains(&id) {
+        return Ok(());
+    }
+    Err(format!(
+        "`{shown}`: `license` is {id:?}: this repository holds only CC0-1.0, CC-BY-4.0 and \
+         OFL-1.1 (bitmap font images) assets (AGENTS.md, rule 15); a game's own packs may carry \
+         any licence"
+    ))
+}
+
+/// How many licence records `root` holds, and every one that is not allowed here, as sentences.
+fn records_not_free(root: &Path) -> (usize, Vec<String>) {
+    let mut found = Vec::new();
+    licence_records(root, 0, &mut found);
+    found.sort();
+    let wrong = found
+        .iter()
+        .filter_map(|path| {
+            let shown = path
+                .strip_prefix(root)
+                .unwrap_or(path)
+                .display()
+                .to_string()
+                .replace('\\', "/");
+            let text = fs::read_to_string(path).ok()?;
+            repository_record(&text, &shown).err()
+        })
+        .collect();
+    (found.len(), wrong)
+}
+
+/// A new, empty folder under the system's temporary one.
+fn scratch(tag: &str) -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.subsec_nanos());
+    let dir = std::env::temp_dir().join(format!(
+        "gamecraft-project-{tag}-{}-{nanos}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn this_repository_holds_only_free_assets() {
+    // The checker, over a folder that holds a proprietary record, one under MIT, a record that
+    // is not one and one under a build's folder: the first three are named with what is wrong,
+    // in path order; the fourth is not read.
+    let dir = scratch("repository-licences");
+    let write = |relative: &str, text: &str| {
+        let path = dir.join(relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    write(
+        "examples/game/assets/models/b.glb.license.json",
+        &any_record("proprietary", ""),
+    );
+    write(
+        "examples/game/assets/models/c.glb.license.json",
+        &any_record("MIT", "https://example.org/c"),
+    );
+    write(
+        "examples/game/assets/textures/a.png.license.json",
+        &any_record("CC0-1.0", "https://example.org/a"),
+    );
+    write("examples/zz-fixtures/d.png.license.json", "not json");
+    write(
+        "examples/target/e.glb.license.json",
+        &any_record("proprietary", ""),
+    );
+    let (found, wrong) = records_not_free(&dir);
+    let _ = fs::remove_dir_all(&dir);
+    assert_eq!(found, 4, "a build's folder is skipped");
+    assert_eq!(wrong.len(), 3, "{}", wrong.join("\n"));
+    assert!(
+        wrong[0].contains("examples/game/assets/models/b.glb.license.json")
+            && wrong[0].contains("\"proprietary\"")
+            && wrong[0].contains("CC0-1.0"),
+        "{}",
+        wrong[0]
+    );
+    assert!(
+        wrong[1].contains("models/c.glb.license.json") && wrong[1].contains("\"MIT\""),
+        "{}",
+        wrong[1]
+    );
+    assert!(
+        wrong[2].contains("zz-fixtures/d.png.license.json") && wrong[2].contains("JSON"),
+        "{}",
+        wrong[2]
+    );
+    // The repository itself: every record under its root is read (the engine's, `examples/`
+    // and the fixtures with records), and each is one of the three.
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let (found, wrong) = records_not_free(&root);
+    assert!(
+        found >= 26,
+        "the records of examples/ were not found under {}: {found}",
+        root.display()
+    );
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 #[test]

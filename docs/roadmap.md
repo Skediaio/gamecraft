@@ -62,12 +62,11 @@ found these gaps, now part of the milestones named:
   holds (velocities, timers, what is in flight), and a journal replays only from the start. A
   save of the running state, loaded to the same state hash as the run it came from, and a
   journal that replays from such a save.
-- **A game's own assets** (M11): the loader refuses any asset that is not CC0, CC-BY or (for
-  bitmap fonts) OFL, in every pack, which blocks a game with its own or bought art. Proposed in
-  `decisions.md` (*A game's own assets*): the licence record stays required and is listed by
-  `asset.credits`, any SPDX id or `proprietary` is accepted, and the CC0/CC-BY rule is checked
-  for this repository's own packs by a test. Decided by the developer 2026-12-04
-  (`decisions.md`); being built.
+- **A game's own assets** (M11): **done 2026-12-04.** A licence record takes any SPDX id, a
+  `LicenseRef-` of the game's own, or `proprietary` (whose source may be empty); the record
+  stays required for every asset. `asset.credits` keeps its credit lines and lists every other
+  licence under `other`. This repository's own records are checked by a test to be CC0-1.0,
+  CC-BY-4.0 or OFL-1.1 (`decisions.md`, *A game's own assets*; `design/assets.md`).
 - **2D** (*Versatile engine*): a view camera with an orthographic projection as data (today
   only the shadows use one), sprites in the world and tile maps (today sprites are only quads
   over the screen), drawn by VisionCraft.
